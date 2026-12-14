@@ -48,6 +48,14 @@ import type {
   TaskEnvironmentAttachmentRequest,
   TaskEnvironmentAttachmentResult,
 } from "@traycer-clients/shared/host-client/task-environment-attachment";
+import type {
+  BotConnectorSettingsRequest,
+  BotConnectorSettingsResult,
+} from "@traycer-clients/shared/host-client/bot-connector-settings";
+import type {
+  SkillsRequestResult,
+  SkillsRoute,
+} from "@traycer-clients/shared/host-client/skills-request";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
 import type { TeamComputerInstallTokenResult } from "@traycer-clients/shared/host-client/team-computer-install";
 import type { TeamComputerReleaseResult } from "@traycer-clients/shared/host-client/team-computer-release";
@@ -4499,6 +4507,40 @@ export class AuthService
     const bearer = this.cloudBearer();
     if (bearer === null) return { kind: "unauthorized" };
     return this.runnerHost.attachTaskEnvironment(bearer, request);
+  }
+
+  /** One call to a bot's connector settings on traycer-server. */
+  async botConnectorSettings(
+    request: BotConnectorSettingsRequest,
+  ): Promise<BotConnectorSettingsResult> {
+    const bearer = this.cloudBearer();
+    if (bearer === null) return { kind: "unauthorized" };
+    return this.runnerHost.botConnectorSettings(bearer, request);
+  }
+
+  /**
+   * One skills call for the person its query or action named. The bearer
+   * stays here. A refreshed token for that same person still sends; another
+   * account does not, and an answer that arrives after the switch is dropped
+   * rather than stored for the person who asked.
+   */
+  async skillsRequest(
+    route: SkillsRoute,
+    body: object,
+    expectedUserId: string,
+  ): Promise<SkillsRequestResult> {
+    this.refuseAnotherAccount(expectedUserId);
+    const bearer = this.cloudBearer();
+    if (bearer === null) return { kind: "unauthorized" };
+    const result = await this.runnerHost.skillsRequest(bearer, route, body);
+    this.refuseAnotherAccount(expectedUserId);
+    return result;
+  }
+
+  /** Identity only. A same-person credential refresh is still this account. */
+  private refuseAnotherAccount(expectedUserId: string): void {
+    if (this.currentAuthEra().identity !== expectedUserId)
+      throw new SupersededAuthEraError();
   }
 
   async listTeamComputers(environmentId: string): Promise<TeamComputersResult> {

@@ -1,12 +1,15 @@
-import { useLayoutEffect, useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { QueryClient } from "@tanstack/react-query";
 import * as Y from "yjs";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import { CHAT_SUBSCRIBE_PERSON_REACTION_HOST_MINOR } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
 import {
   personReactionContent,
   type PersonReactionEmoji,
+  type PersonReactionWrite,
 } from "@traycer/protocol/host/courier/person-reaction";
+import { recordNegotiatedStreamMethodVersions } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { ChatMessages } from "@/components/chat/chat-messages";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
@@ -17,6 +20,7 @@ import {
   CourierReactionsContext,
   type CourierReactionsValue,
 } from "@/components/courier/courier-reactions-context";
+import { useHostServesPersonReactions } from "@/components/courier/courier-reaction-gate";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
@@ -71,6 +75,12 @@ interface ReactionsProbe {
   }) => void;
   /** Draws the conversation as the Detailed view does (`true`) or as bubbles. */
   readonly setDetailed: (detailed: boolean) => void;
+  /** The host's `chat.subscribe` minor, as a handshake negotiates it (`null`: none yet). */
+  readonly setHostMinor: (minor: number | null) => void;
+  /** The host stores what the viewer sent: their rows stop saying Sending. */
+  readonly landSent: () => void;
+  /** The reactions the viewer's presses have sent, in order. */
+  readonly sent: () => ReadonlyArray<PersonReactionWrite>;
 }
 
 declare global {
@@ -206,13 +216,22 @@ function personReactionRow(
   senderLabel: string | null,
   emoji: PersonReactionEmoji | null,
 ): ChatMessage {
+  return personReactionRowOn(index, senderUserId, senderLabel, {
+    onMessageId: LAST_RECORD_ID,
+    onBlockId: LAST_SEND_ID,
+    emoji,
+  });
+}
+
+function personReactionRowOn(
+  index: number,
+  senderUserId: string,
+  senderLabel: string | null,
+  reaction: PersonReactionWrite,
+): ChatMessage {
   return {
     ...makeMessageAt(index, "user", 10_000 + index),
-    structuredContent: personReactionContent({
-      onMessageId: LAST_RECORD_ID,
-      onBlockId: LAST_SEND_ID,
-      emoji,
-    }),
+    structuredContent: personReactionContent(reaction),
     senderUserId,
     senderLabel,
   };
@@ -248,6 +267,15 @@ function makeMeta(): SnapshotMetaEpic {
     hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
   };
 }
+
+/** A host that handles reactions, as its handshake says; the page's probe moves it. */
+function negotiateHostMinor(minor: number | null): void {
+  recordNegotiatedStreamMethodVersions(
+    HOST_ID,
+    new Map(minor === null ? [] : [["chat.subscribe", { major: 1, minor }]]),
+  );
+}
+negotiateHostMinor(CHAT_SUBSCRIBE_PERSON_REACTION_HOST_MINOR);
 
 const SESSION = openFixtureSession({
   epicId: EPIC_ID,
@@ -285,12 +313,21 @@ function Conversation(): ReactNode {
   const [messages, setMessages] = useState<ChatMessage[]>(exchanges);
   const [detailed, setDetailed] = useState(false);
   const subagentDrillIn = useSubagentDrillIn(true);
+  const sent = useRef<PersonReactionWrite[]>([]);
+  const servesReactions = useHostServesPersonReactions(HOST_ID);
 
   useLayoutEffect(() => {
     setInstanceLive(INSTANCE_ID, true);
     window.__reactionsProbe = {
       ready: true,
       setDetailed,
+      setHostMinor: negotiateHostMinor,
+      landSent: () => {
+        setMessages((before) =>
+          before.map((row) => ({ ...row, statusLabel: null })),
+        );
+      },
+      sent: () => [...sent.current],
       personReacts: ({ person, emoji, sending }) => {
         setMessages((before) => {
           const row =
@@ -336,10 +373,34 @@ function Conversation(): ReactNode {
     };
   }, []);
 
+  // The viewer's send, as the tile makes it: one more row of theirs, saying
+  // Sending until the probe lands it.
+  const react = useMemo(
+    () =>
+      servesReactions
+        ? (reaction: PersonReactionWrite): void => {
+            sent.current.push(reaction);
+            setMessages((before) => [
+              ...before,
+              {
+                ...personReactionRowOn(
+                  2_000_000 + before.length,
+                  VIEWER_ID,
+                  null,
+                  reaction,
+                ),
+                statusLabel: "Sending",
+              },
+            ]);
+          }
+        : null,
+    [servesReactions],
+  );
+
   const reactions = useMemo(() => pairCourierReactions(messages), [messages]);
   const value = useMemo<CourierReactionsValue>(
-    () => ({ reactions, viewerUserId: VIEWER_ID }),
-    [reactions],
+    () => ({ reactions, viewerUserId: VIEWER_ID, react }),
+    [reactions, react],
   );
   return (
     <CourierSkinContext value={!detailed}>

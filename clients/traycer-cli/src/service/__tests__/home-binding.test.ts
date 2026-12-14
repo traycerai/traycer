@@ -381,6 +381,7 @@ describe("withServiceHomeBinding for another home", () => {
     await expectRefusal(
       () =>
         withServiceHomeBinding(backend, () => false).stopForRestart(label, {
+          stagedUpdate: false,
           force: false,
         }),
       "service restart",
@@ -407,6 +408,7 @@ describe("withServiceHomeBinding for another home", () => {
     const { backend, calls } = recordingBackend();
     await expect(
       withServiceHomeBinding(backend, () => false).stop(label, {
+        stagedUpdate: false,
         force: false,
       }),
     ).resolves.toBeUndefined();
@@ -421,6 +423,7 @@ describe("withServiceHomeBinding for another home", () => {
     const child = await publishLiveHost();
     await expect(
       withServiceHomeBinding(backend, () => false).stop(label, {
+        stagedUpdate: false,
         force: false,
       }),
     ).rejects.toMatchObject({
@@ -437,7 +440,10 @@ describe("withServiceHomeBinding for another home", () => {
       child.once("exit", () => resolve()),
     );
     await expect(
-      withServiceHomeBinding(backend, () => false).stop(label, { force: true }),
+      withServiceHomeBinding(backend, () => false).stop(label, {
+        stagedUpdate: false,
+        force: true,
+      }),
     ).resolves.toBeUndefined();
     expect(calls).toEqual([]);
     await exited;
@@ -467,7 +473,10 @@ describe("withServiceHomeBinding for another home", () => {
       });
       await writeFile(hostPidMetadataPath(label.environment), "not-json");
       await expect(
-        withServiceHomeBinding(backend, () => false).stop(label, { force }),
+        withServiceHomeBinding(backend, () => false).stop(label, {
+          stagedUpdate: false,
+          force,
+        }),
       ).rejects.toMatchObject({
         code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
         message,
@@ -486,10 +495,10 @@ it("passes every service method unchanged when the manager runs this home", asyn
   await controller.uninstall(uninstallOptions());
   await controller.start(label, traycerDataRoot());
   await controller.restart(label);
-  await controller.stopForRestart(label, { force: false });
+  await controller.stopForRestart(label, { stagedUpdate: false, force: false });
   await controller.relaunchAfterRestart(label, { forcedRecycle: false });
-  await controller.stop(label, { force: false });
-  await controller.stop(label, { force: true });
+  await controller.stop(label, { stagedUpdate: false, force: false });
+  await controller.stop(label, { stagedUpdate: false, force: true });
   expect(calls).toEqual([
     "install",
     "takeoverDesktopRegistration",

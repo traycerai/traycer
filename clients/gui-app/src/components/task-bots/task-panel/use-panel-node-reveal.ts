@@ -27,10 +27,14 @@ export function usePanelNodeReveal<T extends HTMLElement>(
   const inFront = useActiveLeftPanelId(tabId ?? "") === panelId;
   useLayoutEffect(() => {
     if (tabId === null || request === null || region.current === null) return;
-    if (!inFront) return;
+    if (
+      !inFront ||
+      (request.destination !== undefined && request.destination !== panelId)
+    )
+      return;
     if (revealSidebarNode(region.current, request.nodeId, request.nonce)) {
       clearSidebarNodeRevealRequest(tabId, request.nonce);
     }
-  }, [inFront, request, rows, tabId]);
+  }, [inFront, panelId, request, rows, tabId]);
   return region;
 }

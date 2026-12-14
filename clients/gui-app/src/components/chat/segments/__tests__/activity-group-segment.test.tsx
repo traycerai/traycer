@@ -1215,6 +1215,7 @@ describe("<ActivityGroupSegment /> a bot's reaction to a message", () => {
         value={{
           reactions: pairCourierReactions([PERSON_ROW, row]),
           viewerUserId: "viewer",
+          react: null,
         }}
       >
         <ChatExpansionTestProviders tileInstanceId="activity-group-test-tile">

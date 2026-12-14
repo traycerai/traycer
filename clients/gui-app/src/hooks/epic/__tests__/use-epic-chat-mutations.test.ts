@@ -245,6 +245,7 @@ import type {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import {
   EPIC_CREATE_SEED_HOLD_TIMEOUT_MS,
@@ -1275,6 +1276,7 @@ describe("useEpicDeleteChat", () => {
         hostId: "host-test",
         viewerHostId: "host-test",
         viewerUserId: null,
+        viewerGeneration: currentViewerGeneration(),
         ownerUserId: null,
         servingHostId: "host-test",
         cloudDeletionToken: null,
@@ -1324,6 +1326,7 @@ describe("useEpicDeleteChat", () => {
         hostId: null,
         viewerHostId: "host-test",
         viewerUserId: null,
+        viewerGeneration: currentViewerGeneration(),
         ownerUserId: null,
         servingHostId: null,
         cloudDeletionToken: null,
@@ -1565,6 +1568,7 @@ describe("useEpicArchiveChat", () => {
       hostId: "host-test",
       viewerHostId: "host-test",
       viewerUserId: null,
+      viewerGeneration: currentViewerGeneration(),
       servingHostId: "host-test",
     });
     opts.onSuccess({ updated: false, outcome: "applied" }, variables, ctx, {
@@ -1606,6 +1610,7 @@ describe("useEpicArchiveChat", () => {
       hostId: "remote-host",
       viewerHostId: "host-test",
       viewerUserId: null,
+      viewerGeneration: currentViewerGeneration(),
       servingHostId: "remote-host",
     });
     opts.onSuccess({ updated: true, outcome: "applied" }, variables, ctx, {

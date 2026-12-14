@@ -313,7 +313,7 @@ describe("useUnlabelledCloudChat", () => {
 
     /** Refuses the oldest held request, and lets what follows run. */
     async function refuseOne(): Promise<void> {
-      await act(async () => {
+      act(() => {
         pendingRefusals.shift()?.(REFUSAL);
       });
       await flushMicrotasks();

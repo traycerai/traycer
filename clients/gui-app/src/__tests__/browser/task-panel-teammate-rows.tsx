@@ -17,6 +17,11 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  CHAT_ARCHIVE_VISIBILITY,
+  useLeftPanelStore,
+} from "@/stores/epics/left-panel-store";
 import {
   createFixtureMessengerFactory,
   createFixtureRunnerHost,
@@ -55,6 +60,7 @@ const VIEW_TAB_ID = "teammate-rows-tab";
 const OWN_BOT_ID = "teammate-rows-own-bot";
 const THEIR_BOT_ID = "teammate-rows-their-bot";
 const THEIR_THREAD_ID = "teammate-rows-their-thread";
+const OWN_ARCHIVED_THREAD_ID = "teammate-rows-archived-thread";
 const NOW = Date.now();
 
 function ownBotRow(): TaskChatRow {
@@ -87,11 +93,24 @@ const BOTS: ReadonlyArray<TaskBotSummary> = [
       activeWorkers: 0,
     },
     threads: [],
-    archivedThreadIds: [],
+    archivedThreadIds: [OWN_ARCHIVED_THREAD_ID],
     failedHostIds: [],
-    archivedThreads: [],
+    archivedThreads: [
+      {
+        ...ownBotRow(),
+        id: OWN_ARCHIVED_THREAD_ID,
+        title: "Archived thread",
+        chatKind: "thread",
+        threadOf: OWN_BOT_ID,
+        archivedAt: NOW - 30_000,
+      },
+    ],
   },
 ];
+
+useLeftPanelStore
+  .getState()
+  .setChatArchiveVisibility(EPIC_ID, CHAT_ARCHIVE_VISIBILITY.All);
 
 function theirRow(
   chatId: string,
@@ -177,6 +196,24 @@ const SESSION = openFixtureSession({
   seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
 });
 handleHostIds.set(SESSION, HOST_ID);
+const ownBot = chatProjection(OWN_BOT_ID, {
+  title: "Release helper",
+  chatKind: "bot",
+  hostId: HOST_ID,
+});
+const ownArchivedThread = chatProjection(OWN_ARCHIVED_THREAD_ID, {
+  title: "Archived thread",
+  chatKind: "thread",
+  threadOf: OWN_BOT_ID,
+  hostId: HOST_ID,
+  archivedAt: NOW - 30_000,
+});
+SESSION.store.setState({
+  chats: {
+    allIds: [ownBot.id, ownArchivedThread.id],
+    byId: { [ownBot.id]: ownBot, [ownArchivedThread.id]: ownArchivedThread },
+  },
+});
 
 window.__teammateRowsProbe = { ready: true };
 
@@ -193,7 +230,7 @@ export function TeammateRowsFixture(): ReactNode {
         >
           <TeammateTaskBotsContext value={TEAMMATES}>
             <div className="h-dvh bg-canvas p-4 text-canvas-foreground">
-              <div className="w-80">
+              <div className="h-96 w-80 overflow-y-auto">
                 <TaskPanelBotsTab
                   epicId={EPIC_ID}
                   tabId={VIEW_TAB_ID}

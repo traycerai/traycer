@@ -1588,7 +1588,8 @@ export function useScreencastSession(
     hostSilent,
     inputAckStalled,
     pageCrashed: options.pageCrashed,
-    subscribed,
+    visible,
+    suppressSubscription: options.suppressSubscription === true,
     lifecycle: planeView.lifecycle,
   });
   useLayoutEffect(() => {
@@ -1759,9 +1760,13 @@ function isInputHeld(input: {
   readonly hostSilent: boolean;
   readonly inputAckStalled: boolean;
   readonly pageCrashed: boolean | undefined;
-  readonly subscribed: boolean;
+  readonly visible: boolean;
+  readonly suppressSubscription: boolean;
   readonly lifecycle: ScreencastLifecycle;
 }): boolean {
+  // An ordinary redial, or a moment with no stream client, is not held: input
+  // made then waits for the next grant, as it does while the stream first
+  // connects.
   return (
     input.signalingHeld ||
     input.presentation === "held" ||
@@ -1769,9 +1774,9 @@ function isInputHeld(input: {
     input.hostSilent ||
     input.inputAckStalled ||
     input.pageCrashed === true ||
-    !input.subscribed ||
-    input.lifecycle === "complete" ||
-    input.lifecycle === "stale"
+    !input.visible ||
+    input.suppressSubscription ||
+    input.lifecycle === "complete"
   );
 }
 

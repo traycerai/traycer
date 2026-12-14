@@ -1,5 +1,13 @@
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
-import { use, useCallback, useMemo, useState, type ReactNode } from "react";
+import {
+  use,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { AnimatePresence } from "motion/react";
 import type {
   BackgroundItem,
@@ -21,15 +29,18 @@ import { QueuedMessagePanel } from "@/components/chat/queued-message-surface";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import {
   useChatDockOpenStore,
+  useChatDockWorkerListOpen,
   useChatQueueCollapsed,
 } from "@/stores/chats/chat-dock-open-store";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 
 import {
   ChatDockCompactStrip,
   ChatDockCompactStripProvider,
 } from "@/components/chat/chat-dock-compact-strip";
 import {
+  cancelActiveDockPanelResize,
   ChatDockAttachedPanelSlot,
   ChatDockPillActionsHostProvider,
 } from "@/components/chat/chat-dock-attached-panel";
@@ -204,6 +215,8 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
   const lead = use(ChatDockRowLeadContext);
   const courierSkin = useCourierSkin();
   const readingWidth = useReadingWidthStyle();
+  const dockRef = useRef<HTMLDivElement | null>(null);
+  const workerListOpen = useChatDockWorkerListOpen(props.epicId, props.chatId);
   // The node an open pill's actions are portalled into. State rather than a
   // ref because the panels that fill it render in the same commit and must
   // re-render once it exists.
@@ -253,6 +266,33 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
           dock: props,
         });
   const openSection = attached === null ? null : openPill;
+  const handleEscapeAttached = useCallback(() => {
+    if (strip === null || openSection === null) return;
+    const closingSection = openSection;
+    strip.onToggle(closingSection);
+    dockRef.current
+      ?.querySelector<HTMLButtonElement>(
+        `[data-testid="chat-dock-chip-${closingSection}"]`,
+      )
+      ?.focus();
+  }, [strip, openSection]);
+  useEffect(() => {
+    if (pillActionsHost === null || openSection === null) return undefined;
+    const onKeyDown = (event: globalThis.KeyboardEvent): void => {
+      if (event.key !== "Escape") return;
+      if (cancelActiveDockPanelResize()) {
+        event.preventDefault();
+        return;
+      }
+      if (useEpicDndStore.getState().activeSource !== null) return;
+      event.preventDefault();
+      handleEscapeAttached();
+    };
+    pillActionsHost.addEventListener("keydown", onKeyDown);
+    return () => {
+      pillActionsHost.removeEventListener("keydown", onKeyDown);
+    };
+  }, [pillActionsHost, openSection, handleEscapeAttached]);
   // ONE slot, kept mounted across a switch and keyed by nothing (L-152): the
   // pills are a switcher over a single box, so replacing what is inside it
   // must ease the box's height from one content's to the other's rather than
@@ -267,6 +307,7 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
         panelId={strip.panelId}
         separated={anyRowVisible || queueVisible}
         settled={stripSettled}
+        onEscape={handleEscapeAttached}
       >
         {attached}
       </ChatDockAttachedPanelSlot>
@@ -288,7 +329,11 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
   return (
     <ChatDockCompactStripProvider value={drawnStrip}>
       <ChatDockPillActionsHostProvider value={pillActionsHost}>
-        <div className="pointer-events-none px-4" data-testid="chat-lower-dock">
+        <div
+          ref={dockRef}
+          className="pointer-events-none px-4"
+          data-testid="chat-lower-dock"
+        >
           <div
             className={cn(
               // `gap-3`, not the `gap-1.5` this stack shipped with (L-153).
@@ -369,7 +414,16 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
                   PANE VISIBILITY, so a conditional root here would reconcile
                   a different element every time the user switched tabs and
                   destroy the open panel's scroll position with it. */}
-                <AnimatePresence initial={false}>
+                {/* Keyed by whether a worker list took over: within the dock
+                  group the key stays `"dock"` (so switching tabs never
+                  remounts the open panel, and dock->dock swaps crossfade and
+                  dock->closed collapses as before), while a cross-group swap
+                  to or from a worker list unmounts/mounts synchronously in the
+                  same commit with no exit overlap. */}
+                <AnimatePresence
+                  key={workerListOpen ? "worker" : "dock"}
+                  initial={false}
+                >
                   {attachedSlot}
                 </AnimatePresence>
                 {dockRows({

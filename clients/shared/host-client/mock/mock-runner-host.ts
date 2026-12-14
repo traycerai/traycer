@@ -5,6 +5,11 @@ import {
 import { readSandboxCostsForAccount } from "../sandbox-cost-list";
 import { fetchEnvironmentTransport } from "../../environment/environment-cloud";
 import {
+  botConnectorSettingsViaHttp,
+  type BotConnectorSettingsRequest,
+  type BotConnectorSettingsResult,
+} from "../bot-connector-settings";
+import {
   saveAutoPolicyViaHttp,
   type AutoPolicySaveResult,
 } from "../auto-policy-save";
@@ -13,6 +18,11 @@ import {
   type TaskEnvironmentAttachmentRequest,
   type TaskEnvironmentAttachmentResult,
 } from "../task-environment-attachment";
+import {
+  skillsRequestViaHttp,
+  type SkillsRequestResult,
+  type SkillsRoute,
+} from "../skills-request";
 import {
   listEnvironmentsViaHttp,
   type EnvironmentDirectoryResult,
@@ -848,6 +858,34 @@ export class MockRunnerHost implements IRunnerHost {
       null,
       fetchEnvironmentTransport,
       request,
+    );
+  }
+
+  botConnectorSettings(
+    bearerToken: string,
+    request: BotConnectorSettingsRequest,
+  ): Promise<BotConnectorSettingsResult> {
+    return botConnectorSettingsViaHttp(
+      this.serverBaseUrl,
+      bearerToken,
+      null,
+      fetchEnvironmentTransport,
+      request,
+    );
+  }
+
+  skillsRequest(
+    bearerToken: string,
+    route: SkillsRoute,
+    body: object,
+  ): Promise<SkillsRequestResult> {
+    return skillsRequestViaHttp(
+      this.serverBaseUrl,
+      bearerToken,
+      null,
+      fetchEnvironmentTransport,
+      route,
+      body,
     );
   }
 

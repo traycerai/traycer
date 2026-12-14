@@ -14,6 +14,8 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 
 declare global {
   interface Window {
+    __botsResizeSuspense?: { suspend: () => void; resume: () => void };
+    __botsResizeReveal?: (chatId: string) => void;
     __botsPanelProbe?: {
       readonly ready: true;
       readonly archive: (view: "unarchived" | "all" | "archived") => void;
@@ -288,10 +290,214 @@ test.describe("a reveal in the phone drawer, 390", () => {
 
     await page.evaluate(() => window.__botsPanelProbe?.reveal("wp-docs-bot"));
 
-    await expect(
-      page
-        .getByTestId("task-panel-view-bots")
-        .locator(`[data-sidebar-node-id="${"wp-docs-bot"}"]`),
-    ).toHaveAttribute("data-sidebar-reveal-highlighted", "true");
+    const target = page
+      .getByTestId("task-panel-view-bots")
+      .locator(`[data-sidebar-node-id="${"wp-docs-bot"}"]`);
+    await expect(target).toHaveAttribute(
+      "data-sidebar-reveal-highlighted",
+      "true",
+    );
+    const geometry = await target.evaluate((row) => {
+      const region = row.closest<HTMLElement>(
+        '[data-testid="task-panel-bots"]',
+      );
+      const scroller = region?.parentElement;
+      const search = scroller?.querySelector<HTMLElement>(
+        '[data-testid="task-panel-bots-search-bar"]',
+      );
+      const title = row.querySelector<HTMLButtonElement>("button");
+      if (
+        region === null ||
+        scroller === null ||
+        scroller === undefined ||
+        search === null ||
+        search === undefined ||
+        title === null
+      )
+        throw new Error(
+          "the drawer's Bots scroller, search or title is missing",
+        );
+      const port = scroller.getBoundingClientRect();
+      const box = title.getBoundingClientRect();
+      const x = (box.left + box.right) / 2;
+      const y = (box.top + box.bottom) / 2;
+      const hit = document.elementFromPoint(x, y);
+      return {
+        overflow: getComputedStyle(scroller).overflowY,
+        y,
+        top: Math.max(
+          port.top + scroller.clientTop,
+          search.getBoundingClientRect().bottom,
+        ),
+        bottom: port.top + scroller.clientTop + scroller.clientHeight,
+        hit: hit !== null && title.contains(hit),
+      };
+    });
+    expect(["auto", "scroll"]).toContain(geometry.overflow);
+    expect(geometry.y).toBeGreaterThan(geometry.top);
+    expect(geometry.y).toBeLessThan(geometry.bottom);
+    expect(geometry.hit).toBe(true);
+  });
+});
+
+// These cases use the large-list fixture, while exercising the same Bots panel.
+test.describe("windowed Bots reveals", () => {
+  test.use({ viewport: { width: 420, height: 560 }, deviceScaleFactor: 1 });
+  async function revealLiveBot(page: Page, chatId: string): Promise<void> {
+    await page.evaluate((id) => {
+      if (window.__botsResizeReveal === undefined)
+        throw new Error("the real reveal producer is not ready");
+      window.__botsResizeReveal(id);
+    }, chatId);
+  }
+
+  async function expectRevealHit(row: Locator, port: Locator): Promise<void> {
+    await expect(row).toHaveAttribute(
+      "data-sidebar-reveal-highlighted",
+      "true",
+    );
+    const sample = await row.evaluate((element) => {
+      const scroller = element.closest<HTMLElement>(
+        '[data-testid="task-panel-bots-scrollport"]',
+      );
+      const search = scroller?.querySelector<HTMLElement>(
+        '[data-testid="task-panel-bots-search-bar"]',
+      );
+      if (scroller === null || search === null || search === undefined)
+        throw new Error("the Bots scrollport or Search is missing");
+      const title = element.querySelector<HTMLButtonElement>("button");
+      if (title === null) throw new Error("the revealed bot title is missing");
+      const rowBox = title.getBoundingClientRect();
+      const portBox = scroller.getBoundingClientRect();
+      const searchBox = search.getBoundingClientRect();
+      const x = (rowBox.left + rowBox.right) / 2;
+      const y = (rowBox.top + rowBox.bottom) / 2;
+      const hit = document.elementFromPoint(x, y);
+      return {
+        y,
+        top: Math.max(portBox.top + scroller.clientTop, searchBox.bottom),
+        bottom: portBox.top + scroller.clientTop + scroller.clientHeight,
+        hit: hit !== null && title.contains(hit),
+      };
+    });
+    expect(sample.y).toBeGreaterThan(sample.top);
+    expect(sample.y).toBeLessThan(sample.bottom);
+    expect(sample.hit).toBe(true);
+    await expect(port).toBeVisible();
+  }
+
+  test("an upward off-window Bots reveal lands below sticky Search", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1000, height: 800 });
+    await page.goto(`${fixture("task-panel-bots-resize")}?live=1`);
+    const port = page.getByTestId("task-panel-bots-scrollport");
+    const targetId = "task-panel-resize-live-010";
+    const target = port.locator(`[data-chat-id="${targetId}"]`);
+    await expect(port.getByTestId("task-panel-bot-row").first()).toBeVisible();
+    await port.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
+    await nextFrames(page, 3);
+    await expect(target).toHaveCount(0);
+    await revealLiveBot(page, targetId);
+    await expectRevealHit(target, port);
+  });
+
+  test("a queued flat Bots reveal survives a hidden font change", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1000, height: 800 });
+    await page.goto(`${fixture("task-panel-bots-resize")}?live=1`);
+    const port = page.getByTestId("task-panel-bots-scrollport");
+    const targetId = "task-panel-resize-live-060";
+    const target = port.locator(`[data-chat-id="${targetId}"]`);
+    await expect(port.getByTestId("task-panel-bot-row").first()).toBeVisible();
+    await expect(target).toHaveCount(0);
+    const timer = await page.evaluateHandle(() => {
+      const browser: Window = window;
+      const setDescriptor = Object.getOwnPropertyDescriptor(
+        browser,
+        "setTimeout",
+      );
+      const clearDescriptor = Object.getOwnPropertyDescriptor(
+        browser,
+        "clearTimeout",
+      );
+      const nativeSet = browser.setTimeout.bind(browser);
+      const nativeClear = browser.clearTimeout.bind(browser);
+      const timers = new Map<
+        number,
+        { readonly due: number; readonly run: () => void }
+      >();
+      let now = 0;
+      let nextId = -1;
+      browser.setTimeout = (callback: TimerHandler, ...args: unknown[]) => {
+        if (
+          args[0] === 3_000 &&
+          typeof callback === "function" &&
+          args.length === 1
+        ) {
+          const id = nextId--;
+          timers.set(id, {
+            due: now + 3_000,
+            run: () => {
+              Reflect.apply(callback, browser, []);
+            },
+          });
+          return id;
+        }
+        const result: unknown = Reflect.apply(nativeSet, browser, [
+          callback,
+          ...args,
+        ]);
+        if (typeof result !== "number") throw new Error("invalid timer id");
+        return result;
+      };
+      browser.clearTimeout = (id) => {
+        if (typeof id === "number" && timers.delete(id)) return;
+        nativeClear.call(browser, id);
+      };
+      return {
+        advance: (ms: number) => {
+          now += ms;
+          for (const [id, entry] of timers) {
+            if (entry.due > now) continue;
+            timers.delete(id);
+            entry.run();
+          }
+        },
+        restore: () => {
+          if (setDescriptor === undefined)
+            Reflect.deleteProperty(browser, "setTimeout");
+          else Object.defineProperty(browser, "setTimeout", setDescriptor);
+          if (clearDescriptor === undefined)
+            Reflect.deleteProperty(browser, "clearTimeout");
+          else Object.defineProperty(browser, "clearTimeout", clearDescriptor);
+        },
+      };
+    });
+    try {
+      await page.evaluate(() => window.__botsResizeSuspense?.suspend());
+      await expect(page.getByTestId("suspended-bots")).toBeVisible();
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = "24px";
+      });
+      await revealLiveBot(page, targetId);
+      await page.evaluate(() => window.__botsResizeSuspense?.resume());
+      await expect(page.getByTestId("suspended-bots")).toHaveCount(0);
+      await expectRevealHit(target, port);
+      await timer.evaluate((clock) => clock.advance(2_999));
+      expect(await target.getAttribute("data-sidebar-reveal-highlighted")).toBe(
+        "true",
+      );
+      await timer.evaluate((clock) => clock.advance(2));
+      expect(
+        await target.getAttribute("data-sidebar-reveal-highlighted"),
+      ).toBeNull();
+    } finally {
+      await timer.evaluate((clock) => clock.restore());
+      await timer.dispose();
+    }
   });
 });

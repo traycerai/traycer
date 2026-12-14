@@ -1055,6 +1055,19 @@ export function mascotFills(
   );
 }
 
+/**
+ * The small 7×7 mascot grid in `pose`, each cell its CSS colour or `null` for
+ * none: the same pixels `drawMascotMark` draws at 14px/16px (2px per cell).
+ */
+export function smallMascotFills(
+  look: MascotLook,
+  pose: MascotPose,
+): ReadonlyArray<ReadonlyArray<string | null>> {
+  return smallMascotCells(look, pose).map((row) =>
+    row.map((tone) => (tone === null ? null : fillOf(tone, look))),
+  );
+}
+
 /** The avatar sizes a mascot is drawn at, in CSS pixels. */
 export type MascotMarkSize = 14 | 16 | 24 | 32 | 40 | 64;
 
@@ -1092,12 +1105,35 @@ export interface MascotMarkDrawing {
   }>;
 }
 
+// Bound retained drawings while allowing recently seen mascots to be reused.
+const MASCOT_DRAWING_CACHE_LIMIT = 256;
+// Discarded renders may change eviction order, but each value is pure for its key.
+const mascotDrawings = new Map<string, MascotMarkDrawing>();
+
 /** The mascot in whole CSS pixels at `size`, centred on the avatar. */
 export function drawMascotMark(
   look: MascotLook,
   size: MascotMarkSize,
   pose: MascotPose,
 ): MascotMarkDrawing {
+  const key = JSON.stringify([
+    look.shape,
+    look.eyewear,
+    look.accessory,
+    String(look.ramp.hue),
+    ...look.ramp.tones,
+    look.ramp.eye,
+    look.ramp.white,
+    size,
+    pose.expression,
+    String(pose.beat),
+  ]);
+  const cached = mascotDrawings.get(key);
+  if (cached !== undefined) {
+    mascotDrawings.delete(key);
+    mascotDrawings.set(key, cached);
+    return cached;
+  }
   const { cells, cell } = cellsAt(look, size, pose);
   const offset = (size - cells.length * cell) / 2;
   const paths = new Map<string, string[]>();
@@ -1112,11 +1148,17 @@ export function drawMascotMark(
       paths.set(fill, squares);
     }
   }
-  return {
+  const drawing = {
     viewBox: `0 0 ${String(size)} ${String(size)}`,
     layers: [...paths].map(([fill, squares]) => ({
       fill,
       path: squares.join(""),
     })),
   };
+  if (mascotDrawings.size >= MASCOT_DRAWING_CACHE_LIMIT) {
+    const oldest = mascotDrawings.keys().next().value;
+    if (oldest !== undefined) mascotDrawings.delete(oldest);
+  }
+  mascotDrawings.set(key, drawing);
+  return drawing;
 }

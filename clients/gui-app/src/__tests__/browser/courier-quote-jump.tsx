@@ -116,8 +116,11 @@ const SEND_TEXT = (exchange: number, part: string): string =>
  * holds a refused send of the same text in the first row, and its completed
  * retry, after the steer, in the second.
  */
-const SPLIT_MODE = new URLSearchParams(window.location.search).get("split");
+const PARAMS = new URLSearchParams(window.location.search);
+const SPLIT_MODE = PARAMS.get("split");
 const SPLIT = SPLIT_MODE === "1" || SPLIT_MODE === "retry";
+/** `?blockquote=1` appends a person bubble holding a plain markdown blockquote. */
+const WITH_BLOCKQUOTE = PARAMS.get("blockquote") === "1";
 const SPLIT_EXCHANGE = 5;
 const SPLIT_RECORD = "record-split";
 const SPLIT_SEND_ID = "send-split";
@@ -269,6 +272,30 @@ function conversation(): ChatMessage[] {
       ),
     ]),
   );
+  if (WITH_BLOCKQUOTE) {
+    rows.push({
+      ...makeMessageAt(EXCHANGES * 2 + 2, "user", at + 20),
+      content: "> A quoted sentence.\n\nMy reply below it.",
+      structuredContent: {
+        type: "doc",
+        content: [
+          {
+            type: "blockquote",
+            content: [
+              {
+                type: "paragraph",
+                content: [{ type: "text", text: "A quoted sentence." }],
+              },
+            ],
+          },
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "My reply below it." }],
+          },
+        ],
+      },
+    });
+  }
   return rows;
 }
 

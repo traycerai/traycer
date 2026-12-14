@@ -7,6 +7,8 @@ import { useId, type ReactNode } from "react";
 import { Lock } from "lucide-react";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
+import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
+import { useEpicStore } from "@/hooks/use-epic-store";
 import {
   CHAT_POWERS_ROW_LINE,
   SET_ASIDE_REPORT_CONTEXT,
@@ -196,6 +198,14 @@ function ThreadRow(props: {
   readonly time: string;
 }): ReactNode {
   const { bot, thread } = props;
+  const external = useEpicStore((state) =>
+    thread.chat.hostId !== null &&
+    Object.hasOwn(state.chats.byId, thread.chat.id) &&
+    state.chats.byId[thread.chat.id].hostId === thread.chat.hostId &&
+    state.chats.byId[thread.chat.id].userId === thread.chat.userId
+      ? (state.chats.byId[thread.chat.id].external ?? null)
+      : null,
+  );
   // A row that names no owner is the session's, as its conversation keys it.
   const sessionHostId = useOpenEpicHandle().hostId;
   const title = useThreadDisplayTitle({
@@ -233,6 +243,9 @@ function ThreadRow(props: {
       >
         <span className="mt-0.5 flex shrink-0 text-muted-foreground">
           <Lock className="size-3.5" aria-hidden />
+          {external === null ? null : (
+            <ExternalProviderMark provider={external.provider} />
+          )}
         </span>
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="min-w-0 truncate text-ui-sm text-foreground">
@@ -267,7 +280,16 @@ function ThreadRow(props: {
         drag={drag}
         testId="task-panel-threads-row"
         nodeId={thread.chat.id}
-        lead={readOnly ? <Lock className="size-3.5" aria-hidden /> : null}
+        lead={
+          readOnly || external !== null ? (
+            <span className="flex items-center gap-1">
+              {readOnly ? <Lock className="size-3.5" aria-hidden /> : null}
+              {external === null ? null : (
+                <ExternalProviderMark provider={external.provider} />
+              )}
+            </span>
+          ) : null
+        }
         title={title}
         bold={props.unread}
         subtitle={threadRowSubtitle(powers, newest, newestText, bot.chat.title)}
@@ -301,8 +323,8 @@ function threadRowSubtitle(
 
 /**
  * The newest message as `text`, its preview, credited to whoever the summary
- * knows wrote it: the person, or the bot. A teammate's message carries no
- * name, rather than the bot's.
+ * knows wrote it: the person, the bot, or an external sender. A teammate's
+ * message carries no name, rather than the bot's.
  */
 function newestLine(
   newest: CourierThreadNewest,
@@ -312,5 +334,9 @@ function newestLine(
   if (newest.author === "you") return `You: ${text}`;
   if (newest.author === "bot")
     return `${displayTitle(botTitle, "bot")}: ${text}`;
+  if (newest.author === "external") {
+    const name = newest.sender === null ? "" : newest.sender.name;
+    return name.length === 0 ? text : `${name}: ${text}`;
+  }
   return text;
 }

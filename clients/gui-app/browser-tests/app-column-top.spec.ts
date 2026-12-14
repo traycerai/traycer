@@ -614,7 +614,7 @@ for (const topCase of TOP_CASES) {
           const previous = nodes[index - 1];
           return (
             node !== null &&
-            (previous === undefined ||
+            (index === 0 ||
               previous === null ||
               (previous.compareDocumentPosition(node) &
                 Node.DOCUMENT_POSITION_FOLLOWING) !==

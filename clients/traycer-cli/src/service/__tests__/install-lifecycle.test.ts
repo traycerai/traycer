@@ -75,6 +75,7 @@ it("refuses the Windows update lifecycle before stop when the task file is hidde
   });
   try {
     const { lifecycle, state } = createServiceInstallLifecycle({
+      stagedUpdate: false,
       command: "host install",
       environment: "production",
       bootstrap: null,
@@ -278,6 +279,7 @@ async function runLifecycle(
   const harness = makeController(priorState);
   mocks.createServiceControllerMock.mockReturnValue(harness.controller);
   const handle = createServiceInstallLifecycle({
+    stagedUpdate: false,
     command: "host install",
     environment: "production",
     bootstrap: options,
@@ -328,6 +330,7 @@ describe("service install lifecycle re-registration", () => {
       });
       mocks.createServiceControllerMock.mockReturnValue(harness.controller);
       const handle = createServiceInstallLifecycle({
+        stagedUpdate: false,
         command: "host install",
         environment: "production",
         bootstrap: null,
@@ -390,6 +393,7 @@ describe("service install lifecycle re-registration", () => {
       order.push("install");
     });
     const handle = createServiceInstallLifecycle({
+      stagedUpdate: false,
       command: "host install",
       environment: "production",
       bootstrap,
@@ -459,6 +463,7 @@ describe("service install lifecycle re-registration", () => {
     });
     mocks.createServiceControllerMock.mockReturnValue(harness.controller);
     const handle = createServiceInstallLifecycle({
+      stagedUpdate: false,
       command: "host install",
       environment: "production",
       bootstrap,
@@ -482,6 +487,7 @@ describe("service install lifecycle re-registration", () => {
     const running = makeController("running");
     mocks.createServiceControllerMock.mockReturnValue(running.controller);
     const runningHandle = createServiceInstallLifecycle({
+      stagedUpdate: false,
       command: "host install",
       environment: "production",
       bootstrap,
@@ -503,6 +509,7 @@ describe("service install lifecycle re-registration", () => {
       externallyManaged.controller,
     );
     const externalHandle = createServiceInstallLifecycle({
+      stagedUpdate: false,
       command: "host install",
       environment: "production",
       bootstrap,
@@ -530,6 +537,7 @@ describe("service install lifecycle re-registration", () => {
     const notInstalled = makeController("not-installed");
     mocks.createServiceControllerMock.mockReturnValue(notInstalled.controller);
     const bootstrapHandle = createServiceInstallLifecycle({
+      stagedUpdate: false,
       command: "host install",
       environment: "production",
       bootstrap,
@@ -647,6 +655,7 @@ describe("service install lifecycle re-registration", () => {
     const harness = makeController("externally-managed");
     mocks.createServiceControllerMock.mockReturnValue(harness.controller);
     const handle = createServiceInstallLifecycle({
+      stagedUpdate: false,
       command: "host install",
       environment: "production",
       bootstrap,
@@ -725,6 +734,7 @@ describe("service install lifecycle re-registration", () => {
     );
     mocks.createServiceControllerMock.mockReturnValue(harness.controller);
     const handle = createServiceInstallLifecycle({
+      stagedUpdate: false,
       command: "host install",
       environment: "production",
       bootstrap,
@@ -738,6 +748,43 @@ describe("service install lifecycle re-registration", () => {
         code: CLI_ERROR_CODES.HOST_BUSY,
       });
     });
+    expect(handle.state.stoppedBeforeSwap).toBe(false);
+  });
+
+  it.each([
+    [CLI_ERROR_CODES.HOST_UPDATE_UNVERIFIED],
+    [CLI_ERROR_CODES.HOST_UPDATE_UNCHECKED],
+  ])("keeps a typed staged-update refusal terminal (%s)", async (code) => {
+    const harness = makeController("externally-managed");
+    harness.stop.mockRejectedValue(
+      new CliError({
+        code,
+        message: "update verification refused",
+        details: null,
+        exitCode: 1,
+      }),
+    );
+    mocks.createServiceControllerMock.mockReturnValue(harness.controller);
+    const handle = createServiceInstallLifecycle({
+      command: "host install",
+      environment: "production",
+      bootstrap,
+      force: false,
+      stagedUpdate: true,
+      onWillStopHost: null,
+      hooks: NO_INSTALL_PHASE_HOOKS,
+    });
+
+    await withPlatformAsync("darwin", async () => {
+      await expect(handle.lifecycle.beforeSwap()).rejects.toMatchObject({
+        code,
+      });
+    });
+    expect(harness.stop).toHaveBeenCalledWith(
+      label,
+      expect.objectContaining({ stagedUpdate: true }),
+    );
+    expect(harness.install).not.toHaveBeenCalled();
     expect(handle.state.stoppedBeforeSwap).toBe(false);
   });
 
@@ -756,6 +803,7 @@ describe("service install lifecycle re-registration", () => {
       });
     mocks.createServiceControllerMock.mockReturnValue(harness.controller);
     const handle = createServiceInstallLifecycle({
+      stagedUpdate: false,
       command: "host install",
       environment: "production",
       bootstrap,
@@ -810,6 +858,7 @@ describe("service install lifecycle re-registration", () => {
     );
     mocks.createServiceControllerMock.mockReturnValue(harness.controller);
     const handle = createServiceInstallLifecycle({
+      stagedUpdate: false,
       command: "host install",
       environment: "production",
       bootstrap: null,
@@ -854,6 +903,7 @@ describe("service install lifecycle re-registration", () => {
       });
     mocks.createServiceControllerMock.mockReturnValue(controller);
     const handle = createServiceInstallLifecycle({
+      stagedUpdate: false,
       command: "host install",
       environment: "production",
       bootstrap,
@@ -905,6 +955,7 @@ describe("service install lifecycle re-registration", () => {
     );
     mocks.createServiceControllerMock.mockReturnValue(harness.controller);
     const handle = createServiceInstallLifecycle({
+      stagedUpdate: false,
       command: "host install",
       environment: "production",
       bootstrap,
@@ -937,6 +988,7 @@ describe("service install lifecycle re-registration", () => {
     );
     mocks.createServiceControllerMock.mockReturnValue(harness.controller);
     const handle = createServiceInstallLifecycle({
+      stagedUpdate: false,
       command: "host install",
       environment: "production",
       bootstrap,
@@ -987,6 +1039,7 @@ describe("service install lifecycle re-registration", () => {
     );
     mocks.createServiceControllerMock.mockReturnValue(harness.controller);
     const handle = createServiceInstallLifecycle({
+      stagedUpdate: false,
       command: "host install",
       environment: "production",
       bootstrap,
@@ -1016,6 +1069,7 @@ describe("service install lifecycle re-registration", () => {
     );
     mocks.createServiceControllerMock.mockReturnValue(harness.controller);
     const handle = createServiceInstallLifecycle({
+      stagedUpdate: false,
       command: "host install",
       environment: "production",
       bootstrap,
@@ -1077,6 +1131,7 @@ describe("service install lifecycle re-registration", () => {
       harness.retireCompetingRegistration.mockResolvedValue(retirement);
       mocks.createServiceControllerMock.mockReturnValue(harness.controller);
       const handle = createServiceInstallLifecycle({
+        stagedUpdate: false,
         command: "host install",
         environment: "production",
         bootstrap,
@@ -1111,6 +1166,7 @@ describe("service install lifecycle re-registration", () => {
     });
     mocks.createServiceControllerMock.mockReturnValue(harness.controller);
     const handle = createServiceInstallLifecycle({
+      stagedUpdate: false,
       command: "host install",
       environment: "production",
       bootstrap,
@@ -1138,6 +1194,7 @@ describe("service install lifecycle re-registration", () => {
     });
     mocks.createServiceControllerMock.mockReturnValue(harness.controller);
     const handle = createServiceInstallLifecycle({
+      stagedUpdate: false,
       command: "host install",
       environment: "production",
       bootstrap,
@@ -1167,6 +1224,7 @@ describe("service install lifecycle re-registration", () => {
       );
       mocks.createServiceControllerMock.mockReturnValue(harness.controller);
       const handle = createServiceInstallLifecycle({
+        stagedUpdate: false,
         command: "host install",
         environment: "production",
         bootstrap,
@@ -1361,6 +1419,7 @@ describe("runWithPublishedHostStartAdoption (via registerService's install)", ()
     });
     mocks.createServiceControllerMock.mockReturnValue(harness.controller);
     const handle = createServiceInstallLifecycle({
+      stagedUpdate: false,
       command: "host install",
       environment: "production",
       bootstrap,
@@ -1406,6 +1465,7 @@ describe("runWithPublishedHostStartAdoption (via registerService's install)", ()
     });
     mocks.createServiceControllerMock.mockReturnValue(harness.controller);
     const handle = createServiceInstallLifecycle({
+      stagedUpdate: false,
       command: "host install",
       environment: "production",
       bootstrap,
@@ -1443,6 +1503,7 @@ describe("runWithPublishedHostStartAdoption (via registerService's install)", ()
     });
     mocks.createServiceControllerMock.mockReturnValue(harness.controller);
     const handle = createServiceInstallLifecycle({
+      stagedUpdate: false,
       command: "host install",
       environment: "production",
       bootstrap,
@@ -1487,6 +1548,7 @@ describe("runWithPublishedHostStartAdoption (via registerService's install)", ()
     });
     mocks.createServiceControllerMock.mockReturnValue(harness.controller);
     const handle = createServiceInstallLifecycle({
+      stagedUpdate: false,
       command: "host install",
       environment: "production",
       bootstrap,
@@ -1520,6 +1582,7 @@ describe("runWithPublishedHostStartAdoption (via registerService's install)", ()
     const harness = makeController("running");
     mocks.createServiceControllerMock.mockReturnValue(harness.controller);
     const handle = createServiceInstallLifecycle({
+      stagedUpdate: false,
       command: "host install",
       environment: "production",
       bootstrap,
@@ -1565,6 +1628,7 @@ describe("runWithPublishedHostStartAdoption (via registerService's install)", ()
     });
     mocks.createServiceControllerMock.mockReturnValue(harness.controller);
     const handle = createServiceInstallLifecycle({
+      stagedUpdate: false,
       command: "host install",
       environment: "production",
       bootstrap,
@@ -1618,6 +1682,7 @@ describe("swap-lock recovery wiring", () => {
       const harness = makeController("stopped");
       mocks.createServiceControllerMock.mockReturnValue(harness.controller);
       const serviceHandle = createServiceInstallLifecycle({
+        stagedUpdate: false,
         command: "host install",
         environment: "production",
         bootstrap: null,
@@ -1677,6 +1742,7 @@ describe("swap-lock recovery wiring", () => {
       const harness = makeController("stopped");
       mocks.createServiceControllerMock.mockReturnValue(harness.controller);
       const serviceHandle = createServiceInstallLifecycle({
+        stagedUpdate: false,
         command: "host install",
         environment: "production",
         bootstrap: null,
@@ -1721,6 +1787,7 @@ describe("service install lifecycle onWillStopHost", () => {
       order.push("stop");
     });
     const handle = createServiceInstallLifecycle({
+      stagedUpdate: false,
       command: "host install",
       environment: "production",
       bootstrap: null,
@@ -1742,6 +1809,7 @@ describe("service install lifecycle onWillStopHost", () => {
     mocks.createServiceControllerMock.mockReturnValue(harness.controller);
     const onWillStopHost = vi.fn();
     const handle = createServiceInstallLifecycle({
+      stagedUpdate: false,
       command: "host install",
       environment: "production",
       bootstrap: null,
@@ -1767,6 +1835,7 @@ describe("service install lifecycle onWillStopHost", () => {
     mocks.createServiceControllerMock.mockReturnValue(harness.controller);
     const onWillStopHost = vi.fn();
     const handle = createServiceInstallLifecycle({
+      stagedUpdate: false,
       command: "host install",
       environment: "production",
       bootstrap: null,
@@ -1786,6 +1855,7 @@ describe("service install lifecycle onWillStopHost", () => {
     mocks.createServiceControllerMock.mockReturnValue(harness.controller);
     const onWillStopHost = vi.fn();
     const handle = createServiceInstallLifecycle({
+      stagedUpdate: false,
       command: "host install",
       environment: "production",
       bootstrap: null,
@@ -1833,6 +1903,7 @@ describe("restartAfterAbortedSwap (hostWasRunningBefore gating)", () => {
       const harness = makeController("running");
       mocks.createServiceControllerMock.mockReturnValue(harness.controller);
       const handle = createServiceInstallLifecycle({
+        stagedUpdate: false,
         command: "host install",
         environment: "production",
         bootstrap: null,
@@ -1856,6 +1927,7 @@ describe("restartAfterAbortedSwap (hostWasRunningBefore gating)", () => {
       const harness = makeController("running");
       mocks.createServiceControllerMock.mockReturnValue(harness.controller);
       const handle = createServiceInstallLifecycle({
+        stagedUpdate: false,
         command: "host install",
         environment: "production",
         bootstrap: null,
@@ -1901,6 +1973,7 @@ describe("restartAfterAbortedSwap (hostWasRunningBefore gating)", () => {
       harness.relaunchAfterRestart.mockRejectedValue(alreadyReported);
       mocks.createServiceControllerMock.mockReturnValue(harness.controller);
       const handle = createServiceInstallLifecycle({
+        stagedUpdate: false,
         command: "host install",
         environment: "production",
         bootstrap: null,
@@ -1921,6 +1994,7 @@ describe("restartAfterAbortedSwap (hostWasRunningBefore gating)", () => {
       const harness = makeController("stopped");
       mocks.createServiceControllerMock.mockReturnValue(harness.controller);
       const handle = createServiceInstallLifecycle({
+        stagedUpdate: false,
         command: "host install",
         environment: "production",
         bootstrap: null,
@@ -1966,6 +2040,7 @@ describe("restartAfterAbortedSwap (hostWasRunningBefore gating)", () => {
         });
       });
       const handle = createServiceInstallLifecycle({
+        stagedUpdate: false,
         command: "host install",
         environment: "production",
         bootstrap: null,
@@ -2001,6 +2076,7 @@ describe("restartAfterAbortedSwap (hostWasRunningBefore gating)", () => {
         }),
       );
       const handle = createServiceInstallLifecycle({
+        stagedUpdate: false,
         command: "host install",
         environment: "production",
         bootstrap: null,
@@ -2044,6 +2120,7 @@ describe("restartAfterAbortedSwap (hostWasRunningBefore gating)", () => {
           relaunchRegistration,
         });
         const { lifecycle } = createServiceInstallLifecycle({
+          stagedUpdate: false,
           environment: "production",
           command: "host install",
           bootstrap: { enableLinger: false, allowSelfInvocation: false },
@@ -2102,9 +2179,10 @@ describe("restartAfterAbortedSwap (hostWasRunningBefore gating)", () => {
             expect(harness.stop).toHaveBeenCalledWith(
               label,
               force
-                ? { force: false }
+                ? { force: false, stagedUpdate: false }
                 : {
                     force: false,
+                    stagedUpdate: false,
                     shutdownMode: "require-cooperative",
                     expectedShutdownHost: { pid: process.pid, startIdentity },
                   },
@@ -2211,6 +2289,7 @@ describe("InstallPhaseHooks forwarding", () => {
     const gate = makeBarrierGate();
     const calls: string[] = [];
     const handle = createServiceInstallLifecycle({
+      stagedUpdate: false,
       command: "host install",
       environment: "production",
       bootstrap,
@@ -2291,6 +2370,7 @@ describe("restartAfterAbortedSwap (Desktop-managed: the stop route reports what 
   function desktopLifecycle(harness: ControllerHarness) {
     mocks.createServiceControllerMock.mockReturnValue(harness.controller);
     return createServiceInstallLifecycle({
+      stagedUpdate: false,
       command: "host install",
       environment: "production",
       bootstrap: null,
@@ -2312,6 +2392,7 @@ describe("restartAfterAbortedSwap (Desktop-managed: the stop route reports what 
       }
       mocks.createServiceControllerMock.mockReturnValue(harness.controller);
       const handle = createServiceInstallLifecycle({
+        stagedUpdate: false,
         command: "host update",
         environment: "production",
         bootstrap: null,

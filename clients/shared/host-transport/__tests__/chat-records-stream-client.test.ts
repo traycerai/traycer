@@ -609,6 +609,59 @@ describe("ChatRecordsStreamClient", () => {
     });
   });
 
+  describe("the @1.11 chat row - the external conversation", () => {
+    const external = {
+      provider: "slack",
+      conversationId: "conversation-1",
+      title: "Release discussion",
+      url: "https://app.slack.com/archives/C123/p456",
+    } as const;
+    function upsertWithExternal(): Parameters<ServerFrameHandler>[0] {
+      return {
+        kind: "upsert",
+        hasBinaryPayload: false,
+        epicId: "epic-1",
+        chatId: "chat-a",
+        revision: 7,
+        listRevision: listRevision({ revision: 12 }),
+        record: {
+          ...row({ chatId: "chat-a", revision: 7 }),
+          publicId: null,
+          threadOf: "chat-bot",
+          chatKind: "thread",
+          description: "Triages new issues",
+          external,
+        },
+      };
+    }
+
+    it("delivers `external` with the description on a chat upsert at @1.11", () => {
+      const h = harness();
+      h.session.negotiatedSchemaVersion = { major: 1, minor: 11 };
+      h.session.emitFrame(upsertWithExternal());
+
+      expect(h.deltas).toHaveLength(1);
+      const delta = h.deltas[0];
+      if (delta.kind !== "upsert") throw new Error("expected upsert");
+      expect(delta.record.external).toEqual(external);
+      expect(delta.record.description).toBe("Triages new issues");
+      h.client.close();
+    });
+
+    it("strips `external` at @1.10 and keeps the description", () => {
+      const h = harness();
+      h.session.negotiatedSchemaVersion = { major: 1, minor: 10 };
+      h.session.emitFrame(upsertWithExternal());
+
+      expect(h.deltas).toHaveLength(1);
+      const delta = h.deltas[0];
+      if (delta.kind !== "upsert") throw new Error("expected upsert");
+      expect(delta.record).not.toHaveProperty("external");
+      expect(delta.record.description).toBe("Triages new issues");
+      h.client.close();
+    });
+  });
+
   it("reports connection status and closes its session idempotently", () => {
     const h = harness();
     const reason: StreamCloseReason = { kind: "caller" };

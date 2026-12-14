@@ -1,8 +1,16 @@
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout";
 import * as Y from "yjs";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
@@ -33,6 +41,12 @@ import {
   openSandboxUsage,
   useSandboxUsageNavigation,
 } from "@/stores/sandboxes/sandbox-usage-navigation";
+
+vi.mock("@tanstack/react-virtual", async (importOriginal) =>
+  (
+    await import("@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout")
+  ).mockReactVirtual(importOriginal),
+);
 
 /**
  * The task panel's More menu opens the task's Usage dialog on its overview; a
@@ -335,6 +349,7 @@ async function liveSession(controlled: ControlledStreams): Promise<void> {
 const SNAPSHOT_LOADED = { snapshotLoaded: true, snapshotFetchError: null };
 
 beforeEach(() => {
+  taskPanelLayout.reset();
   window.localStorage.clear();
   __getOpenEpicRegistryForTests().disposeAll();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -421,7 +436,7 @@ describe("the task panel's More menu, its groups", () => {
     recordNegotiatedHostMethods("host-test", ["host.usage.summary"]);
   });
 
-  async function openMenu(snapshotLoaded: boolean): Promise<HTMLElement> {
+  async function mountPanel(snapshotLoaded: boolean): Promise<void> {
     const controlled = installControlledFactory();
     renderTask(
       <>
@@ -443,6 +458,10 @@ describe("the task panel's More menu, its groups", () => {
         handle.store.setState({ snapshotLoaded: false });
       });
     }
+  }
+
+  async function openMenu(snapshotLoaded: boolean): Promise<HTMLElement> {
+    await mountPanel(snapshotLoaded);
     await userEvent.setup().click(await screen.findByTestId("task-panel-more"));
     return screen.findByRole("menu");
   }
@@ -450,6 +469,19 @@ describe("the task panel's More menu, its groups", () => {
   function separators(menu: HTMLElement): HTMLElement[] {
     return Array.from(menu.querySelectorAll<HTMLElement>('[role="separator"]'));
   }
+
+  it("returns focus to More, pressed without focus, when its menu closes on Escape", async () => {
+    await mountPanel(true);
+    const filter = await screen.findByTestId("task-panel-bots-filter");
+    act(() => filter.focus());
+    expect(document.activeElement).toBe(filter);
+    const more = screen.getByTestId("task-panel-more");
+    fireEvent.pointerDown(more, { button: 0 });
+    await screen.findByRole("menu");
+    await userEvent.setup().keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(more));
+  });
 
   it("draws one separator, last, before the music while the snapshot is not loaded", async () => {
     const menu = await openMenu(false);

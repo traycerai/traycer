@@ -13,6 +13,15 @@ export interface ConfirmDestructiveDialogProps {
   children?: ReactNode;
   /** Let navigation closes retain destination focus instead of restoring the opener. */
   onCloseAutoFocus?: (event: Event) => void;
+  onFocusReturnComplete?: () => void;
+  /**
+   * The control whose activation opened the dialog, from a caller that
+   * handled the activation. Without one, the opener is the element focused as
+   * the dialog opens, which is not the control where a press does not focus
+   * it (a tap or click on a button in WebKit).
+   */
+  returnFocusTo?: HTMLElement | null;
+  onPresent?: () => void;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   title: string;
@@ -93,11 +102,12 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
    * to the top of the page after dismissing a dialog they had opened
    * deliberately, and a screen-reader user was told nothing.
    *
-   * Captured in `onOpenAutoFocus` rather than in an effect because that is the
-   * one moment the opener is still the active element: Radix's FocusScope
-   * dispatches it after reading `document.activeElement` and before moving
-   * focus into the dialog, and a parent effect would run only after the child
-   * scope had already taken it.
+   * A caller that handled the activation names the control (`returnFocusTo`).
+   * Otherwise it is captured in `onOpenAutoFocus` rather than in an effect
+   * because that is the one moment the opener is still the active element:
+   * Radix's FocusScope dispatches it after reading `document.activeElement`
+   * and before moving focus into the dialog, and a parent effect would run
+   * only after the child scope had already taken it.
    */
   const openerRef = useRef<HTMLElement | null>(null);
 
@@ -108,8 +118,9 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
         showCloseButton={false}
         className="flex w-[min(92vw,28rem)] flex-col sm:max-w-md"
         data-testid="confirm-destructive-dialog"
+        returnFocusTo={props.returnFocusTo}
         onOpenAutoFocus={() => {
-          const active = document.activeElement;
+          const active = props.returnFocusTo ?? document.activeElement;
           // `document.body` is what "nothing was focused" looks like, not an
           // opener. Capturing it would make the close handler preventDefault
           // and focus an unfocusable element - the same place Radix ends up,
@@ -118,7 +129,9 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
             active instanceof HTMLElement && active !== document.body
               ? active
               : null;
+          props.onPresent?.();
         }}
+        onFocusReturnComplete={props.onFocusReturnComplete}
         onCloseAutoFocus={(event) => {
           const opener = openerRef.current;
           openerRef.current = null;

@@ -6,6 +6,8 @@
  * activity the host reports are replaced, so each write is a spy.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useState, type ReactNode } from "react";
+import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout";
 import {
   act,
   cleanup,
@@ -15,8 +17,12 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import {
+  QueryClient,
+  QueryClientProvider,
+  useMutation,
+} from "@tanstack/react-query";
 import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
@@ -32,6 +38,9 @@ import {
   setRunningChats,
 } from "@/components/epic-canvas/sidebar/__tests__/chat-tree-host-mocks";
 import { SET_CLOUD_CHAT_VISIBILITY_METHOD } from "@/hooks/epic/use-chat-sharing-support";
+import type { ArchiveChatMutationInput } from "@/hooks/epic/use-epic-chat-mutations";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import { epicMutationKeys } from "@/lib/query-keys";
 import { displayTitle } from "@/lib/display-title";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -49,10 +58,56 @@ import {
 } from "@/stores/epics/left-panel-store";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
+import { PrimaryFocusCoordinatorProvider } from "@/lib/focus/primary-focus-coordinator-provider";
+import {
+  hasPrimaryFocusIntent,
+  registerPrimaryFocusEndpoint,
+  requestPrimaryFocus,
+  resetPrimaryFocusCoordinatorForTests,
+} from "@/lib/focus/primary-focus-coordinator";
 import { TaskPanelBotsTab } from "../task-panel-bots-tab";
 import { TaskPanelThreadsTab } from "../task-panel-threads-tab";
 import { TaskPanelDrawerContext } from "../task-panel-drawer-context";
+import { TaskPanelScrollerContext } from "../task-rail-context";
 import { useOpenTaskBots } from "../use-task-bots";
+
+const confirmationFocus = vi.hoisted(() => ({
+  completed: null as (() => void) | null,
+  presented: 0,
+}));
+vi.mock(
+  "@/components/ui/confirm-destructive-dialog",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/components/ui/confirm-destructive-dialog")
+      >();
+    return {
+      ...actual,
+      ConfirmDestructiveDialog: (
+        props: import("@/components/ui/confirm-destructive-dialog").ConfirmDestructiveDialogProps,
+      ) => (
+        <actual.ConfirmDestructiveDialog
+          {...props}
+          onPresent={() => {
+            confirmationFocus.presented += 1;
+            props.onPresent?.();
+          }}
+          onFocusReturnComplete={() => {
+            props.onFocusReturnComplete?.();
+            confirmationFocus.completed?.();
+          }}
+        />
+      ),
+    };
+  },
+);
+
+vi.mock("@tanstack/react-virtual", async (importOriginal) =>
+  (
+    await import("@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout")
+  ).mockReactVirtual(importOriginal),
+);
 
 vi.mock("@/hooks/epics/use-collaborator-display-name", () => ({
   useCollaboratorDisplayName: () => "Dana",
@@ -105,7 +160,7 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
 }));
 
 const sends = vi.hoisted(() => ({
-  archive: vi.fn(),
+  archive: vi.fn<(input: ArchiveChatMutationInput) => Promise<void>>(),
   archiveMany: vi.fn(),
   rename: vi.fn(),
   deleteChat: vi.fn(),
@@ -115,7 +170,13 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/epic/use-epic-chat-mutations")
   >()),
-  useEpicArchiveChat: () => ({ mutate: sends.archive, isPending: false }),
+  useEpicArchiveChat: () =>
+    useMutation({
+      mutationKey: epicMutationKeys.setChatArchived(),
+      mutationFn: async (input: ArchiveChatMutationInput) => {
+        await sends.archive(input);
+      },
+    }),
   useEpicArchiveChats: () => ({
     mutateAsync: sends.archiveMany,
     isPending: false,
@@ -147,7 +208,11 @@ const BOT = "bot-1";
 const LIVE = "t-live";
 const OLD_BOT = "bot-old";
 
-function thread(id: string, title: string, overrides = {}) {
+function thread(
+  id: string,
+  title: string,
+  overrides: Partial<ChatProjection>,
+): ChatProjection {
   return chatProjection(id, {
     title,
     chatKind: "thread",
@@ -160,7 +225,11 @@ function thread(id: string, title: string, overrides = {}) {
   });
 }
 
-function bot(id: string, title: string, overrides = {}) {
+function bot(
+  id: string,
+  title: string,
+  overrides: Partial<ChatProjection>,
+): ChatProjection {
   return chatProjection(id, {
     title,
     chatKind: "bot",
@@ -193,10 +262,10 @@ function published(
   };
 }
 
-function warmTask(extra: ReturnType<typeof chatProjection>[] = []): void {
+function warmTask(extra: ChatProjection[]): void {
   warmEpic(EPIC_ID, [
-    bot(BOT, "Release helper"),
-    thread(LIVE, "Live thread"),
+    bot(BOT, "Release helper", {}),
+    thread(LIVE, "Live thread", {}),
     thread("t-old", "Old thread", { archivedAt: 50 }),
     bot(OLD_BOT, "Retired bot", { archivedAt: 40 }),
     thread("t-old-bot", "Retired bot thread", {
@@ -218,7 +287,7 @@ function warmTask(extra: ReturnType<typeof chatProjection>[] = []): void {
 }
 
 /** The task again, with more chats in it than the shared set holds. */
-function warmTaskWith(extra: ReturnType<typeof chatProjection>[]): void {
+function warmTaskWith(extra: ChatProjection[]): void {
   coolAllEpics();
   warmTask(extra);
 }
@@ -305,26 +374,39 @@ function Tabs(props: { readonly tab: "bots" | "threads" }) {
   );
 }
 
-function renderTab(tab: "bots" | "threads", inDrawer = false): void {
+function Scroller(props: { readonly children: ReactNode }): ReactNode {
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
+  return (
+    <div ref={setScroller}>
+      <TaskPanelScrollerContext value={scroller}>
+        {props.children}
+      </TaskPanelScrollerContext>
+    </div>
+  );
+}
+
+function renderTab(tab: "bots" | "threads", inDrawer: boolean): QueryClient {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
   render(
-    <QueryClientProvider
-      client={
-        new QueryClient({ defaultOptions: { queries: { retry: false } } })
-      }
-    >
+    <QueryClientProvider client={client}>
       <TooltipProvider>
         <TooltipsSuppressedProvider value={false}>
           <EpicSessionContext
             value={__getOpenEpicRegistryForTests().peek(EPIC_ID)}
           >
             <TaskPanelDrawerContext value={inDrawer ? () => undefined : null}>
-              <Tabs tab={tab} />
+              <Scroller>
+                <Tabs tab={tab} />
+              </Scroller>
             </TaskPanelDrawerContext>
           </EpicSessionContext>
         </TooltipsSuppressedProvider>
       </TooltipProvider>
     </QueryClientProvider>,
   );
+  return client;
 }
 
 function showArchived(on: boolean): void {
@@ -346,6 +428,7 @@ const MANAGE_METHODS = {
 };
 
 beforeEach(() => {
+  taskPanelLayout.reset();
   for (const spy of Object.values(sends)) spy.mockReset();
   sends.rename.mockResolvedValue({});
   sends.archiveMany.mockResolvedValue([{ status: "fulfilled" }]);
@@ -365,11 +448,12 @@ beforeEach(() => {
   useThreadReadStore.setState({ byViewer: {}, byChatId: {} });
   useTaskPanelStore.setState({ threadFilterByTabId: {} });
   useLeftPanelStore.setState({ chatArchiveVisibilityByEpicId: {} });
-  warmTask();
+  warmTask([]);
 });
 
 afterEach(() => {
   cleanup();
+  resetPrimaryFocusCoordinatorForTests();
   coolAllEpics();
   resetNegotiatedManifests();
   setCloudChats([]);
@@ -423,7 +507,7 @@ describe.each<MenuKind>(["more", "context"])(
   "an own thread in the Bots tab, from its %s menu",
   (kind) => {
     it("lists Rename, Archive, Share with task and Delete, in that order, and no New child agent or Copy ID", async () => {
-      renderTab("bots");
+      renderTab("bots", false);
       await OPENERS[kind](LIVE);
 
       expect(entryLabels()).toEqual(THREAD_MENU);
@@ -431,7 +515,7 @@ describe.each<MenuKind>(["more", "context"])(
 
     it("lists Make private for a task-visible thread", async () => {
       setCloudChats([published(LIVE, "task")]);
-      renderTab("bots");
+      renderTab("bots", false);
       await OPENERS[kind](LIVE);
 
       expect(entryLabels()).toEqual([
@@ -443,7 +527,7 @@ describe.each<MenuKind>(["more", "context"])(
     });
 
     it("archives that thread on its own host, and not its bot", async () => {
-      renderTab("bots");
+      renderTab("bots", false);
       await OPENERS[kind](LIVE);
       await userEvent
         .setup()
@@ -467,7 +551,7 @@ describe.each<MenuKind>(["more", "context"])(
 
     it("soft-disables Archive with its reason while the thread works, and sends nothing", async () => {
       setRunningChats([LIVE]);
-      renderTab("bots");
+      renderTab("bots", false);
       await OPENERS[kind](LIVE);
 
       const archive = await screen.findByTestId(
@@ -485,7 +569,7 @@ describe.each<MenuKind>(["more", "context"])(
     });
 
     it("sets the thread's cloud row to task-visible from Share with task", async () => {
-      renderTab("bots");
+      renderTab("bots", false);
       await OPENERS[kind](LIVE);
       await userEvent
         .setup()
@@ -507,7 +591,7 @@ describe.each<MenuKind>(["more", "context"])(
 
     it("sets it back to private from Make private", async () => {
       setCloudChats([published(LIVE, "task")]);
-      renderTab("bots");
+      renderTab("bots", false);
       await OPENERS[kind](LIVE);
       await userEvent
         .setup()
@@ -529,7 +613,7 @@ describe.each<MenuKind>(["more", "context"])(
 
     it("disables Share with task, with the unpublished reason, when the thread has no cloud row", async () => {
       setCloudChats([]);
-      renderTab("bots");
+      renderTab("bots", false);
       await OPENERS[kind](LIVE);
 
       const share = await screen.findByTestId(
@@ -546,7 +630,7 @@ describe.each<MenuKind>(["more", "context"])(
 
     it("shows every entry disabled to a person who cannot edit", async () => {
       setRole(null);
-      renderTab("bots");
+      renderTab("bots", false);
       await OPENERS[kind](LIVE);
 
       const items = await screen.findAllByRole("menuitem");
@@ -555,7 +639,7 @@ describe.each<MenuKind>(["more", "context"])(
     });
 
     it("opens the delete confirmation, and deleting deletes that thread only", async () => {
-      renderTab("bots");
+      renderTab("bots", false);
       await OPENERS[kind](LIVE);
       const user = userEvent.setup();
       await user.click(
@@ -578,7 +662,7 @@ describe.each<MenuKind>(["more", "context"])(
     });
 
     it("renames: an input replaces the row, Enter sends the new title", async () => {
-      renderTab("bots");
+      renderTab("bots", false);
       await OPENERS[kind](LIVE);
       const user = userEvent.setup();
       await user.click(
@@ -603,7 +687,7 @@ describe.each<MenuKind>(["more", "context"])(
     });
 
     it("cancels a rename on Escape, sending nothing", async () => {
-      renderTab("bots");
+      renderTab("bots", false);
       await OPENERS[kind](LIVE);
       const user = userEvent.setup();
       await user.click(
@@ -640,7 +724,7 @@ describe("a thread in the Threads tab", () => {
   it.each<MenuKind>(["more", "context"])(
     "offers the same menu from its %s menu",
     async (kind) => {
-      renderTab("threads");
+      renderTab("threads", false);
       await OPENERS[kind](LIVE);
 
       expect(entryLabels()).toEqual(THREAD_MENU);
@@ -648,7 +732,7 @@ describe("a thread in the Threads tab", () => {
   );
 
   it("archives that thread on its own host", async () => {
-    renderTab("threads");
+    renderTab("threads", false);
     await openMore(LIVE);
     await userEvent
       .setup()
@@ -663,14 +747,73 @@ describe("a thread in the Threads tab", () => {
   });
 });
 
+describe('focus after closing what a thread\'s "…" opened', () => {
+  /** The press WebKit gives a button: its pointerdown, with no focus moved to it. */
+  function pressMoreUnfocused(): void {
+    const search = screen.getByTestId("task-panel-bots-search-input");
+    act(() => search.focus());
+    const more = screen.getByTestId(`epic-sidebar-more-${LIVE}`);
+    expect(document.activeElement).toBe(search);
+    fireEvent.pointerDown(more, { button: 0 });
+  }
+
+  const CLOSES = [
+    {
+      how: "Cancel",
+      close: async (user: UserEvent) =>
+        user.click(screen.getByRole("button", { name: "Cancel" })),
+    },
+    {
+      how: "Escape",
+      close: async (user: UserEvent) => user.keyboard("{Escape}"),
+    },
+  ] as const;
+
+  it('returns to the "…" when its menu closes on Escape', async () => {
+    renderTab("bots", false);
+    pressMoreUnfocused();
+    await screen.findByRole("menu");
+    await userEvent.setup().keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByTestId(`epic-sidebar-more-${LIVE}`),
+      ),
+    );
+  });
+
+  it.each(CLOSES)(
+    'returns to the "…" when the delete confirmation closes on $how',
+    async ({ close }) => {
+      renderTab("bots", false);
+      pressMoreUnfocused();
+      const user = userEvent.setup();
+      await user.click(
+        await screen.findByTestId(entryId("more", "delete", LIVE)),
+      );
+      const dialog = await screen.findByRole("dialog");
+      await close(user);
+      await waitFor(() => expect(dialog.isConnected).toBe(false));
+      await waitFor(() =>
+        expect(document.activeElement).toBe(
+          screen.getByTestId(`epic-sidebar-more-${LIVE}`),
+        ),
+      );
+    },
+  );
+});
+
 describe("Show archived in the Bots tab", () => {
   it("lists an archived thread of a live bot under it, beside the N archived threads line", () => {
     showArchived(true);
-    renderTab("bots");
+    renderTab("bots", false);
 
     const rows = screen.getAllByTestId("task-panel-archived-thread-row");
     const old = rows.find((row) => row.dataset.chatId === "t-old");
     expect(old?.textContent).toContain("Old thread");
+    expect(old?.closest("[data-row-key]")?.getAttribute("data-row-key")).toBe(
+      "archived-thread:t-old",
+    );
     expect(
       screen.getByTestId("task-panel-archived-threads-row").textContent,
     ).toContain("1 archived thread");
@@ -685,7 +828,7 @@ describe("Show archived in the Bots tab", () => {
   it("offers Unarchive and Delete on it, and Unarchive restores that thread", async () => {
     setCloudChats([published("t-old", "private")]);
     showArchived(true);
-    renderTab("bots");
+    renderTab("bots", false);
     await openMore("t-old");
 
     expect(entryLabels()).toEqual([
@@ -707,16 +850,261 @@ describe("Show archived in the Bots tab", () => {
 
   it("lists an archived bot's archived threads under its row", () => {
     showArchived(true);
-    renderTab("bots");
+    renderTab("bots", false);
 
     const botRow = screen.getByTestId("task-panel-archived-bot-row");
     expect(botRow.dataset.chatId).toBe(OLD_BOT);
     const rows = screen.getAllByTestId("task-panel-archived-thread-row");
     expect(rows.map((row) => row.dataset.chatId)).toContain("t-old-bot");
+    expect(
+      rows
+        .find((row) => row.dataset.chatId === "t-old-bot")
+        ?.closest("[data-row-key]")
+        ?.getAttribute("data-row-key"),
+    ).toBe("archived-thread:t-old-bot");
+  });
+
+  function mountManyArchivedThreads(): QueryClient {
+    const count = 2_000;
+    warmTaskWith(
+      Array.from({ length: count }, (_, index) =>
+        thread(
+          `bulk-${String(index).padStart(4, "0")}`,
+          index === 0 ? "" : `Archived ${String(index)}`,
+          { threadOf: OLD_BOT, archivedAt: 10_000 - index },
+        ),
+      ),
+    );
+    showArchived(true);
+    taskPanelLayout.setViewport(240);
+    return renderTab("bots", false);
+  }
+
+  it("windows thousands of archived threads and holds their menu, rename and confirmation while scrolling", async () => {
+    const target = "bulk-0001";
+    mountManyArchivedThreads();
+    const rows = screen.getAllByTestId("task-panel-archived-thread-row");
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.length).toBeLessThan(80);
+    expect(rows.some((row) => row.dataset.chatId === "bulk-0000")).toBe(true);
+    const host = screen.getByTestId(`task-panel-thread-menu-host-${target}`);
+    const user = userEvent.setup();
+    await openMore(target);
+    expect(screen.getByRole("menu")).not.toBeNull();
+    taskPanelLayout.scrollTo(50_000);
+    expect(host.isConnected).toBe(true);
+    expect(screen.getByRole("menu")).not.toBeNull();
+    await user.click(
+      await screen.findByTestId(entryId("more", "rename", target)),
+    );
+    const input = await screen.findByTestId(
+      `task-panel-thread-rename-input-${target}`,
+    );
+    taskPanelLayout.scrollTo(55_000);
+    expect(host.isConnected).toBe(true);
+    expect(input.isConnected).toBe(true);
+    await user.keyboard("{Escape}");
+
+    taskPanelLayout.scrollTo(0);
+    const opener = screen.getByTestId(`epic-sidebar-more-${target}`);
+    act(() => opener.focus());
+    expect(document.activeElement).toBe(opener);
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("menu")).not.toBeNull();
+    const deleteHost = screen.getByTestId(
+      `task-panel-thread-menu-host-${target}`,
+    );
+    taskPanelLayout.scrollTo(50_000);
+    await user.click(
+      await screen.findByTestId(entryId("more", "delete", target)),
+    );
+    const dialog = await screen.findByRole("dialog");
+    taskPanelLayout.scrollTo(55_000);
+    expect(deleteHost.isConnected).toBe(true);
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    expect(
+      screen.queryAllByTestId("task-panel-archived-thread-row").length,
+    ).toBeLessThan(80);
+    const trigger = screen.getByTestId(`epic-sidebar-more-${target}`);
+    expect(document.activeElement).not.toBe(trigger);
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+
+  it("leaves a pending primary focus intent in charge after closing an off-window confirmation", async () => {
+    const target = "bulk-0001";
+    mountManyArchivedThreads();
+    render(
+      <PrimaryFocusCoordinatorProvider>{null}</PrimaryFocusCoordinatorProvider>,
+    );
+    const user = userEvent.setup();
+    const trigger = screen.getByTestId(`epic-sidebar-more-${target}`);
+    act(() => trigger.focus());
+    await user.keyboard("{Enter}");
+    const host = screen.getByTestId(`task-panel-thread-menu-host-${target}`);
+    taskPanelLayout.scrollTo(50_000);
+    await user.click(
+      await screen.findByTestId(entryId("more", "delete", target)),
+    );
+    const dialog = await screen.findByRole("dialog");
+    const focusTarget = {
+      kind: "composer" as const,
+      surfaceId: "future-composer",
+    };
+    requestPrimaryFocus(focusTarget);
+    expect(hasPrimaryFocusIntent(() => true)).toBe(true);
+    const completed = new Promise<void>((resolve) => {
+      confirmationFocus.completed = resolve;
+    });
+    try {
+      if (document.activeElement instanceof HTMLElement)
+        document.activeElement.blur();
+      expect(document.activeElement).toBe(document.body);
+      fireEvent.keyDown(dialog, { key: "Escape" });
+      await completed;
+      expect(hasPrimaryFocusIntent(() => true)).toBe(true);
+      expect(document.activeElement).not.toBe(trigger);
+      expect(host.isConnected).toBe(false);
+      const endpoint = document.createElement("textarea");
+      document.body.append(endpoint);
+      const unregister = registerPrimaryFocusEndpoint(focusTarget, {
+        focus: (isCurrent) => {
+          if (isCurrent()) endpoint.focus();
+        },
+        containsActiveElement: (active) => active === endpoint,
+        isEligible: () => endpoint.isConnected,
+      });
+      try {
+        expect(document.activeElement).toBe(endpoint);
+      } finally {
+        unregister();
+        endpoint.remove();
+      }
+    } finally {
+      confirmationFocus.completed = null;
+    }
+  });
+
+  it("does not pin a row when Delete and demotion are batched before presentation", async () => {
+    const target = "bulk-0001";
+    mountManyArchivedThreads();
+    await openMore(target);
+    const host = screen.getByTestId(`task-panel-thread-menu-host-${target}`);
+    const shell = host.closest<HTMLElement>("[data-index]");
+    if (shell === null)
+      throw new Error("the archived thread has no virtual shell");
+    expect(Number(shell.dataset.index)).toBeGreaterThan(0);
+    taskPanelLayout.scrollTo(50_000);
+    expect(host.isConnected).toBe(true);
+    const entry = await screen.findByTestId(entryId("more", "delete", target));
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error("task is not warm");
+    confirmationFocus.presented = 0;
+    let selected = false;
+    entry.addEventListener(
+      "menu.itemSelect",
+      () => {
+        selected = true;
+        handle.store.setState({ permissionRole: null });
+      },
+      { once: true },
+    );
+    act(() => {
+      entry.dispatchEvent(
+        new MouseEvent("click", { bubbles: true, cancelable: true }),
+      );
+    });
+    expect(selected).toBe(true);
+    expect(confirmationFocus.presented).toBe(0);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(sends.deleteChat).not.toHaveBeenCalled();
+    act(() => screen.getByTestId("task-panel-bots-search-input").focus());
+    taskPanelLayout.scrollTo(55_000);
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(host.isConnected).toBe(false);
+  });
+
+  it("holds an off-window archived thread while its individual Unarchive is pending", async () => {
+    const target = "bulk-0001";
+    mountManyArchivedThreads();
+    const user = userEvent.setup();
+    await openMore(target);
+    const host = screen.getByTestId(`task-panel-thread-menu-host-${target}`);
+    const shell = host.closest<HTMLElement>("[data-index]");
+    if (shell === null)
+      throw new Error("the archived thread has no virtual shell");
+    expect(Number(shell.dataset.index)).toBeGreaterThan(0);
+    expect(Number(shell.dataset.index)).toBeLessThan(30);
+    taskPanelLayout.scrollTo(50_000);
+    expect(host.isConnected).toBe(true);
+    expect(screen.getByRole("menu")).not.toBeNull();
+    expect(
+      screen
+        .getAllByTestId("task-panel-archived-thread-row")
+        .some((candidate) => {
+          const id = candidate.dataset.chatId ?? "";
+          const index = Number(id.replace("bulk-", ""));
+          return id.startsWith("bulk-") && index > 1_000 && index < 1_900;
+        }),
+    ).toBe(true);
+
+    let complete: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      complete = resolve;
+    });
+    let reportStarted: () => void = () => undefined;
+    const started = new Promise<void>((resolve) => {
+      reportStarted = resolve;
+    });
+    sends.archive.mockImplementation((input: ArchiveChatMutationInput) => {
+      expect(input).toEqual({
+        epicId: EPIC_ID,
+        chatId: target,
+        hostId: HOST,
+        archived: false,
+      });
+      reportStarted();
+      return held;
+    });
+    const observer: { current: MutationObserver | null } = { current: null };
+    try {
+      await user.click(
+        await screen.findByTestId(`epic-sidebar-archive-item-${target}`),
+      );
+      expect(screen.queryByRole("menu")).toBeNull();
+      const search = screen.getByTestId("task-panel-bots-search-input");
+      act(() => search.focus());
+      expect(document.activeElement).toBe(search);
+      expect(host.isConnected).toBe(true);
+      await act(() => started);
+      expect(screen.getByTestId(`task-panel-thread-menu-host-${target}`)).toBe(
+        host,
+      );
+      const detached = new Promise<void>((resolve) => {
+        observer.current = new MutationObserver(() => {
+          if (host.isConnected) return;
+          observer.current?.disconnect();
+          resolve();
+        });
+        observer.current.observe(document.body, {
+          childList: true,
+          subtree: true,
+        });
+      });
+      await act(async () => {
+        complete();
+        await held;
+      });
+      await detached;
+      expect(host.isConnected).toBe(false);
+    } finally {
+      complete();
+      observer.current?.disconnect();
+    }
   });
 
   it("lists no archived thread row while Show archived is off", () => {
-    renderTab("bots");
+    renderTab("bots", false);
 
     expect(screen.queryAllByTestId("task-panel-archived-thread-row")).toEqual(
       [],
@@ -727,7 +1115,7 @@ describe("Show archived in the Bots tab", () => {
 
 describe("a thread row with no menu", () => {
   it("is a set-aside thread", () => {
-    renderTab("bots");
+    renderTab("bots", false);
     setAside([LIVE]);
 
     const row = screen.getAllByTestId("task-panel-thread-row")[0];
@@ -747,7 +1135,7 @@ describe("an archived set-aside thread", () => {
     ({ chatId }) => {
       useDesktopDialogStore.setState({ reportIssueAvailable: true });
       showArchived(true);
-      renderTab("bots");
+      renderTab("bots", false);
       setAside([chatId]);
 
       const row = screen
@@ -770,7 +1158,7 @@ describe("an archived set-aside thread", () => {
 
 describe("a live thread that turns set-aside while its menu is open", () => {
   it("closes the menu and sends nothing", async () => {
-    renderTab("bots");
+    renderTab("bots", false);
     await openMore(LIVE);
     expect(entryLabels()).toEqual(THREAD_MENU);
 
@@ -783,7 +1171,7 @@ describe("a live thread that turns set-aside while its menu is open", () => {
   });
 
   it("closes the delete confirmation and sends no delete", async () => {
-    renderTab("bots");
+    renderTab("bots", false);
     await openMore(LIVE);
     await userEvent
       .setup()
@@ -822,9 +1210,14 @@ describe("Show archived lists every archived thread, titled or not", () => {
       setCloudChats([published("t-blank", "private")]);
       warmTaskWith([thread("t-blank", "", { archivedAt: 60, ...extra })]);
       showArchived(true);
-      renderTab("bots");
+      renderTab("bots", false);
 
       expect(archivedRow("t-blank").textContent).toContain(FALLBACK);
+      expect(
+        archivedRow("t-blank")
+          .closest("[data-row-key]")
+          ?.getAttribute("data-row-key"),
+      ).toBe("archived-thread:t-blank");
       const line = screen.getByTestId("task-panel-archived-threads-row");
       expect(line.textContent).toContain("2 archived threads");
       await openMore("t-blank");
@@ -856,7 +1249,7 @@ describe("Show archived lists every archived thread, titled or not", () => {
     setCloudChats([published("t-anchored", "private")]);
     warmTaskWith([thread("t-anchored", "", { anchorMessageId: "message-2" })]);
     showArchived(true);
-    renderTab("bots");
+    renderTab("bots", false);
     await openMore("t-anchored");
     await userEvent
       .setup()
@@ -892,7 +1285,7 @@ describe("Show archived lists every archived thread, titled or not", () => {
       }),
     ]);
     showArchived(true);
-    renderTab("bots");
+    renderTab("bots", false);
 
     const botRow = screen
       .getAllByTestId("task-panel-archived-bot-row")
@@ -930,7 +1323,7 @@ describe("Show archived lists every archived thread, titled or not", () => {
       }),
     ]);
     showArchived(true);
-    renderTab("bots");
+    renderTab("bots", false);
 
     expect(
       screen
@@ -949,7 +1342,7 @@ describe.each<{ tab: "bots" | "threads" }>([
   { tab: "threads" },
 ])("an open delete confirmation in the $tab tab", ({ tab }) => {
   async function openConfirmation(): Promise<void> {
-    renderTab(tab);
+    renderTab(tab, false);
     await openMore(LIVE);
     await userEvent
       .setup()

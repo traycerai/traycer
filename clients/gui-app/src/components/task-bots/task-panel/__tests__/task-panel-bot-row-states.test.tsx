@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -36,7 +36,9 @@ import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import { useWorkerListOpen } from "@/stores/task-bots/working-agents-open-store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout";
 import { TaskPanelBotsTab } from "../task-panel-bots-tab";
+import { TaskPanelScrollerContext } from "../task-rail-context";
 import type { TaskBotActivity, TaskBotState } from "../task-bots-model";
 import { useOpenTaskBots } from "../use-task-bots";
 import {
@@ -58,6 +60,12 @@ const OWNER_ID = "row-states-owner";
 const BOT_ID = "row-states-bot";
 const SEEN_AT = 1_000;
 const UPDATED_AT = 2_000;
+
+vi.mock("@tanstack/react-virtual", async (importOriginal) =>
+  (
+    await import("@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout")
+  ).mockReactVirtual(importOriginal),
+);
 
 let queryClient: QueryClient;
 let client: HostClient<HostRpcRegistry>;
@@ -103,14 +111,19 @@ function warmTask(): void {
 
 function Panel(): ReactNode {
   const bots = useOpenTaskBots(EPIC_ID);
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
   return (
-    <TaskPanelBotsTab
-      epicId={EPIC_ID}
-      tabId={tabId}
-      sessionHostId={HOST_ID}
-      bots={bots.map((bot) => ({ ...bot, state: current }))}
-      frontBotId={null}
-    />
+    <div ref={setScroller}>
+      <TaskPanelScrollerContext value={scroller}>
+        <TaskPanelBotsTab
+          epicId={EPIC_ID}
+          tabId={tabId}
+          sessionHostId={HOST_ID}
+          bots={bots.map((bot) => ({ ...bot, state: current }))}
+          frontBotId={null}
+        />
+      </TaskPanelScrollerContext>
+    </div>
   );
 }
 
@@ -184,6 +197,7 @@ function botsPaneChatIds(): string[] {
 }
 
 beforeEach(() => {
+  taskPanelLayout.reset();
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -504,7 +518,7 @@ describe("a bot's row as something to press", () => {
 
     expect(botsPaneChatIds()).toEqual([BOT_ID]);
     expect(
-      renderHook(() => useWorkerListOpen(BOT_ID)).result.current,
+      renderHook(() => useWorkerListOpen(EPIC_ID, BOT_ID)).result.current,
     ).toBeNull();
   });
 });

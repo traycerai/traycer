@@ -217,8 +217,8 @@ function personReplyAnchor(
       visit(message.id, segment);
     }
   }
+  if (sends.length === 0) return null;
   const first = sends[0];
-  if (first === undefined) return null;
   const found =
     target.snippet.length === 0
       ? -1
@@ -501,15 +501,11 @@ export function hostLocatorForJumpTarget(input: {
   const { messages, pendingInterviewBlockId, target, transcriptWindow } = input;
   if (transcriptWindow === null) return null;
   if (target.kind === "block") {
-    if (
-      pendingInterviewBlockId === target.blockId ||
-      isStreamingInterviewBlock(messages, target.blockId)
-    ) {
-      return null;
-    }
-    return messageIdForBlock(messages, target.blockId) === null
-      ? { kind: "block", blockId: target.blockId }
-      : null;
+    return hostLocatorForBlockTarget(
+      messages,
+      pendingInterviewBlockId,
+      target.blockId,
+    );
   }
   if (target.kind === "sent-message") {
     return sentMessageAnchorId(messages, target) === null
@@ -542,19 +538,47 @@ export function hostLocatorForJumpTarget(input: {
     });
   }
   if (target.kind === "message") {
-    // BOTH client reads have to miss before the host is worth asking, and they
-    // miss for different reasons. The skeleton read covers a cold USER row,
-    // whose row id IS its message id - the common case, and one no round trip
-    // should be spent on. The rendered read covers a HYDRATED assistant row,
-    // which carries the durable id as `persistentMessageId`. What is left over
-    // is exactly the case the host exists for here: an assistant record whose
-    // turn-keyed rows are cold.
-    const placeable =
-      skeletonOrdinalOf(transcriptWindow, target.messageId) !== null ||
-      messageIdForTranscriptTarget(messages, target.messageId) !== null;
-    return placeable ? null : { kind: "message", messageId: target.messageId };
+    return hostLocatorForMessageTarget(
+      transcriptWindow,
+      messages,
+      target.messageId,
+    );
   }
   return null;
+}
+
+function hostLocatorForBlockTarget(
+  messages: ReadonlyArray<ChatMessageModel>,
+  pendingInterviewBlockId: string | null,
+  blockId: string,
+): TranscriptRowLocator | null {
+  if (
+    pendingInterviewBlockId === blockId ||
+    isStreamingInterviewBlock(messages, blockId)
+  ) {
+    return null;
+  }
+  return messageIdForBlock(messages, blockId) === null
+    ? { kind: "block", blockId }
+    : null;
+}
+
+function hostLocatorForMessageTarget(
+  transcriptWindow: TranscriptWindow,
+  messages: ReadonlyArray<ChatMessageModel>,
+  messageId: string,
+): TranscriptRowLocator | null {
+  // BOTH client reads have to miss before the host is worth asking, and they
+  // miss for different reasons. The skeleton read covers a cold USER row,
+  // whose row id IS its message id - the common case, and one no round trip
+  // should be spent on. The rendered read covers a HYDRATED assistant row,
+  // which carries the durable id as `persistentMessageId`. What is left over
+  // is exactly the case the host exists for here: an assistant record whose
+  // turn-keyed rows are cold.
+  const placeable =
+    skeletonOrdinalOf(transcriptWindow, messageId) !== null ||
+    messageIdForTranscriptTarget(messages, messageId) !== null;
+  return placeable ? null : { kind: "message", messageId };
 }
 
 /**

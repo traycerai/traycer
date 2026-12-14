@@ -287,12 +287,32 @@ export function exemptKindOf(
   return entryNaming(result.exemptChatIds, chatId, ownerUserId)?.kind ?? null;
 }
 
+const membershipByList = new WeakMap<
+  readonly EpicChatMigrationChat[],
+  ReadonlyMap<string, ReadonlySet<string>>
+>();
+
 function names(
   chats: readonly EpicChatMigrationChat[],
   chatId: string,
   ownerUserId: string | null,
 ): boolean {
-  return entryNaming(chats, chatId, ownerUserId) !== undefined;
+  let members = membershipByList.get(chats);
+  if (members === undefined) {
+    const next = new Map<string, Set<string>>();
+    for (const chat of chats) {
+      const owners = next.get(chat.chatId);
+      if (owners === undefined)
+        next.set(chat.chatId, new Set([chat.ownerUserId]));
+      else owners.add(chat.ownerUserId);
+    }
+    members = next;
+    membershipByList.set(chats, members);
+  }
+  const owners = members.get(chatId);
+  return (
+    owners !== undefined && (ownerUserId === null || owners.has(ownerUserId))
+  );
 }
 
 /**

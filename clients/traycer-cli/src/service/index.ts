@@ -278,6 +278,8 @@ export interface UpdateShutdownOptions {
 }
 
 export interface StopServiceOptions extends UpdateShutdownOptions {
+  /** Whether the stop precedes a swap from the staged host. */
+  readonly stagedUpdate: boolean;
   /** The forced update can start the agent without recycling a confirmed successor. */
   readonly restartForUpdate?: true;
   readonly force: boolean;

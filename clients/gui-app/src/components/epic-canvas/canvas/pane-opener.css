@@ -1,0 +1,127 @@
+/*
+ * Scoped layout, container queries, and touch-target sizing for the inline
+ * empty-pane opener (`pane-opener.tsx`).
+ *
+ * Uses two nested inline-size containers:
+ *   1. `opener-pane` (the pane body itself) picks wide (>=600px), mid
+ *      (356..599px), or compact (<=355px) column and cell spacing even when a
+ *      wide window contains a narrow split.
+ *   2. `opener-column` (the padded centered column, max-width 38rem) switches
+ *      the root destination grid from two equal columns to one column whenever
+ *      its inner content width falls below 20⅓rem (305px at 15px root).
+ *
+ * Phone touch sizing (44px field/rows, 16px search text, 2rem x 40px Back
+ * button) is gated on both `[data-mobile-shell-touch-scope]` and
+ * `@media (pointer: coarse)`, matching `mobile-shell-touch-targets.css`.
+ */
+
+[data-testid="pane-opener"] {
+  container-name: opener-pane;
+  container-type: inline-size;
+}
+
+[data-pane-opener-column] {
+  container-name: opener-column;
+  container-type: inline-size;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 38rem;
+  margin-inline: auto;
+  padding: 0.75rem;
+  gap: 0.75rem;
+}
+
+[data-pane-opener-list][data-opener-layout="grid"] [cmdk-list-sizer] {
+  display: flex;
+  flex-direction: column;
+  gap: 0.875rem;
+}
+
+[data-pane-opener-list] [data-opener-grid-group="true"] [cmdk-group-heading] {
+  padding: 0.25rem 0.5rem 0.375rem;
+}
+
+[data-pane-opener-list] [data-opener-grid-group="true"] [cmdk-group-items] {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.375rem;
+}
+
+[data-pane-opener-list] [data-opener-grid-cell="true"] {
+  border-radius: var(--radius);
+  padding: 0.5rem 0.5rem;
+  gap: 0.5rem;
+}
+
+[data-pane-opener-list]
+  [data-opener-grid-cell="true"]:not([data-selected="true"]) {
+  background-color: color-mix(in srgb, var(--foreground) 3%, transparent);
+}
+
+[data-pane-opener-list] [data-opener-chevron] {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
+@container opener-pane (min-width: 600px) {
+  [data-pane-opener-column] {
+    padding: 2rem 1.5rem 1.25rem;
+  }
+
+  [data-pane-opener-list] [data-opener-grid-group="true"] [cmdk-group-items] {
+    gap: 0.5rem;
+  }
+
+  [data-pane-opener-list] [data-opener-grid-cell="true"] {
+    padding: 0.625rem 0.75rem;
+  }
+}
+
+@container opener-pane (max-width: 355px) {
+  [data-pane-opener-column] {
+    padding: 0.5rem;
+  }
+
+  [data-pane-opener-list] [data-opener-grid-cell="true"] {
+    padding: 0.5rem 0.25rem;
+    gap: 0.25rem;
+  }
+
+  [data-pane-opener-list] [data-opener-chevron] {
+    width: 0.75rem;
+    height: 0.75rem;
+  }
+}
+
+@container opener-column (width < 20.3333rem) {
+  [data-pane-opener-list] [data-opener-grid-group="true"] [cmdk-group-items] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (pointer: coarse) {
+  [data-mobile-shell-touch-scope]
+    [data-slot="command"][data-variant="opener"]
+    [data-slot="input-group"] {
+    height: 44px;
+  }
+
+  [data-mobile-shell-touch-scope]
+    [data-slot="command"][data-variant="opener"]
+    [data-slot="command-input"] {
+    font-size: 16px;
+  }
+
+  [data-mobile-shell-touch-scope]
+    [data-slot="command"][data-variant="opener"]
+    [data-opener-back-button="true"] {
+    width: 2rem;
+    height: 40px;
+  }
+
+  [data-mobile-shell-touch-scope]
+    [data-slot="command"][data-variant="opener"]
+    [data-slot="command-item"] {
+    min-height: 44px;
+  }
+}

@@ -429,12 +429,7 @@ describe("a preset's miniature of the task's side column", () => {
     const panel = icon?.closest<HTMLElement>(
       `[style*="width: ${String(DEFAULT_SIDEBAR_WIDTH_PX)}px"]`,
     );
-    if (
-      icon === null ||
-      icon === undefined ||
-      panel === null ||
-      panel === undefined
-    ) {
+    if (icon === null || panel === null || panel === undefined) {
       throw new Error("the miniature has no task panel");
     }
     const name = within(panel).getByText("Sample agent");

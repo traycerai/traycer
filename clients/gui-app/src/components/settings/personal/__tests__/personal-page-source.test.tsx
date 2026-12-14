@@ -49,6 +49,10 @@ const windowHost = vi.hoisted(
   (): {
     client: HostClient<HostRpcRegistry> | null;
     auth: {
+      currentAuthEra: () => {
+        readonly identity: string | null;
+        readonly credentialGeneration: number;
+      };
       environmentCloud: () => EnvironmentCloud;
       listEnvironments: () => Promise<EnvironmentDirectoryResult>;
     } | null;
@@ -358,6 +362,7 @@ function mountSection(options: {
   // The fake authn has no route for this read, so it is answered and recorded here.
   const hostLists: unknown[] = [];
   windowHost.auth = {
+    currentAuthEra: () => ({ identity: "user-me", credentialGeneration: 0 }),
     environmentCloud: () => ({
       ...fakeAuthn.cloud,
       transport: (request) => {
@@ -396,7 +401,10 @@ function mountSection(options: {
     status: windowScopeStatus,
     client,
   };
-  useAuthStore.setState({ status: "signed-in" });
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-me", username: "user-me" },
+  });
   useSettingsEnvironmentPickStore.setState({ pick: options.pick });
   const runnerHost = new MockRunnerHost({
     signInUrl: "https://example.invalid/signin",
@@ -1112,7 +1120,10 @@ describe("PersonalPageFrame's source, one per pick", () => {
 
   it.each([
     { section: "mcp-servers" as const, page: <EnvironmentMcpServersPage /> },
-    { section: "skills" as const, page: <EnvironmentSkillsPage /> },
+    {
+      section: "skills" as const,
+      page: <EnvironmentSkillsPage environmentId="env-personal" />,
+    },
   ])(
     "reads the $section page from the cloud for Personal even when the window's host runs Personal",
     async ({ section, page }) => {

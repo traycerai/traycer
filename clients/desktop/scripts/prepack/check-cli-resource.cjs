@@ -8,10 +8,11 @@
  * host archive rides in that same directory through the existing
  * extraResources mapping, whose filter already copies every file.
  * `resources/host` stays the empty placeholder. Release-matrix mode requires
- * the four host siblings beside the binary: the archive (Windows keeps the
- * signed asset's real extension), its `.minisig`, the descriptor, and the
- * descriptor `.minisig`. Host mode (`make install-desktop`) only requires
- * the CLI.
+ * the host siblings beside the binary: the archive (Windows keeps the signed
+ * asset's real extension), its `.minisig`, the descriptor, the descriptor
+ * `.minisig`, and each `.minisig`'s ML-DSA `.minisig.mldsa` sidecar, which a
+ * released CLI requires before it trusts its bundled host. Host mode
+ * (`make install-desktop`) only requires the CLI.
  *
  * NP-7 publishes per-platform/arch binaries (`traycer-darwin-arm64`,
  * `traycer-win32-x64.exe`, ...). The desktop release workflows rename and
@@ -189,8 +190,10 @@ function main() {
         const archivePath = join(archDir, present[0]);
         for (const sidecar of [
           `${archivePath}.minisig`,
+          `${archivePath}.minisig.mldsa`,
           join(archDir, siblings.descriptor),
           join(archDir, `${siblings.descriptor}.minisig`),
+          join(archDir, `${siblings.descriptor}.minisig.mldsa`),
         ]) {
           if (!existsSync(sidecar)) {
             problems.push(`missing host sibling: ${sidecar}`);

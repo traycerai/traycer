@@ -583,6 +583,7 @@ export function editablePersistentMessageId(
   message: ChatMessageModel,
 ): string | null {
   if (message.role !== "user") return null;
+  if (message.externalMessage !== undefined) return null;
   if (message.persistentMessageId === null) return null;
   if (message.structuredContent === null) return null;
   return message.persistentMessageId;

@@ -13,6 +13,12 @@ export type IdentityAvatarSize = "xs" | "sm" | "default" | "lg" | "xl";
 export type BotMascotSlotSize = 12 | 14;
 export type BotMascotSize = IdentityAvatarSize | BotMascotSlotSize;
 
+/** The avatar box an inline slot size narrows `xs` to. */
+const SLOT_CLASS: Readonly<Record<BotMascotSlotSize, string>> = {
+  12: "data-[size=xs]:size-3",
+  14: "data-[size=xs]:size-3.5",
+};
+
 const MASCOT_SIZE: Readonly<Record<IdentityAvatarSize, MascotMarkSize>> = {
   xs: 16,
   sm: 24,
@@ -39,12 +45,7 @@ export function BotMascotFrame(props: {
   const avatarSize: IdentityAvatarSize = typeof size === "number" ? "xs" : size;
   const markSize: MascotMarkSize =
     typeof size === "number" ? 14 : MASCOT_SIZE[size];
-  const slotClass =
-    size === 14
-      ? "data-[size=xs]:size-3.5"
-      : size === 12
-        ? "data-[size=xs]:size-3"
-        : undefined;
+  const slotClass = typeof size === "number" ? SLOT_CLASS[size] : undefined;
   return (
     <Avatar
       shape="squircle"

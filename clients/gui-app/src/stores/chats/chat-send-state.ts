@@ -265,7 +265,7 @@ class SendStateReconciler {
       message: {
         kind: "user",
         content: message.content,
-        browserAnnotations: [...message.restore.browserAnnotations],
+        browserAnnotations: [...(message.restore?.browserAnnotations ?? [])],
       },
       sender: message.sender,
       settings: message.settings,

@@ -810,6 +810,98 @@ describe("<ChatRecordsStreamMount /> the chat references of the viewer its strea
     expect(announced).toEqual(stamps);
   });
 
+  it("rejects delayed stream upserts and removals from the same user after A→null→A", () => {
+    const handle = openEpic("epic-1", "host-A");
+    const announced = announcedStamps();
+    const view = render(<ChatRecordsStreamMount />);
+    const oldStream = streamState.opened.at(-1);
+    if (oldStream === undefined) throw new Error("initial stream did not open");
+
+    act(() => {
+      useAuthStore.getState().setSignedOut();
+      signedInAs("user-a");
+    });
+    act(() => {
+      oldStream.emit(upsert("late-old-upsert"), { epoch: "E", revision: 8 });
+    });
+    expect(handle.store.getState().chatRecordRefs.byKey).toEqual({});
+
+    streamClientBuiltFor("user-a");
+    view.rerender(<ChatRecordsStreamMount />);
+    const currentStream = streamState.opened.at(-1);
+    if (currentStream === undefined || currentStream === oldStream)
+      throw new Error("replacement stream did not open");
+    act(() => {
+      currentStream.emit(upsert("current-chat"), { epoch: "E", revision: 9 });
+    });
+    expect(handle.store.getState().chatRecordRefs.byKey).toHaveProperty(
+      chatRecordKey("user-a", "current-chat"),
+    );
+
+    act(() => {
+      oldStream.emit(
+        {
+          kind: "remove",
+          epicId: "epic-1",
+          chatId: "current-chat",
+          reason: "deleted",
+        },
+        { epoch: "E", revision: 10 },
+      );
+    });
+    expect(handle.store.getState().chatRecordRefs.byKey).toHaveProperty(
+      chatRecordKey("user-a", "current-chat"),
+    );
+    expect(handle.store.getState().chats.byId["current-chat"]).toMatchObject({
+      id: "current-chat",
+      title: "A chat",
+      hostId: "host-A",
+    });
+    expect(announced).toEqual([{ epoch: "E", revision: 9 }]);
+  });
+
+  it("does not let an old stream remove tombstone the same user's replacement chat after A→null→A", () => {
+    const handle = openEpic("epic-1", "host-A");
+    const announced = announcedStamps();
+    const view = render(<ChatRecordsStreamMount />);
+    const oldStream = streamState.opened.at(-1);
+    if (oldStream === undefined) throw new Error("initial stream did not open");
+
+    act(() => {
+      useAuthStore.getState().setSignedOut();
+      signedInAs("user-a");
+    });
+    act(() => {
+      oldStream.emit(
+        {
+          kind: "remove",
+          epicId: "epic-1",
+          chatId: "current-chat",
+          reason: "deleted",
+        },
+        { epoch: "E", revision: 8 },
+      );
+    });
+
+    streamClientBuiltFor("user-a");
+    view.rerender(<ChatRecordsStreamMount />);
+    const currentStream = streamState.opened.at(-1);
+    if (currentStream === undefined || currentStream === oldStream)
+      throw new Error("replacement stream did not open");
+    act(() => {
+      currentStream.emit(upsert("current-chat"), { epoch: "E", revision: 9 });
+    });
+    expect(handle.store.getState().chatRecordRefs.byKey).toHaveProperty(
+      chatRecordKey("user-a", "current-chat"),
+    );
+    expect(handle.store.getState().chats.byId["current-chat"]).toMatchObject({
+      id: "current-chat",
+      title: "A chat",
+      hostId: "host-A",
+    });
+    expect(announced).toEqual([{ epoch: "E", revision: 9 }]);
+  });
+
   it("takes a frame while that viewer is signed in, and after an account switch drops the next one and announces no stamp for it", () => {
     const handle = openEpic("epic-1", "host-A");
     const announced = announcedStamps();
@@ -850,8 +942,12 @@ describe("<ChatRecordsStreamMount /> the chat references of the viewer its strea
       render(<ChatRecordsStreamMount />);
       const before = handle.store.getState().chatRecordRefs;
 
-      emitEveryFrameKind();
+      // Ineligible clients must not open a stream at all. If the baseline
+      // still opens one, exercise its callback too so the refs/stamp checks
+      // remain meaningful alongside the admission assertion.
+      if (streamState.opened.length > 0) emitEveryFrameKind();
 
+      expect(streamState.opened).toHaveLength(0);
       expect(handle.store.getState().chatRecordRefs).toBe(before);
       expect(announced).toEqual([]);
     },

@@ -1,6 +1,9 @@
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { isJsonContent } from "@/lib/editor/prosemirror-json";
-import { numberValue } from "@traycer/protocol/common/composer-mention-attrs";
+import {
+  numberValue,
+  stringValue,
+} from "@traycer/protocol/common/composer-mention-attrs";
 import {
   mentionPlainTextFromAttrs,
   quotePrefixLines,
@@ -84,15 +87,65 @@ export function composerDisplayPlainText(content: JsonContent): string {
   );
 }
 
+export function unavailableAttachmentFileName(node: JsonContent): string {
+  const name = (stringValue(node.attrs?.fileName) ?? "").trim();
+  return name.length > 0 ? name : "File";
+}
+
 function composerClipboardPlainTextFromNodes(
   nodes: ReadonlyArray<JsonContent>,
   ctx: ClipboardTextContext,
   separator: string,
 ): string {
-  return nodes
-    .map((node) => composerClipboardPlainTextFromNode(node, ctx))
-    .filter((text) => text.length > 0)
-    .join(separator);
+  const parts: string[] = [];
+  let previous: JsonContent | null = null;
+  for (const node of nodes) {
+    const text = composerClipboardPlainTextFromNode(node, ctx);
+    if (text.length > 0) {
+      if (parts.length > 0) {
+        parts.push(clipboardInlineSeparator(previous, node, separator));
+      }
+      parts.push(text);
+    }
+    previous = node;
+  }
+  return parts.join("");
+}
+
+function clipboardInlineSeparator(
+  previous: JsonContent | null,
+  node: JsonContent,
+  separator: string,
+): string {
+  if (separator.length === 0) {
+    return unavailableAttachmentBoundarySeparator(previous, node);
+  }
+  return separator;
+}
+
+function isProjectedAttachment(node: JsonContent): boolean {
+  return (
+    node.type === "externalUnavailableAttachment" ||
+    node.type === "fileAttachment" ||
+    node.type === "imageAttachment"
+  );
+}
+
+export function unavailableAttachmentBoundarySeparator(
+  previous: JsonContent | null,
+  node: JsonContent,
+): string {
+  if (previous === null) return "";
+  if (!isProjectedAttachment(previous) || !isProjectedAttachment(node)) {
+    return "";
+  }
+  if (
+    previous.type !== "externalUnavailableAttachment" &&
+    node.type !== "externalUnavailableAttachment"
+  ) {
+    return "";
+  }
+  return " ";
 }
 
 function composerClipboardPlainTextFromNode(
@@ -119,6 +172,9 @@ function composerClipboardInlinePlainText(
   if (node.type === "hardBreak") return "\n";
   if (node.type === "mention") return mentionPlainTextFromAttrs(node.attrs);
   if (node.type === "slashCommand") return ctx.slashText(node.attrs);
+  if (node.type === "externalUnavailableAttachment") {
+    return unavailableAttachmentFileName(node);
+  }
   if (node.type === "imageAttachment" || node.type === "fileAttachment") {
     return ctx.attachmentText(node);
   }

@@ -180,11 +180,13 @@ const WITH_REACTION: CourierReactionsValue = {
     },
   ]),
   viewerUserId: "viewer",
+  react: null,
 };
 
 const WITHOUT_REACTION: CourierReactionsValue = {
   reactions: pairCourierReactions([SEND_RECORD]),
   viewerUserId: "viewer",
+  react: null,
 };
 
 function tree(
@@ -292,6 +294,7 @@ describe("the bot's mark under a person's bubble", () => {
     const reactions: CourierReactionsValue = {
       reactions: pairCourierReactions([person, reactTo(person.id)]),
       viewerUserId: "viewer",
+      react: null,
     };
     rtlRender(
       <TooltipProvider>

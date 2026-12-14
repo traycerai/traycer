@@ -7,6 +7,7 @@ import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constan
 import type { ChatSessionAnchor } from "@traycer/protocol/persistence/epic/schemas";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { ChatMessages } from "@/components/chat/chat-messages";
+import type { ChatMessageActions } from "@/components/chat/chat-message";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
@@ -67,6 +68,10 @@ declare global {
       readonly appendSend: () => void;
       /** The text of the reply the message box holds, or `null`. */
       readonly replyText: () => string | null;
+      /** Whether a person's messages offer Edit, as one the host may change does. */
+      readonly setEditable: (editable: boolean) => void;
+      /** Completes the tall send of `?stream=1`, which draws its bubble. */
+      readonly finishStream: () => void;
     };
   }
 }
@@ -95,6 +100,21 @@ const PANE_WIDTH = Number.parseInt(
   new URLSearchParams(window.location.search).get("width") ?? "",
   10,
 );
+/**
+ * `?stream=1`: the scene ends on an agent's turn whose one tall send is not
+ * done: nothing of it is drawn until `finishStream()`, which draws its bubble
+ * whole.
+ */
+const STREAM =
+  new URLSearchParams(window.location.search).get("stream") === "1";
+/**
+ * `?scope=none`: the list without a bot's conversation scope around it, as a
+ * conversation whose messages draw no actions is.
+ */
+const NO_SCOPE =
+  new URLSearchParams(window.location.search).get("scope") === "none";
+const STREAM_ROW_INDEX = 40;
+const STREAM_ROW_ID = `message-${String(STREAM_ROW_INDEX)}`;
 const TEAMMATE_ID = "courier-bubble-line-room-teammate";
 const TEAMMATE_NAME = "Dana Okafor";
 const MINUTE_MS = 60_000;
@@ -319,6 +339,24 @@ function long(name: string): string {
   return `${name}: ${Array.from({ length: 6 }, () => say("again")).join(" ")}`;
 }
 
+/**
+ * The agent's turn with one tall send: while it is not done the person sees
+ * nothing of it, and when it completes the whole bubble is drawn at once.
+ */
+function streamRow(at: number, done: boolean): ChatMessage {
+  const sent = bubble("stream-send", at, lines("Stream tall", 20));
+  const send: ToolSegment = done
+    ? sent
+    : { ...sent, status: "streaming", isStreaming: true };
+  return {
+    ...makeMessageAt(STREAM_ROW_INDEX, "assistant", at),
+    completedAt: null,
+    runState: "running",
+    persistentMessageId: `record-${String(STREAM_ROW_INDEX)}`,
+    segments: [send],
+  };
+}
+
 /** The bubbles of `?scene=side`, in the order the list draws them. */
 function sideConversation(): ChatMessage[] {
   const at = (minutes: number): number => START + minutes * MINUTE_MS;
@@ -335,6 +373,7 @@ function sideConversation(): ChatMessage[] {
     botRow(6, at(6), [bubble("cap-bot", at(6), long("Cap bot"))]),
     personRow(7, at(7), long("Cap own")),
     ...(GROUP ? groupRows(at(8)) : []),
+    ...(STREAM ? [streamRow(at(30), false)] : []),
   ];
 }
 
@@ -541,6 +580,7 @@ const messengerFactory = createFixtureMessengerFactory({
 
 function Conversation(): ReactNode {
   const [messages, setMessages] = useState<ChatMessage[]>(conversation);
+  const [editable, setEditable] = useState(false);
   const subagentDrillIn = useSubagentDrillIn(true);
   useLayoutEffect(() => {
     setInstanceLive(INSTANCE_ID, true);
@@ -553,6 +593,16 @@ function Conversation(): ReactNode {
       },
       replyText: () =>
         readCourierReply({ hostId: HOST_ID, chatId: CHAT_ID })?.text ?? null,
+      setEditable,
+      finishStream: () => {
+        setMessages((before) =>
+          before.map((message) =>
+            message.id === STREAM_ROW_ID
+              ? streamRow(message.createdAt, true)
+              : message,
+          ),
+        );
+      },
       appendSend: () => {
         setMessages((before) =>
           before.map((message) =>
@@ -565,6 +615,51 @@ function Conversation(): ReactNode {
     };
   }, []);
   const noop = useCallback(() => undefined, []);
+  const getMessageActions = useCallback(
+    (message: ChatMessage): ChatMessageActions | null =>
+      editable && message.role === "user"
+        ? {
+            type: "user",
+            deliveryPhase: null,
+            enabled: true,
+            confirmingDelete: false,
+            editing: null,
+            onEdit: noop,
+            onDeleteRequest: noop,
+            onDeleteConfirm: noop,
+            onDeleteCancel: noop,
+          }
+        : null,
+    [editable, noop],
+  );
+  const list = (
+    <ChatMessages
+      taskTitle={BOT_NAME}
+      taskId={CHAT_ID}
+      epicId={EPIC_ID}
+      hostId={null}
+      payerHostId={null}
+      messages={messages}
+      transcriptWindow={null}
+      onVisibleOrdinalRangeChange={noop}
+      onFindReadOrdinalChange={noop}
+      baselineEpoch={0}
+      hydrationSequence={0}
+      coldRewrittenMessageIds={new Set()}
+      backgroundItems={undefined}
+      getMessageActions={getMessageActions}
+      nextStepActions={null}
+      instanceId={INSTANCE_ID}
+      visible
+      systemOverlayActive={false}
+      scrollRequest={null}
+      onScrollRequestSettled={null}
+      onReaderMoved={null}
+      layoutHandleRef={null}
+      composerOverlayHeight={0}
+      subagentDrillIn={subagentDrillIn}
+    />
+  );
   return (
     <CourierSkinContext value>
       <div
@@ -573,42 +668,21 @@ function Conversation(): ReactNode {
         data-active="true"
       >
         <TileMinimapScope tileInstanceId={INSTANCE_ID}>
-          <CourierConversationScope
-            taskId={EPIC_ID}
-            chatId={CHAT_ID}
-            sessionHostId={HOST_ID}
-            messageInput
-            loaded
-            messages={messages}
-            transcriptWindow={null}
-          >
-            <ChatMessages
-              taskTitle={BOT_NAME}
-              taskId={CHAT_ID}
-              epicId={EPIC_ID}
-              hostId={null}
-              payerHostId={null}
+          {NO_SCOPE ? (
+            list
+          ) : (
+            <CourierConversationScope
+              taskId={EPIC_ID}
+              chatId={CHAT_ID}
+              sessionHostId={HOST_ID}
+              messageInput
+              loaded
               messages={messages}
               transcriptWindow={null}
-              onVisibleOrdinalRangeChange={noop}
-              onFindReadOrdinalChange={noop}
-              baselineEpoch={0}
-              hydrationSequence={0}
-              coldRewrittenMessageIds={new Set()}
-              backgroundItems={undefined}
-              getMessageActions={() => null}
-              nextStepActions={null}
-              instanceId={INSTANCE_ID}
-              visible
-              systemOverlayActive={false}
-              scrollRequest={null}
-              onScrollRequestSettled={null}
-              onReaderMoved={null}
-              layoutHandleRef={null}
-              composerOverlayHeight={0}
-              subagentDrillIn={subagentDrillIn}
-            />
-          </CourierConversationScope>
+            >
+              {list}
+            </CourierConversationScope>
+          )}
         </TileMinimapScope>
       </div>
     </CourierSkinContext>

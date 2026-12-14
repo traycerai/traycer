@@ -43,7 +43,12 @@ export const hostBinding: {
 
 export function analyticsModule(): object {
   return {
-    Analytics: { getInstance: () => ({ track: () => undefined }) },
+    Analytics: {
+      getInstance: () => ({
+        track: () => undefined,
+        identify: () => undefined,
+      }),
+    },
     AnalyticsEvent: { HostSelected: "HostSelected" },
     trackSettingChanged: () => undefined,
   };

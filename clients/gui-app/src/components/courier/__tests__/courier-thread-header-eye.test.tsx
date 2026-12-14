@@ -50,7 +50,10 @@ afterEach(() => {
   setCourierDetailedView(THREAD, false);
 });
 
-function warm(oldHistory: ChatOldHistory | undefined): OpenEpicStoreHandle {
+function warm(
+  oldHistory: ChatOldHistory | undefined,
+  anchorMessageId: string | undefined,
+): OpenEpicStoreHandle {
   warmEpic(EPIC_ID, [
     chatProjection(BOT, { hostId: HOST, chatKind: "bot", createdAt: 1 }),
     chatProjection(THREAD, {
@@ -60,6 +63,7 @@ function warm(oldHistory: ChatOldHistory | undefined): OpenEpicStoreHandle {
       threadOf: BOT,
       createdAt: 2,
       oldHistory,
+      anchorMessageId,
     }),
   ]);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
@@ -73,7 +77,9 @@ function inSession(
   oldHistory: ChatOldHistory | undefined,
 ): ReactNode {
   return (
-    <EpicSessionContext value={warm(oldHistory)}>{children}</EpicSessionContext>
+    <EpicSessionContext value={warm(oldHistory, undefined)}>
+      {children}
+    </EpicSessionContext>
   );
 }
 
@@ -84,6 +90,7 @@ function header(owner: TileChatOwner): ReactNode {
       chatId={THREAD}
       sessionHostId={HOST}
       owner={owner}
+      instanceId="thread-tile"
     />
   );
 }
@@ -183,6 +190,19 @@ describe("a thread's view eye", () => {
   it("is not drawn for an old thread nothing has been sent in since the update", () => {
     render(inSession(inFooter(true), { version: 1, state: "unfolded" }));
     expect(eye()).toBeNull();
+  });
+
+  it("draws no eye for a thread started from a message until its first message", () => {
+    const handle = warm(undefined, "m-1");
+    const { rerender } = render(
+      <EpicSessionContext value={handle}>{inFooter(false)}</EpicSessionContext>,
+    );
+    expect(eye()).toBeNull();
+
+    rerender(
+      <EpicSessionContext value={handle}>{inFooter(true)}</EpicSessionContext>,
+    );
+    expect(eye()?.getAttribute("aria-label")).toBe("Detailed view");
   });
 });
 

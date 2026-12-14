@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
+import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
 import type {
   ChatQueuedManagedCommandItem,
   ChatQueuedPromptItem,
@@ -448,6 +449,7 @@ describe("chat-queue-reconciler", () => {
         connectionEpoch: 1,
         worktreePartition: (intent) => ({ survivors: intent, swept: null }),
         deliveryViewMessageId: null,
+        tailMessageIds: null,
         acceptedActions: {},
         nowMs: 5000,
       };
@@ -475,6 +477,7 @@ describe("chat-queue-reconciler", () => {
         connectionEpoch: 1,
         worktreePartition: (intent) => ({ survivors: intent, swept: null }),
         deliveryViewMessageId: null,
+        tailMessageIds: null,
         acceptedActions: {},
         nowMs: 5000,
       };
@@ -499,6 +502,7 @@ describe("chat-queue-reconciler", () => {
         connectionEpoch: 1,
         worktreePartition: (intent) => ({ survivors: intent, swept: null }),
         deliveryViewMessageId: null,
+        tailMessageIds: null,
         acceptedActions: {},
         nowMs: 5000,
       };
@@ -525,6 +529,7 @@ describe("chat-queue-reconciler", () => {
         connectionEpoch: 1,
         worktreePartition: (intent) => ({ survivors: intent, swept: null }),
         deliveryViewMessageId: "msg-1",
+        tailMessageIds: null,
         acceptedActions: {},
         nowMs: 5000,
       };
@@ -558,6 +563,7 @@ describe("chat-queue-reconciler", () => {
         connectionEpoch: 1,
         worktreePartition: (intent) => ({ survivors: intent, swept: null }),
         deliveryViewMessageId: "msg-1",
+        tailMessageIds: null,
         acceptedActions: { "action-1": accepted },
         nowMs: 5000,
       };
@@ -568,6 +574,7 @@ describe("chat-queue-reconciler", () => {
       const controlResult = reconcileSnapshotChange({
         ...input,
         deliveryViewMessageId: null,
+        tailMessageIds: null,
       });
       expect(controlResult.settledAcceptedActionIds.has("action-1")).toBe(true);
       expect(controlResult.failedSendRestoration).not.toBeNull();
@@ -596,6 +603,7 @@ describe("chat-queue-reconciler", () => {
         connectionEpoch: 0,
         worktreePartition: (intent) => ({ survivors: intent, swept: null }),
         deliveryViewMessageId: null,
+        tailMessageIds: null,
         acceptedActions: {},
         nowMs: 5000,
       };
@@ -627,6 +635,7 @@ describe("chat-queue-reconciler", () => {
         connectionEpoch: 0,
         worktreePartition: (intent) => ({ survivors: intent, swept: null }),
         deliveryViewMessageId: null,
+        tailMessageIds: null,
         acceptedActions: {},
         nowMs: 5000,
       };
@@ -661,6 +670,7 @@ describe("chat-queue-reconciler", () => {
         connectionEpoch: 1,
         worktreePartition: (intent) => ({ survivors: intent, swept: null }),
         deliveryViewMessageId: null,
+        tailMessageIds: null,
         acceptedActions: {},
         nowMs: 5000,
       };
@@ -696,6 +706,7 @@ describe("chat-queue-reconciler", () => {
         connectionEpoch: 1,
         worktreePartition: (intent) => ({ survivors: intent, swept: null }),
         deliveryViewMessageId: null,
+        tailMessageIds: null,
         acceptedActions: {},
         nowMs: 5000,
       };
@@ -722,6 +733,7 @@ describe("chat-queue-reconciler", () => {
         connectionEpoch: 0,
         worktreePartition: (intent) => ({ survivors: intent, swept: null }),
         deliveryViewMessageId: null,
+        tailMessageIds: null,
         acceptedActions: {},
         nowMs: 5000,
       };
@@ -761,6 +773,7 @@ describe("chat-queue-reconciler", () => {
         connectionEpoch: 0,
         worktreePartition: (intent) => ({ survivors: intent, swept: null }),
         deliveryViewMessageId: null,
+        tailMessageIds: null,
         acceptedActions: {},
         nowMs: 5000,
       };
@@ -785,6 +798,7 @@ describe("chat-queue-reconciler", () => {
         connectionEpoch: 1,
         worktreePartition: (intent) => ({ survivors: intent, swept: null }),
         deliveryViewMessageId: null,
+        tailMessageIds: null,
         acceptedActions: {},
         nowMs: 5000,
       };
@@ -860,6 +874,7 @@ describe("chat-queue-reconciler", () => {
         connectionEpoch: 1,
         worktreePartition: (intent) => ({ survivors: intent, swept: null }),
         deliveryViewMessageId: null,
+        tailMessageIds: null,
         acceptedActions: {},
         nowMs: 5000,
       };
@@ -902,6 +917,7 @@ describe("chat-queue-reconciler", () => {
         connectionEpoch: 1,
         worktreePartition: (intent) => ({ survivors: intent, swept: null }),
         deliveryViewMessageId: null,
+        tailMessageIds: null,
         acceptedActions: {},
         nowMs: 5000,
       };
@@ -948,6 +964,7 @@ describe("chat-queue-reconciler", () => {
         connectionEpoch: 1,
         worktreePartition: (intent) => ({ survivors: intent, swept: null }),
         deliveryViewMessageId: null,
+        tailMessageIds: null,
         acceptedActions: {},
         nowMs: 5000,
       };
@@ -957,6 +974,104 @@ describe("chat-queue-reconciler", () => {
       // Send with no restore content stays pending and does not create restoration
       expect(result.failedSendRestoration).toBeNull();
       expect(result.pendingActions).toEqual({ "action-1": pendingAction });
+    });
+
+    describe("a person's reaction the snapshot does not show", () => {
+      const REACTION = personReactionContent({
+        onMessageId: "record-1",
+        onBlockId: "block-1",
+        emoji: "👍",
+      });
+
+      function reactionInput(
+        sentOnEpoch: number,
+        snapshotEpoch: number,
+        tailMessageIds: ReadonlySet<string> | null,
+      ): ReconcileSnapshotInput {
+        const pending: PendingChatAction = {
+          ...createPendingAction("action-reaction", "msg-reaction", "send"),
+          wireContent: REACTION,
+          restore: null,
+          connectionEpoch: sentOnEpoch,
+        };
+        return {
+          pendingActions: { "action-reaction": pending },
+          pendingUserMessages: [
+            {
+              ...createPendingUserMessage("action-reaction", "msg-reaction"),
+              content: REACTION,
+              restore: null,
+            },
+          ],
+          messages: [],
+          queue: { status: "idle", items: [] },
+          failedSendRestoration: null,
+          currentSettings: SETTINGS,
+          currentAccountContext: { type: "PERSONAL" as const },
+          connectionEpoch: snapshotEpoch,
+          worktreePartition: (intent) => ({ survivors: intent, swept: null }),
+          deliveryViewMessageId: null,
+          tailMessageIds,
+          acceptedActions: {},
+          nowMs: 5000,
+        };
+      }
+
+      it("settles one sent on an earlier connection: its action and row go, it is said once, and nothing goes to the composer", () => {
+        const result = reconcileSnapshotChange(reactionInput(0, 1, null));
+
+        expect(result.pendingActions).toEqual({});
+        expect(result.pendingUserMessages).toEqual([]);
+        expect(result.appendedErrorNotices).toEqual([
+          {
+            code: "PERSON_REACTION_NOT_CONFIRMED",
+            message: "Couldn't send the reaction.",
+            severity: "warning",
+            clientActionId: "action-reaction",
+          },
+        ]);
+        expect(result.failedSendRestoration).toBeNull();
+        expect(result.appendedLastCopyPrompts).toEqual([]);
+      });
+
+      it("settles one older than a windowed snapshot's tail, saying it may not have been sent: its row may be stored out of sight", () => {
+        const result = reconcileSnapshotChange(
+          reactionInput(0, 1, new Set(["record-20", "record-21"])),
+        );
+
+        expect(result.pendingActions).toEqual({});
+        expect(result.pendingUserMessages).toEqual([]);
+        expect(result.appendedErrorNotices).toEqual([
+          {
+            code: "PERSON_REACTION_UNCONFIRMED",
+            message: "The reaction may not have been sent.",
+            severity: "warning",
+            clientActionId: "action-reaction",
+          },
+        ]);
+        expect(result.failedSendRestoration).toBeNull();
+      });
+
+      it("says one lost when the windowed tail holds the bot's message it names", () => {
+        const result = reconcileSnapshotChange(
+          reactionInput(0, 1, new Set(["record-1", "record-2"])),
+        );
+
+        expect(result.pendingActions).toEqual({});
+        expect(
+          result.appendedErrorNotices.map((notice) => notice.code),
+        ).toEqual(["PERSON_REACTION_NOT_CONFIRMED"]);
+      });
+
+      it("keeps one sent on this connection waiting for its echo", () => {
+        const input = reactionInput(1, 1, null);
+
+        const result = reconcileSnapshotChange(input);
+
+        expect(result.pendingActions).toEqual(input.pendingActions);
+        expect(result.pendingUserMessages).toHaveLength(1);
+        expect(result.appendedErrorNotices).toEqual([]);
+      });
     });
 
     it("accepts send actions and builds acceptedActions patch", () => {
@@ -984,6 +1099,7 @@ describe("chat-queue-reconciler", () => {
         connectionEpoch: 1,
         worktreePartition: (intent) => ({ survivors: intent, swept: null }),
         deliveryViewMessageId: null,
+        tailMessageIds: null,
         acceptedActions: {},
         nowMs: 5000,
       };
@@ -1054,6 +1170,7 @@ describe("chat-queue-reconciler", () => {
         connectionEpoch: 1,
         worktreePartition: (intent) => ({ survivors: intent, swept: null }),
         deliveryViewMessageId: null,
+        tailMessageIds: null,
         acceptedActions: {},
         nowMs: 5000,
       };
@@ -1381,6 +1498,48 @@ describe("chat-queue-reconciler", () => {
         reasonIsRemovedProfile: false,
         stated: false,
       });
+    });
+
+    it("drops a stranded send that has nothing to hand back, with no restoration, no last copy and no draft return, and still hands back an ordinary send beside it", () => {
+      const reaction: PendingUserMessage = {
+        ...createPendingUserMessage("action-reaction", "msg-reaction"),
+        restore: null,
+      };
+
+      const result = reconcileTurnSettled(
+        true,
+        settledInput({
+          pendingUserMessages: [
+            reaction,
+            createPendingUserMessage("action-1", "msg-1"),
+          ],
+        }),
+      );
+
+      expect(result.pendingUserMessages).toEqual([]);
+      expect(result.failedSendRestoration).toMatchObject({
+        clientActionId: "action-1",
+        messageId: "msg-1",
+        content: CONTENT,
+      });
+      expect(result.appendedLastCopyPrompts).toEqual([]);
+    });
+
+    it("drops a stranded send with nothing to hand back on its own, leaving no restoration at all", () => {
+      const reaction: PendingUserMessage = {
+        ...createPendingUserMessage("action-reaction", "msg-reaction"),
+        restore: null,
+      };
+
+      const result = reconcileTurnSettled(
+        true,
+        settledInput({ pendingUserMessages: [reaction] }),
+      );
+
+      expect(result.pendingUserMessages).toEqual([]);
+      expect(result.failedSendRestoration).toBeNull();
+      expect(result.appendedLastCopyPrompts).toEqual([]);
+      expect(result.appendedErrorNotices).toEqual([]);
     });
 
     it("does not strand/restore an unrecorded send while the delivery view names its message (WOULD fail without the gate: the default fixture above strands it)", () => {
@@ -1734,6 +1893,7 @@ describe("chat-queue-reconciler", () => {
         currentAccountContext: { type: "TEAM", teamId: "team-7" },
         worktreePartition: (intent) => ({ survivors: intent, swept: null }),
         deliveryViewMessageId: null,
+        tailMessageIds: null,
         acceptedActions: {},
         connectionEpoch: 1,
         nowMs: 5000,

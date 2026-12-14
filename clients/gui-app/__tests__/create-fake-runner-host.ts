@@ -141,6 +141,7 @@ function answerEnvironmentGetRead(
     ["/items", { items: [] }],
     ["/revision", { revision: 0 }],
     ["/mcp-servers", { servers: [] }],
+    ["/connector-services", { connectors: [] }],
     ["/secrets/harness-connections", { connections: [] }],
     ["/secrets", { secrets: [], removed: [] }],
   ] as const;
@@ -343,6 +344,9 @@ export function createFakeRunnerHost(
     saveAutoPolicy: () => Promise.resolve({ kind: "unauthorized" as const }),
     attachTaskEnvironment: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
+    botConnectorSettings: () =>
+      Promise.resolve({ kind: "unauthorized" as const }),
+    skillsRequest: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCost: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandbox: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCosts: () =>

@@ -46,6 +46,10 @@ import {
   wireAvailabilityRecovery,
 } from "@/lib/host/availability-recovery";
 import { appLogger } from "@/lib/logger";
+import {
+  currentViewerGeneration,
+  subscribeViewerGeneration,
+} from "@/stores/auth/viewer-generation";
 import { onHostDoorRetry } from "@/lib/host/host-door-retry";
 import {
   authorizesCloudCapability,
@@ -127,6 +131,10 @@ export function HostStreamProvider(props: HostStreamProviderProps): ReactNode {
   const floorAdmitted = useReactiveHostFloorAdmitted(appHostClient);
   const requestContextUserId = readiness.requestContextUserId;
   const [value, setValue] = useState<StreamRuntimeBinding | null>(null);
+  const viewerGeneration = useSyncExternalStore(
+    subscribeViewerGeneration,
+    currentViewerGeneration,
+  );
   // Liveness escape hatch: bumped when the served client turns out to be
   // closed (see the guard effect below), forcing the build effect to mint a
   // fresh client even though the identity never changed.
@@ -171,6 +179,7 @@ export function HostStreamProvider(props: HostStreamProviderProps): ReactNode {
   // STABLE memoized client too eagerly - moot now that the client is built
   // and closed by this same effect).
   useEffect(() => {
+    if (viewerGeneration !== currentViewerGeneration()) return;
     if (binding === null) {
       setValue(null);
       return;
@@ -291,6 +300,7 @@ export function HostStreamProvider(props: HostStreamProviderProps): ReactNode {
     rebuildBackoff,
     rebuildNonce,
     frozenParkReleases,
+    viewerGeneration,
   ]);
   // Liveness guard: a CLOSED client must be replaced, not left unavailable
   // until the window reloads. Legitimate closes (identity change / unmount)

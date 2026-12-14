@@ -8,7 +8,11 @@ import {
   type ImageAttachmentDisplayLabel,
 } from "@/lib/composer/image-attachment-labels";
 import { stringValue } from "@/lib/composer/tiptap-json-content";
-import { composerClipboardProjection } from "@/lib/composer/composer-display-plain-text";
+import {
+  composerClipboardProjection,
+  unavailableAttachmentBoundarySeparator,
+  unavailableAttachmentFileName,
+} from "@/lib/composer/composer-display-plain-text";
 import { appLogger } from "@/lib/logger";
 import {
   isJsonContent,
@@ -165,9 +169,40 @@ function serializeComposerClipboardPayload(content: JsonContent): string {
   const payload: ComposerClipboardPayload = {
     schema: CLIPBOARD_SCHEMA,
     version: CLIPBOARD_VERSION,
-    content,
+    content: clipboardCompatibleContent(content),
   };
   return JSON.stringify(payload);
+}
+
+function clipboardCompatibleContent(node: JsonContent): JsonContent {
+  if (node.type === "externalUnavailableAttachment") {
+    return { type: "text", text: unavailableAttachmentFileName(node) };
+  }
+  if (node.content === undefined) return node;
+  return {
+    ...node,
+    content: clipboardCompatibleChildren(node.content),
+  };
+}
+
+/**
+ * A space at an attachment boundary when an unavailable file is on either
+ * side, so a paste does not glue `report.pdf`, a held `kept.pdf`, and
+ * `notes.txt` into one word. Two ordinary attachments get no extra space.
+ */
+function clipboardCompatibleChildren(
+  nodes: ReadonlyArray<JsonContent>,
+): JsonContent[] {
+  const content: JsonContent[] = [];
+  let previous: JsonContent | null = null;
+  for (const child of nodes) {
+    if (unavailableAttachmentBoundarySeparator(previous, child) === " ") {
+      content.push({ type: "text", text: " " });
+    }
+    content.push(clipboardCompatibleContent(child));
+    previous = child;
+  }
+  return content;
 }
 
 export function parseComposerClipboardHtml(html: string): JsonContent | null {

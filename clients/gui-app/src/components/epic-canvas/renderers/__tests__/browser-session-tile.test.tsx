@@ -388,13 +388,6 @@ vi.mock(
       typeof import("@/lib/browser-view/sessions/peek-frame-cache")
     >()),
     useLastBrowserPeekFrame: () => peekFrameHarness.frame,
-    clearLastBrowserPeekFrame: vi.fn(),
-    browserPeekFrameKey: (node: {
-      readonly hostId: string;
-      readonly sessionId: string;
-      readonly tabId: string;
-      readonly instanceId: string;
-    }) => `${node.hostId}:${node.sessionId}:${node.tabId}:${node.instanceId}`,
   }),
 );
 vi.mock("@/hooks/agent/use-host-reachability", async (importOriginal) => ({

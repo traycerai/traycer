@@ -90,6 +90,7 @@ import {
 import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
 import { readCachedChatPublicationId } from "@/hooks/chats/use-chat-publication-targets";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
 import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";
 import { blobClientOnPress, writePressEnded } from "@/hooks/use-write-press";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -165,6 +166,7 @@ interface ChatRecordMutationContext {
   readonly hostId: string | null;
   readonly viewerHostId: string | null;
   readonly viewerUserId: string | null;
+  readonly viewerGeneration: number;
   /** Where the call went: the owner, or a live host standing in for it. */
   readonly servingHostId: string | null;
 }
@@ -206,7 +208,8 @@ function getChatMutationViewer(
 ): OpenEpicStoreHandle | null {
   if (
     ctx.viewerUserId === null ||
-    ctx.viewerUserId !== currentProfileUserId()
+    ctx.viewerUserId !== currentProfileUserId() ||
+    ctx.viewerGeneration !== currentViewerGeneration()
   ) {
     return null;
   }
@@ -867,6 +870,7 @@ function useEpicArchiveChatMutation(
         hostId: variables.hostId,
         viewerHostId: sessionClient?.getActiveHostId() ?? null,
         viewerUserId: currentProfileUserId(),
+        viewerGeneration: currentViewerGeneration(),
         servingHostId: route.servingHostId(variables),
       }),
       onSuccess: async (data, variables, ctx) => {
@@ -1250,6 +1254,7 @@ function useEpicDeleteChatMutation(
           hostId,
           viewerHostId,
           viewerUserId,
+          viewerGeneration: currentViewerGeneration(),
           ownerUserId,
           servingHostId: route.servingHostId(variables),
           cloudDeletionToken:
@@ -1339,7 +1344,8 @@ function useEpicDeleteChatMutation(
           handle !== null &&
           ownerHostId !== null &&
           ctx.ownerUserId !== null &&
-          ctx.viewerUserId === currentProfileUserId()
+          ctx.viewerUserId === currentProfileUserId() &&
+          ctx.viewerGeneration === currentViewerGeneration()
         ) {
           handle.store.getState().applyConfirmedChatMutation({
             kind: "remove",

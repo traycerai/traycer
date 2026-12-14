@@ -3,7 +3,7 @@ import {
   CanvasCommentDraftContext,
   canvasCommentDraftStore,
 } from "./canvas-comment-drafts";
-import { isCommentArtifactKind } from "@/lib/comments/artifact-comment-kind";
+import { supportsArtifactComments } from "@/lib/comments/artifact-comment-kind";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import {
   useEpicLaneCommentThreads,
@@ -58,14 +58,13 @@ export function CommentSidebarPanel(props: CommentSidebarPanelProps) {
   const anchorPositions = useArtifactAnchorPositions(epicId, activeArtifactId);
   const currentUserId = useAuthStore((state) => state.profile?.userId ?? null);
 
-  const artifactKind =
-    artifactRecord !== null && "kind" in artifactRecord
-      ? artifactRecord.kind
-      : null;
-
-  if (artifactRecord === null || !isCommentArtifactKind(artifactKind)) {
+  if (
+    artifactRecord === null ||
+    !("kind" in artifactRecord) ||
+    !supportsArtifactComments(artifactRecord)
+  )
     return null;
-  }
+  const artifactKind = artifactRecord.kind;
 
   const drafts =
     artifactKind === "canvas" && hostClient !== null
@@ -89,7 +88,7 @@ export function CommentSidebarPanel(props: CommentSidebarPanelProps) {
         canModerate={false}
         onActivateThread={(threadId) => {
           setFlashThread(epicId, threadId);
-          if (artifactKind === "canvas")
+          if (artifactKind === "canvas" || artifactKind === "file")
             requestCommentThreadAnchorReveal(
               epicId,
               activeArtifactId,

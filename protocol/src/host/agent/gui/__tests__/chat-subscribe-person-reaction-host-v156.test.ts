@@ -22,8 +22,7 @@ import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 const line = hostStreamRpcRegistry["chat.subscribe"][1];
 
 describe("chat.subscribe@1.56 registration", () => {
-  it("is the head, bound to its own contract at 56", () => {
-    expect(line.latestMinor).toBe(56);
+  it("is bound to its own contract at 56", () => {
     expect(line.versions[56].contract).toBe(chatSubscribeV156);
     expect(chatSubscribeV156.schemaVersion).toEqual({ major: 1, minor: 56 });
   });

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { upgradeRequestToVersion } from "@traycer/protocol/framework/versioned-rpc";
 import {
   claimShutdownRequestSchema,
   claimShutdownRequestSchemaV11,
@@ -9,9 +10,11 @@ import {
 import {
   lifecycleClaimShutdownUpgradeV10ToV11,
   lifecycleClaimShutdownUpgradeV11ToV12,
+  lifecycleClaimShutdownUpgradeV12ToV13,
   lifecycleClaimShutdownV10,
   lifecycleClaimShutdownV11,
   lifecycleClaimShutdownV12,
+  lifecycleClaimShutdownV13,
 } from "../contracts";
 import { hostRpcRegistry } from "../../registry";
 
@@ -109,9 +112,9 @@ describe("shutdown lifecycle contracts", () => {
       });
     });
 
-    it("registers 1.2 as the canonical minor while retaining 1.0 and 1.1 upgrade paths", () => {
+    it("registers 1.3 as the canonical minor, gating its response growth, while retaining the older upgrade paths", () => {
       const entry = hostRpcRegistry["lifecycle.claimShutdown"];
-      expect(entry[1].latestMinor).toBe(2);
+      expect(entry[1].latestMinor).toBe(3);
       expect(entry[1].versions[0]?.contract).toBe(lifecycleClaimShutdownV10);
       expect(entry[1].versions[0]?.upgradeFromPreviousVersion).toBeNull();
       expect(entry[1].versions[1]?.contract).toBe(lifecycleClaimShutdownV11);
@@ -122,6 +125,96 @@ describe("shutdown lifecycle contracts", () => {
       expect(entry[1].versions[2]?.upgradeFromPreviousVersion).toBe(
         lifecycleClaimShutdownUpgradeV11ToV12,
       );
+      expect(entry[1].versions[3]?.contract).toBe(lifecycleClaimShutdownV13);
+      expect(entry[1].versions[3]?.upgradeFromPreviousVersion).toBe(
+        lifecycleClaimShutdownUpgradeV12ToV13,
+      );
+      expect(entry[1].versions[3]?.responseGrowthProjectionGated).toBe(true);
+    });
+  });
+
+  describe("claimShutdown@1.3 update refusals", () => {
+    it("accepts granted, busy and both update refusals, and refuses an unknown denial", () => {
+      for (const response of [
+        { granted: { token: "claim-token" } },
+        { denied: "busy" },
+        { denied: "update-unverified" },
+        { denied: "update-unchecked" },
+      ]) {
+        expect(
+          lifecycleClaimShutdownV13.responseSchema.parse(response),
+        ).toEqual(response);
+      }
+      expect(
+        lifecycleClaimShutdownV13.responseSchema.safeParse({
+          denied: "maintenance",
+        }).success,
+      ).toBe(false);
+    });
+
+    it("keeps both refusals out of the @1.2 response", () => {
+      expect(
+        lifecycleClaimShutdownV12.responseSchema.safeParse({ denied: "busy" })
+          .success,
+      ).toBe(true);
+      for (const denied of ["update-unverified", "update-unchecked"]) {
+        expect(
+          lifecycleClaimShutdownV12.responseSchema.safeParse({ denied })
+            .success,
+        ).toBe(false);
+      }
+    });
+
+    it("takes @1.2's request: an update-cause restart passes and a shutdown with a cause does not", () => {
+      const request = {
+        transitionId: "transition-update",
+        ttl: 30_000,
+        intent: "restart",
+        restartCause: "update",
+      } as const;
+      expect(lifecycleClaimShutdownV13.requestSchema.parse(request)).toEqual(
+        request,
+      );
+      expect(
+        lifecycleClaimShutdownV13.requestSchema.safeParse({
+          ...request,
+          intent: "shutdown",
+        }).success,
+      ).toBe(false);
+    });
+
+    it("projects a @1.2 claim through the registry onto @1.3 unchanged", () => {
+      const entry = hostRpcRegistry["lifecycle.claimShutdown"];
+      const withCause = {
+        transitionId: "transition-update",
+        ttl: 30_000,
+        intent: "restart" as const,
+        restartCause: "update" as const,
+      };
+      expect(
+        upgradeRequestToVersion(
+          entry,
+          { major: 1, minor: 2 },
+          { major: 1, minor: 3 },
+          withCause,
+        ),
+      ).toStrictEqual(withCause);
+
+      const withoutCause = {
+        transitionId: "transition-restart",
+        ttl: 30_000,
+        intent: "restart" as const,
+      };
+      // `toStrictEqual` fails if the upgrade adds `restartCause: undefined`.
+      // `toEqual` ignores a key whose value is undefined.
+      expect(
+        upgradeRequestToVersion(
+          entry,
+          { major: 1, minor: 2 },
+          { major: 1, minor: 3 },
+          withoutCause,
+        ),
+      ).toStrictEqual(withoutCause);
     });
   });
 });

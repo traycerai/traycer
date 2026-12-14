@@ -33,8 +33,10 @@ afterEach(() => {
 
 function ProgrammaticDialog({
   onCloseAutoFocus,
+  onFocusReturnComplete,
 }: {
   readonly onCloseAutoFocus: ((event: Event) => void) | undefined;
+  readonly onFocusReturnComplete?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   return (
@@ -44,7 +46,10 @@ function ProgrammaticDialog({
         Open programmatically
       </button>
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent onCloseAutoFocus={onCloseAutoFocus}>
+        <DialogContent
+          onCloseAutoFocus={onCloseAutoFocus}
+          onFocusReturnComplete={onFocusReturnComplete}
+        >
           <DialogTitle>Dialog title</DialogTitle>
           <button type="button">Dialog action</button>
         </DialogContent>
@@ -143,6 +148,70 @@ function TileOpenerDialog({
       </Dialog>
     </>
   );
+}
+
+/**
+ * A trigger-less overlay opened by a button that names itself as the place to
+ * return to, while another control holds focus (a press WebKit does not focus).
+ * The button sits in a tile layer; the focused field does not.
+ */
+function NamedOpenerOverlay({ kind }: { readonly kind: "dialog" | "sheet" }) {
+  const [open, setOpen] = useState(false);
+  const [opener, setOpener] = useState<HTMLElement | null>(null);
+  const [showOpener, setShowOpener] = useState(true);
+  const title = kind === "dialog" ? "Dialog title" : "Sheet title";
+  const content = (
+    <>
+      {kind === "dialog" ? (
+        <DialogTitle>{title}</DialogTitle>
+      ) : (
+        <SheetTitle>{title}</SheetTitle>
+      )}
+      <button type="button" onClick={() => setShowOpener(false)}>
+        Remove opener
+      </button>
+    </>
+  );
+  return (
+    <>
+      <input aria-label="Page search" />
+      <div
+        data-testid="pane-tab-layer"
+        data-tab-instance-id="tile-1"
+        tabIndex={-1}
+      >
+        {showOpener ? (
+          <button
+            type="button"
+            onClick={(event) => {
+              setOpener(event.currentTarget);
+              setOpen(true);
+            }}
+          >
+            Open by name
+          </button>
+        ) : null}
+      </div>
+      {kind === "dialog" ? (
+        <Dialog open={open} onOpenChange={setOpen}>
+          <DialogContent returnFocusTo={opener}>{content}</DialogContent>
+        </Dialog>
+      ) : (
+        <Sheet open={open} onOpenChange={setOpen}>
+          <SheetContent returnFocusTo={opener}>{content}</SheetContent>
+        </Sheet>
+      )}
+    </>
+  );
+}
+
+function openNamedOpenerUnfocused(): HTMLElement {
+  const focused = screen.getByRole("textbox", { name: "Page search" });
+  const opener = screen.getByRole("button", { name: "Open by name" });
+  focused.focus();
+  expect(document.activeElement).toBe(focused);
+  fireEvent.click(opener);
+  return opener;
 }
 
 function ReopenableDialog({
@@ -253,11 +322,43 @@ async function closeAfterRemovingOpener(): Promise<void> {
   await closeAndSettle("Escape");
 }
 
+describe("an overlay given the control that opened it", () => {
+  it.each(["dialog", "sheet"] as const)(
+    "returns focus to that control in a trigger-less %s while another element held focus",
+    async (kind) => {
+      render(<NamedOpenerOverlay kind={kind} />);
+      const opener = openNamedOpenerUnfocused();
+      await screen.findByRole("dialog");
+
+      await closeAndSettle("Escape");
+
+      expect(document.activeElement).toBe(opener);
+    },
+  );
+
+  it("follows the fallback chain, not the element that was focused, when that control is removed", async () => {
+    render(<NamedOpenerOverlay kind="dialog" />);
+    openNamedOpenerUnfocused();
+    await screen.findByRole("dialog");
+    const tileLayer = screen.getByTestId("pane-tab-layer");
+
+    await closeAfterRemovingOpener();
+
+    expect(document.activeElement).toBe(tileLayer);
+  });
+});
+
 describe("overlay focus return", () => {
   it.each(["Escape", "close button"] as const)(
     "returns focus to the opener when a trigger-less dialog closes by %s",
     async (method) => {
-      render(<ProgrammaticDialog onCloseAutoFocus={undefined} />);
+      const onFocusReturnComplete = vi.fn();
+      render(
+        <ProgrammaticDialog
+          onCloseAutoFocus={undefined}
+          onFocusReturnComplete={onFocusReturnComplete}
+        />,
+      );
       const opener = screen.getByRole("textbox", { name: "Page search" });
       opener.focus();
       fireEvent.click(
@@ -267,6 +368,7 @@ describe("overlay focus return", () => {
 
       await closeAndSettle(method);
       expect(document.activeElement).toBe(opener);
+      expect(onFocusReturnComplete).toHaveBeenCalledOnce();
     },
   );
 
@@ -304,8 +406,14 @@ describe("overlay focus return", () => {
 
   it("honors a caller close-autofocus handler that prevents focus return", async () => {
     const onCloseAutoFocus = vi.fn((event: Event) => event.preventDefault());
+    const onFocusReturnComplete = vi.fn();
 
-    render(<ProgrammaticDialog onCloseAutoFocus={onCloseAutoFocus} />);
+    render(
+      <ProgrammaticDialog
+        onCloseAutoFocus={onCloseAutoFocus}
+        onFocusReturnComplete={onFocusReturnComplete}
+      />,
+    );
     const opener = screen.getByRole("textbox", { name: "Page search" });
     opener.focus();
     fireEvent.click(
@@ -316,6 +424,66 @@ describe("overlay focus return", () => {
 
     expect(onCloseAutoFocus).toHaveBeenCalledOnce();
     expect(document.activeElement).toBe(document.body);
+    expect(onFocusReturnComplete).toHaveBeenCalledOnce();
+  });
+
+  it("forwards focus return completion to a successor overlay", async () => {
+    const sourceComplete = vi.fn();
+    const successorComplete = vi.fn();
+    function ChainedDialogs() {
+      const [sourceOpen, setSourceOpen] = useState(false);
+      const [successorOpen, setSuccessorOpen] = useState(false);
+      return (
+        <>
+          <input aria-label="Page search" />
+          <button type="button" onClick={() => setSourceOpen(true)}>
+            Open source dialog
+          </button>
+          <Dialog open={sourceOpen} onOpenChange={setSourceOpen}>
+            <DialogContent onFocusReturnComplete={sourceComplete}>
+              <DialogTitle>Source dialog</DialogTitle>
+              <button
+                type="button"
+                onClick={() => {
+                  flushSync(() => setSourceOpen(false));
+                  flushSync(() => setSuccessorOpen(true));
+                }}
+              >
+                Open successor dialog
+              </button>
+            </DialogContent>
+          </Dialog>
+          <Dialog open={successorOpen} onOpenChange={setSuccessorOpen}>
+            <DialogContent onFocusReturnComplete={successorComplete}>
+              <DialogTitle>Successor dialog</DialogTitle>
+            </DialogContent>
+          </Dialog>
+        </>
+      );
+    }
+
+    render(<ChainedDialogs />);
+    const opener = screen.getByRole("textbox", { name: "Page search" });
+    opener.focus();
+    fireEvent.click(screen.getByRole("button", { name: "Open source dialog" }));
+    const source = await screen.findByRole("dialog", { name: "Source dialog" });
+    vi.useFakeTimers();
+    fireEvent.click(
+      within(source).getByRole("button", { name: "Open successor dialog" }),
+    );
+    const successor = screen.getByRole("dialog", {
+      name: "Successor dialog",
+    });
+    await settleFocusStep();
+
+    expect(sourceComplete).not.toHaveBeenCalled();
+    expect(successor.contains(document.activeElement)).toBe(true);
+    fireEvent.keyDown(successor, { key: "Escape" });
+    await settleFocusStep();
+
+    expect(sourceComplete).toHaveBeenCalledOnce();
+    expect(successorComplete).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(opener);
   });
 
   it("leaves focus to a primary-focus request still waiting to place it", async () => {

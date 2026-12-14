@@ -221,9 +221,7 @@ function TaskListTabItemRow(
             draft={row.draft}
             needsYouCount={props.needsYouCount}
             agents={agents}
-            withFailed={(draw) => (
-              <RowFailedRead tab={tab} tabFailed={tabFailed} draw={draw} />
-            )}
+            withFailed={failedReadFor(tab, tabFailed)}
             panelExpanded={props.panelExpanded}
             onTogglePanel={props.onTogglePanel}
             idleLine={idleLine}
@@ -292,6 +290,16 @@ function pairPreviewOf(side: MergeSide | null, title: string): ReactNode {
  * indicator), which also counts chats that are no bot, thread or worker and
  * is read from the list's host. A tab that is not a task's reads its own.
  */
+/** The row's failed-read wrapper for `tab`, bound to the tab's own reading. */
+function failedReadFor(
+  tab: HeaderTab,
+  tabFailed: boolean,
+): (draw: (failed: boolean) => ReactNode) => ReactNode {
+  return (draw) => (
+    <RowFailedRead tab={tab} tabFailed={tabFailed} draw={draw} />
+  );
+}
+
 function RowFailedRead(props: {
   readonly tab: HeaderTab;
   /** The task tab's own reading. */

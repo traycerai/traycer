@@ -450,6 +450,13 @@ function coalesceUserName(
   return userName ?? email ?? "";
 }
 
+/** The verified person's id; none while signed out or unverified. */
+export function signedInUserId(state: AuthState): string | null {
+  return state.status === "signed-in"
+    ? (state.contextMetadata?.userId ?? null)
+    : null;
+}
+
 export function showsAccountMenu(state: AuthState): boolean {
   return (
     state.status === "signed-in" ||

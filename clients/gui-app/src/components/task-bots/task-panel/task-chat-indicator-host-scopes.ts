@@ -15,38 +15,68 @@ export function useTaskChatIndicatorHostScopes(
   epicId: string,
   chats: ReadonlyArray<TaskChatRow>,
 ): ChatIndicatorHostScopesProps {
-  const scopes = useStableValue(
-    useMemo(
-      () =>
-        chatIndicatorHostScopes(
-          chats.flatMap((chat) =>
-            chat.hostId === null
-              ? []
-              : [{ hostId: chat.hostId, chatId: chat.id }],
-          ),
-        ),
-      [chats],
-    ),
-    sameScopes,
-  );
+  const scopes = useStableValue(taskChatScopes(chats), sameScopes);
   // Every chat here is the task's, which lets each host answer for its exact
   // part of the task.
-  const chatEpicIds = useMemo<Readonly<Record<string, string>>>(
-    () =>
-      Object.fromEntries(
-        scopes.flatMap((scope) =>
-          scope.chatIds.map((chatId): readonly [string, string] => [
-            chatId,
-            epicId,
-          ]),
-        ),
-      ),
+  const chatEpicIds = useMemo(
+    () => taskChatEpicIds(scopes, epicId),
     [scopes, epicId],
   );
   return useMemo(
     () => ({ freshnessMode: "base", scopes, chatEpicIds }),
     [scopes, chatEpicIds],
   );
+}
+
+/**
+ * Each chat list's scopes and each scope list's owners, built once and shared
+ * by every surface that asks about the same chats: a panel opened again asks
+ * what it asked before.
+ */
+const scopesByChats = new WeakMap<
+  ReadonlyArray<TaskChatRow>,
+  ReadonlyArray<ChatIndicatorHostScope>
+>();
+const chatEpicIdsByScopes = new WeakMap<
+  ReadonlyArray<ChatIndicatorHostScope>,
+  Map<string, Readonly<Record<string, string>>>
+>();
+
+function taskChatScopes(
+  chats: ReadonlyArray<TaskChatRow>,
+): ReadonlyArray<ChatIndicatorHostScope> {
+  const cached = scopesByChats.get(chats);
+  if (cached !== undefined) return cached;
+  const scopes = chatIndicatorHostScopes(
+    chats.flatMap((chat) =>
+      chat.hostId === null ? [] : [{ hostId: chat.hostId, chatId: chat.id }],
+    ),
+  );
+  scopesByChats.set(chats, scopes);
+  return scopes;
+}
+
+function taskChatEpicIds(
+  scopes: ReadonlyArray<ChatIndicatorHostScope>,
+  epicId: string,
+): Readonly<Record<string, string>> {
+  let byTask = chatEpicIdsByScopes.get(scopes);
+  if (byTask === undefined) {
+    byTask = new Map();
+    chatEpicIdsByScopes.set(scopes, byTask);
+  }
+  const cached = byTask.get(epicId);
+  if (cached !== undefined) return cached;
+  const chatEpicIds = Object.fromEntries(
+    scopes.flatMap((scope) =>
+      scope.chatIds.map((chatId): readonly [string, string] => [
+        chatId,
+        epicId,
+      ]),
+    ),
+  );
+  byTask.set(epicId, chatEpicIds);
+  return chatEpicIds;
 }
 
 function sameScopes(

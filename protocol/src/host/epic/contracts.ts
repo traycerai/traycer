@@ -216,6 +216,7 @@ import {
   listChatRecordsResponseV18Schema,
   listChatRecordsResponseV110Schema,
   listChatRecordsResponseV111Schema,
+  listChatRecordsResponseV112Schema,
   getChatRunSettingsRequestSchema,
   getChatRunSettingsResponseSchema,
   getChatRunSettingsResponseSchemaV10,
@@ -2157,6 +2158,27 @@ export const epicListChatRecordsUpgradeV110ToV111 = defineUpgradePath<
 >({
   from: epicListChatRecordsV110.schemaVersion,
   to: epicListChatRecordsV111.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+// `@1.12` adds `external`, the external conversation a thread belongs to.
+// Request unchanged from `@1.3`; the added row key is optional, which a
+// `@1.11` peer's schema strips.
+export const epicListChatRecordsV112 = defineRpcContract({
+  method: "epic.listChatRecords",
+  schemaVersion: { major: 1, minor: 12 } as const,
+  requestSchema: listChatRecordsRequestV13Schema,
+  responseSchema: listChatRecordsResponseV112Schema,
+});
+
+/** A `@1.11` host's rows carry no external conversation. */
+export const epicListChatRecordsUpgradeV111ToV112 = defineUpgradePath<
+  typeof epicListChatRecordsV111,
+  typeof epicListChatRecordsV112
+>({
+  from: epicListChatRecordsV111.schemaVersion,
+  to: epicListChatRecordsV112.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });

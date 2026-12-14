@@ -44,6 +44,7 @@ import type {
   WorkflowMeta,
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import { toolHeaderLine } from "@traycer/protocol/host/agent/gui/tool-input-summary";
+import { connectorCatalogueName } from "./connector-proposal-policy";
 import { ToolImageGallery } from "./tool-image-gallery";
 import { firstLineOf, genericToolRowName } from "./tool-row-display";
 import {
@@ -714,6 +715,13 @@ function subagentChildLine(
 ): SubagentCardLine | null {
   switch (child.kind) {
     case "tool": {
+      if (child.connectorProposal !== undefined) {
+        if (child.connectorProposal.dismissed) return null;
+        const proposed = connectorCatalogueName(
+          child.connectorProposal.catalogueId,
+        );
+        return proposed === null ? null : endTruncated(proposed);
+      }
       const name = genericToolRowName(child.toolName);
       const input = toolHeaderLine(
         child.toolName,

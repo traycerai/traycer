@@ -1104,6 +1104,9 @@ export function accumulateEvent(
           ...(event.sandboxSetupProposal === undefined
             ? {}
             : { sandboxSetupProposal: event.sandboxSetupProposal }),
+          ...(event.connectorProposal === undefined
+            ? {}
+            : { connectorProposal: event.connectorProposal }),
           backgroundOutput: event.backgroundOutput ?? existing.backgroundOutput,
           startedAt: event.backgroundStartedAt ?? existing.startedAt,
           endedAt: event.timestamp,
@@ -1127,6 +1130,17 @@ export function accumulateEvent(
           ...withPersonReaction(
             event.personReaction ?? existing.personReaction,
           ),
+          ...(event.externalReply === undefined
+            ? {}
+            : {
+                externalReply:
+                  existing.externalReply?.sendId ===
+                    event.externalReply.sendId &&
+                  existing.externalReply.status !== "queued" &&
+                  event.externalReply.status === "queued"
+                    ? existing.externalReply
+                    : event.externalReply,
+              }),
         };
         return replaceBlock(blocks, event.blockId, updated);
       }
@@ -1154,6 +1168,9 @@ export function accumulateEvent(
           ...(event.sandboxSetupProposal === undefined
             ? {}
             : { sandboxSetupProposal: event.sandboxSetupProposal }),
+          ...(event.connectorProposal === undefined
+            ? {}
+            : { connectorProposal: event.connectorProposal }),
           feedbackDraft: null,
           progress: null,
           backgroundOutput: event.backgroundOutput ?? null,
@@ -1165,6 +1182,9 @@ export function accumulateEvent(
           request: null,
           ...withQuotedPersonMessage(event.quotedPersonMessage),
           ...withPersonReaction(event.personReaction),
+          ...(event.externalReply === undefined
+            ? {}
+            : { externalReply: event.externalReply }),
         },
       ];
     }

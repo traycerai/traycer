@@ -7,9 +7,11 @@ import type { Environment } from "../runner/environment";
 import { createCliLogger, type ILogger } from "../logger";
 import { readHostInstallRecord } from "../manifest/host-install";
 import {
-  readHostStagedRecord,
   readHostStagedRecordAt,
+  stageCountersignatureEligibility,
+  type HostStagedRecord,
 } from "../manifest/host-staged";
+import { mldsaCountersignatureRequired } from "../registry/trusted-keys";
 import { hostInstallDir, hostStagedDir } from "../store/paths";
 import { sweepOwnedTempDirsWithVerifier } from "../store/owned-temp";
 import {
@@ -39,7 +41,8 @@ import { renameWithRetry } from "./rename-retry";
 //      `install.old-*` litter).
 //   3. stage deletion rules (malformed/unknown-schema sidecar,
 //      platform-arch mismatch, missing executable, comparable
-//      staged <= installed, orphan/no install record).
+//      staged <= installed, orphan/no install record, a registry stage
+//      without the ML-DSA evidence a build that requires it writes).
 //   4. `staged.old-*` aside recovery (delete when `staged/` exists, else
 //      restore the newest valid aside).
 //   5. owner-tokened temp sweep (identity outranks age).
@@ -53,7 +56,9 @@ export type StageDeletionReason =
   | "platform-arch-mismatch"
   | "executable-missing"
   | "stale-or-equal-version"
-  | "orphan-no-install-record";
+  | "orphan-no-install-record"
+  // A registry stage this build cannot show passed its ML-DSA check.
+  | "missing-countersignature";
 
 export type StagedAsideOutcome = "deleted" | "restored" | "none";
 
@@ -196,11 +201,25 @@ async function evaluateStageForDeletion(
   // install record to compare against - orphan is checked before it,
   // not after, despite the Tech Plan's prose listing it last.
   if (installRecord === null) return "orphan-no-install-record";
-  const cmp = compareHostVersions(record.version, installRecord.version);
-  if (cmp.comparable && cmp.ordering !== "greater") {
+  if (!newerThanInstalled(record, installRecord)) {
     return "stale-or-equal-version";
   }
+  // Unreadable evidence proves nothing either way: the stage stays on disk,
+  // and `readHostStagedRecord` refuses every update decision on it meanwhile.
+  if (
+    (await stageCountersignatureEligibility(stagedDir, record)) === "ineligible"
+  ) {
+    return "missing-countersignature";
+  }
   return null;
+}
+
+function newerThanInstalled(
+  record: HostStagedRecord,
+  installRecord: HostInstallRecord,
+): boolean {
+  const cmp = compareHostVersions(record.version, installRecord.version);
+  return !cmp.comparable || cmp.ordering === "greater";
 }
 
 // Step 4. Mirrors step 1's aside-recovery shape but for `staged/`: when
@@ -211,6 +230,7 @@ async function evaluateStageForDeletion(
 // aside is valid, they're swept rather than left to linger forever.
 async function reconcileStagedAside(
   environment: Environment,
+  installRecord: HostInstallRecord | null,
   logger: ILogger,
   verifyMutationCapability: () => Promise<void>,
 ): Promise<StagedAsideOutcome> {
@@ -219,6 +239,17 @@ async function reconcileStagedAside(
   if (candidates.length === 0) return "none";
   const stagedExists = await pathExists(stagedDir);
   if (!stagedExists) {
+    // Without a baked key this is the old scan: the newest aside that passes
+    // the checks below. A build that requires the ML-DSA countersignature
+    // ranks the asides step 3 would keep (newer than the install) first: the
+    // newest with valid evidence, else the newest whose evidence cannot be
+    // read right now (kept, not applied, until it can be). Only when neither
+    // exists does it fall back to the newest with valid evidence, which
+    // step 3 then deletes as before.
+    const rankByStep3 = mldsaCountersignatureRequired();
+    let firstEligible: string | null = null;
+    let keptEligible: string | null = null;
+    let keptUnreadable: string | null = null;
     for (const candidate of candidates) {
       const record = await readHostStagedRecordAt(candidate);
       if (record === null) continue;
@@ -231,10 +262,33 @@ async function reconcileStagedAside(
       if (!(await stagedExecutableIsFile(candidate, record.executablePath))) {
         continue;
       }
-      await renameWithRetry(candidate, stagedDir, verifyMutationCapability);
+      if (!rankByStep3) {
+        firstEligible = candidate;
+        break;
+      }
+      const countersignature = await stageCountersignatureEligibility(
+        candidate,
+        record,
+      );
+      if (countersignature === "ineligible") continue;
+      const keptByStep3 =
+        installRecord !== null && newerThanInstalled(record, installRecord);
+      if (countersignature === "eligible") {
+        firstEligible ??= candidate;
+        if (keptByStep3) {
+          keptEligible = candidate;
+          break;
+        }
+      } else if (keptByStep3) {
+        keptUnreadable ??= candidate;
+      }
+    }
+    const restore = keptEligible ?? keptUnreadable ?? firstEligible;
+    if (restore !== null) {
+      await renameWithRetry(restore, stagedDir, verifyMutationCapability);
       logger.info("Stage reconcile restored staged/ from an aside copy", {
         environment,
-        candidate,
+        candidate: restore,
       });
       return "restored";
     }
@@ -280,7 +334,8 @@ export async function purgeHostStage(
   const verify = verifyMutationCapability;
   const logger = createCliLogger(environment);
   const stagedDir = hostStagedDir(environment);
-  const staged = await readHostStagedRecord(environment);
+  // Raw, not the decision view: a purge must see the stage that is on disk.
+  const staged = await readHostStagedRecordAt(stagedDir);
   const actualStageFingerprint =
     staged?.stageId === null || staged?.stageId === undefined
       ? null
@@ -349,6 +404,7 @@ async function reconcileHostStageWithVerifier(
   }
   const stagedAsideOutcome = await reconcileStagedAside(
     environment,
+    installRecord,
     logger,
     verifyMutationCapability,
   );

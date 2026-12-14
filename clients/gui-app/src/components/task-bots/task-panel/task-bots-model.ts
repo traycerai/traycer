@@ -1,6 +1,7 @@
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type { ChatKind } from "@traycer/protocol/host/epic/chat-records";
 import type { EpicAgentActivity } from "@/lib/agent-activity";
+import { knownChatAuthorityMismatch } from "@/components/task-bots/chat-authority";
 import {
   botsForPane,
   censusOf,
@@ -129,6 +130,15 @@ export interface TaskThreadSummary {
   readonly botId: string;
   readonly working: boolean;
   readonly needsYou: boolean;
+}
+
+/** Known authorities must match; legacy rows may not state their identity. */
+function hasThreadParent(
+  thread: TaskChatRow,
+  bot: TaskChatRow | undefined,
+): boolean {
+  if (bot === undefined || thread.threadOf !== bot.id) return false;
+  return !knownChatAuthorityMismatch(thread, bot);
 }
 
 export interface TaskBotSummary {
@@ -265,7 +275,8 @@ export function summarizeTaskBots(input: {
     if (
       thread.threadOf === null ||
       thread.archivedAt !== null ||
-      !threadIds.has(thread.id)
+      !threadIds.has(thread.id) ||
+      !hasThreadParent(thread, byId.get(thread.threadOf))
     ) {
       continue;
     }
@@ -398,6 +409,7 @@ export function taskBotAgents(input: {
   for (const chat of input.chats) {
     if (chat.threadOf === null || chat.archivedAt !== null) continue;
     if (roleOf(chat, census) !== "thread") continue;
+    if (!hasThreadParent(chat, byId.get(chat.threadOf))) continue;
     const list = threadIdsByBot.get(chat.threadOf);
     if (list === undefined) threadIdsByBot.set(chat.threadOf, [chat.id]);
     else list.push(chat.id);
@@ -589,14 +601,62 @@ export function archivedTaskBots(input: {
     if (chat.pendingMove || roleOf(chat, census) !== "bot") continue;
     archived.push({ chat, at: chat.archivedAt });
   }
+  const archivedIds = new Set(archived.map(({ chat }) => chat.id));
+  const agentsByBot = archivedAgentsByBot(input.chats, census, archivedIds);
   return archived
     .sort((left, right) => right.at - left.at)
     .map(({ chat }) => ({
       chat,
       threadIds: (threadsByBot.get(chat.id) ?? []).map((thread) => thread.id),
       threads: threadsByBot.get(chat.id) ?? [],
-      agents: botGroup({ ...input, botId: chat.id, archived: true }).agents,
+      agents: agentsByBot.get(chat.id) ?? [],
     }));
+}
+
+/** Archived agents retain chat order, including those below live ancestors. */
+function archivedAgentsByBot(
+  chats: ReadonlyArray<TaskChatRow>,
+  census: TaskChatCensus,
+  archivedIds: ReadonlySet<string>,
+): ReadonlyMap<string, ReadonlyArray<BotGroupMember>> {
+  const children = childrenByParent(
+    chats.filter((chat) => roleOf(chat, census) === "agent"),
+  );
+  const roots = new Map<string, string>();
+  for (const id of archivedIds) roots.set(id, id);
+  for (const chat of chats) {
+    if (
+      chat.threadOf !== null &&
+      archivedIds.has(chat.threadOf) &&
+      roleOf(chat, census) === "thread"
+    ) {
+      roots.set(chat.id, chat.threadOf);
+    }
+  }
+  const ownerByAgent = new Map<string, string>();
+  for (const [rootId, botId] of roots) {
+    const queue = [...(children.get(rootId) ?? [])];
+    for (let index = 0; index < queue.length; index += 1) {
+      const id = queue[index];
+      if (ownerByAgent.has(id)) continue;
+      ownerByAgent.set(id, botId);
+      queue.push(...(children.get(id) ?? []));
+    }
+  }
+  const agentsByBot = new Map<string, BotGroupMember[]>();
+  for (const chat of chats) {
+    const botId = ownerByAgent.get(chat.id);
+    if (botId === undefined || chat.archivedAt === null) continue;
+    const member: BotGroupMember = {
+      id: chat.id,
+      title: chat.title,
+      hostId: chat.hostId,
+    };
+    const agents = agentsByBot.get(botId);
+    if (agents === undefined) agentsByBot.set(botId, [member]);
+    else agents.push(member);
+  }
+  return agentsByBot;
 }
 
 /**
@@ -617,9 +677,12 @@ export function botGroup(input: {
     artifactIds: input.artifactIds,
     uncheckedChatIds: input.uncheckedChatIds,
   });
+  const bot = input.chats.find((chat) => chat.id === input.botId);
   const threads = input.chats.filter(
     (chat) =>
-      chat.threadOf === input.botId && roleOf(chat, census) === "thread",
+      chat.threadOf === input.botId &&
+      (bot === undefined || hasThreadParent(chat, bot)) &&
+      roleOf(chat, census) === "thread",
   );
   const children = childrenByParent(
     input.chats.filter((chat) => roleOf(chat, census) === "agent"),
@@ -656,11 +719,13 @@ function archivedThreadsByBot(
   census: TaskChatCensus,
 ): ReadonlyMap<string, ReadonlyArray<TaskChatRow>> {
   const byBot = new Map<string, TaskChatRow[]>();
+  const byId = new Map(chats.map((chat) => [chat.id, chat]));
   for (const chat of chats) {
     if (chat.threadOf === null || chat.archivedAt === null) continue;
     if (settledTaskChatRole(classifiableChat(chat), census) !== "thread") {
       continue;
     }
+    if (!hasThreadParent(chat, byId.get(chat.threadOf))) continue;
     const list = byBot.get(chat.threadOf);
     if (list === undefined) byBot.set(chat.threadOf, [chat]);
     else list.push(chat);

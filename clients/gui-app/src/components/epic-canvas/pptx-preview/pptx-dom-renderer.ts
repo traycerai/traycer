@@ -77,6 +77,35 @@ function buildStylesheet(widthPx: number, heightPx: number): string {
   transform-origin: center center;
   isolation: isolate;
 }
+.pptx-el[data-comment-opener], .pptx-el[data-comment-opener] * {
+  cursor: crosshair;
+  user-select: none;
+}
+.pptx-el[data-comment-opener]:hover:not(:has(.pptx-el:hover)),
+.pptx-el[data-comment-opener]:focus-visible,
+.pptx-el[data-selected], .pptx-el[data-thread] {
+  outline: 2px solid var(--info);
+  outline-offset: -1px;
+  box-shadow: 0 0 0 1px white;
+}
+.pptx-el[data-selected] {
+  background-color: color-mix(in srgb, var(--info) 15%, transparent);
+}
+.pptx-el .pptx-pin {
+  position: absolute;
+  top: 0;
+  right: 0;
+  border: 2px solid white;
+  border-radius: 50% 50% 50% 0;
+  background: var(--info);
+  color: var(--info-foreground);
+  min-width: 24px;
+  min-height: 24px;
+  font: bold 13px system-ui;
+  cursor: pointer;
+  z-index: 2;
+}
+.pptx-pin::before { content: attr(data-count); }
 .pptx-shape-svg {
   position: absolute;
   inset: 0;
@@ -885,6 +914,17 @@ export function renderPptxToShadowDom(options: {
   }
 
   function renderElement(
+    element: PptxElement,
+    slideEl: HTMLElement,
+  ): HTMLElement {
+    const node = renderContent(element, slideEl);
+    node.dataset.pptxKind = element.kind;
+    if (element.kind === "picture")
+      node.dataset.description = element.alt.slice(0, 120);
+    return node;
+  }
+
+  function renderContent(
     element: PptxElement,
     slideEl: HTMLElement,
   ): HTMLElement {

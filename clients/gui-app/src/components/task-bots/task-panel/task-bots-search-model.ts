@@ -1,6 +1,9 @@
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { ChatSearchMessageMatch } from "@traycer/protocol/host/chat-search/schemas";
-import { matchChatSearchRows } from "@/components/epic-canvas/sidebar/chat-search-fuzzy";
+import {
+  chatSearchMatcher,
+  type ChatSearchRow,
+} from "@/components/epic-canvas/sidebar/chat-search-fuzzy";
 import {
   censusOf,
   classifiableChat,
@@ -80,19 +83,32 @@ const TITLE_KIND_OF_ROLE: Readonly<Record<TaskChatRole, ChatTitleKind>> = {
 };
 
 /**
- * The task's bots and threads matched by title (from one character) and by
- * message text (the host's answers), each chat once: a chat that matched both keeps its
- * title rank and carries its messages. Title matches come first, best first,
- * then chats that matched by message alone, in the host's order.
- *
+ * What a search of the task reads that its query does not change: where each
+ * chat sits in the panel, and the titles a query is matched against. A
+ * keystroke reuses it, so it walks only the titles, and only the last
+ * query's matches where those are all the new query can match.
+ */
+export interface TaskSearchIndex {
+  readonly subjects: ReadonlyMap<string, TaskSearchSubject>;
+  /**
+   * The listed chats whose title matches `query`, best first, with untitled
+   * threads named by `threadTitles`.
+   */
+  readonly matchTitles: (
+    query: string,
+    threadTitles: ReadonlyMap<string, string>,
+  ) => ReadonlyArray<{
+    readonly key: string;
+    readonly subject: TaskSearchSubject;
+  }>;
+}
+
+/**
  * Titles are read from what the panel lists: chats that are not archived
  * unless `showArchived`, threads someone has written in or that branched from
- * a message (by `threadTitles`, the names their rows show), and teammates'
- * bots and threads. A message match is kept whatever its chat's state, as the
- * host answers it, from `ownWords`, for a bot or a thread.
+ * a message (by the names their rows show), and teammates' bots and threads.
  */
-export function taskSearchResults(input: {
-  readonly query: string;
+export function taskSearchIndex(input: {
   readonly chats: ReadonlyArray<TaskChatRow>;
   /** `null` for a task whose artifacts are not known. */
   readonly artifactIds: ReadonlyArray<string> | null;
@@ -100,38 +116,80 @@ export function taskSearchResults(input: {
   readonly bots: ReadonlyArray<TaskBotSummary>;
   readonly teammates: ReadonlyArray<TeammateTaskBot>;
   readonly showArchived: boolean;
-  /** The names of threads with no title that branched from a message. */
-  readonly threadTitles: ReadonlyMap<string, string>;
-  /** Matches in what the bots view draws: the person's words and the bot's replies. */
-  readonly ownWords: ReadonlyArray<ChatSearchMessageMatch>;
-}): TaskSearchResults {
+}): TaskSearchIndex {
   const subjects = taskSearchSubjects(input);
-  const candidates = titleCandidates(input, subjects);
+  let titles: {
+    /** The untitled threads' names the candidates were read with. */
+    readonly names: string;
+    readonly candidates: ReadonlyMap<string, TaskSearchSubject>;
+    readonly match: (query: string) => ReadonlyArray<ChatSearchRow>;
+  } | null = null;
+  return {
+    subjects,
+    matchTitles: (query, threadTitles) => {
+      const names = JSON.stringify([...threadTitles]);
+      if (titles === null || titles.names !== names) {
+        const candidates = titleCandidates(
+          { ...input, threadTitles },
+          subjects,
+        );
+        titles = {
+          names,
+          candidates,
+          match: chatSearchMatcher(
+            [...candidates].map(([id, subject]) => ({
+              id,
+              title: threadTitles.get(id) ?? titleOf(subject),
+            })),
+          ),
+        };
+      }
+      const { candidates, match } = titles;
+      return match(query).flatMap((row) => {
+        const subject = candidates.get(row.id);
+        return subject === undefined ? [] : [{ key: row.id, subject }];
+      });
+    },
+  };
+}
+
+/**
+ * The task's bots and threads matched by title (from one character) and by
+ * message text (the host's answers), each chat once: a chat that matched both keeps its
+ * title rank and carries its messages. Title matches come first, best first,
+ * then chats that matched by message alone, in the host's order.
+ *
+ * A message match is kept whatever its chat's state, as the host answers it,
+ * from `ownWords`, for a bot or a thread.
+ */
+export function taskSearchResults(
+  index: TaskSearchIndex,
+  input: {
+    readonly query: string;
+    /** The names of threads with no title that branched from a message. */
+    readonly threadTitles: ReadonlyMap<string, string>;
+    /** Matches in what the bots view draws: the person's words and the bot's replies. */
+    readonly ownWords: ReadonlyArray<ChatSearchMessageMatch>;
+  },
+): TaskSearchResults {
+  const { subjects } = index;
   // The matcher answers a blank query with every row; a blank query matches
   // no title here.
   const titleMatches =
     input.query.trim().length === 0
       ? []
-      : matchChatSearchRows(
-          [...candidates].map(([id, subject]) => ({
-            id,
-            title: input.threadTitles.get(id) ?? titleOf(subject),
-          })),
-          input.query,
-        );
+      : index.matchTitles(input.query, input.threadTitles);
   const hits = messageHitsByChat(input, subjects);
   const results: TaskSearchResult[] = [];
   const listed = new Set<string>();
-  for (const row of titleMatches) {
-    const subject = candidates.get(row.id);
-    if (subject === undefined) continue;
+  for (const { key, subject } of titleMatches) {
     const ownChat = isOwnSubject(subject);
     results.push({
-      key: row.id,
+      key,
       subject,
-      message: ownChat ? (hits.get(row.id) ?? null) : null,
+      message: ownChat ? (hits.get(key) ?? null) : null,
     });
-    if (ownChat) listed.add(row.id);
+    if (ownChat) listed.add(key);
   }
   for (const [chatId, hit] of hits) {
     if (listed.has(chatId)) continue;

@@ -26,7 +26,6 @@ interface DrivingShell {
   readonly name: string;
   readonly runnerHost: IRunnerHost | null;
   readonly coarse: boolean;
-  readonly hint: string;
 }
 
 const DRIVING_SHELLS: readonly DrivingShell[] = [
@@ -34,13 +33,11 @@ const DRIVING_SHELLS: readonly DrivingShell[] = [
     name: "web",
     runnerHost: null,
     coarse: false,
-    hint: "Click the screencast to control this browser tab.",
   },
   {
     name: "phone",
     runnerHost: createFakeRunnerHost({ hasLocalHost: false }),
     coarse: true,
-    hint: "Tap the screencast to control this browser tab.",
   },
 ];
 
@@ -60,6 +57,7 @@ vi.mock("@/providers/use-runner-host", () => ({
 
 vi.mock("@/hooks/ui/use-coarse-pointer", () => ({
   useCoarsePointer: () => shellState.coarse,
+  isCoarsePointer: () => shellState.coarse,
 }));
 
 vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () =>
@@ -187,7 +185,6 @@ describe.each(DRIVING_SHELLS)("BrowserPeekTile on a $name shell", (shell) => {
     expect(screen.queryByText("View only")).toBeNull();
     expect(screen.queryByText(/You are watching this tab/)).toBeNull();
     expect(screen.queryByTestId("browser-screencast-view")).toBeNull();
-    expect(screen.getByText(shell.hint)).toBeTruthy();
     expect(
       screen.getByRole("textbox", { name: "Browser address" }),
     ).toHaveProperty("disabled", false);

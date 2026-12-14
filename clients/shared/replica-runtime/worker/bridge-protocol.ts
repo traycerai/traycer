@@ -60,7 +60,7 @@ import {
   retryChatMigrationResponseSchema,
   type RetryChatMigrationResponse,
 } from "@traycer/protocol/host/epic/lane-unaries";
-import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
 import type { RecordListRecencyPatch } from "@traycer/protocol/host/epic/record-list-revision";
 import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-client";
 
@@ -376,6 +376,7 @@ export type MainToWorkerEvent =
        */
       readonly kind: "current-user";
       readonly userId: string | null;
+      readonly viewerEpoch: number;
     }
   | {
       /**
@@ -611,7 +612,7 @@ export type WorkerToMainEvent =
  */
 /** Renderer-confirmed results; separate from the host stream's coarser deltas. */
 export type ConfirmedChatMutation =
-  | { readonly kind: "upsert"; readonly record: ChatRecordSummaryV17 }
+  | { readonly kind: "upsert"; readonly record: CompatibleChatRecordSummary }
   | {
       readonly kind: "remove";
       readonly ownerUserId: string;
@@ -626,7 +627,7 @@ export interface ArtifactPublishedSeqDemand {
 
 export interface RuntimeCommandMap {
   "apply-chat-records": {
-    readonly records: readonly ChatRecordSummaryV17[];
+    readonly records: readonly CompatibleChatRecordSummary[];
     readonly issuedAtSeq: number | null;
   };
   /**

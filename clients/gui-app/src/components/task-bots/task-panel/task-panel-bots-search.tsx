@@ -54,8 +54,12 @@ import { isMobileApp } from "@/lib/mobile-app";
 import { cn } from "@/lib/utils";
 import { useChatSearchStore } from "@/stores/chat-search/chat-search-store";
 import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
+import {
+  CHAT_ARCHIVE_VISIBILITY,
+  useChatArchiveVisibility,
+} from "@/stores/epics/left-panel-store";
 import { useBindingForAction } from "@/stores/settings/keybinding-store";
-import type { TaskBotSummary } from "./task-bots-model";
+import type { TaskBotSummary, TaskChatRow } from "./task-bots-model";
 import {
   titleOf,
   type TaskSearchResult,
@@ -65,15 +69,19 @@ import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
 import { openAgentChat, openBotTab } from "./task-panel-open";
 import { PanelGroupHeading } from "./task-panel-parts";
 import { ListNamedByPanelHeaderContext } from "./task-rail-context";
-import {
-  NotUpdatedLine,
-  TeammateLine,
-  useNotUpdatedWords,
-} from "./task-panel-teammate-rows";
+import { NotUpdatedLine, TeammateLine } from "./task-panel-teammate-rows";
+import { useNotUpdatedWords } from "./use-not-updated-words";
 import {
   useOpenCloudTaskChat,
   useTeammateChatLine,
 } from "./use-open-cloud-task-chat";
+import {
+  TaskPanelVirtualList,
+  type PanelMountedRow,
+  type PanelVirtualRow,
+} from "./task-panel-virtual-list";
+import { useVirtualRowPin } from "./task-panel-virtual-row-pins";
+import { usePanelSetAside } from "./use-panel-set-aside";
 import { useTaskBotsSearch } from "./use-task-bots-search";
 import { useThreadDisplayTitle } from "./use-thread-display-title";
 
@@ -139,22 +147,25 @@ export function TaskBotsSearchField(props: {
 /**
  * What the Bots panel shows while its box holds a query: the task's chats
  * whose title matches, and those whose messages do, each named the way the
- * panel names it and opened the way the panel opens it.
+ * panel names it and opened the way the panel opens it. Like the list, it
+ * mounts only the rows in and near view.
  */
-export function TaskBotsSearchResults(props: {
+export function TaskBotsSearchList(props: {
   readonly epicId: string;
   readonly sessionHostId: string;
   readonly query: string;
   readonly bots: ReadonlyArray<TaskBotSummary>;
-  readonly showArchived: boolean;
 }): ReactNode {
   const { epicId, sessionHostId, query } = props;
-  const search = useTaskBotsSearch(props);
+  const showArchived =
+    useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived;
+  const search = useTaskBotsSearch({ ...props, showArchived });
   const { inBots, other } = search.results;
   const { messages } = search;
   const openHit = useOpenTaskChatSearchHit(sessionHostId);
   const openCloud = useOpenCloudTaskChat(epicId);
   const closeDrawer = useTaskPanelDrawerClose();
+  const isSetAside = usePanelSetAside();
   const open = (
     subject: TaskSearchSubject,
     hit: ChatSearchMessageHit | null,
@@ -225,51 +236,82 @@ export function TaskBotsSearchResults(props: {
     { label: "Other chats in this task", results: other },
   ].filter((group) => group.results.length > 0);
   const waiting = messages.kind === "loading";
-  return (
-    <div className="flex flex-col" data-testid="task-panel-bots-search-results">
-      <p className="sr-only" role="status" aria-live="polite">
-        {searchStatusLine(total, waiting)}
-      </p>
-      {groups.map((group, index) => (
-        <section
-          key={group.label}
-          aria-label={group.label}
-          className="flex flex-col"
-        >
-          <PanelGroupHeading
-            label={group.label}
-            count={group.results.length}
-            add={null}
-            end={index === 0 ? <AllTasksLink query={query} /> : null}
-          />
-          <ul className="flex flex-col gap-px">
-            {group.results.map((result) => (
-              <SearchResultRow
-                key={result.key}
-                epicId={epicId}
-                sessionHostId={sessionHostId}
-                result={result}
-                expansionBase={
-                  result.message === null
-                    ? null
-                    : search.expansionBases[result.message.source]
-                }
-                client={search.client}
-                onOpen={open}
-              />
-            ))}
-          </ul>
-        </section>
-      ))}
-      {messages.kind === "ready" ? (
-        <SectionContinuation
-          error={messages.loadMoreError}
-          label="Show more matches"
-          disabled={messages.loadingMore}
-          onShowMore={messages.showMore}
+  const rows: PanelVirtualRow[] = [];
+  const places = new Map<string, SearchRowPlace>();
+  const focusable = new Set<string>();
+  groups.forEach((group, index) => {
+    const headingKey = `search-heading:${group.label}`;
+    places.set(headingKey, { label: group.label, heading: true });
+    if (index === 0) focusable.add(headingKey);
+    rows.push({
+      key: headingKey,
+      nodeId: null,
+      estimate: 28,
+      content: (
+        <PanelGroupHeading
+          label={group.label}
+          count={group.results.length}
+          add={null}
+          end={index === 0 ? <AllTasksLink query={query} /> : null}
         />
-      ) : null}
-      {waiting ? (
+      ),
+    });
+    group.results.forEach((result, position) => {
+      const key = `search-result:${result.key}`;
+      places.set(key, { label: group.label, heading: false });
+      if (opensFromList(result.subject, isSetAside)) focusable.add(key);
+      rows.push({
+        key,
+        nodeId: null,
+        estimate:
+          RESULT_ESTIMATE + (result.message === null ? 0 : MESSAGE_ESTIMATE),
+        content: (
+          <SearchResultRow
+            epicId={epicId}
+            sessionHostId={sessionHostId}
+            rowKey={key}
+            result={result}
+            position={position + 1}
+            setSize={group.results.length}
+            expansionBase={
+              result.message === null
+                ? null
+                : search.expansionBases[result.message.source]
+            }
+            client={search.client}
+            onOpen={open}
+          />
+        ),
+      });
+    });
+  });
+  if (
+    messages.kind === "ready" &&
+    (messages.loadMoreError !== null || messages.showMore !== null)
+  ) {
+    focusable.add("search-more");
+    rows.push({
+      key: "search-more",
+      nodeId: null,
+      estimate: 28,
+      content: (
+        <div className="flex flex-col">
+          <SectionContinuation
+            error={messages.loadMoreError}
+            label="Show more matches"
+            disabled={messages.loadingMore}
+            onShowMore={messages.showMore}
+          />
+        </div>
+      ),
+    });
+  }
+  if (waiting) {
+    rows.push({
+      key: "search-loading",
+      nodeId: null,
+      estimate: 32,
+      content: (
         <div
           className="flex px-2 py-1.5"
           data-testid="task-panel-bots-search-loading"
@@ -281,16 +323,39 @@ export function TaskBotsSearchResults(props: {
             variant={undefined}
           />
         </div>
-      ) : null}
-      {messages.kind === "computer-needed" ? (
+      ),
+    });
+  }
+  if (messages.kind === "computer-needed") {
+    focusable.add("search-computer-needed");
+    rows.push({
+      key: "search-computer-needed",
+      nodeId: null,
+      estimate: 40,
+      content: (
         <ComputerNeededState testId="task-panel-bots-search-computer-needed" />
-      ) : null}
-      {messages.kind === "error" ? (
+      ),
+    });
+  }
+  if (messages.kind === "error") {
+    rows.push({
+      key: "search-error",
+      nodeId: null,
+      estimate: 28,
+      content: (
         <p role="alert" className="px-2 py-1.5 text-ui-xs text-destructive">
           {messages.message}
         </p>
-      ) : null}
-      {total === 0 && !waiting ? (
+      ),
+    });
+  }
+  if (total === 0 && !waiting) {
+    focusable.add("search-empty");
+    rows.push({
+      key: "search-empty",
+      nodeId: null,
+      estimate: 72,
+      content: (
         <div
           className="flex flex-col gap-1 px-2 py-3 text-ui-xs text-muted-foreground"
           data-testid="task-panel-bots-search-empty"
@@ -307,8 +372,15 @@ export function TaskBotsSearchResults(props: {
             <AllTasksLink query={query} />
           </span>
         </div>
-      ) : null}
-      {search.messagesUnsupported ? (
+      ),
+    });
+  }
+  if (search.messagesUnsupported) {
+    rows.push({
+      key: "search-unsupported",
+      nodeId: null,
+      estimate: 40,
+      content: (
         <p
           className="px-2 py-1.5 text-ui-xs text-muted-foreground"
           data-testid="task-panel-bots-search-unsupported"
@@ -316,10 +388,98 @@ export function TaskBotsSearchResults(props: {
           Message search isn&apos;t available on this host. Update Traycer Host
           to search messages.
         </p>
-      ) : null}
+      ),
+    });
+  }
+  return (
+    <>
+      <p className="sr-only" role="status" aria-live="polite">
+        {searchStatusLine(total, waiting)}
+      </p>
+      <TaskPanelVirtualList
+        rows={rows}
+        testId="task-panel-bots-search-results"
+        // A reveal lands on a list row: the panel clears the query for it.
+        revealActive={false}
+        canFocusRow={(key) => focusable.has(key)}
+        arrange={(mounted) => inGroups(mounted, places)}
+      />
       <KeyboardSpacer />
-    </div>
+    </>
   );
+}
+
+/**
+ * A result's height on a phone, where results are scrolled most: its
+ * finger-sized button and the 1px above it. Estimating below what a row
+ * measures grows the list's end under someone who scrolled to it.
+ */
+const RESULT_ESTIMATE = 45;
+/** What a result's matching message adds under it on a phone. */
+const MESSAGE_ESTIMATE = 52;
+
+/** Where a result row sits: under its group's heading, or the heading itself. */
+interface SearchRowPlace {
+  readonly label: string;
+  readonly heading: boolean;
+}
+
+/**
+ * The mounted rows, each group's inside its labelled region with its results
+ * in one list; each result says its place in the whole group. A result's
+ * item sits in the list's own row element, a plain `div` that the
+ * accessibility tree passes through, so the items stay the list's.
+ */
+function inGroups(
+  rows: ReadonlyArray<PanelMountedRow>,
+  places: ReadonlyMap<string, SearchRowPlace>,
+): ReactNode[] {
+  const drawn: ReactNode[] = [];
+  let index = 0;
+  while (index < rows.length) {
+    const place = places.get(rows[index].key);
+    if (place === undefined) {
+      drawn.push(rows[index].node);
+      index += 1;
+      continue;
+    }
+    const headings: ReactNode[] = [];
+    const results: ReactNode[] = [];
+    while (
+      index < rows.length &&
+      places.get(rows[index].key)?.label === place.label
+    ) {
+      const row = rows[index];
+      (places.get(row.key)?.heading === true ? headings : results).push(
+        row.node,
+      );
+      index += 1;
+    }
+    drawn.push(
+      <section key={`group:${place.label}`} aria-label={place.label}>
+        {headings}
+        {results.length === 0 ? null : <ul>{results}</ul>}
+      </section>,
+    );
+  }
+  return drawn;
+}
+
+/** Whether a result opens, and so holds a button the keyboard reaches. */
+function opensFromList(
+  subject: TaskSearchSubject,
+  isSetAside: (chat: TaskChatRow) => boolean,
+): boolean {
+  switch (subject.kind) {
+    case "bot":
+    case "thread":
+    case "agent":
+      return !isSetAside(subject.chat);
+    case "teammate-bot":
+    case "teammate-thread":
+    case "other":
+      return true;
+  }
 }
 
 const NO_MATCHES = "No bots or chats match your search.";
@@ -373,7 +533,12 @@ function AllTasksLink(props: { readonly query: string }): ReactNode {
 interface RowProps {
   readonly epicId: string;
   readonly sessionHostId: string;
+  /** The list row it is drawn in, kept mounted while its matches are open. */
+  readonly rowKey: string;
   readonly result: TaskSearchResult;
+  /** Its place in its group's results, from 1, and their number. */
+  readonly position: number;
+  readonly setSize: number;
   readonly expansionBase: ChatSearchBaseRequest | null;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly onOpen: (
@@ -648,7 +813,12 @@ function ResultRowView(
   const match = result.message === null ? null : result.message.match;
   return (
     <li
-      className="flex min-w-0 flex-col"
+      // The list mounts the results in and near view; these say where in
+      // the whole group this one is.
+      aria-posinset={props.position}
+      aria-setsize={props.setSize}
+      // The 1px between results, in the row the list measures.
+      className={cn("flex min-w-0 flex-col", props.position > 1 && "pt-px")}
       data-testid="task-panel-bots-search-result"
       data-result-kind={subject.kind}
     >
@@ -688,6 +858,7 @@ function ResultRowView(
       {match === null ? null : (
         <ResultMessages
           epicId={props.epicId}
+          rowKey={props.rowKey}
           title={props.title}
           match={match}
           expansionBase={props.expansionBase}
@@ -711,6 +882,7 @@ function ResultRowView(
  */
 function ResultMessages(props: {
   readonly epicId: string;
+  readonly rowKey: string;
   readonly title: string;
   readonly match: ChatSearchMessageMatch;
   readonly expansionBase: ChatSearchBaseRequest | null;
@@ -720,6 +892,8 @@ function ResultMessages(props: {
 }): ReactNode {
   const { match, expansionBase, onOpenMessage } = props;
   const [expanded, setExpanded] = useState(false);
+  // Its open matches and the pages loaded into them outlast a scroll away.
+  useVirtualRowPin(props.rowKey, expanded);
   const expandable =
     match.matchCount > 1 && expansionBase !== null && onOpenMessage !== null;
   return (

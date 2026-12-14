@@ -104,6 +104,54 @@ const ALLOWED_UNANALYSED: ReadonlyMap<
     },
   ],
   [
+    "method-on-non-schema PADDED_BASE64.test (protocol/src/environment/connector-bot-picture.ts)",
+    {
+      count: 1,
+      reason:
+        "a regex literal with no g or y flag, so `.test` keeps no lastIndex; it runs in the upload schema's refine callback, at parse time",
+    },
+  ],
+  [
+    "method-on-non-schema BASE64_ALPHABET.indexOf (protocol/src/environment/connector-bot-picture.ts)",
+    {
+      count: 1,
+      reason:
+        "a string constant; `.indexOf` only reads it, in the upload schema's refine callback, at parse time",
+    },
+  ],
+  [
+    "method-on-non-schema CONNECTOR_PROVIDER_IDS.findIndex (protocol/src/environment/connector-bindings.ts)",
+    {
+      count: 1,
+      reason:
+        "a readonly `as const` tuple; `.findIndex` only reads it, in the strict descriptors schema's provider-order refine, at parse time",
+    },
+  ],
+  [
+    "method-on-non-schema CONNECTOR_PROVIDER_IDS.flatMap (protocol/src/environment/connector-bindings.ts)",
+    {
+      count: 1,
+      reason:
+        "a readonly `as const` tuple; `.flatMap` returns a fresh array and only reads it, in the descriptors reader's transform, at parse time",
+    },
+  ],
+  [
+    "method-on-non-schema CONNECTOR_TRIGGER_SENDERS.find (protocol/src/environment/connector-bindings.ts)",
+    {
+      count: 1,
+      reason:
+        "a readonly `as const` tuple; `.find` only reads it, in the descriptors reader's transform, at parse time",
+    },
+  ],
+  [
+    "method-on-non-schema CONNECTOR_TRIGGER_PARAMETER_TYPES.find (protocol/src/environment/connector-bindings.ts)",
+    {
+      count: 1,
+      reason:
+        "a readonly `as const` tuple; `.find` only reads it, in the descriptors reader's transform, at parse time",
+    },
+  ],
+  [
     "method-on-non-schema SEMVER_PATTERN.test (protocol/src/config/installation-records.ts)",
     {
       count: 1,

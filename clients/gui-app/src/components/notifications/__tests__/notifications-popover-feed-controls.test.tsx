@@ -6,6 +6,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { useRef, type ReactNode } from "react";
 import * as Y from "yjs";
@@ -36,6 +37,11 @@ import {
   openNotificationsStream,
 } from "@/stores/notifications/notifications-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
+import {
+  useSkillReviewRequestsStore,
+  type SkillReviewRequest,
+} from "@/stores/notifications/skill-review-requests-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type { NotificationsStreamCallbacks } from "@traycer-clients/shared/host-transport/notifications-stream-client";
 import {
   type NotificationEntry,
@@ -534,6 +540,11 @@ describe("NotificationsPopover feed controls (T05)", () => {
     cleanup();
     hostBindingState.current = null;
     __resetHostNotificationsStoreForTests();
+    useSkillReviewRequestsStore.setState(
+      useSkillReviewRequestsStore.getInitialState(),
+      true,
+    );
+    useAuthStore.setState(useAuthStore.getInitialState(), true);
     if (getBoundingClientRectSpy !== null) {
       getBoundingClientRectSpy.mockRestore();
       getBoundingClientRectSpy = null;
@@ -1475,6 +1486,49 @@ describe("NotificationsPopover feed controls (T05)", () => {
       ).toBe(250);
     });
 
+    it("counts an ordinary arrival while a skill request stays on the feed", async () => {
+      applyHostSnapshot({
+        entries: [hostDone("baseline", 100, null)],
+        summary: { unreadCount: 1, attentionCount: 0 },
+        recentCursor: null,
+        attentionCursor: null,
+      });
+      useAuthStore.setState({
+        status: "signed-in",
+        profile: {
+          userId: "user-a",
+          userName: "A",
+          email: "a@example.test",
+        },
+        contextMetadata: { userId: "user-a", username: "a" },
+      });
+      useSkillReviewRequestsStore.setState({
+        userId: "user-a",
+        requests: [waitingNotesRequest()],
+      });
+      renderPopover();
+      await screen.findByTestId("notification-entry");
+      const notes = await screen.findByTestId("skill-review-item");
+      expect(within(notes).getByText("Notes")).toBeTruthy();
+      setScrollTop(screen.getByTestId("notifications-feed-scrollport"), 80);
+
+      act(() => {
+        useHostNotificationsStore
+          .getState()
+          .applyUpsertFrame(hostDone("live-new", 200, null), [], {
+            unreadCount: 2,
+            attentionCount: 0,
+          });
+      });
+
+      expect(
+        (await screen.findByTestId("notifications-new-arrivals")).textContent,
+      ).toBe("1 new notification");
+      expect(
+        within(screen.getByTestId("skill-review-item")).getByText("Notes"),
+      ).toBeTruthy();
+    });
+
     it("does not count a same-timestamp retitle via applyUpsertFrame as new", async () => {
       applyHostSnapshot({
         entries: [hostDone("approval-1", 100, null)],
@@ -2179,3 +2233,37 @@ describe("NotificationsPopover feed controls (T05)", () => {
     });
   });
 });
+
+/** A change on Notes waiting for the signed-in reviewer: the bell's skill request. */
+function waitingNotesRequest(): SkillReviewRequest {
+  const change = {
+    version: "w1",
+    environment: { kind: "team" as const, name: "Acme" },
+    gone: false,
+    name: "Notes",
+    by: { person: null, bot: { name: "Scribe" } },
+    reason: "",
+    at: 1_000,
+  };
+  return {
+    configurationId: "env-team",
+    environmentId: "env-team",
+    skill: {
+      skillId: "notes",
+      owner: { kind: "team", name: "Acme" },
+      frozen: false,
+      reviewer: true,
+      shared: "v1",
+      inUse: {
+        version: "v1",
+        name: "Notes",
+        description: null,
+        places: [{ kind: "environment" }],
+        changedAt: 1_000,
+        usedInstead: null,
+      },
+      waiting: [change],
+    },
+    change,
+  };
+}

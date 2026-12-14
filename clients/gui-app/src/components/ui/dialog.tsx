@@ -10,7 +10,7 @@ import { usePortalConcealed } from "@/components/ui/portal-concealment-context";
 import { BackdropDimSource } from "@/components/ui/backdrop-dim-source";
 import { useOverlayDragSuppressionRef } from "@/stores/layout/title-bar-drag-store";
 import { useDialogSurfaceRef } from "@/components/ui/dialog-surfaces";
-import { useOverlayFocusReturn } from "@/components/ui/overlay-focus-return";
+import { useOverlayFocusReturnWithCompletion } from "@/components/ui/overlay-focus-return";
 
 const OPEN_OVERLAY_SELECTOR = [
   '[role="dialog"][data-state="open"]',
@@ -472,9 +472,19 @@ function DialogContent({
   showCloseButton = true,
   layout = "padded",
   onCloseAutoFocus,
+  onFocusReturnComplete,
+  returnFocusTo,
   onEscapeKeyDown,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
+  onFocusReturnComplete?: () => void;
+  /**
+   * The control whose activation opened this dialog, for a dialog opened by
+   * setting `open` rather than through a `DialogTrigger`. Closing returns
+   * focus to it whether or not the activation focused it (a tap or click in
+   * WebKit does not).
+   */
+  returnFocusTo?: HTMLElement | null;
   showCloseButton?: boolean;
   /**
    * `padded` is one padded box - the dialog's own `p-4 gap-4`, with the footer
@@ -506,7 +516,12 @@ function DialogContent({
   const requestClose = React.useContext(DialogDismissContext);
   const contentRef = useDialogSurfaceRef(useOverlayDragSuppressionRef(ref));
   const { ref: focusReturnRef, onCloseAutoFocus: returnFocusOnClose } =
-    useOverlayFocusReturn(contentRef, handleCloseAutoFocus);
+    useOverlayFocusReturnWithCompletion(
+      contentRef,
+      handleCloseAutoFocus,
+      onFocusReturnComplete,
+      returnFocusTo ?? null,
+    );
   const { ref: preArmContentRef, onEscapeKeyDown: handleRadixEscapeKeyDown } =
     usePreArmEscapeDismiss({
       contentRef: focusReturnRef,

@@ -505,7 +505,7 @@ describe("runHostUninstall", () => {
       code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
       exitCode: 1,
     });
-    expect(stopOptions).toEqual([{ force: false }]);
+    expect(stopOptions).toEqual([{ force: false, stagedUpdate: false }]);
     expect(receivedOptions).toEqual([]);
   });
 
@@ -530,7 +530,7 @@ describe("runHostUninstall", () => {
       stopRecordingActuators(deps, stopOptions),
     );
 
-    expect(stopOptions).toEqual([{ force: true }]);
+    expect(stopOptions).toEqual([{ force: true, stagedUpdate: false }]);
     expect(receivedOptions).toEqual([
       expect.objectContaining({
         environment: "dev",
@@ -711,7 +711,7 @@ describe("runHostUninstall", () => {
       stopRecordingActuators(deps, stopOptions),
     );
 
-    expect(stopOptions).toEqual([{ force: true }]);
+    expect(stopOptions).toEqual([{ force: true, stagedUpdate: false }]);
     expect(receivedOptions).toEqual([
       expect.objectContaining({
         environment: "dev",
@@ -800,7 +800,7 @@ describe("runHostUninstall", () => {
       stopRecordingActuators(deps, stopOptions),
     );
 
-    expect(stopOptions).toEqual([{ force: true }]);
+    expect(stopOptions).toEqual([{ force: true, stagedUpdate: false }]);
     expect(receivedOptions).toEqual([
       expect.objectContaining({
         environment: "dev",
@@ -1681,7 +1681,7 @@ describe("runHostUninstall - default path stops a host that may be running", () 
     );
 
     expect(run.events).toEqual(["stop", "uninstallHost"]);
-    expect(run.stopOptions).toEqual([{ force: false }]);
+    expect(run.stopOptions).toEqual([{ force: false, stagedUpdate: false }]);
     expect(result.data).toMatchObject({
       removedInstallDir: true,
       serviceUninstalled: false,
@@ -1725,7 +1725,7 @@ describe("runHostUninstall - default path stops a host that may be running", () 
       run.actuators,
     );
 
-    expect(run.stopOptions).toEqual([{ force: true }]);
+    expect(run.stopOptions).toEqual([{ force: true, stagedUpdate: false }]);
     expect(run.receivedOptions).toHaveLength(1);
     expect(result.data).toMatchObject({ removedInstallDir: true });
   });

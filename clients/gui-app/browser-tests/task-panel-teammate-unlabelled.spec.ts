@@ -33,8 +33,9 @@ test("the Bots heading counts the one chat, and its row says Not updated yet", a
 
   await expect(bots.getByTestId("task-panel-teammate-bot-row")).toHaveCount(1);
   await expect(bots.getByTestId("task-panel-bot-row")).toHaveCount(0);
+  // The heading sits above the list region, beside it in the tab.
   await expect(
-    bots.getByText("Bots", { exact: true }).locator(".."),
+    page.getByText("Bots", { exact: true }).locator(".."),
   ).toHaveText(/^Bots\s*1$/);
   const row = bots.getByTestId("task-panel-teammate-bot-row");
   await expect(row).toContainText("Planning chat");

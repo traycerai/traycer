@@ -27,7 +27,6 @@ import {
   expectSavedLook,
   markChats,
   markCounts,
-  MarkTask,
   MARK_HOST_ID,
   NO_MARK,
   THREAD_ID,
@@ -37,6 +36,7 @@ import {
   WORKER_MARK,
   type MarkCounts,
 } from "@/components/task-bots/__tests__/chat-mark-fixture";
+import { MarkTask } from "@/components/task-bots/__tests__/mark-task";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
 const EPIC_ID = "epic-pr-owner-marks";
