@@ -256,6 +256,96 @@ describe("the card when Traycer cloud cannot open a task", () => {
     expect(endpoint.sockets).toHaveLength(1);
   });
 
+  /** The pool ends every lane of the task with the refusal, as it does when it ends the task. */
+  function refuseTaskLanes(
+    socket: PoolEndpointSocket,
+    details: Record<string, unknown>,
+  ): void {
+    for (const method of ["epic.status.subscribe", "epic.state.subscribe"]) {
+      const lane = socket.subscriptions
+        .filter((subscription) => subscription.method === method)
+        .at(-1);
+      if (lane === undefined) throw new Error(`expected the ${method} lane`);
+      act(() =>
+        socket.sendFatal(lane.streamId, {
+          code: "EPIC_NOT_FOUND",
+          reason: "The task could not be opened in the cloud",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+          ...details,
+        }),
+      );
+    }
+  }
+
+  it("says the task is too large, with no Retry, when the pool says no instance can hold it", async () => {
+    const endpoint = new FakePoolEndpoint("wss://pool.test/too-large", {
+      omittedStreamMethods: [],
+      acknowledgeOpen: true,
+    });
+    const { result, socketAt } = openPoolTaskOnShell(endpoint, NO_COMPUTERS);
+    await waitFor(() =>
+      expect(socketAt(0).subscriptions.length).toBeGreaterThan(0),
+    );
+    refuseTaskLanes(socketAt(0), {
+      code: "EPIC_OVER_CAPACITY",
+      retryable: false,
+      reason: "This task is too large to open. Contact support.",
+    });
+    await waitFor(() =>
+      expect(
+        result.getByText("This task is too large to open. Contact support."),
+      ).toBeTruthy(),
+    );
+    expect(result.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(result.queryByText(COMPUTER_COPY)).toBeNull();
+  });
+
+  it("keeps connecting with Retry, and never says the task is too large, when the capacity refusal is retryable", async () => {
+    const endpoint = new FakePoolEndpoint("wss://pool.test/over-capacity", {
+      omittedStreamMethods: [],
+      acknowledgeOpen: true,
+    });
+    const { result, socketAt } = openPoolTaskOnShell(endpoint, NO_COMPUTERS);
+    await waitFor(() =>
+      expect(socketAt(0).subscriptions.length).toBeGreaterThan(0),
+    );
+    refuseStatusLane(socketAt(0), {
+      code: "EPIC_OVER_CAPACITY",
+      retryable: true,
+    });
+    await advance(ESTABLISHING_DEADLINE_MS);
+
+    const line = result.getByText("Still connecting to Traycer cloud…");
+    expect(
+      within(line.parentElement ?? line).getByRole("button", { name: "Retry" }),
+    ).toBeTruthy();
+    expect(
+      result.queryByText("This task is too large to open. Contact support."),
+    ).toBeNull();
+  });
+
+  it("keeps the generic card and its Retry for a refusal no retry clears that is not the pool's memory", async () => {
+    const endpoint = new FakePoolEndpoint("wss://pool.test/generic-refusal", {
+      omittedStreamMethods: [],
+      acknowledgeOpen: true,
+    });
+    const { result, socketAt } = openPoolTaskOnShell(endpoint, NO_COMPUTERS);
+    await waitFor(() =>
+      expect(socketAt(0).subscriptions.length).toBeGreaterThan(0),
+    );
+    refuseTaskLanes(socketAt(0), {
+      code: "POOL_TASK_UNAVAILABLE",
+      retryable: false,
+    });
+    await waitFor(() =>
+      expect(result.getByRole("button", { name: "Retry" })).toBeTruthy(),
+    );
+    expect(
+      result.queryByText("This task is too large to open. Contact support."),
+    ).toBeNull();
+  });
+
   it("keeps Retry when an older pool refuses the task without saying why", async () => {
     const endpoint = new FakePoolEndpoint("wss://pool.test/older-pool", {
       omittedStreamMethods: [],

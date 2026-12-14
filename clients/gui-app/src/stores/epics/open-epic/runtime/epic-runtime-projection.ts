@@ -488,8 +488,10 @@ export const INITIAL_CONTROL_PROJECTION: EpicControlProjection = Object.freeze({
  *  - `task`: the pool answered that it does not hold the task in a form it can
  *    open (`taskUnavailable` `not-in-cloud` or `old-format`). Only the task's
  *    computer serves it.
+ *  - `too-large`: the pool answered that no instance can hold the task
+ *    (a non-retryable `EPIC_OVER_CAPACITY`). A retryable one is a redial.
  */
-export type PoolTaskUnserved = "lanes" | "task";
+export type PoolTaskUnserved = "lanes" | "task" | "too-large";
 
 /**
  * Everything the three planes publish, as one object.
