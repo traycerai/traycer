@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  listedInSheet,
+  listEveryPanel,
   shownCategory,
   switcherCategories,
   type SwitcherCategories,
@@ -33,15 +33,13 @@ function ids(categories: SwitcherCategories<LeftPanelId>): {
 }
 
 describe("switcherCategories", () => {
-  it("puts every phone panel on the bar in the rail's order, with nothing under More", () => {
+  it("puts every phone panel on the bar in the rail's order, Bots and Threads included, with nothing under More", () => {
     // No override is what `Auto` produces for Pull requests and Comments: the
     // phone reads it as shown rather than applying the rail's presence rule.
-    const result = ids(switcherCategories(DEFAULT_RAIL, {}, listedInSheet));
-    expect(result.bar).toEqual(
-      visibleRailPanelIds(DEFAULT_RAIL, () => true).filter(
-        (id) => !["bots", "threads"].includes(id),
-      ),
-    );
+    const result = ids(switcherCategories(DEFAULT_RAIL, {}, listEveryPanel));
+    expect(result.bar).toEqual(visibleRailPanelIds(DEFAULT_RAIL, () => true));
+    expect(result.bar).toContain("bots");
+    expect(result.bar).toContain("threads");
     expect(result.bar).toContain("pull-requests");
     expect(result.bar).toContain("comments");
     expect(result.bar).not.toContain("chats");
@@ -51,11 +49,9 @@ describe("switcherCategories", () => {
   it("follows the user's rail order, not a fixed one", () => {
     const reversed = [...RAIL_PANEL_IDS].reverse();
     const result = ids(
-      switcherCategories(railFromPanelIdOrder(reversed), {}, listedInSheet),
+      switcherCategories(railFromPanelIdOrder(reversed), {}, listEveryPanel),
     );
-    expect(result.bar).toEqual(
-      reversed.filter((id) => !["bots", "threads"].includes(id)),
-    );
+    expect(result.bar).toEqual(reversed);
   });
 
   it("moves only a panel explicitly turned off into More, in rail order", () => {
@@ -68,7 +64,7 @@ describe("switcherCategories", () => {
           terminals: false,
           "pull-requests": true,
         },
-        listedInSheet,
+        listEveryPanel,
       ),
     );
     expect(result.more).toEqual(["terminals", "sharing", "comments"]);
@@ -90,7 +86,10 @@ describe("switcherCategories", () => {
       // Every other panel named, so normalization inserts none into the stack.
       ...(
         [
+          "railBots",
           "railArtifacts",
+          "railThreads",
+          "railSimulators",
           "railFileTree",
           "railSharing",
           "railComments",
@@ -102,7 +101,7 @@ describe("switcherCategories", () => {
     expect(rail.some((entry) => entry.kind === "divider")).toBe(true);
 
     const result = ids(
-      switcherCategories(rail, { "pull-requests": false }, listedInSheet),
+      switcherCategories(rail, { "pull-requests": false }, listEveryPanel),
     );
     expect(result.bar.slice(0, 3)).toEqual([
       "terminals",
@@ -110,9 +109,7 @@ describe("switcherCategories", () => {
       "browsers",
     ]);
     expect(result.more).toEqual(["pull-requests"]);
-    expect([...result.bar, ...result.more]).toHaveLength(
-      RAIL_PANEL_IDS.length - 2,
-    );
+    expect([...result.bar, ...result.more]).toHaveLength(RAIL_PANEL_IDS.length);
   });
 
   it("keeps every panel reachable, as a chip or under More, whatever is turned off", () => {
@@ -121,57 +118,52 @@ describe("switcherCategories", () => {
     );
     for (const overrides of [{}, { terminals: false }, allOff]) {
       const result = ids(
-        switcherCategories(DEFAULT_RAIL, overrides, listedInSheet),
+        switcherCategories(DEFAULT_RAIL, overrides, listEveryPanel),
       );
       expect([...result.bar, ...result.more].sort()).toEqual(
-        RAIL_PANEL_IDS.filter(
-          (panelId) => !["bots", "threads"].includes(panelId),
-        ).sort(),
+        [...RAIL_PANEL_IDS].sort(),
       );
     }
   });
 
-  it("lists Bots and Threads too when the caller keeps every panel, as the phone's drawer does", () => {
-    const result = ids(switcherCategories(DEFAULT_RAIL, {}, () => true));
-
-    expect(result.bar).toEqual(visibleRailPanelIds(DEFAULT_RAIL, () => true));
-    expect(result.bar).toEqual(expect.arrayContaining(["bots", "threads"]));
-  });
-
   it("reuses the registry's identity rather than forking the copy", () => {
-    for (const definition of switcherCategories(DEFAULT_RAIL, {}, listedInSheet)
-      .bar) {
+    for (const definition of switcherCategories(
+      DEFAULT_RAIL,
+      {},
+      listEveryPanel,
+    ).bar) {
       expect(LEFT_PANEL_DEFINITIONS).toContain(definition);
     }
   });
 
   describe("shownCategory", () => {
-    const sheet = switcherCategories(DEFAULT_RAIL, {}, listedInSheet);
-    const drawer = switcherCategories(
+    const sheet = switcherCategories(
       DEFAULT_RAIL,
       { sharing: false },
-      () => true,
+      listEveryPanel,
+    );
+    const subset = switcherCategories(
+      DEFAULT_RAIL,
+      {},
+      (panelId) => panelId !== "bots" && panelId !== "threads",
     );
 
     it("shows the chosen panel while the list has it", () => {
       expect(shownCategory(sheet, "comments")).toBe("comments");
-      expect(shownCategory(drawer, "bots")).toBe("bots");
+      expect(shownCategory(sheet, "bots")).toBe("bots");
+      expect(shownCategory(sheet, "threads")).toBe("threads");
     });
 
     it("shows a chosen panel that sits under More", () => {
-      expect(shownCategory(drawer, "sharing")).toBe("sharing");
+      expect(shownCategory(sheet, "sharing")).toBe("sharing");
     });
 
-    it.each(["bots", "threads"] as const)(
-      "falls back to the sheet's first panel for %s, which the sheet has no tab for",
-      (chosen) => {
-        expect(shownCategory(sheet, chosen)).toBe(ids(sheet).bar[0]);
-      },
-    );
+    it("falls back to the list's first panel when the chosen panel is not listed", () => {
+      expect(shownCategory(subset, "bots")).toBe(ids(subset).bar[0]);
+    });
 
     it("falls back to the list's first panel when none is chosen", () => {
       expect(shownCategory(sheet, null)).toBe(ids(sheet).bar[0]);
-      expect(shownCategory(drawer, null)).toBe(ids(drawer).bar[0]);
     });
 
     it("answers null for a list with no category at all", () => {

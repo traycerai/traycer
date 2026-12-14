@@ -87,3 +87,41 @@ test("a right-edge swipe in the bar form opens the tab switcher sheet, not the t
   await expect(page.getByTestId("mobile-tab-switcher-sheet")).toBeVisible();
   await expect(page.getByTestId("mobile-task-panel-drawer")).toHaveCount(0);
 });
+
+for (const panel of ["Bots", "Threads"] as const) {
+  test(`a panel picked in the bar-form sheet (${panel}) leaves the wider sheet on one selected tab and one body, and stays selected back at bar`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(fixture("mobile-swipe-split"));
+    const sheet = page.getByTestId("mobile-tab-switcher-sheet");
+    const sheetTab = sheet.getByRole("tab", { name: panel, exact: true });
+    await expect(page.getByTestId("mobile-epic-tile-view")).toBeVisible();
+    await swipeHorizontally(page, 382, 290, 400);
+    await expect(sheet).toBeVisible();
+    await sheetTab.scrollIntoViewIfNeeded();
+    await sheetTab.click();
+    await expect(sheetTab).toHaveAttribute("aria-selected", "true");
+    await page.keyboard.press("Escape");
+    await expect(sheet).toBeHidden();
+
+    await page.setViewportSize({ width: 900, height: 400 });
+    await expect(page.getByTestId("mobile-epic-second-tile")).toBeVisible();
+    await page
+      .getByTestId("mobile-epic-tile-view")
+      .getByRole("button", { name: "Switch tab" })
+      .click();
+    await expect(sheet).toBeVisible();
+    await expect(sheet.getByRole("tab", { selected: true })).toHaveCount(1);
+    await expect(sheet.getByRole("tabpanel")).toHaveCount(1);
+    await page.keyboard.press("Escape");
+    await expect(sheet).toBeHidden();
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await swipeHorizontally(page, 382, 290, 400);
+    await expect(sheet).toBeVisible();
+    await expect(
+      sheet.getByRole("tab", { name: panel, exact: true }),
+    ).toHaveAttribute("aria-selected", "true");
+  });
+}

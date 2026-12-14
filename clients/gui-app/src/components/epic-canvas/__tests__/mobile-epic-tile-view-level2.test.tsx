@@ -244,6 +244,9 @@ vi.mock("@/components/epic-canvas/mobile/switcher-artifacts-list", async () => {
     },
   };
 });
+vi.mock("@/components/task-bots/task-panel/task-panel", () => ({
+  TaskPanelChatList: () => null,
+}));
 vi.mock("@/components/epic-canvas/mobile/switcher-terminals-list", () => ({
   SwitcherTerminalsList: () => null,
 }));
@@ -273,7 +276,9 @@ vi.mock(
 
 // File Tree is off in the shipped layout, so the switcher does not list it.
 const CATEGORY_TABS = [
+  "mobile-switcher-tab-bots",
   "mobile-switcher-tab-artifacts",
+  "mobile-switcher-tab-threads",
   "mobile-switcher-tab-terminals",
   "mobile-switcher-tab-browsers",
   "mobile-switcher-tab-simulators",
@@ -408,6 +413,9 @@ describe("<MobileEpicTileView /> level 2 forms", () => {
     taskState.chats = { allIds: [], byId: {} };
     shell = installShellForm(SHELL_WIDTH_COLUMN_256);
     seed([SPEC_1, SPEC_2, FILE, CHAT], "inst-1");
+    // The lists open on Artifacts, whose rows these cases pick from; Bots
+    // comes first in the rail.
+    useLeftPanelStore.getState().setActivePanelId(TAB_ID, "artifacts");
   });
   afterEach(() => {
     cleanup();
