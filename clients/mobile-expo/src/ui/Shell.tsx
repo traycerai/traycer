@@ -583,7 +583,6 @@ export function Shell({
           create={create}
           last={chat ?? last}
           choose={choose}
-          closeTask={() => close(task)}
           expand={() => display(task, null, panel)}
         />
       )}

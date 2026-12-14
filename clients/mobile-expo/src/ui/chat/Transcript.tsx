@@ -18,6 +18,7 @@ import type { Chat, ChatAttachment, Message } from "../../client";
 import { useAppearance } from "../appearance";
 import { Markdown } from "./Markdown";
 import { Glyph } from "./Chrome";
+import { joinBubbles } from "./time";
 import { splitReply } from "./reply";
 
 export function Introduction({
@@ -94,12 +95,7 @@ export function QuoteStrip({
 }) {
   const { colors } = useAppearance();
   return (
-    <View
-      style={[
-        styles.quote,
-        { backgroundColor: colors.surface, borderColor: colors.muted },
-      ]}
-    >
+    <View style={[styles.quote, { backgroundColor: colors.surface }]}>
       <View style={{ flex: 1 }}>
         <Text
           numberOfLines={1}
@@ -126,7 +122,7 @@ export function QuoteStrip({
 }
 
 interface RowProps {
-  now: number;
+  separator: string | null;
   message: Message;
   previous: Message | undefined;
   next: Message | undefined;
@@ -142,7 +138,22 @@ interface RowProps {
 }
 
 export const MessageRow = memo(function MessageRow({
-  now,
+  separator,
+  ...props
+}: RowProps) {
+  const { colors } = useAppearance();
+  // An inverted FlatList lays out direct siblings in reverse order.
+  return (
+    <View>
+      {separator && (
+        <Text style={[styles.day, { color: colors.muted }]}>{separator}</Text>
+      )}
+      <MessageContent {...props} />
+    </View>
+  );
+});
+
+function MessageContent({
   message,
   previous,
   next,
@@ -155,19 +166,15 @@ export const MessageRow = memo(function MessageRow({
   openImage,
   onStep,
   streaming,
-}: RowProps) {
+}: Omit<RowProps, "separator">) {
   const { colors, dark } = useAppearance();
   const sent = message.role === "user";
   const author = sent ? "You" : (message.author ?? chat.title);
   const timestamp = message.timestamp;
-  const clock = timestamp == null ? "" : courierClockLabel(timestamp);
-  const day = timestamp == null ? "" : courierDayLabel(timestamp, now);
-  const showDay =
-    focused &&
-    !!day &&
-    (previous?.timestamp == null ||
-      courierDayLabel(previous.timestamp, now) !== day ||
-      (timestamp != null && timestamp - previous.timestamp >= 15 * 60000));
+  const clock =
+    timestamp != null && Number.isFinite(timestamp)
+      ? courierClockLabel(timestamp)
+      : "";
   const quote = sent ? splitReply(message.text) : null;
   const quoted = quote ?? message.quoted;
   const body = quote?.body ?? message.text;
@@ -183,11 +190,6 @@ export const MessageRow = memo(function MessageRow({
     const artifactId = message.artifactId;
     return (
       <View style={{ marginTop: 10 }}>
-        {showDay && (
-          <Text style={[styles.day, { color: colors.muted }]}>
-            {day} {clock}
-          </Text>
-        )}
         <Pressable
           accessibilityRole={artifactId ? "button" : undefined}
           onLongPress={(e) => onHold(message, e.nativeEvent.pageY)}
@@ -212,10 +214,7 @@ export const MessageRow = memo(function MessageRow({
             }
           />
           <View style={{ flex: 1, gap: 4 }}>
-            <Text style={{ fontSize: 12, color: colors.muted }}>
-              {author}
-              {clock ? " · " + clock : ""}
-            </Text>
+            <Text style={{ fontSize: 12, color: colors.muted }}>{author}</Text>
             <Text
               selectable={!artifactId}
               style={{
@@ -257,7 +256,6 @@ export const MessageRow = memo(function MessageRow({
           >
             {author}
           </Text>
-          <Text style={{ fontSize: 12, color: colors.muted }}>{clock}</Text>
           <Feather
             name={reportOpen ? "chevron-up" : "chevron-down"}
             color={colors.muted}
@@ -283,8 +281,8 @@ export const MessageRow = memo(function MessageRow({
       </View>
     );
   }
-  const grouped = focused && !showDay && sameGroup(previous, message, now);
-  const continued = focused && sameGroup(message, next, now);
+  const grouped = focused && joinBubbles(previous, message);
+  const continued = focused && joinBubbles(message, next);
   const plain =
     sent ||
     (parts.length === 1 &&
@@ -296,11 +294,6 @@ export const MessageRow = memo(function MessageRow({
         marginTop: grouped ? 3 : focused ? 10 : 12,
       }}
     >
-      {showDay && (
-        <Text style={[styles.day, { color: colors.muted }]}>
-          {day} {clock}
-        </Text>
-      )}
       {!!message.author && !grouped && (
         <Text
           style={{
@@ -321,11 +314,7 @@ export const MessageRow = memo(function MessageRow({
             author + ", " + message.text + (clock ? ", " + clock : "")
           }
           accessibilityHint="Hold for message actions"
-          onPress={
-            focused && clock && !message.delivery
-              ? () => onToggleTime(message.id)
-              : undefined
-          }
+          onPress={clock ? () => onToggleTime(message.id) : undefined}
           onLongPress={(e) => onHold(message, e.nativeEvent.pageY)}
           style={[
             sent
@@ -342,6 +331,7 @@ export const MessageRow = memo(function MessageRow({
                     },
                   ]
                 : styles.detailed,
+            sent && quoted && { width: "80%" },
             grouped &&
               (sent ? { borderTopRightRadius: 6 } : { borderTopLeftRadius: 6 }),
             focused &&
@@ -483,10 +473,11 @@ export const MessageRow = memo(function MessageRow({
             })
           )}
         </Pressable>
-        {!!clock && (showTime || message.delivery || !focused) && (
+        {(message.delivery || (showTime && !!clock)) && (
           <Text style={[styles.clock, { color: colors.muted }]}>
-            {message.delivery ? message.delivery + " · " : ""}
-            {clock}
+            {message.delivery}
+            {message.delivery && showTime && !!clock ? " · " : ""}
+            {showTime ? clock : ""}
           </Text>
         )}
         {!!message.reaction && (
@@ -507,27 +498,6 @@ export const MessageRow = memo(function MessageRow({
       </View>
     </View>
   );
-});
-
-function sameGroup(
-  a: Message | undefined,
-  b: Message | undefined,
-  now: number,
-) {
-  if (
-    !a ||
-    !b ||
-    a.card ||
-    b.card ||
-    a.role !== b.role ||
-    a.author !== b.author
-  )
-    return false;
-  if (a.timestamp == null || b.timestamp == null) return false;
-  return (
-    Math.abs(b.timestamp - a.timestamp) < 5 * 60 * 1000 &&
-    courierDayLabel(a.timestamp, now) === courierDayLabel(b.timestamp, now)
-  );
 }
 
 const styles = StyleSheet.create({
@@ -542,11 +512,17 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 12,
     padding: 9,
-    borderLeftWidth: 3,
     borderRadius: 8,
     marginBottom: 6,
   },
-  day: { fontSize: 13, textAlign: "center", marginVertical: 16 },
+  day: {
+    alignSelf: "stretch",
+    fontSize: 13,
+    lineHeight: 18,
+    textAlign: "center",
+    marginTop: 22,
+    marginBottom: 8,
+  },
   report: {
     marginTop: 12,
     paddingHorizontal: 14,

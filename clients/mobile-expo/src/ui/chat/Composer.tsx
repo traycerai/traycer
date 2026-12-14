@@ -70,7 +70,7 @@ export function Composer({
   const [focused, setEditing] = useState(false);
   const [drawer, setDrawer] = useState(false);
   const editing = focused || drawer;
-  const [large, setLarge] = useState(false);
+  const [fieldHeight, setFieldHeight] = useState<number | null>(null);
   const [keyboardHeight, setKeyboardHeight] = useState(
     () => Keyboard.metrics()?.height ?? 0,
   );
@@ -118,40 +118,95 @@ export function Composer({
     [local, thread],
   );
   const landscape = height < 560 && width > height;
-  const tall = large && editing && !landscape;
-  const tallHeight = Math.max(
-    90,
+  const compactHeight = landscape ? 56 : Math.min(136, height * 0.18);
+  const ceiling = Math.max(
+    compactHeight,
     Math.min(height * 0.36, (height - keyboardHeight) * 0.46),
   );
-  const resize = useCallback(
-    (expand: boolean) => {
-      selection();
-      setLarge(expand);
-      setEditing(true);
-      requestAnimationFrame(() => input.current?.focus());
-    },
-    [input],
-  );
-  const compactHeight = landscape ? 56 : Math.min(136, height * 0.18);
-  const [overflow, setOverflow] = useState(false);
-  const origin = useRef<{ x: number; y: number } | null>(null);
-  function startResize({ nativeEvent }: GestureResponderEvent) {
-    origin.current = { x: nativeEvent.pageX, y: nativeEvent.pageY };
+  const manual = !landscape && fieldHeight !== null;
+  const size = manual ? Math.min(fieldHeight, ceiling) : null;
+  const [contentHeight, setContentHeight] = useState(0);
+  const overflow = contentHeight > (size ?? compactHeight) + 1;
+  const measured = useRef(48);
+  const origin = useRef<{
+    x: number;
+    y: number;
+    initial: number;
+    current: number | null;
+    previous: number | null;
+    collapsed: boolean;
+  } | null>(null);
+
+  function focusField() {
+    setEditing(true);
+    requestAnimationFrame(() => input.current?.focus());
   }
-  function finishResize({ nativeEvent }: GestureResponderEvent) {
+  function startResize({ nativeEvent }: GestureResponderEvent) {
+    if (draft.sending || nativeEvent.touches.length > 1) return;
+    origin.current = {
+      x: nativeEvent.pageX,
+      y: nativeEvent.pageY,
+      initial: measured.current,
+      current: null,
+      previous: fieldHeight,
+      collapsed: !editing,
+    };
+  }
+  function cancelResize() {
     const start = origin.current;
+    if (start) setFieldHeight(start.previous);
     origin.current = null;
-    if (!start || nativeEvent.touches.length) return;
+  }
+  function dragResize({ nativeEvent }: GestureResponderEvent) {
+    const start = origin.current;
+    if (!start || landscape) return;
+    if (nativeEvent.touches.length > 1) return cancelResize();
     const dx = Math.abs(nativeEvent.pageX - start.x);
-    const dy = nativeEvent.pageY - start.y;
-    if (!landscape && Math.abs(dy) > dx * 1.4 && (tall ? dy > 28 : dy < -28)) {
-      resize(!tall);
-    } else if (!editing && Math.abs(dy) < 12 && dx < 12) {
-      setLarge(false);
-      setEditing(true);
-      requestAnimationFrame(() => input.current?.focus());
+    const rise = start.y - nativeEvent.pageY;
+    if (start.current === null) {
+      if (Math.max(dx, Math.abs(rise)) < 6) return;
+      if (Math.abs(rise) < dx * 1.25 || (start.collapsed && rise <= 0)) {
+        origin.current = null;
+        return;
+      }
+      selection();
+    }
+    // Screen coordinates stay fixed while the field grows under the finger.
+    start.current = Math.max(
+      48,
+      Math.min(ceiling, Math.round(start.initial + rise)),
+    );
+    setFieldHeight(start.current);
+  }
+  function finishResize(event: GestureResponderEvent) {
+    const start = origin.current;
+    if (!start) return;
+    if (event.nativeEvent.touches.length) return cancelResize();
+    dragResize(event);
+    origin.current = null;
+    if (start.current !== null && start.current <= 50) {
+      setFieldHeight(null);
+      setEditing(false);
+      input.current?.blur();
+    } else if (
+      start.collapsed &&
+      (start.current !== null ||
+        Math.hypot(
+          event.nativeEvent.pageY - start.y,
+          event.nativeEvent.pageX - start.x,
+        ) < 10)
+    ) {
+      focusField();
     }
   }
+  const resizeGesture = {
+    onStartShouldSetResponder: () => true,
+    onResponderGrant: startResize,
+    onResponderMove: dragResize,
+    onResponderRelease: finishResize,
+    onResponderTerminate: cancelResize,
+    onResponderTerminationRequest: () => false,
+  };
   const ready = state.status === "ready";
   const disabled =
     stepSending ||
@@ -210,7 +265,7 @@ export function Composer({
     hideTime();
     selection();
     showLatest();
-    setLarge(false);
+    setFieldHeight(null);
     void drafts.send(draftKey, thread.current);
   }
   return (
@@ -349,20 +404,21 @@ export function Composer({
           <View style={!editing && styles.hidden} pointerEvents="box-none">
             <WorkspaceRow computer={computer} {...workspace} />
           </View>
-          <View
-            collapsable={false}
-            onTouchStart={editing && !tall ? startResize : undefined}
-            onTouchEnd={editing && !tall ? finishResize : undefined}
-          >
+          <View collapsable={false}>
             <Surface style={styles.field}>
               <TextInput
                 ref={input}
                 multiline
-                scrollEnabled={tall || (editing && overflow)}
+                onLayout={({ nativeEvent }) => {
+                  measured.current = nativeEvent.layout.height;
+                }}
+                scrollEnabled={editing && overflow}
+                onTouchStart={editing && !overflow ? startResize : undefined}
+                onTouchMove={dragResize}
+                onTouchEnd={finishResize}
+                onTouchCancel={cancelResize}
                 onContentSizeChange={(event) =>
-                  setOverflow(
-                    event.nativeEvent.contentSize.height > compactHeight,
-                  )
+                  setContentHeight(event.nativeEvent.contentSize.height)
                 }
                 editable={!draft.sending}
                 accessibilityLabel="Message"
@@ -372,14 +428,17 @@ export function Composer({
                     : [
                         {
                           name: "resize",
-                          label: tall
+                          label: manual
                             ? "Shrink message field"
                             : "Expand message field",
                         },
                       ]
                 }
                 onAccessibilityAction={(event) => {
-                  if (event.nativeEvent.actionName === "resize") resize(!tall);
+                  if (event.nativeEvent.actionName === "resize") {
+                    setFieldHeight(manual ? null : ceiling);
+                    focusField();
+                  }
                 }}
                 placeholder={placeholder}
                 placeholderTextColor={colors.muted}
@@ -388,13 +447,9 @@ export function Composer({
                   styles.input,
                   {
                     color: colors.text,
-                    maxHeight: tall ? tallHeight : editing ? compactHeight : 48,
-                  },
-                  tall && {
-                    height: tallHeight,
+                    maxHeight: size ?? (editing ? compactHeight : 48),
+                    height: size ?? undefined,
                     textAlignVertical: "top",
-                    paddingTop: 0,
-                    marginTop: 26,
                   },
                   !editing && {
                     paddingLeft: 53,
@@ -410,28 +465,24 @@ export function Composer({
                 onPressIn={() => {
                   if (input.current?.isFocused()) setEditing(true);
                 }}
-                onBlur={() => setEditing(false)}
+                onBlur={() => {
+                  setEditing(false);
+                  if (!drawer) setFieldHeight(null);
+                }}
               />
-              {tall && (
+              {editing && !landscape && (
                 <View
-                  style={styles.resizeOverlay}
-                  onTouchStart={startResize}
-                  onTouchEnd={finishResize}
+                  style={styles.resize}
+                  accessible={false}
+                  {...resizeGesture}
                 >
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="Shrink message field"
-                    onPress={() => resize(false)}
-                    style={styles.resize}
-                  >
-                    <View
-                      style={[styles.handle, { backgroundColor: colors.muted }]}
-                    />
-                  </Pressable>
+                  <View
+                    style={[styles.handle, { backgroundColor: colors.muted }]}
+                  />
                 </View>
               )}
-              {/* An unfocused iOS multiline field can consume a vertical drag
-                  without giving the surrounding view the end of the gesture. */}
+              {/* Keep this responder mounted until a drag ends. Focusing
+                  earlier would bring up the keyboard under the moving field. */}
               {!editing && !draft.sending && (
                 <View
                   accessible={false}
@@ -439,9 +490,7 @@ export function Composer({
                     StyleSheet.absoluteFill,
                     { left: 50, right: rightInset - 4 },
                   ]}
-                  onStartShouldSetResponder={() => true}
-                  onResponderGrant={startResize}
-                  onResponderRelease={finishResize}
+                  {...resizeGesture}
                 />
               )}
               <View
@@ -597,8 +646,15 @@ const styles = StyleSheet.create({
   },
   lock: { padding: 14, gap: 10, alignItems: "center", flexDirection: "row" },
   frame: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 23 },
-  resizeOverlay: { position: "absolute", left: 0, right: 0, top: 0 },
-  resize: { height: 26, alignItems: "center", justifyContent: "center" },
+  resize: {
+    position: "absolute",
+    left: "30%",
+    right: "30%",
+    top: 0,
+    height: 18,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   handle: { height: 4, width: 36, borderRadius: 2, opacity: 0.5 },
   field: { borderRadius: 26, minHeight: 50 },
   input: {

@@ -199,7 +199,16 @@ export const demo: Client = {
                         text: chat.title + " is ready for review.",
                       },
                     ]
-                ).map((m, i) => ({ ...m, timestamp: time - (12 - i) * 60000 })),
+                ).map((m, i, rows) => {
+                  const at = new Date(time);
+                  if (id === "check" && i < 8) {
+                    at.setDate(at.getDate() - 1);
+                    at.setHours(i < 6 ? 17 : 21, 35 + i, 0, 0);
+                  } else {
+                    at.setMinutes(at.getMinutes() - (rows.length - 1 - i));
+                  }
+                  return { ...m, timestamp: at.getTime() };
+                }),
                 status: "ready",
                 readOnly: false,
                 working: false,

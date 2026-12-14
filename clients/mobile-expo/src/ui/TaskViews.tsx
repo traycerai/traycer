@@ -14,13 +14,7 @@ import {
   Text,
   View,
 } from "react-native";
-import {
-  Control,
-  Glyph,
-  Surface,
-  nativeActions,
-  selection,
-} from "./chat/Chrome";
+import { Control, Glyph, Surface, selection } from "./chat/Chrome";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Mascot } from "./Mascot";
 import type { Chat, ComputerClient, Task } from "../client";
@@ -347,7 +341,6 @@ export function TaskSheet({
   closingForEdit,
   last,
   choose,
-  closeTask,
   expand,
   ...props
 }: PanelProps & {
@@ -355,7 +348,6 @@ export function TaskSheet({
   closingForEdit: boolean;
   last: Chat | null;
   choose: (panel: Panel) => void;
-  closeTask: () => void;
   expand: () => void;
 }) {
   const { colors, dark } = useAppearance();
@@ -391,29 +383,6 @@ export function TaskSheet({
     });
   }
   useEffect(() => focus(props.panel), [props.panel]);
-  const choices: React.ComponentProps<typeof Choices>["options"] = [
-    {
-      title: "Task access",
-      icon: "users",
-      action: () => switchPanel("sharing"),
-    },
-    { title: "Usage", icon: "bar-chart-2", action: () => setDetail("Usage") },
-    {
-      title: "Worktree cleanup",
-      icon: "git-branch",
-      action: () => setDetail("Worktree cleanup"),
-    },
-    {
-      title: props.task.kind === "factory" ? "Close factory" : "Close task",
-      icon: "x",
-      action: closeTask,
-    },
-  ];
-  function menu() {
-    selection();
-    if (Platform.OS === "ios") nativeActions(props.task.title, choices, dark);
-    else setMore(true);
-  }
   const accent = dark ? "#85baff" : "#0864ca";
   const ios = Platform.OS === "ios";
   return (
@@ -423,7 +392,7 @@ export function TaskSheet({
       transparent={!ios}
       animationType="slide"
       allowSwipeDismissal
-      onRequestClose={close}
+      onRequestClose={!ios && more ? () => setMore(false) : close}
       onDismiss={closingForEdit ? close : undefined}
     >
       <View style={[common.fill, !ios && styles.scrim]}>
@@ -544,7 +513,10 @@ export function TaskSheet({
                         label="Task options"
                         symbol="ellipsis"
                         icon="more-horizontal"
-                        press={menu}
+                        press={() => {
+                          selection();
+                          setMore(true);
+                        }}
                       />
                     </View>
                   </View>
@@ -689,11 +661,55 @@ export function TaskSheet({
             </>
           )}
           {more && (
-            <Choices
-              title="In this task"
-              close={() => setMore(false)}
-              options={choices}
-            />
+            <View
+              style={StyleSheet.absoluteFill}
+              accessibilityViewIsModal
+              onAccessibilityEscape={() => setMore(false)}
+            >
+              <Pressable
+                style={StyleSheet.absoluteFill}
+                accessibilityRole="button"
+                accessibilityLabel="Dismiss task options"
+                onPress={() => setMore(false)}
+              />
+              <Surface style={styles.options}>
+                {(["Usage", "Worktree cleanup"] as const).map((item) => (
+                  <Pressable
+                    key={item}
+                    accessibilityRole="button"
+                    onPress={() => {
+                      selection();
+                      setMore(false);
+                      setDetail(item);
+                    }}
+                    style={({ pressed }) => [
+                      styles.option,
+                      pressed && { backgroundColor: colors.selected },
+                    ]}
+                  >
+                    <Glyph
+                      name={
+                        item === "Usage"
+                          ? "chart.bar"
+                          : "folder.badge.gearshape"
+                      }
+                      fallback={item === "Usage" ? "bar-chart-2" : "git-branch"}
+                      color={colors.text}
+                      size={18}
+                    />
+                    <Text
+                      style={{
+                        fontSize: 16,
+                        color: colors.text,
+                        flexShrink: 1,
+                      }}
+                    >
+                      {item}
+                    </Text>
+                  </Pressable>
+                ))}
+              </Surface>
+            </View>
           )}
         </SafeAreaView>
       </View>
@@ -773,6 +789,28 @@ const styles = StyleSheet.create({
     fontSize: 19,
     fontWeight: "600",
     letterSpacing: -0.45,
+  },
+  options: {
+    position: "absolute",
+    top: 60,
+    right: 14,
+    maxWidth: "90%",
+    padding: 5,
+    borderRadius: 21,
+    shadowColor: "#000",
+    shadowRadius: 16,
+    shadowOpacity: 0.15,
+    shadowOffset: { width: 0, height: 5 },
+    elevation: 6,
+  },
+  option: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    borderRadius: 16,
+    minHeight: 46,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
   },
   expand: { position: "absolute", top: 1, right: 9 },
   shortcuts: { flexDirection: "row", paddingHorizontal: "7%", gap: 3 },

@@ -42,6 +42,7 @@ import { Button } from "./parts";
 import { AttachmentViewer } from "./chat/AttachmentViewer";
 import { Composer } from "./chat/Composer";
 import { quote, splitReply } from "./chat/reply";
+import { timeSeparator } from "./chat/time";
 import { Introduction, MessageRow } from "./chat/Transcript";
 import type { Drafts } from "./drafts";
 
@@ -79,7 +80,16 @@ function ConversationView({
   const { height } = useWindowDimensions();
   const [dockHeight, measureDock] = useState(0);
   const [viewport, setViewport] = useState(height);
-  const [now] = useState(Date.now);
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const midnight = new Date();
+    midnight.setHours(24, 0, 0, 0);
+    const timer = setTimeout(
+      () => setNow(Date.now()),
+      midnight.getTime() - Date.now(),
+    );
+    return () => clearTimeout(timer);
+  }, [now]);
   const [state, setState] = useState(connecting);
   const [attempt, setAttempt] = useState(0);
   const [detailed, setDetailed] = useState(false);
@@ -174,6 +184,7 @@ function ConversationView({
       if (next === "background") backgrounded = true;
       if (next === "active" && backgrounded) {
         backgrounded = false;
+        setNow(Date.now());
         thread.current?.refresh?.();
       }
     });
@@ -310,7 +321,7 @@ function ConversationView({
             keyExtractor={(item) => item.id}
             renderItem={({ item, index }) => (
               <MessageRow
-                now={now}
+                separator={timeSeparator(newestFirst, index, now)}
                 message={item}
                 previous={newestFirst[index + 1]}
                 next={newestFirst[index - 1]}

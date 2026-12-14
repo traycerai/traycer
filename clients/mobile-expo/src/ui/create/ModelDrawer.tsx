@@ -18,10 +18,16 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { SvgXml } from "react-native-svg";
+import providerMarks from "../../assets/provider-marks.json";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { common, useAppearance } from "../appearance";
 import { Control, Glyph, selection } from "../chat/Chrome";
 import { providerTabs, type Provider } from "./catalog";
+
+// Static SVGs from gui-app’s PROVIDER_ICON_CONFIG, including the LobeHub marks.
+// Keep the web icon components out of the native bundle.
+const logos = new Map(Object.entries(providerMarks));
 
 type Model = Provider["models"][number];
 interface PickerProps {
@@ -105,10 +111,12 @@ function ProviderTabs({
       >
         {tabs.map((provider) => {
           const selected = provider.id === active;
+          const logo = logos.get(provider.id);
           return (
             <Pressable
               key={provider.id}
               accessibilityRole="tab"
+              accessibilityLabel={provider.label}
               accessibilityState={{ selected }}
               onLayout={({ nativeEvent: { layout } }) => {
                 centers.current.set(provider.id, layout.x + layout.width / 2);
@@ -120,6 +128,16 @@ function ProviderTabs({
                 choose(provider.id);
               }}
             >
+              {logo && (
+                <View accessible={false} pointerEvents="none">
+                  <SvgXml
+                    xml={logo}
+                    width={20}
+                    height={20}
+                    color={colors.text}
+                  />
+                </View>
+              )}
               <Text
                 style={[
                   styles.label,
@@ -446,6 +464,8 @@ const styles = StyleSheet.create({
   tabs: { paddingHorizontal: 10, flexGrow: 1 },
   tab: {
     flexGrow: 1,
+    flexDirection: "row",
+    gap: 7,
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 14,
