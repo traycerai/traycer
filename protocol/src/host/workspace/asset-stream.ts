@@ -25,6 +25,10 @@ import {
   assetStreamServerFrameSchemaV12,
 } from "@traycer/protocol/host/asset-stream-schemas";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import {
+  openViewConfirmationSchema,
+  openViewBindingSchema,
+} from "@traycer/protocol/host/open-view";
 
 export const workspaceStreamAssetOpenRequestSchema = lazySchema(() =>
   z.object({
@@ -73,5 +77,22 @@ export const workspaceStreamAssetV12 = defineStreamRpcContract({
   schemaVersion: { major: 1, minor: 2 } as const,
   openRequestSchema: workspaceStreamAssetOpenRequestSchema,
   serverFrameSchema: assetStreamServerFrameSchemaV12,
+  clientFrameSchema: assetStreamClientFrameSchema,
+});
+
+export const workspaceStreamAssetV13 = defineStreamRpcContract({
+  method: "workspace.streamAsset",
+  schemaVersion: { major: 1, minor: 3 } as const,
+  openRequestSchema: lazySchema(() =>
+    workspaceStreamAssetOpenRequestSchema.extend({
+      opening: openViewBindingSchema.optional(),
+    }),
+  ),
+  serverFrameSchema: lazySchema(() =>
+    z.discriminatedUnion("kind", [
+      ...assetStreamServerFrameSchemaV12.options,
+      openViewConfirmationSchema,
+    ]),
+  ),
   clientFrameSchema: assetStreamClientFrameSchema,
 });

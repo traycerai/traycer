@@ -62,15 +62,19 @@ export function useProvidersStartTerminalLoginForClient<Captured>(
         >,
       ) => Captured)
     | undefined,
-  admitDispatch: (() => Promise<HostDispatchAdmission>) | undefined,
+  dispatch: {
+    readonly admitDispatch?: (() => Promise<HostDispatchAdmission>) | undefined;
+    readonly dispatchSignalFor?: (() => AbortSignal) | undefined;
+  },
 ): StartTerminalLoginMutationResult<Captured> {
   return useHostScopedMutationForClient(client, {
     method: "providers.startTerminalLogin",
-    admitDispatch,
+    admitDispatch: dispatch.admitDispatch,
     mutationKey: providersMutationKeys.startTerminalLogin(),
     errorMessage: "Couldn't open a sign-in terminal.",
     invalidateMethods: ["terminal.list"],
     onSuccess,
     captureContext,
+    dispatchSignalFor: dispatch.dispatchSignalFor,
   });
 }

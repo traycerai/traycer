@@ -40,6 +40,8 @@ export type BrowserViewListenerMap = Readonly<
 export interface BrowserViewEntry {
   surface: BrowserViewEntryKey | null;
   surfaceBindingId: string | null;
+  /** Physical key presses that began in this task's current guest frame. */
+  frameKeys?: Set<string>;
   readonly guestKey: string;
   readonly identity: BrowserViewNativeIdentity;
   /**

@@ -40,8 +40,11 @@ export function SimulatorCatalogProvider(props: {
     (state) => state.byRequestId,
   );
   const pending = useMemo(
-    () => simulatorPendingOpensForEpic(byRequestId, epicId),
-    [byRequestId, epicId],
+    () =>
+      readerClient === null
+        ? []
+        : simulatorPendingOpensForEpic(byRequestId, epicId),
+    [byRequestId, epicId, readerClient],
   );
   const { listsSessions, records } = catalog;
   useEffect(() => {

@@ -86,7 +86,7 @@ describe("Channels section visibility", () => {
     expect(within(region).getByText("Not connected")).not.toBeNull();
     expect(
       within(region).getByText(
-        "In Connectors, select this bot’s environment and set up Slack. Then return here to connect the bot.",
+        "In Connectors, select Personal or this bot’s team. Set up Slack, then return here to connect the bot.",
       ),
     ).not.toBeNull();
     const setup = within(region).getByRole("button", {
@@ -124,7 +124,7 @@ describe("multiple channel providers", () => {
     expect(within(region).getAllByText("Not connected")).toHaveLength(4);
     expect(
       within(region).getAllByText(
-        "In Connectors, select this bot’s environment and set up a service. Then return here to connect the bot.",
+        "In Connectors, select Personal or this bot’s team. Set up a service, then return here to connect the bot.",
       ),
     ).toHaveLength(1);
     for (const provider of ["Slack", "Discord", "Teams"]) {

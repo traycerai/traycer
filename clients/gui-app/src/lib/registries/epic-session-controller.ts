@@ -1,3 +1,6 @@
+import type { TaskAdmission, TaskPresentation } from "./task-presentation";
+import { setOwedTaskLanes } from "@traycer-clients/shared/replica-runtime/worker/task-opening";
+import { taskOpenStage } from "@/lib/perf/task-open";
 import { setEpicDraftHeld } from "@/lib/epics/epic-draft-guard";
 import {
   createReturnPauseLifecycle,
@@ -233,6 +236,7 @@ const KEY_SEPARATOR = " | ";
  * same store.
  */
 export interface EpicSessionControllerEnvironment {
+  readonly taskAdmission?: typeof TaskAdmission;
   readonly runnerHost?: ReturnPauseHost;
   /** The session's durable transport opener, referentially stable. */
   readonly openTransport: (
@@ -275,6 +279,7 @@ export interface EpicSessionControllerEnvironment {
  * `useSyncExternalStore` can bail out.
  */
 export interface EpicSessionTabSnapshot {
+  readonly opening?: TaskPresentation | null;
   readonly desktopOwnershipClaimed: boolean;
   /**
    * The handle consumers may read, or `null`: no session yet, this tab's
@@ -501,6 +506,7 @@ interface AutomaticReturn {
 }
 
 interface ControllerEntry {
+  opening: TaskAdmission | null;
   readonly epicId: string;
   readonly tabs: Map<string, TabMembership>;
   /**
@@ -626,6 +632,7 @@ const NO_SESSION_PRESENTATION: EpicSessionPresentationState = {
 
 /** What a provider reads for a tab this controller has no entry for. */
 const NO_SESSION_SNAPSHOT: EpicSessionTabSnapshot = {
+  opening: null,
   desktopOwnershipClaimed: false,
   handle: null,
   sessionHostId: null,
@@ -783,6 +790,8 @@ function createEpicSessionController(): EpicSessionController {
   ): OpenEpicStoreHandle | null {
     if (entries.get(entry.epicId) !== entry || signedOutFence) return null;
     const handle = entry.session?.handle ?? null;
+    if (environment?.taskAdmission && !confirmedTask(entry, handle))
+      return null;
     // A session built under another identity is on its way out (the run's
     // identity arm discards it); it writes nothing into this one's caches.
     if (handle === null || handle.userId !== readUserId()) return null;
@@ -856,8 +865,54 @@ function createEpicSessionController(): EpicSessionController {
         entry.writeThroughs === record &&
         record.authEpoch === authEpoch &&
         !signedOutFence &&
-        entry.session?.handle === wanted,
+        entry.session?.handle === wanted &&
+        (!environment?.taskAdmission || confirmedTask(entry, wanted)),
     });
+  }
+
+  function confirmedTask(
+    entry: ControllerEntry,
+    handle: OpenEpicStoreHandle | null,
+  ) {
+    const admission = entry.opening;
+    return (
+      handle !== null &&
+      admission !== null &&
+      admission.presentation.confirmation !== null &&
+      admission.opening.permits() &&
+      handleStreamClients.get(handle) === admission.client
+    );
+  }
+
+  function sameTabSnapshot(
+    previous: EpicSessionTabSnapshot,
+    next: EpicSessionTabSnapshot,
+  ) {
+    return (
+      previous.desktopOwnershipClaimed === next.desktopOwnershipClaimed &&
+      previous.opening === next.opening &&
+      previous.handle === next.handle &&
+      previous.sessionHostId === next.sessionHostId &&
+      previous.sessionHostClient === next.sessionHostClient &&
+      previous.presentation === next.presentation
+    );
+  }
+
+  function tabAdmission(entry: ControllerEntry, claimed: boolean) {
+    if (environment === null) return null;
+    if (!environment.taskAdmission) return undefined;
+    if (!claimed) return null;
+    return entry.opening?.presentation ?? null;
+  }
+
+  function tabAllowed(
+    entry: ControllerEntry,
+    opening: TaskPresentation | null | undefined,
+  ) {
+    return (
+      opening === undefined ||
+      (opening !== null && confirmedTask(entry, entry.published))
+    );
   }
 
   function tabSnapshotFor(
@@ -869,15 +924,20 @@ function createEpicSessionController(): EpicSessionController {
     const ownership = entry.tabs.get(tabId)?.ownership;
     const desktopOwnershipClaimed = ownership === "claimed";
     const ownershipClaimed = desktopOwnershipClaimed || ownership === "browser";
+    const visible = surfaces.get(entry.epicId)?.has(tabId) === true;
+    const opening = tabAdmission(entry, visible && ownershipClaimed);
+    const allowed = tabAllowed(entry, opening);
     const handle =
-      ownershipClaimed && !isEpicParked(entry.epicId) ? entry.published : null;
+      ownershipClaimed && allowed && !isEpicParked(entry.epicId)
+        ? entry.published
+        : null;
     const next: EpicSessionTabSnapshot = {
       desktopOwnershipClaimed,
+      opening,
       handle,
       // Follows the PUBLISHED session, as the provider's state did: `null`
       // in the microtask between an acquisition and its publish.
-      sessionHostId:
-        entry.published === null ? null : (entry.session?.hostId ?? null),
+      sessionHostId: handle ? handle.hostId : null,
       sessionHostClient: handle === null ? null : entry.sessionHostClient,
       presentation: entry.presentation,
     };
@@ -886,14 +946,7 @@ function createEpicSessionController(): EpicSessionController {
     // of this epic on each selection or host-row notification.
     const previous = entry.lastTabSnapshots.get(tabId);
     const snapshot =
-      previous !== undefined &&
-      previous.desktopOwnershipClaimed === next.desktopOwnershipClaimed &&
-      previous.handle === next.handle &&
-      previous.sessionHostId === next.sessionHostId &&
-      previous.sessionHostClient === next.sessionHostClient &&
-      previous.presentation === next.presentation
-        ? previous
-        : next;
+      previous && sameTabSnapshot(previous, next) ? previous : next;
     entry.tabSnapshots.set(tabId, snapshot);
     entry.lastTabSnapshots.set(tabId, snapshot);
     return snapshot;
@@ -1116,6 +1169,11 @@ function createEpicSessionController(): EpicSessionController {
     // Idempotent by value: a run re-presents on every pass, and a fresh object
     // per pass would wake every subscriber for nothing.
     if (presentationEquals(entry.presentation, next)) return;
+    if (next.kind === "failed")
+      taskOpenStage(
+        entry.epicId,
+        next.unserved === "update-app" ? "unsupported" : "task-failure",
+      );
     entry.presentation = next;
     publishSnapshots(entry);
   }
@@ -1354,6 +1412,7 @@ function createEpicSessionController(): EpicSessionController {
     useCommentThreadsStore.setState({ draftByEpicId: {} });
     useAnchoredDraftStore.getState().clearDrafts();
     for (const entry of Array.from(entries.values())) {
+      retireOpening(entry, "unavailable");
       cancelRun(entry);
       cancelGapDeadline(entry);
       // A card shown for the account that ended waits for nothing now, and
@@ -1390,6 +1449,7 @@ function createEpicSessionController(): EpicSessionController {
     return {
       epicId,
       tabs: new Map(),
+      opening: null,
       session: null,
       published: null,
       demandHeld: false,
@@ -1574,6 +1634,7 @@ function createEpicSessionController(): EpicSessionController {
   /** The last tab left: release the session and forget the entry. */
   function leave(entry: ControllerEntry): void {
     entries.delete(entry.epicId);
+    retireOpening(entry, "left");
     detachWriteThroughs(entry);
     stopUnservedLifts(entry);
     // Decided from the tabs that are leaving NOW, not remembered on the entry:
@@ -2010,6 +2071,117 @@ function createEpicSessionController(): EpicSessionController {
     return readReconcileInputs(entry);
   }
 
+  function retireOpening(entry: ControllerEntry, reason: string): void {
+    const opening = entry.opening;
+    entry.opening = null;
+    opening?.close(reason);
+  }
+
+  function retainedOpeningClient(
+    entry: ControllerEntry,
+    inputs: ReconcileInputs,
+  ) {
+    if (
+      inputs.targetHostId === POOL_HOST_ID &&
+      needsPoolCandidate(entry, entry.session)
+    )
+      return null;
+    const held = entry.session?.handle ?? registry.peek(entry.epicId);
+    if (
+      !held ||
+      isEpicSessionHandleDead(held) ||
+      getEpicSessionHandleHostId(held) !== inputs.targetHostId ||
+      held.userId !== inputs.userId ||
+      needsSessionReplacement(entry)
+    )
+      return null;
+    if (
+      readOwnerIdentityVerdict(
+        entry.session,
+        inputs.ownerIdentityKey,
+        inputs.ownerIdentityKeyHostId,
+        inputs.ownerFloorAdmitted,
+      ).kind === "rotated"
+    )
+      return null;
+    return handleStreamClients.get(held) ?? null;
+  }
+
+  function needsFreshAdmission(
+    entry: ControllerEntry,
+    inputs: ReconcileInputs,
+  ) {
+    const task = entry.opening;
+    if (
+      !task ||
+      task.hostId !== inputs.targetHostId ||
+      task.userId !== inputs.userId
+    )
+      return true;
+    const handle = entry.session?.handle;
+    // A pending replacement has its own new transport. Do not cancel it on
+    // notifications from the outgoing worker.
+    return (
+      !!handle &&
+      handleStreamClients.get(handle) === task.client &&
+      !retainedOpeningClient(entry, inputs)
+    );
+  }
+
+  // Keep the worker and its transport when the registry retained the task.
+  // The two ordinary sinks are rebound under a new decision on each return.
+  function admitRun(
+    entry: ControllerEntry,
+    inputs: ReconcileInputs,
+    runKey: string | null,
+  ) {
+    const env = environment;
+    if (!env?.taskAdmission) {
+      retireOpening(entry, "unavailable");
+      return runKey;
+    }
+    const hostId = inputs.targetHostId;
+    const visible = inputs.mounted && returnPauseLifecycle.canPause();
+    if (!visible) {
+      // A user-submitted write can outlive its surface. Keep only its
+      // ordinary demand. Never open a hidden presentation.
+      const owed = registry.owedWrites.has(entry.epicId);
+      retireOpening(entry, "left");
+      const client =
+        entry.session && handleStreamClients.get(entry.session.handle);
+      if (client) setOwedTaskLanes(client, entry.epicId, owed);
+      return owed ? runKey : null;
+    }
+    if (runKey === null || hostId === null) {
+      retireOpening(entry, "unavailable");
+      return null;
+    }
+    if (needsFreshAdmission(entry, inputs)) {
+      retireOpening(entry, "unavailable");
+      const retained = retainedOpeningClient(entry, inputs);
+      let transport: AttributableDurableStreamTransport | null = null;
+      try {
+        if (!retained) transport = env.openTransport(hostId);
+        const admission: TaskAdmission = new env.taskAdmission({
+          epicId: entry.epicId,
+          hostId,
+          userId: inputs.userId,
+          transport,
+          retained,
+          changed: () => {
+            if (entry.opening === admission) requestReconcile(entry.epicId);
+          },
+        });
+        entry.opening = admission;
+      } catch {
+        transport?.close();
+        present(entry, "failed", hostId);
+        return null;
+      }
+    }
+    return entry.opening?.presentation.grant ? runKey : null;
+  }
+
   function reconcile(entry: ControllerEntry): void {
     if (entries.get(entry.epicId) !== entry) return;
     claimTabsInDemand(entry);
@@ -2019,7 +2191,7 @@ function createEpicSessionController(): EpicSessionController {
     syncGapPresentation(entry, inputs);
     resumeSurfacedIfInputsMoved(entry, inputs);
 
-    const runKey = computeRunKey(entry, inputs);
+    const runKey = admitRun(entry, inputs, computeRunKey(entry, inputs));
     if (runKey !== entry.runKey) {
       const wasPending = entry.run?.hasPendingSuccessor() === true;
       if (wasPending) replacingPendingRuns.add(entry);
@@ -2114,6 +2286,42 @@ function createEpicSessionController(): EpicSessionController {
       : null;
   }
 
+  // Only the published handle can supply the pane's ordinary status. A
+  // speculative successor can be refused without affecting this viewer.
+  function observeOpeningSession(
+    entry: ControllerEntry,
+    session: MountedSessionState,
+    state: OpenEpicState,
+    previous: OpenEpicState,
+  ): void {
+    if (
+      entry.session !== session ||
+      entry.published !== session.handle ||
+      entry.presentation.targetHostId !== session.hostId
+    )
+      return;
+    if (state.accessLost && !previous.accessLost)
+      taskOpenStage(entry.epicId, "refused");
+    if (
+      state.permissionRole &&
+      state.permissionRole !== previous.permissionRole
+    )
+      taskOpenStage(entry.epicId, "task-role");
+    if (
+      (state.hostTransportStatus === "reconnecting" &&
+        previous.hostTransportStatus !== "reconnecting") ||
+      (state.controlTransportStatus === "reconnecting" &&
+        previous.controlTransportStatus !== "reconnecting")
+    )
+      taskOpenStage(entry.epicId, "reconnect");
+    const error = state.snapshotFetchError;
+    if (error && error !== previous.snapshotFetchError)
+      taskOpenStage(
+        entry.epicId,
+        error.code === "INCOMPATIBLE" ? "unsupported" : "task-failure",
+      );
+  }
+
   function watchSessionReplacement(
     entry: ControllerEntry,
     session: MountedSessionState,
@@ -2123,7 +2331,21 @@ function createEpicSessionController(): EpicSessionController {
     if (session.hostId !== POOL_HOST_ID && surfaceCount(entry.epicId) === 0)
       return;
     let stopUnservedLift: (() => void) | null = null;
+    const applied = () => {
+      const task = entry.opening;
+      if (!task || handleStreamClients.get(session.handle) !== task.client)
+        return;
+      const state = session.handle.store.getState();
+      task.appliedSnapshot(state.taskAttemptId, state.taskOpeningRevision);
+    };
+    applied();
     const unsubscribe = session.handle.store.subscribe((state, previous) => {
+      if (
+        state.taskAttemptId !== previous.taskAttemptId ||
+        state.taskOpeningRevision !== previous.taskOpeningRevision
+      )
+        applied();
+      observeOpeningSession(entry, session, state, previous);
       if (state.poolTaskStatus === previous.poolTaskStatus) return;
       if (state.poolTaskStatus === "replace") {
         requestReconcile(entry.epicId);
@@ -2209,7 +2431,19 @@ function createEpicSessionController(): EpicSessionController {
                   source,
                 }))
             : [],
-        openTransport: env.openTransport,
+        openTransport: (hostId) => {
+          const hidden = !inputs.mounted || !returnPauseLifecycle.canPause();
+          if (!env.taskAdmission) return env.openTransport(hostId);
+          if (hidden && registry.owedWrites.has(entry.epicId)) {
+            const transport = env.openTransport(hostId);
+            setOwedTaskLanes(transport.wsStreamClient, entry.epicId, true);
+            return transport;
+          }
+          const opening = entry.opening;
+          if (!opening || opening.hostId !== hostId)
+            throw new Error("Task binding unavailable");
+          return opening.handOver();
+        },
         // READ AT CALL TIME, never captured: the cross-host refusal depends
         // on seeing the entry's target and session as they are when asked.
         readRequesterTarget: (): EpicSessionRequesterTarget => {
@@ -2517,6 +2751,7 @@ function createEpicSessionController(): EpicSessionController {
   }
 
   function bumpRetry(entry: ControllerEntry): void {
+    retireOpening(entry, "unavailable");
     entry.retryGeneration += 1;
     requestReconcile(entry.epicId);
   }
@@ -2595,6 +2830,7 @@ function createEpicSessionController(): EpicSessionController {
     const poolDeadline =
       entry.poolRetry?.deadline ?? Date.now() + ESTABLISHING_DEADLINE_MS;
     if (
+      environment?.taskAdmission ||
       inputs.targetHostId !== POOL_HOST_ID ||
       current === null ||
       (args.replacingHost !== POOL_HOST_ID && current.hostId === POOL_HOST_ID)
@@ -3757,6 +3993,10 @@ function createEpicSessionController(): EpicSessionController {
   function retry(epicId: string): void {
     const entry = entries.get(epicId);
     if (entry === undefined) return;
+    if (entry.opening) {
+      retireOpening(entry, "left");
+      cancelRun(entry);
+    }
     if (entry.run?.retryPoolMove !== undefined) {
       entry.run.retryPoolMove();
       return;
@@ -3928,6 +4168,14 @@ function createEpicSessionController(): EpicSessionController {
       requestReconcileAll();
     }
   });
+  returnPauseLifecycle.subscribe(() => {
+    if (!environment?.taskAdmission) return;
+    for (const entry of entries.values()) {
+      if (surfaceCount(entry.epicId) === 0) continue;
+      retireOpening(entry, "unavailable");
+      requestReconcile(entry.epicId);
+    }
+  });
   subscribeEpicOwnershipReleased(onOwnershipReleased);
   // A same-host public-key rotation is a ROW change (R-1), observed the same
   // way a host move is.
@@ -3996,6 +4244,7 @@ function createEpicSessionController(): EpicSessionController {
     },
     __resetForTests: () => {
       for (const entry of Array.from(entries.values())) {
+        retireOpening(entry, "left");
         cancelRun(entry);
         entry.unsubscribeSessionReplacement?.();
         stopUnservedLifts(entry);

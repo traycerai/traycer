@@ -1,3 +1,8 @@
+import { RecordOpeningContext } from "@/components/epic-canvas/renderers/record-opening-position";
+import {
+  recordPosition,
+  rememberPosition,
+} from "@/components/epic-canvas/renderers/record-opening-resource";
 import { useArtifactEscape } from "@/components/artifacts/artifact-expanded-context";
 import { COMMENT_OPENER } from "@/lib/comments/comment-opener";
 import { ArtifactExpandButton } from "@/components/artifacts/artifact-expand-button";
@@ -5,6 +10,7 @@ import { ArtifactExpansion } from "@/components/artifacts/artifact-expansion";
 import type { CanvasPageError } from "@/lib/sandbox/canvas-bridge";
 import { resolveCanvasBoardLink } from "./canvas-links";
 import {
+  use,
   useCallback,
   useEffect,
   useEffectEvent,
@@ -667,6 +673,45 @@ function CanvasWriteStatusBanner({
   );
 }
 
+function firstSelectedPath(boards: readonly CanvasFlowNode[]) {
+  return boards.at(0)?.data.path;
+}
+
+function useCanvasArrival(
+  snapshot: CanvasLayoutSnapshot,
+  boardFiles: CanvasArtifactEditorProps["boardFiles"],
+) {
+  const opening = use(RecordOpeningContext);
+  const [address] = useState(() =>
+    opening ? recordPosition(opening.key) : undefined,
+  );
+  const [chosenPage, setChosenPage] = useState<string | null>(
+    address?.page ?? null,
+  );
+  const page = resolveCanvasPage(snapshot, chosenPage);
+  // One instance serves the tile and the expanded view alike, so the canvas
+  // lands once, when it opens, whichever of them shows it.
+  const [pageViews] = useState(
+    () =>
+      new CanvasPageViews(
+        page,
+        canvasPageItems(snapshot, page, boardFiles).boards,
+      ),
+  );
+  const [arrival] = useState(() => {
+    if (
+      address?.page !== page ||
+      !address.viewport ||
+      (address.anchor.startsWith("board:") &&
+        !Object.hasOwn(snapshot.boards, address.anchor.slice(6)))
+    )
+      return pageViews.opening;
+    pageViews.moveTo(page, address.viewport);
+    return address.viewport;
+  });
+  return { opening, chosenPage, setChosenPage, page, pageViews, arrival };
+}
+
 function CanvasEditorSurface({
   artifactId,
   store,
@@ -690,17 +735,8 @@ function CanvasEditorSurface({
     };
   }, [store]);
   const snapshot = state.layout;
-  const [chosenPage, setChosenPage] = useState<string | null>(null);
-  const page = resolveCanvasPage(snapshot, chosenPage);
-  // One instance serves the tile and the expanded view alike, so the canvas
-  // lands once, when it opens, whichever of them shows it.
-  const [pageViews] = useState(
-    () =>
-      new CanvasPageViews(
-        page,
-        canvasPageItems(snapshot, page, boardFiles).boards,
-      ),
-  );
+  const { opening, chosenPage, setChosenPage, page, pageViews, arrival } =
+    useCanvasArrival(snapshot, boardFiles);
   const [tool, setTool] = useState<CanvasTool>("select");
   // One board plays in place at a time. The state is ephemeral by design:
   // never persisted or synced, and a page switch or reload stops it.
@@ -727,8 +763,8 @@ function CanvasEditorSurface({
   const [flow, setFlow] = useState<ReactFlowInstance<CanvasFlowNode> | null>(
     null,
   );
-  const [viewport, setViewport] = useState(pageViews.opening);
-  const [settledViewport, setSettledViewport] = useState(pageViews.opening);
+  const [viewport, setViewport] = useState(arrival);
+  const [settledViewport, setSettledViewport] = useState(arrival);
   const [interactions, setInteractions] = useState<
     Readonly<Record<string, NodeInteraction | undefined>>
   >({});
@@ -752,9 +788,7 @@ function CanvasEditorSurface({
       ].filter((layer) => layer !== null && layer !== undefined),
     [],
   );
-  const [seenViewport] = useState(() =>
-    createCanvasSeenViewport(pageViews.opening),
-  );
+  const [seenViewport] = useState(() => createCanvasSeenViewport(arrival));
   const [size, setSize] = useState({ width: 0, height: 0 });
   const theme = useSyncExternalStore(
     subscribeResolvedTheme,
@@ -1068,7 +1102,15 @@ function CanvasEditorSurface({
         duration: boardPage === page ? 300 : 0,
       });
     },
-    [snapshot, flow, viewport, page, pageViews, cancelWheelSettlement],
+    [
+      snapshot,
+      flow,
+      viewport,
+      page,
+      pageViews,
+      setChosenPage,
+      cancelWheelSettlement,
+    ],
   );
   const stopPlay = useCallback((): void => {
     if (playingBoard === null) return;
@@ -1119,6 +1161,7 @@ function CanvasEditorSurface({
       snapshot.pages,
       page,
       pageViews,
+      setChosenPage,
       stopPlay,
       cancelWheelSettlement,
       startReveal,
@@ -1155,6 +1198,7 @@ function CanvasEditorSurface({
       snapshot.pages,
       page,
       pageViews,
+      setChosenPage,
       viewport,
       stopPlay,
       cancelWheelSettlement,
@@ -1548,6 +1592,17 @@ function CanvasEditorSurface({
   const selectedBoards = nodes.filter(
     (node) => node.selected && node.data.board !== null,
   );
+  const selectedBoard = firstSelectedPath(selectedBoards);
+  useLayoutEffect(() => {
+    if (!opening?.live) return;
+    const anchor = selectedBoard ? "board:" + selectedBoard : "page:" + page;
+    rememberPosition(opening.key, {
+      page,
+      anchor,
+      viewport: settledViewport,
+      offset: 0,
+    });
+  }, [opening, page, selectedBoard, settledViewport]);
   const inspectorOpen = canvasInspectorOpen(
     elementSelection,
     selectedNotes,

@@ -1,7 +1,7 @@
 import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { MediaArtifactContent } from "./media-artifact-content";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import { MAX_ASSET_BYTES } from "@traycer/protocol/host/asset-stream-schemas";
 import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
@@ -37,6 +37,53 @@ import {
 import { hostQueryKeys } from "@/lib/query-keys";
 import { stampHostRpcMethod } from "@/lib/host-rpc-policy/host-method-policy-table";
 import type { ArtifactReadSpan } from "@/lib/sandbox/artifact-serving/artifact-server";
+import { FileTextPreview, TEXT_PREVIEW_BYTES } from "./file-text-preview";
+
+export interface FileOpeningSeed {
+  readonly sha256: string;
+  readonly byteLength: number;
+  readonly mediaType: string;
+  readonly text: string;
+  readonly scrollTop: number;
+  readonly onScrollTop?: (top: number) => void;
+}
+
+interface FilePreviewSeed {
+  readonly blob: Blob;
+  readonly text: string | undefined;
+  readonly imageUrl: string | undefined;
+  readonly scrollTop: number;
+  readonly onScrollTop: ((top: number) => void) | undefined;
+}
+
+function prepareFileSeed(
+  seed: FileOpeningSeed | undefined,
+  object: ArtifactObjectRef,
+  kind: ArtifactFileViewer | null,
+): FilePreviewSeed | null {
+  if (
+    !seed ||
+    seed.sha256 !== object.sha256 ||
+    seed.byteLength !== object.byteLength ||
+    seed.mediaType !== object.mediaType
+  )
+    return null;
+  const raster = /^image\/(png|jpeg|webp)$/u.test(seed.mediaType);
+  const bytes = raster
+    ? Uint8Array.from(atob(seed.text), (char) => char.charCodeAt(0))
+    : new TextEncoder().encode(seed.text);
+  const preview =
+    kind === "text" ? bytes.subarray(0, TEXT_PREVIEW_BYTES) : bytes;
+  return {
+    blob: new Blob([preview], { type: object.mediaType }),
+    text: kind === "text" ? new TextDecoder().decode(preview) : undefined,
+    imageUrl: raster
+      ? "data:" + seed.mediaType + ";base64," + seed.text
+      : undefined,
+    scrollTop: seed.scrollTop,
+    onScrollTop: seed.onScrollTop,
+  };
+}
 
 function isTooLargeForPreview(
   kind: ArtifactFileViewer | null,
@@ -85,7 +132,12 @@ function FileArtifactStatusFallback(props: {
         {props.isError && !props.tooLargeForPreview ? (
           <>
             <p>Couldn't load this file.</p>
-            <Button variant="outline" size="sm" onClick={props.onRetry}>
+            <Button
+              data-pane-navigation=""
+              variant="outline"
+              size="sm"
+              onClick={props.onRetry}
+            >
               Retry
             </Button>
           </>
@@ -105,10 +157,15 @@ export function FileArtifactViewer(props: {
   readonly readSpan: ArtifactReadSpan;
   /** Shown first among the file's actions, in whichever toolbar it has. */
   readonly toolbarControls: ReactNode;
+  readonly openingSeed?: FileOpeningSeed | undefined;
 }) {
   const { object, name } = props;
   const viewerUserId = useCloudChatViewerId();
   const kind = artifactFileViewer(name, object.mediaType);
+  const seed = useMemo(
+    () => prepareFileSeed(props.openingSeed, object, kind),
+    [props.openingSeed, object, kind],
+  );
   const mediaKind = kind === "audio" || kind === "video" ? kind : null;
   const tooLargeForPreview = isTooLargeForPreview(kind, object.byteLength);
   const fileSave = useFileSaveHost();
@@ -157,6 +214,7 @@ export function FileArtifactViewer(props: {
           ? [...fullBlobOptions.queryKey, { prefixBytes: TEXT_PREVIEW_BYTES }]
           : fullBlobOptions.queryKey,
       queryFn: previewQueryFn,
+      initialData: seed?.blob,
       meta: stampHostRpcMethod(undefined, "epic.readArtifactObject"),
       enabled: kind !== null && mediaKind === null && !tooLargeForPreview,
       staleTime: Infinity,
@@ -257,6 +315,7 @@ export function FileArtifactViewer(props: {
             kind={kind}
             name={name}
             actions={actions}
+            seed={seed}
           />
         ) : (
           <FileArtifactStatusFallback
@@ -299,7 +358,10 @@ export function FileArtifactHeader(props: {
  */
 export function FileArtifactActions(props: { readonly children: ReactNode }) {
   return (
-    <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
+    <div
+      data-pane-navigation=""
+      className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2"
+    >
       {props.children}
     </div>
   );
@@ -366,11 +428,24 @@ function FileContent(props: {
   readonly kind: ArtifactFileViewer;
   readonly name: string;
   readonly actions: ReactNode;
+  readonly seed: FilePreviewSeed | null;
 }) {
   const { blob, kind, name, actions } = props;
-  const url = useBlobObjectUrl(blob);
+  const blobUrl = useBlobObjectUrl(blob);
+  const url = props.seed?.imageUrl ?? blobUrl;
   const [failed, setFailed] = useState(false);
   const fail = (): void => setFailed(true);
+  if (kind === "text")
+    return (
+      <>
+        <FileArtifactHeader name={name} actions={actions} />
+        <TextFileContent
+          blob={blob}
+          truncated={props.totalBytes > blob.size}
+          seed={props.seed}
+        />
+      </>
+    );
   if (url === null)
     return (
       <div role="status" className="p-4 text-muted-foreground">
@@ -378,17 +453,15 @@ function FileContent(props: {
       </div>
     );
   if (!failed && (kind === "pdf" || kind === "docx" || kind === "pptx")) {
-    const commonProps = {
-      url,
-      fileName: name,
-      compact: false,
-      toolbarActions: actions,
-      onRenderFailure: fail,
-      onUnavailable: fail,
-    };
-    if (kind === "pdf") return <PdfPreviewLazy {...commonProps} />;
-    if (kind === "docx") return <DocxPreviewLazy {...commonProps} />;
-    return <PptxPreviewLazy {...commonProps} />;
+    return (
+      <DocumentFileContent
+        kind={kind}
+        url={url}
+        name={name}
+        actions={actions}
+        onFail={fail}
+      />
+    );
   }
   if (!failed && kind === "image") {
     return (
@@ -418,23 +491,52 @@ function FileContent(props: {
           This file can't be previewed here. Save it to open it.
         </p>
       ) : null}
-      {!failed && kind === "text" && (
-        <TextFileContent blob={blob} truncated={props.totalBytes > blob.size} />
-      )}
     </>
   );
 }
 
-const TEXT_PREVIEW_BYTES = 100_000;
+function DocumentFileContent(props: {
+  readonly kind: "pdf" | "docx" | "pptx";
+  readonly url: string;
+  readonly name: string;
+  readonly actions: ReactNode;
+  readonly onFail: () => void;
+}) {
+  const [painted, setPainted] = useState(false);
+  const commonProps = {
+    url: props.url,
+    fileName: props.name,
+    compact: false,
+    toolbarActions: props.actions,
+    onRenderFailure: props.onFail,
+    onUnavailable: props.onFail,
+    onPaint: () => setPainted(true),
+  };
+  return (
+    <div
+      data-artifact-file-painted={painted ? "" : undefined}
+      className="flex min-h-0 flex-1 flex-col"
+    >
+      {props.kind === "pdf" && <PdfPreviewLazy {...commonProps} />}
+      {props.kind === "docx" && <DocxPreviewLazy {...commonProps} />}
+      {props.kind === "pptx" && <PptxPreviewLazy {...commonProps} />}
+    </div>
+  );
+}
+
 function TextFileContent({
   blob,
   truncated,
+  seed,
 }: {
   readonly blob: Blob;
   readonly truncated: boolean;
+  readonly seed: FilePreviewSeed | null;
 }) {
-  const [text, setText] = useState<string | null>(null);
+  const initialText = seed?.text;
+  const [text, setText] = useState<string | null>(initialText ?? null);
   useEffect(() => {
+    if (initialText !== undefined) return;
     let active = true;
     void blob.text().then((value) => {
       if (active) setText(value);
@@ -442,17 +544,13 @@ function TextFileContent({
     return () => {
       active = false;
     };
-  }, [blob]);
+  }, [blob, initialText]);
   return (
-    <div className="min-h-0 flex-1 overflow-auto p-4">
-      {truncated ? (
-        <p className="mb-2 text-sm text-muted-foreground">
-          Preview truncated. Save for the full file.
-        </p>
-      ) : null}
-      <pre className="whitespace-pre-wrap break-words text-sm">
-        {text ?? "Loading text…"}
-      </pre>
-    </div>
+    <FileTextPreview
+      text={text}
+      truncated={truncated}
+      scrollTop={seed?.scrollTop}
+      onScrollTop={seed?.onScrollTop}
+    />
   );
 }

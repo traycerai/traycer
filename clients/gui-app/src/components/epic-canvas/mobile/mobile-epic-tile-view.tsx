@@ -1,4 +1,12 @@
+import { OpeningTargets } from "../opening/selected-pane";
+import { OpeningTarget } from "../opening/opening-target";
+import { MobilePanePreferenceOwner } from "./mobile-pane-preference";
+import {
+  MobilePanePreference,
+  useMobilePaneFocus,
+} from "./use-mobile-pane-focus";
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
+import { selectPane } from "@/lib/perf/task-open";
 import {
   use,
   useCallback,
@@ -103,6 +111,17 @@ function useRepointReadOnly(): boolean {
 }
 
 export function MobileEpicTileView(props: MobileEpicTileViewProps) {
+  if (use(MobilePanePreference) === null) {
+    return (
+      <MobilePanePreferenceOwner tabId={props.tabId}>
+        <MobileTiles {...props} />
+      </MobilePanePreferenceOwner>
+    );
+  }
+  return <MobileTiles {...props} />;
+}
+
+function MobileTiles(props: MobileEpicTileViewProps) {
   const { epicId, tabId } = props;
   const readOnly = useRepointReadOnly();
   const canvas = useEpicCanvas(tabId);
@@ -111,19 +130,25 @@ export function MobileEpicTileView(props: MobileEpicTileViewProps) {
   // A second tile the width has no room for keeps its slot: it comes back with
   // the width, and the list names it meanwhile.
   const secondary = reading.tiles === 2 ? reading.secondary : null;
-  // Which tile the person last touched is the one the epic's focused surface
-  // follows; with one tile on screen, it is that one.
-  const [engagedSlot, setEngagedSlot] = useState<MobileTileSlot>("primary");
-  // The second tile leaving (a rotation, its close) leaves the person in the
-  // first, and that does not change when a second tile shows again.
-  if (secondary === null && engagedSlot !== "primary") {
-    setEngagedSlot("primary");
-  }
+  const { engagedSlot, engage } = useMobilePaneFocus(reading);
+  const setEngagedSlot = (
+    slot: MobileTileSlot,
+    entry: "touch" | "selection" | null,
+  ): void => {
+    const tile = slot === "secondary" ? secondary : selection;
+    if (entry && tile && slot !== engagedSlot)
+      selectPane(
+        { epicId, tabId, instance: tile.ref.instanceId },
+        performance.now(),
+        entry,
+      );
+    engage(slot);
+  };
   const chooser = useSplitChooser(secondary, splitFits);
   useHostedTileEngagement({
     tabId,
     primary: selection,
-    secondary,
+    secondary: reading.secondary,
     onEngage: setEngagedSlot,
   });
   usePublishEngagedTile({
@@ -270,36 +295,49 @@ export function MobileEpicTileView(props: MobileEpicTileViewProps) {
  * A chat paints in the stable surface host, outside its pane in both the DOM and
  * the React tree, so the pane's capture handlers never see it. Both slots can
  * share a pane id, so `claimHostedPaneActivation`'s pane-keyed claim cannot tell
- * them apart either; the record's own instance can. Only while two tiles show:
- * with one, it is the engaged tile whatever is touched.
+ * them apart either; the record's own instance can. Keep observing explicit engagement while one tile is temporarily hidden.
  */
 function useHostedTileEngagement(args: {
   readonly tabId: string;
   readonly primary: MobileTileSelection | null;
   readonly secondary: MobileTileSelection | null;
-  readonly onEngage: (slot: MobileTileSlot) => void;
+  readonly onEngage: (
+    slot: MobileTileSlot,
+    entry: "touch" | "selection" | null,
+  ) => void;
 }): void {
   const { tabId, primary, secondary, onEngage } = args;
-  const engageFrom = useEffectEvent((target: EventTarget | null) => {
-    if (!(target instanceof Element)) return;
-    const owner = resolveHostedTileOwnership(target);
-    if (owner === null || owner.viewTabId !== tabId) return;
-    if (owner.instanceId === primary?.ref.instanceId) onEngage("primary");
-    if (owner.instanceId === secondary?.ref.instanceId) onEngage("secondary");
-  });
+  const provisional = use(OpeningTargets) !== null;
+  const engageFrom = useEffectEvent(
+    (target: EventTarget | null, entry: "touch" | "selection" | null) => {
+      if (!(target instanceof Element)) return;
+      const owner = resolveHostedTileOwnership(target);
+      if (owner === null || owner.viewTabId !== tabId) return;
+
+      if (owner.instanceId === primary?.ref.instanceId)
+        onEngage("primary", entry);
+      if (owner.instanceId === secondary?.ref.instanceId)
+        onEngage("secondary", entry);
+    },
+  );
   const twoTiles = secondary !== null;
   useEffect(() => {
     if (!twoTiles) return undefined;
-    // What holds focus as two tiles start to show already engaged its tile.
-    engageFrom(document.activeElement);
-    const listener = (event: Event): void => engageFrom(event.target);
+    if (!provisional) engageFrom(document.activeElement, null);
+    const listener = (event: Event): void => {
+      if (event.type === "pointerdown") engageFrom(event.target, "touch");
+      else if (event.type === "keydown") engageFrom(event.target, "selection");
+      else engageFrom(event.target, null);
+    };
+    if (!provisional) document.addEventListener("focusin", listener, true);
     document.addEventListener("pointerdown", listener, true);
-    document.addEventListener("focusin", listener, true);
+    document.addEventListener("keydown", listener, true);
     return () => {
       document.removeEventListener("pointerdown", listener, true);
+      document.removeEventListener("keydown", listener, true);
       document.removeEventListener("focusin", listener, true);
     };
-  }, [twoTiles]);
+  }, [twoTiles, provisional]);
 }
 
 /**
@@ -448,7 +486,10 @@ function MobileTilePane(props: {
   readonly keyboardInset: number;
   readonly keyboardOpen: boolean;
   readonly engaged: boolean;
-  readonly onEngage: (slot: MobileTileSlot) => void;
+  readonly onEngage: (
+    slot: MobileTileSlot,
+    entry: "touch" | "selection",
+  ) => void;
   readonly trailing: ReactNode;
   readonly children: ReactNode;
 }) {
@@ -484,8 +525,8 @@ function MobileTilePane(props: {
       data-testid={
         slot === "primary" ? "mobile-epic-tile-view" : "mobile-epic-second-tile"
       }
-      onPointerDownCapture={() => onEngage(slot)}
-      onFocusCapture={() => onEngage(slot)}
+      onPointerDownCapture={() => onEngage(slot, "touch")}
+      onKeyDownCapture={() => onEngage(slot, "selection")}
       // iOS Safari overlays the soft keyboard instead of resizing the page,
       // which would hide the key bar behind it. The measured inset pads the
       // covered strip, lifting the bar to the visible bottom and shrinking
@@ -575,10 +616,13 @@ interface MobileEmptyEpicPaneProps {
 
 function MobileEmptyEpicPane(props: MobileEmptyEpicPaneProps) {
   const { epicId, tabId, root } = props;
+  const opening = use(OpeningTargets);
   const paneVisible = usePaneVisible();
   // Defensive: this component is only reached with a non-null root (the mobile
   // branch in TileCanvasLive gates on it), but guard rather than assert.
   if (root === null) return null;
+  if (opening)
+    return <OpeningTarget instanceId={`empty:${firstPaneId(root)}`} />;
   return (
     <div
       data-mobile-shell-touch-scope=""

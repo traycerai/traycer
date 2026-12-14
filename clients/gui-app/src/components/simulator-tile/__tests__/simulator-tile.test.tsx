@@ -11,6 +11,8 @@ import {
   within,
 } from "@testing-library/react";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
+import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
+import { SimulatorStreamClient } from "@traycer-clients/shared/host-transport/simulator-stream-client";
 import type {
   SimulatorHostInstance,
   SimulatorOpenRequest,
@@ -248,7 +250,10 @@ vi.mock("@/components/simulator-tile/use-simulator-stream", () => ({
   }),
 }));
 
-import { SimulatorTile } from "@/components/simulator-tile/simulator-tile";
+import {
+  BoundSimulatorTile,
+  SimulatorTile,
+} from "@/components/simulator-tile/simulator-tile";
 
 const READY_STATE: SimulatorState = {
   revision: 1,
@@ -1079,6 +1084,66 @@ describe("SimulatorTile on a @1.1 host", () => {
     agentId: "agent-1",
     requestId: null,
   };
+
+  it("allows authorized toolbar actions after paint when the input channel is unavailable", () => {
+    fakes.sessions = sessions({
+      state: { ...READY_STATE, sessions: [PERSON_SESSION] },
+    });
+    if (STREAMING.config === null) throw new Error("Missing stream config");
+    fakes.streamState = {
+      ...STREAMING,
+      config: { ...STREAMING.config, inputAvailable: false },
+      input: { connected: false, detail: null },
+    };
+    const client = new FakeStreamClient(true);
+    const canAct = vi.fn(() => true);
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <TooltipProvider>
+          <BoundSimulatorTile
+            node={{ ...ownTileRef(), instanceKey: UDID }}
+            viewTabId="tab-1"
+            tileId="pane-1"
+            epicId={EPIC}
+            opening={{
+              client,
+              enabled: true,
+              viewer: {
+                attach: (callbacks) =>
+                  new SimulatorStreamClient({
+                    wsStreamClient: client,
+                    callbacks,
+                    epicId: EPIC,
+                    simulatorId: UDID,
+                  }),
+                painted: vi.fn(),
+                fail: vi.fn(),
+                canAct,
+              },
+            }}
+          />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(screen.getByTestId("simulator-rotate")).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(screen.getByTestId("simulator-settings-toggle")).toHaveProperty(
+      "disabled",
+      false,
+    );
+    expect(screen.getByTestId("simulator-power-off")).toHaveProperty(
+      "disabled",
+      false,
+    );
+    const screenshot = screen.getByTestId("simulator-screenshot");
+    fireEvent.click(screenshot);
+    canAct.mockReturnValue(false);
+    fireEvent.click(screenshot);
+    expect(fakes.screenshot).toHaveBeenCalledOnce();
+  });
 
   /**
    * An Android device with one clone of its own. The host keys an instance by

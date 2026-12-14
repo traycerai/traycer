@@ -11,7 +11,7 @@ export const BOT_CHANNELS_COPY = {
   disconnect: "Disconnect",
   connectors: "Open Connectors",
   setup: (service: string) =>
-    `In Connectors, select this bot’s environment and set up ${service}. Then return here to connect the bot.`,
+    `In Connectors, select Personal or this bot’s team. Set up ${service}, then return here to connect the bot.`,
   connectHandle: "Select Connect to use this handle now.",
   saveChanges: "Select Save to apply your changes to Channels.",
   handle: "Handle",

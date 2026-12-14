@@ -1,4 +1,5 @@
 import {
+  use,
   useCallback,
   useEffect,
   useRef,
@@ -7,6 +8,10 @@ import {
   type RefObject,
   type SyntheticEvent,
 } from "react";
+import {
+  TaskPresentationContext,
+  type TaskPresentation,
+} from "@/lib/registries/task-presentation";
 import { useMutation } from "@tanstack/react-query";
 import { toHostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { BrowserViewGuestViewportRequested } from "@traycer-clients/shared/platform/browser-view";
@@ -106,8 +111,54 @@ export interface BrowserViewportPresentation {
   readonly nativeShape: boolean;
   readonly watchOnly: boolean;
   readonly inputDisabled: boolean;
+  readonly locked?: boolean;
   readonly takeOver: () => void;
   readonly release: () => void;
+}
+
+function taskPermitsViewportAction(
+  task: TaskPresentation | null | undefined,
+): boolean {
+  if (task === undefined) return true;
+  return (
+    task !== null &&
+    task.ready &&
+    !task.task.signal.aborted &&
+    task.task.opening.permits() &&
+    task.task.opening.canAct()
+  );
+}
+
+function canEditViewport(
+  disabled: boolean,
+  lifecycle: BrowserSessionsState["lifecycle"] | undefined,
+  task: TaskPresentation | null | undefined,
+): boolean {
+  return !disabled && lifecycle === "live" && taskPermitsViewportAction(task);
+}
+
+function viewportAccessState(input: {
+  readonly disabled: boolean;
+  readonly lifecycle: BrowserSessionsState["lifecycle"] | undefined;
+  readonly task: TaskPresentation | null | undefined;
+  readonly canRelease: boolean;
+  readonly watchOnly: boolean;
+}): {
+  readonly locked: boolean;
+  readonly canChange: boolean;
+  readonly canRelease: boolean;
+  readonly inputDisabled: boolean;
+  readonly controllerDisabled: boolean;
+} {
+  const locked = input.disabled || !taskPermitsViewportAction(input.task);
+  const canChange = !locked && input.lifecycle === "live";
+  return {
+    locked,
+    canChange,
+    canRelease: canChange && input.canRelease,
+    inputDisabled: locked || input.watchOnly,
+    controllerDisabled: !canChange || input.watchOnly,
+  };
 }
 
 interface ViewportFailure {
@@ -154,6 +205,7 @@ function needsSettledWidth(input: {
 
 /** The host owns layout; this hook owns only this surface's presentation. */
 export function useBrowserViewport(input: {
+  readonly boundViewerId?: string | undefined;
   readonly hostId: string;
   readonly sessionId: string;
   readonly tabId: string;
@@ -165,8 +217,9 @@ export function useBrowserViewport(input: {
   readonly registrationId: string | null;
 }): BrowserViewportPresentation {
   const sessions = useMaybeBrowserSessionsContext();
+  const task = use(TaskPresentationContext);
   const coordinatorKey = useMaybeBrowserSessionsCoordinatorKey();
-  const viewerId = useBrowserViewerId(input.instanceId);
+  const viewerId = useBrowserViewerId(input.instanceId, input.boundViewerId);
   const {
     state,
     nativeShape,
@@ -208,7 +261,14 @@ export function useBrowserViewport(input: {
   const supported = state !== null;
   const connectionGeneration = sessions?.connectionGeneration;
   const lifecycle = sessions?.lifecycle;
-  const canChange = !input.disabled && lifecycle === "live";
+  const access = viewportAccessState({
+    disabled: input.disabled,
+    lifecycle,
+    task,
+    canRelease,
+    watchOnly,
+  });
+  const { locked, canChange } = access;
   const coarsePointer = useCoarsePointer();
   const { expanded, nativePending, resetPreferences, clearAgentOrigin } =
     viewportControlState(state, nativeViewport, {
@@ -278,7 +338,7 @@ export function useBrowserViewport(input: {
       geometryRef.current = geometry;
       if (
         supported &&
-        canChange &&
+        canEditViewport(input.disabled, lifecycle, task) &&
         (lastReported?.width !== geometry.width ||
           lastReported.height !== geometry.height ||
           lastReported.dpr !== geometry.dpr)
@@ -305,6 +365,7 @@ export function useBrowserViewport(input: {
     return () => observer.disconnect();
   }, [
     input.visible,
+    input.disabled,
     input.pageZoom,
     input.hostId,
     input.sessionId,
@@ -314,6 +375,8 @@ export function useBrowserViewport(input: {
     viewerId,
     connectionGeneration,
     canChange,
+    lifecycle,
+    task,
     expanded,
     paneFocused,
     nativeShape,
@@ -333,7 +396,8 @@ export function useBrowserViewport(input: {
     let timer: number | null = null;
     let pendingMeasurement: WidthMeasurement | null = null;
     const emit = (geometry: ViewportShape): void => {
-      if (!supported || !canChange) return;
+      if (!supported || !canEditViewport(input.disabled, lifecycle, task))
+        return;
       lastGeometry = geometry;
       lastShapeReportRef.current = {
         generation: connectionGeneration,
@@ -350,7 +414,12 @@ export function useBrowserViewport(input: {
     };
     const flushPendingClaim = (geometry: ViewportShape): void => {
       const pending = pendingClaimRef.current;
-      if (pending === null || !supported || !canChange) return;
+      if (
+        pending === null ||
+        !supported ||
+        !canEditViewport(input.disabled, lifecycle, task)
+      )
+        return;
       pendingClaimRef.current = null;
       if (ownedHere) return;
       if (takeoverRequired) {
@@ -497,6 +566,9 @@ export function useBrowserViewport(input: {
     coarsePointer,
     supported,
     canChange,
+    input.disabled,
+    lifecycle,
+    task,
     report,
     viewerId,
     connectionGeneration,
@@ -508,7 +580,13 @@ export function useBrowserViewport(input: {
   const mayClaim = !nativeShape || !ownedHere;
   const claim = useCallback(() => {
     const geometry = geometryRef.current;
-    if (!supported || !canChange || !input.visible || !mayClaim) return;
+    if (
+      !supported ||
+      !canEditViewport(input.disabled, lifecycle, task) ||
+      !input.visible ||
+      !mayClaim
+    )
+      return;
     if (geometry === null || heldWidthRef.current) {
       if (nativeShape && pendingClaimRef.current === null)
         pendingClaimRef.current = "claim";
@@ -525,9 +603,11 @@ export function useBrowserViewport(input: {
     input.sessionId,
     input.tabId,
     input.visible,
+    input.disabled,
     report,
     supported,
-    canChange,
+    lifecycle,
+    task,
     viewerId,
     mayClaim,
     nativeShape,
@@ -550,7 +630,7 @@ export function useBrowserViewport(input: {
       const current =
         browserSessionsCoordinatorState(coordinatorKey) ?? sessions;
       if (
-        !canChange ||
+        !canEditViewport(input.disabled, lifecycle, task) ||
         watchOnly ||
         viewportOwnership(current, input.sessionId, input.tabId, viewerId)
           .watchOnly
@@ -649,8 +729,10 @@ export function useBrowserViewport(input: {
     claim();
   };
   const takeOver = (): void => {
+    if (!input.visible || !canEditViewport(input.disabled, lifecycle, task))
+      return;
     if (takeoverRequired) {
-      if (!input.visible || !canChange || takeOverTab === undefined) return;
+      if (takeOverTab === undefined) return;
       if (geometryRef.current === null || heldWidthRef.current) {
         pendingClaimRef.current = "takeover";
         return;
@@ -660,6 +742,7 @@ export function useBrowserViewport(input: {
     claim();
   };
   const release = (): void => {
+    if (!canEditViewport(input.disabled, lifecycle, task)) return;
     if (nativeShape && ownedHere)
       sessions?.releaseTab?.(input.sessionId, input.tabId, viewerId);
   };
@@ -674,10 +757,11 @@ export function useBrowserViewport(input: {
       controller: null,
       takeoverRequired,
       claimRequired,
-      canRelease,
+      canRelease: access.canRelease,
       nativeShape,
       watchOnly,
-      inputDisabled: input.disabled || watchOnly,
+      inputDisabled: access.inputDisabled,
+      locked,
       takeOver,
       release,
     };
@@ -702,10 +786,11 @@ export function useBrowserViewport(input: {
     paintedSize,
     takeoverRequired,
     claimRequired,
-    canRelease,
+    canRelease: access.canRelease,
     nativeShape,
     watchOnly,
-    inputDisabled: input.disabled || watchOnly,
+    inputDisabled: access.inputDisabled,
+    locked,
     takeOver,
     release,
     controller: {
@@ -716,7 +801,7 @@ export function useBrowserViewport(input: {
       size,
       expanded,
       pending: mutation.isPending || nativePending,
-      disabled: !canChange || watchOnly,
+      disabled: access.controllerDisabled,
       error: viewportFailureMessage(
         failure,
         mutation.error,
@@ -805,7 +890,7 @@ function readWebVirtualKeyboard(): {
   return null;
 }
 
-function viewportOwnership(
+export function viewportOwnership(
   sessions: BrowserSessionsState | null,
   sessionId: string,
   tabId: string,

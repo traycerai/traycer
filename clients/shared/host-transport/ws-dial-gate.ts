@@ -22,10 +22,11 @@ import type { DialPriority } from "./dial-priority";
  * The gate does not make connections cheaper. It stops the client asking for
  * more of them at once than the platform will serve promptly.
  *
- * ## Two queues, not one - and a reserve
+ * ## Queue order and reserved capacity
  *
  * A FIFO gate still leaves the lanes behind the boot flood (measured: 720 ms
- * after session-ready). `interactive` drains fully before `background`, so a
+ * after session-ready). A fresh opening precedes the ordinary lanes.
+ * `interactive` drains fully before `background`, so a
  * lane dialed after twenty catalog prefetches takes the next free slot rather
  * than the twenty-first. `dial-priority.ts` owns which method is which.
  *
@@ -51,14 +52,8 @@ import type { DialPriority } from "./dial-priority";
  * caller is still owed the `close` it asked for; the factories deliver it on a
  * microtask.
  *
- * Note what is NOT a release: the wrapper's own `close()`. A socket whose
- * handshake has started is still pending as far as the throttler is concerned,
- * whether or not this client has lost interest in it, so releasing there would
- * let the gate admit more concurrent handshakes than the cap names during
- * exactly the mid-dial teardown churn the cap exists for. The cost is that a
- * host black-holing its TCP connect can hold a slot until the platform's own
- * handshake timeout; that is bounded, it applies to an app that is already not
- * working, and both transports close such sockets on a 10 s dial timeout.
+ * A caller abandoning a started handshake closes the native socket first
+ * and returns the slot immediately. A late close event is idempotent.
  *
  * One consequence to know before it is read as host evidence: because a native
  * constructor that throws is reported as `error` then `close` (the factories
@@ -108,7 +103,7 @@ const MAX_CONNECTING = 6;
 /**
  * How many of those slots `background` may hold at once.
  *
- * Draining `interactive` first decides ADMISSION ORDER, and that turned out not
+ * Draining foreground first decides ADMISSION ORDER, and that turned out not
  * to be enough. A slot, once granted, is held for the whole handshake - so at
  * both Epic lane arrivals in the measured boot flood all six slots were already
  * held by `agent.gui.listModels` handshakes, and each lane waited for the next
@@ -116,24 +111,17 @@ const MAX_CONNECTING = 6;
  * 100-245 ms (against ~70 ms idle), which is most of the 551-655 ms the rows
  * spent waiting after session-ready.
  *
- * Priority cannot preempt a granted slot - a handshake in flight is pending to
- * the throttler whether or not this client still wants it (see the release
- * rules above), so cancelling one would cost more than it saves. Reserving
- * capacity is the version of the same intent that works: an interactive dial
- * arriving at any moment finds at least `MAX_CONNECTING - MAX_BACKGROUND_CONNECTING`
- * slots that no prefetch can be holding.
+ * Only the socket's owner can abandon a handshake. The gate leaves
+ * `MAX_CONNECTING - MAX_BACKGROUND_CONNECTING` opportunities free of prefetch.
  *
- * Three of six. The reserve has to be big enough for the burst that actually
- * matters - a task open dials its two Epic lanes plus a body lane, and the
- * shell's own calls arrive alongside them - while leaving enough for prefetch
- * that the boot flood still drains inside the same window. Interactive is NOT
- * capped: with nothing else queued it uses all six, so a run with no prefetch in
- * flight is unchanged.
+ * A selected task's control request can claim one of these opportunities
+ * while its grant is prepared. Status, state and chat compete for the rest.
+ * With no competing traffic or reservations, interactive may use all six.
  */
 const MAX_BACKGROUND_CONNECTING = 3;
 
-/** Strictly ordered: every `interactive` dial precedes every `background` one. */
-const DRAIN_ORDER: readonly DialPriority[] = ["interactive", "background"];
+const FOREGROUND = ["opening", "interactive"] as const;
+const DRAIN_ORDER: readonly DialPriority[] = [...FOREGROUND, "background"];
 
 export interface DialTicket {
   /** Reclassify a waiting dial. A granted slot keeps its accounting. */
@@ -155,11 +143,9 @@ export interface DialTicket {
 export interface DialGateStats {
   readonly connecting: number;
   /**
-   * The same total, split by priority. Reported because the interesting
-   * question about this gate is no longer "is it full" but "is it full of
-   * prefetch" - `connectingBackground` at its cap with `queued` non-zero is the
-   * reserve doing its job, and the same reading with `connectingInteractive` at
-   * zero for a whole boot would mean the table has drifted.
+   * Opening and ordinary foreground handshakes count as interactive.
+   * A full background share with waiting dials shows the reserve at work.
+   * If interactive stays at zero throughout boot, check the method table.
    */
   readonly connectingInteractive: number;
   readonly connectingBackground: number;
@@ -167,6 +153,8 @@ export interface DialGateStats {
 }
 
 export interface DialGate {
+  /** Keep a foreground opportunity for control during credential preparation. */
+  reserveOpening(): () => void;
   /**
    * Registers a dial without starting it inside acquire. A later release
    * can immediately start a queued interactive dial. Background dials
@@ -174,6 +162,20 @@ export interface DialGate {
    */
   acquire(priority: DialPriority, start: () => void): DialTicket;
   stats(): DialGateStats;
+}
+
+// The gate has no resource identity. A renderer can measure contention
+// during a foreground operation, never infer which resource a dial serves.
+type DialObserver = (
+  priority: DialPriority,
+) => ((granted: DialPriority) => void) | undefined;
+let observer: DialObserver | undefined;
+
+export function observeHostDials(next: DialObserver): () => void {
+  observer = next;
+  return () => {
+    if (observer === next) observer = undefined;
+  };
 }
 
 interface QueueEntry {
@@ -193,6 +195,7 @@ interface QueueEntry {
  */
 export function createDialGate(): DialGate {
   const queues: Record<DialPriority, QueueEntry[]> = {
+    opening: [],
     interactive: [],
     background: [],
   };
@@ -203,22 +206,32 @@ export function createDialGate(): DialGate {
    * apart, and the cap is not worth that risk.
    */
   const connectingByPriority: Record<DialPriority, number> = {
+    opening: 0,
     interactive: 0,
     background: 0,
   };
   const totalConnecting = (): number =>
-    connectingByPriority.interactive + connectingByPriority.background;
+    connectingByPriority.opening +
+    connectingByPriority.interactive +
+    connectingByPriority.background;
+  let preparingOpenings = 0;
   // A synchronous failure during start frees its slot inside the loop.
   // The loop sees it directly, so it need not schedule a second pump.
   let pumping = false;
 
   /**
-   * Interactive is bounded only by the total; background additionally by its
-   * own reserve. Asked BEFORE the queue is drained, so a background entry that
+   * Only an actual opening can take a reserved opportunity. Asked BEFORE
+   * the queue is drained, so a background entry that
    * cannot be admitted stays queued in order rather than being shifted off and
    * pushed back.
    */
   function canAdmit(priority: DialPriority): boolean {
+    if (priority === "opening") return true;
+    const reserved = Math.min(
+      preparingOpenings,
+      MAX_CONNECTING - MAX_BACKGROUND_CONNECTING,
+    );
+    if (totalConnecting() >= MAX_CONNECTING - reserved) return false;
     if (priority === "interactive") return true;
     return connectingByPriority.background < MAX_BACKGROUND_CONNECTING;
   }
@@ -269,14 +282,26 @@ export function createDialGate(): DialGate {
   }
 
   return {
+    reserveOpening() {
+      preparingOpenings++;
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        preparingOpenings--;
+        queueMicrotask(() => pump(DRAIN_ORDER));
+      };
+    },
     acquire(priority: DialPriority, start: () => void): DialTicket {
       let markGranted = (): void => undefined;
       const granted = new Promise<void>((resolve) => {
         markGranted = resolve;
       });
+      let grantedProbe = observer?.(priority);
       const entry: QueueEntry = {
         priority,
         start: () => {
+          grantedProbe?.(entry.priority);
           markGranted();
           start();
         },
@@ -298,6 +323,7 @@ export function createDialGate(): DialGate {
           const index = previous.indexOf(entry);
           if (index < 0) return;
           previous.splice(index, 1);
+          if (entry.priority === "background") grantedProbe = observer?.(next);
           entry.priority = next;
           queues[next].push(entry);
           queueMicrotask(() => pump(DRAIN_ORDER));
@@ -317,7 +343,8 @@ export function createDialGate(): DialGate {
           // Preserve immediate handoff to a waiting user. A feed's teardown
           // must be able to withdraw the rest of its batch in this turn.
           if (!pumping) {
-            if (queues.interactive.length) pump(["interactive"]);
+            if (queues.opening.length || queues.interactive.length)
+              pump(FOREGROUND);
             if (queues.background.length)
               queueMicrotask(() => pump(DRAIN_ORDER));
           }
@@ -333,9 +360,13 @@ export function createDialGate(): DialGate {
         queue.filter((entry) => !entry.cancelled).length;
       return {
         connecting: totalConnecting(),
-        connectingInteractive: connectingByPriority.interactive,
+        connectingInteractive:
+          connectingByPriority.interactive + connectingByPriority.opening,
         connectingBackground: connectingByPriority.background,
-        queued: waiting(queues.interactive) + waiting(queues.background),
+        queued:
+          waiting(queues.opening) +
+          waiting(queues.interactive) +
+          waiting(queues.background),
       };
     },
   };
