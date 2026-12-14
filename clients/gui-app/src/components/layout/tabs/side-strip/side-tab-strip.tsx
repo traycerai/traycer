@@ -11,7 +11,11 @@ import { flushSync } from "react-dom";
 import { SheetJoinBridge } from "../sheet-join";
 import { useLayoutSurface } from "@/components/layout-editor/use-layout-surface";
 import { ColumnEdgeContext } from "@/components/layout/column-edge-context";
-import { HoverCardGroup } from "@/components/ui/hover-card";
+import {
+  HOVER_CARD_OPEN_DELAY_MS,
+  HoverCardGroup,
+} from "@/components/ui/hover-card";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { isFramelessDesktop } from "@/components/layout/header/title-bar-drag";
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
 import { registerDynamicActionHandler } from "@/lib/keybindings/dispatch";
@@ -47,6 +51,9 @@ import {
   SIDE_STRIP_RAIL_WIDTH_PX,
   SIDE_STRIP_TITLE_ROW_MIN_WIDTH_CLASS,
 } from "./side-strip-tokens";
+
+/** How long the pointer rests on a control above the list before its label shows. */
+const TOP_BLOCK_LABEL_DELAY_MS = 700;
 
 const DRAG_REGION_CLASS = "[-webkit-app-region:drag]";
 const NO_DRAG_REGION_CLASS = "[-webkit-app-region:no-drag]";
@@ -111,9 +118,9 @@ export function SideTabStrip(props: {
   return (
     <ColumnEdgeContext.Provider value={edge}>
       {/* One clock for every row's and tile's card, the home row's included.
-          A task's card opens as soon as the pointer is on its row, and the
-          next one along replaces it. */}
-      <HoverCardGroup openDelayMs={0}>
+          The first waits for the pointer to rest, so one passing over the
+          list on its way elsewhere opens none; the next one along replaces it. */}
+      <HoverCardGroup openDelayMs={HOVER_CARD_OPEN_DELAY_MS}>
         <nav
           ref={bindStrip}
           aria-label={mobileForm === null ? "Tasks" : "Tabs"}
@@ -142,19 +149,27 @@ export function SideTabStrip(props: {
           style={{ width: collapsed ? SIDE_STRIP_RAIL_WIDTH_PX : widthPx }}
         >
           <StripNeedsYouScope controller={controller}>
-            <SideStripTopBlock
-              edge={edge}
-              variant={variant}
-              ownsTitleBar={ownsTitleBar}
-              dragClass={dragClass}
-              homeTabDrawn={controller.homeTabDrawn}
-              homeIsActive={controller.homeIsActive}
-              onHomeTab={controller.onHomeTab}
-              onNewTab={controller.onNewTab}
-              onToggleCollapsed={collapseOffered ? widthEasing.toggle : null}
-              taskCount={controller.tabs.length}
-              openTabRows={mobileForm !== null}
-            />
+            {/* The pointer crosses these controls on its way to the list, so
+                their labels wait longer than the app's, and each waits again
+                after another has shown: a sweep along the row opens none. */}
+            <TooltipProvider
+              delayDuration={TOP_BLOCK_LABEL_DELAY_MS}
+              skipDelayDuration={0}
+            >
+              <SideStripTopBlock
+                edge={edge}
+                variant={variant}
+                ownsTitleBar={ownsTitleBar}
+                dragClass={dragClass}
+                homeTabDrawn={controller.homeTabDrawn}
+                homeIsActive={controller.homeIsActive}
+                onHomeTab={controller.onHomeTab}
+                onNewTab={controller.onNewTab}
+                onToggleCollapsed={collapseOffered ? widthEasing.toggle : null}
+                taskCount={controller.tabs.length}
+                openTabRows={mobileForm !== null}
+              />
+            </TooltipProvider>
             <TabStripIndicatorScope indicators={controller.indicators}>
               <StripSectionsScope controller={controller}>
                 {mobileForm !== null && hydrated ? (
