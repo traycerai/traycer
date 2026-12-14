@@ -329,7 +329,7 @@ function mountScenario(scenario: Scenario): Mounted {
     </QueryClientProvider>,
   );
   act(() => {
-    openBotSettings(TASK_ID, BOT_ID);
+    openBotSettings(TASK_ID, BOT_ID, null);
   });
   return {
     requested,
@@ -931,7 +931,7 @@ describe("a bot's Delete bot", () => {
     });
     expect(screen.queryByRole("dialog")).toBeNull();
     act(() => {
-      openBotSettings(TASK_ID, BOT_ID);
+      openBotSettings(TASK_ID, BOT_ID, null);
     });
     await screen.findByRole("dialog");
 
@@ -1005,7 +1005,7 @@ describe("a bot's Delete bot", () => {
         closeBotSettings();
       });
       act(() => {
-        openBotSettings(TASK_ID, SIBLING_ID);
+        openBotSettings(TASK_ID, SIBLING_ID, null);
       });
       await screen.findByRole("dialog");
 
@@ -1038,7 +1038,7 @@ describe("a bot's Delete bot", () => {
         closeBotSettings();
       });
       act(() => {
-        openBotSettings(TASK_ID, SIBLING_ID);
+        openBotSettings(TASK_ID, SIBLING_ID, null);
       });
       await screen.findByRole("dialog");
       fireEvent.click(screen.getByRole("button", { name: "Archive bot" }));
@@ -1068,7 +1068,7 @@ describe("a bot's Delete bot", () => {
         closeBotSettings();
       });
       act(() => {
-        openBotSettings(TASK_ID, SIBLING_ID);
+        openBotSettings(TASK_ID, SIBLING_ID, null);
       });
       await screen.findByRole("dialog");
       fireEvent.click(screen.getByRole("button", { name: "Archive bot" }));
@@ -1096,7 +1096,7 @@ describe("a bot's Delete bot", () => {
         closeBotSettings();
       });
       act(() => {
-        openBotSettings(TASK_ID, botId);
+        openBotSettings(TASK_ID, botId, null);
       });
     }
 

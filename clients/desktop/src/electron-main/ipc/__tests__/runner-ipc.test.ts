@@ -998,6 +998,7 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.listEnvironments,
           RunnerHostInvoke.saveAutoPolicy,
           RunnerHostInvoke.attachTaskEnvironment,
+          RunnerHostInvoke.skillsRequest,
           RunnerHostInvoke.getSandboxCosts,
           RunnerHostInvoke.getSandboxCost,
           RunnerHostInvoke.getSandbox,
@@ -8348,7 +8349,7 @@ exit 1
     if (handler === undefined) throw new Error("notificationShow missing");
     const webContents = Object.assign(new EventEmitter(), { id: 101 });
     const event = { sender: webContents, senderFrame: { parent: null } };
-    const withMark = (key: string, senderMark?: unknown) => ({
+    const withMark = (key: string, senderMark: unknown) => ({
       key,
       title: `t-${key}`,
       body: `b-${key}`,
@@ -8406,7 +8407,7 @@ exit 1
       });
     }
     // An older renderer sends no mark; an explicit null is the same.
-    expect(await show(withMark("mark-absent"))).toMatchObject({
+    expect(await show(withMark("mark-absent", undefined))).toMatchObject({
       display: { feedOccurrences: [{ senderMark: null }] },
     });
     expect(await show(withMark("mark-null", null))).toMatchObject({

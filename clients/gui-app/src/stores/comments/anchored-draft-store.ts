@@ -37,7 +37,7 @@ export interface AnchoredDraftOwner {
 export interface AnchoredCommentDraft extends AnchoredDraftOwner {
   readonly draftId: string;
   readonly artifactId: string;
-  readonly artifactType: "html" | "canvas";
+  readonly artifactType: "html" | "canvas" | "file";
   readonly anchor: AnchoredDraftAnchor;
   readonly quotedText: string;
   readonly rect: CanvasBox;

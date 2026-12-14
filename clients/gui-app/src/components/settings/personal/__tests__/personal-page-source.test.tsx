@@ -1112,7 +1112,10 @@ describe("PersonalPageFrame's source, one per pick", () => {
 
   it.each([
     { section: "mcp-servers" as const, page: <EnvironmentMcpServersPage /> },
-    { section: "skills" as const, page: <EnvironmentSkillsPage /> },
+    {
+      section: "skills" as const,
+      page: <EnvironmentSkillsPage environmentId="env-personal" />,
+    },
   ])(
     "reads the $section page from the cloud for Personal even when the window's host runs Personal",
     async ({ section, page }) => {

@@ -23,8 +23,8 @@ import type { ProviderSkill } from "@traycer/protocol/host/provider-native-schem
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-host";
 import {
+  EnvironmentBuiltInSkills,
   EnvironmentProviderSkillsTab,
-  EnvironmentSkillsPage,
 } from "@/components/settings/environment/environment-skills";
 import type { HostRpcRegistry } from "@/lib/host";
 import {
@@ -224,33 +224,6 @@ function listed(
   };
 }
 
-function pageDescription(): HTMLElement {
-  const heading = screen.getByRole("heading", { level: 1 });
-  const header = heading.closest("header");
-  if (header === null) throw new Error("page heading has no header");
-  const paragraph = Array.from(header.querySelectorAll("p")).find(
-    (node) => node.dataset.testid !== "settings-phone-scope-line",
-  );
-  if (paragraph === undefined) {
-    throw new Error("page header has no description");
-  }
-  return paragraph;
-}
-
-async function expectIntroduction(
-  text: string,
-  name: string,
-  split: boolean,
-): Promise<void> {
-  await waitFor(() => {
-    expect(pageDescription().textContent).toBe(text);
-  });
-  if (!split) return;
-  const nameNode = within(pageDescription()).getByText(name);
-  expect(nameNode.tagName).toBe("SPAN");
-  expect(nameNode.className).toContain("truncate");
-}
-
 describe("The Skills page", () => {
   describe("a skill's files that cannot be read", () => {
     async function openReview(
@@ -282,7 +255,7 @@ describe("The Skills page", () => {
           };
         },
       });
-      render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
+      render(<EnvironmentBuiltInSkills />, { wrapper: harness.Wrapper });
       const row = (await screen.findByText("review")).closest("li");
       if (row === null) throw new Error("no row for review");
       await userEvent.click(
@@ -355,7 +328,7 @@ describe("The Skills page", () => {
       poolSource("editor"),
       handlers({ list: listed([REVIEW, BUILT_IN], "pol-1"), hostSkills: [] }),
     );
-    render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentBuiltInSkills />, { wrapper: harness.Wrapper });
 
     expect(await screen.findByText("all providers")).toBeTruthy();
     expect(screen.getByText("Built-in · 1.0.0 · all providers")).toBeTruthy();
@@ -367,11 +340,6 @@ describe("The Skills page", () => {
     expect(harness.paramsOf("environment.configuration.skills.list")).toEqual([
       { environmentId: "env-a" },
     ]);
-    await expectIntroduction(
-      "Instructions agents follow for a kind of task. Acme's skills reach every provider on its hosts.",
-      "Acme",
-      true,
-    );
   });
 
   it("says all providers while the host cannot switch per provider, whatever offFor holds", async () => {
@@ -383,7 +351,7 @@ describe("The Skills page", () => {
         hostSkills: [],
       }),
     );
-    render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentBuiltInSkills />, { wrapper: harness.Wrapper });
 
     expect(await screen.findByText("all providers")).toBeTruthy();
   });
@@ -411,7 +379,7 @@ describe("The Skills page", () => {
         hostSkills: [],
       }),
     );
-    render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentBuiltInSkills />, { wrapper: harness.Wrapper });
 
     expect(await screen.findByText("Codex only")).toBeTruthy();
   });
@@ -433,7 +401,7 @@ describe("The Skills page", () => {
         source,
         handlers({ list: listed([REVIEW], "pol-1"), hostSkills: [] }),
       );
-      render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
+      render(<EnvironmentBuiltInSkills />, { wrapper: harness.Wrapper });
 
       await userEvent.click(
         await screen.findByRole("button", { name: "Remove" }),
@@ -454,7 +422,7 @@ describe("The Skills page", () => {
       poolSource("editor"),
       handlers({ list: listed([REVIEW], "pol-1"), hostSkills: [] }),
     );
-    render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentBuiltInSkills />, { wrapper: harness.Wrapper });
 
     await userEvent.click(
       await screen.findByRole("button", { name: "Remove" }),
@@ -494,7 +462,7 @@ describe("The Skills page", () => {
         hostSkills: [hostSkill("review", "managed")],
       }),
     );
-    render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentBuiltInSkills />, { wrapper: harness.Wrapper });
 
     await userEvent.click(
       await screen.findByRole("button", { name: "Preview" }),
@@ -509,7 +477,7 @@ describe("The Skills page", () => {
       poolSource("viewer"),
       handlers({ list: listed([REVIEW], "pol-1"), hostSkills: [] }),
     );
-    render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentBuiltInSkills />, { wrapper: harness.Wrapper });
 
     expect(await screen.findByRole("button", { name: "Preview" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
@@ -540,7 +508,7 @@ describe("The Skills page", () => {
         ...handlers({ list: { outcome: "not_served" }, hostSkills: [] }),
         "environment.host.list": () => ({ hosts }),
       });
-      render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
+      render(<EnvironmentBuiltInSkills />, { wrapper: harness.Wrapper });
 
       await waitFor(() => {
         expect(screen.getByRole("status").textContent).toBe(line);
@@ -577,7 +545,7 @@ describe("The Skills page", () => {
           hosts: [{ ...reachableHost, reachable: world.reachable }],
         }),
       });
-      render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
+      render(<EnvironmentBuiltInSkills />, { wrapper: harness.Wrapper });
 
       await waitFor(() => {
         expect(screen.getByRole("status").textContent).toBe(line);
@@ -600,13 +568,8 @@ describe("The Skills page", () => {
       personalPoolSource(),
       handlers({ list: listed([], "pol-1"), hostSkills: [] }),
     );
-    render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentBuiltInSkills />, { wrapper: harness.Wrapper });
 
-    await expectIntroduction(
-      "Instructions agents follow for a kind of task. Personal's skills reach every provider on every computer and sandbox running Personal.",
-      "Personal",
-      false,
-    );
     await waitFor(() => {
       expect(harness.paramsOf("environment.configuration.skills.list")).toEqual(
         [{ environmentId: "env-personal" }],
@@ -626,7 +589,7 @@ describe("The Skills page", () => {
       personalPoolSource(),
       handlers({ list: listed([REVIEW], null), hostSkills: [] }),
     );
-    render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentBuiltInSkills />, { wrapper: harness.Wrapper });
 
     expect(await screen.findByText("review")).toBeTruthy();
     expect(screen.queryByText(/as reported by/)).toBeNull();
@@ -641,7 +604,7 @@ describe("The Skills page", () => {
       personalPoolSource(),
       handlers({ list: listed([REVIEW], null), hostSkills: [] }),
     );
-    render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentBuiltInSkills />, { wrapper: harness.Wrapper });
 
     expect(await screen.findByText("Reading Personal's skills…")).toBeTruthy();
   });
@@ -652,7 +615,7 @@ describe("The Skills page", () => {
       poolSource("editor"),
       handlers({ list: listed([], null), hostSkills: [] }),
     );
-    render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentBuiltInSkills />, { wrapper: harness.Wrapper });
 
     expect(await screen.findByText("No skills added to Acme.")).toBeTruthy();
     expect(
@@ -675,7 +638,7 @@ describe("The Skills page", () => {
         return { outcome: "removed" as const, reason: null };
       },
     });
-    render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentBuiltInSkills />, { wrapper: harness.Wrapper });
 
     await userEvent.click(
       await screen.findByRole("button", { name: "Remove" }),
@@ -742,7 +705,7 @@ describe("The Skills page", () => {
           ? { outcome: "refused" as const, reason: null }
           : { outcome: "removed" as const, reason: null },
     });
-    render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentBuiltInSkills />, { wrapper: harness.Wrapper });
 
     const rowOf = async (skill: string): Promise<HTMLElement> => {
       const found = (await screen.findByText(skill)).closest("li");
@@ -794,7 +757,7 @@ describe("The Skills page", () => {
         return listed([REVIEW], "pol-1");
       },
     });
-    render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentBuiltInSkills />, { wrapper: harness.Wrapper });
 
     const failure = await screen.findByText("Couldn't read Acme's skills.");
     fail = false;
@@ -823,7 +786,7 @@ describe("The Skills page", () => {
       );
       expect(viewingHost.result.current.client).not.toBeNull();
     });
-    render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentBuiltInSkills />, { wrapper: harness.Wrapper });
 
     expect(
       await screen.findByText("Couldn't read Acme's skills."),
@@ -1115,7 +1078,7 @@ describe("A provider's Skills tab on Personal or a team", () => {
         ],
       }),
     );
-    render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentBuiltInSkills />, { wrapper: harness.Wrapper });
 
     const row = (await screen.findByText("traycer-epic-brief")).closest("li");
     expect(row).not.toBeNull();
@@ -1317,7 +1280,7 @@ describe("A refused skill write", () => {
           reason: null,
         }),
       });
-      render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
+      render(<EnvironmentBuiltInSkills />, { wrapper: harness.Wrapper });
 
       await userEvent.click(
         await screen.findByRole("button", { name: "Remove" }),
@@ -1366,7 +1329,7 @@ describe("The Skills page's update policies", () => {
       ...handlers({ list: listed([REVIEW], "pol-1"), hostSkills: [] }),
       "environment.configuration.skills.setPolicy": () => saved,
     });
-    render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentBuiltInSkills />, { wrapper: harness.Wrapper });
 
     await screen.findByText("review");
     await userEvent.click(
@@ -1400,7 +1363,7 @@ describe("The Skills page's update policies", () => {
         return first ? stale : saved;
       },
     });
-    render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentBuiltInSkills />, { wrapper: harness.Wrapper });
 
     await screen.findByText("review");
     await userEvent.click(
@@ -1429,7 +1392,7 @@ describe("The Skills page's update policies", () => {
       ...handlers({ list: listed([REVIEW], "pol-1"), hostSkills: [] }),
       "environment.configuration.skills.setPolicy": () => stale,
     });
-    render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentBuiltInSkills />, { wrapper: harness.Wrapper });
 
     await screen.findByText("review");
     await userEvent.click(
@@ -1454,7 +1417,7 @@ describe("The Skills page's update policies", () => {
           hostSkills: [hostSkill("review", "managed")],
         }),
       );
-      render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
+      render(<EnvironmentBuiltInSkills />, { wrapper: harness.Wrapper });
 
       await userEvent.click(
         await screen.findByRole("button", { name: "Preview" }),
@@ -1506,7 +1469,7 @@ describe("The Skills page's update policies", () => {
           }),
           [UPDATE]: () => applied,
         });
-        render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
+        render(<EnvironmentBuiltInSkills />, { wrapper: harness.Wrapper });
 
         await userEvent.click(
           await screen.findByRole("button", { name: "Update now" }),
@@ -1539,7 +1502,7 @@ describe("The Skills page's update policies", () => {
           return answer;
         },
       });
-      render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
+      render(<EnvironmentBuiltInSkills />, { wrapper: harness.Wrapper });
 
       await userEvent.click(
         await screen.findByRole("button", { name: "Update now" }),
@@ -1580,7 +1543,7 @@ describe("The Skills page's update policies", () => {
           return applied;
         },
       });
-      render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
+      render(<EnvironmentBuiltInSkills />, { wrapper: harness.Wrapper });
 
       await screen.findByText("review");
       await userEvent.click(
@@ -1629,7 +1592,7 @@ describe("The Skills page's update policies", () => {
             return stale;
           },
         });
-        render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
+        render(<EnvironmentBuiltInSkills />, { wrapper: harness.Wrapper });
 
         await screen.findByText("review");
         const group = within(rowOf("review")).getByRole("group", {
@@ -1668,7 +1631,7 @@ describe("The Skills page's update policies", () => {
           reason: null,
         }),
       });
-      render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
+      render(<EnvironmentBuiltInSkills />, { wrapper: harness.Wrapper });
 
       await userEvent.click(
         await screen.findByRole("button", { name: "Deleted built-ins" }),
@@ -1697,7 +1660,7 @@ describe("The Skills page's update policies", () => {
       }),
       "environment.configuration.skills.setPolicy": () => saved,
     });
-    render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentBuiltInSkills />, { wrapper: harness.Wrapper });
 
     await screen.findByText("find-skills");
     await userEvent.click(
@@ -1741,7 +1704,7 @@ describe("The Skills page's update policies", () => {
         return first ? stale : saved;
       },
     });
-    render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentBuiltInSkills />, { wrapper: harness.Wrapper });
 
     await screen.findByText("find-skills");
     await userEvent.click(
@@ -1771,7 +1734,7 @@ describe("The Skills page's update policies", () => {
       poolSource("editor"),
       handlers({ list: listed([REVIEW, BUILT_IN], "pol-1"), hostSkills: [] }),
     );
-    render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentBuiltInSkills />, { wrapper: harness.Wrapper });
 
     await screen.findByText("review");
     expect(
@@ -1827,7 +1790,7 @@ describe("The Skills page's state", () => {
       }),
       [STATE]: () => listedState([], ["from-state"]),
     });
-    render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentBuiltInSkills />, { wrapper: harness.Wrapper });
 
     await userEvent.click(
       await screen.findByRole("button", { name: "Deleted built-ins" }),

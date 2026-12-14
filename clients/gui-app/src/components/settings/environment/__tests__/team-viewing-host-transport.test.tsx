@@ -12,7 +12,7 @@ import type {
   ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
 import { TeamProviderLiveFacts } from "@/components/settings/environment/team-provider-live-facts";
-import { EnvironmentSkillsPage } from "@/components/settings/environment/environment-skills";
+import { EnvironmentBuiltInSkills } from "@/components/settings/environment/environment-skills";
 import { GLOBAL_ONLY_NATIVE_SCOPE } from "@/components/settings/panels/__tests__/provider-native-scope-test-mocks";
 import type { HostRpcRegistry } from "@/lib/host";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
@@ -175,7 +175,7 @@ describe("a team page whose viewing host's read failed in transport", () => {
         ),
     });
 
-    render(<EnvironmentSkillsPage />, { wrapper: wrapperOf(harness) });
+    render(<EnvironmentBuiltInSkills />, { wrapper: wrapperOf(harness) });
 
     expect(
       await screen.findByText("Couldn't read Acme's skills."),

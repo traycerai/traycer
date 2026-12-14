@@ -14,13 +14,10 @@ import { NotificationsPopover } from "@/components/notifications/notifications-p
 import { RollingNumber } from "@/components/ui/rolling-number";
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
 import { useNotificationCenter } from "@/hooks/notifications/use-notification-center";
-import {
-  notificationBellAccessibleLabel,
-  type NotificationBellState,
-} from "@/stores/notifications/merged-notifications";
+import type { NotificationBellState } from "@/stores/notifications/merged-notifications";
 import { useNotificationsNeedsYouCount } from "@/stores/notifications/needs-you-task-count-store";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
-import { bellMarkOf } from "@/lib/notifications/bell-mark";
+import { bellAccessibleLabel, bellMarkOf } from "@/lib/notifications/bell-mark";
 import { formatUnreadCount } from "@/lib/notifications/unread-count";
 
 /**
@@ -77,10 +74,7 @@ export function NotificationsBell() {
   // so no failure goes unshown.
   const needsYouCount = useNotificationsNeedsYouCount();
   const mark = bellMarkOf(bellState, needsYouCount);
-  const ariaLabel =
-    mark === "needsYou"
-      ? needsYouBellLabel(needsYouCount, bellState)
-      : notificationBellAccessibleLabel(bellState);
+  const ariaLabel = bellAccessibleLabel(bellState, needsYouCount);
   const bellTooltip = (state: NotificationBellState): string => {
     // The path forward the hollow `unknown` dot needs. Without it this is the
     // bare gray dot with no explanation that got `unknown` suppressed into
@@ -226,14 +220,4 @@ function BellCount(props: {
       testId={props.testId}
     />
   );
-}
-
-function needsYouBellLabel(
-  needsYou: number,
-  state: NotificationBellState,
-): string {
-  const needs = needsYou === 1 ? "1 needs" : `${needsYou} need`;
-  return state.kind === "unknown"
-    ? `Notifications, ${needs} you, status unavailable`
-    : `Notifications, ${needs} you`;
 }

@@ -163,6 +163,15 @@ const ALLOWED_COPY: ReadonlyArray<VocabularyAllowance> = [
     file: "components/layout/dialogs/desktop/report-issue-dialog.tsx",
     texts: ["Loading frozen tail...", "Could not load the frozen log tail."],
   },
+  // The Skills store uses Frozen for a skill's approval policy.
+  {
+    file: "components/settings/skill-store/skill-dialog.tsx",
+    texts: ["Frozen"],
+  },
+  {
+    file: "components/settings/skill-store/skill-list-tab.tsx",
+    texts: ["Frozen"],
+  },
   // This skill update policy names Frozen, not a sandbox state.
   {
     file: "components/settings/environment/mcp-skills-copy.ts",
