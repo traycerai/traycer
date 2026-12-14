@@ -150,6 +150,7 @@ describe("chat-tile lowerSurfacesHeight → composerOverlayHeight (ticket 18 rid
 
     const overlayClasses = overlayMatch?.[1].split(/\s+/) ?? [];
     expect(overlayClasses).toEqual([
+      "group/lower-surfaces",
       "pointer-events-none",
       "absolute",
       "inset-x-0",

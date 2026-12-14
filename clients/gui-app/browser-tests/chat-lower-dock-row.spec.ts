@@ -57,6 +57,7 @@ interface Start {
   readonly question?: boolean;
   readonly queue?: boolean;
   readonly reconnecting?: boolean;
+  readonly restored?: boolean;
 }
 
 const START_DEFAULTS = {
@@ -84,10 +85,29 @@ async function open(page: Page, given: Start): Promise<void> {
     question: start.question === true ? "1" : "0",
     queue: start.queue === true ? "1" : "0",
     reconnecting: start.reconnecting === true ? "1" : "0",
+    restored: start.restored === true ? "1" : "0",
   });
   await page.goto(`${fixture("chat-lower-dock-row")}?${query.toString()}`);
   await page.waitForFunction(() => window.__lowerDock?.ready === true);
   await expect(page.locator("[data-composer-shell]")).toBeVisible();
+  if (start.restored === true) {
+    await expect(page.locator("[data-restored-chat-dock-pane]")).toBeVisible();
+    const siblingPanes = await page.evaluate((transcriptSelector) => {
+      const transcript = document.querySelector(transcriptSelector);
+      const restoredPane = document.querySelector(
+        "[data-restored-chat-dock-pane]",
+      );
+      const chatPane = transcript?.closest("[data-chat-pane]") ?? null;
+      return (
+        transcript !== null &&
+        restoredPane !== null &&
+        chatPane !== null &&
+        restoredPane.parentElement === chatPane.parentElement &&
+        !chatPane.contains(restoredPane)
+      );
+    }, TRANSCRIPT);
+    expect(siblingPanes).toBe(true);
+  }
   if (start.chips !== "none") {
     await expect(page.locator(CHIPS).first()).toBeVisible();
   }
@@ -326,6 +346,70 @@ async function scrollTranscript(
   await nextFrames(page, 2);
 }
 
+async function restoredStatusPointWithButton(page: Page): Promise<{
+  readonly x: number;
+  readonly y: number;
+}> {
+  await open(page, { working: "plain", chips: "many", restored: true });
+  await scrollTranscript(page, "top");
+  const label = await boxOf(workingLine(page));
+  const point = {
+    x: Math.round(label.x + label.width / 2),
+    y: Math.round(label.y + label.height / 2),
+  };
+  await page.evaluate(
+    ([selector, x, y]) => {
+      const transcript = document.querySelector(selector);
+      if (!(transcript instanceof HTMLElement)) {
+        throw new Error("missing chat transcript");
+      }
+      transcript.dataset.pressEvents = "0";
+      for (const type of [
+        "pointerdown",
+        "pointerup",
+        "mousedown",
+        "mouseup",
+        "click",
+      ]) {
+        transcript.addEventListener(type, () => {
+          const count = Number(transcript.dataset.pressEvents ?? "0");
+          transcript.dataset.pressEvents = String(count + 1);
+        });
+      }
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.underStatus = "";
+      button.style.position = "fixed";
+      button.style.left = `${String(x - 12)}px`;
+      button.style.top = `${String(y - 12)}px`;
+      button.style.width = "24px";
+      button.style.height = "24px";
+      button.style.opacity = "0";
+      button.addEventListener("click", () => {
+        button.dataset.activated = "true";
+      });
+      transcript.append(button);
+      if (document.elementFromPoint(x, y) !== button) {
+        throw new Error("transcript button is not under the status text");
+      }
+    },
+    [TRANSCRIPT, point.x, point.y] as const,
+  );
+  return point;
+}
+
+async function expectTranscriptButtonNotActivated(page: Page): Promise<void> {
+  await expect(
+    page.locator(`${TRANSCRIPT} [data-under-status]`),
+  ).not.toHaveAttribute("data-activated", "true");
+}
+
+async function removeTranscriptButton(page: Page): Promise<void> {
+  await page
+    .locator(`${TRANSCRIPT} [data-under-status]`)
+    .evaluate((node) => node.remove());
+}
+
 async function picture(page: Page, name: string): Promise<void> {
   const shot = await page.screenshot({ animations: "disabled" });
   await test.info().attach(name, { body: shot, contentType: "image/png" });
@@ -534,6 +618,35 @@ test.describe("the bots view, at desktop width", () => {
         [pillPoint.x, pillPoint.y, PILL] as const,
       ),
     ).toBe(true);
+  });
+
+  test("a restored dock swallows a status press over the transcript and keeps wheel scrolling", async ({
+    page,
+  }) => {
+    const statusPoint = await restoredStatusPointWithButton(page);
+    await page.mouse.click(statusPoint.x, statusPoint.y);
+    expect(
+      await page.locator(TRANSCRIPT).getAttribute("data-press-events"),
+    ).toBe("0");
+    await expectTranscriptButtonNotActivated(page);
+    await removeTranscriptButton(page);
+
+    await page.mouse.move(statusPoint.x, statusPoint.y);
+    await page.mouse.wheel(0, 240);
+    await expect.poll(() => scrollTop(page)).toBeGreaterThan(0);
+  });
+
+  test.describe("a restored dock with touch input", () => {
+    test.use({ hasTouch: true });
+
+    test("a touch tap on the status does not activate the transcript button", async ({
+      page,
+    }) => {
+      const statusPoint = await restoredStatusPointWithButton(page);
+      await page.touchscreen.tap(statusPoint.x, statusPoint.y);
+      await expectTranscriptButtonNotActivated(page);
+      await removeTranscriptButton(page);
+    });
   });
 
   test("a wheel in the row's empty part scrolls the transcript behind it, and the pointer reaches the transcript there", async ({
