@@ -24,7 +24,7 @@ import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-term
 import { ProviderSetupTerminalAction } from "@/components/home/pickers/provider-setup-terminal-action";
 import { useProviderTerminalLoginScopeSupported } from "@/hooks/providers/use-provider-terminal-login-scope-support";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
-import { hostNameFromLabel, UNNAMED_HOST_LABEL } from "@/lib/host/host-name";
+import { computerNameFromLabel } from "@/lib/host/host-name";
 
 export function PickerLocalSignIn(props: {
   readonly state: ProviderCliState;
@@ -36,8 +36,7 @@ export function PickerLocalSignIn(props: {
 }): ReactNode {
   const { state, runTargetHostId, terminalLoginSurface } = props;
   const host = useHostDirectoryEntry(runTargetHostId);
-  const hostName = hostNameFromLabel(host?.label ?? null, runTargetHostId);
-  const computer = hostName === UNNAMED_HOST_LABEL ? "this computer" : hostName;
+  const computer = computerNameFromLabel(host?.label ?? null, runTargetHostId);
   const scopeSupport = useProviderTerminalLoginScopeSupported(
     terminalLoginSurface,
     runTargetHostId,

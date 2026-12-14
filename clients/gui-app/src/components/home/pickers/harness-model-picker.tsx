@@ -129,6 +129,7 @@ import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-
 import { useProviderProfileEnablementPending } from "@/hooks/providers/use-providers-set-profile-enabled-mutation";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
+import type { HostQueryResult } from "@/hooks/host/use-host-query";
 import {
   hostLabelAtSentenceStart,
   useHostReachability,
@@ -156,6 +157,7 @@ import {
   sortGuiHarnessesByProviderOrder,
 } from "@/lib/provider-ordering";
 import { isProviderAmbientSignedOut } from "@/lib/providers/provider-ambient-auth";
+import { isProviderSignedOutCatalogError } from "@/lib/providers/provider-signed-out-catalog-error";
 import type { ProfileRowAdmission } from "@/components/providers/provider-profile-model";
 import {
   paneActivationDeferProps,
@@ -977,15 +979,22 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     selection.harnessId,
     selection.profileId,
   ]);
-  const { entry: activeProvider, retryModels } = useBrowsedProviderCatalogEntry(
-    {
-      runTargetClient,
-      browsedProviderId: resolvedActiveProviderId,
-      browsedProfileId: activePanelProfileId,
-      catalogHarnesses,
-      catalogActive,
-      cloudTraycer,
-    },
+  const {
+    entry: activeProvider,
+    retryModels,
+    ambientSignOutAt,
+  } = useBrowsedProviderCatalogEntry({
+    runTargetClient,
+    browsedProviderId: resolvedActiveProviderId,
+    browsedProfileId: activePanelProfileId,
+    catalogHarnesses,
+    catalogActive,
+    cloudTraycer,
+  });
+  useRefreshProviderListOnAmbientSignOut(
+    runTargetReadiness.hostId,
+    ambientSignOutAt,
+    providersQuery.refetch,
   );
   // `focusTab` is the caller's, not this function's: a CTA that promises a
   // specific destination ("Set up CLI" -> the CLI candidates on General) has to
@@ -1978,6 +1987,7 @@ function useBrowsedProviderCatalogEntry(input: {
 }): {
   readonly entry: GuiHarnessCatalogEntry | null;
   readonly retryModels: (() => void) | null;
+  readonly ambientSignOutAt: number;
 } {
   const entry =
     input.catalogHarnesses.find(
@@ -2005,6 +2015,16 @@ function useBrowsedProviderCatalogEntry(input: {
     },
   );
   const modelsLoading = fetchGate && modelsQuery.isPending;
+  const ambientProviderId =
+    hostListsModels && input.browsedProfileId === null
+      ? guiHarnessIdToProviderId(input.browsedProviderId)
+      : null;
+  const ambientSignOutAt =
+    input.catalogActive &&
+    ambientProviderId !== null &&
+    isProviderSignedOutCatalogError(ambientProviderId, modelsQuery.error)
+      ? modelsQuery.errorUpdatedAt
+      : 0;
   const refetchModels = modelsQuery.refetch;
   const retryModels = useMemo(
     () =>
@@ -2037,7 +2057,26 @@ function useBrowsedProviderCatalogEntry(input: {
     modelsQuery.data?.models,
     modelsQuery.error,
   ]);
-  return { entry: browsedEntry, retryModels };
+  return { entry: browsedEntry, retryModels, ambientSignOutAt };
+}
+
+// The catalog can discover sign-out while providers.list is still cached.
+// The host owns the coverage verdict, so ask it once for this failure even
+// if the refetch fails or leaves the catalog's error in place.
+function useRefreshProviderListOnAmbientSignOut(
+  hostId: string | null,
+  signedOutAt: number,
+  refetch: HostQueryResult<ProvidersListResponse>["refetch"],
+): void {
+  const refreshedThroughByHost = useRef(new Map<string, number>());
+  useEffect(() => {
+    if (hostId === null) return;
+    const refreshedThrough = refreshedThroughByHost.current.get(hostId) ?? 0;
+    if (signedOutAt > refreshedThrough) {
+      refreshedThroughByHost.current.set(hostId, signedOutAt);
+      void refetch({ cancelRefetch: true });
+    }
+  }, [hostId, refetch, signedOutAt]);
 }
 
 /**
