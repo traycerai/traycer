@@ -4,6 +4,8 @@ import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostDispatchAdmission } from "@/hooks/host/use-host-query";
+import type { CachedProviderProfilesReader } from "@/hooks/providers/use-cached-providers-list";
+import { removedProfilesForProvider } from "@/components/providers/provider-profile-model";
 import type { EnvironmentConfigurationItem } from "@traycer/protocol/host/environment/configuration-contracts";
 import type {
   ProviderAuth,
@@ -355,5 +357,16 @@ export function providerComputer(
         signal: new AbortController().signal,
         release: () => {},
       }),
+    profilesReader: (providerId): CachedProviderProfilesReader => ({
+      listedProfiles: () => ({
+        profiles:
+          list.providers.find((provider) => provider.providerId === providerId)
+            ?.profiles ?? [],
+        removedProfiles: removedProfilesForProvider(list, providerId),
+        readFailed: false,
+        profileRecordsEnvironmentId: list.profileRecordsEnvironmentId,
+      }),
+      rereadList: async () => {},
+    }),
   };
 }
