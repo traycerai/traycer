@@ -196,14 +196,18 @@ describe("a Local row's page", () => {
 
   it("re-reads a secret rotation answer under the refreshed bearer", async () => {
     let reads = 0;
-    const harness = mountVerifiedTeamProvidersPage(poolSource("editor"), {
-      "environment.list": () => ({ environments: [] }),
-      "environment.secrets.rotation": () => {
-        reads += 1;
-        if (reads === 1) throw new Error("The rotation read was refused.");
-        return { rotation: null, lastVerify: null };
+    const harness = mountVerifiedTeamProvidersPage(
+      poolSource("editor"),
+      {
+        "environment.list": () => ({ environments: [] }),
+        "environment.secrets.rotation": () => {
+          reads += 1;
+          if (reads === 1) throw new Error("The rotation read was refused.");
+          return { rotation: null, lastVerify: null };
+        },
       },
-    });
+      null,
+    );
     await waitFor(() =>
       expect(harness.auth.currentAuthEra().identity).toBe("team-test-user"),
     );

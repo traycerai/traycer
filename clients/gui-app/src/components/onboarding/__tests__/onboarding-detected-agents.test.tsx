@@ -382,7 +382,7 @@ vi.mock(
       ...actual,
       useHostScopedProvidersAwaitLogin: () => {
         if (fixtures.useRealAwaitLogin) {
-          const result = actual.useHostScopedProvidersAwaitLogin();
+          const result = actual.useHostScopedProvidersAwaitLogin(undefined);
           fixtures.realAwaitLoginSuccess = result.isSuccess;
           fixtures.realAwaitLoginPending = result.isPending;
           return result;

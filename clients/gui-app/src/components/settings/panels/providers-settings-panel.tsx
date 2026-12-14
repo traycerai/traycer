@@ -3,6 +3,7 @@ import { ConnectComputerAction } from "@/components/host/connect-computer-action
 import { useConfigurationKey } from "@/components/settings/environment/use-configuration-key";
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useId,
@@ -132,9 +133,13 @@ import { AMBIENT_PROFILE_ID_SENTINEL } from "@traycer/protocol/host/agent/shared
 import { providerPackPreparingForProvider } from "@/components/providers/provider-pack-readiness";
 import { providerCanStartProfileOauth } from "@/components/providers/provider-signin-availability";
 import { EnvironmentLocalSignIns } from "@/components/settings/environment/environment-local-sign-ins";
-import { useLocalProviderSignInMode } from "./use-local-provider-sign-in-mode";
+import {
+  useLocalProviderSignInMode,
+  type LocalProviderSignInMode,
+} from "./use-local-provider-sign-in-mode";
 import { isProviderAmbientSignedOut } from "@/lib/providers/provider-ambient-auth";
 import { usePersonalHostName } from "@/components/settings/personal/personal-page-context";
+import { computerNameFromLabel } from "@/lib/host/host-name";
 import { LocalProviderSignInDialog } from "./local-provider-sign-in-dialog";
 import { ProviderApiKeySection } from "./provider-api-key-section";
 import { ProviderRailControls } from "./provider-rail-controls";
@@ -1153,6 +1158,11 @@ function ProvidersRailLayout({
       startSignIn: focus.startSignIn,
     };
   });
+  const onInitialSignInOpened = useCallback(() => {
+    setInitialFocus((focus) =>
+      focus.startSignIn ? { ...focus, startSignIn: false } : focus,
+    );
+  }, []);
   // A deep-link entry point (e.g. the model picker's "Add API key" CTA) can ask
   // the panel to open on a specific provider (and optional tab) via the focus
   // store. Read both once for the initial selection, then clear so a later
@@ -1325,6 +1335,7 @@ function ProvidersRailLayout({
         isSelectedHostLocal={isSelectedHostLocal}
         initialProfileId={initialFocus.profileId}
         initialSignIn={initialFocus.startSignIn}
+        onInitialSignInOpened={onInitialSignInOpened}
         permissionsTab={permissionsTab}
       />
     </SettingsMasterDetail>
@@ -1523,36 +1534,50 @@ function ProviderEnablementControl(props: {
   );
 }
 
-function useScopedLocalSignIn(input: {
+interface ScopedLocalSignInInput {
   readonly state: ProviderListState;
   readonly hostId: string | null;
   readonly isSelectedHostLocal: boolean;
   readonly initialProfileId: string | null;
   readonly initialSignIn: boolean;
-}): {
+  readonly onInitialSignInOpened: () => void;
+}
+
+function opensScopedLocalSignInFromFocus(
+  input: ScopedLocalSignInInput,
+  mode: LocalProviderSignInMode | null,
+): boolean {
+  const { state, initialProfileId, initialSignIn } = input;
+  if (
+    !initialSignIn ||
+    initialProfileId !== AMBIENT_PROFILE_ID_SENTINEL ||
+    mode === null
+  )
+    return false;
+  if (state.localSignIn !== undefined) return state.localSignIn.needsSignIn;
+  const legacyProfileReauth =
+    mode === "browser" &&
+    state.profiles.some((profile) => profile.kind === "ambient");
+  return !legacyProfileReauth && isProviderAmbientSignedOut(state);
+}
+
+function useScopedLocalSignIn(input: ScopedLocalSignInInput): {
   readonly profile: ProviderProfile | undefined;
   readonly disabledProfile: ProviderProfile | undefined;
   readonly rows: ReactNode;
   readonly dialog: ReactNode;
 } {
-  const {
-    state,
-    hostId,
-    isSelectedHostLocal,
-    initialProfileId,
-    initialSignIn,
-  } = input;
+  const { state, hostId, isSelectedHostLocal, onInitialSignInOpened } = input;
   const needsSignIn = state.localSignIn?.needsSignIn === true;
   const disabledProfile = state.localSignIn?.disabledProfile;
   const mode = useLocalProviderSignInMode(state, hostId, isSelectedHostLocal);
-  const [open, setOpen] = useState(
-    () =>
-      initialSignIn &&
-      initialProfileId === AMBIENT_PROFILE_ID_SENTINEL &&
-      (needsSignIn ||
-        (state.localSignIn === undefined && isProviderAmbientSignedOut(state))),
-  );
-  const hostName = usePersonalHostName() ?? "this computer";
+  const openFromFocus = opensScopedLocalSignInFromFocus(input, mode);
+  const [open, setOpen] = useState(false);
+  if (openFromFocus && !open) setOpen(true);
+  useEffect(() => {
+    if (openFromFocus) onInitialSignInOpened();
+  }, [openFromFocus, onInitialSignInOpened]);
+  const hostName = computerNameFromLabel(usePersonalHostName(), hostId ?? "");
   const profile =
     disabledProfile ??
     (state.localSignIn?.status === "signed-in"
@@ -1597,28 +1622,31 @@ function startsFocusedProfileReauth(input: {
   readonly initialSignIn: boolean;
   readonly initialProfileId: string | null;
   readonly selectedProfileId: string | null;
-  readonly profiles: readonly ProviderProfile[];
+  readonly state: ProviderListState;
   readonly removedProfiles: readonly RemovedProviderProfile[];
   readonly canAddProfile: boolean;
 }): boolean {
-  const { initialProfileId, profiles, removedProfiles } = input;
-  if (
-    !input.initialSignIn ||
-    initialProfileId === null ||
-    initialProfileId === AMBIENT_PROFILE_ID_SENTINEL ||
-    !input.canAddProfile
-  )
+  const { initialProfileId, state, removedProfiles } = input;
+  if (!input.initialSignIn || initialProfileId === null || !input.canAddProfile)
     return false;
   // A focus request may predate a profile entering the waiting state.
   const focusedProfile = focusedSettingsProfile(
-    profiles,
+    state.profiles,
     removedProfiles,
     initialProfileId,
   );
+  if (
+    focusedProfile === null ||
+    input.selectedProfileId !== profileCommitId(focusedProfile) ||
+    profileSignInWithheld(focusedProfile)
+  )
+    return false;
+  if (focusedProfile.kind !== "ambient") return true;
+  // A usage response can ask for sign-in before the provider report catches up.
   return (
-    focusedProfile !== null &&
-    input.selectedProfileId === profileCommitId(focusedProfile) &&
-    !profileSignInWithheld(focusedProfile)
+    focusedProfile.enabled &&
+    (state.localSignIn === undefined ||
+      state.localSignIn.status === "signed-in")
   );
 }
 
@@ -1632,6 +1660,7 @@ function ProviderDetail({
   isSelectedHostLocal,
   initialProfileId,
   initialSignIn,
+  onInitialSignInOpened,
   permissionsTab,
 }: {
   readonly state: ProviderListState;
@@ -1643,6 +1672,7 @@ function ProviderDetail({
   readonly isSelectedHostLocal: boolean;
   readonly initialProfileId: string | null;
   readonly initialSignIn: boolean;
+  readonly onInitialSignInOpened: () => void;
   /** Whether the host supports auto mode, which is what draws the Permissions tab. */
   readonly permissionsTab: boolean;
 }) {
@@ -1674,6 +1704,7 @@ function ProviderDetail({
     isSelectedHostLocal,
     initialProfileId,
     initialSignIn,
+    onInitialSignInOpened,
   });
   const [failedProfileAttempt, setFailedProfileAttempt] =
     useState<FailedProviderProfileAttempt | null>(null);
@@ -1752,7 +1783,7 @@ function ProviderDetail({
     initialSignIn,
     initialProfileId,
     selectedProfileId,
-    profiles: state.profiles,
+    state,
     removedProfiles,
     canAddProfile,
   });
@@ -1779,6 +1810,7 @@ function ProviderDetail({
     isSelectedHostLocal,
     canAddProfile,
     startInReauth: shouldStartInReauth,
+    onInitialSignInOpened,
     failedAttempt: failedProfileAttempt,
     onAddProfile: openAddProfile,
     onUsageSignIn: canAddProfile ? openAddProfile : null,
@@ -1786,7 +1818,7 @@ function ProviderDetail({
     selectedProfileId,
     onSelectedProfileIdChange: setSelectedProfileId,
     profileEnablementAvailable: supportsProfileEnablement,
-    profileEnablementInventory: state.profiles,
+    profileInventory: state.profiles,
     profileEnablementPending,
     onSetProfileEnabled: (profileId, enabled) =>
       setProfileEnabled.mutate({
@@ -2038,13 +2070,14 @@ interface ProviderProfileTabProps {
   readonly canAddProfile: boolean;
   readonly onUsageSignIn: (() => void) | null;
   readonly startInReauth: boolean;
+  readonly onInitialSignInOpened: () => void;
   readonly failedAttempt: FailedProviderProfileAttempt | null;
   readonly onAddProfile: () => void;
   readonly onDismissFailedAttempt: () => void;
   readonly selectedProfileId: string | null;
   readonly onSelectedProfileIdChange: (profileId: string | null) => void;
   readonly profileEnablementAvailable: boolean;
-  readonly profileEnablementInventory: readonly ProviderProfile[];
+  readonly profileInventory: readonly ProviderProfile[];
   readonly profileEnablementPending: (profileId: string | null) => boolean;
   readonly onSetProfileEnabled: (
     profileId: string | null,

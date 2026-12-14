@@ -239,6 +239,7 @@ describe("A team profile record write held before it is sent", () => {
     const harness = mountVerifiedTeamProvidersPage(
       poolSource("editor"),
       handlers(() => []),
+      null,
     );
     const signIn = controlTeamSignIn(harness);
     render(<TeamProviders />, { wrapper: harness.Wrapper });

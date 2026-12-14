@@ -248,6 +248,7 @@ describe("TeamProviders with one account record", () => {
       const harness = mountVerifiedTeamProvidersPage(
         poolSource("editor"),
         handlers(() => []),
+        null,
       );
       render(<TeamProviders />, { wrapper: harness.Wrapper });
       await screen.findByRole("button", {

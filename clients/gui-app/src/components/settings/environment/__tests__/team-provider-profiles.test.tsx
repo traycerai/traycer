@@ -1112,6 +1112,7 @@ describe("TeamProviders profiles", () => {
     const harness = mountVerifiedTeamProvidersPage(
       poolSource("editor"),
       handlers(() => []),
+      null,
     );
     render(<TeamProviders />, { wrapper: harness.Wrapper });
 
@@ -1152,6 +1153,7 @@ describe("TeamProviders profiles", () => {
     const harness = mountVerifiedTeamProvidersPage(
       poolSource("editor"),
       handlers(() => [profile(true, 4)]),
+      null,
     );
     render(<TeamProviders />, { wrapper: harness.Wrapper });
 
