@@ -23,6 +23,7 @@ import {
   quotedSelection,
 } from "./canvas-edit-test-support";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
+import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import {
   CanvasCommentAction,
   CanvasCommentIndex,
@@ -601,5 +602,283 @@ describe("<CanvasCommentAction />", () => {
       frame,
     });
     expect(setCommenting).not.toHaveBeenCalled();
+  });
+});
+
+interface DeferredBoardRead {
+  readonly source: SandboxSource;
+  readonly started: () => boolean;
+  readonly resolve: () => void;
+}
+
+function boardSource(options: {
+  readonly artifactId: string;
+  readonly path: string;
+  readonly html: string;
+  readonly sha256: string;
+  readonly deferred: boolean;
+}): DeferredBoardRead {
+  const { artifactId, path, html, sha256, deferred } = options;
+  const bytes = new TextEncoder().encode(html);
+  let readStarted = false;
+  let release: (() => void) | null = null;
+  const gate = deferred
+    ? new Promise<void>((resolve) => {
+        release = resolve;
+      })
+    : Promise.resolve();
+  const source: SandboxSource = {
+    kind: "artifact",
+    artifactId,
+    treePath: "",
+    entryPath: path,
+    manifest: {
+      files: {
+        [path]: {
+          sha256,
+          byteLength: bytes.length,
+          mediaType: "text/html",
+        },
+      },
+    },
+    readSpan: async (_sha, offset, length, signal) => {
+      signal.throwIfAborted();
+      readStarted = true;
+      await gate;
+      signal.throwIfAborted();
+      return {
+        bytes: bytes.slice(offset, offset + length),
+        totalBytes: bytes.length,
+        mediaType: "text/html",
+      };
+    },
+    resolveOutsideReference: () => null,
+  };
+  return {
+    source,
+    started: () => readStarted,
+    resolve: () => release?.(),
+  };
+}
+
+function anchorPosition(
+  artifactId: string,
+  threadId: string,
+): number | undefined {
+  const mapByKey = useAnchorPositionsStore.getState().mapByKey;
+  const key = `${EPIC_ID}::${artifactId}`;
+  return Object.hasOwn(mapByKey, key)
+    ? mapByKey[key].positions.get(threadId)
+    : undefined;
+}
+
+describe("<CanvasCommentIndex /> anchor positions across board reloads", () => {
+  it("keeps a board's anchor position while its text is re-read, then updates once the new text lands", async () => {
+    mocks.threads = [boardThread];
+    const queryClient = createAppQueryClient();
+    const v1Html = `<main><p data-tid="hero">A</p></main>`;
+    const v2Html = `<main><section>added</section><p data-tid="hero">A</p></main>`;
+    const v1Offset = v1Html.indexOf('<p data-tid="hero">');
+    const v2Offset = v2Html.indexOf('<p data-tid="hero">');
+    const v1 = boardSource({
+      artifactId: ARTIFACT_ID,
+      path: BOARD,
+      html: v1Html,
+      sha256: "1".repeat(64),
+      deferred: false,
+    });
+    const v2 = boardSource({
+      artifactId: ARTIFACT_ID,
+      path: BOARD,
+      html: v2Html,
+      sha256: "2".repeat(64),
+      deferred: true,
+    });
+    registry.setView(
+      viewOf(() => true, false, {
+        order: [BOARD],
+        sourceForBoard: (path) => (path === BOARD ? v1.source : null),
+      }),
+    );
+
+    const observed: Array<number | undefined> = [];
+    let unsubscribe: (() => void) | null = null;
+    try {
+      render(
+        <QueryClientProvider client={queryClient}>
+          <CanvasCommentIndex scope={scope} registry={registry} />
+        </QueryClientProvider>,
+      );
+      await waitFor(() =>
+        expect(anchorPosition(ARTIFACT_ID, THREAD_ID)).toBe(v1Offset),
+      );
+
+      unsubscribe = useAnchorPositionsStore.subscribe(() => {
+        observed.push(anchorPosition(ARTIFACT_ID, THREAD_ID));
+      });
+
+      act(() =>
+        registry.setView(
+          viewOf(() => true, false, {
+            order: [BOARD],
+            sourceForBoard: (path) => (path === BOARD ? v2.source : null),
+          }),
+        ),
+      );
+      await waitFor(() => expect(v2.started()).toBe(true));
+
+      expect(anchorPosition(ARTIFACT_ID, THREAD_ID)).toBe(v1Offset);
+      expect(observed).not.toContain(undefined);
+
+      act(() => v2.resolve());
+      await waitFor(() =>
+        expect(anchorPosition(ARTIFACT_ID, THREAD_ID)).toBe(v2Offset),
+      );
+      expect(observed).not.toContain(undefined);
+    } finally {
+      unsubscribe?.();
+      v2.resolve();
+      queryClient.clear();
+    }
+  });
+
+  it("never borrows another board's cached text while a different board loads", async () => {
+    const OTHER_BOARD = "boards/b.html";
+    const OTHER_THREAD_ID = "thread-2";
+    const otherThread: CommentThreadWire = {
+      ...boardThread,
+      threadId: OTHER_THREAD_ID,
+      data: { ...boardThread.data, artboard: OTHER_BOARD },
+    };
+    mocks.threads = [boardThread, otherThread];
+    const queryClient = createAppQueryClient();
+    const htmlA = `<main><p data-tid="hero">A</p></main>`;
+    const htmlB = `<main><header>B</header><p data-tid="hero">B</p></main>`;
+    const boardA = boardSource({
+      artifactId: ARTIFACT_ID,
+      path: BOARD,
+      html: htmlA,
+      sha256: "a".repeat(64),
+      deferred: false,
+    });
+    const boardB = boardSource({
+      artifactId: ARTIFACT_ID,
+      path: OTHER_BOARD,
+      html: htmlB,
+      sha256: "b".repeat(64),
+      deferred: true,
+    });
+    registry.setView(
+      viewOf(() => true, false, {
+        order: [BOARD],
+        sourceForBoard: (path) => (path === BOARD ? boardA.source : null),
+      }),
+    );
+
+    try {
+      render(
+        <QueryClientProvider client={queryClient}>
+          <CanvasCommentIndex scope={scope} registry={registry} />
+        </QueryClientProvider>,
+      );
+      await waitFor(() =>
+        expect(anchorPosition(ARTIFACT_ID, THREAD_ID)).toBe(
+          htmlA.indexOf('<p data-tid="hero">'),
+        ),
+      );
+
+      act(() =>
+        registry.setView(
+          viewOf(() => true, false, {
+            order: [OTHER_BOARD],
+            sourceForBoard: (path) =>
+              path === OTHER_BOARD ? boardB.source : null,
+          }),
+        ),
+      );
+      await waitFor(() => expect(boardB.started()).toBe(true));
+
+      expect(anchorPosition(ARTIFACT_ID, OTHER_THREAD_ID)).toBeUndefined();
+
+      act(() => boardB.resolve());
+      await waitFor(() =>
+        expect(anchorPosition(ARTIFACT_ID, OTHER_THREAD_ID)).toBe(
+          htmlB.indexOf('<p data-tid="hero">'),
+        ),
+      );
+    } finally {
+      boardB.resolve();
+      queryClient.clear();
+    }
+  });
+
+  it("never borrows a previous artifact's cached text for the same board path", async () => {
+    const OTHER_ARTIFACT_ID = "canvas-2";
+    mocks.threads = [boardThread];
+    const queryClient = createAppQueryClient();
+    const html1 = `<main><p data-tid="hero">One</p></main>`;
+    const html2 = `<main><header>Two</header><p data-tid="hero">Two</p></main>`;
+    const first = boardSource({
+      artifactId: ARTIFACT_ID,
+      path: BOARD,
+      html: html1,
+      sha256: "1".repeat(64),
+      deferred: false,
+    });
+    const second = boardSource({
+      artifactId: OTHER_ARTIFACT_ID,
+      path: BOARD,
+      html: html2,
+      sha256: "2".repeat(64),
+      deferred: true,
+    });
+    registry.setView(
+      viewOf(() => true, false, {
+        order: [BOARD],
+        sourceForBoard: (path) => (path === BOARD ? first.source : null),
+      }),
+    );
+
+    try {
+      const rendered = render(
+        <QueryClientProvider client={queryClient}>
+          <CanvasCommentIndex scope={scope} registry={registry} />
+        </QueryClientProvider>,
+      );
+      await waitFor(() =>
+        expect(anchorPosition(ARTIFACT_ID, THREAD_ID)).toBe(
+          html1.indexOf('<p data-tid="hero">'),
+        ),
+      );
+
+      const otherRegistry = new CanvasFrameRegistry();
+      otherRegistry.setView(
+        viewOf(() => true, false, {
+          order: [BOARD],
+          sourceForBoard: (path) => (path === BOARD ? second.source : null),
+        }),
+      );
+      rendered.rerender(
+        <QueryClientProvider client={queryClient}>
+          <CanvasCommentIndex
+            scope={{ ...scope, artifactId: OTHER_ARTIFACT_ID }}
+            registry={otherRegistry}
+          />
+        </QueryClientProvider>,
+      );
+      await waitFor(() => expect(second.started()).toBe(true));
+
+      expect(anchorPosition(OTHER_ARTIFACT_ID, THREAD_ID)).toBeUndefined();
+
+      act(() => second.resolve());
+      await waitFor(() =>
+        expect(anchorPosition(OTHER_ARTIFACT_ID, THREAD_ID)).toBe(
+          html2.indexOf('<p data-tid="hero">'),
+        ),
+      );
+    } finally {
+      second.resolve();
+      queryClient.clear();
+    }
   });
 });
