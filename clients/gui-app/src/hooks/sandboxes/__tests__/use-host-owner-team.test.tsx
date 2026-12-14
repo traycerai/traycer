@@ -15,6 +15,7 @@ import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directo
 import type { LandingOwnerTeam } from "@/components/home/composer/landing-owner-model";
 import { useLandingOwner } from "@/hooks/home/use-landing-owner";
 import {
+  useHostOwner,
   useHostOwnerTeamId,
   useSandboxHostConfiguration,
 } from "@/hooks/sandboxes/use-on-team-sandbox";
@@ -221,5 +222,46 @@ describe("team ownership from host directory rows", () => {
       landingOwner: null,
       onTeamSandbox: false,
     });
+  });
+});
+
+describe("useHostOwner", () => {
+  it("returns the user owner for a remote host owned by a person", () => {
+    const directory = new PublishingHostDirectory([
+      physicalHost(PERSONAL_OWNER),
+    ]);
+    installPublishingDirectory(directory);
+
+    const { result } = renderHook(() => useHostOwner(HOST_ID), {
+      wrapper: createQueryClientWrapper(),
+    });
+
+    expect(result.current).toEqual({ kind: "user", id: "user-a" });
+  });
+
+  it("returns the team owner for a remote host owned by a team", () => {
+    const directory = new PublishingHostDirectory([physicalHost(TEAM_OWNER)]);
+    installPublishingDirectory(directory);
+
+    const { result } = renderHook(() => useHostOwner(HOST_ID), {
+      wrapper: createQueryClientWrapper(),
+    });
+
+    expect(result.current).toEqual({ kind: "team", id: TEAM_ID });
+  });
+
+  it("returns null while the host owner is not known", () => {
+    const directory = new PublishingHostDirectory([]);
+    installPublishingDirectory(directory);
+
+    const { result: missing } = renderHook(() => useHostOwner("missing"), {
+      wrapper: createQueryClientWrapper(),
+    });
+    const { result: noHost } = renderHook(() => useHostOwner(null), {
+      wrapper: createQueryClientWrapper(),
+    });
+
+    expect(missing.current).toBeNull();
+    expect(noHost.current).toBeNull();
   });
 });
