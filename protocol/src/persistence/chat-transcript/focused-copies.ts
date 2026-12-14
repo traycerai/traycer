@@ -1644,38 +1644,58 @@ export interface FocusedTurnDetails {
   readonly costUsd: number | null;
 }
 
-/** A variable name: what `envCredentialVar` is defined to hold, nothing else. */
-const ENV_VARIABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+/**
+ * A variable name: what `envCredentialVar` is defined to hold, of any length
+ * the record's schema accepts.
+ */
+const ENV_VARIABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /**
- * An assistant record around the blocks the focused view is sent: its
- * identity, times and harness (which decides how its errors show), and the
- * turn's details only as handed in. Every record of a turn carries the same
- * details, so a change the details do not show leaves its bytes as they were.
- * A credential variable that is not a bare variable name is dropped; a cost
- * is kept only above zero, as the details show one.
+ * An assistant record around the blocks the focused view is sent, or `null`
+ * for one the focused view sends whole:
+ *
+ * - its identity, its turn and its harness (which decides how its errors
+ *   show), always;
+ * - its times: a running turn's record carries its start as its time, which
+ *   a private streaming update moves on the original; a record of no turn
+ *   keeps its own, which names its turn (`ts:`);
+ * - the turn's details only as handed in: every record of a turn carries the
+ *   same, so a change the details do not show leaves its bytes as they were;
+ *   a cost only above zero, as the details show one;
+ * - its blocks as handed in, copied, never shared;
+ * - `null` when its credential variable is not a variable name: the details
+ *   disclose that the sign-in was bypassed by naming it, which only the whole
+ *   row can.
+ *
+ * Its image resolutions are not copied: they serve the recovery replies a
+ * row is sent whole for (`focused-turn.ts`).
  */
 export function assistantEnvelopeCopy(
   record: AssistantRecord,
   blocks: readonly OpenContentBlock[],
   details: FocusedTurnDetails | null,
-): AssistantRecord {
+  live: boolean,
+): AssistantRecord | null {
   const env = details?.envCredentialVar ?? null;
+  if (env !== null && !ENV_VARIABLE_NAME.test(env)) return null;
   const cost = details?.costUsd ?? null;
   const label = details?.profileLabel ?? null;
   const copy: Every<AssistantRecord> = {
     role: "assistant",
     messageId: record.messageId,
     sender: assistantSenderCopy(record.sender, details),
-    blocks: [...blocks],
+    blocks: structuredClone([...blocks]),
     startedAt: record.startedAt,
     blocksVersion: undefined,
-    timestamp: record.timestamp,
+    timestamp:
+      live && record.turnId !== null && record.startedAt !== null
+        ? record.startedAt
+        : record.timestamp,
     turnId: record.turnId,
     usage: cost !== null && cost > 0 ? costUsage(cost) : null,
     reasoningEffort: details?.reasoningEffort ?? null,
     serviceTier: details?.serviceTier ?? null,
-    envCredentialVar: env !== null && ENV_VARIABLE_NAME.test(env) ? env : null,
+    envCredentialVar: env,
     imageResolutions: [],
     turnProfile: label === null ? undefined : labelledProfile(label),
     announcement: undefined,
