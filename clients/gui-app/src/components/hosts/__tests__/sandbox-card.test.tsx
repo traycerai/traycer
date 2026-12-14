@@ -1497,6 +1497,24 @@ describe("destroy", () => {
     });
   });
 
+  it("retries an ordinary Destroy directly", async () => {
+    const binding = mocks.binding;
+    if (binding === null) throw new Error("no fake sandbox binding");
+    binding.auth.destroySandbox.mockResolvedValueOnce(
+      refusal(503, "provider-error"),
+    );
+    renderCard(sandboxOf("suspended", false, {}));
+    openDestroy();
+    await screen.findByTestId("confirm-destructive-dialog");
+    typeName();
+    fireEvent.click(screen.getByTestId("confirm-action"));
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(binding.auth.destroySandbox).toHaveBeenCalledTimes(2),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it("destroys nothing when the confirmation is cancelled", async () => {
     renderCard(sandboxOf("suspended", false, {}));
     openDestroy();
@@ -2600,5 +2618,64 @@ describe("Overview Costs and Secrets tabs", () => {
     expect(screen.getByTestId("sandbox-card-secrets-readiness")).toBeTruthy();
     expect(screen.getByTestId("sandbox-card-stand-in")).toBeTruthy();
     expect(screen.getByTestId("sandbox-card-egress-events")).toBeTruthy();
+  });
+});
+
+describe("the Destroy sentence when the registry and the summary disagree", () => {
+  const SHELLS = "Destroying this pod ends any running shells.";
+
+  function podSaying(
+    registry: "awake" | "released",
+    summary: "awake" | "released",
+  ): HostScopeSandbox {
+    return {
+      ...sandboxOf(registry, false, { kind: "automation", state: summary }),
+      ownerKind: "team",
+      teamOwned: true,
+    };
+  }
+
+  async function destroyDialogText(sandbox: HostScopeSandbox): Promise<string> {
+    renderCard(sandbox);
+    fireEvent.click(screen.getByTestId("sandbox-card-destroy"));
+    const dialog = await screen.findByTestId("confirm-destructive-dialog");
+    return dialog.textContent;
+  }
+
+  it.each([
+    ["awake", "released"],
+    ["released", "awake"],
+  ] as const)(
+    "warns about shells and sessions when the registry says %s and the summary says %s",
+    async (registry, summary) => {
+      const text = await destroyDialogText(podSaying(registry, summary));
+
+      expect(text).toContain(SHELLS);
+      expect(screen.getByTestId("sandbox-confirm-sessions")).toBeTruthy();
+      expect(text).not.toContain("Nothing is running on it.");
+    },
+  );
+
+  it("never treats an empty field as confirmation of a whitespace-only pod name", async () => {
+    await destroyDialogText({
+      ...sandboxOf("released", false, {
+        kind: "automation",
+        displayName: "   ",
+      }),
+      ownerKind: "team",
+      teamOwned: true,
+    });
+    expect(screen.getByTestId("confirm-action")).toHaveProperty(
+      "disabled",
+      true,
+    );
+  });
+
+  it("keeps the released sentence when neither source says awake", async () => {
+    const text = await destroyDialogText(podSaying("released", "released"));
+
+    expect(text).toContain("Nothing is running on it.");
+    expect(text).not.toContain(SHELLS);
+    expect(screen.queryByTestId("sandbox-confirm-sessions")).toBeNull();
   });
 });

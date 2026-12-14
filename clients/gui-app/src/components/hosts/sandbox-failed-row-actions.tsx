@@ -225,6 +225,7 @@ export function SandboxFailedRowActions(props: {
       />
       <SandboxDestroyDialog
         sandbox={summary}
+        hostAwake={undefined}
         open={destroyOpen}
         onOpenChange={setDestroyOpen}
         onDestroyed={null}

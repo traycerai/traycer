@@ -44,6 +44,13 @@ vi.mock("@/hooks/sandboxes/use-sandbox-operation", () => ({
 vi.mock("@/hooks/sandboxes/use-sandbox-session-report", () => ({
   useSandboxSessionReport: () => ({ report: { kind: "unknown" } }),
 }));
+// An awake pod's Destroy names the running sessions from the app's whole
+// focus model, which this suite does not feed.
+vi.mock("@/hooks/home-focus/use-focus-model", async () => {
+  const { EMPTY_FOCUS_MODEL } =
+    await import("@/lib/home-focus/build-focus-model");
+  return { useFocusModel: () => EMPTY_FOCUS_MODEL };
+});
 
 import { isConcealed } from "@/components/settings/host-scope/concealment-test-helpers";
 
@@ -533,6 +540,40 @@ describe("HostDangerZone", () => {
 
     expect(destroySandbox).toHaveBeenCalledTimes(1);
     expect(removeFromAccountSpy).not.toHaveBeenCalled();
+  });
+
+  it("warns about running shells when the registry sees a team pod awake before its summary does", () => {
+    const sandbox = sandboxSummaryFixture({
+      hostId: "host-pod",
+      displayName: "Automations",
+      kind: "automation",
+      state: "released",
+    });
+    render(
+      <HostDangerZone
+        scope={hostScopeFixture({
+          host: hostScopeOptionFixture({
+            hostId: sandbox.hostId,
+            isLocalMachine: false,
+            sandbox: {
+              state: "awake",
+              frozen: false,
+              summary: sandbox,
+              ownerKind: "team",
+              teamOwned: true,
+            },
+          }),
+          status: "ready",
+        })}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Destroy" }));
+    const copy = screen.getByRole("dialog", {
+      name: "Destroy Automations?",
+    }).textContent;
+
+    expect(copy).toContain("Destroying this pod ends any running shells.");
+    expect(copy).not.toContain("Nothing is running on it.");
   });
 
   it("tells the truth in the confirmation: nothing is uninstalled, and the host does NOT come back on its own", () => {

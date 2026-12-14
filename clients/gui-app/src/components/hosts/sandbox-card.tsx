@@ -1123,6 +1123,7 @@ export function SandboxHeaderActions(props: {
   if (summary === null) return props.renderActions?.(null, null) ?? null;
   return (
     <SandboxHeaderActionSet
+      key={summary.id}
       summary={summary}
       sandbox={props.sandbox}
       onDestroyed={props.onDestroyed}
@@ -1139,6 +1140,17 @@ function headerPendingVerb(
   return pendingVerb === "resume" && !actions.includes("resume")
     ? null
     : pendingVerb;
+}
+
+/** A withdrawn pod action must not reopen with an earlier confirmation. */
+function useHeaderDestroyDialog(
+  kind: SandboxSummary["kind"],
+  actions: readonly SandboxCardAction[],
+): readonly [boolean, (open: boolean) => void] {
+  const [open, setOpen] = useState(false);
+  if (open && kind === "automation" && !actions.includes("destroy"))
+    setOpen(false);
+  return [open, setOpen];
 }
 
 function SandboxHeaderActionSet(props: {
@@ -1158,6 +1170,7 @@ function SandboxHeaderActionSet(props: {
     sandbox.teamOwned,
   );
   const operation = sandboxOperationShown(
+    summary.kind,
     useSandboxOperation(summary.id),
     (action) => actions.includes(action),
   );
@@ -1165,7 +1178,10 @@ function SandboxHeaderActionSet(props: {
   const visiblePendingVerb = headerPendingVerb(pendingVerb, actions);
   const verb = useSandboxVerb(summary.id);
   const destroy = useSandboxDestroy(summary);
-  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useHeaderDestroyDialog(
+    summary.kind,
+    actions,
+  );
   const repairSupported = useHostSupportsMethod(
     summary.hostId,
     "host.sandbox.repairGuestConfiguration",
@@ -1276,26 +1292,22 @@ function SandboxHeaderActionSet(props: {
         operation={operation}
         busy={pendingVerb !== null}
         onRetry={(pressed) => {
-          if (pressed === "destroy")
-            destroy.mutate(
-              operation?.kind === "failed"
-                ? operation.destroyRequest
-                : undefined,
-              {
-                onSuccess: (gone) => {
-                  if (gone) props.onDestroyed?.();
-                },
-              },
-            );
-          else
-            verb.mutate(pressed, {
-              onSuccess: (outcome) =>
-                toastSandboxVerbOutcome(pressed, outcome, summary.displayName),
-            });
+          if (pressed !== "destroy") return run(pressed);
+          const request =
+            operation?.kind === "failed" ? operation.destroyRequest : undefined;
+          // A single pod may have woken since failure. Keep idle-only batch retries guarded.
+          if (summary.kind === "automation" && request === undefined)
+            return run("destroy");
+          destroy.mutate(request, {
+            onSuccess: (gone) => {
+              if (gone) props.onDestroyed?.();
+            },
+          });
         }}
       />
       <SandboxDestroyDialog
         sandbox={summary}
+        hostAwake={sandbox.state === "awake"}
         open={confirmOpen}
         onOpenChange={setConfirmOpen}
         onDestroyed={props.onDestroyed}

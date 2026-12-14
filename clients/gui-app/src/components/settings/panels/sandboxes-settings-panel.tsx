@@ -50,7 +50,10 @@ import {
   useSandboxWakeString,
 } from "@/hooks/sandboxes/use-sandbox-configurations";
 import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
-import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
+import {
+  useSandboxList,
+  useSandboxReadsEnabled,
+} from "@/hooks/sandboxes/use-sandbox-list-query";
 import { sandboxSettingsRowAnchor } from "@/stores/sandboxes/sandboxes-page-store";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
@@ -90,6 +93,7 @@ import {
   sandboxPublicState,
   sandboxRowKind,
   sandboxRowMatches,
+  sandboxVisibleName,
   sandboxRowShapeAndCostLine,
   sandboxTeamUsageUrl,
   sortSandboxRows,
@@ -132,6 +136,7 @@ import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 export function SandboxesSettingsPanel(): ReactNode {
   const {
     configurations,
+    memberUserId,
     teamEnvironmentIds,
     complete,
     personalEnvironmentId,
@@ -193,6 +198,7 @@ export function SandboxesSettingsPanel(): ReactNode {
         configuration={configuration}
         teamEnvironmentIds={teamEnvironmentIds}
         teamsComplete={complete}
+        memberUserId={memberUserId}
       />
     </SettingsPanelShell>
   );
@@ -409,9 +415,26 @@ function useOrderedSandboxRows(
   });
 }
 
+interface NamedSandboxRow {
+  readonly row: SandboxSummary;
+  readonly targetName: string;
+}
+
+function matchesNamedRow(
+  { row, targetName }: NamedSandboxRow,
+  filter: SandboxRowFilter,
+  viewerUserId: string | null,
+): boolean {
+  return sandboxRowMatches(
+    { ...row, displayName: targetName },
+    filter,
+    viewerUserId,
+  );
+}
+
 /** A direct link can reveal a row hidden by the retained list's filters. */
 function useSandboxListFilter(
-  rows: readonly SandboxSummary[],
+  rows: readonly NamedSandboxRow[],
   viewerUserId: string | null,
 ): readonly [SandboxRowFilter, (filter: SandboxRowFilter) => void] {
   const [filter, setFilter] = useState<SandboxRowFilter>(
@@ -425,10 +448,12 @@ function useSandboxListFilter(
   const revealRow =
     revealAnchor === null
       ? undefined
-      : rows.find((row) => sandboxSettingsRowAnchor(row.id) === revealAnchor);
+      : rows.find(
+          ({ row }) => sandboxSettingsRowAnchor(row.id) === revealAnchor,
+        );
   if (
     revealRow !== undefined &&
-    !sandboxRowMatches(revealRow, filter, viewerUserId)
+    !matchesNamedRow(revealRow, filter, viewerUserId)
   ) {
     setFilter(SANDBOX_ROW_FILTER_NONE);
   }
@@ -436,9 +461,91 @@ function useSandboxListFilter(
 }
 
 interface SandboxListSectionProps {
+  readonly memberUserId: string | null;
   readonly configuration: SandboxPageConfiguration;
   readonly teamEnvironmentIds: ReadonlySet<string>;
   readonly teamsComplete: boolean;
+}
+
+function useTeamPodAccess(
+  memberUserId: string | null,
+  viewerUserId: string | null,
+  listFailed: boolean,
+): boolean {
+  const signedIn = useSandboxReadsEnabled();
+  return (
+    signedIn &&
+    !listFailed &&
+    viewerUserId !== null &&
+    viewerUserId === memberUserId
+  );
+}
+
+/** Slots are zero-based and can have gaps. Neither filtering nor row order
+ * should change which disk a confirmation names. */
+function nameSandboxRows(
+  rows: readonly SandboxSummary[],
+  configuration: SandboxPageConfiguration,
+  automation: UseQueryResult<SandboxAutomationResponse | null>,
+): readonly NamedSandboxRow[] {
+  if (configuration.kind !== "team")
+    return rows.map((row) => ({ row, targetName: row.displayName }));
+  const pods = automation.isError ? [] : automation.data?.pods;
+  const names = rows.map((row) => {
+    const name = sandboxVisibleName(row.displayName);
+    const pod =
+      row.kind === "automation"
+        ? pods?.find(
+            ({ sandbox }) =>
+              sandbox.id === row.id &&
+              sandbox.environmentId === row.environmentId,
+          )
+        : undefined;
+    return {
+      row,
+      name,
+      targetName: pod ? `${name} (Pod ${pod.ordinal + 1})` : name,
+    };
+  });
+
+  // A custom name can be another pod's numbered label, or even its fallback.
+  // Reserve the complete list before assigning suffixes to collisions.
+  const reserved = new Set(names.map(({ targetName }) => targetName));
+  return names.map((named) => {
+    const { row, name, targetName } = named;
+    if (row.kind !== "automation") return { row, targetName: row.displayName };
+    const peers = names.filter((other) => {
+      if (other.row.id === row.id) return false;
+      // A known slot takes precedence over a matching unnumbered pod.
+      if (targetName !== name)
+        return (
+          other.targetName === targetName &&
+          (other.row.kind !== "automation" || other.targetName !== other.name)
+        );
+      return other.targetName === targetName || other.name === targetName;
+    });
+    if (peers.length === 0) return named;
+    const label = uniquePodName(named, peers, reserved);
+    reserved.add(label);
+    return { row, targetName: label };
+  });
+}
+
+function uniquePodName(
+  { row: { id }, targetName }: NamedSandboxRow,
+  peers: readonly NamedSandboxRow[],
+  reserved: ReadonlySet<string>,
+): string {
+  let length = 6;
+  while (
+    length < id.length &&
+    peers.some((other) => other.row.id.endsWith(id.slice(-length)))
+  )
+    length += 1;
+  const base = `${targetName} (Pod ending in ${id.slice(-length)})`;
+  let label = base;
+  for (let i = 2; reserved.has(label); i += 1) label = `${base} (${i})`;
+  return label;
 }
 
 function SandboxListSection(props: SandboxListSectionProps): ReactNode {
@@ -451,12 +558,18 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
     readonly SandboxSummary[] | null
   >(null);
 
+  const teamPodAuthorized = useTeamPodAccess(
+    props.memberUserId,
+    viewerUserId,
+    list.isError,
+  );
   const allRows = list.data?.sandboxes ?? null;
   // The configuration's Automations host before its first shell creates it:
   // listed all the same, released, so it can be opened from here.
   const automationEnvironmentId =
     configuration.kind === "team" ? configuration.environmentId : null;
-  const automation = useSandboxAutomation(automationEnvironmentId).data ?? null;
+  const automationQuery = useSandboxAutomation(automationEnvironmentId);
+  const automation = automationQuery.data ?? null;
   const configurationRows = useMemo(() => {
     if (allRows === null) return null;
     // Personal's rows are told apart from a team's only once every team's
@@ -467,9 +580,14 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
     );
   }, [allRows, configuration, props.teamEnvironmentIds, props.teamsComplete]);
   const orderedRows = useOrderedSandboxRows(configurationRows);
-  const [filter, setFilter] = useSandboxListFilter(orderedRows, viewerUserId);
-  const shown = orderedRows.filter((row) =>
-    sandboxRowMatches(row, filter, viewerUserId),
+  const namedRows = nameSandboxRows(
+    orderedRows,
+    configuration,
+    automationQuery,
+  );
+  const [filter, setFilter] = useSandboxListFilter(namedRows, viewerUserId);
+  const shown = namedRows.filter((named) =>
+    matchesNamedRow(named, filter, viewerUserId),
   );
   const unstartedAutomations = automationsUnstarted({
     rows: configurationRows,
@@ -540,7 +658,9 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
     configurationRows.length + (unstartedAutomations ? 1 : 0),
   );
   const destroyAllOffered = sandboxDestroyAllIdleOffered(filter);
-  const idleTargets = shown.filter((row) => row.kind !== "automation");
+  const idleTargets = shown
+    .map(({ row }) => row)
+    .filter((row) => row.kind !== "automation");
   return (
     <section
       aria-label="Sandboxes"
@@ -588,11 +708,13 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
         </div>
       </div>
       <ul className="divide-y divide-border/60">
-        {shown.map((row) => (
+        {shown.map(({ row, targetName }) => (
           <SandboxListRow
             key={row.id}
             summary={row}
+            targetName={targetName}
             list={list}
+            teamPodAuthorized={teamPodAuthorized}
             configuration={configuration}
             cost={
               costs.data?.sandboxes.find((cost) => cost.sandboxId === row.id) ??
@@ -1030,6 +1152,8 @@ function useFrozenRowFacts(
 }
 
 function SandboxListRow(props: {
+  readonly targetName: string;
+  readonly teamPodAuthorized: boolean;
   readonly summary: SandboxSummary;
   readonly list: UseQueryResult<SandboxListResponse | null>;
   readonly configuration: SandboxPageConfiguration;
@@ -1098,7 +1222,7 @@ function SandboxListRow(props: {
             className="text-ui-sm font-medium text-foreground wrap-anywhere"
             data-testid="sandboxes-row-name"
           >
-            {summary.displayName}
+            {props.targetName}
           </div>
           <SandboxRowIdentityBadges
             summary={summary}
@@ -1144,6 +1268,8 @@ function SandboxListRow(props: {
         </div>
       </div>
       <SandboxRowActions
+        targetName={props.targetName}
+        teamPodAuthorized={props.teamPodAuthorized}
         summary={summary}
         configuration={configuration}
         credits={credits}
