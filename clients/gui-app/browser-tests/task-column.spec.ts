@@ -30,7 +30,7 @@ declare global {
 
 const SHOTS_DIR = process.env.SHOTS_DIR;
 const EMPTY_THREADS =
-  "No threads yet. Start one with + Thread on a bot, or hover a message and choose Create thread.";
+  "No threads yet. Start one with New thread in a bot's menu, or hover a message and choose Create thread.";
 
 test.use({ viewport: { width: 1280, height: 800 } });
 
