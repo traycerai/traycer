@@ -24,6 +24,7 @@ import {
   MockHostMessenger,
   type MockHandlerMap,
 } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { sendableCodexHandlers } from "./landing-sendable-host";
@@ -43,7 +44,8 @@ import {
   type MessengerFactory,
 } from "@/lib/host";
 import type { AuthService } from "@/lib/auth/auth-service";
-import { authQueryKeys } from "@/lib/query-keys";
+import { ENVIRONMENT_CLOUD_QUERY_SCOPE } from "@/hooks/environment/use-environment-cloud";
+import { authQueryKeys, hostQueryKeys } from "@/lib/query-keys";
 // The app's own client: its key hashing and `staleTime` decide how much work a
 // composer mount does, which is what this page times.
 import { queryClient } from "@/lib/query-client";
@@ -52,7 +54,7 @@ import { KeybindingProvider } from "@/providers/keybinding-provider";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
 import { ThemeProvider } from "@/providers/theme-provider";
-import { useAuthStore } from "@/stores/auth/auth-store";
+import { useAuthStore, type EpicShareableTeam } from "@/stores/auth/auth-store";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { tabItemId, type PersistedTabStripLayout } from "@/stores/tabs/layout";
@@ -119,6 +121,51 @@ const windowsBridgeValue = { bridge: null, hasHydrated: true } as const;
 
 const ownershipHeld =
   new URLSearchParams(window.location.search).get("ownership") === "held";
+const ownerTeam =
+  new URLSearchParams(window.location.search).get("owner") === "team";
+const FIXTURE_USER_ID = "new-draft-shortcut-user";
+const TEAM_OWNER = { kind: "team", id: "org-acme", name: "acme" } as const;
+const TEAM_SHAREABLE: readonly EpicShareableTeam[] = [
+  { teamId: TEAM_OWNER.id, slug: TEAM_OWNER.name, avatarUrl: null },
+];
+const TEAM_ENVIRONMENTS: readonly EnvironmentDescriptorV11[] = [
+  {
+    environmentId: "env-personal",
+    ownerKind: "user",
+    ownerId: FIXTURE_USER_ID,
+    roomId: "room-personal",
+    label: "Personal",
+    effectiveRole: "owner",
+    kind: "personal",
+    hostCount: 1,
+    providerHandle: null,
+  },
+  {
+    environmentId: "env-acme",
+    ownerKind: "organization",
+    ownerId: TEAM_OWNER.id,
+    roomId: "room-acme",
+    label: TEAM_OWNER.name,
+    effectiveRole: "editor",
+    kind: "team",
+    hostCount: 1,
+    providerHandle: TEAM_OWNER.name,
+  },
+];
+if (ownerTeam) {
+  queryClient.setQueryData(
+    [
+      ...hostQueryKeys.method<HostRpcRegistry, "environment.list">(
+        ENVIRONMENT_CLOUD_QUERY_SCOPE,
+        "environment.list",
+        {},
+      ),
+      FIXTURE_USER_ID,
+      [[TEAM_OWNER.id, TEAM_OWNER.name]],
+    ],
+    { environments: TEAM_ENVIRONMENTS },
+  );
+}
 const heldOwnershipReads: Array<(result: HostOwnershipResult) => void> = [];
 let createRequests = 0;
 
@@ -207,12 +254,12 @@ export function SignedIn(props: {
     if (authStatus === "signed-in") return;
     useAuthStore.getState().setSignedIn(
       {
-        userId: "new-draft-shortcut-user",
+        userId: FIXTURE_USER_ID,
         userName: "Shortcut User",
         email: "shortcut@example.invalid",
       },
-      { userId: "new-draft-shortcut-user", username: "Shortcut User" },
-      [],
+      { userId: FIXTURE_USER_ID, username: "Shortcut User" },
+      ownerTeam ? TEAM_SHAREABLE : [],
     );
   }, [authStatus]);
   return <>{props.children}</>;
@@ -251,6 +298,15 @@ export function OwnershipAnswer(props: {
     if (prepared || auth === null || userId === null) return;
     if (ownershipHeld) {
       holdOwnershipReads(auth, userId);
+    } else if (ownerTeam) {
+      queryClient.setQueryData(
+        authQueryKeys.hostOwnership(auth, userId, localHost.hostId),
+        {
+          hostId: localHost.hostId,
+          owner: TEAM_OWNER,
+          kind: "team",
+        },
+      );
     } else {
       queryClient.setQueryData(
         authQueryKeys.hostOwnership(auth, userId, localHost.hostId),
