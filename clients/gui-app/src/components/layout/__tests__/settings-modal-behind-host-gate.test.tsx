@@ -69,11 +69,10 @@ import { systemTabOverlaySearchSchema } from "@/lib/system-tab-overlay-search";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { setSettingsModalAvailable } from "@/stores/tabs/system-tab-modal-bridge";
+import { setSystemModalsAvailable } from "@/stores/tabs/system-tab-modal-bridge";
 import { tabItemId } from "@/stores/tabs/layout";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import { useTabsStore } from "@/stores/tabs/store";
-import { resetSystemTabModalColdLoadForTests } from "@/stores/tabs/use-system-tab-modal";
 import {
   DESKTOP_WIDTH,
   restoreWindowWidth,
@@ -219,12 +218,11 @@ beforeEach(() => {
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   useSettingsSectionStore.setState({ section: null });
   __resetTabNavigationControllerForTesting();
-  resetSystemTabModalColdLoadForTests();
 });
 
 afterEach(() => {
   cleanup();
-  setSettingsModalAvailable(false);
+  setSystemModalsAvailable(false);
   restoreWindowWidth();
   useAuthStore.setState({ status: "signed-out" });
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -290,5 +288,39 @@ describe("Settings behind the host readiness gate on a wide window", () => {
     expect(useSettingsSectionStore.getState().section).toBe("host");
     expect(useTabsStore.getState().systemTabs.settings).toBeNull();
     expect(screen.queryByTestId("host-ready-gate")).toBeNull();
+  });
+
+  it.each([
+    { overlay: "historyOverlay", body: "history-body-probe" },
+    { overlay: "settingsOverlay", body: "settings-body-probe" },
+  ] as const)(
+    "draws no $overlay modal over the routed Settings page while the gate is closed",
+    async ({ overlay, body }) => {
+      seedEpicTab();
+      const router = mount(`/settings/host?${overlay}=true`);
+
+      await screen.findByTestId("settings-page");
+      await waitFor(() => {
+        expect(useTabsStore.getState().systemTabs.settings).not.toBeNull();
+      });
+      expect(router.state.location.pathname).toBe("/settings/host");
+      expect(screen.queryByTestId(body)).toBeNull();
+      expect(screen.queryByRole("dialog")).toBeNull();
+    },
+  );
+
+  it("turns the routed Settings page into its modal once the gate opens, whatever overlay the URL carried", async () => {
+    seedEpicTab();
+    mount("/settings/host?historyOverlay=true");
+    await screen.findByTestId("settings-page");
+    expect(screen.queryByTestId("history-body-probe")).toBeNull();
+
+    act(() => {
+      readinessControl.setReady(true);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole("dialog", { name: "Settings" })).toBeTruthy();
+    });
   });
 });
