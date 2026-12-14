@@ -2240,7 +2240,7 @@ describe("useProvidersAwaitLoginForClient profileOutcome list reads", () => {
       providers: previousList.providers.map((provider) => ({
         ...provider,
         auth: { ...provider.auth, status: "authenticated" },
-        checkedAt: "2026-12-15T00:00:00.000Z",
+        checkedAt: Date.parse("2026-12-15T00:00:00.000Z"),
       })),
     };
     let listReads = 0;
