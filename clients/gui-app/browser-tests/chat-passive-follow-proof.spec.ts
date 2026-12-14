@@ -5,7 +5,8 @@ import "./support/chat-scroll-oracle";
 interface PassiveWitness {
   readonly registered: boolean;
   readonly baseline: boolean;
-  readonly currentWindow: boolean;
+  readonly storeCurrent: boolean;
+  readonly renderedCurrent: boolean;
   readonly rendered: boolean;
   readonly stamp: string | null;
 }
@@ -192,10 +193,41 @@ for (const tail of ["current", "stale", "hidden"] as const) {
       expect(
         await page.evaluate(() => window.__followModeTransitions),
       ).not.toContain("following-end");
+      if (tail === "stale") {
+        await expect
+          .poll(() =>
+            page.evaluate(
+              (key) =>
+                key === undefined
+                  ? undefined
+                  : window.__passiveFixtureWitness?.(key),
+              evidence.heldKey,
+            ),
+          )
+          .toMatchObject({
+            storeCurrent: true,
+            rendered: true,
+            renderedCurrent: false,
+            stamp: "stale",
+          });
+      }
       await page.evaluate(() => window.__restoreFollowTail?.());
       await expect
         .poll(() => page.evaluate(() => window.__chatScrollProbe.mode()))
         .toBe("following-end");
+      if (tail === "stale") {
+        await expect
+          .poll(() =>
+            page.evaluate(
+              (key) =>
+                key === undefined
+                  ? undefined
+                  : window.__passiveFixtureWitness?.(key).renderedCurrent,
+              evidence.heldKey,
+            ),
+          )
+          .toBe(true);
+      }
       return;
     }
     expect(evidence.witnesses).toEqual(
@@ -228,7 +260,8 @@ for (const tail of ["current", "stale", "hidden"] as const) {
         witness: {
           registered: true,
           baseline: true,
-          currentWindow: true,
+          storeCurrent: true,
+          renderedCurrent: true,
           rendered: true,
           stamp: expect.any(String),
         },

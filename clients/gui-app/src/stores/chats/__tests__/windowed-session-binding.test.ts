@@ -9086,6 +9086,7 @@ describe("indexed positional turn repair", () => {
       readonly stream: FakeStreamSession;
       readonly dispose: () => void;
       readonly transport: () => OpenViewClient | null;
+      readonly waiting: Promise<void>;
       readonly surface: () => NonNullable<PaneSnapshot["surface"]>;
     }
 
@@ -9110,6 +9111,8 @@ describe("indexed positional turn repair", () => {
       const hostId = pool ? POOL_HOST_ID : "host-a";
       const client = new FakeStreamClient(true);
       const opening: { current: PaneSnapshot | null } = { current: null };
+      const { promise: waiting, resolve: resolveWaiting } =
+        Promise.withResolvers<void>();
       const prepared: { transport: OpenViewClient | null } = {
         transport: null,
       };
@@ -9160,6 +9163,7 @@ describe("indexed positional turn repair", () => {
         },
         (value) => {
           opening.current = value;
+          if (value.surface?.phase === "waiting") resolveWaiting();
         },
       );
       const control = client.sessions.at(0);
@@ -9208,6 +9212,7 @@ describe("indexed positional turn repair", () => {
           useAuthStore.setState(auth, true);
         },
         transport: () => prepared.transport,
+        waiting,
         surface() {
           if (!opening.current?.surface)
             throw new Error(`Pane unavailable: ${opening.current?.status}`);
@@ -9383,7 +9388,7 @@ describe("indexed positional turn repair", () => {
         const pane = beginOpening(pool, null);
         try {
           const { stream, control } = pane;
-          await vi.waitFor(() => expect(pane.surface().phase).toBe("waiting"));
+          await pane.waiting;
           const text = "Current anchor content";
           const current = view(text);
           const old = pool
@@ -9474,7 +9479,7 @@ describe("indexed positional turn repair", () => {
       async (aux) => {
         const pane = beginOpening(false, null);
         try {
-          await vi.waitFor(() => expect(pane.surface().phase).toBe("waiting"));
+          await pane.waiting;
           const { stream, control } = pane;
           const old = view("Superseded historical anchor");
           const current = view("Current historical anchor");
@@ -9534,7 +9539,7 @@ describe("indexed positional turn repair", () => {
       async (applied) => {
         const pane = beginOpening(true, 1);
         try {
-          await vi.waitFor(() => expect(pane.surface().phase).toBe("waiting"));
+          await pane.waiting;
           const { stream, control } = pane;
           const source = view("Current pool opening");
           installOpeningPreview(pane, source);
@@ -9600,7 +9605,7 @@ describe("indexed positional turn repair", () => {
     it("does not let a stale pool barrier materialize an already-covered anchor", async () => {
       const pane = beginOpening(true, 1);
       try {
-        await vi.waitFor(() => expect(pane.surface().phase).toBe("waiting"));
+        await pane.waiting;
         const { stream, control } = pane;
         const source = view("Current pool opening");
         installOpeningPreview(pane, source);
@@ -9638,7 +9643,7 @@ describe("indexed positional turn repair", () => {
       async (pool) => {
         const pane = beginOpening(pool, null);
         try {
-          await vi.waitFor(() => expect(pane.surface().phase).toBe("waiting"));
+          await pane.waiting;
           const { stream, control } = pane;
           const source = view("An anchor from the prior epoch");
           streamOpeningSnapshot(stream, source, pool, 1);
@@ -9790,7 +9795,7 @@ describe("indexed positional turn repair", () => {
       async (scenario) => {
         const pane = beginOpening(false, null);
         try {
-          await vi.waitFor(() => expect(pane.surface().phase).toBe("waiting"));
+          await pane.waiting;
           const event: OpenChatEvent = {
             ...appendedEvent("setup-on-opening").event,
             type: "setup.running",
@@ -9939,7 +9944,7 @@ describe("indexed positional turn repair", () => {
     async function beginPendingAnchor(pool: boolean) {
       const pane = beginOpening(pool, null);
       try {
-        await vi.waitFor(() => expect(pane.surface().phase).toBe("waiting"));
+        await pane.waiting;
         const { stream } = pane;
         const source = view("Current historical anchor after append");
         streamOpeningSnapshot(stream, source, pool, 1);
@@ -10083,7 +10088,7 @@ describe("indexed positional turn repair", () => {
           messageId: assistantId,
         });
         try {
-          await vi.waitFor(() => expect(pane.surface().phase).toBe("waiting"));
+          await pane.waiting;
           const { stream, control } = pane;
           const prompt = userMessage("active-append-prompt", 1);
           const blocks = accumulateEvent([], {
@@ -10298,7 +10303,7 @@ describe("indexed positional turn repair", () => {
       async (sourceKind) => {
         const pane = beginOpening(false, null);
         try {
-          await vi.waitFor(() => expect(pane.surface().phase).toBe("waiting"));
+          await pane.waiting;
           const { stream, control } = pane;
           const blocks = accumulateEvent([], {
             type: "text.delta",
@@ -11357,6 +11362,97 @@ describe("indexed positional turn repair", () => {
     },
   );
 
+  it("keeps persisted steer records when a same-epoch rebuild splits a retained span", () => {
+    const harness = createWindowedHarness();
+    try {
+      const store = harness.handle.store;
+      const callbacks = harness.callbacks();
+      const reader = userMessage("split-span-reader", 1);
+      const first = userMessage("split-span-first-steer", 3);
+      const second = userMessage("split-span-second-steer", 5);
+      const tail = userMessage("split-span-tail", 8);
+      const siblingBlocks = [
+        steerBlock(first.messageId, 3),
+        { ...textBlock("middle", "Same middle"), timestamp: 4 },
+        steerBlock(second.messageId, 5),
+        { ...textBlock("end", "Same end"), timestamp: 6 },
+      ];
+      const body = (opening: string) =>
+        assistantWithBlocks("split-span-answer", 2, "split-span-turn", [
+          textBlock("opening", opening),
+          ...siblingBlocks,
+        ]);
+      const old = transcript(
+        [reader, body("Old opening"), first, second, tail],
+        null,
+      );
+      const current = transcript(
+        [reader, body("Updated opening"), first, second, tail],
+        null,
+      );
+      openConfirmedTranscript(harness, old);
+      const window = () => store.getState().transcriptWindow;
+      const ids = old.entries.map(({ rowId }) => rowId);
+      expect(window().spans.map(({ rowIds }) => rowIds)).toEqual([ids]);
+      expect(old.entries[1].bodyDigest).not.toBe(current.entries[1].bodyDigest);
+      expect(current.entries.slice(2)).toEqual(old.entries.slice(2));
+      expect(ids[2]).toBe(first.messageId);
+      expect(ids[4]).toBe(second.messageId);
+
+      const serve = sliceTranscriptTail(
+        current.rows,
+        current.lookup,
+        512,
+        null,
+      );
+      expect(serve.rowIds).toEqual([tail.messageId]);
+      const snapshot = windowedSnapshot({
+        epoch: 1,
+        rowCount: current.entries.length,
+        tailFromOrdinal: serve.fromOrdinal,
+        tailMessages: serve.messages,
+        accumulatedFileChangeCount: 0,
+      });
+      callbacks.onWindowedSnapshot({
+        ...snapshot,
+        snapshot: {
+          ...snapshot.snapshot,
+          tail: openChatTranscriptWindowSchema.parse(serve),
+        },
+      });
+      deliverChunk(callbacks, 0, current.entries, true);
+
+      const changedRowId = ids[1];
+      expect(window().staleSpans.map(({ rowIds }) => rowIds)).toContainEqual([
+        changedRowId,
+      ]);
+      expect(
+        transcriptHydrationGaps(window(), {
+          fromOrdinal: 0,
+          toOrdinal: ids.length,
+        }),
+      ).toEqual([{ fromOrdinal: 1, toOrdinal: 2 }]);
+      for (const steer of [first, second]) {
+        const retained = window().spans.find(({ rowIds }) =>
+          rowIds.includes(steer.messageId),
+        );
+        expect(retained?.messageIds).toEqual(
+          expect.arrayContaining([
+            "split-span-answer",
+            first.messageId,
+            second.messageId,
+          ]),
+        );
+        expect(window().records.messages.get(steer.messageId)?.record).toEqual(
+          steer,
+        );
+        expect(store.getState().messages).toContainEqual(steer);
+      }
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
   it("keeps already-current staged text when a live write overtakes an early versionless reply", () => {
     const harness = createWindowedHarness();
     try {
@@ -12033,6 +12129,89 @@ describe("indexed positional turn repair", () => {
     },
   );
 
+  it.each(["Find", "jump", "held read"] as const)(
+    "services queued passive proof when a %s is released without a reply",
+    (owner) => {
+      vi.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "performance"],
+      });
+      const harness = createWindowedHarness();
+      try {
+        const store = harness.handle.store;
+        const callbacks = harness.callbacks();
+        const reader = userMessage("queued-proof-reader", 3);
+        const body = assistantWithBlocks("queued-proof-body", 4, "proof-turn", [
+          textBlock("answer", "Current queued answer"),
+        ]);
+        const view = transcript(
+          [
+            userMessage("unanswered-required-row", 1),
+            oversizedMessage("queued-proof-tail-cut", 2),
+            reader,
+            body,
+          ],
+          null,
+        );
+        publishTail(harness, view, null, true);
+        deliverChunk(callbacks, 0, view.entries, true);
+        const state = store.getState;
+        const requestRequired = () => {
+          if (owner === "held read") return state().holdTranscriptOrdinal(0);
+          const request =
+            owner === "Find"
+              ? state().requestFindReadOrdinal
+              : state().requestTranscriptOrdinal;
+          request(0);
+          return () => request(null);
+        };
+        const release = requestRequired();
+        const ordinary = latestRequest(harness);
+        expect(ordinary).toMatchObject({ fromOrdinal: 0, toOrdinal: 0 });
+
+        const { rowId } = view.entries[3];
+        const window = () => state().transcriptWindow;
+        const provesTarget = () =>
+          currentWindowCanProveRow(window(), window(), {
+            key: rowId,
+            ordinal: 3,
+            model: { id: rowId },
+          });
+        expect(provesTarget()).toBe(false);
+        const count = harness.rangeRequests.length;
+        const demand = () =>
+          state().requestPassiveFollowBodyProof(2, reader.messageId);
+        demand();
+        expect(harness.rangeRequests).toHaveLength(count);
+
+        release();
+        expect(harness.rangeRequests).toHaveLength(count + 1);
+        const passive = latestRequest(harness);
+        expect(passive).toMatchObject({ fromOrdinal: 2, toOrdinal: 3 });
+        expect(passive.requestId).not.toBe(ordinary.requestId);
+        release();
+        answerDecodedRange(callbacks, view, ordinary);
+        expect(provesTarget()).toBe(false);
+        expect(harness.rangeRequests).toHaveLength(count + 1);
+
+        answerDecodedRange(callbacks, view, passive);
+        expect(provesTarget()).toBe(true);
+        expect(
+          measuredAssistantSuffix(state(), reader.messageId, rowId),
+        ).toMatchObject({
+          text: ["Current queued answer"],
+          proof: true,
+        });
+        demand();
+        vi.advanceTimersByTime(3 * HYDRATION_REQUEST_TIMEOUT_MS);
+        expect(harness.rangeRequests).toHaveLength(count + 1);
+        state().completePassiveFollowBodyProof(reader.messageId);
+      } finally {
+        harness.handle.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   function provisionalInterviewFixture(
     harness: WindowedHarness,
     continuation:
@@ -12392,6 +12571,89 @@ describe("indexed positional turn repair", () => {
         expect(
           store.getState().transcriptWindow.retainedAssistantSiblings.size,
         ).toBe(0);
+      } finally {
+        harness.handle.dispose();
+      }
+    },
+  );
+
+  it.each(["named", "positional"] as const)(
+    "keeps a retained prefix after an unconfirmed named tail and a short %s tail",
+    (olderServe) => {
+      const harness = createWindowedHarness();
+      try {
+        const continuation = "Continued answer protected across rebuild";
+        const { afterIdle, callbacks, messageId, reader, rowId, store } =
+          provisionalInterviewFixture(harness, continuation);
+        const { blocksVersion: _blocksVersion, ...settled } = afterIdle;
+        const full = { ...settled, messageId };
+        const short = {
+          ...full,
+          blocks: full.blocks.map((block) =>
+            block.type === "text" &&
+            block.blockId === "provisional-continuation"
+              ? { ...block, text: "Continued", timestamp: block.timestamp - 1 }
+              : block,
+          ),
+        };
+        const publishIndex = (body: OpenMessage, indexRevision: number) => {
+          const view = transcript([reader, body], null);
+          callbacks.onIndexChanged({
+            kind: "indexChanged",
+            hasBinaryPayload: false,
+            epicId: EPIC_ID,
+            chatId: CHAT_ID,
+            epoch: 1,
+            rowCount: view.entries.length,
+            indexRevision,
+            changes: [
+              {
+                type: "updated",
+                entries: [{ ordinal: 1, entry: view.entries[1] }],
+              },
+            ],
+          });
+          return view;
+        };
+        const window = () => store.getState().transcriptWindow;
+        const measured = () =>
+          measuredAssistantSuffix(store.getState(), reader.messageId, rowId);
+        const text = ["Sibling text", continuation];
+
+        publishTail(harness, publishIndex(short, 2), 2, true);
+        expect(window().retainedAssistantSiblings.has(messageId)).toBe(true);
+        expect(measured()).toMatchObject({ text, proof: false });
+
+        const rebuild = transcript([reader, full], null);
+        publishTail(harness, rebuild, null, true);
+        expect(window().skeletonComplete).toBe(false);
+        expect
+          .soft(window().retainedAssistantSiblings.has(messageId))
+          .toBe(true);
+        deliverChunk(callbacks, 0, rebuild.entries, true);
+        expect(window().skeletonComplete).toBe(true);
+
+        const witnessText = "Later tail was seated";
+        const witness = textBlock("later-short-witness", witnessText);
+        const older = { ...short, blocks: [...short.blocks, witness] };
+        publishTail(harness, publishIndex(older, 3), 3, olderServe === "named");
+        expect.soft(measured()).toMatchObject({
+          text: [...text, witnessText],
+          interviews: [{ outcome: "answered", status: "completed" }],
+          proof: false,
+        });
+        expect
+          .soft(window().retainedAssistantSiblings.has(messageId))
+          .toBe(true);
+
+        const current = { ...full, blocks: [...full.blocks, witness] };
+        publishTail(harness, publishIndex(current, 4), 4, true);
+        expect(measured()).toMatchObject({
+          text: [...text, witnessText],
+          interviews: [{ outcome: "answered", status: "completed" }],
+          proof: true,
+        });
+        expect(window().retainedAssistantSiblings.has(messageId)).toBe(false);
       } finally {
         harness.handle.dispose();
       }

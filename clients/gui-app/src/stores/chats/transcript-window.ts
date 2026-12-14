@@ -8814,6 +8814,7 @@ function settleRetainedAssistantSiblings(input: {
       witnesses?.carryRewrittenCopy(message, installed);
     if (namedServe === null)
       return keepPositionalSiblingBody(window, installed, remaining);
+    if (confirmingServe === null) return installed;
     if (remaining.length === 0) retained.delete(message.messageId);
     else if (remaining.length !== record.prefixes.length)
       retained.set(message.messageId, { ...record, prefixes: remaining });

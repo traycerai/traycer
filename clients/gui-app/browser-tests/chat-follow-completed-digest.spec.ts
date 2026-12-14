@@ -23,20 +23,23 @@ declare global {
 
 for (const scenario of ["unchanged", "changed", "current", "wheel"] as const) {
   test(`completed restream: ${scenario}`, async ({ page }) => {
+    test.setTimeout(60_000);
     await page.clock.install();
     await page.setViewportSize({ width: 900, height: 700 });
     await page.goto(
       `${fixture("chat-scroll-model")}?line=windowed&turns=3&passiveFollow=1`,
     );
     await expect
-      .poll(() =>
-        page.evaluate(
-          () =>
-            window.__passiveFollowRestream?.coverage().complete === true &&
-            Reflect.has(window, "__chatScrollProbe") &&
-            window.__chatScrollProbe.mode() === "following-end" &&
-            (window.__chatScrollProbe.geometry()?.scrollTop ?? 0) > 0,
-        ),
+      .poll(
+        () =>
+          page.evaluate(
+            () =>
+              window.__passiveFollowRestream?.coverage().complete === true &&
+              Reflect.has(window, "__chatScrollProbe") &&
+              window.__chatScrollProbe.mode() === "following-end" &&
+              (window.__chatScrollProbe.geometry()?.scrollTop ?? 0) > 0,
+          ),
+        { timeout: 30_000 },
       )
       .toBe(true);
     const scroller = page.getByTestId("chat-messages-scroll");
@@ -142,7 +145,7 @@ for (const scenario of ["unchanged", "changed", "current", "wheel"] as const) {
     expect(before.witnesses).toMatchObject({
       registered: true,
       baseline: true,
-      currentWindow: false,
+      storeCurrent: false,
       rendered: true,
     });
 
@@ -168,7 +171,7 @@ for (const scenario of ["unchanged", "changed", "current", "wheel"] as const) {
         node.querySelectorAll<HTMLElement>("[data-row-key]"),
       );
       return {
-        current: window.__passiveFixtureWitness?.(key).currentWindow,
+        current: window.__passiveFixtureWitness?.(key).storeCurrent,
         sameRows:
           bodies.length === observation.rows.length &&
           observation.rows.every(

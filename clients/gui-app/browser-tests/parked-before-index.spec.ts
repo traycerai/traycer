@@ -1,5 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
-import { PICK_OFFSET_PX, settle } from "./support/chat-scroll-oracle";
+import {
+  PICK_OFFSET_PX,
+  settle,
+  type ChatScrollView,
+} from "./support/chat-scroll-oracle";
 import { fixture } from "./support/fixtures";
 
 interface ParkedIndexProbe {
@@ -40,6 +44,7 @@ interface JumpLandingState {
 }
 
 interface JumpLandingReview {
+  readonly requestOrdinal: (ordinal: number) => string;
   readonly canIssue: (messageId: string) => boolean;
   readonly issue: (messageId: string) => void;
   readonly finishPlacement: (apply: boolean) => void;
@@ -143,6 +148,34 @@ async function waitForMeasuredJumpEnd(page: Page): Promise<JumpLandingState> {
   }
 }
 
+async function settlePastNavigationRecovery(
+  page: Page,
+  preservePosition: boolean,
+): Promise<ChatScrollView> {
+  const before = await settle(page, 20);
+  // One 2,600 ms placement timeout plus three retries, each with two
+  // quiet frames, followed by the 750 ms DOM end-settle fallback.
+  await page.clock.runFor(12_000);
+  const after = await settle(page, 8);
+  if (preservePosition) {
+    const reading = before.reading;
+    if (reading === null || reading.messageId === null) {
+      expect(Math.abs(after.scrollTop - before.scrollTop)).toBeLessThanOrEqual(
+        2,
+      );
+    } else {
+      const top = await page.evaluate(
+        (key) => window.__chatScrollProbe.rowTop(key),
+        reading.messageId,
+      );
+      if (top === null)
+        throw new Error("The settled reading row left the viewport");
+      expect(Math.abs(top - reading.offset)).toBeLessThanOrEqual(2);
+    }
+  }
+  return after;
+}
+
 interface IssuedJumpControl {
   readonly target: string;
   readonly targetOrdinal: number;
@@ -214,7 +247,10 @@ async function checkJumpLanding(
   await page.waitForFunction(() => {
     return window.__jumpLandingReview.state().reports.length > 0;
   });
-  const after = await settle(page, 20);
+  const after = await settlePastNavigationRecovery(
+    page,
+    action === "cancel-issued",
+  );
   const result = await jumpState(page);
   expect(result.reports).toEqual([
     {
@@ -301,11 +337,13 @@ for (const action of [
       }
       if (
         log.includes("[transcript] end navigation") &&
-        log.includes('"cause":"saved-anchor-gone"')
+        (log.includes('"cause":"saved-anchor-gone"') ||
+          log.includes('"cause":"saved-restore-failed"'))
       ) {
         navigations.push(log);
       }
     });
+    await page.clock.install();
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(
       `${fixture("chat-scroll-model")}?line=windowed&mountLater=1&proofSession=1&parkedBeforeIndex=1` +
@@ -421,7 +459,7 @@ for (const action of [
       index.finish();
     });
     await page.waitForFunction(
-      () => window.__chatScrollProbe.windowState()?.skeletonComplete === true,
+      () => window.__jumpLandingReview.state().indexCommitted,
     );
     if (isIssuedJump(action)) {
       if (targetOrdinal === null)
@@ -435,11 +473,16 @@ for (const action of [
       });
       return;
     }
-    const after = await settle(page, 20);
+    const after = await settlePastNavigationRecovery(
+      page,
+      action === "wheel" || action === "jump",
+    );
     if (action === "complete" || action === "missing-record") {
       expect(after.mode).toBe("following-end");
       expect(after.fromEnd).toBeLessThanOrEqual(1);
-      expect(navigations).toHaveLength(1);
+      expect(navigations).toEqual([
+        expect.stringContaining('"cause":"saved-anchor-gone"'),
+      ]);
     } else {
       expect(after.mode).toBe("free-scrolling");
       expect(navigations).toHaveLength(0);

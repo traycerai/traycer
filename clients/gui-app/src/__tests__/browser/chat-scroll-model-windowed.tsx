@@ -9,6 +9,7 @@ import { HostRuntimeProvider, hostRpcRegistry } from "@/lib/host";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { createAppQueryClient } from "@/lib/query-client";
 import { currentWindowCanProveRow } from "@/components/chat/chat-follow-window-proof";
+import { renderedRowStamp } from "@/components/chat/chat-rendered-tail-proof";
 import {
   useLayoutEffect,
   useMemo,
@@ -1811,7 +1812,11 @@ declare global {
 }
 
 const sliceReaders = new WeakMap<HTMLElement, () => SliceIntegrityState>();
-if (new URLSearchParams(location.search).has("sliceIntegrity")) {
+if (
+  ["sliceIntegrity", "passiveFollow", "proofSession"].some((key) =>
+    params.has(key),
+  )
+) {
   window.__registerChatSliceIntegrity = (node, read) => {
     if (node !== null) sliceReaders.set(node, read);
   };
@@ -1956,6 +1961,25 @@ interface ReviewJumpPlacement {
   resumeSettlement: (() => void) | null;
 }
 
+function fixtureRenderedRowIsCurrent(
+  key: string,
+  node: HTMLElement | null,
+): boolean {
+  const scroller = scrollNode();
+  const list = scroller === null ? undefined : sliceReaders.get(scroller)?.();
+  const row = list?.rows.find((item) => isRecord(item) && item.key === key);
+  if (!isRecord(row) || row.kind !== "hydrated" || !isRecord(row.model))
+    return false;
+  const slot = list?.elementByKey(key);
+  const body = slot?.querySelector<HTMLElement>(
+    `[data-row-key="${CSS.escape(key)}"]`,
+  );
+  return (
+    body === node &&
+    body?.getAttribute("data-follow-stamp") === renderedRowStamp(row.model)
+  );
+}
+
 function WindowedFixtureBody(): ReactElement {
   const state = useStore(handle.store);
   const [hideKind, setHideKind] = useState<HideKind>("none");
@@ -2011,7 +2035,8 @@ function WindowedFixtureBody(): ReactElement {
   const transcriptWindow = isWindowedTranscript(state)
     ? state.transcriptWindow
     : null;
-  if (params.has("passiveFollow") || params.has("proofSession")) {
+  useLayoutEffect(() => {
+    if (!params.has("passiveFollow") && !params.has("proofSession")) return;
     Reflect.set(window, "__passiveFixtureWitness", (key: string) => {
       const current = handle.store.getState();
       const windowState = current.transcriptWindow;
@@ -2033,13 +2058,15 @@ function WindowedFixtureBody(): ReactElement {
           current.connectionStatus === "open" &&
           current.snapshotLoaded &&
           current.connectionEpoch === current.transcriptBaselineEpoch,
-        currentWindow:
+        storeCurrent:
           entry !== undefined &&
           currentWindowCanProveRow(windowState, windowState, {
             key,
             ordinal,
             model: { id: entry.rowId },
           }),
+        renderedCurrent:
+          state === current && fixtureRenderedRowIsCurrent(key, node),
         rendered:
           node !== null &&
           node.isConnected &&
@@ -2049,7 +2076,7 @@ function WindowedFixtureBody(): ReactElement {
         stamp: node?.getAttribute("data-follow-stamp") ?? null,
       };
     });
-  }
+  }, [state]);
   const unfolded = useMemo(() => withholdUnpaintedRows(rendered), [rendered]);
   const painted = useMemo(
     () => foldBackgroundEventRows(unfolded, transcriptWindow),
@@ -2132,6 +2159,19 @@ function WindowedFixtureBody(): ReactElement {
       },
     );
     Reflect.set(window, "__jumpLandingReview", {
+      requestOrdinal: (ordinal: number): string => {
+        const key = rowIdAt(ordinal);
+        if (key === null) throw new Error("Jump ordinal was not indexed");
+        handle.store.getState().requestTranscriptOrdinal(ordinal);
+        setReviewConsumed(true);
+        setReviewRequest({
+          kind: "message",
+          messageId: key,
+          blockId: null,
+          requestId: 703,
+        });
+        return key;
+      },
       canIssue: (messageId: string) =>
         handle.store
           .getState()

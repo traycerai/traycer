@@ -6825,6 +6825,10 @@ export function createChatSessionStoreWithNotificationDependencies(
         | undefined;
     }
     const passiveFollowDemands = new Map<string, PassiveFollowDemand>();
+    const hasPendingPassiveFollowDemand = (): boolean =>
+      [...passiveFollowDemands.values()].some(
+        ({ pending }) => pending !== null,
+      );
     const passiveRetryTimers = new Map<string, number>();
 
     const clearPassiveRetry = (requestId: string): void => {
@@ -14743,9 +14747,12 @@ export function createChatSessionStoreWithNotificationDependencies(
       requestTranscriptOrdinal: (ordinal: number | null) => {
         if (get().jumpTargetOrdinal === ordinal) return;
         set({ jumpTargetOrdinal: ordinal });
-        if (ordinal !== null || get().heldReadOrdinals.length > 0) {
+        if (
+          ordinal !== null ||
+          get().heldReadOrdinals.length > 0 ||
+          hasPendingPassiveFollowDemand()
+        )
           requestPlannedHydration();
-        }
       },
 
       /**
@@ -14762,9 +14769,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (
           ordinal !== null ||
           get().heldReadOrdinals.length > 0 ||
-          [...passiveFollowDemands.values()].some(
-            ({ pending }) => pending?.kind === "retry",
-          )
+          hasPendingPassiveFollowDemand()
         )
           requestPlannedHydration();
       },
@@ -14811,6 +14816,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           set({
             heldReadOrdinals: [...held.slice(0, at), ...held.slice(at + 1)],
           });
+          if (hasPendingPassiveFollowDemand()) requestPlannedHydration();
         };
       },
       wake: () => {

@@ -327,6 +327,20 @@ function creditReaderAnchorTravel(
   travel.credited = resting !== reference;
 }
 
+function uncreditedTravelClampedToEnd(
+  travel: ReaderAnchorTravel | null,
+  previous: ChatTimelineScrollGeometry,
+  geometry: ChatTimelineScrollGeometry,
+): boolean {
+  return (
+    travel?.kind === "gesture" &&
+    !travel.credited &&
+    isChatTimelineAtStrictBottom(geometry) &&
+    maxScrollTop(geometry) <
+      restingScrollTop(previous) - CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX
+  );
+}
+
 function gestureAccountedOrigin(
   travel: ReaderAnchorTravel | null,
 ): number | null {
@@ -1357,6 +1371,7 @@ function readerEndArrivalProven(input: {
     return true;
   return (
     Math.abs(residual) <= CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX &&
+    Math.abs(shift) <= CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX &&
     requiredTravel <= CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX &&
     geometry.clientHeight > candidate.viewportAtGesture &&
     geometry.scrollHeight >= candidate.targetContentEnd
@@ -3276,6 +3291,20 @@ export function useChatTimelineFollowLatch(
       const reference = lastObservedGeometryRef.current;
       lastObservedGeometryRef.current = geometry;
       if (reference === null) return;
+      if (
+        readerEndCandidateRef.current?.reached === false &&
+        isReattachSuppressed?.() === true &&
+        uncreditedTravelClampedToEnd(
+          readerAnchorTravelRef.current,
+          reference,
+          geometry,
+        )
+      ) {
+        // Recovery consumed the viewport's movement before the wheel reported
+        // any. A later unattributed offset cannot revive that wheel's arrival.
+        readerEndCandidateRef.current = null;
+        shortReaderGestureRef.current = readerGestureGenerationRef.current;
+      }
       const delta = viewportGrowthClamp(reference, geometry);
       if (delta === null) return;
       accountReaderAnchorViewportClamp(
@@ -3312,7 +3341,7 @@ export function useChatTimelineFollowLatch(
         expectedScrollTopRef.current = expected + delta;
       }
     },
-    [],
+    [isReattachSuppressed],
   );
 
   const startEndCorrection = useCallback(
@@ -4101,6 +4130,7 @@ export function useChatTimelineFollowLatch(
     readerMomentumEndRef.current =
       geometry !== null &&
       !liftedAway &&
+      !concealedRef.current &&
       isChatTimelineGeometryMeasurable(geometry) &&
       isReattachSuppressed?.() !== true &&
       isCorrectionSuppressed?.() !== true

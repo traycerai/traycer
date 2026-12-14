@@ -21,6 +21,14 @@ import {
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
+import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
+import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
+import { buildRowSkeleton } from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
+import { projectTranscriptRows } from "@traycer/protocol/persistence/chat-transcript/row-projection";
+import {
+  buildTranscriptRecordLookup,
+  sliceTranscriptRange,
+} from "@traycer/protocol/persistence/chat-transcript/read-range";
 import * as taskOpenPaint from "@/lib/perf/task-open-paint";
 import {
   abandonTaskOpen,
@@ -98,7 +106,12 @@ import type {
   OrdinalRange,
   TranscriptWindow,
 } from "@/stores/chats/transcript-window";
-import { emptyTranscriptWindow } from "@/stores/chats/transcript-window";
+import {
+  applyRangeResponse,
+  emptyTranscriptWindow,
+  planTranscriptHydration,
+  withholdUnavailableProofForTurn,
+} from "@/stores/chats/transcript-window";
 import {
   forgetPendingHydrationRestore,
   pendingHydrationRestore,
@@ -4361,8 +4374,23 @@ describe("ChatMessages scroll policy", () => {
     it.each([
       {
         kind: "ordinary intersection",
+        top: 500,
+        height: 110,
+        expected: "landed",
+      },
+      { kind: "under composer", top: 630, height: 110, expected: "exhausted" },
+      {
+        kind: "composer grows during settlement",
+        top: 590,
+        height: 110,
+        settlementInset: 140,
+        expected: "exhausted",
+      },
+      {
+        kind: "composer shrinks during settlement",
         top: 630,
         height: 110,
+        settlementInset: 40,
         expected: "landed",
       },
       {
@@ -4380,7 +4408,8 @@ describe("ChatMessages scroll policy", () => {
       },
     ] as const)(
       "settles the bounded scroll request for $kind",
-      async ({ top, height, expected }) => {
+      async (scenario) => {
+        const { top, height, expected } = scenario;
         const messages = makeCompletedTranscript(30);
         const target = messages[24];
         const order: string[] = [];
@@ -4452,6 +4481,9 @@ describe("ChatMessages scroll policy", () => {
           });
           expect(writes).toHaveBeenCalledTimes(1);
           expect(onScrollRequestSettled).not.toHaveBeenCalled();
+          if ("settlementInset" in scenario)
+            rerenderWith({ composerOverlayHeight: scenario.settlementInset });
+          expect(writes).toHaveBeenCalledTimes(1);
 
           const atEnd = scroller.scrollHeight - scroller.clientHeight;
           await fireScrollTopAndFlush(atEnd);
@@ -7737,6 +7769,179 @@ describe("ChatMessages scroll policy", () => {
       return handle;
     }
 
+    it.each(["cold body", "fenced body", "withheld absence"] as const)(
+      "refreshes an omitted final reaction when proof is held by %s",
+      async (mode) => {
+        const instanceId = `final-person-reaction-proof-${mode}`;
+        const identity = {
+          ...makeDefaultTestIdentity(instanceId),
+          hostId: "proof-host",
+        };
+        const rows = makeCompletedTranscript(12);
+        const last = rows.at(-1);
+        if (last === undefined) throw new Error("Expected a rendered tail");
+        const content = personReactionContent({
+          onMessageId: last.id,
+          onBlockId: "bot-send",
+          emoji: "👍",
+        });
+        const reactionModel = {
+          ...makeMessage(rows.length, "user"),
+          structuredContent: content,
+        };
+        const reaction: OpenMessage = {
+          role: "user",
+          messageId: reactionModel.id,
+          sender: { type: "user", userId: "proof-reader" },
+          message: { kind: "user", content, browserAnnotations: [] },
+          timestamp: reactionModel.createdAt,
+          sessionAnchor: null,
+        };
+        const source = {
+          chatId: identity.chatId,
+          activeTurnId: null,
+          messages: [reaction],
+          events: [],
+        };
+        const [entry] = buildRowSkeleton(source, () => "", null);
+        expect(entry).toMatchObject({
+          rowId: reaction.messageId,
+          personReaction: true,
+        });
+        const projected = sliceTranscriptRange(
+          projectTranscriptRows(source),
+          buildTranscriptRecordLookup(source.messages, source.events),
+          { fromOrdinal: 0, toOrdinal: 0, maxBytes: 4096 },
+          null,
+        );
+        const ordinal = rows.length;
+        const reply = {
+          ...projected,
+          requestId: "reaction-baseline",
+          epoch: 1,
+          fromOrdinal: ordinal,
+          rowIds: [...projected.rowIds],
+          messages: [...projected.messages],
+          events: [...projected.events],
+          incompleteRowIds: [...projected.incompleteRowIds],
+        };
+        const base = completeWindow([...rows, reactionModel]);
+        const indexed = {
+          ...base,
+          skeleton: [...base.skeleton.slice(0, -1), entry],
+          spans: [
+            {
+              fromOrdinal: 0,
+              rowIds: rows.map(({ id }) => id),
+              rowContext: {},
+              messageIds: [],
+              eventIds: [],
+              contextBytes: 0,
+            },
+          ],
+        };
+        const confirmed = applyRangeResponse(indexed, reply, null, null);
+        expect(confirmed.records.messages.get(entry.rowId)?.record).toEqual(
+          reaction,
+        );
+        const withheld = withholdUnavailableProofForTurn(
+          applyRangeResponse(
+            indexed,
+            { ...reply, messages: [], incompleteRowIds: [entry.rowId] },
+            null,
+            null,
+          ),
+          "unsettled-turn",
+        );
+        expect(withheld.unavailableRowProofWithheld.get(ordinal)).toBe(
+          entry.rowId,
+        );
+        const pending = {
+          "cold body": indexed,
+          "fenced body": {
+            ...confirmed,
+            passiveFollowBodyFences: new Map([[ordinal, entry.rowId]]),
+          },
+          "withheld absence": withheld,
+        }[mode];
+        expect(planTranscriptHydration(pending, null, [])).toEqual(
+          mode === "cold body"
+            ? { fromOrdinal: ordinal, toOrdinal: ordinal + 1 }
+            : null,
+        );
+        const shownModels =
+          mode === "fenced body" ? [...rows, reactionModel] : rows;
+        const requests: ChatLoadRangeRequest[] = [];
+        const handle = openRestoreProofSession(identity, pending, (request) =>
+          requests.push(request),
+        );
+        const proof: { current: ((key: string) => boolean) | undefined } = {
+          current: undefined,
+        };
+        const useFollowLatch = followLatchModule.useChatTimelineFollowLatch;
+        const spy = vi
+          .spyOn(followLatchModule, "useChatTimelineFollowLatch")
+          .mockImplementation((...args) => {
+            proof.current = args[3].isPassiveReattachProven;
+            return useFollowLatch(...args);
+          });
+        const hostClient = vi
+          .spyOn(namedHostHooks, "useHostClientForHostId")
+          .mockReturnValue(null);
+        try {
+          const view = renderChatMessages({
+            messages: shownModels,
+            instanceId,
+            hostId: identity.hostId,
+            readerSession: handle,
+            baselineEpoch: 0,
+            transcriptWindow: pending,
+          });
+          await waitForNavigationSettle();
+          expect(requireList().getState().data.at(-1)).toMatchObject({
+            key: last.id,
+          });
+          const provesTail = (): boolean => {
+            const check = proof.current;
+            if (check === undefined)
+              throw new Error("Expected a mounted proof reader");
+            return check(last.id);
+          };
+          expect(provesTail()).toBe(false);
+          expect(provesTail()).toBe(false);
+          expect(requests).toMatchObject([
+            { fromOrdinal: ordinal, toOrdinal: ordinal },
+          ]);
+          const request = requests.at(0);
+          if (request === undefined) throw new Error("Expected one proof read");
+
+          const current = applyRangeResponse(
+            pending,
+            { ...reply, requestId: request.requestId },
+            null,
+            null,
+          );
+          expect(current.passiveFollowBodyFences.has(ordinal)).toBe(false);
+          act(() => handle.store.setState({ transcriptWindow: current }));
+          view.rerenderWith({
+            messages: [...rows, reactionModel],
+            transcriptWindow: current,
+          });
+          await waitForNavigationSettle();
+          expect(requireList().getState().data.at(-1)).toMatchObject({
+            key: last.id,
+          });
+          expect(provesTail()).toBe(true);
+          expect(requests).toHaveLength(1);
+          view.unmount();
+        } finally {
+          spy.mockRestore();
+          hostClient.mockRestore();
+          handle.dispose();
+        }
+      },
+    );
+
     it("strict-bottom pointerdown does not persist free-reading; reopen follows newest after growth", async () => {
       // cancelTimelineLiveFollowForUserNavigation used to force
       // free-scrolling even when geometry stayed at end. Persistence reads
@@ -8655,6 +8860,17 @@ describe("ChatMessages scroll policy", () => {
         expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
         expect(getScrollNode().scrollTop).toBeLessThan(
           maxScrollTopFor(getScrollNode()),
+        );
+        const list = requireList();
+        const neighborIndex = list
+          .getState()
+          .data.findIndex((row: { key: string }) => row.key === neighbor.id);
+        expect(neighborIndex).toBeGreaterThanOrEqual(0);
+        const neighborPosition = list.getState().positionAtIndex(neighborIndex);
+        if (neighborPosition === undefined)
+          throw new Error("Neighbor was not measured");
+        expect(getScrollNode().scrollTop).toBe(
+          neighborPosition + LEGEND_LIST_HEADER_PX - offset,
         );
         view.unmount();
       } finally {

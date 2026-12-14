@@ -81,13 +81,13 @@ async function coldMount(
   page: Page,
   seed: Seed,
   splitTurn: number,
-  skeletonFirst: boolean | "proofSession",
+  skeletonFirst: boolean | "proofSession" | "earlyProofSession",
 ): Promise<void> {
   await loadWithheld(
     page,
     splitTurn,
-    skeletonFirst !== false,
-    skeletonFirst === "proofSession",
+    skeletonFirst !== false && skeletonFirst !== "earlyProofSession",
+    skeletonFirst === "proofSession" || skeletonFirst === "earlyProofSession",
   );
   await openWithheld(page, seed, "answered");
 }
@@ -595,7 +595,7 @@ test.describe("a cold return over a saved position the list cannot name yet", ()
   test("an owner the transcript never names waits, then follows the latest", async ({
     page,
   }) => {
-    await coldMount(page, OWNER_NEVER_NAMED, SPLIT_TURN, false);
+    await coldMount(page, OWNER_NEVER_NAMED, SPLIT_TURN, "earlyProofSession");
     const stop = await startSampling(page);
     await expectParkedAtMount(page);
     await waitForSkeletonComplete(page);
@@ -630,7 +630,7 @@ test.describe("a cold return over a saved position the list cannot name yet", ()
   test("an owner present without the saved segment follows the latest", async ({
     page,
   }) => {
-    await coldMount(page, SEGMENT_GONE, SPLIT_TURN, false);
+    await coldMount(page, SEGMENT_GONE, SPLIT_TURN, "earlyProofSession");
     const stop = await startSampling(page);
     await expectParkedAtMount(page);
     await waitForSkeletonComplete(page);
@@ -862,11 +862,16 @@ test.describe("a phone reopening over recent text and a cold saved row", () => {
     test(`a newer jump gets its own read before the saved ${incomplete ? "unavailable" : "complete"} reply arrives`, async ({
       page,
     }) => {
-      await openPhone(page, LONG_ROW_ANCHOR, incomplete, null);
+      await openPhone(
+        page,
+        LONG_ROW_ANCHOR,
+        incomplete ? "proofSession" : false,
+        null,
+      );
       await expectHeldAndCold(page, LONG_ROW);
       const jump = 500;
-      await page.evaluate(
-        (ordinal) => window.__chatScrollProbe.holdOrdinal(ordinal),
+      const target = await page.evaluate(
+        (ordinal) => window.__jumpLandingReview.requestOrdinal(ordinal),
         jump,
       );
       await page.waitForFunction(
@@ -884,6 +889,15 @@ test.describe("a phone reopening over recent text and a cold saved row", () => {
         await page.evaluate(() => window.__chatScrollProbe.pendingRestore()),
       ).toBeNull();
       await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+      await page.waitForFunction((key) => {
+        const probe = window.__chatScrollProbe;
+        const top = probe.rowTop(key);
+        return (
+          probe.isPlaceholder(key) === false &&
+          top !== null &&
+          Math.abs(top - 48) <= 2
+        );
+      }, target);
       const view = await settle(page, 20);
       expect(view.mode).toBe("free-scrolling");
       expect(await itemTop(page, LONG_ROW)).toBeNull();
@@ -893,7 +907,7 @@ test.describe("a phone reopening over recent text and a cold saved row", () => {
   test("a reader's wheel cancels the parked fallback before the unavailable reply", async ({
     page,
   }) => {
-    await openPhone(page, LONG_ROW_ANCHOR, true, null);
+    await openPhone(page, LONG_ROW_ANCHOR, "proofSession", null);
     await expectHeldAndCold(page, LONG_ROW);
     await page.locator(SCROLL).hover();
     await page.mouse.wheel(0, -500);

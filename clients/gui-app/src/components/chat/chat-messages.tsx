@@ -9,6 +9,7 @@ import {
   currentFollowOmittedOrdinals,
   currentWindowCanProveRow,
   currentWindowCanProveUnavailable,
+  freshSpanNamesRow,
   hasCurrentUnavailableDeclaration,
 } from "@/components/chat/chat-follow-window-proof";
 import { isTranscriptListRowUnchanged } from "@/components/chat/chat-stable-rows";
@@ -1006,6 +1007,16 @@ function hasCurrentFollowBaseline(
   );
 }
 
+function unprovenReactionTail(window: TranscriptWindow): boolean {
+  const ordinal = window.rowCount - 1;
+  const tail = window.skeleton[ordinal];
+  return (
+    tail?.personReaction === true &&
+    !freshSpanNamesRow(window, ordinal, tail.rowId) &&
+    !hasCurrentUnavailableDeclaration(window, ordinal, tail.rowId)
+  );
+}
+
 function isFollowWindowRowCurrent(input: {
   readonly state: ChatSessionState;
   readonly window: TranscriptWindow | null;
@@ -1040,14 +1051,17 @@ function isFollowWindowRowCurrent(input: {
     default:
       return false;
   }
+  const tailOrdinal = window.rowCount - 1;
+  const omittedReaction = unprovenReactionTail(window);
   if (
     !proven &&
     (window.passiveFollowBodyFences.size > 0 ||
-      row.key.startsWith("setup-card:"))
+      row.key.startsWith("setup-card:") ||
+      omittedReaction)
   ) {
     // The settled passive latch is asking about this rendered suffix.
     state.requestPassiveFollowBodyProof(
-      row.ordinal ?? window.rowCount - 1,
+      omittedReaction ? tailOrdinal : (row.ordinal ?? tailOrdinal),
       readerId,
     );
   }
@@ -4489,6 +4503,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // the signal that tracks whether a real scroll node can exist right now.
   const hasContent = chatRows.length > 0;
   const endInset = composerOverlayHeight;
+  const committedEndInsetRef = useRef(endInset);
+  useLayoutEffect(() => {
+    committedEndInsetRef.current = endInset;
+  }, [endInset]);
 
   const reconcileInvalidTimelineLanding = useCallback((): void => {
     setTimelineMode("free-scrolling", true);
@@ -6101,7 +6119,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           // The offset can be unreachable - a transcript shorter than the
           // viewport, or a target in the last screenful - while the row is
           // nonetheless mounted where the browser clamped. That is a landing
-          // the reader can see, so it still rings and reveals its card; only
+          // the reader can see, so it still rings and reveals its card.
           // Overscan can keep a row mounted far outside the viewport.
           const row = queryMountedChatRowRoot(scrollNode, rowKey());
           const viewport = scrollNode.getBoundingClientRect();
@@ -6109,7 +6127,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           if (
             bounds !== undefined &&
             Math.max(bounds.top, viewport.top) <
-              Math.min(bounds.bottom, viewport.bottom) &&
+              Math.min(
+                bounds.bottom,
+                viewport.bottom - committedEndInsetRef.current,
+              ) &&
             Math.max(bounds.left, viewport.left) <
               Math.min(bounds.right, viewport.right)
           ) {
