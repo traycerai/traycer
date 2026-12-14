@@ -72,10 +72,7 @@ import {
 } from "@/components/chat/composer/composer-composition";
 import { ComposerStartupTileContext } from "@/components/chat/composer/composer-startup-text-context";
 import { ComposerFocusLayoutContext } from "@/components/home/composer/composer-focus-layout-context";
-import {
-  useKeyboardFocusLayoutWithin,
-  useShortKeyboardViewport,
-} from "@/hooks/ui/use-keyboard-focus-layout";
+import { useKeyboardFocusLayoutWithin } from "@/hooks/ui/use-keyboard-focus-layout";
 import { SubagentContinueAsChatButton } from "@/components/chat/segments/subagent-continue-as-chat-button";
 import type { SubagentDockView } from "@/components/chat/segments/subagent-open-as-chat";
 import { Badge } from "@/components/ui/badge";
@@ -161,11 +158,6 @@ import {
   ComposerReadonlyWorkspaceModeRow,
   ComposerRowLead,
 } from "@/components/home/composer/composer-workspace-mode-row";
-import {
-  CourierBareEyeRow,
-  CourierRowEye,
-  CourierViewEyeSuppressed,
-} from "@/components/courier/courier-detailed-view-toggle";
 import {
   chatBackgroundSectionVisible,
   lowerScrollRegionMaxHeightClass,
@@ -489,8 +481,8 @@ interface ComposerSurfaceLayout {
 }
 
 /**
- * The chat composer's bottom strip: where this chat runs, the view eye, then
- * how much context is left.
+ * The chat composer's bottom strip: where this chat runs, then how much
+ * context is left. The chat's view eye floats over its conversation.
  *
  * The compact chips used to close the left cell, hard against the
  * context-usage cluster. They live above the composer now (A12, L-97), which
@@ -507,7 +499,7 @@ export function ChatDockWorkspaceControls(props: {
     <>
       {/* No passive marker on this cell: the host / workspace label marks its
           own root instead - see `host-workspace-selector.tsx`. */}
-      <ComposerRowLead eye={<CourierRowEye />}>
+      <ComposerRowLead eye={null}>
         {props.hostWorkspaceSelector}
       </ComposerRowLead>
       {props.usageChip}
@@ -740,10 +732,6 @@ const ChatLowerInteractionSurfacesBody = memo(
     );
     const keyboardFocusLayout = useKeyboardFocusLayoutWithin(lowerSurfaces);
     const focusLayout = useComposerRestsOnOneRow(keyboardFocusLayout);
-    // The composer's footer row is hidden on the one-row layout of a short
-    // keyboard viewport (`chat-composer.tsx`); the eye's own row follows it.
-    const shortKeyboard = useShortKeyboardViewport();
-    const bareEyeRowHidden = focusLayout && shortKeyboard;
     const dockShown = dockDrawn(props.subagentView, keyboardFocusLayout);
     const courierWorkers = useCourierWorkerLists();
     const courierWorkingLine = useCourierWorkingLine({
@@ -895,15 +883,13 @@ const ChatLowerInteractionSurfacesBody = memo(
 
     return (
       <ChatComposerBannerPortalProvider hidden={keyboardFocusLayout}>
-        {/* No view eye under a subagent's conversation, in any row. */}
-        <CourierViewEyeSuppressed when={props.subagentView !== null}>
-          <div ref={setLowerSurfaces} className="contents">
-            <ChatDockCompactStripProvider value={chrome.strip}>
-              <RuntimeGatedApprovalSurface
-                model={composerModel}
-                layout={approvalLayout}
-              />
-              {/* Hidden, never unmounted, under a subagent's conversation (see
+        <div ref={setLowerSurfaces} className="contents">
+          <ChatDockCompactStripProvider value={chrome.strip}>
+            <RuntimeGatedApprovalSurface
+              model={composerModel}
+              layout={approvalLayout}
+            />
+            {/* Hidden, never unmounted, under a subagent's conversation (see
             `subagentView`) and on the focus layout: the dock holds state a remount would lose - which
             panel is open, where it is scrolled, the Background rows' own
             memory of their parents. On a phone on its side the dock scrolls
@@ -911,153 +897,144 @@ const ChatLowerInteractionSurfacesBody = memo(
             pill and the frame still cover the box's top edge there. The strip
             is a line high, and makes room for an open list beside its
             switcher, which then scrolls inside it when it is longer. */}
-              <div
-                className={cn(
-                  dockShown
-                    ? "contents max-md:short-landscape:-mb-px max-md:short-landscape:block max-md:short-landscape:max-h-20 max-md:short-landscape:shrink-0 max-md:short-landscape:overflow-y-auto max-md:short-landscape:pb-px max-md:short-landscape:has-[[data-dock-list-open]]:max-h-[50dvh]"
-                    : "hidden",
-                )}
-                inert={!dockShown}
+            <div
+              className={cn(
+                dockShown
+                  ? "contents max-md:short-landscape:-mb-px max-md:short-landscape:block max-md:short-landscape:max-h-20 max-md:short-landscape:shrink-0 max-md:short-landscape:overflow-y-auto max-md:short-landscape:pb-px max-md:short-landscape:has-[[data-dock-list-open]]:max-h-[50dvh]"
+                  : "hidden",
+              )}
+              inert={!dockShown}
+            >
+              <QueueMessageInputContext.Provider
+                value={props.access.messageInput}
               >
-                <QueueMessageInputContext.Provider
-                  value={props.access.messageInput}
-                >
-                  {/* The dock takes the composer's gutter (its one row on a
+                {/* The dock takes the composer's gutter (its one row on a
                       phone on its side). */}
-                  <ComposerFocusLayoutContext value={focusLayout}>
-                    <ChatDockRowLeadContext value={dockLine.lead}>
-                      <ChatLowerDock
-                        snapshotLoaded={props.runtime.snapshotLoaded}
-                        epicId={props.epicId}
-                        chatId={props.chatId}
-                        viewTabId={props.viewTabId}
-                        selfAgent={stopControls.self}
-                        activeAgents={activeAgents}
-                        todo={props.todo}
-                        restore={props.restoreContext}
-                        queue={props.queue.value}
-                        folded={chrome.folded}
-                        dockOrder={chrome.dockOrder}
-                        hotspots={chrome.hotspots}
-                        backgroundItems={props.backgroundItems}
-                        sandboxes={sandboxes}
-                        sandboxRow={sandboxRow}
-                        runningManagedCommandCount={runningManagedCommandCount}
-                        heldManagedCommandCount={heldManagedCommandCount}
-                        portForwardCount={portForwardCount}
-                        backgroundStopPendingTaskIds={
-                          props.backgroundStopPendingTaskIds
-                        }
-                        backgroundStopAllPending={
-                          props.backgroundStopAllPending
-                        }
-                        backgroundSessionStopPending={
-                          props.backgroundSessionStopPending
-                        }
-                        activeTurnStatus={props.turn.activeTurnStatus}
-                        canAct={props.access.canAct}
-                        queueResumeRequested={props.queue.resumeRequested}
-                        queueKeepPausedRequested={
-                          props.queue.keepPausedRequested
-                        }
-                        readOnly={props.access.isViewer}
-                        editingQueueItemId={props.queue.editingItemId}
-                        topSpacing={pinnedStackTopSpacing}
-                        scrollRegionMaxHeightClass={scrollRegionMaxHeightClass}
-                        onQueuePause={props.queue.onPause}
-                        onQueueResume={props.queue.onResume}
-                        onQueueEdit={props.queue.onEdit}
-                        onQueueCancel={props.queue.onCancel}
-                        onQueueAbortSteer={props.queue.onAbortSteer}
-                        onQueueReorder={props.queue.onReorder}
-                        onQueueSteerNow={props.queue.onSteerNow}
-                        onBackgroundItemClick={props.onBackgroundItemClick}
-                        onBackgroundItemStop={props.queue.onStopBackgroundItem}
-                        onBackgroundItemsStopAll={
-                          props.queue.onStopAllBackgroundItems
-                        }
-                        onBackgroundSessionStop={
-                          props.queue.onStopBackgroundSession
-                        }
-                      />
-                    </ChatDockRowLeadContext>
-                  </ComposerFocusLayoutContext>
-                </QueueMessageInputContext.Provider>
-              </div>
-              {/* Where the dock is not drawn (the keyboard's one-row layout, a
+                <ComposerFocusLayoutContext value={focusLayout}>
+                  <ChatDockRowLeadContext value={dockLine.lead}>
+                    <ChatLowerDock
+                      snapshotLoaded={props.runtime.snapshotLoaded}
+                      epicId={props.epicId}
+                      chatId={props.chatId}
+                      viewTabId={props.viewTabId}
+                      selfAgent={stopControls.self}
+                      activeAgents={activeAgents}
+                      todo={props.todo}
+                      restore={props.restoreContext}
+                      queue={props.queue.value}
+                      folded={chrome.folded}
+                      dockOrder={chrome.dockOrder}
+                      hotspots={chrome.hotspots}
+                      backgroundItems={props.backgroundItems}
+                      sandboxes={sandboxes}
+                      sandboxRow={sandboxRow}
+                      runningManagedCommandCount={runningManagedCommandCount}
+                      heldManagedCommandCount={heldManagedCommandCount}
+                      portForwardCount={portForwardCount}
+                      backgroundStopPendingTaskIds={
+                        props.backgroundStopPendingTaskIds
+                      }
+                      backgroundStopAllPending={props.backgroundStopAllPending}
+                      backgroundSessionStopPending={
+                        props.backgroundSessionStopPending
+                      }
+                      activeTurnStatus={props.turn.activeTurnStatus}
+                      canAct={props.access.canAct}
+                      queueResumeRequested={props.queue.resumeRequested}
+                      queueKeepPausedRequested={props.queue.keepPausedRequested}
+                      readOnly={props.access.isViewer}
+                      editingQueueItemId={props.queue.editingItemId}
+                      topSpacing={pinnedStackTopSpacing}
+                      scrollRegionMaxHeightClass={scrollRegionMaxHeightClass}
+                      onQueuePause={props.queue.onPause}
+                      onQueueResume={props.queue.onResume}
+                      onQueueEdit={props.queue.onEdit}
+                      onQueueCancel={props.queue.onCancel}
+                      onQueueAbortSteer={props.queue.onAbortSteer}
+                      onQueueReorder={props.queue.onReorder}
+                      onQueueSteerNow={props.queue.onSteerNow}
+                      onBackgroundItemClick={props.onBackgroundItemClick}
+                      onBackgroundItemStop={props.queue.onStopBackgroundItem}
+                      onBackgroundItemsStopAll={
+                        props.queue.onStopAllBackgroundItems
+                      }
+                      onBackgroundSessionStop={
+                        props.queue.onStopBackgroundSession
+                      }
+                    />
+                  </ChatDockRowLeadContext>
+                </ComposerFocusLayoutContext>
+              </QueueMessageInputContext.Provider>
+            </div>
+            {/* Where the dock is not drawn (the keyboard's one-row layout, a
                 subagent's conversation), the working line keeps a row of its
                 own above the box. */}
-              {!dockShown && courierWorkingLine !== null ? (
-                <ComposerSlotShell topSpacing="normal" bottomSpacing="none">
-                  <div className="flex flex-wrap items-center gap-x-1.5 gap-y-2 pb-2">
-                    {courierWorkingLine.row}
-                  </div>
-                </ComposerSlotShell>
-              ) : null}
-              {courierWorkingAnnouncer}
-              <ComposerFocusLayoutContext value={focusLayout}>
-                <ComposerTopJoinContext value={dockLine.composerTopJoin}>
-                  <ChatComposerRegion
-                    model={composerModel}
-                    layout={composerLayout}
-                  />
-                </ComposerTopJoinContext>
-              </ComposerFocusLayoutContext>
-              <CourierBareEyeRow
-                hidden={bareEyeRowHidden}
-                frame={bareEyeRowFrame}
-              />
-              <StopChildrenDialog
-                open={stopConfirmation?.kind === "children"}
-                onOpenChange={(open) => {
-                  if (!open) setStopConfirmation(null);
-                }}
-                agents={activeAgents}
-                onStopAll={() => {
-                  setStopConfirmation(null);
-                  if (!isConfirmedTurnCurrent()) return;
-                  agentStop.mutate({
-                    epicId: props.epicId,
-                    agentId: props.chatId,
-                    cascade: true,
+            {!dockShown && courierWorkingLine !== null ? (
+              <ComposerSlotShell topSpacing="normal" bottomSpacing="none">
+                <div className="flex flex-wrap items-center gap-x-1.5 gap-y-2 pb-2">
+                  {courierWorkingLine.row}
+                </div>
+              </ComposerSlotShell>
+            ) : null}
+            {courierWorkingAnnouncer}
+            <ComposerFocusLayoutContext value={focusLayout}>
+              <ComposerTopJoinContext value={dockLine.composerTopJoin}>
+                <ChatComposerRegion
+                  model={composerModel}
+                  layout={composerLayout}
+                />
+              </ComposerTopJoinContext>
+            </ComposerFocusLayoutContext>
+            <StopChildrenDialog
+              open={stopConfirmation?.kind === "children"}
+              onOpenChange={(open) => {
+                if (!open) setStopConfirmation(null);
+              }}
+              agents={activeAgents}
+              onStopAll={() => {
+                setStopConfirmation(null);
+                if (!isConfirmedTurnCurrent()) return;
+                agentStop.mutate({
+                  epicId: props.epicId,
+                  agentId: props.chatId,
+                  cascade: true,
+                });
+              }}
+              onStopOnlyThis={() => {
+                setStopConfirmation(null);
+                if (!isConfirmedTurnCurrent()) return;
+                turnOnStopTurn();
+              }}
+            />
+            <ConfirmDestructiveDialog
+              open={stopConfirmation?.kind === "turn"}
+              onOpenChange={(open) => {
+                if (!open) setStopConfirmation(null);
+              }}
+              title="Stop this turn?"
+              description="The agent will stop working on its current response."
+              cascadeSummary={null}
+              actionLabel="Stop"
+              blockedReason={null}
+              isPending={false}
+              onConfirm={() => {
+                setStopConfirmation(null);
+                if (stopConfirmation === null || !isConfirmedTurnCurrent())
+                  return;
+                // A sub-agent can start while this dialog is open. Go back through
+                // the same gate, retaining the turn this confirmation belongs to.
+                if (activeAgents.length > 0) {
+                  setStopConfirmation({
+                    ...stopConfirmation,
+                    kind: "children",
                   });
-                }}
-                onStopOnlyThis={() => {
-                  setStopConfirmation(null);
-                  if (!isConfirmedTurnCurrent()) return;
-                  turnOnStopTurn();
-                }}
-              />
-              <ConfirmDestructiveDialog
-                open={stopConfirmation?.kind === "turn"}
-                onOpenChange={(open) => {
-                  if (!open) setStopConfirmation(null);
-                }}
-                title="Stop this turn?"
-                description="The agent will stop working on its current response."
-                cascadeSummary={null}
-                actionLabel="Stop"
-                blockedReason={null}
-                isPending={false}
-                onConfirm={() => {
-                  setStopConfirmation(null);
-                  if (stopConfirmation === null || !isConfirmedTurnCurrent())
-                    return;
-                  // A sub-agent can start while this dialog is open. Go back through
-                  // the same gate, retaining the turn this confirmation belongs to.
-                  if (activeAgents.length > 0) {
-                    setStopConfirmation({
-                      ...stopConfirmation,
-                      kind: "children",
-                    });
-                    return;
-                  }
-                  turnOnStopTurn();
-                }}
-              />
-            </ChatDockCompactStripProvider>
-          </div>
-        </CourierViewEyeSuppressed>
+                  return;
+                }
+                turnOnStopTurn();
+              }}
+            />
+          </ChatDockCompactStripProvider>
+        </div>
       </ChatComposerBannerPortalProvider>
     );
   },
@@ -2278,15 +2255,6 @@ const SLOT_TOP_PADDING: Readonly<Record<ChatLowerSurfaceTopSpacing, string>> = {
   close: "pt-2",
   connected: "pt-0",
 };
-
-/** The eye's own row where no composer footer row holds it. */
-function bareEyeRowFrame(row: ReactNode): ReactNode {
-  return (
-    <ComposerSlotShell topSpacing="connected" bottomSpacing="normal">
-      {row}
-    </ComposerSlotShell>
-  );
-}
 
 export function ComposerSlotShell(props: {
   readonly children: ReactNode;

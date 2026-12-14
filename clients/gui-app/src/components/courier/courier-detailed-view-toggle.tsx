@@ -1,20 +1,17 @@
 import {
   use,
+  useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type ReactNode,
-  type RefObject,
 } from "react";
 import { Eye } from "lucide-react";
-import {
-  CourierViewEyeScopeContext,
-  type ViewEyePress,
-  type ViewEyeScope,
-} from "@/components/courier/courier-view-eye-scope";
+import { CourierViewEyeScopeContext } from "@/components/courier/courier-view-eye-scope";
 import { ViewEyeRoomContext } from "@/components/courier/view-eye-room";
-import { ViewEyeSlot } from "@/components/courier/view-eye-slot";
+import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { usePaneActivationFocusIntent } from "@/components/epic-canvas/pane-activation";
@@ -22,6 +19,7 @@ import {
   useCourierViewEyeShown,
   useIsUnwrittenBot,
 } from "@/components/courier/use-courier-chat";
+import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
 import { cn } from "@/lib/utils";
 import {
@@ -31,20 +29,21 @@ import {
   useCourierDetailedView,
   useNewBotsDetailedView,
 } from "@/stores/courier/courier-detailed-view-store";
+import { useTileFindStore } from "@/stores/tile-find";
 
 /**
- * How long after a press an eye drawn in the pressed one's place still takes
- * its focus: a switch that left no eye hands nothing on to one drawn later.
+ * How long after a press the eye keeps the focus it had: the card that takes
+ * the composer's place in Detailed view would take it on its next frame.
  */
-const VIEW_EYE_FOCUS_HANDOFF_MS = 2000;
+const VIEW_EYE_FOCUS_HOLD_MS = 2000;
 
-/**
- * The chat whose view the eye under its composer switches. The eye sits at
- * the right end of the composer's footer row (`CourierRowEye`); where nothing
- * draws that row, the composer being replaced by a notice or a card, the
- * dock draws a row of its own holding only the eye (`CourierBareEyeRow`), so
- * no one is left in Detailed view with no way out.
- */
+/** How long a tap on a touch screen shows the words of the view it opened. */
+const VIEW_EYE_TAP_WORDS_MS = 2000;
+
+/** The eye's gap from the top of the conversation, or from the find bar. */
+const FLOATING_EYE_GAP_PX = 6;
+
+/** The chat whose view the eye floating over its conversation switches. */
 export function CourierViewEyeScope(props: {
   readonly chatId: string;
   readonly loaded: boolean;
@@ -52,11 +51,9 @@ export function CourierViewEyeScope(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const { chatId, loaded, hasMessages } = props;
-  const [rowEyes, setRowEyes] = useState(0);
-  const press = useRef<ViewEyePress>({ focusUntil: 0 });
   const scope = useMemo(
-    () => ({ chatId, loaded, hasMessages, rowEyes, setRowEyes, press }),
-    [chatId, loaded, hasMessages, rowEyes],
+    () => ({ chatId, loaded, hasMessages }),
+    [chatId, loaded, hasMessages],
   );
   return (
     <CourierViewEyeScopeContext value={scope}>
@@ -66,88 +63,104 @@ export function CourierViewEyeScope(props: {
 }
 
 /**
- * No eye anywhere under it, in the footer row or its own: a subagent's
- * conversation is open in the chat's place, and it is not a chat of its own.
+ * The eye floating at the top right of the chat's conversation, where the
+ * chat offers the switch (`useCourierViewEyeShown`): it takes no row and no
+ * column, and stays the same button across a switch. It sits in the pane the
+ * conversation fills, below anything drawn in flow above the conversation and
+ * below the tile's find bar while that is open; the minimap's rail is centred
+ * on the same edge. `hidden` while a subagent's conversation is open in the
+ * chat's place: it is not a chat of its own. In a bot nothing has been
+ * written in, the pick is also the view the bots made after it start in.
  */
-export function CourierViewEyeSuppressed(props: {
-  readonly when: boolean;
-  readonly children: ReactNode;
-}): ReactNode {
-  // Always the provider, so opening the conversation remounts nothing under it.
-  const scope = use(CourierViewEyeScopeContext);
-  return (
-    <CourierViewEyeScopeContext value={props.when ? null : scope}>
-      {props.children}
-    </CourierViewEyeScopeContext>
-  );
-}
-
-/**
- * The eye in the composer's footer row, beside the context ring, where the
- * chat offers the switch (`useCourierViewEyeShown`). In a bot nothing has
- * been written in, the pick is also the view the bots made after it start in.
- */
-export function CourierRowEye(): ReactNode {
-  const scope = use(CourierViewEyeScopeContext);
-  if (scope === null) return null;
-  return <ChatViewEye scope={scope} inRow />;
-}
-
-/**
- * A row of its own holding only the eye, at the same right end, where the
- * chat offers the switch and no composer footer row draws one. `hidden` where
- * the footer row would be hidden too: a phone's one-row keyboard layout.
- */
-export function CourierBareEyeRow(props: {
+export function CourierFloatingEye(props: {
   readonly hidden: boolean;
-  /** The frame the dock gives the row, the composer's own width and gutters. */
-  readonly frame: (row: ReactNode) => ReactNode;
 }): ReactNode {
   const scope = use(CourierViewEyeScopeContext);
-  const shown = useCourierViewEyeShown(
-    scope?.chatId ?? "",
-    scope?.loaded ?? false,
-    scope?.hasMessages ?? false,
-  );
-  if (scope === null || props.hidden || scope.rowEyes > 0 || !shown) {
-    return null;
-  }
-  return props.frame(
-    <div data-testid="courier-bare-eye-row" className="flex">
-      <ViewEyeSlot>
-        <ChatViewEye scope={scope} inRow={false} />
-      </ViewEyeSlot>
-    </div>,
-  );
-}
-
-function ChatViewEye(props: {
-  readonly scope: ViewEyeScope;
-  readonly inRow: boolean;
-}): ReactNode {
-  const { chatId, loaded, hasMessages, setRowEyes, press } = props.scope;
+  const chatId = scope?.chatId ?? "";
+  const loaded = scope?.loaded ?? false;
+  const hasMessages = scope?.hasMessages ?? false;
   const shown = useCourierViewEyeShown(chatId, loaded, hasMessages);
   const detailed = useCourierDetailedView(chatId);
   const unwrittenBot = useIsUnwrittenBot(chatId, loaded, hasMessages);
-  const counted = shown && props.inRow;
-  useLayoutEffect(() => {
-    if (!counted) return;
-    setRowEyes((n) => n + 1);
-    return () => {
-      setRowEyes((n) => n - 1);
-    };
-  }, [counted, setRowEyes]);
-  if (!shown) return null;
-  return (
-    <ViewEye
-      detailed={detailed}
-      pressRef={press}
-      onSwitch={(next) => {
-        if (unwrittenBot) setUnwrittenBotDetailedView(chatId, next);
-        else setCourierDetailedView(chatId, next);
-      }}
-    />
+  const findOpen = useTileFindBarOpen();
+  const [top, setTop] = useState(FLOATING_EYE_GAP_PX);
+  const place = useCallback(
+    (holder: HTMLDivElement | null) => {
+      if (holder === null) return;
+      const pane = holder.parentElement;
+      if (pane === null) return;
+      const reposition = (): void => {
+        setTop(floatingEyeTop(pane));
+      };
+      reposition();
+      const observer = new ResizeObserver(reposition);
+      observer.observe(pane);
+      const transcript = pane.querySelector("[data-chat-transcript]");
+      if (transcript !== null) observer.observe(transcript);
+      // The find bar is a new element each time it opens: observe that one.
+      const bar = findOpen ? findBarOf(pane) : null;
+      if (bar !== null) observer.observe(bar);
+      return () => {
+        observer.disconnect();
+      };
+    },
+    [findOpen],
   );
+  if (scope === null || props.hidden || !shown) return null;
+  return (
+    <div
+      ref={place}
+      data-testid="courier-floating-eye"
+      // An opaque plate under the outline's see-through fill: text scrolling
+      // under the eye does not show through it.
+      className="pointer-events-auto absolute right-1 z-30 flex rounded-full bg-canvas text-ui-sm shadow-sm"
+      style={{ top }}
+    >
+      <ViewEye
+        detailed={detailed}
+        onSwitch={(next) => {
+          if (unwrittenBot) setUnwrittenBotDetailedView(chatId, next);
+          else setCourierDetailedView(chatId, next);
+        }}
+      />
+    </div>
+  );
+}
+
+/** Whether the find bar of the tile around this place is open. */
+function useTileFindBarOpen(): boolean {
+  const tileFind = use(TileFindContext);
+  const tileInstanceId = tileFind?.tileInstanceId ?? null;
+  return useTileFindStore((state) =>
+    tileInstanceId === null
+      ? false
+      : state.uiByTileInstanceId[tileInstanceId]?.isOpen === true,
+  );
+}
+
+/** The open find bar of the tile holding `pane`, if any. */
+function findBarOf(pane: HTMLElement): Element | null {
+  return (
+    pane
+      .closest("[data-tile-find-scope]")
+      ?.querySelector(':scope > [data-testid="tile-find-bar"]') ?? null
+  );
+}
+
+/**
+ * The eye's top in `pane`: a gap below the top of the conversation (a line
+ * drawn in flow above it, a destroyed sandbox's, pushes it down) and below the
+ * tile's open find bar, which floats over the same corner.
+ */
+function floatingEyeTop(pane: HTMLElement): number {
+  const paneTop = pane.getBoundingClientRect().top;
+  const transcript = pane.querySelector("[data-chat-transcript]");
+  const conversationTop =
+    transcript === null ? 0 : transcript.getBoundingClientRect().top - paneTop;
+  const bar = findBarOf(pane);
+  const barBottom =
+    bar === null ? 0 : bar.getBoundingClientRect().bottom - paneTop;
+  return Math.max(conversationTop, barBottom, 0) + FLOATING_EYE_GAP_PX;
 }
 
 /**
@@ -157,58 +170,63 @@ function ChatViewEye(props: {
  */
 export function NewBotsDetailedViewToggle(): ReactNode {
   const detailed = useNewBotsDetailedView();
-  const press = useRef<ViewEyePress>({ focusUntil: 0 });
-  return (
-    <ViewEye
-      detailed={detailed}
-      pressRef={press}
-      onSwitch={setNewBotsDetailedView}
-    />
-  );
+  return <ViewEye detailed={detailed} onSwitch={setNewBotsDetailedView} />;
 }
 
 /**
  * The switch between a chat's conversation (the focused view) and Detailed
  * view. At rest an eye only: plain in the focused view, pressed in Detailed
- * view. Where its slot has room (`ViewEyeSlot`) it opens to the left to the
- * words naming the view the person is in while the pointer is over it or it
- * has keyboard focus; where it has not, the same words are its tooltip. Its
- * name says what a press does. It is one button in both views, so the focus
- * stays on it across a switch.
+ * view. Where it has room (outside a `ViewEyeSlot`, or in one wide enough) it
+ * opens to the left to the words naming the view the person is in while the
+ * pointer is over it or it has keyboard focus, and for two seconds after a
+ * tap on a touch screen, which has neither; where it has not, the same words
+ * are its tooltip. Its name says what a press does. It is one button in both
+ * views, so the focus stays on it across a switch.
  */
 function ViewEye(props: {
   readonly detailed: boolean;
-  readonly pressRef: RefObject<ViewEyePress>;
   readonly onSwitch: (detailed: boolean) => void;
 }): ReactNode {
-  const { detailed, pressRef, onSwitch } = props;
+  const { detailed, onSwitch } = props;
   const motion = useMotionEnabled();
   const focusIntent = usePaneActivationFocusIntent();
   const roomy = use(ViewEyeRoomContext);
   // The tooltip's own open and close, held shut while the words have room.
   const [tooltipOpen, setTooltipOpen] = useState(false);
+  // Counts taps on a touch screen; each one restarts the words' two seconds.
+  const [taps, setTaps] = useState(0);
+  const tapWords = taps > 0;
+  useEffect(() => {
+    if (taps === 0) return;
+    const timer = window.setTimeout(() => {
+      setTaps(0);
+    }, VIEW_EYE_TAP_WORDS_MS);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [taps]);
   const wordsText = detailed ? "Detailed view" : "Focused view";
-  // The focus stays on the eye across a switch, whether it is this button or
-  // one drawn in its place, and the card that takes the composer's place does
-  // not take it on its next frame: the pane is told the person's focus is on
-  // a control.
+  // The focus stays on the eye across a switch, and the card that takes the
+  // composer's place does not take it on its next frame: the pane is told
+  // the person's focus is on a control.
   const button = useRef<HTMLButtonElement>(null);
+  const focusUntil = useRef(0);
   useLayoutEffect(() => {
-    const until = pressRef.current.focusUntil;
+    const until = focusUntil.current;
     if (until === 0) return;
-    pressRef.current.focusUntil = 0;
+    focusUntil.current = 0;
     if (until <= Date.now()) return;
     const node = button.current;
     if (node === null) return;
     node.focus({ preventScroll: true });
     focusIntent.mark(node, node.closest('[data-testid="chat-tile"]') ?? node);
-  }, [detailed, focusIntent, pressRef]);
+  }, [detailed, focusIntent]);
   return (
-    // Finger-sized on touch: the row gives a 24px button no slop of its own.
+    // Finger-sized on touch: a 24px button has no slop of its own.
     <span data-mobile-shell-touch-scope="" className="contents">
       <TooltipWrapper
         label={wordsText}
-        open={!roomy && tooltipOpen}
+        open={!roomy && (tooltipOpen || tapWords)}
         onOpenChange={setTooltipOpen}
         side="top"
         sideOffset={undefined}
@@ -224,22 +242,22 @@ function ViewEye(props: {
           data-testid="courier-detailed-view-toggle"
           onClick={(event) => {
             const from = event.currentTarget;
-            pressRef.current.focusUntil =
+            focusUntil.current =
               from.ownerDocument.activeElement === from
-                ? Date.now() + VIEW_EYE_FOCUS_HANDOFF_MS
+                ? Date.now() + VIEW_EYE_FOCUS_HOLD_MS
                 : 0;
+            if (isCoarsePointer()) setTaps((n) => n + 1);
             onSwitch(!detailed);
           }}
         >
           <Eye className="size-3.5" aria-hidden />
-          {/* A touch screen has no hover, and a tap's focus does not show:
-              there the eye stays an eye. */}
           {roomy ? (
             <span
               aria-hidden
               data-testid="courier-detailed-view-words"
               className={cn(
                 "grid grid-cols-[0fr] overflow-hidden whitespace-nowrap group-hover/button:grid-cols-[1fr] group-focus-visible/button:grid-cols-[1fr]",
+                tapWords && "grid-cols-[1fr]",
                 motion &&
                   "transition-[grid-template-columns] duration-150 ease-out",
               )}
