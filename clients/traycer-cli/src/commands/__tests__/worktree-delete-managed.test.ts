@@ -41,6 +41,7 @@ type CapturedStreamOptions = {
 
 const hoisted = vi.hoisted(() => ({
   sessions: [] as FakeSession[],
+  subscribed: Promise.withResolvers<FakeSession>(),
   options: null as CapturedStreamOptions | null,
 }));
 
@@ -78,6 +79,7 @@ vi.mock("../../../../shared/host-transport/ws-stream-client", async () => {
             frameHandler: null,
           };
           hoisted.sessions.push(session);
+          hoisted.subscribed.resolve(session);
           return {
             onServerFrame: (handler: (envelope: unknown) => void) => {
               session.frameHandler = handler;
@@ -190,17 +192,15 @@ async function startDelete(): Promise<{
   readonly session: FakeSession;
 }> {
   const pending = buildWorktreeDeleteCommand({ worktreePath: "/wt/x" })(ctx);
-  // Observed so a rejection before the test awaits it is not unhandled.
-  pending.catch(() => undefined);
-  await vi.waitFor(() => expect(hoisted.sessions).toHaveLength(1));
-  const session = hoisted.sessions[0];
-  if (session === undefined) throw new Error("no command session opened");
+  pending.catch(hoisted.subscribed.reject);
+  const session = await hoisted.subscribed.promise;
   return { pending, session };
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
   hoisted.sessions = [];
+  hoisted.subscribed = Promise.withResolvers<FakeSession>();
   hoisted.options = null;
   vi.mocked(resolveEndpoint).mockResolvedValue({
     hostId: "host-1",
@@ -210,6 +210,7 @@ beforeEach(() => {
     token: HOST_TOKEN,
     expiresAtMs: Date.now() + 60_000,
     identity: { kind: "user", id: "machine-user", label: "Machine" },
+    actorId: "machine-user",
   });
   readAgentMock.mockReturnValue({ kind: "outside-agent-session" });
 });
@@ -257,6 +258,7 @@ describe("worktree delete on a machine with managed sign-in", () => {
       token: HOST_TOKEN,
       expiresAtMs: Date.now() + 60_000,
       identity: { kind: "team", id: "team-1", label: "Team" },
+      actorId: "environment-1",
     });
     readAgentMock.mockReturnValue({
       kind: "capability",

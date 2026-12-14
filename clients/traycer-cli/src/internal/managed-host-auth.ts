@@ -191,7 +191,7 @@ export async function readManagedHostCredential(
 }
 
 /** Whom this machine's host acts for on its managed command line. */
-export interface ManagedActor {
+interface ManagedActor {
   readonly kind: ManagedCliIdentity["kind"];
   /** The owner's user id on a person's machine, the environment's on a team's. */
   readonly userId: string;

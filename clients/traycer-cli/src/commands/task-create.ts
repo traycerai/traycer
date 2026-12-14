@@ -13,8 +13,10 @@ import { CURRENT_EPIC_VERSION } from "@traycer-clients/shared/epic/epic-version"
 import { plainTextPromptContent } from "@traycer-clients/shared/epic/plain-text-content";
 import { defaultProfileForSignedOutTerminal } from "../../../shared/providers/provider-ambient-auth";
 import { providerIdFromHarnessOrProviderName } from "../../../shared/providers/provider-harness-ids";
+import { isAdmittingAnswer } from "../../../shared/host-transport/host-door-state";
 import {
   HostMethodVersionUnsatisfiedError,
+  HostRpcError,
   HostTransportFailureError,
   mayHaveReachedHost,
   type RequestOfMethod,
@@ -211,13 +213,7 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
           opts.profile !== null,
           target,
         );
-        const outcome = await sendCreate(
-          input,
-          settings,
-          ids,
-          caller.userId,
-          target,
-        );
+        const outcome = await sendCreate(input, settings, ids, caller, target);
         if (outcome.kind !== "created") throw failureFor(outcome, ids, "");
         return created(
           ids,
@@ -484,7 +480,7 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
             input,
             settings,
             ids,
-            caller.userId,
+            caller,
             target,
           );
           if (outcome.kind === "not-created") {
@@ -567,6 +563,7 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
  */
 interface TaskCaller {
   readonly userId: string;
+  readonly managedTeam: boolean;
   readonly auth: HostAuth | null;
   readonly local: TaskPlacement | null;
 }
@@ -579,6 +576,7 @@ async function resolveTaskCaller(localTask: boolean): Promise<TaskCaller> {
     const actor = await readManagedActor(endpoint, null);
     return {
       userId: actor.userId,
+      managedTeam: actor.kind === "team",
       auth: null,
       local: managedLocalTaskPlacement(endpoint, actor.userId),
     };
@@ -594,6 +592,7 @@ async function resolveTaskCaller(localTask: boolean): Promise<TaskCaller> {
   }
   return {
     userId: auth.userId,
+    managedTeam: false,
     auth,
     local: localTask
       ? localTaskPlacement(await resolveEndpoint(), auth, null, auth.userId)
@@ -805,7 +804,7 @@ async function sendCreate(
   input: TaskCreateInput,
   settings: RequestSettings,
   ids: TaskIds,
-  senderUserId: string,
+  caller: TaskCaller,
   target: TaskPlacement,
 ): Promise<CreateOutcome> {
   const now = Date.now();
@@ -838,7 +837,7 @@ async function sendCreate(
         messageId: randomUUID(),
         clientActionId: randomUUID(),
         content: plainTextPromptContent(input.message),
-        sender: { type: "user", userId: senderUserId },
+        sender: { type: "user", userId: caller.userId },
         settings,
         accountContext:
           target.teamId === null
@@ -876,7 +875,7 @@ async function sendCreate(
   try {
     response = await target.request("epic.create", request, dispatch);
   } catch (error) {
-    return requestFrameNeverWritten(error)
+    return creationRuledOut(error, caller.managedTeam)
       ? { kind: "not-created", error: hostRpcToCliError(error) }
       : { kind: "unknown", error: hostRpcToCliError(error) };
   }
@@ -906,18 +905,24 @@ async function sendCreate(
 }
 
 /**
- * True only for a failure that proves the request frame was never written,
- * read off the transport's own statements. A host error response, a lost
- * answer, or a retry episode whose earlier attempt went out are not on this
- * list: the host commits a create before it answers, and can still fail
- * after that (a response that fails validation, a downgrade), so each of
- * those may have made the Task.
+ * A create can commit before its response fails. Only a failure before
+ * dispatch or a refusal known to precede creation can release the key.
  */
-function requestFrameNeverWritten(error: unknown): boolean {
+function creationRuledOut(error: unknown, managedTeam: boolean): boolean {
+  if (error instanceof RetryEpisodeOutcomeUnknownError) return false;
   if (hostRpcWroteNoRequest(error)) return true;
   // Refused at a managed door's method gate, before any handler ran.
   if (isManagedDoorRefusal(error)) return true;
-  if (error instanceof RetryEpisodeOutcomeUnknownError) return false;
+  // For a managed team, epic.create checks the write seat before entering
+  // the create core. Only the direct answer to this send proves that denial.
+  if (
+    managedTeam &&
+    error instanceof HostRpcError &&
+    error.method === "epic.create" &&
+    error.code === "E_ROLE_FORBIDDEN"
+  ) {
+    return isAdmittingAnswer(error) && !mayHaveReachedHost(error);
+  }
   // Refused against this connection's manifest, before the request frame.
   if (error instanceof HostMethodVersionUnsatisfiedError) return true;
   if (error instanceof HostTransportFailureError) {

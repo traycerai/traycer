@@ -15,11 +15,17 @@ import {
   encodeManagedCliOpen,
 } from "@traycer/protocol/host/managed-cli-auth";
 import { LocalGrantRpcSocket } from "../../../../shared/host-transport/__tests__/local-team-grant-test-support";
+import { asHostAnswer } from "../../../../shared/host-transport/host-door-state";
+import { HostRpcError } from "../../../../shared/host-transport/host-messenger";
+import { RetryEpisodeOutcomeUnknownError } from "../../../../shared/host-transport/retrying-messenger";
 import type { IWebSocketFactory } from "../../../../shared/host-transport/ws-factory";
 import { buildTaskCreateCommand, type TaskCreateOptions } from "../task-create";
 import { createCliWebSocketFactory } from "../../internal/cli-websocket";
 import { resolveHostAuth } from "../../internal/host-auth";
-import { resolveManagedEndpoint } from "../../internal/host-rpc";
+import {
+  callManagedHostRpcAsActor,
+  resolveManagedEndpoint,
+} from "../../internal/host-rpc";
 import {
   managedUnavailable,
   readManagedActor,
@@ -67,10 +73,15 @@ vi.mock("../../internal/host-auth", async (importOriginal) => {
   return { ...actual, resolveHostAuth: vi.fn(actual.resolveHostAuth) };
 });
 
-vi.mock("../../internal/host-rpc", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../internal/host-rpc")>()),
-  resolveManagedEndpoint: vi.fn(),
-}));
+vi.mock("../../internal/host-rpc", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../internal/host-rpc")>();
+  return {
+    ...actual,
+    callManagedHostRpcAsActor: vi.fn(actual.callManagedHostRpcAsActor),
+    resolveManagedEndpoint: vi.fn(),
+  };
+});
 
 vi.mock("../../store/credentials-store", async (importOriginal) => {
   const actual =
@@ -95,6 +106,10 @@ const OWNER = "user-owner-1";
 const ENVIRONMENT = "env-team-1";
 const TEAM = "team-1";
 const CREATED = { roomInfo: null, task: null, initialTurnStarted: false };
+const ROLE_DENIAL = {
+  code: "E_ROLE_FORBIDDEN",
+  message: "E_ROLE_FORBIDDEN",
+} as const;
 
 const sentCreate = z.object({
   epic: z.object({ id: z.string(), createdBy: z.string() }),
@@ -111,6 +126,8 @@ const sentCreate = z.object({
 
 type DoorAnswer =
   | { readonly result: unknown }
+  | { readonly lostReply: true }
+  | { readonly fatalError: string }
   | { readonly code: string; readonly message: string };
 
 /** A managed door that serves every open and answers each request through `answer`. */
@@ -137,6 +154,30 @@ class DoorSocket extends LocalGrantRpcSocket {
     } else if (frame.kind === "request") {
       const { requestId, method, schemaVersion } = frame;
       const given = this.answer(method);
+      if ("lostReply" in given) {
+        queueMicrotask(() =>
+          this.onclose?.({
+            code: 1006,
+            reason: "connection lost",
+            wasClean: false,
+          }),
+        );
+        return;
+      }
+      if ("fatalError" in given) {
+        queueMicrotask(() =>
+          this.fireMessage({
+            kind: "fatalError",
+            details: {
+              code: given.fatalError,
+              reason: "host refused after the request",
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+            },
+          }),
+        );
+        return;
+      }
       queueMicrotask(() =>
         this.fireMessage({
           kind: "response",
@@ -210,6 +251,14 @@ function holdCredential(
     identity: { ...identity, label: identity.id },
     actorId,
   });
+}
+
+function holdTeamActor(): void {
+  vi.mocked(readManagedActor).mockResolvedValue({
+    kind: "team",
+    userId: ENVIRONMENT,
+  });
+  holdCredential({ kind: "team", id: TEAM }, ENVIRONMENT);
 }
 
 function ctx(): CommandContext {
@@ -330,11 +379,7 @@ describe("traycer task create from a managed sandbox", () => {
   });
 
   it("starts a team sandbox's Task as its environment", async () => {
-    vi.mocked(readManagedActor).mockResolvedValue({
-      kind: "team",
-      userId: ENVIRONMENT,
-    });
-    holdCredential({ kind: "team", id: TEAM }, ENVIRONMENT);
+    holdTeamActor();
 
     const result = await run({});
 
@@ -434,6 +479,89 @@ describe("traycer task create from a managed sandbox", () => {
       expect(await recordFiles()).toEqual([]);
     },
   );
+
+  it("lets a team viewer reuse the key once granted a write seat", async () => {
+    holdTeamActor();
+    const opts = { idempotencyKey: "team-role-1", profile: "ambient" };
+    const granted = door.answer;
+    door.answer = () => ROLE_DENIAL;
+
+    const refusal = await rejection(run(opts));
+
+    expect(refusal.code).toBe(CLI_ERROR_CODES.ROLE_FORBIDDEN);
+    expect(refusal.message).not.toContain("may have been created");
+    expect(createRequests()).toHaveLength(1);
+    expect(await recordFiles()).toEqual([]);
+
+    door.answer = granted;
+    const created = await run(opts);
+    const replay = await run(opts);
+
+    expect(created.data).toMatchObject({ alreadyCreated: false });
+    expect(createRequests()).toHaveLength(2);
+    expect(replay.data).toMatchObject({
+      alreadyCreated: true,
+      taskId: createRequests()[1]?.epic.id,
+    });
+  });
+
+  it.each([
+    ["a personal role refusal", ROLE_DENIAL, "user"],
+    [
+      "a different refusal",
+      { code: "FORBIDDEN", message: "not allowed" },
+      "team",
+    ],
+    ["a lost reply", { lostReply: true }, "team"],
+    [
+      "a fatal frame carrying the role code",
+      { fatalError: ROLE_DENIAL.code },
+      "team",
+    ],
+  ] as const)(
+    "keeps the replay intent and blocks another send after %s",
+    async (_label, answer, actor) => {
+      if (actor === "team") holdTeamActor();
+      door.answer = () => answer;
+      const opts = { idempotencyKey: "uncertain-1", profile: "ambient" };
+
+      const failure = await rejection(run(opts));
+
+      expect(failure.message).toContain("may have been created");
+      expect(createRequests()).toHaveLength(1);
+      expect(await recordFiles()).toHaveLength(1);
+      const sentFrames = allRequestFrames();
+
+      const blocked = await rejection(run(opts));
+      expect(blocked.code).toBe(CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN);
+      expect(allRequestFrames()).toBe(sentFrames);
+    },
+  );
+
+  it("keeps the intent if only a later attempt got the role refusal", async () => {
+    holdTeamActor();
+    const refusal = asHostAnswer(
+      new HostRpcError({
+        ...ROLE_DENIAL,
+        requestId: "request-1",
+        method: "epic.create",
+        fatalDetails: null,
+      }),
+      ROLE_DENIAL.code,
+    );
+    const request = vi.mocked(callManagedHostRpcAsActor);
+    request.mockRejectedValueOnce(new RetryEpisodeOutcomeUnknownError(refusal));
+    const opts = { idempotencyKey: "team-retry-1", profile: "ambient" };
+
+    const failure = await rejection(run(opts));
+
+    expect(failure.message).toContain("may have been created");
+    expect(request.mock.calls[0]?.[0]).toBe("epic.create");
+    expect(await recordFiles()).toHaveLength(1);
+    const blocked = await rejection(run(opts));
+    expect(blocked.code).toBe(CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN);
+    expect(request).toHaveBeenCalledTimes(1);
+  });
 
   it("refuses inside an agent session before reading any sign-in or the door", async () => {
     vi.stubEnv("TRAYCER_AGENT_ID", "agent-1");
