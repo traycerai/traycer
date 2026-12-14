@@ -16,6 +16,8 @@ import {
 import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
 import { OfficeScene } from "@/lib/comm-graph/office/office-scene";
 import {
+  OFFICE_CHARACTER_HEIGHT,
+  OFFICE_CHARACTER_WIDTH,
   type OfficeAgentInput,
   type OfficeAgentStatus,
   type OfficeAppearance,
@@ -615,7 +617,9 @@ describe("OfficeScene bot mascot integration", () => {
   ): OfficeHitRegion {
     const found = regions.find(
       (region) =>
-        region.agentId === agentId && region.sprite?.name === "character",
+        region.agentId === agentId &&
+        region.rect.width === OFFICE_CHARACTER_WIDTH &&
+        region.rect.height === OFFICE_CHARACTER_HEIGHT,
     );
     if (found === undefined) {
       throw new Error(`expected character hit region for ${agentId}`);
@@ -727,11 +731,10 @@ describe("OfficeScene bot mascot integration", () => {
     );
     const frame = scene.frame(2, WHOLE_WORLD);
     const character = requireCharacterRegion(frame.hitRegions, "bot-1");
-    if (character.sprite === undefined) {
-      throw new Error("expected character sprite on hit region");
-    }
 
-    expect(officeSpriteOpaqueAt(character.sprite, 0, 0)).toBe(false);
+    expect(officeSpriteOpaqueAt(characterDrawable(scene).sprite, 0, 0)).toBe(
+      false,
+    );
     const corner: OfficePoint = {
       x: character.rect.x + 0.5,
       y: character.rect.y + 0.5,
@@ -740,7 +743,7 @@ describe("OfficeScene bot mascot integration", () => {
     expect(hitRegionFor(frame.hitRegions, corner)?.agentId).toBe("bot-1");
 
     const desk = frame.hitRegions.find(
-      (region) => region.agentId === "bot-1" && region.sprite === undefined,
+      (region) => region.agentId === "bot-1" && region !== character,
     );
     if (desk === undefined) {
       throw new Error("expected desk hit region for bot-1");
