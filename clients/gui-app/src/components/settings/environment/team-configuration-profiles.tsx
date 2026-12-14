@@ -90,20 +90,25 @@ export function ConfigurationProfiles(props: {
   const [editOpen, setEditOpen] = useState(false);
   const [editSession, setEditSession] = useState(0);
   const selected = useShownConfigurationProfile(props.profiles, pickedKey);
+  const startProfileSignIn = props.onProfileSignIn;
+  const addProfile =
+    startProfileSignIn === undefined ? null : () => startProfileSignIn(null);
+  const addProfileButton =
+    addProfile === null ? null : (
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        className="self-start"
+        onClick={addProfile}
+      >
+        Add a profile
+      </Button>
+    );
   if (selected === null)
     return (
       <>
-        {props.onProfileSignIn === undefined ? null : (
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            className="self-start"
-            onClick={() => props.onProfileSignIn?.(null)}
-          >
-            Add a profile
-          </Button>
-        )}
+        {addProfileButton}
         {props.accounts.standaloneLocalSignIns}
       </>
     );
@@ -150,18 +155,17 @@ export function ConfigurationProfiles(props: {
   };
   return (
     <section className="flex min-w-0 flex-col gap-2">
-      <h2 className="text-ui-sm font-medium">Profiles</h2>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-ui-sm font-medium">Profiles</h2>
+        {addProfileButton}
+      </div>
       <ProfileDropdown
         unresolvedTriggerProfile={null}
         providerLabel={props.providerLabel}
         profiles={profiles}
         pin={resolveProfilePin(profiles, NO_REMOVED_PROFILES, selected.key)}
         onSelectProfile={setPickedKey}
-        onCreateProfile={
-          props.onProfileSignIn === undefined
-            ? null
-            : () => props.onProfileSignIn?.(null)
-        }
+        onCreateProfile={addProfile}
         createProfileDisabled={false}
         createProfileDisabledReason={undefined}
         shortcutHintForIndex={() => null}
