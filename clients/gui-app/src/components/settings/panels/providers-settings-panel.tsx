@@ -7,11 +7,13 @@ import {
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
-import type { UseQueryResult } from "@tanstack/react-query";
+import { useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import {
   PROVIDER_DISPLAY_NAMES,
   stripAntigravityNativeCapabilitiesForPreV1016,
@@ -22,6 +24,7 @@ import {
   ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
 } from "@traycer/protocol/host";
 import { negotiatedVersionMeetsRequirement } from "@traycer/protocol/host-transport/remote/rpc-types";
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { RetryableTransportError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type {
   HostRpcError,
@@ -134,12 +137,14 @@ import { providerPackPreparingForProvider } from "@/components/providers/provide
 import { providerCanStartProfileOauth } from "@/components/providers/provider-signin-availability";
 import { EnvironmentLocalSignIns } from "@/components/settings/environment/environment-local-sign-ins";
 import {
+  readLocalProviderSignInMode,
   useLocalProviderSignInMode,
   type LocalProviderSignInMode,
 } from "./use-local-provider-sign-in-mode";
 import { isProviderAmbientSignedOut } from "@/lib/providers/provider-ambient-auth";
 import { usePersonalHostName } from "@/components/settings/personal/personal-page-context";
 import { computerNameFromLabel } from "@/lib/host/host-name";
+import { providersListQueryKey } from "@/lib/query-keys/providers-query-keys";
 import { LocalProviderSignInDialog } from "./local-provider-sign-in-dialog";
 import { ProviderApiKeySection } from "./provider-api-key-section";
 import { ProviderRailControls } from "./provider-rail-controls";
@@ -1543,22 +1548,36 @@ interface ScopedLocalSignInInput {
   readonly onInitialSignInOpened: () => void;
 }
 
-function opensScopedLocalSignInFromFocus(
+interface ScopedLocalSignInAttempt {
+  readonly mode: LocalProviderSignInMode;
+}
+
+function scopedLocalSignInFocusMode(
   input: ScopedLocalSignInInput,
   mode: LocalProviderSignInMode | null,
-): boolean {
+): LocalProviderSignInMode | null {
   const { state, initialProfileId, initialSignIn } = input;
   if (
     !initialSignIn ||
     initialProfileId !== AMBIENT_PROFILE_ID_SENTINEL ||
     mode === null
   )
-    return false;
-  if (state.localSignIn !== undefined) return state.localSignIn.needsSignIn;
+    return null;
+  if (state.localSignIn !== undefined)
+    return scopedLocalSignInNeeded(state) ? mode : null;
   const legacyProfileReauth =
     mode === "browser" &&
     state.profiles.some((profile) => profile.kind === "ambient");
-  return !legacyProfileReauth && isProviderAmbientSignedOut(state);
+  return !legacyProfileReauth && isProviderAmbientSignedOut(state)
+    ? mode
+    : null;
+}
+
+function scopedLocalSignInNeeded(state: ProviderListState): boolean {
+  const local = state.localSignIn;
+  return local === undefined
+    ? isProviderAmbientSignedOut(state)
+    : local.status === "signed-out" && local.needsSignIn;
 }
 
 function useScopedLocalSignIn(input: ScopedLocalSignInInput): {
@@ -1575,11 +1594,17 @@ function useScopedLocalSignIn(input: ScopedLocalSignInInput): {
     hostId,
     isSelectedHostLocal,
   );
-  const focusMode = opensScopedLocalSignInFromFocus(input, availableMode)
-    ? availableMode
-    : null;
-  const [mode, setMode] = useState<LocalProviderSignInMode | null>(focusMode);
-  if (mode === null && focusMode !== null) setMode(focusMode);
+  const focusMode = scopedLocalSignInFocusMode(input, availableMode);
+  const [open, setOpen] = useState<ScopedLocalSignInAttempt | null>(null);
+  if (open === null && focusMode !== null) setOpen({ mode: focusMode });
+  const openRef = useRef<ScopedLocalSignInAttempt | null>(null);
+  useLayoutEffect(() => {
+    openRef.current = open;
+    return () => {
+      openRef.current = null;
+    };
+  }, [open]);
+  const queryClient = useQueryClient();
   useEffect(() => {
     if (focusMode !== null) onInitialSignInOpened();
   }, [focusMode, onInitialSignInOpened]);
@@ -1607,21 +1632,47 @@ function useScopedLocalSignIn(input: ScopedLocalSignInInput): {
           },
         ]}
         onSignIn={() => {
-          if (mode === null && availableMode !== null) setMode(availableMode);
+          if (open === null && availableMode !== null)
+            setOpen({ mode: availableMode });
         }}
       />
     ) : null;
   const dialog =
-    mode !== null && hostId !== null ? (
+    open !== null && hostId !== null ? (
       <LocalProviderSignInDialog
         key={`${hostId}:${state.providerId}`}
         state={state}
         hostId={hostId}
         hostName={hostName}
-        mode={mode}
-        canRetry={availableMode === mode}
+        mode={open.mode}
+        canRetry={availableMode === open.mode && scopedLocalSignInNeeded(state)}
+        admitScopedStart={() =>
+          Promise.resolve({
+            signal: guardHostDispatch(AbortSignal.any([]), () => {
+              // A list can settle while this start is still in the host FIFO,
+              // before React renders the updated eligibility.
+              const report = queryClient.getQueryData<ProvidersListResponse>(
+                providersListQueryKey(hostId),
+              );
+              const current = report?.providers.find(
+                (provider) => provider.providerId === state.providerId,
+              );
+              return (
+                openRef.current === open &&
+                current !== undefined &&
+                scopedLocalSignInNeeded(current) &&
+                readLocalProviderSignInMode(
+                  current,
+                  hostId,
+                  isSelectedHostLocal,
+                ) === open.mode
+              );
+            }),
+            release: () => {},
+          })
+        }
         beforeWrite={null}
-        onClose={() => setMode(null)}
+        onClose={() => setOpen(null)}
       />
     ) : null;
   return { profile, disabledProfile, rows, dialog };

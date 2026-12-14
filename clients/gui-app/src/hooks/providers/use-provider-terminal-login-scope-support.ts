@@ -1,4 +1,8 @@
-import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
+import type { SchemaVersion } from "@traycer/protocol/framework/index";
+import {
+  readHostMethodSchemaVersion,
+  useHostMethodSchemaVersion,
+} from "@/hooks/host/use-host-supports-method";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
 
 /** The method whose negotiated MAJOR decides which scopes a host can be sent. */
@@ -74,10 +78,22 @@ export function useProviderTerminalLoginScopeSupported(
 export function useIndependentProviderTerminalLoginSupport(
   hostId: string | null,
 ): ProviderTerminalLoginScopeSupport {
-  const version = useHostMethodSchemaVersion(
-    hostId,
-    START_TERMINAL_LOGIN_METHOD,
+  return independentTerminalLoginSupport(
+    useHostMethodSchemaVersion(hostId, START_TERMINAL_LOGIN_METHOD),
   );
+}
+
+export function readIndependentProviderTerminalLoginSupport(
+  hostId: string,
+): ProviderTerminalLoginScopeSupport {
+  return independentTerminalLoginSupport(
+    readHostMethodSchemaVersion(hostId, START_TERMINAL_LOGIN_METHOD),
+  );
+}
+
+function independentTerminalLoginSupport(
+  version: SchemaVersion | null,
+): ProviderTerminalLoginScopeSupport {
   if (version === null) return "unknown";
   return version.major >= SCOPED_START_TERMINAL_LOGIN_MAJOR
     ? "supported"

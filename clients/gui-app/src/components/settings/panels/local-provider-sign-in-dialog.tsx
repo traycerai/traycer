@@ -63,6 +63,7 @@ interface LocalProviderSignInDialogProps {
   readonly hostName: string;
   readonly mode: LocalProviderSignInMode;
   readonly canRetry: boolean;
+  readonly admitScopedStart: (() => Promise<HostDispatchAdmission>) | null;
   readonly beforeWrite:
     | ((
         requireSignIn: boolean,
@@ -117,7 +118,7 @@ export function LocalProviderSignInDialog(
 function LocalProviderBrowserLogin(
   props: LocalProviderSignInDialogProps,
 ): ReactNode {
-  const { hostId, state, beforeWrite, onClose } = props;
+  const { hostId, state, admitScopedStart, beforeWrite, onClose } = props;
   const client = useHostClientForHostId(hostId);
   const isLocalHost = client?.getActiveHost()?.kind !== "remote";
   const openLink = useOpenLink();
@@ -127,7 +128,7 @@ function LocalProviderBrowserLogin(
   const startLogin = useProvidersStartLoginForClient(
     client,
     beforeWrite === null
-      ? undefined
+      ? (admitScopedStart ?? undefined)
       : async () => {
           const admission = await beforeWrite(
             !startAdmitted.current,
@@ -243,7 +244,8 @@ function LocalProviderTerminalLogin(
     readonly lifetimeRef: RefObject<AbortController | null>;
   },
 ): ReactNode {
-  const { hostId, state, beforeWrite, onClose, lifetimeRef } = props;
+  const { hostId, state, admitScopedStart, beforeWrite, onClose, lifetimeRef } =
+    props;
   const navigate = useNavigate();
   const [attempt, setAttempt] = useState(0);
   const login = useLandingProviderStartTerminalLogin({
@@ -254,7 +256,8 @@ function LocalProviderTerminalLogin(
       const checkingLifetime = lifetimeRef.current?.signal;
       if (checkingLifetime === undefined || checkingLifetime.aborted)
         throw terminalDialogClosed();
-      const admission = await beforeWrite?.(true, checkingLifetime);
+      const admission = await (beforeWrite?.(true, checkingLifetime) ??
+        admitScopedStart?.());
       const signal =
         admission === undefined
           ? new AbortController().signal
