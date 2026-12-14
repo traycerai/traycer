@@ -40,12 +40,20 @@ export interface LandingDraftIntro {
   readonly provisional?: true;
 }
 
-/** A stored marker, or `null` for one that does not read as one. */
+/**
+ * A stored marker, or `null` for one that does not read as one. A new
+ * factory's marker, which no control starts any longer, reads as a new task
+ * under the same environment: a factory is a task with its Factory label
+ * ticked.
+ */
 export function parseLandingDraftIntro(
   value: unknown,
 ): LandingDraftIntro | null {
   const parsed = landingDraftIntroSchema.safeParse(value);
-  return parsed.success ? parsed.data : null;
+  if (!parsed.success) return null;
+  return parsed.data.kind === "factory"
+    ? { ...parsed.data, kind: "task", badgeColor: null }
+    : parsed.data;
 }
 
 /**

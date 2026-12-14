@@ -99,7 +99,13 @@ export function BotTriggerService(props: {
         ) : null}
       </div>
       {service.provider === "webhook" ? (
-        <BotWebhookEndpoint bot={props.bot} canEdit={controller.canEdit} />
+        <BotWebhookEndpoint
+          bot={props.bot}
+          canEdit={controller.canEdit}
+          pending={controller.webhookPending}
+          setAwaitingDisplay={controller.setWebhookAwaitingDisplay}
+          installKey={service.installKey}
+        />
       ) : null}
       {showsStoredTriggers(service)
         ? rows.map((binding) => {

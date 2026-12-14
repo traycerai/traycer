@@ -28,6 +28,7 @@ import {
 import {
   BotConnectorSettingsError,
   botConnectorReadsOf,
+  isBotConnectorOutage,
   refreshBotConnectorReads,
   sendBotConnectorCall,
   useBotConnectorViewer,
@@ -35,7 +36,9 @@ import {
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { useBotTriggerDescriptorsQuery } from "@/hooks/bot-connectors/use-bot-trigger-descriptors-query";
 import { useBotConnectorBindings } from "@/hooks/bot-triggers/use-bot-connector-bindings";
+import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import {
+  botConnectorMutationKeys,
   botConnectorQueryKeys,
   type BotConnectorReadScope,
 } from "@/lib/query-keys";
@@ -89,17 +92,19 @@ const TRIGGERS_FIELD = "Triggers";
 
 export type BotTriggersController = {
   readonly phase: "closed" | "loading" | "ready";
-  /** Whether the drawn sign-in may edit. Inputs stay inactive when this is false. */
+  /** Whether the drawn sign-in may edit the current read. */
   readonly canEdit: boolean;
   readonly services: readonly BotTriggerServiceAdvertisement[];
   readonly bindings: readonly ConnectorBindingRead[];
   readonly drafts: readonly ExistingBindingDraft[];
   readonly newDrafts: Readonly<Record<string, NewTriggerDraft>>;
   readonly saving: boolean;
+  readonly webhookPending: boolean;
+  readonly setWebhookAwaitingDisplay: (waiting: boolean) => void;
   readonly canSave: boolean;
   /**
-   * An edit is waiting on a read, or a pick is incomplete. The settings Save
-   * stays off so it cannot drop the edit.
+   * Save closes the settings dialog. Keep it off until webhook issuance
+   * finishes or while an edit is incomplete or waiting on a read.
    */
   readonly saveBlocked: boolean;
   readonly discardUnavailableEdits: (() => void) | null;
@@ -157,13 +162,6 @@ function stopOf(error: unknown): "stale" | "refused" | "unavailable" {
   return "refused";
 }
 
-function isOutage(error: unknown): boolean {
-  return (
-    !(error instanceof BotConnectorSettingsError) ||
-    error.failure.kind === "unavailable"
-  );
-}
-
 const UNKEYED_BOT: ConnectorBotKey = {
   taskId: "unkeyed",
   botOwnerKey: "unkeyed",
@@ -192,7 +190,13 @@ export function useBotTriggers(input: {
   const allowed = mayEdit(input.canEdit ?? true, viewer);
   const queryClient = useQueryClient();
   const keyed = bot !== null && isBotKey(bot);
-  const descriptors = useBotTriggerDescriptorsQuery(bot ?? UNKEYED_BOT, keyed);
+  const queryBot = bot ?? UNKEYED_BOT;
+  const descriptors = useBotTriggerDescriptorsQuery(queryBot, keyed);
+  const webhookPending =
+    useIsMutatingOf({
+      mutationKey: botConnectorMutationKeys.webhookWrites(viewer, queryBot),
+    }) > 0;
+  const [webhookAwaitingDisplay, setWebhookAwaitingDisplay] = useState(false);
   const offered = offeredTriggerServices(services, descriptors);
   useConnectionRefresh(offered.services, bot, viewer, queryClient);
   const bindingsQuery = useBotConnectorBindings(bot);
@@ -202,12 +206,7 @@ export function useBotTriggers(input: {
     services: offered.services,
     descriptorOutage: offered.outage,
     descriptorFetching: offered.fetching,
-    isPending: bindingsQuery.isPending,
-    isSuccess: bindingsQuery.isSuccess,
-    isError: bindingsQuery.isError,
-    isFetching: bindingsQuery.isFetching,
-    error: bindingsQuery.error,
-    data: bindingsQuery.data,
+    bindings: bindingsQuery,
   });
   const settled = bindingsSettled(
     bindingsQuery.isSuccess,
@@ -256,6 +255,8 @@ export function useBotTriggers(input: {
     allowed,
     ready,
     saving,
+    webhookPending,
+    webhookAwaitingDisplay,
     owned: read.owned,
     held: draft,
     shown,
@@ -290,12 +291,14 @@ export function useBotTriggers(input: {
 
   return {
     phase: read.phase,
-    canEdit: allowed,
-    services: read.phase === "ready" ? read.visible : [],
-    bindings: read.phase === "ready" ? read.owned : [],
+    canEdit: read.phase === "ready" && allowed,
+    services: read.visible,
+    bindings: read.owned,
     drafts: shown,
-    newDrafts: draft.newDrafts,
+    newDrafts: read.phase === "ready" ? draft.newDrafts : {},
     saving,
+    webhookPending,
+    setWebhookAwaitingDisplay,
     canSave,
     saveBlocked,
     discardUnavailableEdits:
@@ -547,10 +550,9 @@ function idleRead(): TriggerRead {
 }
 
 /**
- * The services the server's descriptors offer. Only an outage says so: while
- * they have not answered, or when the server refuses them or serves no such
- * route (`not_found`), what was passed in is offered, which in the settings
- * dialog is nothing.
+ * An outage leaves the last advertisement in place for this bot and session.
+ * A refusal or a missing route falls back to the caller's services, which
+ * are empty in the settings dialog.
  */
 function offeredTriggerServices(
   injected: readonly BotTriggerServiceAdvertisement[],
@@ -560,17 +562,18 @@ function offeredTriggerServices(
   readonly outage: boolean;
   readonly fetching: boolean;
 } {
-  if (descriptors.isSuccess) {
-    return {
-      services: advertisementsFromDescriptors(descriptors.data.providers),
-      outage: false,
-      fetching: false,
-    };
+  const outage = descriptors.isError && isBotConnectorOutage(descriptors.error);
+  if (!descriptors.isSuccess && !outage) {
+    return { services: injected, outage: false, fetching: false };
   }
-  if (descriptors.isError && isOutage(descriptors.error)) {
-    return { services: [], outage: true, fetching: descriptors.isFetching };
-  }
-  return { services: injected, outage: false, fetching: false };
+  return {
+    services:
+      descriptors.data === undefined
+        ? []
+        : advertisementsFromDescriptors(descriptors.data.providers),
+    outage,
+    fetching: outage && descriptors.isFetching,
+  };
 }
 
 function triggerRead(input: {
@@ -579,41 +582,38 @@ function triggerRead(input: {
   readonly services: readonly BotTriggerServiceAdvertisement[];
   readonly descriptorOutage: boolean;
   readonly descriptorFetching: boolean;
-  readonly isPending: boolean;
-  readonly isSuccess: boolean;
-  readonly isError: boolean;
-  readonly isFetching: boolean;
-  readonly error: unknown;
-  readonly data: readonly ConnectorBindingRead[] | undefined;
+  readonly bindings: UseQueryResult<readonly ConnectorBindingRead[]>;
 }): TriggerRead {
   if (!input.viewerReady || input.bot === null || !isBotKey(input.bot)) {
     return idleRead();
   }
-  if (input.descriptorOutage) {
-    return {
-      ...idleRead(),
-      loadFailed: true,
-      loadFetching: input.descriptorFetching,
-    };
-  }
   // Triggers reports a bindings outage only when a card is advertised.
   const visible = visibleTriggerServices(input.services);
-  if (visible.length === 0) return idleRead();
-  if (input.isPending) return { ...idleRead(), phase: "loading" };
-  if (!input.isSuccess || input.data === undefined) {
-    const loadFailed = input.isError && isOutage(input.error);
+  if (!input.descriptorOutage && visible.length === 0) return idleRead();
+  const { bindings } = input;
+  if (input.descriptorOutage || bindings.isError) {
+    const refused = bindings.isError && !isBotConnectorOutage(bindings.error);
+    const loadFailed = input.descriptorOutage || !refused;
     return {
       ...idleRead(),
+      // Keep only this opening's read-only webhook through a failed refresh.
+      // A bindings refusal overrides a simultaneous descriptor outage.
+      visible:
+        !refused && bindings.data !== undefined
+          ? visible.filter((service) => service.provider === "webhook")
+          : [],
       loadFailed,
-      loadFetching: loadFailed && input.isFetching,
+      loadFetching:
+        loadFailed && (input.descriptorFetching || bindings.isFetching),
     };
   }
+  if (bindings.isPending) return { ...idleRead(), phase: "loading" };
   return {
     phase: "ready",
     loadFailed: false,
     loadFetching: false,
     visible,
-    owned: ownedBindings(input.data, visible),
+    owned: ownedBindings(bindings.data, visible),
   };
 }
 
@@ -730,11 +730,16 @@ function sectionSaveState(input: {
   readonly allowed: boolean;
   readonly ready: boolean;
   readonly saving: boolean;
+  readonly webhookPending: boolean;
+  readonly webhookAwaitingDisplay: boolean;
   readonly owned: readonly ConnectorBindingRead[];
   readonly held: Held;
   readonly shown: readonly ExistingBindingDraft[];
   readonly planned: readonly BotTriggerServiceAdvertisement[];
 }): Pick<BotTriggersController, "canSave" | "saveBlocked"> {
+  if (input.webhookPending || input.webhookAwaitingDisplay) {
+    return { canSave: false, saveBlocked: true };
+  }
   const { ready, owned, held, shown, planned } = input;
   if (
     input.allowed &&

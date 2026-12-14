@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Pencil, Tag } from "lucide-react";
 import type { LabelDefinition } from "@traycer/protocol/host/organization/schemas";
@@ -62,6 +62,7 @@ export function TaskLabelsSubmenu(props: {
   const Separator = props.dropdown
     ? DropdownMenuSeparator
     : ContextMenuSeparator;
+  const subContentRef = useRef<HTMLDivElement>(null);
   const organization = useOrganization();
   const servedByCloud = useServedByCloud();
   const catalog = useOrganizationView((view) => view?.catalog, Object.is);
@@ -113,10 +114,27 @@ export function TaskLabelsSubmenu(props: {
         <Tag />
         Labels
       </SubTrigger>
-      {/* Kept to the room beside its menu, as the group submenu is, down to
-          less than a menu's usual least width: near a phone's edge its rows
-          wrap rather than run off the screen. */}
-      <SubContent className="max-w-(--radix-popper-available-width) min-w-0 wrap-anywhere">
+      {/* As wide as its rows, up to the screen. Where the room beside its
+          menu is narrower (a phone, its menu opened mid-screen), it moves
+          back over its menu by what does not fit, rather than squeezing its
+          rows to a few letters a line. */}
+      <SubContent
+        ref={subContentRef}
+        className="w-max wrap-anywhere data-[side=left]:translate-x-[max(0px,calc(100%_-_var(--radix-popper-available-width)))] data-[side=right]:translate-x-[min(0px,calc(var(--radix-popper-available-width)_-_100%))]"
+        onFocusOutside={(event) => {
+          // Moved over its menu, it can open under a resting mouse pointer,
+          // which then leaves the Labels row and hands focus to the menu
+          // itself: a pointer on the submenu is not leaving it. Focus moved to
+          // one of the menu's rows (the keyboard) still closes it.
+          if (
+            event.target instanceof HTMLElement &&
+            event.target.getAttribute("role") === "menu" &&
+            subContentRef.current?.matches(":hover") === true
+          ) {
+            event.preventDefault();
+          }
+        }}
+      >
         {props.factoryLabel ? (
           <>
             <FactoryLabelItem

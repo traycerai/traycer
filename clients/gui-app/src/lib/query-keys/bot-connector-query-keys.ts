@@ -1,4 +1,5 @@
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 
 /** Which choices an options read lists: one provider install's scope kind. */
 export interface BotConnectorOptionsScope {
@@ -125,9 +126,21 @@ export function isBotConnectorRead(
   );
 }
 
+// Mutation keys use TanStack's structural comparison. Match the same client
+// instance and session as the address read without walking the live client.
+function webhookWrites(scope: BotConnectorReadScope, bot: ConnectorBotKey) {
+  return [
+    "bot-connector-settings.webhook",
+    hashAppQueryKey(botConnectorQueryKeys.webhook(scope, bot)),
+  ] as const;
+}
+
 export const botConnectorMutationKeys = {
   updateChannel: () => ["bot-connector-settings.updateChannel"] as const,
   claimTelegram: () => ["bot-connector-settings.claimTelegram"] as const,
-  createWebhook: () => ["bot-connector-settings.createWebhook"] as const,
-  removeWebhook: () => ["bot-connector-settings.removeWebhook"] as const,
+  webhookWrites,
+  createWebhook: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [...webhookWrites(scope, bot), "create"] as const,
+  removeWebhook: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [...webhookWrites(scope, bot), "remove"] as const,
 };

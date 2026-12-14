@@ -62,8 +62,10 @@ import {
   EpicSessionHostClientContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import type { EpicRouteFocus } from "@/lib/tab-navigation/intents";
 import { MarkdownLinkContext } from "@/markdown/links/markdown-link-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import {
   recordTaskLoss,
   useTaskLossRegister,
@@ -525,7 +527,9 @@ describe.each(RENDERERS)("a sent mention, %s", (_name, draw) => {
         kind: "open-epic",
         epicId: OTHER_TASK,
         name: OTHER_TITLE,
-        focus: expect.objectContaining({ focusArtifactId: "art-7" }),
+        focus: expect.objectContaining({
+          focusArtifactId: "art-7",
+        }) as EpicRouteFocus,
       }),
       undefined,
     );
@@ -628,7 +632,7 @@ describe.each(RENDERERS)("a sent mention of a terminal, %s", (_name, draw) => {
           type: "terminal",
           id: "term-1",
           hostId: HOST_B,
-        }),
+        }) as EpicCanvasTileRef,
         target: { tabId: VIEW_TAB },
         gesture: "explicit",
       }),
@@ -809,7 +813,7 @@ describe.each(RENDERERS)(
             hostId: HOST_B,
             sessionId: "session-1",
             tabId: "tab-1",
-          }),
+          }) as EpicCanvasTileRef,
           target: { tabId: VIEW_TAB },
         }),
         "user",
@@ -990,7 +994,10 @@ describe("the prompt box's live browser-tab chip once it is sent", () => {
 
     expect(spies.openTile).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
-        node: expect.objectContaining({ hostId: HOST_B, tabId: "tab-1" }),
+        node: expect.objectContaining({
+          hostId: HOST_B,
+          tabId: "tab-1",
+        }) as EpicCanvasTileRef,
       }),
       "user",
     );

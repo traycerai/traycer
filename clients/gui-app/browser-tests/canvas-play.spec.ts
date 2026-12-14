@@ -15,6 +15,7 @@ test.use({ viewport: { width: 1400, height: 900 }, actionTimeout: 10_000 });
 interface PlayProbe {
   readonly ready: boolean;
   readonly addPointThread: () => void;
+  readonly makeBoardBThreadOlder: () => void;
   readonly rewriteBoardA: () => void;
   readonly serve: (url: string) => Promise<{
     readonly status: number;
@@ -1659,5 +1660,41 @@ test.describe("the mock hears Escape first while a board is tried out", () => {
     await nextFrames(page, 5);
 
     await expect(popup(page)).toHaveClass(/open/);
+  });
+});
+
+/** The board whose frame is nearer to a pin, by horizontal position. */
+async function boardNearestPin(page: Page, number: number) {
+  const pin = await commentPin(page, number).boundingBox();
+  const boardA = await page.locator('iframe[title="A"]').boundingBox();
+  const boardB = await page.locator('iframe[title="B"]').boundingBox();
+  if (!pin || !boardA || !boardB)
+    throw new Error("a pin or board is not laid out");
+  return Math.abs(pin.x - boardA.x) < Math.abs(pin.x - boardB.x) ? "A" : "B";
+}
+
+test.describe("comment pin numbers", () => {
+  // Numbers follow when each thread was created, not where its anchor sits, so
+  // a comment made later never renumbers the pins already on the canvas.
+  test("pins are numbered by creation, and a later comment takes the next number", async ({
+    page,
+  }) => {
+    await open(page);
+    await page.evaluate(() =>
+      (window as ProbeWindow).__playProbe?.makeBoardBThreadOlder(),
+    );
+
+    // Board A comes first in the page, but its thread is the newer one.
+    expect(await boardNearestPin(page, 1)).toBe("B");
+    expect(await boardNearestPin(page, 2)).toBe("A");
+
+    // The empty-canvas thread sits before every board in the page but is the
+    // newest, so it takes number 3 and the others keep theirs.
+    await page.evaluate(() =>
+      (window as ProbeWindow).__playProbe?.addPointThread(),
+    );
+    await expect(commentPin(page, 3)).toBeVisible();
+    expect(await boardNearestPin(page, 1)).toBe("B");
+    expect(await boardNearestPin(page, 2)).toBe("A");
   });
 });

@@ -1,4 +1,9 @@
 import { ImageOff, X } from "lucide-react";
+import {
+  ANNOTATION_STALENESS_COPY,
+  annotationStalenessHint,
+  canvasAnnotationCardText,
+} from "@traycer/protocol/host/agent/gui/annotation-card-text";
 import type { CanvasAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 
 import { Button } from "@/components/ui/button";
@@ -10,10 +15,6 @@ import {
   formatAnnotationCounts,
   type BrowserAnnotationRecord,
 } from "@/lib/browser-view/annotation/browser-annotation-record";
-import {
-  ANNOTATION_STALENESS_COPY,
-  annotationStalenessHint,
-} from "@/lib/browser-view/annotation/browser-annotation-staleness";
 import { cn } from "@/lib/utils";
 
 interface AnnotationCardProps {
@@ -145,15 +146,7 @@ function CanvasAnnotationCard(
     (record.imageHash === null
       ? null
       : props.sessionObjectUrl(record.imageHash)) ?? blobUrl;
-  const source = record.source;
-  const element = record.elements.at(0);
-  const quote = element?.textRange?.quote;
-  const label =
-    quote ?? element?.accessibleName ?? element?.textPreview ?? record.comment;
-  const board = source.boardPath.split("/").at(-1) ?? source.boardPath;
-  const title =
-    record.comment.trim() ||
-    [board, element?.tagName].filter(Boolean).join(" · ");
+  const { title, label } = canvasAnnotationCardText(record);
   return (
     <div
       data-testid="browser-annotation-card"

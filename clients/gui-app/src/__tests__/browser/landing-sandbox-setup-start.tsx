@@ -26,6 +26,7 @@ import {
   type HostRpcRegistry,
   type MessengerFactory,
 } from "@/lib/host";
+import { AccountPreferencesGate } from "@/providers/account-preferences-gate";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -480,7 +481,9 @@ const rootRoute = createRootRoute({
               <TabHostContext value={mode === "handoff" ? HOST_A : null}>
                 <main className="mx-auto flex max-w-prose flex-col gap-3 bg-background p-4 text-foreground">
                   <PendingSandboxSendsDriver />
-                  <LandingDraft />
+                  <AccountPreferencesGate>
+                    <LandingDraft />
+                  </AccountPreferencesGate>
                 </main>
               </TabHostContext>
             </TooltipProvider>
