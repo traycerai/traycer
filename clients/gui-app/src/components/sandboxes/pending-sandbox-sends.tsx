@@ -210,6 +210,7 @@ import {
   landingGiveBackShape,
   returnMarkedPendingSandboxSend,
   stagedSandboxDestination,
+  confirmExistingMarkedSend,
   returnPendingSandboxSend,
   resumePendingSandboxMessageReturn,
   resumePendingSandboxMessageReturnAfterCurrent,
@@ -577,8 +578,9 @@ const UNCONFIRMED_LOOKUP_RETRY_MS = 30_000;
 /**
  * An unconfirmed marked send no landing is finishing, whose source main
  * proves gone, may still have created its task: its message goes back to
- * Drafts only once the task is proven absent. A task that exists keeps the
- * message as its first prompt. A lookup that cannot tell asks again later,
+ * Drafts only once the task is proven absent. A task that exists is
+ * confirmed through main, and the confirmed send is driven. A lookup or a
+ * confirmation that cannot finish asks again later,
  * and whenever the record, its stage, the window's binding or the landing
  * changes.
  */
@@ -609,9 +611,27 @@ function UnconfirmedMarkedSendReturn(props: {
     let disposed = false;
     let retry: number | null = null;
     const accountId = send.userId;
+    const retryLater = (): void => {
+      if (disposed) return;
+      retry = window.setTimeout(
+        () => setAttempt((count) => count + 1),
+        UNCONFIRMED_LOOKUP_RETRY_MS,
+      );
+    };
+    const sameAccount = (): boolean =>
+      (useAuthStore.getState().profile?.userId ?? null) === accountId;
     void probeEpicExistence(client, send.epicId).then((verdict) => {
       // A host that refuses the lookup is asked again only when something changes.
-      if (disposed || verdict === "exists" || verdict === "give-up") return;
+      if (disposed || verdict === "give-up") return;
+      // Its task exists: main confirms it, and the confirmed send is driven.
+      if (verdict === "exists") {
+        void confirmExistingMarkedSend(send.id, sameAccount).then(
+          (confirmed) => {
+            if (!confirmed) retryLater();
+          },
+        );
+        return;
+      }
       if (verdict === "absent") {
         void returnMarkedPendingSandboxSend(
           send.id,
@@ -620,14 +640,11 @@ function UnconfirmedMarkedSendReturn(props: {
             destination:
               stage === null ? null : stagedSandboxDestination(stage),
           },
-          () => (useAuthStore.getState().profile?.userId ?? null) === accountId,
+          sameAccount,
         );
         return;
       }
-      retry = window.setTimeout(
-        () => setAttempt((count) => count + 1),
-        UNCONFIRMED_LOOKUP_RETRY_MS,
-      );
+      retryLater();
     });
     return () => {
       disposed = true;
@@ -1542,7 +1559,8 @@ function useWatchedSandboxRow(
         returnWatchedSend(send, stage, rowState, null);
       }
     }
-    if (decision.effects.includes("rehydrate")) rehydratePendingSandboxSend(send.id);
+    if (decision.effects.includes("rehydrate"))
+      rehydratePendingSandboxSend(send.id);
     if (
       decision.effects.includes("return-message") ||
       decision.effects.includes("remove")
@@ -3054,7 +3072,8 @@ function usePendingDispatchLifecycle(
         },
       );
     if (decision === null) return;
-    if (decision.effects.includes("rehydrate")) rehydratePendingSandboxSend(send.id);
+    if (decision.effects.includes("rehydrate"))
+      rehydratePendingSandboxSend(send.id);
     if (decision.effects.includes("end-host")) {
       if (
         usePendingSandboxSendStore

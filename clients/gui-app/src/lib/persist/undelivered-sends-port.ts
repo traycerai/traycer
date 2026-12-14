@@ -11,6 +11,9 @@ import {
   pendingLandingReturnFinishSchema,
   pendingLandingSourceRemoveResultSchema,
   pendingLandingSourceRetireResultSchema,
+  pendingLandingConfirmExistingResultSchema,
+  type PendingLandingConfirmExistingRequest,
+  type PendingLandingConfirmExistingResult,
   type PendingLandingSourceRetireRequest,
   pendingLandingConfirmSourceResultSchema,
   pendingLandingDriverProofResultSchema,
@@ -53,6 +56,8 @@ export interface PendingLandingReturnPort {
   readonly finish: (request: PendingLandingReturnSync) => PendingLandingReturnFinish | "cancelled";
   readonly removeSource: (request: PendingLandingSourceRemoveRequest) => Promise<PendingLandingSourceRemoveResult>;
   readonly retireSource: (request: PendingLandingSourceRetireRequest) => Promise<boolean>;
+  /** A reply main could not give, or this window could not read, may still have been written. */
+  readonly confirmExisting: (request: PendingLandingConfirmExistingRequest) => Promise<PendingLandingConfirmExistingResult>;
   readonly sourceCurrent: (pendingId: string, token: string) => boolean;
   readonly sourceRetired: (request: Extract<PendingLandingReturnSync, { kind: "source-retired" }>) => boolean;
   readonly unclaimedSourceAbsent: (request: Extract<PendingLandingReturnSync, { kind: "unclaimed-source-absence" }>) => boolean;
@@ -99,6 +104,13 @@ export function desktopPendingLandingReturn(): PendingLandingReturnPort | null {
       } catch {
         return { kind: "held" };
       }
+    },
+    async confirmExisting(request) {
+      if (bridge !== current) return { kind: "held" };
+      try {
+        const result = pendingLandingConfirmExistingResultSchema.safeParse(await prepare(request));
+        return result.success && bridge === current ? result.data : { kind: "uncertain" };
+      } catch { return { kind: "uncertain" }; }
     },
     async retireSource(request) {
       try {
