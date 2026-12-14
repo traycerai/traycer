@@ -11,6 +11,7 @@ import {
   sliceSegmentsOf,
   type FocusedSegment,
 } from "@traycer/protocol/persistence/chat-transcript/focused-segments";
+import { placeArtifactCards } from "@traycer/protocol/persistence/chat-transcript/focused-placement";
 import { pullRequestCallOf } from "@traycer/protocol/persistence/chat-transcript/pull-request-calls";
 import type {
   OpenChatEvent,
@@ -61,9 +62,8 @@ export interface FocusedSliceModel {
    */
   readonly hidden: boolean;
   /**
-   * Top-level segments, children nested under their cards, in the blocks'
-   * order. Not display order: the renderer moves late artifact cards, and
-   * display order is decided where the focused body is laid out.
+   * Top-level segments, children nested under their cards, in the order the
+   * renderer draws them (late artifact cards placed, `focused-placement.ts`).
    */
   readonly segments: readonly FocusedSegment[];
   /**
@@ -142,9 +142,18 @@ export function focusedTurnSlices(
       );
     if (emptiedByHoming || onlyHiddenRetries)
       hiddenSlices.add(entry.chunkIndex);
+    // `renderAssistantTurnRows` then `buildAssistantSegments`: hidden retries
+    // leave the row, and late artifact cards move beside the activity that
+    // wrote them, before the segments are built.
+    const visible = sliceBlocks.filter(
+      (block) =>
+        block.type !== "error" ||
+        codexRetryVisibility(input.harnessId, block.code, turnEnded) !==
+          "hidden",
+    );
     sliceSegments.set(
       entry.chunkIndex,
-      sliceSegmentsOf(sliceBlocks, input.harnessId, turnEnded),
+      sliceSegmentsOf(placeArtifactCards(visible), input.harnessId, turnEnded),
     );
   }
 
