@@ -75,6 +75,7 @@ import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { fileEditRuntimeRegistry } from "@/lib/workspace/file-edit-runtime-registry";
 import { subscribeAccountPreferences } from "@/lib/persist/preference-storage";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import type { TimerHandle } from "@traycer-clients/shared/host-transport/timer-handle";
 
 /** Reads of an admitted account's snapshot, the first included, each wait doubling. */
 const ADMISSION_REFRESH_ATTEMPTS = 4;
@@ -570,7 +571,7 @@ function installDesktopWindowsBridge(
     applyNewestSnapshot(snapshot, "change"),
   );
 
-  let admissionRefreshRetry: Parameters<typeof clearTimeout>[0] | null = null;
+  let admissionRefreshRetry: TimerHandle | null = null;
   const refreshAccountProjection = (): void => {
     if (!accountScopedLanding || lifecycle.cancelled) return;
     forgetDesktopPendingNeutralNavigationOnAccountLoss();
@@ -622,10 +623,13 @@ function installDesktopWindowsBridge(
         })
         .catch(() => {
           if (!current() || attempt >= ADMISSION_REFRESH_ATTEMPTS) return;
-          admissionRefreshRetry = setTimeout(() => {
-            admissionRefreshRetry = null;
-            if (current()) read(attempt + 1);
-          }, ADMISSION_REFRESH_RETRY_MS * 2 ** (attempt - 1));
+          admissionRefreshRetry = setTimeout(
+            () => {
+              admissionRefreshRetry = null;
+              if (current()) read(attempt + 1);
+            },
+            ADMISSION_REFRESH_RETRY_MS * 2 ** (attempt - 1),
+          );
         });
     };
     if (admissionRefreshRetry !== null) clearTimeout(admissionRefreshRetry);
