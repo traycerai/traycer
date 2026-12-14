@@ -328,7 +328,8 @@ describe("<AppShell /> across a form change", () => {
   async function rotateToStrip(): Promise<void> {
     setRootWidth(root, 400);
     queryClient = renderAppShell();
-    await screen.findByTestId("mobile-task-list-drawer-stub");
+    await screen.findByTestId("mobile-nav-drawer-stub");
+    expect(screen.queryByTestId("mobile-task-list-drawer-stub")).toBeNull();
     act(() => {
       useSignOutConfirmStore.getState().setOpen(true);
     });
@@ -347,6 +348,7 @@ describe("<AppShell /> across a form change", () => {
     await rotateToStrip();
 
     expect(screen.getByTestId("mobile-nav-drawer-stub")).not.toBeNull();
+    expect(screen.queryByTestId("mobile-task-list-drawer-stub")).toBeNull();
     expect(screen.getByTestId("confirm-destructive-dialog")).not.toBeNull();
   });
 
