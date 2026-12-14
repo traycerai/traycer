@@ -259,14 +259,15 @@ function sliceModelOf(
   const pendingApprovalIds: string[] = [];
   const decorationIds: string[] = [];
   // A recovery reply the bots view draws from the agent's own text, with
-  // the images that text resolves, and the bot's reaction or its clear on a
-  // call under a card, which the bots view pairs too: only the whole row
-  // carries them (the turn's body declines them).
+  // the images that text resolves: only the whole row carries them.
   let wholeRow = false;
   if (!hidden) {
-    wholeRow = segments.some((segment) =>
-      segment.children.some(holdsBotReaction),
-    );
+    // The bots view pairs the bot's reaction, or its clear, on a call under a
+    // card as it does a top-level one (`pairCourierReactions` walks the
+    // children): a mark under the bubble it names, so a decoration.
+    for (const segment of segments) {
+      decorationIds.push(...segment.children.flatMap(botReactionIds));
+    }
     for (const segment of segments) {
       const block = segment.block;
       switch (segment.kind) {
@@ -362,13 +363,15 @@ function sliceModelOf(
   };
 }
 
-/** Whether a segment, or one nested under it, carries the bot's reaction. */
-function holdsBotReaction(segment: FocusedSegment): boolean {
+/** The ids of a segment, and of those nested under it, carrying the bot's reaction. */
+function botReactionIds(segment: FocusedSegment): string[] {
   const { block } = segment;
-  return (
-    (block.type === "tool_call" && block.personReaction !== undefined) ||
-    segment.children.some(holdsBotReaction)
-  );
+  return [
+    ...(block.type === "tool_call" && (block.personReaction ?? null) !== null
+      ? [segment.id]
+      : []),
+    ...segment.children.flatMap(botReactionIds),
+  ];
 }
 
 /** A slice's class: what the focused view sends of its row. */
