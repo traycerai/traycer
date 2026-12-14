@@ -6,7 +6,12 @@ import {
   CourierFloatingEye,
   CourierViewEyeScope,
 } from "@/components/courier/courier-detailed-view-toggle";
-import { threadStartHost } from "@/components/courier/__tests__/thread-start-host-fixture";
+import {
+  newThreadStartQueryClient,
+  ThreadStartProviders,
+  threadStartHost,
+} from "@/components/courier/__tests__/thread-start-host-fixture";
+import type { ThreadStartTile } from "@/components/courier/thread-start-tile-context";
 import { CourierThreadHeader } from "@/components/courier/courier-thread-header";
 import {
   hasThreadHeader,
@@ -40,6 +45,11 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useHostBinding: () => null,
 }));
+vi.mock("@/hooks/host/use-reactive-host-readiness", async (importOriginal) => {
+  const { threadStartReadinessModule } =
+    await import("@/components/courier/__tests__/thread-start-host-fixture");
+  return { ...(await importOriginal<object>()), ...threadStartReadinessModule };
+});
 vi.mock("@/lib/host/binding-host-client", async (importOriginal) => {
   const { threadStartHostClient } =
     await import("@/components/courier/__tests__/thread-start-host-fixture");
@@ -55,6 +65,19 @@ const BOT = "thread-eye-bot";
 const THREAD = "thread-eye-thread";
 
 const OWNER: TileChatOwner = { hostId: HOST, userId: USER };
+const TILE: ThreadStartTile = {
+  live: true,
+  owner: OWNER,
+  sessionHostId: HOST,
+};
+
+function inTile(children: ReactNode): ReactNode {
+  return (
+    <ThreadStartProviders queryClient={newThreadStartQueryClient()} tile={TILE}>
+      {children}
+    </ThreadStartProviders>
+  );
+}
 
 beforeEach(() => {
   threadStartHost.reset();
@@ -93,10 +116,10 @@ function inSession(
   children: ReactNode,
   oldHistory: ChatOldHistory | undefined,
 ): ReactNode {
-  return (
+  return inTile(
     <EpicSessionContext value={warm(oldHistory, undefined)}>
       {children}
-    </EpicSessionContext>
+    </EpicSessionContext>,
   );
 }
 
@@ -165,38 +188,60 @@ describe("a thread's header", () => {
 describe("a thread's header, for a thread started from a message", () => {
   const NOTE = "Started from a deleted message";
 
-  async function renderAnswered(
-    start: "present" | "removed" | "unknown",
-  ): Promise<void> {
-    threadStartHost.answer = { chatId: THREAD, ownerUserId: USER, start };
+  function renderAnswered(start: "present" | "removed" | "unknown"): void {
+    threadStartHost.answerWith({ chatId: THREAD, ownerUserId: USER }, start);
     render(
-      <EpicSessionContext value={warm(undefined, "m-1")}>
-        {header(OWNER)}
-      </EpicSessionContext>,
+      inTile(
+        <EpicSessionContext value={warm(undefined, "m-1")}>
+          {header(OWNER)}
+        </EpicSessionContext>,
+      ),
     );
-    await vi.waitFor(() => {
-      expect(threadStartHost.requests).toHaveLength(1);
-    });
-    await act(async () => {
-      await threadStartHost.replies[0];
-    });
   }
 
   it("says it started from a deleted message when the computer says removed", async () => {
-    await renderAnswered("removed");
+    renderAnswered("removed");
     expect(
-      within(screen.getByTestId("courier-thread-header")).getByText(NOTE),
+      await within(screen.getByTestId("courier-thread-header")).findByText(
+        NOTE,
+      ),
     ).toBeTruthy();
   });
 
   it.each(["present", "unknown"] as const)(
     "says nothing of the message when the computer answers %s",
     async (start) => {
-      await renderAnswered(start);
+      renderAnswered(start);
+      await vi.waitFor(() => {
+        expect(threadStartHost.requests).toHaveLength(1);
+      });
+      await act(async () => {
+        await Promise.all(threadStartHost.replies);
+      });
       expect(screen.getByTestId("courier-thread-header")).toBeTruthy();
       expect(screen.queryByText(NOTE)).toBeNull();
     },
   );
+
+  it("says nothing of the message for a published copy, and asks nothing", () => {
+    threadStartHost.answerWith(
+      { chatId: THREAD, ownerUserId: USER },
+      "removed",
+    );
+    render(
+      <ThreadStartProviders
+        queryClient={newThreadStartQueryClient()}
+        tile={{ ...TILE, live: false }}
+      >
+        <EpicSessionContext value={warm(undefined, "m-1")}>
+          {header(OWNER)}
+        </EpicSessionContext>
+      </ThreadStartProviders>,
+    );
+    expect(screen.getByTestId("courier-thread-header")).toBeTruthy();
+    expect(screen.queryByText(NOTE)).toBeNull();
+    expect(threadStartHost.requests).toEqual([]);
+  });
 });
 
 describe("a thread's view eye", () => {
@@ -252,12 +297,16 @@ describe("a thread's view eye", () => {
   it("draws no eye for a thread started from a message until its first message", () => {
     const handle = warm(undefined, "m-1");
     const { rerender } = render(
-      <EpicSessionContext value={handle}>{inPane(false)}</EpicSessionContext>,
+      inTile(
+        <EpicSessionContext value={handle}>{inPane(false)}</EpicSessionContext>,
+      ),
     );
     expect(eye()).toBeNull();
 
     rerender(
-      <EpicSessionContext value={handle}>{inPane(true)}</EpicSessionContext>,
+      inTile(
+        <EpicSessionContext value={handle}>{inPane(true)}</EpicSessionContext>,
+      ),
     );
     expect(eye()?.getAttribute("aria-label")).toBe("Detailed view");
   });

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import {
@@ -7,7 +7,14 @@ import {
   EPIC_ID,
   HOST_ID,
 } from "@/components/courier/__tests__/courier-bot-session-fixture";
-import { threadStartHost } from "@/components/courier/__tests__/thread-start-host-fixture";
+import {
+  newThreadStartQueryClient,
+  ThreadStartProviders,
+  threadStartHost,
+  type AnsweredThread,
+} from "@/components/courier/__tests__/thread-start-host-fixture";
+import { CourierThreadHeader } from "@/components/courier/courier-thread-header";
+import type { ThreadStartTile } from "@/components/courier/thread-start-tile-context";
 import { CourierThreadStart } from "@/components/courier/courier-thread-start";
 import { courierClockLabel } from "@/components/courier/courier-time-label";
 import {
@@ -21,11 +28,16 @@ import {
   EpicSessionContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { createChatSessionStore } from "@/stores/chats/chat-session-store";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 
 const THREAD_ID = "thread-1";
+const DELETED = "Started from a deleted message";
+const NEUTRAL = "Started from a message";
+const PRESENT_LINE = `Started by you from a message at ${courierClockLabel(1_700_000_000_000)}`;
 const OWNER_ID = "owner-1";
 const ANCHOR_BLOCK_ID = "anchor-block";
 const ANCHOR_AT = 1_700_000_000_000;
@@ -42,6 +54,12 @@ vi.mock("@/lib/host/binding-host-client", async (importOriginal) => {
     ...(await importOriginal<object>()),
     resolveNamedHostClient: () => threadStartHostClient,
   };
+});
+
+vi.mock("@/hooks/host/use-reactive-host-readiness", async (importOriginal) => {
+  const { threadStartReadinessModule } =
+    await import("@/components/courier/__tests__/thread-start-host-fixture");
+  return { ...(await importOriginal<object>()), ...threadStartReadinessModule };
 });
 
 type WindowedSnapshotFrame = Parameters<
@@ -187,55 +205,181 @@ function openBotChatSession(input: {
   });
 }
 
-/** The thread's first row, over a task holding the bot and the thread. */
-function renderThreadStart(anchor: {
+const LIVE_TILE: ThreadStartTile = {
+  live: true,
+  owner: { hostId: HOST_ID, userId: OWNER_ID },
+  sessionHostId: HOST_ID,
+};
+const OTHER_HOST = "host-other";
+const OLD_HEAD = "a".repeat(64);
+const NEW_HEAD = "b".repeat(64);
+
+interface ThreadSetup {
+  /** The thread records in the task; each starts from the anchor unless `null`. */
+  readonly threadIds: ReadonlyArray<string>;
   readonly anchorMessageId: string | null;
-}): void {
-  renderStartOf(anchor, true);
+  /** The bot's record: `null` leaves it out of the task, as a hidden one is. */
+  readonly bot: { readonly hostId: string; readonly userId: string } | null;
 }
 
-/** The thread's start before it holds a message, over the same task. */
-function renderEmptyThreadStart(): void {
-  renderStartOf({ anchorMessageId: null }, false);
-}
+const DEFAULT_SETUP: ThreadSetup = {
+  threadIds: [THREAD_ID],
+  anchorMessageId: ANCHOR_BLOCK_ID,
+  bot: { hostId: HOST_ID, userId: OWNER_ID },
+};
 
-function renderStartOf(
-  anchor: { readonly anchorMessageId: string | null },
-  hasMessages: boolean,
-): void {
+/** A task holding the bot and its threads, in the real registry. */
+function warmThreads(setup: ThreadSetup): OpenEpicStoreHandle {
   warmEpic(EPIC_ID, [
-    chatProjection(BOT_CHAT_ID, {
-      title: "Deploy bot",
-      userId: "owner-1",
-      hostId: HOST_ID,
-      chatKind: "bot",
-    }),
-    chatProjection(THREAD_ID, {
-      title: "Thread",
-      userId: "owner-1",
-      hostId: HOST_ID,
-      chatKind: "thread",
-      threadOf: BOT_CHAT_ID,
-      createdAt: ANCHOR_AT,
-      ...(anchor.anchorMessageId === null
-        ? {}
-        : { anchorMessageId: anchor.anchorMessageId, anchorAt: ANCHOR_AT }),
-    }),
+    ...(setup.bot === null
+      ? []
+      : [
+          chatProjection(BOT_CHAT_ID, {
+            title: "Deploy bot",
+            userId: setup.bot.userId,
+            hostId: setup.bot.hostId,
+            chatKind: "bot",
+            updatedAt: 10,
+          }),
+        ]),
+    ...setup.threadIds.map((id) =>
+      chatProjection(id, {
+        title: "Thread",
+        userId: OWNER_ID,
+        hostId: HOST_ID,
+        chatKind: "thread",
+        threadOf: BOT_CHAT_ID,
+        createdAt: ANCHOR_AT,
+        ...(setup.anchorMessageId === null
+          ? {}
+          : { anchorMessageId: setup.anchorMessageId, anchorAt: ANCHOR_AT }),
+      }),
+    ),
   ]);
   const session = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (session === null) throw new Error(`${EPIC_ID} is not warm`);
   handleHostIds.set(session, HOST_ID);
+  return session;
+}
+
+/** Moves the bot's publication head in the record table, leaving its record as it was. */
+function publishBotHead(
+  session: OpenEpicStoreHandle,
+  headSha256: string,
+  publishedAt: number,
+): void {
+  act(() => {
+    session.store.setState({
+      chatRecordHeads: {
+        [chatRecordKey(OWNER_ID, BOT_CHAT_ID)]: {
+          headSha256,
+          throughRecordSeq: 1,
+          publishedAt,
+        },
+      },
+    });
+  });
+}
+
+/**
+ * One tile's header and opening line for each of `threadIds`, under one
+ * query client, as a chat tile draws them. The opening line is told apart
+ * from the header by its own test id.
+ */
+function mountTiles(
+  session: OpenEpicStoreHandle,
+  threadIds: ReadonlyArray<string>,
+  tile: ThreadStartTile,
+): void {
   render(
-    <EpicSessionContext value={session}>
-      <CourierThreadStart
-        taskId={EPIC_ID}
-        chatId={THREAD_ID}
-        sessionHostId={HOST_ID}
-        hasMessages={hasMessages}
-      />
-    </EpicSessionContext>,
+    <ThreadStartProviders queryClient={newThreadStartQueryClient()} tile={tile}>
+      <EpicSessionContext value={session}>
+        {threadIds.map((id) => (
+          <div key={id} data-testid={`tile-${id}`}>
+            <CourierThreadHeader
+              taskId={EPIC_ID}
+              chatId={id}
+              sessionHostId={HOST_ID}
+              owner={tile.owner}
+              instanceId={`tile-${id}`}
+            />
+            <div data-testid={`opening-${id}`}>
+              <CourierThreadStart
+                taskId={EPIC_ID}
+                chatId={id}
+                sessionHostId={HOST_ID}
+                hasMessages
+              />
+            </div>
+          </div>
+        ))}
+      </EpicSessionContext>
+    </ThreadStartProviders>,
   );
 }
+
+function mountThread(
+  setup: ThreadSetup,
+  tile: ThreadStartTile,
+): OpenEpicStoreHandle {
+  const session = warmThreads(setup);
+  mountTiles(session, setup.threadIds, tile);
+  return session;
+}
+
+/** The thread's start before it holds a message, over the same task. */
+function renderEmptyThreadStart(): void {
+  const session = warmThreads({
+    ...DEFAULT_SETUP,
+    anchorMessageId: null,
+  });
+  render(
+    <ThreadStartProviders
+      queryClient={newThreadStartQueryClient()}
+      tile={LIVE_TILE}
+    >
+      <EpicSessionContext value={session}>
+        <CourierThreadStart
+          taskId={EPIC_ID}
+          chatId={THREAD_ID}
+          sessionHostId={HOST_ID}
+          hasMessages={false}
+        />
+      </EpicSessionContext>
+    </ThreadStartProviders>,
+  );
+}
+
+function opening(id: string = THREAD_ID): HTMLElement {
+  return screen.getByTestId(`opening-${id}`);
+}
+
+function header(id: string = THREAD_ID): HTMLElement {
+  return within(screen.getByTestId(`tile-${id}`)).getByTestId(
+    "courier-thread-header",
+  );
+}
+
+/** The opening line's words, as drawn. */
+function openingLine(id: string = THREAD_ID): string | null {
+  return within(opening(id)).getByText(/^Started /).textContent;
+}
+
+function headerHasNote(id: string = THREAD_ID): boolean {
+  return within(header(id)).queryByText(DELETED) !== null;
+}
+
+/** Waits for `count` requests to have been sent, and for every reply to be drawn. */
+async function repliesDrawn(count: number): Promise<void> {
+  await vi.waitFor(() => {
+    expect(threadStartHost.requests).toHaveLength(count);
+  });
+  await act(async () => {
+    await Promise.all(threadStartHost.replies);
+  });
+}
+
+const THREAD: AnsweredThread = { chatId: THREAD_ID, ownerUserId: OWNER_ID };
 
 afterEach(() => {
   cleanup();
@@ -243,25 +387,19 @@ afterEach(() => {
   coolAllEpics();
 });
 
-function answerWith(start: "present" | "removed" | "unknown" | "refuse"): void {
-  threadStartHost.answer = {
-    chatId: THREAD_ID,
-    ownerUserId: OWNER_ID,
-    start,
-  };
-}
-
 beforeEach(() => {
   threadStartHost.reset();
 });
 
-describe("how a thread's first row says it started", () => {
-  it("says the message was deleted when the thread's computer says it was removed", async () => {
-    answerWith("removed");
-    renderThreadStart({ anchorMessageId: ANCHOR_BLOCK_ID });
-    expect(
-      await screen.findByText("Started from a deleted message"),
-    ).not.toBeNull();
+describe("how a thread's opening line and header say it started", () => {
+  it("says deleted in both when the thread's computer says removed, from one request", async () => {
+    threadStartHost.answerWith(THREAD, "removed");
+    mountThread(DEFAULT_SETUP, LIVE_TILE);
+
+    await vi.waitFor(() => {
+      expect(openingLine()).toBe(DELETED);
+    });
+    expect(headerHasNote()).toBe(true);
     expect(threadStartHost.requests).toEqual([
       {
         method: "epic.readThreadStarts",
@@ -273,51 +411,39 @@ describe("how a thread's first row says it started", () => {
     ]);
   });
 
-  it("keeps saying from a message, with its time, when the computer says it is still there", async () => {
-    answerWith("present");
-    renderThreadStart({ anchorMessageId: ANCHOR_BLOCK_ID });
+  it("keeps saying from a message, with its time, and no note, when the computer says present", async () => {
+    threadStartHost.answerWith(THREAD, "present");
+    mountThread(DEFAULT_SETUP, LIVE_TILE);
+
     await vi.waitFor(() => {
-      expect(screen.getByText(/Started by/).textContent).toBe(
-        `Started by you from a message at ${courierClockLabel(ANCHOR_AT)}`,
-      );
+      expect(openingLine()).toBe(PRESENT_LINE);
     });
+    expect(headerHasNote()).toBe(false);
   });
 
-  it("claims nothing when the computer cannot tell", async () => {
-    answerWith("unknown");
-    renderThreadStart({ anchorMessageId: ANCHOR_BLOCK_ID });
-    expect(await screen.findByText("Started from a message")).not.toBeNull();
-    expect(screen.queryByText(/Started by/)).toBeNull();
-  });
+  it.each(["unknown", "refuse"] as const)(
+    "claims nothing when the computer answers %s",
+    async (answer) => {
+      threadStartHost.answerWith(THREAD, answer);
+      mountThread(DEFAULT_SETUP, LIVE_TILE);
 
-  it("claims nothing when the computer refuses the question", async () => {
-    answerWith("refuse");
-    renderThreadStart({ anchorMessageId: ANCHOR_BLOCK_ID });
-    expect(await screen.findByText("Started from a message")).not.toBeNull();
-  });
+      await repliesDrawn(1);
+      expect(openingLine()).toBe(NEUTRAL);
+      expect(headerHasNote()).toBe(false);
+    },
+  );
 
-  it("shows the message as still there when the bot's chat open here holds it, whatever the computer answers", async () => {
-    answerWith("removed");
+  it("shows the message as still there when the bot's chat open here holds it, and asks nothing", () => {
+    threadStartHost.answerWith(THREAD, "removed");
     openBotChatSession({
       rowCount: 1,
       messages: [botReply("reply", ANCHOR_BLOCK_ID)],
     });
-    renderThreadStart({ anchorMessageId: ANCHOR_BLOCK_ID });
-    await vi.waitFor(() => {
-      expect(screen.getByText(/Started by/).textContent).toBe(
-        `Started by you from a message at ${courierClockLabel(ANCHOR_AT)}`,
-      );
-    });
-    await vi.waitFor(() => {
-      expect(threadStartHost.requests).toHaveLength(1);
-    });
-    await act(async () => {
-      await threadStartHost.replies[0];
-    });
-    expect(screen.queryByText("Started from a deleted message")).toBeNull();
-    expect(screen.getByText(/Started by/).textContent).toBe(
-      `Started by you from a message at ${courierClockLabel(ANCHOR_AT)}`,
-    );
+    mountThread(DEFAULT_SETUP, LIVE_TILE);
+
+    expect(openingLine()).toBe(PRESENT_LINE);
+    expect(headerHasNote()).toBe(false);
+    expect(threadStartHost.requests).toEqual([]);
   });
 
   it("says when a fresh thread started, even with the bot's chat open and whole", () => {
@@ -325,11 +451,235 @@ describe("how a thread's first row says it started", () => {
       rowCount: 1,
       messages: [botReply("other", "other-block")],
     });
-    renderThreadStart({ anchorMessageId: null });
-    expect(screen.getByText(/Started by/).textContent).toBe(
+    mountThread({ ...DEFAULT_SETUP, anchorMessageId: null }, LIVE_TILE);
+
+    expect(openingLine()).toBe(
       `Started by you at ${courierClockLabel(ANCHOR_AT)}`,
     );
     expect(threadStartHost.requests).toEqual([]);
+  });
+});
+
+describe("the answer a thread's computer gives for the pair it was asked", () => {
+  it("picks the pair's own answer when two owners share a chat id", async () => {
+    threadStartHost.answerThreads([
+      { chatId: THREAD_ID, ownerUserId: "owner-2", start: "present" },
+      { chatId: THREAD_ID, ownerUserId: OWNER_ID, start: "removed" },
+    ]);
+    mountThread(DEFAULT_SETUP, LIVE_TILE);
+
+    await vi.waitFor(() => {
+      expect(openingLine()).toBe(DELETED);
+    });
+  });
+
+  it("claims nothing when the answer lacks the pair", async () => {
+    threadStartHost.answerThreads([
+      { chatId: THREAD_ID, ownerUserId: "owner-2", start: "removed" },
+    ]);
+    mountThread(DEFAULT_SETUP, LIVE_TILE);
+
+    await repliesDrawn(1);
+    expect(openingLine()).toBe(NEUTRAL);
+    expect(headerHasNote()).toBe(false);
+  });
+
+  it("claims nothing when the answer holds the pair twice", async () => {
+    threadStartHost.answerThreads([
+      { chatId: THREAD_ID, ownerUserId: OWNER_ID, start: "removed" },
+      { chatId: THREAD_ID, ownerUserId: OWNER_ID, start: "removed" },
+    ]);
+    mountThread(DEFAULT_SETUP, LIVE_TILE);
+
+    await repliesDrawn(1);
+    expect(openingLine()).toBe(NEUTRAL);
+    expect(headerHasNote()).toBe(false);
+  });
+});
+
+describe("a thread's start as the bot's chat moves", () => {
+  it("reads again when the bot's head advances with its updated time unchanged", async () => {
+    threadStartHost.answerWith(THREAD, "removed");
+    const session = warmThreads(DEFAULT_SETUP);
+    publishBotHead(session, OLD_HEAD, 1000);
+    mountTiles(session, [THREAD_ID], LIVE_TILE);
+    await vi.waitFor(() => {
+      expect(openingLine()).toBe(DELETED);
+    });
+    expect(threadStartHost.requests).toHaveLength(1);
+
+    threadStartHost.answerWith(THREAD, "present");
+    publishBotHead(session, NEW_HEAD, 2000);
+
+    await vi.waitFor(() => {
+      expect(openingLine()).toBe(PRESENT_LINE);
+    });
+    expect(threadStartHost.requests).toHaveLength(2);
+    expect(headerHasNote()).toBe(false);
+  });
+
+  it("asks again when the bot's chat leaves this window, rather than reviving a deleted answer", async () => {
+    threadStartHost.answerWith(THREAD, "removed");
+    mountThread(DEFAULT_SETUP, LIVE_TILE);
+    await vi.waitFor(() => {
+      expect(openingLine()).toBe(DELETED);
+    });
+
+    openBotChatSession({
+      rowCount: 1,
+      messages: [botReply("reply", ANCHOR_BLOCK_ID)],
+    });
+    await vi.waitFor(() => {
+      expect(openingLine()).toBe(PRESENT_LINE);
+    });
+
+    threadStartHost.answerWith(THREAD, "present");
+    act(() => {
+      __getChatSessionRegistryForTests().disposeAll();
+    });
+    expect(openingLine()).not.toBe(DELETED);
+    expect(headerHasNote()).toBe(false);
+    await vi.waitFor(() => {
+      expect(openingLine()).toBe(PRESENT_LINE);
+    });
+    expect(threadStartHost.requests).toHaveLength(2);
+    expect(headerHasNote()).toBe(false);
+  });
+});
+
+describe("a thread's start when the computer cannot be asked", () => {
+  it("ignores a reply that lands after the endpoint was lost, and asks again on recovery", async () => {
+    threadStartHost.answerWith(THREAD, "removed");
+    threadStartHost.holding = true;
+    mountThread(DEFAULT_SETUP, LIVE_TILE);
+    await vi.waitFor(() => {
+      expect(threadStartHost.requests).toHaveLength(1);
+    });
+
+    act(() => {
+      threadStartHost.setEndpoint(false);
+    });
+    await act(async () => {
+      threadStartHost.releaseHeld();
+      await Promise.all(threadStartHost.replies);
+    });
+    expect(openingLine()).toBe(NEUTRAL);
+    expect(headerHasNote()).toBe(false);
+
+    threadStartHost.holding = false;
+    threadStartHost.answerWith(THREAD, "present");
+    act(() => {
+      threadStartHost.setEndpoint(true);
+    });
+    await vi.waitFor(() => {
+      expect(openingLine()).toBe(PRESENT_LINE);
+    });
+    expect(threadStartHost.requests).toHaveLength(2);
+  });
+
+  it("ignores a reply that lands after access was lost, and asks again on recovery", async () => {
+    threadStartHost.answerWith(THREAD, "removed");
+    threadStartHost.holding = true;
+    const session = mountThread(DEFAULT_SETUP, LIVE_TILE);
+    await vi.waitFor(() => {
+      expect(threadStartHost.requests).toHaveLength(1);
+    });
+
+    act(() => {
+      session.store.setState({ accessLost: true, permissionRole: null });
+    });
+    await act(async () => {
+      threadStartHost.releaseHeld();
+      await Promise.all(threadStartHost.replies);
+    });
+    expect(openingLine()).toBe(NEUTRAL);
+    expect(headerHasNote()).toBe(false);
+
+    threadStartHost.holding = false;
+    threadStartHost.answerWith(THREAD, "present");
+    act(() => {
+      session.store.setState({ accessLost: false, permissionRole: "editor" });
+    });
+    await vi.waitFor(() => {
+      expect(openingLine()).toBe(PRESENT_LINE);
+    });
+    expect(threadStartHost.requests).toHaveLength(2);
+  });
+
+  it("asks nothing and claims nothing for a published copy", () => {
+    threadStartHost.answerWith(THREAD, "removed");
+    mountThread(DEFAULT_SETUP, { ...LIVE_TILE, live: false });
+
+    expect(openingLine()).toBe(NEUTRAL);
+    expect(headerHasNote()).toBe(false);
+    expect(threadStartHost.requests).toEqual([]);
+  });
+});
+
+describe("whose bot a thread's start is asked of", () => {
+  it.each([
+    ["another computer's", { hostId: OTHER_HOST, userId: OWNER_ID }],
+    ["another person's", { hostId: HOST_ID, userId: "owner-2" }],
+  ])("asks nothing and claims nothing over %s bot record", (_name, bot) => {
+    threadStartHost.answerWith(THREAD, "removed");
+    mountThread({ ...DEFAULT_SETUP, bot }, LIVE_TILE);
+
+    expect(openingLine()).toBe(NEUTRAL);
+    expect(headerHasNote()).toBe(false);
+    expect(threadStartHost.requests).toEqual([]);
+  });
+
+  it("still answers when this window holds no record of the bot", async () => {
+    threadStartHost.answerWith(THREAD, "removed");
+    mountThread({ ...DEFAULT_SETUP, bot: null }, LIVE_TILE);
+
+    await vi.waitFor(() => {
+      expect(openingLine()).toBe(DELETED);
+    });
+    expect(headerHasNote()).toBe(true);
+  });
+});
+
+describe("what a thread's start costs", () => {
+  it("makes one request for a tile's header and opening line together, and one more on focus", async () => {
+    threadStartHost.answerWith(THREAD, "present");
+    mountThread(DEFAULT_SETUP, LIVE_TILE);
+    await repliesDrawn(1);
+
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await repliesDrawn(2);
+  });
+
+  it("makes one request per mounted tile, and at most one more each on focus", async () => {
+    const ids = Array.from(
+      { length: 12 },
+      (_unused, index) => `thread-${String(index)}`,
+    );
+    threadStartHost.answerThreads(
+      ids.map((id) => ({
+        chatId: id,
+        ownerUserId: OWNER_ID,
+        start: "removed" as const,
+      })),
+    );
+    mountThread({ ...DEFAULT_SETUP, threadIds: ids }, LIVE_TILE);
+    await vi.waitFor(() => {
+      for (const id of ids) expect(openingLine(id)).toBe(DELETED);
+    });
+    expect(threadStartHost.requests).toHaveLength(12);
+
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await vi.waitFor(() => {
+      expect(threadStartHost.requests.length).toBeGreaterThan(12);
+    });
+    await act(async () => {
+      await Promise.all(threadStartHost.replies);
+    });
+    expect(threadStartHost.requests.length).toBeLessThanOrEqual(24);
   });
 });
 
