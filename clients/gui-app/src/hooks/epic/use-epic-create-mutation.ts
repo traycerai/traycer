@@ -125,6 +125,8 @@ function checkCreateDeadline(deadline: LandingSendDeadline | undefined): void {
 /**
  * Re-upload the images a `missing-attachment-bytes` refusal named. A create
  * with a deadline writes only while its repair write is still current.
+ * `false`: the issuing requester was replaced, so nothing more is written and
+ * the host's refusal stands.
  */
 async function reuploadRefusedImages(input: {
   readonly variables: CreateEpicVariables;
@@ -132,14 +134,12 @@ async function reuploadRefusedImages(input: {
   readonly client: HostClient<HostRpcRegistry>;
   readonly press: WritePress;
   readonly hashes: readonly string[];
-}): Promise<void> {
+}): Promise<boolean> {
   const { variables, hostId, client, press, hashes } = input;
   checkCreateDeadline(variables.deadline);
   // Only the requester that issued the create writes its bytes.
-  const issuing = (): void => {
-    if (variables.issueCurrent?.(client) === false) throw createAborted();
-  };
-  issuing();
+  const issuing = (): boolean => variables.issueCurrent?.(client) !== false;
+  if (!issuing()) return false;
   if (variables.deadline === undefined) {
     await putDraftBlobs(
       hostId,
@@ -147,8 +147,7 @@ async function reuploadRefusedImages(input: {
       hashes,
       currentDraftBlobOwnerId(),
     );
-    issuing();
-    return;
+    return issuing();
   }
   const writeSignal = variables.repairSignal;
   if (writeSignal === undefined || !draftMirrorWriteIsCurrent(writeSignal))
@@ -162,7 +161,7 @@ async function reuploadRefusedImages(input: {
     onProgress: null,
   });
   if (!draftMirrorWriteIsCurrent(writeSignal)) throw createAborted();
-  issuing();
+  return issuing();
 }
 
 /**
@@ -297,13 +296,14 @@ export function useEpicCreateForClient(
       // carries it, which then skips the upload on a disproved ack.
       invalidateDraftBlobConfirmations(hostId, hashes);
       try {
-        await reuploadRefusedImages({
+        const issuing = await reuploadRefusedImages({
           variables,
           hostId,
           client,
           press,
           hashes,
         });
+        if (!issuing) return finish(response);
       } catch (error: unknown) {
         checkCreateDeadline(variables.deadline);
         if (writePressEnded(press)) return finish(response);

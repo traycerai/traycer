@@ -619,6 +619,29 @@ describe("a missing-attachment-bytes refusal retries once under the same idempot
     expect(toastErrorCalls).toHaveLength(0);
   });
 
+  it("keeps the host's refusal when the issuing requester is replaced before the re-upload", async () => {
+    const hash = await putAndEnd(
+      startImageWrite(),
+      new Uint8Array([9, 10, 11, 12]),
+    );
+    const fixture = createRetryFixture([
+      { roomInfo: null, task: null, refusal: MISSING_BYTES_REFUSAL },
+    ]);
+    const rendered = renderHook(() => useEpicCreateForClient(fixture.client), {
+      wrapper: fixture.Wrapper,
+    });
+
+    // The requester is replaced once the refused create has gone out.
+    const result = await rendered.result.current.mutateAsync({
+      ...createVariablesWithHash(hash),
+      issueCurrent: () => fixture.createCalls().length === 0,
+    });
+
+    expect(result.refusal).toEqual(MISSING_BYTES_REFUSAL);
+    expect(fixture.putBlobCalls()).toEqual([]);
+    expect(fixture.createCalls()).toHaveLength(1);
+  });
+
   it("a SECOND missing-attachment-bytes refusal ends in a plain toast, never opening the repair dialog", async () => {
     const hash = await putAndEnd(
       startImageWrite(),
