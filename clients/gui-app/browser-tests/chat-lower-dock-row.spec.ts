@@ -53,6 +53,7 @@ interface Start {
   readonly theme?: "light" | "dark";
   readonly doing?: string;
   readonly question?: boolean;
+  readonly queue?: boolean;
 }
 
 const START_DEFAULTS = {
@@ -78,6 +79,7 @@ async function open(page: Page, given: Start): Promise<void> {
     theme: start.theme,
     doing: start.doing,
     question: start.question === true ? "1" : "0",
+    queue: start.queue === true ? "1" : "0",
   });
   await page.goto(`${fixture("chat-lower-dock-row")}?${query.toString()}`);
   await page.waitForFunction(() => window.__lowerDock?.ready === true);
@@ -818,5 +820,114 @@ test.describe("outside the bots view, in Detailed view", () => {
     const overlay = await boxOf(page.locator(OVERLAY));
     expect(await pixelAt(page, { x: point.x, y: overlay.y - 4 })).toEqual(TINT);
     expect(await pixelAt(page, point)).not.toEqual(TINT);
+  });
+});
+
+for (const width of [1280, 390] as const) {
+  test.describe(`the dock frame joined to the message box at ${String(width)}px`, () => {
+    test.use({ viewport: { width, height: 720 }, deviceScaleFactor: 1 });
+
+    test("matches the message box width, meets its top with no gap, and squares its top corners only while the frame holds content", async ({
+      page,
+    }) => {
+      await open(page, {
+        working: "none",
+        chips: "none",
+        view: "detailed",
+        agents: 0,
+        queue: true,
+      });
+
+      const shell = composer(page);
+      const dockFrame = page
+        .locator('[data-testid="chat-lower-dock"] [data-layout-cluster]')
+        .filter({ has: page.getByTestId("queued-message-rows") });
+      await expect(dockFrame).toBeVisible();
+
+      const shellBox = await boxOf(shell);
+      const frameBox = await boxOf(dockFrame);
+      expect(
+        Math.abs(frameBox.x - shellBox.x),
+        `frame left ${String(frameBox.x)} vs shell left ${String(shellBox.x)}`,
+      ).toBeLessThanOrEqual(0.5);
+      expect(
+        Math.abs(right(frameBox) - right(shellBox)),
+        `frame right ${String(right(frameBox))} vs shell right ${String(right(shellBox))}`,
+      ).toBeLessThanOrEqual(0.5);
+      // `-mb-px` tucks the frame 1px onto the composer border so there is no gap.
+      expect(
+        shellBox.y - bottom(frameBox),
+        `frame bottom ${String(bottom(frameBox))} vs shell top ${String(shellBox.y)}`,
+      ).toBeLessThanOrEqual(0.5);
+      expect(
+        bottom(frameBox) - shellBox.y,
+        `frame bottom ${String(bottom(frameBox))} vs shell top ${String(shellBox.y)}`,
+      ).toBeLessThanOrEqual(1.5);
+
+      const joinedRadii = await shell.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return {
+          left: style.borderTopLeftRadius,
+          right: style.borderTopRightRadius,
+        };
+      });
+      expect(joinedRadii).toEqual({ left: "0px", right: "0px" });
+
+      // Without frame content, the message box keeps rounded top corners.
+      await open(page, {
+        working: "none",
+        chips: "none",
+        view: "detailed",
+        agents: 0,
+        queue: false,
+      });
+      const unjoinedRadii = await composer(page).evaluate((element) => {
+        const style = getComputedStyle(element);
+        return {
+          left: style.borderTopLeftRadius,
+          right: style.borderTopRightRadius,
+        };
+      });
+      expect(unjoinedRadii.left).not.toBe("0px");
+      expect(unjoinedRadii.right).not.toBe("0px");
+    });
+  });
+}
+
+test.describe("an open chip list's actions bar", () => {
+  test("sits inside the attached panel slot at its top right, above the first row", async ({
+    page,
+  }) => {
+    await open(page, { working: "none", chips: "many", view: "detailed" });
+    await page.getByTestId("chat-dock-chip-filesChanged").click();
+    await nextFrames(page, 6);
+
+    const slot = page.getByTestId("chat-dock-attached-panel-slot");
+    const actions = page.getByTestId("chat-dock-pill-actions");
+    const firstRow = page
+      .locator(
+        '[data-testid="chat-dock-attached-panel"] [data-dock-panel-body] > *',
+      )
+      .first();
+
+    await expect(slot).toBeVisible();
+    await expect(actions).toBeVisible();
+    await expect(firstRow).toBeVisible();
+
+    const slotBox = await boxOf(slot);
+    const actionsBox = await boxOf(actions);
+    const firstRowBox = await boxOf(firstRow);
+
+    // Inside the attached panel slot's rect.
+    expect(actionsBox.x).toBeGreaterThanOrEqual(slotBox.x - 0.5);
+    expect(actionsBox.y).toBeGreaterThanOrEqual(slotBox.y - 0.5);
+    expect(right(actionsBox)).toBeLessThanOrEqual(right(slotBox) + 0.5);
+    expect(bottom(actionsBox)).toBeLessThanOrEqual(bottom(slotBox) + 0.5);
+
+    // At the top right of the slot, and above the first row of the list.
+    const actionButton = actions.locator("button").last();
+    const buttonBox = await boxOf(actionButton);
+    expect(right(buttonBox)).toBeGreaterThan(slotBox.x + slotBox.width / 2);
+    expect(bottom(actionsBox)).toBeLessThanOrEqual(firstRowBox.y + 0.5);
   });
 });

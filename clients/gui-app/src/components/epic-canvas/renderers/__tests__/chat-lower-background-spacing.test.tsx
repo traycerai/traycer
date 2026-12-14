@@ -1,10 +1,11 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { use, type ReactNode } from "react";
+import { use, useState, type ReactNode } from "react";
 import type {
   HeldManagedCommandUpdate,
   ManagedCommand,
 } from "@traycer/protocol/host/managed-command/unary-schemas";
+import type { ChatQueuedPromptItem } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatLowerSurfaceTopSpacing } from "@/components/chat/chat-pinned-stack";
 
 /**
@@ -53,21 +54,40 @@ vi.mock(
 vi.mock("@/components/chat/composer/chat-composer", async () => {
   const { ComposerFocusLayoutContext } =
     await import("@/components/home/composer/composer-focus-layout-context");
+  const { ComposerShell } =
+    await import("@/components/home/composer/composer-shell");
+  const { createComposerPickerStore } =
+    await import("@/components/chat/composer/picker/composer-picker-store");
   const { KEYBOARD_FOCUS_OWNER_PROPS } =
     await import("@/hooks/ui/use-keyboard-focus-layout");
   return {
     ChatComposer: (props: {
       readonly topSpacing: ChatLowerSurfaceTopSpacing;
-    }) => (
-      <div
-        data-testid="composer-stub"
-        data-top-spacing={props.topSpacing}
-        data-focus-layout={String(use(ComposerFocusLayoutContext))}
-        {...KEYBOARD_FOCUS_OWNER_PROPS}
-      >
-        <textarea aria-label="Message" />
-      </div>
-    ),
+    }) => {
+      const [pickerStore] = useState(() => createComposerPickerStore());
+      return (
+        <div
+          data-testid="composer-stub"
+          data-top-spacing={props.topSpacing}
+          data-focus-layout={String(use(ComposerFocusLayoutContext))}
+          {...KEYBOARD_FOCUS_OWNER_PROPS}
+        >
+          <ComposerShell
+            pickerStore={pickerStore}
+            onDragOver={() => undefined}
+            onDrop={() => undefined}
+            onDragEnter={() => undefined}
+            onDragLeave={() => undefined}
+            dragOverlayVariant={null}
+            utilityRail={null}
+            attachmentsStrip={null}
+            editor={<textarea aria-label="Message" />}
+            toolbar={<div />}
+            expansion={null}
+          />
+        </div>
+      );
+    },
   };
 });
 vi.mock("@/components/chat/chat-stop-children-dialog", () => ({
@@ -442,5 +462,86 @@ describe("the dock and the composer on a short viewport under the keyboard", () 
     lowerNativeKeyboard();
     expect(dock.closest("[inert]")).toBeNull();
     expect(focusLayoutOfComposer()).toBe("false");
+  });
+});
+
+const QUEUED_ITEM: ChatQueuedPromptItem = {
+  kind: "prompt",
+  queueItemId: "q-1",
+  messageId: "msg-q-1",
+  message: {
+    kind: "user",
+    content: {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "Next step" }] },
+      ],
+    },
+    browserAnnotations: [],
+  },
+  sender: { type: "user", userId: "user-1" },
+  settings: {
+    ultracode: false,
+    harnessId: "claude",
+    model: "claude-sonnet-4-5",
+    permissionMode: "supervised",
+    reasoningEffort: null,
+    serviceTier: null,
+    agentMode: "regular",
+    profileId: null,
+  },
+  accountContext: { type: "PERSONAL" },
+  sentFromHostId: null,
+  createdAtMs: 100,
+  updatedAtMs: 100,
+};
+
+function composerShellClasses(): ReadonlyArray<string> {
+  const el = document.querySelector("[data-composer-shell]");
+  if (!(el instanceof HTMLElement)) {
+    throw new Error("expected [data-composer-shell]");
+  }
+  return el.className.split(/\s+/);
+}
+
+describe("composer top-corner join under the dock frame", () => {
+  it("squares the composer shell top corners when the dock frame holds a queued message", () => {
+    const base = surfacesProps();
+    renderInChatTile(
+      <ChatLowerInteractionSurfaces
+        {...base}
+        queue={{
+          ...base.queue,
+          value: { status: "running", items: [QUEUED_ITEM] },
+        }}
+      />,
+    );
+
+    expect(composerShellClasses()).toContain("rounded-t-none");
+  });
+
+  it("keeps rounded composer shell top corners when the dock frame is empty", () => {
+    renderSurfaces();
+
+    expect(composerShellClasses()).not.toContain("rounded-t-none");
+  });
+
+  it("keeps rounded composer shell top corners when an escape hatch stands between the queued dock and composer", () => {
+    const base = surfacesProps();
+    renderInChatTile(
+      <ChatLowerInteractionSurfaces
+        {...base}
+        queue={{
+          ...base.queue,
+          value: { status: "running", items: [QUEUED_ITEM] },
+        }}
+        interview={{
+          ...base.interview,
+          unanswerable: ["block-stuck"],
+        }}
+      />,
+    );
+
+    expect(composerShellClasses()).not.toContain("rounded-t-none");
   });
 });
