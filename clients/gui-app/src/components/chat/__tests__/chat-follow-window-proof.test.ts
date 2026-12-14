@@ -1,8 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import { buildRowSkeleton } from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
-import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
+import {
+  omitsReactionPlaceholder,
+  transcriptListRows,
+} from "@/stores/chats/transcript-list-rows";
 import {
   applyIndexChange,
   applyRangeResponse,
@@ -16,6 +19,7 @@ import {
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 import {
+  currentFollowIndexGapCanBeOmitted,
   currentWindowCanProveRow,
   currentWindowCanProveUnavailable,
 } from "../chat-follow-window-proof";
@@ -125,6 +129,7 @@ describe("current follow window proof", () => {
   it("requires the current complete stream and a fresh served row", () => {
     const window = freshWindow();
     expect(currentWindowCanProveRow(window, window, row)).toBe(true);
+    expect(currentWindowCanProveRow(window, { ...window }, row)).toBe(false);
     expect(currentWindowCanProveRow(window, { ...window, epoch: 3 }, row)).toBe(
       false,
     );
@@ -385,6 +390,33 @@ describe("current follow window proof", () => {
     expect(currentWindowCanProveRow(served, served, row)).toBe(true);
     const unavailable = declareTailUnavailable(pending);
     expect(currentWindowCanProveRow(unavailable, unavailable, row)).toBe(true);
+  });
+
+  it("omits an indexed person reaction from follow proof except at the greeting boundary", () => {
+    const reaction = {
+      ...readerEntry,
+      rowId: "reaction",
+      role: "user" as const,
+      personReaction: true as const,
+    };
+    const current = {
+      ...freshWindow(),
+      rowCount: 2,
+      skeleton: [readerEntry, reaction],
+      skeletonStreamCoveredThrough: 2,
+    };
+    const request = vi.fn();
+    const omitted = () => omitsReactionPlaceholder(current, 1, null);
+    expect(
+      currentFollowIndexGapCanBeOmitted(current, 1, omitted, request),
+    ).toBe(true);
+    expect(request).not.toHaveBeenCalled();
+    const greetingBoundary = () =>
+      omitsReactionPlaceholder(current, 1, "reaction");
+    expect(
+      currentFollowIndexGapCanBeOmitted(current, 1, greetingBoundary, request),
+    ).toBe(false);
+    expect(request).toHaveBeenCalledWith(1);
   });
 
   it.each([

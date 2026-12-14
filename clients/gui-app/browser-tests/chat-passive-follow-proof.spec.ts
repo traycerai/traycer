@@ -18,6 +18,7 @@ interface PassiveRestreamObservation {
 declare global {
   interface Window {
     __followHeldReceipts?: unknown[];
+    __followModeTransitions?: string[];
     __passiveFixtureWitnesses?: PassiveWitness[];
     __passiveFixtureWitness?: (key: string) => PassiveWitness;
     __followTailMadeStale?: boolean;
@@ -55,6 +56,7 @@ for (const tail of ["current", "stale", "hidden"] as const) {
   test(`a real held reader checks a ${tail} tail after a shrink clamp`, async ({
     page,
   }) => {
+    await page.clock.install();
     await page.setViewportSize({ width: 900, height: 700 });
     await page.goto(
       `${fixture("chat-scroll-model")}?line=windowed&turns=24&passiveFollow=1`,
@@ -78,6 +80,18 @@ for (const tail of ["current", "stale", "hidden"] as const) {
       .toBe("free-scrolling");
     await nextFrames(page, 8);
     await scroller.evaluate((node, tailState) => {
+      window.__followModeTransitions = [];
+      new MutationObserver((changes) => {
+        for (const change of changes) {
+          if (change.oldValue !== null)
+            window.__followModeTransitions?.push(change.oldValue);
+        }
+        window.__followModeTransitions?.push(node.dataset.scrollMode ?? "");
+      }).observe(node, {
+        attributes: true,
+        attributeFilter: ["data-scroll-mode"],
+        attributeOldValue: true,
+      });
       const held: unknown[] = [];
       window.__followHeldReceipts = held;
       const witnesses: PassiveWitness[] = [];
@@ -168,12 +182,16 @@ for (const tail of ["current", "stale", "hidden"] as const) {
     });
     if (tail !== "current") {
       await nextFrames(page, 8);
+      await page.clock.runFor(1_000);
       expect(await page.evaluate(() => window.__followTailMadeStale)).toBe(
         true,
       );
       expect(await page.evaluate(() => window.__chatScrollProbe.mode())).toBe(
         "free-scrolling",
       );
+      expect(
+        await page.evaluate(() => window.__followModeTransitions),
+      ).not.toContain("following-end");
       await page.evaluate(() => window.__restoreFollowTail?.());
       await expect
         .poll(() => page.evaluate(() => window.__chatScrollProbe.mode()))
@@ -219,10 +237,23 @@ for (const tail of ["current", "stale", "hidden"] as const) {
     expect(heightBeforeHide).toEqual(expect.any(Number));
     await page.evaluate(() => window.__chatScrollProbe.hide("collapse"));
     await page.evaluate(() => window.__chatScrollProbe.grow());
+    await page.evaluate(() => window.__chatScrollProbe.appendTurn());
     await page.evaluate(() => window.__chatScrollProbe.show());
     await expect
       .poll(() => page.evaluate(() => window.__chatScrollProbe.mode()))
       .toBe("following-end");
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const geometry = window.__chatScrollProbe.geometry();
+          return geometry === null
+            ? Infinity
+            : geometry.scrollHeight -
+                geometry.clientHeight -
+                geometry.scrollTop;
+        }),
+      )
+      .toBeLessThanOrEqual(1);
     // The clamped fixture's last row retains its explicit test height. Add a
     // new turn after reveal so the list's actual tail and scroll range grow.
     await page.evaluate(() => window.__chatScrollProbe.appendTurn());
@@ -248,142 +279,11 @@ for (const tail of ["current", "stale", "hidden"] as const) {
   });
 }
 
-test("a held reader follows after a same-epoch restream completes without remounting the tail", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 900, height: 700 });
-  await page.goto(
-    `${fixture("chat-scroll-model")}?line=windowed&turns=3&passiveFollow=1`,
-  );
-  await expect
-    .poll(() =>
-      page.evaluate(
-        () =>
-          window.__passiveFollowRestream?.coverage().complete === true &&
-          Reflect.has(window, "__chatScrollProbe") &&
-          window.__chatScrollProbe.mode() === "following-end" &&
-          (window.__chatScrollProbe.geometry()?.scrollTop ?? 0) > 0,
-      ),
-    )
-    .toBe(true);
-  const scroller = page.getByTestId("chat-messages-scroll");
-  await scroller.evaluate((node) => {
-    const observation: PassiveRestreamObservation = { heldAtEnd: [], rows: [] };
-    window.__passiveRestreamObservation = observation;
-    node.addEventListener("legend-list-reader-anchor-held", (event) => {
-      if (!(event instanceof CustomEvent)) return;
-      const detail: unknown = event.detail;
-      if (
-        typeof detail !== "object" ||
-        detail === null ||
-        !("key" in detail) ||
-        typeof detail.key !== "string" ||
-        !("pending" in detail) ||
-        detail.pending !== false ||
-        !("refused" in detail) ||
-        detail.refused !== false ||
-        !("remainder" in detail) ||
-        typeof detail.remainder !== "number" ||
-        !Number.isFinite(detail.remainder) ||
-        detail.remainder < 0 ||
-        node.scrollHeight - node.clientHeight - node.scrollTop > 1
-      ) {
-        return;
-      }
-      observation.heldAtEnd.push(detail.key);
-    });
-  });
-  await page.evaluate(() => window.__passiveFollowRestream?.start());
-  await expect
-    .poll(() => page.evaluate(() => window.__passiveFollowRestream?.coverage()))
-    .toEqual({ complete: false, covered: 0, invalidated: false, carried: 0 });
-  const box = await scroller.boundingBox();
-  if (box === null) throw new Error("missing transcript viewport");
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  await wheelsDelivered(page, [{ deltaX: 0, deltaY: -700 }], 0);
-  await expect
-    .poll(() => page.evaluate(() => window.__chatScrollProbe.mode()))
-    .toBe("free-scrolling");
-  await nextFrames(page, 14);
-  await scroller.evaluate((node) => {
-    const tail = Array.from(
-      node.querySelectorAll<HTMLElement>("[data-row-key]"),
-    ).at(-1);
-    if (tail === undefined) throw new Error("missing rendered tail");
-    tail.style.height = "80px";
-    tail.style.overflow = "hidden";
-  });
-  await expect
-    .poll(() =>
-      page.evaluate(
-        () => window.__passiveRestreamObservation?.heldAtEnd.length ?? 0,
-      ),
-    )
-    .toBeGreaterThan(0);
-  await nextFrames(page, 15);
-  const before = await scroller.evaluate((node) => {
-    const observation = window.__passiveRestreamObservation;
-    const key = observation?.heldAtEnd.at(-1);
-    if (observation === undefined || key === undefined) {
-      throw new Error("missing settled hold at the end");
-    }
-    observation.rows = Array.from(
-      node.querySelectorAll<HTMLElement>("[data-row-key]"),
-      (body) => ({ body, stamp: body.getAttribute("data-follow-stamp") }),
-    );
-    return {
-      key,
-      witnesses: window.__passiveFixtureWitness?.(key),
-      count: observation.heldAtEnd.length,
-      geometry: window.__chatScrollProbe.geometry(),
-      mode: window.__chatScrollProbe.mode(),
-    };
-  });
-  expect(before.mode).toBe("free-scrolling");
-  expect(before.witnesses).toMatchObject({
-    registered: true,
-    baseline: true,
-    currentWindow: false,
-    rendered: true,
-  });
-
-  await page.evaluate(() => window.__passiveFollowRestream?.finish());
-  await expect
-    .poll(() => page.evaluate(() => window.__passiveFollowRestream?.coverage()))
-    .toEqual({ complete: true, covered: 6, invalidated: false, carried: 0 });
-  await nextFrames(page, 20);
-  const after = await scroller.evaluate((node, key) => {
-    const observation = window.__passiveRestreamObservation;
-    if (observation === undefined)
-      throw new Error("missing prior row observations");
-    const bodies = Array.from(
-      node.querySelectorAll<HTMLElement>("[data-row-key]"),
-    );
-    return {
-      current: window.__passiveFixtureWitness?.(key).currentWindow,
-      sameRows:
-        bodies.length === observation.rows.length &&
-        observation.rows.every(
-          ({ body, stamp }, index) =>
-            body === bodies[index] &&
-            stamp === body.getAttribute("data-follow-stamp"),
-        ),
-      count: observation.heldAtEnd.length,
-      geometry: window.__chatScrollProbe.geometry(),
-      mode: window.__chatScrollProbe.mode(),
-    };
-  }, before.key);
-  expect(after.current).toBe(true);
-  expect(after.sameRows).toBe(true);
-  expect(after.count).toBe(before.count);
-  expect(after.geometry).toEqual(before.geometry);
-  expect(after.mode).toBe("following-end");
-});
-
 for (const availability of ["exact", "loading", "wrong-id"] as const) {
   test(`a measured unavailable tail requires the current ordinal and row id: ${availability}`, async ({
     page,
   }) => {
+    await page.clock.install();
     await page.setViewportSize({ width: 900, height: 700 });
     await page.goto(
       `${fixture("chat-scroll-model")}?line=windowed&turns=24&passiveFollow=1&unavailableTail=1`,
@@ -446,6 +346,18 @@ for (const availability of ["exact", "loading", "wrong-id"] as const) {
     await nextFrames(page, 8);
     await scroller.evaluate((node) => {
       window.__followHeldReceipts = [];
+      window.__followModeTransitions = [];
+      new MutationObserver((changes) => {
+        for (const change of changes) {
+          if (change.oldValue !== null)
+            window.__followModeTransitions?.push(change.oldValue);
+        }
+        window.__followModeTransitions?.push(node.dataset.scrollMode ?? "");
+      }).observe(node, {
+        attributes: true,
+        attributeFilter: ["data-scroll-mode"],
+        attributeOldValue: true,
+      });
       node.addEventListener(
         "legend-list-reader-anchor-held",
         (event) => {
@@ -496,9 +408,13 @@ for (const availability of ["exact", "loading", "wrong-id"] as const) {
     } else {
       await expect(marker).not.toHaveAttribute("data-follow-unavailable", /.+/);
       await nextFrames(page, 20);
+      await page.clock.runFor(1_000);
       expect(await page.evaluate(() => window.__chatScrollProbe.mode())).toBe(
         "free-scrolling",
       );
+      expect(
+        await page.evaluate(() => window.__followModeTransitions),
+      ).not.toContain("following-end");
     }
   });
 }

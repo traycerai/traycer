@@ -1786,7 +1786,7 @@ function skeletonEntryIsPersonReaction(
  * turn (`greetingEndRowId`), which must load for the bots view's projection to
  * read that boundary, and leaves the list only once loaded.
  */
-function omitsReactionPlaceholder(
+export function omitsReactionPlaceholder(
   window: TranscriptWindow,
   ordinal: number,
   greetingEndRowId: string | null,

@@ -50,6 +50,7 @@ import { isInterviewBlockSettled } from "@traycer/protocol/host/agent/gui/interv
 import { isTransientLiveAssistantMessageId } from "@/lib/chat/transient-live-assistant-message-id";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import {
+  interviewBlockIdIsRepeated,
   reconcileRangeInterviews,
   type ReconciledRangeInterviews,
   retireTransferredInterviews,
@@ -3365,7 +3366,7 @@ export function applyWindowedSnapshot(
      */
     readonly indexRevision: number | null;
     readonly tail: OpenChatTranscriptWindow;
-    readonly interviewAuthority?: InterviewSeatAuthority | undefined;
+    readonly interviewAuthority?: SnapshotInterviewSeatAuthority | undefined;
   },
   /**
    * The streaming turn, if any. A bulk snapshot serialized before newer block
@@ -3766,7 +3767,7 @@ interface SnapshotTailSeat {
   readonly activeTurnId: string | null;
   readonly witnesses: ImageWitnessStore | null;
   readonly confirmsBodyProof: boolean;
-  readonly interviewAuthority: InterviewSeatAuthority | undefined;
+  readonly interviewAuthority: SnapshotInterviewSeatAuthority | undefined;
 }
 
 function seatSnapshotTailSpan(input: SnapshotTailSeat): TranscriptWindow {
@@ -3861,8 +3862,7 @@ function seatSnapshotTailRecords(
     witnesses,
   );
   const { window: completeBase, messages: confirmed } =
-    tail.rowIds !== undefined &&
-    (input.confirmsBodyProof || input.interviewAuthority !== undefined)
+    tail.rowIds !== undefined
       ? reconcileSnapshotTailBodies({
           window: servedBase,
           serve: {
@@ -3877,6 +3877,9 @@ function seatSnapshotTailRecords(
           witnesses,
         })
       : { window: servedBase, messages: preferred };
+  const retainedLiveInterviews = liveInterviewMessageIds(
+    completeBase.liveMessages,
+  );
   const messages = keepEqualHeldCopies(
     completeBase.records,
     confirmed,
@@ -3937,7 +3940,7 @@ function seatSnapshotTailRecords(
           pruned,
           tail.fromOrdinal,
           spanEnd(tailSpan),
-          undefined,
+          retainedLiveInterviews,
         )
       : pruned;
   return reconcileServedTurnMembership(
@@ -3945,12 +3948,12 @@ function seatSnapshotTailRecords(
       pruneSupersededLiveRecords(
         resolved,
         servedAssistantTurns(servedRowIds, messages, tail.events),
-        undefined,
+        retainedLiveInterviews,
       ),
     ),
     servedTurnMembership(servedRowIds, messages, tail.events),
     input.activeTurnId,
-    undefined,
+    retainedLiveInterviews,
   );
 }
 
@@ -7276,6 +7279,11 @@ export interface InterviewSeatAuthority {
   readonly unconfirmedInterviewRows?: Set<number>;
 }
 
+export interface SnapshotInterviewSeatAuthority extends InterviewSeatAuthority {
+  /** Local provisional decisions installed on named durable records. */
+  readonly transferredInterviews: RangeInterviewObservation[];
+}
+
 export interface RangeBodyAuthority extends InterviewSeatAuthority {
   readonly activeTurnId: string | null;
   readonly writtenTurns: ReadonlySet<string>;
@@ -8128,11 +8136,39 @@ function confirmInterviewBodyServe(input: {
   return { window: fenced, messages: reconciled.messages };
 }
 
+function rememberSnapshotInterviewTransfers(
+  output: RangeInterviewObservation[],
+  reconciled: ReconciledRangeInterviews,
+): void {
+  for (const {
+    observation,
+    installed,
+    seatedBlocks,
+  } of reconciled.transferred) {
+    // The reconciler returns the blocks of the exact durable copy it chose.
+    // A separate same-turn record can reuse this interview's block ID.
+    const owner = reconciled.messages.find(
+      (message) =>
+        message.role === "assistant" && message.blocks === seatedBlocks,
+    );
+    if (owner?.role !== "assistant") continue;
+    output.push({
+      ...observation,
+      messageId: owner.messageId,
+      block: installed,
+      reusedBlockId: interviewBlockIdIsRepeated(
+        owner.blocks,
+        installed.blockId,
+      ),
+    });
+  }
+}
+
 function reconcileSnapshotTailBodies(input: {
   readonly window: TranscriptWindow;
   readonly serve: BodyProofServe;
   readonly selected: readonly OpenMessage[];
-  readonly authority: InterviewSeatAuthority | undefined;
+  readonly authority: SnapshotInterviewSeatAuthority | undefined;
   readonly confirmsBodyProof: boolean;
   readonly witnesses: ImageWitnessStore | null;
 }): {
@@ -8141,7 +8177,8 @@ function reconcileSnapshotTailBodies(input: {
 } {
   const { window, serve, selected, authority, confirmsBodyProof, witnesses } =
     input;
-  if (authority === undefined)
+  const provisional = liveInterviewMessageIds(window.liveMessages);
+  if (authority === undefined && provisional === undefined)
     return confirmInterviewBodyServe({
       window,
       serve,
@@ -8152,31 +8189,68 @@ function reconcileSnapshotTailBodies(input: {
       confirmsBodyProof,
       witnesses,
     });
-  const { interviewObservations, servedInterviewProgress } = authority;
+  const observations = authority?.interviewObservations ?? [];
+  const progress = authority?.servedInterviewProgress ?? [];
   const onlyMessageIds = new Set(
-    [...interviewObservations, ...servedInterviewProgress].map(
-      ({ messageId }) => messageId,
-    ),
+    [...observations, ...progress].map(({ messageId }) => messageId),
   );
+  if (provisional !== undefined) {
+    const turns = new Set(
+      window.liveMessages.flatMap((message) =>
+        message.role === "assistant" && provisional.has(message.messageId)
+          ? [assistantTurnKey(message)]
+          : [],
+      ),
+    );
+    for (const message of serve.messages) {
+      if (message.role === "assistant" && turns.has(assistantTurnKey(message)))
+        onlyMessageIds.add(message.messageId);
+    }
+  }
   const reconciled = reconcileRangeInterviews({
     served: serve.messages,
     selected,
     held: (id) => heldMessageCopy(window, id),
-    live: [],
-    observations: interviewObservations,
-    servedProgress: servedInterviewProgress,
+    live: window.liveMessages,
+    observations,
+    servedProgress: progress,
     onlyMessageIds,
   });
-  return confirmInterviewBodyServe({
+  if (authority !== undefined)
+    rememberSnapshotInterviewTransfers(
+      authority.transferredInterviews,
+      reconciled,
+    );
+  const confirmed = confirmInterviewBodyServe({
     window,
     serve,
     selected,
     reconciled,
-    authority,
+    authority:
+      authority === undefined
+        ? null
+        : {
+            ...authority,
+            interviewObservations: [
+              ...observations,
+              ...authority.transferredInterviews,
+            ],
+          },
     recordsToVerify: onlyMessageIds,
     confirmsBodyProof,
     witnesses,
   });
+  const liveMessages = retireTransferredInterviews(
+    confirmed.window.liveMessages,
+    reconciled.transferred,
+  );
+  return {
+    ...confirmed,
+    window:
+      liveMessages === confirmed.window.liveMessages
+        ? confirmed.window
+        : { ...confirmed.window, liveMessages },
+  };
 }
 
 function liveInterviewMessageIds(
@@ -8381,6 +8455,13 @@ export function hydratedRowContext(
   for (const span of window.spans) {
     for (const rowId of Object.keys(span.rowContext)) {
       out[rowId] = span.rowContext[rowId];
+    }
+    // A complete serve that omits a context key describes an empty context.
+    // Consult fresh membership only when there is carried context to clear.
+    if (staleServe.size === 0) continue;
+    for (const rowId of span.rowIds) {
+      if (staleServe.has(rowId) && !Object.hasOwn(span.rowContext, rowId))
+        delete out[rowId];
     }
   }
   return out;
@@ -9114,8 +9195,18 @@ export function planPassiveFollowBodyRefresh(
     covered.fromOrdinal >= covered.toOrdinal
   )
     return null;
+  const ordinal = covered.fromOrdinal;
+  const withheld = window.unavailableRowProofWithheld.get(ordinal);
+  // A reader can explicitly challenge withheld absence evidence without
+  // reopening ordinary hydration or fetching the rest of its suffix first.
+  if (
+    withheld !== undefined &&
+    ordinal < window.rowCount &&
+    window.skeleton[ordinal]?.rowId === withheld
+  )
+    return { fromOrdinal: ordinal, toOrdinal: ordinal + 1 };
   return (
-    firstRequiredGap(window, [covered.fromOrdinal]) ??
+    firstRequiredGap(window, [ordinal]) ??
     firstUnresolvedSetupRange(window, covered) ??
     firstFencedFollowRange(window, covered)
   );

@@ -332,6 +332,41 @@ function reopenCold(
 }
 
 test.describe("a cold return over a saved position the list cannot name yet", () => {
+  test("an unavailable saved turn part follows latest after the current index confirms it", async ({
+    page,
+  }) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize(VIEWPORT);
+    await page.goto(
+      `${fixture("chat-scroll-model")}?line=windowed&mountLater=1&turns=${String(TURNS)}&splitTurn=${String(SPLIT_TURN)}&skeletonChunkMs=300&tailBytes=512&incompleteRow=${encodeURIComponent(OWNER)}`,
+    );
+    await page.waitForFunction(() => "__chatScrollProbe" in window);
+    await waitForSkeletonComplete(page);
+    await openWithheld(page, PART_ANCHOR, "held");
+    await page.waitForFunction((key) => {
+      const probe = window.__chatScrollProbe;
+      const ordinal = probe.ordinalOf(key);
+      return (
+        ordinal !== null &&
+        probe.pendingRestore() !== null &&
+        probe.frameLog().some((line) => {
+          const range = line.match(/ loadRange .* \[(\d+),(\d+)\]$/);
+          return (
+            range !== null &&
+            Number(range[1]) <= ordinal &&
+            ordinal <= Number(range[2])
+          );
+        })
+      );
+    }, OWNER);
+    await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+    await page.waitForFunction(
+      () => window.__chatScrollProbe.pendingRestore() === null,
+    );
+    const view = await settle(page, 20);
+    expect(view.mode).toBe("following-end");
+    expect(view.fromEnd).toBeLessThanOrEqual(1);
+  });
   test("a narrower pane after the landing keeps the block it landed on", async ({
     page,
   }) => {
@@ -780,6 +815,7 @@ test.describe("a phone reopening over recent text and a cold saved row", () => {
       page,
     }) => {
       await openPhone(page, LONG_ROW_ANCHOR, incomplete, null);
+      await expectHeldAndCold(page, LONG_ROW);
       const jump = 500;
       await page.evaluate(
         (ordinal) => window.__chatScrollProbe.holdOrdinal(ordinal),

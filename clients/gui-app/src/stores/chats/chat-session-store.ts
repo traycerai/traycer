@@ -203,6 +203,7 @@ import {
   withholdUnavailableProofForTurn,
   TRANSCRIPT_WINDOW_MAX_BYTES,
   type InterviewSeatAuthority,
+  type SnapshotInterviewSeatAuthority,
   type OrdinalRange,
   type RangeBodyAuthority,
   type TranscriptWindow,
@@ -7877,6 +7878,13 @@ export function createChatSessionStoreWithNotificationDependencies(
       sentUnderMark: number | undefined,
     ): boolean => {
       const { ordinal, rowId } = target;
+      // The wire answered the read, but an overtaking write made its declared
+      // absence provisional. Charge the replacement to the same proof demand.
+      if (
+        window.unavailableRowProofWithheld.get(ordinal) === rowId &&
+        response.incompleteRowIds?.includes(rowId) === true
+      )
+        return true;
       const turnId = assistantRowTurnKey(rowId);
       return (
         turnId !== null &&
@@ -9379,6 +9387,22 @@ export function createChatSessionStoreWithNotificationDependencies(
       }
     };
 
+    const rememberInterviewObservation = (
+      observation: RangeInterviewObservation,
+      awaitingBody: boolean,
+    ): void => {
+      let settlements = observedInterviewSettlements.get(observation.messageId);
+      if (settlements === undefined) {
+        settlements = new Map();
+        observedInterviewSettlements.set(observation.messageId, settlements);
+      }
+      settlements.set(observation.block.blockId, {
+        ...observation,
+        awaitingBody,
+        mark: ++bodyWriteMark,
+      });
+    };
+
     const rememberInterviewSettlement = (
       message: {
         readonly messageId: string;
@@ -9425,16 +9449,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       };
       if (awaitingBody && window.passiveFollowBodyFences.size > 0)
         rememberLiveDecisionAtFences(window, observation);
-      let settlements = observedInterviewSettlements.get(message.messageId);
-      if (settlements === undefined) {
-        settlements = new Map();
-        observedInterviewSettlements.set(message.messageId, settlements);
-      }
-      settlements.set(block.blockId, {
-        ...observation,
-        awaitingBody,
-        mark: ++bodyWriteMark,
-      });
+      rememberInterviewObservation(observation, awaitingBody);
     };
 
     const updateObservedInterviewProgress = (
@@ -9752,14 +9767,15 @@ export function createChatSessionStoreWithNotificationDependencies(
       | {
           readonly rowIds: readonly string[];
           readonly progress: Map<string, RangeInterviewProgress>;
-          readonly authority: InterviewSeatAuthority;
+          readonly authority: SnapshotInterviewSeatAuthority;
         }
       | undefined => {
       const { transcriptEpoch, indexRevision, tail } = snapshot;
-      if (window.epoch !== transcriptEpoch || tail.rowIds === undefined)
-        return undefined;
-      setObservedInterviewEpoch(transcriptEpoch);
+      if (tail.rowIds === undefined) return undefined;
+      const sameEpoch = window.epoch === transcriptEpoch;
+      if (sameEpoch) setObservedInterviewEpoch(transcriptEpoch);
       const hasMatchingIndex =
+        sameEpoch &&
         window.skeletonComplete &&
         !window.invalidated &&
         indexRevision === window.indexRevision;
@@ -9768,11 +9784,36 @@ export function createChatSessionStoreWithNotificationDependencies(
       const progress = hasMatchingIndex
         ? interviewProgressForServe(window, tail.messages, undefined)
         : new Map<string, RangeInterviewProgress>();
-      const observations = observedSnapshotInterviews(
-        tail.messages,
-        !hasMatchingIndex,
+      const provisional = window.liveMessages.filter(
+        (message) =>
+          message.role === "assistant" &&
+          isTransientLiveAssistantMessageId(message.messageId) &&
+          message.blocks.some(
+            (block) =>
+              block.type === "interview" && isInterviewBlockSettled(block),
+          ),
       );
-      if (progress.size === 0 && observations.length === 0) return undefined;
+      const observations = sameEpoch
+        ? [
+            ...observedSnapshotInterviews(tail.messages, !hasMatchingIndex),
+            ...provisional.flatMap((live) => {
+              const settlements = observedInterviewSettlements.get(
+                live.messageId,
+              );
+              return settlements === undefined
+                ? []
+                : [...settlements.values()].filter((observation) =>
+                    interviewBodyConfirms(live, observation),
+                  );
+            }),
+          ]
+        : [];
+      if (
+        progress.size === 0 &&
+        observations.length === 0 &&
+        provisional.length === 0
+      )
+        return undefined;
       return {
         rowIds: tail.rowIds,
         progress,
@@ -9780,6 +9821,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           interviewObservations: observations,
           servedInterviewProgress: [...progress.values()],
           interviewFenceRows: new Set(),
+          transferredInterviews: [],
         },
       };
     };
@@ -9813,8 +9855,28 @@ export function createChatSessionStoreWithNotificationDependencies(
         return window;
       }
       const { rowIds, progress, authority } = evidence;
+      if (authority.transferredInterviews.length > 0) {
+        setObservedInterviewEpoch(window.epoch);
+        for (const observation of authority.transferredInterviews) {
+          if (
+            !observedInterviewSettlements
+              .get(observation.messageId)
+              ?.has(observation.block.blockId)
+          )
+            rememberInterviewObservation(observation, true);
+        }
+      }
+      const observations = [
+        ...authority.interviewObservations,
+        ...authority.transferredInterviews,
+      ];
       // The snapshot may establish the fence before the older read retires.
-      addSeatedLiveInterviewProgress(window, before.clock, authority, progress);
+      addSeatedLiveInterviewProgress(
+        window,
+        before.clock,
+        { ...authority, interviewObservations: observations },
+        progress,
+      );
       retainFencedInterviewProgress({
         window,
         rows: authority.interviewFenceRows,
@@ -9828,10 +9890,9 @@ export function createChatSessionStoreWithNotificationDependencies(
         window,
         before.clock,
         new Set(
-          [
-            ...authority.servedInterviewProgress,
-            ...authority.interviewObservations,
-          ].map(({ messageId }) => messageId),
+          [...authority.servedInterviewProgress, ...observations].map(
+            ({ messageId }) => messageId,
+          ),
         ),
       );
       retireObservedTurnWrites();

@@ -117,12 +117,14 @@ describe("rendered tail proof", () => {
       node.appendChild(element);
       return element;
     });
+    let renderedRows = rows;
     const list = {
       getScrollableNode: () => node,
       getState: () => ({
-        data: rows,
-        indexByKey: (key: string) => rows.findIndex((row) => row.key === key),
-        keyAtIndex: (index: number) => rows[index].key,
+        data: renderedRows,
+        indexByKey: (key: string) =>
+          renderedRows.findIndex((row) => row.key === key),
+        keyAtIndex: (index: number) => renderedRows[index].key,
         elementAtIndex: (index: number) => elements[index],
         sizeAtIndex: () => 100,
       }),
@@ -133,7 +135,12 @@ describe("rendered tail proof", () => {
         : row.kind === "placeholder" &&
           row.unavailable === true &&
           currentWindowCanProveUnavailable(declared, declared, row);
-    expect(renderedTailIsCurrent(list, rows, "reader", current)).toBe(true);
+    expect(
+      renderedTailIsCurrent(list, rows, "reader", {
+        indexedRowCount: declared.rowCount,
+        isCurrent: current,
+      }),
+    ).toBe(true);
     const invalidated = { ...declared, invalidated: true };
     expect(
       currentWindowCanProveUnavailable(invalidated, invalidated, {
@@ -147,12 +154,22 @@ describe("rendered tail proof", () => {
         ordinal: 0,
       }),
     ).toBe(false);
-    const pending = project({
+    const pendingWindow = {
       ...declared,
       unavailableRowIds: [],
       unavailableRowOrdinals: [],
-    });
+    };
+    const pending = project(pendingWindow);
     expect(pending[1]).not.toHaveProperty("unavailable", true);
+    renderedRows = pending;
+    expect(
+      renderedTailIsCurrent(list, pending, "reader", {
+        indexedRowCount: declared.rowCount,
+        isCurrent: (row) =>
+          row.kind === "hydrated" &&
+          currentWindowCanProveRow(pendingWindow, pendingWindow, row),
+      }),
+    ).toBe(false);
     node.remove();
   });
   it("distinguishes replacement bodies even when their geometry is unchanged", () => {

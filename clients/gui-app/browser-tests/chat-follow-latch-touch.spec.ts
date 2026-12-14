@@ -388,11 +388,11 @@ test.describe("wheel (desktop control)", () => {
     await page.setViewportSize({ width: 390, height: 700 });
     await loadFollowingAtEnd(page);
     const reading = await readingRow(page);
-    await expect
-      .poll(() =>
-        page.evaluate((key) => window.__renderedTailProof?.(key), reading.id),
-      )
-      .toBe(true);
+    await page.waitForFunction(
+      (key) => window.__renderedTailProof?.(key) === true,
+      reading.id,
+      { polling: "raf" },
+    );
     await page.evaluate(() => window.__setRowStamp?.("row-39", "stale"));
     expect(
       await page.evaluate(

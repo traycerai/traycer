@@ -1387,7 +1387,7 @@ function readerEndCandidateMet(
   const shift = readerEndShift(list, candidate);
   if (shift === null) return "unreadable";
   return geometry.scrollTop >=
-    endScrollTopOf(candidate.targetContentEnd, geometry, Math.max(0, shift)) -
+    endScrollTopOf(candidate.targetContentEnd, geometry, shift) -
       CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX
     ? "met"
     : "short";
@@ -2866,7 +2866,12 @@ export function useChatTimelineFollowLatch(
 
   const noteReaderKeyAtEnd = useCallback((): void => {
     const node = listRef.current?.getScrollableNode();
-    if (node && isChatTimelineAtStrictBottom(readScrollGeometry(node))) {
+    if (!node) return;
+    const geometry = readScrollGeometry(node);
+    if (
+      isChatTimelineGeometryMeasurable(geometry) &&
+      isChatTimelineAtStrictBottom(geometry)
+    ) {
       grantFollow("reader-key-at-end");
     }
   }, [grantFollow, listRef]);
@@ -4741,12 +4746,14 @@ export function useChatTimelineFollowLatch(
           if (replay !== null) {
             if (
               replay.owner !== ownerGenerationRef.current ||
-              replay.gesture !== readerGestureGenerationRef.current ||
               !replay.isCurrent()
             ) {
               pendingReplayRef.current = null;
               heldReaderRef.current = null;
               return;
+            }
+            if (replay.gesture !== readerGestureGenerationRef.current) {
+              pendingReplayRef.current = null;
             } else if (grantFollow(replay.cause)) {
               replay.onGranted();
               return;
@@ -4884,7 +4891,7 @@ export function useChatTimelineFollowLatch(
     const handleWheel = (event: WheelEvent): void => {
       // A canceled wheel scrolls nothing (a history swipe's opening tick is
       // canceled before it reaches here).
-      if (event.deltaY === 0 || event.defaultPrevented || event.ctrlKey) return;
+      if (event.deltaY === 0 || event.defaultPrevented) return;
       const direction = event.deltaY > 0 ? "toward-end" : "away-from-end";
       // The wheel scrolls a nested element, not the transcript: no gesture
       // of the transcript's, and no arm waiting for a scroll that will not

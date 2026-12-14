@@ -49,6 +49,7 @@ import {
 } from "@/components/chat/chat-messages-scroll-helpers";
 import {
   isUnplacedRowKey,
+  omitsReactionPlaceholder,
   transcriptListRows,
   transcriptRowsForView,
   visibleOrdinalRange,
@@ -3206,10 +3207,16 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     ordinal: number;
     release: () => void;
   } | null>(null);
+  const parkedProofRef = useRef<{ owner: object; release: () => void } | null>(
+    null,
+  );
   const releaseParkedRow = useCallback((): void => {
     const parked = parkedRowRef.current;
     parkedRowRef.current = null;
+    const proof = parkedProofRef.current;
+    parkedProofRef.current = null;
     parked?.release();
+    proof?.release();
   }, []);
   useEffect(() => releaseParkedRow, [releaseParkedRow, holdTranscriptOrdinal]);
   const rememberVisibilityReplaySource = useCallback((): void => {
@@ -3658,7 +3665,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       return currentFollowIndexGapCanBeOmitted(
         window,
         ordinal,
-        rowView?.hidesIndexedRow,
+        (entry) =>
+          omitsReactionPlaceholder(
+            window,
+            ordinal,
+            courierGreetingEndRowId(window),
+          ) || rowView?.hidesIndexedRow?.(entry) === true,
         (fromOrdinal) =>
           state.requestPassiveFollowBodyProof(fromOrdinal, instanceId),
       );
@@ -6905,10 +6917,19 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       index === undefined
         ? chatRows.find((candidate) => candidate.key === parked.key)
         : listRows[index];
-    if (row?.kind !== "placeholder" || row.ordinal !== parked.ordinal) {
+    const indexReplacedOwner =
+      transcriptWindow !== null &&
+      transcriptWindow.skeletonComplete &&
+      !transcriptWindow.invalidated &&
+      transcriptWindow.skeleton[parked.ordinal]?.rowId !== parked.key;
+    if (
+      indexReplacedOwner ||
+      (row !== undefined &&
+        (row.kind !== "placeholder" || row.ordinal !== parked.ordinal))
+    ) {
       releaseParkedRow();
     }
-  }, [chatRows, listRows, releaseParkedRow]);
+  }, [chatRows, listRows, releaseParkedRow, transcriptWindow]);
 
   // Once a saved coordinate is proved gone, retire that restore and ask the
   // latch to follow only if the current reader and rendered tail permit it.
@@ -6927,9 +6948,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         pendingScrollRequestLandingRef.current === null;
       queueMicrotask(() => {
         if (!isCurrent()) return;
-        // A parked mount has never installed the saved reading position.
-        // A current unavailable declaration ends that restore at its fallback
-        // destination. The generation checks still let a reader or jump win.
+        // A parked mount, or a missing part of a turn, has no saved position
+        // to preserve. A current absence permits its owned fallback; a reader
+        // gesture or newer jump still wins through the generation checks.
         if (parkedRestoreOwnsEnd) {
           scrollToEnd(false, "saved-anchor-gone");
           return;
@@ -6967,6 +6988,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // row is proved gone.
   const retireGoneAnchor = useEffectEvent(
     (parkedRestoreOwnsEnd: boolean): void => {
+      releaseParkedRow();
       if (initialParkAtEnd || isSavedTurnPart) {
         followLatestOverGoneAnchor(parkedRestoreOwnsEnd);
         return;
@@ -7016,6 +7038,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           isAborted: () => pendingHydrationRestoreAnchorIdRef.current === null,
           onValidated: () => {
             pendingHydrationRestoreAnchorIdRef.current = null;
+            releaseParkedRow();
             forgetPendingHydrationRestore(identity);
           },
           onExhausted: () => undefined,
@@ -7041,6 +7064,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         isAborted: () => pendingHydrationRestoreAnchorIdRef.current === null,
         onValidated: () => {
           pendingHydrationRestoreAnchorIdRef.current = null;
+          releaseParkedRow();
           forgetPendingHydrationRestore(identity);
         },
         onExhausted: () => undefined,
@@ -7111,32 +7135,103 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   useEffect(() => {
     const anchorId = pendingHydrationRestoreAnchorIdRef.current;
     if (anchorId === null) return;
-    // The cold row the saved position lies in - the saved row itself, or the
-    // owner of a saved part - must load before we can restore the offset.
+    // A parked restore has its own bounded proof demand, released with the hold.
+    const parkedProofReader = `${instanceId}:parked-restore`;
+    const holdParkedRow = (
+      row: Extract<TranscriptListRow, { readonly kind: "placeholder" }>,
+    ): { key: string; ordinal: number; release: () => void } => {
+      const hold: { release?: () => void; released: boolean } = {
+        released: false,
+      };
+      const parked = {
+        key: row.key,
+        ordinal: row.ordinal,
+        release: () => {
+          hold.released = true;
+          hold.release?.();
+        },
+      };
+      // Holding writes to the store synchronously. Publish ownership first so
+      // a render triggered by that write cannot install the same hold again.
+      parkedRowRef.current = parked;
+      hold.release = holdTranscriptOrdinal?.(row.ordinal);
+      if (hold.released) hold.release?.();
+      return parked;
+    };
+    const requestWithheldProof = (
+      row: Extract<TranscriptListRow, { readonly kind: "placeholder" }>,
+      window: TranscriptWindow,
+    ): void => {
+      if (
+        window.skeletonComplete &&
+        !window.invalidated &&
+        window.skeleton[row.ordinal]?.rowId === row.key &&
+        window.unavailableRowProofWithheld.get(row.ordinal) === row.key
+      ) {
+        const store = readerSession?.store;
+        if (store === undefined) return;
+        if (parkedProofRef.current?.owner !== store) {
+          parkedProofRef.current?.release();
+          parkedProofRef.current = {
+            owner: store,
+            release: () =>
+              store
+                .getState()
+                .completePassiveFollowBodyProof(parkedProofReader),
+          };
+        }
+        store
+          .getState()
+          .requestPassiveFollowBodyProof(row.ordinal, parkedProofReader);
+      }
+    };
+    const parkUnavailableRow = (
+      row: Extract<TranscriptListRow, { readonly kind: "placeholder" }>,
+      window: TranscriptWindow,
+    ): boolean => {
+      let parked = parkedRowRef.current;
+      const exactCurrentAbsence =
+        window.skeletonComplete &&
+        !window.invalidated &&
+        window.skeleton[row.ordinal]?.rowId === row.key &&
+        hasCurrentUnavailableDeclaration(window, row.ordinal, row.key);
+      if (
+        parked === null &&
+        (initialParkAtEnd || isSavedTurnPart) &&
+        !exactCurrentAbsence &&
+        holdTranscriptOrdinal !== undefined
+      ) {
+        parked = holdParkedRow(row);
+      }
+      if (
+        parkedRestoreWaitsForAuthority(window, row, parked) ||
+        (isSavedTurnPart && !exactCurrentAbsence)
+      ) {
+        // Ordinary hydration skips unavailable rows; retry this exact proof.
+        requestWithheldProof(row, window);
+        return true;
+      }
+      const parkedRestoreOwnsEnd =
+        parkedRestoreHasCurrentAbsence(window, row, parked) ||
+        ((initialParkAtEnd || isSavedTurnPart) && exactCurrentAbsence);
+      retireGoneAnchor(parkedRestoreOwnsEnd);
+      releaseParkedRow();
+      return true;
+    };
+    // The saved row or the owner of a saved part must load before restoring.
     const parkColdRow = (
       row: Extract<TranscriptListRow, { readonly kind: "placeholder" }>,
     ): boolean => {
-      if (!phoneRestore) return false;
       const window = transcriptWindowRef.current;
       if (
-        window?.unavailableRowIds.includes(row.key) ||
-        window?.unavailableRowOrdinals.includes(row.ordinal)
+        window !== null &&
+        (phoneRestore || isSavedTurnPart) &&
+        (window.unavailableRowIds.includes(row.key) ||
+          window.unavailableRowOrdinals.includes(row.ordinal))
       ) {
-        const parked = parkedRowRef.current;
-        if (parkedRestoreWaitsForAuthority(window, row, parked)) {
-          // The declaration is not yet authoritative. Keep the restore and
-          // its reader ownership until the index can establish the outcome.
-          return true;
-        }
-        const parkedRestoreOwnsEnd = parkedRestoreHasCurrentAbsence(
-          window,
-          row,
-          parked,
-        );
-        releaseParkedRow();
-        retireGoneAnchor(parkedRestoreOwnsEnd);
-        return true;
+        return parkUnavailableRow(row, window);
       }
+      if (!phoneRestore) return false;
       if (
         initialParkAtEnd &&
         holdTranscriptOrdinal !== undefined &&
@@ -7146,11 +7241,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         // dropped reply must retry even if the tail reports another layout.
         if (parkedRowRef.current?.ordinal !== row.ordinal) {
           releaseParkedRow();
-          parkedRowRef.current = {
-            key: row.key,
-            ordinal: row.ordinal,
-            release: holdTranscriptOrdinal(row.ordinal),
-          };
+          holdParkedRow(row);
         }
         return true;
       }
@@ -7223,6 +7314,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       isAborted: () => pendingHydrationRestoreAnchorIdRef.current === null,
       onValidated: () => {
         pendingHydrationRestoreAnchorIdRef.current = null;
+        releaseParkedRow();
         forgetPendingHydrationRestore(identity);
       },
       onExhausted: () => undefined,
@@ -7233,7 +7325,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     fullscreenPinnedRowKeys,
     identity,
     initialParkAtEnd,
+    instanceId,
+    isSavedTurnPart,
     phoneRestore,
+    readerSession,
     holdTranscriptOrdinal,
     releaseParkedRow,
     hydrationSequence,

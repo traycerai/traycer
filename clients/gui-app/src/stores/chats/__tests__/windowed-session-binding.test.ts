@@ -9,6 +9,8 @@ import { describe, expect, it, vi } from "vitest";
 import { BUDGET_PLANE_IDS } from "@traycer-clients/shared/replica-runtime";
 import { renderHook } from "@testing-library/react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import { toolCallBlockSchema } from "@traycer/protocol/persistence/epic/content-blocks";
 import type {
   ChatAccumulatedFileChangeSummary,
   ChatLoadRangeRequest,
@@ -84,6 +86,7 @@ import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
 
 import {
   personReactionContent,
+  personReactionOfContent,
   type PersonReactionEmoji,
 } from "@traycer/protocol/host/courier/person-reaction";
 import type {
@@ -6177,12 +6180,18 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
       streamTextDelta(harness, " later");
       const drawn = publishedTurnText(harness);
       expect(drawn).toBe("before later");
+      const repair = harness.rangeRequests.at(-1);
+      expect(repair).toMatchObject({ fromOrdinal: 10, toOrdinal: 10 });
+      harness.handle.store.getState().requestFindReadOrdinal(11);
+      const steer = harness.rangeRequests.at(-1);
+      if (steer === undefined) throw new Error("Expected a steer request");
+      expect(steer).toMatchObject({ fromOrdinal: 11, toOrdinal: 11 });
+      expect(steer.requestId).not.toBe(repair?.requestId);
       const requestsBefore = harness.rangeRequests.length;
 
-      // An answer for the steer row alone, carrying an older copy of the turn.
       harness.callbacks().onRange(
         rangeFrame({
-          requestId: harness.lastRangeRequestId(),
+          requestId: steer.requestId,
           epoch: 1,
           fromOrdinal: 11,
           rowIds: ["steer:q-9"],
@@ -6739,6 +6748,7 @@ describe("accumulated-change chunks", () => {
           windowedSnapshot({
             epoch: 4,
             rowCount: 1,
+            indexRevision: 0,
             tailFromOrdinal: 0,
             tailMessages: [userMessage("m-0", 0)],
             accumulatedFileChangeCount: count,
@@ -6941,6 +6951,7 @@ describe("accumulated-change chunks", () => {
         windowedSnapshot({
           epoch: 4,
           rowCount: 1,
+          indexRevision: 0,
           tailFromOrdinal: 0,
           tailMessages: [userMessage("m-0", 0)],
           accumulatedFileChangeCount: 1,
@@ -6964,6 +6975,7 @@ describe("accumulated-change chunks", () => {
         windowedSnapshot({
           epoch: 4,
           rowCount: 1,
+          indexRevision: 0,
           tailFromOrdinal: 0,
           tailMessages: [userMessage("m-0", 0)],
           accumulatedFileChangeCount: 1,
@@ -8147,15 +8159,58 @@ describe("a person's reaction a windowed snapshot does not show", () => {
       .map((notice) => `${notice.code}: ${notice.message}`);
   }
 
-  /** The older rows arrive: the stretch the tail left out, rows 0 to 19. */
-  function loadOlderRows(harness: WindowedHarness): void {
-    harness.handle.store.getState().requestTranscriptOrdinal(3);
+  function loadOlderReactionRows(
+    harness: WindowedHarness,
+    priorReaction: PersonReactionEmoji | null,
+  ): void {
+    harness.handle.store.getState().reportVisibleTranscriptRange({
+      fromOrdinal: 3,
+      toOrdinal: 5,
+    });
     const request = harness.rangeRequests.at(-1);
-    if (request === undefined) throw new Error("expected a range request");
-    const ordinals = Array.from(
-      { length: request.toOrdinal - request.fromOrdinal + 1 },
-      (_, index) => request.fromOrdinal + index,
-    );
+    if (request === undefined) throw new Error("Expected the older range");
+    expect(request).toMatchObject({ fromOrdinal: 3, toOrdinal: 4 });
+    const reply = assistantWithBlocks("m-3", 3, "reaction-target-turn", [
+      toolCallBlockSchema.parse({
+        type: "tool_call",
+        blockId: "block-1",
+        timestamp: 3,
+        status: "completed",
+        toolName: "mcp__traycer_a2a__traycer_send_message",
+        error: null,
+        agentMessageSend: {
+          receiverAgentId: COURIER_PERSON_RECIPIENT,
+          message: "The bot reply",
+          responseId: null,
+          expectReply: false,
+        },
+      }),
+    ]);
+    const prior = userMessage("m-4", 4);
+    if (prior.role !== "user") throw new Error("Expected a user record");
+    const stored: OpenMessage =
+      priorReaction === null
+        ? prior
+        : {
+            ...prior,
+            role: "user",
+            message: {
+              kind: "user",
+              content: personReactionContent({
+                onMessageId: "m-3",
+                onBlockId: "block-1",
+                emoji: priorReaction,
+              }),
+              browserAnnotations: [],
+            },
+          };
+    const input = {
+      chatId: CHAT_ID,
+      activeTurnId: null,
+      messages: [reply, stored],
+      events: [],
+    };
+    const rowIds = projectTranscriptRows(input).map(({ rowId }) => rowId);
     harness.callbacks().onRange({
       kind: "range",
       hasBinaryPayload: false,
@@ -8165,25 +8220,23 @@ describe("a person's reaction a windowed snapshot does not show", () => {
         requestId: request.requestId,
         epoch: request.epoch,
         fromOrdinal: request.fromOrdinal,
-        rowIds: ordinals.map((ordinal) => `row-${String(ordinal)}`),
-        messages: ordinals.map((ordinal) =>
-          userMessage(`m-${String(ordinal)}`, ordinal),
-        ),
+        rowIds,
+        messages: input.messages,
         events: [],
         rowContext: {},
-        reachedStart: request.fromOrdinal === 0,
+        reachedStart: false,
         reachedEnd: false,
       },
     });
   }
 
   it.each([
-    ["a lost Heart", "❤️"],
-    ["a lost clear of a stored 👍", null],
-    ["a lost replacement of a stored 👍 by ❤️", "❤️"],
+    ["a lost Heart", "❤️", null],
+    ["a lost clear of a stored 👍", null, "👍"],
+    ["a lost replacement of a stored 👍 by ❤️", "❤️", "👍"],
   ] as const)(
     "says %s on a message older than the tail may not have been sent, once, and releases its turn",
-    (_name, emoji) => {
+    (_name, emoji, priorReaction) => {
       const harness = reconnectedAfterReacting("m-3", emoji);
       try {
         const state = harness.handle.store.getState();
@@ -8194,7 +8247,33 @@ describe("a person's reaction a windowed snapshot does not show", () => {
           "PERSON_REACTION_UNCONFIRMED: The reaction may not have been sent.",
         ]);
 
-        loadOlderRows(harness);
+        loadOlderReactionRows(harness, priorReaction);
+
+        const records = harness.handle.store.getState().messages;
+        expect(
+          blockOf(
+            records.find(({ messageId }) => messageId === "m-3"),
+            "block-1",
+          ),
+        ).toMatchObject({
+          type: "tool_call",
+          agentMessageSend: {
+            receiverAgentId: COURIER_PERSON_RECIPIENT,
+            message: "The bot reply",
+          },
+        });
+        const reactions = records.flatMap((record) => {
+          if (record.role !== "user" || record.message.kind !== "user")
+            return [];
+          const reaction = personReactionOfContent(record.message.content);
+          return reaction?.onMessageId === "m-3" &&
+            reaction.onBlockId === "block-1"
+            ? [reaction.emoji]
+            : [];
+        });
+        expect(reactions).toEqual(
+          priorReaction === null ? [] : [priorReaction],
+        );
 
         expect(reactionNotices(harness)).toHaveLength(1);
       } finally {
@@ -8398,6 +8477,111 @@ describe("indexed positional turn repair", () => {
       0,
     );
   }
+
+  it.each(["current absence", "overtaken once", "overtaken twice"] as const)(
+    "refreshes an exact withheld final absence without another index frame (%s)",
+    (scenario) => {
+      vi.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "performance"],
+      });
+      const harness = createWindowedHarness();
+      try {
+        const cb = harness.callbacks();
+        const store = harness.handle.store;
+        const reader = userMessage("withheld-absence-reader", 1);
+        const assistant = assistantWithBlocks(
+          "withheld-absence-body",
+          2,
+          "t-9",
+          [textBlock("answer", "Current answer")],
+        );
+        const current = transcript([reader, assistant], null);
+        const missing = {
+          ...current,
+          lookup: buildTranscriptRecordLookup([reader], []),
+        };
+        const entry = current.entries[1];
+        const row = { ordinal: 1, key: entry.rowId };
+        const window = () => store.getState().transcriptWindow;
+        const provesAbsence = () =>
+          currentWindowCanProveUnavailable(window(), window(), row);
+        const write = (delta: string): void => {
+          cb.onBlockDelta({
+            kind: "blockDelta",
+            hasBinaryPayload: false,
+            epicId: EPIC_ID,
+            chatId: CHAT_ID,
+            event: {
+              type: "text.delta",
+              blockId: "answer",
+              timestamp: 2,
+              delta,
+            },
+          });
+        };
+        openConfirmedTranscript(harness, transcript([reader], null));
+        raiseActiveTurn(cb, "t-9");
+        cb.onIndexChanged({
+          kind: "indexChanged",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          epoch: 1,
+          rowCount: 2,
+          indexRevision: 1,
+          changes: [{ type: "appended", entries: [entry] }],
+        });
+        const original = latestRequest(harness);
+        expect(original).toMatchObject({ fromOrdinal: 1, toOrdinal: 1 });
+        const release = store.getState().holdTranscriptOrdinal(1);
+        expect(answer(cb, missing, original).incompleteRowIds).toEqual([
+          entry.rowId,
+        ]);
+        expect(provesAbsence()).toBe(true);
+        write("Current answer");
+        if (scenario === "current absence") completeActiveTurn(cb);
+        expect(window().skeletonComplete).toBe(true);
+        expect(window().unavailableRowProofWithheld.get(1)).toBe(entry.rowId);
+        expect(provesAbsence()).toBe(false);
+        expect(planTranscriptHydration(window(), null, [1])).toBeNull();
+
+        const before = harness.rangeRequests.length;
+        const demand = () =>
+          store.getState().requestPassiveFollowBodyProof(1, "parked-reader");
+        demand();
+        demand();
+        expect(harness.rangeRequests).toHaveLength(before + 1);
+        const first = latestRequest(harness);
+        expect(first).toMatchObject({ fromOrdinal: 1, toOrdinal: 1 });
+        expect(first.requestId).not.toBe(original.requestId);
+        if (scenario !== "current absence") write(" after the proof request");
+        answer(cb, missing, first);
+
+        if (scenario !== "current absence") {
+          expect(provesAbsence()).toBe(false);
+          expect(harness.rangeRequests).toHaveLength(before + 2);
+          const replacement = latestRequest(harness);
+          expect(replacement).toMatchObject({ fromOrdinal: 1, toOrdinal: 1 });
+          expect(replacement.requestId).not.toBe(first.requestId);
+          if (scenario === "overtaken twice") write(" after the replacement");
+          completeActiveTurn(cb);
+          answer(cb, missing, replacement);
+        }
+        expect(provesAbsence()).toBe(scenario !== "overtaken twice");
+        const expectedReads = before + (scenario === "current absence" ? 1 : 2);
+        expect(harness.rangeRequests).toHaveLength(expectedReads);
+        demand();
+        vi.advanceTimersByTime(3 * HYDRATION_REQUEST_TIMEOUT_MS);
+        demand();
+        expect(harness.rangeRequests).toHaveLength(expectedReads);
+        store.getState().completePassiveFollowBodyProof("parked-reader");
+        release();
+      } finally {
+        harness.handle.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   interface MeasuredAssistantSuffix {
     readonly proof: boolean;
@@ -9345,6 +9529,133 @@ describe("indexed positional turn repair", () => {
     },
   );
 
+  function provisionalInterviewFixture(harness: WindowedHarness) {
+    const callbacks = harness.callbacks();
+    const store = harness.handle.store;
+    const reader = userMessage("provisional-interview-reader", 1);
+    const turnId = "t-9";
+    const blockId = "provisional-interview";
+    openConfirmedTranscript(harness, transcript([reader], null));
+    raiseActiveTurn(callbacks, turnId);
+    const sendText = (id: string, text: string, timestamp: number): void => {
+      const meta = {
+        kind: "blockDelta" as const,
+        hasBinaryPayload: false as const,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+      };
+      callbacks.onBlockDelta({
+        ...meta,
+        event: { type: "text.delta", blockId: id, timestamp, delta: text },
+      });
+      callbacks.onBlockDelta({
+        ...meta,
+        event: { type: "text.completed", blockId: id, timestamp },
+      });
+    };
+    sendText("provisional-sibling", "Sibling text", 3);
+    callbacks.onBlockDelta({
+      kind: "blockDelta",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      event: {
+        type: "interview.requested",
+        blockId,
+        timestamp: 4,
+        toolName: "AskUserQuestion",
+        questions: [],
+      },
+    });
+    callbacks.onInterviewRequested({
+      kind: "interviewRequested",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      blockId,
+      requestedAt: 4,
+    });
+    const inProgress = store.getState().liveAssistantMessage;
+    expect(inProgress?.blocks[1]).toMatchObject({
+      type: "interview",
+      status: "streaming",
+    });
+    if (inProgress === null)
+      throw new Error("Expected the provisional interview");
+    const messageId = "durable-interview-message";
+    const durable = assistantWithBlocks(messageId, 3, turnId, [
+      ...inProgress.blocks,
+    ]);
+    const view = transcript([reader, durable], null);
+    const rowId = view.entries[1].rowId;
+    callbacks.onIndexChanged({
+      kind: "indexChanged",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      epoch: 1,
+      rowCount: 2,
+      indexRevision: 1,
+      changes: [{ type: "appended", entries: [view.entries[1]] }],
+    });
+    const older = latestRequest(harness);
+    expect(older).toMatchObject({ fromOrdinal: 1, toOrdinal: 1 });
+    expect(store.getState().messages.some((m) => m.role === "assistant")).toBe(
+      false,
+    );
+    callbacks.onInterviewAnswered({
+      kind: "interviewAnswered",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      blockId,
+      answers: [
+        {
+          questionId: null,
+          question: "Which database?",
+          values: ["PostgreSQL"],
+          notes: null,
+          selection: null,
+        },
+      ],
+      resolvedAt: 5,
+      settlementId: "provisional-settlement",
+      settlementSource: "gui",
+      delivery: null,
+    });
+    const answered = store.getState().liveAssistantMessage;
+    expect(answered?.blocks[1]).toMatchObject({
+      status: "completed",
+      outcome: "answered",
+    });
+    if (answered === null)
+      throw new Error("Expected a settled provisional row");
+    sendText("provisional-continuation", "Continued answer", 6);
+    completeActiveTurn(callbacks);
+    expect(store.getState().activeTurn).toBeNull();
+    const afterIdle = store
+      .getState()
+      .messages.find((m) => m.role === "assistant");
+    expect(afterIdle?.messageId).not.toBe(messageId);
+    expect(blockOf(afterIdle, blockId)).toMatchObject({
+      outcome: "answered",
+    });
+    if (afterIdle?.role !== "assistant")
+      throw new Error("Expected the settled provisional assistant");
+    return {
+      afterIdle,
+      blockId,
+      callbacks,
+      durable,
+      messageId,
+      older,
+      reader,
+      rowId,
+      store,
+      view,
+    };
+  }
+
   it.each([
     "range pending at turn end",
     "fresh authority before old range",
@@ -9353,123 +9664,18 @@ describe("indexed positional turn repair", () => {
     (order) => {
       const harness = createWindowedHarness();
       try {
-        const callbacks = harness.callbacks();
-        const store = harness.handle.store;
-        const reader = userMessage("provisional-interview-reader", 1);
-        const turnId = "t-9";
-        const blockId = "provisional-interview";
-        openConfirmedTranscript(harness, transcript([reader], null));
-        raiseActiveTurn(callbacks, turnId);
-        const sendText = (
-          id: string,
-          text: string,
-          timestamp: number,
-        ): void => {
-          const meta = {
-            kind: "blockDelta" as const,
-            hasBinaryPayload: false as const,
-            epicId: EPIC_ID,
-            chatId: CHAT_ID,
-          };
-          callbacks.onBlockDelta({
-            ...meta,
-            event: { type: "text.delta", blockId: id, timestamp, delta: text },
-          });
-          callbacks.onBlockDelta({
-            ...meta,
-            event: { type: "text.completed", blockId: id, timestamp },
-          });
-        };
-        sendText("provisional-sibling", "Sibling text", 3);
-        callbacks.onBlockDelta({
-          kind: "blockDelta",
-          hasBinaryPayload: false,
-          epicId: EPIC_ID,
-          chatId: CHAT_ID,
-          event: {
-            type: "interview.requested",
-            blockId,
-            timestamp: 4,
-            toolName: "AskUserQuestion",
-            questions: [],
-          },
-        });
-        callbacks.onInterviewRequested({
-          kind: "interviewRequested",
-          hasBinaryPayload: false,
-          epicId: EPIC_ID,
-          chatId: CHAT_ID,
+        const {
+          afterIdle,
           blockId,
-          requestedAt: 4,
-        });
-        const inProgress = store.getState().liveAssistantMessage;
-        expect(inProgress?.blocks[1]).toMatchObject({
-          type: "interview",
-          status: "streaming",
-        });
-        if (inProgress === null)
-          throw new Error("Expected the provisional interview");
-        const messageId = "durable-interview-message";
-        const durable = assistantWithBlocks(messageId, 3, turnId, [
-          ...inProgress.blocks,
-        ]);
-        const view = transcript([reader, durable], null);
-        const rowId = view.entries[1].rowId;
-        callbacks.onIndexChanged({
-          kind: "indexChanged",
-          hasBinaryPayload: false,
-          epicId: EPIC_ID,
-          chatId: CHAT_ID,
-          epoch: 1,
-          rowCount: 2,
-          indexRevision: 1,
-          changes: [{ type: "appended", entries: [view.entries[1]] }],
-        });
-        const older = latestRequest(harness);
-        expect(older).toMatchObject({ fromOrdinal: 1, toOrdinal: 1 });
-        expect(
-          store.getState().messages.some((m) => m.role === "assistant"),
-        ).toBe(false);
-        callbacks.onInterviewAnswered({
-          kind: "interviewAnswered",
-          hasBinaryPayload: false,
-          epicId: EPIC_ID,
-          chatId: CHAT_ID,
-          blockId,
-          answers: [
-            {
-              questionId: null,
-              question: "Which database?",
-              values: ["PostgreSQL"],
-              notes: null,
-              selection: null,
-            },
-          ],
-          resolvedAt: 5,
-          settlementId: "provisional-settlement",
-          settlementSource: "gui",
-          delivery: null,
-        });
-        const answered = store.getState().liveAssistantMessage;
-        expect(answered?.blocks[1]).toMatchObject({
-          status: "completed",
-          outcome: "answered",
-        });
-        if (answered === null)
-          throw new Error("Expected a settled provisional row");
-        sendText("provisional-continuation", "Continued answer", 6);
-        completeActiveTurn(callbacks);
-        expect(store.getState().activeTurn).toBeNull();
-        const afterIdle = store
-          .getState()
-          .messages.find((m) => m.role === "assistant");
-        expect(afterIdle?.messageId).not.toBe(messageId);
-        expect(blockOf(afterIdle, blockId)).toMatchObject({
-          outcome: "answered",
-        });
+          callbacks,
+          messageId,
+          older,
+          reader,
+          rowId,
+          store,
+          view,
+        } = provisionalInterviewFixture(harness);
         if (order === "fresh authority before old range") {
-          if (afterIdle?.role !== "assistant")
-            throw new Error("Expected a materialized assistant");
           const now = transcript([reader, { ...afterIdle, messageId }], null);
           callbacks.onIndexChanged({
             kind: "indexChanged",
@@ -9521,6 +9727,120 @@ describe("indexed positional turn repair", () => {
           proof: order === "fresh authority before old range",
           rendered: [{ outcome: "answered", status: "completed" }],
         });
+      } finally {
+        harness.handle.dispose();
+      }
+    },
+  );
+
+  it.each(["pending", "current", "unmatched"] as const)(
+    "preserves an interview settled on the provisional live row after a %s named snapshot",
+    (bodyState) => {
+      const harness = createWindowedHarness();
+      try {
+        const {
+          afterIdle,
+          blockId,
+          callbacks,
+          durable,
+          messageId,
+          reader,
+          rowId,
+          store,
+        } = provisionalInterviewFixture(harness);
+        if (durable.role !== "assistant")
+          throw new Error("Expected the durable assistant record");
+        const unmatched = bodyState === "unmatched";
+        const pending = bodyState === "pending";
+        const opening = durable.blocks.find(
+          (block) => block.blockId === blockId,
+        );
+        if (opening === undefined)
+          throw new Error("Expected the pending opening");
+        const current = { ...afterIdle, messageId };
+        const wire =
+          pending || unmatched
+            ? {
+                ...current,
+                blocks: current.blocks.map((block) =>
+                  block.blockId === blockId
+                    ? {
+                        ...opening,
+                        blockId: unmatched ? "unrelated-opening" : blockId,
+                      }
+                    : block,
+                ),
+              }
+            : current;
+        const seatSnapshot = (body: OpenMessage, revision: number): void => {
+          const published = transcript([reader, body], null);
+          callbacks.onIndexChanged({
+            kind: "indexChanged",
+            hasBinaryPayload: false,
+            epicId: EPIC_ID,
+            chatId: CHAT_ID,
+            epoch: 1,
+            rowCount: 2,
+            indexRevision: revision,
+            changes: [
+              {
+                type: "updated",
+                entries: [{ ordinal: 1, entry: published.entries[1] }],
+              },
+            ],
+          });
+          publishTail(harness, published, revision, true);
+        };
+        const check = (proof: boolean): void => {
+          const state = store.getState();
+          const record =
+            state.transcriptWindow.records.messages.get(messageId)?.record;
+          expect(blockOf(record, blockId)).toMatchObject({
+            outcome: "answered",
+            status: "completed",
+            answers: [{ values: ["PostgreSQL"] }],
+          });
+          expect(
+            state.messages
+              .filter((message) => blockOf(message, blockId) !== undefined)
+              .map(({ messageId: id }) => id),
+          ).toEqual([messageId]);
+          expect(
+            measuredAssistantSuffix(state, reader.messageId, rowId),
+          ).toEqual({
+            proof,
+            interviews: [{ outcome: "answered", status: "completed" }],
+            text: ["Sibling text", "Continued answer"],
+          });
+        };
+        seatSnapshot(wire, 2);
+        if (unmatched) {
+          const state = store.getState();
+          const placed =
+            state.transcriptWindow.records.messages.get(messageId)?.record;
+          expect(blockOf(placed, "unrelated-opening")).toMatchObject({
+            outcome: null,
+            status: "streaming",
+          });
+          const provisional = state.transcriptWindow.liveMessages.find(
+            (message) => message.messageId === afterIdle.messageId,
+          );
+          expect(blockOf(provisional, blockId)).toMatchObject({
+            outcome: "answered",
+            status: "completed",
+          });
+          seatSnapshot(current, 3);
+          check(true);
+          return;
+        }
+        check(!pending);
+        if (pending) {
+          // A second pending serve still owes the same durable decision.
+          publishTail(harness, transcript([reader, wire], null), 2, true);
+          check(false);
+          seatSnapshot(current, 3);
+          check(true);
+        }
       } finally {
         harness.handle.dispose();
       }
@@ -10888,7 +11208,10 @@ describe("indexed positional turn repair", () => {
         settledInterviewBlock(otherInterview, secondAnswer),
       ]);
       expect(answer(cb, stale, original).incompleteRowIds).toEqual([]);
-      expect(read()[0]).toEqual(firstResolution);
+      expect(read()).toEqual([
+        firstResolution,
+        settledInterviewBlock(otherInterview, secondAnswer),
+      ]);
     } finally {
       harness.handle.dispose();
       vi.useRealTimers();

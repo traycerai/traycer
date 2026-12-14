@@ -708,9 +708,7 @@ describe("useChatTimelineFollowLatch", () => {
         }),
       );
       fireNativeScroll(node);
-      node.dispatchEvent(
-        new WheelEvent("wheel", { deltaY: listOnly ? 10 : 900 }),
-      );
+      node.dispatchEvent(new WheelEvent("wheel", { deltaY: 900 }));
       shim.setGeometry(node, { scrollTop: 1000 });
       if (listOnly) {
         node.dispatchEvent(
@@ -791,7 +789,7 @@ describe("useChatTimelineFollowLatch", () => {
       );
       fireTouch(node, "touchstart", 300);
       if (clamp) {
-        shim.setGeometry(node, { scrollTop: 300, scrollHeight: 800 });
+        shim.setGeometry(node, { scrollTop: 150, scrollHeight: 650 });
       } else {
         fireTouch(node, "touchmove", 200);
         shim.setGeometry(node, { scrollTop: 1000 });
@@ -2020,6 +2018,64 @@ describe("useChatTimelineFollowLatch", () => {
     });
     expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
   });
+
+  it("does not grant keyboard follow for a collapsed viewport", () => {
+    const node = shim.makeNode({
+      scrollTop: 1000,
+      scrollHeight: 1000,
+      clientHeight: 0,
+    });
+    const onFollowIntentChange = vi.fn();
+    const { result } = renderHook(() =>
+      useChatTimelineFollowLatch(makeFakeListRef(node), false, true, {
+        ...DEFAULT_FOLLOW_LATCH_OPTIONS,
+        onFollowIntentChange,
+      }),
+    );
+    result.current.noteReaderKeyAtEnd();
+    expect(onFollowIntentChange).not.toHaveBeenCalledWith(true);
+    shim.setGeometry(node, {
+      scrollTop: 500,
+      scrollHeight: 1000,
+      clientHeight: 500,
+    });
+    result.current.noteReaderKeyAtEnd();
+    expect(onFollowIntentChange).toHaveBeenCalledWith(true);
+  });
+
+  it.each([false, true])(
+    "tracks only uncanceled Ctrl-wheel scrolls: canceled=%s",
+    (canceled) => {
+      const node = shim.makeNode({
+        scrollTop: 1000,
+        scrollHeight: 1500,
+        clientHeight: 500,
+      });
+      const onReaderGesture = vi.fn();
+      renderHook(() =>
+        useChatTimelineFollowLatch(makeFakeListRef(node), true, true, {
+          ...DEFAULT_FOLLOW_LATCH_OPTIONS,
+          onReaderGesture,
+        }),
+      );
+      const wheel = new WheelEvent("wheel", {
+        deltaY: -120,
+        ctrlKey: true,
+        cancelable: true,
+      });
+      if (canceled) wheel.preventDefault();
+      node.dispatchEvent(wheel);
+      if (!canceled) {
+        shim.setGeometry(node, { scrollTop: 900 });
+        fireNativeScroll(node);
+        expect(onReaderGesture).toHaveBeenCalledWith(
+          expect.objectContaining({ direction: "away-from-end" }),
+        );
+      } else {
+        expect(onReaderGesture).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   it("reports that the viewport could not answer a wheel at the top", () => {
     const node = shim.makeNode({
@@ -7366,6 +7422,22 @@ describe("useChatTimelineFollowLatch", () => {
       expect(onFollowIntentChange).toHaveBeenLastCalledWith(true);
     });
 
+    it.each([false, true])(
+      "credits a wheel reaching the end after rows shrink: readerTravel=%s",
+      (readerTravel) => {
+        const { node, listRef, onFollowIntentChange } = mountDetachedReader();
+        listRef.setLastRowTop(FAKE_LAST_ROW_TOP_PX - 50);
+        fireAnnouncedListAdjust(node, { scrollTop: 650, scrollHeight: 1450 });
+        if (readerTravel) shim.setGeometry(node, { scrollTop: 950 });
+        fireNativeScroll(node);
+        expect(
+          onFollowIntentChange.mock.calls.some(
+            ([following]) => following === true,
+          ),
+        ).toBe(readerTravel);
+      },
+    );
+
     it("does not reattach a reader at an end the list may have moved unreadably", () => {
       const { node, listRef, onFollowIntentChange } = mountDetachedReader();
 
@@ -8996,7 +9068,7 @@ describe("useChatTimelineFollowLatch", () => {
     /** A recovering commit shrinks the content and the browser clamps the
      *  reader's offset to the new end. */
     function clampToStrictBottom(node: HTMLDivElement): void {
-      shim.setGeometry(node, { scrollTop: 300, scrollHeight: 800 });
+      shim.setGeometry(node, { scrollTop: 150, scrollHeight: 650 });
     }
 
     it.each(["reported", "maintenance", "coalesced"] as const)(
@@ -9065,7 +9137,7 @@ describe("useChatTimelineFollowLatch", () => {
       clampToStrictBottom(mounted.node);
       fireNativeScroll(mounted.node);
       mounted.setSuppressed(false);
-      shim.setGeometry(mounted.node, { scrollTop: 1000, scrollHeight: 1700 });
+      shim.setGeometry(mounted.node, { scrollHeight: 1700 });
       fireNativeScroll(mounted.node);
       expect(mounted.onFollowIntentChange).not.toHaveBeenCalledWith(true);
     });
@@ -11425,6 +11497,42 @@ describe("useChatTimelineFollowLatch", () => {
         expect(onGranted).toHaveBeenCalledTimes(superseded ? 0 : 1);
       },
     );
+
+    it("keeps a current held anchor after a no-move gesture expires a replay", () => {
+      const onFollowIntentChange = vi.fn();
+      const mounted = mountCaptured({
+        scrollTop: 500,
+        scrollHeight: 1000,
+        isPassiveReattachProven: () => true,
+        onFollowIntentChange,
+      });
+      const onGranted = vi.fn();
+      mounted.result.current.requestPassiveReplay(
+        "saved-anchor-gone",
+        () => true,
+        onGranted,
+      );
+      mounted.node.dispatchEvent(
+        new CustomEvent("legend-list-reader-anchor-held", {
+          detail: {
+            generation: 1,
+            key: "a",
+            candidate: 0,
+            remainder: 0,
+            pending: false,
+            refused: false,
+          },
+        }),
+      );
+      mounted.result.current.noteReaderGesture({
+        direction: "toward-end",
+        freezeInFlightScroll: true,
+        publishesReaderPosition: true,
+      });
+      flushAnimationFrame();
+      expect(onGranted).not.toHaveBeenCalled();
+      expect(onFollowIntentChange).toHaveBeenCalledWith(true);
+    });
 
     it("does not grant a queued replay after its restore owner changes", () => {
       const onFollowIntentChange = vi.fn();

@@ -2211,6 +2211,7 @@ describe("gaps and what to request next", () => {
       isFinal: true,
     });
     expect(same.unavailableRowOrdinals).toEqual([0]);
+    expect(same.unavailableRowIds).toEqual(["row-0"]);
     const changed = applySkeletonChunk(unavailable, {
       epoch: 1,
       fromOrdinal: 0,
@@ -2432,6 +2433,83 @@ describe("stale spans", () => {
     expect(rebased.spans).toHaveLength(1);
     expect(rebased.spans[0].fromOrdinal).toBe(4);
   });
+  it.each([undefined, { legacyRowAnchorAt: 9999 }])(
+    "publishes the fresh row context while its stale span still draws a peer (%j)",
+    (replacementContext) => {
+      const first = assistantMessage("context-first", "context-first-turn", 0);
+      const peer = assistantMessage("context-peer", "context-peer-turn", 1);
+      const firstId = assistantRowId("context-first-turn");
+      const peerId = assistantRowId("context-peer-turn");
+      const entries = [
+        { ...skeletonEntry(firstId, 0), role: "assistant" as const },
+        { ...skeletonEntry(peerId, 1), role: "assistant" as const },
+      ];
+      const peerContext = { legacyRowAnchorAt: 5678 };
+      const opening = applySkeletonChunk(
+        { ...emptyTranscriptWindow(), epoch: 1, rowCount: 2 },
+        { epoch: 1, fromOrdinal: 0, entries, isFinal: true },
+      );
+      const seeded = applyRangeResponse(
+        opening,
+        {
+          ...rangeResponse({
+            epoch: 1,
+            fromOrdinal: 0,
+            rowIds: [firstId, peerId],
+            messages: [first, peer],
+          }),
+          rowContext: {
+            [firstId]: { legacyRowAnchorAt: 1234 },
+            [peerId]: peerContext,
+          },
+        },
+        null,
+        null,
+      );
+      const rebased = applyWindowedSnapshot(
+        seeded,
+        {
+          epoch: 2,
+          rowCount: 2,
+          indexRevision: null,
+          tail: { fromOrdinal: 2, messages: [], events: [] },
+        },
+        null,
+        null,
+      );
+      const indexed = applySkeletonChunk(rebased, {
+        epoch: 2,
+        fromOrdinal: 0,
+        entries,
+        isFinal: true,
+      });
+      const refreshed = applyRangeResponse(
+        indexed,
+        {
+          ...rangeResponse({
+            epoch: 2,
+            fromOrdinal: 0,
+            rowIds: [firstId],
+            messages: [{ ...first, timestamp: 2 }],
+          }),
+          rowContext:
+            replacementContext === undefined
+              ? {}
+              : { [firstId]: replacementContext },
+        },
+        null,
+        null,
+      );
+      expect(refreshed.staleSpans[0]?.rowIds).toContain(peerId);
+      expect(hydratedRecords(refreshed).rowContext).toEqual({
+        ...(replacementContext === undefined
+          ? {}
+          : { [firstId]: replacementContext }),
+        [peerId]: peerContext,
+      });
+    },
+  );
+
   it("a reindexed index change carries prior spans into staleSpans and voids the window", () => {
     const held = applyRangeResponse(
       windowWithSkeleton(4),

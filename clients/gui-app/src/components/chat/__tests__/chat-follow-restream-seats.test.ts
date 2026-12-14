@@ -858,6 +858,7 @@ describe("independent setup event ownership", () => {
         published: expected,
         workspaces: ["/second", "/first"],
       });
+      expect(drawnSetupCards(evicted, events)).toEqual([1]);
     },
   );
 
@@ -1355,54 +1356,6 @@ describe("independent setup event ownership", () => {
           null,
         );
   }
-
-  it.each(["snapshot", "range"] as const)(
-    "retains a later setup card's first workspace when the inferred cut is late in a mixed %s",
-    (delivery) => {
-      const [aStart, aReady, missing, bStart, bReady] = twoSetupWindows();
-      const bOther = {
-        ...bStart,
-        eventId: "b-first-path",
-        metadata: { workspacePath: "/first" },
-      };
-      const events = [
-        aStart,
-        aReady,
-        missing,
-        bStart,
-        bOther,
-        { ...bReady, metadata: { workspacePath: "/first" } },
-      ];
-      const mixed = mixedSetupPublication(events, 150);
-      const expected = ["b-start", "b-first-path", "b-ready"];
-      expect(
-        partitionSetupCardWindows(events)[1].events.map(
-          (event) => event.eventId,
-        ),
-      ).toEqual(expected);
-      expect(
-        partitionSetupCardWindows(mixed.range.events).map((window) => [
-          window.createdAt,
-          window.events.map((event) => event.eventId),
-        ]),
-      ).toEqual([
-        [100, ["a-start", "a-ready", "b-start"]],
-        [200, ["b-first-path", "b-ready"]],
-      ]);
-      const visible = { fromOrdinal: 2, toOrdinal: 3 };
-      const loaded = mixedSetupWindow(mixed, delivery);
-      const evicted = evictTranscriptWindowToBudget(loaded, 0, visible, []);
-      expect(
-        transcriptHydrationGaps(evicted, { fromOrdinal: 0, toOrdinal: 1 }),
-      ).toEqual([{ fromOrdinal: 0, toOrdinal: 1 }]);
-      expect(planTranscriptHydration(evicted, visible, [])).toBeNull();
-      const published = hydratedRecords(evicted).events.map(
-        (event) => event.eventId,
-      );
-      expect(published).toEqual(expected);
-      expect(drawnSetupCards(evicted, events)).toEqual([1]);
-    },
-  );
 
   // The legacy digests were published by the host-v1.3.1 skeleton builder
   // for these fixtures. The range and byte sizes still use the shared producer.

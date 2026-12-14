@@ -23,6 +23,7 @@ declare global {
 
 for (const scenario of ["unchanged", "changed", "current", "wheel"] as const) {
   test(`completed restream: ${scenario}`, async ({ page }) => {
+    await page.clock.install();
     await page.setViewportSize({ width: 900, height: 700 });
     await page.goto(
       `${fixture("chat-scroll-model")}?line=windowed&turns=3&passiveFollow=1`,
@@ -88,6 +89,20 @@ for (const scenario of ["unchanged", "changed", "current", "wheel"] as const) {
     await expect
       .poll(() => page.evaluate(() => window.__chatScrollProbe.mode()))
       .toBe("free-scrolling");
+    await scroller.evaluate((node) => {
+      window.__followModeTransitions = [];
+      new MutationObserver((changes) => {
+        for (const change of changes) {
+          if (change.oldValue !== null)
+            window.__followModeTransitions?.push(change.oldValue);
+        }
+        window.__followModeTransitions?.push(node.dataset.scrollMode ?? "");
+      }).observe(node, {
+        attributes: true,
+        attributeFilter: ["data-scroll-mode"],
+        attributeOldValue: true,
+      });
+    });
     await nextFrames(page, 14);
     await scroller.evaluate((node) => {
       const tail = Array.from(
@@ -172,6 +187,10 @@ for (const scenario of ["unchanged", "changed", "current", "wheel"] as const) {
     if (scenario === "changed" || scenario === "wheel") {
       expect(completed?.digest).not.toBe(old?.digest);
       await expect(scroller).not.toContainText("Updated after the snapshot.");
+      await page.clock.runFor(1_000);
+      expect(
+        await page.evaluate(() => window.__followModeTransitions),
+      ).not.toContain("following-end");
     } else {
       expect(completed?.digest).toBe(old?.digest);
     }
