@@ -938,6 +938,54 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
     await retirementRun;
   });
 
+  it("stops owing a moved staged lineage when its closed window keeps drafts", async ({
+    signal,
+  }) => {
+    const filePath = join(tempDir, "desktop-windows.json");
+    const run = async () => {
+      const owed = await removeStagedSource(filePath, signal, "origin");
+      try {
+        const kept = { ...pendingReturnDraft("kept"), closed: false };
+        await owed.windows.update("writer", {
+          landingAdmissionId: owed.accounts.current().admissionId,
+          landingDraftEdits: [{ kind: "create", draft: kept, clearRevision: 0 }],
+        });
+        owed.refuseLineageOnce();
+        expect(await owed.retire()).toBe(false);
+        for (const windowId of ["origin", "writer"]) {
+          owed.windows.closeWindow(windowId, []);
+          owed.accounts.forgetWindow(windowId);
+        }
+        // The last window of the account keeps its drafts under its own id.
+        expect(
+          owed.store.getWindowSnapshots().writer?.landingDrafts.map(({ id }) => id),
+        ).toEqual([kept.id]);
+        // A kept draft retired elsewhere brings that window's rows back to
+        // reconcile; the moved source still has no writer.
+        expect(
+          owed.sends.call(
+            {
+              kind: "retire-draft",
+              draftId: kept.id,
+              clearRevision: 0,
+              deleteTarget: null,
+              hostDeleted: true,
+            },
+            "writer",
+            {},
+          ).response.kind,
+        ).toBe("draft-retired");
+        await owed.windows.removeDeliveredLandingDraft(kept.id, null);
+
+        expect(owed.retirementTimerRearms()).toBe(false);
+      } finally {
+        await owed.close();
+      }
+    };
+    retirementRun = run();
+    await retirementRun;
+  });
+
   it("stops owing a staged lineage after a Clear", async ({ signal }) => {
     const filePath = join(tempDir, "desktop-windows.json");
     const run = async () => {
