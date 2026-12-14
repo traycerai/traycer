@@ -23,6 +23,7 @@ import {
   ChatDockCompactStripProvider,
   type ChatDockCompactChipModel,
 } from "@/components/chat/chat-dock-compact-strip";
+import { ChatDockRowLeadContext } from "@/components/chat/chat-dock-compact-context";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import type { ChatDockSection } from "@/lib/chat/chat-dock-sections";
@@ -230,69 +231,74 @@ describe("<ChatLowerDock />", () => {
     ).toBe(true);
   });
 
-  // A12: the pills stand ABOVE the frame, and outside the bots view at the
-  // composer's left edge: `ml-auto` is what would push them right.
-  it("puts the pill row first in the stack and left-aligned", () => {
+  // A12: the line stands first in the stack above the frame, with the one
+  // joined pill at its right end tucked onto the frame below.
+  it("puts the line first in the stack with the pill at its right end", () => {
     renderDock({
       ...emptyDock(),
       changes: [fileChange()],
       chips: [compactChip("background")],
     });
 
-    const dock = screen.getByTestId("chat-lower-dock");
+    const row = screen.getByTestId("chat-dock-chip-row");
     const strip = screen.getByTestId("chat-dock-compact-strip");
-    const frame = dock.querySelector(".rounded-t-lg");
+    const frame = screen.getByTestId("chat-dock-frame");
 
-    expect(strip.className).not.toContain("ml-auto");
-    expect(strip.classList.contains("flex-1")).toBe(true);
+    expect(strip.parentElement).toBe(row);
+    expect(row.classList.contains("justify-end")).toBe(true);
+    expect(strip.getAttribute("data-dock-pill")).toBe("frame");
     expect(strip.classList.contains("pointer-events-auto")).toBe(true);
     expect(strip.classList.contains("pointer-events-none")).toBe(false);
-    expect(strip.className).toContain("flex-wrap");
-    expect(frame).not.toBeNull();
-    expect(strip.compareDocumentPosition(frame as Node)).toBe(
+    expect(strip.classList.contains("-mb-px")).toBe(true);
+    expect(strip.compareDocumentPosition(frame)).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
     );
-    // L-153: a clear STEP between the pill row and the frame tucked into the
-    // composer, not the 6px that made the owner read them as stuck together.
-    // Read as a class of the stack the two clusters are children of: the pills
-    // in their chip row, which is the stack's first child, and the frame.
-    const row = screen.getByTestId("chat-dock-chip-row");
-    expect(strip.parentElement).toBe(row);
     const stack = row.parentElement;
     expect(stack?.firstElementChild).toBe(row);
-    expect(frame?.parentElement).toBe(stack);
+    expect(frame.parentElement).toBe(stack);
     const stackClasses = (stack?.getAttribute("class") ?? "")
       .split(/\s+/)
       .filter(Boolean);
-    expect(stackClasses).toContain("gap-3");
+    expect(stackClasses).not.toContain("gap-3");
     expect(stackClasses).not.toContain("gap-1.5");
   });
 
-  function renderBotsViewStrip(): HTMLElement {
+  function renderBotsViewStrip(): {
+    readonly row: HTMLElement;
+    readonly status: HTMLElement;
+    readonly strip: HTMLElement;
+  } {
     render(
       <CourierSkinContext value>
-        {dockElement({
-          ...emptyDock(),
-          changes: [fileChange()],
-          chips: [compactChip("background")],
-        })}
+        <ChatDockRowLeadContext
+          value={{ status: <span>Thinking</span>, segments: null, list: null }}
+        >
+          {dockElement({
+            ...emptyDock(),
+            changes: [fileChange()],
+            chips: [compactChip("background")],
+          })}
+        </ChatDockRowLeadContext>
       </CourierSkinContext>,
     );
-    return screen.getByTestId("chat-dock-compact-strip");
+    return {
+      row: screen.getByTestId("chat-dock-chip-row"),
+      status: screen.getByTestId("chat-dock-line-status"),
+      strip: screen.getByTestId("chat-dock-compact-strip"),
+    };
   }
 
-  it("puts the pills at the right end of their row in the bots view, and takes no pointer between them", () => {
-    const strip = renderBotsViewStrip();
+  it("in the bots view, the line's status takes no pointer while the pill takes the pointer", () => {
+    const { row, status, strip } = renderBotsViewStrip();
 
-    expect(strip.classList.contains("ml-auto")).toBe(true);
-    expect(strip.classList.contains("flex-1")).toBe(false);
-    expect(strip.classList.contains("pointer-events-none")).toBe(true);
-    expect(strip.classList.contains("pointer-events-auto")).toBe(false);
+    expect(row.classList.contains("justify-end")).toBe(true);
+    expect(status.classList.contains("pointer-events-none")).toBe(true);
+    expect(strip.classList.contains("pointer-events-auto")).toBe(true);
+    expect(strip.classList.contains("pointer-events-none")).toBe(false);
   });
 
-  // The right-click between the chips is the cluster's menu while the layout
-  // is being edited, so the row has to be hit there.
-  it("takes the pointer across the bots view's pill row during a layout session", () => {
+  // During a layout session the pill still takes the pointer for its cluster menu.
+  it("takes the pointer on the bots view's pill during a layout session", () => {
     useLayoutEditorStore.setState({
       session: {
         entry: "keyboard",
@@ -302,16 +308,16 @@ describe("<ChatLowerDock />", () => {
       },
     });
 
-    const strip = renderBotsViewStrip();
+    const { row, strip } = renderBotsViewStrip();
 
-    expect(strip.classList.contains("ml-auto")).toBe(true);
+    expect(row.classList.contains("justify-end")).toBe(true);
     expect(strip.classList.contains("pointer-events-auto")).toBe(true);
     expect(strip.classList.contains("pointer-events-none")).toBe(false);
   });
 
   // A.4.4 / risk 2: a fully compact chat has no todo, no queue and no row, so
   // the dock's own null gate used to take the chips off screen with it the
-  // moment they moved into the dock. Mutation check: drop the `anyChipVisible`
+  // moment they moved into the dock. Mutation check: drop the `pillShown`
   // term in `ChatLowerDock` and this goes red.
   it("stays on screen for a chip-only chat", () => {
     renderDock({
@@ -327,10 +333,8 @@ describe("<ChatLowerDock />", () => {
     // The queue is empty (`emptyDock()`), so it draws no node either.
     expect(screen.queryByTestId("queued-message-rows")).toBeNull();
     // And the frame collapses rather than drawing an empty bordered box.
-    const frame = screen
-      .getByTestId("chat-lower-dock")
-      .querySelector(".rounded-t-lg");
-    expect(frame?.childElementCount).toBe(0);
+    const frame = screen.getByTestId("chat-dock-frame");
+    expect(frame.childElementCount).toBe(0);
   });
 
   // G1-G2: the queue is a fixed slot, not a dock region, so it draws
@@ -345,13 +349,10 @@ describe("<ChatLowerDock />", () => {
       chips: [compactChip("filesChanged")],
     });
 
-    const frame = screen
-      .getByTestId("chat-lower-dock")
-      .querySelector(".rounded-t-lg");
-    expect(frame).not.toBeNull();
-    expect(frame?.childElementCount).toBe(1);
+    const frame = screen.getByTestId("chat-dock-frame");
+    expect(frame.childElementCount).toBe(1);
     const queue = screen.getByTestId("queued-message-rows");
-    expect(frame?.contains(queue)).toBe(true);
+    expect(frame.contains(queue)).toBe(true);
   });
 
   // The attached panel is the frame's topmost, replaceable slot (L-142); the
