@@ -55,6 +55,11 @@ const windowHost = vi.hoisted(
       };
       environmentCloud: () => EnvironmentCloud;
       listEnvironments: () => Promise<EnvironmentDirectoryResult>;
+      skillsRequest: (
+        route: SkillsRoute,
+        body: object,
+        expectedUserId: string,
+      ) => Promise<SkillsRequestResult>;
     } | null;
     fakeAuthn: FakeEnvironmentAuthn | null;
   } => ({ client: null, auth: null, fakeAuthn: null }),
@@ -110,6 +115,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
+import type {
+  SkillsRequestResult,
+  SkillsRoute,
+} from "@traycer-clients/shared/host-client/skills-request";
 import {
   MockHostMessenger,
   type MockHandlerMap,
@@ -282,6 +291,11 @@ interface Mounted {
   readonly queryClient: QueryClient;
   readonly messenger: MockHostMessenger<HostRpcRegistry>;
   readonly sent: (method: string) => unknown[];
+  readonly skillsRequests: () => {
+    readonly route: SkillsRoute;
+    readonly body: object;
+    readonly expectedUserId: string;
+  }[];
   readonly rerender: () => void;
 }
 
@@ -351,6 +365,11 @@ function mountSection(options: {
   const client = spine.createRequester(entry);
   windowHost.client = client;
   const listed: unknown[] = [];
+  const skillsRequests: {
+    readonly route: SkillsRoute;
+    readonly body: object;
+    readonly expectedUserId: string;
+  }[] = [];
   // The fake authn has no route for this read, so it is answered and recorded here.
   const hostLists: unknown[] = [];
   windowHost.auth = {
@@ -373,6 +392,16 @@ function mountSection(options: {
     listEnvironments: () => {
       listed.push({});
       return Promise.resolve({ kind: "ok" as const, list: environments });
+    },
+    skillsRequest: (route, body, expectedUserId) => {
+      skillsRequests.push({ route, body, expectedUserId });
+      const answer =
+        route === "list" ? { reviewer: false, skills: [] } : { skills: [] };
+      return Promise.resolve({
+        kind: "answered",
+        status: 200,
+        text: JSON.stringify(answer),
+      });
     },
   };
   windowHost.fakeAuthn = fakeAuthn;
@@ -423,6 +452,7 @@ function mountSection(options: {
   return {
     queryClient,
     messenger,
+    skillsRequests: () => skillsRequests,
     rerender: () => rendered.rerender(view()),
     sent: (method) => [
       ...(method === "environment.list" ? listed : []),
@@ -1133,14 +1163,34 @@ describe("PersonalPageFrame's source, one per pick", () => {
       });
       expect(screen.queryByTestId("personal-source-loading")).toBeNull();
       expectNoHostReads(mounted);
-      // MCP servers lists the configuration; Skills looks for its viewing host.
-      const read =
-        section === "mcp-servers"
-          ? "environment.configuration.mcpServers.list"
-          : "environment.host.list";
-      await waitFor(() => {
-        expect(mounted.sent(read)).toEqual([{ environmentId: "env-personal" }]);
-      });
+      if (section === "mcp-servers") {
+        await waitFor(() => {
+          expect(
+            mounted.sent("environment.configuration.mcpServers.list"),
+          ).toEqual([{ environmentId: "env-personal" }]);
+        });
+      } else {
+        await waitFor(() => {
+          expect(mounted.skillsRequests()).toEqual(
+            expect.arrayContaining([
+              {
+                route: "list",
+                body: {
+                  caller: { as: "person", environmentId: "env-personal" },
+                },
+                expectedUserId: "user-me",
+              },
+              {
+                route: "deleted",
+                body: {
+                  caller: { as: "person", environmentId: "env-personal" },
+                },
+                expectedUserId: "user-me",
+              },
+            ]),
+          );
+        });
+      }
     },
   );
 });
