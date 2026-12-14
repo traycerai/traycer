@@ -22,6 +22,10 @@ import {
 } from "@traycer-clients/shared/host-client/task-environment-attachment";
 import { listEnvironmentsViaHttp } from "@traycer-clients/shared/host-client/environment-directory";
 import {
+  isSkillsRoute,
+  skillsRequestViaHttp,
+} from "@traycer-clients/shared/host-client/skills-request";
+import {
   fetchTeamChatAutoArchiveViaHttp,
   parseTeamChatAutoArchiveSetRequest,
   putTeamChatAutoArchiveViaHttp,
@@ -712,6 +716,26 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
         await iapProxyToken(),
         fetchEnvironmentTransport,
         attachmentRequestOf(request),
+      );
+    },
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.skillsRequest,
+    async (_event, bearerToken: unknown, route: unknown, body: unknown) => {
+      assertString(bearerToken, "skillsRequest.bearerToken");
+      // The window names a route, never an address: anything else is refused here.
+      if (!isSkillsRoute(route))
+        throw new Error("skillsRequest.route is not a skills route");
+      if (typeof body !== "object" || body === null)
+        throw new Error("skillsRequest.body requires an object argument");
+      return skillsRequestViaHttp(
+        config.serverBaseUrl,
+        bearerToken,
+        await iapProxyToken(),
+        fetchEnvironmentTransport,
+        route,
+        body,
       );
     },
   );

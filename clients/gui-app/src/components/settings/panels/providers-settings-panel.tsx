@@ -470,7 +470,8 @@ export function ProvidersSettingsPanel() {
   const view = useContext(ProvidersPanelViewContext);
   if (source.kind === "pool") {
     if (view === "mcp-servers") return <EnvironmentMcpServersPage />;
-    if (view === "skills") return <EnvironmentSkillsPage />;
+    if (view === "skills")
+      return <EnvironmentSkillsPage environmentId={source.environmentId} />;
     return (
       <ProvidersDeepLink shownHostId={null}>
         <TeamProviders />

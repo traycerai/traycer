@@ -12,6 +12,7 @@ import { HostReadyGate } from "@/components/layout/host-ready-gate";
 import { GATE_BYPASS_PATH_PREFIX } from "@/lib/host/gate-bypass-path";
 import { HostScopeReady } from "@/components/layout/host-readiness-controller";
 import { AppShell } from "@/components/layout/app-shell";
+import { DiffWorkerPoolProvider } from "@/components/diff-worker-pool-provider";
 import { useStatusBarTapScrollToTop } from "@/components/layout/shell/use-status-bar-tap-scroll-to-top";
 import { DesktopMenuHeader } from "@/components/layout/header/desktop-menu-header";
 import { useDesktopMenuBarActive } from "@/components/layout/header/use-desktop-menu-bar-active";
@@ -25,6 +26,7 @@ import {
 import { NotificationEmissionController } from "@/components/layout/bridges/notification-emission-controller";
 import { NotificationFocusBridge } from "@/components/layout/bridges/notification-focus-bridge";
 import { useAppIconBadge } from "@/hooks/notifications/use-app-icon-badge";
+import { useSkillReviewReader } from "@/hooks/skill-store/use-skill-review-reader";
 import { useDeliveredNotificationsFeedTrigger } from "@/hooks/notifications/use-delivered-notifications-feed-trigger";
 import { SystemTabModalHost } from "@/components/layout/dialogs/system-tab-modal-host";
 import { SweepReviewDialogHost } from "@/components/epics/sweep-review-dialog-host";
@@ -125,6 +127,9 @@ export function RootComponent() {
       <HostLifecycleAnalyticsBridge />
       <NotificationEmissionController />
       <AppIconBadgePublisher />
+      {/* The bell's skill reads, once per window and with no computer: a
+          person reviews their teams' skills whether or not one runs. */}
+      <SkillReviewReader />
       <VisibleScreenPublisher
         standalone={standaloneScreenOf(
           showOnboarding || isOnboardingRoute,
@@ -186,26 +191,33 @@ export function RootComponent() {
             <ClaimedComputerNotifier />
             <ProviderProfileAddFlowHost />
           </HostScopeReady>
-          <RootSurface
-            showOnboarding={showOnboarding}
-            isStandalone={isStandalone}
-            admissionRefusal={admission.refusal}
-          />
-          {isStandalone ? null : (
-            <>
-              <SystemTabModalHost />
-              <ChatSearchDialogHost />
-              <SweepReviewDialogHost />
-              {/* The retrospective and move sheets. Here rather than in
-                  Settings: the retrospective sheet opens by itself once on
-                  the first launch after the update, whatever the window
-                  shows. */}
-              <EnvironmentSheetsHost />
-              {/* Mobile-only full-screen notifications surface (renders null on
-                desktop, where the header bell + popover are used instead). */}
-              <NotificationsMobileSheet />
-            </>
-          )}
+          {/* One diff worker pool for everything in the window that can draw
+              a diff: the shell, and the dialogs mounted beside it rather than
+              inside it, Settings among them. Its readiness is module state,
+              so a diff out of the provider's reach would see the pool ready
+              and never receive it. */}
+          <DiffWorkerPoolProvider>
+            <RootSurface
+              showOnboarding={showOnboarding}
+              isStandalone={isStandalone}
+              admissionRefusal={admission.refusal}
+            />
+            {isStandalone ? null : (
+              <>
+                <SystemTabModalHost />
+                <ChatSearchDialogHost />
+                <SweepReviewDialogHost />
+                {/* The retrospective and move sheets. Here rather than in
+                    Settings: the retrospective sheet opens by itself once on
+                    the first launch after the update, whatever the window
+                    shows. */}
+                <EnvironmentSheetsHost />
+                {/* Mobile-only full-screen notifications surface (renders null on
+                  desktop, where the header bell + popover are used instead). */}
+                <NotificationsMobileSheet />
+              </>
+            )}
+          </DiffWorkerPoolProvider>
         </OrganizationProvider>
       </HostReadyGate>
     </>
@@ -215,6 +227,11 @@ export function RootComponent() {
 /** Its own component so a count change re-renders this and not the root. */
 function AppIconBadgePublisher(): null {
   useAppIconBadge();
+  return null;
+}
+
+function SkillReviewReader(): null {
+  useSkillReviewReader();
   return null;
 }
 

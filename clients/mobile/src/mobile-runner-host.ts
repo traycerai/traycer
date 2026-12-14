@@ -22,6 +22,11 @@ import {
   type TaskEnvironmentAttachmentResult,
 } from "@traycer-clients/shared/host-client/task-environment-attachment";
 import {
+  skillsRequestViaHttp,
+  type SkillsRequestResult,
+  type SkillsRoute,
+} from "@traycer-clients/shared/host-client/skills-request";
+import {
   listEnvironmentsViaHttp,
   type EnvironmentDirectoryResult,
 } from "@traycer-clients/shared/host-client/environment-directory";
@@ -1441,6 +1446,21 @@ export class MobileRunnerHost implements IRunnerHost {
       await this.iapProxyToken(),
       nativeEnvironmentTransport,
       request,
+    );
+  }
+
+  async skillsRequest(
+    bearerToken: string,
+    route: SkillsRoute,
+    body: object,
+  ): Promise<SkillsRequestResult> {
+    return skillsRequestViaHttp(
+      this.serverBaseUrl,
+      bearerToken,
+      await this.iapProxyToken(),
+      nativeEnvironmentTransport,
+      route,
+      body,
     );
   }
 

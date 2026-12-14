@@ -7,11 +7,10 @@ import { Button } from "@/components/ui/button";
 import { RollingNumber } from "@/components/ui/rolling-number";
 import { useOpenMobileNotificationCenter } from "@/hooks/notifications/use-open-mobile-notification-center";
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
+import { bellAccessibleLabel, bellMarkOf } from "@/lib/notifications/bell-mark";
 import { cn } from "@/lib/utils";
-import {
-  notificationBellAccessibleLabel,
-  useNotificationBellState,
-} from "@/stores/notifications/merged-notifications";
+import { useNotificationBellState } from "@/stores/notifications/merged-notifications";
+import { useSkillReviewNeedsYouCount } from "@/stores/notifications/needs-you-task-count-store";
 
 /**
  * The same arrival the desktop bell's badge uses, at the `LeaderDigitBadge`
@@ -25,20 +24,29 @@ const BADGE_TRANSITION = { duration: 0.14, ease: "easeOut" } as const;
 /** Above this the badge prints `99+`, which is not a number and does not roll. */
 const BADGE_COUNT_CAP = 99;
 
-/** The attention count badge shared with the desktop bell's red state. */
+/**
+ * The bell's count, amber for what needs the person and red for what needs
+ * attention, as the desktop bell draws them.
+ */
 function MobileCountBadge(props: {
+  readonly tone: "needs-you" | "attention";
   readonly count: number;
   readonly motionEnabled: boolean;
 }): ReactNode {
   return (
     <m.span
-      data-testid="mobile-notifications-attention-badge"
+      data-testid={`mobile-notifications-${props.tone}-badge`}
       aria-hidden
       initial={props.motionEnabled ? BADGE_HIDDEN : false}
       animate={BADGE_PRESENT}
       exit={props.motionEnabled ? BADGE_HIDDEN : undefined}
       transition={BADGE_TRANSITION}
-      className="absolute -right-1 -top-1 flex h-4 min-w-4 origin-bottom-left items-center justify-center rounded-md bg-destructive px-1 text-overline font-semibold leading-none text-destructive-foreground tabular-nums shadow-sm ring-2 ring-background"
+      className={cn(
+        "absolute -right-1 -top-1 flex h-4 min-w-4 origin-bottom-left items-center justify-center rounded-md px-1 text-overline font-semibold leading-none tabular-nums shadow-sm ring-2 ring-background",
+        props.tone === "needs-you"
+          ? "bg-warning text-black"
+          : "bg-destructive text-destructive-foreground",
+      )}
     >
       {props.count > BADGE_COUNT_CAP ? (
         `${BADGE_COUNT_CAP}+`
@@ -46,7 +54,7 @@ function MobileCountBadge(props: {
         <RollingNumber
           value={props.count}
           className={undefined}
-          testId="mobile-notifications-attention-count"
+          testId={`mobile-notifications-${props.tone}-count`}
         />
       )}
     </m.span>
@@ -58,11 +66,15 @@ function MobileCountBadge(props: {
  * global status controls. The desktop `NotificationsBell` owns an anchored
  * Radix popover; on mobile the center is the full-screen
  * `NotificationsMobileSheet` driven by the same store, so this is a plain
- * button that flips it open.
+ * button that flips it open. It picks its mark as the desktop bell does, with
+ * the skill changes waiting for the person as its amber count (the phone
+ * counts no tasks here), and draws nothing for a status it cannot read.
  */
 export function MobileNotificationsButton(): ReactNode {
   const handleOpen = useOpenMobileNotificationCenter();
   const bellState = useNotificationBellState();
+  const needsYouCount = useSkillReviewNeedsYouCount();
+  const mark = bellMarkOf(bellState, needsYouCount);
   const motionEnabled = useMotionEnabled();
   const sizeClass = useTaskListTopButtonClass();
 
@@ -71,21 +83,31 @@ export function MobileNotificationsButton(): ReactNode {
       type="button"
       variant="muted"
       size="icon-sm"
-      aria-label={notificationBellAccessibleLabel(bellState)}
+      aria-label={bellAccessibleLabel(bellState, needsYouCount)}
       data-testid="mobile-notifications-button"
       className={cn("relative shrink-0", sizeClass)}
       onClick={handleOpen}
     >
       <Bell className="size-4" aria-hidden />
       <AnimatePresence initial={false}>
-        {bellState.kind === "attention" ? (
+        {mark === "needsYou" ? (
           <MobileCountBadge
+            key="needs-you"
+            tone="needs-you"
+            count={needsYouCount}
+            motionEnabled={motionEnabled}
+          />
+        ) : null}
+        {mark === "attention" && bellState.kind === "attention" ? (
+          <MobileCountBadge
+            key="attention"
+            tone="attention"
             count={bellState.count}
             motionEnabled={motionEnabled}
           />
         ) : null}
       </AnimatePresence>
-      {bellState.kind === "quietDot" && (
+      {mark === "quietDot" && (
         <span
           data-testid="mobile-notifications-quiet-dot"
           aria-hidden
