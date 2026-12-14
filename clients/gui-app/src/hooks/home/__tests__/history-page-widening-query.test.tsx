@@ -6,7 +6,7 @@
  * the page-to-modal hook, in a direct conversion and in the step back through
  * persistent history.
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import {
   Outlet,
@@ -85,9 +85,12 @@ function Root() {
   );
   if (routeSearch !== undefined && routeSearch !== lastRouteSearch)
     setLastRouteSearch(routeSearch);
-  searchControl.current = useRouteHistorySearchState(
+  const searchState = useRouteHistorySearchState(
     routeSearch ?? lastRouteSearch,
   );
+  useEffect(() => {
+    searchControl.current = searchState;
+  }, [searchState]);
   return (
     <>
       <TabNavigationRouteBridge />
