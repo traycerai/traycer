@@ -88,24 +88,59 @@ function ChatUserMessageContentImpl({
       .map((mention) => [mention.path, mention]),
   );
   let offset = 0;
-  return segments.map((segment) => {
+  return segments.flatMap((segment) => {
     const start = offset;
     if (segment.type === "mention") {
       offset += segment.path.length + 1;
-      return (
+      const sent = sentMentionAt(segment.path, mentionsByPath);
+      if (sent === null) {
+        // A token no attachment names is drawn from its text alone, which
+        // cannot tell where it ends or what it names: it opens nothing.
+        return [
+          <ChatUserMessageMentionChip
+            key={`m-${start}-${segment.path}`}
+            openable={false}
+            mention={createLegacyMentionAttachment(segment.path)}
+          />,
+        ];
+      }
+      const chip = (
         <ChatUserMessageMentionChip
           key={`m-${start}-${segment.path}`}
           openable={openMentions}
-          mention={
-            mentionsByPath.get(segment.path) ??
-            createLegacyMentionAttachment(segment.path)
-          }
+          mention={sent.mention}
         />
       );
+      return sent.after.length === 0
+        ? [chip]
+        : [chip, <span key={`p-${start}`}>{sent.after}</span>];
     }
     offset += segment.text.length;
-    return <span key={`t-${start}`}>{segment.text}</span>;
+    return [<span key={`t-${start}`}>{segment.text}</span>];
   });
+}
+
+/** What may follow a mention in a sentence without being part of it. */
+const TRAILING_PUNCTUATION = /[.,;:!?)\]}'"]$/;
+
+/**
+ * The attachment a token names, and the text after it: the whole token when
+ * an attachment names it, else the longest one left after dropping the
+ * sentence's punctuation from its end, which stays as text.
+ */
+function sentMentionAt(
+  token: string,
+  mentionsByPath: ReadonlyMap<string, MentionAttachment>,
+): { readonly mention: MentionAttachment; readonly after: string } | null {
+  let path = token;
+  for (;;) {
+    const mention = mentionsByPath.get(path);
+    if (mention !== undefined) {
+      return { mention, after: token.slice(path.length) };
+    }
+    if (!TRAILING_PUNCTUATION.test(path)) return null;
+    path = path.slice(0, -1);
+  }
 }
 
 interface ChatUserMessageMentionChipProps {

@@ -936,6 +936,17 @@ function UserMessageDisplayView({
               // last line of text where a time in its corner can share it.
               data-courier-stamp-text={displayContent === null ? "" : undefined}
               style={clamped ? { maxHeight: DISPLAY_MAX_HEIGHT_PX } : undefined}
+              // A key reaching a control under the fade shows all of it, so
+              // the focus is never hidden, nor the text scrolled inside it.
+              onFocus={
+                clamped
+                  ? (event) => {
+                      if (!event.target.matches(":focus-visible")) return;
+                      event.currentTarget.scrollTop = 0;
+                      setExpanded(true);
+                    }
+                  : undefined
+              }
               className={cn(
                 "min-w-0",
                 clamped && [

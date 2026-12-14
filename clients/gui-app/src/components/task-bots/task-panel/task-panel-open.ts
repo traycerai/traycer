@@ -34,6 +34,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   isOpenableEpicNodeKind,
   makeOpenableNodeRef,
+  type EpicCanvasTileRef,
 } from "@/stores/epics/canvas/types";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import {
@@ -206,31 +207,29 @@ export function openAgentChat(
  * a press inside a tile of this task, on screen (`mobileTarget`, the other
  * tile), opens it in that other tile, so the tile pressed in keeps its place.
  * It never changes how another chat is shown. Opens nothing while the task is
- * not open, for a chat it does not hold, or for one whose kind is not settled
- * yet.
+ * not open, for a chat it does not hold, for one whose kind is not settled
+ * yet, or for a bot moving to another computer; says which it did.
  */
 export function openTaskChat(
   taskId: string,
   chatId: string,
   mobileTarget: MobileTileOpenTarget | null,
-): void {
+): boolean {
   const handle = getOpenEpicRegistry().peek(taskId);
-  if (handle === null) return;
+  if (handle === null) return false;
   const state = handle.store.getState();
   const chat = chatRow(state.chats.byId, chatId);
-  if (chat === null) return;
+  if (chat === null) return false;
   const role = settledTaskChatRole(
     classifiableChat(chat),
     taskChatCensus(state),
   );
-  if (role === null) return;
+  if (role === null) return false;
   if (role === "bot") {
-    openBotTab(
-      taskId,
-      taskChatRowOf(chat, state.chatRecordStarters),
-      handle.hostId,
-    );
-    return;
+    const bot = taskChatRowOf(chat, state.chatRecordStarters);
+    if (bot.pendingMove) return false;
+    openBotTab(taskId, bot, handle.hostId);
+    return true;
   }
   const node = taskChatTileRef({
     taskId,
@@ -241,6 +240,47 @@ export function openTaskChat(
     ownerUserId: chat.userId,
     sessionHostId: handle.hostId,
   });
+  openChatTile(taskId, node, mobileTarget);
+  return true;
+}
+
+/**
+ * Opens a chat of the open task that its chat list names under another
+ * person, as {@link openTaskChat} opens a thread: as its own tab in the
+ * task's side pane, live or as its published copy. Opens nothing while the
+ * task is not open or while the chat is moving to another computer; says
+ * which it did.
+ */
+export function openListedTaskChat(
+  taskId: string,
+  chat: {
+    readonly chatId: string;
+    readonly name: string;
+    readonly ownerHostId: string | null;
+    readonly ownerUserId: string | null;
+    readonly pendingMove: boolean;
+  },
+  mobileTarget: MobileTileOpenTarget | null,
+): boolean {
+  const handle = getOpenEpicRegistry().peek(taskId);
+  if (handle === null || chat.pendingMove) return false;
+  const node = taskChatTileRef({
+    taskId,
+    chatId: chat.chatId,
+    name: displayTitle(chat.name, "chat"),
+    ownerHostId: chat.ownerHostId,
+    ownerUserId: chat.ownerUserId,
+    sessionHostId: handle.hostId,
+  });
+  openChatTile(taskId, node, mobileTarget);
+  return true;
+}
+
+function openChatTile(
+  taskId: string,
+  node: EpicCanvasTileRef,
+  mobileTarget: MobileTileOpenTarget | null,
+): void {
   const tabs = useEpicCanvasStore.getState();
   if (
     mobileTarget === null ||

@@ -215,39 +215,28 @@ function ResolvedTaskReferenceChip(props: {
   );
 }
 
-/**
- * Opens a task from a chip in a message, as a task row in History or Home
- * does: in front, or in a background tab on Cmd/Ctrl-click or the middle
- * button.
- */
-export function useOpenTaskFromChip(
-  taskId: string,
-  title: string,
-  source: "message_task_chip" | "message_mention_chip",
-): (event: MouseEvent<HTMLElement>) => void {
-  const navigate = useNavigate();
-  const router = useRouter();
-  return useCallback(
-    (event: MouseEvent<HTMLElement>) => {
-      if (event.metaKey || event.ctrlKey || event.button === 1) {
-        openEpicInBackground(taskId, title, source);
-        return;
-      }
-      openEpicFromList(navigate, taskId, router.state.location.pathname, {
-        title,
-        source,
-      });
-    },
-    [navigate, router, source, taskId, title],
-  );
-}
-
 function TaskReferenceButton(props: {
   readonly taskId: string;
   readonly title: string;
 }): ReactNode {
   const { taskId, title } = props;
-  const openTask = useOpenTaskFromChip(taskId, title, "message_task_chip");
+  const navigate = useNavigate();
+  const router = useRouter();
+  const openTask = useCallback(
+    (event: MouseEvent<HTMLButtonElement>) => {
+      // Cmd/Ctrl-click and the middle button open the task in a background
+      // tab, as a task row in History or Home does.
+      if (event.metaKey || event.ctrlKey || event.button === 1) {
+        openEpicInBackground(taskId, title, "message_task_chip");
+        return;
+      }
+      openEpicFromList(navigate, taskId, router.state.location.pathname, {
+        title,
+        source: "message_task_chip",
+      });
+    },
+    [navigate, router, taskId, title],
+  );
   return (
     <button
       type="button"
@@ -279,7 +268,7 @@ function TaskReferenceButton(props: {
  * chip's own key, which lives for the session; the lookup stops once its
  * answer settles the task, and asks again when the person may have lost it.
  */
-function useTaskReference(
+export function useTaskReference(
   taskId: string,
   hostClient: HostClient<HostRpcRegistry>,
 ): TaskReference {
