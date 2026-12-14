@@ -16,7 +16,12 @@ vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
 }));
 
 afterEach(() => {
-  vi.useRealTimers();
+  if (vi.isFakeTimers()) {
+    act(() => {
+      vi.runOnlyPendingTimers();
+    });
+    vi.useRealTimers();
+  }
   cleanup();
   viewport.mobile = false;
 });
@@ -130,6 +135,7 @@ describe("ComposerSendButton mid-turn", () => {
   });
 
   it("phone shows Queue alone while a turn runs with a sendable draft", () => {
+    vi.useFakeTimers();
     viewport.mobile = true;
     const onSubmit = vi.fn();
     const onStopTurn = vi.fn();
@@ -171,20 +177,24 @@ describe("ComposerSendButton mid-turn", () => {
     expect(onStopTurn).toHaveBeenCalledTimes(1);
   });
 
-  it("phone keeps Queue disabled with a spinner while an attachment is pending mid-turn", () => {
+  it("phone shows enabled Stop while an attachment is pending mid-turn", () => {
     viewport.mobile = true;
+    const onStopTurn = vi.fn();
     renderButton({
       activeTurnStatus: "running",
       canSubmit: false,
       attachmentPending: true,
       onSubmit: vi.fn(),
-      onStopTurn: vi.fn(),
+      onStopTurn,
     });
 
-    const queue = screen.getByRole("button", { name: "Queue" });
-    expect(queue.hasAttribute("disabled")).toBe(true);
-    expect(screen.getByTestId("composer-attachment-pending")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+    const stop = screen.getByRole("button", { name: "Stop" });
+    expect(stop.hasAttribute("disabled")).toBe(false);
+    expect(screen.queryByRole("button", { name: "Queue" })).toBeNull();
+    expect(screen.queryByTestId("composer-attachment-pending")).toBeNull();
+
+    fireEvent.click(stop);
+    expect(onStopTurn).toHaveBeenCalledTimes(1);
   });
 
   it("phone shows a single disabled Stopping button while the turn is stopping", () => {
@@ -283,5 +293,198 @@ describe("ComposerSendButton mid-turn", () => {
     expect(stop.hasAttribute("disabled")).toBe(false);
     fireEvent.click(stop);
     expect(onStopTurn).toHaveBeenCalledTimes(1);
+  });
+
+  it("phone ignores a pointer click on Stop when pointerDown started on Queue, then accepts a keyboard click", () => {
+    vi.useFakeTimers();
+    viewport.mobile = true;
+    const onSubmit = vi.fn();
+    const onStopTurn = vi.fn();
+    const { rerender } = renderButton({
+      activeTurnStatus: "running",
+      canSubmit: true,
+      attachmentPending: false,
+      onSubmit,
+      onStopTurn,
+    });
+
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Queue" }));
+    rerender(
+      buildButton({
+        activeTurnStatus: "running",
+        canSubmit: false,
+        attachmentPending: false,
+        onSubmit,
+        onStopTurn,
+      }),
+    );
+
+    const stop = screen.getByRole("button", { name: "Stop" });
+    fireEvent.click(stop, { detail: 1 });
+    expect(onStopTurn).not.toHaveBeenCalled();
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    fireEvent.click(stop);
+    expect(onStopTurn).toHaveBeenCalledTimes(1);
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("phone ignores a pointer click on Queue when pointerDown started on Stop", () => {
+    vi.useFakeTimers();
+    viewport.mobile = true;
+    const onSubmit = vi.fn();
+    const onStopTurn = vi.fn();
+    const { rerender } = renderButton({
+      activeTurnStatus: "running",
+      canSubmit: false,
+      attachmentPending: false,
+      onSubmit,
+      onStopTurn,
+    });
+
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Stop" }));
+    rerender(
+      buildButton({
+        activeTurnStatus: "running",
+        canSubmit: true,
+        attachmentPending: false,
+        onSubmit,
+        onStopTurn,
+      }),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Queue" }), {
+      detail: 1,
+    });
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(onStopTurn).not.toHaveBeenCalled();
+  });
+
+  it("desktop ignores a pointer click on Stop when pointerDown started on idle Send", () => {
+    const onSubmit = vi.fn();
+    const onStopTurn = vi.fn();
+    const { rerender } = renderButton({
+      activeTurnStatus: null,
+      canSubmit: true,
+      attachmentPending: false,
+      onSubmit,
+      onStopTurn,
+    });
+
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Send" }));
+    rerender(
+      buildButton({
+        activeTurnStatus: "running",
+        canSubmit: true,
+        attachmentPending: false,
+        onSubmit,
+        onStopTurn,
+      }),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }), {
+      detail: 1,
+    });
+    expect(onStopTurn).not.toHaveBeenCalled();
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("phone keeps Stop held across a remount after Queue is clicked", () => {
+    vi.useFakeTimers();
+    viewport.mobile = true;
+    const onSubmit = vi.fn();
+    const { unmount } = renderButton({
+      activeTurnStatus: "running",
+      canSubmit: true,
+      attachmentPending: false,
+      onSubmit,
+      onStopTurn: vi.fn(),
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Queue" }));
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    unmount();
+
+    renderButton({
+      activeTurnStatus: "running",
+      canSubmit: false,
+      attachmentPending: false,
+      onSubmit: vi.fn(),
+      onStopTurn: vi.fn(),
+    });
+
+    expect(
+      screen.getByRole("button", { name: "Stop" }).hasAttribute("disabled"),
+    ).toBe(true);
+
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+    expect(
+      screen.getByRole("button", { name: "Stop" }).hasAttribute("disabled"),
+    ).toBe(false);
+  });
+
+  it("phone restarts the 500 ms Stop hold on each Queue click", () => {
+    vi.useFakeTimers();
+    viewport.mobile = true;
+    const onSubmit = vi.fn();
+    const onStopTurn = vi.fn();
+    const { rerender } = renderButton({
+      activeTurnStatus: "running",
+      canSubmit: true,
+      attachmentPending: false,
+      onSubmit,
+      onStopTurn,
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Queue" }));
+    rerender(
+      buildButton({
+        activeTurnStatus: "running",
+        canSubmit: false,
+        attachmentPending: false,
+        onSubmit,
+        onStopTurn,
+      }),
+    );
+
+    act(() => {
+      vi.advanceTimersByTime(350);
+    });
+
+    rerender(
+      buildButton({
+        activeTurnStatus: "running",
+        canSubmit: true,
+        attachmentPending: false,
+        onSubmit,
+        onStopTurn,
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Queue" }));
+    rerender(
+      buildButton({
+        activeTurnStatus: "running",
+        canSubmit: false,
+        attachmentPending: false,
+        onSubmit,
+        onStopTurn,
+      }),
+    );
+
+    act(() => {
+      vi.advanceTimersByTime(499);
+    });
+    expect(
+      screen.getByRole("button", { name: "Stop" }).hasAttribute("disabled"),
+    ).toBe(true);
+
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(
+      screen.getByRole("button", { name: "Stop" }).hasAttribute("disabled"),
+    ).toBe(false);
   });
 });
