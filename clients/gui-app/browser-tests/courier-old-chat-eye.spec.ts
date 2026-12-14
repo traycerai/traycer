@@ -18,6 +18,8 @@ declare global {
       readonly beginLayoutSession: () => void;
       readonly endLayoutSession: () => void;
       readonly setTileHidden: (hidden: boolean) => void;
+      readonly openFind: () => void;
+      readonly closeFind: () => void;
     };
   }
 }
@@ -178,7 +180,7 @@ test("folded: the eye is there", async ({ page }, testInfo) => {
   await shot(page, testInfo, "folded-default");
 });
 
-test("folded, in the tile the phone's header is for: the eye is in the footer row and there is no top inset", async ({
+test("folded, in the tile the phone's header is for: the eye floats over the conversation and there is no top inset", async ({
   page,
 }, testInfo) => {
   await openOldChat(page, "folded", NEW_ROW, "&header=bot");

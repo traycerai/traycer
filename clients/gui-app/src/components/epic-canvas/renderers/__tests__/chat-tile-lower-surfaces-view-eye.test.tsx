@@ -1,10 +1,11 @@
 /**
- * The view eye in a chat's lower surface: in the composer's footer row, or,
- * where nothing draws that row (a chat that takes no message, the composer
- * replaced by a state line or a question card, a read-only copy), alone in a
- * row of its own, so no one is left in Detailed view with no way out. A
- * viewer's read-only row holds it like the composer's. None under a subagent's
- * conversation.
+ * A chat's view eye floats over its conversation (`CourierFloatingEye`), not
+ * inside the composer or any lower surface. Lower surfaces draw no eye in any
+ * state (writable composer, viewer read-only row, read-only copy, no message
+ * input, state line, full question card, restored draft). Under a subagent's
+ * open conversation the floating eye is hidden. Across a view switch from a
+ * focused eye, the same button keeps focus and a full question card taking the
+ * composer's place yields its auto-focus.
  */
 import {
   act,
@@ -65,14 +66,6 @@ vi.mock(
     },
   }),
 );
-const keyboard = vi.hoisted(() => ({ short: false, focusLayout: false }));
-vi.mock("@/hooks/ui/use-keyboard-focus-layout", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/hooks/ui/use-keyboard-focus-layout")
-  >()),
-  useShortKeyboardViewport: () => keyboard.short,
-  useKeyboardFocusLayoutWithin: () => keyboard.focusLayout,
-}));
 vi.mock("@/components/chat/chat-lower-dock", () => ({
   ChatLowerDock: () => <div data-testid="dock-stub" />,
 }));
@@ -99,18 +92,15 @@ import type { SubagentDockView } from "@/components/chat/segments/subagent-open-
 import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
 import { ComposerShell } from "@/components/home/composer/composer-shell";
 import { ComposerWorkspaceRow } from "@/components/home/composer/composer-workspace-mode-row";
-import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
 import { SAMPLE_TODO } from "@/components/sample-workspace/sample-workspace-scene";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
 } from "@/stores/layout/layout-store";
 import {
-  restoreElementSizeProps,
-  stubElementRectWidth,
-  stubElementSizeProp,
-} from "@/__tests__/stub-element-size";
-import { CourierViewEyeScope } from "@/components/courier/courier-detailed-view-toggle";
+  CourierFloatingEye,
+  CourierViewEyeScope,
+} from "@/components/courier/courier-detailed-view-toggle";
 import {
   RestoredChatComposerOwner,
   RestoredChatComposerSnapshot,
@@ -185,15 +175,10 @@ const FOCUS_INTENT: PaneActivationFocusIntent = {
 beforeEach(() => {
   setCourierDetailedView(CHAT, false);
   focusMarked = false;
-  keyboard.short = false;
-  keyboard.focusLayout = false;
 });
 
 afterEach(() => {
   cleanup();
-  restoreElementSizeProps();
-  DeliverableResizeObserver.instances.clear();
-  vi.unstubAllGlobals();
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
   vi.restoreAllMocks();
   vi.useRealTimers();
@@ -356,37 +341,41 @@ function eyes(): ReadonlyArray<HTMLElement> {
   return screen.queryAllByTestId("courier-detailed-view-toggle");
 }
 
-function bareRow(): HTMLElement | null {
-  return screen.queryByTestId("courier-bare-eye-row");
+function floatingEye(): HTMLElement | null {
+  return screen.queryByTestId("courier-floating-eye");
 }
 
-describe("the view eye in a chat's lower surface", () => {
+describe("the view eye in a chat tile's lower surface", () => {
   it.each([false, true])(
-    "is in the composer's footer row, left of the context ring, with no row of its own (Detailed view %s)",
+    "floats inside courier-floating-eye and not inside the composer region, with exactly one eye (Detailed view %s)",
     (detailed) => {
       setCourierDetailedView(CHAT, detailed);
 
       render(
-        <ChatLowerInteractionSurfaces {...props({}, {})} />,
+        <>
+          <CourierFloatingEye hidden={false} />
+          <ChatLowerInteractionSurfaces {...props({}, {})} />
+        </>,
         "bot",
         (inner) => inner,
       );
 
       expect(eyes()).toHaveLength(1);
-      const composer = screen.getByTestId("composer-stub");
       const [eye] = eyes();
-      expect(within(composer).getByTestId("courier-detailed-view-toggle")).toBe(
+      const wrapper = floatingEye();
+      if (wrapper === null) throw new Error("expected courier-floating-eye");
+      expect(within(wrapper).getByTestId("courier-detailed-view-toggle")).toBe(
         eye,
       );
+      const composer = screen.getByTestId("composer-stub");
       expect(
-        eye.compareDocumentPosition(screen.getByTestId("ring")) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy();
-      expect(bareRow()).toBeNull();
+        within(composer).queryByTestId("courier-detailed-view-toggle"),
+      ).toBeNull();
     },
   );
 
-  it("is in a viewer's read-only row, with no row of its own", () => {
+  it("draws no eye in lower surfaces in any non-composer state", () => {
+    // Viewer read-only row
     render(
       <ChatLowerInteractionSurfaces
         {...props(
@@ -397,13 +386,12 @@ describe("the view eye in a chat's lower surface", () => {
       "bot",
       (inner) => inner,
     );
-
     expect(screen.queryByTestId("composer-stub")).toBeNull();
-    expect(eyes()).toHaveLength(1);
-    expect(bareRow()).toBeNull();
-  });
+    expect(eyes()).toHaveLength(0);
+    cleanup();
+    coolAllEpics();
 
-  it("is alone in a row of its own where a read-only copy has no footer row", () => {
+    // Read-only copy
     render(
       <ChatLowerInteractionSurfaces
         {...props(
@@ -419,28 +407,22 @@ describe("the view eye in a chat's lower surface", () => {
       "bot",
       (inner) => inner,
     );
+    expect(eyes()).toHaveLength(0);
+    cleanup();
+    coolAllEpics();
 
-    expect(eyes()).toHaveLength(1);
-    expect(
-      within(bareRow() as HTMLElement).getByTestId(
-        "courier-detailed-view-toggle",
-      ),
-    ).toBe(eyes()[0]);
-  });
-
-  it("is alone in a row of its own under a chat that takes no message", () => {
+    // Chat that takes no message
     render(
       <ChatLowerInteractionSurfaces {...props({ messageInput: false }, {})} />,
       "bot",
       (inner) => inner,
     );
-
     expect(screen.queryByTestId("composer-stub")).toBeNull();
-    expect(eyes()).toHaveLength(1);
-    expect(bareRow()).not.toBeNull();
-  });
+    expect(eyes()).toHaveLength(0);
+    cleanup();
+    coolAllEpics();
 
-  it("is alone in a row of its own where a state line takes the composer's place", () => {
+    // State line taking the composer's place
     render(
       <ChatStateLineContext
         value={{
@@ -454,13 +436,12 @@ describe("the view eye in a chat's lower surface", () => {
       "bot",
       (inner) => inner,
     );
-
     expect(screen.queryByTestId("composer-stub")).toBeNull();
-    expect(eyes()).toHaveLength(1);
-    expect(bareRow()).not.toBeNull();
-  });
+    expect(eyes()).toHaveLength(0);
+    cleanup();
+    coolAllEpics();
 
-  it("is alone in a row of its own under the full question card", () => {
+    // Full question card
     render(
       <ChatLowerInteractionSurfaces
         {...props(
@@ -486,28 +467,29 @@ describe("the view eye in a chat's lower surface", () => {
       "bot",
       (inner) => inner,
     );
-
     expect(screen.getByTestId("full-question-card")).toBeTruthy();
     expect(screen.queryByTestId("composer-stub")).toBeNull();
-    expect(eyes()).toHaveLength(1);
-    expect(bareRow()).not.toBeNull();
+    expect(eyes()).toHaveLength(0);
   });
 
   it.each([false, true])(
-    "is not drawn for a worker's chat, in its row or a row of its own (message box open: %s)",
+    "is not drawn for a worker's chat (message box open: %s)",
     (messageInput) => {
       render(
-        <ChatLowerInteractionSurfaces {...props({ messageInput }, {})} />,
+        <>
+          <CourierFloatingEye hidden={false} />
+          <ChatLowerInteractionSurfaces {...props({ messageInput }, {})} />
+        </>,
         "agent",
         (inner) => inner,
       );
 
       expect(eyes()).toHaveLength(0);
-      expect(bareRow()).toBeNull();
+      expect(floatingEye()).toBeNull();
     },
   );
 
-  it("is not drawn under a subagent's conversation", () => {
+  it("is hidden under a subagent's open conversation", () => {
     const subagentView: SubagentDockView = {
       name: "Worker",
       runningCount: 0,
@@ -515,13 +497,16 @@ describe("the view eye in a chat's lower surface", () => {
     };
 
     render(
-      <ChatLowerInteractionSurfaces {...props({}, { subagentView })} />,
+      <>
+        <CourierFloatingEye hidden={subagentView !== null} />
+        <ChatLowerInteractionSurfaces {...props({}, { subagentView })} />
+      </>,
       "bot",
       (inner) => inner,
     );
 
     expect(eyes()).toHaveLength(0);
-    expect(bareRow()).toBeNull();
+    expect(floatingEye()).toBeNull();
   });
 
   describe("with one simple question pending in a writable bot", () => {
@@ -543,10 +528,14 @@ describe("the view eye in a chat's lower surface", () => {
     function mountSimple(
       overrides: Partial<ChatLowerInteractionSurfacesProps>,
     ) {
+      const subagentView = overrides.subagentView ?? null;
       render(
-        <ChatLowerInteractionSurfaces
-          {...props({}, { interview: SIMPLE, ...overrides })}
-        />,
+        <>
+          <CourierFloatingEye hidden={subagentView !== null} />
+          <ChatLowerInteractionSurfaces
+            {...props({}, { interview: SIMPLE, ...overrides })}
+          />
+        </>,
         "bot",
         (inner) => inner,
       );
@@ -563,54 +552,37 @@ describe("the view eye in a chat's lower surface", () => {
       return eyes()[0];
     }
 
-    it("keeps the focus as the eye moves into its own row and back", () => {
+    it("keeps the same button and focus across the switch to the full question card and back", () => {
       vi.useFakeTimers();
       mountSimple({});
-      const inFooter = theEye();
-      expect(
-        within(screen.getByTestId("composer-stub")).getByTestId(
-          "courier-detailed-view-toggle",
-        ),
-      ).toBe(inFooter);
+      const button = theEye();
       expect(screen.queryByTestId("full-question-card")).toBeNull();
       act(() => {
-        inFooter.focus();
+        button.focus();
       });
-      expect(document.activeElement).toBe(inFooter);
+      expect(document.activeElement).toBe(button);
 
-      // Detailed view: the full card takes the composer's place.
-      fireEvent.click(inFooter);
+      // Detailed view: the full card takes the composer's place, eye stays the same button.
+      fireEvent.click(button);
 
-      const inRow = theEye();
-      expect(inRow).not.toBe(inFooter);
-      expect(
-        within(bareRow() as HTMLElement).getByTestId(
-          "courier-detailed-view-toggle",
-        ),
-      ).toBe(inRow);
+      expect(theEye()).toBe(button);
       expect(screen.getByTestId("full-question-card")).toBeTruthy();
-      expect(document.activeElement).toBe(inRow);
+      expect(document.activeElement).toBe(button);
 
       // The card's own focus, a frame later, yields to the eye.
       frame();
-      expect(document.activeElement).toBe(inRow);
+      expect(document.activeElement).toBe(button);
 
-      // And back to the bots view: the eye returns to the footer row.
-      fireEvent.click(inRow);
+      // And back to the focused view: still the same button and focus.
+      fireEvent.click(button);
 
-      const backInFooter = theEye();
-      expect(
-        within(screen.getByTestId("composer-stub")).getByTestId(
-          "courier-detailed-view-toggle",
-        ),
-      ).toBe(backInFooter);
-      expect(bareRow()).toBeNull();
-      expect(document.activeElement).toBe(backInFooter);
+      expect(theEye()).toBe(button);
+      expect(document.activeElement).toBe(button);
       frame();
-      expect(document.activeElement).toBe(backInFooter);
+      expect(document.activeElement).toBe(button);
     });
 
-    it("hands no focus to the eye that a press without focus moves", () => {
+    it("hands no focus to the eye when pressed without focus", () => {
       vi.useFakeTimers();
       mountSimple({});
 
@@ -620,7 +592,7 @@ describe("the view eye in a chat's lower surface", () => {
       expect(document.activeElement).not.toBe(theEye());
     });
 
-    it("shows no eye in any row while a subagent's conversation is open", () => {
+    it("hides the eye while a subagent's conversation is open", () => {
       const subagentView: SubagentDockView = {
         name: "Worker",
         runningCount: 0,
@@ -631,11 +603,11 @@ describe("the view eye in a chat's lower surface", () => {
 
       expect(screen.getByTestId("composer-stub")).toBeTruthy();
       expect(eyes()).toHaveLength(0);
-      expect(bareRow()).toBeNull();
+      expect(floatingEye()).toBeNull();
     });
   });
 
-  it("is one eye in the footer row of a restored draft's composer, with no row of its own", () => {
+  it("draws no eye inside a restored draft's composer, keeping only the floating eye", () => {
     const tile = {
       epicId: EPIC_ID,
       chatId: CHAT,
@@ -652,6 +624,7 @@ describe("the view eye in a chat's lower surface", () => {
 
     render(
       <ComposerStartupTileContext value={tile}>
+        <CourierFloatingEye hidden={false} />
         <RestoredChatComposerSnapshot tile={tile} verdict="writable" />
         <ChatLowerInteractionSurfaces {...props({}, {})} />
       </ComposerStartupTileContext>,
@@ -673,16 +646,16 @@ describe("the view eye in a chat's lower surface", () => {
 
     expect(eyes()).toHaveLength(1);
     const [eye] = eyes();
+    const wrapper = floatingEye();
+    if (wrapper === null) throw new Error("expected courier-floating-eye");
+    expect(within(wrapper).getByTestId("courier-detailed-view-toggle")).toBe(
+      eye,
+    );
     expect(
-      within(screen.getByTestId("composer-stub")).getByTestId(
+      within(screen.getByTestId("composer-stub")).queryByTestId(
         "courier-detailed-view-toggle",
       ),
-    ).toBe(eye);
-    expect(
-      eye.compareDocumentPosition(screen.getByTestId("ring")) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-    expect(bareRow()).toBeNull();
+    ).toBeNull();
   });
 
   it("squares only the top-right corner of a restored draft's composer under the pill alone", () => {
@@ -743,102 +716,5 @@ describe("the view eye in a chat's lower surface", () => {
     expect(shell.classList.contains("rounded-se-none")).toBe(true);
     expect(shell.classList.contains("rounded-t-none")).toBe(false);
     expect(shell.classList.contains("rounded-tl-none")).toBe(false);
-  });
-
-  describe("on a phone's one-row keyboard layout", () => {
-    it("hides the eye's own row with the composer's footer row", () => {
-      keyboard.short = true;
-      keyboard.focusLayout = true;
-
-      render(
-        <ChatLowerInteractionSurfaces
-          {...props({ messageInput: false }, {})}
-        />,
-        "bot",
-        (inner) => inner,
-      );
-
-      expect(bareRow()).toBeNull();
-      expect(eyes()).toHaveLength(0);
-    });
-
-    it.each([
-      ["a short keyboard viewport without the focus layout", true, false],
-      ["the focus layout on a keyboard that is not short", false, true],
-      ["neither", false, false],
-    ])("keeps the eye's own row under %s", (_name, short, focusLayout) => {
-      keyboard.short = short;
-      keyboard.focusLayout = focusLayout;
-
-      render(
-        <ChatLowerInteractionSurfaces
-          {...props({ messageInput: false }, {})}
-        />,
-        "bot",
-        (inner) => inner,
-      );
-
-      expect(bareRow()).not.toBeNull();
-      expect(eyes()).toHaveLength(1);
-    });
-  });
-
-  describe("the eye's own row (CourierBareEyeRow) room rule", () => {
-    function mountBareRowWithSlotWidth(slotWidth: number): {
-      readonly row: HTMLElement;
-      readonly eye: HTMLElement;
-    } {
-      vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
-      render(
-        <ChatLowerInteractionSurfaces
-          {...props({ messageInput: false }, {})}
-        />,
-        "bot",
-        (inner) => inner,
-      );
-      const row = bareRow();
-      if (row === null) throw new Error("no bare eye row");
-      const eye = within(row).getByTestId("courier-detailed-view-toggle");
-      const slot = eye.parentElement?.parentElement;
-      if (slot === null || slot === undefined) {
-        throw new Error("no ViewEyeSlot inside bare eye row");
-      }
-      slot.style.fontSize = "14px";
-      stubElementSizeProp(slot, "clientWidth", slotWidth);
-      stubElementRectWidth(slot, slotWidth);
-      act(() => {
-        DeliverableResizeObserver.deliver();
-      });
-      return { row, eye };
-    }
-
-    it("renders the words and keeps the tooltip shut when the bare row is roomy", () => {
-      const { row, eye } = mountBareRowWithSlotWidth(200);
-
-      expect(
-        within(row).queryByTestId("courier-detailed-view-words"),
-      ).not.toBeNull();
-      act(() => {
-        eye.focus();
-      });
-      expect(screen.queryByRole("tooltip")).toBeNull();
-    });
-
-    it("omits the words and shows a tooltip on focus when the bare row is narrow", () => {
-      const { row, eye } = mountBareRowWithSlotWidth(100);
-
-      expect(
-        within(row).queryByTestId("courier-detailed-view-words"),
-      ).toBeNull();
-      act(() => {
-        eye.focus();
-      });
-      expect(screen.getByRole("tooltip").textContent).toBe("Focused view");
-
-      act(() => {
-        eye.blur();
-      });
-      expect(screen.queryByRole("tooltip")).toBeNull();
-    });
   });
 });
