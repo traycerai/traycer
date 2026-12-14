@@ -77,6 +77,11 @@ export interface FocusedTurnInput {
   readonly events: readonly OpenChatEvent[];
   /** The turn model's slices (`focusedTurnSlices`). */
   readonly models: ReadonlyMap<number, FocusedSliceModel>;
+  /**
+   * Whether this is the chat's running turn: the chat's state, as the app
+   * reads it (its active turn), not a guess from the turn's events.
+   */
+  readonly live: boolean;
 }
 
 export interface FocusedSliceLayout {
@@ -84,6 +89,33 @@ export interface FocusedSliceLayout {
   /** The ids the row shows, in display order. */
   readonly partIds: readonly string[];
   readonly version: string;
+}
+
+/**
+ * Why the focused view sends a turn's rows whole rather than a reduced body:
+ * a shape whose reduction would not draw exactly what the app draws.
+ *
+ * - `missing-input`: a block a row selects, or a slice's model, is missing;
+ * - `envelope`: a record's envelope cannot be copied
+ *   (`assistantEnvelopeCopy`);
+ * - `uncopyable-steer`: a steered record the body cannot copy
+ *   (`personRecordCopy`: another agent's message), which a steer row draws;
+ * - `folded-edits`: a request card that lists other edits of its approval;
+ * - `nested-reaction`: the bot's reaction, or its clear, on a call nested
+ *   under a card, which the app pairs as it does a top-level one;
+ * - `unkept-request`: a settled request raised by a block the body does not
+ *   keep, which an answer bubble anywhere in the chat looks up.
+ */
+export type FocusedTurnDeclineReason =
+  | "missing-input"
+  | "envelope"
+  | "uncopyable-steer"
+  | "folded-edits"
+  | "nested-reaction"
+  | "unkept-request";
+
+export interface FocusedTurnDeclined {
+  readonly declined: FocusedTurnDeclineReason;
 }
 
 export interface FocusedTurnBody {
@@ -97,16 +129,15 @@ export interface FocusedTurnBody {
 }
 
 /**
- * The focused view's copy of a turn (see the module doc), or `null` for a
- * turn whose rows it sends whole: one with a record whose envelope it cannot
- * copy (`assistantEnvelopeCopy`).
+ * The focused view's copy of a turn (see the module doc), or the reason it
+ * sends the turn's rows whole (`FocusedTurnDeclined`).
  */
 export function focusedTurnBody(
   input: FocusedTurnInput,
-): FocusedTurnBody | null {
+): FocusedTurnBody | FocusedTurnDeclined {
   const blocks = input.records.flatMap((record) => record.blocks);
   const byId = new Map(blocks.map((block) => [block.blockId, block] as const));
-  const turnEnded = turnHasEnded(input.events);
+  const turnEnded = !input.live;
   const turnStart =
     input.records.find((record) => record.startedAt !== null)?.startedAt ??
     input.records[0]?.timestamp ??
@@ -123,13 +154,18 @@ export function focusedTurnBody(
       ...model.decorationIds,
     ]) {
       const block = byId.get(id);
-      if (block === undefined) continue;
+      if (block === undefined) return { declined: "missing-input" };
       parts.set(id, partCopy(block, model));
     }
     for (const id of cardAncestorIds(model.segments, model.drawnIds)) {
       stubs.add(id);
     }
   }
+  if (input.slices.some((slice) => !input.models.has(slice.chunkIndex))) {
+    return { declined: "missing-input" };
+  }
+  const shape = declinedShape(blocks, parts);
+  if (shape !== null) return { declined: shape };
   const emptied = firstBlocksOfEmptiedRuns(blocks, parts, stubs);
   const leadingResume = leadingAutonomousResumeId(blocks);
 
@@ -159,51 +195,32 @@ export function focusedTurnBody(
   const records = envelopes.flatMap((record) =>
     record === null ? [] : [record],
   );
-  if (records.length !== envelopes.length) return null;
-  // A steered record the focused view sends whole (another agent's message)
-  // has no copy here, and its steer row is sent whole.
-  const users = [...input.steeredUsers.values()].flatMap((record) => {
+  if (records.length !== envelopes.length) return { declined: "envelope" };
+  const users: OpenMessage[] = [];
+  for (const record of input.steeredUsers.values()) {
     const copy = personRecordCopy(record);
-    return copy === null ? [] : [copy];
-  });
+    if (copy === null) return { declined: "uncopyable-steer" };
+    users.push(copy);
+  }
   const events = input.events.flatMap((event) => {
     const copy = focusedEventCopy(event);
     return copy === null ? [] : [copy];
   });
 
-  const settled = turnEnded
-    ? records.map((record) => [record.messageId, record.timestamp])
-    : null;
-  // What every slice of the turn shows alike, digested once.
-  const turnFacts = versionOf([
-    records.map((record) => [
-      record.messageId,
-      record.sender,
-      record.turnId,
-      record.startedAt,
-      record.reasoningEffort,
-      record.serviceTier,
-      record.envCredentialVar,
-      record.usage,
-      record.turnProfile ?? null,
-    ]),
-    events,
-    settled,
-  ]);
+  // What every slice of the turn shows alike, digested once: the reduced
+  // records whole (each part, its card chain, its record, the turn's times
+  // and its resume divider) and the events.
+  const turnFacts = versionOf([records, events]);
   const slices = new Map<number, FocusedSliceLayout>();
   for (const slice of input.slices) {
     const model = input.models.get(slice.chunkIndex);
-    if (model === undefined) continue;
+    // A row sent whole has no layout here, so none can be reused for it.
+    if (model === undefined || model.focusedClass === "full") continue;
     const partIds = displayOrder(model);
     slices.set(slice.chunkIndex, {
       focusedClass: model.focusedClass,
       partIds,
-      version: versionOf([
-        model.focusedClass,
-        partIds,
-        partIds.map((id) => parts.get(id) ?? null),
-        turnFacts,
-      ]),
+      version: versionOf([model.focusedClass, partIds, turnFacts]),
     });
   }
   const reduced: OpenMessage[] = [...records, ...users];
@@ -214,6 +231,69 @@ export function focusedTurnBody(
     slices,
     bytes: focusedEncodedBytes(reduced) + focusedEncodedBytes(events),
   };
+}
+
+const FILE_EDIT_BLOCK_MARKER = ":file-change:";
+
+function fileEditApprovalPrefix(blockId: string): string | null {
+  const at = blockId.lastIndexOf(FILE_EDIT_BLOCK_MARKER);
+  return at < 0 ? null : blockId.slice(0, at + FILE_EDIT_BLOCK_MARKER.length);
+}
+
+/**
+ * A shape of the turn the body does not reduce (`FocusedTurnDeclineReason`),
+ * or `null`.
+ */
+function declinedShape(
+  blocks: readonly OpenContentBlock[],
+  parts: ReadonlyMap<string, OpenContentBlock>,
+): FocusedTurnDeclineReason | null {
+  const askedEdits = new Set<string>();
+  for (const block of blocks) {
+    if (block.type !== "file_change" || (block.request ?? null) === null) {
+      continue;
+    }
+    const prefix = fileEditApprovalPrefix(block.blockId);
+    if (prefix !== null) askedEdits.add(prefix);
+  }
+  for (const block of blocks) {
+    if (block.type === "file_change" && (block.request ?? null) === null) {
+      const prefix = fileEditApprovalPrefix(block.blockId);
+      if (prefix !== null && askedEdits.has(prefix)) return "folded-edits";
+    }
+    if (
+      block.type === "tool_call" &&
+      block.personReaction !== undefined &&
+      (block.parentBlockId ?? null) !== null
+    ) {
+      return "nested-reaction";
+    }
+    const request = requestStampOf(block);
+    if (
+      request !== null &&
+      request.settlement !== null &&
+      !parts.has(block.blockId)
+    ) {
+      return "unkept-request";
+    }
+  }
+  return null;
+}
+
+type RequestStamp = NonNullable<
+  Extract<OpenContentBlock, { readonly type: "tool_call" }>["request"]
+>;
+
+/** The request a block raised, if it raised one. */
+function requestStampOf(block: OpenContentBlock): RequestStamp | null {
+  switch (block.type) {
+    case "tool_call":
+    case "file_change":
+    case "approval":
+      return block.request ?? null;
+    default:
+      return null;
+  }
 }
 
 /** A block the turn model kept, copied by the card it draws. */
@@ -402,15 +482,6 @@ function steerCopy(
     mode: block.mode,
     sender: steerSenderCopy(block.sender),
   };
-}
-
-function turnHasEnded(events: readonly OpenChatEvent[]): boolean {
-  return events.some(
-    (event) =>
-      event.type === "turn.completed" ||
-      event.type === "turn.stopped" ||
-      event.type === "turn.interrupted",
-  );
 }
 
 /**
