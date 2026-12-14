@@ -130,7 +130,13 @@ import {
 } from "@/components/providers/provider-profile-model";
 import { AMBIENT_PROFILE_ID_SENTINEL } from "@traycer/protocol/host/agent/shared";
 import { providerPackPreparingForProvider } from "@/components/providers/provider-pack-readiness";
-import { providerCanStartProfileOauth } from "@/components/providers/provider-signin-availability";
+import {
+  providerCanStartProfileOauth,
+  providerSupportsTerminalLogin,
+} from "@/components/providers/provider-signin-availability";
+import { isProviderAmbientSignedOut } from "@/lib/providers/provider-ambient-auth";
+import { usePersonalHostName } from "@/components/settings/personal/personal-page-context";
+import { LocalProviderSignInDialog } from "./local-provider-sign-in-dialog";
 import { ProviderApiKeySection } from "./provider-api-key-section";
 import { ProviderRailControls } from "./provider-rail-controls";
 import {
@@ -172,6 +178,7 @@ type ProvidersListResponse = ResponseOfMethod<
   "providers.list"
 >;
 type ProvidersListQuery = UseQueryResult<ProvidersListResponse, HostRpcError>;
+type ProviderListState = ProvidersListResponse["providers"][number];
 
 // Wire ids (`providerSettingsTabSchema`) are NOT display strings: they ride
 // `supportedTabs`, which a released client decodes through a single
@@ -478,7 +485,7 @@ export function ProvidersSettingsPanel() {
       );
     return (
       <ProvidersDeepLink shownHostId={null}>
-        <TeamProviders />
+        <TeamProviders key={source.environmentId} />
       </ProvidersDeepLink>
     );
   }
@@ -910,18 +917,26 @@ function ProvidersPanelBody({
   const providers =
     view === "providers"
       ? hostProviders.map((state) =>
-          state.profiles.some(
-            (profile) =>
-              profile.kind === "managed" &&
-              profile.terminalOnThisComputer === true,
-          )
+          state.localSignIn?.disabledProfile !== undefined
             ? {
                 ...state,
-                profiles: state.profiles.filter(
-                  (profile) => profile.kind !== "ambient",
-                ),
+                profiles: [
+                  ...state.profiles,
+                  state.localSignIn.disabledProfile,
+                ],
               }
-            : state,
+            : state.profiles.some(
+                  (profile) =>
+                    profile.kind === "managed" &&
+                    profile.terminalOnThisComputer === true,
+                )
+              ? {
+                  ...state,
+                  profiles: state.profiles.filter(
+                    (profile) => profile.kind !== "ambient",
+                  ),
+                }
+              : state,
         )
       : hostProviders.filter(
           (state) => viewTabs(state, false, view).length > 0,
@@ -1077,7 +1092,7 @@ function UnreadableProviderRows({
   unreadableProviderIds,
   rail,
 }: {
-  readonly providers: readonly ProviderCliState[];
+  readonly providers: readonly ProviderListState[];
   readonly unreadableProviderIds: readonly string[];
   readonly rail: ReactNode;
 }): ReactNode {
@@ -1117,7 +1132,7 @@ function ProvidersRailLayout({
   hostId,
   isSelectedHostLocal,
 }: {
-  readonly providers: readonly ProviderCliState[];
+  readonly providers: readonly ProviderListState[];
   readonly profileRecordsEnvironmentId: string | undefined;
   readonly hostId: string | null;
   readonly isSelectedHostLocal: boolean;
@@ -1529,7 +1544,7 @@ function ProviderDetail({
   initialSignIn,
   permissionsTab,
 }: {
-  readonly state: ProviderCliState;
+  readonly state: ProviderListState;
   readonly providers: readonly ProviderCliState[];
   readonly profileRecordsEnvironmentId: string | undefined;
   readonly activeTab: ProviderTabKey;
@@ -1563,6 +1578,16 @@ function ProviderDetail({
   // for one provider must never appear in another's field.
   const [apiKeyDraft, setApiKeyDraft] = useState("");
   const [addProfileOpen, setAddProfileOpen] = useState(false);
+  const needsLocalSignIn = state.localSignIn?.needsSignIn === true;
+  const [localSignInOpen, setLocalSignInOpen] = useState(
+    () =>
+      initialSignIn &&
+      initialProfileId === AMBIENT_PROFILE_ID_SENTINEL &&
+      (needsLocalSignIn ||
+        (state.localSignIn === undefined && isProviderAmbientSignedOut(state))),
+  );
+  const personalHostName = usePersonalHostName();
+  const localSignInHostName = personalHostName ?? "this computer";
   const [failedProfileAttempt, setFailedProfileAttempt] =
     useState<FailedProviderProfileAttempt | null>(null);
   // Which profile the profile-scoped section is inspecting - local UI state,
@@ -1650,6 +1675,7 @@ function ProviderDetail({
   // that now reads waiting opens on its row without starting one.
   const shouldStartInReauth =
     initialSignIn &&
+    initialProfileId !== AMBIENT_PROFILE_ID_SENTINEL &&
     focusedProfile !== null &&
     selectedProfileId === profileCommitId(focusedProfile) &&
     !profileSignInWithheld(focusedProfile) &&
@@ -1746,6 +1772,22 @@ function ProviderDetail({
           />
         }
       />
+      {needsLocalSignIn &&
+      hostId !== null &&
+      (providerSupportsTerminalLogin(state.loginCapability) ||
+        canAddProfile) ? (
+        <div className="flex flex-wrap items-center gap-2 text-ui-sm">
+          <span>Not signed in</span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setLocalSignInOpen(true)}
+          >
+            Sign in on {localSignInHostName}
+          </Button>
+        </div>
+      ) : null}
       <div className="flex flex-1 flex-col md:min-h-0">
         {/* Nothing renders between the provider header and the tab rail. The
             key is the first block of Profiles & Limits when that tab exists,
@@ -1886,6 +1928,16 @@ function ProviderDetail({
           onOpenChange={setAddProfileOpen}
           onFailedAttempt={setFailedProfileAttempt}
           onProfileCreated={setSelectedProfileId}
+        />
+      ) : null}
+      {localSignInOpen && hostId !== null ? (
+        <LocalProviderSignInDialog
+          key={`${hostId}:${providerId}`}
+          state={state}
+          hostId={hostId}
+          hostName={localSignInHostName}
+          beforeWrite={null}
+          onClose={() => setLocalSignInOpen(false)}
         />
       ) : null}
     </div>

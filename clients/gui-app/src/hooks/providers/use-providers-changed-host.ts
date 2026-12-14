@@ -59,11 +59,20 @@ function hold(hosts: ProvidersChangedHosts, hostId: string): () => void {
  * naming one computer shares one subscription.
  */
 export function useProvidersChangedHost(hostId: string | null): void {
+  useProvidersChangedHosts(hostId === null ? [] : [hostId]);
+}
+
+export function useProvidersChangedHosts(hostIds: readonly string[]): void {
   const queryClient = useQueryClient();
+  const key = hostIds.join("\n");
   useEffect(() => {
-    if (hostId === null) return;
-    return hold(providersChangedHostsFor(queryClient), hostId);
-  }, [hostId, queryClient]);
+    if (key.length === 0) return;
+    const hosts = providersChangedHostsFor(queryClient);
+    const releases = key.split("\n").map((hostId) => hold(hosts, hostId));
+    return () => {
+      for (const release of releases) release();
+    };
+  }, [key, queryClient]);
 }
 
 /** The computers some caller of `useProvidersChangedHost` currently names. */

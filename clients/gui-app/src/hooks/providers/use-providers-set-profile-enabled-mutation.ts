@@ -29,6 +29,7 @@ interface SetProfileEnabledContext {
 export function useProvidersSetProfileEnabledForClient(
   client: HostClient<HostRpcRegistry> | null,
   providerId: string | null,
+  ...[beforeChange]: [] | [() => Promise<void>]
 ): UseMutationResult<
   ResponseOfMethod<HostRpcRegistry, "providers.setProfileEnabled">,
   HostRpcError,
@@ -52,6 +53,7 @@ export function useProvidersSetProfileEnabledForClient(
         if (capturedHostId === null) {
           return { hostId: null, previousEnabled: undefined };
         }
+        await beforeChange?.();
         const queryKey = providersListQueryKey(capturedHostId);
         await queryClient.cancelQueries({ queryKey, exact: true });
         const previous =

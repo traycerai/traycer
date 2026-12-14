@@ -1,0 +1,126 @@
+import type {
+  ProviderId,
+  ProviderProfile,
+  ProvidersListResponse,
+} from "@traycer/protocol/host/provider-schemas";
+import { providerDisplayName } from "@/lib/provider-ordering";
+import type { EnvironmentProviderComputer } from "./use-environment-provider-computers";
+
+export type ComputerProviderState = ProvidersListResponse["providers"][number];
+
+export interface LocalSignInRow {
+  readonly computer: EnvironmentProviderComputer;
+  readonly state: ComputerProviderState;
+  readonly profile: ProviderProfile | null;
+}
+
+const computerNames = new Intl.ListFormat("en", { type: "conjunction" });
+
+export function environmentProviderAccounts(
+  computers: readonly EnvironmentProviderComputer[],
+  providerId: ProviderId,
+  profileRowsById: ReadonlyMap<string, readonly string[]>,
+): {
+  readonly profileDetails: ReadonlyMap<string, string>;
+  readonly localSignIns: readonly LocalSignInRow[];
+} {
+  const computersByProfile = new Map<string, string[]>();
+  const localSignIns: LocalSignInRow[] = [];
+  for (const computer of computers) {
+    const state = computer.list?.providers.find(
+      (row) => row.providerId === providerId,
+    );
+    if (state?.localSignIn === undefined) continue;
+    const signIn = state.localSignIn;
+    if (signIn.status === "signed-in") {
+      const ambient = state.profiles.find(
+        (profile) => profile.kind === "ambient",
+      );
+      const folded = state.profiles.find(
+        (profile) => profile.terminalOnThisComputer === true,
+      );
+      const rowIds =
+        folded === undefined
+          ? undefined
+          : foldedRowIds(folded, profileRowsById);
+      if (rowIds !== undefined) {
+        const name = computer.offline
+          ? `${computer.name} (offline)`
+          : computer.name;
+        for (const rowId of rowIds) {
+          const names = computersByProfile.get(rowId) ?? [];
+          names.push(name);
+          computersByProfile.set(rowId, names);
+        }
+      } else if (ambient !== undefined || folded !== undefined) {
+        localSignIns.push({
+          computer,
+          state,
+          profile: ambient ?? folded ?? null,
+        });
+      }
+    } else if (
+      signIn.status === "disabled" &&
+      signIn.disabledProfile !== undefined
+    ) {
+      localSignIns.push({ computer, state, profile: signIn.disabledProfile });
+    } else if (signIn.needsSignIn) {
+      localSignIns.push({ computer, state, profile: null });
+    }
+  }
+  return {
+    profileDetails: new Map(
+      [...computersByProfile].map(([id, names]) => [
+        id,
+        `Also the local sign-in on ${computerNames.format(names)}`,
+      ]),
+    ),
+    localSignIns,
+  };
+}
+
+function foldedRowIds(
+  profile: ProviderProfile,
+  rows: ReadonlyMap<string, readonly string[]>,
+): readonly string[] | undefined {
+  for (const id of [
+    profile.environmentProfileId,
+    profile.profileId,
+    ...(profile.aliases ?? []),
+  ]) {
+    if (id === null || id === undefined) continue;
+    const row = rows.get(id);
+    if (row !== undefined) return row;
+  }
+  return undefined;
+}
+
+export function localSignInName(row: LocalSignInRow): string {
+  if (row.profile === null) return "Not signed in";
+  const identity = row.profile.identity;
+  return (
+    identity?.email ??
+    identity?.tier ??
+    (row.profile.kind === "ambient"
+      ? row.profile.label
+      : providerDisplayName(row.state.providerId))
+  );
+}
+
+export function environmentLocalSignInStatus(
+  computers: readonly EnvironmentProviderComputer[],
+  providerId: ProviderId,
+): "local sign-in" | "not signed in" | null {
+  const statuses = computers.map(
+    (computer) =>
+      computer.list?.providers.find((row) => row.providerId === providerId)
+        ?.localSignIn?.status,
+  );
+  if (statuses.includes("signed-in")) return "local sign-in";
+  if (
+    statuses.length > 0 &&
+    statuses.every((status) => status === "signed-out")
+  )
+    return "not signed in";
+  return null;
+}

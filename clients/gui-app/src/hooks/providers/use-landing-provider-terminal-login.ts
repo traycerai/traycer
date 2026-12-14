@@ -63,8 +63,9 @@ export function useLandingProviderStartTerminalLogin(args: {
    * dead tab - every press would add another.
    */
   readonly launchedFromSessionId: string | null;
+  readonly onOpened?: (landingPageId: string) => void;
 }): LandingProviderTerminalLoginStarter {
-  const { providerId, hostId, launchedFromSessionId } = args;
+  const { providerId, hostId, launchedFromSessionId, onOpened } = args;
   const client = useHostClientForHostId(hostId);
   // Press order. `start` pushes, the capture below shifts; TanStack runs each
   // mutation's `onMutate` in the order the `mutate()`s were called.
@@ -89,6 +90,7 @@ export function useLandingProviderStartTerminalLogin(args: {
       landingPageId: string | null,
     ): void => {
       if (requestHostId === null || landingPageId === null) return;
+      onOpened?.(landingPageId);
       openLandingSignInTerminal({
         landingPageId,
         hostId: requestHostId,
@@ -98,7 +100,7 @@ export function useLandingProviderStartTerminalLogin(args: {
         launchedFromSessionId,
       });
     },
-    [launchedFromSessionId, providerId],
+    [launchedFromSessionId, onOpened, providerId],
   );
 
   const startTerminalLogin = useProvidersStartTerminalLoginForClient(

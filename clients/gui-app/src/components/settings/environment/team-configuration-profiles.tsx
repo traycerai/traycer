@@ -23,6 +23,7 @@ import { invalidateConfigurationReads } from "@/hooks/environment/environment-ho
 import { useEnvironmentCloudMutation } from "@/hooks/environment/use-environment-cloud";
 import { environmentMutationKeys } from "@/lib/query-keys";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
+import type { EnvironmentAccountDropdown } from "./environment-local-sign-ins";
 import {
   useCanEditConfiguration,
   useConfigurationSource,
@@ -62,6 +63,7 @@ function pickerProfile(item: ConfigurationItem): ProviderProfile {
 export function ConfigurationProfiles(props: {
   readonly providerLabel: string;
   readonly profiles: readonly ConfigurationItem[];
+  readonly accounts: EnvironmentAccountDropdown;
   readonly onOutcome: (
     result: EnvironmentConfigurationItemWriteResponse,
   ) => void;
@@ -83,7 +85,7 @@ export function ConfigurationProfiles(props: {
   const [editOpen, setEditOpen] = useState(false);
   const [editSession, setEditSession] = useState(0);
   const selected = useShownConfigurationProfile(props.profiles, pickedKey);
-  if (selected === null) return null;
+  if (selected === null) return props.accounts.standaloneLocalSignIns;
   const profiles = props.profiles.map(pickerProfile);
   const value = configurationProfileValueSchema.parse(selected.value);
   const setEnabled = (profileId: string | null, enabled: boolean): void => {
@@ -151,7 +153,14 @@ export function ConfigurationProfiles(props: {
         showTerminalBadge={false}
         terminalComputerName={null}
         offersSignIns={false}
+        accountDetails={props.accounts.accountDetails}
+        localSignIns={props.accounts.localSignIns}
       />
+      {props.accounts.accountDetails.has(selected.key) ? (
+        <p className="text-ui-xs text-muted-foreground">
+          {props.accounts.accountDetails.get(selected.key)}
+        </p>
+      ) : null}
       <ProfileSummaryActions
         onManage={
           canEdit

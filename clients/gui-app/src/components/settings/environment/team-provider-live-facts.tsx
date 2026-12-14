@@ -5,7 +5,6 @@ import type {
   ProviderId,
   ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
-import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import { useConfigurationPlansQuery } from "@/hooks/environment/team/use-plans-query";
 import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-host";
 import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
@@ -25,6 +24,7 @@ import { usePickedTeamLabel } from "./team-pick-label";
 import { TeamReadFailed } from "./team-read-failed";
 import { TeamContentNeedsHost } from "./team-content-needs-host";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
+import type { EnvironmentProviderComputer } from "./use-environment-provider-computers";
 import {
   useTeamProviderRecords,
   type TeamProviderRecords,
@@ -36,6 +36,7 @@ import {
 
 export function TeamProviderLiveFacts(props: {
   readonly providerId: ProviderId;
+  readonly computer: EnvironmentProviderComputer | null;
   readonly onSignInProfile?: (profileId: string, hostId: string) => void;
 }): ReactNode {
   const scope = useTeamViewingHost();
@@ -44,18 +45,18 @@ export function TeamProviderLiveFacts(props: {
   const name =
     usePickedTeamLabel(source.kind === "pool" ? source.environmentId : "") ??
     "this team";
-  const query = useProvidersListForClient(scope.client, {
-    enabled: scope.client !== null,
-    subscribed: true,
-  });
+  const query = props.computer?.query;
   const linkedProfileIds = linkedPlanProfileIds(
     useConfigurationPlansQuery().data?.plans ?? [],
     props.providerId,
   );
   const [picking, setPicking] = useState(false);
-  const state = query.data?.providers.find(
-    (provider) => provider.providerId === props.providerId,
-  );
+  const state =
+    props.computer?.offline === false
+      ? props.computer.list?.providers.find(
+          (provider) => provider.providerId === props.providerId,
+        )
+      : undefined;
   const hostName = scope.viewingHost?.hostLabel ?? "This host";
   const viewingHostId = scope.viewingHost?.hostId ?? null;
   const noHost = (
@@ -73,7 +74,7 @@ export function TeamProviderLiveFacts(props: {
           <TeamViewingHostPicker open={picking} onOpenChange={setPicking} />
         </div>
         <TeamViewingHostBinding unavailable={noHost}>
-          {query.isError ? (
+          {query?.isError === true ? (
             <TeamReadFailed
               message="Couldn't read this host's providers."
               onRetry={() => {

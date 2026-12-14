@@ -142,6 +142,8 @@ interface ProfileDropdownProps {
    *  a row with no home is missing. Team records carry no presence, so the
    *  Team sections pass `false`. */
   readonly offersSignIns: boolean;
+  readonly accountDetails?: ReadonlyMap<string, string>;
+  readonly localSignIns?: ReactNode;
 }
 
 /**
@@ -210,6 +212,8 @@ function ProfileDropdownView({
     showTerminalBadge,
     terminalComputerName,
     offersSignIns,
+    accountDetails,
+    localSignIns,
   } = props;
   const rowIdPrefix = useId();
   const triggerId = `${rowIdPrefix}-trigger`;
@@ -263,6 +267,7 @@ function ProfileDropdownView({
     showTerminalBadge,
     terminalComputerName,
     offersSignIns,
+    accountDetails,
   };
 
   return (
@@ -364,6 +369,7 @@ function ProfileDropdownView({
             />
           </Fragment>
         ))}
+        {localSignIns}
         {onCreateProfile !== null ? (
           <>
             <DropdownMenuSeparator />
@@ -475,6 +481,7 @@ interface ProfileDropdownRowContext {
   readonly onSelectProfile: ProfileDropdownProps["onSelectProfile"];
   readonly showTerminalBadge: boolean;
   readonly terminalComputerName: string | null;
+  readonly accountDetails: ReadonlyMap<string, string> | undefined;
   readonly offersSignIns: boolean;
 }
 
@@ -490,6 +497,7 @@ interface ProfileDropdownRowState {
   /** Why a pick of this row is refused: its admission's reason, or a disabled account's. */
   readonly refusedPickReason: string | null;
   readonly accessibleLabel: string;
+  readonly terminalLine: string | null;
 }
 
 function ProfileDropdownRow(props: {
@@ -511,7 +519,12 @@ function ProfileDropdownRow(props: {
     usagePresentation: props.context.usagePresentation,
     admissionByProfileId: props.context.admissionByProfileId,
     showTerminalBadge: props.context.showTerminalBadge,
-    terminalComputerName: props.context.terminalComputerName,
+    terminalLine:
+      props.context.accountDetails?.get(props.profile.profileId) ??
+      profileTerminalAccountLine(
+        props.profile,
+        props.context.terminalComputerName,
+      ),
     offersSignIns: props.context.offersSignIns,
     disabledPickRefused:
       !enablementPending &&
@@ -621,7 +634,6 @@ function ProfileSelectionControl(props: {
         profile={profile}
         state={state}
         enablementPending={props.enablementPending}
-        terminalComputerName={context.terminalComputerName}
         showTerminalBadge={context.showTerminalBadge}
       />
       {visibleDisabledReason !== null ? (
@@ -637,14 +649,10 @@ function ProfileSelectionContents(props: {
   readonly profile: ProviderProfile;
   readonly state: ProfileDropdownRowState;
   readonly enablementPending: boolean;
-  readonly terminalComputerName: string | null;
   readonly showTerminalBadge: boolean;
 }): ReactNode {
   const { profile, state } = props;
-  const terminalLine = profileTerminalAccountLine(
-    profile,
-    props.terminalComputerName,
-  );
+  const terminalLine = state.terminalLine;
   const otherNames = profileOtherNames(profile);
   // The chips take the name's spare width so they sit beside it.
   const nameGrows = otherNames.length === 0;
@@ -879,7 +887,7 @@ function computeProfileRowState(input: {
     ProfileRowAdmission
   > | null;
   readonly showTerminalBadge: boolean;
-  readonly terminalComputerName: string | null;
+  readonly terminalLine: string | null;
   readonly offersSignIns: boolean;
   /** A pick of the row is refused because its account is disabled and the list offers no switch. */
   readonly disabledPickRefused: boolean;
@@ -910,10 +918,7 @@ function computeProfileRowState(input: {
     admissionReason: admission?.reason ?? refusedPickReason,
     enabled: input.profile.enabled,
     showTerminalBadge: input.showTerminalBadge,
-    terminalLine: profileTerminalAccountLine(
-      input.profile,
-      input.terminalComputerName,
-    ),
+    terminalLine: input.terminalLine,
   });
   return {
     statusSuffix,
@@ -926,6 +931,7 @@ function computeProfileRowState(input: {
     rowDisabled,
     refusedPickReason,
     accessibleLabel,
+    terminalLine: input.terminalLine,
   };
 }
 

@@ -45,10 +45,12 @@ import {
 import { TeamProfileEditor } from "./team-profile-editor";
 import { TeamProfileLoginDialog } from "./team-profile-login-dialog";
 import { TeamReadFailed } from "./team-read-failed";
+import type { EnvironmentAccountDropdown } from "./environment-local-sign-ins";
 
 export function TeamSyncedProviderProfiles(props: {
   readonly providerId: ProviderId;
   readonly fallback: ReactNode;
+  readonly accounts: EnvironmentAccountDropdown;
   readonly signInRequest: {
     readonly providerId: ProviderId;
     readonly profileId: string;
@@ -164,6 +166,7 @@ export function TeamSyncedProviderProfiles(props: {
       <TeamProviderProfileRows
         records={records}
         fallback={props.fallback}
+        accounts={props.accounts}
         providerLabel={providerDisplayName(props.providerId)}
         selected={selected}
         profiles={profiles}
@@ -277,6 +280,7 @@ function resolveRequestedTeamLogin({
 function TeamProviderProfileRows(props: {
   readonly records: TeamProviderRecords | null;
   readonly fallback: ReactNode;
+  readonly accounts: EnvironmentAccountDropdown;
   readonly providerLabel: string;
   readonly selected: ProviderProfile | null;
   readonly profiles: readonly ProviderProfile[];
@@ -302,11 +306,15 @@ function TeamProviderProfileRows(props: {
     <section className="flex min-w-0 flex-col gap-2">
       <h2 className="text-ui-sm font-medium">Profiles</h2>
       {props.selected === null ? (
-        <p className="text-ui-sm text-muted-foreground">No profiles yet</p>
+        <>
+          <p className="text-ui-sm text-muted-foreground">No profiles yet</p>
+          {props.accounts.standaloneLocalSignIns}
+        </>
       ) : (
         <TeamSelectedProviderProfile
           providerLabel={props.providerLabel}
           profile={props.selected}
+          accounts={props.accounts}
           profiles={props.profiles}
           canEdit={props.canEdit}
           pending={props.pending}
@@ -334,6 +342,7 @@ function TeamProviderProfileRows(props: {
 function TeamSelectedProviderProfile(props: {
   readonly providerLabel: string;
   readonly profile: ProviderProfile;
+  readonly accounts: EnvironmentAccountDropdown;
   readonly profiles: readonly ProviderProfile[];
   readonly canEdit: boolean;
   readonly pending: boolean;
@@ -367,7 +376,14 @@ function TeamSelectedProviderProfile(props: {
         showTerminalBadge={false}
         terminalComputerName={null}
         offersSignIns={false}
+        accountDetails={props.accounts.accountDetails}
+        localSignIns={props.accounts.localSignIns}
       />
+      {props.accounts.accountDetails.has(props.profile.profileId) ? (
+        <p className="text-ui-xs text-muted-foreground">
+          {props.accounts.accountDetails.get(props.profile.profileId)}
+        </p>
+      ) : null}
       <div className="flex flex-wrap items-center gap-2">
         <p className="min-w-0 flex-1 text-ui-xs text-muted-foreground">
           {profileStatusText(props.profile, false) ??
