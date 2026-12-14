@@ -157,6 +157,8 @@ interface PlayProbe {
   readonly isBoardReloadReadHeld: () => boolean;
   /** Releases the hold gate so `readSpan` returns the reloaded board bytes. */
   readonly releaseBoardReloadRead: () => void;
+  /** True once a reloaded board read has returned its bytes from `readSpan`. */
+  readonly isBoardReloadReadComplete: () => boolean;
   /** Publishes the stamped board A file into the artifact head, as the host does later. */
   readonly publishStampedBoardA: () => boolean;
 }
@@ -164,6 +166,13 @@ interface ProbeWindow extends Window {
   __playProbe?: PlayProbe;
 }
 const probeWindow: ProbeWindow = window;
+
+async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new Uint8Array(bytes));
+  return Array.from(new Uint8Array(digest), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+}
 
 const boardABytes = new TextEncoder().encode(BOARD_A_HTML);
 const boardBBytes = new TextEncoder().encode(BOARD_B_HTML);
@@ -185,6 +194,7 @@ let pendingStamp: {
 } | null = null;
 let holdBoardReloadRead = false;
 let heldBoardReloadReads = 0;
+let completedBoardReloadReads = 0;
 let heldReadPromise: Promise<void> | null = null;
 let releaseHeldRead: (() => void) | null = null;
 const files: Record<string, ArtifactObjectRef> = {
@@ -517,7 +527,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
               networkPolicy: "https-only",
             };
       },
-      "epic.editArtboard": (request: EpicEditArtboardRequest) => {
+      "epic.editArtboard": async (request: EpicEditArtboardRequest) => {
         if (request.edit.kind !== "insert-tid-only") {
           return {
             ok: true as const,
@@ -548,8 +558,8 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
             detail: "The comment id could not be written into the board.",
           };
         }
-        const sha256After = stampCount.toString(16).padStart(64, "c");
         const stamped = new TextEncoder().encode(edited.text);
+        const sha256After = await sha256Hex(stamped);
         bytesBySha.set(sha256After, stamped);
         // The host reports the rewritten artifact head later; callers drive
         // that arrival through `publishStampedBoardA`.
@@ -675,6 +685,7 @@ probeWindow.__playProbe = {
   holdBoardReloadRead: () => {
     holdBoardReloadRead = true;
     heldBoardReloadReads = 0;
+    completedBoardReloadReads = 0;
     heldReadPromise = new Promise<void>((resolve) => {
       releaseHeldRead = () => {
         holdBoardReloadRead = false;
@@ -688,6 +699,7 @@ probeWindow.__playProbe = {
   releaseBoardReloadRead: () => {
     releaseHeldRead?.();
   },
+  isBoardReloadReadComplete: () => completedBoardReloadReads > 0,
   publishStampedBoardA: () => {
     if (pendingStamp === null) return false;
     const stamped = pendingStamp;
@@ -849,6 +861,8 @@ createRoot(container).render(
                         const bytes = bytesBySha.get(hash);
                         if (bytes === undefined)
                           return { unavailable: "missing" };
+                        if (hash !== BOARD_A_SHA && hash !== BOARD_B_SHA)
+                          completedBoardReloadReads += 1;
                         return {
                           bytes: bytes.slice(offset, offset + length),
                           totalBytes: bytes.length,
