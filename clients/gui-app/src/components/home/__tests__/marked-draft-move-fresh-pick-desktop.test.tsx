@@ -92,7 +92,12 @@ describe("a marked draft move whose fresh pick cannot be saved", () => {
       );
 
       const transport = attachMoves(bound, [
-        { window: DESTINATION, fails: false, holdAnswer: false },
+        {
+          window: DESTINATION,
+          fails: false,
+          holdAnswer: false,
+          failsBeforeLoad: false,
+        },
       ]);
       const attempt = transport.attempts.at(0);
       if (attempt === undefined) throw new Error("missing planned move");

@@ -76,7 +76,12 @@ describe("late text during a marked desktop draft transfer", () => {
         const { runtime, editor, incarnation, releaseEditor } =
           await mountMarkedEditor(bound, signal, id);
         const transport = attachMoves(bound, [
-          { window: DESTINATION, fails: rollback, holdAnswer: false },
+          {
+            window: DESTINATION,
+            fails: rollback,
+            holdAnswer: false,
+            failsBeforeLoad: false,
+          },
         ]);
         const attempt = transport.attempts.at(0);
         if (attempt === undefined) throw new Error("missing planned move");

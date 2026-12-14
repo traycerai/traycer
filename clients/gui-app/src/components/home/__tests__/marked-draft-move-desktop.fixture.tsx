@@ -73,6 +73,8 @@ export interface CreatePlan {
   readonly window: string;
   readonly fails: boolean;
   readonly holdAnswer: boolean;
+  /** The window fails before the destination loads, so main is never asked to transfer. */
+  readonly failsBeforeLoad: boolean;
 }
 
 export interface MoveAttempt {
@@ -167,6 +169,7 @@ export function attachMoves(bound: BoundLandingWindow, plans: readonly CreatePla
         const control = controls.at(requests.length - 1);
         if (control === undefined) throw new Error("unplanned window creation");
         const { window } = control.plan;
+        if (control.plan.failsBeforeLoad) throw new Error("destination failed before it loaded");
         desktop.openWindow(window);
         await options.beforeLoad(window);
         control.accepted.resolve();
