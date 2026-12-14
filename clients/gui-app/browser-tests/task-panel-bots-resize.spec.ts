@@ -18,6 +18,7 @@ declare global {
     __botsResizeSample?: (trustedWheel: boolean) => LiveReturnFrame;
     __botsCompensationWrites?: Array<{ before: number; target: number | null }>;
     __botsCompensationRestore?: () => void;
+    __botsResizeResetDelivered?: boolean;
     __taskPanelResizeProbe?: {
       readonly ready: boolean;
       readonly widths: number[];
@@ -1795,14 +1796,51 @@ test("a compensated row resize keeps the end through a later viewport shrink", a
     const original = element.scrollTo.bind(element);
     const descriptor = Object.getOwnPropertyDescriptor(element, "scrollTo");
     window.__botsCompensationWrites = [];
+    window.__botsResizeResetDelivered = false;
+    // Replay the current position to arm the real scroll-stop callback.
+    // Hold just that dispatch's timer until compensation has moved the port
+    // and the browser has yet to deliver its scroll event.
+    const browser: Window = window;
+    const timerDescriptor = Object.getOwnPropertyDescriptor(
+      browser,
+      "setTimeout",
+    );
+    const resets: Array<() => void> = [];
+    try {
+      browser.setTimeout = (
+        handler: TimerHandler,
+        _delay: number | undefined,
+        ...args: unknown[]
+      ) => {
+        if (typeof handler !== "function")
+          throw new Error("Expected a scroll-stop callback");
+        resets.push(() => {
+          Reflect.apply(handler, browser, args);
+          window.__botsResizeResetDelivered = true;
+        });
+        return -resets.length;
+      };
+      element.dispatchEvent(new Event("scroll"));
+    } finally {
+      if (timerDescriptor === undefined)
+        Reflect.deleteProperty(browser, "setTimeout");
+      else Object.defineProperty(browser, "setTimeout", timerDescriptor);
+    }
+    if (resets.length !== 1)
+      throw new Error("Expected one scroll-stop callback");
     Object.defineProperty(element, "scrollTo", {
       configurable: true,
       value: (options: ScrollToOptions) => {
+        const before = element.scrollTop;
         window.__botsCompensationWrites?.push({
-          before: element.scrollTop,
+          before,
           target: options.top ?? null,
         });
         original(options);
+        if (options.top !== undefined && options.top < before - 50) {
+          const reset = resets.pop();
+          if (reset !== undefined) queueMicrotask(reset);
+        }
       },
     });
     window.__botsCompensationRestore = () => {
@@ -1817,6 +1855,9 @@ test("a compensated row resize keeps the end through a later viewport shrink", a
     .poll(() => port.evaluate((element) => element.scrollTop))
     .toBeLessThan(before.top - 50);
   await nextFrames(page, 3);
+  expect(await page.evaluate(() => window.__botsResizeResetDelivered)).toBe(
+    true,
+  );
   const writes = await page.evaluate(
     () => window.__botsCompensationWrites ?? [],
   );
