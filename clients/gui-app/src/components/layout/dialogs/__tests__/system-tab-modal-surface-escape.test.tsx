@@ -136,34 +136,12 @@ describe("<SystemTabModalSurface /> Escape", () => {
 });
 
 describe("<SystemTabModalSurface /> promotion", () => {
-  // Promotion unmounts the settings body before the tab's body mounts; the
-  // surface marks the reveal handoff while the body is still there.
-  it("marks a reveal handoff before promoting Settings", async () => {
-    const onPromote = vi.fn(() => {
-      expect(useSettingsSearchStore.getState().handoffPending).toBe(true);
-    });
+  // Settings is only ever the modal on a window wider than a phone.
+  it("draws no Open as tab button on Settings, and keeps Close", async () => {
     render(
       <DialogPrimitive.Root open>
         <SystemTabModalSurface
           active={{ kind: "settings", section: null }}
-          editingTheme={false}
-          onClose={() => undefined}
-          onPromote={onPromote}
-        />
-      </DialogPrimitive.Root>,
-    );
-    await waitForDismissableLayerListener();
-
-    fireEvent.click(screen.getByTestId("system-tab-modal-promote-settings"));
-
-    expect(onPromote).toHaveBeenCalledTimes(1);
-  });
-
-  it("marks no handoff when promoting History", async () => {
-    render(
-      <DialogPrimitive.Root open>
-        <SystemTabModalSurface
-          active={{ kind: "history", section: null }}
           editingTheme={false}
           onClose={() => undefined}
           onPromote={() => undefined}
@@ -172,8 +150,30 @@ describe("<SystemTabModalSurface /> promotion", () => {
     );
     await waitForDismissableLayerListener();
 
+    expect(
+      screen.queryByTestId("system-tab-modal-promote-settings"),
+    ).toBeNull();
+    expect(screen.queryByRole("button", { name: /as a tab/i })).toBeNull();
+    screen.getByTestId("system-tab-modal-close-settings");
+  });
+
+  it("promotes History from its title bar without marking a settings handoff", async () => {
+    const onPromote = vi.fn();
+    render(
+      <DialogPrimitive.Root open>
+        <SystemTabModalSurface
+          active={{ kind: "history", section: null }}
+          editingTheme={false}
+          onClose={() => undefined}
+          onPromote={onPromote}
+        />
+      </DialogPrimitive.Root>,
+    );
+    await waitForDismissableLayerListener();
+
     fireEvent.click(screen.getByTestId("system-tab-modal-promote-history"));
 
+    expect(onPromote).toHaveBeenCalledTimes(1);
     expect(useSettingsSearchStore.getState().handoffPending).toBe(false);
   });
 });

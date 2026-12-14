@@ -1,5 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  navigationTarget,
+  searchOnEmptyPage,
+} from "@/lib/tab-navigation/__tests__/navigation-options";
+import {
+  clearModalApi,
+  publishModalApi,
+  standControllerOnAPage,
+} from "@/lib/tab-navigation/__tests__/wide-app-window";
+import {
   act,
   cleanup,
   fireEvent,
@@ -24,6 +33,12 @@ import {
 import { HostTrayCommandListener } from "@/components/layout/bridges/host-tray-command-listener";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
+import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
+import {
+  PHONE_WIDTH,
+  restoreWindowWidth,
+  setWindowWidth,
+} from "@/__tests__/window-width";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 
 interface CapturedNavigate {
@@ -283,13 +298,14 @@ describe("<HostTrayCommandListener /> - mounted in __root", () => {
   });
   afterEach(() => {
     cleanup();
+    clearModalApi();
+    restoreWindowWidth();
     __resetTabNavigationControllerForTesting();
   });
 
-  it("subscribes to hostTray.onCommand and navigates on openSettingsHost", () => {
+  function emitOpenSettingsHost(): unknown {
     const tray = createTray();
-    const management = makeManagement({});
-    renderListener(makeHost(tray.bridge, management));
+    renderListener(makeHost(tray.bridge, makeManagement({})));
 
     act(() => {
       tray.emit({ kind: "openSettingsHost" });
@@ -297,10 +313,23 @@ describe("<HostTrayCommandListener /> - mounted in __root", () => {
 
     const call = navigateMock.mock.calls.at(-1);
     if (call === undefined) throw new Error("expected navigation");
-    const [navigation] = call;
-    expect(navigation.to).toBe("/settings/host");
-    expect(navigation.replace).toBe(false);
-    expect(navigation.state).toEqual(expect.any(Function));
+    return call[0];
+  }
+
+  it("subscribes to hostTray.onCommand and opens the Settings modal on Host over the current page on openSettingsHost", () => {
+    standControllerOnAPage();
+    publishModalApi();
+    const navigation = emitOpenSettingsHost();
+
+    expect(navigationTarget(navigation)).toBe(".");
+    expect(searchOnEmptyPage(navigation)).toEqual({ settingsOverlay: true });
+    expect(useSettingsSectionStore.getState().section).toBe("host");
+  });
+
+  it("navigates a phone to the Settings page on Host on openSettingsHost", () => {
+    setWindowWidth(PHONE_WIDTH);
+
+    expect(navigationTarget(emitOpenSettingsHost())).toBe("/settings/host");
   });
 
   it("opens a confirmation dialog for restartHost and only calls requestHostRespawn after confirm", async () => {

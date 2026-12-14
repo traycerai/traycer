@@ -8,6 +8,12 @@ import {
   type Mock,
   type MockInstance,
 } from "vitest";
+import { searchOnEmptyPage } from "@/lib/tab-navigation/__tests__/navigation-options";
+import {
+  clearModalApi,
+  publishModalApi,
+  standControllerOnAPage,
+} from "@/lib/tab-navigation/__tests__/wide-app-window";
 import {
   act,
   cleanup,
@@ -72,6 +78,12 @@ import {
   type AnchoredCommentDraft,
 } from "@/stores/comments/anchored-draft-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
+import {
+  PHONE_WIDTH,
+  restoreWindowWidth,
+  setWindowWidth,
+} from "@/__tests__/window-width";
 import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
 import {
   BOARD_PATH,
@@ -133,6 +145,11 @@ vi.mock("sonner", () => ({
     info: toastMocks.info,
   },
 }));
+
+/** The navigation's search turns any page's search into the modal over it. */
+function expectSettingsModalSearch(navigation: CapturedNavigate): void {
+  expect(searchOnEmptyPage(navigation)).toEqual({ settingsOverlay: true });
+}
 
 function latestNavigation(): CapturedNavigate {
   const call = navigateMock.mock.calls.at(-1);
@@ -477,6 +494,8 @@ describe("<MenuCommandListener />", () => {
 
   afterEach(() => {
     cleanup();
+    clearModalApi();
+    restoreWindowWidth();
     resetStores();
     useDesktopDialogStore.getState().close();
     useDesktopDialogStore.setState({ reportIssueAvailable: false });
@@ -506,6 +525,8 @@ describe("<MenuCommandListener />", () => {
       </QueryClientProvider>,
     );
 
+    standControllerOnAPage();
+    publishModalApi();
     act(() => {
       menu.emit("app.openSettings");
       menu.emit("app.signIn");
@@ -515,10 +536,12 @@ describe("<MenuCommandListener />", () => {
       menu.emit("epic.newWindow");
     });
 
+    // A wide window opens Settings as the modal over the page it shows.
     const navigation = latestNavigation();
-    expect(navigation.to).toBe("/settings/general");
-    expect(navigation.replace).toBe(false);
-    expect(navigation.state).toEqual(expect.any(Function));
+    expect(navigation.to).toBe(".");
+    expect(navigation.replace).toBe(true);
+    expectSettingsModalSearch(navigation);
+    expect(useSettingsSectionStore.getState().section).toBe("general");
     expect(authMock.signIn).toHaveBeenCalledTimes(1);
     expect(useDesktopDialogStore.getState().activeDialog).toBe(
       "open-epic-in-new-window",
@@ -745,6 +768,8 @@ describe("<MenuCommandListener />", () => {
 
     it("opens Settings on an unverified session no host has refused", () => {
       holdRefusedSession(false);
+      standControllerOnAPage();
+      publishModalApi();
       const menu = createMenu();
 
       openSettingsFrom(createRunnerHost(menu), menu);
@@ -752,6 +777,16 @@ describe("<MenuCommandListener />", () => {
       // Control for the cases below: the same refused session, on the same
       // local-host shell, is admitted until the flag is up - so "navigates
       // nowhere" there is the flag's doing, not a harness that never fires.
+      expectSettingsModalSearch(latestNavigation());
+    });
+
+    it("opens the Settings page on a phone", () => {
+      setWindowWidth(PHONE_WIDTH);
+      holdRefusedSession(false);
+      const menu = createMenu();
+
+      openSettingsFrom(createRunnerHost(menu), menu);
+
       expect(latestNavigation().to).toBe("/settings/general");
     });
 

@@ -122,6 +122,10 @@ vi.mock("@/lib/host", async (importOriginal) => {
   return { ...actual, useAuthService: () => authServiceMock };
 });
 
+import {
+  clearModalApi,
+  publishModalApi,
+} from "@/lib/tab-navigation/__tests__/wide-app-window";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -149,9 +153,18 @@ import { routeTree } from "@/routeTree.gen";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
 import { useTabsStore } from "@/stores/tabs/store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { tabItemId } from "@/stores/tabs/layout";
+import { epicPathname } from "@/lib/routes";
+import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import type { SystemTab } from "@/stores/tabs/types";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { createFakeRunnerHost } from "../../../__tests__/create-fake-runner-host";
+import {
+  PHONE_WIDTH,
+  restoreWindowWidth,
+  setWindowWidth,
+} from "@/__tests__/window-width";
 import {
   __resetTabNavigationControllerForTesting,
   __resetTabNavigationHydrationForTesting,
@@ -273,6 +286,8 @@ function settingsHandoffSnapshot(pathname: string): SettingsHandoffSnapshot {
 }
 
 beforeEach(() => {
+  // The app is up: the (stubbed) modal host has published its API.
+  publishModalApi();
   window.localStorage.clear();
   __resetTabNavigationControllerForTesting();
   __resetTabNavigationHydrationForTesting();
@@ -281,10 +296,13 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  clearModalApi();
+  restoreWindowWidth();
   vi.restoreAllMocks();
   useAuthStore.getState().setSignedOut();
   useOnboardingStore.setState({ completedAt: null });
   useTabsStore.setState(useTabsStore.getInitialState(), true);
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
 });
 
 describe("Settings ▸ General ▸ When you quit Traycer - reachable signed out", () => {
@@ -376,6 +394,8 @@ describe("Settings ▸ General ▸ When you quit Traycer - reachable signed out"
   });
 
   it("after an in-session sign-out, app.openSettings never calls activateTabIntent and lands on /when-you-quit", async () => {
+    // The Settings page is the phone's; a wider window opens the modal.
+    setWindowWidth(PHONE_WIDTH);
     seedSignedInAuth();
     const menu = createMenu();
     const runnerHost = makeRunnerHost({
@@ -415,6 +435,8 @@ describe("Settings ▸ General ▸ When you quit Traycer - reachable signed out"
   });
 
   it("signed in and hydrated, emitting app.openSettings reaches /settings/general and never visits /when-you-quit", async () => {
+    // The Settings page is the phone's; a wider window opens the modal.
+    setWindowWidth(PHONE_WIDTH);
     seedSignedInAuth();
     const menu = createMenu();
     const runnerHost = makeRunnerHost({
@@ -442,6 +464,8 @@ describe("Settings ▸ General ▸ When you quit Traycer - reachable signed out"
   });
 
   it("admission during /when-you-quit hands off through the SAME settings tab intent the admitted command uses", async () => {
+    // The Settings page is the phone's; a wider window opens the modal.
+    setWindowWidth(PHONE_WIDTH);
     // Run 1: build the expected value from the real admitted command -
     // never a literal, so this can't drift from what the command actually
     // produces.
@@ -505,10 +529,21 @@ describe("Settings ▸ General ▸ When you quit Traycer - reachable signed out"
     expect(actual).toEqual(expected);
   });
 
-  it("the admitted hand-off replaces /when-you-quit, leaving no back-trap", async () => {
-    // Same setup as the sign-in hand-off case's second run: signed-out cold
-    // mount on /when-you-quit, then admit with no manual hydration and no
-    // explicit emit.
+  it("the admitted hand-off replaces /when-you-quit with the Settings modal over the page beneath, leaving no back-trap", async () => {
+    const tabId = useEpicCanvasStore
+      .getState()
+      .openEpicTab("epic-beneath", "Beneath");
+    const epicRef = { kind: "epic" as const, id: tabId };
+    useTabsStore.setState({
+      version: 2,
+      items: [{ kind: "tab", id: tabItemId(epicRef), ref: epicRef }],
+      activeItemId: tabItemId(epicRef),
+      stripOrder: [epicRef],
+      systemTabs: { history: null, settings: null },
+    });
+    // Signed-out cold mount on /when-you-quit, then admit with no manual
+    // hydration and no explicit emit. A wide window shows Settings only as the
+    // modal, so the hand-off lands on the page beneath with the overlay on.
     const menu = createMenu();
     const runnerHost = makeRunnerHost({
       menu,
@@ -518,8 +553,15 @@ describe("Settings ▸ General ▸ When you quit Traycer - reachable signed out"
     seedSignedInAuth();
 
     await waitFor(() => {
-      expect(router.state.location.pathname).toBe("/settings/general");
+      expect(router.state.location.search).toMatchObject({
+        settingsOverlay: true,
+      });
     });
+    expect(router.state.location.pathname).toBe(
+      epicPathname({ epicId: "epic-beneath", tabId }),
+    );
+    expect(useSettingsSectionStore.getState().section).toBe("general");
+    expect(useTabsStore.getState().systemTabs.settings).toBeNull();
     // The memory history starts with the single entry /when-you-quit
     // (index 0). A REPLACE keeps that as the only entry (still index 0, so
     // `canGoBack()` reads false); a PUSH would land on index 1, and Back
@@ -528,7 +570,49 @@ describe("Settings ▸ General ▸ When you quit Traycer - reachable signed out"
     expect(router.history.canGoBack()).toBe(false);
   });
 
-  it("admission drives exactly one navigation to /settings/general, with no landing-correction race and no stray draft", async () => {
+  it("the admitted hand-off with no tab in the window opens the modal over a new draft", async () => {
+    const menu = createMenu();
+    const runnerHost = makeRunnerHost({
+      menu,
+      hostLifecycle: buildLifecycleHost(),
+    });
+    const router = mountApp({ pathname: "/when-you-quit", runnerHost });
+    seedSignedInAuth();
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toMatch(/^\/draft\/[^/]+$/);
+      expect(router.state.location.search).toMatchObject({
+        settingsOverlay: true,
+      });
+    });
+    expect(router.state.location.pathname).not.toBe("/draft/new");
+    expect(useSettingsSectionStore.getState().section).toBe("general");
+    expect(useTabsStore.getState().systemTabs.settings).toBeNull();
+    expect(router.history.canGoBack()).toBe(false);
+  });
+
+  it("a cold boot into /settings/providers with no tab opens the modal on Providers over a new draft, with nothing to go Back to", async () => {
+    seedSignedInAuth();
+    const runnerHost = makeRunnerHost({
+      menu: createMenu(),
+      hostLifecycle: buildLifecycleHost(),
+    });
+    const router = mountApp({ pathname: "/settings/providers", runnerHost });
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toMatch(/^\/draft\/[^/]+$/);
+      expect(router.state.location.search).toMatchObject({
+        settingsOverlay: true,
+      });
+    });
+    expect(router.state.location.pathname).not.toBe("/draft/new");
+    expect(useSettingsSectionStore.getState().section).toBe("providers");
+    expect(useTabsStore.getState().systemTabs.settings).toBeNull();
+    expect(router.history.canGoBack()).toBe(false);
+  });
+
+  it("admission drives exactly one navigation to /settings/general on a phone, with no landing-correction race and no stray draft", async () => {
+    setWindowWidth(PHONE_WIDTH);
     // Same setup as the sign-in hand-off case's second run: signed-out cold
     // mount on /when-you-quit, then admit with no manual hydration and no
     // explicit emit.
