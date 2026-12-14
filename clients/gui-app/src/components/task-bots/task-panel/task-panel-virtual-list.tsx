@@ -375,17 +375,16 @@ export function TaskPanelVirtualList(props: {
       instance: Virtualizer<HTMLElement, HTMLDivElement>,
       callback: (offset: number, isScrolling: boolean) => void,
     ) => {
-      let previousRawOffset = instance.scrollElement?.scrollTop ?? null;
+      let previousScrollOffset = instance.scrollElement?.scrollTop ?? null;
       return observeElementOffset(instance, (offset, isScrolling) => {
-        const element = instance.scrollElement;
-        const max = observedMax.current;
-        // Some browsers replay a scroll event without moving the offset.
-        const moved =
-          previousRawOffset === null || offset !== previousRawOffset;
-        previousRawOffset = offset;
-        if (isScrolling && element !== null && max !== null && moved) {
+        // The idle callback can read a compensated offset before its scroll
+        // event. Only compare scroll events so that event isn't lost as a replay.
+        if (isScrolling && offset !== previousScrollOffset) {
+          previousScrollOffset = offset;
+          const element = instance.scrollElement;
+          const max = observedMax.current;
           scrollSample.current =
-            Math.abs(offset - max) <= 0.5
+            element !== null && max !== null && Math.abs(offset - max) <= 0.5
               ? { offset, height: element.clientHeight }
               : null;
         }
