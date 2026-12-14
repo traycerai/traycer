@@ -1412,6 +1412,10 @@ const NO_SETTLED_ACCEPTED_IDS: ReadonlySet<string> = new Set();
 /** What the person reads when a reaction of theirs did not reach the bot. */
 export const PERSON_REACTION_NOT_SENT_MESSAGE = "Couldn't send the reaction.";
 
+/** What they read when the snapshot cannot show whether it did. */
+const PERSON_REACTION_UNCONFIRMED_MESSAGE =
+  "The reaction may not have been sent.";
+
 /**
  * A person's reaction (a send with no restore copy whose content is a
  * reaction) dispatched on an earlier connection that this authoritative
@@ -1450,16 +1454,16 @@ function snapshotWouldShowReaction(
 /**
  * A lost reaction settles: its action and its row go (with them its mark, its
  * optimistic queue item, and the turn and Stop it held). Nothing goes to the
- * composer: it never was text there. It is said, as a refused one is, only
- * where the snapshot shows it is lost (`said`): one older than the loaded tail
- * may be stored, and its mark is drawn again from its row once that loads.
+ * composer: it never was text there. It is said, as a refused one is, where
+ * the snapshot shows it is lost (`shown`). One older than the loaded tail may
+ * be stored or not, so the person is told it may not have been sent.
  */
 function withoutLostPersonReaction(
   next: ReconcileSnapshotPatch,
   pending: PendingChatAction,
-  said: boolean,
+  shown: boolean,
 ): ReconcileSnapshotPatch {
-  const settled: ReconcileSnapshotPatch = {
+  return {
     ...next,
     pendingActions: withoutPendingAction(
       next.pendingActions,
@@ -1468,15 +1472,15 @@ function withoutLostPersonReaction(
     pendingUserMessages: next.pendingUserMessages.filter(
       (message) => message.clientActionId !== pending.clientActionId,
     ),
-  };
-  if (!said) return settled;
-  return {
-    ...settled,
     appendedErrorNotices: [
       ...next.appendedErrorNotices,
       {
-        code: "PERSON_REACTION_NOT_CONFIRMED",
-        message: PERSON_REACTION_NOT_SENT_MESSAGE,
+        code: shown
+          ? "PERSON_REACTION_NOT_CONFIRMED"
+          : "PERSON_REACTION_UNCONFIRMED",
+        message: shown
+          ? PERSON_REACTION_NOT_SENT_MESSAGE
+          : PERSON_REACTION_UNCONFIRMED_MESSAGE,
         severity: "warning",
         clientActionId: pending.clientActionId,
       },
