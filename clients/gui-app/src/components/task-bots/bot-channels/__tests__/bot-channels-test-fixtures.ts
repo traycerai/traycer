@@ -145,9 +145,11 @@ interface ServerState {
   removalAnsweredAt: number | null;
   descriptors: ConnectorTriggerDescriptor[];
   descriptorsFailure: BotConnectorSettingsFailure | null;
+  descriptorsGate: Promise<void> | null;
   webhook: BotWebhook | null;
   /** Only the next create may return this synthetic issue. */
   nextWebhook: IssuedBotWebhook | null;
+  webhookWriteGate: Promise<void> | null;
   /** The picture the bot's settings name; `updatedAt` is the settings version. */
   picture: ConnectorBotPictureResponse;
   /** Fails each picture.get with this. */
@@ -560,8 +562,10 @@ export function createServer(init: Partial<ServerState>): Server {
     removalAnsweredAt: null,
     descriptors: [],
     descriptorsFailure: null,
+    descriptorsGate: null,
     webhook: null,
     nextWebhook: null,
+    webhookWriteGate: null,
     picture: {
       pictureId: null,
       pictureUrl: null,
@@ -692,6 +696,11 @@ function gateFor(
   request: BotConnectorSettingsRequest,
 ): Promise<void> | null {
   switch (request.op) {
+    case "webhook.create":
+    case "webhook.remove":
+      return state.webhookWriteGate;
+    case "descriptors.list":
+      return state.descriptorsGate;
     case "options.list":
       return state.optionsGate;
     case "channels.claim":

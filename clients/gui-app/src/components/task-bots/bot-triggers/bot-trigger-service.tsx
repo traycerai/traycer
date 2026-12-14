@@ -102,6 +102,7 @@ export function BotTriggerService(props: {
         <BotWebhookEndpoint
           bot={props.bot}
           canEdit={controller.canEdit}
+          pending={controller.webhookPending}
           installKey={service.installKey}
         />
       ) : null}

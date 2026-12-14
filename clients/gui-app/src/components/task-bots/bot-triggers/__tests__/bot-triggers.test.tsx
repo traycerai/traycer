@@ -2853,6 +2853,28 @@ describe("Triggers webhook", () => {
     },
   );
 
+  it("resets URL copy feedback when the address changes to another install", async () => {
+    const user = userEvent.setup();
+    const server = createServer({
+      webhook: { installKey: WEBHOOK_INSTALL, url: WEBHOOK_URL },
+    });
+    const queryClient = mount(server, { ...BASE, services: [WEBHOOK] });
+    const copy = await screen.findByRole("button", { name: "Copy URL" });
+    await user.click(copy);
+    await waitFor(() => expect(copy.textContent).toBe("Copied"));
+
+    const url = "https://events.example.test/webhooks/replacement";
+    server.state.webhook = { installKey: "replacement", url };
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: botConnectorQueryKeys.webhook(readScope(server.client), BOT),
+      });
+    });
+    await screen.findByText(url);
+    const replacement = screen.getByRole("button", { name: "Copy URL" });
+    expect(replacement.textContent).toBe("Copy");
+  });
+
   it("does not restore the key when a stale address follows a read with no webhook", async () => {
     const server = createServer({});
     const queryClient = mount(server, { ...BASE, services: [WEBHOOK] });

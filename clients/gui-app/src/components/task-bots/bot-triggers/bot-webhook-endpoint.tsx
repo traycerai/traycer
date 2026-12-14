@@ -17,6 +17,7 @@ import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 export function BotWebhookEndpoint(props: {
   readonly bot: ConnectorBotKey;
   readonly canEdit: boolean;
+  readonly pending: boolean;
   readonly installKey: string | null;
 }) {
   const read = useBotWebhookQuery(props.bot);
@@ -26,7 +27,6 @@ export function BotWebhookEndpoint(props: {
     props.installKey,
     read.data?.installKey,
   );
-  const pending = create.isPending || remove.isPending;
   if (read.isPending) {
     return (
       <AgentSpinningDots
@@ -61,7 +61,12 @@ export function BotWebhookEndpoint(props: {
   return (
     <div className="flex flex-col gap-3">
       {webhook === null ? null : (
-        <CopyField label="URL" value={webhook.url} testId="bot-webhook-url" />
+        <CopyField
+          key={webhook.installKey}
+          label="URL"
+          value={webhook.url}
+          testId="bot-webhook-url"
+        />
       )}
       {key === null ? null : (
         <CopyField label="Key" value={key} testId="bot-webhook-key" />
@@ -72,7 +77,7 @@ export function BotWebhookEndpoint(props: {
           size="xs"
           variant="outline"
           className="self-start"
-          disabled={pending}
+          disabled={props.pending}
           data-testid={
             webhook === null ? "bot-webhook-create" : "bot-webhook-remove"
           }
@@ -84,7 +89,7 @@ export function BotWebhookEndpoint(props: {
             }
           }}
         >
-          {pending ? (
+          {props.pending ? (
             <AgentSpinningDots
               className={undefined}
               testId="bot-webhook-pending"
@@ -110,8 +115,9 @@ export function BotWebhookEndpoint(props: {
 }
 
 /**
- * The descriptor can still be empty just after Create. Once it advertises
- * the install, either read can retire the key, even if a stale read follows.
+ * Remember the descriptor seen at the Create press. After a quick reissue
+ * it can still name the removed install. Once the new install is advertised,
+ * neither the old descriptor nor a stale address can restore its key.
  */
 function useIssuedWebhookKey(
   installKey: string | null,
@@ -120,16 +126,30 @@ function useIssuedWebhookKey(
   readonly key: string | null;
   readonly setIssued: (value: IssuedBotWebhook | null) => void;
 } {
-  const [issued, setIssued] = useState<IssuedBotWebhook | null>(null);
-  const [previousInstallKey, setPreviousInstallKey] = useState(installKey);
-  if (previousInstallKey !== installKey) setPreviousInstallKey(installKey);
-  const matches =
-    issued !== null &&
-    issued.installKey === addressInstallKey &&
-    (issued.installKey === installKey ||
-      (installKey === null && previousInstallKey === null));
-  if (issued !== null && !matches) setIssued(null);
-  return { key: matches ? issued.key : null, setIssued };
+  const [view, setView] = useState<{
+    readonly issued: IssuedBotWebhook;
+    readonly lastDescriptor: string | null;
+  } | null>(null);
+  const setIssued = (issued: IssuedBotWebhook | null): void => {
+    setView(issued === null ? null : { issued, lastDescriptor: installKey });
+  };
+  if (view === null) return { key: null, setIssued };
+
+  const { issued, lastDescriptor } = view;
+  const matches = installKey === issued.installKey;
+  const awaitingFirstAdvertisement =
+    lastDescriptor !== issued.installKey &&
+    (installKey === lastDescriptor || installKey === null);
+  if (
+    addressInstallKey !== issued.installKey ||
+    (!matches && !awaitingFirstAdvertisement)
+  ) {
+    setView(null);
+    return { key: null, setIssued };
+  }
+  if (installKey !== lastDescriptor)
+    setView({ issued, lastDescriptor: installKey });
+  return { key: matches || installKey === null ? issued.key : null, setIssued };
 }
 
 function CopyField(props: {

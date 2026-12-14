@@ -35,7 +35,9 @@ import {
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { useBotTriggerDescriptorsQuery } from "@/hooks/bot-connectors/use-bot-trigger-descriptors-query";
 import { useBotConnectorBindings } from "@/hooks/bot-triggers/use-bot-connector-bindings";
+import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import {
+  botConnectorMutationKeys,
   botConnectorQueryKeys,
   type BotConnectorReadScope,
 } from "@/lib/query-keys";
@@ -89,17 +91,18 @@ const TRIGGERS_FIELD = "Triggers";
 
 export type BotTriggersController = {
   readonly phase: "closed" | "loading" | "ready";
-  /** Whether the drawn sign-in may edit. Inputs stay inactive when this is false. */
+  /** Whether the drawn sign-in may edit the current read. */
   readonly canEdit: boolean;
   readonly services: readonly BotTriggerServiceAdvertisement[];
   readonly bindings: readonly ConnectorBindingRead[];
   readonly drafts: readonly ExistingBindingDraft[];
   readonly newDrafts: Readonly<Record<string, NewTriggerDraft>>;
   readonly saving: boolean;
+  readonly webhookPending: boolean;
   readonly canSave: boolean;
   /**
-   * An edit is waiting on a read, or a pick is incomplete. The settings Save
-   * stays off so it cannot drop the edit.
+   * Save closes the settings dialog. Keep it off during a webhook write
+   * or while an edit is incomplete or waiting on a read.
    */
   readonly saveBlocked: boolean;
   readonly discardUnavailableEdits: (() => void) | null;
@@ -192,7 +195,12 @@ export function useBotTriggers(input: {
   const allowed = mayEdit(input.canEdit ?? true, viewer);
   const queryClient = useQueryClient();
   const keyed = bot !== null && isBotKey(bot);
-  const descriptors = useBotTriggerDescriptorsQuery(bot ?? UNKEYED_BOT, keyed);
+  const queryBot = bot ?? UNKEYED_BOT;
+  const descriptors = useBotTriggerDescriptorsQuery(queryBot, keyed);
+  const webhookPending =
+    useIsMutatingOf({
+      mutationKey: botConnectorMutationKeys.webhookWrites(viewer, queryBot),
+    }) > 0;
   const offered = offeredTriggerServices(services, descriptors);
   useConnectionRefresh(offered.services, bot, viewer, queryClient);
   const bindingsQuery = useBotConnectorBindings(bot);
@@ -256,6 +264,7 @@ export function useBotTriggers(input: {
     allowed,
     ready,
     saving,
+    webhookPending,
     owned: read.owned,
     held: draft,
     shown,
@@ -290,12 +299,13 @@ export function useBotTriggers(input: {
 
   return {
     phase: read.phase,
-    canEdit: allowed,
-    services: read.phase === "ready" ? read.visible : [],
-    bindings: read.phase === "ready" ? read.owned : [],
+    canEdit: read.phase === "ready" && allowed,
+    services: read.visible,
+    bindings: read.owned,
     drafts: shown,
-    newDrafts: draft.newDrafts,
+    newDrafts: read.phase === "ready" ? draft.newDrafts : {},
     saving,
+    webhookPending,
     canSave,
     saveBlocked,
     discardUnavailableEdits:
@@ -604,6 +614,12 @@ function triggerRead(input: {
     const loadFailed = input.isError && isOutage(input.error);
     return {
       ...idleRead(),
+      // A failed bindings refresh must not unmount this opening's one-time
+      // webhook view. The address and descriptor have their own reads.
+      visible:
+        loadFailed && input.data !== undefined
+          ? visible.filter((service) => service.provider === "webhook")
+          : [],
       loadFailed,
       loadFetching: loadFailed && input.isFetching,
     };
@@ -730,11 +746,13 @@ function sectionSaveState(input: {
   readonly allowed: boolean;
   readonly ready: boolean;
   readonly saving: boolean;
+  readonly webhookPending: boolean;
   readonly owned: readonly ConnectorBindingRead[];
   readonly held: Held;
   readonly shown: readonly ExistingBindingDraft[];
   readonly planned: readonly BotTriggerServiceAdvertisement[];
 }): Pick<BotTriggersController, "canSave" | "saveBlocked"> {
+  if (input.webhookPending) return { canSave: false, saveBlocked: true };
   const { ready, owned, held, shown, planned } = input;
   if (
     input.allowed &&

@@ -1,14 +1,16 @@
 import {
   BOT_ID,
+  deferred,
   dialogState,
   EPIC_ID,
   KEY,
   openDialog,
   OWNER_ID,
+  saveButton,
   setupDialogChannelsHooks,
 } from "./bot-settings-dialog-channels-support";
-import { act, screen, waitFor } from "@testing-library/react";
-import { userEvent } from "@testing-library/user-event";
+import { act, screen, waitFor, within } from "@testing-library/react";
+import { userEvent, type UserEvent } from "@testing-library/user-event";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import { expect, it, onTestFinished, vi } from "vitest";
 import {
@@ -38,7 +40,23 @@ const WEBHOOK_DESCRIPTOR: ConnectorTriggerDescriptor = {
   installs: [],
 };
 
+const FIRST_WEBHOOK = {
+  installKey: "70000000-0000-4000-8000-000000000001",
+  url: "https://events.example.test/webhooks/first",
+  key: "a".repeat(43),
+};
+
 setupDialogChannelsHooks();
+
+function mockClipboard() {
+  const writeText = vi
+    .spyOn(navigator.clipboard, "writeText")
+    .mockResolvedValue(undefined);
+  onTestFinished(() => {
+    writeText.mockRestore();
+  });
+  return writeText;
+}
 
 async function waitForInstalledWebhook(): Promise<void> {
   // The editor only appears once the refreshed descriptor advertises the install.
@@ -49,22 +67,22 @@ async function waitForInstalledWebhook(): Promise<void> {
   });
 }
 
+async function cancelAndOpen(user: UserEvent, botId: string): Promise<void> {
+  await user.click(screen.getByRole("button", { name: "Cancel" }));
+  await waitFor(() => {
+    expect(useBotSettingsDialogStore.getState().target).toBeNull();
+  });
+  act(() => {
+    openBotSettings(EPIC_ID, botId, null, null);
+  });
+}
+
 it("keeps the issued webhook copy controls through readback only in the creating dialog", async () => {
   const user = userEvent.setup();
-  const writeText = vi
-    .spyOn(navigator.clipboard, "writeText")
-    .mockResolvedValue(undefined);
-  onTestFinished(() => {
-    writeText.mockRestore();
-  });
-  const first = {
-    installKey: "70000000-0000-4000-8000-000000000001",
-    url: "https://events.example.test/webhooks/first",
-    key: "a".repeat(43),
-  };
+  const writeText = mockClipboard();
   const server = createServer({
     descriptors: [WEBHOOK_DESCRIPTOR],
-    nextWebhook: first,
+    nextWebhook: FIRST_WEBHOOK,
     options: [],
   });
   openDialog(server, OWNER_ID, false);
@@ -73,34 +91,37 @@ it("keeps the issued webhook copy controls through readback only in the creating
   const webhookReads = opsOf(server, "webhook.get").length;
   await user.click(create);
   await waitForInstalledWebhook();
+  expect(saveButton().disabled).toBe(false);
   expect(opsOf(server, "webhook.get").length).toBeGreaterThan(webhookReads);
   expect(screen.getByTestId("bot-webhook-remove")).toHaveProperty(
     "disabled",
     false,
   );
-  expect(screen.getByTestId("bot-webhook-url").textContent).toBe(first.url);
+  expect(screen.getByTestId("bot-webhook-url").textContent).toBe(
+    FIRST_WEBHOOK.url,
+  );
   expect(screen.queryByRole("button", { name: "Copy Key" })).not.toBeNull();
   await user.click(screen.getByRole("button", { name: "Copy URL" }));
   await user.click(screen.getByRole("button", { name: "Copy Key" }));
-  expect(writeText.mock.calls).toEqual([[first.url], [first.key]]);
+  expect(writeText.mock.calls).toEqual([
+    [FIRST_WEBHOOK.url],
+    [FIRST_WEBHOOK.key],
+  ]);
 
-  await user.click(screen.getByRole("button", { name: "Cancel" }));
-  await waitFor(() => {
-    expect(useBotSettingsDialogStore.getState().target).toBeNull();
-  });
-  act(() => {
-    openBotSettings(EPIC_ID, BOT_ID, null, null);
-  });
+  await cancelAndOpen(user, BOT_ID);
   await waitForInstalledWebhook();
-  expect(screen.getByTestId("bot-webhook-url").textContent).toBe(first.url);
+  expect(screen.getByTestId("bot-webhook-url").textContent).toBe(
+    FIRST_WEBHOOK.url,
+  );
   expect(screen.queryByTestId("bot-webhook-key")).toBeNull();
   expect(screen.queryByRole("button", { name: "Copy Key" })).toBeNull();
 
+  // Leave the first install advertised while Remove and the next Create land.
+  const descriptors = deferred();
+  server.state.descriptorsGate = descriptors.promise;
   await user.click(screen.getByTestId("bot-webhook-remove"));
   const recreate = await screen.findByTestId("bot-webhook-create");
-  await waitFor(() => {
-    expect(screen.queryByRole("checkbox", { name: "Any request" })).toBeNull();
-  });
+  expect(screen.getByRole("checkbox", { name: "Any request" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Copy URL" })).toBeNull();
 
   const second = {
@@ -110,10 +131,32 @@ it("keeps the issued webhook copy controls through readback only in the creating
   };
   server.state.nextWebhook = second;
   await user.click(recreate);
-  await waitForInstalledWebhook();
+  await screen.findByTestId("bot-webhook-remove");
   expect(screen.getByTestId("bot-webhook-url").textContent).toBe(second.url);
-  expect(screen.getByTestId("bot-webhook-key").textContent).toBe(second.key);
+  expect(screen.getByRole("checkbox", { name: "Any request" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Copy Key" })).toBeNull();
+  server.state.descriptorsGate = null;
+  descriptors.resolve();
+  await waitFor(() => {
+    expect(
+      server.requests.some(
+        (request) =>
+          request.op === "options.list" &&
+          request.query.installKey === second.installKey,
+      ),
+    ).toBe(true);
+  });
+  await waitForInstalledWebhook();
+  expect(screen.queryByRole("button", { name: "Copy Key" })).not.toBeNull();
+  await user.click(screen.getByRole("button", { name: "Copy Key" }));
+  expect(writeText).toHaveBeenLastCalledWith(second.key);
+
+  const removal = deferred();
+  server.state.webhookWriteGate = removal.promise;
   await user.click(screen.getByTestId("bot-webhook-remove"));
+  await screen.findByTestId("bot-webhook-pending");
+  expect(saveButton().disabled).toBe(true);
+  removal.resolve();
   await screen.findByTestId("bot-webhook-create");
   expect(screen.queryByTestId("bot-webhook-key")).toBeNull();
   expect(screen.queryByRole("button", { name: "Copy Key" })).toBeNull();
@@ -121,4 +164,90 @@ it("keeps the issued webhook copy controls through readback only in the creating
     { op: "webhook.remove", bot: KEY },
     { op: "webhook.remove", bot: KEY },
   ]);
+});
+
+it("keeps the issued webhook copy controls after a bindings readback retries", async () => {
+  const user = userEvent.setup();
+  const writeText = mockClipboard();
+  const server = createServer({
+    descriptors: [WEBHOOK_DESCRIPTOR],
+    nextWebhook: FIRST_WEBHOOK,
+    options: [],
+  });
+  openDialog(server, OWNER_ID, false);
+
+  const create = await screen.findByTestId("bot-webhook-create");
+  server.state.bindingsFailure = { kind: "unavailable" };
+  await user.click(create);
+
+  const triggers = screen.getByRole("region", { name: "Triggers" });
+  await within(triggers).findByRole("button", { name: "Retry" });
+  expect(screen.getByTestId("bot-webhook-url").textContent).toBe(
+    FIRST_WEBHOOK.url,
+  );
+  expect(screen.queryByRole("button", { name: "Copy Key" })).not.toBeNull();
+  expect(screen.queryByTestId("bot-webhook-remove")).toBeNull();
+  server.state.bindingsFailure = null;
+  await user.click(within(triggers).getByRole("button", { name: "Retry" }));
+  await waitForInstalledWebhook();
+
+  expect(screen.getByTestId("bot-webhook-key").textContent).toBe(
+    FIRST_WEBHOOK.key,
+  );
+  await user.click(screen.getByRole("button", { name: "Copy URL" }));
+  await user.click(screen.getByRole("button", { name: "Copy Key" }));
+  expect(writeText.mock.calls).toEqual([
+    [FIRST_WEBHOOK.url],
+    [FIRST_WEBHOOK.key],
+  ]);
+});
+
+it("blocks Save only for the issuing bot and keeps a late key out of a reopened dialog", async () => {
+  const user = userEvent.setup();
+  const gate = deferred();
+  const server = createServer({
+    descriptors: [WEBHOOK_DESCRIPTOR],
+    nextWebhook: FIRST_WEBHOOK,
+    options: [],
+    webhookWriteGate: gate.promise,
+  });
+  dialogState.secondBot = true;
+  openDialog(server, OWNER_ID, false);
+
+  await user.click(await screen.findByTestId("bot-webhook-create"));
+  await screen.findByTestId("bot-webhook-pending");
+  expect(opsOf(server, "webhook.create")).toEqual([
+    { op: "webhook.create", bot: KEY },
+  ]);
+  expect(saveButton().disabled).toBe(true);
+  expect(screen.getByRole("button", { name: "Cancel" })).toHaveProperty(
+    "disabled",
+    false,
+  );
+  await cancelAndOpen(user, "bot-dialog-other");
+  expect(await screen.findByTestId("bot-webhook-create")).toHaveProperty(
+    "disabled",
+    false,
+  );
+  expect(saveButton().disabled).toBe(false);
+
+  await cancelAndOpen(user, BOT_ID);
+  expect(await screen.findByTestId("bot-webhook-create")).toHaveProperty(
+    "disabled",
+    true,
+  );
+  expect(saveButton().disabled).toBe(true);
+  expect(screen.queryByTestId("bot-webhook-url")).toBeNull();
+  expect(screen.queryByTestId("bot-webhook-key")).toBeNull();
+
+  const webhookReads = opsOf(server, "webhook.get").length;
+  gate.resolve();
+  await waitForInstalledWebhook();
+  expect(saveButton().disabled).toBe(false);
+  expect(opsOf(server, "webhook.get").length).toBeGreaterThan(webhookReads);
+  expect(screen.getByTestId("bot-webhook-url").textContent).toBe(
+    FIRST_WEBHOOK.url,
+  );
+  expect(screen.queryByTestId("bot-webhook-key")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Copy Key" })).toBeNull();
 });

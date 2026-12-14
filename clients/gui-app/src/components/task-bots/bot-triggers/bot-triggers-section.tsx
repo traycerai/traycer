@@ -60,7 +60,7 @@ export function BotTriggersSection(props: {
           </Button>
         </div>
       ) : null}
-      {controller.phase === "ready" && bot !== null
+      {bot !== null
         ? controller.services.map((service) => (
             <BotTriggerService
               // The bot's single webhook gains an install on Create. Keep its
