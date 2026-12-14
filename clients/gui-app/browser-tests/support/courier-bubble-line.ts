@@ -23,9 +23,9 @@ declare global {
 
 export const SCROLLER = '[data-testid="chat-messages-scroll"]';
 
-/** A bubble's own box: a person's frame is a tab stop (0) on a phone, off it only focusable (-1). */
+/** A bubble's own box: a bot's bubble, or a person's frame, which carries `data-courier-bubble-box` whether or not it is focusable. */
 export const ANY_BUBBLE_IN_GROUP =
-  '[data-courier-bubble], [tabindex="-1"], [tabindex="0"]';
+  "[data-courier-bubble], [data-courier-bubble-box]";
 /**
  * The element that holds a bubble and its actions. `text` is the bubble's
  * opening words; a short bubble whose words other bubbles contain is named by
