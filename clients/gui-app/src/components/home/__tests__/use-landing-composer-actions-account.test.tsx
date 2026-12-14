@@ -958,29 +958,37 @@ describe("home Send across an account change", () => {
     bound.track(reentering);
     await untilAborted(reentering, testSignal);
     session.set(originalSession);
+    const targeted = main.whenView((view) =>
+      view.deliveries.some(
+        (delivery) =>
+          delivery.draftId === draftId &&
+          delivery.deleteTarget?.hostId === host.hostId,
+      ),
+    );
     main.clock.advance(1_000);
-    await waitFor(() => {
-      expect(
-        main.view().deliveries.find((delivery) => delivery.draftId === draftId),
-      ).toMatchObject({
-        deleteTarget: { hostId: host.hostId, accountId: "user-a" },
-      });
+    await untilAborted(targeted, testSignal);
+    expect(
+      main.view().deliveries.find((delivery) => delivery.draftId === draftId),
+    ).toMatchObject({
+      deleteTarget: { hostId: host.hostId, accountId: "user-a" },
     });
 
+    const acknowledged = main.whenView((view) =>
+      view.deliveries.some(
+        (delivery) => delivery.draftId === draftId && delivery.final,
+      ),
+    );
     const stopAcknowledgement = startHeldLandingSends({
       clientFor: () => null,
       deleteClientFor: () => null,
     });
     try {
-      await waitFor(() => {
-        expect(
-          main
-            .view()
-            .deliveries.find((delivery) => delivery.draftId === draftId),
-        ).toMatchObject({
-          final: true,
-          deleteTarget: { hostId: host.hostId, accountId: "user-a" },
-        });
+      await untilAborted(acknowledged, testSignal);
+      expect(
+        main.view().deliveries.find((delivery) => delivery.draftId === draftId),
+      ).toMatchObject({
+        final: true,
+        deleteTarget: { hostId: host.hostId, accountId: "user-a" },
       });
     } finally {
       stopAcknowledgement();
@@ -997,6 +1005,7 @@ describe("home Send across an account change", () => {
         method: "drafts.delete",
         account: "user-a",
       });
+      // Main announces no notice when the retracted delivery leaves its view.
       await waitFor(() => {
         expect(host.sent()).toContainEqual({
           method: "drafts.retract",
@@ -1251,10 +1260,15 @@ describe("home Send across an account change", () => {
 
   it("routes an unchanged foreign Send receipt to its current placement host and retries it", async () => {
     let retractCalls = 0;
+    const retractStarted = [
+      Promise.withResolvers<void>(),
+      Promise.withResolvers<void>(),
+    ];
     const host = createAccountHost({
       "epic.create": () => ({ roomInfo: null, task: null }),
       "drafts.retract": () => {
         retractCalls += 1;
+        retractStarted[retractCalls - 1]?.resolve();
         if (retractCalls === 1)
           return Promise.reject(new Error("temporary retract failure"));
         return { retracted: true };
@@ -1306,15 +1320,23 @@ describe("home Send across an account change", () => {
     await untilAborted(completion, testSignal);
     expect(settled).toHaveBeenCalledWith(true);
 
-    await waitFor(() => {
-      expect(
-        main.view().deliveries.find((delivery) => delivery.draftId === draftId),
-      ).toMatchObject({
-        deleteTarget: {
-          hostId: "offline-owner-a",
-          accountId: "user-a",
-        },
-      });
+    await untilAborted(
+      main.whenView((view) =>
+        view.deliveries.some(
+          (delivery) =>
+            delivery.draftId === draftId &&
+            delivery.deleteTarget?.hostId === "offline-owner-a",
+        ),
+      ),
+      testSignal,
+    );
+    expect(
+      main.view().deliveries.find((delivery) => delivery.draftId === draftId),
+    ).toMatchObject({
+      deleteTarget: {
+        hostId: "offline-owner-a",
+        accountId: "user-a",
+      },
     });
     expect(host.sent()).toContainEqual({
       method: "epic.create",
@@ -1322,23 +1344,25 @@ describe("home Send across an account change", () => {
     });
     expect(retractCalls).toBe(0);
 
+    const acknowledged = main.whenView((view) =>
+      view.deliveries.some(
+        (delivery) => delivery.draftId === draftId && delivery.final,
+      ),
+    );
     const stopAcknowledgement = startHeldLandingSends({
       clientFor: () => null,
       deleteClientFor: () => null,
     });
     try {
-      await waitFor(() => {
-        expect(
-          main
-            .view()
-            .deliveries.find((delivery) => delivery.draftId === draftId),
-        ).toMatchObject({
-          final: true,
-          deleteTarget: {
-            hostId: "offline-owner-a",
-            accountId: "user-a",
-          },
-        });
+      await untilAborted(acknowledged, testSignal);
+      expect(
+        main.view().deliveries.find((delivery) => delivery.draftId === draftId),
+      ).toMatchObject({
+        final: true,
+        deleteTarget: {
+          hostId: "offline-owner-a",
+          accountId: "user-a",
+        },
       });
     } finally {
       stopAcknowledgement();
@@ -1350,7 +1374,8 @@ describe("home Send across an account change", () => {
         hostId === host.hostId ? host.client : null,
     });
     try {
-      await waitFor(() => expect(retractCalls).toBe(1));
+      await untilAborted(retractStarted[0].promise, testSignal);
+      expect(retractCalls).toBe(1);
       expect(
         main.view().deliveries.find((delivery) => delivery.draftId === draftId),
       ).toMatchObject({
@@ -1369,8 +1394,10 @@ describe("home Send across an account change", () => {
         hostId === host.hostId ? host.client : null,
     });
     try {
+      await untilAborted(retractStarted[1].promise, testSignal);
+      expect(retractCalls).toBe(2);
+      // Main announces no notice when the retracted delivery leaves its view.
       await waitFor(() => {
-        expect(retractCalls).toBe(2);
         expect(
           main
             .view()
