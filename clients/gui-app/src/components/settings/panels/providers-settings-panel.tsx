@@ -59,7 +59,15 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { HarnessIcon } from "@/components/home/pickers/harness-icon";
-import { useProvidersList } from "@/hooks/providers/use-providers-list-query";
+import {
+  useProvidersList,
+  useProvidersListForClient,
+} from "@/hooks/providers/use-providers-list-query";
+import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import {
+  readHostReadiness,
+  useReactiveHostReadiness,
+} from "@/hooks/host/use-reactive-host-readiness";
 import { useProvidersSetEnabled } from "@/hooks/providers/use-providers-set-enabled-mutation";
 import { useProvidersSettingsFileStatus } from "@/hooks/providers/use-providers-settings-file-status-query";
 import {
@@ -78,7 +86,14 @@ import {
   HostScopeConnecting,
   HostScopeGate,
 } from "@/components/settings/host-scope/host-scope-gate";
-import { isHostScopeUsable } from "@/components/settings/host-scope/host-scope-status";
+import {
+  hostScopeNeedsUpdate,
+  isHostScopeUsable,
+} from "@/components/settings/host-scope/host-scope-status";
+import {
+  PortalConcealmentProvider,
+  usePortalConcealed,
+} from "@/components/ui/portal-concealment-context";
 import {
   usePersonalComputerScope,
   type HostScope,
@@ -306,22 +321,20 @@ export function SkillsSettingsPanel(): ReactNode {
 // the target supports it, else the first supported tab in
 // {@link PROVIDER_TAB_ORDER} (account → usage → general → …).
 function initialActiveTab(
-  providers: readonly ProviderCliState[],
-  providerId: ProviderId,
+  state: ProviderCliState,
   permissionsTab: boolean,
   view: ProvidersPanelView,
+  resumedTab: ProviderTabKey | undefined,
 ): ProviderTabKey {
-  const state =
-    providers.find((p) => p.providerId === providerId) ?? providers[0];
   const tabs = viewTabs(state, permissionsTab, view);
   // `focusTab` is a plain `string` in the store, so a deep link CAN name the
   // client-only `account` tab even though it is absent from the wire enum.
   // The match is against `viewTabs`, which drops `account` when `usage` is
   // also present — the key then lives at the top of Profiles & Limits, and
   // a preferred `account` resolves to that tab. Amp keeps `account`. When no
-  // focusTab is set, `tabs[0]` is that first displayed tab.
-  const focusTab = useProvidersFocusStore.getState().focusTab;
-  if (focusTab !== null) {
+  // focusTab is set, restore the sign-in's tab or show the first tab.
+  const focusTab = useProvidersFocusStore.getState().focusTab ?? resumedTab;
+  if (focusTab !== undefined) {
     const match = tabs.find((tab) => tab === focusTab);
     if (match !== undefined) return match;
   }
@@ -541,15 +554,17 @@ function HostProvidersSettingsPanel() {
     />
   );
   return (
-    <ProvidersDeepLink shownHostId={scope.hostId}>
-      {scopedBinding === null ? (
-        inner
-      ) : (
-        <HostRuntimeContext.Provider value={scopedBinding}>
-          {inner}
-        </HostRuntimeContext.Provider>
-      )}
-    </ProvidersDeepLink>
+    <ScopedLocalSignInOwner scope={scope}>
+      <ProvidersDeepLink shownHostId={scope.hostId}>
+        {scopedBinding === null ? (
+          inner
+        ) : (
+          <HostRuntimeContext.Provider value={scopedBinding}>
+            {inner}
+          </HostRuntimeContext.Provider>
+        )}
+      </ProvidersDeepLink>
+    </ScopedLocalSignInOwner>
   );
 }
 
@@ -766,6 +781,7 @@ function ProvidersPanelBody({
     useAntigravityAccountTabsAllowed(hostId);
   const signInWaiting = useSignInWaitingOnHost(hostId);
   const signInHolds = useProvidersPageSignInHolds();
+  const localSignIn = useContext(ScopedLocalSignInContext);
   if (query.isPending) {
     return (
       <div className="flex items-center gap-2 px-6 py-8 text-ui-sm text-muted-foreground">
@@ -775,7 +791,12 @@ function ProvidersPanelBody({
   }
   let list: ProvidersListResponse;
   if (query.isError) {
-    const kept = listKeptForSignIn(query, signInWaiting, signInHolds.held);
+    const kept = listKeptForSignIn(
+      query,
+      signInWaiting,
+      signInHolds.held,
+      localSignIn,
+    );
     if (kept === undefined) {
       // A PRE-SEND transport failure says nothing about the RPC or the host's
       // version - the request was never put on the wire. On a remote host this
@@ -998,9 +1019,10 @@ function listKeptForSignIn(
   query: ProvidersListQuery,
   signInWaiting: boolean,
   signInHeld: boolean,
+  localSignIn: Pick<ScopedLocalSignInContextValue, "attempt"> | null,
 ): ProvidersListResponse | undefined {
   if (!query.isError) return undefined;
-  if (signInHeld) return query.data;
+  if (signInHeld || Boolean(localSignIn?.attempt)) return query.data;
   return signInWaiting && lostWithHost(query.error) ? query.data : undefined;
 }
 
@@ -1139,6 +1161,7 @@ function ProvidersRailLayout({
   readonly isSelectedHostLocal: boolean;
 }) {
   const view = useContext(ProvidersPanelViewContext);
+  const localSignIn = useContext(ScopedLocalSignInContext);
   const orderedProviders = useMemo(
     () => sortProviderStatesByProviderOrder(providers),
     [providers],
@@ -1172,9 +1195,17 @@ function ProvidersRailLayout({
   // the panel to open on a specific provider (and optional tab) via the focus
   // store. Read both once for the initial selection, then clear so a later
   // manual open starts on the first provider / first tab again.
+  const resumedAttempt =
+    initialFocus.harnessId === null ? localSignIn?.attempt : null;
+  const initialHarnessId = resumedAttempt
+    ? providerIdToGuiHarnessId(resumedAttempt.state.providerId)
+    : initialFocus.harnessId;
   const [activeId, setActiveId] = useState<ProviderId>(() =>
-    initialActiveProviderId(orderedProviders, initialFocus.harnessId),
+    initialActiveProviderId(orderedProviders, initialHarnessId),
   );
+  const active =
+    orderedProviders.find((p) => p.providerId === activeId) ??
+    orderedProviders[0];
   // Same provider id as `activeId` above, deliberately: the default tab is now
   // provider-dependent (account → usage → …), so deriving it from the rail's
   // first provider lands the deep link on the wrong tab. The "Add API key" CTA
@@ -1225,21 +1256,13 @@ function ProvidersRailLayout({
   );
   const permissionsTab = catalogLineKnowsAutoMode(listHarnessesLine);
   const [activeTab, setActiveTab] = useState<ProviderTabKey>(() =>
-    initialActiveTab(
-      orderedProviders,
-      initialActiveProviderId(orderedProviders, initialFocus.harnessId),
-      permissionsTab,
-      view,
-    ),
+    initialActiveTab(active, permissionsTab, view, resumedAttempt?.tab),
   );
   useEffect(() => {
     const store = useProvidersFocusStore.getState();
     store.clearFocusHarnessId();
     store.clearFocusTab();
   }, []);
-  const active =
-    orderedProviders.find((p) => p.providerId === activeId) ??
-    orderedProviders[0];
   const resolvedTab = resolveTabForProvider(
     active,
     activeTab,
@@ -1261,6 +1284,7 @@ function ProvidersRailLayout({
     [orderedProviders, railView],
   );
   const onSelectProvider = (providerId: ProviderId): void => {
+    if (providerId !== active.providerId) localSignIn?.close();
     setInitialFocus({ harnessId: null, profileId: null, startSignIn: false });
     setActiveId(providerId);
     const next =
@@ -1543,13 +1567,170 @@ interface ScopedLocalSignInInput {
   readonly state: ProviderListState;
   readonly hostId: string | null;
   readonly isSelectedHostLocal: boolean;
+  readonly activeTab: ProviderTabKey;
   readonly initialProfileId: string | null;
   readonly initialSignIn: boolean;
   readonly onInitialSignInOpened: () => void;
 }
 
 interface ScopedLocalSignInAttempt {
+  readonly hostId: string;
+  readonly hostName: string;
+  readonly state: ProviderListState;
+  readonly isSelectedHostLocal: boolean;
   readonly mode: LocalProviderSignInMode;
+  readonly tab: ProviderTabKey;
+}
+
+interface ScopedLocalSignInContextValue {
+  readonly attempt: ScopedLocalSignInAttempt | null;
+  readonly open: (attempt: ScopedLocalSignInAttempt) => void;
+  readonly close: () => void;
+}
+
+const ScopedLocalSignInContext =
+  createContext<ScopedLocalSignInContextValue | null>(null);
+
+function ScopedLocalSignInOwner(props: {
+  readonly scope: HostScope;
+  readonly children: ReactNode;
+}): ReactNode {
+  const { scope, children } = props;
+  const pick = useEnvironmentPick();
+  const selectedHostId = pick.kind === "local" ? pick.hostId : scope.hostId;
+  const scopeUsable =
+    isHostScopeUsable(scope.status) && !hostScopeNeedsUpdate(scope.host);
+  const focusHostId = useProvidersFocusStore(
+    (state) => state.focusTargetHostId,
+  );
+  const focusHarnessId = useProvidersFocusStore(
+    (state) => state.focusHarnessId,
+  );
+  const [attempt, setAttempt] = useState<ScopedLocalSignInAttempt | null>(null);
+  const active =
+    attempt !== null &&
+    scope.status !== "vanished" &&
+    attempt.hostId === selectedHostId &&
+    (focusHostId === null || focusHostId === attempt.hostId) &&
+    (focusHarnessId === null ||
+      focusHarnessId === providerIdToGuiHarnessId(attempt.state.providerId))
+      ? attempt
+      : null;
+  if (active !== attempt) setAttempt(null);
+  const open = useCallback(
+    (next: ScopedLocalSignInAttempt) => {
+      if (
+        scopeUsable &&
+        scope.hostId === next.hostId &&
+        selectedHostId === next.hostId
+      )
+        setAttempt((current) => current ?? next);
+    },
+    [scopeUsable, scope.hostId, selectedHostId],
+  );
+  const close = useCallback(() => setAttempt(null), []);
+  const context = useMemo(
+    () => ({ attempt: active, open, close }),
+    [active, open, close],
+  );
+  return (
+    <ScopedLocalSignInContext.Provider value={context}>
+      {children}
+      {/* The scoped page can detach its runtime and effects while this host is away. */}
+      {active === null ? null : (
+        <ScopedLocalSignInDialog
+          key={`${active.hostId}:${active.state.providerId}`}
+          attempt={active}
+          scopeUsable={scopeUsable ? scope.hostId === active.hostId : null}
+          onClose={() =>
+            setAttempt((current) => (current === active ? null : current))
+          }
+        />
+      )}
+    </ScopedLocalSignInContext.Provider>
+  );
+}
+
+function ScopedLocalSignInDialog(props: {
+  readonly attempt: ScopedLocalSignInAttempt;
+  readonly scopeUsable: boolean;
+  readonly onClose: () => void;
+}): ReactNode {
+  const { attempt, scopeUsable, onClose } = props;
+  const { hostId, hostName, mode, isSelectedHostLocal } = attempt;
+  const client = useHostClientForHostId(hostId);
+  const readiness = useReactiveHostReadiness(client);
+  const ready =
+    scopeUsable && readiness.hostId === hostId && readiness.canExecute;
+  const concealed = usePortalConcealed();
+  const readyRef = useRef(false);
+  useLayoutEffect(() => {
+    readyRef.current = ready;
+    return () => {
+      readyRef.current = false;
+    };
+  }, [ready]);
+  const queryClient = useQueryClient();
+  const { data } = useProvidersListForClient(client, {
+    enabled: false,
+    subscribed: true,
+  });
+  const state = data?.providers.find(
+    (provider) => provider.providerId === attempt.state.providerId,
+  );
+  const availableMode = useLocalProviderSignInMode(
+    state,
+    hostId,
+    isSelectedHostLocal,
+  );
+  return (
+    <PortalConcealmentProvider value={concealed || !ready}>
+      <LocalProviderSignInDialog
+        state={state ?? attempt.state}
+        hostId={hostId}
+        hostName={hostName}
+        mode={mode}
+        canRetry={
+          ready &&
+          availableMode === mode &&
+          state !== undefined ? scopedLocalSignInNeeded(state) : null
+        }
+        admitScopedStart={() =>
+          Promise.resolve({
+            signal: guardHostDispatch(AbortSignal.any([]), () => {
+              // A list can settle while this start is still in the host FIFO,
+              // before React renders the updated eligibility.
+              const report = queryClient.getQueryData<ProvidersListResponse>(
+                providersListQueryKey(hostId),
+              );
+              const current = report?.providers.find(
+                (provider) => provider.providerId === attempt.state.providerId,
+              );
+              const currentReadiness = readHostReadiness(client);
+              return (
+                readyRef.current &&
+                currentReadiness.hostId === hostId &&
+                currentReadiness.canExecute &&
+                current !== undefined &&
+                scopedLocalSignInNeeded(current) &&
+                readLocalProviderSignInMode(
+                  current,
+                  hostId,
+                  isSelectedHostLocal,
+                ) === mode
+              );
+            }),
+            release: () => {},
+          })
+        }
+        beforeWrite={null}
+        onClose={() => {
+          readyRef.current = false;
+          onClose();
+        }}
+      />
+    </PortalConcealmentProvider>
+  );
 }
 
 function scopedLocalSignInFocusMode(
@@ -1584,9 +1765,16 @@ function useScopedLocalSignIn(input: ScopedLocalSignInInput): {
   readonly profile: ProviderProfile | undefined;
   readonly disabledProfile: ProviderProfile | undefined;
   readonly rows: ReactNode;
-  readonly dialog: ReactNode;
 } {
-  const { state, hostId, isSelectedHostLocal, onInitialSignInOpened } = input;
+  const {
+    state,
+    hostId,
+    isSelectedHostLocal,
+    activeTab,
+    onInitialSignInOpened,
+  } = input;
+  const open = useContext(ScopedLocalSignInContext)?.open;
+  const hostName = computerNameFromLabel(usePersonalHostName(), hostId ?? "");
   const needsSignIn = state.localSignIn?.needsSignIn === true;
   const disabledProfile = state.localSignIn?.disabledProfile;
   const availableMode = useLocalProviderSignInMode(
@@ -1595,20 +1783,26 @@ function useScopedLocalSignIn(input: ScopedLocalSignInInput): {
     isSelectedHostLocal,
   );
   const focusMode = scopedLocalSignInFocusMode(input, availableMode);
-  const [open, setOpen] = useState<ScopedLocalSignInAttempt | null>(null);
-  if (open === null && focusMode !== null) setOpen({ mode: focusMode });
-  const openRef = useRef<ScopedLocalSignInAttempt | null>(null);
-  useLayoutEffect(() => {
-    openRef.current = open;
-    return () => {
-      openRef.current = null;
-    };
-  }, [open]);
-  const queryClient = useQueryClient();
+  const request = useCallback(
+    (mode: LocalProviderSignInMode): void => {
+      if (hostId !== null)
+        open?.({
+          hostId,
+          hostName,
+          state,
+          mode,
+          isSelectedHostLocal,
+          tab: activeTab,
+        });
+    },
+    [hostId, hostName, open, state, isSelectedHostLocal, activeTab],
+  );
   useEffect(() => {
-    if (focusMode !== null) onInitialSignInOpened();
-  }, [focusMode, onInitialSignInOpened]);
-  const hostName = computerNameFromLabel(usePersonalHostName(), hostId ?? "");
+    if (focusMode !== null) {
+      request(focusMode);
+      onInitialSignInOpened();
+    }
+  }, [focusMode, onInitialSignInOpened, request]);
   const profile =
     disabledProfile ??
     (state.localSignIn?.status === "signed-in"
@@ -1632,50 +1826,11 @@ function useScopedLocalSignIn(input: ScopedLocalSignInInput): {
           },
         ]}
         onSignIn={() => {
-          if (open === null && availableMode !== null)
-            setOpen({ mode: availableMode });
+          if (availableMode !== null) request(availableMode);
         }}
       />
     ) : null;
-  const dialog =
-    open !== null && hostId !== null ? (
-      <LocalProviderSignInDialog
-        key={`${hostId}:${state.providerId}`}
-        state={state}
-        hostId={hostId}
-        hostName={hostName}
-        mode={open.mode}
-        canRetry={availableMode === open.mode && scopedLocalSignInNeeded(state)}
-        admitScopedStart={() =>
-          Promise.resolve({
-            signal: guardHostDispatch(AbortSignal.any([]), () => {
-              // A list can settle while this start is still in the host FIFO,
-              // before React renders the updated eligibility.
-              const report = queryClient.getQueryData<ProvidersListResponse>(
-                providersListQueryKey(hostId),
-              );
-              const current = report?.providers.find(
-                (provider) => provider.providerId === state.providerId,
-              );
-              return (
-                openRef.current === open &&
-                current !== undefined &&
-                scopedLocalSignInNeeded(current) &&
-                readLocalProviderSignInMode(
-                  current,
-                  hostId,
-                  isSelectedHostLocal,
-                ) === open.mode
-              );
-            }),
-            release: () => {},
-          })
-        }
-        beforeWrite={null}
-        onClose={() => setOpen(null)}
-      />
-    ) : null;
-  return { profile, disabledProfile, rows, dialog };
+  return { profile, disabledProfile, rows };
 }
 
 function startsFocusedProfileReauth(input: {
@@ -1762,6 +1917,7 @@ function ProviderDetail({
     state,
     hostId,
     isSelectedHostLocal,
+    activeTab,
     initialProfileId,
     initialSignIn,
     onInitialSignInOpened,
@@ -2107,7 +2263,6 @@ function ProviderDetail({
           onProfileCreated={setSelectedProfileId}
         />
       ) : null}
-      {localSignIn.dialog}
     </div>
   );
 }
