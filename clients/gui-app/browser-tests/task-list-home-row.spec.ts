@@ -280,8 +280,24 @@ test.describe("phone drawer 390", () => {
         page,
       }) => {
         await openDrawer(page, mode, "home=1&tasks=3&listing=1&ticked=pair");
+        // Putting Home in front changes the surface, which closes the drawer
+        // by itself: reopen it, as the fixture does at load.
         await putNoTaskInFront(page);
+        await page.evaluate(
+          'import("/src/stores/layout/mobile-nav-store.ts").then((m) => { m.useMobileNavStore.getState().setOpen(true); })',
+        );
+        await expect(page.getByTestId("mobile-task-list")).toBeVisible();
+        await expect
+          .poll(async () => {
+            const box = await page
+              .getByTestId("mobile-task-list")
+              .boundingBox();
+            return box !== null && Math.abs(box.x) < 1;
+          })
+          .toBe(true);
+        await nextFrames(page, 4);
         await expect(homeRow(page)).toHaveAttribute("aria-selected", "true");
+        await expectDrawerOpen(page, mode);
 
         await homeRow(page).focus();
         await page.keyboard.press(key);
