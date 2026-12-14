@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type CSSProperties,
   type ReactNode,
 } from "react";
 import { createPortal, flushSync } from "react-dom";
@@ -437,6 +438,14 @@ interface DockPlace {
   readonly offset: number;
 }
 
+/** Where the strip stands, as its style: none until it is measured. */
+function stripStyle(place: DockPlace | null): CSSProperties | undefined {
+  if (place === null) return undefined;
+  return place.edge === "bottom"
+    ? { bottom: place.offset }
+    : { top: place.offset };
+}
+
 function TouchLine(props: {
   readonly align: "start" | "end";
   readonly actions: ReactNode;
@@ -597,7 +606,7 @@ function TouchLine(props: {
         const buttons = [...strip.querySelectorAll("button")];
         const same =
           buttons.find((b) => b.getAttribute("aria-label") === lost.label) ??
-          buttons[Math.min(lost.at, buttons.length - 1)];
+          buttons.at(Math.min(lost.at, buttons.length - 1));
         (same ?? bubble).focus({ preventScroll: true });
       }
       measure(false);
@@ -653,13 +662,7 @@ function TouchLine(props: {
               onAnimationEnd={() => {
                 if (!selected) setFading(false);
               }}
-              style={
-                place === null
-                  ? undefined
-                  : place.edge === "bottom"
-                    ? { bottom: place.offset }
-                    : { top: place.offset }
-              }
+              style={stripStyle(place)}
               className={cn(
                 // Only its opacity moves: the duration below times the fade, and
                 // with no transition of its own the strip would also glide from

@@ -7,6 +7,10 @@ import type {
 import { Button } from "@/components/ui/button";
 import { useCourierTouchLine } from "@/components/courier/use-courier-touch-line";
 import { cn } from "@/lib/utils";
+import {
+  COURIER_TAP_RING,
+  courierBubbleTabIndex,
+} from "@/components/courier/use-courier-touch-line";
 
 /** The frame a card under a bot bubble is drawn in, on the bot's hairline. */
 function CourierCard(props: {
@@ -66,29 +70,6 @@ export const COURIER_BOT_OUTLINE = "border border-input";
  */
 export const COURIER_BOT_BUBBLE = "rounded-4xl border border-input px-4 py-3";
 export const COURIER_PERSON_FILL = "bg-foreground/6 dark:bg-foreground/12";
-
-/**
- * A bubble with actions takes focus from a click or tap. With a mouse a key
- * reaches its actions themselves, so it is no tab stop; on a touch screen its
- * actions are drawn only for the message selected, so the bubble is the tab
- * stop a key or a switch selects it from.
- */
-export function courierBubbleTabIndex(touch: boolean): 0 | -1 {
-  return touch ? 0 : -1;
-}
-
-/**
- * On a touch screen: the selected message's ring, and a focus ring on a
- * bubble a key focused (a touch bubble is marked `data-space-activates`; the
- * person's is focused on its frame, around the bubble). Drawn inside the
- * edge, because a list row paints only inside its own box and a bubble can
- * start at its row's top.
- */
-export const COURIER_TAP_RING = cn(
-  "group-data-[courier-selected]/courier-bubble:ring-2 group-data-[courier-selected]/courier-bubble:ring-inset group-data-[courier-selected]/courier-bubble:ring-info-foreground/80",
-  "data-[space-activates]:focus-visible:ring-2 data-[space-activates]:focus-visible:ring-inset data-[space-activates]:focus-visible:ring-ring",
-  "in-[[data-space-activates]:focus-visible]:ring-2 in-[[data-space-activates]:focus-visible]:ring-inset in-[[data-space-activates]:focus-visible]:ring-ring",
-);
 
 /**
  * A bubble's widest, off a touch screen, where its actions stand beside it:

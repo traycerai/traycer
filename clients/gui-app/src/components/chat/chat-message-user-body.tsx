@@ -92,13 +92,11 @@ import {
   type CourierBubbleMoreEntry,
 } from "@/components/courier/courier-bubble-actions";
 import {
+  courierBubbleTabIndex,
   useCourierBesideActions,
   useCourierTouchLine,
 } from "@/components/courier/use-courier-touch-line";
-import {
-  COURIER_PERSON_BUBBLE_WIDTH,
-  courierBubbleTabIndex,
-} from "@/components/courier/courier-cards";
+import { COURIER_PERSON_BUBBLE_WIDTH } from "@/components/courier/courier-cards";
 import { CourierStampedBubble } from "@/components/courier/courier-bubble-stamp";
 import { CourierMessageDetailsButton } from "@/components/courier/courier-message-details";
 import { useCourierThreadMarks } from "@/components/courier/courier-thread-context";
@@ -813,6 +811,23 @@ function userMessageReplyAuthor(message: ChatMessageModel): string {
     : externalSenderName(message.externalMessage.sender);
 }
 
+/**
+ * A person's bubble frame is focusable only in a bot's conversation where it
+ * draws actions, as `userMessageCourierLineActions` decides: in a chat scope,
+ * and for a message the host has not stored yet only with text to copy.
+ */
+function userBubbleTabIndex(input: {
+  readonly courierSkin: boolean;
+  readonly scoped: boolean;
+  readonly unstored: boolean;
+  readonly copyText: string;
+  readonly touch: boolean;
+}): 0 | -1 | undefined {
+  if (!input.courierSkin || !input.scoped) return undefined;
+  if (input.unstored && input.copyText.trim().length === 0) return undefined;
+  return courierBubbleTabIndex(input.touch);
+}
+
 function UserMessageDisplayView({
   message,
   actions,
@@ -889,10 +904,6 @@ function UserMessageDisplayView({
   // The host has stored no message for it yet: in a bot's conversation it
   // offers only to copy its text.
   const unstored = isUnstoredLocalSend(message);
-  // Whether its bubble draws actions in a bot's conversation, as
-  // `userMessageCourierLineActions` decides: only then is it focusable.
-  const courierActions =
-    courierScope !== null && (!unstored || copyText.trim().length > 0);
   // The line under the bubble in a bot's conversation, which draws on the
   // bubble's edge or below it.
   const courierLine: Omit<UserMessageCourierInput, "place"> = {
@@ -925,11 +936,13 @@ function UserMessageDisplayView({
         // a tint over the fill, keeps its text 4.5:1 in every preset.
         ref={setBubble}
         data-courier-bubble-box=""
-        tabIndex={
-          courierSkin && courierActions
-            ? courierBubbleTabIndex(touch)
-            : undefined
-        }
+        tabIndex={userBubbleTabIndex({
+          courierSkin,
+          scoped: courierScope !== null,
+          unstored,
+          copyText,
+          touch,
+        })}
         className={userBubbleFrameClass(courierSkin, besideActions)}
       >
         <UserMessageBubble onItsWay={status !== null}>

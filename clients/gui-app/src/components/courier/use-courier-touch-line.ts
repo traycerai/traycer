@@ -2,6 +2,7 @@ import { createContext, use } from "react";
 import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { cn } from "@/lib/utils";
 
 /**
  * Whether a bubble's actions show on a tap rather than on a hover: on a
@@ -64,3 +65,26 @@ export const CourierActionLineContext = createContext<CourierActionLine>({
 export function useCourierActionLine(): CourierActionLine {
   return use(CourierActionLineContext);
 }
+
+/**
+ * A bubble with actions takes focus from a click or tap. With a mouse a key
+ * reaches its actions themselves, so it is no tab stop; on a touch screen its
+ * actions are drawn only for the message selected, so the bubble is the tab
+ * stop a key or a switch selects it from.
+ */
+export function courierBubbleTabIndex(touch: boolean): 0 | -1 {
+  return touch ? 0 : -1;
+}
+
+/**
+ * On a touch screen: the selected message's ring, and a focus ring on a
+ * bubble a key focused (a touch bubble is marked `data-space-activates`; the
+ * person's is focused on its frame, around the bubble). Drawn inside the
+ * edge, because a list row paints only inside its own box and a bubble can
+ * start at its row's top.
+ */
+export const COURIER_TAP_RING = cn(
+  "group-data-[courier-selected]/courier-bubble:ring-2 group-data-[courier-selected]/courier-bubble:ring-inset group-data-[courier-selected]/courier-bubble:ring-info-foreground/80",
+  "data-[space-activates]:focus-visible:ring-2 data-[space-activates]:focus-visible:ring-inset data-[space-activates]:focus-visible:ring-ring",
+  "in-[[data-space-activates]:focus-visible]:ring-2 in-[[data-space-activates]:focus-visible]:ring-inset in-[[data-space-activates]:focus-visible]:ring-ring",
+);
