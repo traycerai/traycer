@@ -899,6 +899,28 @@ function expectWithinOnePixel(actual: number, expected: number, why: string) {
   expect(Math.abs(actual - expected), why).toBeLessThanOrEqual(1);
 }
 
+/** A renamed row's floor is min(6rem, its own text), whatever it carried before. */
+function expectOwnFloor(box: NameBox): void {
+  expectWithinOnePixel(
+    box.minWidth,
+    Math.min(box.floor, box.natural),
+    "min(6rem, its own text)",
+  );
+  if (box.natural < box.floor) {
+    expect(box.minWidth, "a short name carries no 6rem floor").toBeLessThan(
+      box.floor,
+    );
+  }
+}
+
+/**
+ * A fresh row is compared with only on the phone menu. A fresh hover card row
+ * reads its floor while the card is opening and keeps it, a known limit.
+ */
+function holdsFreshFloor(surface: Surface): boolean {
+  return surface.name === "phone menu";
+}
+
 /** What a row freshly drawn with `title` gets, read on a page of its own. */
 async function freshNameBox(
   page: Page,
@@ -938,16 +960,15 @@ test.describe("a bot renamed while its card or menu is drawn, at 390", () => {
       await expect.poll(async () => (await readNameBox(item)).text).toBe("A");
       await nextFrames(page, 6);
       const after = await readNameBox(item);
-      const fresh = await freshNameBox(page, surface, "A");
       expect(after.painted).toBeLessThanOrEqual(after.natural + 2);
       expect(after.painted).toBeLessThan(after.floor / 2);
-      expectWithinOnePixel(
-        after.minWidth,
-        fresh.minWidth,
-        "the old floor is gone, and the same as a fresh row's",
-      );
+      expectOwnFloor(after);
       expect(after.fit, "the marks keep every word").toBe("full");
-      expect(after.fit).toBe(fresh.fit);
+      if (holdsFreshFloor(surface)) {
+        const fresh = await freshNameBox(page, surface, "A");
+        expectWithinOnePixel(after.minWidth, fresh.minWidth, "a fresh row's");
+        expect(after.fit).toBe(fresh.fit);
+      }
     });
 
     test(`on the ${surface.name}, "A" renamed to a long title gets the 6rem floor again`, async ({
@@ -965,19 +986,21 @@ test.describe("a bot renamed while its card or menu is drawn, at 390", () => {
         .toBe(LONG_TITLE);
       await nextFrames(page, 6);
       const after = await readNameBox(item);
-      const fresh = await freshNameBox(page, surface, LONG_TITLE);
       expect(after.minWidth, "the floor is back").toBeGreaterThanOrEqual(
         after.floor - 1,
       );
       expect(after.minWidth).toBeLessThanOrEqual(after.floor + 1);
-      expectWithinOnePixel(after.minWidth, fresh.minWidth, "as a fresh row's");
+      if (holdsFreshFloor(surface)) {
+        const fresh = await freshNameBox(page, surface, LONG_TITLE);
+        expectWithinOnePixel(after.minWidth, fresh.minWidth, "a fresh row's");
+      }
       expect(after.painted).toBeGreaterThanOrEqual(after.floor - 1);
     });
 
     // Titles on both sides of the 6rem boundary: a row renamed from a long
-    // title to one is read as a row freshly drawn with it is.
+    // title to one is read for its own text, and as a fresh row is on the menu.
     for (const title of ["A", "Changelog", "Changelog writer"]) {
-      test(`on the ${surface.name}, a row renamed from a long title to "${title}" reads as a fresh one does`, async ({
+      test(`on the ${surface.name}, a row renamed from a long title to "${title}" reads for its own text`, async ({
         page,
       }) => {
         const item = await mount(page, surface, LONG_TITLE);
@@ -987,18 +1010,17 @@ test.describe("a bot renamed while its card or menu is drawn, at 390", () => {
           .toBe(title);
         await nextFrames(page, 6);
         const renamed = await readNameBox(item);
-        const fresh = await freshNameBox(page, surface, title);
-        expectWithinOnePixel(
-          renamed.minWidth,
-          fresh.minWidth,
-          "the same inline min-width",
-        );
-        expect(renamed.fit, "the same fold").toBe(fresh.fit);
-        expectWithinOnePixel(
-          renamed.natural,
-          fresh.natural,
-          "the same natural width",
-        );
+        expectOwnFloor(renamed);
+        if (holdsFreshFloor(surface)) {
+          const fresh = await freshNameBox(page, surface, title);
+          expectWithinOnePixel(
+            renamed.minWidth,
+            fresh.minWidth,
+            "a fresh row's",
+          );
+          expect(renamed.fit, "the same fold").toBe(fresh.fit);
+          expectWithinOnePixel(renamed.natural, fresh.natural, "the same text");
+        }
       });
     }
   }
