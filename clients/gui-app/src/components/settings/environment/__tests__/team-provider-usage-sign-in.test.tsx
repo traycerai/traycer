@@ -322,9 +322,13 @@ describe("team Providers usage sign-in", () => {
     expect(hostPicker).toBeTruthy();
     if (hostPicker === undefined) throw new Error("host picker is missing");
     await userEvent.click(hostPicker);
-    await userEvent.click(
-      await screen.findByRole("option", { name: "Studio" }),
+    const studioChoice = await screen.findByRole("option", {
+      name: /^Studio\b/,
+    });
+    expect(studioChoice.getAttribute("data-testid")).toBe(
+      "settings-host-switcher-option-host-b",
     );
+    await userEvent.click(studioChoice);
     expect(await screen.findByText("as reported by Studio")).toBeTruthy();
     expect(harness.paramsOf("providers.list")).toHaveLength(listReadCount);
     await userEvent.click(profileTrigger);

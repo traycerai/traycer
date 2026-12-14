@@ -131,9 +131,10 @@ export function MessageBotButton(props: {
   }, [message]);
   if (targets === null) return null;
   return (
-    // On a phone the sentence keeps the bar's width and the button takes a
-    // line of its own under it, at the right.
-    <div className="flex shrink-0 justify-end max-md:basis-full">
+    // On a phone, or in a bar narrower than 36rem (a split pane), the
+    // sentence keeps the bar's width and the button takes a line of its own
+    // under it, at the right.
+    <div className="flex shrink-0 justify-end max-md:basis-full @max-[36rem]/read-only-notice:basis-full">
       <ButtonGroup data-testid="message-bot-button">
         <Button
           type="button"
