@@ -31,6 +31,7 @@ import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import type {
   ProviderCliState,
   ProviderProfile,
+  ProvidersListResponse,
 } from "@traycer/protocol/host/provider-schemas";
 
 import type { ComposerBodyProps } from "@/components/home/composer/composer-body";
@@ -1473,7 +1474,7 @@ function accountProfile(input: {
 function claudeListing(input: {
   readonly terminalSignedIn: boolean;
   readonly signedInProfileIds: readonly string[];
-}): ProviderCliState {
+}): ProvidersListResponse["providers"][number] {
   return {
     ...providerRow("claude-code", null),
     localSignIn: {
