@@ -900,6 +900,18 @@ function parkedRestoreHasCurrentAbsence(
   );
 }
 
+function parkedRestoreWaitsForAuthority(
+  window: TranscriptWindow,
+  row: { readonly key: string; readonly ordinal: number },
+  parked: { readonly key: string; readonly ordinal: number } | null,
+): boolean {
+  return (
+    parked?.key === row.key &&
+    parked.ordinal === row.ordinal &&
+    !parkedRestoreHasCurrentAbsence(window, row, parked)
+  );
+}
+
 function isTranscriptWindowRecovering(
   window: TranscriptWindow | null,
 ): boolean {
@@ -7110,10 +7122,16 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         window?.unavailableRowIds.includes(row.key) ||
         window?.unavailableRowOrdinals.includes(row.ordinal)
       ) {
+        const parked = parkedRowRef.current;
+        if (parkedRestoreWaitsForAuthority(window, row, parked)) {
+          // The declaration is not yet authoritative. Keep the restore and
+          // its reader ownership until the index can establish the outcome.
+          return true;
+        }
         const parkedRestoreOwnsEnd = parkedRestoreHasCurrentAbsence(
           window,
           row,
-          parkedRowRef.current,
+          parked,
         );
         releaseParkedRow();
         retireGoneAnchor(parkedRestoreOwnsEnd);

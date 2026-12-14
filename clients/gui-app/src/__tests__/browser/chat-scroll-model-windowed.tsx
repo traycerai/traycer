@@ -686,7 +686,7 @@ class WindowedHostDouble {
     this.restream();
   }
 
-  private pauseFinalChunk = false;
+  private pauseFinalChunk = params.has("parkedBeforeIndex");
   private pendingFinalChunk: (() => void) | null = null;
 
   startPassiveFollowRestream(): void {
@@ -820,7 +820,12 @@ class WindowedHostDouble {
     this.siblingFirst = null;
     const slice = sliceTranscriptRange(
       rows,
-      buildTranscriptRecordLookup(this.records, []),
+      buildTranscriptRecordLookup(
+        this.records.filter(
+          (record) => record.messageId !== params.get("missingRecordId"),
+        ),
+        [],
+      ),
       {
         fromOrdinal: request.fromOrdinal,
         toOrdinal: request.toOrdinal,
@@ -1510,6 +1515,24 @@ const handle: ChatSessionStoreHandle = createChatSessionStore({
   },
 });
 host.bootstrap();
+if (params.has("parkedBeforeIndex")) {
+  Reflect.set(window, "__parkedBeforeIndex", {
+    finish: () => host.finishPassiveFollowRestream(),
+    absence: (rowId: string, ordinal: number) => {
+      const current = handle.store.getState().transcriptWindow;
+      return {
+        complete: current.skeletonComplete,
+        invalidated: current.invalidated,
+        indexed: current.skeleton[ordinal]?.rowId === rowId,
+        declared: current.unavailableRowOrdinals.some(
+          (value, index) =>
+            value === ordinal && current.unavailableRowIds[index] === rowId,
+        ),
+        withheld: current.unavailableRowProofWithheld.get(ordinal) === rowId,
+      };
+    },
+  });
+}
 if (params.has("passiveFollow")) {
   Reflect.set(window, "__digestReview", {
     change: () => host.stageDigestReviewChange(),
