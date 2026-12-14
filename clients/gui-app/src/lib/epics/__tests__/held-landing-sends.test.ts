@@ -2512,8 +2512,6 @@ describe("desktop landing receipts and imported handoffs", () => {
     const main = await startMain(null);
     const window = await openWindow(main, { id: "w1", userId: ALICE, host });
     await writeDraft(window, DRAFT, "ship it");
-    await writeDraft(window, "draft-edited", "and this");
-    await writeDraft(window, "draft-edited", "edited after Send");
     await landed(main.disk.flush());
     // The window file cannot be saved from here on.
     const windowFile = join(main.directory, "desktop-windows.json");
@@ -2521,12 +2519,14 @@ describe("desktop landing receipts and imported handoffs", () => {
     await mkdir(windowFile);
 
     await confirmDelivered(window, DRAFT, ALICE);
-    await confirmDelivered(window, "draft-edited", ALICE);
+    await confirmDelivered(window, "draft-never-shown", ALICE);
     window.drive();
     await elapse(0);
+    // Main has dropped the row, but only in memory: the window file still holds it.
+    expect(main.windows.get("w1").landingDrafts).toEqual([]);
     expect(main.view().deliveries.map(({ draftId }) => draftId)).toEqual([
       DRAFT,
-      "draft-edited",
+      "draft-never-shown",
     ]);
     await rmdir(windowFile);
     await rename(`${windowFile}.saved`, windowFile);
