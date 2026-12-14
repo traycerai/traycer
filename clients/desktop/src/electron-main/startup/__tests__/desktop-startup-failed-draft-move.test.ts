@@ -11,6 +11,7 @@ import {
   useBootHarness,
   writeAdmission,
   writeDraft,
+  UNTIL_SETTLED,
 } from "./boot-harness";
 
 useBootHarness();
@@ -40,9 +41,7 @@ it("keeps the window of a failed draft move open, and usable, when a draft is sa
     await writeAdmission(source.window),
   );
   const destination = await opened.promise;
-  await vi.waitFor(() => expect(shell.profileCaptures).toHaveLength(1), {
-    timeout: 10_000,
-  });
+  await vi.waitFor(() => expect(shell.profileCaptures).toHaveLength(1), UNTIL_SETTLED);
   await writeDraft(destination, "saved-during-the-close");
   capture.resolve();
   expect(await move).toMatchObject({ runnerHostFault: { name: "Error" } });
@@ -56,4 +55,4 @@ it("keeps the window of a failed draft move open, and usable, when a draft is sa
   expect(
     await invoke(RunnerHostInvoke.perWindowStateGet, source.window),
   ).toMatchObject({ landingDrafts: [{ id: "moved" }] });
-}, 30_000);
+});

@@ -10,6 +10,7 @@ import {
   quitOutcome,
   useBootHarness,
   WORDS,
+  UNTIL_SETTLED,
 } from "./boot-harness";
 
 // A refusal at the last check leaves the app as it was.
@@ -44,7 +45,7 @@ function held(renderer: FakeRenderer, count: number): Promise<void> {
     () => {
       expect(renderer.heldCount).toBe(count);
     },
-    { timeout: 3_000 },
+    UNTIL_SETTLED,
   );
 }
 
@@ -54,7 +55,7 @@ async function cancelTheSystemBox(before: number): Promise<void> {
     () => {
       expect(shell.pendingDialogs).toHaveLength(before + 1);
     },
-    { timeout: 3_000 },
+    UNTIL_SETTLED,
   );
   expect(shell.dialogCalls.at(-1)).toMatchObject({
     message: "Traycer could not check for unsaved changes.",
@@ -103,7 +104,7 @@ async function quitRefusedAtTheLastCheck(
     () => {
       expect(shell.pendingDialogs.length + modal.requests.length).toBe(1);
     },
-    { timeout: 3_000 },
+    UNTIL_SETTLED,
   );
   await late.push(
     typist === "the window that agreed" ? [WORDS, OTHER_WORDS] : [OTHER_WORDS],
@@ -323,7 +324,7 @@ async function closeRefusedAtTheLastCheck(
       await ask();
       expect(b.heldCount).toBe(1);
     },
-    { timeout: 3_000 },
+    UNTIL_SETTLED,
   );
   await b.answerHeld("userCancelled");
   return { a, b };
@@ -390,7 +391,7 @@ async function nextQuitAsksAboutAll(b: FakeRenderer): Promise<void> {
     () => {
       expect(shell.quitStayedOpen).toBeGreaterThan(stayedOpen);
     },
-    { timeout: 3_000 },
+    UNTIL_SETTLED,
   );
   expect(await quitOutcome()).toBe("app stayed open");
 }
@@ -453,7 +454,7 @@ describe("typing while the app asks, and after the person keeps it open", () => 
       () => {
         expect(shell.quitStayedOpen).toBeGreaterThan(stayedOpen);
       },
-      { timeout: 3_000 },
+      UNTIL_SETTLED,
     );
   });
 });

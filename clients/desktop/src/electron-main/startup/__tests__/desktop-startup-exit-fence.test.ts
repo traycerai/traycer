@@ -11,6 +11,7 @@ import {
   useBootHarness,
   WORDS,
   type Rig,
+  UNTIL_SETTLED,
 } from "./boot-harness";
 
 // The exit fence: a window that takes part in it seals its work for main, and
@@ -35,7 +36,7 @@ function held(renderer: FakeRenderer, count: number): Promise<void> {
     () => {
       expect(renderer.heldCount).toBe(count);
     },
-    { timeout: 3_000 },
+    UNTIL_SETTLED,
   );
 }
 
@@ -78,7 +79,7 @@ async function askedAgain(exit: Exit, rig: Rig): Promise<void> {
       rig.b.window.close();
       expect(rig.b.heldCount).toBe(1);
     },
-    { timeout: 3_000 },
+    UNTIL_SETTLED,
   );
 }
 
@@ -233,14 +234,14 @@ describe("a window that can no longer answer", () => {
       () => {
         expect(rig.b.window.isDestroyed()).toBe(true);
       },
-      { timeout: 6_000 },
+      UNTIL_SETTLED,
     );
     expect(shell.dialogCalls).toHaveLength(1);
     // The healthy window is no part of it: it is not asked, and keeps its words.
     expect(rig.a.quitQuestions).toHaveLength(0);
     expect(rig.a.window.isDestroyed()).toBe(false);
     expect(rig.a.holdsWords()).toBe(true);
-  }, 15_000);
+  });
 
   // GUARD (passes today): Keep open in the native question keeps the window
   // and its words.
@@ -253,7 +254,7 @@ describe("a window that can no longer answer", () => {
       () => {
         expect(shell.dialogCalls).toHaveLength(1);
       },
-      { timeout: 6_000 },
+      UNTIL_SETTLED,
     );
     // A close made while the refused one is still finishing only joins it, so
     // a second native question is the settle point.
@@ -262,7 +263,7 @@ describe("a window that can no longer answer", () => {
         rig.b.window.close();
         expect(shell.dialogCalls).toHaveLength(2);
       },
-      { timeout: 6_000 },
+      UNTIL_SETTLED,
     );
 
     expect(rig.b.window.isDestroyed()).toBe(false);
@@ -270,7 +271,7 @@ describe("a window that can no longer answer", () => {
     expect(rig.b.answers).toEqual([]);
     expect(rig.a.quitQuestions).toHaveLength(0);
     expect(rig.a.holdsWords()).toBe(true);
-  }, 15_000);
+  });
 
   // GUARD (passes today): a window that cannot answer is never a way past a
   // healthy window's Keep open. Whatever the person is asked about the
