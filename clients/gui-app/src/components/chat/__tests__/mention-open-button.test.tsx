@@ -154,7 +154,12 @@ beforeEach(() => {
   mocks.twoTilesFit = false;
   mocks.request.mockImplementation((method, params) =>
     method === "epic.getTaskContexts"
-      ? Promise.resolve(lookupAnswer({ [OTHER_TASK_ID]: "Real title" }, params))
+      ? Promise.resolve(
+          lookupAnswer(
+            { [OTHER_TASK_ID]: "Real title", [OPEN_TASK]: "Open task" },
+            params,
+          ),
+        )
       : Promise.reject(new Error(`unexpected method: ${method}`)),
   );
   useTaskLossRegister.setState({ byUserId: {} });
@@ -338,11 +343,18 @@ function canvasOf(tabId: string) {
   return canvas;
 }
 
+/** The open task, its chat list not yet answered. */
 function warmOpenTask(chats: ReadonlyArray<ChatProjection>): void {
   warmEpic(OPEN_TASK, [
     chatProjection("bot", { chatKind: "bot", hostId: "host-a" }),
     ...chats,
   ]);
+}
+
+/** The open task, whose chat list has answered with no rows of its own. */
+function warmAnsweredTask(chats: ReadonlyArray<ChatProjection>): void {
+  warmOpenTask(chats);
+  applyListedChats([]);
 }
 
 function applyListedChats(
@@ -368,6 +380,8 @@ function applyListedChats(
       true,
       signedInViewerId(),
     );
+    // The list has answered, as a read that succeeded marks it.
+    handle.store.getState().markChatRecordListAuthoritative();
   });
 }
 
@@ -472,7 +486,7 @@ describe.each(RENDERERS)("a sent task mention, %s", (_name, draw) => {
     expect(toastError).toHaveBeenCalledWith(UNAVAILABLE);
   });
 
-  it("opens a chat of another task on that chat, under the task's own title", async () => {
+  it("opens a chat of another task as that task, with no focus, under the task's own title", async () => {
     await drawn(draw(chatAttrs(OTHER_TASK_ID, "chat-1")), {
       inOpenTask: false,
       tabId: null,
@@ -484,7 +498,7 @@ describe.each(RENDERERS)("a sent task mention, %s", (_name, draw) => {
       expect.objectContaining({
         epicId: OTHER_TASK_ID,
         name: "Real title",
-        focus: expect.objectContaining({ focusArtifactId: "chat-1" }),
+        focus: undefined,
       }),
     ]);
   });
@@ -494,7 +508,7 @@ describe.each(RENDERERS)(
   "a sent chat mention of the open task, %s",
   (_name, draw) => {
     it("opens the task's own bot as its tab", async () => {
-      warmOpenTask([]);
+      warmAnsweredTask([]);
       const tabId = useEpicCanvasStore
         .getState()
         .openEpicTab(OPEN_TASK, "Task");
@@ -512,7 +526,7 @@ describe.each(RENDERERS)(
     });
 
     it("opens a teammate's chat the task's list names but its own chats do not", async () => {
-      warmOpenTask([]);
+      warmAnsweredTask([]);
       const tabId = openTaskTab();
       applyListedChats([
         { chatId: "team-chat", ownerUserId: "teammate", pendingMove: false },
@@ -539,7 +553,7 @@ describe.each(RENDERERS)(
     });
 
     it("opens nothing for a chat id the list names under two owners", async () => {
-      warmOpenTask([]);
+      warmAnsweredTask([]);
       const tabId = openTaskTab();
       applyListedChats([
         { chatId: "shared", ownerUserId: "teammate-1", pendingMove: false },
@@ -559,7 +573,7 @@ describe.each(RENDERERS)(
     });
 
     it("says a chat the task names under no owner is gone, and opens nothing", async () => {
-      warmOpenTask([]);
+      warmAnsweredTask([]);
       const tabId = openTaskTab();
       await drawn(draw(chatAttrs(OPEN_TASK, "nowhere")), {
         inOpenTask: true,
@@ -575,7 +589,7 @@ describe.each(RENDERERS)(
     });
 
     it("says a chat that is still moving can't be opened yet, and opens nothing", async () => {
-      warmOpenTask([]);
+      warmAnsweredTask([]);
       const tabId = openTaskTab();
       applyListedChats([
         { chatId: "moving", ownerUserId: "teammate", pendingMove: true },
@@ -594,7 +608,7 @@ describe.each(RENDERERS)(
     });
 
     it("opens a bot mention on the bot's chat when its trunk is known, else on the task", async () => {
-      warmOpenTask([]);
+      warmAnsweredTask([]);
       const tabId = useEpicCanvasStore
         .getState()
         .openEpicTab(OPEN_TASK, "Task");
@@ -618,7 +632,7 @@ describe.each(RENDERERS)(
 
     it("opens in the other tile on a phone where two tiles fit, not in the side pane", async () => {
       mocks.twoTilesFit = true;
-      warmOpenTask([
+      warmAnsweredTask([
         chatProjection("thread-1", {
           chatKind: "thread",
           threadOf: "bot",
@@ -648,6 +662,135 @@ describe.each(RENDERERS)(
   },
 );
 
+describe.each(RENDERERS)(
+  "a sent chat mention of the open task opens only what is certain, %s",
+  (_name, draw) => {
+    const THREAD = chatProjection("thread-1", {
+      chatKind: "thread",
+      threadOf: "bot",
+      hostId: "host-a",
+    });
+
+    it.each([
+      ["a teammate's chat", "team-chat"],
+      ["the person's own chat", "thread-1"],
+    ])(
+      "opens nothing for %s once the person loses the task after the message is drawn",
+      async (_who, chatId) => {
+        warmAnsweredTask([THREAD]);
+        const tabId = openTaskTab();
+        applyListedChats([
+          { chatId: "team-chat", ownerUserId: "teammate", pendingMove: false },
+        ]);
+        await drawn(draw(chatAttrs(OPEN_TASK, chatId)), {
+          inOpenTask: true,
+          tabId: null,
+        });
+
+        act(() => {
+          recordTaskLoss(
+            { hostId: HOST_ID, userId: USER_ID },
+            [OPEN_TASK],
+            "denied",
+          );
+        });
+        await userEvent.click(chip());
+
+        expect(paneLayout(canvasOf(tabId))).toEqual([
+          { role: "bots", tabs: ["bot"] },
+        ]);
+        expect(toastError).toHaveBeenCalledExactlyOnceWith(UNAVAILABLE);
+      },
+    );
+
+    it("opens nothing, and says so, until the task's chat list has answered", async () => {
+      warmOpenTask([THREAD]);
+      const tabId = openTaskTab();
+      await drawn(draw(chatAttrs(OPEN_TASK, "thread-1")), {
+        inOpenTask: true,
+        tabId: null,
+      });
+
+      await userEvent.click(chip());
+      expect(paneLayout(canvasOf(tabId))).toEqual([
+        { role: "bots", tabs: ["bot"] },
+      ]);
+      expect(toastError).toHaveBeenCalledExactlyOnceWith(NOT_YET);
+
+      applyListedChats([]);
+      toastError.mockClear();
+      await userEvent.click(chip());
+
+      expect(paneLayout(canvasOf(tabId))).toEqual([
+        { role: "bots", tabs: ["bot"] },
+        { role: "threads", tabs: ["thread-1"] },
+      ]);
+      expect(toastError).not.toHaveBeenCalled();
+    });
+
+    it("names a chat under two owners ambiguous, and one under none gone, once the list has answered", async () => {
+      warmOpenTask([THREAD]);
+      const tabId = openTaskTab();
+      await drawn(draw(chatAttrs(OPEN_TASK, "shared")), {
+        inOpenTask: true,
+        tabId: null,
+      });
+      await userEvent.click(chip());
+      expect(toastError).toHaveBeenLastCalledWith(NOT_YET);
+
+      applyListedChats([
+        { chatId: "shared", ownerUserId: "teammate-1", pendingMove: false },
+        { chatId: "shared", ownerUserId: "teammate-2", pendingMove: false },
+      ]);
+      await userEvent.click(chip());
+      expect(toastError).toHaveBeenLastCalledWith(MORE_THAN_ONE);
+
+      applyListedChats([]);
+      await userEvent.click(chip());
+      expect(toastError).toHaveBeenLastCalledWith(GONE);
+      expect(paneLayout(canvasOf(tabId))).toEqual([
+        { role: "bots", tabs: ["bot"] },
+      ]);
+    });
+  },
+);
+
+describe("a key on a mention after a drag released elsewhere", () => {
+  it("opens the task at the first Enter, and at the first Space", async () => {
+    await drawn(PLAIN(taskAttrs(OTHER_TASK_ID)), {
+      inOpenTask: false,
+      tabId: null,
+    });
+
+    await userEvent.pointer([
+      {
+        keys: "[MouseLeft>]",
+        target: chip(),
+        coords: { clientX: 100, clientY: 100 },
+      },
+      { target: document.body, coords: { clientX: 400, clientY: 300 } },
+      { keys: "[/MouseLeft]", target: document.body },
+    ]);
+    expect(mocks.activateTabIntent).not.toHaveBeenCalled();
+
+    chip().focus();
+    await userEvent.keyboard("{Enter}");
+    expect(openedTaskIntents()).toHaveLength(1);
+
+    await userEvent.pointer([
+      {
+        keys: "[MouseLeft>]",
+        target: chip(),
+        coords: { clientX: 100, clientY: 100 },
+      },
+      { target: document.body, coords: { clientX: 400, clientY: 300 } },
+      { keys: "[/MouseLeft]", target: document.body },
+    ]);
+    await userEvent.keyboard(" ");
+    expect(openedTaskIntents()).toHaveLength(2);
+  });
+});
+
 describe("a sent mention followed by punctuation", () => {
   it.each([".", ",", ")"])(
     "keeps %s as text after the chip and still opens the task it names",
@@ -673,7 +816,7 @@ describe("a sent mention followed by punctuation", () => {
   );
 
   it("keeps the mark after a chat mention too, and opens that chat", async () => {
-    warmOpenTask([]);
+    warmAnsweredTask([]);
     const tabId = openTaskTab();
     const mention = attachmentOf(chatAttrs(OPEN_TASK, "bot"));
     await drawn(

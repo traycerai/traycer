@@ -103,6 +103,37 @@ test.describe("desktop 1280x900", () => {
     });
   }
 
+  for (const item of OPENING_ITEMS) {
+    test(`${item}: a drag pressed on the chip and released outside it opens nothing, and the first Enter and the first Space after it open the task`, async ({
+      page,
+    }) => {
+      await openPage(page);
+      const chip = chipOf(page, item);
+      const icon = await chip.locator("svg").first().boundingBox();
+      const box = await chip.boundingBox();
+      if (icon === null || box === null) throw new Error("no chip box");
+
+      await page.mouse.move(icon.x + icon.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(box.x + 200, box.y + 120, { steps: 8 });
+      await page.mouse.up();
+      await nextFrames(page, 5);
+      expect(await opened(page)).toEqual([]);
+
+      await chip.focus();
+      await page.keyboard.press("Enter");
+      await expect.poll(() => opened(page)).toEqual([OPENED]);
+
+      await page.mouse.move(icon.x + icon.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(box.x + 200, box.y + 120, { steps: 8 });
+      await page.mouse.up();
+      await chip.focus();
+      await page.keyboard.press("Space");
+      await expect.poll(() => opened(page)).toEqual([OPENED, OPENED]);
+    });
+  }
+
   test("a file mention and a chip where mentions do not open stay spans that open nothing", async ({
     page,
   }) => {
