@@ -5,8 +5,16 @@ import {
   WORKTREE_TIER_ORDER,
   type WorktreeTier,
 } from "@traycer-clients/shared/worktree/classify-worktree";
-import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
-import { preferenceStorage } from "@/lib/persist/preference-storage";
+import {
+  installCrossWindowRehydrate,
+  basePersistOptions,
+  persistKey,
+  STORE_KEYS,
+} from "@/lib/persist";
+import {
+  preferenceStorage,
+  withPreferenceOperation,
+} from "@/lib/persist/preference-storage";
 
 export type WorktreeSortMode = "newest" | "oldest";
 
@@ -86,15 +94,27 @@ export const useWorktreesSettingsViewStore =
         },
         toggleTierFilter: (tier) => {
           const current = get().tierFilters;
-          set({
-            tierFilters: current.includes(tier)
-              ? current.filter((entry) => entry !== tier)
-              : [...current, tier],
-          });
+          const remove = current.includes(tier);
+          withPreferenceOperation(
+            {
+              kind: remove ? "list-remove" : "list-add",
+              list: "worktree-tiers",
+              item: tier,
+            },
+            () =>
+              set({
+                tierFilters: remove
+                  ? current.filter((entry) => entry !== tier)
+                  : [...current, tier],
+              }),
+          );
         },
         clearTierFilters: () => {
           if (get().tierFilters.length === 0) return;
-          set({ tierFilters: EMPTY_WORKTREE_TIER_FILTERS });
+          withPreferenceOperation(
+            { kind: "list-clear", list: "worktree-tiers" },
+            () => set({ tierFilters: EMPTY_WORKTREE_TIER_FILTERS }),
+          );
         },
       }),
       {
@@ -114,3 +134,8 @@ export const useWorktreesSettingsViewStore =
       },
     ),
   );
+
+installCrossWindowRehydrate(
+  useWorktreesSettingsViewStore,
+  WORKTREES_SETTINGS_VIEW_PERSIST_KEY,
+);

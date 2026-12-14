@@ -59,6 +59,7 @@ import type { InterviewAnswer } from "@traycer/protocol/persistence/epic/schemas
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { ChatForkMode } from "@/components/chat/chat-message";
 import {
+  type ChatComposerProps,
   type ChatComposerSideChatInput,
   type ChatComposerSubmitInput,
 } from "@/components/chat/composer/chat-composer";
@@ -434,13 +435,7 @@ export interface ChatLowerComposerState {
     input: ChatComposerSideChatInput,
   ) => boolean | Promise<boolean>;
   readonly onClone: () => void;
-  readonly onSettingsChange:
-    | ((
-        settings: ChatRunSettings,
-        accountChosen: boolean,
-        displayedProfileId: string | null,
-      ) => void)
-    | null;
+  readonly onSettingsChange: ChatComposerProps["onSettingsChange"];
   /** The Location / Mode+branch / Environment chip cluster (+ context usage). */
   readonly workspaceControls: ReactNode;
   readonly workspaceAvailability: WorkspaceComposerAvailability;

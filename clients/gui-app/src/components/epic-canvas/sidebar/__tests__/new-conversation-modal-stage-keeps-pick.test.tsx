@@ -41,6 +41,8 @@ const host = vi.hoisted(() => ({
   cloudModels: undefined as ReadonlyArray<string> | undefined,
   /** The host's Traycer list, by slug and chip label. */
   traycerHostModels: [{ slug: "traycer-default", label: "traycer-default" }],
+  accountSpecificModels: false,
+  workModelsLimited: false,
   createChat: vi.fn((_input: unknown): Promise<unknown> => Promise.resolve({})),
   providers: undefined as
     | ReadonlyArray<{
@@ -80,6 +82,29 @@ function modelOption(harnessId: GuiHarnessId, slug: string): ModelOption {
 // Stable references: a fresh list per render would push a new catalog on
 // every render.
 const CLAUDE_MODELS = { models: [modelOption("claude", "sonnet-5.5")] };
+const WORK_MODELS = {
+  models: [
+    {
+      ...modelOption("claude", "opus-4.8"),
+      supportedServiceTiers: [
+        { id: "standard", label: "Standard", description: null },
+        { id: "fast", label: "Fast", description: null },
+      ],
+      defaultServiceTier: "standard",
+    },
+  ],
+};
+const LIMITED_MODELS = {
+  models: [
+    {
+      ...modelOption("claude", "sonnet-5.5"),
+      defaultReasoningEffort: "low",
+      supportedReasoningEfforts: [
+        { id: "low", label: "Low", description: null },
+      ],
+    },
+  ],
+};
 const CODEX_MODELS = { models: [modelOption("codex", "gpt-6-astra")] };
 
 // Stable per answer: a fresh array per render would push a new catalog on
@@ -130,8 +155,21 @@ vi.mock(
 
 vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
   useGuiHarnessesQueryForClient: () => ({ data: host.harnesses }),
-  useGuiHarnessModelsQueryForClient: (_client: unknown, harnessId: string) => {
-    if (harnessId === "claude") return { data: CLAUDE_MODELS };
+  useGuiHarnessModelsQueryForClient: (
+    _client: unknown,
+    harnessId: string,
+    _directory: unknown,
+    activity: { profileId: string | null },
+  ) => {
+    if (harnessId === "claude") {
+      if (!host.accountSpecificModels) return { data: CLAUDE_MODELS };
+      return {
+        data:
+          activity.profileId === "profile-work" && !host.workModelsLimited
+            ? WORK_MODELS
+            : LIMITED_MODELS,
+      };
+    }
     return { data: harnessId === "traycer" ? traycerHostList() : CODEX_MODELS };
   },
 }));
@@ -558,6 +596,8 @@ beforeEach(() => {
   host.traycerHostModels = [
     { slug: "traycer-default", label: "traycer-default" },
   ];
+  host.accountSpecificModels = false;
+  host.workModelsLimited = false;
   host.createChat.mockReset();
   host.providers = [];
   host.providersFetchStatus = "idle";
@@ -860,7 +900,7 @@ function pickProfileOnHost(hostId: string, profileId: string | null): void {
   commitProfileSelection(store, profileId);
 }
 
-describe("a new conversation seeded on a signed-out Terminal login", () => {
+describe("a new conversation following the default account", () => {
   beforeEach(() => {
     useNewConversationModalStore.getState().resetForTests();
     useComposerRunSettingsStore.getState().resetForTests();
@@ -874,6 +914,101 @@ describe("a new conversation seeded on a signed-out Terminal login", () => {
     useComposerRunSettingsStore.getState().resetForTests();
     host.providers = [];
   });
+
+  const savedWork: ChatRunSettings = {
+    ...EMPTY_TERMINAL_SEED,
+    profileId: "profile-work",
+    model: "opus-4.8",
+    reasoningEffort: "high",
+    serviceTier: "fast",
+  };
+
+  it.each([
+    {
+      scenario: "Terminal and Work are signed in",
+      workSignedIn: true,
+      workModelsLimited: false,
+      sent: savedWork,
+    },
+    {
+      scenario: "Work no longer offers the saved model",
+      workSignedIn: true,
+      workModelsLimited: true,
+      sent: {
+        ...savedWork,
+        model: "sonnet-5.5",
+        reasoningEffort: "low",
+        serviceTier: null,
+      },
+    },
+    {
+      scenario: "only Home is signed in",
+      workSignedIn: false,
+      workModelsLimited: false,
+      sent: { ...EMPTY_TERMINAL_SEED, profileId: "profile-home" },
+    },
+  ])(
+    "sends the displayed settings and remembers Work's own options when $scenario",
+    async ({ workSignedIn, workModelsLimited, sent }) => {
+      useComposerRunSettingsStore
+        .getState()
+        .setEpicRunSettings(EPIC_ID, "host-a", savedWork, 2);
+      host.accountSpecificModels = true;
+      host.workModelsLimited = workModelsLimited;
+      const auth = {
+        status: workSignedIn ? "authenticated" : "unauthenticated",
+      };
+      const [provider] = claudeListing(["profile-home", "profile-work"]);
+      host.providers = [
+        {
+          ...provider,
+          auth,
+          profiles: provider.profiles.map((profile) =>
+            profile.profileId === "profile-home"
+              ? profile
+              : { ...profile, auth },
+          ),
+        },
+      ];
+      useAuthStore.setState({
+        status: "signed-in",
+        contextMetadata: { userId: "user-a", username: "user-a" },
+        profile: {
+          userId: "user-a",
+          userName: "user-a",
+          email: "user-a@example.com",
+        },
+      });
+      useNewConversationModalStore
+        .getState()
+        .setContent(EPIC_ID, DIRTY_CONTENT);
+      host.createChat.mockResolvedValue({});
+      renderModal();
+      await waitFor(() =>
+        expect(toolbar().getState().selection).toMatchObject({
+          profileId: sent.profileId,
+          modelSlug: sent.model,
+        }),
+      );
+      const installEditor = host.installEditor;
+      const submit = host.bodySubmit;
+      if (installEditor === null || submit === null)
+        throw new Error("the modal did not mount");
+      act(() => installEditor());
+      act(() => submit());
+      await waitFor(() => expect(host.createChat).toHaveBeenCalledTimes(1));
+      const request = host.createChat.mock.calls[0]?.[0];
+      expect(payloadAt(request, ["settings"])).toMatchObject(sent);
+      expect(payloadAt(request, ["initialMessage", "settings"])).toMatchObject(
+        sent,
+      );
+      const recorded = useComposerRunSettingsStore.getState();
+      expect(recorded.getGlobalRunSettings("host-a")).toMatchObject(savedWork);
+      expect(recorded.getEpicRunSettings(EPIC_ID, "host-a")).toMatchObject(
+        savedWork,
+      );
+    },
+  );
 
   it("selects the one signed-in profile", async () => {
     renderModal();

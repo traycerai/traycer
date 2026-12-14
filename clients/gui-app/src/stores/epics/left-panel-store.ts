@@ -60,7 +60,10 @@ import {
   type SortField,
   type SortMode,
 } from "@/lib/epic-sort";
-import { preferenceStorage } from "@/lib/persist/preference-storage";
+import {
+  preferenceStorage,
+  withPreferenceOperation,
+} from "@/lib/persist/preference-storage";
 import { migrateOnRead } from "@/lib/persist/migrate-on-read";
 
 // The two panels that own a root-create affordance and a reparent drop target
@@ -224,6 +227,7 @@ type PanelSectionWeightsByPanelId = Readonly<
 >;
 
 interface LeftPanelStore {
+  readonly commentsActiveByTabId: Readonly<Record<string, boolean>>;
   readonly activePanelIdByTabId: Readonly<Record<string, RailPanelId>>;
   readonly mainCollapsedByTabId: Readonly<Record<string, boolean>>;
   readonly sidebarWidthPx: number;
@@ -348,56 +352,41 @@ function getPersistedPanelSectionCollapsed(
   }, {});
 }
 
-function getPersistedActivePanelIds(
-  activePanelIdByTabId: Readonly<Record<string, RailPanelId>>,
-): Readonly<Record<string, RailPanelId>> {
-  return Object.entries(activePanelIdByTabId).reduce<
-    Record<string, RailPanelId>
-  >((nextActivePanels, [tabId, panelId]) => {
-    if (panelId !== "comments") {
-      nextActivePanels[tabId] = panelId;
-    }
-    return nextActivePanels;
-  }, {});
+// Following a comment temporarily covers the tab's saved panel. A rehydrate
+// can replace that saved choice without dismissing the open Comments panel.
+function activePanel(state: LeftPanelStore, tabId: string): RailPanelId {
+  return state.commentsActiveByTabId[tabId]
+    ? "comments"
+    : (state.activePanelIdByTabId[tabId] ?? DEFAULT_LEFT_PANEL_ID);
 }
 
-/**
- * The default shallow merge, except that a tab currently showing the Comments
- * panel keeps showing it.
- *
- * `getPersistedActivePanelIds` deliberately never writes a `"comments"` entry:
- * the Comments panel is a TRANSIENT reveal, opened by following a comment, and
- * a restart is meant to land back on the durable panel underneath. That was
- * harmless while hydration happened once at start-up, because there was no live
- * selection to lose.
- *
- * Cross-window rehydrate broke exactly that assumption. The listener runs this
- * merge against a RUNNING store, so any write from another window - a sidebar
- * resize, a panel reorder - replaced the live map with one that, by
- * construction, cannot contain the Comments entry. The user's open Comments
- * panel silently became Chats because a different window changed its sidebar
- * width.
- *
- * So the persisted map wins for everything it can express, and the one value it
- * cannot express is layered back on from the live state. Only `"comments"` -
- * every other panel id round-trips, so taking those from `current` would be
- * ignoring the remote write this merge exists to apply.
- */
+function selectPanel(
+  state: LeftPanelStore,
+  tabId: string,
+  panelId: RailPanelId,
+) {
+  const comments = panelId === "comments";
+  return {
+    activePanelIdByTabId: comments
+      ? state.activePanelIdByTabId
+      : { ...state.activePanelIdByTabId, [tabId]: panelId },
+    commentsActiveByTabId: {
+      ...state.commentsActiveByTabId,
+      [tabId]: comments,
+    },
+  };
+}
+
 function mergeLeftPanelPersistedState(
   persistedState: unknown,
   currentState: LeftPanelStore,
 ): LeftPanelStore {
   if (!isRecord(persistedState)) return currentState;
   const merged: LeftPanelStore = { ...currentState, ...persistedState };
-  const activePanelIdByTabId = storedActivePanelIds(
-    merged.activePanelIdByTabId,
-  );
-  for (const [tabId, panelId] of Object.entries(
-    currentState.activePanelIdByTabId,
-  )) {
-    if (panelId === "comments") activePanelIdByTabId[tabId] = panelId;
-  }
-  return { ...merged, activePanelIdByTabId };
+  return {
+    ...merged,
+    activePanelIdByTabId: storedActivePanelIds(merged.activePanelIdByTabId),
+  };
 }
 
 /**
@@ -409,7 +398,8 @@ function storedActivePanelIds(stored: unknown): Record<string, RailPanelId> {
   const byTabId: Record<string, RailPanelId> = {};
   if (!isRecord(stored)) return byTabId;
   for (const [tabId, panelId] of Object.entries(stored)) {
-    if (isRailPanelId(panelId)) byTabId[tabId] = panelId;
+    if (isRailPanelId(panelId) && panelId !== "comments")
+      byTabId[tabId] = panelId;
     else if (panelId === "chats") byTabId[tabId] = DEFAULT_LEFT_PANEL_ID;
   }
   return byTabId;
@@ -545,6 +535,7 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
   persistRouted(
     (set, get) => ({
       activePanelIdByTabId: {},
+      commentsActiveByTabId: {},
       mainCollapsedByTabId: {},
       sidebarWidthPx: DEFAULT_SIDEBAR_WIDTH_PX,
       panelSectionCollapsedByPanelId: {},
@@ -558,20 +549,19 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
       chatSortByEpicId: {},
       artifactSortByEpicId: {},
 
-      getActivePanelId: (tabId) =>
-        get().activePanelIdByTabId[tabId] ?? DEFAULT_LEFT_PANEL_ID,
+      getActivePanelId: (tabId) => activePanel(get(), tabId),
 
       setActivePanelId: (tabId, panelId) => {
         set((state) => {
           // Recorded even when it is the default: the phone's drawer opens a
           // task with no record on the rail's first panel instead.
-          if (state.activePanelIdByTabId[tabId] === panelId) return state;
-          return {
-            activePanelIdByTabId: {
-              ...state.activePanelIdByTabId,
-              [tabId]: panelId,
-            },
-          };
+          if (
+            (state.commentsActiveByTabId[tabId]
+              ? "comments"
+              : state.activePanelIdByTabId[tabId]) === panelId
+          )
+            return state;
+          return selectPanel(state, tabId, panelId);
         });
       },
 
@@ -584,8 +574,7 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
         // visible in the same turn.
         const switchedOff = isLeftPanelSwitchedOff(panelId);
         set((state) => {
-          const currentPanelId =
-            state.activePanelIdByTabId[tabId] ?? DEFAULT_LEFT_PANEL_ID;
+          const currentPanelId = activePanel(state, tabId);
           const currentCollapsed = mainCollapsedOf(
             state.mainCollapsedByTabId,
             tabId,
@@ -601,9 +590,7 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
           if (!panelChanged && !currentCollapsed && !sectionCollapsed)
             return state;
           return {
-            activePanelIdByTabId: panelChanged
-              ? { ...state.activePanelIdByTabId, [tabId]: panelId }
-              : state.activePanelIdByTabId,
+            ...(panelChanged && selectPanel(state, tabId, panelId)),
             mainCollapsedByTabId: currentCollapsed
               ? { ...state.mainCollapsedByTabId, [tabId]: false }
               : state.mainCollapsedByTabId,
@@ -652,7 +639,9 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
           const targetCommentsPanelRevealed =
             state.commentsPanelRevealedByTabId[targetTabId] ?? false;
           const activePanelChanged =
-            sourceActivePanelId !== targetActivePanelId;
+            sourceActivePanelId !== targetActivePanelId ||
+            state.commentsActiveByTabId[sourceTabId] !==
+              state.commentsActiveByTabId[targetTabId];
           const mainCollapseChanged =
             sourceHasMainCollapsed !== targetHasMainCollapsed ||
             (sourceHasMainCollapsed &&
@@ -667,6 +656,13 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
             return state;
           }
           return {
+            commentsActiveByTabId: activePanelChanged
+              ? {
+                  ...state.commentsActiveByTabId,
+                  [targetTabId]:
+                    state.commentsActiveByTabId[sourceTabId] ?? false,
+                }
+              : state.commentsActiveByTabId,
             activePanelIdByTabId: activePanelChanged
               ? copiedActivePanel(
                   state.activePanelIdByTabId,
@@ -895,69 +891,94 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
       },
 
       toggleArtifactStatus: (epicId, status) => {
-        set((state) => {
-          const current = getFilterOrEmpty(
-            state.artifactFilterByEpicId,
+        const filters = get().artifactFilterByEpicId;
+        const current = getFilterOrEmpty(
+          filters,
+          epicId,
+          EMPTY_ARTIFACT_FILTER,
+        );
+        const statuses = toggleMembership(current.statuses, status);
+        withPreferenceOperation(
+          {
+            kind: "artifact-filter",
             epicId,
-            EMPTY_ARTIFACT_FILTER,
-          );
-          return {
-            artifactFilterByEpicId: {
-              ...state.artifactFilterByEpicId,
-              [epicId]: {
-                ...current,
-                statuses: toggleMembership(current.statuses, status),
-              },
+            change: {
+              field: "statuses",
+              item: status,
+              included: statuses.includes(status),
             },
-          };
-        });
+          },
+          () =>
+            set({
+              artifactFilterByEpicId: {
+                ...filters,
+                [epicId]: { ...current, statuses },
+              },
+            }),
+        );
       },
 
       toggleArtifactKind: (epicId, kind) => {
-        set((state) => {
-          const current = getFilterOrEmpty(
-            state.artifactFilterByEpicId,
+        const filters = get().artifactFilterByEpicId;
+        const current = getFilterOrEmpty(
+          filters,
+          epicId,
+          EMPTY_ARTIFACT_FILTER,
+        );
+        const kinds = toggleMembership(current.kinds, kind);
+        withPreferenceOperation(
+          {
+            kind: "artifact-filter",
             epicId,
-            EMPTY_ARTIFACT_FILTER,
-          );
-          return {
-            artifactFilterByEpicId: {
-              ...state.artifactFilterByEpicId,
-              [epicId]: {
-                ...current,
-                kinds: toggleMembership(current.kinds, kind),
-              },
+            change: {
+              field: "kinds",
+              item: kind,
+              included: kinds.includes(kind),
             },
-          };
-        });
+          },
+          () =>
+            set({
+              artifactFilterByEpicId: {
+                ...filters,
+                [epicId]: { ...current, kinds },
+              },
+            }),
+        );
       },
 
       setArtifactRead: (epicId, read) => {
-        set((state) => {
-          const current = getFilterOrEmpty(
-            state.artifactFilterByEpicId,
-            epicId,
-            EMPTY_ARTIFACT_FILTER,
-          );
-          if (current.read === read) return state;
-          return {
-            artifactFilterByEpicId: {
-              ...state.artifactFilterByEpicId,
-              [epicId]: { ...current, read },
-            },
-          };
-        });
+        const filters = get().artifactFilterByEpicId;
+        const current = getFilterOrEmpty(
+          filters,
+          epicId,
+          EMPTY_ARTIFACT_FILTER,
+        );
+        if (current.read === read) return;
+        withPreferenceOperation(
+          { kind: "artifact-filter", epicId, change: { field: "read", read } },
+          () =>
+            set({
+              artifactFilterByEpicId: {
+                ...filters,
+                [epicId]: { ...current, read },
+              },
+            }),
+        );
       },
 
       clearArtifactFilter: (epicId) => {
-        set((state) => {
-          if (!Object.hasOwn(state.artifactFilterByEpicId, epicId)) {
-            return state;
-          }
-          const next = { ...state.artifactFilterByEpicId };
-          delete next[epicId];
-          return { artifactFilterByEpicId: next };
-        });
+        const filters = get().artifactFilterByEpicId;
+        if (!Object.hasOwn(filters, epicId)) return;
+        const next = { ...filters };
+        delete next[epicId];
+        withPreferenceOperation(
+          {
+            kind: "artifact-filter",
+            epicId,
+            change: { field: "clear", resetSort: false },
+          },
+          () => set({ artifactFilterByEpicId: next }),
+        );
       },
 
       setChatSortField: (epicId, field) => {
@@ -1059,17 +1080,30 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
       },
 
       resetArtifactView: (epicId) => {
-        set((state) => {
-          const hasFilter = Object.hasOwn(state.artifactFilterByEpicId, epicId);
-          const hasSort = Object.hasOwn(state.artifactSortByEpicId, epicId);
-          if (!hasFilter && !hasSort) return state;
+        withPreferenceOperation(
+          {
+            kind: "artifact-filter",
+            epicId,
+            change: { field: "clear", resetSort: true },
+          },
+          () =>
+            set((state) => {
+              const hasFilter = Object.hasOwn(
+                state.artifactFilterByEpicId,
+                epicId,
+              );
+              const hasSort = Object.hasOwn(state.artifactSortByEpicId, epicId);
+              if (!hasFilter && !hasSort) return state;
 
-          const artifactFilterByEpicId = { ...state.artifactFilterByEpicId };
-          const artifactSortByEpicId = { ...state.artifactSortByEpicId };
-          delete artifactFilterByEpicId[epicId];
-          delete artifactSortByEpicId[epicId];
-          return { artifactFilterByEpicId, artifactSortByEpicId };
-        });
+              const artifactFilterByEpicId = {
+                ...state.artifactFilterByEpicId,
+              };
+              const artifactSortByEpicId = { ...state.artifactSortByEpicId };
+              delete artifactFilterByEpicId[epicId];
+              delete artifactSortByEpicId[epicId];
+              return { artifactFilterByEpicId, artifactSortByEpicId };
+            }),
+        );
       },
     }),
     {
@@ -1080,9 +1114,7 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
       ),
       partialize: (state) => ({
         ...retainLegacyLayoutFields("leftPanel"),
-        activePanelIdByTabId: getPersistedActivePanelIds(
-          state.activePanelIdByTabId,
-        ),
+        activePanelIdByTabId: state.activePanelIdByTabId,
         // Both values, not only `true`: see `defaultMainCollapsed`.
         mainCollapsedByTabId: state.mainCollapsedByTabId,
         sidebarWidthPx: state.sidebarWidthPx,
@@ -1165,9 +1197,7 @@ export function useArtifactSort(epicId: string): SortMode {
 }
 
 export function useActiveLeftPanelId(tabId: string): RailPanelId {
-  return useLeftPanelStore(
-    (s) => s.activePanelIdByTabId[tabId] ?? DEFAULT_LEFT_PANEL_ID,
-  );
+  return useLeftPanelStore((s) => activePanel(s, tabId));
 }
 
 /**

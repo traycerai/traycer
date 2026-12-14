@@ -77,83 +77,62 @@ import { SelectedRepoChanges } from "./selected-repo-changes";
 
 const GIT_REFERENCE_REFRESH_TIMEOUT_MS = 10_000;
 
-interface UnavailableRootsState {
-  readonly keys: ReadonlySet<string>;
-  readonly observedRootKey: string | null;
-  readonly observedAvailable: boolean | null;
-}
-
-interface UnavailableGitRootKeys {
-  readonly keys: ReadonlySet<string>;
-  readonly reset: () => ReadonlySet<string>;
-}
-
 export interface GitDiffPanelBodyLiveProps {
   readonly epicId: string;
   readonly tabId: string;
 }
 
-function createUnavailableRootsState(
-  keys: ReadonlySet<string>,
-  observedRootKey: string | null,
-  observedAvailable: boolean | null,
-): UnavailableRootsState {
-  return { keys, observedRootKey, observedAvailable };
-}
-
-function updateUnavailableKeys(
-  current: ReadonlySet<string>,
-  rootKey: string,
-  shouldBeUnavailable: boolean,
-): ReadonlySet<string> {
-  const isUnavailable = current.has(rootKey);
-  if (isUnavailable === shouldBeUnavailable) return current;
-  const next = new Set(current);
-  if (shouldBeUnavailable) {
-    next.add(rootKey);
-  } else {
-    next.delete(rootKey);
-  }
-  return next;
-}
-
-function useUnavailableGitRootKeys(
-  selectedRootKey: string | null,
-  selectedRootAvailable: boolean | null,
-): UnavailableGitRootKeys {
-  const [unavailableRoots, setUnavailableRoots] =
-    useState<UnavailableRootsState>(() =>
-      createUnavailableRootsState(new Set(), null, null),
-    );
-  if (
-    selectedRootKey !== null &&
-    selectedRootAvailable !== null &&
-    (unavailableRoots.observedRootKey !== selectedRootKey ||
-      unavailableRoots.observedAvailable !== selectedRootAvailable)
-  ) {
-    setUnavailableRoots(
-      createUnavailableRootsState(
-        updateUnavailableKeys(
-          unavailableRoots.keys,
-          selectedRootKey,
-          !selectedRootAvailable,
-        ),
-        selectedRootKey,
-        selectedRootAvailable,
-      ),
-    );
-  }
-
-  const reset = useCallback((): ReadonlySet<string> => {
-    const cleared = new Set<string>();
-    setUnavailableRoots(createUnavailableRootsState(cleared, null, null));
-    return cleared;
-  }, []);
-
-  return useMemo(
-    () => ({ keys: unavailableRoots.keys, reset }),
-    [reset, unavailableRoots.keys],
+// A task can have two tabs pinned to different hosts. Only a user pick
+// belongs in the task's shared store. Resolve temporary roots per panel.
+function usePanelRoot(
+  rows: readonly WorktreeBindingSelectorRowV12[],
+  saved: GitPanelSelectedRepo | null,
+  ignoreWhitespace: boolean,
+) {
+  const queryClient = useQueryClient();
+  const [unavailable, setUnavailable] = useState<ReadonlySet<string>>(
+    () => new Set(),
   );
+  const selectedRootRow = useMemo(() => {
+    const preferred = rows.find(
+      (row) =>
+        row.hostId === saved?.hostId &&
+        row.runningDir === saved.rootRunningDir &&
+        !unavailable.has(worktreeRowKey(row)),
+    );
+    return (
+      preferred ??
+      pickDefaultRow(rows, queryClient, unavailable, ignoreWhitespace)
+    );
+  }, [rows, saved, queryClient, unavailable, ignoreWhitespace]);
+  const capability = useGitCapabilitiesQuery({
+    hostId: selectedRootRow?.hostId ?? null,
+    runningDir: selectedRootRow?.runningDir ?? "",
+    enabled: selectedRootRow !== null,
+  });
+
+  // A binding that disappears and returns needs a fresh capability probe.
+  // Don't exclude it again on the strength of a cached failure during retry.
+  if (
+    selectedRootRow !== null &&
+    capability.data?.available === false &&
+    !capability.isFetching
+  ) {
+    setUnavailable(new Set(unavailable).add(worktreeRowKey(selectedRootRow)));
+  } else if (unavailable.size > 0) {
+    const remaining = rows
+      .map(worktreeRowKey)
+      .filter((key) => unavailable.has(key));
+    if (remaining.length < unavailable.size) setUnavailable(new Set(remaining));
+  }
+  const retry = useCallback(() => {
+    setUnavailable(new Set());
+    void queryClient.invalidateQueries({
+      predicate: (query) =>
+        gitQueryKeys.matchGitCapabilitiesQuery(query.queryKey),
+    });
+  }, [queryClient]);
+  return { selectedRootRow, unavailable, retry };
 }
 
 export function GitDiffPanelBodyLive(
@@ -165,11 +144,6 @@ export function GitDiffPanelBodyLive(
   // The value to PROVIDE: ambient while following, the pin's own binding once
   // built, null while pending - never the ambient socket for a pinned host.
   const pinnedStreamBinding = useSurfaceHostStreamBinding(pin.resolvedHostId);
-  // No dead arm: a pinned host that dies resolves to `effective`, so the panel
-  // re-points instead of blanking. The selected repo is (hostId, path), so the
-  // default-pick effect below finds it absent from the new host's rows and
-  // re-picks - the panel can never render the dead host's repo against a live
-  // one's diffs.
   const bindingsQuery = useWorktreeListBindingsForEpicForClient({
     client,
     epicId: props.epicId,
@@ -195,44 +169,14 @@ export function GitDiffPanelBodyLive(
     [bindingsQuery.data?.rows, selectedRepo],
   );
   const gitRows = useMemo(() => rows.filter(isGitSelectable), [rows]);
-  const setSelectedRepo = useGitPanelStore((s) => s.setSelectedRepo);
   const ignoreWhitespace = useSettingsStore(
     (s) => s.diffViewerPreferences.ignoreWhitespace,
   );
-  const queryClient = useQueryClient();
   const prefetch = useGitPrefetchWorktreeStatus();
-
-  // The root repo owning the current selection (the only root whose nested @1.1
-  // snapshot is fetched - bounded lazy fan-out).
-  const selectedRootRow = useMemo(
-    () =>
-      gitRows.find(
-        (row) =>
-          selectedRepo !== null &&
-          row.hostId === selectedRepo.hostId &&
-          row.runningDir === selectedRepo.rootRunningDir,
-      ) ?? null,
-    [gitRows, selectedRepo],
-  );
-
-  // Probe the selected root's git capability (deduped with the CapabilityGate).
-  // A deleted worktree resolves `available: false` and gets routed around.
-  const selectedCapabilityQuery = useGitCapabilitiesQuery({
-    hostId: selectedRootRow === null ? null : selectedRootRow.hostId,
-    runningDir: selectedRootRow === null ? "" : selectedRootRow.runningDir,
-    enabled: selectedRootRow !== null,
-  });
-  const selectedRootKey =
-    selectedRootRow === null ? null : worktreeRowKey(selectedRootRow);
-  const selectedCapabilityData =
-    selectedRootRow === null ? null : (selectedCapabilityQuery.data ?? null);
-  // Worktrees the host reports as no longer usable git repos (e.g. deleted out
-  // from under us). This render-time adjustment follows React's guarded
-  // "adjust state from props" pattern so the terminal empty-state check and the
-  // default-pick effect see the same unavailable-root set before commit.
-  const unavailableGitRootKeys = useUnavailableGitRootKeys(
-    selectedRootKey,
-    selectedCapabilityData?.available ?? null,
+  const { selectedRootRow, unavailable, retry } = usePanelRoot(
+    gitRows,
+    selectedRepo,
+    ignoreWhitespace,
   );
 
   useEffect(() => {
@@ -245,86 +189,9 @@ export function GitDiffPanelBodyLive(
     });
   }, [ignoreWhitespace, prefetch, gitRows]);
 
-  useEffect(() => {
-    if (bindingsQuery.isPending || bindingsQuery.error !== null) return;
-
-    // Automatic workspace selection must stay unpinned: bindings may arrive
-    // before the task's agent records reveal its default host. Only a user
-    // choice below latches the host, so late records can correct this default.
-    const selectedRootReady = gitRows.some(
-      (row) =>
-        selectedRepo !== null &&
-        row.hostId === selectedRepo.hostId &&
-        row.runningDir === selectedRepo.rootRunningDir &&
-        !unavailableGitRootKeys.keys.has(worktreeRowKey(row)),
-    );
-    if (selectedRootReady) return;
-
-    const next = pickDefaultRow(
-      gitRows,
-      queryClient,
-      unavailableGitRootKeys.keys,
-      ignoreWhitespace,
-    );
-    setSelectedRepo(
-      props.epicId,
-      next === null
-        ? null
-        : {
-            hostId: next.hostId,
-            rootRunningDir: next.runningDir,
-            repoRoot: next.runningDir,
-          },
-    );
-  }, [
-    bindingsQuery.error,
-    bindingsQuery.isPending,
-    props.epicId,
-    ignoreWhitespace,
-    queryClient,
-    gitRows,
-    selectedRepo,
-    setSelectedRepo,
-    unavailableGitRootKeys.keys,
-  ]);
-
-  // Clear the probed-unavailable set and re-probe every root's capability, so a
-  // fully-degraded panel can recover once a broken worktree is restored. The
-  // retry also re-picks a root so the freshly invalidated capability query runs
-  // against a candidate again. This automatic choice stays unpinned so late
-  // task records can still correct the host after recovery.
   const retryUnavailableRoots = useCallback(() => {
-    if (showHostUpdateNeededForGesture(pin.resolvedHostId)) return;
-    const cleared = unavailableGitRootKeys.reset();
-    void queryClient.invalidateQueries({
-      predicate: (query) =>
-        gitQueryKeys.matchGitCapabilitiesQuery(query.queryKey),
-    });
-    const next = pickDefaultRow(
-      gitRows,
-      queryClient,
-      cleared,
-      ignoreWhitespace,
-    );
-    setSelectedRepo(
-      props.epicId,
-      next === null
-        ? null
-        : {
-            hostId: next.hostId,
-            rootRunningDir: next.runningDir,
-            repoRoot: next.runningDir,
-          },
-    );
-  }, [
-    gitRows,
-    ignoreWhitespace,
-    pin.resolvedHostId,
-    props.epicId,
-    queryClient,
-    setSelectedRepo,
-    unavailableGitRootKeys,
-  ]);
+    if (!showHostUpdateNeededForGesture(pin.resolvedHostId)) retry();
+  }, [pin.resolvedHostId, retry]);
 
   // The pin moves the STREAM too, not just the unary reads above.
   // `git.subscribeStatus` is opened by `GitDiffPanelLoaded` below out of
@@ -405,12 +272,11 @@ export function GitDiffPanelBodyLive(
         bindingsFailure: classifyBindingsFailure(bindingsQuery.error),
         gitRows,
         rows,
-        selectedRepo,
         selectedRootRow,
         epicId: props.epicId,
         tabId: props.tabId,
         retryUnavailableRoots,
-        unavailableGitRootKeys: unavailableGitRootKeys.keys,
+        unavailableGitRootKeys: unavailable,
         retryBindings,
         useDefaultHost: canUseDefaultHost ? handleUseDefaultHost : null,
         resolvedHostName: resolvedHostEntry?.label ?? null,
@@ -429,7 +295,6 @@ function renderGitDiffPanelBody(input: {
   readonly bindingsFailure: BindingsFailure | null;
   readonly gitRows: ReadonlyArray<WorktreeBindingSelectorRowV12>;
   readonly rows: ReadonlyArray<WorktreeBindingSelectorRowV12>;
-  readonly selectedRepo: GitPanelSelectedRepo | null;
   readonly selectedRootRow: WorktreeBindingSelectorRowV12 | null;
   readonly epicId: string;
   readonly tabId: string;
@@ -441,7 +306,6 @@ function renderGitDiffPanelBody(input: {
   readonly emptyStateStandsAlone: boolean;
 }): ReactNode {
   if (
-    input.selectedRepo !== null &&
     input.selectedRootRow !== null &&
     input.gitRows.length > 0 &&
     !input.bindingsPending &&
@@ -452,7 +316,6 @@ function renderGitDiffPanelBody(input: {
         epicId={input.epicId}
         viewTabId={input.tabId}
         rows={input.rows}
-        selected={input.selectedRepo}
         selectedRootRow={input.selectedRootRow}
         surfaceKey={input.surfaceKey}
         onLatchHost={input.latchOnFirstUse}
@@ -564,7 +427,6 @@ function degradedGitDiffBody(input: {
     // never resolve and read as "still loading" forever.
     return <GitRootsUnavailable onRetry={input.retryUnavailableRoots} />;
   }
-  // Default-pick is resolving the initial selection (one commit).
   return <DiffLoadingSkeleton variant="panel" />;
 }
 
@@ -696,7 +558,6 @@ interface GitDiffPanelLoadedProps {
    * silently vanishing from the panel.
    */
   readonly rows: ReadonlyArray<WorktreeBindingSelectorRowV12>;
-  readonly selected: GitPanelSelectedRepo;
   readonly selectedRootRow: WorktreeBindingSelectorRowV12;
   readonly surfaceKey: string;
   readonly onLatchHost: () => void;
@@ -705,8 +566,7 @@ interface GitDiffPanelLoadedProps {
 }
 
 function GitDiffPanelLoaded(props: GitDiffPanelLoadedProps): ReactNode {
-  const { selected, selectedRootRow, epicId, onLatchHost, surfaceKey, client } =
-    props;
+  const { selectedRootRow, epicId, onLatchHost, surfaceKey, client } = props;
   const [repoSwitcherOpen, setRepoSwitcherOpen] = useState(false);
   const coarsePointer = useCoarsePointer();
   const ignoreWhitespace = useSettingsStore(
@@ -735,15 +595,12 @@ function GitDiffPanelLoaded(props: GitDiffPanelLoadedProps): ReactNode {
     changeToken: subscription.data?.fingerprint ?? null,
   });
   const workspaceSelected = useMemo<GitPanelSelectedRepo>(
-    () =>
-      selected.repoRoot === selected.rootRunningDir
-        ? selected
-        : {
-            hostId: selected.hostId,
-            rootRunningDir: selected.rootRunningDir,
-            repoRoot: selected.rootRunningDir,
-          },
-    [selected],
+    () => ({
+      hostId: selectedRootRow.hostId,
+      rootRunningDir: selectedRootRow.runningDir,
+      repoRoot: selectedRootRow.runningDir,
+    }),
+    [selectedRootRow.hostId, selectedRootRow.runningDir],
   );
 
   // Reactive read of every root's cached v1.0 change count for switcher badges.
@@ -806,21 +663,6 @@ function GitDiffPanelLoaded(props: GitDiffPanelLoadedProps): ReactNode {
         : buildSubmoduleNodes(snapshot.data.submodules),
     [snapshot.data],
   );
-
-  useEffect(() => {
-    if (selected.repoRoot === selected.rootRunningDir) return;
-    setSelectedRepo(epicId, {
-      hostId: selected.hostId,
-      rootRunningDir: selected.rootRunningDir,
-      repoRoot: selected.rootRunningDir,
-    });
-  }, [
-    epicId,
-    selected.hostId,
-    selected.repoRoot,
-    selected.rootRunningDir,
-    setSelectedRepo,
-  ]);
 
   // Explicit generation-aware unary fetch (works under stream ownership too,
   // where the passive unary query is disabled) - see

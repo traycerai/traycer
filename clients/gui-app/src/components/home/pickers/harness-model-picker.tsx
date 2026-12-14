@@ -42,8 +42,7 @@ import {
   commitSelection,
 } from "@/stores/composer/commit-selection";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
-import { useRememberedDefaultProfileId } from "@/hooks/providers/use-signed-out-terminal-default-account";
-import { defaultProfileForSignedOutTerminal } from "@traycer-clients/shared/providers/provider-ambient-auth";
+import { useComposerDefaultProfileId } from "@/hooks/providers/use-signed-out-terminal-default-account";
 import {
   harnessCatalogEntryNeedsRefresh,
   useGuiHarnessCatalogForClient,
@@ -930,25 +929,30 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     createProfileHostIsLocal,
     createProfileStateByHarnessId.get(resolvedActiveProviderId),
   );
-  const rememberedDefaultProfile = useRememberedDefaultProfileId(
+  const previewProvider = useMemo(() => {
+    if (!defaultsAccount || selection.harnessId === resolvedActiveProviderId)
+      return undefined;
+    const providerId = guiHarnessIdToProviderId(resolvedActiveProviderId);
+    return providersQuery.data?.providers.find(
+      (row) => row.providerId === providerId,
+    );
+  }, [
+    defaultsAccount,
+    selection.harnessId,
+    resolvedActiveProviderId,
+    providersQuery.data,
+  ]);
+  const defaultProfileId = useComposerDefaultProfileId(
     catalogHostId,
     resolvedActiveProviderId,
+    previewProvider,
+    null,
   );
   const activePanelProfileId = useMemo(() => {
     if (defaultsAccount) {
-      if (selection.harnessId === resolvedActiveProviderId) {
-        return selection.profileId;
-      }
-      const providerId = guiHarnessIdToProviderId(resolvedActiveProviderId);
-      const provider = providersQuery.data?.providers.find(
-        (row) => row.providerId === providerId,
-      );
-      return provider === undefined
-        ? null
-        : defaultProfileForSignedOutTerminal(
-            provider,
-            rememberedDefaultProfile,
-          );
+      return selection.harnessId === resolvedActiveProviderId
+        ? selection.profileId
+        : defaultProfileId;
     }
     return resolveActiveProfileForHarness({
       harnessId: resolvedActiveProviderId,
@@ -967,8 +971,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     activeProviderId,
     defaultsAccount,
     profilesByHarnessId,
-    providersQuery.data,
-    rememberedDefaultProfile,
+    defaultProfileId,
     resolvedActiveProviderId,
     selection.harnessId,
     selection.profileId,

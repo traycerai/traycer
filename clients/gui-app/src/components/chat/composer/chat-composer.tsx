@@ -292,7 +292,7 @@ export interface ChatComposerProps {
     | ((
         settings: ChatRunSettings,
         accountChosen: boolean,
-        displayedProfileId: string | null,
+        fallbackSettings: ChatRunSettings | null,
       ) => void)
     | null;
   readonly activeTurnStatus: ChatActiveTurn["status"] | null;
@@ -624,14 +624,14 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
     (
       settings: ChatRunSettings,
       accountChosen: boolean,
-      displayedProfileId: string | null,
+      fallbackSettings: ChatRunSettings | null,
     ) => {
       if (!accountReady.current && !accountChosen) {
         deferredEdit.current = true;
         return;
       }
       deferredEdit.current = false;
-      onSettingsChange?.(settings, accountChosen, displayedProfileId);
+      onSettingsChange?.(settings, accountChosen, fallbackSettings);
     },
     [onSettingsChange],
   );

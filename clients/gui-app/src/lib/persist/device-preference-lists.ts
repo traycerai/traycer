@@ -15,10 +15,21 @@ interface ListSpec {
   readonly whenHeld: "move" | "keep";
 }
 
+// Membership switches have no eviction or recency behavior.
+const membership = {
+  cap: Infinity,
+  at: "end",
+  whenFull: "refuse",
+  whenHeld: "keep",
+} as const;
+
 /** The cap, position and identity of every operation-managed device list. */
 export const DEVICE_PREFERENCE_LISTS: Readonly<
   Record<DevicePreferenceList, ListSpec>
 > = {
+  "worktree-tiers": { ...membership, field: "tierFilters" },
+  "folded-sections": { ...membership, field: "foldedSectionKeys" },
+  "notification-categories": { ...membership, field: "categories" },
   "palette-recents": {
     field: "recentIds",
     cap: 8,
@@ -95,4 +106,21 @@ export function removeFromDeviceList<T extends DevicePreferenceListItem>(
 ): readonly T[] {
   const next = list.filter((entry) => !sameItem(entry, item));
   return next.length === list.length ? list : next;
+}
+
+// A second window can have unticked another environment since the menu opened.
+export function changeEnvironmentTick(
+  excluded: readonly string[],
+  id: string,
+  ticked: boolean,
+  visibleIds: readonly string[],
+): readonly string[] {
+  if (ticked) return excluded.filter((entry) => entry !== id);
+  const hidden = new Set(excluded);
+  if (
+    hidden.has(id) ||
+    !visibleIds.some((entry) => entry !== id && !hidden.has(entry))
+  )
+    return excluded;
+  return [...excluded, id];
 }

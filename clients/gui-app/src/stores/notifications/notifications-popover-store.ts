@@ -6,7 +6,11 @@ import {
   ALL_NOTIFICATION_CATEGORIES,
   type NotificationCategory,
 } from "@/lib/notifications/notification-category";
-import { preferenceStorage } from "@/lib/persist/preference-storage";
+import { installCrossWindowRehydrate } from "@/lib/persist/cross-window-rehydrate";
+import {
+  preferenceStorage,
+  withPreferenceOperation,
+} from "@/lib/persist/preference-storage";
 
 interface NotificationsPopoverState {
   readonly open: boolean;
@@ -74,7 +78,7 @@ function restorePersistedFilters(persisted: unknown): {
 
 export const useNotificationsPopoverStore = create<NotificationsPopoverState>()(
   persistRouted(
-    (set) => ({
+    (set, get) => ({
       open: false,
       originUnavailable: false,
       originUnavailableHostLabel: null,
@@ -100,18 +104,22 @@ export const useNotificationsPopoverStore = create<NotificationsPopoverState>()(
         set({ unreadOnly: next });
       },
       toggleCategory: (category) => {
-        set((state) => {
-          const next = new Set(state.categories);
-          if (next.has(category)) {
-            next.delete(category);
-          } else {
-            next.add(category);
-          }
-          return { categories: next };
-        });
+        const categories = new Set(get().categories);
+        const removed = categories.delete(category);
+        if (!removed) categories.add(category);
+        withPreferenceOperation(
+          {
+            kind: removed ? "list-remove" : "list-add",
+            list: "notification-categories",
+            item: category,
+          },
+          () => set({ categories }),
+        );
       },
       resetFilters: () => {
-        set({ unreadOnly: false, categories: ALL_NOTIFICATION_CATEGORIES });
+        withPreferenceOperation({ kind: "notification-filters-reset" }, () =>
+          set({ unreadOnly: false, categories: ALL_NOTIFICATION_CATEGORIES }),
+        );
       },
     }),
     {
@@ -131,4 +139,9 @@ export const useNotificationsPopoverStore = create<NotificationsPopoverState>()(
       }),
     },
   ),
+);
+
+installCrossWindowRehydrate(
+  useNotificationsPopoverStore,
+  NOTIFICATIONS_FILTER_PERSIST_KEY,
 );

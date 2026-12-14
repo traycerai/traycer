@@ -378,7 +378,7 @@ describe("staged sandbox store", () => {
       const launch: StagedChatLaunch = {
         settings: PICKED_SETTINGS,
         accountChosen: true,
-        profileIdForHistory: null,
+        historyOverride: { profileId: null },
       };
       store.report(SURFACE, { chatLaunch: launch, sendTaken: true });
       const clientRequestId = store.begin(SURFACE, false, 1_000, false);
