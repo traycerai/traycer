@@ -313,6 +313,24 @@ describe("row-opened bot leave confirmation eligibility", () => {
       expect(useBotSettingsDialogStore.getState().target).toBeNull();
     },
   );
+
+  it.each(["archive", "delete"] as const)(
+    "closes an open %s confirm when a host-less bot is marked set aside on the session host",
+    async (view) => {
+      mountBotsList([
+        { ...bot("a", 20), hostId: null, chatKind: undefined },
+        bot("b", 10),
+      ]);
+      await openConfirmFromRow("a", view);
+
+      markSetAside("a");
+
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(useBotSettingsDialogStore.getState().target).toBeNull();
+      expect(outgoing.archiveChats).not.toHaveBeenCalled();
+      expect(outgoing.deleteChat).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe("row-opened bot leave confirmation anchor hold", () => {
