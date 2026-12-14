@@ -25,6 +25,7 @@ import {
   DropdownMenuContent,
 } from "@/components/ui/dropdown-menu";
 import { ChatTile } from "@/components/epic-canvas/renderers/chat-tile";
+import { SampleSceneProvider } from "@/components/sample-workspace/sample-scene-provider";
 import { Toaster } from "@/components/ui/sonner";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -52,6 +53,7 @@ import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import "@/lib/theme-applier";
@@ -80,6 +82,9 @@ interface EyeProbe {
   readonly ready: boolean;
   readonly hostRecordsSend: (text: string) => void;
   readonly chooseView: (detailed: boolean) => void;
+  readonly beginLayoutSession: () => void;
+  readonly endLayoutSession: () => void;
+  readonly setTileHidden: (hidden: boolean) => void;
 }
 
 declare global {
@@ -118,6 +123,8 @@ const HOST_NAME = PARAMS.get("host") ?? "This computer";
 const TILE_WIDTH = PARAMS.get("w") === null ? null : Number(PARAMS.get("w"));
 /** `?folders=0`: no attached folders, so the footer shows Add folder. */
 const NO_FOLDERS = PARAMS.get("folders") === "0";
+/** `?sampleScene=1`: wraps the tile in the real `SampleSceneProvider`. */
+const SAMPLE_SCENE = PARAMS.get("sampleScene") === "1";
 const TILE_INSTANCE_ID = "inst-old-chat-eye";
 
 /** When the new message was accepted: after every old exchange. */
@@ -544,6 +551,34 @@ export function RequestContext(props: {
   return ready ? props.children : null;
 }
 
+let setTileHiddenState: ((hidden: boolean) => void) | null = null;
+
+function RetainedTileShell(props: { readonly children: ReactNode }): ReactNode {
+  const [hidden, setHidden] = useState(false);
+  useEffect(() => {
+    setTileHiddenState = setHidden;
+    return () => {
+      setTileHiddenState = null;
+    };
+  }, []);
+  const content = (
+    <div
+      className="flex h-safe-dvh w-full flex-col bg-canvas text-foreground"
+      style={{
+        ...(TILE_WIDTH === null ? {} : { width: `${String(TILE_WIDTH)}px` }),
+        ...(hidden ? { display: "none" } : {}),
+      }}
+    >
+      {props.children}
+    </div>
+  );
+  return SAMPLE_SCENE ? (
+    <SampleSceneProvider>{content}</SampleSceneProvider>
+  ) : (
+    content
+  );
+}
+
 const container = document.querySelector("#root");
 if (container === null) throw new Error("probe root missing");
 const rootRoute = createRootRoute({
@@ -564,14 +599,7 @@ const rootRoute = createRootRoute({
                 <TooltipProvider>
                   <EpicSessionContext value={SESSION}>
                     <TabHostProvider hostId={HOST_ID}>
-                      <div
-                        className="flex h-safe-dvh w-full flex-col bg-canvas text-foreground"
-                        style={
-                          TILE_WIDTH === null
-                            ? undefined
-                            : { width: `${String(TILE_WIDTH)}px` }
-                        }
-                      >
+                      <RetainedTileShell>
                         <MobileHeaderChatContext value={HEADER_CHAT}>
                           <ChatTile
                             node={{
@@ -600,7 +628,7 @@ const rootRoute = createRootRoute({
                             </DropdownMenuContent>
                           </DropdownMenu>
                         ) : null}
-                      </div>
+                      </RetainedTileShell>
                       <Toaster />
                     </TabHostProvider>
                   </EpicSessionContext>
@@ -633,5 +661,19 @@ window.__eyeProbe = {
   },
   chooseView: (detailed) => {
     setCourierDetailedView(CHAT_ID, detailed);
+  },
+  beginLayoutSession: () => {
+    useLayoutEditorStore.getState().beginSession({
+      entry: "pointer",
+      source: "direct_ui",
+      startedAt: 0,
+      origin: { kind: "tab" },
+    });
+  },
+  endLayoutSession: () => {
+    useLayoutEditorStore.getState().endSession();
+  },
+  setTileHidden: (hidden) => {
+    setTileHiddenState?.(hidden);
   },
 };

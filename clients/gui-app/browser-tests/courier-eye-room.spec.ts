@@ -6,14 +6,24 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 // (`src/__tests__/browser/courier-old-chat-eye.tsx`). Hovering or focusing
 // the eye never moves or re-truncates the host picker or Add folder on its
 // left: where the row has room the eye opens into the free space beside them;
-// where it does not, the eye stays an icon and shows a tooltip instead. After
-// a click with the pointer away, neither the words nor a tooltip stay up.
+// where it does not, the words are omitted and the eye uses a tooltip instead.
+// After a click with the pointer away, neither the words nor a tooltip stay up.
+
+declare global {
+  interface Window {
+    __eyeProbe?: {
+      readonly ready: boolean;
+      readonly beginLayoutSession: () => void;
+      readonly endLayoutSession: () => void;
+      readonly setTileHidden: (hidden: boolean) => void;
+    };
+  }
+}
 
 const EYE = '[data-testid="courier-detailed-view-toggle"]';
 const WORDS = '[data-testid="courier-detailed-view-words"]';
 const HOST_SLOT = '[data-testid="host-workspace-selector-host-slot"]';
 const FOLDER_TRIGGER = '[data-testid="workspace-summary-trigger"]';
-const TOOLTIP_CONTENT = '[data-slot="tooltip-content"]';
 const LONG_HOST =
   "build-runner-07.region-a.cluster-04.compute.example.internal";
 
@@ -38,6 +48,12 @@ async function box(target: Locator): Promise<Rect> {
   const found = await target.boundingBox();
   if (found === null) throw new Error("the element has no box");
   return found;
+}
+
+async function wordsWidth(page: Page): Promise<number> {
+  const words = page.locator(WORDS);
+  if ((await words.count()) === 0) return 0;
+  return (await box(words)).width;
 }
 
 function addFolderButton(page: Page): Locator {
@@ -93,12 +109,8 @@ function expectLeftGroupUnchanged(before: LeftRects, after: LeftRects): void {
 }
 
 async function expectWordsSettled(page: Page, open: boolean): Promise<void> {
-  await expect(page.locator(EYE)).toHaveAttribute(
-    "data-open",
-    open ? "true" : "false",
-  );
   await expect
-    .poll(async () => (await box(page.locator(WORDS))).width > 1, {
+    .poll(async () => (await wordsWidth(page)) > 1, {
       timeout: 3_000,
     })
     .toBe(open);
@@ -131,18 +143,18 @@ for (const theme of ["light", "dark"] as const) {
       });
     });
 
-    test("narrow row: hovering the eye shows a tooltip instead of opening and leaves the left group unchanged", async ({
+    test("narrow row: hovering the eye shows a tooltip with no words element and leaves the left group unchanged", async ({
       page,
     }, testInfo) => {
       await openChat(page, { theme, width: 360 });
       const eye = page.locator(EYE);
       await page.mouse.move(2, 2);
-      await expectWordsSettled(page, false);
+      await expect(page.locator(WORDS)).toHaveCount(0);
       const atRest = await leftGroupRects(page);
 
       await eye.hover();
       await expect(page.getByRole("tooltip")).toHaveText("Focused view");
-      await expectWordsSettled(page, false);
+      await expect(page.locator(WORDS)).toHaveCount(0);
       expectLeftGroupUnchanged(atRest, await leftGroupRects(page));
       await page.screenshot({
         path: testInfo.outputPath(`narrow-hover-tooltip-${theme}.png`),
@@ -170,21 +182,19 @@ test("wide row: keyboard focus opens the words with no tooltip and leaves the le
   expectLeftGroupUnchanged(atRest, await leftGroupRects(page));
 });
 
-test("narrow row: keyboard focus shows the tooltip with data-open false and leaves the left group unchanged", async ({
+test("narrow row: keyboard focus shows the tooltip with no words element and leaves the left group unchanged", async ({
   page,
 }) => {
   await openChat(page, { theme: "light", width: 360 });
   const eye = page.locator(EYE);
   await page.mouse.move(2, 2);
-  await expectWordsSettled(page, false);
+  await expect(page.locator(WORDS)).toHaveCount(0);
   const atRest = await leftGroupRects(page);
 
   await eye.focus();
-  await page.keyboard.press("Space");
 
-  await expect(eye).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByRole("tooltip")).toHaveText("Detailed view");
-  await expectWordsSettled(page, false);
+  await expect(page.getByRole("tooltip")).toHaveText("Focused view");
+  await expect(page.locator(WORDS)).toHaveCount(0);
   expectLeftGroupUnchanged(atRest, await leftGroupRects(page));
 });
 
@@ -198,14 +208,20 @@ test("after a click that switches the view and the pointer leaves, no words or t
   await page.mouse.move(2, 2);
 
   await expect(eye).toHaveAttribute("aria-pressed", "true");
-  await expect(eye).toHaveAttribute("data-open", "false", { timeout: 500 });
+  await expect
+    .poll(async () => (await wordsWidth(page)) < 1, { timeout: 500 })
+    .toBe(true);
   await expectWordsSettled(page, false);
   await expect(page.getByRole("tooltip")).toHaveCount(0);
 });
 
 async function openAttachedFolderChat(
   page: Page,
-  options: { readonly width: number | null; readonly thread: boolean },
+  options: {
+    readonly width: number | null;
+    readonly thread: boolean;
+    readonly sampleScene: boolean;
+  },
 ): Promise<void> {
   const params = new URLSearchParams({
     history: "folded",
@@ -213,8 +229,10 @@ async function openAttachedFolderChat(
   });
   if (options.width !== null) params.set("w", String(options.width));
   if (options.thread) params.set("thread", "1");
+  if (options.sampleScene) params.set("sampleScene", "1");
   await page.goto(`${fixture("courier-old-chat-eye")}?${params.toString()}`);
   await expect(page.getByTestId("chat-tile")).toBeVisible();
+  await page.waitForFunction(() => window.__eyeProbe?.ready === true);
   await expect(page.locator(EYE)).toBeVisible();
   await expect(page.locator(HOST_SLOT)).toBeVisible();
   await expect(page.locator(FOLDER_TRIGGER)).toBeVisible();
@@ -227,7 +245,11 @@ for (const width of [360, 390] as const) {
     test(`attached folder (${kind}, w=${String(width)}): eye does not overlap folder and centre click toggles`, async ({
       page,
     }) => {
-      await openAttachedFolderChat(page, { width, thread });
+      await openAttachedFolderChat(page, {
+        width,
+        thread,
+        sampleScene: false,
+      });
       const eye = page.locator(EYE);
       const folderBox = await box(page.locator(FOLDER_TRIGGER));
       const eyeBox = await box(eye);
@@ -264,7 +286,11 @@ test.describe("phone 390 with attached folder", () => {
   test("eye does not overlap folder and tapping its centre flips the view", async ({
     page,
   }) => {
-    await openAttachedFolderChat(page, { width: null, thread: false });
+    await openAttachedFolderChat(page, {
+      width: null,
+      thread: false,
+      sampleScene: false,
+    });
     const eye = page.locator(EYE);
     const folderBox = await box(page.locator(FOLDER_TRIGGER));
     const eyeBox = await box(eye);
@@ -281,97 +307,6 @@ test.describe("phone 390 with attached folder", () => {
   });
 });
 
-interface TransitionSample {
-  readonly wordsWidth: number;
-  readonly tooltipOpacity: number;
-}
-
-declare global {
-  interface Window {
-    __eyeFrameSampler?: {
-      readonly stop: () => ReadonlyArray<TransitionSample>;
-    };
-  }
-}
-
-async function startFrameSampler(page: Page): Promise<void> {
-  await page.evaluate(
-    (selectors) => {
-      const samples: Array<{ wordsWidth: number; tooltipOpacity: number }> = [];
-      let rafId = 0;
-      let stopped = false;
-      const tick = (): void => {
-        if (stopped) return;
-        const wordsEl = document.querySelector(selectors.words);
-        const tooltipEl = document.querySelector(selectors.tooltip);
-        const wordsWidth =
-          wordsEl === null ? 0 : wordsEl.getBoundingClientRect().width;
-        const tooltipOpacity =
-          tooltipEl === null
-            ? 0
-            : Number.parseFloat(getComputedStyle(tooltipEl).opacity);
-        samples.push({ wordsWidth, tooltipOpacity });
-        rafId = requestAnimationFrame(tick);
-      };
-      rafId = requestAnimationFrame(tick);
-      window.__eyeFrameSampler = {
-        stop: () => {
-          stopped = true;
-          cancelAnimationFrame(rafId);
-          return samples;
-        },
-      };
-    },
-    { words: WORDS, tooltip: TOOLTIP_CONTENT },
-  );
-}
-
-async function stopFrameSampler(
-  page: Page,
-): Promise<ReadonlyArray<TransitionSample>> {
-  return page.evaluate(() => window.__eyeFrameSampler?.stop() ?? []);
-}
-
-test("resizing under keyboard focus never paints words and tooltip together", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 960, height: 800 });
-  await openChat(page, { theme: "light", width: null });
-  const eye = page.locator(EYE);
-  await page.mouse.move(2, 2);
-
-  await eye.focus();
-  await page.keyboard.press("Shift");
-  await expectWordsSettled(page, true);
-  await expect(page.getByRole("tooltip")).toHaveCount(0);
-
-  await startFrameSampler(page);
-  await page.setViewportSize({ width: 360, height: 800 });
-  await page.waitForTimeout(800);
-  const shrinkSamples = await stopFrameSampler(page);
-
-  await expect(eye).toHaveAttribute("data-open", "false");
-  await expect(page.getByRole("tooltip")).toHaveText("Focused view");
-  expect(shrinkSamples.length).toBeGreaterThan(0);
-  const shrinkOverlap = shrinkSamples.filter(
-    (s) => s.wordsWidth > 0.5 && s.tooltipOpacity > 0.01,
-  );
-  expect(shrinkOverlap).toEqual([]);
-
-  await startFrameSampler(page);
-  await page.setViewportSize({ width: 960, height: 800 });
-  await page.waitForTimeout(800);
-  const growSamples = await stopFrameSampler(page);
-
-  await expectWordsSettled(page, true);
-  await expect(page.getByRole("tooltip")).toHaveCount(0);
-  expect(growSamples.length).toBeGreaterThan(0);
-  const growOverlap = growSamples.filter(
-    (s) => s.wordsWidth > 0.5 && s.tooltipOpacity > 0.01,
-  );
-  expect(growOverlap).toEqual([]);
-});
-
 test("narrow row: Escape hides the hover tooltip until the pointer leaves and returns", async ({
   page,
 }) => {
@@ -383,7 +318,7 @@ test("narrow row: Escape hides the hover tooltip until the pointer leaves and re
 
   await page.keyboard.press("Escape");
   await expect(page.getByRole("tooltip")).toHaveCount(0, { timeout: 1_000 });
-  await page.waitForTimeout(500);
+  await nextFrames(page, 12);
   await expect(page.getByRole("tooltip")).toHaveCount(0);
 
   await page.mouse.move(2, 2);
@@ -400,7 +335,6 @@ test("narrow row: Escape hides the focus tooltip while keeping focus, and re-foc
   await page.mouse.move(2, 2);
 
   await eye.focus();
-  await page.keyboard.press("Shift");
   await expect(page.getByRole("tooltip")).toHaveText("Focused view");
 
   await page.keyboard.press("Escape");
@@ -412,30 +346,6 @@ test("narrow row: Escape hides the focus tooltip while keeping focus, and re-foc
   await page.keyboard.press("Shift+Tab");
   await expect(eye).toBeFocused();
   await expect(page.getByRole("tooltip")).toHaveText("Focused view");
-});
-
-test("wide row: widening the words with a font style switches to a tooltip without overlapping Add folder", async ({
-  page,
-}) => {
-  await openChat(page, { theme: "light", width: null });
-  const eye = page.locator(EYE);
-
-  await eye.hover();
-  await expectWordsSettled(page, true);
-  await page.mouse.move(2, 2);
-  await expectWordsSettled(page, false);
-
-  await page.addStyleTag({
-    content: `${WORDS} { letter-spacing: 30px !important; }`,
-  });
-  await nextFrames(page, 4);
-
-  await eye.hover();
-  await expect(eye).toHaveAttribute("data-open", "false");
-  await expect(page.getByRole("tooltip")).toHaveText("Focused view");
-  const addBox = await box(addFolderButton(page));
-  const eyeBox = await box(eye);
-  expect(eyeBox.x).toBeGreaterThanOrEqual(addBox.x + addBox.width - 0.5);
 });
 
 for (const dir of ["ltr", "rtl"] as const) {
@@ -472,3 +382,75 @@ for (const dir of ["ltr", "rtl"] as const) {
     expect(gap).toBeGreaterThanOrEqual(3);
   });
 }
+
+async function runHiddenLayoutSession(page: Page): Promise<void> {
+  await page.evaluate(() => window.__eyeProbe?.setTileHidden(true));
+  await nextFrames(page, 3);
+  await page.evaluate(() => window.__eyeProbe?.beginLayoutSession());
+  await nextFrames(page, 3);
+  await page.evaluate(() => window.__eyeProbe?.endLayoutSession());
+  await nextFrames(page, 3);
+  await page.evaluate(() => window.__eyeProbe?.setTileHidden(false));
+  await expect(page.locator(EYE)).toBeVisible();
+  await expect(page.locator(FOLDER_TRIGGER)).toBeVisible();
+  await nextFrames(page, 6);
+}
+
+test("after a layout-editor session on a hidden narrow tile (w=450), hovering stays inside its slot and clicking toggles", async ({
+  page,
+}) => {
+  await openAttachedFolderChat(page, {
+    width: 450,
+    thread: false,
+    sampleScene: true,
+  });
+  await runHiddenLayoutSession(page);
+
+  const eye = page.locator(EYE);
+  await eye.hover();
+  await nextFrames(page, 20);
+
+  const folderBox = await box(page.locator(FOLDER_TRIGGER));
+  const eyeBox = await box(eye);
+  expect(eyeBox.x).toBeGreaterThanOrEqual(folderBox.x + folderBox.width - 0.5);
+  const slotLeft = await eye.evaluate((node) => {
+    const slot = node.parentElement?.parentElement;
+    if (slot === null || slot === undefined) throw new Error("no slot");
+    return slot.getBoundingClientRect().left;
+  });
+  expect(eyeBox.x).toBeGreaterThanOrEqual(slotLeft - 0.5);
+  await expect(page.locator(WORDS)).toHaveCount(0);
+
+  await page.mouse.click(
+    eyeBox.x + eyeBox.width / 2,
+    eyeBox.y + eyeBox.height / 2,
+  );
+  await expect(eye).toHaveAttribute("aria-pressed", "true");
+});
+
+test("after a layout-editor session on a hidden wide tile (w=960), hovering opens the words within the slot", async ({
+  page,
+}) => {
+  await openAttachedFolderChat(page, {
+    width: 960,
+    thread: false,
+    sampleScene: true,
+  });
+  await runHiddenLayoutSession(page);
+
+  const eye = page.locator(EYE);
+  await eye.hover();
+  await expectWordsSettled(page, true);
+  await expect(page.locator(WORDS)).toHaveText("Focused view");
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
+
+  const folderBox = await box(page.locator(FOLDER_TRIGGER));
+  const eyeBox = await box(eye);
+  expect(eyeBox.x).toBeGreaterThanOrEqual(folderBox.x + folderBox.width - 0.5);
+  const slotLeft = await eye.evaluate((node) => {
+    const slot = node.parentElement?.parentElement;
+    if (slot === null || slot === undefined) throw new Error("no slot");
+    return slot.getBoundingClientRect().left;
+  });
+  expect(eyeBox.x).toBeGreaterThanOrEqual(slotLeft - 0.5);
+});

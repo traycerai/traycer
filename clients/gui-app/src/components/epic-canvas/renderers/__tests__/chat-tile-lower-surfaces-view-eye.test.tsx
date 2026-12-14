@@ -87,6 +87,7 @@ import { ComposerWorkspaceRow } from "@/components/home/composer/composer-worksp
 import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
 import {
   restoreElementSizeProps,
+  stubElementRectWidth,
   stubElementSizeProp,
 } from "@/__tests__/stub-element-size";
 import { CourierViewEyeScope } from "@/components/courier/courier-detailed-view-toggle";
@@ -541,10 +542,6 @@ describe("the view eye in a chat's lower surface", () => {
       return eyes()[0];
     }
 
-    function isOpen(eye: HTMLElement): boolean {
-      return eye.getAttribute("data-open") === "true";
-    }
-
     it("keeps the focus as the eye moves into its own row and back", () => {
       vi.useFakeTimers();
       mountSimple({});
@@ -592,7 +589,7 @@ describe("the view eye in a chat's lower surface", () => {
       expect(document.activeElement).toBe(backInFooter);
     });
 
-    it("hands no focus to the eye that a press without focus moves, and does not hold its words open", () => {
+    it("hands no focus to the eye that a press without focus moves", () => {
       vi.useFakeTimers();
       mountSimple({});
 
@@ -600,7 +597,6 @@ describe("the view eye in a chat's lower surface", () => {
       frame();
 
       expect(document.activeElement).not.toBe(theEye());
-      expect(isOpen(theEye())).toBe(false);
     });
 
     it("shows no eye in any row while a subagent's conversation is open", () => {
@@ -707,7 +703,10 @@ describe("the view eye in a chat's lower surface", () => {
   });
 
   describe("the eye's own row (CourierBareEyeRow) room rule", () => {
-    function mountBareRowWithSlotWidth(slotWidth: number): HTMLElement {
+    function mountBareRowWithSlotWidth(slotWidth: number): {
+      readonly row: HTMLElement;
+      readonly eye: HTMLElement;
+    } {
       vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
       render(
         <ChatLowerInteractionSurfaces
@@ -719,44 +718,45 @@ describe("the view eye in a chat's lower surface", () => {
       const row = bareRow();
       if (row === null) throw new Error("no bare eye row");
       const eye = within(row).getByTestId("courier-detailed-view-toggle");
-      const words = within(row).getByTestId("courier-detailed-view-words");
-      const label = words.querySelector(":scope > span > span");
-      if (!(label instanceof HTMLElement)) {
-        throw new Error("no inner words span inside bare eye row");
-      }
       const slot = eye.parentElement?.parentElement;
       if (slot === null || slot === undefined) {
         throw new Error("no ViewEyeSlot inside bare eye row");
       }
+      slot.style.fontSize = "14px";
       stubElementSizeProp(slot, "clientWidth", slotWidth);
-      stubElementSizeProp(eye, "offsetWidth", 24);
-      stubElementSizeProp(words, "offsetWidth", 0);
-      stubElementSizeProp(label, "offsetWidth", 90);
+      stubElementRectWidth(slot, slotWidth);
       act(() => {
         DeliverableResizeObserver.deliver();
       });
-      return eye;
+      return { row, eye };
     }
 
-    it("opens in place and shows no tooltip when the bare row has room", () => {
-      const eye = mountBareRowWithSlotWidth(200);
+    it("renders the words and keeps the tooltip shut when the bare row is roomy", () => {
+      const { row, eye } = mountBareRowWithSlotWidth(200);
 
-      fireEvent.pointerEnter(eye, { pointerType: "mouse" });
-      expect(eye.getAttribute("data-open")).toBe("true");
+      expect(
+        within(row).queryByTestId("courier-detailed-view-words"),
+      ).not.toBeNull();
+      act(() => {
+        eye.focus();
+      });
       expect(screen.queryByRole("tooltip")).toBeNull();
-
-      fireEvent.pointerLeave(eye, { pointerType: "mouse" });
-      expect(eye.getAttribute("data-open")).toBe("false");
     });
 
-    it("shows a tooltip and stays closed when the bare row has no room", () => {
-      const eye = mountBareRowWithSlotWidth(80);
+    it("omits the words and shows a tooltip on focus when the bare row is narrow", () => {
+      const { row, eye } = mountBareRowWithSlotWidth(100);
 
-      fireEvent.pointerEnter(eye, { pointerType: "mouse" });
-      expect(eye.getAttribute("data-open")).toBe("false");
+      expect(
+        within(row).queryByTestId("courier-detailed-view-words"),
+      ).toBeNull();
+      act(() => {
+        eye.focus();
+      });
       expect(screen.getByRole("tooltip").textContent).toBe("Focused view");
 
-      fireEvent.pointerLeave(eye, { pointerType: "mouse" });
+      act(() => {
+        eye.blur();
+      });
       expect(screen.queryByRole("tooltip")).toBeNull();
     });
   });

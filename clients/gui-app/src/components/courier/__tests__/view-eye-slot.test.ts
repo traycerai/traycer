@@ -1,31 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { viewEyeWordsFit } from "@/components/courier/view-eye-slot";
+import { viewEyeRoomy } from "@/components/courier/view-eye-slot";
 
-describe("viewEyeWordsFit", () => {
-  it("requires 16 px beyond the words before opening", () => {
-    expect(viewEyeWordsFit({ free: 115, words: 100, fitBefore: false })).toBe(
-      false,
-    );
-    expect(viewEyeWordsFit({ free: 116, words: 100, fitBefore: false })).toBe(
-      true,
-    );
+describe("viewEyeRoomy", () => {
+  it("requires 16 px of free space before becoming roomy", () => {
+    expect(viewEyeRoomy({ free: 15, roomyBefore: false })).toBe(false);
+    expect(viewEyeRoomy({ free: 16, roomyBefore: false })).toBe(true);
   });
 
-  it("keeps the words down to 4 px of margin once open, and drops below 4 px", () => {
-    expect(viewEyeWordsFit({ free: 104, words: 100, fitBefore: true })).toBe(
-      true,
-    );
-    expect(viewEyeWordsFit({ free: 103, words: 100, fitBefore: true })).toBe(
-      false,
-    );
+  it("stays roomy down to 4 px once roomy, and drops below 4 px", () => {
+    expect(viewEyeRoomy({ free: 4, roomyBefore: true })).toBe(true);
+    expect(viewEyeRoomy({ free: 3, roomyBefore: true })).toBe(false);
   });
 
-  it("stays closed across the 4..15 px hysteresis band when previously closed", () => {
-    expect(viewEyeWordsFit({ free: 104, words: 100, fitBefore: false })).toBe(
-      false,
-    );
-    expect(viewEyeWordsFit({ free: 110, words: 100, fitBefore: false })).toBe(
-      false,
-    );
+  it("stays not roomy across the 4..15 px hysteresis band when previously closed", () => {
+    expect(viewEyeRoomy({ free: 4, roomyBefore: false })).toBe(false);
+    expect(viewEyeRoomy({ free: 10, roomyBefore: false })).toBe(false);
   });
 });

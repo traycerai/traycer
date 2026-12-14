@@ -34,14 +34,16 @@ async function anchors(
   return { ring: ring.x, eyeRight: eye.x + eye.width };
 }
 
+async function wordsWidth(page: Page): Promise<number> {
+  const words = page.locator(WORDS);
+  if ((await words.count()) === 0) return 0;
+  return (await box(words)).width;
+}
+
 async function expectSettled(page: Page, open: boolean): Promise<void> {
-  await expect(page.locator(EYE)).toHaveAttribute(
-    "data-open",
-    open ? "true" : "false",
-  );
   // The 150 ms opening is over once the words stop changing width.
   await expect
-    .poll(async () => (await box(page.locator(WORDS))).width > 1, {
+    .poll(async () => (await wordsWidth(page)) > 1, {
       timeout: 3_000,
     })
     .toBe(open);
@@ -58,8 +60,7 @@ test.describe("desktop 1280", () => {
     const eye = page.locator(EYE);
     const rest = await anchors(page);
     const restWidth = (await box(eye)).width;
-    await expect(eye).toHaveAttribute("data-open", "false");
-    expect((await box(page.locator(WORDS))).width).toBeLessThan(1);
+    expect(await wordsWidth(page)).toBeLessThan(1);
 
     await eye.hover();
     await expectSettled(page, true);
@@ -80,11 +81,11 @@ test.describe("desktop 1280", () => {
     const eye = page.locator(EYE);
     const rest = await anchors(page);
     const restWidth = (await box(eye)).width;
-    await expect(eye).toHaveAttribute("data-open", "false");
+    await expect(page.locator(WORDS)).toHaveCount(0);
 
     await eye.hover();
     await expect(page.getByRole("tooltip")).toHaveText("Focused view");
-    await expectSettled(page, false);
+    await expect(page.locator(WORDS)).toHaveCount(0);
     const hovered = await anchors(page);
     expect((await box(eye)).width).toBeCloseTo(restWidth, 0);
     expect(hovered.ring).toBeCloseTo(rest.ring, 0);
@@ -129,7 +130,9 @@ test.describe("desktop 1280", () => {
     await eye.click();
     await page.mouse.move(5, 5);
     await expect(eye).toHaveAttribute("aria-pressed", "true");
-    await expect(eye).toHaveAttribute("data-open", "false", { timeout: 500 });
+    await expect
+      .poll(async () => (await wordsWidth(page)) < 1, { timeout: 500 })
+      .toBe(true);
     await expectSettled(page, false);
     await expect(page.getByRole("tooltip")).toHaveCount(0);
     expect(await anchors(page)).toEqual({
@@ -156,7 +159,6 @@ test.describe("desktop 1280", () => {
 
     await expect(eye).toBeFocused();
     await expectSettled(page, true);
-    await expect(eye).toHaveAttribute("data-open", "true");
     await expect(eye).toBeFocused();
   });
 
@@ -166,9 +168,10 @@ test.describe("desktop 1280", () => {
 
     await page.locator(EYE).hover();
 
-    await expect(page.locator(EYE)).toHaveAttribute("data-open", "true");
     await expect(page.locator(WORDS)).toHaveCSS("transition-duration", "0s");
-    expect((await box(page.locator(WORDS))).width).toBeGreaterThan(20);
+    await expect
+      .poll(async () => (await box(page.locator(WORDS))).width)
+      .toBeGreaterThan(20);
   });
 
   test("with motion on, the words have a transition", async ({ page }) => {
@@ -197,12 +200,14 @@ for (const width of [390, 360] as const) {
       const eye = page.locator(EYE);
       const rest = await anchors(page);
       const restWidth = (await box(eye)).width;
-      await expect(eye).toHaveAttribute("data-open", "false");
+      expect(await wordsWidth(page)).toBeLessThan(1);
 
       await eye.tap();
 
       await expect(eye).toHaveAttribute("aria-pressed", "true");
-      await expect(eye).toHaveAttribute("data-open", "false", { timeout: 500 });
+      await expect
+        .poll(async () => (await wordsWidth(page)) < 1, { timeout: 500 })
+        .toBe(true);
       await expect(page.getByRole("tooltip")).toHaveCount(0, { timeout: 500 });
       await expectSettled(page, false);
       const after = await anchors(page);
