@@ -247,6 +247,48 @@ describe("DesktopStateStore writes", () => {
     ).toBe(false);
   });
 
+  it("keeps a route selected before the claiming account mounts", async () => {
+    const seed = new DesktopStateStore({ filePath, logger });
+    await seed.load();
+    const row = draft("claimed-draft");
+    await afterBatch(
+      seed.setWindowSnapshot("window-a", {
+        ...snapshotWithTab("tab-a", "Alpha"),
+        landingDrafts: [row],
+        activeLandingDraftId: row.id,
+        activeRoute: "/",
+      }),
+    );
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    const ledger = unreadLedger();
+    ledger.read({ generation: 0, cutoff: 0 });
+    const stop = store.bindClearFence(ledger);
+    try {
+      store.isolateLanding();
+      const claim = store.claimUnclaimedLanding(credentialAccountHash("alice"));
+      const selected = store.setWindowSnapshot("window-a", {
+        ...snapshotWithTab("tab-a", "Alpha"),
+        activeRoute: "/epics/epic-e",
+      });
+      await afterBatch(claim);
+      await afterBatch(selected);
+      await store.flush();
+      await store.mountLandingAccount(
+        credentialAccountHash("alice"),
+        () => true,
+        () => true,
+      );
+      expect(store.getWindowSnapshots()["window-a"]).toMatchObject({
+        activeRoute: "/epics/epic-e",
+        landingDrafts: [{ id: row.id }],
+      });
+    } finally {
+      stop();
+      await store.flush();
+    }
+  });
+
   it("acknowledges a repeated window update with the saved revision and bytes", async () => {
     const store = new DesktopStateStore({ filePath, logger });
     await store.load();

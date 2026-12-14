@@ -2890,19 +2890,9 @@ export class DesktopStateStore {
       };
     for (const claim of claims) {
       const windows =
-        claim.owner !== owner
+        owner !== null && claim.owner !== owner
           ? claim.windows
-          : Object.fromEntries(
-              Object.entries(claim.windows).map(([id, incoming]) => {
-                const route = payload.windows[id]?.activeRoute;
-                return [
-                  id,
-                  isSelectedNeutralRoute(route)
-                    ? { ...incoming, activeRoute: null }
-                    : incoming,
-                ];
-              }),
-            );
+          : keepNeutralSelection(claim.windows, payload.windows);
       sections[claim.owner] = mergeLandingClaim(sections[claim.owner], {
         ...claim,
         windows,
@@ -2941,7 +2931,15 @@ export class DesktopStateStore {
       this.pendingLandingClaims = this.pendingLandingClaims.filter(
         (entry) => entry !== claim,
       );
-      sections[claim.owner] = mergeLandingClaim(sections[claim.owner], claim);
+      sections[claim.owner] = mergeLandingClaim(
+        sections[claim.owner],
+        this.landingOwner === null
+          ? {
+              ...claim,
+              windows: keepNeutralSelection(claim.windows, windows),
+            }
+          : claim,
+      );
       for (const id of Object.keys(claim.windows))
         windows[id] ??= emptyPerWindowSnapshot();
       if (this.landingOwner !== claim.owner) continue;
@@ -3243,6 +3241,21 @@ function splitLandingSnapshot(snapshot: PerWindowSnapshot): {
 
 function isSelectedNeutralRoute(route: string | null | undefined): boolean {
   return route != null && route !== "/" && !route.startsWith("/draft/");
+}
+
+/** A route the window selected outside drafts wins over a claimed draft route. */
+function keepNeutralSelection(
+  claimed: Readonly<Record<string, AccountLandingWindow>>,
+  windows: Readonly<Record<string, PerWindowSnapshot>>,
+): Readonly<Record<string, AccountLandingWindow>> {
+  return Object.fromEntries(
+    Object.entries(claimed).map(([id, incoming]) => [
+      id,
+      isSelectedNeutralRoute(windows[id]?.activeRoute)
+        ? { ...incoming, activeRoute: null }
+        : incoming,
+    ]),
+  );
 }
 
 function mayHavePendingLandingSelection(
