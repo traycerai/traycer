@@ -2,17 +2,27 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TaskHostsView } from "@/hooks/epic/use-task-hosts-view";
 import {
+  hostLeaseFixture,
   hostOptionsFixture,
   hostScopeOptionFixture,
 } from "@/components/settings/host-scope/host-scope-fixture";
-import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
-import { sandboxSummaryFixture } from "./sandbox-fixtures";
+import {
+  buildHostScopeOptions,
+  type HostScopeOption,
+} from "@/components/settings/host-scope/host-scope-model";
+import { hostListItemToDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import {
+  sandboxHostEntryFixture,
+  sandboxHostListItemFixture,
+  sandboxSummaryFixture,
+} from "./sandbox-fixtures";
 import {
   readStagedSandbox,
   useStagedSandboxStore,
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
 import {
+  restingTargetFor,
   useStageTaskSandboxDefault,
   useTaskSandboxHost,
 } from "@/hooks/sandboxes/use-task-sandbox-placement";
@@ -175,6 +185,117 @@ describe("the task's sandbox placement", () => {
     });
 
     expect(result.current).toBe(UNRESOLVED_TEAM_STOPPED);
+    expect(restingTargetFor(UNRESOLVED_TEAM_STOPPED)).toBeNull();
+    expect(readStagedSandbox(SURFACE)).toBeNull();
+  });
+
+  it("keeps a withheld-owner current-task sandbox selectable without staging it", () => {
+    fixture.nodes = new Set([HOST]);
+    fixture.hosts = [STOPPED];
+
+    const { result } = renderHook(() => {
+      const host = useTaskSandboxHost(TASK);
+      useStageTaskSandboxDefault(SURFACE, host);
+      return host;
+    });
+
+    expect(result.current).toBe(STOPPED);
+    expect(restingTargetFor(STOPPED)).toBeNull();
+    expect(readStagedSandbox(SURFACE)).toBeNull();
+  });
+
+  it("refuses bare-ID or blank-named team targets while accepting a full directory fallback pair", () => {
+    const bareIdTeam = hostScopeOptionFixture({
+      ...UNRESOLVED_TEAM_STOPPED,
+      item: {
+        ...sandboxHostListItemFixture(HOST, "stopped", false),
+        owner: { kind: "team", id: "team-acme", name: "team-acme" },
+      },
+    });
+    const blankNameTeam = hostScopeOptionFixture({
+      ...UNRESOLVED_TEAM_STOPPED,
+      item: {
+        ...sandboxHostListItemFixture(HOST, "stopped", false),
+        owner: { kind: "team", id: "team-acme", name: "   " },
+      },
+    });
+    expect(restingTargetFor(bareIdTeam)).toBeNull();
+    expect(restingTargetFor(blankNameTeam)).toBeNull();
+
+    const registryItem = sandboxHostListItemFixture(HOST, "stopped", false);
+    const baseEntry = hostListItemToDirectoryEntry(
+      registryItem,
+      "wss://relay.example.test",
+    );
+    const directoryTeamEntry = {
+      ...baseEntry,
+      owner: null,
+      sandbox: {
+        state: "stopped" as const,
+        frozen: false,
+        profile: null,
+        ownerTeamId: "team-acme",
+        ownerTeamName: "Acme",
+      },
+    };
+    const [directoryFallback] = buildHostScopeOptions({
+      leases: [],
+      authorityAttached: false,
+      directory: [directoryTeamEntry],
+      registry: [registryItem],
+      localHostId: null,
+      activeHostId: null,
+      localService: undefined,
+      localPlatform: null,
+      hasLiveSession: () => false,
+      localHostSettingUp: false,
+      localHostTerminalRunNote: null,
+      sandboxes: [SUMMARY],
+      nowMs: 0,
+    });
+
+    expect(restingTargetFor(directoryFallback)).toEqual({
+      kind: "existing",
+      hostId: HOST,
+      sandboxId: SUMMARY.id,
+      name: directoryFallback.name,
+      configuration: { kind: "team", teamId: "team-acme", teamName: "Acme" },
+      verb: "start",
+    });
+  });
+
+  it("drops and refuses to stage a removed lease even with cached sleeping sandbox state", () => {
+    const personalItem = {
+      ...sandboxHostListItemFixture(HOST, "stopped", false),
+      owner: { kind: "user" as const, id: "user-me" },
+    };
+    const [removed] = buildHostScopeOptions({
+      leases: [hostLeaseFixture(HOST, { reason: "removed" })],
+      authorityAttached: true,
+      directory: [sandboxHostEntryFixture(HOST, "stopped", false)],
+      registry: [personalItem],
+      localHostId: null,
+      activeHostId: null,
+      localService: undefined,
+      localPlatform: null,
+      hasLiveSession: () => false,
+      localHostSettingUp: false,
+      localHostTerminalRunNote: null,
+      sandboxes: [SUMMARY],
+      nowMs: 0,
+    });
+    fixture.nodes = new Set([HOST]);
+    fixture.hosts = [removed];
+
+    const { result } = renderHook(() => {
+      const host = useTaskSandboxHost(TASK);
+      useStageTaskSandboxDefault(SURFACE, host);
+      return host;
+    });
+
+    expect(removed.health.state).toBe("removed");
+    expect(result.current).toBeNull();
+    expect(restingTargetFor(removed)).toBeNull();
     expect(readStagedSandbox(SURFACE)).toBeNull();
   });
 
@@ -187,7 +308,9 @@ describe("the task's sandbox placement", () => {
       configuration: { kind: "personal" },
       verb: "resume",
     };
-    const initialProps: { host: HostScopeOption | null } = { host: STOPPED };
+    const initialProps: { host: HostScopeOption | null } = {
+      host: PERSONAL_STOPPED,
+    };
     const { rerender } = renderHook(
       ({ host }: { host: HostScopeOption | null }) =>
         useStageTaskSandboxDefault(SURFACE, host),

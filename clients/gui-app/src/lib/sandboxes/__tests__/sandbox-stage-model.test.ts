@@ -140,6 +140,45 @@ describe("priceClause", () => {
       "Billed by the hour while awake · uses your credits",
     );
   });
+
+  it("retains shortfall wording without a known shortfall amount, honors billingStarted, and handles unpriced team wakes", () => {
+    expect(
+      priceClause(
+        input({
+          configuration: ACME,
+          wakingName: "e2e-sbx-t1",
+          needsCredits: true,
+          shortfallMc: null,
+        }),
+      ).text,
+    ).toBe(
+      "Acme's credits don't cover an hour of this sandbox. $0.12 an hour while awake.",
+    );
+    expect(
+      priceClause(
+        input({
+          configuration: ACME,
+          wakingName: "e2e-sbx-t1",
+          needsCredits: true,
+          shortfallMc: 120,
+          price: null,
+        }),
+      ).text,
+    ).toBe(
+      "Acme's credits are short $0.12. $0.12 more starts this sandbox for an hour. Billed by the hour while awake.",
+    );
+    expect(
+      priceClause(
+        input({
+          configuration: ACME,
+          wakingName: "e2e-sbx-t1",
+          needsCredits: true,
+          billingStarted: true,
+          shortfallMc: 120,
+        }),
+      ).text,
+    ).toBe("Waking e2e-sbx-t1 uses Acme's credits. $0.12 an hour while awake.");
+  });
 });
 
 describe("consequenceClauses", () => {

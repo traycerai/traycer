@@ -31,7 +31,6 @@ function sandboxRow(
   hostId: string,
   input: {
     readonly teamOwned: boolean;
-    readonly ownerKind?: "user" | "team" | "unknown";
     readonly summary: Partial<SandboxSummary>;
     readonly state?: "awake" | "suspended";
   },
@@ -48,7 +47,7 @@ function sandboxRow(
         hostId,
         ...input.summary,
       }),
-      ownerKind: input.ownerKind ?? "unknown",
+      ownerKind: input.teamOwned ? "team" : "user",
       teamOwned: input.teamOwned,
     },
   });
@@ -93,7 +92,6 @@ describe("hostOptionPickerGroup in the composer mode", () => {
   it("counts a personal non-burst sandbox as the viewer's although its createdBy is null", () => {
     const row = sandboxRow("mine", {
       teamOwned: false,
-      ownerKind: "user",
       summary: { createdBy: null },
     });
     expect(hostOptionPickerGroup(row, false, VIEWER)).toBe("sandbox");
@@ -157,25 +155,45 @@ describe("groupComposerHostOptions", () => {
     ).toBe(false);
   });
 
-  it("requires creator or keeper proof for team rows and explicit user ownership for legacy Personal rows", () => {
+  it("requires creator or keeper proof for team and withheld-owner rows while admitting explicit legacy Personal rows", () => {
     const teammateId = "teammate-sandbox";
+    const wakePayerId = "wakepayer-sandbox";
+    const keptUnknownId = "kept-unknown-sandbox";
+    const otherKeptUnknownId = "other-kept-unknown-sandbox";
     const legacyPersonalId = "legacy-personal-sandbox";
     const unknownId = "unknown-owner-sandbox";
     const teammate = sandboxHostListItemFixture(teammateId, "awake", false);
+    const wakePayer = sandboxHostListItemFixture(wakePayerId, "awake", false);
+    const keptUnknown = sandboxHostListItemFixture(
+      keptUnknownId,
+      "awake",
+      false,
+    );
+    const otherKeptUnknown = sandboxHostListItemFixture(
+      otherKeptUnknownId,
+      "awake",
+      false,
+    );
     const personal = {
       ...sandboxHostListItemFixture(legacyPersonalId, "awake", false),
       owner: { kind: "user" as const, id: VIEWER.userId },
     };
     const unknown = sandboxHostListItemFixture(unknownId, "awake", false);
+    const allItems = [
+      teammate,
+      wakePayer,
+      keptUnknown,
+      otherKeptUnknown,
+      personal,
+      unknown,
+    ];
     const hosts = buildHostScopeOptions({
       leases: [],
       authorityAttached: false,
-      directory: [
-        sandboxHostEntryFixture(teammateId, "awake", false),
-        sandboxHostEntryFixture(legacyPersonalId, "awake", false),
-        sandboxHostEntryFixture(unknownId, "awake", false),
-      ],
-      registry: [teammate, personal, unknown],
+      directory: allItems.map((row) =>
+        sandboxHostEntryFixture(row.hostId, "awake", false),
+      ),
+      registry: allItems,
       localHostId: null,
       activeHostId: null,
       localService: undefined,
@@ -189,9 +207,33 @@ describe("groupComposerHostOptions", () => {
           createdBy: ADA,
           keptBy: null,
         }),
+        sandboxSummaryFixture({
+          hostId: wakePayerId,
+          createdBy: null,
+          wakePayer: ADA,
+          keptBy: null,
+        }),
+        sandboxSummaryFixture({
+          hostId: keptUnknownId,
+          createdBy: null,
+          wakePayer: null,
+          keptBy: ME,
+        }),
+        sandboxSummaryFixture({
+          hostId: otherKeptUnknownId,
+          createdBy: null,
+          wakePayer: null,
+          keptBy: ADA,
+        }),
         // Older Personal summaries leave all three relationship facts null.
         sandboxSummaryFixture({
           hostId: legacyPersonalId,
+          createdBy: null,
+          wakePayer: null,
+          keptBy: null,
+        }),
+        sandboxSummaryFixture({
+          hostId: unknownId,
           createdBy: null,
           wakePayer: null,
           keptBy: null,
@@ -203,18 +245,21 @@ describe("groupComposerHostOptions", () => {
     const groups = groupComposerHostOptions(hosts, VIEWER, null);
 
     expect(groups.started.map((host) => host.hostId)).toEqual([
+      keptUnknownId,
       legacyPersonalId,
     ]);
     expect(groups.started.map((host) => host.hostId)).not.toContain(teammateId);
+    expect(groups.started.map((host) => host.hostId)).not.toContain(
+      wakePayerId,
+    );
+    expect(groups.started.map((host) => host.hostId)).not.toContain(
+      otherKeptUnknownId,
+    );
     expect(groups.started.map((host) => host.hostId)).not.toContain(unknownId);
   });
 
   it("returns Yours and Sandboxes you started, the viewer's own and the team's they started or kept, in list order", () => {
-    const own = sandboxRow("own", {
-      teamOwned: false,
-      ownerKind: "user",
-      summary: {},
-    });
+    const own = sandboxRow("own", { teamOwned: false, summary: {} });
     const startedTeam = sandboxRow("team-started", {
       teamOwned: true,
       summary: { createdBy: ME },
