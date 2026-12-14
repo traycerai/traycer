@@ -4,6 +4,12 @@
 const scopeOverrides = vi.hoisted((): { current: Record<string, unknown> } => ({
   current: {},
 }));
+const cloudViewerId = vi.hoisted((): { current: string } => ({
+  current: "user-me",
+}));
+const useBoundaryHostBinding = vi.hoisted((): { current: boolean } => ({
+  current: false,
+}));
 const physicalOwnership = vi.hoisted(() => ({
   hostId: null as string | null,
   registry: "missing" as "personal" | "team" | "missing" | "error",
@@ -72,34 +78,63 @@ vi.mock("@/lib/host", async (importOriginal) => {
       if (windowHost.client === null) throw new Error("no window host");
       return windowHost.client;
     },
-    useHostBinding: () => ({
-      hostClient: windowHost.client,
-      auth: windowHost.auth,
-    }),
+    useHostBinding: () => {
+      const binding = useBoundaryHostBinding.current
+        ? actual.useHostBinding()
+        : null;
+      return (
+        binding ?? { hostClient: windowHost.client, auth: windowHost.auth }
+      );
+    },
   };
 });
 vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/chats/use-cloud-chat-queries")
   >()),
-  useCloudChatViewerId: () => "user-me",
+  useCloudChatViewerId: () => cloudViewerId.current,
 }));
-vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  useHostClientForHostId: () => windowHost.client,
-}));
-vi.mock("@/hooks/providers/use-cloud-provider-api-key-query", () => ({
-  useCloudProviderKeyScope: () => ({
-    viewerId: "user-me",
-    identityGeneration: 0,
-    environmentId: "env-personal",
-    canEdit: true,
-  }),
-  useCloudProviderApiKeyQuery: () => ({
-    data: { providers: [], removedProfiles: [], accountAliases: [] },
-    isPending: false,
-    fetchStatus: "idle",
-  }),
-}));
+vi.mock("@/hooks/host/use-host-client-for-host-id", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/host/use-host-client-for-host-id")
+    >();
+  return {
+    ...actual,
+    useHostClientForHostId: (hostId: string) =>
+      useBoundaryHostBinding.current
+        ? (actual.useHostClientForHostId(hostId) ?? windowHost.client)
+        : windowHost.client,
+  };
+});
+vi.mock(
+  "@/hooks/providers/use-cloud-provider-api-key-query",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/hooks/providers/use-cloud-provider-api-key-query")
+      >();
+    return {
+      ...actual,
+      useCloudProviderKeyScope: () => ({
+        viewerId: cloudViewerId.current,
+        identityGeneration: 0,
+        environmentId: "env-personal",
+        canEdit: true,
+      }),
+      useCloudProviderApiKeyQuery: () => ({
+        data: {
+          providers: [],
+          removedProfiles: [],
+          accountAliases: [],
+          providerKeys: [],
+        },
+        isPending: false,
+        fetchStatus: "idle",
+      }),
+    };
+  },
+);
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -144,6 +179,19 @@ import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-sc
 import { PersonalPageFrame } from "@/components/settings/personal/personal-page-frame";
 import { ShellSettingsPanel } from "@/components/settings/panels/shell-settings-panel";
 import { ProvidersSettingsPanel } from "@/components/settings/panels/providers-settings-panel";
+import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
+import { negotiateMethodsOn } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
+import {
+  mountPersonalProvidersThroughBoundary,
+  TEAM_TEST_VIEWER,
+  teamLoginStartedAnswer,
+} from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import {
+  claudeLoginProviderRow,
+  handlers as providerSettingsHandlers,
+  profile as providerProfile,
+  teamProviderProfile,
+} from "@/components/settings/environment/__tests__/team-providers-test-support";
 import {
   profile,
   provider,
@@ -153,6 +201,7 @@ import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-set
 import { FallbackSettingsPanel } from "@/components/settings/panels/fallback-settings-panel";
 import type { SettingsSectionId } from "@/lib/settings-sections";
 import {
+  buildEnvironmentClient,
   environmentStatusFixture,
   hostEntryFixture,
 } from "@/lib/environment/__tests__/environment-test-support";
@@ -189,6 +238,8 @@ afterEach(() => {
   cleanup();
   resetNegotiatedManifests();
   scopeOverrides.current = {};
+  cloudViewerId.current = "user-me";
+  useBoundaryHostBinding.current = false;
   physicalOwnership.hostId = null;
   physicalOwnership.registry = "missing";
   windowScopeStatus = "ready";
@@ -411,7 +462,9 @@ function mountSection(options: {
       Object.fromEntries(
         options.methods.map((method) => [
           method,
-          { major: 1, minor: method === "environment.status" ? 1 : 0 },
+          method === "providers.list"
+            ? { major: 10, minor: 20 }
+            : { major: 1, minor: method === "environment.status" ? 1 : 0 },
         ]),
       ),
     );
@@ -1060,20 +1113,83 @@ describe("PersonalPageFrame's source, one per pick", () => {
     expect(mounted.sent("environment.configuration.items")).toHaveLength(0);
   });
 
-  it("shows Providers as the window's computer's own page, with Add a profile and Sign in, when it runs Personal", async () => {
-    mountSection({
-      section: "providers",
-      page: <ProvidersSettingsPanel />,
-      pick: { kind: "personal" },
-      methods: [...WINDOW_METHODS, "providers.list"],
-      status: () =>
-        environmentStatusFixture({ principal: { kind: "personal" } }),
+  it("shows Personal environment Providers with Add a profile and Sign in", async () => {
+    const local = buildEnvironmentClient({
+      hostId: HOST_ID,
+      handlers: {
+        "environment.status": () =>
+          environmentStatusFixture({ principal: { kind: "personal" } }),
+      },
     });
+    windowHost.client = local.client;
+    useBoundaryHostBinding.current = true;
+    cloudViewerId.current = TEAM_TEST_VIEWER;
+    const hostId = "host-b";
+    const harness = mountPersonalProvidersThroughBoundary({
+      ...providerSettingsHandlers(() => [providerProfile(true, 4)]),
+      "environment.host.list": () => ({
+        hosts: [{ ...reachableHost, hostId, hostLabel: "Studio" }],
+      }),
+      "providers.list": () => ({
+        native: null,
+        offersSignIns: true,
+        providers: [
+          {
+            ...claudeLoginProviderRow(),
+            cliBinaryResolved: true,
+            loginCapability: {
+              oauthArgs: ["login"],
+              token: null,
+              codePaste: null,
+              terminalLogin: null,
+              remoteSafe: {},
+              selfOpensBrowser: null,
+            },
+            profiles: [
+              teamProviderProfile({
+                profileId: "prof-1",
+                label: "Work",
+                authStatus: "authenticated",
+                personNotice: null,
+                apiKeyConfigured: false,
+              }),
+            ],
+          },
+        ],
+      }),
+      "providers.startLogin": () => teamLoginStartedAnswer(),
+    });
+    negotiateMethodsOn(hostId, {
+      "providers.list": { major: 10, minor: 20 },
+      "providers.startLogin": { major: 1, minor: 5 },
+      "providers.awaitLogin": { major: 2, minor: 5 },
+    });
+    useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
 
-    expect(
+    render(
+      <PersonalPageFrame section="providers">
+        <ProvidersSettingsPanel />
+      </PersonalPageFrame>,
+      { wrapper: harness.Wrapper },
+    );
+
+    await userEvent.click(
       await screen.findByRole("button", { name: "Add a profile" }),
+    );
+    const addDialog = await screen.findByRole("dialog", {
+      name: "Add a profile",
+    });
+    await userEvent.click(
+      within(addDialog).getByRole("button", { name: "Studio" }),
+    );
+    const selectedComputerDialog = await screen.findByRole("dialog", {
+      name: "Add a profile",
+    });
+    expect(
+      await within(selectedComputerDialog).findByRole("button", {
+        name: "Sign in",
+      }),
     ).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Sign in" })).toBeTruthy();
   });
 
   it("shows a spinner and sends neither source's reads until the host's status answers, then mounts the right one", async () => {
