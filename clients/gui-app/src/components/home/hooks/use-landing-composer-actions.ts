@@ -1,10 +1,10 @@
+import type { PendingTaskView } from "@/stores/home/pending-task";
 import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
 import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
 import {
   readComposerDraftSnapshot,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
-import { transferTaskFollowUps } from "@/stores/home/task-follow-ups";
 import {
   applyAccountWrite,
   accountWriteLifetimeCurrent,
@@ -99,6 +99,7 @@ import {
   failPendingInitialChatHandoffByAction,
   registerInitialChatHandoff,
   useInitialChatHandoffStore,
+  type InitialChatHandoffScope,
   type RegisterInitialChatHandoffInput,
 } from "@/stores/epics/initial-chat-handoff-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
@@ -186,6 +187,7 @@ import {
   createLeftNoAnswer,
   createOutcomeIsDecidable,
   pollEpicExistence,
+  probeEpicExistence,
 } from "@/lib/epics/epic-existence-poll";
 import {
   decideAtDeadline,
@@ -258,6 +260,7 @@ import {
 } from "./landing-workspace-context";
 import {
   NEW_TASK_PRESTART_TARGET,
+  type NewChatLaunch,
   takeNewChatLaunchIds,
 } from "@/lib/epics/new-chat-prestart";
 import type { DesktopLandingHandoff } from "./desktop-landing-handoff";
@@ -731,6 +734,12 @@ export function useLandingComposerActions(
   const createLandingEpic = useCallback(
     async (input: {
       readonly epicId: string;
+      readonly pending?: {
+        readonly runtime: DraftRuntime;
+        readonly launch: NewChatLaunch;
+        readonly attempt: DraftSubmissionAttempt;
+        readonly press: WritePress;
+      };
       /** The validated placement host - never re-read off a client here. */
       readonly hostId: string;
       readonly title: string;
@@ -767,7 +776,6 @@ export function useLandingComposerActions(
       readonly captureSeedRecovery: (recover: () => void) => void;
     }): Promise<LandingEpicCreateResult> => {
       const owner = epicCreateOwnerFor(input.owner);
-      const profile = useAuthStore.getState().profile;
       const hostId = input.hostId;
       const optimisticRows = buildOptimisticWorkspaceBindingRows(
         input.workspaceFolders,
@@ -857,12 +865,11 @@ export function useLandingComposerActions(
         armEpicCreateSeedHoldTimer(input.epicId, seedChatId);
       });
       const issueCurrent = input.issueCurrent;
-      return createEpicMutateAsync({
+      const wire = {
         epic: buildEpicLight({
           id: input.epicId,
           title: input.title,
           initialUserPrompt: input.initialUserPrompt,
-          createdBy: profile?.email ?? profile?.userName ?? "unknown",
           now: input.now,
         }),
         repoIdentifiers: buildRepoIdentifiers(
@@ -874,6 +881,38 @@ export function useLandingComposerActions(
           input.workspaceFolderInfoByPath,
         ),
         chat: input.chat,
+        owner,
+      };
+      const pending = input.pending;
+      const request =
+        pending === undefined
+          ? wire
+          : pending.runtime.pendingTask.request(
+              pending.attempt,
+              wire,
+              pending.launch,
+              async () => {
+                if (
+                  submitClient === null ||
+                  writePressEnded(pending.press) ||
+                  submitClient.getActiveHostId() !== hostId
+                )
+                  return "unknown";
+                const result = await probeEpicExistence(
+                  submitClient,
+                  input.epicId,
+                );
+                if (writePressEnded(pending.press) || result === "give-up")
+                  return "unknown";
+                if (result === "exists") {
+                  markEpicCreatedThisSession(input.epicId, hostId);
+                  placeCreatedEpicInBackground(input.epicId, input.title);
+                }
+                return result;
+              },
+            );
+      return createEpicMutateAsync({
+        ...request,
         ...(input.deadline === null ? {} : { deadline: input.deadline }),
         ...(input.deadlineOwnsOutcome
           ? { deadlineOwnsOutcome: true as const }
@@ -891,9 +930,6 @@ export function useLandingComposerActions(
                 issueCurrent,
               ),
             }),
-        // A team owner is floored at `epic.create@1.3` by the create
-        // mutation, so it never reaches a host that would strip it.
-        owner,
       })
         .then((response) => {
           // A REFUSAL resolves, so it arrives HERE and not in the `.catch`
@@ -958,7 +994,7 @@ export function useLandingComposerActions(
   // (restored draft) while the sync local-state/nav block stays byte-identical
   // across both paths.
   const finalizePreparedSubmission = useCallback(
-    (input: FinalizeLandingSubmissionInput) => {
+    (input: FinalizeLandingSubmissionInput, launch: NewChatLaunch) => {
       const { resolvedContent, text, args, workspaceContext, attempt } = input;
       const startable = startablePreparedSubmission(args, attempt);
       if (startable === null) {
@@ -983,14 +1019,18 @@ export function useLandingComposerActions(
       );
       const profile = useAuthStore.getState().profile;
 
-      const settings = buildChatRunSettings(toolbar);
+      const { settings } = launch;
       if (settings.model.length === 0) {
         draftRuntimeRegistry.complete(attempt);
         return;
       }
       // Global, single-selection billing context captured at create time; it
       // rides as a sibling of the per-chat settings on the initial message.
-      const { accountContext, introAtSend } = args;
+      const { introAtSend } = args;
+      const accountContext = runtime.pendingTask.billingFor(
+        attempt,
+        args.accountContext,
+      );
       // The folded chat is bound to a device for life. `activeHostId` is the
       // composer's re-validated placement host (see the input's `hostId`), so
       // there is no "no active device" arm left here - a missing/unusable
@@ -1005,13 +1045,11 @@ export function useLandingComposerActions(
       // them takes its stream, which is this Send's until the create below is
       // dispatched and closes it once settled: every other way out, a return
       // or a throw, closes it in the `finally`.
-      const launchIds = takeNewChatLaunchIds(attempt.draftId, activeHostId, {
-        target: NEW_TASK_PRESTART_TARGET,
-        settings,
-        workspaceMode: workspaceContext.workspaceMode,
-        worktreeIntent: workspaceContext.worktreeIntent,
-        workspaceFolders: workspaceContext.workspaceFolders,
-      });
+      const launchIds = takeNewChatLaunchIds(
+        attempt.draftId,
+        activeHostId,
+        launch,
+      );
       const { epicId, chatId, messageId, clientActionId } =
         runtime.pendingTask.launch(attempt, () => ({
           epicId: launchIds.epicId,
@@ -1193,16 +1231,12 @@ export function useLandingComposerActions(
             userId !== null &&
             accountWriteLifetimeCurrent(workspaceContext.lifetime)
           ) {
-            transferTaskFollowUps(pending, {
-              hostId: activeHostId,
-              userId,
-              epicId,
+            transferFollowUps(
+              { hostId: activeHostId, userId, epicId },
               chatId,
-              settings,
-              accountContext,
               messageId,
-            });
-            restoreFollowUpInput(epicId, chatId, pending.input);
+              pending,
+            );
           }
           rememberTaskEnvironment(
             userId,
@@ -1427,6 +1461,7 @@ export function useLandingComposerActions(
               epicId,
               chatId,
               content: handoffContent,
+              accountContext,
               settings,
               worktreeIntent: workspaceContext.worktreeIntent,
               placement: null,
@@ -1627,6 +1662,7 @@ export function useLandingComposerActions(
                   runtime.ownsAttempt(attempt),
               );
             const created = createLandingEpic({
+              pending: { runtime, attempt, launch, press: input.press },
               epicId,
               hostId: activeHostId,
               title: epicTitle,
@@ -1760,6 +1796,8 @@ export function useLandingComposerActions(
               })
               .catch((error: unknown) => {
                 if (finished) return;
+                if (error instanceof HostRpcError && !createLeftNoAnswer(error))
+                  runtime.pendingTask.refused(attempt, error.code);
                 if (
                   args.stagedIssueCurrent !== undefined &&
                   error instanceof HostRpcError &&
@@ -1966,13 +2004,29 @@ export function useLandingComposerActions(
       // copy of the draft may have been awaited since the press, and a Send
       // made as one account is never sent as the next: it ends here unsent,
       // its text still in the draft.
-      const finalize = (): void => {
+      const { attempt, workspaceContext } = input;
+      const launch: NewChatLaunch = {
+        target: NEW_TASK_PRESTART_TARGET,
+        settings: buildChatRunSettings(input.args.toolbar),
+        workspaceMode: workspaceContext.workspaceMode,
+        worktreeIntent: workspaceContext.worktreeIntent,
+        workspaceFolders: workspaceContext.workspaceFolders,
+      };
+      const finish = (ready: boolean): void => {
         if (
+          ready &&
           !writePressEnded(input.press) &&
           stagedSubmissionCurrent(input.args)
         )
-          finalizePreparedSubmission(input);
-        else draftRuntimeRegistry.complete(input.attempt);
+          finalizePreparedSubmission(input, launch);
+        else draftRuntimeRegistry.complete(attempt);
+      };
+      const finalize = (): void => {
+        const check = draftRuntimeRegistry
+          .getOrHydrate(attempt.draftId)
+          ?.pendingTask.reconcile(attempt, launch);
+        if (check) void check.then(finish, () => finish(false));
+        else finish(true);
       };
       if (!desktopLandingSends()) {
         finalize();
@@ -3656,11 +3710,23 @@ function sessionBase64ByHash(
 }
 
 /** A follow-up still being typed crosses the tab swap as an ordinary chat draft. */
-function restoreFollowUpInput(
-  epicId: string,
+function transferFollowUps(
+  scope: InitialChatHandoffScope,
   chatId: string,
-  input: string,
+  messageId: string,
+  pending: PendingTaskView,
 ): void {
+  const { epicId } = scope;
+  const stored =
+    pending.queued.length === 0 ||
+    useInitialChatHandoffStore
+      .getState()
+      .attachFollowUps(scope, chatId, messageId, pending.queued);
+  const input = stored
+    ? pending.input
+    : [...pending.queued.map((row) => row.text), pending.input]
+        .filter(Boolean)
+        .join("\n");
   if (input.length === 0) return;
   const address = { epicId, chatId };
   const prior = readComposerDraftSnapshot(address);
@@ -3780,9 +3846,9 @@ function buildEpicLight(input: {
   readonly id: string;
   readonly title: string;
   readonly initialUserPrompt: string;
-  readonly createdBy: string;
   readonly now: number;
 }) {
+  const profile = useAuthStore.getState().profile;
   return {
     id: input.id,
     title: input.title,
@@ -3794,7 +3860,7 @@ function buildEpicLight(input: {
     status: "todo",
     createdAt: input.now,
     updatedAt: input.now,
-    createdBy: input.createdBy,
+    createdBy: profile?.email ?? profile?.userName ?? "unknown",
     version: CURRENT_EPIC_VERSION,
   };
 }

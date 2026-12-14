@@ -8,7 +8,7 @@ declare global {
       readonly released: () => boolean;
       readonly release: () => void;
     };
-    __instantTaskTiming?: { started: number | null; painted: number | null };
+    __instantTaskTiming?: { started: number | null; ready: number | null };
   }
 }
 
@@ -63,7 +63,7 @@ test("a sent task shows four pasted images and accepts a follow-up while upload 
     .poll(() => page.evaluate(() => window.__instantTaskSend?.uploads() ?? 0))
     .toBeGreaterThan(0);
   await page.evaluate(() => {
-    window.__instantTaskTiming = { started: null, painted: null };
+    window.__instantTaskTiming = { started: null, ready: null };
     document.addEventListener(
       "keydown",
       (event) => {
@@ -74,12 +74,20 @@ test("a sent task shows four pasted images and accepts a follow-up while upload 
           const task = document.querySelector(
             '[aria-label="Task conversation"]',
           );
+          const images = task?.querySelectorAll<HTMLImageElement>(
+            'button[aria-label^="Open "] img',
+          );
           if (
             task instanceof HTMLElement &&
-            task.getBoundingClientRect().height > 0
+            task.getBoundingClientRect().height > 0 &&
+            task.querySelector("textarea:focus") !== null &&
+            images?.length === 4 &&
+            Array.from(images).every(
+              (image) => image.complete && image.naturalWidth > 0,
+            )
           ) {
             if (window.__instantTaskTiming !== undefined)
-              window.__instantTaskTiming.painted = performance.now();
+              window.__instantTaskTiming.ready = performance.now();
           } else requestAnimationFrame(watch);
         };
         requestAnimationFrame(watch);
@@ -117,9 +125,7 @@ test("a sent task shows four pasted images and accepts a follow-up while upload 
   await page.keyboard.type("One more detail");
   await expect(followUp).toHaveValue("One more detail");
   await expect
-    .poll(() =>
-      page.evaluate(() => window.__instantTaskTiming?.painted ?? null),
-    )
+    .poll(() => page.evaluate(() => window.__instantTaskTiming?.ready ?? null))
     .not.toBeNull();
   const timing = await page.evaluate(() => window.__instantTaskTiming);
   await testInfo.attach("enter-to-pending-frame.json", {
@@ -127,8 +133,8 @@ test("a sent task shows four pasted images and accepts a follow-up while upload 
       milliseconds:
         timing?.started !== null &&
         timing?.started !== undefined &&
-        timing.painted !== null
-          ? timing.painted - timing.started
+        timing.ready !== null
+          ? timing.ready - timing.started
           : null,
     }),
     contentType: "application/json",

@@ -1,4 +1,4 @@
-import { sendTaskFollowUps } from "@/stores/home/task-follow-ups";
+import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import { consumeMainDraftHandBack } from "@/lib/persist/landing-sends-port";
 import { pendingSandboxMessageOwnsAction } from "@/lib/sandboxes/pending-sandbox-send";
@@ -12,10 +12,12 @@ import type {
   FailedSendRestorationState,
 } from "@/stores/chats/chat-session-store";
 import {
+  restoreTaskFollowUps,
   selectInitialChatHandoff,
   useInitialChatHandoffStore,
   type InitialChatHandoff,
   type InitialChatHandoffScope,
+  type TaskFollowUp,
 } from "@/stores/epics/initial-chat-handoff-store";
 import {
   restoreComposerDraftIdentity,
@@ -119,16 +121,15 @@ export function useInitialChatHandoffDriver(
       acceptedActions: s.acceptedActions,
       messages: s.messages,
       failedSendRestoration: s.failedSendRestoration,
-      // The host's delivery view, narrowed to the message it names: the only
-      // thing about it this driver acts on is whether it names the handoff's.
-      deliveryMessageId: s.messageDelivery?.messageId ?? null,
+      // An opening can change phase without changing its id.
+      delivery: s.messageDelivery,
     })),
   );
   const {
     acceptedActions,
     canAct,
     connectionStatus,
-    deliveryMessageId,
+    delivery,
     failedSendRestoration,
     messages,
     snapshotLoaded,
@@ -157,22 +158,8 @@ export function useInitialChatHandoffDriver(
       acceptedActions,
       messages,
       failedSendRestoration,
-      deliveryMessageId,
+      deliveryMessageId: delivery?.messageId ?? null,
     });
-    if (
-      handoff === null ||
-      step.kind === "consume" ||
-      handoff.status === "sending"
-    ) {
-      sendTaskFollowUps({
-        scope,
-        chatId: nodeId,
-        state,
-        sender,
-        acceptedId:
-          step.kind === "consume" ? (handoff?.messageId ?? null) : null,
-      });
-    }
     applyInitialChatHandoffStep({
       builtFrom: failedSendRestoration,
       draftAddress: { epicId: handle.epicId, chatId: nodeId },
@@ -191,7 +178,7 @@ export function useInitialChatHandoffDriver(
     acceptedActions,
     canAct,
     connectionStatus,
-    deliveryMessageId,
+    delivery,
     failedSendRestoration,
     handle.epicId,
     handle.store,
@@ -396,6 +383,66 @@ export function composerDraftIsEmpty(address: ChatDraftAddress): boolean {
   return !contentIsSubmittable(draft.content);
 }
 
+/** The host can hold an opening long before the agent has it. Only the
+ * started phase or a legacy acknowledgement may release its follow-ups. */
+function settleFollowUps(
+  input: ApplyInitialChatHandoffStepInput,
+  handoff: InitialChatHandoff,
+  items: readonly TaskFollowUp[],
+): boolean {
+  const { state, scope } = input;
+  const owner = handoff.userId;
+  if (
+    owner === null ||
+    input.profileUserId !== owner ||
+    scope.hostId !== handoff.hostId ||
+    !state.snapshotLoaded ||
+    state.connectionStatus !== "open" ||
+    state.access?.canAct !== true ||
+    selectInitialChatHandoff(useInitialChatHandoffStore.getState(), scope) !==
+      handoff
+  )
+    return false;
+  const phase =
+    state.messageDelivery?.messageId === handoff.messageId
+      ? state.messageDelivery.state.phase
+      : null;
+  if (phase === "pending" || phase === "preparing") return false;
+  if (phase === "withdrawn") {
+    if (input.isQueueEditOpen()) return false;
+    restoreTaskFollowUps(input.draftAddress, items, null);
+    return true;
+  }
+  return deliverFollowUps(input, owner, items, handoff);
+}
+
+function deliverFollowUps(
+  input: ApplyInitialChatHandoffStepInput,
+  owner: string,
+  items: readonly TaskFollowUp[],
+  handoff: InitialChatHandoff,
+): boolean {
+  const { state, sender } = input;
+  for (const [index, item] of items.entries()) {
+    if (!sendsAsQueueOwner(sender, owner)) return false;
+    const sent = state.sendSeededUserMessage({
+      messageId: item.messageId,
+      clientActionId: item.clientActionId,
+      content: { type: "doc", content: plainTextParagraphs(item.text) },
+      sender: { type: "user", userId: owner },
+      settings: handoff.settings,
+      accountContext: handoff.accountContext,
+      worktreeIntent: null,
+      deliveryPolicy: "after_turn",
+    });
+    if (sent === null) {
+      restoreTaskFollowUps(input.draftAddress, items.slice(index), null);
+      break;
+    }
+  }
+  return true;
+}
+
 /**
  * A handoff finishes for the account that registered it, once that account
  * signs back in or the app reloads, and never goes out under another
@@ -447,13 +494,9 @@ function applyInitialChatHandoffStep(
         );
       return;
     }
-    case "consume": {
-      useInitialChatHandoffStore.getState().consume(input.scope);
-      if (input.step.clientActionId !== null) {
-        input.state.ackAcceptedAction(input.step.clientActionId);
-      }
+    case "consume":
+      consumeOpening(input, input.step.clientActionId);
       return;
-    }
     case "markFailedByAction": {
       useInitialChatHandoffStore
         .getState()
@@ -469,6 +512,20 @@ function applyInitialChatHandoffStep(
       restoreRefusedComposerDraft(input, input.step);
       return;
   }
+}
+
+function consumeOpening(
+  input: ApplyInitialChatHandoffStepInput,
+  actionId: string | null,
+): void {
+  const handoff = input.handoff;
+  if (
+    handoff?.followUps?.length &&
+    !settleFollowUps(input, handoff, handoff.followUps)
+  )
+    return;
+  useInitialChatHandoffStore.getState().consume(input.scope);
+  if (actionId !== null) input.state.ackAcceptedAction(actionId);
 }
 
 function restoreRefusedComposerDraft(
@@ -495,13 +552,32 @@ function restoreRefusedComposerDraft(
   // earlier in the same commit; writing its text now would put a draft in
   // the composer that the store has already stated or adopted elsewhere.
   if (input.state.failedSendRestoration !== input.builtFrom) return;
-  if (
+  const handedBack =
     input.builtFrom !== null &&
     consumeMainDraftHandBack(
       input.builtFrom.messageId,
       input.builtFrom.clientActionId,
-    )
+    );
+  const handoff = input.handoff;
+  if (
+    handoff?.followUps?.length &&
+    handoff.chatId === input.nodeId &&
+    handoff.messageId !== null &&
+    handoff.clientActionId === step.clientActionId &&
+    !input.isQueueEditOpen() &&
+    useInitialChatHandoffStore
+      .getState()
+      .attachFollowUps(input.scope, input.nodeId, handoff.messageId, [])
   ) {
+    restoreTaskFollowUps(
+      input.draftAddress,
+      handoff.followUps,
+      handedBack ? null : step.content,
+    );
+    input.state.ackFailedSendRestoration(step.clientActionId);
+    return;
+  }
+  if (handedBack) {
     input.state.ackFailedSendRestoration(step.clientActionId);
     return;
   }

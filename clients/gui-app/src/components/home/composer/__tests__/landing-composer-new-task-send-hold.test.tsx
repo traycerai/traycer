@@ -22,6 +22,8 @@ import {
   vi,
 } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { HELD_LANDING_SEND_DEADLINE_MS } from "@traycer-clients/shared/landing-send-operations";
+import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import {
   LANDING_SURFACE,
@@ -50,6 +52,47 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
+import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
+import { useAccountContextStore } from "@/stores/auth/account-context-store";
+import { readComposerDraftSnapshot } from "@/stores/composer/composer-draft-store";
+
+const lostAnswer = vi.hoisted(() => ({
+  enabled: false,
+  probeExists: false,
+  probes: 0,
+}));
+vi.mock("@/lib/epics/epic-existence-poll", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/epics/epic-existence-poll")>();
+  return {
+    ...actual,
+    probeEpicExistence: (
+      ...args: Parameters<typeof actual.probeEpicExistence>
+    ) => {
+      if (!lostAnswer.probeExists) return actual.probeEpicExistence(...args);
+      lostAnswer.probes += 1;
+      return Promise.resolve("exists" as const);
+    },
+    pollEpicExistence: (
+      input: Parameters<typeof actual.pollEpicExistence>[0],
+    ) =>
+      lostAnswer.enabled
+        ? Promise.resolve("unknown" as const)
+        : actual.pollEpicExistence(input),
+  };
+});
+vi.mock("@/lib/epics/held-landing-sends", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/epics/held-landing-sends")>();
+  return {
+    ...actual,
+    decideAtDeadline: (...args: Parameters<typeof actual.decideAtDeadline>) =>
+      lostAnswer.enabled
+        ? Promise.resolve("deadline-given-up" as const)
+        : actual.decideAtDeadline(...args),
+  };
+});
 
 const { createEpic, host } = sharedComposerMocks();
 
@@ -153,6 +196,11 @@ function sentText(): string {
 
 beforeEach(() => {
   __resetNewTaskActionsForTesting();
+  lostAnswer.enabled = false;
+  lostAnswer.probeExists = false;
+  lostAnswer.probes = 0;
+  useInitialChatHandoffStore.getState().resetForTests();
+  useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
   DRAFT_ID = `hold-draft-${String(++draftCount)}`;
   world.owner = USER_OWNER;
   useAuthStore.setState({
@@ -164,8 +212,256 @@ afterEach(() => {
   vi.useRealTimers();
   for (const unregister of unregisters.splice(0)) unregister();
   __resetNewTaskActionsForTesting();
+  lostAnswer.enabled = false;
+  lostAnswer.probeExists = false;
+  lostAnswer.probes = 0;
+  useInitialChatHandoffStore.getState().resetForTests();
+  useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
   for (const draft of useLandingDraftStore.getState().drafts) {
     useLandingDraftStore.getState().deleteDraft(draft.id);
+  }
+});
+
+describe("a pending new task across draft and chat transitions", () => {
+  it("keeps a held send alive when a second draft opens and remains focused", async () => {
+    world.owner = TEAM_OWNER;
+    await provisionalNewTask();
+    act(() => {
+      draftRuntimeRegistry.flush(DRAFT_ID);
+    });
+    press();
+    await advance(500);
+    const secondId = `${DRAFT_ID}-second`;
+    act(() => {
+      useLandingDraftStore.getState().createDraftWithId(secondId, null);
+      markNewDraftAsNewTask(secondId);
+    });
+    const first = useLandingDraftStore
+      .getState()
+      .drafts.find((draft) => draft.id === DRAFT_ID);
+    expect(first?.closedOnThisDevice).not.toBe(true);
+    expect(useLandingDraftStore.getState().activeDraftId).toBe(secondId);
+    act(() => {
+      publish(TEAM, true);
+    });
+    await advance(0);
+    expect(createEpic).toHaveBeenCalledTimes(1);
+    expect(sentOwner()).toEqual({ kind: "team", teamId: "org-acme" });
+    expect(useLandingDraftStore.getState().activeDraftId).toBe(secondId);
+  });
+
+  it("hands queued words, unfinished input and the captured billing context to the created chat", async () => {
+    useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
+    publish(PERSONAL, true);
+    markNewDraftAsNewTask(DRAFT_ID);
+    mountComposerWithPendingFrame(DRAFT_ID);
+    await prepareComposerContent();
+    vi.useFakeTimers();
+    const answer = Promise.withResolvers<unknown>();
+    createEpic.mockImplementation(() => answer.promise);
+    press();
+    await advance(0);
+    expect(createEpic).toHaveBeenCalledTimes(1);
+    const followUp = screen.getByRole<HTMLTextAreaElement>("textbox", {
+      name: "Write a follow-up",
+    });
+    fireEvent.change(followUp, { target: { value: "first follow-up" } });
+    fireEvent.click(screen.getByRole("button", { name: "Queue follow-up" }));
+    fireEvent.change(followUp, { target: { value: "second follow-up" } });
+    fireEvent.click(screen.getByRole("button", { name: "Queue follow-up" }));
+    fireEvent.change(followUp, { target: { value: "unfinished thought" } });
+    act(() => {
+      useAccountContextStore.setState({
+        accountContext: { type: "TEAM", teamId: "org-acme" },
+      });
+    });
+    await act(async () => {
+      answer.resolve({ roomInfo: null });
+      await answer.promise;
+    });
+    await advance(0);
+    const handoff = Object.values(
+      useInitialChatHandoffStore.getState().handoffs,
+    ).at(0);
+    if (handoff === undefined || handoff.chatId === null)
+      throw new Error("expected the first chat handoff");
+    expect(handoff.accountContext).toEqual({ type: "PERSONAL" });
+    expect(handoff.followUps?.map((entry) => entry.text)).toEqual([
+      "first follow-up",
+      "second follow-up",
+    ]);
+    const draft = readComposerDraftSnapshot({
+      epicId: handoff.epicId,
+      chatId: handoff.chatId,
+    });
+    expect(extractPlainTextFromComposerJSONContent(draft.content)).toBe(
+      "unfinished thought",
+    );
+  });
+});
+
+describe("an unanswered create", () => {
+  it.each(["retry", "edit and resubmit"] as const)(
+    "%s reuses the first create's wire fields and billing after the clock and selection change",
+    async (recovery) => {
+      lostAnswer.enabled = true;
+      useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
+      publish(PERSONAL, true);
+      markNewDraftAsNewTask(DRAFT_ID);
+      mountComposerWithPendingFrame(DRAFT_ID);
+      await prepareComposerContent();
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+      createEpic.mockRejectedValueOnce(
+        new HostTransportFailureError({
+          code: "RPC_ERROR",
+          message: "connection closed before reply",
+          requestId: "lost-create",
+          method: "epic.create",
+          fatalDetails: null,
+        }),
+      );
+      createEpic.mockImplementation(() => new Promise(() => undefined));
+
+      press();
+      await advance(0);
+      expect(createEpic).toHaveBeenCalledTimes(1);
+      const first = createEpic.mock.calls[0]?.[0];
+      expect(
+        payloadAt(first, ["chat", "initialMessage", "accountContext"]),
+      ).toEqual({ type: "PERSONAL" });
+      await advance(HELD_LANDING_SEND_DEADLINE_MS + 1);
+      expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+      act(() => {
+        useAccountContextStore.setState({
+          accountContext: { type: "TEAM", teamId: "org-acme" },
+        });
+      });
+      vi.setSystemTime(Date.now() + 10_000);
+      if (recovery === "retry") {
+        fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      } else {
+        fireEvent.click(screen.getByRole("button", { name: "Edit draft" }));
+        press();
+      }
+      await advance(0);
+      expect(createEpic).toHaveBeenCalledTimes(2);
+      const second = createEpic.mock.calls[1]?.[0];
+      expect(payloadAt(second, ["epic"])).toEqual(payloadAt(first, ["epic"]));
+      expect(payloadAt(second, ["chat"])).toEqual(payloadAt(first, ["chat"]));
+      expect(
+        payloadAt(second, ["chat", "initialMessage", "accountContext"]),
+      ).toEqual({ type: "PERSONAL" });
+    },
+  );
+});
+
+it("keeps edited text available when a lost create is later found", async () => {
+  lostAnswer.enabled = true;
+  useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
+  publish(PERSONAL, true);
+  markNewDraftAsNewTask(DRAFT_ID);
+  mountComposerWithPendingFrame(DRAFT_ID);
+  await prepareComposerContent();
+  vi.useFakeTimers();
+  createEpic.mockRejectedValueOnce(
+    new HostTransportFailureError({
+      code: "RPC_ERROR",
+      message: "connection closed before reply",
+      requestId: "lost-create",
+      method: "epic.create",
+      fatalDetails: null,
+    }),
+  );
+  createEpic.mockImplementation(() => new Promise(() => undefined));
+  press();
+  await advance(0);
+  expect(createEpic).toHaveBeenCalledTimes(1);
+  await advance(HELD_LANDING_SEND_DEADLINE_MS + 1);
+  fireEvent.click(screen.getByRole("button", { name: "Edit draft" }));
+  const edited: JsonContent = {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [{ type: "text", text: "hello with edits" }],
+      },
+    ],
+  };
+  editComposerContent(edited);
+  act(() => {
+    draftRuntimeRegistry.flush(DRAFT_ID);
+  });
+  lostAnswer.probeExists = true;
+  press();
+  await advance(0);
+  expect(lostAnswer.probes).toBe(1);
+  expect(createEpic).toHaveBeenCalledTimes(1);
+  const draft = useLandingDraftStore
+    .getState()
+    .drafts.find((entry) => entry.id === DRAFT_ID);
+  if (draft === undefined)
+    throw new Error("expected the edited draft to remain");
+  expect(extractPlainTextFromComposerJSONContent(draft.content)).toBe(
+    "hello with edits",
+  );
+});
+
+it("returns queued and unfinished text to the chat when follow-up persistence fails", async () => {
+  useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
+  publish(PERSONAL, true);
+  markNewDraftAsNewTask(DRAFT_ID);
+  mountComposerWithPendingFrame(DRAFT_ID);
+  await prepareComposerContent();
+  vi.useFakeTimers();
+  const answer = Promise.withResolvers<unknown>();
+  createEpic.mockImplementation(() => answer.promise);
+  press();
+  await advance(0);
+  const followUp = screen.getByRole<HTMLTextAreaElement>("textbox", {
+    name: "Write a follow-up",
+  });
+  fireEvent.change(followUp, { target: { value: "queued words" } });
+  fireEvent.click(screen.getByRole("button", { name: "Queue follow-up" }));
+  fireEvent.change(followUp, { target: { value: "unfinished typing" } });
+  const setItem = Storage.prototype.setItem.bind(window.localStorage);
+  let refused = 0;
+  const storage = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation((key, value) => {
+      if (/"followUps":\s*\[\s*\{/u.test(value)) {
+        refused += 1;
+        throw new DOMException("Storage full", "QuotaExceededError");
+      }
+      setItem(key, value);
+    });
+  try {
+    await act(async () => {
+      answer.resolve({ roomInfo: null });
+      await answer.promise;
+    });
+    await advance(0);
+    expect(refused).toBeGreaterThan(0);
+    const handoff = Object.values(
+      useInitialChatHandoffStore.getState().handoffs,
+    ).at(0);
+    if (handoff === undefined || handoff.chatId === null)
+      throw new Error("expected the created chat");
+    expect(handoff.followUps).toBeUndefined();
+    const content = readComposerDraftSnapshot({
+      epicId: handoff.epicId,
+      chatId: handoff.chatId,
+    }).content;
+    expect(extractPlainTextFromComposerJSONContent(content)).toBe(
+      "queued words\nunfinished typing",
+    );
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.some((entry) => entry.id === DRAFT_ID),
+    ).toBe(false);
+  } finally {
+    storage.mockRestore();
   }
 });
 

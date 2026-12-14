@@ -8,6 +8,8 @@ import type { HostRpcRegistry } from "@/lib/host";
 import type { LandingPlacementTarget } from "@/lib/composer/landing-placement";
 import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import { useStageDraftImages } from "../use-stage-draft-images";
 
 const boundary = vi.hoisted(() => ({ upload: vi.fn() }));
@@ -123,6 +125,66 @@ describe("background draft image staging", () => {
         hashes: [HASH],
       }),
     );
+  });
+
+  it("keeps the submitted upload alive when the source tab loses activity", async () => {
+    const done = Promise.withResolvers<readonly string[]>();
+    boundary.upload.mockImplementation(() => done.promise);
+    const selected = target();
+    const admit = vi.fn(() => Promise.resolve(null));
+    const draftId = "draft-stage-blur";
+    useLandingDraftStore.getState().createDraftWithId(draftId, null);
+    const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
+    if (runtime === null) throw new Error("expected a draft runtime");
+    const view = renderHook(
+      (active: boolean) =>
+        useStageDraftImages({
+          draftId,
+          intro: INTRO,
+          target: selected,
+          content: CONTENT,
+          active,
+          staged: false,
+          admit,
+        }),
+      { initialProps: true },
+    );
+    try {
+      await act(async () => {
+        await admit.mock.results[0]?.value;
+      });
+      expect(boundary.upload).toHaveBeenCalledTimes(1);
+      const options: unknown = boundary.upload.mock.calls[0]?.[0];
+      if (
+        typeof options !== "object" ||
+        options === null ||
+        !("writeSignal" in options) ||
+        !(options.writeSignal instanceof AbortSignal)
+      )
+        throw new Error("expected the staging upload's cancellation signal");
+      const attempt = runtime.startSubmission(
+        {
+          refKey: "draft:stage-blur",
+          activeItemId: null,
+          focusedRefKey: null,
+          layoutRevision: "fixture",
+        },
+        null,
+      );
+      if (attempt === null) throw new Error("expected a live submission");
+      view.rerender(false);
+      expect(options.writeSignal.aborted).toBe(false);
+      await act(async () => {
+        done.resolve([HASH]);
+        await done.promise;
+      });
+      expect(attempt.abortController.signal.aborted).toBe(false);
+    } finally {
+      done.resolve([HASH]);
+      view.unmount();
+      draftRuntimeRegistry.resetForTesting();
+      useLandingDraftStore.getState().deleteDraft(draftId);
+    }
   });
 
   it("a switch of the selected computer retires a pending admission", async () => {

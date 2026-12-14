@@ -1,3 +1,10 @@
+import type { AccountContext } from "@traycer/protocol/common/schemas";
+import type { RequestOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { NewChatLaunch } from "@/lib/epics/new-chat-prestart";
+import type { EpicExistenceVerdict } from "@/lib/epics/epic-existence-poll";
+import type { HostRpcRegistry } from "@/lib/host";
+import { sameDraftHostContent } from "./landing-draft-content";
+import type { TaskFollowUp } from "@/stores/epics/initial-chat-handoff-store";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
 import { v4 as uuidv4 } from "uuid";
 import { createStore } from "zustand/vanilla";
@@ -9,14 +16,13 @@ export interface PendingTaskView {
   readonly hostId: string;
   readonly failed: boolean;
   readonly imageError?: string;
+  readonly deliveryError?: string;
   readonly uploading: ReadonlySet<string>;
-  readonly queued: readonly {
-    readonly text: string;
-    readonly messageId: string;
-    readonly clientActionId: string;
-  }[];
+  readonly queued: readonly TaskFollowUp[];
   readonly input: string;
 }
+
+type CreateRequest = RequestOfMethod<HostRpcRegistry, "epic.create">;
 
 interface LaunchIds {
   readonly epicId: string;
@@ -40,6 +46,14 @@ export class PendingTask {
   readonly view = createStore<PendingTaskView | null>(() => null);
   private attempt: DraftSubmissionAttempt | null = null;
   private ids: LaunchIds | null = null;
+  private billing: AccountContext | null = null;
+  private issued: {
+    readonly request: CreateRequest;
+    readonly check: () => Promise<EpicExistenceVerdict>;
+    readonly launch: NewChatLaunch;
+    readonly content: JsonContent;
+    readonly hostId: string;
+  } | null = null;
   private retained: PendingTaskView | null = null;
   private retryPress: (() => void) | null = null;
 
@@ -52,7 +66,6 @@ export class PendingTask {
       pendingTasks.setState(next, true);
     }
     this.view.setState(null, true);
-    this.ids = null;
   }
 
   registerRetry(retry: () => void): () => void {
@@ -63,14 +76,22 @@ export class PendingTask {
   }
 
   retry(): void {
-    if (this.view.getState()?.failed === true) this.retryPress?.();
+    if (this.view.getState()?.failed !== true) return;
+    if (this.retryPress === null) this.edit();
+    else this.retryPress();
   }
 
-  begin(content: JsonContent, hostId: string): void {
+  begin(content: JsonContent, hostId: string, account: AccountContext): void {
     const previous = this.view.getState() ?? this.retained;
     this.retained = null;
     const sameHost = previous?.hostId === hostId;
-    if (!sameHost) this.ids = null;
+    const carry =
+      previous !== null && !sameHost
+        ? [...previous.queued.map((item) => item.text), previous.input]
+            .filter(Boolean)
+            .join("\n")
+        : "";
+    this.billing = account;
     this.view.setState(
       {
         content,
@@ -78,7 +99,7 @@ export class PendingTask {
         failed: false,
         uploading: new Set<string>(),
         queued: sameHost ? previous.queued : [],
-        input: sameHost ? previous.input : "",
+        input: sameHost ? previous.input : carry,
       },
       true,
     );
@@ -86,6 +107,72 @@ export class PendingTask {
       new Map(pendingTasks.getState()).set(this.draftId, this),
       true,
     );
+  }
+
+  /** Before changing the launch, settle any create whose answer was lost. */
+  reconcile(
+    attempt: DraftSubmissionAttempt,
+    launch: NewChatLaunch,
+  ): Promise<boolean> | null {
+    const issued = this.issued;
+    const view = this.view.getState();
+    if (issued === null || this.attempt !== attempt || view === null)
+      return null;
+    if (
+      issued.hostId === view.hostId &&
+      sameDraftHostContent(issued.content, attempt.content) &&
+      JSON.stringify(issued.launch) === JSON.stringify(launch)
+    )
+      return null;
+
+    return issued.check().then((outcome) => {
+      if (this.attempt !== attempt || this.issued !== issued) return false;
+      if (outcome === "unknown") {
+        this.view.setState({
+          deliveryError:
+            "Couldn’t check the previous task. Reconnect to its computer and retry.",
+        });
+        return false;
+      }
+      this.issued = null;
+      this.ids = null;
+      if (outcome === "absent") return true;
+      // The original is open in another tab. The edited draft stays unsent.
+      this.edit();
+      return false;
+    });
+  }
+
+  billingFor(
+    attempt: DraftSubmissionAttempt,
+    current: AccountContext,
+  ): AccountContext {
+    if (this.attempt !== attempt) return current;
+    return (
+      this.issued?.request.chat?.initialMessage?.accountContext ??
+      this.billing ??
+      current
+    );
+  }
+
+  // Reuse the original wire fields, including timestamps, while each attempt
+  // still owns its own request lifetime, admission checks and deadline.
+  request(
+    attempt: DraftSubmissionAttempt,
+    request: CreateRequest,
+    launch: NewChatLaunch,
+    check: () => Promise<EpicExistenceVerdict>,
+  ): CreateRequest {
+    const view = this.view.getState();
+    if (this.attempt !== attempt || view === null) return request;
+    this.issued ??= {
+      request,
+      launch,
+      check,
+      content: view.content,
+      hostId: view.hostId,
+    };
+    return this.issued.request;
   }
 
   attach(attempt: DraftSubmissionAttempt, hostId: string): void {
@@ -105,7 +192,7 @@ export class PendingTask {
 
   launch(attempt: DraftSubmissionAttempt, create: () => LaunchIds): LaunchIds {
     if (this.attempt !== attempt) return create();
-    this.ids ??= create();
+    if (this.issued === null || this.ids === null) this.ids = create();
     return this.ids;
   }
 
@@ -126,8 +213,8 @@ export class PendingTask {
 
   refused(attempt: DraftSubmissionAttempt, kind: string): void {
     if (this.attempt !== attempt) return;
-    // A definite store refusal is cached by id, unlike a lost reply.
-    if (kind === "local-store-unavailable") this.ids = null;
+    this.issued = null;
+    this.ids = null;
     if (kind === "missing-attachment-bytes")
       this.view.setState({ imageError: "Couldn’t deliver the images." });
   }
@@ -135,6 +222,7 @@ export class PendingTask {
   finish(attempt: DraftSubmissionAttempt): void {
     if (this.attempt !== attempt) return;
     this.attempt = null;
+    if (this.view.getState() === null) return;
     if (attempt.abortController.signal.aborted) {
       this.edit();
       return;
@@ -148,7 +236,7 @@ export class PendingTask {
   }
 
   edit(): void {
-    this.retained = this.view.getState();
+    this.retained = this.view.getState() ?? this.retained;
     this.hide();
   }
 
@@ -156,6 +244,9 @@ export class PendingTask {
     if (this.attempt !== attempt) return null;
     this.attempt = null;
     const view = this.view.getState();
+    this.ids = null;
+    this.issued = null;
+    this.billing = null;
     this.hide();
     return view;
   }

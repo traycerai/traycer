@@ -1,5 +1,6 @@
 import { pendingTasks } from "@/stores/home/pending-task";
 import { useStore } from "zustand";
+import { useShallow } from "zustand/react/shallow";
 import { ArrowUp } from "lucide-react";
 import { useLayoutEffect, useRef, useMemo, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
@@ -45,7 +46,14 @@ function PendingTaskSurface({
   readonly task: PendingTask;
   readonly focused: boolean;
 }): ReactNode {
-  const view = useStore(task.view);
+  const view = useStore(
+    task.view,
+    useShallow((state) => {
+      if (state === null) return null;
+      const { input: _input, ...conversation } = state;
+      return conversation;
+    }),
+  );
   return view === null ? null : (
     <PendingConversation task={task} view={view} focused={focused} />
   );
@@ -57,7 +65,7 @@ function PendingConversation({
   focused,
 }: {
   readonly task: PendingTask;
-  readonly view: PendingTaskView;
+  readonly view: Omit<PendingTaskView, "input">;
   readonly focused: boolean;
 }): ReactNode {
   const fetcher = useDraftFirstImageFetcher(
@@ -73,12 +81,7 @@ function PendingConversation({
       ),
     [view.content],
   );
-  const input = useRef<HTMLTextAreaElement>(null);
   const last = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    if (focused && !isMobileApp())
-      input.current?.focus({ preventScroll: true });
-  }, [focused]);
   useLayoutEffect(() => {
     if (focused && view.queued.length > 0)
       last.current?.scrollIntoView({ block: "nearest" });
@@ -102,7 +105,9 @@ function PendingConversation({
         {view.failed ? (
           <div className="flex flex-wrap items-center justify-end gap-2">
             <span role="alert" className="text-ui-sm text-destructive">
-              {view.imageError ?? "Couldn’t confirm delivery."}
+              {view.imageError ??
+                view.deliveryError ??
+                "Couldn’t confirm delivery."}
             </span>
             <Button variant="outline" size="sm" onClick={() => task.edit()}>
               Edit draft
@@ -130,39 +135,57 @@ function PendingConversation({
         ))}
         <div ref={last} />
       </div>
-      <div className="flex items-end gap-2 rounded-xl border bg-card p-2 focus-within:border-ring">
-        <Textarea
-          variant="bare"
-          ref={input}
-          aria-label="Write a follow-up"
-          placeholder="Write a follow-up…"
-          value={view.input}
-          onChange={(event) => task.type(event.currentTarget.value)}
-          onKeyDown={(event) => {
-            if (
-              event.key !== "Enter" ||
-              event.shiftKey ||
-              event.nativeEvent.isComposing ||
-              isMobileApp()
-            )
-              return;
-            event.preventDefault();
-            event.stopPropagation();
-            task.enqueue();
-          }}
-        />
-        <Button
-          size="icon"
-          aria-label="Queue follow-up"
-          disabled={!view.input.trim()}
-          onClick={() => {
-            task.enqueue();
-            input.current?.focus();
-          }}
-        >
-          <ArrowUp />
-        </Button>
-      </div>
+      <PendingFollowUp task={task} focused={focused} />
     </section>
+  );
+}
+
+function PendingFollowUp({
+  task,
+  focused,
+}: {
+  readonly task: PendingTask;
+  readonly focused: boolean;
+}): ReactNode {
+  const text = useStore(task.view, (state) => state?.input ?? "");
+  const input = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    if (focused && !isMobileApp())
+      input.current?.focus({ preventScroll: true });
+  }, [focused]);
+  return (
+    <div className="flex items-end gap-2 rounded-xl border bg-card p-2 focus-within:border-ring">
+      <Textarea
+        variant="bare"
+        ref={input}
+        aria-label="Write a follow-up"
+        placeholder="Write a follow-up…"
+        value={text}
+        onChange={(event) => task.type(event.currentTarget.value)}
+        onKeyDown={(event) => {
+          if (
+            event.key !== "Enter" ||
+            event.shiftKey ||
+            event.nativeEvent.isComposing ||
+            isMobileApp()
+          )
+            return;
+          event.preventDefault();
+          event.stopPropagation();
+          task.enqueue();
+        }}
+      />
+      <Button
+        size="icon"
+        aria-label="Queue follow-up"
+        disabled={!text.trim()}
+        onClick={() => {
+          task.enqueue();
+          input.current?.focus();
+        }}
+      >
+        <ArrowUp />
+      </Button>
+    </div>
   );
 }

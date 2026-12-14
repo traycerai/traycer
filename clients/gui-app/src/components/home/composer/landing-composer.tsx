@@ -1,3 +1,4 @@
+import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { PROFILE_DISABLED_HINT } from "@/components/providers/provider-profile-model";
 import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
 import {
@@ -2547,10 +2548,15 @@ function ComputerLandingComposer(
       if (source !== null && editorRef.current !== null) {
         const task = source.pendingTask;
         if (task.view.getState()?.failed === false) return false;
-        task.begin(editorRef.current.getJSON(), resolvedHostId);
-        return sendWithDeadline(null, true, authority).then((accepted) => {
-          if (!accepted) task.cancelAdmission();
-          return accepted;
+        const release = source.beginWork();
+        task.begin(
+          editorRef.current.getJSON(),
+          resolvedHostId,
+          useAccountContextStore.getState().accountContext,
+        );
+        return sendWithDeadline(null, true, authority).finally(() => {
+          task.cancelAdmission();
+          release();
         });
       }
     }

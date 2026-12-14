@@ -6,6 +6,12 @@ import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 
+import { useChatMessageDeliveryRestoreDriver } from "@/hooks/chats/use-chat-message-delivery-restore-driver";
+import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
+import type {
+  ChatMessageDeliveryState,
+  ChatMessageDeliveryV142,
+} from "@traycer/protocol/host/agent/gui/message-delivery";
 import { useInitialChatHandoffDriver } from "@/hooks/chats/use-initial-chat-handoff-driver";
 import type { HostRpcRegistry } from "@/lib/host";
 import {
@@ -16,6 +22,7 @@ import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-st
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import {
   useInitialChatHandoffStore,
+  registerInitialChatHandoff,
   type InitialChatHandoffScope,
 } from "@/stores/epics/initial-chat-handoff-store";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
@@ -37,10 +44,6 @@ import {
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { SEND_NOT_RECORDED_NOTICE_CODE } from "@/stores/chats/chat-queue-reconciler";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
-import {
-  clearTaskFollowUps,
-  transferTaskFollowUps,
-} from "@/stores/home/task-follow-ups";
 
 vi.mock("sonner", () => ({
   toast: Object.assign(vi.fn(), {
@@ -331,7 +334,6 @@ beforeEach(() => {
   useComposerDraftStore.setState({ drafts: {} });
   useWorktreeIntentStagingStore.getState().resetForTests();
   handles = [];
-  clearTaskFollowUps();
   resetDraftBlobTransportForTests();
   // `currentDraftBlobOwnerId()` reads `contextMetadata.userId` - NOT
   // `profile.userId`. Seeding the wrong one leaves the owner `null`, which
@@ -346,7 +348,6 @@ afterEach(() => {
   for (const handle of handles) handle.dispose();
   handles = [];
   useInitialChatHandoffStore.getState().resetForTests();
-  clearTaskFollowUps();
   resetDraftBlobTransportForTests();
 });
 
@@ -356,31 +357,15 @@ describe("follow-ups queued during task creation", () => {
     useInitialChatHandoffStore
       .getState()
       .markSending(SCOPE, CHAT_ID, "cai-1", "msg-1");
-    transferTaskFollowUps(
-      {
-        content: textDoc("first message"),
-        hostId: HOST_ID,
-        failed: false,
-        uploading: new Set<string>(),
-        input: "",
-        queued: [
-          {
-            text: "follow-up",
-            messageId: "follow-up-message",
-            clientActionId: "follow-up-action",
-          },
-        ],
-      },
-      {
-        hostId: HOST_ID,
-        userId: USER_ID,
-        epicId: EPIC_ID,
-        chatId: CHAT_ID,
-        messageId: "msg-1",
-        settings: SETTINGS,
-        accountContext: { type: "PERSONAL" },
-      },
-    );
+    useInitialChatHandoffStore
+      .getState()
+      .attachFollowUps(SCOPE, CHAT_ID, "msg-1", [
+        {
+          text: "follow-up",
+          messageId: "follow-up-message",
+          clientActionId: "follow-up-action",
+        },
+      ]);
     const first = buildHandle(false, CHAT_ID);
     const other = buildHandle(false, "another-chat");
     handles.push(first, other);
@@ -430,6 +415,201 @@ describe("follow-ups queued during task creation", () => {
       textDoc("follow-up"),
     );
     expect(other.store.getState().pendingUserMessages).toHaveLength(0);
+  });
+});
+
+function openingDelivery(
+  revision: number,
+  state: ChatMessageDeliveryState,
+): ChatMessageDeliveryV142 {
+  return { messageId: "msg-1", revision, state, worktreeIntent: null };
+}
+
+function attachTwoFollowUps(): void {
+  useInitialChatHandoffStore
+    .getState()
+    .attachFollowUps(SCOPE, CHAT_ID, "msg-1", [
+      {
+        text: "first queued",
+        messageId: "queued-1",
+        clientActionId: "queued-action-1",
+      },
+      {
+        text: "second queued",
+        messageId: "queued-2",
+        clientActionId: "queued-action-2",
+      },
+    ]);
+}
+
+function draftText(): string {
+  const content =
+    useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.content;
+  return content === undefined
+    ? ""
+    : extractPlainTextFromComposerJSONContent(content);
+}
+
+describe("follow-ups waiting for the first message's delivery", () => {
+  it("holds both messages through pending and preparing, then sends them on started", async () => {
+    registerWaitingChatHandoff(textDoc("first message"));
+    useInitialChatHandoffStore
+      .getState()
+      .markSending(SCOPE, CHAT_ID, "cai-1", "msg-1");
+    attachTwoFollowUps();
+    const handle = buildHandle(false, CHAT_ID);
+    handles.push(handle);
+    markSnapshotLoadedAndActable(handle, false);
+    handle.store.setState({
+      messageDelivery: openingDelivery(1, { phase: "pending" }),
+    });
+    mountDriver(handle, () => false);
+    expect(handle.store.getState().pendingUserMessages).toHaveLength(0);
+    act(() => {
+      handle.store.setState({
+        messageDelivery: openingDelivery(2, { phase: "preparing" }),
+      });
+    });
+    expect(handle.store.getState().pendingUserMessages).toHaveLength(0);
+    act(() => {
+      handle.store.setState({
+        messageDelivery: openingDelivery(3, {
+          phase: "started",
+          turnId: "turn-1",
+          assistantMessageId: "assistant-1",
+        }),
+      });
+    });
+    await waitFor(() =>
+      expect(
+        handle.store
+          .getState()
+          .pendingUserMessages.map((message) => message.messageId),
+      ).toEqual(["queued-1", "queued-2"]),
+    );
+  });
+
+  it("recovers the first chat's queue before unfinished input when another chat registers", async () => {
+    registerWaitingChatHandoff(textDoc("first message"));
+    useInitialChatHandoffStore
+      .getState()
+      .markSending(SCOPE, CHAT_ID, "cai-1", "msg-1");
+    attachTwoFollowUps();
+    useComposerDraftStore
+      .getState()
+      .replaceDraft(ADDRESS, textDoc("unfinished input"), null);
+    const handle = buildHandle(false, CHAT_ID);
+    handles.push(handle);
+    markSnapshotLoadedAndActable(handle, false);
+    handle.store.setState({
+      messageDelivery: openingDelivery(1, { phase: "preparing" }),
+    });
+    mountDriver(handle, () => false);
+    act(() => {
+      expect(
+        registerInitialChatHandoff({
+          ...SCOPE,
+          chatId: "another-chat",
+          content: textDoc("another opening"),
+          settings: SETTINGS,
+          worktreeIntent: null,
+          placement: null,
+          opensNewTask: false,
+          messageId: "another-message",
+          clientActionId: "another-action",
+          createdAt: 2,
+        }),
+      ).toBe(true);
+    });
+    await waitFor(() =>
+      expect(draftText()).toBe("first queued\nsecond queued\nunfinished input"),
+    );
+    expect(handle.store.getState().pendingUserMessages).toHaveLength(0);
+    expect(
+      Object.values(useInitialChatHandoffStore.getState().handoffs)[0]?.chatId,
+    ).toBe("another-chat");
+  });
+
+  it("returns the queue ahead of unfinished input on withdrawal, then the host restorer prepends the original", async () => {
+    registerWaitingChatHandoff(textDoc("first message"));
+    useInitialChatHandoffStore
+      .getState()
+      .markSending(SCOPE, CHAT_ID, "cai-1", "msg-1");
+    attachTwoFollowUps();
+    useComposerDraftStore
+      .getState()
+      .replaceDraft(ADDRESS, textDoc("unfinished input"), null);
+    const handle = buildHandle(false, CHAT_ID);
+    handles.push(handle);
+    markSnapshotLoadedAndActable(handle, false);
+    handle.store.setState({
+      messageDelivery: openingDelivery(1, { phase: "preparing" }),
+    });
+    mountDriver(handle, () => false);
+    act(() => {
+      handle.store.setState({
+        messageDelivery: openingDelivery(2, {
+          phase: "withdrawn",
+          code: "MESSAGE_START_INTERRUPTED",
+          reason: "Not started",
+          missingHashes: [],
+          restore: { content: textDoc("first message") },
+          restoreClaimed: false,
+        }),
+      });
+    });
+    await waitFor(() =>
+      expect(draftText()).toBe("first queued\nsecond queued\nunfinished input"),
+    );
+    expect(handle.store.getState().pendingUserMessages).toHaveLength(0);
+    renderHook(() =>
+      useChatMessageDeliveryRestoreDriver({
+        handle,
+        nodeId: CHAT_ID,
+        profileUserId: USER_ID,
+      }),
+    );
+    await waitFor(() =>
+      expect(draftText()).toBe(
+        "first message\nfirst queued\nsecond queued\nunfinished input",
+      ),
+    );
+  });
+
+  it("restores queued follow-ups ahead of unfinished input when the first send is refused", async () => {
+    registerWaitingChatHandoff(textDoc("first message"));
+    useInitialChatHandoffStore
+      .getState()
+      .markSending(SCOPE, CHAT_ID, "cai-1", "msg-1");
+    attachTwoFollowUps();
+    useComposerDraftStore
+      .getState()
+      .replaceDraft(ADDRESS, textDoc("unfinished input"), null);
+    const handle = buildHandle(false, CHAT_ID);
+    handles.push(handle);
+    markSnapshotLoadedAndActable(handle, false);
+    mountDriver(handle, () => false);
+    act(() => {
+      handle.store.setState({
+        failedSendRestoration: {
+          clientActionId: "cai-1",
+          messageId: "msg-1",
+          content: textDoc("first message"),
+          browserAnnotations: [],
+          reason: "Refused",
+          displacedReason: "Refused",
+          reasonIsRemovedProfile: false,
+          stated: false,
+          worktreeIntent: null,
+        },
+      });
+    });
+    await waitFor(() =>
+      expect(draftText()).toBe(
+        "first message\nfirst queued\nsecond queued\nunfinished input",
+      ),
+    );
+    expect(handle.store.getState().pendingUserMessages).toHaveLength(0);
   });
 });
 

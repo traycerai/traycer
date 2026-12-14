@@ -46,13 +46,13 @@ export function useStageDraftImages(input: {
   );
   // Text edits never restart a transfer. Each digest is a SHA-256 hex string.
   const hashes = useMemo(() => {
-    if (!active || staged || intro === undefined) return "";
+    if (staged || intro === undefined) return "";
     const plan = planAttachmentsByHash(content);
     return plan.hasInlineHashedNode ||
       exceedsCreateAttachmentHashCap(plan.eligible)
       ? ""
       : plan.eligible.filter((hash) => /^[a-f0-9]{64}$/u.test(hash)).join(",");
-  }, [content, active, staged, intro]);
+  }, [content, staged, intro]);
   // One transfer lifetime per image. Pasting another screenshot must not
   // cancel the ones already on the wire.
   const transfers = useRef(new Map<string, AbortController>());
@@ -71,7 +71,7 @@ export function useStageDraftImages(input: {
     target.namedHostDead,
   ]);
   useEffect(() => {
-    const wanted = new Set(hashes === "" ? [] : hashes.split(","));
+    const wanted = new Set(hashes.split(",").filter(Boolean));
     const live = transfers.current;
     for (const [hash, transfer] of live) {
       if (!wanted.has(hash)) {
@@ -89,6 +89,8 @@ export function useStageDraftImages(input: {
       intro.hostId !== target.resolvedHostId
     )
       return;
+    // Switching tabs only delays new work. A Send may already be waiting on a transfer.
+    if (!active) return;
     const placement = resolveLandingPlacement(target);
     if (
       placement.kind !== "ready" ||
@@ -125,5 +127,5 @@ export function useStageDraftImages(input: {
       live.set(hash, controller);
       void stage(hash, controller).catch(() => undefined);
     }
-  }, [draftId, owner, hashes, intro, target, admit, takePress]);
+  }, [active, draftId, owner, hashes, intro, target, admit, takePress]);
 }
