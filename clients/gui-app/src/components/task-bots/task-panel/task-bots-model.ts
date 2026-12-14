@@ -601,14 +601,62 @@ export function archivedTaskBots(input: {
     if (chat.pendingMove || roleOf(chat, census) !== "bot") continue;
     archived.push({ chat, at: chat.archivedAt });
   }
+  const archivedIds = new Set(archived.map(({ chat }) => chat.id));
+  const agentsByBot = archivedAgentsByBot(input.chats, census, archivedIds);
   return archived
     .sort((left, right) => right.at - left.at)
     .map(({ chat }) => ({
       chat,
       threadIds: (threadsByBot.get(chat.id) ?? []).map((thread) => thread.id),
       threads: threadsByBot.get(chat.id) ?? [],
-      agents: botGroup({ ...input, botId: chat.id, archived: true }).agents,
+      agents: agentsByBot.get(chat.id) ?? [],
     }));
+}
+
+/** Archived agents retain chat order, including those below live ancestors. */
+function archivedAgentsByBot(
+  chats: ReadonlyArray<TaskChatRow>,
+  census: TaskChatCensus,
+  archivedIds: ReadonlySet<string>,
+): ReadonlyMap<string, ReadonlyArray<BotGroupMember>> {
+  const children = childrenByParent(
+    chats.filter((chat) => roleOf(chat, census) === "agent"),
+  );
+  const roots = new Map<string, string>();
+  for (const id of archivedIds) roots.set(id, id);
+  for (const chat of chats) {
+    if (
+      chat.threadOf !== null &&
+      archivedIds.has(chat.threadOf) &&
+      roleOf(chat, census) === "thread"
+    ) {
+      roots.set(chat.id, chat.threadOf);
+    }
+  }
+  const ownerByAgent = new Map<string, string>();
+  for (const [rootId, botId] of roots) {
+    const queue = [...(children.get(rootId) ?? [])];
+    for (let index = 0; index < queue.length; index += 1) {
+      const id = queue[index];
+      if (ownerByAgent.has(id)) continue;
+      ownerByAgent.set(id, botId);
+      queue.push(...(children.get(id) ?? []));
+    }
+  }
+  const agentsByBot = new Map<string, BotGroupMember[]>();
+  for (const chat of chats) {
+    const botId = ownerByAgent.get(chat.id);
+    if (botId === undefined || chat.archivedAt === null) continue;
+    const member: BotGroupMember = {
+      id: chat.id,
+      title: chat.title,
+      hostId: chat.hostId,
+    };
+    const agents = agentsByBot.get(botId);
+    if (agents === undefined) agentsByBot.set(botId, [member]);
+    else agents.push(member);
+  }
+  return agentsByBot;
 }
 
 /**

@@ -13,6 +13,8 @@ export interface ConfirmDestructiveDialogProps {
   children?: ReactNode;
   /** Let navigation closes retain destination focus instead of restoring the opener. */
   onCloseAutoFocus?: (event: Event) => void;
+  onFocusReturnComplete?: () => void;
+  onPresent?: () => void;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   title: string;
@@ -118,7 +120,9 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
             active instanceof HTMLElement && active !== document.body
               ? active
               : null;
+          props.onPresent?.();
         }}
+        onFocusReturnComplete={props.onFocusReturnComplete}
         onCloseAutoFocus={(event) => {
           const opener = openerRef.current;
           openerRef.current = null;

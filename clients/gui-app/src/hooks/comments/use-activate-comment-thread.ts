@@ -47,7 +47,11 @@ export function useActivateCommentThread(
       setActiveThread(epicId, threadId);
       setFlashThread(epicId, threadId);
       openComments();
-      if (artifactType === "html" || artifactType === "canvas") {
+      if (
+        artifactType === "html" ||
+        artifactType === "canvas" ||
+        artifactType === "file"
+      ) {
         requestCommentThreadAnchorReveal(epicId, artifactId, threadId);
         return;
       }

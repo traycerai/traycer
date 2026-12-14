@@ -11,7 +11,7 @@ import {
 export function useFrameCommentThreads(
   epicId: string,
   artifactId: string,
-  artifactType: "canvas" | "html",
+  artifactType: "canvas" | "html" | "file",
 ) {
   const client = useEpicSessionHostClient();
   const laneThreads = useEpicLaneCommentThreads(artifactId);

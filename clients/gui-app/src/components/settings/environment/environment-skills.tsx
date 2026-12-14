@@ -1,4 +1,5 @@
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
 import { useConfigurationKey } from "@/components/settings/environment/use-configuration-key";
 import { useState, type ReactNode } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -12,7 +13,6 @@ import {
   type EnvironmentSkillPolicy,
   type EnvironmentSkillV11,
 } from "@traycer/protocol/host/environment/configuration-contracts";
-import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { ProviderSkillDetailDialog } from "@/components/settings/panels/provider-skill-detail-dialog";
 import { SettingsSegmentedControl } from "@/components/settings/controls/settings-segmented-control";
 import { Badge } from "@/components/ui/badge";
@@ -81,7 +81,6 @@ import {
   updateDescription,
   updateTitle,
 } from "./mcp-skills-copy";
-import { SkillsIntroduction } from "./configuration-introduction";
 import { OnHostOnlySkills } from "./on-host-only-entries";
 import { TeamContentNeedsHost } from "./team-content-needs-host";
 import { TeamReadFailed } from "./team-read-failed";
@@ -177,21 +176,23 @@ function useServedSkills() {
   };
 }
 
-export function EnvironmentSkillsPage(): ReactNode {
+/** The Skills page where settings are open for an environment, `environmentId`. */
+export function EnvironmentSkillsPage(props: {
+  readonly environmentId: string;
+}): ReactNode {
   const configurationKey = useConfigurationKey();
-  return <EnvironmentSkills key={configurationKey} providerId={null} />;
+  return (
+    <SkillsSettingsPage
+      key={configurationKey}
+      environmentId={props.environmentId}
+      builtIn={<EnvironmentBuiltInSkills />}
+    />
+  );
 }
 
-function SkillsPage(props: { readonly children: ReactNode }): ReactNode {
-  return (
-    <SettingsPanelShell
-      title="Skills"
-      description={<SkillsIntroduction />}
-      bodyClassName="flex flex-col gap-3 overflow-visible rounded-none border-none bg-transparent"
-    >
-      {props.children}
-    </SettingsPanelShell>
-  );
+/** The page's Built-in tab: the list a computer serving the environment holds, as the page drew it before the store. */
+export function EnvironmentBuiltInSkills(): ReactNode {
+  return <EnvironmentSkills providerId={null} />;
 }
 
 /**
@@ -226,22 +227,20 @@ function EnvironmentSkills(props: {
   // skill's files where a picked host projects them. The page names no host
   // for a list that came from the room, so the picker is drawn only where a
   // host is what the page is missing.
-  const wrap = (content: ReactNode): ReactNode =>
-    props.providerId === null ? <SkillsPage>{content}</SkillsPage> : content;
   const hosted =
     served.scope.client !== null && served.scope.viewingHost !== null;
-  if (served.listVersion === null) return wrap(<SkillsReading name={name} />);
+  if (served.listVersion === null) return <SkillsReading name={name} />;
   if (served.listVersion === false)
-    return wrap(
+    return (
       <TeamReadFailed
         message={skillsReadFailed(name)}
         onRetry={() => void served.query.refetch()}
-      />,
+      />
     );
   const { query } = served;
-  if (query.isPending) return wrap(<SkillsReading name={name} />);
+  if (query.isPending) return <SkillsReading name={name} />;
   if (query.isError)
-    return wrap(
+    return (
       <TeamReadFailed
         message={skillsReadFailed(name)}
         onRetry={() => {
@@ -253,10 +252,10 @@ function EnvironmentSkills(props: {
           }
           void query.refetch();
         }}
-      />,
+      />
     );
   if (query.data.outcome === "not_served")
-    return wrap(<section className="flex flex-col gap-3">{noHost}</section>);
+    return <section className="flex flex-col gap-3">{noHost}</section>;
   const { skills, revision } = query.data;
   const list =
     props.providerId === null ? (
@@ -567,7 +566,7 @@ function SkillsPageList(props: {
     skill.updateAvailable;
 
   return (
-    <SkillsPage>
+    <div className="flex flex-col gap-3">
       <SkillsListHeading skillCount={skills.length} />
       {skills.length === 0 ? (
         <p className="text-ui-sm text-muted-foreground">{noSkillsLine(name)}</p>
@@ -779,7 +778,7 @@ function SkillsPageList(props: {
           onClose={() => setOpenName(null)}
         />
       )}
-    </SkillsPage>
+    </div>
   );
 }
 

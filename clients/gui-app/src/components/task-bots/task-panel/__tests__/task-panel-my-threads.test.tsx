@@ -5,6 +5,7 @@
  * real open-epic store.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useState, type ReactNode } from "react";
 import {
   act,
   cleanup,
@@ -29,10 +30,18 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
+import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout";
 import { TaskPanelBotsTab } from "../task-panel-bots-tab";
 import { TaskPanelThreadsTab } from "../task-panel-threads-tab";
 import { TaskPanelDrawerContext } from "../task-panel-drawer-context";
 import { useOpenTaskBots } from "../use-task-bots";
+import { TaskPanelScrollerContext } from "../task-rail-context";
+
+vi.mock("@tanstack/react-virtual", async (importOriginal) =>
+  (
+    await import("@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout")
+  ).mockReactVirtual(importOriginal),
+);
 
 vi.mock("@/hooks/epics/use-collaborator-display-name", () => ({
   useCollaboratorDisplayName: () => "Dana",
@@ -153,6 +162,17 @@ function Tabs(props: { readonly tab: "bots" | "threads" }) {
   );
 }
 
+function Scroller(props: { readonly children: ReactNode }): ReactNode {
+  const [element, setElement] = useState<HTMLDivElement | null>(null);
+  return (
+    <div ref={setElement}>
+      <TaskPanelScrollerContext value={element}>
+        {props.children}
+      </TaskPanelScrollerContext>
+    </div>
+  );
+}
+
 function renderTab(tab: "bots" | "threads"): void {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -165,7 +185,9 @@ function renderTab(tab: "bots" | "threads"): void {
             value={__getOpenEpicRegistryForTests().peek(EPIC_ID)}
           >
             <TaskPanelDrawerContext value={null}>
-              <Tabs tab={tab} />
+              <Scroller>
+                <Tabs tab={tab} />
+              </Scroller>
             </TaskPanelDrawerContext>
           </EpicSessionContext>
         </TooltipsSuppressedProvider>
@@ -179,6 +201,7 @@ function listed(title: string): boolean {
 }
 
 beforeEach(() => {
+  taskPanelLayout.reset();
   profile(null);
   useThreadReadStore.setState({ byViewer: {}, byChatId: {} });
   profile(ME);
@@ -263,10 +286,25 @@ describe("the Threads panel's My threads", () => {
 });
 
 describe("the threads under each bot in the Bots tab", () => {
-  it("are the ones the person started", () => {
+  it("follows starter records and viewer in the Bots list", () => {
     renderTab("bots");
 
     expect(listed("Started by me")).toBe(true);
     expect(listed("Replied in, started by a teammate")).toBe(false);
+    expect(listed("Started by the system")).toBe(false);
+
+    act(() => profile(OTHER));
+    expect(listed("Started by me")).toBe(false);
+    expect(listed("Replied in, started by a teammate")).toBe(true);
+
+    act(() => profile(ME));
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    const chats = handle.store.getState().chats;
+    setStarters({ ...STARTERS, [chatRecordKey(ME, "started")]: OTHER });
+    expect(handle.store.getState().chats).toBe(chats);
+    expect(listed("Started by me")).toBe(false);
+    setStarters({});
+    expect(listed("Started by me")).toBe(true);
   });
 });

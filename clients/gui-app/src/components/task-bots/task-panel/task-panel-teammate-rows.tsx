@@ -11,15 +11,15 @@ import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
 import { panelTimeLabel } from "./task-thread-state";
 import type { TeammateTaskBot } from "./teammate-task-chats";
 import {
+  useNotUpdatedWords,
+  type NotUpdatedWords,
+} from "./use-not-updated-words";
+import {
   useOpenCloudTaskChat,
   useTeammateChatLine,
   type CloudChatPane,
 } from "./use-open-cloud-task-chat";
 import { useInFrontOnCanvas } from "./use-task-bots";
-import {
-  useNotUpdatedWords,
-  type NotUpdatedWords,
-} from "./use-not-updated-words";
 import { TeammateTaskBotsContext } from "./use-teammate-task-bots";
 
 /**
@@ -28,23 +28,6 @@ import { TeammateTaskBotsContext } from "./use-teammate-task-bots";
  * and no state, since nothing here knows whether they need anyone or work.
  * One their computer has not labelled yet says so, and what makes it a bot.
  */
-export function TeammateBotRows(props: { readonly epicId: string }): ReactNode {
-  const bots = use(TeammateTaskBotsContext);
-  if (bots.length === 0) return null;
-  return <TeammateBotList epicId={props.epicId} bots={bots} />;
-}
-
-function TeammateBotList(props: {
-  readonly epicId: string;
-  readonly bots: ReadonlyArray<TeammateTaskBot>;
-}): ReactNode {
-  const open = useOpenCloudTaskChat(props.epicId);
-  return props.bots.map((bot) => (
-    <TeammateBotRow key={bot.key} epicId={props.epicId} bot={bot} open={open} />
-  ));
-}
-
-/** A teammate's bot, as the Bots list draws it. */
 export function TeammateBotRow(props: {
   readonly epicId: string;
   readonly bot: TeammateTaskBot;

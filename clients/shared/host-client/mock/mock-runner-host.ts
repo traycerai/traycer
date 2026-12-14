@@ -19,6 +19,11 @@ import {
   type TaskEnvironmentAttachmentResult,
 } from "../task-environment-attachment";
 import {
+  skillsRequestViaHttp,
+  type SkillsRequestResult,
+  type SkillsRoute,
+} from "../skills-request";
+import {
   listEnvironmentsViaHttp,
   type EnvironmentDirectoryResult,
 } from "../environment-directory";
@@ -866,6 +871,21 @@ export class MockRunnerHost implements IRunnerHost {
       null,
       fetchEnvironmentTransport,
       request,
+    );
+  }
+
+  skillsRequest(
+    bearerToken: string,
+    route: SkillsRoute,
+    body: object,
+  ): Promise<SkillsRequestResult> {
+    return skillsRequestViaHttp(
+      this.serverBaseUrl,
+      bearerToken,
+      null,
+      fetchEnvironmentTransport,
+      route,
+      body,
     );
   }
 

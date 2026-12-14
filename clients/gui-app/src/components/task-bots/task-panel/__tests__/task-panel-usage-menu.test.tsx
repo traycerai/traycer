@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout";
 import * as Y from "yjs";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
@@ -33,6 +34,12 @@ import {
   openSandboxUsage,
   useSandboxUsageNavigation,
 } from "@/stores/sandboxes/sandbox-usage-navigation";
+
+vi.mock("@tanstack/react-virtual", async (importOriginal) =>
+  (
+    await import("@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout")
+  ).mockReactVirtual(importOriginal),
+);
 
 /**
  * The task panel's More menu opens the task's Usage dialog on its overview; a
@@ -335,6 +342,7 @@ async function liveSession(controlled: ControlledStreams): Promise<void> {
 const SNAPSHOT_LOADED = { snapshotLoaded: true, snapshotFetchError: null };
 
 beforeEach(() => {
+  taskPanelLayout.reset();
   window.localStorage.clear();
   __getOpenEpicRegistryForTests().disposeAll();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);

@@ -10,20 +10,13 @@ import {
   TILE_KIND_SNAPSHOT_DIFF,
 } from "@/stores/epics/canvas/tile-kinds";
 import { isMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import type { RailPanelId } from "@/lib/left-panel-ids";
 import {
-  DEFAULT_LEFT_PANEL_ID,
   isLeftPanelSwitchedOff,
   useLeftPanelStore,
 } from "@/stores/epics/left-panel-store";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
-import { requestLocalChatReveal } from "@/stores/epics/sidebar-node-reveal-store";
-import {
-  drawerPanelForTaskPanelView,
-  railPanelForTaskPanelView,
-  useTaskPanelStore,
-  type TaskPanelView,
-} from "@/stores/task-bots/task-panel-store";
+import { requestPanelChatReveal } from "@/stores/epics/sidebar-node-reveal-store";
+import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import { recordedStarter } from "./task-bots-model";
 import { startedByViewer } from "./task-thread-state";
@@ -100,36 +93,10 @@ export function revealChatInTaskPanel(
     }
   }
   if (phone) {
-    revealInDrawer(tabId, list, chatId);
-    return;
+    useLeftPanelStore.getState().setActivePanelId(tabId, list);
+    useLeftPanelStore.getState().setMainCollapsed(tabId, false);
+  } else {
+    useLeftPanelStore.getState().setActivePanelIdAndExpand(tabId, list);
   }
-  const panelId =
-    railPanelForTaskPanelView(list, isLeftPanelSwitchedOff) ??
-    DEFAULT_LEFT_PANEL_ID;
-  revealOnRail(tabId, panelId, chatId);
-}
-
-/**
- * Shows the panel first, then asks it to reveal the row: only the tab's
- * active panel serves a reveal, so the one being left cannot.
- */
-function revealInDrawer(
-  tabId: string,
-  view: TaskPanelView,
-  nodeId: string,
-): void {
-  useLeftPanelStore
-    .getState()
-    .setActivePanelId(tabId, drawerPanelForTaskPanelView(view));
-  useLeftPanelStore.getState().setMainCollapsed(tabId, false);
-  requestLocalChatReveal(tabId, nodeId);
-}
-
-function revealOnRail(
-  tabId: string,
-  panelId: RailPanelId,
-  nodeId: string,
-): void {
-  useLeftPanelStore.getState().setActivePanelIdAndExpand(tabId, panelId);
-  requestLocalChatReveal(tabId, nodeId);
+  requestPanelChatReveal(tabId, chatId, list);
 }

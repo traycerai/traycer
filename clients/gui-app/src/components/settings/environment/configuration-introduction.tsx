@@ -57,19 +57,3 @@ export function McpIntroduction(): ReactNode {
     </>
   );
 }
-
-/** Skills: whose skills reach every provider. */
-export function SkillsIntroduction(): ReactNode {
-  const personal = useConfigurationIsPersonal();
-  const name = useConfigurationName();
-  if (personal) {
-    return "Instructions agents follow for a kind of task. Personal's skills reach every provider on every computer and sandbox running Personal.";
-  }
-  return (
-    <>
-      {"Instructions agents follow for a kind of task. "}
-      <ConfigurationTeamName name={name} />
-      {"'s skills reach every provider on its hosts."}
-    </>
-  );
-}

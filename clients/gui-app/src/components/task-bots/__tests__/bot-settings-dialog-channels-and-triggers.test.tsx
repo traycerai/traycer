@@ -269,7 +269,7 @@ describe("the bot settings dialog's Channels section", () => {
 
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    act(() => openBotSettings(EPIC_ID, BOT_ID));
+    act(() => openBotSettings(EPIC_ID, BOT_ID, null));
     const reopened = await screen.findByRole("dialog");
     await within(reopened).findByText("general");
     const mention = nth(checkboxes("Mention"), 0);
@@ -310,7 +310,7 @@ describe("the bot settings dialog's Channels section", () => {
 
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    act(() => openBotSettings(EPIC_ID, BOT_ID));
+    act(() => openBotSettings(EPIC_ID, BOT_ID, null));
     const reopened = await screen.findByRole("dialog");
     await within(reopened).findByRole("region", { name: "Channels" });
     const readsBeforeClaimAnswer = opsOf(server, "channels.list").length;
@@ -772,7 +772,7 @@ describe("the bot settings dialog's Triggers section", () => {
     });
 
     act(() => {
-      openBotSettings(EPIC_ID, BOT_ID);
+      openBotSettings(EPIC_ID, BOT_ID, null);
     });
     const reopened = await screen.findByRole("dialog");
     await waitFor(() => {
@@ -807,7 +807,7 @@ describe("the bot settings dialog's Triggers section", () => {
     const pressedOn = useBotSettingsDialogStore.getState().target;
 
     act(() => {
-      openBotSettings(EPIC_ID, BOT_ID);
+      openBotSettings(EPIC_ID, BOT_ID, null);
     });
     const opening = useBotSettingsDialogStore.getState().target;
     expect(opening?.opening).not.toBe(pressedOn?.opening);
@@ -836,7 +836,7 @@ describe("the bot settings dialog's Triggers section", () => {
 
     await openArchiveConfirm(user);
     act(() => {
-      openBotSettings(EPIC_ID, BOT_ID);
+      openBotSettings(EPIC_ID, BOT_ID, null);
     });
 
     expect(screen.queryByRole("button", { name: "Archive" })).toBeNull();
@@ -858,7 +858,7 @@ describe("the bot settings dialog's Triggers section", () => {
       expect(host.archived).toEqual([BOT_ID]);
     });
     act(() => {
-      openBotSettings(EPIC_ID, BOT_ID);
+      openBotSettings(EPIC_ID, BOT_ID, null);
     });
     const opening = useBotSettingsDialogStore.getState().target;
 

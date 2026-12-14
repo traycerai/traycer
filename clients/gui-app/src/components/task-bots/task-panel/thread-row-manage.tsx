@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { use, useCallback, useRef, type ReactNode } from "react";
 import {
   chatRowArchiveState,
   chatRowManageEntries,
@@ -16,11 +16,16 @@ import {
 } from "@/components/epic-canvas/sidebar/sidebar-row-menu-items";
 import { SidebarRowMoreMenu } from "@/components/epic-canvas/sidebar/sidebar-row-more-menu";
 import { ContextMenuContent } from "@/components/ui/context-menu";
+import {
+  OverlayAnchorHoldContext,
+  useOverlayAnchorHold,
+} from "@/components/ui/overlay-anchor-hold";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { EPIC_NODE_SENTENCE_NOUNS } from "@/lib/artifacts/node-display";
 import { settleDetachedEpicMutation } from "@/lib/artifacts/detached-epic-mutation";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
+import { hasPrimaryFocusIntent } from "@/lib/focus/primary-focus-coordinator";
 import { isEditableRole } from "@/lib/epic-permissions";
 import {
   useEpicConnectionStatus,
@@ -53,14 +58,21 @@ export function ManagedThreadRow(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const { epicId, tabId, chatId, displayTitle } = props;
-  // The tree's rule: the task's role, a live connection, and a row this
-  // session's own list has answered for.
   const canEdit = isEditableRole(useEpicPermissionRole());
   const connected = useEpicConnectionStatus() !== "closed";
   const provisional = useEpicStore((state) =>
     isProvisionalRecordRow(state, chatId),
   );
   const canMutate = canEdit && connected && !provisional;
+  const hold = use(OverlayAnchorHoldContext);
+  const row = useRef<HTMLDivElement | null>(null);
+  const deleteHold = useRef<(() => void) | null>(null);
+  const bindRow = useCallback((element: HTMLDivElement | null) => {
+    row.current = element;
+    if (element !== null) return;
+    deleteHold.current?.();
+    deleteHold.current = null;
+  }, []);
   const manage = useChatRowManage({
     epicId,
     tabId,
@@ -68,19 +80,28 @@ export function ManagedThreadRow(props: {
     nodeName: props.chatTitle,
     artifactType: "chat",
     canMutate,
+    holdArchive: hold,
   });
   const coarsePointer = useCoarsePointer();
   const inDrawer = useTaskPanelDrawerClose() !== null;
   const revealed = coarsePointer || inDrawer;
-  const { rename, deletion } = manage;
-  const { inputRef: renameInputRef } = rename;
+  const { deletion } = manage;
+  const {
+    isRenaming,
+    value: renameValue,
+    inputRef,
+    setValue: setRenameValue,
+    commit: commitRename,
+    onKeyDown: onRenameKeyDown,
+  } = manage.rename;
+  useOverlayAnchorHold(isRenaming || deletion.open || deletion.pending);
   return (
     <>
       <SidebarRowMenuHost
-        containerRef={null}
+        containerRef={bindRow}
         testId={`task-panel-thread-menu-host-${chatId}`}
         contextMenu={
-          rename.isRenaming ? null : (
+          isRenaming ? null : (
             <ThreadRowMenuContent
               epicId={epicId}
               chatId={chatId}
@@ -99,21 +120,21 @@ export function ManagedThreadRow(props: {
           props.className,
         )}
       >
-        {rename.isRenaming ? (
+        {isRenaming ? (
           <input
-            ref={renameInputRef}
-            value={rename.value}
+            ref={inputRef}
+            value={renameValue}
             onChange={(event) => {
-              rename.setValue(event.target.value);
+              setRenameValue(event.target.value);
             }}
             onBlur={() => {
               settleDetachedEpicMutation(
-                rename.commit(),
+                commitRename(),
                 "task panel thread",
                 "rename commit",
               );
             }}
-            onKeyDown={rename.onKeyDown}
+            onKeyDown={onRenameKeyDown}
             className="min-h-7 min-w-0 flex-1 rounded border-0 bg-transparent px-2 text-ui-sm text-foreground outline-none focus:ring-1 focus:ring-ring"
             aria-label={`Rename ${displayTitle}`}
             data-testid={`task-panel-thread-rename-input-${chatId}`}
@@ -121,7 +142,7 @@ export function ManagedThreadRow(props: {
         ) : (
           props.children
         )}
-        {rename.isRenaming ? null : (
+        {isRenaming ? null : (
           <ThreadRowMenuContent
             epicId={epicId}
             chatId={chatId}
@@ -156,6 +177,28 @@ export function ManagedThreadRow(props: {
         actionLabel="Delete"
         isPending={deletion.pending}
         onConfirm={deletion.confirm}
+        onPresent={() => {
+          if (deleteHold.current === null)
+            deleteHold.current = hold?.() ?? null;
+        }}
+        onCloseAutoFocus={(event) => {
+          const active = document.activeElement;
+          const trigger = row.current?.querySelector<HTMLButtonElement>(
+            "[data-row-menu-trigger]",
+          );
+          if (
+            (active === null || active === document.body) &&
+            !hasPrimaryFocusIntent(() => true) &&
+            trigger?.isConnected
+          ) {
+            event.preventDefault();
+            trigger.focus({ preventScroll: true });
+          }
+        }}
+        onFocusReturnComplete={() => {
+          deleteHold.current?.();
+          deleteHold.current = null;
+        }}
       />
     </>
   );

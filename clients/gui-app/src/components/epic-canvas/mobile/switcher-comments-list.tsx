@@ -2,7 +2,11 @@ import { useMemo } from "react";
 import { CommentSidebarPanel } from "@/components/comments";
 import { SwitcherListEmpty } from "@/components/epic-canvas/mobile/switcher-list-row";
 import { selectMobileTile } from "@/components/epic-canvas/mobile/mobile-tile-selection";
-import { isCommentArtifactKind } from "@/lib/comments/artifact-comment-kind";
+import { useEpicArtifact } from "@/lib/epic-selectors";
+import {
+  isCommentArtifactKind,
+  supportsArtifactComments,
+} from "@/lib/comments/artifact-comment-kind";
 import { useEpicCanvas } from "@/stores/epics/canvas/store";
 
 interface SwitcherCommentsListProps {
@@ -33,8 +37,16 @@ export function SwitcherCommentsList(props: SwitcherCommentsListProps) {
     () => selectMobileTile(canvas)?.ref ?? null,
     [canvas],
   );
+  const file = useEpicArtifact(
+    shownTile?.type === "file" ? shownTile.id : null,
+  );
   const artifactId =
-    shownTile !== null && isCommentArtifactKind(shownTile.type)
+    shownTile !== null &&
+    (isCommentArtifactKind(shownTile.type) ||
+      (shownTile.type === "file" &&
+        file !== null &&
+        "kind" in file &&
+        supportsArtifactComments(file)))
       ? shownTile.id
       : null;
 

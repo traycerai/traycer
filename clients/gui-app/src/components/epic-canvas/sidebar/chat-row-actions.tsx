@@ -799,8 +799,17 @@ export function useChatRowManage(args: {
   readonly nodeName: string;
   readonly artifactType: EpicNodeKind;
   readonly canMutate: boolean;
+  readonly holdArchive: (() => () => void) | null;
 }): ChatRowManage {
-  const { epicId, tabId, nodeId, nodeName, artifactType, canMutate } = args;
+  const {
+    epicId,
+    tabId,
+    nodeId,
+    nodeName,
+    artifactType,
+    canMutate,
+    holdArchive,
+  } = args;
   const epicHandle = useOpenEpicHandle();
 
   const deleteChat = useEpicDeleteChat();
@@ -866,14 +875,21 @@ export function useChatRowManage(args: {
   const archiveChat = useEpicArchiveChat();
   const toggleArchive = useCallback(() => {
     if (!canMutate || !archiveSupported) return;
-    archiveChat.mutate({
+    const input = {
       epicId,
       chatId: nodeId,
       hostId: mutationHostId,
       archived: !isArchived,
-    });
+    };
+    if (holdArchive === null) {
+      archiveChat.mutate(input);
+    } else {
+      const release = holdArchive();
+      void archiveChat.mutateAsync(input).then(release, release);
+    }
   }, [
     archiveChat,
+    holdArchive,
     archiveSupported,
     canMutate,
     epicId,
