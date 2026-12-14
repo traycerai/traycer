@@ -438,7 +438,15 @@ function createTestHostClient(
       candidateHostId === hostId ? hostEntry : null,
   });
   client.setRequestContext(
-    createRequestContextFixture({ origin: "renderer", bearerToken: "test" }),
+    createRequestContextFixture({
+      origin: "renderer",
+      bearerToken: "test",
+      identity: {
+        userId: "synthetic-user",
+        username: "synthetic-user",
+        providerHandle: null,
+      },
+    }),
   );
   followSignedInRequestContext(client);
   return client.createRequester(hostEntry);
