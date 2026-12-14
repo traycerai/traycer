@@ -118,14 +118,15 @@ export function CourierFloatingEye(props: {
         setSpot(floatingEyeSpot({ pane, eye: holder, edge }));
       };
       reposition();
-      // The rail is drawn once the conversation has rows, which can be a
-      // frame after the eye.
-      const frame = requestAnimationFrame(reposition);
+      let frame = 0;
+      const repositionNextFrame = (): void => {
+        cancelAnimationFrame(frame);
+        frame = requestAnimationFrame(reposition);
+      };
       const observer = new ResizeObserver(reposition);
       observer.observe(pane);
       for (const selector of [
         "[data-chat-transcript]",
-        RAIL_SELECTOR,
         "[data-chat-lower-surfaces-overlay]",
       ]) {
         const element = pane.querySelector(selector);
@@ -134,9 +135,36 @@ export function CourierFloatingEye(props: {
       // The find bar is a new element each time it opens: observe that one.
       const bar = findOpen ? findBarOf(pane) : null;
       if (bar !== null) observer.observe(bar);
+      // The minimap is drawn once the conversation has rows, and drawn anew
+      // with it on a switch of view, after the eye: follow it and its rail as
+      // they come and go. The rail is centred in the minimap's box, which the
+      // dock's height sets, and grows with the conversation.
+      let followed: readonly Element[] = [];
+      const followMinimap = (): void => {
+        const next = [MINIMAP_SELECTOR, RAIL_SELECTOR].flatMap((selector) => {
+          const element = pane.querySelector(selector);
+          return element === null ? [] : [element];
+        });
+        if (
+          next.length === followed.length &&
+          next.every((element, index) => element === followed[index])
+        ) {
+          return;
+        }
+        for (const element of followed) observer.unobserve(element);
+        for (const element of next) observer.observe(element);
+        followed = next;
+        repositionNextFrame();
+      };
+      followMinimap();
+      const drawn = new MutationObserver((records) => {
+        if (records.some(touchesMinimap)) followMinimap();
+      });
+      drawn.observe(pane, { childList: true, subtree: true });
       return () => {
         cancelAnimationFrame(frame);
         observer.disconnect();
+        drawn.disconnect();
       };
     },
     [findOpen, edge],
@@ -187,9 +215,28 @@ function findBarOf(pane: HTMLElement): Element | null {
   );
 }
 
-/** The minimap's rail of controls, drawn only for a pointer that hovers. */
-const RAIL_SELECTOR =
-  '[data-testid="chat-turn-minimap"] [aria-label="Message minimap controls"]';
+/** The minimap, whose rail of controls is drawn only for a pointer that hovers. */
+const MINIMAP_SELECTOR = '[data-testid="chat-turn-minimap"]';
+const RAIL_SELECTOR = `${MINIMAP_SELECTOR} [aria-label="Message minimap controls"]`;
+
+/** The minimap or its rail, either of which can be drawn on its own. */
+const MINIMAP_OR_RAIL = `${MINIMAP_SELECTOR}, [aria-label="Message minimap controls"]`;
+
+/** Whether a change to the pane's tree added or removed the minimap or rail. */
+function touchesMinimap(record: MutationRecord): boolean {
+  for (const nodes of [record.addedNodes, record.removedNodes]) {
+    for (const node of nodes) {
+      if (
+        node instanceof Element &&
+        (node.matches(MINIMAP_OR_RAIL) ||
+          node.querySelector(MINIMAP_OR_RAIL) !== null)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
 
 interface FloatingEyeSpot {
   /** Its top and right offsets in the pane, px. */
