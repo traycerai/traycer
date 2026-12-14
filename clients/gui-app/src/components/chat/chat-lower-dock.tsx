@@ -513,6 +513,9 @@ function useLineSwallowsPresses(
       null;
     if (pane === null) return undefined;
     const swallow = (event: MouseEvent): void => {
+      // Only a real pointer lands somewhere; a scripted click (a file picker's
+      // input, a synthetic test event) carries no place and is left alone.
+      if (!event.isTrusted) return;
       const target = event.target;
       if (!(target instanceof Node)) return;
       if (line.contains(target) || !pane.contains(target)) return;
