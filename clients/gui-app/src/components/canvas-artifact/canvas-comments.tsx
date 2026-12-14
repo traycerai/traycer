@@ -136,6 +136,29 @@ function useLastBoardText(text: string | null): string | null {
   return text ?? last;
 }
 
+/**
+ * Each board's text, or while it is read again the text it last had, so its
+ * anchors keep their places in the comment list meanwhile rather than showing
+ * as missing and moving to the end. A changed query key starts a fresh query
+ * with no data, so the last text is kept here, by path and only within one
+ * artifact.
+ */
+function useLastBoardTexts(
+  artifactId: string,
+  loaded: ReadonlyMap<string, string>,
+): ReadonlyMap<string, string> {
+  const [last, setLast] = useState({ artifactId, texts: loaded });
+  const kept =
+    last.artifactId === artifactId ? last.texts : new Map<string, string>();
+  const texts = new Map([...kept, ...loaded]);
+  if (
+    last.artifactId !== artifactId ||
+    [...loaded].some(([path, text]) => kept.get(path) !== text)
+  )
+    setLast({ artifactId, texts });
+  return texts;
+}
+
 export function CanvasCommentPins(props: {
   readonly scope: CanvasAnnotationScope;
   readonly boardPath: string;
@@ -361,15 +384,6 @@ export function CanvasCommentIndex(props: {
           threads?.some((thread) => thread.data.artboard === path) === true,
         staleTime: Infinity,
         retry: false,
-        // A board being read again keeps its anchors in the list meanwhile,
-        // rather than showing them missing and moving them to the end. Only
-        // its own earlier text stands in: a slot the list gives to another
-        // board starts empty.
-        placeholderData: (previous, previousQuery) =>
-          previousQuery?.queryKey[1] === scope.artifactId &&
-          previousQuery.queryKey[2] === path
-            ? previous
-            : undefined,
         queryFn: ({ signal }: { signal: AbortSignal }) => {
           if (source === null) throw new Error("This artboard is unavailable.");
           return readCanvasBoardDocument(source, signal);
@@ -377,12 +391,18 @@ export function CanvasCommentIndex(props: {
       });
     }),
   });
+  const texts = useLastBoardTexts(
+    scope.artifactId,
+    new Map(
+      paths.flatMap((path, index) => {
+        const text = queries[index].data?.text;
+        return text === undefined ? [] : [[path, text] as const];
+      }),
+    ),
+  );
   const positions = deriveFrameCommentPositions(
     threads ?? [],
-    paths.map((path, index) => ({
-      path,
-      text: queries[index].data?.text ?? null,
-    })),
+    paths.map((path) => ({ path, text: texts.get(path) ?? null })),
   );
   // A surface with no view yet, or showing a page comments do not anchor to
   // (an older version), indexes nothing: what it would publish is the
