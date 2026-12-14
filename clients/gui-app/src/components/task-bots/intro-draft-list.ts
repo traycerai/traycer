@@ -9,68 +9,30 @@ import {
 } from "@/components/layout/tabs/side-strip/task-list-grouping";
 import type { IntroDraftEnvironment, IntroDraftSpec } from "./intro-drafts";
 
-/** Where the list's New factory starts. */
+/** What the task list says about the tasks it lists. */
 export interface NewConversationTargets {
-  /**
-   * A new factory under `environmentId`, or with `null` under the first
-   * ticked environment that is not a computer's group; `null` where none can
-   * be: a factory can't be kept only on one computer.
-   */
-  readonly factory: (environmentId: string | null) => IntroDraftSpec | null;
-  /** The colour a new factory in an environment takes, from the list as drawn. */
+  /** The colour a task made a factory in an environment takes, from the list as drawn. */
   readonly factoryBadgeColor: (environmentId: string) => TaskListBadgeColor;
   /** The environment whose section lists a task, or `null`. */
   readonly taskEnvironmentId: (taskId: string) => string | null;
 }
 
-/**
- * A new factory starts under the environment it was asked for, and with none
- * named under the first ticked one that is not a computer's group: a task
- * kept only on one computer cannot be a factory. Whether the computer can
- * make one is decided where the factory is created.
- */
-export function useNewConversationTargets(input: {
-  readonly model: TaskListModel;
-  readonly environments: readonly TaskListEnvironmentOption[];
-  readonly tickedIds: ReadonlySet<string>;
-}): NewConversationTargets {
-  const { model, environments, tickedIds } = input;
-  return useMemo(() => {
-    const factoryBadgeColor = (environmentId: string): TaskListBadgeColor =>
-      nextFactoryBadgeColor(
-        (
-          model.sections.find((section) => section.key === environmentId)
-            ?.factories ?? []
-        ).map((row) => row.badgeColor),
-      );
-    const factoryEnvironment = (
-      environmentId: string | null,
-    ): TaskListEnvironmentOption | null => {
-      const environment =
-        environmentId === null
-          ? environments.find(
-              (option) => tickedIds.has(option.id) && option.bucket !== "local",
-            )
-          : environments.find((option) => option.id === environmentId);
-      return environment === undefined || environment.bucket === "local"
-        ? null
-        : environment;
-    };
-    return {
-      factory: (environmentId) => {
-        const environment = factoryEnvironment(environmentId);
-        return environment === null
-          ? null
-          : {
-              kind: "factory",
-              environment: introEnvironment(environment),
-              badgeColor: factoryBadgeColor(environment.id),
-            };
-      },
-      factoryBadgeColor,
+export function useNewConversationTargets(
+  model: TaskListModel,
+): NewConversationTargets {
+  return useMemo(
+    () => ({
+      factoryBadgeColor: (environmentId) =>
+        nextFactoryBadgeColor(
+          (
+            model.sections.find((section) => section.key === environmentId)
+              ?.factories ?? []
+          ).map((row) => row.badgeColor),
+        ),
       taskEnvironmentId: (taskId) => listedTaskEnvironmentId(model, taskId),
-    };
-  }, [environments, model, tickedIds]);
+    }),
+    [model],
+  );
 }
 
 /**
