@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import type { UseQueryResult } from "@tanstack/react-query";
+import type { UseMutationResult, UseQueryResult } from "@tanstack/react-query";
 import { MoreHorizontal, XIcon } from "lucide-react";
 import { declineListSearchAutoFocus } from "@/hooks/ui/decline-list-search-autofocus";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
@@ -26,6 +26,7 @@ import {
   useSkillRemove,
   useSkillWriteOnItsWay,
   type ChangeableSkill,
+  type SkillWriteResult,
 } from "@/hooks/skill-store/use-skill-store-writes";
 import type {
   ListedSkill,
@@ -173,6 +174,12 @@ function SkillHeader(props: {
 }): ReactNode {
   // The menu holds only Remove, so it is not drawn while Remove is not offered.
   const changeable = changeableSkill(props.skill);
+  // The list read can hide Remove before the write finishes. Keep the
+  // mutation observer with the open detail so its close callback still runs.
+  const remove = useSkillRemove(props.environmentId, {
+    skillId: props.skill.skillId,
+    name: props.skill.inUse.name,
+  });
   return (
     <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1 py-3 ps-4 pe-3">
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1">
@@ -199,9 +206,9 @@ function SkillHeader(props: {
         ) : null}
         {changeable === null ? null : (
           <RemoveMenu
-            environmentId={props.environmentId}
             skill={changeable}
             description={removeDescription(props.skill)}
+            remove={remove}
             onRemoved={props.onClose}
           />
         )}
@@ -247,16 +254,15 @@ function FrozenSwitch(props: {
 }
 
 function RemoveMenu(props: {
-  readonly environmentId: string;
   readonly skill: ChangeableSkill;
   readonly description: string;
+  readonly remove: UseMutationResult<SkillWriteResult, Error, string>;
   readonly onRemoved: () => void;
 }): ReactNode {
   // The base the question was asked on, held while it is open: a reread can
   // move the list's base, and the confirmation must not remove a version it
   // did not show. The store answers that base as stale instead.
   const [askedBase, setAskedBase] = useState<string | null>(null);
-  const remove = useSkillRemove(props.environmentId, props.skill);
   const writing = useSkillWriteOnItsWay(props.skill.skillId);
   return (
     <>
@@ -293,11 +299,11 @@ function RemoveMenu(props: {
         description={props.description}
         cascadeSummary={null}
         actionLabel="Remove"
-        isPending={remove.isPending}
+        isPending={props.remove.isPending}
         blockedReason={null}
         onConfirm={() => {
           if (askedBase === null) return;
-          remove.mutate(askedBase, {
+          props.remove.mutate(askedBase, {
             // Written, the skill closes: removed here, it leaves the list and
             // the page lets it go; sent for approval, its line is in the
             // strip. Too late, only the question closes.
