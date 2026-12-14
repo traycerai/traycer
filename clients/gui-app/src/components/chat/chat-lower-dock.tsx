@@ -40,6 +40,7 @@ import {
   ChatDockCompactStripProvider,
 } from "@/components/chat/chat-dock-compact-strip";
 import {
+  cancelActiveDockPanelResize,
   ChatDockAttachedPanelSlot,
   ChatDockPillActionsHostProvider,
 } from "@/components/chat/chat-dock-attached-panel";
@@ -279,6 +280,10 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
     if (pillActionsHost === null || openSection === null) return undefined;
     const onKeyDown = (event: globalThis.KeyboardEvent): void => {
       if (event.key !== "Escape") return;
+      if (cancelActiveDockPanelResize()) {
+        event.preventDefault();
+        return;
+      }
       if (useEpicDndStore.getState().activeSource !== null) return;
       event.preventDefault();
       handleEscapeAttached();

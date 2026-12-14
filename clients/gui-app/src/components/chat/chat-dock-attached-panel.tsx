@@ -59,6 +59,26 @@ export const ChatDockPillActionsHostProvider =
 const ChatDockPanelLeavingContext = createContext(false);
 
 /**
+ * Cancel callback for the single attached-panel resize drag currently in
+ * flight, if any. Read by the chip, pill-actions and slot Escape handlers
+ * instead of a global keydown listener so no global listener ever swallows
+ * Escape from a modal dialog or leaves a stale capture after pointer loss.
+ */
+let activeDockPanelResizeCancel: (() => void) | null = null;
+
+/**
+ * Cancels an active attached-panel resize drag, restoring the saved size
+ * without writing to storage. Returns true when a drag was active so the
+ * caller's Escape handler leaves the panel open.
+ */
+export function cancelActiveDockPanelResize(): boolean {
+  const cancel = activeDockPanelResizeCancel;
+  if (cancel === null) return false;
+  cancel();
+  return true;
+}
+
+/**
  * Holds the dock's answer still for a copy of a panel that is on its way out,
  * and marks that copy as leaving.
  *
@@ -587,14 +607,7 @@ export function ChatDockAttachedPanelSlot(props: {
       paneHeight: chatDockPanelPaneHeight(target),
     };
     target.setPointerCapture(pointerId);
-    // Escape cancels the active resize drag and nothing else: captured at the
-    // window and stopped there, so moving focus (e.g. Shift+Tab to the open
-    // chip) cannot close the panel on the same keypress, and releasing the
-    // pointer afterward saves nothing.
-    const onWindowEscape = (keyEvent: globalThis.KeyboardEvent): void => {
-      if (keyEvent.key !== "Escape") return;
-      keyEvent.preventDefault();
-      keyEvent.stopPropagation();
+    const cancelDrag = (): void => {
       if (
         typeof target.hasPointerCapture === "function" &&
         target.hasPointerCapture(pointerId)
@@ -603,9 +616,27 @@ export function ChatDockAttachedPanelSlot(props: {
       }
       endDrag();
     };
-    window.addEventListener("keydown", onWindowEscape, true);
+    const onWindowBlur = (): void => {
+      cancelDrag();
+    };
+    const onFocusIn = (focusEvent: FocusEvent): void => {
+      const focused = focusEvent.target;
+      if (
+        focused instanceof Element &&
+        focused.closest('[role="dialog"], [role="alertdialog"]') !== null
+      ) {
+        cancelDrag();
+      }
+    };
+    activeDockPanelResizeCancel = cancelDrag;
+    window.addEventListener("blur", onWindowBlur);
+    document.addEventListener("focusin", onFocusIn, true);
     dragCleanupRef.current = () => {
-      window.removeEventListener("keydown", onWindowEscape, true);
+      if (activeDockPanelResizeCancel === cancelDrag) {
+        activeDockPanelResizeCancel = null;
+      }
+      window.removeEventListener("blur", onWindowBlur);
+      document.removeEventListener("focusin", onFocusIn, true);
     };
     setDragRatio(ratio);
   };
@@ -621,9 +652,8 @@ export function ChatDockAttachedPanelSlot(props: {
   };
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (event.key === "Escape") {
-      if (dragStart.current !== null) {
+      if (cancelActiveDockPanelResize()) {
         event.preventDefault();
-        endDrag();
       }
       return;
     }
@@ -654,12 +684,15 @@ export function ChatDockAttachedPanelSlot(props: {
       return undefined;
     }
     // Listened to on the slot DOM node alone, matching `WorkerListPanel`: a
-    // portalled dialog or menu in `document.body` keeps its own Escape, while
-    // an active resize drag cancels at window capture and an active canvas/rail
-    // drag cancels via its own document sensor.
+    // portalled dialog or menu in `document.body` keeps its own Escape, an
+    // active resize drag cancels without closing the panel, and an active
+    // canvas/rail drag cancels via its own document sensor.
     const onKeyDown = (event: globalThis.KeyboardEvent): void => {
       if (event.key !== "Escape") return;
-      if (dragStart.current !== null) return;
+      if (cancelActiveDockPanelResize()) {
+        event.preventDefault();
+        return;
+      }
       if (useEpicDndStore.getState().activeSource !== null) return;
       event.preventDefault();
       onEscape();
@@ -735,6 +768,7 @@ export function ChatDockAttachedPanelSlot(props: {
                 setStoredRatio(CHAT_DOCK_PANEL_DEFAULT_HEIGHT_RATIO);
               }}
               onKeyDown={handleKeyDown}
+              onLostPointerCapture={endDrag}
               onPointerCancel={endDrag}
               onPointerDown={handlePointerDown}
               onPointerMove={handlePointerMove}
