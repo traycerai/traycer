@@ -3600,12 +3600,14 @@ async function completePoolTask(
   taskTransport: PoolTaskTransportSpy,
 ): Promise<void> {
   const controller = getEpicSessionController();
+  const tabId = useEpicCanvasStore.getState().resolveTabIdForEpic(EPIC_ID);
+  if (tabId === null) throw new Error("Expected an open task tab");
   await waitFor(() => {
     expect(taskTransport.sessions[0]?.status).not.toBeNull();
     expect(taskTransport.sessions[0]?.state).not.toBeNull();
     expect(taskTransport.sessions).toHaveLength(1);
   });
-  expect(controller.readTabSnapshot(EPIC_ID, EPIC_ID).sessionHostId).not.toBe(
+  expect(controller.readTabSnapshot(EPIC_ID, tabId).sessionHostId).not.toBe(
     POOL_HOST_ID,
   );
   const task = taskTransport.sessions[0];
@@ -3619,7 +3621,7 @@ async function completePoolTask(
     );
   });
   await waitFor(() =>
-    expect(controller.readTabSnapshot(EPIC_ID, EPIC_ID).sessionHostId).toBe(
+    expect(controller.readTabSnapshot(EPIC_ID, tabId).sessionHostId).toBe(
       POOL_HOST_ID,
     ),
   );
@@ -3754,6 +3756,23 @@ function chatTileTestTreeWithOptions(
       </>
     ) : null,
     options.tabHostId,
+  );
+}
+
+// A hosted tile can be concealed inside a visible task. Hiding the task
+// itself unmounts the session provider's children, including the tile.
+function chatTileInPane(queryClient: QueryClient, visible: boolean) {
+  return chatTileProviders(
+    queryClient,
+    <PaneVisibilityContext value={visible}>
+      <ChatTile
+        node={CHAT_ARTIFACT}
+        viewTabId="tab-test"
+        tileId="pane-test"
+        isActive
+      />
+    </PaneVisibilityContext>,
+    CHAT_ARTIFACT.hostId,
   );
 }
 
@@ -8363,7 +8382,11 @@ describe("<ChatTile />", () => {
         readSharedChatCanvas(tabId).tilesByInstanceId,
       ).find((ref) => ref?.type === "chat");
       if (tile?.type !== "chat") throw new Error("missing role tile");
-      expect(tile.ownerUserId).toBeUndefined();
+      expect(tile).toMatchObject({
+        id: CHAT_ARTIFACT.id,
+        hostId: HOST_ID,
+        ownerUserId: owner,
+      });
       expect(
         __getChatSessionRegistryForTests().peek(
           EPIC_ID,
@@ -12407,12 +12430,7 @@ describe("<ChatTile />", () => {
         return heldCatchUps.length;
       };
       window.cancelIdleCallback = () => undefined;
-      // Hidden before the snapshot lands, as a tab restored behind another is.
-      render(
-        <PaneVisibilityContext.Provider value={false}>
-          {chatTileTestTree(queryClient, true, CHAT_ARTIFACT)}
-        </PaneVisibilityContext.Provider>,
-      );
+      render(chatTileInPane(queryClient, false));
       await screen.findByTestId("composer-editor");
       seedTypedDraft();
 
@@ -13380,14 +13398,7 @@ describe("<ChatTile />", () => {
       const queryClient = new QueryClient({
         defaultOptions: { queries: { retry: false, gcTime: 0 } },
       });
-      // Kept mounted under `display:none`, as `TopLevelTabHost` keeps a task
-      // that is not in front.
-      const tree = (paneVisible: boolean) => (
-        <PaneVisibilityContext.Provider value={paneVisible}>
-          {chatTileTestTree(queryClient, true, CHAT_ARTIFACT)}
-        </PaneVisibilityContext.Provider>
-      );
-      const { rerender } = render(tree(false));
+      const { rerender } = render(chatTileInPane(queryClient, false));
       await waitForChatTileLoaded();
       act(() => {
         emitChatSnapshotWithMessages({
@@ -13423,7 +13434,7 @@ describe("<ChatTile />", () => {
       });
       expect(highlighted()).toBe("true");
 
-      rerender(tree(true));
+      rerender(chatTileInPane(queryClient, true));
       await act(async () => {
         await vi.advanceTimersByTimeAsync(500);
       });
@@ -19167,15 +19178,12 @@ describe("<ChatTile />", () => {
       const queryClient = new QueryClient({
         defaultOptions: { queries: { retry: false, gcTime: 0 } },
       });
-      const tree = (paneVisible: boolean) => (
-        <PaneVisibilityContext.Provider value={paneVisible}>
-          {chatTileTestTree(queryClient, true, CHAT_ARTIFACT)}
-        </PaneVisibilityContext.Provider>
-      );
-      const rendered = render(tree(true));
+      const rendered = render(chatTileInPane(queryClient, true));
       return {
         setPaneVisible: (paneVisible: boolean): void => {
-          rendered.rerender(tree(paneVisible));
+          const tile = screen.getByTestId("chat-tile");
+          rendered.rerender(chatTileInPane(queryClient, paneVisible));
+          expect(screen.getByTestId("chat-tile")).toBe(tile);
         },
       };
     }

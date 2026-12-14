@@ -828,6 +828,26 @@ describe("OpeningSlot reader actions", () => {
     expect(mocks.externalPointerDowns).toBe(0);
   });
 
+  it("allows navigation and layout-aware Copy while the confirmed pane awaits paint", async () => {
+    vi.stubGlobal("requestAnimationFrame", () => 1);
+    const { session } = await preparedPaintWhenSlot();
+    const row = screen.getByText("Confirmed message row");
+    // On Dvorak, KeyI types C and KeyC types J.
+    for (const [input, allowed] of [
+      [{ key: "Tab", code: "Tab" }, true],
+      [{ key: "PageDown", code: "Numpad3" }, true],
+      [{ key: "c", code: "KeyI", ctrlKey: true }, true],
+      [{ key: "C", code: "KeyI", metaKey: true }, true],
+      [{ key: "j", code: "KeyC", ctrlKey: true }, false],
+      [{ key: "c", code: "KeyI" }, false],
+      [{ key: "Enter", code: "Enter" }, false],
+    ] as const) {
+      expect(fireEvent.keyDown(row, input), input.key).toBe(allowed);
+      expect(fireEvent.keyUp(row, input), input.key).toBe(allowed);
+    }
+    expect(session.framesOfKind("painted")).toHaveLength(0);
+  });
+
   it("rechecks an occluded row and waits for the same replacement row across frames", async () => {
     const callbacks = new Map<number, FrameRequestCallback>();
     let nextFrameId = 0;
