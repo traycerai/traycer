@@ -5,6 +5,7 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { useIsCourierChat } from "@/components/courier/use-courier-chat";
+import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import {
   chatProjection,
   coolAllEpics,
@@ -13,14 +14,19 @@ import {
 import {
   forgetChatCreatedHere,
   noteChatCreatedHere,
-  noteTaskBotCreatedHere,
 } from "@/lib/bots-in-tasks/created-here";
+import {
+  clearNewTaskBots,
+  noteNewTaskBot,
+} from "@/lib/bots-in-tasks/new-task-bot";
 import { BASE_COMPUTER_METHODS } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
@@ -31,6 +37,7 @@ const CHAT = "chat-1";
 afterEach(() => {
   cleanup();
   forgetChatCreatedHere(CHAT);
+  clearNewTaskBots();
   coolAllEpics();
   resetNegotiatedManifests();
 });
@@ -119,38 +126,98 @@ describe("useIsCourierChat", () => {
   });
 
   describe("before the task lists the chat's record", () => {
-    function mountWithoutRecord() {
-      warmEpic(EPIC_ID, []);
-      const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
-      if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
-      handleHostIds.set(handle, HOST);
-      const rendered = render(
+    const noopStreamFactory: EpicStreamClientFactory = () => ({
+      applyUpdate: () => undefined,
+      awareness: () => undefined,
+      applyArtifactRoomUpdate: () => undefined,
+      artifactRoomAwareness: () => undefined,
+      retryMigration: () => undefined,
+      close: () => undefined,
+    });
+
+    function mountWithoutRecord(options: {
+      readonly epicId: string;
+      readonly laneHostId: string;
+      readonly tabHostId: string | null;
+    }) {
+      warmEpic(options.epicId, []);
+      const handle = __getOpenEpicRegistryForTests().peek(options.epicId);
+      if (handle === null) throw new Error(`${options.epicId} is not warm`);
+      handleHostIds.set(handle, options.laneHostId);
+      const body = (
         <EpicSessionContext value={handle}>
           <Probe />
-        </EpicSessionContext>,
+        </EpicSessionContext>
+      );
+      const rendered = render(
+        options.tabHostId === null ? (
+          body
+        ) : (
+          <TabHostProvider hostId={options.tabHostId}>{body}</TabHostProvider>
+        ),
       );
       return { handle, container: rendered.container };
     }
 
-    it("opens a task bot created here as a conversation", () => {
-      noteTaskBotCreatedHere(CHAT);
+    it("opens a new task bot noted for (host, task, chat) as a conversation, but keeps another host or another task classic", () => {
+      noteNewTaskBot(HOST, EPIC_ID, CHAT);
 
-      expect(mountWithoutRecord().container.textContent).toBe("conversation");
+      expect(
+        mountWithoutRecord({
+          epicId: EPIC_ID,
+          laneHostId: HOST,
+          tabHostId: HOST,
+        }).container.textContent,
+      ).toBe("conversation");
+      cleanup();
+
+      expect(
+        mountWithoutRecord({
+          epicId: EPIC_ID,
+          laneHostId: HOST,
+          tabHostId: "host-b",
+        }).container.textContent,
+      ).toBe("classic");
+      cleanup();
+
+      expect(
+        mountWithoutRecord({
+          epicId: "epic-other",
+          laneHostId: HOST,
+          tabHostId: HOST,
+        }).container.textContent,
+      ).toBe("classic");
     });
 
     it("keeps a chat noted only by noteChatCreatedHere in the classic view", () => {
       noteChatCreatedHere(CHAT);
 
-      expect(mountWithoutRecord().container.textContent).toBe("classic");
+      expect(
+        mountWithoutRecord({
+          epicId: EPIC_ID,
+          laneHostId: HOST,
+          tabHostId: null,
+        }).container.textContent,
+      ).toBe("classic");
     });
 
     it("keeps an unnoted chat in the classic view", () => {
-      expect(mountWithoutRecord().container.textContent).toBe("classic");
+      expect(
+        mountWithoutRecord({
+          epicId: EPIC_ID,
+          laneHostId: HOST,
+          tabHostId: null,
+        }).container.textContent,
+      ).toBe("classic");
     });
 
     it("lets an arriving record decide once listed: agent becomes classic, bot stays conversation", () => {
-      noteTaskBotCreatedHere(CHAT);
-      const { handle, container } = mountWithoutRecord();
+      noteNewTaskBot(HOST, EPIC_ID, CHAT);
+      const { handle, container } = mountWithoutRecord({
+        epicId: EPIC_ID,
+        laneHostId: HOST,
+        tabHostId: HOST,
+      });
       expect(container.textContent).toBe("conversation");
 
       act(() => {
@@ -181,11 +248,71 @@ describe("useIsCourierChat", () => {
       expect(container.textContent).toBe("conversation");
     });
 
+    it("retires the marker when a row arrives without any mounted reader, so removing the row stays classic", () => {
+      noteNewTaskBot(HOST, EPIC_ID, CHAT);
+      const handle = openStoreForTest({
+        epicId: EPIC_ID,
+        userId: "owner-1",
+        factories: {
+          streamClientFactory: noopStreamFactory,
+          laneSelection: null,
+        },
+        writeCommand: null,
+      });
+      handleHostIds.set(handle, HOST);
+      try {
+        handle.store.getState().applyChatRecords(
+          [
+            {
+              chatId: CHAT,
+              ownerUserId: "owner-1",
+              originHostId: HOST,
+              title: "Worker",
+              isTitleEditedByUser: false,
+              parentChatId: null,
+              createdAt: 1,
+              updatedAt: 1,
+              archived: false,
+              archivedAt: null,
+              runSettingsSummary: null,
+              revision: 1,
+              visibility: "private",
+              origin: "own",
+              docResident: false,
+              head: null,
+              evicted: false,
+              pendingMove: false,
+              chatKind: "agent",
+            },
+          ],
+          null,
+        );
+        handle.store.getState().applyChatRecords([], null);
+
+        const { container } = render(
+          <TabHostProvider hostId={HOST}>
+            <EpicSessionContext value={handle}>
+              <Probe />
+            </EpicSessionContext>
+          </TabHostProvider>,
+        );
+        expect(container.textContent).toBe("classic");
+      } finally {
+        handle.dispose();
+      }
+    });
+
     it("keeps a task bot created here classic when the lane host runs an older Traycer", () => {
-      noteTaskBotCreatedHere(CHAT);
+      noteNewTaskBot(HOST, EPIC_ID, CHAT);
       recordNegotiatedHostMethods(HOST, BASE_COMPUTER_METHODS);
 
-      expect(mountWithoutRecord().container.textContent).toBe("classic");
+      expect(
+        mountWithoutRecord({
+          epicId: EPIC_ID,
+          laneHostId: HOST,
+          tabHostId: HOST,
+        }).container.textContent,
+      ).toBe("classic");
     });
   });
 });

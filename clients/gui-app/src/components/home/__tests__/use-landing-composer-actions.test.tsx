@@ -30,9 +30,9 @@ import {
   useInitialChatLanded,
 } from "@/lib/epics/landed-initial-chats";
 import {
-  forgetChatCreatedHere,
-  useTaskBotCreatedHere,
-} from "@/lib/bots-in-tasks/created-here";
+  clearNewTaskBots,
+  isNewTaskBotPending,
+} from "@/lib/bots-in-tasks/new-task-bot";
 import {
   useLandingComposerActions,
   type LandingComposerActions,
@@ -667,6 +667,7 @@ describe("useLandingComposerActions", () => {
 
   it("marks the folded chat landed on its host once the create is accepted", async () => {
     clearLandedInitialChats();
+    clearNewTaskBots();
     setSingleWorkspace();
     landingMocks.request.mockImplementation((method) =>
       method === "epic.create"
@@ -702,12 +703,13 @@ describe("useLandingComposerActions", () => {
     const onOtherHost = renderHook(() =>
       useInitialChatLanded("host-elsewhere", epicId, chatId),
     );
-    const notedAsTaskBot = renderHook(() => useTaskBotCreatedHere(chatId));
     expect(onCreateHost.result.current).toBe(true);
     expect(onOtherHost.result.current).toBe(false);
-    expect(notedAsTaskBot.result.current).toBe(true);
+    expect(isNewTaskBotPending(TEST_HOST_ID, epicId, chatId)).toBe(true);
+    expect(isNewTaskBotPending("host-elsewhere", epicId, chatId)).toBe(false);
+    expect(isNewTaskBotPending(TEST_HOST_ID, "epic-other", chatId)).toBe(false);
 
-    forgetChatCreatedHere(chatId);
+    clearNewTaskBots();
     clearLandedInitialChats();
     queryClient.clear();
   });

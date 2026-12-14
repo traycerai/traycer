@@ -2,6 +2,12 @@ import {
   markInitialChatLanded,
   useInitialChatLanded,
 } from "@/lib/epics/landed-initial-chats";
+import {
+  clearNewTaskBots,
+  isNewTaskBotPending,
+  noteNewTaskBot,
+} from "@/lib/bots-in-tasks/new-task-bot";
+import { useChatPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import { INERT_ROOT_STATE_PORT } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { act, cleanup, render, renderHook } from "@testing-library/react";
@@ -589,10 +595,14 @@ describe("<EpicSessionLifecycleBridge />", () => {
 
   it("drops the landed-create markers on user-switch, so a chat tile waits for its record again", () => {
     markInitialChatLanded("host-1", "epic-landed", "chat-landed");
+    noteNewTaskBot("host-1", "epic-landed", "chat-landed");
     const marker = renderHook(() =>
       useInitialChatLanded("host-1", "epic-landed", "chat-landed"),
     );
     expect(marker.result.current).toBe(true);
+    expect(isNewTaskBotPending("host-1", "epic-landed", "chat-landed")).toBe(
+      true,
+    );
 
     render(
       <EpicSessionLifecycleBridge>
@@ -604,6 +614,13 @@ describe("<EpicSessionLifecycleBridge />", () => {
     });
 
     expect(marker.result.current).toBe(false);
+    expect(isNewTaskBotPending("host-1", "epic-landed", "chat-landed")).toBe(
+      false,
+    );
+    expect(
+      renderHook(() => useChatPowers("chat-landed", "host-1")).result.current,
+    ).toBe("unknown");
+    clearNewTaskBots();
   });
 
   it("stops a Settings follow started under the outgoing account from writing the next account's pick", () => {

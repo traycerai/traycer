@@ -25,7 +25,7 @@ import { ChatTile } from "@/components/epic-canvas/renderers/chat-tile";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { noteTaskBotCreatedHere } from "@/lib/bots-in-tasks/created-here";
+import { noteNewTaskBot } from "@/lib/bots-in-tasks/new-task-bot";
 import { BRANCH_COMPUTER_METHODS } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 import { markInitialChatLanded } from "@/lib/epics/landed-initial-chats";
 import {
@@ -394,7 +394,7 @@ if (ORDER === "record-first") {
   applyBotRecord();
 } else {
   markInitialChatLanded(HOST_ID, EPIC_ID, CHAT_ID);
-  noteTaskBotCreatedHere(CHAT_ID);
+  noteNewTaskBot(HOST_ID, EPIC_ID, CHAT_ID);
 }
 
 recordNegotiatedHostMethods(HOST_ID, BRANCH_COMPUTER_METHODS);
