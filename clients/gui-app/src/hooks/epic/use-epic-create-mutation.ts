@@ -135,6 +135,11 @@ async function reuploadRefusedImages(input: {
 }): Promise<void> {
   const { variables, hostId, client, press, hashes } = input;
   checkCreateDeadline(variables.deadline);
+  // Only the requester that issued the create writes its bytes.
+  const issuing = (): void => {
+    if (variables.issueCurrent?.(client) === false) throw createAborted();
+  };
+  issuing();
   if (variables.deadline === undefined) {
     await putDraftBlobs(
       hostId,
@@ -142,6 +147,7 @@ async function reuploadRefusedImages(input: {
       hashes,
       currentDraftBlobOwnerId(),
     );
+    issuing();
     return;
   }
   const writeSignal = variables.repairSignal;
@@ -156,6 +162,7 @@ async function reuploadRefusedImages(input: {
     onProgress: null,
   });
   if (!draftMirrorWriteIsCurrent(writeSignal)) throw createAborted();
+  issuing();
 }
 
 /**
