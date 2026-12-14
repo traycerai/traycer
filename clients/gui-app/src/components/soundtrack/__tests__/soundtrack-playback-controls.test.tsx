@@ -11,9 +11,17 @@ import {
   render,
   screen,
 } from "@testing-library/react";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+} from "@/components/ui/dropdown-menu";
 import { TabSurfaceActivityContext } from "@/components/layout/tab-surface-activity-context";
 import { SoundtrackPageControlsContext } from "@/components/soundtrack/soundtrack-page-controls-context";
-import { SoundtrackPlaybackControls } from "@/components/soundtrack/soundtrack-playback-controls";
+import {
+  SoundtrackMenuRows,
+  SoundtrackPlaybackControls,
+  useSoundtrackMenuOffered,
+} from "@/components/soundtrack/soundtrack-playback-controls";
 import { makeAudioBuffer } from "@/lib/soundtrack/__tests__/audio-buffer";
 import { FakeLockManager } from "@/lib/soundtrack/__tests__/fake-locks";
 import { resetFakePorts } from "@/lib/soundtrack/__tests__/fake-ports";
@@ -187,5 +195,57 @@ describe("what the controls name as the music moves on", () => {
     fireEvent.click(screen.getByRole("button", { name: "Play" }));
     fireEvent.click(screen.getByRole("button", { name: "Previous track" }));
     expect(titles()).toEqual([first]);
+  });
+});
+
+function OfferedProbe() {
+  return (
+    <div data-testid="soundtrack-offered">
+      {String(useSoundtrackMenuOffered())}
+    </div>
+  );
+}
+
+describe("useSoundtrackMenuOffered and SoundtrackMenuRows", () => {
+  it("reports offered only while playback controls are enabled and page controls are visible", () => {
+    const view = render(
+      <SoundtrackPageControlsContext value>
+        <OfferedProbe />
+      </SoundtrackPageControlsContext>,
+    );
+    expect(screen.getByTestId("soundtrack-offered").textContent).toBe("true");
+
+    view.rerender(
+      <SoundtrackPageControlsContext value={false}>
+        <OfferedProbe />
+      </SoundtrackPageControlsContext>,
+    );
+    expect(screen.getByTestId("soundtrack-offered").textContent).toBe("false");
+
+    act(() => {
+      useSettingsStore.setState({ soundtrackPlaybackControls: false });
+    });
+    view.rerender(
+      <SoundtrackPageControlsContext value>
+        <OfferedProbe />
+      </SoundtrackPageControlsContext>,
+    );
+    expect(screen.getByTestId("soundtrack-offered").textContent).toBe("false");
+  });
+
+  it("renders the music rows without a leading separator", () => {
+    render(
+      <DropdownMenu open>
+        <DropdownMenuContent>
+          <SoundtrackMenuRows />
+        </DropdownMenuContent>
+      </DropdownMenu>,
+    );
+
+    const menu = screen.getByRole("menu");
+    expect(menu.querySelectorAll('[role="separator"]')).toHaveLength(0);
+    expect(
+      screen.getAllByRole("menuitem").map((el) => el.textContent.trim()),
+    ).toEqual(["Pause", "Next track", "Previous track"]);
   });
 });

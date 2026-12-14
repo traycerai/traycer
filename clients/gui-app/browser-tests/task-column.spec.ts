@@ -12,12 +12,16 @@ declare global {
   interface Window {
     __taskColumnProbe?: {
       readonly setCollapsed: (collapsed: boolean) => void;
+      readonly setSidebarWidthPx: (widthPx: number) => void;
       readonly toggleSidebar: () => boolean;
       readonly showSimulators: () => void;
       readonly showAllPanelsIndividually: () => void;
       readonly showOverflowWithTrailingStack: () => void;
       readonly setActivePanel: (panelId: string) => void;
       readonly setWarningStatus: (warning: boolean) => void;
+      readonly setPendingChange: (present: boolean) => void;
+      readonly setReparentFailure: (present: boolean) => void;
+      readonly setMusicControls: (enabled: boolean) => void;
     };
   }
 }
@@ -69,28 +73,25 @@ test("expanded: the task's name row heads the column over the rail, with its men
     "Task",
   );
 
-  await page.getByTestId("task-panel-more").click();
-  await expect(page.getByRole("menuitem").first()).toBeVisible();
-  for (const name of ["Files", "Comments", "Sharing"]) {
-    await expect(page.getByRole("menuitem", { name })).toHaveCount(0);
-  }
-  await page.keyboard.press("Escape");
+  const headerIcons = page.getByTestId("task-column-header-icons");
+  await expect(headerIcons).toBeVisible();
+  await expect(page.getByTestId("task-panel-more")).toBeHidden();
   await shot(page, "expanded");
 
   await expect(page.getByTestId("epic-sidebar-close")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Close panel" })).toHaveCount(
     0,
   );
-  const [columnBox, headerBox, menuBox, railBox] = await Promise.all([
+  const [columnBox, headerBox, iconsBox, railBox] = await Promise.all([
     page.getByTestId("epic-sidebar-column").boundingBox(),
     page.getByTestId("epic-sidebar-task-header").boundingBox(),
-    page.getByTestId("task-panel-more").boundingBox(),
+    headerIcons.boundingBox(),
     rail.boundingBox(),
   ]);
   if (
     columnBox === null ||
     headerBox === null ||
-    menuBox === null ||
+    iconsBox === null ||
     railBox === null
   ) {
     throw new Error("no layout");
@@ -98,12 +99,12 @@ test("expanded: the task's name row heads the column over the rail, with its men
   // The name row is the column's first row, over the rail's icons.
   expect(headerBox.y + headerBox.height).toBeLessThanOrEqual(railBox.y + 1);
   expect(headerBox.y - columnBox.y).toBeLessThan(railBox.y - headerBox.y);
-  // The menu is level with the name and past its text, at the row's right end.
-  expect(menuBox.y).toBeGreaterThanOrEqual(headerBox.y - 1);
-  expect(menuBox.y + menuBox.height).toBeLessThanOrEqual(railBox.y + 1);
-  expect(menuBox.x).toBeGreaterThanOrEqual(headerBox.x);
+  // The upkeep icons are level with the name and past its text, at the row's right end.
+  expect(iconsBox.y).toBeGreaterThanOrEqual(headerBox.y - 1);
+  expect(iconsBox.y + iconsBox.height).toBeLessThanOrEqual(railBox.y + 1);
+  expect(iconsBox.x).toBeGreaterThanOrEqual(headerBox.x);
   expect(
-    columnBox.x + columnBox.width - (menuBox.x + menuBox.width),
+    columnBox.x + columnBox.width - (iconsBox.x + iconsBox.width),
   ).toBeLessThan(16);
 });
 
@@ -180,16 +181,18 @@ test.describe("collapsed", () => {
     await expect(page.getByTestId("task-panel-more")).toHaveCount(1);
     const header = page.getByTestId("epic-sidebar-task-header");
     await expect(header).toBeVisible();
-    const [headerBox, expandedMoreBox] = await Promise.all([
+    const headerIcons = page.getByTestId("task-column-header-icons");
+    await expect(headerIcons).toBeVisible();
+    const [headerBox, expandedIconsBox] = await Promise.all([
       header.boundingBox(),
-      page.getByTestId("task-panel-more").boundingBox(),
+      headerIcons.boundingBox(),
     ]);
-    if (headerBox === null || expandedMoreBox === null) {
-      throw new Error("no layout for expanded header menu");
+    if (headerBox === null || expandedIconsBox === null) {
+      throw new Error("no layout for expanded header icons");
     }
     const headerMid = headerBox.y + headerBox.height / 2;
-    expect(expandedMoreBox.y).toBeLessThan(headerMid);
-    expect(expandedMoreBox.y + expandedMoreBox.height).toBeGreaterThan(
+    expect(expandedIconsBox.y).toBeLessThan(headerMid);
+    expect(expandedIconsBox.y + expandedIconsBox.height).toBeGreaterThan(
       headerMid,
     );
   });
@@ -387,25 +390,25 @@ test.describe("overflowing horizontal rail reveal at 768 (dark)", () => {
     });
     await nextFrames(page, 2);
 
-    const more = page.getByTestId("task-panel-more");
-    await more.focus();
-    await expect(more).toBeFocused();
+    const headerButton = page.getByTestId("epic-sidebar-task-header-rename");
+    await headerButton.focus();
+    await expect(headerButton).toBeFocused();
 
     await page.evaluate(() => {
       window.__taskColumnProbe?.setActivePanel("comments");
     });
     await expectLitRailIconInView(page, "epic-rail-comments");
-    await expect(more).toBeFocused();
+    await expect(headerButton).toBeFocused();
 
     await page.setViewportSize({ width: 1280, height: 800 });
     await nextFrames(page, 2);
-    await more.focus();
-    await expect(more).toBeFocused();
+    await headerButton.focus();
+    await expect(headerButton).toBeFocused();
 
     await page.setViewportSize({ width: 768, height: 800 });
     await nextFrames(page, 4);
     await expectLitRailIconInView(page, "epic-rail-comments");
-    await expect(more).toBeFocused();
+    await expect(headerButton).toBeFocused();
   });
 });
 
@@ -627,4 +630,153 @@ test("a terminal row's actions wait for hover", async ({ page }) => {
   expect(await opacityOf()).toBe(0);
   await row.hover();
   await expect.poll(opacityOf).toBe(1);
+});
+
+test.describe("column header upkeep icons and container fold", () => {
+  test("shows icons at default width, folds into More below 19rem out of tab order and accessibility tree, and unfolds when widened", async ({
+    page,
+  }) => {
+    await openColumn(page);
+
+    const icons = page.getByTestId("task-column-header-icons");
+    const more = page.getByTestId("task-panel-more");
+    await expect(icons).toBeVisible();
+    await expect(more).toBeHidden();
+    await expect(
+      page.getByRole("button", { name: "Usage", exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Worker office", exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Clean up worktrees", exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "More", exact: true }),
+    ).toHaveCount(0);
+
+    // Narrow below 19rem (304px): icons hide, More menu button appears.
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setSidebarWidthPx(260);
+    });
+    await expect(more).toBeVisible();
+    await expect(icons).toBeHidden();
+
+    // Hidden icons are out of the accessibility tree while More is in it.
+    await expect(
+      page.getByRole("button", { name: "Usage", exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Worker office", exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Clean up worktrees", exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "More", exact: true }),
+    ).toHaveCount(1);
+
+    // Tabbing from the task title's rename button reaches More and never lands
+    // inside the hidden icon group.
+    const renameButton = page.getByTestId("epic-sidebar-task-header-rename");
+    await renameButton.focus();
+    await expect(renameButton).toBeFocused();
+    let landedOnMore = false;
+    for (let step = 0; step < 6; step += 1) {
+      await page.keyboard.press("Tab");
+      const active = await page.evaluate(() => {
+        const el = document.activeElement;
+        const iconsEl = document.querySelector(
+          '[data-testid="task-column-header-icons"]',
+        );
+        return {
+          inIcons: iconsEl !== null && el !== null && iconsEl.contains(el),
+          testId: el?.getAttribute("data-testid") ?? null,
+        };
+      });
+      expect(active.inIcons).toBe(false);
+      if (active.testId === "task-panel-more") {
+        landedOnMore = true;
+        break;
+      }
+    }
+    expect(landedOnMore).toBe(true);
+
+    // Widen back past 19rem: icons return, More hides and leaves the tab order.
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setSidebarWidthPx(400);
+    });
+    await expect(icons).toBeVisible();
+    await expect(more).toBeHidden();
+    await expect(
+      page.getByRole("button", { name: "More", exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Worker office", exact: true }),
+    ).toHaveCount(1);
+
+    await renameButton.focus();
+    for (let step = 0; step < 6; step += 1) {
+      await page.keyboard.press("Tab");
+      const testId = await page.evaluate(
+        () => document.activeElement?.getAttribute("data-testid") ?? null,
+      );
+      expect(testId).not.toBe("task-panel-more");
+    }
+  });
+
+  test("status dot opens its popover with pending changes and Escape returns focus to the dot", async ({
+    page,
+  }) => {
+    await openColumn(page);
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setWarningStatus(true);
+      window.__taskColumnProbe?.setPendingChange(true);
+    });
+
+    const dot = page.getByTestId("task-column-status-dot");
+    await expect(dot).toBeVisible();
+    await expect(dot).toHaveAttribute("data-severity", "warning");
+
+    await dot.click();
+    const popover = page.getByTestId("task-column-status-popover");
+    await expect(popover).toBeVisible();
+    await expect(popover.getByTestId("epic-connection-status")).toBeVisible();
+    const pendingButton = popover.getByTestId(
+      "epic-write-commands-labelled-button",
+    );
+    await expect(pendingButton).toBeVisible();
+    await expect(pendingButton).toContainText("1 pending change");
+
+    await page.keyboard.press("Escape");
+    await expect(popover).toHaveCount(0);
+    await expect(dot).toBeFocused();
+  });
+
+  test("shows the grey status dot for held failed moves and the Music menu when offered in dark theme", async ({
+    page,
+  }) => {
+    await page.goto(`${fixture("task-column")}?theme=dark`);
+    await page.waitForFunction(() => window.__taskColumnProbe !== undefined);
+    await expect(page.getByTestId("epic-sidebar-rail")).toBeVisible();
+
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setWarningStatus(false);
+      window.__taskColumnProbe?.setReparentFailure(true);
+      window.__taskColumnProbe?.setMusicControls(true);
+    });
+
+    const dot = page.getByTestId("task-column-status-dot");
+    await expect(dot).toBeVisible();
+    await expect(dot).toHaveAttribute("data-severity", "activity");
+
+    const musicMore = page.getByTestId("task-column-music-more");
+    await expect(musicMore).toBeVisible();
+    await musicMore.click();
+    await expect(page.getByTestId("soundtrack-menu-items")).toBeVisible();
+    await expect(
+      page.getByRole("menuitem", { name: "Next track" }),
+    ).toBeVisible();
+    await page.keyboard.press("Escape");
+  });
 });

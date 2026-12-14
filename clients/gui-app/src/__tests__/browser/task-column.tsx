@@ -16,8 +16,10 @@ import {
 } from "@/components/epic-canvas/renderers/browser-sessions-context";
 import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
 import { EpicSidebarColumn } from "@/components/epic-canvas/sidebar/epic-sidebar-column";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import {
   dispatchAction,
@@ -63,12 +65,16 @@ import "@/index.css";
 interface TaskColumnProbe {
   readonly ready: true;
   readonly setCollapsed: (collapsed: boolean) => void;
+  readonly setSidebarWidthPx: (widthPx: number) => void;
   readonly toggleSidebar: () => boolean;
   readonly showSimulators: () => void;
   readonly showAllPanelsIndividually: () => void;
   readonly showOverflowWithTrailingStack: () => void;
   readonly setActivePanel: (panelId: RailPanelId) => void;
   readonly setWarningStatus: (warning: boolean) => void;
+  readonly setPendingChange: (present: boolean) => void;
+  readonly setReparentFailure: (present: boolean) => void;
+  readonly setMusicControls: (enabled: boolean) => void;
 }
 
 declare global {
@@ -82,6 +88,15 @@ const HOST_ID = "task-column-host";
 const OWNER_ID = "task-column-owner";
 const NOW = Date.now();
 
+const PAGE_PARAMS = new URLSearchParams(window.location.search);
+if (PAGE_PARAMS.get("theme") === "dark") {
+  useSettingsStore.getState().setTheme("dark");
+}
+useAuthStore.setState({
+  status: "signed-in",
+  contextMetadata: { userId: OWNER_ID, username: OWNER_ID },
+});
+
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
 });
@@ -90,6 +105,7 @@ const runnerHost = createFixtureRunnerHost();
 // `terminal.rename`.
 recordNegotiatedHostManifest(HOST_ID, {
   "epic.createChat": { major: 1, minor: 6 },
+  "host.usage.summary": { major: 1, minor: 0 },
 });
 const TERMINAL_HANDLERS: MockHandlerMap<HostRpcRegistry> = {
   "terminal.list": () => ({
@@ -333,6 +349,9 @@ export function Column(): ReactNode {
       setCollapsed: (collapsed) => {
         useLeftPanelStore.getState().setMainCollapsed(VIEW_TAB_ID, collapsed);
       },
+      setSidebarWidthPx: (widthPx) => {
+        useLeftPanelStore.getState().setSidebarWidthPx(widthPx);
+      },
       toggleSidebar: () =>
         dispatchAction("app.sidebar.toggle", FIXTURE_KEYBINDING_ROUTER),
       showSimulators: () => {
@@ -369,6 +388,61 @@ export function Column(): ReactNode {
         SESSION.store.setState({
           hostTransportStatus: warning ? "reconnecting" : "open",
           hasConnectedOnce: true,
+        });
+      },
+      setPendingChange: (present) => {
+        SESSION.store.setState({
+          writeCommands: present
+            ? [
+                {
+                  commandId: "task-column-pending-1",
+                  intent: {
+                    kind: "rename-artifact",
+                    artifactId: "task-column-plan",
+                    title: "Release plan v2",
+                  },
+                  state: "pending",
+                  delivery: "queued",
+                  issuedAtMs: NOW,
+                  attempts: 1,
+                  expectedEntityVersion: null,
+                  resolution: null,
+                },
+              ]
+            : [],
+        });
+      },
+      setReparentFailure: (present) => {
+        SESSION.store.setState({
+          poolReplacementReparentFailures: present
+            ? [
+                {
+                  state: "abandoned",
+                  commandId: "task-column-reparent-1",
+                  intent: {
+                    kind: "reparent-artifact",
+                    artifactId: "task-column-appendix",
+                    parentId: null,
+                  },
+                },
+              ]
+            : [],
+        });
+      },
+      setMusicControls: (enabled) => {
+        if (enabled) {
+          const existing: unknown = Reflect.get(globalThis, "runnerHost");
+          const base =
+            typeof existing === "object" && existing !== null ? existing : {};
+          Reflect.set(globalThis, "runnerHost", {
+            ...base,
+            soundtrackSourceAvailable: true,
+            readSoundtrackSet: () => Promise.resolve({ kind: "unavailable" }),
+          });
+        }
+        useSettingsStore.setState({
+          soundtrackEnabled: enabled,
+          soundtrackPlaybackControls: enabled,
         });
       },
     };
