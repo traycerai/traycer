@@ -2522,10 +2522,11 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
           landingDrafts: [{ id: draft.id, ownershipEpoch: restoredEpoch }],
           activeRoute: "/draft/" + draft.id,
         });
-        expect(admitted.state.get("created-1").landingDrafts).toEqual([]);
       } finally {
         admitted.dispose();
       }
+      // No destination file survives, so no durable copy of the draft does.
+      expect(reopened.getWindowSnapshots()).not.toHaveProperty("created-1");
       expect(ownershipNotices).toEqual(expectedNotices);
     } finally {
       await releaseImportIndex(windows);
@@ -2994,7 +2995,11 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
       };
       const pendingMove = admittedDraftMove(windows, 101, draftId);
       move = pendingMove;
-      await destinationLoading.promise;
+      const beforeRelease = await Promise.race([
+        destinationLoading.promise.then(() => "destination-loading" as const),
+        pendingMove.then(() => "move-finished" as const),
+      ]);
+      expect(beforeRelease).toBe("destination-loading");
 
       setAccountSession(windows.session, "account-b", "fixture-b-return", true);
       await loadWindowAccount(windows, 101, "account-b", "move-rebind-b");
@@ -5243,6 +5248,24 @@ describe("account-aware per-window reset and organization projection", () => {
         },
       };
       await admittedWindowUpdate(windows, 101, { tabStripLayout: layout });
+      // The owner-bearing maps of a projected layout, compared exactly.
+      const layoutOf = (value: unknown): unknown => {
+        const projected =
+          typeof value === "object" && value !== null && "tabStripLayout" in value
+            ? value.tabStripLayout
+            : null;
+        return typeof projected === "object" && projected !== null &&
+          "groups" in projected && "customizations" in projected
+          ? { groups: projected.groups, customizations: projected.customizations }
+          : undefined;
+      };
+      expect(
+        layoutOf(await draftWindowInvoke(RunnerHostInvoke.perWindowStateGet, 101)),
+      ).toEqual(layout);
+      const neutralLayout = {
+        groups: { "neutral-group": { label: "Unowned layout group" } },
+        customizations: { "neutral-customization": { color: "slate" } },
+      };
 
       windows.source.sentMessages.length = 0;
       const retirement = windows.preferences.retireAccount({
@@ -5260,21 +5283,11 @@ describe("account-aware per-window reset and organization projection", () => {
           payload !== null &&
           "landingAccountChanged" in payload,
       );
-      expect(resetNotice?.payload).toMatchObject({
-        landingAccountChanged: true,
-        tabStripLayout: {
-          groups: { "neutral-group": { label: "Unowned layout group" } },
-          customizations: { "neutral-customization": { color: "slate" } },
-        },
-      });
+      expect(resetNotice?.payload).toMatchObject({ landingAccountChanged: true });
+      expect(layoutOf(resetNotice?.payload)).toEqual(neutralLayout);
       expect(
-        await draftWindowInvoke(RunnerHostInvoke.perWindowStateGet, 101),
-      ).toMatchObject({
-        tabStripLayout: {
-          groups: { "neutral-group": { label: "Unowned layout group" } },
-          customizations: { "neutral-customization": { color: "slate" } },
-        },
-      });
+        layoutOf(await draftWindowInvoke(RunnerHostInvoke.perWindowStateGet, 101)),
+      ).toEqual(neutralLayout);
 
       await retirement;
       expect(windows.preferences.sharedAccountRecordsReady()).toBe(true);
@@ -5285,21 +5298,11 @@ describe("account-aware per-window reset and organization projection", () => {
           payload !== null &&
           "organizationLayoutOnly" in payload,
       );
-      expect(layoutNotice?.payload).toMatchObject({
-        organizationLayoutOnly: true,
-        tabStripLayout: {
-          groups: { "neutral-group": { label: "Unowned layout group" } },
-          customizations: { "neutral-customization": { color: "slate" } },
-        },
-      });
+      expect(layoutNotice?.payload).toMatchObject({ organizationLayoutOnly: true });
+      expect(layoutOf(layoutNotice?.payload)).toEqual(neutralLayout);
       expect(
-        await draftWindowInvoke(RunnerHostInvoke.perWindowStateGet, 101),
-      ).toMatchObject({
-        tabStripLayout: {
-          groups: { "neutral-group": { label: "Unowned layout group" } },
-          customizations: { "neutral-customization": { color: "slate" } },
-        },
-      });
+        layoutOf(await draftWindowInvoke(RunnerHostInvoke.perWindowStateGet, 101)),
+      ).toEqual(neutralLayout);
     } finally {
       stopRetirement();
       stopEvidence();
