@@ -81,14 +81,23 @@ export function useOverlayFocusReturn<T extends Element>(
     contentRef,
     onCloseAutoFocus,
     undefined,
+    null,
   );
 }
 
-/** Runs a caller's cleanup after a handoff or a suppressed return finishes. */
+/**
+ * Runs a caller's cleanup after a handoff or a suppressed return finishes.
+ *
+ * `opener` is the control whose activation opened the overlay, named by the
+ * caller that handled the activation. It stands in for the focused element as
+ * the place recorded: WebKit does not focus a button a person taps or clicks,
+ * so the focused element there is whatever held focus before the press.
+ */
 export function useOverlayFocusReturnWithCompletion<T extends Element>(
   contentRef: RefCallback<T>,
   onCloseAutoFocus: ((event: Event) => void) | undefined,
   onFocusReturnComplete: (() => void) | undefined,
+  opener: Element | null,
 ): OverlayFocusReturn<T> {
   const mountedContentRef = useRef<T | null>(null);
   const returnTargetsRef = useRef<ReturnTargets | null>(null);
@@ -101,7 +110,7 @@ export function useOverlayFocusReturnWithCompletion<T extends Element>(
       mountedContentRef.current = node;
       let record = returnTargetsRef.current;
       if (record === null) {
-        const active = document.activeElement;
+        const active = opener?.isConnected ? opener : document.activeElement;
         const hold = node.contains(active) ? null : holdOverlayAnchor(active);
         record = {
           targets: node.contains(active) ? [] : focusReturnTargets(active),
@@ -123,7 +132,7 @@ export function useOverlayFocusReturnWithCompletion<T extends Element>(
         else contentRef(null);
       };
     },
-    [contentRef],
+    [contentRef, opener],
   );
   const handleCloseAutoFocus = useCallback(
     (event: Event) => {

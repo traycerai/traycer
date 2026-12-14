@@ -69,6 +69,40 @@ function Harness(props: { readonly hideOpener: boolean }): ReactNode {
   );
 }
 
+/** An opener pressed without focus names itself; another field holds focus. */
+function NamedOpenerHarness(): ReactNode {
+  const [open, setOpen] = useState(false);
+  const [opener, setOpener] = useState<HTMLElement | null>(null);
+  return (
+    <div>
+      <input aria-label="Name" />
+      <button
+        type="button"
+        onClick={(event) => {
+          setOpener(event.currentTarget);
+          setOpen(true);
+        }}
+      >
+        Open
+      </button>
+      <ConfirmDestructiveDialog
+        open={open}
+        onOpenChange={setOpen}
+        returnFocusTo={opener}
+        title="Delete this?"
+        description="This cannot be undone."
+        cascadeSummary={null}
+        actionLabel="Delete"
+        isPending={false}
+        blockedReason={null}
+        onConfirm={() => {
+          setOpen(false);
+        }}
+      />
+    </div>
+  );
+}
+
 describe("ConfirmDestructiveDialog - focus returns to the opener", () => {
   // Radix's FocusScope defers the whole close-time restore to a macrotask
   // (`@radix-ui/react-focus-scope`'s unmount cleanup wraps it in
@@ -95,6 +129,19 @@ describe("ConfirmDestructiveDialog - focus returns to the opener", () => {
     render(<Harness hideOpener={false} />);
     const opener = screen.getByRole("button", { name: "Open" });
     opener.focus();
+    fireEvent.click(opener);
+    fireEvent.click(screen.getByTestId("confirm-cancel"));
+    await waitFor(() => {
+      expect(document.activeElement).toBe(opener);
+    });
+  });
+
+  it("Cancel returns focus to the control named by returnFocusTo, not the focused field", async () => {
+    render(<NamedOpenerHarness />);
+    const field = screen.getByRole("textbox", { name: "Name" });
+    const opener = screen.getByRole("button", { name: "Open" });
+    field.focus();
+    expect(document.activeElement).toBe(field);
     fireEvent.click(opener);
     fireEvent.click(screen.getByTestId("confirm-cancel"));
     await waitFor(() => {

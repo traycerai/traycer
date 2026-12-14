@@ -150,6 +150,70 @@ function TileOpenerDialog({
   );
 }
 
+/**
+ * A trigger-less overlay opened by a button that names itself as the place to
+ * return to, while another control holds focus (a press WebKit does not focus).
+ * The button sits in a tile layer; the focused field does not.
+ */
+function NamedOpenerOverlay({ kind }: { readonly kind: "dialog" | "sheet" }) {
+  const [open, setOpen] = useState(false);
+  const [opener, setOpener] = useState<HTMLElement | null>(null);
+  const [showOpener, setShowOpener] = useState(true);
+  const title = kind === "dialog" ? "Dialog title" : "Sheet title";
+  const content = (
+    <>
+      {kind === "dialog" ? (
+        <DialogTitle>{title}</DialogTitle>
+      ) : (
+        <SheetTitle>{title}</SheetTitle>
+      )}
+      <button type="button" onClick={() => setShowOpener(false)}>
+        Remove opener
+      </button>
+    </>
+  );
+  return (
+    <>
+      <input aria-label="Page search" />
+      <div
+        data-testid="pane-tab-layer"
+        data-tab-instance-id="tile-1"
+        tabIndex={-1}
+      >
+        {showOpener ? (
+          <button
+            type="button"
+            onClick={(event) => {
+              setOpener(event.currentTarget);
+              setOpen(true);
+            }}
+          >
+            Open by name
+          </button>
+        ) : null}
+      </div>
+      {kind === "dialog" ? (
+        <Dialog open={open} onOpenChange={setOpen}>
+          <DialogContent returnFocusTo={opener}>{content}</DialogContent>
+        </Dialog>
+      ) : (
+        <Sheet open={open} onOpenChange={setOpen}>
+          <SheetContent returnFocusTo={opener}>{content}</SheetContent>
+        </Sheet>
+      )}
+    </>
+  );
+}
+
+function openNamedOpenerUnfocused(): HTMLElement {
+  const focused = screen.getByRole("textbox", { name: "Page search" });
+  const opener = screen.getByRole("button", { name: "Open by name" });
+  focused.focus();
+  expect(document.activeElement).toBe(focused);
+  fireEvent.click(opener);
+  return opener;
+}
+
 function ReopenableDialog({
   withTrigger,
   onCloseAutoFocus,
@@ -257,6 +321,32 @@ async function closeAfterRemovingOpener(): Promise<void> {
   fireEvent.click(screen.getByRole("button", { name: "Remove opener" }));
   await closeAndSettle("Escape");
 }
+
+describe("an overlay given the control that opened it", () => {
+  it.each(["dialog", "sheet"] as const)(
+    "returns focus to that control in a trigger-less %s while another element held focus",
+    async (kind) => {
+      render(<NamedOpenerOverlay kind={kind} />);
+      const opener = openNamedOpenerUnfocused();
+      await screen.findByRole("dialog");
+
+      await closeAndSettle("Escape");
+
+      expect(document.activeElement).toBe(opener);
+    },
+  );
+
+  it("follows the fallback chain, not the element that was focused, when that control is removed", async () => {
+    render(<NamedOpenerOverlay kind="dialog" />);
+    openNamedOpenerUnfocused();
+    await screen.findByRole("dialog");
+    const tileLayer = screen.getByTestId("pane-tab-layer");
+
+    await closeAfterRemovingOpener();
+
+    expect(document.activeElement).toBe(tileLayer);
+  });
+});
 
 describe("overlay focus return", () => {
   it.each(["Escape", "close button"] as const)(

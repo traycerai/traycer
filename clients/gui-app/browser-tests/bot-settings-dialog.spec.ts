@@ -10,13 +10,16 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 const BOT_ID = "bot-row-idle";
 const FIELD_GAP_PX = 16;
 
-async function openSettings(page: Page): Promise<Locator> {
+async function loadFixture(page: Page): Promise<Locator> {
   await page.goto(`${fixture("task-panel-bot-row")}?settings-dialog`);
   await page.waitForFunction("window.__botRowProbe?.ready === true");
-  await page
+  return page
     .locator(`[data-testid="task-panel-bot-row"][data-chat-id="${BOT_ID}"]`)
-    .getByRole("button", { name: "Bot settings", exact: true })
-    .click();
+    .getByRole("button", { name: "Bot settings", exact: true });
+}
+
+async function openSettings(page: Page): Promise<Locator> {
+  await (await loadFixture(page)).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
   await nextFrames(page, 3);
@@ -110,6 +113,43 @@ for (const viewport of [
         dialog.getByRole("button", { name: "Delete bot", exact: true }),
       ).toBeEnabled();
     });
+
+    for (const closeWith of ["Cancel", "Escape"] as const) {
+      test(`returns focus to the gear pressed without focus when ${closeWith} closes it`, async ({
+        page,
+      }) => {
+        const gear = await loadFixture(page);
+        const elsewhere = page
+          .locator(
+            `[data-testid="task-panel-bot-row"]:not([data-chat-id="${BOT_ID}"])`,
+          )
+          .first()
+          .getByRole("button", { name: "Bot settings", exact: true });
+        await elsewhere.focus();
+        await expect(elsewhere).toBeFocused();
+
+        // A tap in WebKit activates the button without focusing it; a
+        // Playwright click would focus it in Chrome.
+        await gear.evaluate((element) => {
+          if (element instanceof HTMLElement) element.click();
+        });
+        const dialog = page.getByRole("dialog");
+        await expect(dialog).toBeVisible();
+        // The open dialog hides the page from role queries, so the press is
+        // shown to have left focus off the gear by what holds it instead.
+        await expect(dialog.locator(":focus")).toHaveCount(1);
+
+        if (closeWith === "Cancel") {
+          await dialog
+            .getByRole("button", { name: "Cancel", exact: true })
+            .click();
+        } else {
+          await page.keyboard.press("Escape");
+        }
+        await expect(dialog).toBeHidden();
+        await expect(gear).toBeFocused();
+      });
+    }
 
     test("leaves no gap between two fields bigger than the form's own", async ({
       page,

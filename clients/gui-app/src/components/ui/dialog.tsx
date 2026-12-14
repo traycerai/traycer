@@ -473,10 +473,18 @@ function DialogContent({
   layout = "padded",
   onCloseAutoFocus,
   onFocusReturnComplete,
+  returnFocusTo,
   onEscapeKeyDown,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   onFocusReturnComplete?: () => void;
+  /**
+   * The control whose activation opened this dialog, for a dialog opened by
+   * setting `open` rather than through a `DialogTrigger`. Closing returns
+   * focus to it whether or not the activation focused it (a tap or click in
+   * WebKit does not).
+   */
+  returnFocusTo?: HTMLElement | null;
   showCloseButton?: boolean;
   /**
    * `padded` is one padded box - the dialog's own `p-4 gap-4`, with the footer
@@ -512,6 +520,7 @@ function DialogContent({
       contentRef,
       handleCloseAutoFocus,
       onFocusReturnComplete,
+      returnFocusTo ?? null,
     );
   const { ref: preArmContentRef, onEscapeKeyDown: handleRadixEscapeKeyDown } =
     usePreArmEscapeDismiss({

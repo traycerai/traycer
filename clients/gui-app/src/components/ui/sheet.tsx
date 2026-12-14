@@ -58,9 +58,12 @@ function SheetContent({
   showCloseButton = true,
   onCloseAutoFocus,
   onFocusReturnComplete,
+  returnFocusTo,
   ...props
 }: React.ComponentProps<typeof SheetPrimitive.Content> & {
   onFocusReturnComplete?: () => void;
+  /** As `DialogContent`'s: the control whose activation opened this sheet. */
+  returnFocusTo?: HTMLElement | null;
   side?: "top" | "right" | "bottom" | "left";
   showCloseButton?: boolean;
 }) {
@@ -73,6 +76,7 @@ function SheetContent({
       contentRef,
       onCloseAutoFocus,
       onFocusReturnComplete,
+      returnFocusTo ?? null,
     );
   if (concealed) return null;
   return (
