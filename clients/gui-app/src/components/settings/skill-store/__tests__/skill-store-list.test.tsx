@@ -625,11 +625,14 @@ describe("the page's tabs", () => {
   it("shows no number on Skills or Deleted at zero, and one where there is something", async () => {
     const empty = new SkillStoreShell();
     mountSkillsPage(empty, "team", "admin");
+    const user = userEvent.setup();
 
     await screen.findByText("No skills yet.");
     await waitFor(() => {
       expect(empty.callsTo("deleted")).toHaveLength(1);
     });
+    await user.click(pageTab("Deleted", 0));
+    await screen.findByText("Nothing deleted.");
 
     pageTab("Skills", 0);
     pageTab("Deleted", 0);
