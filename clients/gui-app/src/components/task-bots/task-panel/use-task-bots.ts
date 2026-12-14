@@ -18,7 +18,6 @@ import {
 } from "@/components/notifications/notification-indicator-context";
 import { useInstalledAppTileFormWhen } from "@/hooks/ui/use-installed-app-level2-form";
 import { useIsMobileViewportWhen } from "@/hooks/ui/use-mobile-viewport";
-import { useStableValue } from "@/hooks/ui/use-stable-value";
 
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { taskArtifactIds } from "@/lib/bots-in-tasks";
@@ -67,6 +66,7 @@ const entitiesByRows = new WeakMap<
   Map<string, ReadonlyArray<ChatFailureEntity>>
 >();
 const NO_FAILURE_ENTITIES: ReadonlyArray<ChatFailureEntity> = [];
+const NO_NEEDS_YOU: ReadonlyMap<string, NeedsYouReason> = new Map();
 const needsYouByPrompts = new WeakMap<
   ReadonlyArray<NeedsYouPrompt>,
   Map<string, ReadonlyMap<string, NeedsYouReason>>
@@ -88,13 +88,18 @@ function sameNeedsYou(
   return true;
 }
 
+/**
+ * Consumers of the same rows need the same map for sharedTaskDerivation.
+ * Keeping an equal map per consumer would carry separate empty maps into
+ * the first render with chats.
+ */
 function useTaskNeedsYou(
   taskId: string,
   rows: ReadonlyArray<TaskChatRow>,
 ): ReadonlyMap<string, NeedsYouReason> {
   const prompts = useNeedsYouPrompts();
-  const result = useMemo(() => {
-    if (rows.length === 0) return needsYouByChat(prompts, taskId);
+  return useMemo(() => {
+    if (rows.length === 0) return NO_NEEDS_YOU;
     let byTask = needsYouByPrompts.get(prompts);
     if (byTask === undefined) {
       byTask = new Map();
@@ -115,8 +120,8 @@ function useTaskNeedsYou(
     shared.set(taskId, next);
     return next;
   }, [prompts, rows, taskId]);
-  return useStableValue(result, sameNeedsYou);
 }
+
 const summariesByRows = new WeakMap<
   ReadonlyArray<TaskChatRow>,
   {
