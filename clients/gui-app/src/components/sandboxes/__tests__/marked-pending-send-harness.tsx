@@ -8,7 +8,7 @@
  * choose their desktop storage when they load.
  */
 import { afterEach, beforeEach, expect, vi } from "vitest";
-import { cleanup, screen, waitFor } from "@testing-library/react";
+import { cleanup, screen } from "@testing-library/react";
 import { v4 as uuidv4 } from "uuid";
 import { isRecord } from "@/lib/editor/prosemirror-json";
 import {
@@ -1031,16 +1031,34 @@ export async function seedRefusedMarkedRow(): Promise<MarkedRow> {
   return row;
 }
 
+// How far the shared clock runs ahead of wall time in the current test.
+let clockSkew = 0;
+let restoreClock: (() => void) | null = null;
+
+afterEach(() => {
+  restoreClock?.();
+  restoreClock = null;
+  clockSkew = 0;
+});
+
 /**
- * Wait until the clock has strictly passed the last boundary main holds for
- * the row: a Retry or a send-again asked sooner would be held by main.
+ * Advance the clock main and the window share strictly past the last boundary
+ * main holds for the row: a Retry or a send-again asked sooner would be held.
  */
-export async function untilBoundaryPassed(row: MarkedRow): Promise<void> {
+export function untilBoundaryPassed(row: MarkedRow): Promise<void> {
   const boundary = servedPending(row)?.observationRequestedAt;
-  if (typeof boundary !== "number") return;
-  await waitFor(() => {
-    if (Date.now() <= boundary) throw new Error("the boundary has not passed");
-  });
+  if (typeof boundary !== "number") return Promise.resolve();
+  const lag = boundary + 1 - Date.now();
+  if (lag <= 0) return Promise.resolve();
+  if (restoreClock === null) {
+    const wallNow = Date.now;
+    const clock = vi
+      .spyOn(Date, "now")
+      .mockImplementation(() => wallNow.call(Date) + clockSkew);
+    restoreClock = () => clock.mockRestore();
+  }
+  clockSkew += lag;
+  return Promise.resolve();
 }
 
 /** Main's pending record for the row, parsed; `null` when none is served. */
