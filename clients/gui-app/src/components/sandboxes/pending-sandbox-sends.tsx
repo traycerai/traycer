@@ -867,33 +867,52 @@ function usePendingSendRecovery(
     () => holdHandoffOwner(surfaceKey, null, SEND_OWNER_STAYS),
     [surfaceKey],
   );
+  // A confirmed marked send whose stage is gone goes back through main, with
+  // no sandbox. Main's record is what it returns: a return main did not
+  // finish runs again after a wait, or once main serves other bytes.
+  const stagelessReturn =
+    send !== null &&
+    Object.hasOwn(send, "landingSource") &&
+    send.epicConfirmed &&
+    stage === null &&
+    transitionPendingSend(
+      pendingSendState(send, "none"),
+      "stage-lost",
+      pendingSendFactsFor(send, UNKNOWN_PENDING_SEND_FACTS),
+    ).effects.includes("remove")
+      ? pendingSandboxSendRecordText(send)
+      : null;
+  const [stagelessAttempt, setStagelessAttempt] = useState(0);
   useEffect(() => {
-    if (send === null) return;
+    const live = readPendingSandboxSend(id);
+    if (stagelessReturn === null || live === null) return;
+    let disposed = false;
+    let retry: number | null = null;
+    const accountId = live.userId;
+    void returnMarkedPendingSandboxSend(
+      id,
+      { ended: null, destination: null },
+      () => (useAuthStore.getState().profile?.userId ?? null) === accountId,
+    ).then((returned) => {
+      if (returned || disposed) return;
+      retry = window.setTimeout(
+        () => setStagelessAttempt((count) => count + 1),
+        UNCONFIRMED_LOOKUP_RETRY_MS,
+      );
+    });
+    return () => {
+      disposed = true;
+      if (retry !== null) window.clearTimeout(retry);
+    };
+  }, [id, stagelessReturn, stagelessAttempt]);
+  useEffect(() => {
+    if (send === null || stagelessReturn !== null) return;
     const event = stage === null ? "stage-lost" : "reload";
     const plan = transitionPendingSend(
       pendingSendState(send, stageBlocker(stage)),
       event,
       pendingSandboxSendFacts(id, UNKNOWN_PENDING_SEND_FACTS),
     );
-    if (
-      Object.hasOwn(send, "landingSource") &&
-      send.epicConfirmed &&
-      stage === null &&
-      transitionPendingSend(
-        pendingSendState(send, "none"),
-        "stage-lost",
-        pendingSendFactsFor(send, UNKNOWN_PENDING_SEND_FACTS),
-      ).effects.includes("remove")
-    ) {
-      // A confirmed marked send whose stage is gone goes back through main, with no sandbox.
-      const accountId = send.userId;
-      void returnMarkedPendingSandboxSend(
-        id,
-        { ended: null, destination: null },
-        () => (useAuthStore.getState().profile?.userId ?? null) === accountId,
-      );
-      return;
-    }
     if (
       plan.effects.includes("return-message") ||
       plan.effects.includes("remove")
@@ -910,7 +929,7 @@ function usePendingSendRecovery(
         recordRecoveredSandboxSend(send, returned);
     }
     if (plan.effects.includes("rehydrate")) rehydratePendingSandboxSend(id);
-  }, [id, send, stage]);
+  }, [id, send, stage, stagelessReturn]);
 }
 
 interface PendingSendDeliveryProps {

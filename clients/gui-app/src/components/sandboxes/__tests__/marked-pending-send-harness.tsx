@@ -253,10 +253,16 @@ class FakeMain {
   unissuedPrepares = 0;
   private readonly returns = new Map<string, { token: string; raw: string }>();
   private prepareHolds = 0;
+  private readonly syncWaiters: Array<{
+    readonly kind: string;
+    readonly count: number;
+    readonly reached: () => void;
+  }> = [];
   private prepareGate: Promise<void> | null = null;
 
   /** Forget main's records, what a test asked of main and what it scripted. */
   reset(): void {
+    this.syncWaiters.length = 0;
     this.entries.clear();
     this.calls.length = 0;
     this.slots.clear();
@@ -428,6 +434,25 @@ class FakeMain {
       key: "pendingId" in request ? request.pendingId : null,
       writeKind: null,
     });
+    for (const waiter of [...this.syncWaiters]) {
+      if (this.asked(waiter.kind) < waiter.count) continue;
+      this.syncWaiters.splice(this.syncWaiters.indexOf(waiter), 1);
+      waiter.reached();
+    }
+  }
+
+  private asked(kind: string): number {
+    return this.calls.filter(
+      (call) => call.channel === "sync" && call.kind === kind,
+    ).length;
+  }
+
+  /** Settles once main has been asked `kind` `count` times. */
+  whenAsked(kind: string, count: number): Promise<void> {
+    if (this.asked(kind) >= count) return Promise.resolve();
+    const { promise, resolve } = Promise.withResolvers<void>();
+    this.syncWaiters.push({ kind, count, reached: resolve });
+    return promise;
   }
 
   private claim(
