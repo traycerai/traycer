@@ -77,6 +77,8 @@ import type {
   TokenRotateResult,
   TokenStoreChange,
   SignInSaveResult,
+  SkillsRequestResult,
+  SkillsRoute,
 } from "../ipc-contracts/auth-types";
 import type {
   DesktopAuthSessionSetResult,
@@ -213,6 +215,11 @@ export interface AuthBridgeSurface {
     bearerToken: string,
     request: TaskEnvironmentAttachmentRequest,
   ): Promise<TaskEnvironmentAttachmentResult>;
+  skillsRequest(
+    bearerToken: string,
+    route: SkillsRoute,
+    body: object,
+  ): Promise<SkillsRequestResult>;
   getSandboxCosts(bearerToken: string): Promise<SandboxCostsFetchResult>;
   getSandboxCost(
     bearerToken: string,
@@ -478,6 +485,14 @@ export function buildAuthBridge(): AuthBridgeSurface {
         bearerToken,
         request,
       ) as Promise<TaskEnvironmentAttachmentResult>,
+
+    skillsRequest: (bearerToken, route, body) =>
+      invokeRunnerHost(
+        RunnerHostInvoke.skillsRequest,
+        bearerToken,
+        route,
+        body,
+      ) as Promise<SkillsRequestResult>,
 
     getSandboxCosts: (bearerToken) =>
       invokeRunnerHost(

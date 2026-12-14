@@ -2589,8 +2589,6 @@ export const HOST_METHOD_POLL_TABLE = {
     ...LATEST_SCHEDULING,
     poll: CONFIGURATION_READ_POLL,
   },
-  // Read beside the list it overlays, on the same cadence, so another
-  // editor's update or restore reaches this page's versions and Restore.
   "environment.configuration.skills.state": {
     ...LATEST_SCHEDULING,
     poll: CONFIGURATION_READ_POLL,
@@ -2599,6 +2597,10 @@ export const HOST_METHOD_POLL_TABLE = {
     ...LATEST_SCHEDULING,
     poll: null,
   },
+  // What the app on a computer ships changes only when that app updates: read
+  // when asked, never polled.
+  "environment.builtInSkills.list": { ...LATEST_SCHEDULING, poll: null },
+  "environment.builtInSkills.read": { ...LATEST_SCHEDULING, poll: null },
   "environment.move.accept": {
     mode: "fifo",
     joinResponseTimeoutMs: null,

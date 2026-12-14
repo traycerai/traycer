@@ -6,11 +6,11 @@ import { teamCustodySentence } from "@/lib/sandboxes/secrets-page-copy";
 
 /**
  * The words of the MCP servers and Skills pages and of each provider's MCP
- * and Skills tabs. `name` is the configuration's: "Personal" or the team's.
+ * tab. `name` is the configuration's: "Personal" or the team's.
  */
 
 /**
- * Which providers use a server or a skill, mid-line after "·": every provider,
+ * Which providers use a server, mid-line after "·": every provider,
  * one, a few by name, or none.
  */
 export function providersPhrase(
@@ -34,111 +34,6 @@ export function toolCountPhrase(count: number): string {
   return count === 1 ? "1 tool" : `${count} tools`;
 }
 
-/**
- * A skill's row on its configuration's Skills page: "Built-in" for Traycer's
- * own, then its version when it has one, then the providers; the
- * configuration's own carry no source word, since the page already says
- * whose skills these are.
- */
-export function skillPageLine(
-  skill: SkillSource,
-  name: string,
-  version: string | null,
-  providers: string,
-): string {
-  return [
-    skill.origin === "room" ? null : skillSourceLine(skill, name),
-    version,
-    providers,
-  ]
-    .filter((part) => part !== null)
-    .join(" · ");
-}
-
-/** What a skill's source line needs of it: where it came from, and its name. */
-export interface SkillSource {
-  readonly name: string;
-  readonly origin: "bundled" | "room";
-  /** Whether the configuration's own files stand in for the bundled ones. */
-  readonly edited: boolean;
-}
-
-/**
- * A skill's source as a LINE, where there is room to say what the source
- * means: for a built-in whose files the configuration replaced, the
- * configuration's name and the built-in it stands in for.
- *
- * Deliberately not `skillSourcePhrase`, which is a word's worth of room for a
- * badge and names the skill the badge already sits beside. The page's own row
- * drops the word for the configuration's own skills (`skillPageLine`), since
- * the page already says whose skills these are; a provider's tab, where
- * sources mix, names every one of them.
- */
-export function skillSourceLine(skill: SkillSource, name: string): string {
-  if (skill.origin === "room") return name;
-  return skill.edited
-    ? `${name} · used instead of the built-in ${skill.name}`
-    : "Built-in";
-}
-
-/** The update policy control's options, as the page names them. */
-export const SKILL_POLICY_LABELS = {
-  "auto-update": "Auto-update",
-  evolve: "Evolve",
-  frozen: "Frozen",
-} as const;
-
-/** What each policy does, under the page's list. */
-export const SKILL_POLICIES_LINE =
-  "Auto-update: follows the built-in version. Frozen: keeps the current version.";
-
-export const SKILL_UPDATE_AVAILABLE = "Update available";
-export const SKILL_UPDATE_NOW_LABEL = "Update now";
-
-export function autoUpdateTitle(skill: string): string {
-  return `Replace your changes to ${skill}?`;
-}
-
-export function autoUpdateDescription(skill: string): string {
-  return `${skill} follows the built-in version again, and your changes to it are replaced by the current version.`;
-}
-
-export const AUTO_UPDATE_LABEL = "Replace changes";
-
-export function updateTitle(skill: string): string {
-  return `Update ${skill}?`;
-}
-
-export function updateDescription(skill: string): string {
-  return `The built-in version replaces ${skill}, and your changes to it are lost.`;
-}
-
-export const DELETED_BUILT_INS_HEADING = "Deleted built-ins";
-export const RESTORE_SKILL_LABEL = "Restore";
-
-/** Why a policy, update or restore write did not land, by its reason. */
-export function skillWriteRefusal(
-  reason: string | null,
-  failedLine: string,
-): string {
-  if (reason === "not_ready")
-    return "This configuration isn't ready to change these settings yet.";
-  if (reason === "policies_unreadable")
-    return "This configuration's skill update settings couldn't be read.";
-  return failedLine;
-}
-
-/**
- * A skill's source beside a provider's switch, where sources mix: "Built-in"
- * for Traycer's own, else the configuration's name (`name`).
- */
-export function skillSourcePhrase(
-  origin: "bundled" | "room",
-  name: string,
-): string {
-  return origin === "bundled" ? "Built-in" : name;
-}
-
 export function serverSwitchLabel(enabled: boolean): string {
   return enabled ? "Enabled" : "Disabled";
 }
@@ -149,26 +44,6 @@ export function serverSwitchFailed(server: string, enabled: boolean): string {
 }
 
 export const MCP_PAGE_DESCRIPTION = "Tools agents can call.";
-
-export const SKILLS_PAGE_DESCRIPTION =
-  "Instructions agents follow for a kind of task.";
-
-/** Said once above a list that holds a built-in skill, never per row. */
-export const BUILT_IN_SKILL_LINE =
-  "Built-in skills come with Traycer. Switch one off for any provider that shouldn't use it.";
-
-/** The Skills page while the configuration's skills are being read. */
-export function skillsReading(name: string): string {
-  return `Reading ${name}'s skills…`;
-}
-
-/** The Skills page with nothing in the configuration's skills. */
-export function noSkillsLine(name: string): string {
-  return `No skills added to ${name}.`;
-}
-
-/** A skill's row while its removal is under way. */
-export const REMOVING_SKILL_LINE = "Removing…";
 
 export function editServerTitle(server: string): string {
   return `Edit ${server}`;
@@ -203,10 +78,6 @@ export function stdioSecretRefusal(variable: string | null): string {
 
 export function serversCardHeading(name: string, provider: string): string {
   return `${name}'s servers · for ${provider}`;
-}
-
-export function skillsCardHeading(name: string, provider: string): string {
-  return `${name}'s skills · for ${provider}`;
 }
 
 export function onHostOnlyHeading(host: string): string {
@@ -291,7 +162,7 @@ export function removeTitle(entry: string): string {
   return `Remove ${entry}?`;
 }
 
-/** What removing a server or a skill does, on every place it reaches. */
+/** What removing a server does, on every place it reaches. */
 export function removeReach(
   personal: boolean,
   name: string,
@@ -302,14 +173,6 @@ export function removeReach(
     : `This removes ${entry} from every provider on every host running ${name}.`;
 }
 
-export function removeSkillReach(
-  personal: boolean,
-  name: string,
-  entry: string,
-): string {
-  return `${removeReach(personal, name, entry)} Its folder in Traycer's skills folder is deleted on each of them.`;
-}
-
 /** A removed server's secret: one added with it goes, a picked one stays. */
 export function removeSecretLine(secret: string, owned: boolean): string {
   return owned
@@ -318,7 +181,6 @@ export function removeSecretLine(secret: string, owned: boolean): string {
 }
 
 export const REMOVE_SERVER_LABEL = "Remove server";
-export const REMOVE_SKILL_LABEL = "Remove skill";
 
 /** A secret's hosts, as the chips name them: two by name, then a count. */
 export function hostsPhrase(hosts: readonly string[]): string {
@@ -329,9 +191,6 @@ export function hostsPhrase(hosts: readonly string[]): string {
   if (hosts.length === 3) return `${first}, ${second} and ${third}`;
   return `${first}, ${second} and ${hosts.length - 2} more`;
 }
-
-export const SKILL_SWITCHES_UNAVAILABLE =
-  "Choosing skills per provider isn't available in this version. Every skill reaches every provider.";
 
 /** A refused server write's facts: the server and the secret it named. */
 export interface ServerRefusalContext {

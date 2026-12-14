@@ -136,7 +136,7 @@ import {
   provider,
 } from "@/components/settings/panels/permissions/__tests__/judge-test-support";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
-import { EnvironmentSkillsPage } from "@/components/settings/environment/environment-skills";
+import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
 import { FallbackSettingsPanel } from "@/components/settings/panels/fallback-settings-panel";
 import type { SettingsSectionId } from "@/lib/settings-sections";
 import {
@@ -159,7 +159,6 @@ let windowScopeStatus: "ready" | "unreachable" | "vanished" = "ready";
 const WINDOW_METHODS = [
   "environment.status",
   "environment.configuration.mcpServers.list",
-  "environment.configuration.skills.list",
   "config.shell.get",
   "config.shell.set",
   "config.shell.reset",
@@ -319,13 +318,6 @@ function mountSection(options: {
       source: "own",
     }),
     "environment.configuration.mcpServers.list": () => ({ servers: [] }),
-    "environment.configuration.skills.list": () => ({
-      outcome: "listed" as const,
-      revision: null,
-      policyRevision: null,
-      skills: [],
-      deletedBundled: [],
-    }),
     "environment.host.list": () => ({ hosts: [] }),
     "providers.list": () => PROVIDERS_LIST,
     "environment.members": () => ({
@@ -1112,7 +1104,10 @@ describe("PersonalPageFrame's source, one per pick", () => {
 
   it.each([
     { section: "mcp-servers" as const, page: <EnvironmentMcpServersPage /> },
-    { section: "skills" as const, page: <EnvironmentSkillsPage /> },
+    {
+      section: "skills" as const,
+      page: <SkillsSettingsPage environmentId="env-personal" />,
+    },
   ])(
     "reads the $section page from the cloud for Personal even when the window's host runs Personal",
     async ({ section, page }) => {

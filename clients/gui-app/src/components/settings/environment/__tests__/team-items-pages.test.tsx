@@ -13,7 +13,7 @@ import { toast } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EnvironmentConfigurationItem } from "@traycer/protocol/host/environment/configuration-contracts";
 import { TeamProviders } from "@/components/settings/environment/team-providers";
-import { EnvironmentSkillsPage } from "@/components/settings/environment/environment-skills";
+import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
 import { PermissionsSettingsPanel } from "@/components/settings/panels/permissions-settings-panel";
 import { BrowserAgentAccessGroup } from "@/components/settings/panels/browser-agent-access-group";
 import { ShellSettingsPanel } from "@/components/settings/panels/shell-settings-panel";
@@ -71,17 +71,29 @@ const variable = (
     revision,
   });
 
-function pageDescription(): HTMLElement {
+function headerDescription(): HTMLElement | null {
   const heading = screen.getByRole("heading", { level: 1 });
   const header = heading.closest("header");
   if (header === null) throw new Error("page heading has no header");
-  const paragraph = Array.from(header.querySelectorAll("p")).find(
-    (node) => node.dataset.testid !== "settings-phone-scope-line",
+  return (
+    Array.from(header.querySelectorAll("p")).find(
+      (node) => node.dataset.testid !== "settings-phone-scope-line",
+    ) ?? null
   );
-  if (paragraph === undefined) {
-    throw new Error("page header has no description");
-  }
+}
+
+function pageDescription(): HTMLElement {
+  const paragraph = headerDescription();
+  if (paragraph === null) throw new Error("page header has no description");
   return paragraph;
+}
+
+async function expectTitleMarkOnly(): Promise<void> {
+  const mark = await screen.findByRole("button", {
+    name: "Instructions agents follow for a kind of task.",
+  });
+  expect(mark.closest("header")).not.toBeNull();
+  expect(headerDescription()).toBeNull();
 }
 
 async function expectSentence(
@@ -148,15 +160,6 @@ describe("Environment page subtitles", () => {
       personalSplit: false,
     },
     {
-      pageName: "Skills",
-      page: <EnvironmentSkillsPage key="s" />,
-      team: "Instructions agents follow for a kind of task. Acme's skills reach every provider on its hosts.",
-      personal:
-        "Instructions agents follow for a kind of task. Personal's skills reach every provider on every computer and sandbox running Personal.",
-      teamSplit: true,
-      personalSplit: false,
-    },
-    {
       pageName: "Permissions",
       page: <PermissionsSettingsPanel key="x" />,
       team: "What agents may do without asking, on every host running Acme.",
@@ -192,27 +195,45 @@ describe("Environment page subtitles", () => {
     },
   );
 
+  it("Skills says what skills are in a mark beside its title, and has no subtitle", async () => {
+    const teamHarness = mountTeamPage(poolSource("editor"), handlers);
+    render(<SkillsSettingsPage environmentId="env-a" />, {
+      wrapper: teamHarness.Wrapper,
+    });
+    await expectTitleMarkOnly();
+    cleanup();
+    resetTeamPageHarness();
+    const harness = mountTeamPage(personalPoolSource(), handlers);
+    render(<SkillsSettingsPage environmentId="env-personal" />, {
+      wrapper: harness.Wrapper,
+    });
+    await expectTitleMarkOnly();
+  });
+
   it.each([
     {
       pageTitle: "Skills",
       section: "skills",
-      page: <EnvironmentSkillsPage key="skills" />,
+      page: <SkillsSettingsPage key="skills" environmentId="env-a" />,
       source: poolSource("editor"),
       pick: { kind: "team", environmentId: "env-a" },
       environmentName: "Acme",
-      sentence:
-        "Instructions agents follow for a kind of task. Acme's skills reach every provider on its hosts.",
-      split: true,
+      sentence: null,
+      split: false,
     },
     {
       pageTitle: "Skills",
       section: "skills",
-      page: <EnvironmentSkillsPage key="skills-personal" />,
+      page: (
+        <SkillsSettingsPage
+          key="skills-personal"
+          environmentId="env-personal"
+        />
+      ),
       source: personalPoolSource(),
       pick: { kind: "personal" },
       environmentName: "Personal",
-      sentence:
-        "Instructions agents follow for a kind of task. Personal's skills reach every provider on every computer and sandbox running Personal.",
+      sentence: null,
       split: false,
     },
     {
@@ -266,7 +287,9 @@ describe("Environment page subtitles", () => {
       const scopeLine = await screen.findByTestId("settings-phone-scope-line");
       await waitFor(() => {
         expect(scopeLine.textContent).toBe(environmentName);
-        expect(pageDescription().textContent).toBe(sentence);
+        // Skills has no subtitle: its sentence is in the title's mark.
+        if (sentence === null) expect(headerDescription()).toBeNull();
+        else expect(pageDescription().textContent).toBe(sentence);
       });
       if (split) {
         const nameNode = within(pageDescription()).getByText(environmentName);
@@ -281,7 +304,7 @@ describe("Environment page subtitles", () => {
       if (header === null) throw new Error("page heading has no header");
       const namePattern = new RegExp(environmentName, "g");
       const descriptionCount =
-        pageDescription().textContent.match(namePattern)?.length ?? 0;
+        headerDescription()?.textContent.match(namePattern)?.length ?? 0;
       const headerCount = header.textContent.match(namePattern)?.length ?? 0;
       expect(headerCount - descriptionCount).toBe(1);
     },

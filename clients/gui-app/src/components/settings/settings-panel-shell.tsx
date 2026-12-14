@@ -6,6 +6,8 @@ import { SettingsPhoneScopeLine } from "@/components/settings/settings-phone-sco
 
 interface SettingsPanelShellProps {
   title: string;
+  /** An information mark beside the title, where the page explains itself in a tooltip instead of a line. */
+  titleInfo?: ReactNode;
   description?: ReactNode;
   /** Optional control rendered at the top-right of the header (e.g. refresh). */
   headerAction?: ReactNode;
@@ -24,6 +26,7 @@ interface SettingsPanelShellProps {
 export function SettingsPanelShell(props: SettingsPanelShellProps) {
   const {
     title,
+    titleInfo,
     description,
     headerAction,
     fillHeight,
@@ -50,14 +53,17 @@ export function SettingsPanelShell(props: SettingsPanelShellProps) {
         )}
       >
         <div className="min-w-0 space-y-2">
-          <h1
-            className={cn(
-              "font-semibold text-foreground",
-              compact ? "text-title-md" : "text-title-lg",
-            )}
-          >
-            {title}
-          </h1>
+          <div className="flex items-center gap-2">
+            <h1
+              className={cn(
+                "font-semibold text-foreground",
+                compact ? "text-title-md" : "text-title-lg",
+              )}
+            >
+              {title}
+            </h1>
+            {titleInfo}
+          </div>
           <SettingsPhoneScopeLine />
           {description ? (
             <p className="max-w-[72ch] text-ui-sm text-muted-foreground">

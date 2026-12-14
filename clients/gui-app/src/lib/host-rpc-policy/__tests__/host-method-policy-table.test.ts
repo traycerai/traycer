@@ -359,8 +359,6 @@ describe("host method poll policy table", () => {
       "environment.secrets.versions",
       "environment.configuration.revision",
       "environment.configuration.items",
-      "environment.configuration.skills.list",
-      "environment.configuration.skills.state",
       "environment.plans.list",
     ] as const) {
       expect(HOST_METHOD_POLL_TABLE[method]).toEqual({

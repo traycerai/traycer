@@ -162,10 +162,7 @@ import { useConfigurationSource } from "@/components/settings/environment/config
 import { TeamProviders } from "@/components/settings/environment/team-providers";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import { EnvironmentProviderMcpTab } from "@/components/settings/environment/environment-provider-mcp-tab";
-import {
-  EnvironmentProviderSkillsTab,
-  EnvironmentSkillsPage,
-} from "@/components/settings/environment/environment-skills";
+import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
 import { ConfigurationSourceBoundary } from "@/components/settings/environment/configuration-source-boundary";
 import { ProvidersDeepLink } from "./providers-deep-link";
 
@@ -470,7 +467,15 @@ export function ProvidersSettingsPanel() {
   const view = useContext(ProvidersPanelViewContext);
   if (source.kind === "pool") {
     if (view === "mcp-servers") return <EnvironmentMcpServersPage />;
-    if (view === "skills") return <EnvironmentSkillsPage />;
+    // Keyed by the configuration, so switching to another drops the page's
+    // filter and search.
+    if (view === "skills")
+      return (
+        <SkillsSettingsPage
+          key={source.environmentId}
+          environmentId={source.environmentId}
+        />
+      );
     return (
       <ProvidersDeepLink shownHostId={null}>
         <TeamProviders />
@@ -2128,7 +2133,7 @@ function ProviderTabBody({
       );
     case "skills":
       return (
-        <ProviderSkillsTabBody
+        <ProviderSkillsTab
           state={state}
           accountContext={antigravityAccountContext}
         />
@@ -2173,26 +2178,6 @@ function ProviderMcpTabBody(props: {
       // that cannot report this never accuses a provider of a missing
       // binary it knows nothing about.
       cliBinaryResolved={state.cliBinaryResolved ?? true}
-    />
-  );
-}
-
-/** The Skills tab: Personal's skills for this provider, or a Local row's own. */
-function ProviderSkillsTabBody(props: {
-  readonly state: ProviderCliState;
-  readonly accountContext: AntigravityAccountTabContext | null;
-}): ReactNode {
-  const personal = useEnvironmentPick().kind === "personal";
-  if (personal)
-    return (
-      <ConfigurationSourceBoundary target={{ kind: "personal" }} section={null}>
-        <EnvironmentProviderSkillsTab providerId={props.state.providerId} />
-      </ConfigurationSourceBoundary>
-    );
-  return (
-    <ProviderSkillsTab
-      state={props.state}
-      accountContext={props.accountContext}
     />
   );
 }
