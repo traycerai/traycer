@@ -685,7 +685,6 @@ const openOverlayApi: SystemTabModalApi = {
   openHistory: () => undefined,
   close: () => undefined,
   setSection: () => undefined,
-  promoteToTab: () => undefined,
   isOverlayActive: () => true,
 };
 

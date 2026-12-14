@@ -2468,7 +2468,6 @@ describe("useLandingComposerActions", () => {
       openHistory: () => undefined,
       close: () => undefined,
       setSection: () => undefined,
-      promoteToTab: () => undefined,
       isOverlayActive: (kind) => kind === "settings",
     });
     createGate.resolve({ roomInfo: null });
