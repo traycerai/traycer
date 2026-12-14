@@ -1,6 +1,7 @@
 import "fake-indexeddb/auto";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import type { QueryClient } from "@tanstack/react-query";
 import { expect, describe, it, onTestFinished, vi } from "vitest";
@@ -37,6 +38,40 @@ const NEW_STAGE: StagedSandboxTarget = {
   wakeString: null,
 };
 
+/** The host's answer to the one epic.create, per case. */
+const CREATE_ANSWERS = {
+  accepted: {
+    result: { roomInfo: null, task: null, initialTurnStarted: true },
+    error: null,
+  },
+  refused: {
+    result: null,
+    error: { code: "E_NO_PROVIDER", message: "No provider is signed in" },
+  },
+} as const;
+
+/** How the create's own promise settles, per case. */
+const CREATE_COMPLETIONS = {
+  accepted: "resolved",
+  refused: "rejected",
+} as const;
+
+/** Publish the window's host binding, as its provider does; a give-back's authority reads it. */
+function publishHostBinding(binding: unknown): () => void {
+  const runtimeState: unknown = Reflect.get(
+    globalThis,
+    "__TRAYCER_HOST_RUNTIME_STATE__",
+  );
+  const snapshot: unknown =
+    typeof runtimeState === "object" && runtimeState !== null
+      ? Reflect.get(runtimeState, "bindingSnapshot")
+      : null;
+  if (typeof snapshot !== "object" || snapshot === null)
+    throw new Error("the host runtime state is not reachable");
+  Reflect.set(snapshot, "value", binding);
+  return () => Reflect.set(snapshot, "value", null);
+}
+
 /** Whether this requester's records or sockets carry more than the one epic.create. */
 function repeatedEpicCreate(requester: QueuedEpicRequester): boolean {
   return (
@@ -53,9 +88,12 @@ function repeatedEpicCreate(requester: QueuedEpicRequester): boolean {
 }
 
 describe("desktop staged placement", () => {
-  it("hands a Start-page Send to a new sandbox to one pending row and one create", async ({
-    signal,
-  }) => {
+  const stagedSend = async (
+    outcome: keyof typeof CREATE_ANSWERS,
+    signal: AbortSignal,
+  ): Promise<void> => {
+    // Each case loads its own bridges, stores and harness.
+    vi.resetModules();
     const originalFetch = Object.getOwnPropertyDescriptor(globalThis, "fetch");
     const unfinished: Array<Promise<unknown>> = [];
     let lastAwaited = "setup:start";
@@ -642,6 +680,7 @@ describe("desktop staged placement", () => {
         "epic.create": { major: 1, minor: 2 },
       });
       const binding = signIn.binding;
+      preMainCloseDisposers.push(publishHostBinding(binding));
       const mutationLoad = vi.importActual<
         typeof import("@/hooks/epic/use-epic-create-mutation")
       >("@/hooks/epic/use-epic-create-mutation");
@@ -905,21 +944,40 @@ describe("desktop staged placement", () => {
         requestId: frame.requestId,
         method: frame.method,
         schemaVersion: frame.schemaVersion,
-        result: { roomInfo: null, task: null, initialTurnStarted: true },
-        error: null,
+        ...CREATE_ANSWERS[outcome],
       });
       mark("observe-create-completion");
-      expect((await wait(completion)).kind).toBe("resolved");
+      expect((await wait(completion)).kind).toBe(CREATE_COMPLETIONS[outcome]);
       mark("observe-launch");
       await wait(launch.promise);
-      expect(
-        activeLedger.windows
-          .get("window-1")
-          .landingDrafts.find((draft) => draft.id === draftId),
-      ).toBeUndefined();
-      expect(
-        sendsPort.listUndeliveredSends(pendingName).entries[pendingKey],
-      ).toBeDefined();
+      const expectAccepted = (): void => {
+        expect(
+          activeLedger.windows
+            .get("window-1")
+            .landingDrafts.find((draft) => draft.id === draftId),
+        ).toBeUndefined();
+        expect(
+          sendsPort.listUndeliveredSends(pendingName).entries[pendingKey],
+        ).toBeDefined();
+      };
+      // The host refused the create: no task holds the message, so it
+      // comes back to Drafts and the pending row goes.
+      const expectReturned = (): Promise<void> =>
+        wait(
+          waitFor(() => {
+            expect(
+              useLandingDraftStore
+                .getState()
+                .drafts.some((draft) =>
+                  isDeepStrictEqual(draft.content, TYPED),
+                ),
+            ).toBe(true);
+            expect(
+              sendsPort.listUndeliveredSends(pendingName).entries[pendingKey],
+            ).toBe("null");
+          }),
+        );
+      await { accepted: expectAccepted, refused: expectReturned }[outcome]();
       expect(
         requester
           .requestCompletions()
@@ -950,5 +1008,13 @@ describe("desktop staged placement", () => {
       throw error;
     }
     if (bodyFailed) throw bodyError;
-  });
+  };
+
+  it("hands a Start-page Send to a new sandbox to one pending row and one create", ({
+    signal,
+  }) => stagedSend("accepted", signal));
+
+  it("returns a Start-page sandbox Send the host refused to Drafts", ({
+    signal,
+  }) => stagedSend("refused", signal));
 });
