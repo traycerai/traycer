@@ -109,12 +109,14 @@ function boardHtml(
 // What a mock does with Escape, each started by a click and never on at load,
 // so a board left alone still gives Escape to the app. The buttons sit along
 // the bottom edge, clear of the board's centre and of the field above.
-const MOCK_CONTROLS = `<button data-tid="open-popup" style="position:absolute;bottom:0;left:0">Popup</button><button data-tid="open-dialog" style="position:absolute;bottom:0;left:100px">Dialog</button><button data-tid="trap-escape" style="position:absolute;bottom:0;left:200px">Trap</button><div data-tid="popup" class="popup" style="position:absolute;top:60px;left:0">Popup</div><dialog data-tid="dialog">Dialog <button data-tid="dialog-inner">Ok</button></dialog>`;
-const MOCK_SCRIPT = `(function(){var popup=document.querySelector('[data-tid="popup"]');var dialog=document.querySelector('[data-tid="dialog"]');var trapped=0;
-document.addEventListener('keydown',function(e){if(e.key==='Escape')popup.classList.remove('open');});
+const MOCK_CONTROLS = `<button data-tid="open-popup" style="position:absolute;bottom:0;left:0">Popup</button><button data-tid="open-dialog" style="position:absolute;bottom:0;left:100px">Dialog</button><button data-tid="trap-escape" style="position:absolute;bottom:0;left:200px">Trap</button><button data-tid="open-uncancelled-popup" style="position:absolute;bottom:0;left:300px">Uncancelled</button><button data-tid="start-animation" style="position:absolute;bottom:0;left:420px">Animate</button><div data-tid="popup" class="popup" style="position:absolute;top:60px;left:0">Popup</div><div data-tid="uncancelled-popup" class="popup" style="position:absolute;top:100px;left:0">Uncancelled</div><div data-tid="animated" style="position:absolute;top:60px;right:0">Animated</div><dialog data-tid="dialog">Dialog <button data-tid="dialog-inner">Ok</button></dialog>`;
+const MOCK_SCRIPT = `(function(){var popup=document.querySelector('[data-tid="popup"]');var uncancelled=document.querySelector('[data-tid="uncancelled-popup"]');var dialog=document.querySelector('[data-tid="dialog"]');var animated=document.querySelector('[data-tid="animated"]');var trapped=0;var animating=false;var frame=0;
+document.addEventListener('keydown',function(e){if(e.key!=='Escape')return;if(popup.classList.contains('open')){e.preventDefault();popup.classList.remove('open');}uncancelled.classList.remove('open');});
 document.querySelector('[data-tid="open-popup"]').addEventListener('click',function(){popup.classList.add('open');});
+document.querySelector('[data-tid="open-uncancelled-popup"]').addEventListener('click',function(){uncancelled.classList.add('open');});
 document.querySelector('[data-tid="open-dialog"]').addEventListener('click',function(){if(!dialog.open)dialog.showModal();});
-document.querySelector('[data-tid="trap-escape"]').addEventListener('click',function(){document.addEventListener('keydown',function(e){if(e.key==='Escape'){e.preventDefault();trapped+=1;window.name=String(trapped);}});});})();`;
+document.querySelector('[data-tid="trap-escape"]').addEventListener('click',function(){document.addEventListener('keydown',function(e){if(e.key==='Escape'){e.preventDefault();trapped+=1;window.name=String(trapped);}});});
+document.querySelector('[data-tid="start-animation"]').addEventListener('click',function(){if(animating)return;animating=true;(function tick(){frame+=1;animated.style.opacity=String(0.5+(frame%50)/100);requestAnimationFrame(tick);})();});})();`;
 // A's link carries a query so a click exercises the query-reload path
 // (`canvas-bootstrap.ts`'s "navigate" handler); B's carries none, so the
 // trip back never needs one.
