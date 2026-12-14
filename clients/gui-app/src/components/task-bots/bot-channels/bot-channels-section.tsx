@@ -19,6 +19,7 @@ import {
   handleOfInput,
   isValidEmojiInput,
   isValidHandle,
+  slackHandleFieldHints,
   type SlackChannelSelection,
 } from "@/components/task-bots/bot-channels/slack-channel-model";
 import type {
@@ -518,6 +519,8 @@ function SlackChannel(props: {
     update.isError && updateRefusal === null ? update.variables : null;
   const pending = update.isPending;
   const disabled = locked || pending;
+  const handleHintId = useId();
+  const connectBlocked = !slack.enabled && !isValidHandle(handle);
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -529,7 +532,8 @@ function SlackChannel(props: {
           size="xs"
           className="ml-auto"
           aria-label={`${action} ${connectorProviderLabel(slack.provider)}`}
-          disabled={disabled || (!slack.enabled && !isValidHandle(handle))}
+          aria-describedby={connectBlocked ? handleHintId : undefined}
+          disabled={disabled || connectBlocked}
           onClick={() =>
             update.mutate(
               slack.enabled
@@ -563,6 +567,7 @@ function SlackChannel(props: {
         taken={updateRefusal === "handle_taken" || form.handleTaken}
         disabled={disabled}
         connecting={!slack.enabled && refusal === null}
+        descriptionId={handleHintId}
         onChange={(text) => {
           update.reset();
           form.setHandleText(text);
@@ -585,14 +590,17 @@ function HandleField(props: {
   readonly taken: boolean;
   readonly disabled: boolean;
   readonly connecting: boolean;
+  readonly descriptionId: string;
   readonly onChange: (text: string) => void;
 }): ReactNode {
   const inputId = useId();
-  const descriptionId = useId();
-  const handle = handleOfInput(props.text);
-  const valid = isValidHandle(handle);
-  const invalid = props.taken || (handle.length > 0 && !valid);
-  const showHint = props.connecting && !props.disabled && !props.taken && valid;
+  const hints = slackHandleFieldHints(props);
+  const { handle, invalid, formatHint, showFormatHint, showConnectHint } =
+    hints;
+  const described =
+    props.taken || showFormatHint || showConnectHint
+      ? props.descriptionId
+      : undefined;
   return (
     <div className="flex flex-col gap-1.5">
       <Label htmlFor={inputId}>{BOT_CHANNELS_COPY.handle}</Label>
@@ -605,17 +613,32 @@ function HandleField(props: {
           value={props.text}
           disabled={props.disabled}
           aria-invalid={invalid}
-          aria-describedby={props.taken || showHint ? descriptionId : undefined}
+          aria-describedby={described}
           onChange={(event) => props.onChange(event.target.value)}
         />
       </InputGroup>
       {props.taken ? (
-        <p id={descriptionId} className="text-ui-xs text-destructive">
+        <p id={props.descriptionId} className="text-ui-xs text-destructive">
           {SLACK_REFUSAL_COPY.handle_taken}
         </p>
       ) : null}
-      {showHint ? (
-        <p id={descriptionId} className="text-ui-xs text-muted-foreground">
+      {!props.taken && showFormatHint ? (
+        <p
+          id={props.descriptionId}
+          className={
+            handle.length === 0
+              ? "text-ui-xs text-muted-foreground"
+              : "text-ui-xs text-destructive"
+          }
+        >
+          {formatHint}
+        </p>
+      ) : null}
+      {showConnectHint ? (
+        <p
+          id={props.descriptionId}
+          className="text-ui-xs text-muted-foreground"
+        >
           {BOT_CHANNELS_COPY.connectHandle}
         </p>
       ) : null}

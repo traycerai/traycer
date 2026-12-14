@@ -273,6 +273,8 @@ describe("a connected bot's channels", () => {
     await user.type(handleInput(), "has space");
     expect(buttonNamed("Save").disabled).toBe(true);
     expect(pendingFields()).toBe("");
+    await screen.findByText("Not a valid Slack handle", { exact: false });
+    expect(handleInput().getAttribute("aria-describedby")).not.toBeNull();
     await user.clear(handleInput());
     await user.type(handleInput(), "@night-watch");
     expect(pendingFields()).toBe("Handle");
