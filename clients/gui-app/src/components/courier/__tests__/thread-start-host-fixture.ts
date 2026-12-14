@@ -1,5 +1,7 @@
 import { useSyncExternalStore } from "react";
-import { QueryClient } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { createAppQueryClient } from "@/lib/query-client";
 import type { ReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import type {
   ReadThreadStartsResponse,
@@ -16,6 +18,20 @@ interface HeldRequest {
   release(): void;
 }
 
+/** What the computer can answer a thread with besides a start. */
+export type ThreadStartRefusal = "refuse" | "FORBIDDEN" | "E_HOST_UNSUPPORTED";
+
+function refusalError(refusal: ThreadStartRefusal): Error {
+  if (refusal === "refuse") return new Error("refused");
+  return new HostRpcError({
+    code: refusal,
+    message: refusal,
+    requestId: "thread-start-fixture",
+    method: "epic.readThreadStarts",
+    fatalDetails: null,
+  });
+}
+
 /**
  * The computer that holds a thread, answering `epic.readThreadStarts`. Suites
  * install `threadStartHostClient` behind `resolveNamedHostClient` and
@@ -23,10 +39,14 @@ interface HeldRequest {
  * `vi.mock`.
  */
 export const threadStartHost = {
-  reply: { threads: [] } as ReadThreadStartsResponse | "refuse",
+  reply: { threads: [] } as ReadThreadStartsResponse | ThreadStartRefusal,
   /** While set, a request waits for `releaseHeld` and answers as it stood when sent. */
   holding: false,
   endpoint: true,
+  /** Whether the host directory holds the computer's row; without it the requester names no host. */
+  row: true,
+  /** Who is signed in: the viewer a read is asked for. */
+  viewer: "viewer-1",
   requests: [] as Array<{ method: string; params: unknown }>,
   held: [] as HeldRequest[],
   /** Each request's reply, settled or not, for a test to await. */
@@ -36,14 +56,21 @@ export const threadStartHost = {
     this.reply = { threads: [] };
     this.holding = false;
     this.endpoint = true;
+    this.row = true;
+    this.viewer = "viewer-1";
     this.requests.length = 0;
     this.held.length = 0;
     this.replies.length = 0;
   },
   /** Answers `start` for the one thread from now on. */
-  answerWith(thread: AnsweredThread, start: ThreadStart | "refuse"): void {
+  answerWith(
+    thread: AnsweredThread,
+    start: ThreadStart | ThreadStartRefusal,
+  ): void {
     this.reply =
-      start === "refuse" ? "refuse" : { threads: [{ ...thread, start }] };
+      start === "present" || start === "removed" || start === "unknown"
+        ? { threads: [{ ...thread, start }] }
+        : start;
   },
   /** Answers the whole of `threads`, as a host with several threads would. */
   answerThreads(threads: ReadThreadStartsResponse["threads"]): void {
@@ -56,14 +83,31 @@ export const threadStartHost = {
   },
   setEndpoint(endpoint: boolean): void {
     this.endpoint = endpoint;
+    this.changed();
+  },
+  setRow(row: boolean): void {
+    this.row = row;
+    this.changed();
+  },
+  setViewer(viewer: string): void {
+    this.viewer = viewer;
+    this.changed();
+  },
+  changed(): void {
     for (const listener of [...this.listeners]) listener();
   },
 };
 
+function isRefusal(
+  reply: ReadThreadStartsResponse | ThreadStartRefusal,
+): reply is ThreadStartRefusal {
+  return typeof reply === "string";
+}
+
 function settledReply(
-  reply: ReadThreadStartsResponse | "refuse",
+  reply: ReadThreadStartsResponse | ThreadStartRefusal,
 ): Promise<ReadThreadStartsResponse> {
-  if (reply === "refuse") return Promise.reject(new Error("refused"));
+  if (isRefusal(reply)) return Promise.reject(refusalError(reply));
   return Promise.resolve(reply);
 }
 
@@ -77,7 +121,7 @@ export const threadStartHostClient = {
       ? new Promise<ReadThreadStartsResponse>((resolve, reject) => {
           threadStartHost.held.push({
             release: () => {
-              if (reply === "refuse") reject(new Error("refused"));
+              if (isRefusal(reply)) reject(refusalError(reply));
               else resolve(reply);
             },
           });
@@ -88,22 +132,26 @@ export const threadStartHostClient = {
   },
 };
 
+function useFixtureSnapshot<Value>(read: () => Value): Value {
+  return useSyncExternalStore((listener) => {
+    threadStartHost.listeners.add(listener);
+    return () => {
+      threadStartHost.listeners.delete(listener);
+    };
+  }, read);
+}
+
 function useFixtureReadiness(): ReactiveHostReadiness {
-  const endpoint = useSyncExternalStore(
-    (listener) => {
-      threadStartHost.listeners.add(listener);
-      return () => {
-        threadStartHost.listeners.delete(listener);
-      };
-    },
-    () => threadStartHost.endpoint,
-  );
+  const endpoint = useFixtureSnapshot(() => threadStartHost.endpoint);
+  const row = useFixtureSnapshot(() => threadStartHost.row);
+  const viewer = useFixtureSnapshot(() => threadStartHost.viewer);
+  const canExecute = endpoint && row;
   return {
-    hostId: "fixture-host",
-    requestContextUserId: "viewer-1",
-    isReady: true,
-    hasRpcEndpoint: endpoint,
-    canExecute: endpoint,
+    hostId: row ? "fixture-host" : null,
+    requestContextUserId: viewer,
+    isReady: row,
+    hasRpcEndpoint: canExecute,
+    canExecute,
   };
 }
 
@@ -112,9 +160,7 @@ export const threadStartReadinessModule = {
   useReactiveHostReadiness: useFixtureReadiness,
 };
 
-/** A query client as the app's reads see it, with no retry and no cache after the last reader. */
+/** The app's own query client, with its production defaults: a minute of freshness, a retry, no refetch on focus. */
 export function newThreadStartQueryClient(): QueryClient {
-  return new QueryClient({
-    defaultOptions: { queries: { retry: false, gcTime: 0 } },
-  });
+  return createAppQueryClient();
 }

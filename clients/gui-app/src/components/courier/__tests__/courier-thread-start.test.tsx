@@ -1,5 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  within,
+  type RenderResult,
+} from "@testing-library/react";
+import type { ReactNode } from "react";
+import type { QueryClient } from "@tanstack/react-query";
+import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import {
@@ -282,17 +292,18 @@ function publishBotHead(
 }
 
 /**
- * One tile's header and opening line for each of `threadIds`, under one
- * query client, as a chat tile draws them. The opening line is told apart
- * from the header by its own test id.
+ * One tile's header and opening line for each of `threadIds`, under `queryClient`,
+ * as a chat tile draws them. The opening line is told apart from the header
+ * by its own test id.
  */
-function mountTiles(
+function tilesTree(
+  queryClient: QueryClient,
   session: OpenEpicStoreHandle,
   threadIds: ReadonlyArray<string>,
   tile: ThreadStartTile,
-): void {
-  render(
-    <ThreadStartProviders queryClient={newThreadStartQueryClient()} tile={tile}>
+): ReactNode {
+  return (
+    <ThreadStartProviders queryClient={queryClient} tile={tile}>
       <EpicSessionContext value={session}>
         {threadIds.map((id) => (
           <div key={id} data-testid={`tile-${id}`}>
@@ -314,8 +325,30 @@ function mountTiles(
           </div>
         ))}
       </EpicSessionContext>
-    </ThreadStartProviders>,
+    </ThreadStartProviders>
   );
+}
+
+function mountTiles(
+  session: OpenEpicStoreHandle,
+  threadIds: ReadonlyArray<string>,
+  tile: ThreadStartTile,
+): void {
+  render(tilesTree(newThreadStartQueryClient(), session, threadIds, tile));
+}
+
+/** Notes whether the deletion is drawn anywhere from now on, at any moment. */
+function watchForDeleted(): { shown(): boolean; stop(): void } {
+  let drawn = document.body.textContent.includes(DELETED);
+  const observer = new MutationObserver(() => {
+    if (document.body.textContent.includes(DELETED)) drawn = true;
+  });
+  observer.observe(document.body, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+  });
+  return { shown: () => drawn, stop: () => observer.disconnect() };
 }
 
 function mountThread(
@@ -637,6 +670,101 @@ describe("whose bot a thread's start is asked of", () => {
       expect(openingLine(THREAD_ID)).toBe(DELETED);
     });
     expect(headerHasNote(THREAD_ID)).toBe(true);
+  });
+});
+
+describe("a deleted answer never returns on its own", () => {
+  async function showDeleted(
+    queryClient: QueryClient,
+    tile: ThreadStartTile,
+  ): Promise<{
+    readonly session: OpenEpicStoreHandle;
+    readonly view: RenderResult;
+  }> {
+    threadStartHost.answerWith(THREAD, "removed");
+    const session = warmThreads(DEFAULT_SETUP);
+    const view = render(tilesTree(queryClient, session, [THREAD_ID], tile));
+    await vi.waitFor(() => {
+      expect(openingLine(THREAD_ID)).toBe(DELETED);
+    });
+    return { session, view };
+  }
+
+  it("does not come back after the computer's row is lost, the message is sighted and its chat closed, and the row returns", async () => {
+    await showDeleted(newThreadStartQueryClient(), LIVE_TILE);
+    act(() => {
+      threadStartHost.setRow(false);
+    });
+    await vi.waitFor(() => {
+      expect(openingLine(THREAD_ID)).toBe(NEUTRAL);
+    });
+
+    openBotChatSession({
+      rowCount: 1,
+      messages: [botReply("reply", ANCHOR_BLOCK_ID)],
+    });
+    await vi.waitFor(() => {
+      expect(openingLine(THREAD_ID)).toBe(PRESENT_LINE);
+    });
+    const watch = watchForDeleted();
+    threadStartHost.answerWith(THREAD, "present");
+    act(() => {
+      __getChatSessionRegistryForTests().disposeAll();
+    });
+    expect(openingLine(THREAD_ID)).toBe(NEUTRAL);
+    act(() => {
+      threadStartHost.setRow(true);
+    });
+
+    await vi.waitFor(() => {
+      expect(openingLine(THREAD_ID)).toBe(PRESENT_LINE);
+    });
+    expect(threadStartHost.requests).toHaveLength(2);
+    expect(headerHasNote(THREAD_ID)).toBe(false);
+    expect(watch.shown()).toBe(false);
+    watch.stop();
+  });
+
+  it("does not come back when the thread returns from a published copy", async () => {
+    const queryClient = newThreadStartQueryClient();
+    const { session, view } = await showDeleted(queryClient, LIVE_TILE);
+    threadStartHost.answerWith(THREAD, "present");
+    view.rerender(
+      tilesTree(queryClient, session, [THREAD_ID], {
+        ...LIVE_TILE,
+        live: false,
+      }),
+    );
+    expect(openingLine(THREAD_ID)).toBe(NEUTRAL);
+
+    const watch = watchForDeleted();
+    view.rerender(tilesTree(queryClient, session, [THREAD_ID], LIVE_TILE));
+
+    await vi.waitFor(() => {
+      expect(openingLine(THREAD_ID)).toBe(PRESENT_LINE);
+    });
+    expect(threadStartHost.requests).toHaveLength(2);
+    expect(headerHasNote(THREAD_ID)).toBe(false);
+    expect(watch.shown()).toBe(false);
+    watch.stop();
+  });
+
+  it("does not come back when the tile is mounted again", async () => {
+    const queryClient = newThreadStartQueryClient();
+    const { session, view } = await showDeleted(queryClient, LIVE_TILE);
+    threadStartHost.answerWith(THREAD, "present");
+    view.unmount();
+
+    const watch = watchForDeleted();
+    render(tilesTree(queryClient, session, [THREAD_ID], LIVE_TILE));
+
+    await vi.waitFor(() => {
+      expect(openingLine(THREAD_ID)).toBe(PRESENT_LINE);
+    });
+    expect(threadStartHost.requests).toHaveLength(2);
+    expect(headerHasNote(THREAD_ID)).toBe(false);
+    expect(watch.shown()).toBe(false);
+    watch.stop();
   });
 });
 
