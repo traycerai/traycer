@@ -1704,15 +1704,11 @@ test.describe("revealing a pin while the comments sidebar opens", () => {
     page.getByRole("application", { name: "Canvas workspace" });
 
   /**
-   * Waits for the viewport transform to move away from `before` and then stay
-   * unchanged across five consecutive animation frames, so a 200ms glide (and
-   * any refit that interrupts it) has genuinely finished before measuring.
+   * Waits for the viewport transform to stay unchanged across five consecutive
+   * animation frames, so any 200ms glide (including one triggered on a frame
+   * after a resize) has finished before measuring.
    */
-  async function waitForGlideSettled(
-    page: Page,
-    before: string,
-  ): Promise<void> {
-    await expect.poll(() => viewportTransform(page)).not.toBe(before);
+  async function waitForViewportSteady(page: Page): Promise<void> {
     await page.locator(".react-flow__viewport").evaluate(
       (element) =>
         new Promise<void>((resolve) => {
@@ -1731,6 +1727,17 @@ test.describe("revealing a pin while the comments sidebar opens", () => {
           requestAnimationFrame(step);
         }),
     );
+  }
+
+  /**
+   * Waits for the viewport transform to move away from `before` and then settle.
+   */
+  async function waitForGlideSettled(
+    page: Page,
+    before: string,
+  ): Promise<void> {
+    await expect.poll(() => viewportTransform(page)).not.toBe(before);
+    await waitForViewportSteady(page);
   }
 
   async function boxOf(locator: Locator) {
@@ -1840,7 +1847,7 @@ test.describe("revealing a pin while the comments sidebar opens", () => {
     await expect
       .poll(async () => (await stage(page).boundingBox())?.width ?? 0)
       .toBeLessThan(stageAfterOpen.width);
-    await nextFrames(page, 5);
+    await waitForViewportSteady(page);
 
     const afterResizeBoard = await boxOf(page.locator('iframe[title="B"]'));
     expect(Math.abs(afterResizeBoard.x - pannedBoard.x)).toBeLessThan(4);
