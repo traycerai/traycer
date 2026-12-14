@@ -333,9 +333,23 @@ test.describe("short pane where the eye does not fit above the dock", () => {
     await expect(floating).toHaveCSS("visibility", "visible");
     await expect(floating).not.toHaveClass(/\binvisible\b/);
 
-    const dockBox = await box(dock);
-    const shortHeight = Math.max(120, Math.round(dockBox.height + 16));
-    await page.setViewportSize({ width: 660, height: shortHeight });
+    const restEyeBox = await box(floating);
+    const eyeClearanceBottom = restEyeBox.y + restEyeBox.height + 6;
+    let reached = false;
+    for (let height = 300; height >= 60; height -= 10) {
+      await page.setViewportSize({ width: 660, height });
+      await nextFrames(page, 3);
+      const currentDockBox = await box(dock);
+      if (currentDockBox.y < eyeClearanceBottom) {
+        reached = true;
+        break;
+      }
+    }
+    if (!reached) {
+      throw new Error(
+        `dock overlay never reached eye clearance bottom (${String(eyeClearanceBottom)}) down to height 60`,
+      );
+    }
 
     await expect(floating).toHaveCSS("visibility", "hidden");
     await expect(floating).toHaveClass(/\binvisible\b/);
