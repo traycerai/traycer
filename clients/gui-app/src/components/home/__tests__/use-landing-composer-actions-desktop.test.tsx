@@ -80,6 +80,7 @@ import {
 } from "@/lib/persist/undelivered-sends-port";
 import { closeAllNewChatPrestarts } from "@/lib/epics/new-chat-prestart";
 import { createRealSignInBinding } from "@/hooks/environment/__tests__/real-sign-in-binding";
+import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-store";
 
 describe("useLandingComposerActions", () => {
   setupLandingComposerActions();
@@ -610,6 +611,13 @@ describe("useLandingComposerActions", () => {
             .teamEnvironmentIds.get("team-acme"),
         });
       });
+      useFirstTaskGuideStore.getState().activate();
+      onTestFinished(() =>
+        useFirstTaskGuideStore.setState(
+          useFirstTaskGuideStore.getInitialState(),
+          true,
+        ),
+      );
       const { result, queryClient } = renderActions();
       const { decision, finished, stop } = watchAttempt(
         draftId,
@@ -694,6 +702,8 @@ describe("useLandingComposerActions", () => {
           },
         ]);
         expect(toast.error).not.toHaveBeenCalled();
+        // A task the lookup confirmed completes the first-task guide.
+        expect(useFirstTaskGuideStore.getState().status).toBe("finished");
         expect(
           useLandingDraftStore.getState().drafts.map(({ id }) => id),
         ).not.toContain(draftId);
