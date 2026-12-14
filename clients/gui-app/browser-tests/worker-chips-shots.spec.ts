@@ -18,6 +18,7 @@ const FAILED_CHIP = '[data-testid="courier-failed-workers-chip"]';
 const CHIP_BUTTONS = "button[data-chat-dock-chip]";
 const ROWS = '[data-testid="courier-worker-row"]';
 const OVERLAY = "[data-chat-lower-surfaces-overlay]";
+const PHONE_CHIP = "[data-dock-phone-chip]";
 
 const WIDTHS = [
   { name: "1280", width: 1280, height: 800 },
@@ -66,6 +67,16 @@ async function open(page: Page, start: Start): Promise<void> {
   await nextFrames(page, 4);
 }
 
+async function selectPhoneList(
+  page: Page,
+  section: "working" | "failed",
+): Promise<void> {
+  const chip = page.locator(`${PHONE_CHIP} button`);
+  if ((await page.locator('[data-testid="chat-dock-switcher"]').count()) === 0)
+    await chip.click();
+  await page.locator(`[data-testid="chat-dock-switcher-${section}"]`).click();
+}
+
 interface Box {
   readonly x: number;
   readonly y: number;
@@ -111,7 +122,8 @@ async function expectRowIsClean(page: Page, width: number): Promise<void> {
   ).toBeLessThanOrEqual(width);
 
   const chips = await chipBoxes(page);
-  expect(chips.length).toBeGreaterThan(1);
+  if (width < 600) expect(chips.length).toBe(1);
+  else expect(chips.length).toBeGreaterThan(1);
   for (const [index, chip] of chips.entries()) {
     expect(
       chip.x,
@@ -200,16 +212,40 @@ for (const size of WIDTHS) {
     }, testInfo) => {
       await open(page, SIX_WORKING_TWO_FAILED);
 
-      await expect(
-        page.getByRole("button", { name: "6 working" }),
-      ).toBeVisible();
-      await expect(
-        page.getByRole("button", { name: "2 failed" }),
-      ).toBeVisible();
-      await expect(page.locator(FAILED_CHIP)).toHaveAttribute(
-        "aria-label",
-        "2 failed",
-      );
+      if (size.width < 600) {
+        await expect(
+          page.locator(`${PHONE_CHIP} button[data-chat-dock-chip]`),
+        ).toHaveCount(1);
+        await expect(page.locator(PHONE_CHIP)).toHaveAttribute(
+          "data-dock-phone-chip",
+          "failed",
+        );
+        await expect(page.locator(`${PHONE_CHIP} [data-chip-more]`)).toHaveText(
+          "+4",
+        );
+        await page.locator(`${PHONE_CHIP} button`).click();
+      }
+
+      if (size.width < 600) {
+        await expect(
+          page.locator('[data-testid="chat-dock-switcher-working"]'),
+        ).toContainText("6");
+        await expect(
+          page.locator('[data-testid="chat-dock-switcher-failed"]'),
+        ).toContainText("2");
+      } else {
+        await expect(
+          page.getByRole("button", { name: "6 working" }),
+        ).toBeVisible();
+        await expect(
+          page.getByRole("button", { name: "2 failed" }),
+        ).toBeVisible();
+      }
+      if (size.width >= 600)
+        await expect(page.locator(FAILED_CHIP)).toHaveAttribute(
+          "aria-label",
+          "2 failed",
+        );
       await expectRowIsClean(page, size.width);
       await shot(
         page,
@@ -222,6 +258,7 @@ for (const size of WIDTHS) {
       page,
     }, testInfo) => {
       await open(page, { ...SIX_WORKING_TWO_FAILED, list: "working" });
+      if (size.width < 600) await selectPhoneList(page, "working");
 
       await expect(
         page.getByRole("group", { name: "Workers working" }),
@@ -234,9 +271,15 @@ for (const size of WIDTHS) {
         "waiting",
         "waiting",
       ]);
-      await expect(
-        page.getByRole("button", { name: "6 working" }),
-      ).toHaveAttribute("aria-pressed", "true");
+      if (size.width < 600) {
+        await expect(
+          page.locator('[data-testid="chat-dock-switcher-working"]'),
+        ).toHaveAttribute("aria-pressed", "true");
+      } else {
+        await expect(
+          page.getByRole("button", { name: "6 working" }),
+        ).toHaveAttribute("aria-pressed", "true");
+      }
       await expectRowIsClean(page, size.width);
       await shot(
         page,
@@ -249,14 +292,21 @@ for (const size of WIDTHS) {
       page,
     }, testInfo) => {
       await open(page, { ...SIX_WORKING_TWO_FAILED, list: "failed" });
+      if (size.width < 600) await selectPhoneList(page, "failed");
 
       await expect(
         page.getByRole("group", { name: "Workers failed" }),
       ).toBeVisible();
       expect(await rowStates(page)).toEqual(["failed", "failed"]);
-      await expect(
-        page.getByRole("button", { name: "2 failed" }),
-      ).toHaveAttribute("aria-pressed", "true");
+      if (size.width < 600) {
+        await expect(
+          page.locator('[data-testid="chat-dock-switcher-failed"]'),
+        ).toHaveAttribute("aria-pressed", "true");
+      } else {
+        await expect(
+          page.getByRole("button", { name: "2 failed" }),
+        ).toHaveAttribute("aria-pressed", "true");
+      }
       await expectRowIsClean(page, size.width);
       await shot(
         page,
@@ -271,9 +321,14 @@ for (const size of WIDTHS) {
       }) => {
         await open(page, SIX_WORKING_TWO_FAILED);
         const chip = page.locator(
-          list === "working" ? WORKERS_CHIP : FAILED_CHIP,
+          size.width < 600
+            ? `${PHONE_CHIP} button`
+            : list === "working"
+              ? WORKERS_CHIP
+              : FAILED_CHIP,
         );
-        await chip.click();
+        if (size.width < 600) await selectPhoneList(page, list);
+        else await chip.click();
         const group = page.getByRole("group", {
           name: list === "working" ? "Workers working" : "Workers failed",
         });
@@ -316,10 +371,13 @@ for (const size of WIDTHS) {
         list: "none",
       });
 
+      if (size.width < 600) await page.locator(`${PHONE_CHIP} button`).click();
+
       await expect(
         page.getByRole("button", { name: "1 failed" }),
       ).toBeVisible();
-      await expect(page.locator(WORKERS_CHIP)).toHaveCount(0);
+      if (size.width >= 600)
+        await expect(page.locator(WORKERS_CHIP)).toHaveCount(0);
       await expect(page.locator(WORKING_STATUS)).toHaveCount(0);
       await expectRowIsClean(page, size.width);
       await shot(
