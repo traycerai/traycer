@@ -1,6 +1,11 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import { fixture } from "./support/fixtures.ts";
+
+interface MascotLayer {
+  readonly fill: string;
+  readonly path: string;
+}
 
 declare global {
   interface Window {
@@ -14,6 +19,9 @@ declare global {
       },
     ) => void;
     __officeBotBodyColor?: (chatId: string) => string | null;
+    __officeBotMascotLayers?: (
+      chatId: string,
+    ) => ReadonlyArray<MascotLayer> | null;
   }
 }
 
@@ -24,6 +32,18 @@ async function readBotBodyColor(page: Page, chatId: string): Promise<string> {
   );
   if (color === null) throw new Error(`no body color for ${chatId}`);
   return color;
+}
+
+async function readBotMascotLayers(
+  page: Page,
+  chatId: string,
+): Promise<ReadonlyArray<MascotLayer>> {
+  const layers = await page.evaluate(
+    (id) => window.__officeBotMascotLayers?.(id) ?? null,
+    chatId,
+  );
+  if (layers === null) throw new Error(`no mascot layers for ${chatId}`);
+  return layers;
 }
 
 async function countCanvasPixelsMatchingColor(
@@ -90,46 +110,69 @@ test("paints bots in their saved mascot colors, repaints live on appearance upda
   await expect(
     page.locator('[data-testid="comm-graph-office-canvas"] canvas').first(),
   ).toBeVisible();
-  await nextFrames(page, 6);
 
   const blueColor = await readBotBodyColor(page, "bot-blue");
   const pinkColor = await readBotBodyColor(page, "bot-pink");
   const amberColor = await readBotBodyColor(page, "bot-amber");
+  const initialLayers = await readBotMascotLayers(page, "bot-blue");
 
-  const blueBefore = await countCanvasPixelsMatchingColor(page, blueColor, 12);
-  const pinkBefore = await countCanvasPixelsMatchingColor(page, pinkColor, 12);
-  const amberBefore = await countCanvasPixelsMatchingColor(
-    page,
-    amberColor,
-    12,
-  );
-  expect(blueBefore.totalOpaque).toBeGreaterThan(0);
-  expect(blueBefore.matching).toBeGreaterThan(0);
-  expect(pinkBefore.matching).toBeGreaterThan(0);
-  expect(amberBefore.matching).toBeGreaterThan(0);
+  await expect
+    .poll(async () => {
+      const [blue, pink, amber] = await Promise.all([
+        countCanvasPixelsMatchingColor(page, blueColor, 12),
+        countCanvasPixelsMatchingColor(page, pinkColor, 12),
+        countCanvasPixelsMatchingColor(page, amberColor, 12),
+      ]);
+      return (
+        blue.totalOpaque > 0 &&
+        blue.matching > 0 &&
+        pink.matching > 0 &&
+        amber.matching > 0
+      );
+    })
+    .toBe(true);
 
   await page.evaluate(() => {
     window.__updateOfficeBotAppearance?.("bot-blue", {
-      mark: { kind: "mascot", shape: "cat" },
+      mark: { kind: "mascot", shape: "ghost" },
       color: "#63c58e",
-      eyewear: "glasses",
-      accessory: "sprout",
+      eyewear: "visor",
+      accessory: "halo",
     });
   });
-  await nextFrames(page, 6);
 
   const greenColor = await readBotBodyColor(page, "bot-blue");
-  const greenAfter = await countCanvasPixelsMatchingColor(page, greenColor, 12);
-  const blueAfter = await countCanvasPixelsMatchingColor(page, blueColor, 12);
-  expect(greenAfter.matching).toBeGreaterThan(0);
-  expect(blueAfter.matching).toBe(0);
+  expect(greenColor).not.toBe(blueColor);
+  const updatedLayers = await readBotMascotLayers(page, "bot-blue");
+
+  await expect
+    .poll(async () => {
+      const [green, blue] = await Promise.all([
+        countCanvasPixelsMatchingColor(page, greenColor, 12),
+        countCanvasPixelsMatchingColor(page, blueColor, 12),
+      ]);
+      return green.matching > 0 && blue.matching === 0;
+    })
+    .toBe(true);
 
   const agentButton = page.getByTestId("comm-graph-office-agent-bot-blue");
   await agentButton.focus();
   await page.keyboard.press("Enter");
   const panel = page.getByTestId("comm-graph-agent-panel");
   await expect(panel).toBeVisible();
-  await expect(panel.getByTestId("bot-mascot-bot-blue")).toBeVisible();
+  const mascot = panel.getByTestId("bot-mascot-bot-blue");
+  await expect(mascot).toBeVisible();
+
+  const renderedLayers = await mascot
+    .locator('svg[data-slot="bot-mascot"] path')
+    .evaluateAll((nodes) =>
+      nodes.map((node) => ({
+        fill: node.getAttribute("fill") ?? "",
+        path: node.getAttribute("d") ?? "",
+      })),
+    );
+  expect(renderedLayers).toEqual(updatedLayers);
+  expect(renderedLayers).not.toEqual(initialLayers);
 
   expect(errors).toEqual([]);
 });

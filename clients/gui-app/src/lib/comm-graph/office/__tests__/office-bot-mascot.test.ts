@@ -1,13 +1,16 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
+import { hitRegionFor } from "@/components/epic-canvas/comm-graph/office/office-hover-follow";
 import { agentAppearance } from "@/lib/comm-graph/office/office-appearance";
 import {
+  __setOfficeBotMascotSizingForTests,
   clearOfficeSpriteCache,
   drawOfficeSprite,
   officeSpriteCacheKey,
   officeSpriteCacheSize,
   officeSpriteOpaqueAt,
   officeSpriteSurface,
+  type OfficeBotMascotSizing,
   type RasterizedSprite,
 } from "@/lib/comm-graph/office/office-pixel-art";
 import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
@@ -16,15 +19,18 @@ import {
   type OfficeAgentInput,
   type OfficeAgentStatus,
   type OfficeAppearance,
+  type OfficeHitRegion,
   type OfficePoint,
   type OfficeRect,
   type OfficeSceneInput,
+  type OfficeSize,
   type OfficeSpriteRef,
 } from "@/lib/comm-graph/office/office-types";
 import { OFFICE_VIEWS } from "@/lib/comm-graph/office/views/office-view";
 import {
   chatMascot,
   mascotFills,
+  smallMascotFills,
   type MascotLook,
 } from "@/lib/task-bots/mascot-mark";
 
@@ -52,6 +58,12 @@ const FLAG_LOOK: MascotLook = chatMascot("bot-flag", {
   eyewear: "none",
   accessory: "flag",
 });
+
+const ALL_SIZINGS: ReadonlyArray<OfficeBotMascotSizing> = [
+  "full-14",
+  "small-14",
+  "full-10",
+];
 
 const WHOLE_WORLD: OfficeRect = { x: 0, y: 0, width: 4000, height: 4000 };
 
@@ -119,14 +131,20 @@ function recordBlits(
   clearOfficeSpriteCache();
   const blits: RecordedBlit[] = [];
   const restore = stubGetContext(() => ({
-    drawImage: (
-      _surface: unknown,
-      dx: number,
-      dy: number,
-      dw: number | undefined,
-      dh: number | undefined,
-    ) => {
-      blits.push({ dx, dy, dw, dh });
+    drawImage: (...args: ReadonlyArray<unknown>) => {
+      const dx = args[1];
+      const dy = args[2];
+      const dw = args[3];
+      const dh = args[4];
+      if (typeof dx !== "number" || typeof dy !== "number") {
+        throw new Error("expected numeric blit coordinates");
+      }
+      blits.push({
+        dx,
+        dy,
+        dw: typeof dw === "number" ? dw : undefined,
+        dh: typeof dh === "number" ? dh : undefined,
+      });
     },
     createImageData: (width: number, height: number) => ({
       data: new Uint8ClampedArray(width * height * 4),
@@ -168,73 +186,147 @@ function pixelAt(
   ];
 }
 
-function buildSceneInput(
-  agents: ReadonlyArray<OfficeAgentInput>,
-  cursorMs: number | null,
-): OfficeSceneInput {
-  const statusById = new Map<string, OfficeAgentStatus>();
+function findAsymmetricOpaquePoint(ref: OfficeSpriteRef): OfficePoint | null {
+  for (let y = 0; y < 20; y += 1) {
+    for (let x = 0; x < 16; x += 1) {
+      if (
+        officeSpriteOpaqueAt(ref, x, y) &&
+        !officeSpriteOpaqueAt(ref, 15 - x, y)
+      ) {
+        return { x, y };
+      }
+    }
+  }
+  return null;
+}
+
+function expectCellBlockAlpha(
+  raster: RasterizedSprite,
+  origin: OfficePoint,
+  cell: number,
+  expectedAlpha: number,
+): void {
+  for (let dy = 0; dy < cell; dy += 1) {
+    for (let dx = 0; dx < cell; dx += 1) {
+      expect(pixelAt(raster, origin.x + dx, origin.y + dy)[3]).toBe(
+        expectedAlpha,
+      );
+    }
+  }
+}
+
+function expectRasterMatchesFills(
+  raster: RasterizedSprite,
+  fills: ReadonlyArray<ReadonlyArray<string | null>>,
+  cell: number,
+): void {
+  expect(raster.height).toBe(fills.length * cell);
+  expect(raster.width).toBe(fills[0].length * cell);
+  for (let gy = 0; gy < fills.length; gy += 1) {
+    for (let gx = 0; gx < fills[gy].length; gx += 1) {
+      const expectedAlpha = fills[gy][gx] === null ? 0 : 255;
+      expectCellBlockAlpha(
+        raster,
+        { x: gx * cell, y: gy * cell },
+        cell,
+        expectedAlpha,
+      );
+    }
+  }
+}
+
+interface SceneSyncOptions {
+  readonly agents: ReadonlyArray<OfficeAgentInput>;
+  readonly cursorMs: number | null;
+  readonly statusById: ReadonlyMap<string, OfficeAgentStatus>;
+  readonly viewport: OfficeSize;
+  readonly feedSettled: boolean;
+  readonly reducedMotion: boolean;
+}
+
+function buildSceneInput(options: SceneSyncOptions): OfficeSceneInput {
   return {
-    agents,
-    visibleAgentIds: new Set(agents.map((entry) => entry.id)),
-    statusById,
+    agents: options.agents,
+    visibleAgentIds: new Set(options.agents.map((entry) => entry.id)),
+    statusById: options.statusById,
     partition: partitionOfficePopulation({
-      agents,
-      statusById,
+      agents: options.agents,
+      statusById: options.statusById,
       previous: null,
     }),
     activityById: new Map(),
-    viewport: { width: 960, height: 560 },
+    viewport: options.viewport,
     pulse: null,
     pulseKey: null,
     stepMs: 600,
-    cursorMs,
+    cursorMs: options.cursorMs,
     clockMs: 0,
     openRequestsByReceiver: new Map(),
     playing: false,
-    reducedMotion: false,
-    feedSettled: false,
+    reducedMotion: options.reducedMotion,
+    feedSettled: options.feedSettled,
   };
 }
 
+function defaultSceneInput(
+  agents: ReadonlyArray<OfficeAgentInput>,
+  cursorMs: number | null,
+): OfficeSceneInput {
+  return buildSceneInput({
+    agents,
+    cursorMs,
+    statusById: new Map(),
+    viewport: { width: 960, height: 560 },
+    feedSettled: false,
+    reducedMotion: false,
+  });
+}
+
 afterEach(() => {
+  __setOfficeBotMascotSizingForTests(null);
   clearOfficeSpriteCache();
+  vi.restoreAllMocks();
 });
 
 describe("office bot mascot sprites", () => {
-  it("rasterizes a bot's saved mascot matching mascotFills and blits once inside the 16x20 box", () => {
-    const ref = botRef(SAVED_LOOK, { pose: "sit", facing: "up" });
-    const savedRaster = surfaceRaster(ref, "dark");
-    const defaultRaster = surfaceRaster(
-      botRef(DEFAULT_LOOK, { pose: "sit", facing: "up" }),
-      "dark",
-    );
+  it.each([
+    { sizing: "full-14" as const, cell: 1, drawSize: 14 },
+    { sizing: "small-14" as const, cell: 2, drawSize: 14 },
+    { sizing: "full-10" as const, cell: 1, drawSize: 10 },
+  ])(
+    "rasterizes and blits a bot's saved mascot for sizing $sizing",
+    ({ sizing, cell, drawSize }) => {
+      __setOfficeBotMascotSizingForTests(sizing);
+      const ref = botRef(SAVED_LOOK, { pose: "sit", facing: "up" });
+      const savedRaster = surfaceRaster(ref, "dark");
+      const defaultRaster = surfaceRaster(
+        botRef(DEFAULT_LOOK, { pose: "sit", facing: "up" }),
+        "dark",
+      );
 
-    expect(savedRaster.pixels.some((channel) => channel > 0)).toBe(true);
-    expect(Array.from(savedRaster.pixels)).not.toEqual(
-      Array.from(defaultRaster.pixels),
-    );
+      expect(savedRaster.pixels.some((channel) => channel > 0)).toBe(true);
+      expect(Array.from(savedRaster.pixels)).not.toEqual(
+        Array.from(defaultRaster.pixels),
+      );
 
-    const fills = mascotFills(SAVED_LOOK, { expression: "idle", beat: 0 });
-    expect(savedRaster.height).toBe(fills.length);
-    expect(savedRaster.width).toBe(fills[0].length);
-    for (let y = 0; y < fills.length; y += 1) {
-      for (let x = 0; x < fills[y].length; x += 1) {
-        const alpha = pixelAt(savedRaster, x, y)[3];
-        expect(alpha).toBe(fills[y][x] === null ? 0 : 255);
-      }
-    }
+      const fills =
+        sizing === "small-14"
+          ? smallMascotFills(SAVED_LOOK, { expression: "idle", beat: 0 })
+          : mascotFills(SAVED_LOOK, { expression: "idle", beat: 0 });
+      expectRasterMatchesFills(savedRaster, fills, cell);
 
-    const at = { x: 100, y: 200 };
-    const blits = recordBlits(ref, at, "dark");
-    expect(blits).toHaveLength(1);
-    const [blit] = blits;
-    expect(blit.dw).toBeDefined();
-    expect(blit.dh).toBeDefined();
-    expect(blit.dx).toBeGreaterThanOrEqual(at.x);
-    expect(blit.dy).toBeGreaterThanOrEqual(at.y);
-    expect(blit.dx + (blit.dw ?? 0)).toBeLessThanOrEqual(at.x + 16);
-    expect(blit.dy + (blit.dh ?? 0)).toBeLessThanOrEqual(at.y + 20);
-  });
+      const at = { x: 100, y: 200 };
+      const blits = recordBlits(ref, at, "dark");
+      expect(blits).toHaveLength(1);
+      const [blit] = blits;
+      expect(blit.dw).toBe(drawSize);
+      expect(blit.dh).toBe(drawSize);
+      expect(blit.dx).toBeGreaterThanOrEqual(at.x);
+      expect(blit.dy).toBeGreaterThanOrEqual(at.y);
+      expect(blit.dx + (blit.dw ?? 0)).toBeLessThanOrEqual(at.x + 16);
+      expect(blit.dy + (blit.dh ?? 0)).toBeLessThanOrEqual(at.y + 20);
+    },
+  );
 
   it("keeps seated poses front-facing across up and down facings", () => {
     const refUp = botRef(SAVED_LOOK, { pose: "sit", facing: "up" });
@@ -356,26 +448,90 @@ describe("office bot mascot sprites", () => {
     }
   });
 
-  it("reports opacity inside filled body cells, false outside the box, and mirrors on left facing", () => {
+  it("distinguishes cache keys and surfaces when raw ramp hue differs despite identical rounded tones", () => {
+    const lookA = chatMascot("bot-hue", {
+      mark: { kind: "mascot", shape: "blob" },
+      color: "#ff7f00",
+      eyewear: "none",
+      accessory: "antenna",
+    });
+    const lookB = chatMascot("bot-hue", {
+      mark: { kind: "mascot", shape: "blob" },
+      color: "#ff8000",
+      eyewear: "none",
+      accessory: "antenna",
+    });
+    expect(lookA.ramp.tones).toEqual(lookB.ramp.tones);
+    expect(lookA.ramp.hue).not.toBe(lookB.ramp.hue);
+
+    for (const sizing of ALL_SIZINGS) {
+      __setOfficeBotMascotSizingForTests(sizing);
+      clearOfficeSpriteCache();
+      const refA = botRef(lookA, { pose: "sit", facing: "up" });
+      const refB = botRef(lookB, { pose: "sit", facing: "up" });
+      expect(officeSpriteCacheKey(refA, "dark")).not.toBe(
+        officeSpriteCacheKey(refB, "dark"),
+      );
+
+      let dimensions: { width: number; height: number } | null = null;
+      const rasters: RasterizedSprite[] = [];
+      const restore = stubGetContext(() => ({
+        createImageData: (width: number, height: number) => {
+          dimensions = { width, height };
+          return { data: new Uint8ClampedArray(width * height * 4) };
+        },
+        putImageData: (image: { readonly data: Uint8ClampedArray }) => {
+          if (dimensions === null) throw new Error("missing raster dimensions");
+          rasters.push({
+            width: dimensions.width,
+            height: dimensions.height,
+            pixels: image.data,
+          });
+        },
+      }));
+      try {
+        const surfaceA = officeSpriteSurface(refA, "dark");
+        const surfaceB = officeSpriteSurface(refB, "dark");
+        expect(surfaceA).not.toBeNull();
+        expect(surfaceB).not.toBeNull();
+        expect(surfaceB).not.toBe(surfaceA);
+        expect(rasters).toHaveLength(2);
+        expect(Array.from(rasters[0].pixels)).not.toEqual(
+          Array.from(rasters[1].pixels),
+        );
+      } finally {
+        restore();
+      }
+    }
+  });
+
+  it("reports opacity using pixel-centre sampling for full-14 and mirrors on left facing", () => {
+    __setOfficeBotMascotSizingForTests("full-14");
     const seated = botRef(SAVED_LOOK, { pose: "sit", facing: "up" });
     expect(officeSpriteOpaqueAt(seated, 8, 12)).toBe(true);
     expect(officeSpriteOpaqueAt(seated, 0, 0)).toBe(false);
     expect(officeSpriteOpaqueAt(seated, 15, 19)).toBe(false);
+    expect(officeSpriteOpaqueAt(seated, 2, 6)).toBe(true);
+    expect(officeSpriteOpaqueAt(seated, 5, 6)).toBe(false);
+
+    const fills = mascotFills(SAVED_LOOK, { expression: "idle", beat: 0 });
+    for (let y = 0; y < 20; y += 1) {
+      for (let x = 0; x < 16; x += 1) {
+        const rx = x - 1;
+        const ry = y - 3;
+        const inBox = rx >= 0 && rx < 14 && ry >= 0 && ry < 14;
+        const expected =
+          inBox &&
+          fills[Math.floor(((ry + 0.5) * 10) / 14)][
+            Math.floor(((rx + 0.5) * 10) / 14)
+          ] !== null;
+        expect(officeSpriteOpaqueAt(seated, x, y)).toBe(expected);
+      }
+    }
 
     const walkRight = botRef(FLAG_LOOK, { pose: "walk1", facing: "right" });
     const walkLeft = botRef(FLAG_LOOK, { pose: "walk1", facing: "left" });
-    let asymmetric: { x: number; y: number } | null = null;
-    for (let y = 0; y < 20 && asymmetric === null; y += 1) {
-      for (let x = 0; x < 16; x += 1) {
-        if (
-          officeSpriteOpaqueAt(walkRight, x, y) &&
-          !officeSpriteOpaqueAt(walkRight, 15 - x, y)
-        ) {
-          asymmetric = { x, y };
-          break;
-        }
-      }
-    }
+    const asymmetric = findAsymmetricOpaquePoint(walkRight);
     expect(asymmetric).not.toBeNull();
     if (asymmetric === null) return;
     expect(
@@ -385,17 +541,46 @@ describe("office bot mascot sprites", () => {
       false,
     );
   });
+
+  it("performs zero Array.prototype.join calls across 1,000 warm drawOfficeSprite blits", () => {
+    const ref = botRef(SAVED_LOOK, { pose: "sit", facing: "up" });
+    const restore = stubGetContext(() => ({
+      drawImage: () => undefined,
+      createImageData: (width: number, height: number) => ({
+        data: new Uint8ClampedArray(width * height * 4),
+      }),
+      putImageData: () => undefined,
+    }));
+    const joinSpy = vi.spyOn(Array.prototype, "join");
+    try {
+      const ctx = document.createElement("canvas").getContext("2d");
+      if (ctx === null) throw new Error("expected a stubbed 2d context");
+      drawOfficeSprite(ctx, ref, { x: 10, y: 20 }, "dark");
+      joinSpy.mockClear();
+
+      for (let i = 0; i < 1000; i += 1) {
+        drawOfficeSprite(ctx, ref, { x: 10, y: 20 }, "dark");
+      }
+
+      expect(joinSpy).toHaveBeenCalledTimes(0);
+      expect(officeSpriteCacheSize()).toBe(1);
+    } finally {
+      joinSpy.mockRestore();
+      restore();
+    }
+  });
 });
 
 describe("OfficeScene bot mascot integration", () => {
   function makeBotInput(
+    id: string,
     look: MascotLook,
     archived: boolean,
     archivedAt: number | null,
   ): OfficeAgentInput {
     return {
-      id: "bot-1",
-      name: "Blue Cat Bot",
+      id,
+      name: `Bot ${id}`,
       kind: "chat",
       hostId: "host-1",
       archivedAt,
@@ -406,7 +591,7 @@ describe("OfficeScene bot mascot integration", () => {
       archived,
       createdAt: 1,
       appearance: {
-        ...agentAppearance("bot-1", "chat", null),
+        ...agentAppearance(id, "chat", null),
         botMascot: look,
       },
     };
@@ -424,20 +609,36 @@ describe("OfficeScene bot mascot integration", () => {
     return found;
   }
 
+  function requireCharacterRegion(
+    regions: ReadonlyArray<OfficeHitRegion>,
+    agentId: string,
+  ): OfficeHitRegion {
+    const found = regions.find(
+      (region) =>
+        region.agentId === agentId && region.sprite?.name === "character",
+    );
+    if (found === undefined) {
+      throw new Error(`expected character hit region for ${agentId}`);
+    }
+    return found;
+  }
+
   it("sets archived on the character sprite only when archived as of the cursor", () => {
     const scene = new OfficeScene(OFFICE_VIEWS.floor, null);
-    const bot = makeBotInput(SAVED_LOOK, true, 500);
+    const bot = makeBotInput("bot-1", SAVED_LOOK, true, 500);
 
-    scene.sync(buildSceneInput([bot], 100));
+    scene.sync(defaultSceneInput([bot], 100));
     expect(characterDrawable(scene).sprite.archived).toBeUndefined();
 
-    scene.sync(buildSceneInput([bot], 1000));
+    scene.sync(defaultSceneInput([bot], 1000));
     expect(characterDrawable(scene).sprite.archived).toBe(true);
   });
 
   it("updates appearance.botMascot on sync without moving the bot's seat position", () => {
     const scene = new OfficeScene(OFFICE_VIEWS.floor, null);
-    scene.sync(buildSceneInput([makeBotInput(SAVED_LOOK, false, null)], null));
+    scene.sync(
+      defaultSceneInput([makeBotInput("bot-1", SAVED_LOOK, false, null)], null),
+    );
     const before = characterDrawable(scene);
     expect(before.sprite.appearance?.botMascot).toEqual(SAVED_LOOK);
 
@@ -445,7 +646,12 @@ describe("OfficeScene bot mascot integration", () => {
       ...SAVED_APPEARANCE,
       color: "#63c58e",
     });
-    scene.sync(buildSceneInput([makeBotInput(updatedLook, false, null)], null));
+    scene.sync(
+      defaultSceneInput(
+        [makeBotInput("bot-1", updatedLook, false, null)],
+        null,
+      ),
+    );
     const after = characterDrawable(scene);
     expect(after.sprite.appearance?.botMascot).toEqual(updatedLook);
     expect(after.x).toBe(before.x);
@@ -454,7 +660,9 @@ describe("OfficeScene bot mascot integration", () => {
 
   it("still draws status pips at LOD 0 instead of character sprites", () => {
     const scene = new OfficeScene(OFFICE_VIEWS.floor, null);
-    scene.sync(buildSceneInput([makeBotInput(SAVED_LOOK, false, null)], null));
+    scene.sync(
+      defaultSceneInput([makeBotInput("bot-1", SAVED_LOOK, false, null)], null),
+    );
     const overview = scene.frame(0, WHOLE_WORLD);
 
     expect(
@@ -465,5 +673,89 @@ describe("OfficeScene bot mascot integration", () => {
     expect(
       overview.actors.every((drawable) => drawable.kind !== "sprite"),
     ).toBe(true);
+  });
+
+  it.each(ALL_SIZINGS)(
+    "resolves overlapping bot characters by opaque mascot pixels in both hitTest and hitRegionFor (%s)",
+    (sizing) => {
+      __setOfficeBotMascotSizingForTests(sizing);
+      const agents: ReadonlyArray<OfficeAgentInput> = Array.from(
+        { length: 12 },
+        (_, index) => {
+          const id = `bot-${index}`;
+          return {
+            ...makeBotInput(id, chatMascot(id, SAVED_APPEARANCE), false, null),
+            createdAt: index + 1,
+          };
+        },
+      );
+      const statusById = new Map<string, OfficeAgentStatus>(
+        agents.map((entry) => [entry.id, "attention"]),
+      );
+      const scene = new OfficeScene(OFFICE_VIEWS.floor, null);
+      scene.sync(
+        buildSceneInput({
+          agents,
+          cursorMs: null,
+          statusById,
+          viewport: { width: 390, height: 700 },
+          feedSettled: true,
+          reducedMotion: true,
+        }),
+      );
+
+      const frame = scene.frame(1, WHOLE_WORLD);
+      const bot3 = requireCharacterRegion(frame.hitRegions, "bot-3");
+      const bot2 = requireCharacterRegion(frame.hitRegions, "bot-2");
+      expect({ x: bot3.rect.x, y: bot3.rect.y }).toEqual({ x: 304, y: 876 });
+      expect({ x: bot2.rect.x, y: bot2.rect.y }).toEqual({ x: 304, y: 892 });
+
+      const bot3Point: OfficePoint = { x: 312.5, y: 894.5 };
+      expect(scene.hitTest(bot3Point)).toBe("bot-3");
+      expect(hitRegionFor(frame.hitRegions, bot3Point)?.agentId).toBe("bot-3");
+
+      const bot2Point: OfficePoint = { x: 312.5, y: 904.5 };
+      expect(scene.hitTest(bot2Point)).toBe("bot-2");
+      expect(hitRegionFor(frame.hitRegions, bot2Point)?.agentId).toBe("bot-2");
+    },
+  );
+
+  it("retains generous single-character corner hit and desk fallback in both hitTest and hitRegionFor", () => {
+    const scene = new OfficeScene(OFFICE_VIEWS.floor, null);
+    scene.sync(
+      defaultSceneInput([makeBotInput("bot-1", SAVED_LOOK, false, null)], null),
+    );
+    const frame = scene.frame(2, WHOLE_WORLD);
+    const character = requireCharacterRegion(frame.hitRegions, "bot-1");
+    if (character.sprite === undefined) {
+      throw new Error("expected character sprite on hit region");
+    }
+
+    expect(officeSpriteOpaqueAt(character.sprite, 0, 0)).toBe(false);
+    const corner: OfficePoint = {
+      x: character.rect.x + 0.5,
+      y: character.rect.y + 0.5,
+    };
+    expect(scene.hitTest(corner)).toBe("bot-1");
+    expect(hitRegionFor(frame.hitRegions, corner)?.agentId).toBe("bot-1");
+
+    const desk = frame.hitRegions.find(
+      (region) => region.agentId === "bot-1" && region.sprite === undefined,
+    );
+    if (desk === undefined) {
+      throw new Error("expected desk hit region for bot-1");
+    }
+    const deskPoint: OfficePoint = {
+      x: desk.rect.x + desk.rect.width - 1,
+      y: desk.rect.y + 1,
+    };
+    const outsideCharacter =
+      deskPoint.x < character.rect.x ||
+      deskPoint.x >= character.rect.x + character.rect.width ||
+      deskPoint.y < character.rect.y ||
+      deskPoint.y >= character.rect.y + character.rect.height;
+    expect(outsideCharacter).toBe(true);
+    expect(scene.hitTest(deskPoint)).toBe("bot-1");
+    expect(hitRegionFor(frame.hitRegions, deskPoint)?.agentId).toBe("bot-1");
   });
 });

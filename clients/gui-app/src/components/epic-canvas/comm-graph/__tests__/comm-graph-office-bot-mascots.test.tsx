@@ -47,20 +47,19 @@ import { CommGraphOfficeCanvas } from "@/components/epic-canvas/comm-graph/offic
 import {
   chatProjection,
   coolAllEpics,
-  warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  warmTask,
+  watchStoreListeners,
+} from "@/components/task-bots/__tests__/chat-mark-fixture";
 import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
 import * as OfficePixelArt from "@/lib/comm-graph/office/office-pixel-art";
 import type { OfficeSpriteRef } from "@/lib/comm-graph/office/office-types";
 import { OFFICE_VIEWS } from "@/lib/comm-graph/office/views/office-view";
-import {
-  __getOpenEpicRegistryForTests,
-  EpicSessionContext,
-} from "@/lib/registries/epic-session-registry";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { chatMascot } from "@/lib/task-bots/mascot-mark";
 import type { CommGraphTileViewState } from "@/stores/epics/canvas/types";
 import { useCommGraphTimelineStore } from "@/stores/epics/comm-graph-timeline-store";
-import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import type { TileFindAdapter } from "@/stores/tile-find";
 
@@ -222,22 +221,6 @@ function makeAgent(
   };
 }
 
-function watchStore(handle: OpenEpicStoreHandle): {
-  listeners: () => number;
-} {
-  const originalSubscribe = handle.store.subscribe.bind(handle.store);
-  let listeners = 0;
-  vi.spyOn(handle.store, "subscribe").mockImplementation((listener) => {
-    listeners += 1;
-    const stop = originalSubscribe(listener);
-    return () => {
-      listeners -= 1;
-      stop();
-    };
-  });
-  return { listeners: () => listeners };
-}
-
 let restoreCanvas: (() => void) | null = null;
 
 beforeEach(() => {
@@ -259,7 +242,7 @@ afterEach(() => {
 
 describe("CommGraphOfficeCanvas bot mascots", () => {
   it("attaches saved bot mascots only to host-compatible bots, keeps threads and workers humanoid, and repaints live on appearance updates with one store listener", () => {
-    warmEpic(EPIC_ID, [
+    const handle = warmTask(EPIC_ID, [
       chatProjection(BOT_ID, {
         title: "Blue Cat Bot",
         chatKind: "bot",
@@ -286,10 +269,8 @@ describe("CommGraphOfficeCanvas bot mascots", () => {
         appearance: UPDATED_LOOK,
       }),
     ]);
-    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
-    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
 
-    const storeWatch = watchStore(handle);
+    const storeWatch = watchStoreListeners(handle);
     const runtime = installCanvasRuntime();
     restoreCanvas = runtime.restore;
 

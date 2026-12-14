@@ -17,6 +17,10 @@ import * as taskChatMarkModule from "@/components/task-bots/task-chat-mark";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
 import type { TaskChatTabIdentity } from "@/components/task-bots/task-chat-mark";
 import {
+  warmTask,
+  watchStoreListeners,
+} from "@/components/task-bots/__tests__/chat-mark-fixture";
+import {
   chatProjection,
   coolAllEpics,
   warmEpic,
@@ -614,28 +618,6 @@ describe("Shared open-task store observation", () => {
     );
   }
 
-  function requireHandle(epicId: string): OpenEpicStoreHandle {
-    const handle = __getOpenEpicRegistryForTests().peek(epicId);
-    if (handle === null) throw new Error(`${epicId} is not warm`);
-    return handle;
-  }
-
-  function watchStore(handle: OpenEpicStoreHandle): {
-    listeners: () => number;
-  } {
-    const originalSubscribe = handle.store.subscribe.bind(handle.store);
-    let listeners = 0;
-    vi.spyOn(handle.store, "subscribe").mockImplementation((listener) => {
-      listeners += 1;
-      const stop = originalSubscribe(listener);
-      return () => {
-        listeners -= 1;
-        stop();
-      };
-    });
-    return { listeners: () => listeners };
-  }
-
   function watchRegistryListeners(): { listeners: () => number } {
     const registry = getOpenEpicRegistry();
     const originalSubscribe = registry.subscribe.bind(registry);
@@ -656,11 +638,9 @@ describe("Shared open-task store observation", () => {
   }
 
   it("shares one store listener and one registry listener across 100 foreign OpenTaskChatMark rows", () => {
-    warmEpic(EPIC_ID, []);
-    warmEpic(FOREIGN_ID, hundredBots());
-    const surroundingHandle = requireHandle(EPIC_ID);
-    const foreignHandle = requireHandle(FOREIGN_ID);
-    const storeWatch = watchStore(foreignHandle);
+    const surroundingHandle = warmTask(EPIC_ID, []);
+    const foreignHandle = warmTask(FOREIGN_ID, hundredBots());
+    const storeWatch = watchStoreListeners(foreignHandle);
     const registryWatch = watchRegistryListeners();
     const kindSpy = vi.spyOn(taskChatMarkModule, "taskChatMarkKind");
 
@@ -750,9 +730,8 @@ describe("Shared open-task store observation", () => {
   });
 
   it("shares one store listener and zero registry listeners across 100 local TaskChatMark rows", () => {
-    warmEpic(EPIC_ID, hundredBots());
-    const localHandle = requireHandle(EPIC_ID);
-    const storeWatch = watchStore(localHandle);
+    const localHandle = warmTask(EPIC_ID, hundredBots());
+    const storeWatch = watchStoreListeners(localHandle);
     const registryWatch = watchRegistryListeners();
     const kindSpy = vi.spyOn(taskChatMarkModule, "taskChatMarkKind");
 
@@ -798,11 +777,9 @@ describe("Shared open-task store observation", () => {
   });
 
   it("shares one store listener across 100 foreign NotificationChatMark rows", () => {
-    warmEpic(EPIC_ID, []);
-    warmEpic(FOREIGN_ID, hundredBots());
-    const surroundingHandle = requireHandle(EPIC_ID);
-    const foreignHandle = requireHandle(FOREIGN_ID);
-    const storeWatch = watchStore(foreignHandle);
+    const surroundingHandle = warmTask(EPIC_ID, []);
+    const foreignHandle = warmTask(FOREIGN_ID, hundredBots());
+    const storeWatch = watchStoreListeners(foreignHandle);
 
     const rows = Array.from({ length: COUNT }, (_, index) => {
       const chatId = `bot-${index}`;
@@ -846,28 +823,6 @@ describe("useTaskBotAppearances", () => {
     color: "#63c58e",
   };
 
-  function requireHandle(epicId: string): OpenEpicStoreHandle {
-    const handle = __getOpenEpicRegistryForTests().peek(epicId);
-    if (handle === null) throw new Error(`${epicId} is not warm`);
-    return handle;
-  }
-
-  function watchStore(handle: OpenEpicStoreHandle): {
-    listeners: () => number;
-  } {
-    const originalSubscribe = handle.store.subscribe.bind(handle.store);
-    let listeners = 0;
-    vi.spyOn(handle.store, "subscribe").mockImplementation((listener) => {
-      listeners += 1;
-      const stop = originalSubscribe(listener);
-      return () => {
-        listeners -= 1;
-        stop();
-      };
-    });
-    return { listeners: () => listeners };
-  }
-
   function mixedChats(): ReadonlyArray<ChatProjection> {
     const bots = Array.from({ length: COUNT }, (_, index) =>
       chat(`bot-${index}`, {
@@ -883,9 +838,8 @@ describe("useTaskBotAppearances", () => {
   }
 
   it("shares one store listener across 100 bots, omits threads and workers, stays stable on unrelated updates, and updates on appearance change", () => {
-    warmEpic(EPIC_ID, mixedChats());
-    const handle = requireHandle(EPIC_ID);
-    const storeWatch = watchStore(handle);
+    const handle = warmTask(EPIC_ID, mixedChats());
+    const storeWatch = watchStoreListeners(handle);
 
     const observed: Array<ReadonlyMap<string, TaskBotAppearanceEntry>> = [];
     let renders = 0;
@@ -957,9 +911,8 @@ describe("useTaskBotAppearances", () => {
   });
 
   it("shares the same single store listener when mounted alongside TaskChatMark rows", () => {
-    warmEpic(EPIC_ID, mixedChats());
-    const handle = requireHandle(EPIC_ID);
-    const storeWatch = watchStore(handle);
+    const handle = warmTask(EPIC_ID, mixedChats());
+    const storeWatch = watchStoreListeners(handle);
 
     function Reader(): ReactNode {
       const map = useTaskBotAppearances();
@@ -988,9 +941,8 @@ describe("useTaskBotAppearances", () => {
   });
 
   it("returns an empty map with zero store listeners outside EpicSessionContext", () => {
-    warmEpic(EPIC_ID, mixedChats());
-    const handle = requireHandle(EPIC_ID);
-    const storeWatch = watchStore(handle);
+    const handle = warmTask(EPIC_ID, mixedChats());
+    const storeWatch = watchStoreListeners(handle);
 
     const observed: Array<ReadonlyMap<string, TaskBotAppearanceEntry>> = [];
     function Reader(): ReactNode {

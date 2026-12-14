@@ -15,7 +15,11 @@ import {
   EpicSessionContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
-import { chatMascot } from "@/lib/task-bots/mascot-mark";
+import {
+  chatMascot,
+  drawMascotMark,
+  type MascotMarkDrawing,
+} from "@/lib/task-bots/mascot-mark";
 import { ThemeProvider } from "@/providers/theme-provider";
 import type { CommGraphTileViewState } from "@/stores/epics/canvas/types";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
@@ -36,6 +40,9 @@ declare global {
       appearance: ChatAppearance,
     ) => void;
     __officeBotBodyColor?: (chatId: string) => string | null;
+    __officeBotMascotLayers?: (
+      chatId: string,
+    ) => MascotMarkDrawing["layers"] | null;
   }
 }
 
@@ -191,6 +198,18 @@ window.__officeBotBodyColor = (chatId: string): string | null => {
   if (!Object.hasOwn(byId, chatId)) return null;
   const chat = byId[chatId];
   return chatMascot(chatId, chat.appearance ?? null).ramp.tones[2];
+};
+
+window.__officeBotMascotLayers = (
+  chatId: string,
+): MascotMarkDrawing["layers"] | null => {
+  const { byId } = SESSION.store.getState().chats;
+  if (!Object.hasOwn(byId, chatId)) return null;
+  const chat = byId[chatId];
+  return drawMascotMark(chatMascot(chatId, chat.appearance ?? null), 14, {
+    expression: "idle",
+    beat: 0,
+  }).layers;
 };
 
 const AGENTS: ReadonlyArray<CommGraphAgentNode> = [
