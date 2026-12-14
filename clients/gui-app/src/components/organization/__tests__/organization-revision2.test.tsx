@@ -22,14 +22,18 @@ import type {
 } from "@traycer/protocol/host/organization/schemas";
 import { TaskAppearancePicker } from "@/components/organization/task-appearance-picker";
 import {
+  HistoryOrganizationDropdown,
+  HistoryTaskOrganizationMenu,
   TaskOrganizationDropdown,
   TaskOrganizationMenu,
 } from "@/components/organization/task-organization-menu";
 import {
   ContextMenu,
   ContextMenuContent,
+  ContextMenuItem,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
+import type { HistoryItem } from "@/components/home/data/home-page.data";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   OrganizationDialogHost,
@@ -1194,5 +1198,88 @@ describe("a task's Labels submenu", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "Labels" }));
 
     expect(submenuItems()).toEqual(["Factory", "Mine", "Manage labels…"]);
+  });
+});
+
+describe("a History row's organize menus and their last row", () => {
+  const item: HistoryItem = {
+    listedByPeerId: "host-1",
+    id: "task-1",
+    epicId: "task-1",
+    taskType: "epic",
+    title: "Task",
+    initialUserPrompt: "",
+    createdAtMs: 1_700_000_000_000,
+    updatedAtMs: 1_700_000_000_000,
+    updatedLabel: "about 2 hours ago",
+    updatedBucket: "today",
+    linkedRepos: [],
+    linkedWorkspaces: [],
+    chatHostIds: null,
+    pullRequestNumbers: [],
+    worktreeBranches: [],
+    worktreePaths: [],
+    ownership: "mine",
+    permissionRole: "owner",
+    isPinned: false,
+  };
+
+  /** The open menu's own role, whichever menu primitive drew it. */
+  function openMenu(): HTMLElement {
+    return screen.getByRole("menu");
+  }
+
+  async function openDropdown(): Promise<HTMLElement> {
+    render(<HistoryOrganizationDropdown item={item} canEdit />);
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Organize Task" }));
+    return openMenu();
+  }
+
+  function renderRightClick(): HTMLElement {
+    render(
+      <ContextMenu>
+        <ContextMenuTrigger asChild>
+          <button type="button">Task row</button>
+        </ContextMenuTrigger>
+        <ContextMenuContent>
+          <HistoryTaskOrganizationMenu item={item} canEdit />
+          <ContextMenuItem>Open in background</ContextMenuItem>
+        </ContextMenuContent>
+      </ContextMenu>,
+    );
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Task row" }));
+    return openMenu();
+  }
+
+  it("ends the phone's ⋯ dropdown on an item, not a divider", async () => {
+    const menu = await openDropdown();
+
+    expect(menu.lastElementChild?.getAttribute("role")).toBe("menuitem");
+  });
+
+  it("ends the phone's ⋯ dropdown on an item when the host must be updated first", async () => {
+    state.override.current = {
+      ...state.organization,
+      hostSupport: false,
+      readView: () => undefined,
+    };
+
+    const menu = await openDropdown();
+
+    expect(menu.lastElementChild?.textContent).toBe(
+      "Update this device to organize tasks",
+    );
+  });
+
+  it("keeps a divider between the right-click menu's organize items and the items History puts below them", () => {
+    const menu = renderRightClick();
+
+    const last = menu.lastElementChild;
+    expect(last?.textContent).toBe("Open in background");
+    expect(last?.previousElementSibling?.getAttribute("role")).toBe(
+      "separator",
+    );
   });
 });
