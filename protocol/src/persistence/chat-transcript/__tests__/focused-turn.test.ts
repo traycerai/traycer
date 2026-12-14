@@ -657,4 +657,35 @@ describe("focusedTurnSlices", () => {
       ).toBe("unknown");
     });
   });
+
+  describe("recovery replies", () => {
+    const stamped = (blockId: string): Block =>
+      text({
+        blockId,
+        text: "![chart](chart.png)",
+        externalReply: { sendId: "send-1", status: "posted" },
+      });
+
+    it("classifies a slice holding a stamped text as full, alone or with a drawn send, and ordinary text with a send as drawn", () => {
+      const stampedOnly = singleSlice([stamped("reply-1")], "claude", []);
+      expect(stampedOnly.focusedClass).toBe("full");
+
+      const mixed = singleSlice(
+        [sendToPerson({ blockId: "send-1" }), stamped("reply-2")],
+        "claude",
+        [],
+      );
+      expect(mixed.focusedClass).toBe("full");
+
+      const control = singleSlice(
+        [
+          text({ blockId: "prose-1", text: "ordinary" }),
+          sendToPerson({ blockId: "send-2" }),
+        ],
+        "claude",
+        [],
+      );
+      expect(control.focusedClass).toBe("drawn");
+    });
+  });
 });
