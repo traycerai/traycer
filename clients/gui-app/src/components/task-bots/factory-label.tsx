@@ -169,8 +169,11 @@ function factoryLabelBlocker(
   rightsUnknown: boolean,
 ): string | null {
   const { row } = listed;
+  // Only a fresh answer of the computer written to can enable a change.
   if (listed.reading) return "Checking this task…";
-  if (row === null || row.kind === null) return "This task couldn't be read.";
+  if (listed.failed || row === null || row.kind === null) {
+    return "This task couldn't be read.";
+  }
   if (row.taskType !== "epic") return "Only a task can be a factory.";
   if (row.homeLocal) {
     return "A task kept only on this computer can't be a factory.";

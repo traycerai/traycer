@@ -32,7 +32,8 @@ import { useWideSubmenu } from "./use-wide-submenu";
  * A task's Labels, ticked in place: "Factory" first, read from the task
  * itself, then the person's own labels, then "Manage labels…", which
  * opens the labels window for everything else (others' labels, creating,
- * renaming). A tick keeps the menu open.
+ * renaming). Ticking one of the person's labels keeps the menu open;
+ * Factory closes it, as the task then moves between factories and tasks.
  */
 export function TaskLabelsSubmenu(props: {
   readonly taskId: string;
