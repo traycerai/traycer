@@ -2514,10 +2514,14 @@ function modelPickerHostUnavailableLabel(args: {
   if (args.hostStarting) return HOST_PROGRESS_IDLE_HEADING;
   // A resting sandbox is not an offline host: its next message wakes it.
   if (args.sandboxRunTarget === "resting") return null;
+  // The default requester can have an endpoint before its host is listed.
+  // Only an explicit host binding uses the directory's offline verdict.
+  if (args.hostId === null) {
+    return args.hasRpcEndpoint ? null : "No device available";
+  }
   if (args.hasRpcEndpoint && args.reachability.status !== "unreachable") {
     return null;
   }
-  if (args.hostId === null) return "No device available";
   if (args.reachability.status === "checking") return "Checking device";
   if (args.reachability.status === "unreachable") {
     return `${hostLabelAtSentenceStart(args.reachability.hostLabel)} is offline`;
