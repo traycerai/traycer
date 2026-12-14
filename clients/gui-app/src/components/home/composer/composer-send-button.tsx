@@ -1,5 +1,5 @@
 import { ArrowUp, Square } from "lucide-react";
-import { memo, useEffect, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import type { ChatActiveTurn } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -25,6 +25,13 @@ interface ComposerSendButtonProps {
 const BUTTON_CLASS_NAME =
   "size-8 rounded-full disabled:bg-foreground/8 disabled:text-muted-foreground aria-disabled:cursor-not-allowed aria-disabled:bg-foreground/8 aria-disabled:text-muted-foreground aria-disabled:hover:bg-foreground/8";
 
+/**
+ * How long Stop stays disabled after a tap on Send on a phone. The send
+ * empties the draft, so the button under the finger becomes Stop at once; the
+ * second tap of a double tap must not end the turn the first tap fed.
+ */
+const STOP_HOLD_AFTER_SEND_MS = 500;
+
 function ComposerSendButtonImpl(props: ComposerSendButtonProps) {
   const {
     canSubmit,
@@ -49,14 +56,27 @@ function ComposerSendButtonImpl(props: ComposerSendButtonProps) {
     (phone &&
       activeTurnStatus !== "stopping" &&
       (canSubmit || attachmentPending));
-  const stopHeld = useStopHeldAfterSend(phone && showsSend);
+  const [stopHeld, setStopHeld] = useState(false);
+  useEffect(() => {
+    if (!stopHeld) return undefined;
+    const timer = window.setTimeout(() => {
+      setStopHeld(false);
+    }, STOP_HOLD_AFTER_SEND_MS);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [stopHeld]);
+  const submit = useCallback(() => {
+    onSubmit();
+    if (phone) setStopHeld(true);
+  }, [onSubmit, phone]);
 
   if (showsSend) {
     return (
       <SendButton
         canSubmit={canSubmit}
         attachmentPending={attachmentPending}
-        onSubmit={onSubmit}
+        onSubmit={submit}
         disabledHint={disabledHint}
         queueing={activeTurnStatus !== null}
       />
@@ -72,33 +92,6 @@ function ComposerSendButtonImpl(props: ComposerSendButtonProps) {
   );
 }
 
-/**
- * How long Stop stays disabled after it takes Send's place on a phone. A send
- * empties the draft, so the button under the finger becomes Stop at once; a
- * second tap of a double tap must not end the turn the first tap fed.
- */
-const STOP_HOLD_AFTER_SEND_MS = 500;
-
-/** True for {@link STOP_HOLD_AFTER_SEND_MS} after `phoneSend` turns false. */
-function useStopHeldAfterSend(phoneSend: boolean): boolean {
-  const [wasPhoneSend, setWasPhoneSend] = useState(phoneSend);
-  const [held, setHeld] = useState(false);
-  if (wasPhoneSend !== phoneSend) {
-    setWasPhoneSend(phoneSend);
-    setHeld(wasPhoneSend);
-  }
-  useEffect(() => {
-    if (!held) return undefined;
-    const timer = window.setTimeout(() => {
-      setHeld(false);
-    }, STOP_HOLD_AFTER_SEND_MS);
-    return () => {
-      window.clearTimeout(timer);
-    };
-  }, [held]);
-  return held;
-}
-
 export const ComposerSendButton = memo(ComposerSendButtonImpl);
 
 interface SendButtonProps {
@@ -111,13 +104,8 @@ interface SendButtonProps {
 }
 
 function SendButton(props: SendButtonProps) {
-  const {
-    canSubmit,
-    attachmentPending,
-    onSubmit,
-    disabledHint,
-    queueing,
-  } = props;
+  const { canSubmit, attachmentPending, onSubmit, disabledHint, queueing } =
+    props;
   // Hint mode (e.g. no workspace) marks the button `aria-disabled` rather than
   // using the `disabled` attribute, so it stays focusable and the styled
   // TooltipWrapper's hint is reachable by hover and keyboard focus (a native
