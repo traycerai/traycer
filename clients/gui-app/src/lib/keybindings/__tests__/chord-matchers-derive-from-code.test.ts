@@ -150,7 +150,10 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // key, not a registered chord.
   "gui-app/src/components/courier/courier-reply-bar.tsx": 1,
   "gui-app/src/components/diff/use-diff-click-to-edit.ts": 1,
-  "gui-app/src/components/epic-canvas/canvas/pane-opener.tsx": 1,
+  // Arrow, Home, End, Page, Enter, Escape and Space name the same key on every
+  // layout; Ctrl+N/J/P/K move the opener's list on the letters' labels, as
+  // cmdk's own list keys do. A convention, not a registered chord.
+  "gui-app/src/components/epic-canvas/canvas/pane-opener.tsx": 3,
   "gui-app/src/components/epic-canvas/canvas/tab-strip.tsx": 2,
   "gui-app/src/components/epic-canvas/comm-graph/office/comm-graph-office-canvas.tsx": 1,
   "gui-app/src/components/epic-canvas/document-preview/document-search-bar.tsx": 2,
