@@ -124,7 +124,12 @@ export function ChatMarkdownLinkProvider({
           },
           beginClick: supersedePendingFileLink,
           isCurrent: (token) => token === clickTokenRef.current,
-          onAsyncFailure: () => toast("Couldn't open link"),
+          onAsyncFailure: () =>
+            toast(
+              link.mustExist
+                ? "This file isn't there anymore"
+                : "Couldn't open link",
+            ),
         });
       },
     }),

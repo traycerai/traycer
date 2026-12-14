@@ -423,7 +423,8 @@ function openChatWorkspaceFilePreview(
   // The chat tab was torn down (unmount cancels the projection wait, which
   // routes here via `onUnavailable`): never open into a dead tab.
   if (lifecycle.isDisposed()) return false;
-  if (deps.hostId === null || link.isDirectory) return false;
+  // Every caller reaches here without having found the file.
+  if (deps.hostId === null || link.isDirectory || link.mustExist) return false;
   // In-root files keep their root-relative ref (correct header + identity).
   // Only the plain-file branch falls back to synthesizing a root from an
   // out-of-root absolute path's own directory.
@@ -449,7 +450,12 @@ function openWorkspaceFileUnprobed(
   lifecycle: ChatLinkLifecycle,
   link: MarkdownFileLink,
 ): boolean {
-  if (lifecycle.isDisposed() || deps.hostId === null || link.isDirectory)
+  if (
+    lifecycle.isDisposed() ||
+    deps.hostId === null ||
+    link.isDirectory ||
+    link.mustExist
+  )
     return false;
   if (isAbsolutePath(link.path)) {
     return openChatWorkspaceFilePreview(deps, lifecycle, link, true);

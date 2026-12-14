@@ -165,6 +165,7 @@ export function ComposerMentionDecorator({
         density={density}
         mention={mention}
         clipboardTwin={clipboardTwin}
+        openable={openable}
       />
     );
   }
@@ -195,10 +196,12 @@ function BrowserTabMentionDecorator({
   clipboardTwin,
   density,
   mention,
+  openable,
 }: {
   readonly density: ComposerInlineChipDensity;
   readonly mention: BrowserTabMentionAttachment;
   readonly clipboardTwin: ReactNode;
+  readonly openable: boolean;
 }): ReactElement {
   const classNames = composerInlineChipClassNames(density);
   const session = useLiveBrowserSession(mention.sessionId);
@@ -207,6 +210,13 @@ function BrowserTabMentionDecorator({
   const missing = liveTab === null;
   const label = liveTab !== null ? resolveTabTitle(liveTab) : mention.label;
   const tooltip = liveTab !== null ? liveTab.url : mention.url;
+  const body = (
+    <>
+      <BrowserFavicon isolated={false} className={classNames.icon} />
+      <span className={classNames.text}>{label}</span>
+      {clipboardTwin}
+    </>
+  );
   return (
     <TooltipWrapper
       label={tooltip}
@@ -214,18 +224,34 @@ function BrowserTabMentionDecorator({
       sideOffset={undefined}
       align={undefined}
     >
-      <span
-        className={cn(
-          classNames.root,
-          missing && "opacity-60 text-muted-foreground",
-        )}
-        data-composer-chip="mention"
-        contentEditable={false}
-      >
-        <BrowserFavicon isolated={false} className={classNames.icon} />
-        <span className={classNames.text}>{label}</span>
-        {clipboardTwin}
-      </span>
+      {openable ? (
+        <MentionOpenButton
+          target={{
+            kind: "browser-tab",
+            sessionId: mention.sessionId,
+            tabId: mention.tabId,
+          }}
+          title={label}
+          className={cn(
+            classNames.root,
+            missing && "opacity-60 text-muted-foreground",
+          )}
+          data-composer-chip="mention"
+        >
+          {body}
+        </MentionOpenButton>
+      ) : (
+        <span
+          className={cn(
+            classNames.root,
+            missing && "opacity-60 text-muted-foreground",
+          )}
+          data-composer-chip="mention"
+          contentEditable={false}
+        >
+          {body}
+        </span>
+      )}
     </TooltipWrapper>
   );
 }
