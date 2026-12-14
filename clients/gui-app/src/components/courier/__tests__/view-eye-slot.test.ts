@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { viewEyeRoomy } from "@/components/courier/view-eye-slot";
+import { viewEyeRoomy } from "@/components/courier/view-eye-room";
 
 describe("viewEyeRoomy", () => {
   it("requires 16 px of free space before becoming roomy", () => {

@@ -1,4 +1,8 @@
-import { createContext, useCallback, useState, type ReactNode } from "react";
+import { useCallback, useState, type ReactNode } from "react";
+import {
+  ViewEyeRoomContext,
+  viewEyeRoomy,
+} from "@/components/courier/view-eye-room";
 
 /**
  * The eye open to its words, in the eye's own em: "Detailed view" in the
@@ -6,16 +10,6 @@ import { createContext, useCallback, useState, type ReactNode } from "react";
  * and scales with the interface font size.
  */
 const EYE_WITH_WORDS_EM = 10;
-/**
- * Free width beyond that the slot needs before the words open, and the
- * smaller margin it keeps them at: a row resized around the threshold does
- * not flip between words and tooltip.
- */
-const ROOM_TO_OPEN_PX = 16;
-const ROOM_TO_KEEP_PX = 4;
-
-/** Whether the eye has room to open to its words; outside a slot it has. */
-export const ViewEyeRoomContext = createContext(true);
 
 /**
  * The eye's place at the right end of a row: everything the row's left group
@@ -54,15 +48,4 @@ export function ViewEyeSlot(props: {
       </ViewEyeRoomContext>
     </div>
   );
-}
-
-/**
- * Whether the eye's words fit: `free` is the slot's width less the eye open
- * to its words, `roomyBefore` the last answer.
- */
-export function viewEyeRoomy(input: {
-  readonly free: number;
-  readonly roomyBefore: boolean;
-}): boolean {
-  return input.free >= (input.roomyBefore ? ROOM_TO_KEEP_PX : ROOM_TO_OPEN_PX);
 }

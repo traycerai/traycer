@@ -84,6 +84,25 @@ function submitAndRenderPrompt(content: JsonContent): {
   };
 }
 
+function pasteAndSubmit(doc: JsonContent): JsonContent {
+  const editor = createTestEditor();
+  const plain = composerClipboardPlainText(doc);
+  const html = buildComposerClipboardHtml(doc, plain);
+  const clipboardData = {
+    files: [],
+    types: ["text/html", "text/plain"],
+    items: [],
+    getData: (type: string) => {
+      if (type === "text/html") return html;
+      if (type === "text/plain") return plain;
+      return "";
+    },
+  };
+  const notCancelled = fireEvent.paste(editor.view.dom, { clipboardData });
+  expect(notCancelled).toBe(false);
+  return buildSubmittedChatJSONContent(editor.getJSON(), null);
+}
+
 function chipNodes(): readonly JsonContent[] {
   return [
     {
@@ -362,19 +381,16 @@ describe("focused-rich-text app actions parity", () => {
       const { "data-junk": _dropped, ...origHtmlAttrs } =
         composerChipHtmlAttributes(origChip);
       const copyHtmlAttrs = composerChipHtmlAttributes(copiedChip);
-      expect(
-        copyHtmlAttrs,
-        String(baseChip.attrs?.["contextType"] ?? baseChip.type),
-      ).toEqual(origHtmlAttrs);
+      const contextType = baseChip.attrs?.["contextType"];
+      const label =
+        typeof contextType === "string" ? contextType : baseChip.type;
+      expect(copyHtmlAttrs, label).toEqual(origHtmlAttrs);
 
       const origEditor = createTestEditor();
       origEditor.commands.setContent(chipHtmlFromAttrs(origHtmlAttrs));
       const copyEditor = createTestEditor();
       copyEditor.commands.setContent(chipHtmlFromAttrs(copyHtmlAttrs));
-      expect(
-        copyEditor.getJSON(),
-        String(baseChip.attrs?.["contextType"] ?? baseChip.type),
-      ).toEqual(origEditor.getJSON());
+      expect(copyEditor.getJSON(), label).toEqual(origEditor.getJSON());
     }
   });
 
@@ -468,23 +484,6 @@ describe("focused-rich-text app actions parity", () => {
       return (node.content ?? []).flatMap(collectImages);
     }
 
-    function pasteAndSubmit(doc: JsonContent): readonly JsonContent[] {
-      const editor = createTestEditor();
-      const plain = composerClipboardPlainText(doc);
-      const html = buildComposerClipboardHtml(doc, plain);
-      const clipboardData = {
-        files: [],
-        types: ["text/html", "text/plain"],
-        items: [],
-        getData: (type: string) =>
-          type === "text/html" ? html : type === "text/plain" ? plain : "",
-      };
-      const notCancelled = fireEvent.paste(editor.view.dom, { clipboardData });
-      expect(notCancelled).toBe(false);
-      const submitted = buildSubmittedChatJSONContent(editor.getJSON(), null);
-      return collectImages(submitted);
-    }
-
     function editAndSubmit(doc: JsonContent): readonly JsonContent[] {
       const editor = createTestEditor();
       editor.commands.setContent(normalizeComposerContent(doc));
@@ -497,8 +496,8 @@ describe("focused-rich-text app actions parity", () => {
       ["direct image in attachmentGroup", directDoc],
     ] as const) {
       const copied = richTextCopy(doc);
-      expect(pasteAndSubmit(copied), `${label} (paste)`).toEqual(
-        pasteAndSubmit(doc),
+      expect(collectImages(pasteAndSubmit(copied)), `${label} (paste)`).toEqual(
+        collectImages(pasteAndSubmit(doc)),
       );
       expect(editAndSubmit(copied), `${label} (edit)`).toEqual(
         editAndSubmit(doc),
@@ -506,10 +505,7 @@ describe("focused-rich-text app actions parity", () => {
     }
   });
 
-  it("drops every schema and generated attribute not declared for a kind when stuffed with a marker", () => {
-    expect(FOCUSED_NODE_ATTRIBUTES).toBeDefined();
-    expect(FOCUSED_MENTION_ATTRIBUTES).toBeDefined();
-
+  function schemaAndFocusedAttributeNames(): Set<string> {
     const schema = getSchema(
       buildComposerExtensions({
         pickerStore: createComposerPickerStore(),
@@ -538,6 +534,18 @@ describe("focused-rich-text app actions parity", () => {
     for (const attrs of Object.values(FOCUSED_MENTION_ATTRIBUTES)) {
       for (const name of Object.keys(attrs)) allAttrNames.add(name);
     }
+    return allAttrNames;
+  }
+
+  function firstChildAttrs(doc: JsonContent): Record<string, unknown> {
+    return doc.content?.[0]?.attrs ?? {};
+  }
+
+  it("drops every schema and generated attribute not declared for a kind when stuffed with a marker", () => {
+    expect(FOCUSED_NODE_ATTRIBUTES).toBeDefined();
+    expect(FOCUSED_MENTION_ATTRIBUTES).toBeDefined();
+
+    const allAttrNames = schemaAndFocusedAttributeNames();
     const generatedKey = `x${crypto.randomUUID()}`;
     allAttrNames.add(generatedKey);
 
@@ -561,7 +569,7 @@ describe("focused-rich-text app actions parity", () => {
         type: "doc",
         content: [{ type: kind, attrs: { ...stuffedBase } }],
       });
-      const copiedAttrs = copied.content?.[0]?.attrs ?? {};
+      const copiedAttrs = firstChildAttrs(copied);
       expect(Object.keys(copiedAttrs), kind).toEqual([]);
       expect(JSON.stringify(copied), kind).not.toContain(MARKER);
     }
@@ -571,7 +579,7 @@ describe("focused-rich-text app actions parity", () => {
         type: "doc",
         content: [{ type: kind, attrs: { ...stuffedBase } }],
       });
-      const copiedAttrs = copied.content?.[0]?.attrs ?? {};
+      const copiedAttrs = firstChildAttrs(copied);
       for (const [key, value] of Object.entries(copiedAttrs)) {
         expect(Object.hasOwn(checks, key), `${kind}.${key}`).toBe(true);
         if (value === MARKER) {
@@ -596,7 +604,7 @@ describe("focused-rich-text app actions parity", () => {
           },
         ],
       });
-      const copiedAttrs = copied.content?.[0]?.attrs ?? {};
+      const copiedAttrs = firstChildAttrs(copied);
       for (const [key, value] of Object.entries(copiedAttrs)) {
         if (key === "contextType") continue;
         expect(
@@ -697,28 +705,12 @@ describe("focused-rich-text app actions parity", () => {
       '<ol type="A" start="3"><li><p>Alpha third</p></li></ol>',
     );
     const listDoc = seedEditor.getJSON();
-    expect(listDoc.content?.[0]?.attrs).toMatchObject({
+    expect(listDoc.content.at(0)?.attrs).toMatchObject({
       start: 3,
       type: "A",
     });
 
     const copied = richTextCopy(listDoc);
-
-    function pasteAndSubmit(doc: JsonContent): JsonContent {
-      const editor = createTestEditor();
-      const plain = composerClipboardPlainText(doc);
-      const html = buildComposerClipboardHtml(doc, plain);
-      const clipboardData = {
-        files: [],
-        types: ["text/html", "text/plain"],
-        items: [],
-        getData: (type: string) =>
-          type === "text/html" ? html : type === "text/plain" ? plain : "",
-      };
-      const notCancelled = fireEvent.paste(editor.view.dom, { clipboardData });
-      expect(notCancelled).toBe(false);
-      return buildSubmittedChatJSONContent(editor.getJSON(), null);
-    }
 
     function editAndSubmit(doc: JsonContent): JsonContent {
       const editor = createTestEditor();
@@ -810,20 +802,7 @@ describe("focused-rich-text app actions parity", () => {
     const branch257 = `feature/${"b".repeat(249)}`;
 
     function pasteAndPrompt(doc: JsonContent): string {
-      const editor = createTestEditor();
-      const plain = composerClipboardPlainText(doc);
-      const html = buildComposerClipboardHtml(doc, plain);
-      const clipboardData = {
-        files: [],
-        types: ["text/html", "text/plain"],
-        items: [],
-        getData: (type: string) =>
-          type === "text/html" ? html : type === "text/plain" ? plain : "",
-      };
-      const notCancelled = fireEvent.paste(editor.view.dom, { clipboardData });
-      expect(notCancelled).toBe(false);
-      const submitted = buildSubmittedChatJSONContent(editor.getJSON(), null);
-      return jsonContentToMarkdown(submitted, {
+      return jsonContentToMarkdown(pasteAndSubmit(doc), {
         mentionFormat: "llm",
         platform: "POSIX",
       });
@@ -937,22 +916,6 @@ describe("focused-rich-text app actions parity", () => {
   });
 
   it("preserves signed (-1) and large (1000000) orderedList starts through real paste, edit, and Copy text", () => {
-    function pasteAndSubmit(doc: JsonContent): JsonContent {
-      const editor = createTestEditor();
-      const plain = composerClipboardPlainText(doc);
-      const html = buildComposerClipboardHtml(doc, plain);
-      const clipboardData = {
-        files: [],
-        types: ["text/html", "text/plain"],
-        items: [],
-        getData: (type: string) =>
-          type === "text/html" ? html : type === "text/plain" ? plain : "",
-      };
-      const notCancelled = fireEvent.paste(editor.view.dom, { clipboardData });
-      expect(notCancelled).toBe(false);
-      return buildSubmittedChatJSONContent(editor.getJSON(), null);
-    }
-
     function editAndSubmit(doc: JsonContent): JsonContent {
       const editor = createTestEditor();
       editor.commands.setContent(normalizeComposerContent(doc));

@@ -13,10 +13,8 @@ import {
   type ViewEyePress,
   type ViewEyeScope,
 } from "@/components/courier/courier-view-eye-scope";
-import {
-  ViewEyeRoomContext,
-  ViewEyeSlot,
-} from "@/components/courier/view-eye-slot";
+import { ViewEyeRoomContext } from "@/components/courier/view-eye-room";
+import { ViewEyeSlot } from "@/components/courier/view-eye-slot";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { usePaneActivationFocusIntent } from "@/components/epic-canvas/pane-activation";

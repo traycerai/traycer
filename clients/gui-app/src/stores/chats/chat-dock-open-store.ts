@@ -31,7 +31,7 @@ export type ChatDockOpenEntry = ChatDockSection | WorkerListEntry;
 export function isWorkerListEntry(
   entry: ChatDockOpenEntry | undefined,
 ): entry is WorkerListEntry {
-  return typeof entry === "object" && entry !== null;
+  return !!entry && typeof entry === "object";
 }
 
 function isDockSection(
