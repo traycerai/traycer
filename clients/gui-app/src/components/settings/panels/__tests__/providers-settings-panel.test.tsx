@@ -7424,7 +7424,9 @@ describe("<ProvidersSettingsPanel />", () => {
         ).toBe(1);
       });
       expect(
-        messenger.calls.filter((call) => call.method === "providers.startLogin"),
+        messenger.calls.filter(
+          (call) => call.method === "providers.startLogin",
+        ),
       ).toHaveLength(2);
 
       providerRow = {
@@ -7453,7 +7455,9 @@ describe("<ProvidersSettingsPanel />", () => {
       });
 
       expect(
-        messenger.calls.filter((call) => call.method === "providers.startLogin"),
+        messenger.calls.filter(
+          (call) => call.method === "providers.startLogin",
+        ),
       ).toHaveLength(2);
       expect(screen.getByRole("dialog", { name: "Sign in on dev-box" })).toBe(
         dialog,
@@ -7461,10 +7465,9 @@ describe("<ProvidersSettingsPanel />", () => {
       expect(within(dialog).getByRole("alert").textContent).toContain(
         "Sign-in did not start.",
       );
-      expect(within(dialog).getByRole("button", { name: "Try again" })).toHaveProperty(
-        "disabled",
-        true,
-      );
+      expect(
+        within(dialog).getByRole("button", { name: "Try again" }),
+      ).toHaveProperty("disabled", true);
     } finally {
       releaseHeldStart(notStarted);
       await heldRequest.catch(() => undefined);
