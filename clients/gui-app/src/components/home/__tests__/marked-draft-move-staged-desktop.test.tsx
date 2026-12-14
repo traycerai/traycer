@@ -320,7 +320,7 @@ describe("a marked draft move through the hook", () => {
         }
         const destinationSnapshot =
           desktop.disk.getWindowSnapshots()[DESTINATION];
-        const forwardEpoch = destinationSnapshot?.landingDrafts.find(
+        const forwardEpoch = destinationSnapshot.landingDrafts.find(
           (draft) => draft.id === id,
         )?.ownershipEpoch;
         expect(typeof forwardEpoch).toBe("string");
