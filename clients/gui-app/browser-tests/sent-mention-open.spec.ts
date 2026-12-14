@@ -2,24 +2,37 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
-// A sent message's mention of a task is a chip that opens it: a click, a tap,
-// Enter and Space on its focus, while it keeps the size of the same chip where
-// mentions do not open, and a drag across it still selects and copies the
-// message's text. Fixture `src/__tests__/browser/sent-mention-open.tsx`: plain
-// and structured sent messages. The open path reports a `task_opened` event
-// before it navigates, which the fixture records in `window.__sentMention`.
+// A sent message's mention of a task, a file or a pull request is a chip that
+// opens it: a click, a tap, Enter and Space on its focus (reached by Tab for a
+// file or a link), while it keeps the size of the same chip where mentions do
+// not open, and a drag across it still selects the message's text and opens
+// nothing. Fixture `src/__tests__/browser/sent-mention-open.tsx`: plain and
+// structured sent messages. The open path reports a `task_opened` event before
+// it navigates, a file path or a link, which the fixture records in
+// `window.__sentMention`.
 
 declare global {
   interface Window {
     __sentMention?: {
       readonly opened: string[];
       readonly answered: string[];
+      readonly files: string[];
+      readonly links: string[];
+      readonly notices: string[];
     };
   }
 }
 
 const OPENED = "task_opened:message_mention_chip";
 const OPENING_ITEMS = ["plain-task", "structured-task"] as const;
+const PULL_REQUEST = "https://github.com/traycerai/traycer/pull/12";
+/** A file and a pull request, which a chip opens through the chat's own links. */
+const FILE_AND_LINK_ITEMS = [
+  { item: "plain-file", list: "files", what: "src/app.tsx" },
+  { item: "structured-file", list: "files", what: "src/app.tsx" },
+  { item: "plain-github", list: "links", what: PULL_REQUEST },
+  { item: "structured-github", list: "links", what: PULL_REQUEST },
+] as const;
 
 async function openPage(page: Page): Promise<void> {
   await page.goto(fixture("sent-mention-open"));
@@ -35,6 +48,13 @@ async function openPage(page: Page): Promise<void> {
 
 function chipOf(page: Page, item: string): Locator {
   return page.locator(`[data-item="${item}"] [data-composer-chip="mention"]`);
+}
+
+function recorded(
+  page: Page,
+  list: "files" | "links" | "notices",
+): Promise<string[]> {
+  return page.evaluate((key) => [...(window.__sentMention?.[key] ?? [])], list);
 }
 
 function opened(page: Page): Promise<string[]> {
@@ -63,6 +83,7 @@ test.describe("desktop 1280x900", () => {
 
       await chip.click();
 
+      expect(await recorded(page, "notices")).toEqual([]);
       await expect.poll(() => opened(page)).toEqual([OPENED]);
     });
 
@@ -134,15 +155,96 @@ test.describe("desktop 1280x900", () => {
     });
   }
 
-  test("a file mention and a chip where mentions do not open stay spans that open nothing", async ({
+  for (const item of ["plain-file", "structured-file"]) {
+    test(`${item}: a click on the chip opens the file as a file link in the chat does`, async ({
+      page,
+    }) => {
+      await openPage(page);
+      const chip = chipOf(page, item);
+      expect(await chip.evaluate((el) => el.tagName)).toBe("BUTTON");
+
+      await chip.click();
+
+      await expect.poll(() => recorded(page, "files")).toEqual(["src/app.tsx"]);
+    });
+  }
+
+  for (const item of ["plain-github", "structured-github"]) {
+    test(`${item}: a click on the chip opens the pull request as a GitHub link`, async ({
+      page,
+    }) => {
+      await openPage(page);
+      await chipOf(page, item).click();
+
+      await expect.poll(() => recorded(page, "links")).toEqual([PULL_REQUEST]);
+    });
+  }
+
+  for (const { item, list, what } of FILE_AND_LINK_ITEMS) {
+    test(`${item}: Tab reaches the chip, then Enter and Space open it`, async ({
+      page,
+    }) => {
+      await openPage(page);
+      const chip = chipOf(page, item);
+      await page.locator("body").click({ position: { x: 1, y: 1 } });
+      for (let presses = 0; presses < 40; presses += 1) {
+        await page.keyboard.press("Tab");
+        if (await chip.evaluate((el) => el === document.activeElement)) break;
+      }
+      await expect(chip).toBeFocused();
+
+      await page.keyboard.press("Enter");
+      await expect.poll(() => recorded(page, list)).toEqual([what]);
+
+      await page.keyboard.press("Space");
+      await expect.poll(() => recorded(page, list)).toEqual([what, what]);
+    });
+
+    test(`${item}: a drag across the message selects its text and opens nothing`, async ({
+      page,
+    }) => {
+      await openPage(page);
+      const row = page.locator(`[data-item="${item}"]`);
+      const box = await row.boundingBox();
+      if (box === null) throw new Error("no row box");
+      const y = box.y + box.height / 2;
+
+      await page.mouse.move(box.x + 1, y);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width - 40, y, { steps: 20 });
+      await page.mouse.up();
+      await nextFrames(page, 3);
+
+      const selected = await page.evaluate(
+        () => window.getSelection()?.toString() ?? "",
+      );
+      expect(selected).toContain("Before");
+      expect(selected).toContain("after text");
+      expect(await recorded(page, "files")).toEqual([]);
+      expect(await recorded(page, "links")).toEqual([]);
+    });
+  }
+
+  test("a folder, a git ref and a worktree stay spans that open nothing", async ({
     page,
   }) => {
     await openPage(page);
-    for (const item of [
-      "plain-file",
-      "plain-task-closed",
-      "structured-task-preview",
-    ]) {
+    for (const item of ["plain-folder", "plain-git", "plain-worktree"]) {
+      const chip = chipOf(page, item);
+      expect(await chip.evaluate((el) => el.tagName)).toBe("SPAN");
+      await chip.click();
+    }
+    await nextFrames(page, 5);
+    expect(await recorded(page, "files")).toEqual([]);
+    expect(await recorded(page, "links")).toEqual([]);
+    expect(await opened(page)).toEqual([]);
+  });
+
+  test("a chip where mentions do not open stays a span that opens nothing", async ({
+    page,
+  }) => {
+    await openPage(page);
+    for (const item of ["plain-task-closed", "structured-task-preview"]) {
       const chip = chipOf(page, item);
       expect(await chip.evaluate((el) => el.tagName)).toBe("SPAN");
       await chip.click();
@@ -158,9 +260,11 @@ test.describe("desktop 1280x900", () => {
     expect(await boxSize(chipOf(page, "plain-task"))).toBe(
       await boxSize(chipOf(page, "plain-task-closed")),
     );
-    expect(await boxSize(chipOf(page, "structured-task"))).toBe(
-      await boxSize(chipOf(page, "structured-file-same-label")),
-    );
+    const structured = chipOf(page, "structured-task");
+    const sameLabel = chipOf(page, "structured-folder-same-label");
+    expect(await structured.evaluate((el) => el.tagName)).toBe("BUTTON");
+    expect(await sameLabel.evaluate((el) => el.tagName)).toBe("SPAN");
+    expect(await boxSize(structured)).toBe(await boxSize(sameLabel));
   });
 
   for (const item of OPENING_ITEMS) {
@@ -202,6 +306,18 @@ test.describe("phone 390x844", () => {
     viewport: { width: 390, height: 844 },
     isMobile: true,
     hasTouch: true,
+  });
+
+  test("a tap on a file chip opens the file, and on a GitHub chip opens the link", async ({
+    page,
+  }) => {
+    await openPage(page);
+
+    await chipOf(page, "plain-file").tap();
+    await expect.poll(() => recorded(page, "files")).toEqual(["src/app.tsx"]);
+
+    await chipOf(page, "plain-github").tap();
+    await expect.poll(() => recorded(page, "links")).toEqual([PULL_REQUEST]);
   });
 
   for (const item of OPENING_ITEMS) {

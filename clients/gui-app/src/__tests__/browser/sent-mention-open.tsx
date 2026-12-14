@@ -9,6 +9,7 @@ import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-ru
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import * as Y from "yjs";
+import { toast } from "sonner";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
@@ -18,6 +19,7 @@ import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { lookupAnswer } from "@/components/chat/__tests__/agent-reference-chip-support";
 import { Analytics } from "@/lib/analytics";
+import { MarkdownLinkContext } from "@/markdown/links/markdown-link-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   EpicSessionContext,
@@ -37,17 +39,22 @@ import "@/index.css";
  * A SENT MESSAGE'S MENTION CHIPS, in real Chrome.
  *
  * Plain-text and structured sent messages that mention a task, laid out as
- * `[data-item]` rows: the chip that opens the task, the same chip where
- * mentions do not open (`-closed`), a file mention that never opens, and the
- * structured message under the preview profile. A click on an opening chip is
- * recorded as a `task_opened` event in `window.__sentMention`, which is what
- * the open path reports before it navigates.
+ * `[data-item]` rows: the chip that opens it, the same chip where mentions do
+ * not open (`-closed`), a folder chip with the task chip's words
+ * (`-same-label`), file and pull request chips, and the structured message
+ * under the preview profile. A click on an opening chip is recorded in
+ * `window.__sentMention`: a `task_opened` event, a file path or a link, which
+ * is what the open path reports before it navigates.
  */
 
 declare global {
   interface Window {
     __sentMention?: {
       readonly opened: string[];
+      readonly files: string[];
+      readonly links: string[];
+      /** The notice each click that opened nothing gave. */
+      readonly notices: string[];
       /** The tasks the host has been asked about, one entry per answered lookup. */
       readonly answered: string[];
     };
@@ -99,7 +106,15 @@ handleHostIds.set(SESSION, HOST_ID);
 // What the open path reports before it navigates: a source per opened task.
 const opened: string[] = [];
 const answered: string[] = [];
-window.__sentMention = { opened, answered };
+const files: string[] = [];
+const links: string[] = [];
+const notices: string[] = [];
+window.__sentMention = { opened, answered, files, links, notices };
+Object.assign(toast, {
+  error: (message: string) => {
+    notices.push(message);
+  },
+});
 Object.assign(Analytics.getInstance(), {
   track: (event: string, properties: { readonly source?: string } | null) => {
     opened.push(`${event}:${properties?.source ?? ""}`);
@@ -149,6 +164,21 @@ await runnerHost.tokenStore.signIn(
   credentialsIdentityFromAuthenticatedUser(fixtureUser),
 );
 recordNegotiatedHostMethods(HOST_ID, ["epic.getTaskContexts"]);
+// A link the chat opens outside the app reaches the computer's own browser.
+Object.assign(runnerHost, {
+  openExternalLink: (url: string) => {
+    links.push(url);
+    return Promise.resolve();
+  },
+});
+const LINK_POLICY = {
+  // A file link the chat opens: recorded, and taken.
+  openFileLink: (link: { readonly path: string }) => {
+    files.push(link.path);
+    return true;
+  },
+  supersedePendingFileLink: () => undefined,
+};
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "sent-mention-open",
   extra: {
@@ -176,13 +206,56 @@ const TASK_MENTION: Record<string, unknown> = {
   label: TASK_ID,
   description: TASK_ID,
 };
-/** A file whose name is the task chip's label: the same words in a chip that never opens. */
-const FILE_MENTION: Record<string, unknown> = {
-  contextType: "file",
+/** A folder named as the task chip is: the same words in a chip that opens nothing. */
+const FOLDER_SAME_LABEL_ATTRS: Record<string, unknown> = {
+  contextType: "folder",
   path: TASK_ID,
   relPath: TASK_ID,
+  pathKind: "folder",
+};
+const GITHUB_ATTRS: Record<string, unknown> = {
+  contextType: "github_pull_request",
+  organizationLogin: "traycerai",
+  repositoryName: "traycer",
+  issueNumber: 12,
+  url: "https://github.com/traycerai/traycer/pull/12",
+};
+const FOLDER_ATTRS: Record<string, unknown> = {
+  contextType: "folder",
+  path: "src",
+  relPath: "src",
+  pathKind: "folder",
+};
+const GIT_ATTRS: Record<string, unknown> = {
+  contextType: "git",
+  path: "main",
+  gitType: "against_branch",
+  branchName: "main",
+};
+const WORKTREE_ATTRS: Record<string, unknown> = {
+  contextType: "worktree",
+  path: "/wt",
+  worktreePath: "/wt",
+};
+const SRC_FILE_ATTRS: Record<string, unknown> = {
+  contextType: "file",
+  path: "src/app.tsx",
+  relPath: "src/app.tsx",
   pathKind: "file",
 };
+
+/** A sent message in plain text that mentions what `attrs` names. */
+function plainMention(attrs: Record<string, unknown>): ReactNode {
+  const mention = mentionAttachmentFromAttrs(attrs);
+  if (mention === null) throw new Error("not a mention");
+  return (
+    <ChatUserMessageContent
+      content={`Before @${mention.path} after text`}
+      attachments={[mention]}
+      openMentions
+    />
+  );
+}
 
 /** The attachment the person's send carries for the task mention. */
 const TASK_ATTACHMENT = ((): MentionAttachment => {
@@ -229,59 +302,83 @@ export function SentMentionOpenFixture(): ReactNode {
     >
       <EpicSessionContext value={SESSION}>
         <EpicViewTabContext value={VIEW_TAB_ID}>
-          <TabHostContext value={HOST_ID}>
-            <ChatExpansionTestProviders tileInstanceId="sent-mention-open-tile">
-              <div className="min-h-safe-dvh w-full bg-canvas p-4 text-canvas-foreground">
-                <div className="flex w-full max-w-[720px] flex-col gap-3">
-                  <Item name="plain-task">
-                    <ChatUserMessageContent
-                      content={`Before @epic:${TASK_ID} after text`}
-                      attachments={[TASK_ATTACHMENT]}
-                      openMentions
-                    />
-                  </Item>
-                  <Item name="plain-task-closed">
-                    <ChatUserMessageContent
-                      content={`Before @epic:${TASK_ID} after text`}
-                      attachments={[TASK_ATTACHMENT]}
-                      openMentions={false}
-                    />
-                  </Item>
-                  <Item name="plain-file">
-                    <ChatUserMessageContent
-                      content="Before @src/app.tsx after text"
-                      attachments={[]}
-                      openMentions
-                    />
-                  </Item>
-                  <Item name="structured-task">
-                    <ComposerContentRenderer
-                      content={structuredMessage(TASK_MENTION)}
-                      variant="message"
-                      className={undefined}
-                      testId={undefined}
-                    />
-                  </Item>
-                  <Item name="structured-file-same-label">
-                    <ComposerContentRenderer
-                      content={structuredMessage(FILE_MENTION)}
-                      variant="message"
-                      className={undefined}
-                      testId={undefined}
-                    />
-                  </Item>
-                  <Item name="structured-task-preview">
-                    <ComposerContentRenderer
-                      content={structuredMessage(TASK_MENTION)}
-                      variant="preview"
-                      className={undefined}
-                      testId={undefined}
-                    />
-                  </Item>
+          <MarkdownLinkContext value={LINK_POLICY}>
+            <TabHostContext value={HOST_ID}>
+              <ChatExpansionTestProviders tileInstanceId="sent-mention-open-tile">
+                <div className="min-h-safe-dvh w-full bg-canvas p-4 text-canvas-foreground">
+                  <div className="flex w-full max-w-[720px] flex-col gap-3">
+                    <Item name="plain-task">
+                      <ChatUserMessageContent
+                        content={`Before @epic:${TASK_ID} after text`}
+                        attachments={[TASK_ATTACHMENT]}
+                        openMentions
+                      />
+                    </Item>
+                    <Item name="plain-task-closed">
+                      <ChatUserMessageContent
+                        content={`Before @epic:${TASK_ID} after text`}
+                        attachments={[TASK_ATTACHMENT]}
+                        openMentions={false}
+                      />
+                    </Item>
+                    <Item name="plain-file">
+                      {plainMention(SRC_FILE_ATTRS)}
+                    </Item>
+                    <Item name="structured-task">
+                      <ComposerContentRenderer
+                        content={structuredMessage(TASK_MENTION)}
+                        variant="message"
+                        className={undefined}
+                        testId={undefined}
+                      />
+                    </Item>
+                    <Item name="structured-folder-same-label">
+                      <ComposerContentRenderer
+                        content={structuredMessage(FOLDER_SAME_LABEL_ATTRS)}
+                        variant="message"
+                        className={undefined}
+                        testId={undefined}
+                      />
+                    </Item>
+                    <Item name="structured-file">
+                      <ComposerContentRenderer
+                        content={structuredMessage(SRC_FILE_ATTRS)}
+                        variant="message"
+                        className={undefined}
+                        testId={undefined}
+                      />
+                    </Item>
+                    <Item name="plain-github">
+                      {plainMention(GITHUB_ATTRS)}
+                    </Item>
+                    <Item name="structured-github">
+                      <ComposerContentRenderer
+                        content={structuredMessage(GITHUB_ATTRS)}
+                        variant="message"
+                        className={undefined}
+                        testId={undefined}
+                      />
+                    </Item>
+                    <Item name="plain-folder">
+                      {plainMention(FOLDER_ATTRS)}
+                    </Item>
+                    <Item name="plain-git">{plainMention(GIT_ATTRS)}</Item>
+                    <Item name="plain-worktree">
+                      {plainMention(WORKTREE_ATTRS)}
+                    </Item>
+                    <Item name="structured-task-preview">
+                      <ComposerContentRenderer
+                        content={structuredMessage(TASK_MENTION)}
+                        variant="preview"
+                        className={undefined}
+                        testId={undefined}
+                      />
+                    </Item>
+                  </div>
                 </div>
-              </div>
-            </ChatExpansionTestProviders>
-          </TabHostContext>
+              </ChatExpansionTestProviders>
+            </TabHostContext>
+          </MarkdownLinkContext>
         </EpicViewTabContext>
       </EpicSessionContext>
     </FixtureProviders>

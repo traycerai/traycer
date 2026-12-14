@@ -1,0 +1,937 @@
+import type { ReactNode } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { createHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import {
+  poolEntry,
+  remoteEntry,
+} from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
+import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import type { BrowserSessionInfo } from "@traycer/protocol/host/browser/contracts";
+import { mentionAttachmentFromAttrs } from "@traycer/protocol/common/composer-mention-attrs";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { PlainTerminalProjection } from "@traycer/protocol/host/terminal/plain-schemas";
+import { ChatUserMessageContent } from "@/components/chat/chat-user-message-content";
+import { ComposerContentRenderer } from "@/components/chat/composer/content-renderer/composer-content-renderer";
+import { ComposerMentionDecorator } from "@/components/chat/composer/nodes/composer-mention-decorator";
+import {
+  artifactProjection,
+  lookupAnswer,
+} from "@/components/chat/__tests__/agent-reference-chip-support";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
+import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { stubHostQueryResult } from "@/lib/host/test-support/stub-host-query-result";
+import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
+import {
+  acquireBrowserSessionsCoordinator,
+  type BrowserSessionsCoordinatorRuntime,
+} from "@/lib/browser-view/sessions/browser-sessions-coordinator";
+import {
+  coordinatorKey,
+  epicScope,
+  owner,
+  sessionInfo,
+  tabInfo,
+} from "@/lib/browser-view/sessions/__tests__/browser-session-test-kit";
+import {
+  replacePlainTerminalState,
+  settlePlainTerminalSnapshot,
+  type PlainTerminalCollection,
+} from "@/lib/terminals/plain-terminal-authority";
+import {
+  __getOpenEpicRegistryForTests,
+  EpicSessionContext,
+  EpicSessionHostClientContext,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
+import { MarkdownLinkContext } from "@/markdown/links/markdown-link-context";
+import { useAuthStore } from "@/stores/auth/auth-store";
+
+type PlainTerminalCoverage = "complete-fleet" | "partial-serving-host";
+
+/**
+ * What the terminals panel's two sources hold. The durable stream is a
+ * long-lived subscription; this stands for what it has delivered, and the
+ * list read below it is a real host request.
+ */
+const authority = vi.hoisted(
+  (): {
+    capability: "unknown" | "legacy" | "capable";
+    collection: PlainTerminalCollection | undefined;
+  } => ({ capability: "capable", collection: undefined }),
+);
+const harness = vi.hoisted(
+  (): { windowClient: HostClient<HostRpcRegistry> | null } => ({
+    windowClient: null,
+  }),
+);
+const spies = vi.hoisted(() => ({
+  navigate: vi.fn(),
+  activateTabIntent: vi.fn(),
+  openEpicFromList: vi.fn(),
+  openEpicInBackground: vi.fn(),
+  openTaskChat: vi.fn(),
+  openTaskArtifact: vi.fn(),
+  openFileLink: vi.fn(),
+  openLink: vi.fn(),
+  openTile: vi.fn(),
+  toastError: vi.fn(),
+}));
+
+vi.mock("@tanstack/react-router", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tanstack/react-router")>()),
+  useNavigate: () => spies.navigate,
+  useRouter: () => ({ state: { location: { pathname: "/somewhere" } } }),
+}));
+vi.mock("@/lib/tab-navigation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/tab-navigation")>()),
+  activateTabIntent: spies.activateTabIntent,
+}));
+vi.mock("@/lib/commands/actions/open-epic-from-list", () => ({
+  openEpicFromList: spies.openEpicFromList,
+}));
+vi.mock("@/lib/commands/actions/open-epic-in-background", () => ({
+  openEpicInBackground: spies.openEpicInBackground,
+}));
+vi.mock(
+  "@/components/task-bots/task-panel/task-panel-open",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/task-bots/task-panel/task-panel-open")
+    >()),
+    openTaskChat: spies.openTaskChat,
+    openTaskArtifact: spies.openTaskArtifact,
+  }),
+);
+vi.mock("@/lib/links/open-link", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/links/open-link")>()),
+  useOpenLink: () => spies.openLink,
+}));
+vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
+  useEpicTileNavigation: () => ({ openTile: spies.openTile }),
+}));
+// The window's own client and its directory: the rest of `@/lib/host` is real.
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useOptionalHostClient: () => harness.windowClient,
+  useHostDirectory: () => ({ findById: () => null }),
+}));
+vi.mock("@/hooks/terminal/use-plain-terminal-authority", () => ({
+  useHostPlainTerminalAuthority: (args: { readonly hostId: string }) => ({
+    hostId: args.hostId,
+    scope: { kind: "epic", epicId: "open-task" },
+    capability:
+      authority.capability === "capable"
+        ? { status: "capable", schemaVersion: { major: 2, minor: 1 } }
+        : { status: authority.capability },
+    canMutate: true,
+    query: stubHostQueryResult(undefined),
+    collection: authority.collection,
+    coverage: authority.collection?.coverage ?? null,
+  }),
+}));
+// The panel's close and rename actions, which a chip never calls.
+vi.mock("@/hooks/terminal/use-plain-terminal-mutations", () => ({
+  useHostPlainTerminalMutations: () => ({
+    close: { mutateAsync: vi.fn(), isPending: false },
+    rename: { mutate: vi.fn(), isPending: false },
+  }),
+}));
+vi.mock("@/hooks/terminal/use-terminal-kill-for-mutation", () => ({
+  useTerminalKillFor: () => ({ mutate: vi.fn(), isPending: false }),
+}));
+vi.mock("@/hooks/terminal/use-terminal-rename-for-mutation", () => ({
+  useTerminalRenameFor: () => ({ mutate: vi.fn(), isPending: false }),
+}));
+vi.mock("@/hooks/environment/use-environment-arms", () => ({
+  useEnvironmentArmTerminals: () => [],
+}));
+vi.mock("@/lib/terminals/resolve-plain-terminal-owner-client", () => ({
+  useResolvePlainTerminalOwnerHostClient: () => () => ({ request: vi.fn() }),
+}));
+vi.mock("sonner", async (importOriginal) => {
+  const original = await importOriginal<typeof import("sonner")>();
+  return {
+    ...original,
+    toast: Object.assign(original.toast, { error: spies.toastError }),
+  };
+});
+
+const OPEN_TASK = "open-task";
+const OTHER_TASK = "other-task";
+const OTHER_TITLE = "The other task";
+const VIEW_TAB = "view-tab";
+const HOST_A = "host-a";
+const HOST_B = "host-b";
+const COMPUTER_A = remoteEntry(HOST_A, null);
+const COMPUTER_B = remoteEntry(HOST_B, null);
+
+const EMPTY_TERMINAL_LIST = { sessions: [], homeCwd: null };
+
+let queryClient: QueryClient;
+let messenger: MockHostMessenger<HostRpcRegistry>;
+let sessionClient: HostClient<HostRpcRegistry>;
+/** Whether the open task's `terminal.list` has been answered yet. */
+let terminalListAnswers: boolean;
+const releasers: Array<() => void> = [];
+
+beforeEach(() => {
+  terminalListAnswers = true;
+  queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  messenger = new MockHostMessenger<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    requestId: () => "req",
+    handlers: {
+      "epic.getTaskContexts": (params) =>
+        lookupAnswer({ [OTHER_TASK]: OTHER_TITLE }, params),
+      "terminal.list": () =>
+        terminalListAnswers
+          ? EMPTY_TERMINAL_LIST
+          : new Promise<typeof EMPTY_TERMINAL_LIST>(() => undefined),
+    },
+  });
+  const directory = new Map<string, HostDirectoryEntry>(
+    [COMPUTER_A, COMPUTER_B, poolEntry].map((entry) => [entry.hostId, entry]),
+  );
+  const spine = new HostClient<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    schedulingPolicy: hostRpcSchedulingPolicy,
+    invalidator: createHostQueryInvalidator(queryClient),
+    findHostById: (hostId) => directory.get(hostId) ?? null,
+    messenger,
+    routing: {
+      plan: createHostRpcTierPlan(poolEntry),
+      selectedHostId: () => null,
+      serving: () => ({
+        servingPeer: poolEntry,
+        servingPeerMethods: null,
+        servingPeerEnvironmentId: null,
+      }),
+    },
+  });
+  spine.setRequestContext(
+    createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
+  );
+  useAuthStore
+    .getState()
+    .setSignedIn(
+      { userId: "user-1", userName: "U", email: "u@example.com" },
+      { userId: "user-1", username: "U" },
+      [],
+    );
+  mountTestSelectionAuthority({
+    hosts: [
+      { hostId: HOST_A, kind: "remote", teamOwned: false, route: "relay" },
+    ],
+    readyComputers: [HOST_A],
+  });
+  recordNegotiatedHostMethods(HOST_A, [
+    "epic.getTaskContexts",
+    "terminal.list",
+  ]);
+  sessionClient = spine.createRequesterForHostId(HOST_A);
+  harness.windowClient = sessionClient;
+  authority.capability = "capable";
+  authority.collection = undefined;
+
+  warmEpic(OPEN_TASK, [chatProjection("bot", { chatKind: "bot" })]);
+  const handle = __getOpenEpicRegistryForTests().peek(OPEN_TASK);
+  if (handle === null) throw new Error("the task is not warm");
+  handleHostIds.set(handle, HOST_A);
+  handle.store.setState({
+    artifacts: {
+      allIds: ["art-1"],
+      byId: { "art-1": artifactProjection("art-1") },
+    },
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  for (const release of releasers.splice(0)) release();
+  coolAllEpics();
+  resetNegotiatedManifests();
+  useAuthStore.getState().setSignedOut();
+  harness.windowClient = null;
+  for (const spy of Object.values(spies)) spy.mockReset();
+});
+
+function Surroundings(props: {
+  readonly children: ReactNode;
+  readonly links: boolean;
+}): ReactNode {
+  const handle = __getOpenEpicRegistryForTests().peek(OPEN_TASK);
+  if (handle === null) throw new Error("the task is not warm");
+  return (
+    <QueryClientProvider client={queryClient}>
+      <EpicSessionContext.Provider value={handle}>
+        <EpicSessionHostClientContext.Provider value={sessionClient}>
+          <EpicViewTabContext value={VIEW_TAB}>
+            <MarkdownLinkContext
+              value={
+                props.links
+                  ? {
+                      openFileLink: spies.openFileLink,
+                      supersedePendingFileLink: () => undefined,
+                    }
+                  : null
+              }
+            >
+              {props.children}
+            </MarkdownLinkContext>
+          </EpicViewTabContext>
+        </EpicSessionHostClientContext.Provider>
+      </EpicSessionContext.Provider>
+    </QueryClientProvider>
+  );
+}
+
+function attachmentOf(attrs: Record<string, unknown>) {
+  const mention = mentionAttachmentFromAttrs(attrs);
+  if (mention === null) throw new Error("not a mention");
+  return mention;
+}
+
+type Draw = (attrs: Record<string, unknown>) => ReactNode;
+
+const PLAIN: Draw = (attrs) => {
+  const mention = attachmentOf(attrs);
+  return (
+    <ChatUserMessageContent
+      content={`See @${mention.path} now`}
+      attachments={[mention]}
+      openMentions
+    />
+  );
+};
+
+const STRUCTURED: Draw = (attrs) => {
+  const doc: JsonContent = {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [
+          { type: "text", text: "See " },
+          { type: "mention", attrs },
+          { type: "text", text: " now" },
+        ],
+      },
+    ],
+  };
+  return (
+    <ComposerContentRenderer
+      content={doc}
+      variant="message"
+      className={undefined}
+      testId={undefined}
+    />
+  );
+};
+
+const RENDERERS = [
+  ["plain text", PLAIN],
+  ["structured content", STRUCTURED],
+] as const;
+
+const chip = (): HTMLElement => {
+  const found = document.querySelector<HTMLElement>(
+    "[data-composer-chip='mention']",
+  );
+  if (found === null) throw new Error("no mention chip");
+  return found;
+};
+
+function drawn(draw: Draw, attrs: Record<string, unknown>, links: boolean) {
+  render(<Surroundings links={links}>{draw(attrs)}</Surroundings>);
+}
+
+/** The reads the chips make at mount have been answered. */
+async function readsAnswered(method: string): Promise<void> {
+  await waitFor(() => {
+    expect(messenger.calls.some((call) => call.method === method)).toBe(true);
+    expect(queryClient.isFetching()).toBe(0);
+  });
+  await act(async () => {
+    await Promise.resolve();
+  });
+}
+
+const FILE = {
+  contextType: "file",
+  path: "src/app.tsx",
+  relPath: "src/app.tsx",
+  absolutePath: "/repo/src/app.tsx",
+  pathKind: "file",
+};
+const PR = {
+  contextType: "github_pull_request",
+  organizationLogin: "traycerai",
+  repositoryName: "traycer",
+  issueNumber: 12,
+  url: "https://github.com/traycerai/traycer/pull/12",
+};
+const ISSUE = {
+  ...PR,
+  contextType: "github_issue",
+  url: "https://github.com/traycerai/traycer/issues/12",
+};
+const artifact = (epicId: string, id: string) => ({
+  contextType: "spec",
+  epicId,
+  id,
+  artifactId: id,
+  label: "A spec",
+});
+const chat = (epicId: string, id: string) => ({
+  contextType: "chat",
+  epicId,
+  id,
+  chatId: id,
+  label: "A chat",
+});
+const terminal = (epicId: string) => ({
+  contextType: "terminal",
+  epicId,
+  id: "term-1",
+  terminalId: "term-1",
+  label: "A shell",
+});
+const TAB = {
+  contextType: "browser-tab",
+  tabId: "tab-1",
+  sessionId: "session-1",
+  label: "A page",
+  url: "https://page.test/",
+};
+
+describe.each(RENDERERS)("a sent mention, %s", (_name, draw) => {
+  it("opens a file as a file link in the chat does, and only a file found there", async () => {
+    spies.openFileLink.mockReturnValue(true);
+    drawn(draw, FILE, true);
+
+    expect(chip().tagName).toBe("BUTTON");
+    await userEvent.click(chip());
+
+    expect(spies.openFileLink).toHaveBeenCalledExactlyOnceWith({
+      path: "/repo/src/app.tsx",
+      line: null,
+      col: null,
+      isDirectory: false,
+      mustExist: true,
+    });
+    expect(spies.toastError).not.toHaveBeenCalled();
+  });
+
+  it("says a file can't be opened here when the link policy refuses it or there is none", async () => {
+    spies.openFileLink.mockReturnValue(false);
+    drawn(draw, FILE, true);
+    await userEvent.click(chip());
+    expect(spies.toastError).toHaveBeenCalledExactlyOnceWith(
+      "This file can't be opened here",
+    );
+
+    cleanup();
+    spies.toastError.mockClear();
+    drawn(draw, FILE, false);
+    await userEvent.click(chip());
+    expect(spies.toastError).toHaveBeenCalledExactlyOnceWith(
+      "This file can't be opened here",
+    );
+  });
+
+  it.each([
+    ["pull request", PR],
+    ["issue", ISSUE],
+  ])("opens a GitHub %s as a GitHub link", async (_kind, attrs) => {
+    drawn(draw, attrs, true);
+
+    await userEvent.click(chip());
+
+    expect(spies.openLink).toHaveBeenCalledExactlyOnceWith(
+      attrs.url,
+      "github",
+      expect.anything(),
+    );
+  });
+
+  it("leaves a GitHub mention with no link a span", () => {
+    drawn(draw, { ...PR, url: "" }, true);
+
+    expect(chip().tagName).toBe("SPAN");
+  });
+
+  it("opens an artifact of the open task as its row in the task panel does", async () => {
+    drawn(draw, artifact(OPEN_TASK, "art-1"), true);
+
+    await userEvent.click(chip());
+
+    expect(spies.openTaskArtifact).toHaveBeenCalledExactlyOnceWith(
+      OPEN_TASK,
+      expect.objectContaining({ id: "art-1" }),
+      expect.any(String),
+    );
+  });
+
+  it("says so and opens nothing for an artifact the open task no longer holds", async () => {
+    drawn(draw, artifact(OPEN_TASK, "art-gone"), true);
+
+    await userEvent.click(chip());
+
+    expect(spies.toastError).toHaveBeenCalledExactlyOnceWith(
+      "This artifact is no longer in the task",
+    );
+    expect(spies.openTaskArtifact).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["an artifact", artifact(OTHER_TASK, "art-7"), "art-7"],
+    ["a chat", chat(OTHER_TASK, "chat-9"), "chat-9"],
+  ])(
+    "opens the other task on %s, in a tab named by the task's own title",
+    async (_kind, attrs, focusId) => {
+      drawn(draw, attrs, true);
+      await readsAnswered("epic.getTaskContexts");
+
+      await userEvent.click(chip());
+
+      expect(spies.toastError).not.toHaveBeenCalled();
+      expect(spies.openEpicFromList).not.toHaveBeenCalled();
+      expect(spies.activateTabIntent).toHaveBeenCalledExactlyOnceWith(
+        spies.navigate,
+        expect.objectContaining({
+          kind: "open-epic",
+          epicId: OTHER_TASK,
+          name: OTHER_TITLE,
+          focus: expect.objectContaining({ focusArtifactId: focusId }),
+        }),
+        undefined,
+      );
+    },
+  );
+
+  it("opens an agent's terminal chip as a chat", async () => {
+    drawn(
+      draw,
+      {
+        contextType: "terminal-agent",
+        epicId: OPEN_TASK,
+        id: "bot",
+        terminalAgentId: "bot",
+        label: "An agent",
+      },
+      true,
+    );
+
+    await userEvent.click(chip());
+
+    expect(spies.openTaskChat).toHaveBeenCalledExactlyOnceWith(
+      OPEN_TASK,
+      "bot",
+      null,
+    );
+  });
+
+  it.each([
+    [
+      "folder",
+      {
+        contextType: "folder",
+        path: "src",
+        relPath: "src",
+        pathKind: "folder",
+      },
+    ],
+    [
+      "git ref",
+      {
+        contextType: "git",
+        path: "main",
+        gitType: "against_branch",
+        branchName: "main",
+      },
+    ],
+    ["worktree", { contextType: "worktree", path: "/wt", worktreePath: "/wt" }],
+  ])("leaves a %s a span that opens nothing", async (_kind, attrs) => {
+    drawn(draw, attrs, true);
+
+    expect(chip().tagName).toBe("SPAN");
+    await userEvent.click(chip());
+
+    expect(spies.openTile).not.toHaveBeenCalled();
+    expect(spies.openFileLink).not.toHaveBeenCalled();
+    expect(spies.toastError).not.toHaveBeenCalled();
+  });
+});
+
+function terminalOn(
+  hostId: string,
+  terminalId: string,
+): PlainTerminalProjection {
+  return {
+    record: {
+      terminalId,
+      hostId,
+      scope: { kind: "epic", epicId: OPEN_TASK },
+      launch: { cwd: "/tmp/work", shellCommand: "/bin/zsh", shellArgs: [] },
+      manualTitle: "A shell",
+      revision: 1,
+      createdAt: "2026-08-17T10:00:00.000Z",
+      updatedAt: "2026-08-17T10:00:00.000Z",
+    },
+    runtime: { status: "unknown" },
+  };
+}
+
+function listing(
+  coverage: PlainTerminalCoverage,
+  terminals: readonly PlainTerminalProjection[],
+): PlainTerminalCollection {
+  return settlePlainTerminalSnapshot(
+    replacePlainTerminalState(undefined, {
+      coverage,
+      servingHostId: HOST_A,
+      scope: { kind: "epic", epicId: OPEN_TASK },
+      terminals: [...terminals],
+    }),
+  );
+}
+
+describe.each(RENDERERS)("a sent mention of a terminal, %s", (_name, draw) => {
+  it("opens the one terminal listed, bound to the computer that lists it", async () => {
+    authority.collection = listing("complete-fleet", [
+      terminalOn(HOST_B, "term-1"),
+    ]);
+    drawn(draw, terminal(OPEN_TASK), true);
+    await readsAnswered("terminal.list");
+
+    await userEvent.click(chip());
+
+    expect(spies.toastError).not.toHaveBeenCalled();
+    expect(spies.openTile).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        node: expect.objectContaining({
+          type: "terminal",
+          id: "term-1",
+          hostId: HOST_B,
+        }),
+        target: { tabId: VIEW_TAB },
+        gesture: "explicit",
+      }),
+      "user",
+    );
+  });
+
+  it("opens nothing for a terminal id two computers list", async () => {
+    authority.collection = listing("complete-fleet", [
+      terminalOn(HOST_A, "term-1"),
+      terminalOn(HOST_B, "term-1"),
+    ]);
+    drawn(draw, terminal(OPEN_TASK), true);
+    await readsAnswered("terminal.list");
+
+    await userEvent.click(chip());
+
+    expect(spies.toastError).toHaveBeenCalledExactlyOnceWith(
+      "This mention could name terminals on more than one computer",
+    );
+    expect(spies.openTile).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["the host's terminal support is not known yet", "unknown", "settled"],
+    ["the list has not been answered", "capable", "pending"],
+    [
+      "a computer of the task has not listed its terminals",
+      "capable",
+      "partial",
+    ],
+  ])(
+    "says the terminals aren't loaded, not that this one is closed, while %s",
+    async (_why, capability, state) => {
+      authority.capability = capability === "unknown" ? "unknown" : "capable";
+      terminalListAnswers = state !== "pending";
+      authority.collection =
+        state === "partial"
+          ? listing("partial-serving-host", [terminalOn(HOST_A, "other")])
+          : listing("complete-fleet", []);
+      drawn(draw, terminal(OPEN_TASK), true);
+      await waitFor(() => {
+        expect(
+          messenger.calls.some((call) => call.method === "terminal.list"),
+        ).toBe(true);
+      });
+      if (terminalListAnswers) await readsAnswered("terminal.list");
+
+      await userEvent.click(chip());
+
+      expect(spies.toastError).toHaveBeenCalledExactlyOnceWith(
+        "The task's terminals aren't loaded yet",
+      );
+      expect(spies.openTile).not.toHaveBeenCalled();
+    },
+  );
+
+  it("says the terminal is no longer open once every computer has listed and it is not among them", async () => {
+    authority.collection = listing("complete-fleet", [
+      terminalOn(HOST_B, "another"),
+    ]);
+    drawn(draw, terminal(OPEN_TASK), true);
+    await readsAnswered("terminal.list");
+
+    await userEvent.click(chip());
+
+    expect(spies.toastError).toHaveBeenCalledExactlyOnceWith(
+      "This terminal is no longer open",
+    );
+    expect(spies.openTile).not.toHaveBeenCalled();
+  });
+
+  it("opens the task of a terminal that belongs to another task", async () => {
+    authority.collection = listing("complete-fleet", [
+      terminalOn(HOST_A, "term-1"),
+    ]);
+    drawn(draw, terminal(OTHER_TASK), true);
+    await readsAnswered("epic.getTaskContexts");
+
+    await userEvent.click(chip());
+
+    expect(spies.openEpicFromList).toHaveBeenCalledTimes(1);
+    expect(spies.openTile).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * A real coordinator of a task on a computer, with the stream it listens to:
+ * what the computer lists is what a snapshot frame on that stream says.
+ */
+function openCoordinator(epicId: string, hostId: string) {
+  const client = new FakeStreamClient(true);
+  const scope = epicScope(epicId);
+  const runtime: BrowserSessionsCoordinatorRuntime = {
+    browserView: null,
+    userId: "user-1",
+    localHostId: null,
+    presentation: null,
+    navigateNested: () => null,
+    openTransport: () => ({ wsStreamClient: client, close: () => undefined }),
+  };
+  releasers.push(
+    acquireBrowserSessionsCoordinator({
+      key: coordinatorKey(scope, { hostId, identityKey: hostId }),
+      consumerId: Symbol(hostId),
+      scope,
+      owner: owner({ hostId, identityKey: hostId }),
+      runtime,
+      createIfMissing: true,
+    }),
+  );
+  const stream = client.sessions.at(0);
+  if (stream === undefined)
+    throw new Error("the coordinator did not subscribe");
+  return {
+    lists: (sessions: BrowserSessionInfo[]): void => {
+      act(() => {
+        stream.emit(
+          { kind: "snapshot", hasBinaryPayload: false, sessions },
+          null,
+        );
+      });
+    },
+  };
+}
+
+function sessionWithTab(hostId: string, epicId: string, tabId: string | null) {
+  return sessionInfo({
+    sessionId: "session-1",
+    hostId,
+    scope: epicScope(epicId),
+    profile: "isolated",
+    tabs:
+      tabId === null
+        ? []
+        : [tabInfo({ tabId, url: "https://page.test/", title: "A page" })],
+  });
+}
+
+describe.each(RENDERERS)(
+  "a sent mention of a browser tab, %s",
+  (_name, draw) => {
+    it("opens the tab on the computer of the task's coordinator that lists it", async () => {
+      openCoordinator(OPEN_TASK, HOST_A).lists([]);
+      openCoordinator(OPEN_TASK, HOST_B).lists([
+        sessionWithTab(HOST_B, OPEN_TASK, "tab-1"),
+      ]);
+      drawn(draw, TAB, true);
+
+      expect(chip().tagName).toBe("BUTTON");
+      await userEvent.click(chip());
+
+      expect(spies.toastError).not.toHaveBeenCalled();
+      expect(spies.openTile).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          node: expect.objectContaining({
+            hostId: HOST_B,
+            sessionId: "session-1",
+            tabId: "tab-1",
+          }),
+          target: { tabId: VIEW_TAB },
+        }),
+        "user",
+      );
+    });
+
+    it("says the tab is no longer open when its session is listed without it", async () => {
+      openCoordinator(OPEN_TASK, HOST_A).lists([
+        sessionWithTab(HOST_A, OPEN_TASK, null),
+      ]);
+      drawn(draw, TAB, true);
+
+      await userEvent.click(chip());
+
+      expect(spies.toastError).toHaveBeenCalledExactlyOnceWith(
+        "This browser tab is no longer open",
+      );
+      expect(spies.openTile).not.toHaveBeenCalled();
+    });
+
+    it("says the tab is no longer open when every coordinator has listed and none has it", async () => {
+      openCoordinator(OPEN_TASK, HOST_A).lists([]);
+      drawn(draw, TAB, true);
+
+      await userEvent.click(chip());
+
+      expect(spies.toastError).toHaveBeenCalledExactlyOnceWith(
+        "This browser tab is no longer open",
+      );
+    });
+
+    it("says the tabs aren't loaded while a coordinator of the task has not listed them", async () => {
+      openCoordinator(OPEN_TASK, HOST_A).lists([
+        sessionWithTab(HOST_A, OPEN_TASK, null),
+      ]);
+      // The second coordinator's stream has sent no inventory yet.
+      openCoordinator(OPEN_TASK, HOST_B);
+      drawn(draw, TAB, true);
+
+      await userEvent.click(chip());
+
+      expect(spies.toastError).toHaveBeenCalledExactlyOnceWith(
+        "The task's browser tabs aren't loaded yet",
+      );
+      expect(spies.openTile).not.toHaveBeenCalled();
+    });
+
+    it("does not use a coordinator of another task", async () => {
+      openCoordinator(OPEN_TASK, HOST_A).lists([]);
+      openCoordinator(OTHER_TASK, HOST_B).lists([
+        sessionWithTab(HOST_B, OTHER_TASK, "tab-1"),
+      ]);
+      drawn(draw, TAB, true);
+
+      await userEvent.click(chip());
+
+      expect(spies.toastError).toHaveBeenCalledExactlyOnceWith(
+        "This browser tab is no longer open",
+      );
+      expect(spies.openTile).not.toHaveBeenCalled();
+    });
+
+    it("opens nothing for a tab two computers of the task list", async () => {
+      openCoordinator(OPEN_TASK, HOST_A).lists([
+        sessionWithTab(HOST_A, OPEN_TASK, "tab-1"),
+      ]);
+      openCoordinator(OPEN_TASK, HOST_B).lists([
+        sessionWithTab(HOST_B, OPEN_TASK, "tab-1"),
+      ]);
+      drawn(draw, TAB, true);
+
+      await userEvent.click(chip());
+
+      expect(spies.toastError).toHaveBeenCalledExactlyOnceWith(
+        "This mention could name browser tabs on more than one computer",
+      );
+      expect(spies.openTile).not.toHaveBeenCalled();
+    });
+
+    it("keeps a closed tab's chip a button that says it is closed", async () => {
+      openCoordinator(OPEN_TASK, HOST_A).lists([]);
+      drawn(draw, TAB, true);
+
+      expect(chip().tagName).toBe("BUTTON");
+      expect(screen.getByText("A page")).toBeTruthy();
+      await userEvent.click(chip());
+
+      expect(spies.toastError).toHaveBeenCalledExactlyOnceWith(
+        "This browser tab is no longer open",
+      );
+      expect(spies.openTile).not.toHaveBeenCalled();
+    });
+  },
+);
+
+describe("the prompt box's live browser-tab chip once it is sent", () => {
+  it("opens the tab on the computer that lists it, as the sent chip does", async () => {
+    openCoordinator(OPEN_TASK, HOST_B).lists([
+      sessionWithTab(HOST_B, OPEN_TASK, "tab-1"),
+    ]);
+    render(
+      <Surroundings links>
+        <ComposerMentionDecorator
+          mention={attachmentOf(TAB)}
+          density="regular"
+          clipboardTwin={null}
+          openable
+        />
+      </Surroundings>,
+    );
+
+    await userEvent.click(screen.getByRole("button"));
+
+    expect(spies.openTile).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        node: expect.objectContaining({ hostId: HOST_B, tabId: "tab-1" }),
+      }),
+      "user",
+    );
+  });
+
+  it("says the tab is no longer open when no coordinator lists it", async () => {
+    openCoordinator(OPEN_TASK, HOST_A).lists([]);
+    render(
+      <Surroundings links>
+        <ComposerMentionDecorator
+          mention={attachmentOf(TAB)}
+          density="regular"
+          clipboardTwin={null}
+          openable
+        />
+      </Surroundings>,
+    );
+
+    await userEvent.click(screen.getByRole("button"));
+
+    expect(spies.toastError).toHaveBeenCalledExactlyOnceWith(
+      "This browser tab is no longer open",
+    );
+  });
+});

@@ -226,6 +226,7 @@ function fileLink(overrides: Partial<MarkdownFileLink>): MarkdownFileLink {
     line: null,
     col: null,
     isDirectory: false,
+    mustExist: false,
     ...overrides,
   };
 }
