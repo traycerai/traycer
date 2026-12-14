@@ -957,6 +957,16 @@ describe("wakeSandboxOnPick across accounts", () => {
       "resume:firecracker-node-slot-unavailable",
       "No room to start this sandbox right now. Try again in a few minutes.",
     ],
+    [
+      "stopped",
+      "start:firecracker-node-template-mismatch",
+      "The sandbox image failed verification. The sandbox was stopped.",
+    ],
+    [
+      "suspended",
+      "resume:firecracker-node-template-mismatch",
+      "The sandbox image failed verification. It couldn't start.",
+    ],
   ] as const)(
     "reports a typed refusal when picking a %s sandbox for %s",
     async (state, failureCode, message) => {

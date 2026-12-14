@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import {
   ensureSandboxAwake,
   SANDBOX_OUT_OF_CREDITS,
-  sandboxWakeCapacityRefusalMessage,
+  sandboxWakeRefusalMessage,
   type EnsureSandboxAwakeDeps,
   type SandboxDialFacts,
   type SandboxWakeBudget,
@@ -282,7 +282,7 @@ function toastWakeOutcome(
       });
       return;
     case "failed": {
-      const message = sandboxWakeCapacityRefusalMessage(outcome.failureCode);
+      const message = sandboxWakeRefusalMessage(outcome.failureCode);
       if (message === null) toastWakeFailed();
       else toast.error(message);
       return;

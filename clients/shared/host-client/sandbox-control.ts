@@ -6,6 +6,7 @@ import {
   SANDBOX_REFUSAL_CODE_PROVIDER_UNAVAILABLE,
   SANDBOX_REFUSAL_CODE_SHAPE_NOT_OFFERED,
   SANDBOX_REFUSAL_CODE_PROVIDER_FAILED,
+  SANDBOX_IMAGE_VERIFICATION_FAILURE_CODE,
   SANDBOX_START_SLOT_UNAVAILABLE,
   SANDBOX_RESUME_SLOT_UNAVAILABLE,
   SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT,
@@ -18,6 +19,7 @@ import {
   sandboxLifecycleVerbResponseSchema,
   sandboxListResponseSchema,
   sandboxRefusalBodySchema,
+  isSandboxImageVerificationFailure,
   sandboxUpdatePolicyResponseSchema,
   userSandboxCostSchema,
   type SandboxAutomationOpenTarget,
@@ -1180,13 +1182,47 @@ export const SANDBOX_FROZEN_MESSAGE =
 /** Said with no remedy, where the reader cannot buy credits or the sandbox may not be theirs. */
 export const SANDBOX_OUT_OF_CREDITS = "This sandbox is out of credits.";
 
-export function sandboxWakeCapacityRefusalMessage(
+/** A create or a Resume refused because the sandbox image failed verification. */
+const SANDBOX_IMAGE_VERIFICATION_CREATE_LINE =
+  "The sandbox image failed verification. It couldn't start.";
+
+/** A sandbox that is stopped because its image failed verification. */
+const SANDBOX_IMAGE_VERIFICATION_STOPPED_LINE =
+  "The sandbox image failed verification. The sandbox was stopped.";
+
+/**
+ * The sentence for a refused image verification, by what was refused. A
+ * refused Start leaves the sandbox stopped; a refused create or Resume does
+ * not (a Resume leaves it suspended). A retry is refused the same way, so
+ * neither sentence promises one.
+ */
+export function sandboxImageVerificationMessage(
+  failureCode: string | null | undefined,
+): string | null {
+  return failureCode === `start:${SANDBOX_IMAGE_VERIFICATION_FAILURE_CODE}`
+    ? SANDBOX_IMAGE_VERIFICATION_STOPPED_LINE
+    : isSandboxImageVerificationFailure(failureCode)
+      ? SANDBOX_IMAGE_VERIFICATION_CREATE_LINE
+      : null;
+}
+
+/** The sentence for a row that rests stopped, whichever verb was refused. */
+export function sandboxImageVerificationStoppedMessage(
+  failureCode: string | null | undefined,
+): string | null {
+  return isSandboxImageVerificationFailure(failureCode)
+    ? SANDBOX_IMAGE_VERIFICATION_STOPPED_LINE
+    : null;
+}
+
+/** What a refused wake says: no room, or an image that failed verification. */
+export function sandboxWakeRefusalMessage(
   failureCode: string | null | undefined,
 ): string | null {
   return failureCode === SANDBOX_START_SLOT_UNAVAILABLE ||
     failureCode === SANDBOX_RESUME_SLOT_UNAVAILABLE
     ? "No room to start this sandbox right now. Try again in a few minutes."
-    : null;
+    : sandboxImageVerificationMessage(failureCode);
 }
 
 /**

@@ -14,7 +14,7 @@ import {
 import {
   SANDBOX_VERB_FETCH_TIMEOUT_MS,
   createAnswerNeedsFreshKey,
-  sandboxWakeCapacityRefusalMessage,
+  sandboxWakeRefusalMessage,
   type SandboxControlFailure,
   type SandboxLifecycleVerbFetchResult,
   type SandboxWakeOutcome,
@@ -174,7 +174,7 @@ export function wakeRefusalMessage(
   ) {
     return null;
   }
-  return sandboxWakeCapacityRefusalMessage(attemptFailureCode);
+  return sandboxWakeRefusalMessage(attemptFailureCode);
 }
 
 export function stagedWakeRefusalMessage(

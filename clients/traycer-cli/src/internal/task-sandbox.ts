@@ -11,7 +11,7 @@ import {
   createAnswerNeedsFreshKey,
   createSandboxViaHttp,
   ensureSandboxAwake,
-  sandboxWakeCapacityRefusalMessage,
+  sandboxWakeRefusalMessage,
   SANDBOX_WAKE_TIMEOUT_DETAIL,
   WINDOWS_SANDBOX_CREATE_READY_TIMEOUT_MS,
   fetchSandboxCatalogueViaHttp,
@@ -389,7 +389,7 @@ export async function readyTaskSandbox(
         );
       }
       throw sandboxError(
-        sandboxWakeCapacityRefusalMessage(answer.failureCode) ??
+        sandboxWakeRefusalMessage(answer.failureCode) ??
           "couldn't wake the sandbox.",
       );
     case "wake-not-available":
