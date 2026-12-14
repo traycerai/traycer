@@ -83,6 +83,15 @@ function landingSourceFields(
     : { landingSource: source.source, landingSourceCurrent: source.current };
 }
 
+/** The host copy of the draft main removes, which goes with it; none for a browser Send. */
+function sourceMirrorField(
+  expected: DesktopPerWindowLandingDraft | null,
+): Pick<PendingSandboxSendInput, "sourceMirrorHostId"> {
+  return expected === null
+    ? {}
+    : { sourceMirrorHostId: expected.mirrorHostId ?? null };
+}
+
 interface IssuedPendingSend {
   readonly id: string;
   readonly send: PendingSandboxSend;
@@ -203,10 +212,7 @@ export function handLandingSandboxSend(
   try {
     id = handPendingSandboxSend({
       ...pendingInput,
-      // The draft main removes may have a host copy that goes with it.
-      ...(expected === null
-        ? {}
-        : { sourceMirrorHostId: expected.mirrorHostId ?? null }),
+      ...sourceMirrorField(expected),
       captureIssueOwnership: (owns) => {
         opened = true;
         ownershipCurrent = owns;

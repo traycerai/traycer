@@ -214,6 +214,8 @@ import {
   returnMarkedPendingSandboxSend,
   stagedSandboxDestination,
   confirmExistingMarkedSend,
+  dropSourcePresentMarkedSend,
+  markedSourceStillPresent,
   returnPendingSandboxSend,
   resumePendingSandboxMessageReturn,
   resumePendingSandboxMessageReturnAfterCurrent,
@@ -670,28 +672,37 @@ function UnconfirmedMarkedSendReturn(props: {
   const client = useHostClientForHostId(taskHostId);
   const taskHost = useHostDirectoryEntryForHostId(taskHostId);
   useEffect(() => {
-    if (
-      binding === null ||
-      landing ||
-      !canCancelMarkedPendingSandboxSend(send.id)
-    )
-      return;
+    if (binding === null || landing) return;
     let disposed = false;
     let retry: number | null = null;
+    const retryIn = (ms: number): void => {
+      if (disposed) return;
+      retry = window.setTimeout(() => setAttempt((count) => count + 1), ms);
+    };
+    const cleanup = (): void => {
+      disposed = true;
+      if (retry !== null) window.clearTimeout(retry);
+    };
+    // Its draft is still here, the message's only copy: the send just goes.
+    if (markedSourceStillPresent(send)) {
+      const accountId = send.userId;
+      void dropSourcePresentMarkedSend(
+        send.id,
+        () => (useAuthStore.getState().profile?.userId ?? null) === accountId,
+      ).then((dropped) => {
+        if (!dropped) retryIn(UNCONFIRMED_LOOKUP_RETRY_MS);
+      });
+      return cleanup;
+    }
+    if (!canCancelMarkedPendingSandboxSend(send.id)) return cleanup;
     settleLeftMarkedSend({
       send,
       stage,
       client: taskHostId === null ? null : client,
       isCurrent: () => !disposed,
-      retryIn: (ms) => {
-        if (disposed) return;
-        retry = window.setTimeout(() => setAttempt((count) => count + 1), ms);
-      },
+      retryIn,
     });
-    return () => {
-      disposed = true;
-      if (retry !== null) window.clearTimeout(retry);
-    };
+    return cleanup;
   }, [attempt, binding, client, landing, send, stage, taskHost, taskHostId]);
   return null;
 }
