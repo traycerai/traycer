@@ -38,8 +38,8 @@ export function EpicRouteSessionBody(props: EpicRouteSessionBodyProps) {
           agent: props.focusAgentPublicId,
         }}
       />
+      <EpicPlainTerminalTombstoneReconciler epicId={props.epicId} />
       <EpicSessionGate fallback={null}>
-        <EpicPlainTerminalTombstoneReconciler epicId={props.epicId} />
         <EpicPlainTerminalCreateOwner epicId={props.epicId} />
         <EpicRouteSessionEffects {...props} />
       </EpicSessionGate>

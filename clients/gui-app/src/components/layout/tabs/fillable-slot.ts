@@ -15,7 +15,7 @@ import type { HeaderTab, TabRef } from "@/stores/tabs/types";
 
 export type FillableSlotDestination =
   | { readonly kind: "open-ref"; readonly ref: TabRef }
-  | { readonly kind: "system"; readonly systemKind: "history" | "settings" }
+  | { readonly kind: "system"; readonly systemKind: "history" }
   | {
       readonly kind: "epic";
       readonly epicId: string;
@@ -51,7 +51,7 @@ export type FillableSlotResolution =
   | { readonly kind: "fill"; readonly ref: TabRef }
   | {
       readonly kind: "create-system";
-      readonly systemKind: "history" | "settings";
+      readonly systemKind: "history";
     }
   | {
       readonly kind: "create-epic";
@@ -95,12 +95,6 @@ export function getFillableSlotChoices(
       id: "destination:history",
       label: "History",
       destination: { kind: "system", systemKind: "history" },
-      group: "destination",
-    },
-    {
-      id: "destination:settings",
-      label: "Settings",
-      destination: { kind: "system", systemKind: "settings" },
       group: "destination",
     },
     {
@@ -171,9 +165,6 @@ export function getFillableSlotChoicesWithCatalog(
   );
   const open = choices.filter((choice) => choice.group === "open");
   const history = choices.find((choice) => choice.id === "destination:history");
-  const settings = choices.find(
-    (choice) => choice.id === "destination:settings",
-  );
   const newDraft = choices.find(
     (choice) => choice.id === "destination:new-draft",
   );
@@ -186,7 +177,6 @@ export function getFillableSlotChoicesWithCatalog(
   return [
     ...open,
     ...optionalChoice(history),
-    ...optionalChoice(settings),
     ...epics,
     ...optionalChoice(newDraft),
     ...phases,
@@ -326,9 +316,8 @@ function commitFillResolution(
     return tabCommandCoordinator.createSystemForSplit({
       ...input,
       systemKind: resolution.systemKind,
-      name: resolution.systemKind === "history" ? "History" : "Settings",
-      lastPath:
-        resolution.systemKind === "history" ? "/epics" : "/settings/general",
+      name: "History",
+      lastPath: "/epics",
     });
   }
   if (resolution.kind === "create-epic") {

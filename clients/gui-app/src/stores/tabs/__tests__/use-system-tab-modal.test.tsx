@@ -1,9 +1,14 @@
 import { Profiler, useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  clearModalApi,
+  publishModalApi,
+} from "@/lib/tab-navigation/__tests__/wide-app-window";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import {
   Outlet,
   RouterProvider,
+  createBrowserHistory,
   createMemoryHistory,
   createRootRoute,
   createRoute,
@@ -64,8 +69,14 @@ function buildRouter(initialPath: string) {
     path: "/settings/general",
     component: () => <div data-testid="settings-route" />,
   });
+  const historyRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/epics",
+    validateSearch: (raw) => historySearchParamsSchema.parse(raw),
+    component: () => <div data-testid="history-route" />,
+  });
   return createRouter({
-    routeTree: rootRoute.addChildren([epicRoute, settingsRoute]),
+    routeTree: rootRoute.addChildren([epicRoute, settingsRoute, historyRoute]),
     history: createMemoryHistory({ initialEntries: [initialPath] }),
   });
 }
@@ -90,8 +101,14 @@ function buildPersistentRouter(windowId: string) {
     path: "/settings/general",
     component: () => <div data-testid="settings-route" />,
   });
+  const historyRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/epics",
+    validateSearch: (raw) => historySearchParamsSchema.parse(raw),
+    component: () => <div data-testid="history-route" />,
+  });
   return createRouter({
-    routeTree: rootRoute.addChildren([epicRoute, settingsRoute]),
+    routeTree: rootRoute.addChildren([epicRoute, settingsRoute, historyRoute]),
     history: createPersistentMemoryHistory(null, windowId),
   });
 }
@@ -162,6 +179,7 @@ function buildActionRouter() {
 
 describe("settings section is store-backed, not URL-backed", () => {
   beforeEach(() => {
+    publishModalApi();
     __resetTabNavigationControllerForTesting();
     modalProbe.current = null;
     actionProbeRenderSpy.mockClear();
@@ -176,6 +194,7 @@ describe("settings section is store-backed, not URL-backed", () => {
     useHistorySearchStore.setState({ search: DEFAULT_HISTORY_SEARCH });
   });
   afterEach(() => {
+    clearModalApi();
     cleanup();
     __resetTabNavigationControllerForTesting();
     useSettingsSectionStore.setState({ section: null });
@@ -556,11 +575,59 @@ describe("useSystemTabModalRefreshGuard", () => {
     expect(navigateSpy).toHaveBeenCalledOnce();
   });
 
-  it("fires the focus-tab-first redirect exactly once on cold load, using replace", async () => {
-    // Simulates a genuine cold boot: the persisted/restored URL carries an
-    // overlay flag, but the settings tab is already open (e.g. restored from
-    // a prior session). The guard's first-ever effect pass must redirect
+  it("fires the History focus-tab-first redirect exactly once on cold load, using replace", async () => {
+    // Simulates a genuine cold boot: the persisted/restored URL carries the
+    // History overlay flag, but the History tab is already open (e.g. restored
+    // from a prior session). The guard's first-ever effect pass must redirect
     // straight to the tab and drop the overlay param.
+    useTabsStore.setState({
+      systemTabs: {
+        history: {
+          id: "history",
+          kind: "history",
+          name: "History",
+          lastPath: "/epics",
+        },
+        settings: null,
+      },
+    });
+    const router = buildRouter("/epics/epic-1/tab-1?historyOverlay=true");
+    const navigateSpy = vi.spyOn(router, "navigate");
+    render(<RouterProvider router={router} />);
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/epics");
+    });
+    expect(router.state.location.search).not.toHaveProperty("historyOverlay");
+    expect(navigateSpy).toHaveBeenCalledTimes(1);
+    expect(navigateSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ replace: true }),
+    );
+
+    // A later in-app crossing back onto an overlay-flagged URL must NOT
+    // re-trigger the cold-load-only redirect: the module-scoped latch stays
+    // consumed for the rest of the renderer's life.
+    navigateSpy.mockClear();
+    await router.navigate({
+      to: "/epics/$epicId/$tabId",
+      params: { epicId: "epic-1", tabId: "tab-1" },
+      search: {
+        focusedAt: undefined,
+        focusArtifactId: undefined,
+        focusAgentPublicId: undefined,
+        focusThreadId: undefined,
+        migrationSource: undefined,
+        focusPaneId: undefined,
+        focusTileInstanceId: undefined,
+        historyOverlay: true,
+      },
+    });
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1");
+    });
+  });
+
+  it("keeps a cold-loaded Settings overlay as the modal even when a Settings tab is restored", async () => {
     useTabsStore.setState({
       systemTabs: {
         history: null,
@@ -577,23 +644,72 @@ describe("useSystemTabModalRefreshGuard", () => {
     render(<RouterProvider router={router} />);
 
     await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1");
+    });
+    expect(router.state.location.search).toMatchObject({
+      settingsOverlay: true,
+    });
+    expect(navigateSpy).not.toHaveBeenCalled();
+  });
+
+  it("cold boot onto an overlay entry with the tab route already ahead leaves no dead forward step", async () => {
+    // A restored stack where the redirect target is ALREADY the next
+    // persisted entry (e.g. the user promoted the overlay to a tab in a
+    // prior session, then quit with the cursor back on the overlay entry).
+    // The cold-load redirect's `replace` must collapse that forward
+    // duplicate, not just land on it and leave a dead forward step.
+    useTabsStore.setState({
+      systemTabs: {
+        history: {
+          id: "history",
+          kind: "history",
+          name: "History",
+          lastPath: "/epics",
+        },
+        settings: null,
+      },
+    });
+    const windowId = "cold-boot-overlay-ahead";
+    window.localStorage.setItem(
+      `traycer-gui-app:last-route:${windowId}`,
+      JSON.stringify({
+        entries: [
+          "/epics/epic-1/tab-1",
+          "/epics/epic-1/tab-1?historyOverlay=true",
+          "/epics",
+        ],
+        index: 1,
+      }),
+    );
+    const router = buildPersistentRouter(windowId);
+    render(<RouterProvider router={router} />);
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/epics");
+    });
+    expect(router.state.location.search).not.toHaveProperty("historyOverlay");
+
+    const controller = getHistoryController(router.history);
+    if (controller === null) {
+      throw new Error("expected a persistent controller");
+    }
+    expect(controller.getEntries()).toEqual(["/epics/epic-1/tab-1", "/epics"]);
+    expect(controller.getIndex()).toBe(1);
+    expect(controller.canGoForward()).toBe(false);
+  });
+
+  it("does not close the Settings modal when the Settings page hands off to the page beneath with the overlay on", async () => {
+    const router = buildRouter("/settings/general");
+    render(<RouterProvider router={router} />);
+    await waitFor(() => {
       expect(router.state.location.pathname).toBe("/settings/general");
     });
-    expect(router.state.location.search).not.toHaveProperty("settingsOverlay");
-    expect(navigateSpy).toHaveBeenCalledTimes(1);
-    expect(navigateSpy).toHaveBeenCalledWith(
-      expect.objectContaining({ replace: true }),
-    );
+    const navigateSpy = vi.spyOn(router, "navigate");
 
-    // A later in-app crossing back onto an overlay-flagged URL must NOT
-    // re-trigger the cold-load-only redirect. Unlike the old per-instance
-    // ref (which reset on any ancestor remount), the module-scoped latch
-    // stays consumed for the rest of the renderer's life, so this can only
-    // land back on `/settings/general` if the redirect incorrectly re-fires.
-    navigateSpy.mockClear();
     await router.navigate({
       to: "/epics/$epicId/$tabId",
       params: { epicId: "epic-1", tabId: "tab-1" },
+      replace: true,
       search: {
         focusedAt: undefined,
         focusArtifactId: undefined,
@@ -608,55 +724,43 @@ describe("useSystemTabModalRefreshGuard", () => {
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1");
     });
+
+    expect(router.state.location.search).toMatchObject({
+      settingsOverlay: true,
+    });
+    expect(navigateSpy).toHaveBeenCalledTimes(1);
   });
 
-  it("cold boot onto an overlay entry with the tab route already ahead leaves no dead forward step", async () => {
-    // A restored stack where the redirect target is ALREADY the next
-    // persisted entry (e.g. the user promoted the overlay to a tab in a
-    // prior session, then quit with the cursor back on the overlay entry).
-    // The cold-load redirect's `replace` must collapse that forward
-    // duplicate, not just land on it and leave a dead forward step.
-    useTabsStore.setState({
-      systemTabs: {
-        history: null,
-        settings: {
-          id: "settings",
-          kind: "settings",
-          name: "Settings",
-          lastPath: "/settings/general",
-        },
+  it("still closes the Settings modal when the page changes under it", async () => {
+    const router = buildRouter("/epics/epic-1/tab-1?settingsOverlay=true");
+    render(<RouterProvider router={router} />);
+    await waitFor(() => {
+      expect(router.state.location.search).toMatchObject({
+        settingsOverlay: true,
+      });
+    });
+
+    await router.navigate({
+      to: "/epics/$epicId/$tabId",
+      params: { epicId: "epic-1", tabId: "tab-2" },
+      search: {
+        focusedAt: undefined,
+        focusArtifactId: undefined,
+        focusAgentPublicId: undefined,
+        focusThreadId: undefined,
+        migrationSource: undefined,
+        focusPaneId: undefined,
+        focusTileInstanceId: undefined,
+        settingsOverlay: true,
       },
     });
-    const windowId = "cold-boot-overlay-ahead";
-    window.localStorage.setItem(
-      `traycer-gui-app:last-route:${windowId}`,
-      JSON.stringify({
-        entries: [
-          "/epics/epic-1/tab-1",
-          "/epics/epic-1/tab-1?settingsOverlay=true",
-          "/settings/general",
-        ],
-        index: 1,
-      }),
-    );
-    const router = buildPersistentRouter(windowId);
-    render(<RouterProvider router={router} />);
 
     await waitFor(() => {
-      expect(router.state.location.pathname).toBe("/settings/general");
+      expect(router.state.location.search).not.toHaveProperty(
+        "settingsOverlay",
+      );
     });
-    expect(router.state.location.search).not.toHaveProperty("settingsOverlay");
-
-    const controller = getHistoryController(router.history);
-    if (controller === null) {
-      throw new Error("expected a persistent controller");
-    }
-    expect(controller.getEntries()).toEqual([
-      "/epics/epic-1/tab-1",
-      "/settings/general",
-    ]);
-    expect(controller.getIndex()).toBe(1);
-    expect(controller.canGoForward()).toBe(false);
+    expect(router.state.location.pathname).toBe("/epics/epic-1/tab-2");
   });
 });
 
@@ -867,6 +971,7 @@ describe("openSettings carries tab and draft into the settings-open-intent store
   }
 
   beforeEach(() => {
+    publishModalApi();
     __resetTabNavigationControllerForTesting();
     modalProbe.current = null;
     intentProbe.current = null;
@@ -881,6 +986,7 @@ describe("openSettings carries tab and draft into the settings-open-intent store
     });
   });
   afterEach(() => {
+    clearModalApi();
     cleanup();
     setInnerWidth(originalInnerWidth);
     __resetTabNavigationControllerForTesting();
@@ -948,6 +1054,69 @@ describe("openSettings carries tab and draft into the settings-open-intent store
     });
   });
 
+  it("desktop: opens the modal over the page and never navigates to /settings, though a Settings tab is already in the store", async () => {
+    setInnerWidth(1024);
+    useTabsStore.setState({
+      systemTabs: {
+        history: null,
+        settings: {
+          id: "settings",
+          kind: "settings",
+          name: "Settings",
+          lastPath: "/settings/general",
+        },
+      },
+    });
+    const router = buildIntentRouter();
+    render(<RouterProvider router={router} />);
+    await waitFor(() => expect(modalProbe.current).not.toBeNull());
+
+    act(() => {
+      modalProbe.current?.openSettings({
+        section: "permissions",
+        tab: null,
+        draft: null,
+        resetToGeneral: false,
+        hostId: null,
+      });
+    });
+
+    await waitFor(() => {
+      expect(router.state.location.search).toMatchObject({
+        settingsOverlay: true,
+      });
+    });
+    expect(router.state.location.pathname).toBe("/");
+    expect(useSettingsSectionStore.getState().section).toBe("permissions");
+  });
+
+  it("desktop: an open modal is not pushed a second time, and a new section still lands in the store", async () => {
+    setInnerWidth(1024);
+    const router = buildIntentRouter();
+    render(<RouterProvider router={router} />);
+    await waitFor(() => expect(modalProbe.current).not.toBeNull());
+    const open = (section: "permissions" | "host") =>
+      modalProbe.current?.openSettings({
+        section,
+        tab: null,
+        draft: null,
+        resetToGeneral: false,
+        hostId: null,
+      });
+    act(() => open("permissions"));
+    await waitFor(() => {
+      expect(router.state.location.search).toMatchObject({
+        settingsOverlay: true,
+      });
+    });
+    const navigateSpy = vi.spyOn(router, "navigate");
+
+    act(() => open("host"));
+
+    expect(useSettingsSectionStore.getState().section).toBe("host");
+    expect(navigateSpy).not.toHaveBeenCalled();
+  });
+
   it("a later openSettings with tab/draft both null clears a pending intent", async () => {
     setInnerWidth(1024);
     const router = buildIntentRouter();
@@ -1013,5 +1182,110 @@ describe("openSettings carries tab and draft into the settings-open-intent store
     });
 
     expect(intentProbe.current).toMatchObject({ tab: "rules", draft: DRAFT });
+  });
+});
+
+describe("Settings opens and closes in place in the browser's history", () => {
+  const originalInnerWidth = window.innerWidth;
+
+  function buildBrowserRouter() {
+    const rootRoute = createRootRoute({
+      validateSearch: (raw) => systemTabOverlaySearchSchema.parse(raw),
+      component: () => (
+        <>
+          <ModalProbe />
+          <Outlet />
+        </>
+      ),
+    });
+    const startRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: "/start",
+      component: () => <div data-testid="start" />,
+    });
+    const epicRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: "/epics/$epicId/$tabId",
+      component: () => <div data-testid="epic" />,
+    });
+    window.history.replaceState({}, "", "/start");
+    return createRouter({
+      routeTree: rootRoute.addChildren([startRoute, epicRoute]),
+      history: createBrowserHistory(),
+    });
+  }
+
+  beforeEach(() => {
+    publishModalApi();
+    __resetTabNavigationControllerForTesting();
+    modalProbe.current = null;
+    useSettingsSectionStore.setState({ section: null });
+  });
+  afterEach(() => {
+    clearModalApi();
+    cleanup();
+    __resetTabNavigationControllerForTesting();
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      value: originalInnerWidth,
+    });
+  });
+
+  it("leaves the history length and the entry behind it alone, so Back never repeats the page", async () => {
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      value: 1024,
+    });
+    const router = buildBrowserRouter();
+    render(<RouterProvider router={router} />);
+    await waitFor(() => expect(modalProbe.current).not.toBeNull());
+    await act(async () => {
+      await router.navigate({
+        to: "/epics/$epicId/$tabId",
+        params: { epicId: "epic-1", tabId: "tab-1" },
+        search: {
+          focusedAt: undefined,
+          focusArtifactId: undefined,
+          focusAgentPublicId: undefined,
+          focusThreadId: undefined,
+          migrationSource: undefined,
+          focusPaneId: undefined,
+          focusTileInstanceId: undefined,
+        },
+      });
+    });
+    const lengthBefore = window.history.length;
+
+    act(() => {
+      modalProbe.current?.openSettings({
+        section: "host",
+        resetToGeneral: false,
+        tab: null,
+        draft: null,
+        hostId: null,
+      });
+    });
+    await waitFor(() => {
+      expect(router.state.location.search).toMatchObject({
+        settingsOverlay: true,
+      });
+    });
+    act(() => {
+      modalProbe.current?.close();
+    });
+    await waitFor(() => {
+      expect(router.state.location.search).not.toHaveProperty(
+        "settingsOverlay",
+      );
+    });
+
+    expect(window.history.length).toBe(lengthBefore);
+    expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1");
+    act(() => {
+      router.history.back();
+    });
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/start");
+    });
   });
 });

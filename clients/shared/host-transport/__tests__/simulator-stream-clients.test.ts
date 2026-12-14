@@ -225,7 +225,7 @@ describe("SimulatorSessionsStreamClient", () => {
 });
 
 describe("SimulatorStreamClient", () => {
-  it("pairs a video envelope with its bytes and sends input frames", () => {
+  it.each([0, 1])("pairs video bytes and sends input at 1.%i", (minor) => {
     const { factory, sockets } = makeFactory();
     const client = makeClient(factory);
     const received: {
@@ -244,13 +244,19 @@ describe("SimulatorStreamClient", () => {
       },
     });
 
-    completeHandshake(sockets[0]);
+    if (minor === 0) {
+      sockets[0].fireOpen();
+      sockets[0].fireText({
+        kind: "openAck",
+        manifest: { "simulator.stream": { major: 1, minor: 0 } },
+      });
+    } else completeHandshake(sockets[0]);
     const subscribe = sockets[0].textSent
       .map(parseSent)
       .find((frame) => frame.kind === "subscribe");
     expect(subscribe).toMatchObject({
       method: "simulator.stream",
-      schemaVersion: { major: 1, minor: 0 },
+      schemaVersion: { major: 1, minor },
       params: { epicId: "epic-1", simulatorId: "ABCDEF-0000" },
     });
 
@@ -267,18 +273,22 @@ describe("SimulatorStreamClient", () => {
         frameIntervalMs: 200,
       },
     });
-    sockets[0].fireText({
+    const video = {
       kind: "video",
       hasBinaryPayload: true,
       unit: "keyframe",
-    });
+    };
+    const sourced = {
+      ...video,
+      provenance: { replaySeed: false, reuse: null },
+    };
+    const frame = minor === 0 ? video : sourced;
+    sockets[0].fireText(minor === 0 ? sourced : video);
+    sockets[0].fireBinary(new Uint8Array([0]));
+    sockets[0].fireText(frame);
     sockets[0].fireBinary(new Uint8Array([0, 0, 0, 1, 0x65]));
     // An unknown unit is dropped with its bytes.
-    sockets[0].fireText({
-      kind: "video",
-      hasBinaryPayload: true,
-      unit: "audio",
-    });
+    sockets[0].fireText({ ...frame, unit: "audio" });
     sockets[0].fireBinary(new Uint8Array([1]));
     sockets[0].fireText({
       kind: "inputState",
@@ -293,6 +303,7 @@ describe("SimulatorStreamClient", () => {
       "inputState",
     ]);
     expect(received[0].bytes).toBeNull();
+    expect(received[1].frame).toEqual(frame);
     expect(received[1].bytes).toEqual(new Uint8Array([0, 0, 0, 1, 0x65]));
 
     const before = sockets[0].textSent.length;

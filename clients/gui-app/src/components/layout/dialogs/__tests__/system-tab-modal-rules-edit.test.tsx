@@ -2,8 +2,8 @@ import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope
 /**
  * The Rules editor's unsaved text across the SYSTEM-TAB MODAL's real shell
  * (`SystemTabModalHost`): the modal flipping to non-modal while the theme
- * editor is up (Radix remounts its content), promotion to the Settings tab,
- * tab eviction and reconstruction, and the frame where "Settings open" reads
+ * editor is up (Radix remounts its content), tab eviction and reconstruction
+ * of the phone's Settings tab, and the frame where "Settings open" reads
  * false. Each path is named by its id (H4).
  *
  * Drivers that are not real UI, and why:
@@ -15,8 +15,6 @@ import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope
  *    the settings tab: it renders `<SettingsSurface lastPath={…}/>` while
  *    `useTabsStore` has `systemTabs.settings !== null` and it has not been
  *    evicted. Eviction is the test-controlled `tabHost.evicted` flag;
- *  - the promotion gap (test 7) holds the real `openSystemTab` store action
- *    back so the tab appears only on a later `act`.
  */
 import {
   act,
@@ -39,19 +37,11 @@ import {
 } from "@tanstack/react-router";
 import { useEffect, useSyncExternalStore, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  readRulesEditForTests,
-  resetRulesEditForTests,
-  useRulesEditLifetime,
-} from "@/components/settings/panels/permissions/rules-edit-store";
+import { resetRulesEditForTests } from "@/components/settings/panels/permissions/rules-edit-store";
 import type { AutoPolicyGetResponse } from "@traycer/protocol/host/auto-mode/contracts";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { HostRuntimeTestProvider } from "@/lib/host/__tests__/host-runtime-test-provider";
-import { Dialog as DialogPrimitive } from "radix-ui";
-import {
-  SystemTabModalHost,
-  SystemTabModalSurface,
-} from "@/components/layout/dialogs/system-tab-modal-host";
+import { SystemTabModalHost } from "@/components/layout/dialogs/system-tab-modal-host";
 import { hostScopeFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
 import {
@@ -62,7 +52,10 @@ import { SettingsSurface } from "@/components/settings/settings-surface";
 import { ThemeEditorHost } from "@/components/settings/themes/theme-editor-host";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { systemTabOverlaySearchSchema } from "@/lib/system-tab-overlay-search";
-import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
+import {
+  __resetTabNavigationControllerForTesting,
+  __resetTabNavigationHydrationForTesting,
+} from "@/lib/tab-navigation";
 
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
@@ -456,23 +449,11 @@ describe("Rules edit through the system-tab modal shell", () => {
     expectRecordOnly();
   });
 
-  it("H4 promotion: 'Open as tab' hands the edit to the tab's surface once each", async () => {
-    const user = userEvent.setup();
-    renderShell();
-    await openSettingsModal("permissions");
-    await typeAndDeliverDraft();
-
-    await user.click(screen.getByTestId("system-tab-modal-promote-settings"));
-    await screen.findByTestId("settings-tab-standin");
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
-    });
-    await openRules();
-
-    expectEditKeptOnce();
-  });
-
   it("H4 eviction: an evicted then reconstructed settings tab keeps the edit once each", async () => {
+    // The stand-in tab is the Settings page's lifetime, not a viewport's: a
+    // wide window that has hydrated drops a held Settings tab, so these two
+    // run before this window's tabs hydrate.
+    __resetTabNavigationHydrationForTesting();
     // The tab exists in the store; the surface is mounted by the stand-in.
     // Eviction unmounts the surface with the tab still in the store, and
     // reconstruction remounts it.
@@ -502,6 +483,10 @@ describe("Rules edit through the system-tab modal shell", () => {
   });
 
   it("H4 tab close: closeSystemTab('settings') then reopen shows only the record", async () => {
+    // The stand-in tab is the Settings page's lifetime, not a viewport's: a
+    // wide window that has hydrated drops a held Settings tab, so these two
+    // run before this window's tabs hydrate.
+    __resetTabNavigationHydrationForTesting();
     // Driven through the real store action `closeSystemTab`, the one the
     // strip's close button calls.
     renderShell();
@@ -530,93 +515,5 @@ describe("Rules edit through the system-tab modal shell", () => {
     await openRules();
 
     expectRecordOnly();
-  });
-
-  it("H4 promotion gap: a committed frame with neither modal nor tab still hands the edit over once each", async () => {
-    const user = userEvent.setup();
-    renderShell();
-    await openSettingsModal("permissions");
-    await typeAndDeliverDraft();
-
-    // The coordinator commits the promoted tab through the store's
-    // `replaceLayoutForTransaction`. Hold that one write back (the modal's
-    // close is a router search write and is not held) so the tab appears on
-    // a later act.
-    const realReplace = useTabsStore.getState().replaceLayoutForTransaction;
-    const held: Array<Parameters<typeof realReplace>[0]> = [];
-    useTabsStore.setState({
-      replaceLayoutForTransaction: (layout) => {
-        if (layout.systemTabs.settings !== null) {
-          held.push(layout);
-          return;
-        }
-        realReplace(layout);
-      },
-    });
-
-    await user.click(screen.getByTestId("system-tab-modal-promote-settings"));
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
-    });
-    // The gap frame: no modal, no tab.
-    expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
-    expect(screen.queryByTestId("settings-tab-standin")).toBeNull();
-    expect(useTabsStore.getState().systemTabs.settings).toBeNull();
-
-    useTabsStore.setState({ replaceLayoutForTransaction: realReplace });
-    expect(held).toHaveLength(1);
-    act(() => {
-      for (const layout of held) realReplace(layout);
-    });
-    await screen.findByTestId("settings-tab-standin");
-    await openRules();
-
-    expectEditKeptOnce();
-  });
-
-  it("H4 refused promotion: the handoffs end, and the modal's later real close still resets", async () => {
-    // The real `promoteToTab` cannot be made to refuse in this shell, so the
-    // real `SystemTabModalSurface` is rendered with an `onPromote` that runs
-    // its `onRejected` at once, as a refused tab navigation does.
-    const user = userEvent.setup();
-    function Lifetime(props: { readonly open: boolean }): ReactNode {
-      useRulesEditLifetime(props.open, false);
-      return null;
-    }
-    const queryClient = new QueryClient();
-    const view = (open: boolean): ReactNode => (
-      <QueryClientProvider client={queryClient}>
-        <TooltipProvider>
-          <HostRuntimeTestProvider>
-            <Lifetime open={open} />
-            <DialogPrimitive.Root open={open}>
-              {open ? (
-                <SystemTabModalSurface
-                  active={{ kind: "settings", section: "permissions" }}
-                  editingTheme={false}
-                  onClose={() => undefined}
-                  onPromote={(onRejected) => {
-                    onRejected();
-                  }}
-                />
-              ) : null}
-            </DialogPrimitive.Root>
-          </HostRuntimeTestProvider>
-        </TooltipProvider>
-      </QueryClientProvider>
-    );
-    const mounted = render(view(true));
-    await typeAndDeliverDraft();
-
-    await user.click(screen.getByTestId("system-tab-modal-promote-settings"));
-
-    expect(readRulesEditForTests().handoffPending).toBe(false);
-    expect(useSettingsSearchStore.getState().handoffPending).toBe(false);
-    expect(readRulesEditForTests().edit.snapshot).not.toBeNull();
-
-    mounted.rerender(view(false));
-
-    expect(readRulesEditForTests().edit.snapshot).toBeNull();
-    expect(readRulesEditForTests().edit.drafts).toEqual([]);
   });
 });

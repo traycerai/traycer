@@ -43,6 +43,12 @@ const FLASH_ATTRIBUTE = "data-settings-anchor-flash";
 export const PANEL_PANE_SELECTOR = "[data-settings-panel-pane]";
 
 /**
+ * The reveal watchers mounted in this window: one per Settings surface on
+ * screen, two only while the phone's page hands over to the modal.
+ */
+let mountedRevealWatchers = 0;
+
+/**
  * Scrolls to, and briefly marks, the element a search result asked for.
  *
  * Mounted once beside the panel outlet rather than inside each panel: the
@@ -162,12 +168,15 @@ export function useSettingsAnchorReveal(
   // section list navigating into it) survives; a real unmount has no remount
   // to cancel it.
   //
-  // One close is not an abandonment: promoting the modal into the settings
-  // tab. The promotion marks a handoff first, the closing watcher leaves the
-  // request alone, and the watcher that mounts next — the tab's, whenever it
-  // arrives — ends the handoff and takes the request over.
+  // One close is not an abandonment: the phone's Settings page becoming the
+  // modal on a widened window, where the two surfaces' watchers mount and
+  // unmount in either order. That marks a handoff first, and the request
+  // stays while the handoff is pending or another watcher is mounted when the
+  // closing one's clear comes due: the modal's watcher ends the handoff and
+  // takes the request over.
   const deferredClearRef = useRef<number | null>(null);
   useEffect(() => {
+    mountedRevealWatchers += 1;
     if (deferredClearRef.current !== null) {
       window.clearTimeout(deferredClearRef.current);
       deferredClearRef.current = null;
@@ -175,10 +184,12 @@ export function useSettingsAnchorReveal(
     const store = useSettingsSearchStore.getState();
     if (store.handoffPending) store.endRevealHandoff();
     return () => {
+      mountedRevealWatchers -= 1;
       clearFlash();
       if (useSettingsSearchStore.getState().handoffPending) return;
       deferredClearRef.current = window.setTimeout(() => {
         deferredClearRef.current = null;
+        if (mountedRevealWatchers > 0) return;
         clearReveal();
       }, 0);
     };

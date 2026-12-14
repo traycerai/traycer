@@ -40,6 +40,11 @@ import {
 } from "@/lib/history-navigation";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { setMobileApp } from "@/lib/mobile-app";
+import {
+  PHONE_WIDTH,
+  restoreWindowWidth,
+  setWindowWidth,
+} from "@/__tests__/window-width";
 import { useMobileSwitcherStore } from "@/stores/epics/mobile-switcher-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
@@ -149,6 +154,9 @@ function makeRouter(history: RouterHistory): AppRouter {
 const activeUnmounts: Array<() => void> = [];
 
 beforeEach(() => {
+  // Settings is the phone's full-screen page; a wider window shows it as a
+  // modal and these cases walk it as a surface.
+  setWindowWidth(PHONE_WIDTH);
   navigateProbe.current = null;
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   useTabsStore.setState({
@@ -168,6 +176,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  restoreWindowWidth();
   setMobileApp(false);
   __resetTabNavigationControllerForTesting();
 });

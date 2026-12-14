@@ -201,6 +201,7 @@ import { registerActiveModelPicker } from "@/lib/commands/active-model-picker-re
 
 import { stagedRunActive } from "@/lib/sandboxes/staged-sandbox-run";
 import { TileCanvas } from "@/components/epic-canvas/canvas/tile-canvas";
+import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
@@ -222,6 +223,8 @@ import {
 } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 
 describe("the empty task canvas while its first sandbox send waits", () => {
+  const loaded = { snapshotLoaded: true, snapshotFetchError: null };
+
   beforeEach(() => {
     useEpicCanvasStore.setState({ tabsById: {}, canvasByTabId: {} });
     useEpicCanvasStore
@@ -241,7 +244,9 @@ describe("the empty task canvas while its first sandbox send waits", () => {
     return render(
       <QueryClientProvider client={client}>
         {drive ? <PendingSandboxSendsDriver /> : null}
-        <TileCanvas epicId="epic-1" tabId="tab-1" />
+        <SnapshotLoadingProvider value={loaded}>
+          <TileCanvas epicId="epic-1" tabId="tab-1" />
+        </SnapshotLoadingProvider>
       </QueryClientProvider>,
     );
   }
@@ -464,12 +469,14 @@ describe("the empty task canvas while its first sandbox send waits", () => {
     });
     const task = mountCanvas(false);
     const otherPane = render(
-      <PaneOpener
-        epicId="epic-1"
-        tabId="tab-1"
-        groupId="other-pane"
-        active={false}
-      />,
+      <SnapshotLoadingProvider value={loaded}>
+        <PaneOpener
+          epicId="epic-1"
+          tabId="tab-1"
+          groupId="other-pane"
+          active={false}
+        />
+      </SnapshotLoadingProvider>,
     );
 
     expect(within(task.container).queryByRole("combobox")).toBeNull();

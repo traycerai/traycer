@@ -20,6 +20,7 @@ import {
 } from "@/stores/tabs/desktop-tabs-persistence";
 
 import { usePendingLandingDraftRoute } from "@/lib/drafts/use-pending-landing-draft-route";
+import { parseSystemTabOverlayView } from "@/lib/system-tab-overlay-search";
 
 export interface TabNavigationHistoryEvent {
   readonly location: {
@@ -192,9 +193,16 @@ export function TabNavigationRouteBridge(): null {
         // synchronous path, and is right on its own terms too: re-establishing
         // the route this window already showed at shutdown is not a user
         // navigation away from anything, so no guard should prompt on it.
-        router.history.replace(restoredRoute, undefined, {
-          ignoreBlocker: true,
-        });
+        router.history.replace(
+          // Settings opened over the startup placeholder stays open over the
+          // page the window restores.
+          parseSystemTabOverlayView(router.state.location.search)
+            .settingsOverlay
+            ? hrefWithSettingsOverlay(restoredRoute)
+            : restoredRoute,
+          undefined,
+          { ignoreBlocker: true },
+        );
       } finally {
         // The synchronous path runs the persistent-history write and the
         // subscriber notification inside this call, both of which can throw
@@ -235,4 +243,11 @@ export function TabNavigationRouteBridge(): null {
   }, [hydrationReady, restoredRouteRevision, router]);
 
   return null;
+}
+
+/** `href` with the Settings modal open over it. */
+function hrefWithSettingsOverlay(href: string): string {
+  const url = new URL(href, "http://restored.invalid");
+  url.searchParams.set("settingsOverlay", "true");
+  return `${url.pathname}${url.search}${url.hash}`;
 }

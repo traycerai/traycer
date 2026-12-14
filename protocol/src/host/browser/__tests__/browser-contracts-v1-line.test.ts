@@ -7,6 +7,8 @@ import {
   browserScreencastV23,
   browserScreencastV24,
   browserScreencastV25,
+  browserScreencastV26,
+  browserScreencastV27,
   browserSessionsClientFrameSchema,
   browserSessionsOpenRequestSchema,
   browserSessionsServerFrameSchema,
@@ -82,7 +84,7 @@ function snapshotV10(session: unknown): boolean {
 }
 
 describe("browser stream majors", () => {
-  it("serves the frozen 1.0 line beside the live 2.0 line", () => {
+  it("serves the frozen 1.0 line beside the live major 2 streams", () => {
     const sessions = hostStreamRpcRegistry["browser.sessions"];
     const screencast = hostStreamRpcRegistry["browser.screencast"];
     expect(Object.keys(sessions).sort()).toEqual(["1", "2"]);
@@ -100,12 +102,14 @@ describe("browser stream majors", () => {
     expect(sessions[2].versions[8]?.contract).toBe(browserSessionsV28);
     expect(screencast[1].versions[0]?.contract).toBe(browserScreencastV10);
     expect(screencast[2].versions[0]?.contract).toBe(browserScreencastV20);
-    expect(screencast[2].latestMinor).toBe(6);
+    expect(screencast[2].latestMinor).toBe(7);
     expect(screencast[2].versions[1]?.contract).toBe(browserScreencastV21);
     expect(screencast[2].versions[2]?.contract).toBe(browserScreencastV22);
     expect(screencast[2].versions[3]?.contract).toBe(browserScreencastV23);
     expect(screencast[2].versions[4]?.contract).toBe(browserScreencastV24);
     expect(screencast[2].versions[5]?.contract).toBe(browserScreencastV25);
+    expect(screencast[2].versions[6]?.contract).toBe(browserScreencastV26);
+    expect(screencast[2].versions[7]?.contract).toBe(browserScreencastV27);
   });
 
   it("keeps text-focus frames at screencast 2.4", () => {

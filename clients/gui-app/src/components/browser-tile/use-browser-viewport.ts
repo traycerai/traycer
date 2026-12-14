@@ -116,6 +116,13 @@ export interface BrowserViewportPresentation {
   readonly release: () => void;
 }
 
+// An armed screencast can also release its own input independently of Fit.
+export function isViewportReleaseDisabled(
+  viewport: BrowserViewportPresentation,
+): boolean {
+  return viewport.canRelease && viewport.controller?.disabled !== false;
+}
+
 function taskPermitsViewportAction(
   task: TaskPresentation | null | undefined,
 ): boolean {
@@ -155,7 +162,9 @@ function viewportAccessState(input: {
   return {
     locked,
     canChange,
-    canRelease: canChange && input.canRelease,
+    // A held coordinator keeps the same owner. Keep Release mounted but
+    // disabled during reconnect. A lost task grant still removes it.
+    canRelease: !locked && input.canRelease,
     inputDisabled: locked || input.watchOnly,
     controllerDisabled: !canChange || input.watchOnly,
   };

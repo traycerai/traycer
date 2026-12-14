@@ -9880,7 +9880,7 @@ const openChatSubscribeWindowedServerFrameSchemaV157 = lazySchema(() =>
     chatSubscribePersonWriteChangedServerFrameSchema,
   ]),
 );
-const openChatSubscribeWindowedServerFrameSchemaV158 = lazySchema(() =>
+export const openChatSubscribeWindowedServerFrameSchemaV158 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...composeOpenChatWindowedServerFrameSchema({
       snapshot: openChatWindowedSnapshotSchema.extend({
@@ -10493,7 +10493,7 @@ export const chatSubscribeV159 = defineStreamRpcContract({
   method: chatSubscribeV158.method,
   schemaVersion: { major: 1, minor: 59 } as const,
   openRequestSchema: lazySchema(() =>
-    chatSubscribeV158.openRequestSchema.extend({
+    chatSubscribeOpenRequestSchemaV149.extend({
       opening: openViewBindingSchema.optional(),
     }),
   ),

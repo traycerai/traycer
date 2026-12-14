@@ -5,6 +5,11 @@
  * `tabNavigationController.observeLocation` — no production edits, no
  * full AppShell. Fakes only the navigate promise boundary.
  */
+import {
+  clearModalApi,
+  publishModalApi,
+} from "@/lib/tab-navigation/__tests__/wide-app-window";
+import { searchOnEmptyPage } from "@/lib/tab-navigation/__tests__/navigation-options";
 import type {
   HistoryState,
   NavigateOptions,
@@ -50,7 +55,13 @@ import {
   type PersistedTabStripLayout,
 } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
+import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import type { TabRef } from "@/stores/tabs/types";
+import {
+  PHONE_WIDTH,
+  restoreWindowWidth,
+  setWindowWidth,
+} from "@/__tests__/window-width";
 
 /** Local mirror of the controller's private selection snapshot shape. */
 interface TabSelectionSnapshot {
@@ -339,6 +350,7 @@ describe("TabNavigationController envelope lifecycle", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    restoreWindowWidth();
     resetStores();
   });
 
@@ -555,6 +567,7 @@ describe("TabNavigationController envelope lifecycle", () => {
   // Snapshot must precede new-draft creation/activation so a
   // rejected navigate restores Settings (or Epic), not the draft just minted.
   it("rejecting newDraftTabIntent from Settings restores the true pre-creation selection", async () => {
+    setWindowWidth(PHONE_WIDTH);
     const nav = makeDeferredNavigate();
 
     activateTabIntent(
@@ -1039,6 +1052,7 @@ describe("TabNavigationController envelope lifecycle", () => {
   // Repair must rebuild the exact latest authoritative route,
   // not the stale committing pathname (Settings subsections).
   it("stale Settings general commit repairs to exact /settings/providers when providers is authoritative", () => {
+    setWindowWidth(PHONE_WIDTH);
     const nav = makeDeferredNavigate();
 
     activateTabIntent(nav.asNavigate, settingsTabIntent("general"), undefined);
@@ -1126,6 +1140,7 @@ describe("TabNavigationController envelope lifecycle", () => {
   // committed search (overlay-cleared / canonically normalized) - not a
   // freshly-derived tabRouteOptions(intent) that reintroduces stale search.
   it("stale superseded commit repairs to the exact committed search, not a stale one", () => {
+    setWindowWidth(PHONE_WIDTH);
     seedCommittedLayout({
       version: 2,
       items: [],
@@ -1419,6 +1434,7 @@ describe("TabNavigationController envelope lifecycle", () => {
   // request. A controller that cached search on REQUEST rather than ACK would
   // leak the rejected request's search into the next repair.
   it("F3: a rejected same-ref request does not poison the repair route cache", async () => {
+    setWindowWidth(PHONE_WIDTH);
     const nav = makeDeferredNavigate();
 
     // A commits with canonical search S - this ack is what repair must
@@ -1486,6 +1502,7 @@ describe("empty focus / startup preservation", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    restoreWindowWidth();
     resetStores();
   });
 
@@ -1686,6 +1703,7 @@ describe("activateTabIntent / navigateToTabIntent seam", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    restoreWindowWidth();
     resetStores();
   });
 
@@ -2032,6 +2050,8 @@ describe("T10 Area 3: external boot into a system-tab route (new-window copy)", 
 
   afterEach(() => {
     vi.restoreAllMocks();
+    clearModalApi();
+    restoreWindowWidth();
     resetStores();
   });
 
@@ -2054,6 +2074,7 @@ describe("T10 Area 3: external boot into a system-tab route (new-window copy)", 
   });
 
   it("materializes and focuses the Settings tab from a cold external boot into /settings/providers", () => {
+    setWindowWidth(PHONE_WIDTH);
     const nav = makeDeferredNavigate();
 
     commitExternal({
@@ -2071,5 +2092,45 @@ describe("T10 Area 3: external boot into a system-tab route (new-window copy)", 
     expect(focusedRefKey()).toBe("settings:settings");
     expect(useLandingDraftStore.getState().drafts).toEqual([]);
     expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]);
+  });
+
+  it("keeps the routed Settings tab on a wide window while no modal host is mounted (the readiness gate is closed)", () => {
+    const nav = makeDeferredNavigate();
+
+    commitExternal({
+      navigate: nav.asNavigate,
+      pathname: "/settings/providers",
+      action: "PUSH",
+      key: "key-boot-settings-gated",
+      index: 0,
+    });
+
+    expect(useTabsStore.getState().systemTabs.settings?.lastPath).toBe(
+      "/settings/providers",
+    );
+    expect(focusedRefKey()).toBe("settings:settings");
+    expect(nav.calls).toHaveLength(0);
+  });
+
+  it("replaces a cold external boot into /settings/providers on a wide window with the modal over a new draft, and opens no Settings tab", () => {
+    publishModalApi();
+    const nav = makeDeferredNavigate();
+
+    commitExternal({
+      navigate: nav.asNavigate,
+      pathname: "/settings/providers",
+      action: "PUSH",
+      key: "key-boot-settings-wide",
+      index: 0,
+    });
+
+    expect(useTabsStore.getState().systemTabs.settings).toBeNull();
+    expect(useSettingsSectionStore.getState().section).toBe("providers");
+    expect(nav.calls).toHaveLength(1);
+    expect(nav.calls[0]?.replace).toBe(true);
+    expect(nav.calls[0]?.to).toBe("/draft/$draftId");
+    expect(searchOnEmptyPage(nav.calls[0])).toMatchObject({
+      settingsOverlay: true,
+    });
   });
 });
