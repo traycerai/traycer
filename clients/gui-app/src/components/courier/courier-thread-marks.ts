@@ -188,6 +188,18 @@ function placeTime(
   times.set(key, { at, label: courierClockLabel(at) });
 }
 
+/** The list key of the row drawn right after each of `keys`, in render order. */
+function rowsAfter(
+  rows: ReadonlyArray<TranscriptListRow>,
+  keys: ReadonlySet<string>,
+): ReadonlySet<string> {
+  const after = new Set<string>();
+  for (let at = 1; at < rows.length; at += 1) {
+    if (keys.has(rows[at - 1].key)) after.add(rows[at].key);
+  }
+  return after;
+}
+
 function closeRun(run: OpenRun | null, marks: MutableMarks): void {
   if (run === null) return;
   marks.runEnd.add(run.anchor);
@@ -507,15 +519,11 @@ export function courierThreadMarks(
     }
   }
   closeRun(walk.run, marks);
-  const afterRunEnd = new Set<string>();
-  for (let at = 1; at < rows.length; at += 1) {
-    if (marks.runEnd.has(rows[at - 1].key)) afterRunEnd.add(rows[at].key);
-  }
   return {
     dayBefore: marks.dayBefore,
     botBubbleTime: marks.botBubbleTime,
     personBubbleTime: marks.personBubbleTime,
-    afterRunEnd,
+    afterRunEnd: rowsAfter(rows, marks.runEnd),
     group: marks.group,
     authorStart: marks.authorStart,
     otherPersonRows: marks.otherPersonRows,
