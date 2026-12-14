@@ -11,7 +11,7 @@ import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { SwitcherCategoryTabs } from "@/components/epic-canvas/mobile/switcher-category-tabs";
 import {
-  listedInSheet,
+  listEveryPanel,
   shownCategory,
   switcherCategories,
 } from "@/components/epic-canvas/mobile/switcher-categories";
@@ -20,6 +20,7 @@ import {
   usePanelVisibilityOverrides,
 } from "@/lib/layout/rail-view";
 import { SwitcherTerminalsList } from "@/components/epic-canvas/mobile/switcher-terminals-list";
+import { TaskPanelChatList } from "@/components/task-bots/task-panel/task-panel";
 import { SwitcherBrowsersList } from "@/components/epic-canvas/mobile/switcher-browsers-list";
 import { SwitcherSimulatorsList } from "@/components/epic-canvas/mobile/switcher-simulators-list";
 import { SwitcherArtifactsList } from "@/components/epic-canvas/mobile/switcher-artifacts-list";
@@ -100,9 +101,10 @@ function isEmbedOriginatedTileRef(ref: EpicCanvasTileRef): boolean {
  * The task's tiles, by category: a category bar in the desktop rail's panels in
  * the user's rail order (the ones switched off in Settings > Layout behind a
  * trailing More), over the active category -
- * flat lists for Terminals/Browsers/Artifacts, the shared comments panel for
- * Comments, and the embedded desktop File-tree / Git-diff / Pull-requests /
- * Sharing panel bodies for the rest. Creating is a row inside the category that
+ * the task panel's own lists for Bots and Threads, flat lists for
+ * Terminals/Browsers/Artifacts, the shared comments panel for Comments, and
+ * the embedded desktop File-tree / Git-diff / Pull-requests / Sharing panel
+ * bodies for the rest. Creating is a row inside the category that
  * owns the kind, not a list-level control.
  *
  * It has no box of its own beyond filling its parent, and whichever form level 2
@@ -110,15 +112,14 @@ function isEmbedOriginatedTileRef(ref: EpicCanvasTileRef): boolean {
  */
 export function TileSwitcherList(props: TileSwitcherListProps) {
   const { epicId, tabId, onClose } = props;
-  // The rail-shared selection can be a panel this list has no tab for (Bots and
-  // Threads live in the phone's drawer): the list then shows its
-  // first, and leaves the selection for the drawer to show again.
+  // The rail-shared selection can be a panel this build does not know: the
+  // list then shows its first, and leaves the selection as it is.
   const railCategory = useActiveLeftPanelId(tabId);
   const setActivePanelId = useLeftPanelStore((s) => s.setActivePanelId);
   const rail = useLayoutRail();
   const visibilityOverrides = usePanelVisibilityOverrides();
   const categories = useMemo(
-    () => switcherCategories(rail, visibilityOverrides, listedInSheet),
+    () => switcherCategories(rail, visibilityOverrides, listEveryPanel),
     [rail, visibilityOverrides],
   );
   const activeCategory = shownCategory(categories, railCategory);
@@ -297,11 +298,17 @@ function SwitcherCategoryBody(props: SwitcherCategoryBodyProps) {
           />
         </Suspense>
       );
-    // The task panel's own views: the sheet lists none of them
-    // (`switcherCategories`), so it never draws one.
+    // The task panel's own lists, as its drawer draws them.
     case "bots":
     case "threads":
-      return null;
+      return (
+        <TaskPanelChatList
+          epicId={epicId}
+          tabId={tabId}
+          panelId={categoryId}
+          onClose={onClose}
+        />
+      );
   }
 }
 

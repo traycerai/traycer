@@ -43,6 +43,7 @@ import {
 } from "@/components/epic-canvas/panels/epic-write-commands-entry-point";
 import { NoGitWorktreesActionContext } from "@/components/epic-canvas/git-diff/empty-states/no-git-worktrees-action";
 import {
+  listEveryPanel,
   shownCategory,
   switcherCategories,
   type SwitcherCategories,
@@ -87,6 +88,7 @@ import type { TaskBotSummary } from "./task-bots-model";
 import { TaskPanelBotsTab } from "./task-panel-bots-tab";
 import { TaskPanelScrollerContext } from "./task-rail-context";
 import {
+  TaskPanelDrawerContext,
   useTaskPanelDrawerClose,
   useTaskPanelDrawerFrontItems,
 } from "./task-panel-drawer-context";
@@ -127,12 +129,80 @@ export function TaskPanel(props: {
   );
 }
 
-/** The drawer lists every rail panel, Bots and Threads included. */
-function listEveryPanel(): boolean {
-  return true;
+function keepOpen(): void {}
+
+/**
+ * The panel's Bots or Threads list on its own, for the phone's tab switcher
+ * sheet, which lists them among its categories. `onClose` is the sheet's: a
+ * row that opens a chat closes the sheet as it closes the task's drawer.
+ */
+export function TaskPanelChatList(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly panelId: "bots" | "threads";
+  readonly onClose: () => void;
+}): ReactNode {
+  const chats = useOpenTaskChatRows();
+  return (
+    <TaskChatIndicatorScope epicId={props.epicId} chats={chats}>
+      <TaskPanelCanvasScreenProvider>
+        <TaskPanelDrawerContext value={props.onClose}>
+          <TaskPanelChatListBody
+            epicId={props.epicId}
+            tabId={props.tabId}
+            panelId={props.panelId}
+          />
+        </TaskPanelDrawerContext>
+      </TaskPanelCanvasScreenProvider>
+    </TaskChatIndicatorScope>
+  );
 }
 
-function keepOpen(): void {}
+function TaskPanelChatListBody(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly panelId: "bots" | "threads";
+}): ReactNode {
+  const { epicId, tabId, panelId } = props;
+  const handle = useOpenEpicHandle();
+  const bots = useOpenTaskBots(epicId);
+  const teammateBots = useTeammateTaskBots(epicId);
+  const frontBotId = useFrontBotChatId(tabId);
+  const addFolder = useAddFolderAction({
+    epicId,
+    sessionHostId: handle.hostId,
+    bots,
+    frontBotId,
+  });
+  // State, not a ref: a list drawn as a window of its rows needs the scroller
+  // in its first layout pass.
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
+  return (
+    <LinkTargetProvider epicId={epicId} viewTabId={tabId}>
+      <NoGitWorktreesActionContext value={addFolder}>
+        <div
+          ref={setScroller}
+          data-testid={`switcher-task-panel-${panelId}`}
+          className="min-h-0 flex-1 overflow-y-auto px-2 pt-1.5 pb-2"
+        >
+          <TaskPanelScrollerContext value={scroller}>
+            <TeammateTaskBotsContext value={teammateBots}>
+              <TaskPanelPanelBody
+                epicId={epicId}
+                tabId={tabId}
+                panelId={panelId}
+                sessionHostId={handle.hostId}
+                bots={bots}
+                frontBotId={frontBotId}
+              />
+            </TeammateTaskBotsContext>
+          </TaskPanelScrollerContext>
+        </div>
+      </NoGitWorktreesActionContext>
+      {panelId === "threads" ? <TaskPanelFooter tabId={tabId} /> : null}
+    </LinkTargetProvider>
+  );
+}
 
 /**
  * The panel's row is the person's rail: one tab per panel in their rail

@@ -17,11 +17,10 @@ import type {
  *   order, behind the bar's trailing "More" entry. On the desktop that switch
  *   removes the icon; on the phone it only demotes the chip.
  *
- * Every panel `listed` keeps is always on one of the two. The phone's task
- * drawer lists every panel; the pane form's sheet, which has no list for Bots
- * or Threads, keeps them out (`listedInSheet`). The desktop rail's
- * presence rules
- * (Pull requests only with PRs, Comments only with a revealed thread) do NOT
+ * Every panel `listed` keeps is always on one of the two; the sheet and the
+ * phone's task drawer both list every panel (`listEveryPanel`), Bots and
+ * Threads included. The desktop rail's presence rules (Pull requests only with
+ * PRs, Comments only with a revealed thread) do NOT
  * apply here: `Auto` reads as shown. The sheet is the only surface that lists
  * a panel's contents on a phone - the PR panel's host picker is how PRs on
  * another machine are discovered, and an anchor tap lands on Comments - so a
@@ -41,11 +40,9 @@ export interface SwitcherCategory<Id extends LeftPanelId> {
   readonly icon: LucideIcon;
 }
 
-const TASK_PANEL_VIEW_IDS: ReadonlyArray<RailPanelId> = ["bots", "threads"];
-
-/** The panels the sheet has a list for: all but the task drawer's own views. */
-export function listedInSheet(panelId: RailPanelId): boolean {
-  return !TASK_PANEL_VIEW_IDS.includes(panelId);
+/** The sheet and the task's drawer list every rail panel. */
+export function listEveryPanel(): boolean {
+  return true;
 }
 
 export function switcherCategories(
