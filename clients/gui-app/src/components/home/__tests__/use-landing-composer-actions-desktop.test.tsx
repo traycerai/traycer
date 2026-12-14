@@ -307,16 +307,20 @@ describe("useLandingComposerActions", () => {
         onChange: () => ({ dispose: () => undefined }),
       });
       const { result, queryClient } = renderActions();
+      const refused = deferred<void>();
+      vi.mocked(toast.error).mockImplementationOnce(() => {
+        refused.resolve();
+        return 0;
+      });
       try {
         submitDraft(result, draftId);
-        await waitFor(() => {
-          expect(toast.error).toHaveBeenCalledWith(
-            "Couldn't create task.",
-            expect.objectContaining({
-              description: "Your message couldn't be saved. Try again.",
-            }),
-          );
-        });
+        await untilAborted(refused.promise, testSignal);
+        expect(toast.error).toHaveBeenCalledWith(
+          "Couldn't create task.",
+          expect.objectContaining({
+            description: "Your message couldn't be saved. Try again.",
+          }),
+        );
         expect(createCalls()).toEqual([]);
         expect(
           useLandingDraftStore.getState().drafts.map(({ id }) => id),
@@ -369,16 +373,29 @@ describe("useLandingComposerActions", () => {
         });
       };
       const reads: string[] = [];
+      const ownerRead = deferred<void>();
       landingMocks.writePressBinding = signIn.binding;
       vi.spyOn(signIn.auth, "readHostOwnership").mockImplementation(
         (hostId) => {
           reads.push(hostId);
+          ownerRead.resolve();
           return ownership.promise;
         },
       );
+      const createStarted = deferred<void>();
+      const navigated = deferred<void>();
+      const answerRequest = landingMocks.request.getMockImplementation();
+      if (answerRequest === undefined)
+        throw new Error("the host request mock has no answer");
+      landingMocks.request.mockImplementation((method, payload) => {
+        if (method === "epic.create") createStarted.resolve();
+        return answerRequest(method, payload);
+      });
+      landingMocks.navigate.mockImplementation(() => navigated.resolve());
       const { result, queryClient } = renderActions();
       try {
-        await waitFor(() => expect(reads).toEqual([TEST_HOST_ID]));
+        await untilAborted(ownerRead.promise, testSignal);
+        expect(reads).toEqual([TEST_HOST_ID]);
         await flushLandingDraftProjection();
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
         submitDraft(result, draftId);
@@ -397,14 +414,14 @@ describe("useLandingComposerActions", () => {
           return Promise.resolve();
         });
         vi.useRealTimers();
-        await waitFor(() => expect(createCalls()).toHaveLength(1));
+        await untilAborted(createStarted.promise, testSignal);
+        expect(createCalls()).toHaveLength(1);
         expect(createCalls()[0]?.[1]).toMatchObject({
           owner: { kind: "team", teamId: "t1" },
           chat: { worktreeIntent: intent },
         });
-        await waitFor(() =>
-          expect(landingMocks.navigate).toHaveBeenCalledTimes(1),
-        );
+        await untilAborted(navigated.promise, testSignal);
+        expect(landingMocks.navigate).toHaveBeenCalledTimes(1);
         expect(
           useLandingDraftStore.getState().drafts.map(({ id }) => id),
         ).not.toContain(draftId);
@@ -1159,13 +1176,22 @@ describe("useLandingComposerActions", () => {
       const draftId = "draft-later";
       openDraftTab(draftId);
       const reply = deferred<unknown>();
-      landingMocks.request.mockImplementation((method) =>
-        method === "epic.create" ? reply.promise : Promise.resolve({}),
-      );
+      const createStarted = deferred<void>();
+      landingMocks.request.mockImplementation((method) => {
+        if (method !== "epic.create") return Promise.resolve({});
+        createStarted.resolve();
+        return reply.promise;
+      });
+      const backgrounded = deferred<void>();
+      vi.mocked(toast.info).mockImplementationOnce(() => {
+        backgrounded.resolve();
+        return 0;
+      });
       const { result, queryClient } = renderActions();
       try {
         submitDraft(result, draftId);
-        await waitFor(() => expect(createCalls()).toHaveLength(1));
+        await untilAborted(createStarted.promise, testSignal);
+        expect(createCalls()).toHaveLength(1);
         const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
         if (runtime === null) throw new Error("draft runtime missing");
         const later = jsonContentForPrompt("A later edit");
@@ -1176,11 +1202,10 @@ describe("useLandingComposerActions", () => {
           reply.resolve({ roomInfo: null, initialTurnStarted: true });
           await reply.promise;
         });
-        await waitFor(() => {
-          expect(toast.info).toHaveBeenCalledWith(
-            "Task created in the background.",
-          );
-        });
+        await untilAborted(backgrounded.promise, testSignal);
+        expect(toast.info).toHaveBeenCalledWith(
+          "Task created in the background.",
+        );
         expect(runtime.store.getState().content).toEqual(later);
         expect(
           useLandingDraftStore.getState().drafts.map(({ id }) => id),
@@ -1204,14 +1229,23 @@ describe("useLandingComposerActions", () => {
         roomInfo: null;
         initialTurnStarted: boolean;
       }>();
-      landingMocks.request.mockImplementation((method) =>
-        method === "epic.create" ? reply.promise : Promise.resolve({}),
-      );
+      const createStarted = deferred<void>();
+      landingMocks.request.mockImplementation((method) => {
+        if (method !== "epic.create") return Promise.resolve({});
+        createStarted.resolve();
+        return reply.promise;
+      });
+      const navigated = deferred<void>();
+      landingMocks.navigate.mockImplementation(() => navigated.resolve());
       const { result, queryClient } = renderActions();
       const secondSettled = vi.fn();
       try {
         submitDraft(result, draftId);
-        await waitFor(() => expect(createCalls()).toHaveLength(1));
+        await untilAborted(createStarted.promise, testSignal);
+        // The hook's pending state reaches it on the query client's notify
+        // flush, which nothing here can await.
+        await waitFor(() => expect(result.current.isPending).toBe(true));
+        expect(createCalls()).toHaveLength(1);
         const epicId = createdEpicIdFromRequests();
         const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
         if (runtime === null) throw new Error("draft runtime missing");
@@ -1242,16 +1276,23 @@ describe("useLandingComposerActions", () => {
         expect(secondSettled).toHaveBeenCalledWith(false);
         expect(landingMocks.navigate).not.toHaveBeenCalled();
         expect(runtime.store.getState().isSubmitting).toBe(true);
+        const runtimeIdle = deferred<void>();
+        onTestFinished(
+          runtime.store.subscribe((state) => {
+            if (!state.isSubmitting) runtimeIdle.resolve();
+          }),
+        );
 
         await act(async () => {
           reply.resolve({ roomInfo: null, initialTurnStarted: true });
           await reply.promise;
         });
-        await waitFor(() => {
-          expect(landingMocks.navigate).toHaveBeenCalledTimes(1);
-          expect(runtime.store.getState().isSubmitting).toBe(false);
-          expect(result.current.isPending).toBe(false);
-        });
+        await untilAborted(navigated.promise, testSignal);
+        await untilAborted(runtimeIdle.promise, testSignal);
+        await act(() => drainMutations(queryClient));
+        expect(landingMocks.navigate).toHaveBeenCalledTimes(1);
+        expect(runtime.store.getState().isSubmitting).toBe(false);
+        expect(result.current.isPending).toBe(false);
         expect(createCalls()).toHaveLength(1);
         expect(handoffsForCreate()).toBe(1);
       } finally {
@@ -1279,11 +1320,17 @@ describe("useLandingComposerActions", () => {
           call: () => ({ kind: "unavailable", reason: "file unreadable" }),
           onChange: () => ({ dispose: () => undefined }),
         });
+        const sessionClosed = deferred<void>();
+        const closeSession = session.close.bind(session);
+        const closeSpy = vi.spyOn(session, "close").mockImplementation(() => {
+          closeSession();
+          sessionClosed.resolve();
+        });
+        onTestFinished(() => closeSpy.mockRestore());
         try {
           harness.send(null);
-          await waitFor(() => {
-            expect(session.closed).toBe(true);
-          });
+          await untilAborted(sessionClosed.promise, testSignal);
+          expect(session.closed).toBe(true);
           expect(createCalls()).toEqual([]);
           expect(
             useLandingDraftStore.getState().drafts.map(({ id }) => id),

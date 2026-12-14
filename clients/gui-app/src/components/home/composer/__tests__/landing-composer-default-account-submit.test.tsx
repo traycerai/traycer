@@ -97,7 +97,7 @@ describe("a signed-out Terminal login submitted from the landing composer", () =
 
   it("creates a web task whose image read outlasts the Send deadline, which starts only once the content is final", async () => {
     const imageReadGate = Promise.withResolvers<void>();
-    let imageReadStarted = false;
+    const imageReadStarted = Promise.withResolvers<void>();
     const desktopSends = vi
       .spyOn(landingSendsPort, "desktopLandingSends")
       .mockReturnValue(false);
@@ -134,7 +134,7 @@ describe("a signed-out Terminal login submitted from the landing composer", () =
     const readSpy = vi
       .spyOn(landingImageStore, "getImageBytes")
       .mockImplementation(async (requestedHash) => {
-        imageReadStarted = true;
+        imageReadStarted.resolve();
         await imageReadGate.promise;
         // Settled either way; a rejected read still reaches the Send.
         try {
@@ -160,7 +160,7 @@ describe("a signed-out Terminal login submitted from the landing composer", () =
       vi.useFakeTimers({ toFake: ["Date"] });
 
       fireEvent.click(sendButton);
-      await waitFor(() => expect(imageReadStarted).toBe(true));
+      await imageReadStarted.promise;
       vi.setSystemTime(Date.now() + HELD_LANDING_SEND_DEADLINE_MS + 1);
 
       await act(async () => {
