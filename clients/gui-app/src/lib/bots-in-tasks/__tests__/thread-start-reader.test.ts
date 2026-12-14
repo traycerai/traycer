@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
-import type { ThreadStart } from "@traycer/protocol/host/epic/thread-starts";
+import type {
+  ReadThreadStartsResponse,
+  ThreadStart,
+} from "@traycer/protocol/host/epic/thread-starts";
 import {
   holdThreadStartReader,
   liveThreadStartSource,
@@ -209,12 +212,12 @@ describe("held readers", () => {
 });
 
 describe("threadStartFromReply", () => {
-  const reply = {
+  const reply: ReadThreadStartsResponse = {
     threads: [
       { chatId: "c1", ownerUserId: "alice", start: "present" },
       { chatId: "c1", ownerUserId: "bob", start: "removed" },
     ],
-  } as const;
+  };
 
   it("picks the pair's own answer when two owners share a chat id", () => {
     expect(threadStartFromReply(reply, "c1", "alice")).toBe("present");
