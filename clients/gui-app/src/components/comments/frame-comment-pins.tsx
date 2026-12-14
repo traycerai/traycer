@@ -243,9 +243,11 @@ export function FrameCommentPins(props: {
               aria-label={`Open comment ${pin.number}`}
               className={cn(
                 "canvas-nopan touch-auto pointer-events-auto absolute flex size-6 -translate-x-full items-center justify-center rounded-full border border-primary bg-primary text-xs font-medium text-primary-foreground shadow-sm",
+                // Above its neighbours, so its ring is not cut off by a pin
+                // stacked on the same spot.
                 (flash?.threadId === pin.threadId ||
                   activeThreadId === pin.threadId) &&
-                  "ring-2 ring-ring ring-offset-2",
+                  "z-10 ring-2 ring-ring ring-offset-2",
                 flash?.threadId === pin.threadId && "animate-pulse",
               )}
               // A pin is size-6 (1.5rem): each one stacked under another on
