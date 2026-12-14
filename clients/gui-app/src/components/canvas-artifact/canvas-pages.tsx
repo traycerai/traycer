@@ -48,7 +48,12 @@ export function CanvasPageMenu({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <Button variant="ghost" size="sm" aria-label="Pages">
+        <Button
+          data-pane-navigation=""
+          variant="ghost"
+          size="sm"
+          aria-label="Pages"
+        >
           <span className="max-w-40 truncate">{current?.name ?? "Page"}</span>
           <ChevronDown />
         </Button>
@@ -71,6 +76,7 @@ export function CanvasPageMenu({
                   />
                 ) : (
                   <Button
+                    data-pane-navigation=""
                     variant="ghost"
                     size="sm"
                     className="min-w-0 flex-1"
@@ -197,6 +203,7 @@ function ReadingOrder({
           className="flex items-center rounded-md hover:bg-foreground/5"
         >
           <Button
+            data-pane-navigation=""
             variant="ghost"
             size="xs"
             className="min-w-0 flex-1"

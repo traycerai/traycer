@@ -5,6 +5,8 @@ import {
   artifactSubscribeServerFrameSchemaV12,
   artifactSubscribeServerFrameSchemaV13,
   artifactSubscribeServerFrameSchemaV14,
+  artifactSubscribeV16,
+  artifactSubscribeV17,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 
 const docSchemas = [
@@ -50,6 +52,22 @@ const unavailableCoverage = [
     value: { ...validCoverage, snapshotBase64: "AR==" },
   },
 ] as const;
+
+it("binds a positioned seed on 1.7 without changing the 1.6 document frame", () => {
+  const openingCut = {
+    revision: "a".repeat(64),
+    anchor: "b".repeat(64) + "/block:30",
+    window: 0,
+    empty: false,
+  };
+  const frame = { ...docBase, openingCut };
+  expect(artifactSubscribeV17.serverFrameSchema.parse(frame)).toMatchObject(
+    frame,
+  );
+  expect(
+    artifactSubscribeV16.serverFrameSchema.parse(frame),
+  ).not.toHaveProperty("openingCut");
+});
 
 describe("artifact.subscribe doc seedCoverage", () => {
   it.each(docSchemas)(

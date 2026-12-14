@@ -1,3 +1,5 @@
+import { telemetryEnabled } from "@/lib/perf/perf-telemetry";
+import { startTaskLink } from "@/lib/perf/task-open";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import type { QueryClient } from "@tanstack/react-query";
 import type { UseNavigateResult } from "@tanstack/react-router";
@@ -97,6 +99,7 @@ export interface ChatLinkPolicyDeps {
    */
   readonly computerOutOfReach: boolean;
   readonly navigate: UseNavigateResult<string>;
+  readonly resumeLink?: (land: () => void) => void;
   /**
    * The one tile-open seam (C1). The policy stays pure - the provider hands
    * in `useEpicTileNavigation().openTile` - and every link open here is a
@@ -175,7 +178,9 @@ export type ChatLinkHandler = (
  * keyed reveal channel right before opening, so the tile scrolls to and
  * highlights the line; artifact links ignore it.
  */
-export function buildChatLinkPolicy(deps: ChatLinkPolicyDeps): ChatLinkHandler {
+export function buildChatLinkPolicy(
+  policy: ChatLinkPolicyDeps,
+): ChatLinkHandler {
   return (link, lifecycle) => {
     if (link.isDirectory && artifactEpicIdFromLinkPath(link.path) === null)
       return false;
@@ -193,6 +198,19 @@ export function buildChatLinkPolicy(deps: ChatLinkPolicyDeps): ChatLinkHandler {
     // the artifact tile. Root-prefix-agnostic so cross-machine links
     // (collaborators, second device, foreign home prefix) still match.
     const artifactEpicId = artifactEpicIdFromLinkPath(link.path);
+    const resumeLink = telemetryEnabled()
+      ? startTaskLink(artifactEpicId ?? policy.openEpicId)
+      : undefined;
+    // Each projection waiter or plain-file fallback belongs to this click.
+    const deps: ChatLinkPolicyDeps =
+      resumeLink === undefined
+        ? policy
+        : {
+            ...policy,
+            resumeLink,
+            openTile: (intent, provenance) =>
+              resumeLink(() => policy.openTile(intent, provenance)),
+          };
     if (artifactEpicId !== null && deps.activeHostId !== null) {
       // The RPC is async; the handler is sync. Kick off the resolve and claim
       // the click (`true`), opening once it settles.
@@ -300,20 +318,23 @@ export function openResolvedArtifact(
   // auto-open. A FRESH `focusedAt` per click ensures re-clicking after
   // closing the tab re-opens it (the auto-open effect dedups on
   // `epicId|focusArtifactId|focusedAt`).
-  navigateToTabIntent(
-    deps.navigate,
-    openOrFocusEpicIntent({
-      epicId: artifactEpicId,
-      focus: {
-        focusArtifactId: artifact.artifactId,
-        focusAgentPublicId: undefined,
-        focusedAt: Date.now(),
-        focusThreadId: undefined,
-        migrationSource: undefined,
-      },
-    }),
-    undefined,
-  );
+  const navigate = () =>
+    navigateToTabIntent(
+      deps.navigate,
+      openOrFocusEpicIntent({
+        epicId: artifactEpicId,
+        focus: {
+          focusArtifactId: artifact.artifactId,
+          focusAgentPublicId: undefined,
+          focusedAt: Date.now(),
+          focusThreadId: undefined,
+          migrationSource: undefined,
+        },
+      }),
+      undefined,
+    );
+  if (deps.resumeLink) deps.resumeLink(navigate);
+  else navigate();
 }
 
 /**

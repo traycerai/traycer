@@ -1,10 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SimulatorStreamConfig } from "@traycer/protocol/host/simulator/stream-contracts";
+import type {
+  SimulatorStreamClientFrame,
+  SimulatorStreamConfig,
+} from "@traycer/protocol/host/simulator/stream-contracts";
 import {
   FakeStreamClient,
   FakeStreamSession,
 } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import type { StatusChangeHandler } from "@traycer-clients/shared/host-transport/i-stream-session";
+import type { SimulatorStreamCallbacks } from "@traycer-clients/shared/host-transport/simulator-stream-client";
 import {
   createSimulatorStreamController,
   SIMULATOR_CANNOT_DECODE_MESSAGE,
@@ -194,6 +198,249 @@ afterEach(() => {
 });
 
 describe("simulator stream controller", () => {
+  it("resets a bound Android viewer on a same-socket encoder config and waits for a fresh keyframe before input", async () => {
+    const callbackRef: { current: SimulatorStreamCallbacks | null } = {
+      current: null,
+    };
+    const sentFrames: SimulatorStreamClientFrame[] = [];
+    const touchFrames = () =>
+      sentFrames.filter((frame) => frame.kind === "touch");
+    const close = vi.fn();
+    const painted: Array<{ width: number; height: number }> = [];
+    const reset = vi.fn();
+    let attachCount = 0;
+    const codec = fakeCodecRuntime(true);
+    const sink = {
+      ...recordingSink(),
+      clear: vi.fn(),
+      afterPaint: (
+        _plane: "canvas" | "image",
+        paint: (size: { width: number; height: number }) => void,
+      ) => {
+        paint({ width: 320, height: 640 });
+      },
+    };
+    const controller = createSimulatorStreamController({
+      viewer: {
+        attach: (next) => {
+          attachCount += 1;
+          callbackRef.current = next;
+          return {
+            sendClientFrame: (frame: SimulatorStreamClientFrame) => {
+              sentFrames.push(frame);
+            },
+            close,
+          } as never;
+        },
+        painted: (_image, width, height) => painted.push({ width, height }),
+        reset,
+        fail: vi.fn(),
+        canAct: () => true,
+      },
+      epicId: EPIC,
+      simulatorId: UDID,
+      platform: "android",
+      client: new CodedStreamClient(true),
+      sink,
+      preferMjpeg: false,
+      decoderRuntime: codec.runtime,
+    });
+    controller.start();
+    const attachment = callbackRef.current;
+    if (attachment === null) throw new Error("viewer did not attach");
+    attachment.onConnectionStatus("open", null, null, null);
+
+    const config: SimulatorStreamConfig = {
+      platform: "android",
+      codec: "semu",
+      width: null,
+      height: null,
+      orientation: "portrait",
+      inputAvailable: true,
+      frameIntervalMs: 200,
+    };
+    attachment.onServerFrame(
+      {
+        kind: "streamConfig",
+        hasBinaryPayload: false,
+        config,
+      },
+      null,
+    );
+    attachment.onServerFrame(
+      {
+        kind: "inputState",
+        hasBinaryPayload: false,
+        connected: true,
+        detail: null,
+      },
+      null,
+    );
+    attachment.onServerFrame(
+      {
+        kind: "video",
+        hasBinaryPayload: true,
+        unit: "packet",
+        provenance: { replaySeed: false, reuse: null },
+      },
+      semuPacket(ANNEX_B_KEYFRAME, true, 0),
+    );
+    await flushAsync();
+    codec.decoders[0]?.emitFrame(320, 640);
+    expect(painted).toEqual([{ width: 320, height: 640 }]);
+    controller.sendTouch("begin", { x: 0.5, y: 0.5 });
+    expect(touchFrames()).toHaveLength(1);
+
+    // Android encoder restart is reported by a config on the existing socket.
+    sink.clear.mockClear();
+    attachment.onServerFrame(
+      {
+        kind: "streamConfig",
+        hasBinaryPayload: false,
+        config,
+      },
+      null,
+    );
+    expect(attachCount).toBe(1);
+    expect(close).not.toHaveBeenCalled();
+    expect(reset).toHaveBeenCalledTimes(1);
+    expect(sink.clear).toHaveBeenCalledTimes(1);
+    expect(controller.getState()).toMatchObject({
+      lifecycle: "connecting",
+      frameSize: null,
+      input: { connected: true },
+    });
+
+    controller.sendTouch("begin", { x: 0.5, y: 0.5 });
+    expect(touchFrames()).toHaveLength(1);
+    attachment.onServerFrame(
+      {
+        kind: "video",
+        hasBinaryPayload: true,
+        unit: "packet",
+        provenance: { replaySeed: false, reuse: null },
+      },
+      semuPacket(ANNEX_B_KEYFRAME, true, 1),
+    );
+    await flushAsync();
+    codec.decoders.at(-1)?.emitFrame(320, 640);
+    expect(painted).toHaveLength(2);
+    controller.sendTouch("end", { x: 0.5, y: 0.5 });
+    controller.sendTouch("begin", { x: 0.5, y: 0.5 });
+    expect(touchFrames().map((frame) => frame.phase)).toEqual([
+      "begin",
+      "begin",
+    ]);
+    controller.stop();
+  });
+
+  it("keeps a seed-only attachment inert and reports B only after a fresh frame actually paints", () => {
+    const painted: Array<{
+      reuse: unknown;
+      bytes: Uint8Array;
+      width: number;
+      height: number;
+    }> = [];
+    const afterPaint: Array<() => void> = [];
+    const callbackRef: { current: SimulatorStreamCallbacks | null } = {
+      current: null,
+    };
+    const sink = {
+      ...recordingSink(),
+      clear: vi.fn(),
+      afterPaint: (
+        _plane: "canvas" | "image",
+        paint: (size: { width: number; height: number }) => void,
+      ) => {
+        afterPaint.push(() => paint({ width: 1179, height: 2556 }));
+      },
+    };
+    const reuse = {
+      allowed: true as const,
+      sessionId: "session-1",
+      instanceKey: UDID,
+      captureEpoch: "capture-1",
+      sequence: 1,
+      navigationGeneration: 2,
+      permissionGeneration: "permission-3",
+      ageMs: 5,
+      remainingMs: 900,
+    };
+    const controller = createSimulatorStreamController({
+      viewer: {
+        attach: (next) => {
+          callbackRef.current = next;
+          return { sendClientFrame: vi.fn(), close: vi.fn() } as never;
+        },
+        painted: (image, width, height) => {
+          if (image !== null) painted.push({ ...image, width, height });
+        },
+        fail: vi.fn(),
+        canAct: () => false,
+      },
+      epicId: EPIC,
+      simulatorId: UDID,
+      platform: "ios",
+      client: new CodedStreamClient(true),
+      sink,
+      preferMjpeg: true,
+      decoderRuntime: null,
+    });
+    controller.start();
+    const attachment = callbackRef.current;
+    if (attachment === null) throw new Error("viewer did not attach");
+    attachment.onConnectionStatus("open", null, null, null);
+    attachment.onServerFrame(
+      {
+        kind: "streamConfig",
+        hasBinaryPayload: false,
+        config: { ...IOS_CONFIG, codec: "mjpeg" },
+      },
+      null,
+    );
+    const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
+    attachment.onServerFrame(
+      {
+        kind: "video",
+        hasBinaryPayload: true,
+        unit: "jpeg",
+        provenance: { replaySeed: true, reuse },
+      },
+      jpeg,
+    );
+    expect(sink.jpegs).toEqual([]);
+    expect(painted).toEqual([]);
+
+    attachment.onServerFrame(
+      {
+        kind: "video",
+        hasBinaryPayload: true,
+        unit: "jpeg",
+        provenance: { replaySeed: false, reuse },
+      },
+      jpeg,
+    );
+    expect(sink.jpegs).toEqual([jpeg]);
+    expect(painted).toEqual([]);
+    expect(afterPaint).toHaveLength(1);
+
+    afterPaint[0]?.();
+    expect(painted).toEqual([
+      { reuse, bytes: jpeg, width: 1179, height: 2556 },
+    ]);
+    controller.stop();
+    attachment.onServerFrame(
+      {
+        kind: "video",
+        hasBinaryPayload: true,
+        unit: "jpeg",
+        provenance: { replaySeed: false, reuse: { ...reuse, sequence: 2 } },
+      },
+      jpeg,
+    );
+    expect(painted).toHaveLength(1);
+  });
+
   it("opens the stream for the epic's simulator, decodes by unit and reports streaming on the first frame", async () => {
     const h = harness("ios", true, false);
     h.controller.start();

@@ -1,5 +1,6 @@
 import { loggableDesktopStateIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import { reloadRendererWindow } from "@/lib/windows/browser-unload-protection";
+import { OPENING_DRAFT_DB_NAME } from "./opening-chat-drafts";
 import { withAccountStorageLock } from "./account-storage-lock";
 import { resetTabRecoveryHistory } from "@/lib/tab-recovery/history";
 import {
@@ -188,6 +189,7 @@ async function deleteRendererDatabases(): Promise<void> {
   const enumerated = await enumeratedRendererDatabaseNames(factory);
   const names = new Set(enumerated);
   names.add(STASH_DB_NAME);
+  names.add(OPENING_DRAFT_DB_NAME);
   names.add(persistKey("tab-recovery"));
   names.add(CANVAS_BROWSER_DB_NAME);
   names.add(APPEARANCE_DB_NAME);

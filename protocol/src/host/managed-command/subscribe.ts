@@ -58,6 +58,10 @@ import {
   managedCommandSchemaPreRelaunch,
 } from "@traycer/protocol/host/managed-command/unary-schemas";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import {
+  openViewBindingSchema,
+  openViewConfirmationSchema,
+} from "@traycer/protocol/host/open-view";
 
 /**
  * Ceiling on one `loadOlder` window. The viewer pages in screenfuls, so this is
@@ -251,5 +255,28 @@ export const managedCommandSubscribeOutputV11 = defineStreamRpcContract({
   schemaVersion: { major: 1, minor: 1 } as const,
   openRequestSchema: managedCommandSubscribeOutputOpenRequestSchema,
   serverFrameSchema: managedCommandSubscribeOutputServerFrameSchema,
+  clientFrameSchema: managedCommandSubscribeOutputClientFrameSchema,
+});
+
+export const managedCommandSubscribeOutputOpenRequestSchemaV12 = lazySchema(
+  () =>
+    managedCommandSubscribeOutputOpenRequestSchema.extend({
+      opening: openViewBindingSchema.optional(),
+    }),
+);
+
+export const managedCommandSubscribeOutputServerFrameSchemaV12 = lazySchema(
+  () =>
+    z.discriminatedUnion("kind", [
+      ...managedCommandSubscribeOutputServerFrameSchema.options,
+      openViewConfirmationSchema,
+    ]),
+);
+
+export const managedCommandSubscribeOutputV12 = defineStreamRpcContract({
+  method: "managedCommand.subscribeOutput",
+  schemaVersion: { major: 1, minor: 2 } as const,
+  openRequestSchema: managedCommandSubscribeOutputOpenRequestSchemaV12,
+  serverFrameSchema: managedCommandSubscribeOutputServerFrameSchemaV12,
   clientFrameSchema: managedCommandSubscribeOutputClientFrameSchema,
 });

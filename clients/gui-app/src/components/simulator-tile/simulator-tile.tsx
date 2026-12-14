@@ -1,6 +1,8 @@
 import {
+  use,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
@@ -14,6 +16,7 @@ import type {
 } from "@traycer/protocol/host/simulator/schemas";
 import type { SimulatorHardwareButton } from "@traycer/protocol/host/simulator/stream-contracts";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { TaskPresentationContext } from "@/lib/registries/task-presentation";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import { useCloseCanvasTileWithNestedFocus } from "@/components/epic-canvas/renderers/use-close-canvas-tile-with-nested-focus";
@@ -41,7 +44,7 @@ import type { RequestOfMethod } from "@traycer-clients/shared/host-transport/hos
 import { useStreamAuthRevalidator } from "@/lib/host/stream-auth-revalidator";
 import {
   takeSimulatorConnectRequest,
-  usePendingSimulatorConnectRequest,
+  useSimulatorTileConnectRequest,
 } from "@/lib/simulator-view/simulator-connect-requests";
 import { nextOrientation } from "@/lib/simulator-view/simulator-input-encoding";
 import {
@@ -67,7 +70,14 @@ import { SimulatorSurface } from "./simulator-surface";
 import { SimulatorToolbar } from "./simulator-toolbar";
 import { useOpenSimulatorTile } from "./use-open-simulator-tile";
 import { useSimulatorScreenshot } from "./use-simulator-screenshot";
-import { useSimulatorStream } from "./use-simulator-stream";
+import {
+  useSimulatorStream,
+  type SimulatorStreamHandle,
+} from "./use-simulator-stream";
+import type {
+  BoundSimulatorViewer,
+  SimulatorStreamControllerArgs,
+} from "@/lib/simulator-view/simulator-stream-controller";
 import {
   useSimulatorTileClose,
   useSimulatorTileIdentity,
@@ -119,9 +129,6 @@ export function SimulatorTile(props: SimulatorTileProps) {
   const hostId = useTabHostId();
   const reachability = useHostReachability(hostId);
   const sessions = useSimulatorSessionsForHost({ hostId, epicId });
-  // The stream alone never starts the hub, so a restored tile would sit on an
-  // inventory the host has not read yet with nothing to attach to.
-  useSimulatorInventoryRefreshOnMount({ hostId, sessions });
   const closeTile = useCloseCanvasTileWithNestedFocus(
     viewTabId,
     tileId,
@@ -143,13 +150,17 @@ export function SimulatorTile(props: SimulatorTileProps) {
       ? null
       : findSessionFor(state, node.simulatorId, v11, viewerUserId);
   const { openedHere, onOpened, wasLive } = useSessionMemory(session);
-  const connectRequest = usePendingSimulatorConnectRequest(node.id);
-  useEffect(() => {
-    // A row click on a simulator this tile already shows live: nothing to
-    // connect, and the request must not fire later when the session ends.
-    if (connectRequest === null || session === null) return;
-    takeSimulatorConnectRequest(node.id, connectRequest);
-  }, [connectRequest, node.id, session]);
+  const connectRequest = useSimulatorTileConnectRequest(
+    node.id,
+    session !== null,
+  );
+  // A selected task uses this component only for setup. A current person
+  // session must first pass through FrameOpeningRoute and its bound viewer.
+  const setupOnly = use(TaskPresentationContext) !== undefined;
+  useSimulatorInventoryRefreshOnMount({
+    hostId: setupOnly && connectRequest === null ? null : hostId,
+    sessions,
+  });
   const { openTile } = useEpicTileNavigation();
   const placeTile = useCallback(
     (ref: SimulatorTileRef, provenance: NestedFocusProvenance) => {
@@ -204,6 +215,7 @@ export function SimulatorTile(props: SimulatorTileProps) {
     hostId,
     hostLabel,
     refresh: sessions.refresh,
+    setupOnly,
   });
   if (notReady !== null) return notReady;
   // Everything below turns on which verbs the host speaks, so the tile waits
@@ -217,7 +229,7 @@ export function SimulatorTile(props: SimulatorTileProps) {
         hostLabel={hostLabel}
         state={state}
         v11={v11}
-        autoAttach={!wasLive}
+        autoAttach={!setupOnly && !wasLive}
         connectRequest={connectRequest}
         onConnect={connection.supported ? connection.connect : null}
         connecting={connection.connecting}
@@ -225,6 +237,7 @@ export function SimulatorTile(props: SimulatorTileProps) {
       />
     );
   }
+  if (setupOnly) return null;
   return (
     <LiveSimulatorTile
       node={node}
@@ -245,6 +258,7 @@ export function SimulatorTile(props: SimulatorTileProps) {
  * Null once the machine is ready and the tile's own state decides.
  */
 function simulatorNotReadyView(args: {
+  readonly setupOnly: boolean;
   readonly state: SimulatorState;
   readonly hostId: string;
   readonly hostLabel: string;
@@ -288,6 +302,16 @@ function simulatorNotReadyView(args: {
       <SimulatorFailedView
         title={`Couldn't set up mobile simulators on ${hostLabel}`}
         reason={state.packState.reason}
+        onRetry={args.refresh}
+        hostId={args.hostId}
+      />
+    );
+  }
+  if (args.setupOnly && state.hubState.kind === "stopped") {
+    return (
+      <SimulatorFailedView
+        title={`Mobile simulators are stopped on ${hostLabel}`}
+        reason={null}
         onRetry={args.refresh}
         hostId={args.hostId}
       />
@@ -625,7 +649,107 @@ function SimulatorInventoryGate(props: {
   );
 }
 
-function LiveSimulatorTile(props: {
+interface SimulatorOpening {
+  readonly client: SimulatorStreamControllerArgs["client"];
+  readonly viewer: BoundSimulatorViewer;
+  readonly enabled: boolean;
+}
+
+/** Use the ordinary toolbar and surface without inventory refresh, auto-open
+ * or a second media subscription. A replaced hold needs fresh admission. */
+export function BoundSimulatorTile(
+  props: SimulatorTileProps & { readonly opening: SimulatorOpening },
+) {
+  const { node, epicId, opening } = props;
+  const hostId = useTabHostId();
+  const host = useTabHostClient();
+  const owner = useRequestContextUserId(host);
+  const sessions = useSimulatorSessionsForHost({ hostId, epicId });
+  const { state } = sessions;
+  const session = findSessionFor(state, node.simulatorId, true, owner);
+  const [sessionId] = useState(session?.sessionId);
+  const closeTile = useCloseCanvasTileWithNestedFocus(
+    props.viewTabId,
+    props.tileId,
+    node.instanceId,
+  );
+  const valid =
+    sessions.lifecycle === "live" &&
+    state !== null &&
+    hostId === node.hostId &&
+    session !== null &&
+    sessionId !== undefined &&
+    session.sessionId === sessionId &&
+    session.instanceKey === node.instanceKey &&
+    session.platform === node.platform;
+  useLayoutEffect(() => {
+    if (!valid) opening.viewer.fail();
+  }, [valid, opening.viewer]);
+  if (!valid) return null;
+  return (
+    <LiveSimulatorTile
+      node={node}
+      epicId={epicId}
+      hostId={hostId}
+      opening={opening}
+      session={session}
+      state={state}
+      v11
+      closesSession
+      onCloseTile={() => closeTile("user")}
+    />
+  );
+}
+
+function simulatorControls(
+  opening: SimulatorOpening | undefined,
+  stream: SimulatorStreamHandle,
+) {
+  const { state, controller } = stream;
+  // The pane grant covers ordinary session verbs. A live input channel is
+  // additionally required only for gestures, hardware buttons and iOS rotation.
+  const active =
+    !opening || (opening.enabled && state.lifecycle === "streaming");
+  const inputReady =
+    active &&
+    controller !== null &&
+    state.input.connected &&
+    (!opening || (!state.stalled && state.config?.inputAvailable === true));
+  const canAct = () => active && (!opening || opening.viewer.canAct());
+  const actionFor = (action: (() => void) | null) => {
+    if (!active || !action) return null;
+    return () => {
+      if (canAct()) action();
+    };
+  };
+  return { active, inputReady, actionFor, canAct };
+}
+
+function useTileStream({
+  node,
+  hostId,
+  epicId,
+  session,
+  opening,
+}: LiveSimulatorTileProps) {
+  const platform = session.platform;
+  const hostEntry = useHostDirectoryEntry(hostId);
+  const auth = useStreamAuthRevalidator();
+  const ordinary = useHostStreamClientFor(opening ? null : hostEntry, auth);
+  const visible = useTileBodyVisible();
+  return useSimulatorStream({
+    client: opening?.client ?? ordinary,
+    viewer: opening?.viewer,
+    epicId,
+    simulatorId: node.simulatorId,
+    platform,
+    visible,
+    hostId,
+  });
+}
+
+interface LiveSimulatorTileProps {
+  readonly opening?: SimulatorOpening;
   readonly node: SimulatorTileRef;
   readonly epicId: string;
   readonly hostId: string;
@@ -641,7 +765,9 @@ function LiveSimulatorTile(props: {
    */
   readonly closesSession: boolean;
   readonly onCloseTile: () => void;
-}) {
+}
+
+function LiveSimulatorTile(props: LiveSimulatorTileProps) {
   const {
     node,
     epicId,
@@ -653,22 +779,11 @@ function LiveSimulatorTile(props: {
     onCloseTile,
   } = props;
   const hostClient = useTabHostClient();
-  const hostEntry = useHostDirectoryEntry(hostId);
-  const auth = useStreamAuthRevalidator();
-  const streamClient = useHostStreamClientFor(hostEntry, auth);
-  const visible = useTileBodyVisible();
   const { instanceKey, simulatorName, version, drivenByAgent } =
     useSimulatorTileIdentity({ hostId, node, session, state });
   const platform = session.platform;
 
-  const stream = useSimulatorStream({
-    client: streamClient,
-    epicId,
-    simulatorId: node.simulatorId,
-    platform,
-    visible,
-    hostId,
-  });
+  const stream = useTileStream(props);
   const { controller, state: streamState } = stream;
 
   const action = useSimulatorActionMutation(
@@ -728,7 +843,10 @@ function LiveSimulatorTile(props: {
     platform,
   ]);
 
-  const inputReady = controller !== null && streamState.input.connected;
+  const { active, inputReady, actionFor, canAct } = simulatorControls(
+    props.opening,
+    stream,
+  );
   // iOS turns on the stream (so it needs input); Android turns through the
   // typed action (so it needs the verb).
   const rotateReady = platform === "ios" ? inputReady : action.supported;
@@ -752,7 +870,11 @@ function LiveSimulatorTile(props: {
 
   return (
     <div
-      className="flex h-full min-h-0 w-full flex-col bg-canvas text-foreground"
+      className={
+        active
+          ? "flex h-full min-h-0 w-full flex-col bg-canvas text-foreground"
+          : "flex h-full min-h-0 w-full flex-col text-foreground"
+      }
       data-testid={`simulator-tile-${node.instanceId}`}
     >
       <SimulatorToolbar
@@ -761,16 +883,18 @@ function LiveSimulatorTile(props: {
         version={version}
         drivenByAgent={drivenByAgent}
         onPressButton={inputReady ? onPressButton : null}
-        onRotate={rotateReady ? onRotate : null}
+        onRotate={actionFor(rotateReady ? onRotate : null)}
         rotatePending={platform === "android" && action.mutation.isPending}
-        onScreenshot={screenshot.take}
+        onScreenshot={actionFor(screenshot.take)}
         screenshotPending={screenshot.isPending}
-        onToggleSettings={action.supported ? onToggleSettings : null}
+        onToggleSettings={actionFor(action.supported ? onToggleSettings : null)}
         settingsOpen={settingsOpen}
-        onPowerOff={powerOff.onPowerOff}
+        onPowerOff={actionFor(powerOff.onPowerOff)}
         powerOffEndsEveryTask={v11}
         powerOffPending={powerOff.pending}
-        onClose={onClose}
+        onClose={() => {
+          if (canAct()) onClose();
+        }}
       />
       {/* The drawer floats over the surface rather than beside it, so a
           narrow tile keeps its full-width phone while settings are open. */}
@@ -781,10 +905,11 @@ function LiveSimulatorTile(props: {
           controller={controller}
           state={streamState}
           sink={stream.sink}
-          onReconnect={onReconnect}
+          enabled={props.opening?.enabled}
+          onReconnect={props.opening?.viewer.fail ?? onReconnect}
         />
         {/* Only reachable through the toggle, which is null without the verb. */}
-        {settingsOpen ? (
+        {active && settingsOpen ? (
           <SimulatorSettingsDrawer
             client={hostClient}
             hostId={hostId}
@@ -796,7 +921,7 @@ function LiveSimulatorTile(props: {
         ) : null}
       </div>
       <ConfirmDestructiveDialog
-        open={powerOff.confirmingAgent}
+        open={active ? powerOff.confirmingAgent : false}
         onOpenChange={powerOff.setConfirmingAgent}
         title={`Power off ${simulatorName}?`}
         description="An agent is using it right now. Powering it off ends every task's session on it and stops the agent's work there."
@@ -804,7 +929,9 @@ function LiveSimulatorTile(props: {
         actionLabel="Power off"
         isPending={powerOff.pending}
         blockedReason={null}
-        onConfirm={powerOff.confirmAgent}
+        onConfirm={() => {
+          if (canAct()) powerOff.confirmAgent();
+        }}
       />
     </div>
   );

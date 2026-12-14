@@ -57,6 +57,8 @@ import {
 import { recordNegotiatedHostManifest } from "../negotiated-manifest-registry";
 import { recordNegotiatedStreamMethodVersions } from "../negotiated-stream-version-registry";
 import { CLIENT_SERVED_STREAM_MAJORS } from "../served-stream-majors";
+import { dialPriorityForMethod } from "../dial-priority";
+import { hostDialGate } from "../ws-dial-gate";
 import { UNARY_RESPONSE_TIMEOUT_MS } from "./config";
 import type { RowConfirmationAttach } from "../row-confirmation";
 
@@ -191,6 +193,7 @@ export interface RemoteSessionOptions<
     import("@traycer/protocol/framework/versioned-stream-rpc").VersionedStreamRpcRegistry,
 > extends Omit<
   ProtocolRemoteSessionOptions<RpcRegistry, StreamRegistry>,
+  | "dialScheduling"
   | "auth"
   | "grantProvider"
   | "onNegotiatedMethods"
@@ -252,6 +255,7 @@ export interface PoolSessionOptions<
     import("@traycer/protocol/framework/versioned-stream-rpc").VersionedStreamRpcRegistry,
 > extends Omit<
   ProtocolPoolSessionOptions<RpcRegistry, StreamRegistry>,
+  | "dialScheduling"
   | "auth"
   | "onNegotiatedMethods"
   | "onNegotiatedStreamMethodVersions"
@@ -274,6 +278,7 @@ export interface LocalSessionOptions<
     import("@traycer/protocol/framework/versioned-stream-rpc").VersionedStreamRpcRegistry,
 > extends Omit<
   ProtocolLocalSessionOptions<RpcRegistry, StreamRegistry>,
+  | "dialScheduling"
   | "onNegotiatedMethods"
   | "onNegotiatedStreamMethodVersions"
   | "servedStreamMajors"
@@ -997,6 +1002,10 @@ function toProtocolSessionOptions<
   | ProtocolPoolSessionOptions<RpcRegistry, StreamRegistry>
   | ProtocolLocalSessionOptions<RpcRegistry, StreamRegistry> {
   const clientWiring = {
+    dialScheduling: {
+      priority: dialPriorityForMethod,
+      reserveOpening: hostDialGate.reserveOpening,
+    },
     onNegotiatedMethods: recordNegotiatedHostManifest,
     onNegotiatedStreamMethodVersions: recordNegotiatedStreamMethodVersions,
     servedStreamMajors: CLIENT_SERVED_STREAM_MAJORS,

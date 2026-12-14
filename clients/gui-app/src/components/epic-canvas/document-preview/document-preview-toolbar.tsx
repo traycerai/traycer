@@ -125,6 +125,7 @@ export function DocumentPreviewToolbar(
           >
             <Button
               type="button"
+              data-pane-navigation=""
               variant="ghost"
               size="icon-sm"
               aria-pressed={props.outline.open}
@@ -151,6 +152,7 @@ export function DocumentPreviewToolbar(
         >
           <Button
             type="button"
+            data-pane-navigation=""
             variant="ghost"
             size="icon-sm"
             disabled={!props.documentReady || props.pageNumber <= 1}
@@ -175,6 +177,7 @@ export function DocumentPreviewToolbar(
         >
           <Button
             type="button"
+            data-pane-navigation=""
             variant="ghost"
             size="icon-sm"
             disabled={
@@ -204,6 +207,7 @@ export function DocumentPreviewToolbar(
           >
             <Button
               type="button"
+              data-pane-navigation=""
               variant="ghost"
               size="icon-sm"
               disabled={!props.documentReady}
@@ -229,6 +233,7 @@ export function DocumentPreviewToolbar(
             >
               <Button
                 type="button"
+                data-pane-navigation=""
                 variant="ghost"
                 size="icon-sm"
                 disabled={!props.documentReady}
@@ -281,7 +286,10 @@ function PageNumberField(props: PageNumberFieldProps): ReactNode {
   const shown = props.documentReady ? (draft ?? String(props.pageNumber)) : "";
 
   return (
-    <div className="flex items-center gap-1 text-ui-xs text-muted-foreground">
+    <div
+      data-pane-navigation=""
+      className="flex items-center gap-1 text-ui-xs text-muted-foreground"
+    >
       <Input
         value={shown}
         disabled={!props.documentReady}
@@ -332,6 +340,7 @@ function DocumentPreviewOverflowMenu(
         <DropdownMenuTrigger asChild>
           <Button
             type="button"
+            data-pane-navigation=""
             variant="ghost"
             size="icon-sm"
             aria-label="More actions"
@@ -342,6 +351,7 @@ function DocumentPreviewOverflowMenu(
         </DropdownMenuTrigger>
       </TooltipWrapper>
       <DropdownMenuContent
+        data-pane-navigation=""
         align="end"
         onCloseAutoFocus={(event) => {
           if (keepFocusAwayRef.current) {
