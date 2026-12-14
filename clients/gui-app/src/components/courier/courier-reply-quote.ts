@@ -8,8 +8,8 @@ import {
   type CourierReplyQuote,
 } from "@traycer/protocol/host/courier/reply-quote";
 import {
-  BLOCK_SEPARATOR,
   markdownToPlainText,
+  markdownToPlainTextBlocks,
 } from "@/lib/markdown/markdown-to-plain-text";
 import type { CourierReply } from "@/stores/courier/courier-reply-store";
 
@@ -40,24 +40,45 @@ export function courierPersonName(
 }
 
 /**
- * The answered message as a reply's quote shows it: the text a reader sees
- * of its markdown, on one line. The stored quote and the reply's draft keep
- * the message as written; this is for display only.
+ * The message being replied to, on one line, as the bar above the message box
+ * shows it: a bot's message as the text a reader sees of its markdown, a
+ * person's as they wrote it, since a person's message is plain text. The reply
+ * still quotes the message as written.
  */
-export function courierReplyExcerpt(markdown: string): string {
-  return oneLine(markdownToPlainText(markdown));
+export function courierReplyExcerpt(reply: CourierReply): string {
+  return oneLine(
+    reply.quoted.kind === "block"
+      ? markdownToPlainText(reply.text)
+      : reply.text,
+  );
 }
 
 /**
- * The first paragraph, heading, list item or other block of the message a
- * reply's quote holds, as a reader sees it. The quote's own lines stay as
- * written, for finding the message it answers.
+ * The first line of the message a reply's quote holds, as its strip shows it:
+ * a bot's message's first paragraph, heading, list item or other block as a
+ * reader sees it, a person's first line as they wrote it. The quote's own
+ * lines stay as written, for finding the message it answers.
  */
 export function courierReplyQuoteFirstBlock(quote: CourierReplyQuote): string {
-  const [first] = markdownToPlainText(quote.lines.join("\n")).split(
-    BLOCK_SEPARATOR,
+  if (!quotesBotMessage(quote)) {
+    return quote.lines.find((line) => line.trim().length > 0) ?? "";
+  }
+  return (
+    markdownToPlainTextBlocks(quote.lines.join("\n"))
+      .map(oneLine)
+      .find((block) => block.length > 0) ?? ""
   );
-  return oneLine(first);
+}
+
+/**
+ * Whether a quote answers a bot's message, whose text is markdown: one whose
+ * id names a send's block, or, for a reply sent before replies named the
+ * message, one whose author is not the person (`courierReplyQuoteOf` reads
+ * such a quote only when it names the chat's bot or the person).
+ */
+function quotesBotMessage(quote: CourierReplyQuote): boolean {
+  if (quote.quoted !== null) return quote.quoted.kind === "block";
+  return quote.author !== COURIER_PERSON_REPLY_AUTHOR;
 }
 
 function oneLine(text: string): string {

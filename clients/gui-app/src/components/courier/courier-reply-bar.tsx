@@ -32,7 +32,7 @@ export function CourierReplyBar(props: {
   const replyKey = useMemo(() => ({ hostId, chatId }), [chatId, hostId]);
   const reply = useCourierReply(replyKey);
   const excerpt = useMentionNamesInText(
-    reply === null ? "" : courierReplyExcerpt(reply.text),
+    reply === null ? "" : courierReplyExcerpt(reply),
     "kept",
   );
   const quoteColor = useCourierQuoteColor(chatId);
