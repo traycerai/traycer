@@ -632,7 +632,8 @@ export function offerDesktopLandingUndo(
         ownershipEpoch,
         undoOfferId,
       }),
-    finish: () => publish({ kind: "finish-undo", ...edit }),
+    // finish-undo only retires the offer it names, so it cannot write into another account.
+    finish: () => publishLandingLineage({ kind: "finish-undo", ...edit }),
   };
 }
 
