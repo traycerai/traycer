@@ -31,8 +31,7 @@ export interface PendingSendState {
 export type PendingStageRetryAction =
   | "send-again"
   | "retry-stage"
-  | "retry-creation"
-  | "keep-waiting";
+  | "retry-creation";
 
 export type PendingSendObservation =
   | "observe"
@@ -65,7 +64,6 @@ export type PendingSendEvent =
   | "consume-retry"
   | "retry-stage"
   | "retry-creation"
-  | "keep-waiting"
   | "rest"
   | "terminal-row"
   | "awake"
@@ -107,7 +105,6 @@ export const PENDING_STAGE_RETRY_EVENTS: Readonly<
   "send-again": "retry",
   "retry-stage": "retry-stage",
   "retry-creation": "retry-creation",
-  "keep-waiting": "keep-waiting",
 };
 
 export interface PendingSendFacts {
@@ -1077,11 +1074,7 @@ function stageRetryAllowed(
   if (action === "retry-stage") return notSent || wake;
   const creating =
     facts.stageStatus === "staged" || facts.stageStatus === "creating";
-  if (action === "retry-creation") return creating && notSent;
-  return (
-    creating &&
-    (notSent || wake || state.blocker === "none" || state.blocker === "host")
-  );
+  return creating && notSent;
 }
 
 /** A Retry request may cross windows; its execution still requires ownership. */
@@ -1104,7 +1097,6 @@ function stageRetryAction(
   switch (event) {
     case "retry-stage":
     case "retry-creation":
-    case "keep-waiting":
       return event;
     default:
       return null;

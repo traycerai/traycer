@@ -98,7 +98,7 @@ export function PaneOpener(props: PaneOpenerProps) {
       const failure =
         (stages[pendingSendSurfaceKey(send.id)] ?? send.stopStage)?.failure ??
         null;
-      return failure === null || failure.kind === "timed-out";
+      return failure === null || failure.kind === "unconfirmed";
     }),
   );
   // The pending message already occupies this empty pane. Keep the opener's

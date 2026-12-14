@@ -122,13 +122,22 @@ function parse(value: string | null): unknown {
 }
 
 function retryFor(stage: Record<string, unknown>, value: unknown): boolean {
-  return record(value) && value.clientRequestId === stage.clientRequestId;
+  return (
+    record(value) &&
+    value.clientRequestId === stage.clientRequestId &&
+    value.action !== "keep-waiting"
+  );
 }
 
 function normalizeSavedStage(
-  stage: Record<string, unknown>,
+  saved: Record<string, unknown>,
 ): Record<string, unknown> {
+  // Only a live host report says Applying. A saved step may predate that
+  // rule, when a ready row alone wrote it.
+  const stage = saved.step === "applying" ? { ...saved, step: "woken" } : saved;
   const { failure } = stage;
+  if (record(failure) && failure.kind === "timed-out")
+    return { ...stage, failure: null };
   return record(failure) && failure.kind === "agent-not-offered"
     ? { ...stage, failure: { kind: "no-provider" } }
     : stage;

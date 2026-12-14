@@ -14,9 +14,7 @@ import { useOffersAddCredits } from "@/hooks/sandboxes/use-team-billing-admin";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { useElapsedSeconds } from "@/hooks/use-elapsed-seconds";
 import { formatStopwatch } from "@/lib/format-duration";
-import { formatMessageTimeWithSeconds } from "@/lib/relative-time";
 import { useOpenLink } from "@/lib/links/open-link";
-import { STAGED_TAKING_LONGER_MS } from "@/lib/sandboxes/staged-sandbox-run";
 import { stageConfigurationCopy } from "@/lib/sandboxes/sandbox-stage-model";
 import { sandboxSupportReferenceLine } from "@/lib/sandboxes/sandbox-row-lines";
 import {
@@ -30,18 +28,18 @@ import {
   COULDNT_VERIFY_BALANCE,
   sandboxOperationMessage,
   CHECK_AGAIN,
-  KEEP_WAITING,
+  APPLYING_SETTINGS,
+  WAITING_FOR_SANDBOX,
+  RESUMING_SANDBOX,
+  SANDBOX_AWAKE,
+  STARTING_SANDBOX,
   MESSAGE_STILL_PENDING,
   OPEN_TERMINAL,
   OPEN_TERMINAL_INSTEAD,
-  RESUMING_SANDBOX,
-  RESUMING_TAKING_LONGER,
   RETRY,
   RETRY_APPLYING,
   RETRY_CREATION,
   SANDBOXES_UNAVAILABLE,
-  STARTING_SANDBOX,
-  STARTING_TAKING_LONGER,
   STEP_BOOTING,
   STEP_CREATING,
   STEP_DELIVERING,
@@ -57,16 +55,15 @@ import {
   readySecondsLabel,
   idleRuleLine,
   SANDBOX_READY,
-  SANDBOX_AWAKE,
   sandboxAgentUnavailableLine,
   traycerOffOnSandboxLine,
   stepApplyingSettings,
-  takingLongerDetail,
 } from "@/lib/sandboxes/sandbox-strings";
 import { cn } from "@/lib/utils";
 import {
   stagedSandboxProvedGone,
   stagedSandboxRested,
+  stagedSandboxHasWoken,
   type StagedSandbox,
   type StagedSandboxFailure,
   type StagedSandboxStep,
@@ -144,7 +141,6 @@ function SandboxSetupLineFrame(props: {
 
 /** What the line's buttons do, wired by the surface that owns the stage. */
 export interface SandboxSetupLineActions {
-  readonly onKeepWaiting: () => void;
   /** Before dispatch: Cancel and keep the draft; never destroys the sandbox. */
   readonly onCancel: (() => void) | null;
   readonly onChooseAnotherHost: (() => void) | null;
@@ -200,15 +196,7 @@ export interface SandboxSetupLineFacts {
   readonly sandboxWakeVerb: SandboxWakeVerb | null;
 }
 
-/**
- * The setup line a staged sandbox's first action draws above the draft
- * (the sandboxes plan): the worktree setup line's look (a hairline rule each
- * side, a spinner, `Starting sandbox · <name> · m:ss`, a chevron), driven by
- * the stage instead of persisted `setup.*` events, since no chat exists
- * before the host does. The elapsed counter is its only timing. A refusal
- * before anything was created is said in its place, above the draft, with
- * its remedies; the draft is kept on every branch.
- */
+/** A staged action keeps the draft and its remedies visible until handoff. */
 export function SandboxSetupLine(props: {
   readonly stage: StagedSandbox;
   /** The sandbox's name: the sheet's, else the one its create sends. */
@@ -285,7 +273,6 @@ export function SandboxSetupLine(props: {
     <SandboxProgressLine
       stage={stage}
       name={props.name}
-      startedAt={stage.startedAt}
       facts={props.facts}
       actions={actions}
     />
@@ -432,7 +419,17 @@ function SandboxRefusalLine(props: {
       break;
     case "refused":
       sentence = failure.message;
-      remedies = null;
+      remedies =
+        failure.code === undefined ? null : (
+          <>
+            <HeadPart text={failure.code} />
+            <LineButton
+              label={RETRY}
+              testId="sandbox-refusal-retry"
+              onClick={actions.onRetry}
+            />
+          </>
+        );
       break;
     case "no-provider":
     case "traycer-off":
@@ -561,7 +558,6 @@ function SandboxFailureExitActions(props: {
 function SandboxProgressLine(props: {
   readonly stage: StagedSandbox;
   readonly name: string;
-  readonly startedAt: number;
   readonly facts: SandboxSetupLineFacts;
   readonly actions: SandboxSetupLineActions;
 }): ReactNode {
@@ -574,17 +570,8 @@ function SandboxProgressLine(props: {
   const configuration = configurationLabel(
     stageConfigurationCopy(stage.target.configuration),
   );
-  const elapsedSeconds = useElapsedSeconds(props.startedAt, 0, null);
-  const now = props.startedAt + elapsedSeconds * 1000;
-  const rateLimit = stage.rateLimit;
-  const queued =
-    failure === null &&
-    rateLimit !== null &&
-    rateLimit !== undefined &&
-    (rateLimit.retryAfterAt === null || rateLimit.retryAfterAt > now);
-  const takingLonger = isTakingLonger(failure, elapsedSeconds, queued);
   const [manualExpanded, setManualExpanded] = useState<boolean | null>(null);
-  const expanded = manualExpanded ?? (failure !== null || takingLonger);
+  const expanded = manualExpanded ?? failure !== null;
   const view: ProgressView = {
     stage,
     failure,
@@ -593,33 +580,36 @@ function SandboxProgressLine(props: {
       ? lineWakeVerb(stage, failure, props.facts.sandboxWakeVerb)
       : null,
     configuration,
-    takingLonger,
-    queued,
     sandboxAwake: props.facts.sandboxAwake,
-    sandboxStoppable: props.facts.sandboxStoppable,
   };
   return (
     <SandboxSetupLineFrame
       expanded={expanded}
       onToggle={() => setManualExpanded(!expanded)}
       trailing={
-        <LineButton
-          label={STOP}
-          testId="sandbox-setup-stop"
-          // Expanded settings failures carry Stop in their remedy row.
-          onClick={
-            failure?.kind === "settings" && expanded
-              ? null
-              : props.actions.onStop
-          }
-        />
+        !expanded && stage.rateLimited && failure === null ? (
+          <LineButton
+            label={CANCEL_AND_KEEP_THE_DRAFT}
+            testId="sandbox-setup-cancel"
+            onClick={props.actions.onCancel}
+          />
+        ) : (
+          <LineButton
+            label={STOP}
+            testId="sandbox-setup-stop"
+            // Expanded settings failures carry Stop in their remedy row.
+            onClick={
+              failure?.kind === "settings" && expanded
+                ? null
+                : props.actions.onStop
+            }
+          />
+        )
       }
       head={
         <ProgressHead
           view={view}
           name={name}
-          elapsedSeconds={elapsedSeconds}
-          now={now}
           sandboxWakeRefusalMessage={props.facts.sandboxWakeRefusalMessage}
         />
       }
@@ -643,30 +633,7 @@ interface ProgressView {
   /** The verb waking an existing sandbox sends; `null` for a create. */
   readonly wakeVerb: SandboxWakeVerb | null;
   readonly configuration: string;
-  readonly takingLonger: boolean;
-  readonly queued: boolean;
   readonly sandboxAwake: boolean | null;
-  readonly sandboxStoppable: boolean;
-}
-
-function isTakingLonger(
-  failure: StagedSandboxFailure | null,
-  elapsedSeconds: number,
-  queued: boolean,
-): boolean {
-  if (queued) return false;
-  if (failure !== null) return waitEnded(failure);
-  return elapsedSeconds * 1000 >= STAGED_TAKING_LONGER_MS;
-}
-
-/** The run stopped waiting with nothing wrong with the sandbox. */
-function waitEnded(failure: StagedSandboxFailure): boolean {
-  return failure.kind === "timed-out" || failure.kind === "rested";
-}
-
-/** The run is still going: no failure, or only the wait ended. */
-function stillWaiting(failure: StagedSandboxFailure | null): boolean {
-  return failure === null || waitEnded(failure);
 }
 
 /** A failed wake names the verb it sent; a wake under way, the live row's. */
@@ -706,29 +673,25 @@ function progressTitle(view: ProgressView, name: string): string {
       ? `${view.configuration}'s settings didn't apply on ${name}`
       : `${name} is awake, but ${view.configuration}'s settings didn't apply`;
   }
-  if (view.sandboxStoppable) return SANDBOX_AWAKE;
-  if (view.queued) return "Queued";
-  const resumes = view.wakeVerb === "resume";
-  if (view.takingLonger) {
-    return resumes ? RESUMING_TAKING_LONGER : STARTING_TAKING_LONGER;
+  // An existing sandbox's wake keeps its own headings; only a sandbox this
+  // send creates waits as one.
+  if (view.stage.target.kind === "existing") {
+    if (view.sandboxAwake === true) return SANDBOX_AWAKE;
+    return view.wakeVerb === "start" ? STARTING_SANDBOX : RESUMING_SANDBOX;
   }
-  return resumes ? RESUMING_SANDBOX : STARTING_SANDBOX;
+  return view.stage.step === "applying"
+    ? APPLYING_SETTINGS
+    : WAITING_FOR_SANDBOX;
 }
 
 function ProgressHead(props: {
   readonly view: ProgressView;
   readonly name: string;
-  readonly elapsedSeconds: number;
-  readonly now: number;
   readonly sandboxWakeRefusalMessage: string | null;
 }): ReactNode {
   const { failure } = props.view;
-  const waiting = stillWaiting(failure);
+  const waiting = failure === null;
   const reference = sandboxSupportReference(supportFailureCode(failure));
-  const retryAfterAt = props.view.stage.rateLimit?.retryAfterAt;
-  // A failure's title already names the sandbox.
-  const namesSandbox =
-    failure?.kind !== "failed" && failure?.kind !== "settings";
   return (
     <>
       {waiting ? (
@@ -748,18 +711,7 @@ function ProgressHead(props: {
           ? props.sandboxWakeRefusalMessage
           : null) ?? progressTitle(props.view, props.name)}
       </span>
-      {namesSandbox ? <HeadPart text={props.name} /> : null}
       {reference === null ? null : <HeadPart text={reference} />}
-      {props.view.queued &&
-      retryAfterAt !== null &&
-      retryAfterAt !== undefined ? (
-        <HeadPart
-          text={`Retrying at ${formatMessageTimeWithSeconds(retryAfterAt, props.now)}`}
-        />
-      ) : null}
-      {waiting ? (
-        <HeadPart text={formatStopwatch(props.elapsedSeconds)} />
-      ) : null}
     </>
   );
 }
@@ -791,14 +743,6 @@ function ProgressDetail(props: {
       {failure?.kind === "settings" ? null : (
         <p className="m-0">{props.facts.costLine}</p>
       )}
-      {props.view.takingLonger && stage.stepAt !== null ? (
-        <TakingLongerDetail
-          step={stage.step}
-          stepAt={stage.stepAt}
-          wakeVerb={props.view.wakeVerb}
-          configuration={configuration}
-        />
-      ) : null}
       <FailureSentence failure={failure} resuming={resuming} />
       {failure?.kind === "settings" ? (
         <>
@@ -844,7 +788,9 @@ function supportFailureCode(
       ? "envelope-delivery"
       : failure.code;
   }
-  return failure?.kind === "failed" ? failure.code : null;
+  return failure?.kind === "failed"
+    ? (failure.evidence?.verb ?? failure.code)
+    : null;
 }
 
 function CopySupportReference(props: {
@@ -872,7 +818,8 @@ function FailureSentence(props: {
   readonly resuming: boolean;
 }): ReactNode {
   if (props.failure?.kind === "failed") {
-    if (props.resuming || stepAfterWake(props.failure.step)) return null;
+    if (props.resuming || stagedSandboxHasWoken(props.failure.step))
+      return null;
     return <p className="m-0">{MESSAGE_STILL_PENDING}</p>;
   }
   return null;
@@ -899,30 +846,8 @@ function ProgressBranchButtons(props: {
       <SettingsFailureButtons stage={props.view.stage} actions={actions} />
     );
   }
-  if (failure !== null && waitEnded(failure)) {
-    return (
-      <>
-        <LineButton
-          label={KEEP_WAITING}
-          testId="sandbox-setup-keep-waiting"
-          onClick={actions.onKeepWaiting}
-        />
-        <SandboxFailureExitActions
-          stage={props.view.stage}
-          actions={actions}
-          prefix="sandbox-setup"
-        />
-      </>
-    );
-  }
-  if (!props.view.takingLonger && !props.view.queued) return null;
   return (
     <>
-      <LineButton
-        label={KEEP_WAITING}
-        testId="sandbox-setup-keep-waiting"
-        onClick={actions.onKeepWaiting}
-      />
       <LineButton
         label={CANCEL_AND_KEEP_THE_DRAFT}
         testId="sandbox-setup-cancel"
@@ -1054,6 +979,8 @@ function stepLabel(
     case "booting":
       if (wakeVerb === null) return STEP_BOOTING;
       return wakeVerb === "start" ? STEP_STARTING : STEP_RESUMING;
+    case "woken":
+      return WAITING_FOR_SANDBOX;
     case "applying":
       return stepApplyingSettings(configuration);
     case "delivering":
@@ -1061,32 +988,10 @@ function stepLabel(
   }
 }
 
-function TakingLongerDetail(props: {
-  readonly step: StagedSandboxStep;
-  readonly stepAt: number;
-  readonly wakeVerb: SandboxWakeVerb | null;
-  readonly configuration: string;
-}): ReactNode {
-  const age = useElapsedSeconds(props.stepAt, 0, null);
-  return (
-    <p className="m-0">
-      {takingLongerDetail(
-        stepLabel(props.step, props.wakeVerb, props.configuration),
-        formatStopwatch(age),
-        stepAfterWake(props.step),
-      )}
-    </p>
-  );
-}
-
-/** The sandbox had woken by this step, so its compute was being charged. */
-function stepAfterWake(step: StagedSandboxStep): boolean {
-  return step === "applying" || step === "delivering";
-}
-
 const STEP_ORDER: readonly StagedSandboxStep[] = [
   "creating",
   "booting",
+  "woken",
   "applying",
   "delivering",
 ];
@@ -1099,15 +1004,18 @@ function SetupSteps(props: {
   readonly onOpenTerminal: (() => void) | null;
 }): ReactNode {
   // A wake has no create step.
-  const steps =
-    props.wakeVerb !== null
-      ? STEP_ORDER.filter((step) => step !== "creating")
-      : STEP_ORDER;
-  const current = steps.indexOf(props.step);
+  const steps = STEP_ORDER.filter((step) => {
+    if (step === "creating") return props.wakeVerb === null;
+    if (step === "applying" || step === "woken")
+      return props.step === step && props.failure === null;
+    return true;
+  });
+  const current = STEP_ORDER.indexOf(props.step);
   const failedStep = failedStepOf(props.failure);
   return (
     <ol className="m-0 flex list-none flex-col gap-1 p-0">
-      {steps.map((step, index) => {
+      {steps.map((step) => {
+        const index = STEP_ORDER.indexOf(step);
         const failed = step === failedStep;
         const done = !failed && index < current;
         const active = !failed && index === current && props.failure === null;
@@ -1185,12 +1093,10 @@ function LineButton(props: {
   );
 }
 
-/** The step a failure stopped at: settings fail at applying. */
 function failedStepOf(
   failure: StagedSandboxFailure | null,
 ): StagedSandboxStep | null {
   if (failure === null) return null;
-  if (failure.kind === "settings") return "applying";
   if (failure.kind === "failed") return failure.step;
   return null;
 }

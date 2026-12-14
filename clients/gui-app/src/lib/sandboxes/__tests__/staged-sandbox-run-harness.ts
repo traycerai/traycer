@@ -7,7 +7,6 @@
 import { vi, type Mock } from "vitest";
 import { QueryClient } from "@tanstack/react-query";
 import type {
-  SandboxCatalogueReadinessRequest,
   SandboxCreateRequest,
   SandboxLifecycleVerb,
   SandboxSummary,
@@ -15,7 +14,6 @@ import type {
 } from "@traycer/protocol/host/sandbox-control";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type {
-  SandboxCatalogueFetchResult,
   SandboxCreateFetchResult,
   SandboxLifecycleVerbFetchResult,
   SandboxListFetchResult,
@@ -26,7 +24,11 @@ import { HostDirectoryService } from "@/lib/host";
 import type { StagedSandboxRunDeps } from "@/lib/sandboxes/staged-sandbox-run";
 import type { StagedSandboxTarget } from "@/stores/composer/staged-sandbox-store";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { appliedSettings } from "./applied-settings";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
+
+/** Every finite script settles within a few polls; a spin ends here. */
+const MAX_POLL_SLEEPS = 30;
 
 export const NEW_HOST_ID = "host-new";
 /** The window's composer key the run reads at its handoff. */
@@ -122,12 +124,6 @@ export class ScriptedAuth extends AuthService {
     this.answers = answers;
   }
 
-  override getSandboxCatalogue(
-    _context: SandboxCatalogueReadinessRequest | null,
-  ): Promise<SandboxCatalogueFetchResult> {
-    return Promise.resolve({ kind: "ok", catalogue: { providers: [] } });
-  }
-
   override createSandbox(
     request: SandboxCreateRequest,
   ): Promise<SandboxCreateFetchResult> {
@@ -210,10 +206,7 @@ export interface DeferredCreateRunHarness extends RunHarness {
 /**
  * The real `AuthService` and `HostDirectoryService`, scripted, plus a fake
  * clock the run's own `sleep` advances synchronously. `startNow` seeds the
- * clock: an arbitrary fixed instant for most callers, but a caller whose
- * rendered output compares `stage.startedAt` against real `Date.now()` (the
- * setup line's elapsed counter) must pass the real time instead, so the
- * stage reads as freshly started rather than astronomically old.
+ * clock at the supplied instant.
  */
 export function harness(
   overrides: Partial<Script>,
@@ -237,11 +230,16 @@ export function harness(
     }),
     userId: null,
     wake: (hostId, gesture) => wake(hostId, gesture),
-    // An older host has no environment.status: the baseline fixtures keep their old reading.
-    readSettings: () => Promise.resolve("unsupported"),
+    readSettings: () => Promise.resolve(appliedSettings),
     windowSurfaceKey: () => WINDOW_SURFACE_KEY,
     now: () => clock.now,
     sleep: (ms) => {
+      // Nothing ends a wait but the host's own answers, so a script whose
+      // answers never become final would spin forever in microtasks.
+      if (clock.sleeps >= MAX_POLL_SLEEPS)
+        return Promise.reject(
+          new Error(`the run polled more than ${MAX_POLL_SLEEPS} times`),
+        );
       clock.now += ms;
       clock.sleeps += 1;
       return Promise.resolve();

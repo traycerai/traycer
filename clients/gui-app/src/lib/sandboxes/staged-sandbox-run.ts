@@ -11,8 +11,6 @@ import {
   type AccountWriteLifetime,
 } from "@/lib/persist/preference-storage";
 import { stagedSandboxCreateRequest } from "@traycer-clients/shared/sandboxes/staged-sandbox-request";
-import { stageProviderForShape } from "@/lib/sandboxes/sandbox-stage-model";
-import { sandboxReadinessContext } from "@/lib/sandboxes/sandbox-readiness";
 import {
   MutationObserver as QueryMutationObserver,
   type QueryClient,
@@ -24,7 +22,6 @@ import {
   type SandboxControlFailure,
   type SandboxLifecycleVerbFetchResult,
   type SandboxCreateFetchResult,
-  WINDOWS_SANDBOX_CREATE_READY_TIMEOUT_MS,
   wakeVerbFor,
   isSandboxAtRest,
   type SandboxWakeVerb,
@@ -50,7 +47,10 @@ import {
 } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { desktopUndeliveredSends } from "@/lib/persist/undelivered-sends-port";
 import { notifySandboxDraftSaveFailed } from "@/lib/sandboxes/pending-stage-storage";
-import { sandboxCreateFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
+import {
+  sandboxCreateFailureMessage,
+  sandboxRefusalUnworded,
+} from "@/hooks/sandboxes/sandbox-failure-copy";
 import { SandboxCreateError } from "@/hooks/sandboxes/use-sandbox-create-mutation";
 import {
   sandboxListQueryOptions,
@@ -60,7 +60,6 @@ import {
   sandboxListReadSentAt,
 } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { teamEnvironmentQueryOptions } from "@/hooks/sandboxes/use-team-environment-query";
-import { sandboxCatalogueQueryOptions } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { refreshSandboxCostQueries } from "@/hooks/sandboxes/refresh-sandbox-cost-queries";
 import type { AuthService } from "@/lib/auth/auth-service";
 import type { HostDirectoryService } from "@/lib/host";
@@ -74,11 +73,12 @@ import {
   settledForStartingAccount,
   signedInUserId,
 } from "@/lib/sandboxes/sandbox-account-fence";
+import { sandboxSettingsSteps } from "@traycer/protocol/host/sandbox-settings";
 import {
-  sandboxSettingsFailed,
-  sandboxSettingsReady,
-  sandboxSettingsSteps,
-} from "@traycer/protocol/host/sandbox-settings";
+  sandboxApplyingSettings,
+  sandboxApplyFailed,
+  sandboxSettingsApplied,
+} from "./sandbox-settings-receipt";
 import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
 import {
   landingDraftIdOfOwnSurfaceKey,
@@ -111,20 +111,7 @@ import {
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
 
-/**
- * The create's budget: the server's create forward is 300 s, so the wait
- * outlasts it. A wake has no deadline.
- */
-export const STAGED_CREATE_BUDGET_MS = 360_000;
-const STAGED_CREATE_FALLBACK_MS = {
-  linux: STAGED_CREATE_BUDGET_MS,
-  windows: WINDOWS_SANDBOX_CREATE_READY_TIMEOUT_MS,
-};
-/** Past this the line reads "taking longer than usual". */
-export const STAGED_TAKING_LONGER_MS = 90_000;
 const POLL_INTERVAL_MS = 2_000;
-/** An optional quote must not hold up the create if its shared read stalls. */
-const CATALOGUE_PREFLIGHT_BUDGET_MS = 2_000;
 
 export interface StagedSandboxRunDeps {
   readonly readSettings: (
@@ -133,7 +120,6 @@ export interface StagedSandboxRunDeps {
   readonly auth: Pick<
     AuthService,
     | "createSandbox"
-    | "getSandboxCatalogue"
     | "getAccountGeneration"
     | "getTeamEnvironment"
     | "listSandboxes"
@@ -277,12 +263,16 @@ function sandboxSessionCurrent(
 
 /** Whether a run in this window is driving the surface's stage. */
 export function stagedRunActive(surfaceKey: string): boolean {
-  return running.has(surfaceKey);
+  const run = running.get(surfaceKey);
+  return (
+    run !== undefined &&
+    run.id === readStagedSandbox(surfaceKey)?.clientRequestId
+  );
 }
 
 /**
  * Creates or wakes the staged sandbox and waits until it is awake, its
- * settings applied (`guestConfigured !== false`) and its host connected.
+ * credential held, its host connected and bound, and its settings applied.
  * Then it pins the surface and moves the stage to `handoff`: a pending send's
  * task driver delivers it, or a composer-owned action resubmits there.
  *
@@ -317,7 +307,7 @@ export async function runStagedSandbox(
   ) {
     // The run this key drives is still on its way: a repeat joins it, and a
     // send after Cancel takes it up again (it is current once more), rather
-    // than a second run racing it on the same key. Its step and times stay
+    // than a second run racing it on the same key. Its step stays
     // as that run left them.
     if (stage.phase !== "creating") {
       useStagedSandboxStore.getState().rejoin(surfaceKey);
@@ -389,7 +379,6 @@ async function startRun(
   }
 }
 
-/** The preflight and the accepted run share one resolved environment and attempt budget. */
 async function drivePreparedRun(
   run: Omit<StagedRun, "environmentId">,
   stage: StagedSandbox,
@@ -397,139 +386,35 @@ async function drivePreparedRun(
   deps: StagedSandboxRunDeps,
 ): Promise<void> {
   const { surfaceKey, clientRequestId } = run;
-  const prepared = await prepareRun(run, stage, fresh, deps);
+  const environmentId =
+    stage.target.kind === "new" &&
+    sandboxAlreadyMade(stage, fresh, run.resume) === null
+      ? await environmentIdFor(stage.target, deps)
+      : null;
   if (
     !stillCurrent(surfaceKey, clientRequestId) ||
     !sandboxSessionCurrent(run.session, deps.auth)
   )
     return;
-  if (prepared === null) {
+  if (environmentId === undefined) {
     fail(surfaceKey, { kind: "unavailable", freshCreateKey: false });
     return;
   }
   const started = await startStagedRun(
-    {
-      ...run,
-      environmentId: prepared.environmentId,
-    },
+    { ...run, environmentId },
     stage,
     fresh,
     deps,
   );
   if (started === null) return;
-  let budgetFrom = prepared.startedAt;
-  if (
-    stage.target.kind === "new" &&
-    stage.failure?.kind === "failed" &&
-    stage.failure.code === "wake"
-  ) {
-    budgetFrom = deps.now();
-    useStagedSandboxStore.getState().report(surfaceKey, {
-      createAttempt: { budgetMs: prepared.budgetMs, startedAt: budgetFrom },
-    });
-  }
-  await settle(
-    {
-      surfaceKey,
-      clientRequestId,
-      started,
-      deps,
-      session: run.session,
-      resume: run.resume,
-    },
-    stage.target.kind === "existing" || started.checking ? null : budgetFrom,
-    prepared.budgetMs,
-  );
-}
-
-interface PreparedCreate {
-  readonly environmentId: string | null;
-  readonly budgetMs: number;
-}
-
-interface PreparedRun extends PreparedCreate {
-  readonly startedAt: number;
-}
-
-async function prepareRun(
-  run: Omit<StagedRun, "environmentId">,
-  stage: StagedSandbox,
-  fresh: boolean,
-  deps: StagedSandboxRunDeps,
-): Promise<PreparedRun | null> {
-  if (stage.target.kind === "existing") {
-    return {
-      environmentId: null,
-      budgetMs: STAGED_CREATE_BUDGET_MS,
-      startedAt: deps.now(),
-    };
-  }
-  const attempt = fresh ? null : (stage.createAttempt ?? null);
-  const fallbackBudgetMs = STAGED_CREATE_FALLBACK_MS[stage.target.shape.os];
-  const prepared =
-    sandboxAlreadyMade(stage, fresh, run.resume) === null
-      ? await prepareCreate(
-          stage.target,
-          deps,
-          attempt?.budgetMs ?? null,
-          fallbackBudgetMs,
-        )
-      : {
-          environmentId: null,
-          budgetMs: attempt?.budgetMs ?? fallbackBudgetMs,
-        };
-  if (
-    prepared === null ||
-    !stillCurrent(run.surfaceKey, run.clientRequestId) ||
-    !sandboxSessionCurrent(run.session, deps.auth)
-  )
-    return null;
-  const startedAt = run.resume
-    ? (attempt?.startedAt ?? stage.startedAt ?? deps.now())
-    : deps.now();
-  useStagedSandboxStore.getState().report(run.surfaceKey, {
-    createAttempt: { budgetMs: prepared.budgetMs, startedAt },
+  await settle({
+    surfaceKey,
+    clientRequestId,
+    started,
+    deps,
+    session: run.session,
+    resume: run.resume,
   });
-  return { ...prepared, startedAt };
-}
-
-async function prepareCreate(
-  target: Extract<StagedSandboxTarget, { kind: "new" }>,
-  deps: StagedSandboxRunDeps,
-  retainedBudgetMs: number | null,
-  fallbackBudgetMs: number,
-): Promise<PreparedCreate | null> {
-  const environmentId = await environmentIdFor(target, deps);
-  if (environmentId === undefined) return null;
-  if (retainedBudgetMs !== null)
-    return { environmentId, budgetMs: retainedBudgetMs };
-  let timer: number | null = null;
-  const catalogue = await Promise.race([
-    deps.queryClient.fetchQuery(
-      sandboxCatalogueQueryOptions(
-        deps.auth,
-        deps.userId,
-        true,
-        sandboxReadinessContext(environmentId, target.shape),
-      ),
-    ),
-    new Promise<null>((resolve) => {
-      timer = window.setTimeout(
-        () => resolve(null),
-        CATALOGUE_PREFLIGHT_BUDGET_MS,
-      );
-    }),
-  ])
-    .catch(() => null)
-    .finally(() => {
-      if (timer !== null) window.clearTimeout(timer);
-    });
-  const entry =
-    catalogue === null ? null : stageProviderForShape(catalogue, target.shape);
-  return {
-    environmentId,
-    budgetMs: Math.max(fallbackBudgetMs, entry?.createBudgetMs ?? 0),
-  };
 }
 
 /**
@@ -587,7 +472,7 @@ async function wakeCurrentStage(
   const stage = readStagedSandbox(surfaceKey);
   if (stage === null || !stillCurrent(surfaceKey, clientRequestId))
     return false;
-  report(surfaceKey, "booting", deps.now());
+  report(surfaceKey, "booting");
   const boundary = holdStageObservation(surfaceKey, clientRequestId);
   const listBoundary = sandboxListReadBoundary();
   const answered = await stageWake(
@@ -794,14 +679,10 @@ function stillCurrent(surfaceKey: string, clientRequestId: string): boolean {
   );
 }
 
-function report(
-  surfaceKey: string,
-  step: StagedSandboxStep,
-  now: number,
-): void {
+function report(surfaceKey: string, step: StagedSandboxStep): void {
   const stage = readStagedSandbox(surfaceKey);
   if (stage === null || stage.step === step) return;
-  useStagedSandboxStore.getState().report(surfaceKey, { step, stepAt: now });
+  useStagedSandboxStore.getState().report(surfaceKey, { step });
 }
 
 function fail(surfaceKey: string, failure: StagedSandboxFailure): void {
@@ -815,8 +696,8 @@ export interface StagedRunRequest {
   /** The task the action belongs to; `null` before one exists. */
   readonly taskId: string | null;
   /**
-   * Takes up a run a reload stopped, keeping its step and times; `false` for
-   * a send, Keep waiting or Retry, which start the wait again.
+   * Takes up a run a reload stopped, keeping the last reported step. `false` for
+   * a send, Check again or Retry, which start the wait again.
    */
   readonly resume: boolean;
 }
@@ -872,7 +753,6 @@ async function startTarget(
       createdSandboxId: target.sandboxId,
       createdHostId: target.hostId,
       step: "booting",
-      stepAt: deps.now(),
     });
     if (
       !(await wakeCurrentStage(
@@ -923,9 +803,8 @@ async function startTarget(
   useStagedSandboxStore.getState().report(surfaceKey, {
     createdSandboxId: sandboxId,
     createdHostId: hostId,
-    rateLimit: result.accepted.sandbox.rateLimit ?? null,
+    rateLimited: result.accepted.sandbox.rateLimit !== undefined,
     step: "booting",
-    stepAt: deps.now(),
   });
   if (!recorded && !desktopUndeliveredSends()) throw new StageProgressRefused();
   return { sandboxId, hostId, missingRowAfter, checking: null };
@@ -1109,6 +988,12 @@ export function createFailure(
   };
 }
 
+/** A create whose answer was lost: the sandbox may have started. */
+const LOST_CREATE: StagedSandboxFailure = {
+  kind: "unconfirmed",
+  evidence: { verb: "start", result: "unproved", cause: null },
+};
+
 function createFailureForLine(
   failure: SandboxControlFailure,
   teamName: string | null,
@@ -1130,11 +1015,15 @@ function createFailureForLine(
       return { kind: "unavailable" };
     }
   }
-  if (failure.kind === "network-error") return { kind: "unverified" };
-  return {
-    kind: "refused",
-    message: sandboxCreateFailureMessage(failure, teamName),
-  };
+  if (failure.kind === "network-error") return LOST_CREATE;
+  const message = sandboxCreateFailureMessage(failure, teamName);
+  if (failure.kind === "refused" && sandboxRefusalUnworded(failure.code)) {
+    // A server fault speaks for the server, not the create, which may have
+    // gone through: only a later read settles it.
+    if (failure.status >= 500) return LOST_CREATE;
+    return { kind: "refused", message, code: failure.code };
+  }
+  return { kind: "refused", message };
 }
 
 /**
@@ -1181,29 +1070,15 @@ function keepCancelledCreate(
   });
 }
 
-/**
- * Waits for the sandbox to be ready for the handoff, reporting each step.
- * Cancellation ends the wait, and its budget ends with a failure on the line.
- */
-async function settle(
-  input: SandboxSettlement,
-  budgetFrom: number | null,
-  budgetMs: number,
-): Promise<void> {
+/** Only a lifecycle answer, cancellation or loss of ownership ends the wait. */
+async function settle(input: SandboxSettlement): Promise<void> {
   const { surfaceKey, clientRequestId, started, deps } = input;
-  const deadline = budgetFrom === null ? null : budgetFrom + budgetMs;
-  while (deadline === null || deps.now() < deadline) {
-    if (!stillCurrent(surfaceKey, clientRequestId)) return;
+  while (stillCurrent(surfaceKey, clientRequestId)) {
     const row = await readRow(deps, started, surfaceKey);
     if (!stillCurrent(surfaceKey, clientRequestId)) return;
     if ((await settleRow(input, row)) === "finished") return;
     await deps.sleep(POLL_INTERVAL_MS);
   }
-  if (!stillCurrent(surfaceKey, clientRequestId)) return;
-  fail(surfaceKey, {
-    kind: "timed-out",
-    step: readStagedSandbox(surfaceKey)?.step ?? "booting",
-  });
 }
 
 /** A failed operation at the source still describes the previous attempt. */
@@ -1295,17 +1170,20 @@ async function recheckStageWake(
   return "waiting";
 }
 
+/** The quota report remains true until the service clears it. */
+function reportQuota(surfaceKey: string, row: SandboxSummary): void {
+  const rateLimited = row.rateLimit !== undefined;
+  if (Boolean(readStagedSandbox(surfaceKey)?.rateLimited) !== rateLimited)
+    useStagedSandboxStore.getState().report(surfaceKey, { rateLimited });
+}
+
 /** Applies one fresh lifecycle answer, waking retained sandboxes before handoff. */
 async function settleRow(
   input: SandboxSettlement,
   row: SandboxSummary | null | undefined,
 ): Promise<"waiting" | "finished"> {
   const { surfaceKey, clientRequestId, started, deps } = input;
-  if (row !== undefined) {
-    useStagedSandboxStore
-      .getState()
-      .report(surfaceKey, { rateLimit: row?.rateLimit ?? null });
-  }
+  if (row) reportQuota(surfaceKey, row);
   const failure = wakeReportFailure(row, started);
   if (failure) {
     if (row && failure.kind === "unconfirmed")
@@ -1332,29 +1210,54 @@ async function settleRow(
     );
     return awake ? "waiting" : "finished";
   }
-  const verdict = row === undefined ? null : settleVerdict(row);
-  if (verdict === null) return "waiting";
+  const verdict =
+    row === undefined
+      ? null
+      : settleVerdict(row, readStagedSandbox(surfaceKey)?.target.kind ?? "new");
+  if (verdict === null) return awaitSandboxRow(surfaceKey, row);
   if (verdict.kind === "failure") {
     fail(surfaceKey, verdict.failure);
     return "finished";
   }
-  report(surfaceKey, "applying", deps.now());
   void deps.directory.refresh();
   if (dialableHostEndpoint(deps.directory.findById(started.hostId)) === null) {
+    report(surfaceKey, "woken");
     return "waiting";
   }
   return settleSettings(input);
 }
 
-/** A connected host must prove configuration delivery before its message is handed off. */
+/** A missing read cannot keep the Applying line alive or undo a previous wake. */
+function awaitSandboxRow(
+  surfaceKey: string,
+  row: SandboxSummary | null | undefined,
+): "waiting" {
+  if (
+    row?.state === "awake" ||
+    readStagedSandbox(surfaceKey)?.step === "applying"
+  )
+    report(surfaceKey, "woken");
+  return "waiting";
+}
+
+/** A new sandbox must prove configuration delivery before its message is handed off. */
 async function settleSettings(
   input: SandboxSettlement,
 ): Promise<"waiting" | "finished"> {
   const { surfaceKey, clientRequestId, started, deps } = input;
+  if (readStagedSandbox(surfaceKey)?.step !== "applying")
+    report(surfaceKey, "woken");
   const settings = await deps.readSettings(started.hostId);
   if (!stillCurrent(surfaceKey, clientRequestId)) return "finished";
-  if (settings === null) return "waiting";
-  if (settings !== "unsupported" && sandboxSettingsFailed(settings.items)) {
+  if (
+    settings === null ||
+    (settings === "unsupported" &&
+      readStagedSandbox(surfaceKey)?.target.kind !== "existing")
+  ) {
+    report(surfaceKey, "woken");
+    return "waiting";
+  }
+  if (settings !== "unsupported" && sandboxApplyFailed(settings)) {
     fail(surfaceKey, {
       kind: "settings",
       code: "SBX-0520",
@@ -1362,15 +1265,14 @@ async function settleSettings(
     });
     return "finished";
   }
-  if (
-    settings !== "unsupported" &&
-    (settings.principal === null ||
-      settings.receivedRevision === null ||
-      settings.sandboxSettingsOperationId === null ||
-      !sandboxSettingsReady(settings.items))
-  )
+  if (settings !== "unsupported" && !sandboxSettingsApplied(settings)) {
+    report(
+      surfaceKey,
+      sandboxApplyingSettings(settings) ? "applying" : "woken",
+    );
     return "waiting";
-  report(surfaceKey, "delivering", deps.now());
+  }
+  report(surfaceKey, "delivering");
   handOff(
     surfaceKey,
     started.hostId,
@@ -1450,9 +1352,23 @@ type SettleVerdict =
   | { readonly kind: "awake" }
   | { readonly kind: "failure"; readonly failure: StagedSandboxFailure };
 
+/**
+ * Whether an awake sandbox's guest is set up, or `null` before its first
+ * report. A new sandbox waits for that report. An existing one passes
+ * without one, since a host older than the report never sends it.
+ */
+export function guestSetupReport(
+  row: SandboxSummary,
+  target: StagedSandboxTarget["kind"],
+): boolean | null {
+  if (row.guestConfigured === null) return target === "existing" ? true : null;
+  return row.guestConfigured;
+}
+
 /** What a row says about the wait, or `null` while it is on its way. */
 export function settleVerdict(
   row: SandboxSummary | null,
+  target: StagedSandboxTarget["kind"],
 ): SettleVerdict | null {
   if (row === null) {
     return {
@@ -1473,14 +1389,16 @@ export function settleVerdict(
           gone: row.state === "destroyed",
         },
       };
-    case "awake":
+    case "awake": {
       if (row.frozen) {
         return {
           kind: "failure",
           failure: { kind: "credits", shortfallMc: null },
         };
       }
-      return row.guestConfigured === false
+      const guest = guestSetupReport(row, target);
+      if (guest === null) return null;
+      return !guest
         ? {
             kind: "failure",
             failure: {
@@ -1490,6 +1408,7 @@ export function settleVerdict(
             },
           }
         : { kind: "awake" };
+    }
     default:
       return null;
   }

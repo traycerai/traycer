@@ -222,7 +222,7 @@ function useStagedSandboxRunDeps(): StagedSandboxRunDeps | null {
               signal: AbortSignal,
             ) =>
               startSandboxWake(
-                { client: queryClient, signal: signal },
+                { client: queryClient, signal },
                 binding,
                 hostId,
                 gesture,
@@ -263,7 +263,7 @@ export function startStagedTerminal(
  * terminal, the landing panel's `+`) is a first action, as a send is: the
  * stage is marked to open a folderless terminal on its sandbox once it is
  * awake, and its create or wake starts when none is running. A run that
- * stopped short starts again as the line's Retry or Keep waiting would, under
+ * stopped short starts again as the line's Retry would, under
  * the key the stage's rule names. A sandbox that is up with settings that did
  * not apply is awake: its terminal opens there now. While a stage holds the
  * surface the ask never falls through to the host the surface falls back to;
@@ -604,7 +604,6 @@ export function useStagedSandboxSend(input: {
           name={stage.target.name}
           facts={facts}
           actions={{
-            onKeepWaiting: () => runFromLine(false),
             onCancel: () => useStagedSandboxStore.getState().cancel(surfaceKey),
             onChooseAnotherHost: () => {
               void useStagedSandboxStore

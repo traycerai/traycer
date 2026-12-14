@@ -63,7 +63,6 @@ afterEach(() => {
 });
 
 const ACTIONS: SandboxSetupLineActions = {
-  onKeepWaiting: vi.fn(),
   onCancel: vi.fn(),
   onChooseAnotherHost: vi.fn(),
   chooseAnotherHostLabel: "Use This computer",
@@ -100,7 +99,6 @@ const STAGED_NEW: StagedSandbox = {
   createdHostId: null,
   startedAt: null,
   step: "creating",
-  stepAt: 1,
   failure: null,
   openTerminal: false,
   sendTaken: false,

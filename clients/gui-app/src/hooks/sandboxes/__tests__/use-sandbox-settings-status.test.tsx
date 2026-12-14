@@ -18,8 +18,8 @@ import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 /**
  * The readiness `useSandboxSettingsStatus` gives a pending send, through the
  * real host query: a receipt from before this wake never counts, a failed read
- * or a stale in-flight answer never unlocks, and a host known to lack
- * `environment.status` falls back to the older evidence.
+ * or a stale in-flight answer never unlocks, and a host without a status
+ * method cannot supply the required receipt.
  */
 
 const state = vi.hoisted(() => ({
@@ -50,6 +50,7 @@ function status(items: readonly { kind: string; status: string }[]) {
     desiredRevision: 5,
     receivedRevision: 5,
     appliedRevision: 5,
+    sandboxSettingsOperationId: "op-1",
     receiptAgeMs: 0,
     remoteAccess: "on",
     pendingUploads: [],
@@ -318,6 +319,10 @@ describe("useSandboxSettingsStatus readiness", () => {
 
   it.each([
     [
+      "a receipt missing the settings operation",
+      { ...APPLIED, sandboxSettingsOperationId: undefined },
+    ],
+    [
       "an explicit settings operation still pending (null operation id)",
       { ...APPLIED, sandboxSettingsOperationId: null },
     ],
@@ -332,22 +337,6 @@ describe("useSandboxSettingsStatus readiness", () => {
       expect(view.result.current.isSuccess).toBe(true);
     });
     expect(view.result.current.ready).toBe(false);
-  });
-
-  it("is ready on a named operation id with every item applied, and on an older host that sends none", async () => {
-    const named = mount(
-      [() => ({ ...APPLIED, sandboxSettingsOperationId: "op-1" })],
-      [() => HOST_STATUS],
-    );
-    await waitFor(() => {
-      expect(named.result.current.ready).toBe(true);
-    });
-    cleanup();
-
-    const older = mount([() => APPLIED], [() => HOST_STATUS]);
-    await waitFor(() => {
-      expect(older.result.current.ready).toBe(true);
-    });
   });
 
   it("stays held on an item status this app does not know", async () => {
@@ -380,7 +369,7 @@ describe("useSandboxSettingsStatus readiness", () => {
     expect(view.reads()).toBeGreaterThan(0);
   });
 
-  it("holds a known-absent method until this episode's own probe answers, then falls back to the older evidence", async () => {
+  it("keeps waiting across wakes when the host cannot report settings", async () => {
     state.support = false;
     const probe = gate();
     const view = mount([() => APPLIED], [() => probe.promise]);
@@ -395,34 +384,10 @@ describe("useSandboxSettingsStatus readiness", () => {
       probe.resolve(HOST_STATUS);
       await probe.promise;
     });
-    await waitFor(() => {
-      expect(view.result.current.ready).toBe(true);
-    });
+    expect(view.result.current.ready).toBe(false);
     expect(view.reads()).toBe(0);
-  });
-
-  it("holds the older-evidence fallback again across a wake until a fresh probe answers", async () => {
-    state.support = false;
-    const second = gate();
-    const view = mount(
-      [() => APPLIED],
-      [() => HOST_STATUS, () => second.promise],
-    );
-    await waitFor(() => {
-      expect(view.result.current.ready).toBe(true);
-    });
-
     view.rerender({ transitionAt: 2 });
-
-    await waitFor(() => {
-      expect(view.result.current.ready).toBe(false);
-    });
-    await act(async () => {
-      second.resolve(HOST_STATUS);
-      await second.promise;
-    });
-    await waitFor(() => {
-      expect(view.result.current.ready).toBe(true);
-    });
+    await waitFor(() => expect(view.probes()).toBe(2));
+    expect(view.result.current.ready).toBe(false);
   });
 });

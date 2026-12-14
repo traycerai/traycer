@@ -7,7 +7,7 @@ import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import type { HostRpcRegistry } from "@/lib/host";
-import { sandboxSettingsReady } from "@traycer/protocol/host/sandbox-settings";
+import { sandboxSettingsApplied } from "@/lib/sandboxes/sandbox-settings-receipt";
 
 /** A wake or connection change needs its own receipt; background polls keep that receipt valid. */
 export function useSandboxSettingsStatus(sandbox: SandboxSummary | null) {
@@ -15,7 +15,7 @@ export function useSandboxSettingsStatus(sandbox: SandboxSummary | null) {
   const client = useHostClientForHostId(hostId);
   const episode = useSettingsEpisode(sandbox, client);
   const supported = useHostMethodSupport(hostId, "environment.status");
-  const capability = useHostCapabilityProbe({
+  useHostCapabilityProbe({
     client,
     stale: episode.awake && hostId !== null && supported !== true,
     incarnation: episode.cacheIdentity,
@@ -32,16 +32,11 @@ export function useSandboxSettingsStatus(sandbox: SandboxSummary | null) {
       gcTime: 0,
     },
   });
-  const legacyReady = supported === false && capability.data !== undefined;
   const ready =
-    legacyReady ||
-    (supported === true &&
-      query.data !== undefined &&
-      query.data.sandboxSettingsOperationId !== null &&
-      query.data.principal !== null &&
-      query.data.receivedRevision !== null &&
-      sandboxSettingsReady(query.data.items));
-  return { ...query, ready };
+    supported === true &&
+    query.data !== undefined &&
+    sandboxSettingsApplied(query.data);
+  return { ...query, ready, unsupported: supported === false };
 }
 
 /** Cache identity fences both a prior mount's evidence and requests from an earlier wake. */

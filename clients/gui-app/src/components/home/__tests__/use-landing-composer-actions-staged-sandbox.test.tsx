@@ -1359,10 +1359,9 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
       useStagedSandboxStore.getState().report(pending, {
         startedAt: Date.now() - 30_000,
         step: "booting",
-        stepAt: Date.now(),
         createdSandboxId: "sbx-9",
         createdHostId: "sbx-9-host",
-        failure: { kind: "timed-out", step: "booting" },
+        failure: { kind: "unconfirmed" },
       });
     });
 
@@ -1410,7 +1409,6 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
       clientRequestId: null,
       sendTaken: false,
       startedAt: null,
-      stepAt: null,
       createdSandboxId: null,
       createdHostId: null,
       failure: null,

@@ -105,8 +105,6 @@ export function createFakeSandboxBinding(): FakeSandboxBinding {
         chosen.accountGeneration === signIn.accountGeneration &&
         chosen.userId === userId(),
       getAccountGeneration: () => 0,
-      getSandboxCatalogue: () =>
-        Promise.resolve({ kind: "ok", catalogue: { providers: [] } }),
       getTeamEnvironment: vi.fn<
         (teamId: string) => Promise<TeamEnvironmentFetchResult>
       >(() => Promise.resolve({ kind: "not-a-member" })),

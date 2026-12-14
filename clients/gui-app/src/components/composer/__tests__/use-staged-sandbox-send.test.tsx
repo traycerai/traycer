@@ -1,7 +1,9 @@
+import type { AuthService } from "@/lib/auth/auth-service";
 import {
   beginSandboxRead,
   observeSandboxOperations,
 } from "@/stores/sandboxes/unconfirmed-sandbox-operations";
+import { appliedSettings } from "@/lib/sandboxes/__tests__/applied-settings";
 import { registerActiveModelPicker } from "@/lib/commands/active-model-picker-registry";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import type { SandboxVerbOutcome } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
@@ -132,7 +134,7 @@ const mocks = vi.hoisted(() => ({
     vi.fn<
       (request: SandboxCreateRequest) => Promise<SandboxCreateFetchResult>
     >(),
-  /** The control plane's catalogue, read by the run's preflight and the setup line's readiness. */
+  /** The setup line reads the catalogue for the selected shape. */
   getSandboxCatalogue:
     vi.fn<
       (
@@ -231,7 +233,8 @@ vi.mock("@/lib/host", () => ({
           Promise.reject(new Error("Unexpected team environment request")),
         runSandboxVerb: () =>
           Promise.reject(new Error("Unexpected sandbox lifecycle request")),
-      } satisfies StagedSandboxRunDeps["auth"]),
+      } satisfies StagedSandboxRunDeps["auth"] &
+        Pick<AuthService, "getSandboxCatalogue">),
       // An unanswered Stop's Check again reads the sandbox the list omits.
       getSandbox: mocks.getSandbox,
     },
@@ -241,8 +244,7 @@ vi.mock("@/lib/host", () => ({
 vi.mock("@/hooks/auth/use-auth-user-query", () => ({
   useAuthUser: () => ({ data: mocks.user }),
 }));
-// The real query options stay, so the run's preflight and the setup line's
-// readiness read the catalogue through the fake control plane above.
+// The setup line reads readiness through the real catalogue query options.
 vi.mock(
   "@/hooks/sandboxes/use-sandbox-catalogue-query",
   async (importOriginal) => ({
@@ -375,7 +377,6 @@ function stageCreatedOn(
     createdSandboxId: "sbx-1",
     createdHostId: NEW_HOST,
     step,
-    stepAt: Date.now(),
     failure,
   });
 }
@@ -466,8 +467,6 @@ beforeEach(() => {
   mocks.listSandboxes.mockReset();
   mocks.getSandbox.mockReset();
   mocks.getSandbox.mockRejectedValue(new Error("Unexpected sandbox read"));
-  // The control plane serves this file's ladder whenever a case names no
-  // catalogue of its own, so the run's preflight reads a catalogue and goes on.
   mocks.getSandboxCatalogue.mockReset();
   mocks.getSandboxCatalogue.mockImplementation(() =>
     Promise.resolve({ kind: "ok", catalogue: mocks.catalogue ?? LADDER }),
@@ -819,26 +818,29 @@ describe("useStagedSandboxSend's setup line", () => {
   });
 
   describe("Stop while a start or resume is under way", () => {
-    it("says awake whenever setup offers Stop, through settings and delivery", () => {
+    it("keeps Stop available through settings and delivery", () => {
       stageCreated("booting", null);
       listCreatedAwake();
       mount(vi.fn());
       expect(screen.queryByTestId("sandbox-setup-stop")).toBeNull();
       expect(
         screen.getByTestId("sandbox-setup-line-toggle").textContent,
-      ).toContain("Starting sandbox");
+      ).toContain("Waiting for the sandbox…");
 
       for (const step of ["applying", "delivering"] as const) {
         act(() => {
           useStagedSandboxStore.getState().report(SURFACE, {
             step,
-            // The awake title also survives the taking-longer threshold.
             startedAt: Date.now() - 300_000,
           });
         });
         expect(screen.getByTestId("sandbox-setup-stop")).toBeDefined();
         const title = screen.getByTestId("sandbox-setup-line-toggle");
-        expect(title.textContent).toContain("Sandbox awake");
+        expect(title.textContent).toContain(
+          step === "applying"
+            ? "Applying settings…"
+            : "Waiting for the sandbox…",
+        );
         expect(title.textContent).not.toContain("Starting");
       }
     });
@@ -872,7 +874,7 @@ describe("useStagedSandboxSend's setup line", () => {
         });
         expect(
           screen.getByTestId("sandbox-setup-line-toggle").textContent,
-        ).toContain("Starting sandbox");
+        ).toContain("Applying settings…");
 
         // The verb's reply is still out; a list answer after it reads awake.
         mocks.sandboxesAt = Date.now();
@@ -884,7 +886,7 @@ describe("useStagedSandboxSend's setup line", () => {
         expect(screen.getByTestId("sandbox-setup-stop")).toBeTruthy();
         expect(
           screen.getByTestId("sandbox-setup-line-toggle").textContent,
-        ).toContain("Sandbox awake");
+        ).toContain("Applying settings…");
 
         await act(async () => {
           answer.resolve();
@@ -911,7 +913,6 @@ describe("useStagedSandboxSend's setup line", () => {
           createdSandboxId: "sbx-1",
           createdHostId: NEW_HOST,
           step: "booting",
-          stepAt: Date.now(),
           failure: null,
         });
         mocks.sandboxes = [
@@ -954,7 +955,7 @@ describe("useStagedSandboxSend's setup line", () => {
     });
   });
 
-  it("names the sandbox the send creates and counts as a stopwatch", () => {
+  it("keeps the waiting line unchanged for hours while creating", () => {
     const store = useStagedSandboxStore.getState();
     store.stage(SURFACE, {
       kind: "new",
@@ -971,16 +972,28 @@ describe("useStagedSandboxSend's setup line", () => {
       name: "sandbox-ab12",
       wakeString: null,
     });
-    mount(vi.fn());
+    vi.useFakeTimers();
+    try {
+      mount(vi.fn());
 
-    act(() => {
-      latestSend?.intercept(null);
-      store.begin(SURFACE, false, Date.now() - 8_000, false);
-    });
+      act(() => {
+        latestSend?.intercept(null);
+        store.begin(SURFACE, false, Date.now(), false);
+      });
 
-    expect(
-      screen.getByTestId("sandbox-setup-line-toggle").textContent,
-    ).toContain("Starting sandbox·sandbox-ab12·0:08");
+      expect(
+        screen.getByTestId("sandbox-setup-line-toggle").textContent,
+      ).toContain("Waiting for the sandbox…");
+      act(() => {
+        vi.advanceTimersByTime(4 * 60 * 60 * 1000);
+      });
+      const title = screen.getByTestId("sandbox-setup-line-toggle").textContent;
+      expect(title).toContain("Waiting for the sandbox…");
+      expect(title).not.toMatch(/longer|\d+:\d+/);
+      expect(screen.queryByText("Keep waiting")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("starts each send under its own idempotency key", () => {
@@ -1141,8 +1154,8 @@ describe("useStagedSandboxSend's line after a refusal", () => {
     ).not.toContain("allowance");
   });
 
-  it("retries a create whose answer never came under its own key", () => {
-    stageRefused({ kind: "unverified" });
+  it("checks a create whose answer never came under its own key", () => {
+    stageRefused({ kind: "unconfirmed" });
     mount(vi.fn());
 
     fireEvent.click(screen.getByTestId("sandbox-refusal-retry"));
@@ -1191,7 +1204,7 @@ describe("useStagedSandboxSend's setup line prices and names what it stages", ()
     return screen.getByTestId("sandbox-setup-line-detail").textContent;
   }
 
-  /** The detail as it stands: open already while taking longer or failed. */
+  /** The detail opens automatically on failure. */
   function shownDetail(): string {
     return screen.getByTestId("sandbox-setup-line-detail").textContent;
   }
@@ -1311,43 +1324,12 @@ describe("useStagedSandboxSend's setup line prices and names what it stages", ()
     expect(detail()).toContain("Billed by the hour while awake");
   });
 
-  it("says compute is charged while it is awake once the resume is ticked, in the taking-longer line", () => {
-    stageExisting();
-    useStagedSandboxStore.getState().report(SURFACE, {
-      startedAt: Date.now() - 200_000,
-      step: "delivering",
-      stepAt: Date.now() - 156_500,
-    });
-    mount(vi.fn());
-
-    expect(shownDetail()).toContain(
-      "Last step: Delivering your message, reported 2:36 ago · your message waits · compute is charged while it is awake",
-    );
-  });
-
-  it("still says nothing is billed until it is awake while the wake has not happened", () => {
-    stageExisting();
-    useStagedSandboxStore.getState().report(SURFACE, {
-      startedAt: Date.now() - 200_000,
-      step: "booting",
-      stepAt: Date.now() - 156_500,
-    });
-    mount(vi.fn());
-
-    const text = shownDetail();
-    expect(text).toContain(
-      "Last step: Resuming, reported 2:36 ago · your message waits · nothing is billed until it is awake",
-    );
-    expect(text).not.toContain("compute is charged while it is awake");
-  });
-
   it.each(["applying", "delivering"] as const)(
     "says no cost sentence at all when the sandbox failed at %s",
     (step) => {
       stageExisting();
       useStagedSandboxStore.getState().report(SURFACE, {
         step,
-        stepAt: Date.now(),
         failure: { kind: "failed", code: "PROVIDER_CREATE_FAILED", step },
       });
       mount(vi.fn());
@@ -1480,22 +1462,43 @@ describe("useStagedSandboxSend when its sandbox rested on its own", () => {
     ];
   }
 
-  it("goes back to staged with its key and target kept, and draws no setup line", async () => {
-    stageCreated("applying", { kind: "timed-out", step: "applying" });
-    const clientRequestId = readStagedSandbox(SURFACE)?.clientRequestId;
-    listCreated("suspended");
-    mount(vi.fn());
+  it.each(["applying", "woken"] as const)(
+    "goes back to staged with its key and target kept when the sandbox rests during %s",
+    async (step) => {
+      stageCreated(step, null);
+      const clientRequestId = readStagedSandbox(SURFACE)?.clientRequestId;
+      listCreated("suspended");
+      mount(vi.fn());
 
-    await waitFor(() => {
-      expect(readStagedSandbox(SURFACE)?.phase).toBe("staged");
-    });
-    expect(readStagedSandbox(SURFACE)).toMatchObject({
-      clientRequestId,
-      target: { kind: "new", name: "api-refactor" },
-      failure: null,
-    });
+      await waitFor(() => {
+        expect(readStagedSandbox(SURFACE)?.phase).toBe("staged");
+      });
+      expect(readStagedSandbox(SURFACE)).toMatchObject({
+        clientRequestId,
+        target: { kind: "new", name: "api-refactor" },
+        failure: null,
+      });
+      expect(screen.queryByTestId("sandbox-setup-line")).toBeNull();
+      expect(document.body.textContent).not.toContain("compute is charged");
+    },
+  );
+
+  it("keeps the draft and ends the wait when the run finds a rest before the list catches up", async () => {
+    stageCreated("booting", { kind: "rested" });
+    const key = readStagedSandbox(SURFACE)?.clientRequestId;
+    listCreated("awake");
+    mount(vi.fn());
+    await waitFor(() =>
+      expect(readStagedSandbox(SURFACE)).toMatchObject({
+        phase: "staged",
+        clientRequestId: key,
+        createdSandboxId: "sbx-1",
+        failure: null,
+      }),
+    );
     expect(screen.queryByTestId("sandbox-setup-line")).toBeNull();
-    expect(document.body.textContent).not.toContain("compute is charged");
+    expect(screen.queryByText("Waiting for the sandbox…")).toBeNull();
+    expect(mocks.runStagedSandbox).not.toHaveBeenCalled();
   });
 
   it.each(["suspended", "stopped", "released"] as const)(
@@ -1513,7 +1516,7 @@ describe("useStagedSandboxSend when its sandbox rested on its own", () => {
   );
 
   it("keeps waiting while the same sandbox is awake", () => {
-    stageCreated("applying", { kind: "timed-out", step: "applying" });
+    stageCreated("applying", null);
     listCreated("awake");
     mount(vi.fn());
 
@@ -2011,10 +2014,10 @@ describe("startStagedTerminal", () => {
       starts: true,
     },
     // Stopped short under a key that may have an accepted create behind it:
-    // taken as Keep waiting or Retry takes it, never left to the fallback host.
+    // taken as Check again or Retry takes it, never left to the fallback host.
     {
       stage: "timed out",
-      failure: { kind: "timed-out", step: "booting" } as const,
+      failure: { kind: "unconfirmed" } as const,
       kind: "taken",
       starts: false,
     },
@@ -2179,7 +2182,6 @@ describe("openLandingStagedTerminal", () => {
       createdSandboxId: "sbx-1",
       createdHostId: NEW_HOST,
       step: "applying",
-      stepAt: Date.now(),
       failure: { kind: "settings", code: "settings" },
     });
     const runner = vi.fn();
@@ -2411,6 +2413,7 @@ describe("useStagedSandboxSend after the start page draft that sent is closed", 
       typeof import("@/lib/sandboxes/staged-sandbox-run")
     >("@/lib/sandboxes/staged-sandbox-run");
     mocks.runStagedSandbox.mockImplementation(actual.runStagedSandbox);
+    mocks.environmentStatus.mockResolvedValue(appliedSettings);
     const sandbox = sandboxSummaryFixture({ id: "sbx-1", hostId: NEW_HOST });
     mocks.createSandbox
       .mockRejectedValueOnce(new Error("bridge refused"))
@@ -2483,7 +2486,7 @@ describe("useStagedSandboxSend after the start page draft that sent is closed", 
       sends.a?.intercept(null);
     });
     await waitFor(() => {
-      expect(readStagedSandbox(SURFACE)?.failure?.kind).toBe("unverified");
+      expect(readStagedSandbox(SURFACE)?.failure?.kind).toBe("unconfirmed");
     });
     // A closes; a fresh draft B opens on the start page.
     view.rerender(draftB(submitB));

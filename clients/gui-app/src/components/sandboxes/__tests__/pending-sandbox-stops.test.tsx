@@ -1,3 +1,4 @@
+import { appliedSettings } from "@/lib/sandboxes/__tests__/applied-settings";
 // Load the shared boundary mocks before importing the components under test.
 import {
   toastSpies,
@@ -283,10 +284,11 @@ describe("choosing Stop on an unclaimed send", () => {
     const answer = deferred<SandboxVerbOutcome>();
     mocks.verbAnswer = answer.promise;
     seed({ ...SEEDED, phase: "creating", created: true, elapsedSeconds: 0 });
-    // The run saw the created sandbox awake and moved on to its settings.
-    useStagedSandboxStore
-      .getState()
-      .report(SURFACE, { step: "applying", stepAt: Date.now() });
+    mocks.listSandboxes.mockResolvedValue(listAnswers(mocks.sandboxes));
+    mocks.settingsStatus = {
+      ...appliedSettings,
+      setup: { stage: "applying", state: "running" },
+    };
     answerHost(SANDBOX_HOST, CODEX_DOWNLOADING);
     mount();
     await settleAsyncWork();

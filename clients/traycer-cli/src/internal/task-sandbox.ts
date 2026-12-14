@@ -13,7 +13,6 @@ import {
   ensureSandboxAwake,
   sandboxWakeCapacityRefusalMessage,
   SANDBOX_WAKE_TIMEOUT_DETAIL,
-  WINDOWS_SANDBOX_CREATE_READY_TIMEOUT_MS,
   fetchSandboxCatalogueViaHttp,
   fetchTraycerModelsViaHttp,
   isSandboxAsleep,
@@ -50,6 +49,7 @@ import {
 
 const WAKE_TIMEOUT_MS = 120_000;
 const CREATE_READY_TIMEOUT_MS = 360_000;
+const WINDOWS_CREATE_READY_TIMEOUT_MS = 18 * 60_000;
 const WAKE_POLL_INTERVAL_MS = 2_000;
 
 interface SandboxRunSelection {
@@ -314,7 +314,7 @@ export async function readyTaskSandbox(
   let last = initial;
   const createReadyTimeoutMs =
     initial.os === "windows"
-      ? WINDOWS_SANDBOX_CREATE_READY_TIMEOUT_MS
+      ? WINDOWS_CREATE_READY_TIMEOUT_MS
       : CREATE_READY_TIMEOUT_MS;
   const answer = await ensureSandboxAwake({
     initial: {

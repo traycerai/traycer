@@ -1,6 +1,9 @@
+import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
+import { SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT } from "@traycer/protocol/host/sandbox-control";
 import { startSandboxWake } from "@/lib/sandboxes/sandbox-wake";
 import { sandboxOperationFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { fireEvent } from "@testing-library/react";
+import { appliedSettings } from "@/lib/sandboxes/__tests__/applied-settings";
 import {
   afterEach,
   beforeEach,
@@ -64,7 +67,6 @@ vi.mock("@/lib/links/open-link", () => ({
 afterEach(cleanup);
 
 const ACTIONS: SandboxSetupLineActions = {
-  onKeepWaiting: () => undefined,
   onCancel: () => undefined,
   onChooseAnotherHost: null,
   chooseAnotherHostLabel: "Use This computer",
@@ -78,7 +80,6 @@ const ACTIONS: SandboxSetupLineActions = {
   onOpenTerminal: null,
 };
 
-/** Never stoppable, never resting: the title order's queued branch decides. */
 const FACTS: SandboxSetupLineFacts = {
   costLine: "",
   regionLabel: "US East",
@@ -130,6 +131,7 @@ describe("SandboxSetupLine, rendered live against a real runStagedSandbox", () =
       state: "suspended",
       verb: "resume",
       cause: "network",
+      proved: "Couldn't resume api-refactor. The connection to it is down.",
       message:
         "The connection to api-refactor is down. We can't confirm whether api-refactor resumed.",
     },
@@ -137,6 +139,7 @@ describe("SandboxSetupLine, rendered live against a real runStagedSandbox", () =
       state: "stopped",
       verb: "start",
       cause: "disk",
+      proved: "Couldn't start api-refactor. Its disk is unavailable.",
       message:
         "api-refactor's disk is unavailable. We can't confirm whether api-refactor started.",
     },
@@ -144,6 +147,8 @@ describe("SandboxSetupLine, rendered live against a real runStagedSandbox", () =
       state: "suspended",
       verb: "resume",
       cause: "machine",
+      proved:
+        "Couldn't resume api-refactor. The machine running it is unavailable.",
       message:
         "The machine running api-refactor is unavailable. We can't confirm whether api-refactor resumed.",
     },
@@ -151,11 +156,12 @@ describe("SandboxSetupLine, rendered live against a real runStagedSandbox", () =
       state: "stopped",
       verb: "start",
       cause: null,
+      proved: "Couldn't start api-refactor",
       message: "Cannot confirm yet",
     },
   ] as const)(
     "checks an unproved $verb ($cause) on Open terminal without sending the verb",
-    async ({ state, verb, cause, message }) => {
+    async ({ state, verb, cause, message, proved }) => {
       const held = row({
         state,
         operation: sandboxOperationFixture({
@@ -163,7 +169,18 @@ describe("SandboxSetupLine, rendered live against a real runStagedSandbox", () =
           evidence: { result: "unproved", verb, cause },
         }),
       });
-      const built = baseHarness({ lists: [listOf(held)] }, true, Date.now());
+      const closed = row({
+        state,
+        operation: sandboxOperationFixture({
+          state,
+          evidence: { result: "failed", verb, cause },
+        }),
+      });
+      const built = baseHarness(
+        { lists: [listOf(held), listOf(held), listOf(closed)] },
+        true,
+        Date.now(),
+      );
       directory = built.directory;
       const store = useStagedSandboxStore.getState();
       store.stage(surfaceKey, {
@@ -209,6 +226,14 @@ describe("SandboxSetupLine, rendered live against a real runStagedSandbox", () =
       await act(() => pending);
       expect(built.auth.listReads).toBeGreaterThan(reads);
       expect(screen.getByText(message)).toBeDefined();
+      fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+      await act(() => pending);
+      expect(screen.getByText(proved)).toBeDefined();
+      expect(
+        screen.getByText(verb === "resume" ? "SBX-0507" : "SBX-0508"),
+      ).toBeDefined();
+      expect(screen.getByRole("button", { name: "Retry" })).toBeDefined();
+      expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
       expect(built.auth.verbs).toHaveLength(0);
     },
   );
@@ -427,7 +452,83 @@ describe("SandboxSetupLine, rendered live against a real runStagedSandbox", () =
     ]);
   });
 
-  it("shows Queued with the shared fixture's retry time while the real run is still waiting on the vendor's quota, well before the elapsed taking-longer threshold, then clears it once a fresh poll reports none", async () => {
+  it("preserves the balance sentence and Retry on a typed unverified response", async () => {
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+    const built = baseHarness(
+      {
+        createSandbox: () => ({
+          ...refusal(402, SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT),
+          reason: "unverified",
+        }),
+      },
+      true,
+      Date.now(),
+    );
+    directory = built.directory;
+    render(
+      <RenderedSetupLine surfaceKey={surfaceKey} onRetry={ACTIONS.onRetry} />,
+    );
+    await act(() =>
+      runStagedSandbox(
+        surfaceKey,
+        false,
+        { taskId: null, resume: false },
+        built.deps,
+      ),
+    );
+    expect(screen.getByText("Couldn't verify your balance.")).toBeDefined();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
+  });
+
+  it.each([
+    { answer: refusal(503, "BACKEND_PRESSURE"), confirmed: false },
+    { answer: refusal(500, "INTERNAL_ERROR"), confirmed: false },
+    { answer: refusal(422, "create_window_closed"), confirmed: true },
+  ])(
+    "never reads a bare refusal for a create answered $answer.status $answer.code",
+    async ({ answer, confirmed }) => {
+      useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+      const built = baseHarness(
+        { createSandbox: () => answer },
+        true,
+        Date.now(),
+      );
+      directory = built.directory;
+      render(
+        <RenderedSetupLine surfaceKey={surfaceKey} onRetry={ACTIONS.onRetry} />,
+      );
+      await act(() =>
+        runStagedSandbox(
+          surfaceKey,
+          false,
+          { taskId: null, resume: false },
+          built.deps,
+        ),
+      );
+
+      const line = screen.getByTestId("sandbox-refusal-line");
+      if (confirmed) {
+        expect(line.textContent).toContain("Traycer refused that request.");
+        expect(line.textContent).toContain("create_window_closed");
+        expect(screen.getByRole("button", { name: "Retry" })).toBeDefined();
+        expect(
+          screen.queryByRole("button", { name: "Check again" }),
+        ).toBeNull();
+      } else {
+        expect(line.textContent).toContain("Cannot confirm yet");
+        expect(line.textContent).toContain(
+          "We can't confirm whether api-refactor started yet.",
+        );
+        expect(
+          screen.getByRole("button", { name: "Check again" }),
+        ).toBeDefined();
+        expect(line.textContent).not.toContain("refused");
+      }
+    },
+  );
+
+  it("waits through rate limits and only says Applying during a running application", async () => {
     useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
     render(
       <RenderedSetupLine surfaceKey={surfaceKey} onRetry={ACTIONS.onRetry} />,
@@ -455,26 +556,36 @@ describe("SandboxSetupLine, rendered live against a real runStagedSandbox", () =
         ],
       },
       true,
-      // The component's elapsed counter reads real `Date.now()`: anchor the
-      // stage's `startedAt` there too, so it reads as freshly started rather
-      // than astronomically old against a fixed test epoch.
       Date.now(),
     );
     directory = built.directory;
     const sleep = built.deps.sleep;
-    let observedQueued = false;
+    const seen: string[] = [];
+    const reports = [
+      { ...appliedSettings, receivedRevision: null },
+      { ...appliedSettings, setup: { stage: "applying", state: "running" } },
+      null,
+      appliedSettings,
+    ];
     const observing: StagedSandboxRunDeps = {
       ...built.deps,
+      readSettings: () => Promise.resolve(reports.shift() ?? null),
       sleep: async (ms) => {
-        // The run is about to poll again: the stage's `rateLimit` (the row's,
-        // not a prop we set) is already on the store, so the rendered line
-        // must already say so before this poll proceeds.
+        const expected =
+          seen.length === 2 ? "Applying settings…" : "Waiting for the sandbox…";
         await waitFor(() => {
-          const line = screen.getByTestId("sandbox-setup-line");
-          expect(line.textContent).toContain("Queued");
-          expect(line.textContent).toContain("Retrying at");
+          const line = screen.getByTestId("sandbox-setup-line").textContent;
+          expect(line).toContain(expected);
+          expect(line).not.toMatch(/Queued|Retrying at|taking longer/);
+          if (seen.length !== 2) expect(line).not.toContain("Applying");
+          if (seen.length === 0) {
+            expect(screen.getByTestId("sandbox-setup-cancel").textContent).toBe(
+              "Cancel and keep the draft",
+            );
+            expect(line).not.toMatch(/\d+:\d+/);
+          }
         });
-        observedQueued = true;
+        seen.push(expected);
         return sleep(ms);
       },
     };
@@ -490,14 +601,8 @@ describe("SandboxSetupLine, rendered live against a real runStagedSandbox", () =
       );
     });
 
-    expect(observedQueued).toBe(true);
+    expect(seen).toHaveLength(4);
     expect(readStagedSandbox(surfaceKey)?.phase).toBe("handoff");
-    expect(readStagedSandbox(surfaceKey)?.rateLimit ?? null).toBeNull();
-    await waitFor(() => {
-      expect(
-        screen.getByTestId("sandbox-setup-line").textContent,
-      ).not.toContain("Queued");
-    });
   });
 });
 

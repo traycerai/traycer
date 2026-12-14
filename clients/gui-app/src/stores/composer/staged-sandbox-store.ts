@@ -1,6 +1,5 @@
 import type {
   SandboxOperationEvidence,
-  SandboxRateLimit,
   SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import type { SandboxWakeVerb } from "@traycer-clients/shared/host-client/sandbox-control";
@@ -77,10 +76,11 @@ export type StagedSandboxTarget =
  */
 export type StagedSandboxPhase = "staged" | "creating" | "handoff";
 
-/** The setup line's step: the last one reported, and since when. */
+/** The setup line's step: the last one reported. */
 export type StagedSandboxStep =
   | "creating"
   | "booting"
+  | "woken"
   | "applying"
   | "delivering";
 
@@ -106,7 +106,13 @@ type StagedSandboxFailureDetail =
   | { readonly kind: "shape" }
   | { readonly kind: "unavailable" }
   /** Refused for any other reason; the sentence is the refusal copy. */
-  | { readonly kind: "refused"; readonly message: string }
+  | {
+      readonly kind: "refused";
+      readonly message: string;
+      /** The server's code for a refusal this build has no words for; it
+       * is shown, and the refusal can be tried again. */
+      readonly code?: string;
+    }
   | StagedSandboxFailedDetail
   /** Awake, but the configuration's settings did not apply. */
   | {
@@ -121,8 +127,6 @@ type StagedSandboxFailureDetail =
       readonly source?: SandboxSummary["state"];
       readonly resent?: true;
     }
-  /** The budget ran out with the sandbox still on its way. */
-  | { readonly kind: "timed-out"; readonly step: StagedSandboxStep }
   /** A reload's run found the sandbox at rest: nobody asked it to wake. */
   | { readonly kind: "rested" }
   /** The sandbox is up, and runs no agent the send can take. */
@@ -179,13 +183,8 @@ export interface StagedSandbox {
   readonly pressId?: string;
   /** Account that owns a persisted pending-send stage. */
   readonly userId?: string | null;
-  /** The original create bound and this driver's post-preflight clock; absent on legacy stages. */
-  readonly createAttempt?: {
-    readonly budgetMs: number;
-    readonly startedAt: number;
-  } | null;
-  /** The create's latest quota wait, refreshed by accepted and polled rows. */
-  readonly rateLimit?: SandboxRateLimit | null;
+  /** Only the latest quota report determines whether Cancel is also shown inline. */
+  readonly rateLimited?: boolean;
   /** A same-account window asks the exclusive owner to retry this stage. */
   readonly retryRequest?: PendingStageRetryRequest;
   /** Only the owner acknowledges a mailbox request after executing its retry. */
@@ -194,7 +193,7 @@ export interface StagedSandbox {
   readonly phase: StagedSandboxPhase;
   /**
    * The create's idempotency key, one per send: minted when a send starts
-   * and reused by every repeat of that send (Keep waiting, Retry), so the
+   * and reused by every repeat of that send (Check again, Retry), so the
    * server answers with the same row. `null` before the first send.
    */
   readonly clientRequestId: string | null;
@@ -213,8 +212,6 @@ export interface StagedSandbox {
   /** When the first action ran (epoch ms); `null` while staged. */
   readonly startedAt: number | null;
   readonly step: StagedSandboxStep;
-  /** When `step` was last reported (epoch ms). */
-  readonly stepAt: number | null;
   readonly failure: StagedSandboxFailure | null;
   /**
    * A Start Page send taken before a host could create its task.
@@ -260,7 +257,6 @@ function refusedBeforeCreate(failure: StagedSandboxFailure): boolean {
     case "unverified":
     case "failed":
     case "settings":
-    case "timed-out":
     case "rested":
     case "no-provider":
     case "traycer-off":
@@ -285,26 +281,22 @@ export function stagedCreateNeedsFreshKey(stage: StagedSandbox): boolean {
   return stage.createdSandboxId === null && refusedBeforeCreate(stage.failure);
 }
 
-/**
- * The stage's sandbox rested on its own while its delivery waited: it had
- * woken (the settings step is reported only once its row reads awake, and a
- * handoff only once it is ready) and is listed suspended or stopped now.
- * Nobody asked for that rest, so nothing wakes it and the delivery is over.
- * A send, Keep waiting or Retry starts the wait again from its first step, so
- * its own wake never reads as one; a reload's run is nobody's gesture, so what
- * it finds at rest counts whatever the step. Settings that didn't apply keep their own
- * line, which says the sandbox's state.
- */
+/** The row can prove the sandbox awake before the host reports any settings. */
+export function stagedSandboxHasWoken(step: StagedSandboxStep): boolean {
+  return step === "woken" || step === "applying" || step === "delivering";
+}
+
+/** A run can discover a rest before the composer's list catches up.
+ * A settings failure keeps its own line, which says the sandbox's state. */
 export function stagedSandboxRested(
   stage: StagedSandbox,
   resting: boolean,
 ): boolean {
+  if (stage.failure?.kind === "rested") return true;
   if (!resting || stage.failure?.kind === "settings") return false;
-  if (stage.phase === "handoff" || stage.failure?.kind === "rested")
-    return true;
   return (
-    stage.phase === "creating" &&
-    (stage.step === "applying" || stage.step === "delivering")
+    stage.phase === "handoff" ||
+    (stage.phase === "creating" && stagedSandboxHasWoken(stage.step))
   );
 }
 
@@ -374,15 +366,13 @@ interface StagedSandboxStoreState {
         | "createdHostId"
         | "startedAt"
         | "step"
-        | "stepAt"
+        | "rateLimited"
         | "failure"
-        | "rateLimit"
         | "chatLaunch"
         | "openTerminal"
         | "sendTaken"
         | "handedOffSandboxId"
         | "retryHandledId"
-        | "createAttempt"
       >
     >,
   ) => void;
@@ -490,7 +480,6 @@ function withStage(
 function freshStage(target: StagedSandboxTarget): StagedSandbox {
   return {
     target,
-    createAttempt: null,
     phase: "staged",
     clientRequestId: null,
     ownerId: null,
@@ -498,7 +487,6 @@ function freshStage(target: StagedSandboxTarget): StagedSandbox {
     createdHostId: null,
     startedAt: null,
     step: "creating",
-    stepAt: null,
     failure: null,
     openTerminal: false,
     sendTaken: false,
@@ -1212,11 +1200,9 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
           clientRequestId,
           createdSandboxId: fresh ? null : current.createdSandboxId,
           createdHostId: fresh ? null : current.createdHostId,
-          createAttempt: fresh ? null : current.createAttempt,
-          rateLimit: fresh ? null : current.rateLimit,
+          rateLimited: fresh ? false : current.rateLimited,
           startedAt: resumed ? current.startedAt : now,
           step: resumed ? current.step : "creating",
-          stepAt: resumed ? current.stepAt : now,
           failure: null,
         }));
         const start = prepareStageStart(surfaceKey, stage, before, next);
@@ -1282,9 +1268,7 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
                 phase: "staged",
                 openTerminal: false,
                 clientRequestId: null,
-                createAttempt: null,
                 startedAt: null,
-                stepAt: null,
                 failure: null,
               };
             },

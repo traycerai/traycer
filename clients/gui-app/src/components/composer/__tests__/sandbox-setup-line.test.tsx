@@ -15,12 +15,6 @@ import {
 } from "@/components/composer/sandbox-setup-line";
 import { sandboxSettingsStepsLine } from "@traycer/protocol/host/sandbox-settings";
 import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
-import {
-  CANCEL_AND_KEEP_THE_DRAFT,
-  STARTING_SANDBOX,
-  STARTING_TAKING_LONGER,
-} from "@/lib/sandboxes/sandbox-strings";
-import { formatMessageTimeWithSeconds } from "@/lib/relative-time";
 import type {
   StagedSandbox,
   StagedSandboxFailure,
@@ -56,7 +50,6 @@ afterEach(() => {
 const onStop = vi.fn();
 
 const ACTIONS: SandboxSetupLineActions = {
-  onKeepWaiting: vi.fn(),
   onCancel: vi.fn(),
   onChooseAnotherHost: vi.fn(),
   chooseAnotherHostLabel: "Use This computer",
@@ -111,7 +104,6 @@ function refused(
     createdHostId: null,
     startedAt: 1,
     step: "creating",
-    stepAt: 1,
     failure,
     openTerminal: false,
     sendTaken: true,
@@ -130,7 +122,6 @@ function created(): StagedSandbox {
     createdHostId: "host-1",
     failure: null,
     startedAt: now,
-    stepAt: now,
   };
 }
 
@@ -171,7 +162,7 @@ describe("withdrawing a message from every refusal or failure", () => {
     { kind: "not-sent" },
     { kind: "settings", code: "settings" },
     { kind: "failed", code: "create", step: "creating" },
-    { kind: "timed-out", step: "booting" },
+    { kind: "unconfirmed" },
   ];
   it.each(
     failures.flatMap((failure) =>
@@ -615,7 +606,6 @@ describe("SandboxSetupLine when the sandbox rested on its own", () => {
   it.each([
     ["applying", null],
     ["delivering", null],
-    ["applying", { kind: "timed-out", step: "applying" } as const],
   ] as const)(
     "draws nothing for a stage at step %s with failure %j",
     (step, failure) => {
@@ -668,7 +658,7 @@ describe("SandboxSetupLine when the sandbox rested on its own", () => {
     expect(onRetry).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps waiting on the progress line, not an alert, for a recorded rest once the row no longer rests", () => {
+  it("ends the progress line on a proved rest before the list catches up", () => {
     renderWithQueryClient(
       <SandboxSetupLine
         stage={{
@@ -682,12 +672,8 @@ describe("SandboxSetupLine when the sandbox rested on its own", () => {
       />,
     );
 
-    expect(screen.getByTestId("sandbox-setup-line")).toBeDefined();
-    expect(screen.getByTestId("sandbox-setup-keep-waiting")).toBeDefined();
-    expect(screen.getByTestId("sandbox-setup-cancel")).toBeDefined();
-    expect(
-      screen.getByTestId("sandbox-setup-choose-another-host"),
-    ).toBeDefined();
+    expect(screen.queryByTestId("sandbox-setup-line")).toBeNull();
+    expect(screen.queryByText("Waiting for the sandbox…")).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.queryByTestId("sandbox-refusal-line")).toBeNull();
   });
@@ -750,17 +736,23 @@ describe("SandboxSetupLine when the sandbox rested on its own", () => {
 
       const line = screen.getByTestId("sandbox-setup-line");
       expect(line.textContent).toContain(text);
+      if (failure === null) {
+        fireEvent.click(screen.getByTestId("sandbox-setup-line-toggle"));
+        expect(
+          screen.getByTestId("sandbox-setup-step-booting").textContent,
+        ).toContain("Starting");
+      }
       expect(line.textContent).not.toContain("Resuming");
       expect(line.textContent).not.toContain("Couldn't resume");
     },
   );
 
   it.each([
-    { verb: "resume", title: "Resuming sandbox", step: "Resuming" },
-    { verb: "start", title: "Starting sandbox", step: "Starting" },
+    { verb: "resume", step: "Resuming" },
+    { verb: "start", step: "Starting" },
   ] as const)(
-    "says $title, step $step, for a $verb under way at the booting step",
-    ({ verb, title, step }) => {
+    "keeps main's $step heading for an existing sandbox's $verb at the booting step",
+    ({ verb, step }) => {
       renderWithQueryClient(
         <SandboxSetupLine
           stage={{
@@ -782,7 +774,8 @@ describe("SandboxSetupLine when the sandbox rested on its own", () => {
       );
 
       const line = screen.getByTestId("sandbox-setup-line");
-      expect(line.textContent).toContain(title);
+      expect(line.textContent).toContain(`${step} sandbox`);
+      expect(line.textContent).not.toContain("Waiting for the sandbox…");
       fireEvent.click(screen.getByTestId("sandbox-setup-line-toggle"));
       expect(
         screen.getByTestId("sandbox-setup-step-booting").textContent,
@@ -792,154 +785,6 @@ describe("SandboxSetupLine when the sandbox rested on its own", () => {
       );
     },
   );
-});
-
-describe("SandboxProgressLine's queued state", () => {
-  const NOW = Date.now();
-  // Beyond STAGED_TAKING_LONGER_MS (90 s): the ordinary rule alone would
-  // already be showing "taking longer" by this point.
-  const PAST_THRESHOLD_STARTED_AT = NOW - 120_000;
-  const NOT_STOPPABLE = { ...facts(false), sandboxStoppable: false };
-
-  it("says Queued, with the retry time, while the vendor's quota wait is still ahead, even past the ordinary taking-longer threshold", () => {
-    renderWithQueryClient(
-      <SandboxSetupLine
-        stage={{
-          ...created(),
-          startedAt: PAST_THRESHOLD_STARTED_AT,
-          rateLimit: { limited: true, retryAfterAt: NOW + 30_000 },
-        }}
-        name="api-refactor"
-        facts={NOT_STOPPABLE}
-        actions={ACTIONS}
-      />,
-    );
-
-    const line = screen.getByTestId("sandbox-setup-line");
-    expect(line.textContent).toContain("Queued");
-    expect(line.textContent).toContain("Retrying at");
-    expect(line.textContent).not.toContain(STARTING_TAKING_LONGER);
-  });
-
-  it.each([
-    [
-      "an expired quota wait",
-      { limited: true, retryAfterAt: NOW - 5_000 } as const,
-    ],
-    ["no recorded quota wait", undefined],
-  ])(
-    "falls back to the ordinary elapsed rule for %s, taking longer past the threshold exactly as before",
-    (_label, rateLimit) => {
-      renderWithQueryClient(
-        <SandboxSetupLine
-          stage={{
-            ...created(),
-            startedAt: PAST_THRESHOLD_STARTED_AT,
-            rateLimit,
-          }}
-          name="api-refactor"
-          facts={NOT_STOPPABLE}
-          actions={ACTIONS}
-        />,
-      );
-
-      const line = screen.getByTestId("sandbox-setup-line");
-      expect(line.textContent).not.toContain("Queued");
-      expect(line.textContent).not.toContain("Retrying at");
-      expect(line.textContent).toContain(STARTING_TAKING_LONGER);
-    },
-  );
-
-  it("stays on the ordinary not-yet-taking-longer line for an expired quota wait before the elapsed threshold", () => {
-    renderWithQueryClient(
-      <SandboxSetupLine
-        stage={{
-          ...created(),
-          startedAt: NOW - 5_000,
-          rateLimit: { limited: true, retryAfterAt: NOW - 2_000 },
-        }}
-        name="api-refactor"
-        facts={NOT_STOPPABLE}
-        actions={ACTIONS}
-      />,
-    );
-
-    const line = screen.getByTestId("sandbox-setup-line");
-    expect(line.textContent).not.toContain("Queued");
-    expect(line.textContent).toContain(STARTING_SANDBOX);
-  });
-
-  it("stays Queued past the elapsed threshold, and expanding it by hand still offers Cancel and keep the draft and Choose another host", () => {
-    const onCancel = vi.fn();
-    const onChooseAnotherHost = vi.fn();
-    renderWithQueryClient(
-      <SandboxSetupLine
-        stage={{
-          ...created(),
-          startedAt: PAST_THRESHOLD_STARTED_AT,
-          rateLimit: { limited: true, retryAfterAt: NOW + 30_000 },
-        }}
-        name="api-refactor"
-        facts={NOT_STOPPABLE}
-        actions={{ ...ACTIONS, onCancel, onChooseAnotherHost }}
-      />,
-    );
-
-    const line = screen.getByTestId("sandbox-setup-line");
-    expect(line.textContent).toContain("Queued");
-    expect(line.textContent).not.toContain(STARTING_TAKING_LONGER);
-
-    fireEvent.click(screen.getByTestId("sandbox-setup-line-toggle"));
-    const detail = screen.getByTestId("sandbox-setup-line-detail");
-    fireEvent.click(
-      within(detail).getByRole("button", { name: CANCEL_AND_KEEP_THE_DRAFT }),
-    );
-    expect(onCancel).toHaveBeenCalledTimes(1);
-    fireEvent.click(
-      within(detail).getByRole("button", {
-        name: ACTIONS.chooseAnotherHostLabel,
-      }),
-    );
-    expect(onChooseAnotherHost).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe("SandboxProgressLine's queued retry label across a local midnight", () => {
-  // A fixed instant, not `Date.now()`: the retry time must land on the NEXT
-  // local day relative to it, which only a controlled clock can guarantee
-  // regardless of when this suite happens to run.
-  const FIXED_NOW = new Date(2026, 0, 15, 23, 0, 0).getTime();
-  const NEXT_LOCAL_DAY_RETRY = new Date(2026, 0, 16, 0, 30, 0).getTime();
-  const NOT_STOPPABLE = { ...facts(false), sandboxStoppable: false };
-
-  beforeEach(() => {
-    vi.useFakeTimers();
-    vi.setSystemTime(FIXED_NOW);
-  });
-
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
-  it("includes the date, not only the time, when the recorded retry falls on a different local day", () => {
-    renderWithQueryClient(
-      <SandboxSetupLine
-        stage={{
-          ...created(),
-          startedAt: FIXED_NOW,
-          rateLimit: { limited: true, retryAfterAt: NEXT_LOCAL_DAY_RETRY },
-        }}
-        name="api-refactor"
-        facts={NOT_STOPPABLE}
-        actions={ACTIONS}
-      />,
-    );
-
-    const expectedLabel = `Retrying at ${formatMessageTimeWithSeconds(NEXT_LOCAL_DAY_RETRY, FIXED_NOW)}`;
-    expect(screen.getByTestId("sandbox-setup-line").textContent).toContain(
-      expectedLabel,
-    );
-  });
 });
 
 describe("SandboxSetupLine's Stop action", () => {
