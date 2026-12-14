@@ -490,29 +490,39 @@ interface FinalizeLandingSubmissionInput {
   readonly newBotDetailed: boolean;
 }
 
-/**
- * The create's own check that its Send is still current, on the client it
- * runs on; a refusal is logged with the client check that failed.
- */
-function createIssueCurrent(
+/** The first check, in order, that leaves a create's Send not current; `null` while it holds. */
+function createIssueStop(
   executing: HostClient<HostRpcRegistry> | null,
   submitClient: HostClient<HostRpcRegistry> | null,
   hostId: string,
   issueCurrent: () => boolean,
-): boolean {
-  const clientCurrent =
-    executing !== null &&
-    executing === submitClient &&
-    executing.getActiveHostId() === hostId;
-  const current =
-    clientCurrent && issueCurrent() && executing.getActiveHostId() === hostId;
-  if (!current)
-    logLandingSendStop("create-issue-not-current", {
-      hasClient: executing !== null,
-      sameClient: executing === submitClient,
-      clientCurrent,
-    });
-  return current;
+): string | null {
+  if (executing === null) return "no-client";
+  if (executing !== submitClient) return "other-client";
+  if (executing.getActiveHostId() !== hostId) return "other-host";
+  if (!issueCurrent()) return "send-not-current";
+  if (executing.getActiveHostId() !== hostId) return "other-host";
+  return null;
+}
+
+/**
+ * One create's check that its Send is still current, on the client it runs
+ * on. Several steps of the create ask it: a refusal is logged once per
+ * change of reason.
+ */
+function createIssueCheck(
+  submitClient: HostClient<HostRpcRegistry> | null,
+  hostId: string,
+  issueCurrent: () => boolean,
+): (executing: HostClient<HostRpcRegistry> | null) => boolean {
+  let logged: string | null = null;
+  return (executing) => {
+    const stop = createIssueStop(executing, submitClient, hostId, issueCurrent);
+    if (stop !== null && stop !== logged)
+      logLandingSendStop("create-issue-not-current", { check: stop });
+    logged = stop;
+    return stop === null;
+  };
 }
 /**
  * Composes host mutations + store writes + navigation behind two stable
@@ -870,10 +880,7 @@ export function useLandingComposerActions(
           ? {}
           : {
               // mutateAsync can point at a later render after the projection save.
-              issueCurrent: (
-                executing: HostClient<HostRpcRegistry> | null,
-              ): boolean =>
-                createIssueCurrent(executing, submitClient, hostId, issueCurrent),
+              issueCurrent: createIssueCheck(submitClient, hostId, issueCurrent),
             }),
         // A team owner is floored at `epic.create@1.3` by the create
         // mutation, so it never reaches a host that would strip it.

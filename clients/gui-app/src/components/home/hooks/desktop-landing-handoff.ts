@@ -158,8 +158,10 @@ export function pendingSendAt(id: string): PendingSandboxSend | undefined {
   return usePendingSandboxSendStore.getState().sends[id];
 }
 
-/** `JSON.stringify` answers undefined for a value with no JSON form. */
-/** The stage as main stores it: a Retry request is not part of the record. */
+/**
+ * The stage as main stores it: a Retry request is not part of the record.
+ * `JSON.stringify` answers undefined for a value with no JSON form.
+ */
 function stageJson(stage: StagedSandbox): string | undefined {
   const { retryRequest: _retryRequest, ...stored } = stage;
   return JSON.stringify(stored);
