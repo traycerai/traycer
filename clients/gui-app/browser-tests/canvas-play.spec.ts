@@ -1478,12 +1478,16 @@ test.describe("the sidebar's draft across a fullscreen exit and reenter", () => 
   });
 });
 
-// A board being tried out hears Escape before the board does: a popup or
-// dialog in it closes on the press, and only an Escape the mock did nothing
-// with goes on to the board. The mock's controls are opened by a click in the
-// page, never open at load.
+// A board being tried out hears Escape before the board does: a handler that
+// cancels the key or a native control (such as a dialog) keeps the press, and
+// any other Escape goes on to the board. The mock's controls are opened by a
+// click in the page, never open at load.
 test.describe("the mock hears Escape first while a board is tried out", () => {
   const popup = (page: Page) => board(page, "A").locator('[data-tid="popup"]');
+  const uncancelledPopup = (page: Page) =>
+    board(page, "A").locator('[data-tid="uncancelled-popup"]');
+  const animated = (page: Page) =>
+    board(page, "A").locator('[data-tid="animated"]');
   const dialog = (page: Page) =>
     board(page, "A").locator('[data-tid="dialog"]');
   const fullscreenAttribute = "data-canvas-fullscreen";
@@ -1514,6 +1518,17 @@ test.describe("the mock hears Escape first while a board is tried out", () => {
       .dispatchEvent("click");
   }
 
+  async function startAnimation(page: Page): Promise<void> {
+    await startMock(page, "start-animation");
+    const readOpacity = () =>
+      animated(page).evaluate((element) =>
+        element instanceof HTMLElement ? element.style.opacity : "",
+      );
+    await expect.poll(readOpacity).not.toBe("");
+    const firstOpacity = await readOpacity();
+    await expect.poll(readOpacity).not.toBe(firstOpacity);
+  }
+
   async function playFullscreen(page: Page): Promise<void> {
     await open(page);
     await page.getByRole("button", { name: "Play A fullscreen" }).click();
@@ -1537,7 +1552,7 @@ test.describe("the mock hears Escape first while a board is tried out", () => {
       );
   }
 
-  test("in full view the first Escape closes a popup and the second leaves", async ({
+  test("in full view the first Escape closes a cancelling popup and the second leaves", async ({
     page,
   }) => {
     await playFullscreen(page);
@@ -1546,10 +1561,54 @@ test.describe("the mock hears Escape first while a board is tried out", () => {
 
     await page.keyboard.press("Escape");
     await expect(popup(page)).not.toHaveClass(/open/);
+    await nextFrames(page, 5);
     await expectFullscreen(page, true);
 
     await page.keyboard.press("Escape");
     await expectFullscreen(page, false);
+  });
+
+  test("in full view a popup that hides without cancelling closes and leaves on one Escape", async ({
+    page,
+  }) => {
+    await playFullscreen(page);
+    await startMock(page, "open-uncancelled-popup");
+    await expect(uncancelledPopup(page)).toHaveClass(/open/);
+
+    await page.keyboard.press("Escape");
+    await expect(uncancelledPopup(page)).not.toHaveClass(/open/);
+    await expectFullscreen(page, false);
+  });
+
+  test("in full view a script-animated mock leaves on the first Escape", async ({
+    page,
+  }) => {
+    await playFullscreen(page);
+    await startAnimation(page);
+
+    await page.keyboard.press("Escape");
+    await expectFullscreen(page, false);
+  });
+
+  test("playing in place, a script-animated mock stops Play on the first Escape", async ({
+    page,
+  }) => {
+    await open(page);
+    await page.getByRole("button", { name: "Play A on canvas" }).click();
+    await expect(
+      page.getByRole("button", { name: "Stop A (Escape)" }),
+    ).toBeVisible();
+    await focusBoard(page);
+    // Playing selects the board, and the app's own first Escape deselects it;
+    // that step is spent before the animation starts.
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".react-flow__node.selected")).toHaveCount(0);
+    await startAnimation(page);
+
+    await page.keyboard.press("Escape");
+    await expect(
+      page.getByRole("button", { name: "Play A on canvas" }),
+    ).toBeVisible();
   });
 
   test("in full view the first Escape closes a native dialog and the second leaves", async ({
@@ -1561,6 +1620,7 @@ test.describe("the mock hears Escape first while a board is tried out", () => {
 
     await page.keyboard.press("Escape");
     await expect(dialog(page)).toHaveJSProperty("open", false);
+    await nextFrames(page, 5);
     await expectFullscreen(page, true);
 
     await page.keyboard.press("Escape");
