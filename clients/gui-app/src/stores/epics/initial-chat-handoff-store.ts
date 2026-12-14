@@ -569,7 +569,7 @@ export function registerInitialChatHandoff(
   try {
     useInitialChatHandoffStore.getState().register(input);
   } catch (error) {
-    forgetUnsavedHandoff(input, desktop ? null : previous, !desktop);
+    forgetUnsavedHandoff(input, previous);
     if (!desktop) throw error;
     return false;
   }
@@ -579,7 +579,7 @@ export function registerInitialChatHandoff(
       stored?.chatId !== input.chatId ||
       stored.clientActionId !== input.clientActionId
     ) {
-      forgetUnsavedHandoff(input, null, false);
+      forgetUnsavedHandoff(input, stored ?? previous);
       return false;
     }
   }
@@ -638,11 +638,11 @@ function readStoredHandoff(
   }
 }
 
-/** Roll back only this failed registration. */
+/** Roll back only the optimistic registration. Writing the rollback to
+ * desktop could delete the previous queue or replace a newer window's row. */
 function forgetUnsavedHandoff(
   input: RegisterInitialChatHandoffInput,
   previous: InitialChatHandoff | null,
-  memoryOnly: boolean,
 ): void {
   const key = initialChatHandoffKey(input);
   try {
@@ -658,8 +658,7 @@ function forgetUnsavedHandoff(
       else next[key] = previous;
       return { handoffs: next };
     };
-    if (memoryOnly) setHandoffMemory(rollback);
-    else useInitialChatHandoffStore.setState(rollback);
+    setHandoffMemory(rollback);
   } catch {
     // The in-memory update precedes persistence and listener notification.
   }

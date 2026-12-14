@@ -9,6 +9,8 @@ import { collectImageAtoms } from "@/lib/composer/image-atoms";
 import { v4 as uuidv4 } from "uuid";
 import { createStore } from "zustand/vanilla";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
 import type { DraftSubmissionAttempt } from "./draft-runtime-registry";
 
 export interface PendingTaskView {
@@ -54,10 +56,12 @@ export class PendingTask {
     readonly content: JsonContent;
     readonly hostId: string;
   } | null = null;
-  private retained: PendingTaskView | null = null;
   private retryPress: (() => void) | null = null;
 
-  constructor(private readonly draftId: string) {}
+  constructor(
+    private readonly draftId: string,
+    private readonly restoreText: (paragraphs: JsonContent[]) => void,
+  ) {}
 
   private hide(): void {
     if (pendingTasks.getState().get(this.draftId) === this) {
@@ -82,15 +86,7 @@ export class PendingTask {
   }
 
   begin(content: JsonContent, hostId: string, account: AccountContext): void {
-    const previous = this.view.getState() ?? this.retained;
-    this.retained = null;
-    const sameHost = previous?.hostId === hostId;
-    const carry =
-      previous !== null && !sameHost
-        ? [...previous.queued.map((item) => item.text), previous.input]
-            .filter(Boolean)
-            .join("\n")
-        : "";
+    const previous = this.view.getState();
     this.billing = account;
     this.view.setState(
       {
@@ -98,8 +94,8 @@ export class PendingTask {
         hostId,
         failed: false,
         uploading: new Set<string>(),
-        queued: sameHost ? previous.queued : [],
-        input: sameHost ? previous.input : carry,
+        queued: previous?.queued ?? [],
+        input: previous?.input ?? "",
       },
       true,
     );
@@ -121,7 +117,7 @@ export class PendingTask {
     if (
       issued.hostId === view.hostId &&
       sameDraftHostContent(issued.content, attempt.content) &&
-      JSON.stringify(issued.launch) === JSON.stringify(launch)
+      jsonValuesEqual(issued.launch, launch)
     )
       return null;
 
@@ -236,7 +232,16 @@ export class PendingTask {
   }
 
   edit(): void {
-    this.retained = this.view.getState() ?? this.retained;
+    const view = this.view.getState();
+    if (view === null) return;
+    // Edit hands the words back to the saved draft. They must survive a
+    // close, and must never be queued automatically on a different computer.
+    const paragraphs = view.queued.flatMap((item) =>
+      plainTextParagraphs(item.text),
+    );
+    if (view.input.length > 0)
+      paragraphs.push(...plainTextParagraphs(view.input));
+    if (paragraphs.length > 0) this.restoreText(paragraphs);
     this.hide();
   }
 

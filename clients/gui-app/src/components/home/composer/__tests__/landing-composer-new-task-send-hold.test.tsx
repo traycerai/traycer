@@ -465,6 +465,55 @@ it("returns queued and unfinished text to the chat when follow-up persistence fa
   }
 });
 
+it("keeps queued and unfinished follow-ups as editable draft paragraphs after close and reopen", async () => {
+  useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
+  publish(PERSONAL, true);
+  markNewDraftAsNewTask(DRAFT_ID);
+  const view = mountComposerWithPendingFrame(DRAFT_ID);
+  await prepareComposerContent();
+  vi.useFakeTimers();
+  const answer = Promise.withResolvers<unknown>();
+  createEpic.mockImplementation(() => answer.promise);
+  press();
+  await advance(0);
+  const followUp = screen.getByRole<HTMLTextAreaElement>("textbox", {
+    name: "Write a follow-up",
+  });
+  fireEvent.change(followUp, { target: { value: "queued words" } });
+  fireEvent.click(screen.getByRole("button", { name: "Queue follow-up" }));
+  fireEvent.change(followUp, { target: { value: "unfinished words" } });
+  await act(async () => {
+    answer.resolve({ refusal: { message: "not now" } });
+    await answer.promise;
+  });
+  await advance(0);
+  fireEvent.click(screen.getByRole("button", { name: "Edit draft" }));
+  act(() => {
+    draftRuntimeRegistry.flush(DRAFT_ID);
+    useLandingDraftStore.getState().closeDraft(DRAFT_ID);
+  });
+  view.unmount();
+  act(() => {
+    useLandingDraftStore.getState().openDraft(DRAFT_ID);
+  });
+  mountComposerWithPendingFrame(DRAFT_ID);
+  const draft = useLandingDraftStore
+    .getState()
+    .drafts.find((entry) => entry.id === DRAFT_ID);
+  if (draft === undefined) throw new Error("expected reopened draft");
+  expect(draft.content).toEqual({
+    type: "doc",
+    content: ["hello", "queued words", "unfinished words"].map((text) => ({
+      type: "paragraph",
+      content: [{ type: "text", text }],
+    })),
+  });
+  expect(
+    screen.queryByRole("region", { name: "Task conversation" }),
+  ).toBeNull();
+  expect(createEpic).toHaveBeenCalledTimes(1);
+});
+
 describe("the pending conversation opened by Send", () => {
   it("shows the message and accepts a follow-up while the environment is unresolved", async () => {
     world.owner = TEAM_OWNER;

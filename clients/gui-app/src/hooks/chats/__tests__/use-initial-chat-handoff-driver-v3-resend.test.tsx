@@ -1,3 +1,4 @@
+import { writePersistedDeliveryRestoreAck } from "@/lib/chats/delivery-restore-ack-persistence";
 import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -346,6 +347,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   for (const handle of handles) handle.dispose();
+  writePersistedDeliveryRestoreAck(ADDRESS, null);
   handles = [];
   useInitialChatHandoffStore.getState().resetForTests();
   resetDraftBlobTransportForTests();
@@ -564,6 +566,7 @@ describe("follow-ups waiting for the first message's delivery", () => {
     expect(handle.store.getState().pendingUserMessages).toHaveLength(0);
     renderHook(() =>
       useChatMessageDeliveryRestoreDriver({
+        waitingForFollowUps: false,
         handle,
         nodeId: CHAT_ID,
         profileUserId: USER_ID,
@@ -836,13 +839,19 @@ describe("initial-chat-handoff driver: a returned draft meets a queue edit", () 
       queueEditOpenForChat(HOST_ID, EPIC_ID, CHAT_ID);
     return renderHook(
       (props: { readonly edit: QueueEditSession | null }) => {
-        useInitialChatHandoffDriver({
+        const waitingForFollowUps = useInitialChatHandoffDriver({
           handle,
           nodeId: CHAT_ID,
           scope: SCOPE,
           profileUserId: USER_ID,
           getDraftBlobBridgeSupported,
           isQueueEditOpen,
+        });
+        useChatMessageDeliveryRestoreDriver({
+          handle,
+          nodeId: CHAT_ID,
+          profileUserId: USER_ID,
+          waitingForFollowUps,
         });
         useQueueEditWorkspace({
           hostId: HOST_ID,
@@ -868,6 +877,45 @@ describe("initial-chat-handoff driver: a returned draft meets a queue edit", () 
     expect(state.failedSendRestoration).toBeNull();
     expect(state.lastCopyPrompts["returned-1"]?.content).toEqual(RETURNED);
   }
+
+  it("releases a withdrawn opening's queued words when the queue edit closes", async () => {
+    registerWaitingChatHandoff(textDoc("first message"));
+    useInitialChatHandoffStore
+      .getState()
+      .markSending(SCOPE, CHAT_ID, "cai-1", "msg-1");
+    attachTwoFollowUps();
+    useComposerDraftStore
+      .getState()
+      .replaceDraft(ADDRESS, textDoc("unfinished input"), null);
+    const handle = buildHandle(false, CHAT_ID);
+    handles.push(handle);
+    markSnapshotLoadedAndActable(handle, false);
+    handle.store.setState({
+      messageDelivery: openingDelivery(1, { phase: "preparing" }),
+    });
+    const view = renderPanes({ edit: EDIT }, handle);
+    act(() => {
+      handle.store.setState({
+        messageDelivery: openingDelivery(2, {
+          phase: "withdrawn",
+          code: "MESSAGE_START_INTERRUPTED",
+          reason: "Not started",
+          missingHashes: [],
+          restore: { content: textDoc("first message") },
+          restoreClaimed: false,
+        }),
+      });
+    });
+    expect(draftText()).toBe("unfinished input");
+    expect(handle.store.getState().pendingUserMessages).toHaveLength(0);
+    view.rerender({ edit: null });
+    await waitFor(() =>
+      expect(draftText()).toBe(
+        "first message\nfirst queued\nsecond queued\nunfinished input",
+      ),
+    );
+    expect(handle.store.getState().pendingUserMessages).toHaveLength(0);
+  });
 
   it("is stated, not adopted, when another pane of the chat holds the edit", () => {
     const handle = buildHandle(false, CHAT_ID);

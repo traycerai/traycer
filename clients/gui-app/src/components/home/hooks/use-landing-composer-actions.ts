@@ -1217,7 +1217,6 @@ export function useLandingComposerActions(
           const pending = runtime.pendingTask.landed(attempt);
           if (
             pending !== null &&
-            userId !== null &&
             accountWriteLifetimeCurrent(workspaceContext.lifetime)
           ) {
             transferFollowUps(
@@ -3697,9 +3696,10 @@ function transferFollowUps(
   const { epicId } = scope;
   const stored =
     pending.queued.length === 0 ||
-    useInitialChatHandoffStore
-      .getState()
-      .attachFollowUps(scope, chatId, messageId, pending.queued);
+    (scope.userId !== null &&
+      useInitialChatHandoffStore
+        .getState()
+        .attachFollowUps(scope, chatId, messageId, pending.queued));
   const input = stored
     ? pending.input
     : [...pending.queued.map((row) => row.text), pending.input]

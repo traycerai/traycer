@@ -1,4 +1,8 @@
-import { useEffect, useRef, useMemo } from "react";
+import { use, useEffect, useRef, useMemo } from "react";
+import { QueryClientContext } from "@tanstack/react-query";
+import { queryClient as appQueryClient } from "@/lib/query-client";
+import { hostQueryKeys } from "@/lib/query-keys";
+import { withHostMutationErrorBoundary } from "@/lib/query/host-query-error-boundary";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
   resolveLandingPlacement,
@@ -39,6 +43,7 @@ export function useStageDraftImages(input: {
 }): void {
   const { draftId, intro, target, content, active, staged, admit } = input;
   const takePress = useWritePress();
+  const queryClient = use(QueryClientContext) ?? appQueryClient;
   const owner = useAuthStore((state) =>
     authorizesCloudCapability(state.status)
       ? (state.contextMetadata?.userId ?? null)
@@ -103,22 +108,37 @@ export function useStageDraftImages(input: {
       controller: AbortController,
     ): Promise<void> => {
       const writeSignal = draftMirrorAttemptSignal(controller.signal);
-      if (
-        (await admit(draftId, null)) !== null ||
-        writeSignal.aborted ||
-        writePressEnded(press) ||
-        currentDraftBlobOwnerId() !== owner ||
-        placement.client.getActiveHostId() !== placement.hostId
-      )
-        return;
-      await putDraftBlobsWithProgress({
-        hostId: placement.hostId,
-        client: blobClientOnPress(press, placement.client),
-        ownerUserId: owner,
-        hashes: [hash],
-        writeSignal,
-        onProgress: null,
+      if ((await admit(draftId, null)) !== null || writeSignal.aborted) return;
+      // The shared blob transport owns byte reads, joining and the upload
+      // deadline. Keep just the digest in Query and release it on settlement.
+      const upload = queryClient.getMutationCache().build(queryClient, {
+        mutationKey: hostQueryKeys.methodScope(
+          placement.hostId,
+          "drafts.putBlob",
+        ),
+        gcTime: 0,
+        retry: false,
+        networkMode: "always",
+        mutationFn: (digest: string) =>
+          withHostMutationErrorBoundary("drafts.putBlob", async () => {
+            if (
+              writeSignal.aborted ||
+              writePressEnded(press) ||
+              currentDraftBlobOwnerId() !== owner ||
+              placement.client.getActiveHostId() !== placement.hostId
+            )
+              return;
+            await putDraftBlobsWithProgress({
+              hostId: placement.hostId,
+              client: blobClientOnPress(press, placement.client),
+              ownerUserId: owner,
+              hashes: [digest],
+              writeSignal,
+              onProgress: null,
+            });
+          }),
       });
+      await upload.execute(hash);
     };
     // A speculative miss is retried by the submit's normal hash/inline path.
     for (const hash of wanted) {
@@ -127,5 +147,15 @@ export function useStageDraftImages(input: {
       live.set(hash, controller);
       void stage(hash, controller).catch(() => undefined);
     }
-  }, [active, draftId, owner, hashes, intro, target, admit, takePress]);
+  }, [
+    active,
+    draftId,
+    owner,
+    hashes,
+    intro,
+    target,
+    admit,
+    takePress,
+    queryClient,
+  ]);
 }

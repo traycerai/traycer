@@ -156,7 +156,21 @@ export class DraftRuntime {
     private readonly source: () => DraftRuntimeSource | null,
     private readonly settlementGeneration: () => number,
   ) {
-    this.pendingTask = new PendingTask(draftId);
+    this.pendingTask = new PendingTask(draftId, (paragraphs) => {
+      if (!this.acceptsEdits()) return;
+      const { content } = this.store.getState();
+      this.setSnapshot(
+        {
+          ...content,
+          content: [...(content.content ?? []), ...paragraphs],
+        },
+        null,
+      );
+      this.store.setState({
+        recoveryRevision: this.store.getState().contentRevision,
+      });
+      this.flush();
+    });
     this.creationGeneration = this.settlementGeneration();
     this.store = createStore<DraftRuntimeState>(() => ({
       content: initial.content,
