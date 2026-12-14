@@ -1201,9 +1201,9 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
 /**
  * The gaps around a row of a bot's conversation. Under every row is the
  * `gap-2` a turn has between items when it is drawn whole, a split turn's
- * inner boundary included; a bubble's actions take no room off a touch
- * screen, and the float on its bottom edge hangs into those 8px, inside its
- * own row, which paints nothing outside its box. A new run stands apart by
+ * inner boundary included; a bubble's actions take no room, and the float on
+ * its bottom edge hangs into those 8px, inside its own row, which paints
+ * nothing outside its box. A new run stands apart by
  * more, above the row that follows a run's end, so a run that grows leaves
  * every row already drawn as it was. The list's foot keeps the same room
  * under the last run ({@link CourierListFoot}). A phone's runs stand closer.
@@ -1326,7 +1326,7 @@ function CourierTimelineRow({
 }) {
   const pullRequestCards = use(CourierPullRequestCardsContext);
   const readingWidth = useReadingWidthStyle();
-  // A phone's rows stand closer.
+  // A phone's runs stand closer.
   const phone = useIsMobileViewport();
   const day = marks.dayBefore.get(rowKey);
   // Follows the Timestamps setting, as every bubble's own time does.
