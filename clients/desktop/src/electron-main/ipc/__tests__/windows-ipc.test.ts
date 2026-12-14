@@ -5005,7 +5005,12 @@ describe("drafts of a window closed while another stays open", () => {
     }
   });
 
-  it("keeps a closed window's restored draft while the delivery ledger is unreadable", async () => {
+  async function closeWithUnreadableLedger(
+    closeSource: (
+      held: FullDurableDraftWindows,
+      draftId: string,
+    ) => Promise<void>,
+  ): Promise<void> {
     const directory = await mkdtemp(
       join(tmpdir(), "traycer-close-ledger-held-"),
     );
@@ -5042,7 +5047,7 @@ describe("drafts of a window closed while another stays open", () => {
       await loadDraftPicks(held, 102);
       expect(heldLanding.retiredState(draftId)).toBe("unknown");
 
-      await held.registry.closeById("window-a");
+      await closeSource(held, draftId);
       await held.snapshots.flush();
       const saved = await readFile(
         join(directory, "desktop-windows.json"),
@@ -5056,14 +5061,52 @@ describe("drafts of a window closed while another stays open", () => {
       windows = reopened;
       landing = installLandingStore(directory, reopened);
       await loadDraftPicks(reopened, 101);
+      await expect(
+        draftWindowInvoke(RunnerHostInvoke.perWindowStateGet, 101),
+      ).resolves.toMatchObject({ landingDrafts: [{ id: draftId, content }] });
       expect(
-        reopened.perWindowState.get("window-a").landingDrafts,
-      ).toContainEqual(expect.objectContaining({ id: draftId, content }));
+        Object.values(reopened.snapshots.getWindowSnapshots()).flatMap(
+          ({ landingDrafts }) => landingDrafts,
+        ),
+      ).toEqual([expect.objectContaining({ id: draftId, content })]);
     } finally {
       await shutDown();
       await rm(directory, { recursive: true, force: true });
     }
-  });
+  }
+
+  it("keeps a closed window's restored draft while the delivery ledger is unreadable", () =>
+    closeWithUnreadableLedger((held) => held.registry.closeById("window-a")));
+
+  it("keeps the source draft when its window closes during an unmarked move awaiting admission", () =>
+    closeWithUnreadableLedger(async (held, draftId) => {
+      const waiting = Promise.withResolvers<void>();
+      held.registry.duringCreate = waiting.resolve;
+      const move = admittedDraftMove(held, 101, draftId);
+      let destination: unknown;
+      try {
+        await Promise.race([waiting.promise, move]);
+        await loadDraftPicks(held, 1001);
+        destination = await draftWindowInvoke(
+          RunnerHostInvoke.perWindowStateGet,
+          1001,
+        );
+      } finally {
+        await held.registry.closeById("window-a");
+      }
+      await expect(move).resolves.toEqual({
+        result: "not-found",
+        windowId: "",
+      });
+      expect(destination).toMatchObject({
+        pendingLandingDraftId: draftId,
+        landingDrafts: [],
+      });
+      expect(held.registry.getRecordById("created-1")).toBeNull();
+      expect(
+        held.snapshots.getWindowSnapshots()["window-b"]?.landingDrafts ?? [],
+      ).toEqual([]);
+    }));
 
   it("keeps a closed window's drafts with its account when only another account's window survives", async () => {
     const directory = await mkdtemp(
