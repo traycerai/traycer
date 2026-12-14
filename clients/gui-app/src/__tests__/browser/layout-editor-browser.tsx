@@ -324,7 +324,6 @@ function LiveDockChips(): ReactNode {
         <ChatDockCompactStrip
           workerSections={[]}
           join="composer"
-          phone={false}
           snapshotLoaded
           onSettled={() => undefined}
         />

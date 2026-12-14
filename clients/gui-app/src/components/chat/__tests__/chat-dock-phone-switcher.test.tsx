@@ -300,7 +300,9 @@ describe("phone single chip and switcher", () => {
     const more = chip.querySelector("[data-chip-more]");
     expect(more?.textContent).toBe("+3");
     expect(more?.getAttribute("aria-hidden")).toBe("true");
-    expect(chip.getAttribute("aria-label")).toBe("2 failed, and 3 more");
+    expect(chip.getAttribute("aria-label")).toBe(
+      "2 failed; also Workers, Files changed, Background",
+    );
   });
 
   it("picks working without failed, activeAgents outside bots view, and todo alone without +N", () => {
@@ -322,7 +324,9 @@ describe("phone single chip and switcher", () => {
         ?.getAttribute("data-dock-phone-chip"),
     ).toBe("working");
     expect(chips[0].querySelector("[data-chip-more]")?.textContent).toBe("+2");
-    expect(chips[0].getAttribute("aria-label")).toBe("3 working, and 2 more");
+    expect(chips[0].getAttribute("aria-label")).toBe(
+      "3 working; also Files changed, Background",
+    );
     cleanup();
 
     render(
@@ -345,7 +349,7 @@ describe("phone single chip and switcher", () => {
     ).toBe("activeAgents");
     expect(chips[0].querySelector("[data-chip-more]")?.textContent).toBe("+2");
     expect(chips[0].getAttribute("aria-label")).toBe(
-      "activeAgents summary, and 2 more",
+      "activeAgents summary; also Files changed, Todo",
     );
     cleanup();
 
@@ -396,16 +400,21 @@ describe("phone single chip and switcher", () => {
       "chat-dock-switcher-filesChanged",
       "chat-dock-switcher-background",
     ]);
+    expect(screen.getByRole("tablist", { name: "Lists" })).not.toBeNull();
     expect(
       screen
-        .getByTestId("chat-dock-switcher-failed")
-        .getAttribute("aria-pressed"),
+        .getByRole("tab", { name: /Failed/u })
+        .getAttribute("aria-selected"),
     ).toBe("true");
     expect(
       screen
-        .getByTestId("chat-dock-switcher-filesChanged")
-        .getAttribute("aria-pressed"),
+        .getByRole("tab", { name: /Files changed/u })
+        .getAttribute("aria-selected"),
     ).toBe("false");
+    const workerPanel = screen.getByRole("tabpanel");
+    expect(workerPanel.getAttribute("aria-labelledby")).toBe(
+      screen.getByRole("tab", { name: /Failed/u }).id,
+    );
     expect(
       document.querySelectorAll('[data-worker-list="failed"]'),
     ).toHaveLength(1);
@@ -413,17 +422,19 @@ describe("phone single chip and switcher", () => {
       document.querySelectorAll('[data-testid="chat-dock-attached-panel"]'),
     ).toHaveLength(0);
 
-    // Swap to filesChanged in place: one list only, aria-pressed moves.
-    fireEvent.click(screen.getByTestId("chat-dock-switcher-filesChanged"));
+    // Swap to filesChanged in place: one list only, aria-selected moves.
+    fireEvent.mouseDown(screen.getByTestId("chat-dock-switcher-filesChanged"), {
+      button: 0,
+    });
     expect(
       screen
         .getByTestId("chat-dock-switcher-failed")
-        .getAttribute("aria-pressed"),
+        .getAttribute("aria-selected"),
     ).toBe("false");
     expect(
       screen
         .getByTestId("chat-dock-switcher-filesChanged")
-        .getAttribute("aria-pressed"),
+        .getAttribute("aria-selected"),
     ).toBe("true");
     expect(document.querySelectorAll("[data-worker-list]")).toHaveLength(0);
     const attachedPanels = document.querySelectorAll(
@@ -454,7 +465,9 @@ describe("phone single chip and switcher", () => {
 
     // Escape inside the open attached list's actions bar also returns focus to the phone chip.
     fireEvent.click(phoneChip);
-    fireEvent.click(screen.getByTestId("chat-dock-switcher-filesChanged"));
+    fireEvent.mouseDown(screen.getByTestId("chat-dock-switcher-filesChanged"), {
+      button: 0,
+    });
     const undoAll = screen.getByTestId("accumulated-undo-all");
     undoAll.focus();
     fireEvent.keyDown(undoAll, { key: "Escape" });

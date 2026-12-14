@@ -133,7 +133,7 @@ async function assertOnlyListVisible(
       page.locator(
         `${SWITCHER_SELECTOR} [data-testid="chat-dock-switcher-${expected}"]`,
       ),
-    ).toHaveAttribute("aria-pressed", "true");
+    ).toHaveAttribute("aria-selected", "true");
   } else {
     await expect(pressedChips(page)).toHaveCount(1);
     await expect(page.locator(chipSelector(expected))).toHaveAttribute(
@@ -146,7 +146,8 @@ async function assertOnlyListVisible(
 async function openPhoneList(page: Page, id: ChipListId): Promise<Locator> {
   const chip = page.locator(`${PHONE_CHIP_SELECTOR} button`);
   if ((await page.locator(SWITCHER_SELECTOR).count()) === 0) await chip.click();
-  await page.locator(`[data-testid="chat-dock-switcher-${id}"]`).click();
+  const tab = page.locator(`[data-testid="chat-dock-switcher-${id}"]`);
+  if ((await tab.getAttribute("aria-selected")) !== "true") await tab.click();
   return chip;
 }
 
@@ -176,6 +177,45 @@ for (const viewport of VIEWPORTS) {
       viewport: { width: viewport.width, height: viewport.height },
       deviceScaleFactor: 1,
     });
+
+    if (viewport.width < 600) {
+      test("keeps the selected list open when a height-changing tab swap moves the switcher", async ({
+        page,
+      }) => {
+        await openFixture(
+          page,
+          "working=waiting&agents=3&failed=2&chips=many&sandboxes=1&view=bots",
+          BOTS_CHIPS,
+        );
+        await openPhoneList(page, "working");
+        const working = page.locator('[data-worker-list="working"]');
+        await expect(working).toBeVisible();
+        const workingHeight = await working.evaluate(
+          (list) => list.getBoundingClientRect().height,
+        );
+
+        await page
+          .locator('[data-testid="chat-dock-switcher-background"]')
+          .click();
+        const background = page.locator(
+          '[data-testid="chat-dock-attached-panel"]',
+        );
+        await expect(background).toBeVisible();
+        await nextFrames(page, 6);
+        const backgroundHeight = await background.evaluate(
+          (panel) => panel.getBoundingClientRect().height,
+        );
+        expect(Math.abs(workingHeight - backgroundHeight)).toBeGreaterThan(1);
+
+        const failedTab = page.locator(
+          '[data-testid="chat-dock-switcher-failed"]',
+        );
+        await failedTab.click();
+        await expect(failedTab).toHaveAttribute("aria-selected", "true");
+        await expect(failedTab).toBeFocused();
+        await expect(page.locator('[data-worker-list="failed"]')).toBeVisible();
+      });
+    }
 
     test("switches cleanly across all six lists in bots view and closes on re-click", async ({
       page,

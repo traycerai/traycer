@@ -61,7 +61,6 @@ function renderJoinedPill(input: {
         <ChatDockCompactStrip
           workerSections={workerSections}
           join="composer"
-          phone={false}
           snapshotLoaded
           onSettled={() => undefined}
         />

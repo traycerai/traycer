@@ -92,7 +92,6 @@ function stripUi(value: ChatDockCompactStripValue, snapshotLoaded: boolean) {
         <ChatDockCompactStrip
           workerSections={[]}
           join="composer"
-          phone={false}
           snapshotLoaded={snapshotLoaded}
           onSettled={() => undefined}
         />
@@ -141,7 +140,6 @@ describe("<ChatDockCompactStrip />", () => {
         <ChatDockCompactStrip
           workerSections={[]}
           join="composer"
-          phone={false}
           snapshotLoaded
           onSettled={() => undefined}
         />

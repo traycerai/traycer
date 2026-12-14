@@ -278,7 +278,6 @@ function surfacesProps(
         <ChatDockCompactStrip
           workerSections={[]}
           join="composer"
-          phone={false}
           snapshotLoaded
           onSettled={() => undefined}
         />
