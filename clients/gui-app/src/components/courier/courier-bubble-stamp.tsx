@@ -130,16 +130,15 @@ function roomLabel(
   time: CourierBubbleTime | null,
   waiting: boolean,
 ): string {
-  const clock =
-    time === null
-      ? null
-      : side === "person"
-        ? courierWidestClockLabel()
-        : time.label;
+  const clock = time === null ? null : clockRoom(side, time);
   if (!waiting) return clock ?? "";
   return clock === null
     ? WAITING_LABEL
     : `${WAITING_LABEL}${WAITING_SEPARATOR}${clock}`;
+}
+
+function clockRoom(side: "bot" | "person", time: CourierBubbleTime): string {
+  return side === "person" ? courierWidestClockLabel() : time.label;
 }
 
 /**

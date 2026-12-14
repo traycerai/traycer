@@ -4,6 +4,7 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
+import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
 import { UserMessageBody } from "@/components/chat/chat-message-user-body";
 import { WaitingSendContext } from "@/components/chat/waiting-send-context";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
@@ -30,31 +31,13 @@ const MARKS: CourierThreadMarks = {
   unreadFrom: null,
 };
 
+/** `message-1`, a person's message sent at `SENT_AT`. */
 function userMessage(overrides: Partial<ChatMessage>): ChatMessage {
   return {
-    id: "message-1",
-    role: "user",
-    senderLabel: "You",
-    senderAvatarUrl: null,
-    agentSenderInfo: null,
-    agentMessage: null,
-    providerLabel: null,
-    modelLabel: null,
-    reasoningLabel: null,
-    serviceTierLabel: null,
-    timestamp: SENT_AT,
+    ...makeMessage(1, "user"),
     content: "Follow up",
-    structuredContent: null,
-    attachments: [],
-    browserAnnotations: [],
-    blocks: [],
-    isStreaming: false,
-    statusLabel: null,
-    turnId: null,
-    usage: null,
-    runState: null,
-    sessionAnchor: null,
-    steerBadge: null,
+    createdAt: SENT_AT,
+    senderLabel: "You",
     ...overrides,
   };
 }
