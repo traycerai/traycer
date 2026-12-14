@@ -32,6 +32,5 @@
   "src/components/settings/__tests__/settings-sidebar.test.tsx": "71 cases on the full Settings sidebar across builds and platforms; 4.8 s on a shard of run 43797243136, 10.1 s on the leg and 10.1 s alone on run 43800557282",
   "src/lib/registries/__tests__/epic-session-controller.test.tsx": "277 cases on the real session controller, registry and runtime workers; 12.8 to 16.8 s across seven runs; to be split after the server pool lands",
   "src/components/browser-tile/__tests__/browser-peek-tile-connecting.test.tsx": "142 cases driving the browser tile's input while it connects; 9.7 to 13.0 s on a shard across four merge runs, 7.5 and 10.6 s alone (runs 48356072938 and 48392131724)",
-  "src/components/settings/panels/__tests__/storage-policy-section.test.tsx": "44 cases on the whole storage policy section with its save holds and bound re-reads; 7.3 to 11.5 s on a shard across four merge runs, 9.9 and 10.9 s alone (runs 48392131724 and 48411396547)",
-  "src/components/task-bots/__tests__/bot-settings-dialog-channels.test.tsx": "38 cases mounting the full bot settings dialog through its Channels, Triggers and picture saves; 13.7 to 17.9 s here and 14.5 to 15.9 s on a runner-shaped 4-CPU sandbox"
+  "src/components/settings/panels/__tests__/storage-policy-section.test.tsx": "44 cases on the whole storage policy section with its save holds and bound re-reads; 7.3 to 11.5 s on a shard across four merge runs, 9.9 and 10.9 s alone (runs 48392131724 and 48411396547)"
 }
