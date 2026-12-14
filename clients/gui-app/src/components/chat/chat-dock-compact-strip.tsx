@@ -667,19 +667,34 @@ const LAYERED_SURFACES =
  * On a phone, a tap outside the dock closes its open list; one in a menu, a
  * dialog or a popover drawn over the chat is theirs. Focus the tap left on
  * nothing returns to the chip. A scroll is not a tap and leaves it open.
+ *
+ * Where the press STARTED decides it: choosing a tab swaps the list and moves
+ * the switcher before the press ends, and a click whose press and release
+ * land on different elements goes to their common ancestor, which is
+ * outside the dock.
  */
 function useOutsideTapCloses(
   dock: HTMLDivElement | null,
   open: ChatDockLineSection | null,
 ): void {
+  const pressedOutside = useRef(false);
   useEffect(() => {
     if (dock === null || open === null) return undefined;
     const doc = dock.ownerDocument;
-    const onClick = (event: MouseEvent): void => {
+    const onPointerDown = (event: PointerEvent): void => {
       const target = event.target;
-      if (!(target instanceof Element)) return;
-      if (dock.contains(target) || target.closest(LAYERED_SURFACES) !== null)
-        return;
+      pressedOutside.current =
+        target instanceof Element &&
+        !dock.contains(target) &&
+        target.closest(LAYERED_SURFACES) === null;
+    };
+    // A scroll that started outside ends here, not in a click.
+    const onPointerCancel = (): void => {
+      pressedOutside.current = false;
+    };
+    const onClick = (): void => {
+      if (!pressedOutside.current) return;
+      pressedOutside.current = false;
       open.toggle();
       if (doc.activeElement === null || doc.activeElement === doc.body) {
         dock
@@ -687,8 +702,12 @@ function useOutsideTapCloses(
           ?.focus();
       }
     };
+    doc.addEventListener("pointerdown", onPointerDown, true);
+    doc.addEventListener("pointercancel", onPointerCancel, true);
     doc.addEventListener("click", onClick);
     return () => {
+      doc.removeEventListener("pointerdown", onPointerDown, true);
+      doc.removeEventListener("pointercancel", onPointerCancel, true);
       doc.removeEventListener("click", onClick);
     };
   }, [dock, open]);
