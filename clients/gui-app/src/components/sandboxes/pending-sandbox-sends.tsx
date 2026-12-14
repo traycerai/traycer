@@ -319,6 +319,7 @@ import {
   pendingSandboxSendRecordText,
   markedPendingSendFacts,
   readPendingSandboxSend,
+  rehydratePendingSandboxSend,
 } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
@@ -819,8 +820,7 @@ function usePendingSendRecovery(
       )
         recordRecoveredSandboxSend(send, returned);
     }
-    if (plan.effects.includes("rehydrate"))
-      void usePendingSandboxSendStore.persist.rehydrate();
+    if (plan.effects.includes("rehydrate")) rehydratePendingSandboxSend(send);
   }, [id, send, stage]);
 }
 
@@ -1512,8 +1512,7 @@ function useWatchedSandboxRow(
         returnWatchedSend(send, stage, rowState, null);
       }
     }
-    if (decision.effects.includes("rehydrate"))
-      void usePendingSandboxSendStore.persist.rehydrate();
+    if (decision.effects.includes("rehydrate")) rehydratePendingSandboxSend(send);
     if (
       decision.effects.includes("return-message") ||
       decision.effects.includes("remove")
@@ -1581,14 +1580,6 @@ function returnWatchedSend(
 }
 
 /**
- * The sandbox a send's message stays on in its task's composer, as that
- * composer's own pick of it would be: an awake one is its host, a resting
- * one is staged to wake, and one not created yet is its own stage again,
- * with the create's key whenever Cancel would keep it, so an accepted
- * create still unanswered is named again rather than billed twice. A
- * created sandbox only wakes, so it needs no key.
- */
-/**
  * A marked send's automatic return, where legacy's `returnWatchedSend` gives
  * the message back: at rest, on a lost stage, or once its sandbox ended. It
  * goes to its Start-page draft through main's return; a resting sandbox is
@@ -1636,6 +1627,14 @@ function returnMarkedWatchedSend(
   );
 }
 
+/**
+ * The sandbox a send's message stays on in its task's composer, as that
+ * composer's own pick of it would be: an awake one is its host, a resting
+ * one is staged to wake, and one not created yet is its own stage again,
+ * with the create's key whenever Cancel would keep it, so an accepted
+ * create still unanswered is named again rather than billed twice. A
+ * created sandbox only wakes, so it needs no key.
+ */
 function returnedSandboxPick(
   send: PendingSandboxSend,
   stage: StagedSandbox,
@@ -3025,8 +3024,7 @@ function usePendingDispatchLifecycle(
         },
       );
     if (decision === null) return;
-    if (decision.effects.includes("rehydrate"))
-      void usePendingSandboxSendStore.persist.rehydrate();
+    if (decision.effects.includes("rehydrate")) rehydratePendingSandboxSend(send);
     if (decision.effects.includes("end-host")) {
       if (
         usePendingSandboxSendStore
