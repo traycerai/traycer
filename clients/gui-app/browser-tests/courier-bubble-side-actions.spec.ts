@@ -1515,6 +1515,74 @@ test.describe("a tall bubble's strip, desktop 1280x380", () => {
     expect(line.top).toBeGreaterThanOrEqual(scroller.top - 0.5);
     expect(line.bottom).toBeLessThanOrEqual(scroller.bottom + 0.5);
   });
+
+  test("5px of the bubble in view: no strip is drawn, and none of it can be clicked outside the bubble's row", async ({
+    page,
+  }) => {
+    await openSide(page, "");
+    const subject = await subjectOf(page, BOT_TWELVE.text);
+    const scroller = await view(page);
+    const before = await boxOf(subject.bubble);
+    await scrollBubbleTo(page, subject, 5 - (before.bottom - before.top));
+    const bubble = await boxOf(subject.bubble);
+    expect(Math.abs(bubble.bottom - scroller.top - 5)).toBeLessThanOrEqual(1);
+
+    await page.mouse.move(bubble.left + 30, scroller.top + 2);
+    await nextFrames(page, 6);
+
+    // 13px of row cannot hold a 28px strip.
+    expect(
+      await subject.line.evaluate((el) => getComputedStyle(el).visibility),
+    ).toBe("hidden");
+    const bubbleHandle = await subject.bubble.elementHandle();
+    if (bubbleHandle === null) throw new Error("the bubble is not drawn");
+    const strays = await subject.line.evaluate((line, bubbleElement) => {
+      const bubbleRow = bubbleElement.closest("[data-row-key]");
+      const found: string[] = [];
+      for (const button of line.querySelectorAll("button")) {
+        const box = button.getBoundingClientRect();
+        const hit = document.elementFromPoint(
+          box.left + box.width / 2,
+          box.top + box.height / 2,
+        );
+        if (hit === null || !line.contains(hit)) continue;
+        if (hit.closest("[data-row-key]") !== bubbleRow) {
+          found.push(button.getAttribute("aria-label") ?? "a button");
+        }
+      }
+      return found;
+    }, bubbleHandle);
+    expect(strays).toEqual([]);
+  });
+
+  test("30px of the bubble in view: the strip is shown, inside the bubble's row and the list", async ({
+    page,
+  }) => {
+    await openSide(page, "");
+    const subject = await subjectOf(page, BOT_TWELVE.text);
+    const scroller = await view(page);
+    const before = await boxOf(subject.bubble);
+    await scrollBubbleTo(page, subject, 30 - (before.bottom - before.top));
+    const bubble = await boxOf(subject.bubble);
+    expect(Math.abs(bubble.bottom - scroller.top - 30)).toBeLessThanOrEqual(1);
+
+    await page.mouse.move(bubble.left + 30, scroller.top + 15);
+    await expectActionsShown(subject.actions);
+    await nextFrames(page, 4);
+    expect(
+      await subject.line.evaluate((el) => getComputedStyle(el).visibility),
+    ).not.toBe("hidden");
+    const line = await boxOf(subject.line);
+    const row = await subject.bubble.evaluate((el) => {
+      const box = el.closest("[data-row-key]")?.getBoundingClientRect();
+      if (box === undefined) throw new Error("the bubble is in no row");
+      return { top: box.top, bottom: box.bottom };
+    });
+    expect(line.top).toBeGreaterThanOrEqual(row.top - 0.5);
+    expect(line.bottom).toBeLessThanOrEqual(row.bottom + 0.5);
+    expect(line.top).toBeGreaterThanOrEqual(scroller.top - 0.5);
+    expect(line.bottom).toBeLessThanOrEqual(scroller.bottom + 0.5);
+  });
 });
 
 /** The column a bubble's width is a share of, and the bubble's own width. */

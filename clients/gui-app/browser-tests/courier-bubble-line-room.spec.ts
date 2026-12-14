@@ -334,16 +334,17 @@ const LAST_CASE = caseNamed("Person waiting:");
 
 /**
  * Every row's height at rest without the pill, where a row takes 8px under it
- * inside a run and 18px where its run ends: the pill takes no room, so no row
- * may differ. Rows by their key.
+ * and a row that follows a run's end has extra room above it (10px on desktop,
+ * 7px on a phone): the pill takes no room, so no row may differ. Rows by their
+ * key.
  */
 const ROW_HEIGHTS: Record<
   "desktop" | "phone" | "group",
   Record<string, number>
 > = {
   desktop: {
-    "message-0": 110,
-    "message-1": 108,
+    "message-0": 100,
+    "message-1": 118,
     "message-2": 118,
     "message-3": 82,
     "message-3#pair-second": 82,
@@ -353,26 +354,26 @@ const ROW_HEIGHTS: Record<
     "message-7": 170,
     "message-8": 115,
     "message-9": 130,
-    "message-10": 92,
-    "message-11": 58,
+    "message-10": 82,
+    "message-11": 68,
     "message-12": 198,
-    "message-13": 92,
+    "message-13": 82,
     "message-14": 92,
     "message-15": 68,
     "message-16": 110,
-    "message-17": 82,
+    "message-17": 92,
     "message-18": 128,
     "message-19": 88,
-    "message-20": 58,
-    "message-20#running-three": 68,
+    "message-20": 68,
+    "message-20#running-three": 58,
     "message-20#running-two": 58,
     "message-21": 68,
-    "message-24": 68,
+    "message-24": 58,
     "message-25": 68,
   },
   group: {
-    "message-0": 110,
-    "message-1": 108,
+    "message-0": 100,
+    "message-1": 118,
     "message-2": 118,
     "message-3": 82,
     "message-3#pair-second": 82,
@@ -382,28 +383,28 @@ const ROW_HEIGHTS: Record<
     "message-7": 170,
     "message-8": 115,
     "message-9": 130,
-    "message-10": 92,
-    "message-11": 58,
+    "message-10": 82,
+    "message-11": 68,
     "message-12": 198,
-    "message-13": 92,
+    "message-13": 82,
     "message-14": 92,
     "message-15": 68,
     "message-16": 110,
-    "message-17": 82,
+    "message-17": 92,
     "message-18": 128,
     "message-19": 88,
-    "message-20": 58,
-    "message-20#running-three": 68,
+    "message-20": 68,
+    "message-20#running-three": 58,
     "message-20#running-two": 58,
     "message-21": 68,
     "message-22": 112,
     "message-23": 152,
-    "message-24": 68,
+    "message-24": 58,
     "message-25": 68,
   },
   phone: {
-    "message-0": 131,
-    "message-1": 108,
+    "message-0": 124,
+    "message-1": 115,
     "message-2": 166,
     "message-3": 106,
     "message-3#pair-second": 130,
@@ -413,21 +414,21 @@ const ROW_HEIGHTS: Record<
     "message-7": 170,
     "message-8": 115,
     "message-9": 130,
-    "message-10": 113,
-    "message-11": 58,
+    "message-10": 106,
+    "message-11": 65,
     "message-12": 198,
-    "message-13": 137,
+    "message-13": 130,
     "message-14": 113,
     "message-15": 65,
     "message-16": 131,
-    "message-17": 106,
+    "message-17": 113,
     "message-18": 149,
     "message-19": 85,
-    "message-20": 58,
-    "message-20#running-three": 65,
+    "message-20": 65,
+    "message-20#running-three": 58,
     "message-20#running-two": 58,
     "message-21": 89,
-    "message-24": 65,
+    "message-24": 58,
     "message-25": 65,
   },
 };
@@ -821,28 +822,26 @@ test.describe("desktop 1000x900", () => {
     expect(await restingRowHeights(page)).toEqual(ROW_HEIGHTS.desktop);
   });
 
-  test("a bubble's row leaves 8px under it inside a run and 18px where its sender changes", async ({
+  test("bubbles of one sender stand 8px apart, and a change of sender 18px", async ({
     page,
   }) => {
     await openFixture(page);
-    for (const [text, expected] of [
-      ["Pair first:", 8],
-      ["Last bot:", 18],
-      ["Person short:", 8],
-      ["Person wrapped:", 18],
+    for (const [from, to, expected] of [
+      ["Pair first:", "Pair second:", 8],
+      ["Last bot:", "Person short:", 18],
+      ["Person short:", "Line 0 of a long message", 8],
+      ["Person wrapped:", "End:", 18],
     ] as const) {
-      const subject = await subjectOf(page, caseNamed(text));
-      const gap = await subject.bubble.evaluate((bubble) => {
-        const row = bubble.closest("[data-row-key]");
-        if (row === null) throw new Error("the bubble is in no row");
-        return (
-          row.getBoundingClientRect().bottom -
-          bubble.getBoundingClientRect().bottom
-        );
-      });
+      const subject = await subjectOf(page, caseNamed(from));
+      const upper = await subject.bubble.boundingBox();
+      const lower = await bubbleBox(page, to).boundingBox();
+      if (upper === null || lower === null) {
+        throw new Error(`${from} and ${to} are not both drawn`);
+      }
+      const gap = lower.y - (upper.y + upper.height);
       expect(
         Math.abs(gap - expected),
-        `${text} leaves ${gap}px under its bubble, not ${expected}px`,
+        `${from} stands ${gap}px above ${to}, not ${expected}px`,
       ).toBeLessThanOrEqual(0.5);
     }
   });
@@ -907,7 +906,7 @@ test.describe("desktop 1000x900", () => {
     }
   }
 
-  test("a running turn that gains a send keeps its earlier rows' heights and their pills inside them", async ({
+  test("a running turn that gains a send keeps every earlier row's height and their pills inside them", async ({
     page,
   }, testInfo) => {
     await openFixture(page);
@@ -923,14 +922,8 @@ test.describe("desktop 1000x900", () => {
 
     const heightsAfter = await heightsOfRowsOf(page, runningId);
     expect(Object.keys(heightsAfter)).toHaveLength(4);
-    // The send that was last drew 10px of room under it that a part with a
-    // send after it does not (main's own layout), so it now matches the other
-    // parts; every other earlier row keeps its height.
-    const wasLastKey = `${runningId}#running-three`;
     for (const [key, height] of Object.entries(heightsBefore)) {
-      expect(heightsAfter[key]).toBe(
-        key === wasLastKey ? heightsAfter[`${runningId}#running-two`] : height,
-      );
+      expect(heightsAfter[key], key).toBe(height);
     }
 
     // Every part, the earlier ones and the new last, keeps its pill in its row.
