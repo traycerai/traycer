@@ -1373,6 +1373,13 @@ export const OFFICE_FLOOR_PASS_DEPTH = Number.NEGATIVE_INFINITY;
 export interface OfficeHitRegion {
   readonly agentId: string;
   readonly rect: OfficeRect;
+  /**
+   * The character sprite painted inside `rect`, when this region is a drawn
+   * character rather than a desk/seat/prop box or overview pip. Used so
+   * overlapping character boxes resolve by painted pixels rather than
+   * transparent margins.
+   */
+  readonly sprite?: OfficeSpriteRef;
 }
 
 /** An in-flight envelope's clickable box, resolving to its pair edge. */

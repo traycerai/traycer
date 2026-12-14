@@ -43,7 +43,10 @@ import type {
   CommGraphPulse,
   CommGraphPulseKind,
 } from "@/lib/comm-graph/comm-graph-timeline";
-import { officeSpriteSize } from "@/lib/comm-graph/office/office-pixel-art";
+import {
+  officeSpriteOpaqueAt,
+  officeSpriteSize,
+} from "@/lib/comm-graph/office/office-pixel-art";
 import {
   isOfficeHotStatus,
   officeArchivedAsOf,
@@ -89,6 +92,7 @@ import {
   type OfficeSeat,
   type OfficeSize,
   type OfficeSpriteName,
+  type OfficeSpriteRef,
   type OfficeTilePos,
   type OfficeTileRect,
   type OfficeVehicleKind,
@@ -1133,6 +1137,60 @@ function containsPoint(rect: OfficeRect, point: OfficePoint): boolean {
   );
 }
 
+/**
+ * Resolves the hit region under `point` from `regions` (ordered front-most
+ * first).
+ *
+ * When overlapping character boxes cover `point`, prefers the front-most
+ * character whose sprite actually paints that pixel so a mascot's transparent
+ * margin never steals a pointer target from a visible neighbour behind it.
+ * Falls back to the front-most matching box when no overlapping character
+ * paints the pixel, retaining the generous 16x20 single target and desk hits.
+ */
+export function officeHitRegionAt(
+  regions: ReadonlyArray<OfficeHitRegion>,
+  point: OfficePoint,
+): OfficeHitRegion | null {
+  let fallback: OfficeHitRegion | null = null;
+  for (const region of regions) {
+    if (!containsPoint(region.rect, point)) continue;
+    const sprite = region.sprite;
+    if (sprite === undefined) {
+      if (fallback === null) return region;
+      continue;
+    }
+    if (
+      officeSpriteOpaqueAt(
+        sprite,
+        point.x - region.rect.x,
+        point.y - region.rect.y,
+      )
+    ) {
+      return region;
+    }
+    if (fallback === null) {
+      fallback = region;
+    }
+  }
+  return fallback;
+}
+
+function actorSpritesByOwner(
+  actors: ReadonlyArray<OfficeWorldDrawable>,
+): ReadonlyMap<string, OfficeSpriteRef> {
+  const sprites = new Map<string, OfficeSpriteRef>();
+  for (const entry of actors) {
+    if (
+      entry.ownerAgentId !== null &&
+      entry.drawable.kind === "sprite" &&
+      entry.drawable.sprite.name === "character"
+    ) {
+      sprites.set(entry.ownerAgentId, entry.drawable.sprite);
+    }
+  }
+  return sprites;
+}
+
 function isCreatedPulseFor(
   pulse: CommGraphPulse | null,
   agentId: string,
@@ -2094,7 +2152,7 @@ export class OfficeScene {
         actors: this.buildPips(characters),
         world: null,
         overlay,
-        hitRegions: this.buildHitRegions(characters, seats),
+        hitRegions: this.buildHitRegions(characters, seats, 0),
         envelopeHitRegions: envelopeHitRegionsOf(overlay),
         awayAgentIds: this.awayAgentIdsAmong(characters),
         focus: this.focusPoint(),
@@ -2115,7 +2173,7 @@ export class OfficeScene {
       world: layered ? null : mergeByDepth(props, actors),
       overlay,
       hitRegions: layered
-        ? this.buildHitRegions(characters, seats)
+        ? this.buildHitRegions(characters, seats, lod)
         : this.worldHitRegions({ characters, seats, props, actors }),
       envelopeHitRegions: envelopeHitRegionsOf(overlay),
       awayAgentIds: this.awayAgentIdsAmong(characters),
@@ -2235,10 +2293,7 @@ export class OfficeScene {
       characters: this.charactersIn(rect),
       seats: this.seatsIn(rect),
     });
-    for (const region of regions) {
-      if (containsPoint(region.rect, point)) return region.agentId;
-    }
-    return null;
+    return officeHitRegionAt(regions, point)?.agentId ?? null;
   }
 
   /**
@@ -2260,7 +2315,7 @@ export class OfficeScene {
   }): ReadonlyArray<OfficeHitRegion> {
     const { characters, layout, seats } = args;
     if (this.view.painter.depth === "layered") {
-      return this.buildHitRegions(characters, seats);
+      return this.buildHitRegions(characters, seats, 2);
     }
     const props: OfficeWorldDrawable[] = [];
     for (const seated of seats) {
@@ -6155,6 +6210,23 @@ export class OfficeScene {
    * cold agent is present rather than working. One that is WALKING is an
    * ordinary actor at every level: it has left the slot.
    */
+  private characterSpriteRef(
+    character: OfficeCharacter,
+  ): OfficeSpriteRef | null {
+    const agent = this.agentById.get(character.agentId);
+    if (agent === undefined) return null;
+    const render = this.renderStateOf(character);
+    const archived = this.archivedIds.has(character.agentId);
+    return {
+      name: "character",
+      facing: render.facing,
+      pose: render.pose,
+      appearance: agent.appearance,
+      accessory: render.accessory,
+      ...(archived ? { archived: true } : {}),
+    };
+  }
+
   private buildActors(
     characters: ReadonlyArray<OfficeCharacter>,
     lod: OfficeLod,
@@ -6165,12 +6237,13 @@ export class OfficeScene {
       if (agent === undefined) continue;
       const inCubby = this.seatedInCubby(character.agentId);
       if (inCubby && lod < 2) continue;
-      const archived = this.archivedIds.has(character.agentId);
+      const sprite = this.characterSpriteRef(character);
+      if (sprite === null) continue;
+      const archived = sprite.archived === true;
       const foot = this.footOf(character);
       const corner = this.spriteCornerOf(foot);
       const x = corner.x;
       const y = corner.y;
-      const render = this.renderStateOf(character);
       // Sorted by the FEET, which is what "in front of" means on a floor: a
       // taller sprite does not stand nearer, and a world painter interleaves
       // its props against this same number.
@@ -6178,14 +6251,7 @@ export class OfficeScene {
       actors.push({
         drawable: {
           kind: "sprite",
-          sprite: {
-            name: "character",
-            facing: render.facing,
-            pose: render.pose,
-            appearance: agent.appearance,
-            accessory: render.accessory,
-            ...(archived ? { archived: true } : {}),
-          },
+          sprite,
           x,
           y,
           alpha: characterAlpha({
@@ -6570,13 +6636,19 @@ export class OfficeScene {
   private buildHitRegions(
     characters: ReadonlyArray<OfficeCharacter>,
     seats: ReadonlyArray<SeatedAgent>,
+    lod: OfficeLod,
   ): ReadonlyArray<OfficeHitRegion> {
     const regions: OfficeHitRegion[] = [];
     for (let index = characters.length - 1; index >= 0; index -= 1) {
       const character = characters[index];
+      const sprite =
+        lod === 0 || (this.seatedInCubby(character.agentId) && lod < 2)
+          ? null
+          : this.characterSpriteRef(character);
       regions.push({
         agentId: character.agentId,
         rect: this.characterBox(character),
+        ...(sprite !== null ? { sprite } : {}),
       });
     }
     for (let index = seats.length - 1; index >= 0; index -= 1) {
@@ -6651,6 +6723,7 @@ export class OfficeScene {
     const { actors, characters, props, seats } = args;
     const propFloors = shallowestByOwner(props);
     const actorDepths = deepestByOwner(actors);
+    const actorSprites = actorSpritesByOwner(actors);
     const entries: DepthOrderedRegion[] = [];
     // THE WHOLE SEAT, at the only depth all of it is at least as deep as. Its
     // declared box is what culling, hover and the camera already use, and
@@ -6690,10 +6763,12 @@ export class OfficeScene {
     for (const character of characters) {
       const depth = actorDepths.get(character.agentId);
       if (depth === undefined) continue;
+      const sprite = actorSprites.get(character.agentId);
       entries.push({
         region: {
           agentId: character.agentId,
           rect: this.characterBox(character),
+          ...(sprite !== undefined ? { sprite } : {}),
         },
         depth,
         tier: 1,
