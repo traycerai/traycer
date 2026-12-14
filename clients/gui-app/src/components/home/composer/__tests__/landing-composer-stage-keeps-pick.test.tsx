@@ -13,7 +13,15 @@ import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactElement } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -2253,12 +2261,18 @@ describe("a real composer Send deadline during by-hash image preparation", () =>
       })),
     };
     let uploads = 0;
+    const uploaded = Promise.withResolvers<void>();
+    const created = Promise.withResolvers<void>();
     const account = createAccountHost({
       "drafts.putBlob": () => {
         uploads += 1;
+        if (uploads === 3) uploaded.resolve();
         return { ok: true };
       },
-      "epic.create": () => ({ roomInfo: null, task: null }),
+      "epic.create": () => {
+        created.resolve();
+        return { roomInfo: null, task: null };
+      },
       "epic.getTaskContexts": ({ taskIds }) => ({
         tasks: Object.fromEntries(
           taskIds.map((taskId) => [
@@ -2428,18 +2442,25 @@ describe("a real composer Send deadline during by-hash image preparation", () =>
       expect(runtime.store.getState().isSubmitting).toBe(true);
       expect(screen.queryByTestId("composer-host-notice")).toBeNull();
 
+      const removed = Promise.withResolvers<void>();
+      onTestFinished(
+        useLandingDraftStore.subscribe(() => {
+          if (draftById(draftId) === undefined) removed.resolve();
+        }),
+      );
       for (const read of reads) {
         const bytes = bytesByHash.get(read.hash);
         if (bytes === undefined) throw new Error("expected a held image read");
         read.bytes.resolve(bytes);
       }
-      await waitFor(() => expect(uploads).toBe(3));
-      await waitFor(() =>
-        expect(
-          account.sent().filter(({ method }) => method === "epic.create"),
-        ).toHaveLength(1),
-      );
-      await waitFor(() => expect(draftById(draftId)).toBeUndefined());
+      await uploaded.promise;
+      expect(uploads).toBe(3);
+      await created.promise;
+      expect(
+        account.sent().filter(({ method }) => method === "epic.create"),
+      ).toHaveLength(1);
+      await removed.promise;
+      expect(draftById(draftId)).toBeUndefined();
       expect(screen.queryByTestId("composer-host-notice")).toBeNull();
     } finally {
       for (const read of reads)
