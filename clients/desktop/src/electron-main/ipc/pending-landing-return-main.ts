@@ -7,7 +7,7 @@ import {
   undeliveredSendImageHashes,
 } from "@traycer-clients/shared/undelivered-sends-operations";
 import { pendingSandboxRecoveryDraftId, PENDING_SEND_SURFACE_PREFIX } from "@traycer-clients/shared/sandboxes/pending-sandbox-recovery-id";
-import type { PendingLandingReturnRequest, PendingLandingReturnFinish, PendingLandingSourceRemoveRequest, PendingLandingSourceRetireRequest, PendingLandingReturnSync, PendingLandingConfirmSourceResult, PendingLandingDriverObservationResult } from "@traycer-clients/shared/pending-landing-return-operations";
+import type { PendingLandingReturnRequest, PendingLandingReturnFinish, PendingLandingSourceRemoveRequest, PendingLandingSourceRetireRequest, PendingLandingReturnSync, PendingLandingConfirmSourceResult, PendingLandingDriverObservationResult, PendingLandingConfirmExistingRequest, PendingLandingConfirmExistingResult } from "@traycer-clients/shared/pending-landing-return-operations";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import type { DesktopStateAdmissions } from "../desktop-state/desktop-state-admissions";
 import type { DesktopStateService } from "../desktop-state/desktop-state-service";
@@ -300,6 +300,78 @@ export class PendingLandingReturnMain {
         return { kind: "confirmed", token };
       } finally { if (!published) successor.cancel(); }
     } catch { return attempted ? "uncertain" : "held"; }
+  }
+
+  /**
+   * Confirm an unconfirmed marked record whose landing ended after its task
+   * was created, writing exactly what that landing's confirm would have. Main
+   * retires an absent source itself only when the caller proved the task
+   * exists on the record's task host and the record names the source's
+   * mirror host; a record without both is held. No other proof may hold the
+   * record meanwhile, and only the source's own window can retire it.
+   */
+  async confirmExisting(document: ProofDocument, frame: object, windowId: string,
+    request: PendingLandingConfirmExistingRequest): Promise<PendingLandingConfirmExistingResult> {
+    const held = { kind: "held" } as const;
+    const uncertain = { kind: "uncertain" } as const;
+    let attempted = false;
+    try {
+      if (document.isDestroyed() || document.mainFrame !== frame || this.windowFor(document) !== windowId) return held;
+      const admission = this.admit(windowId, request);
+      if (admission === null || admission.writeId !== request.writeAdmissionId) return held;
+      const pendingKey = undeliveredSendRecordKey(UNDELIVERED_SEND_STORE_NAMES[2], request.pendingId);
+      const stageKey = undeliveredSendRecordKey(UNDELIVERED_SEND_STORE_NAMES[1], `${PENDING_SEND_SURFACE_PREFIX}${request.pendingId}`);
+      if (pendingKey.length > 1024 || stageKey.length > 1024) return held;
+      const record = pendingLandingIssueRecord(request.expectedRaw, request.pendingId, admission.accountId,
+        admission.clearRevision);
+      if (record === null || !pendingLandingIntroAdmitted(record.raw.intro, admission.accountId) ||
+          pendingLandingRunExpectation(record.raw.settings) === null) return held;
+      const setup = pendingLandingSetup(record.raw);
+      if (setup === null || pendingLandingContentMatch(record.raw.content, record.raw.content) === null ||
+          !pendingLandingSetupFileLinked(record.raw.content, setup.sandboxSetupFixFile)) return held;
+      const { taskHostId, sourceMirrorHostId } = record.raw;
+      if (typeof taskHostId !== "string" || taskHostId.trim().length === 0 ||
+          !Object.hasOwn(record.raw, "sourceMirrorHostId") ||
+          (sourceMirrorHostId !== null &&
+           (typeof sourceMirrorHostId !== "string" || sourceMirrorHostId.trim().length === 0))) return held;
+      // The confirmed record must be one the marked driver can prove.
+      const confirmedRaw = JSON.stringify({ ...record.raw, epicConfirmed: true });
+      if (pendingLandingDriverRecord(confirmedRaw, request.expectedStageRaw, request.pendingId,
+        admission.accountId, admission.clearRevision, false)?.state !== "unclaimed") return held;
+      if (this.slots.holders(pendingKey) > 0 || this.slots.holders(stageKey) > 0) return held;
+      const slot = this.slots.beginPairIfAbsent(document, frame, request.pendingId, pendingKey, stageKey);
+      if (slot === null) return held;
+      try {
+        const source = record.landingSource;
+        const current = (): boolean => slot.isCurrent() &&
+          this.slots.holders(pendingKey) === 1 && this.slots.holders(stageKey) === 1 &&
+          !document.isDestroyed() && document.mainFrame === frame && this.windowFor(document) === windowId &&
+          this.admitted(admission) &&
+          this.sends.matchesServedRecord(pendingKey, request.expectedRaw, admission.clearRevision) &&
+          this.sends.matchesServedRecord(stageKey, request.expectedStageRaw, admission.clearRevision);
+        const retired = (): boolean => this.windows.stagedLandingSourceRetired(windowId, admission.accountId,
+          admission.writeId, request.pendingId, source);
+        if (source.clearRevision !== admission.clearRevision || !current()) return held;
+        if (!retired() && (source.windowId !== windowId ||
+            !this.windows.stagedLandingSourceAbsent(windowId, admission.accountId, admission.writeId, source) ||
+            !await this.windows.retireStagedLandingSource(windowId, admission.accountId, admission.writeId,
+              request.pendingId, source, sourceMirrorHostId, current))) return held;
+        if (!current() || !retired() || !current()) return held;
+        const notify = this.captureNotify(windowId);
+        attempted = true;
+        const answer = this.sends.call({ kind: "write", clearRevision: admission.clearRevision,
+          writes: [{ kind: "put", key: pendingKey, expected: request.expectedRaw, value: confirmedRaw }] }, { windowId });
+        let notified = true;
+        try { notify(answer); } catch { notified = false; }
+        if (answer.response.kind !== "written" || answer.response.revision !== admission.clearRevision ||
+            answer.response.outcomes[0] !== "written")
+          return answer.response.kind === "undecided" || !notified ? uncertain : held;
+        return notified && this.admitted(admission) &&
+          this.sends.matchesServedRecord(pendingKey, confirmedRaw, admission.clearRevision) &&
+          this.sends.matchesServedRecord(stageKey, request.expectedStageRaw, admission.clearRevision) && retired()
+          ? { kind: "confirmed", raw: confirmedRaw } : uncertain;
+      } finally { slot.cancel(); }
+    } catch { return attempted ? uncertain : held; }
   }
 
   /** An exclusive driver can prove one exact marked pending/stage pair once. */

@@ -39,7 +39,8 @@ export const pendingLandingSourceRetireSchema = z.strictObject({
   kind: z.literal("retire-source"), pendingId, token,
 });
 export type PendingLandingSourceRetireRequest = z.infer<typeof pendingLandingSourceRetireSchema>;
-export type PendingLandingPrepareCommand = PendingLandingReturnRequest | PendingLandingSourceRemoveRequest | PendingLandingSourceRetireRequest;
+export type PendingLandingPrepareCommand = PendingLandingReturnRequest | PendingLandingSourceRemoveRequest |
+  PendingLandingSourceRetireRequest | PendingLandingConfirmExistingRequest;
 export const pendingLandingSourceRemoveResultSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("source-removed"), token }),
   z.strictObject({ kind: z.literal("held") }),
@@ -49,6 +50,28 @@ export const pendingLandingSourceRetireResultSchema = z.discriminatedUnion("kind
   z.strictObject({ kind: z.literal("held") }),
 ]);
 export type PendingLandingSourceRemoveResult = z.infer<typeof pendingLandingSourceRemoveResultSchema>;
+
+/**
+ * Confirm an unconfirmed marked record whose landing ended after its task was
+ * created. The caller sends it only once it proved the task exists on the
+ * record's `taskHostId`. Main retires an absent source itself only when the
+ * caller proved the task exists on the record's task host and the record
+ * names the source's mirror host; it writes exactly what a live landing's
+ * confirm would have written.
+ */
+export const pendingLandingConfirmExistingSchema = z.strictObject({
+  kind: z.literal("confirm-existing"),
+  ...requestFields,
+  writeAdmissionId: z.number().int().positive().safe(),
+  expectedStageRaw: z.string().max(64 * 1024 * 1024),
+});
+export type PendingLandingConfirmExistingRequest = z.infer<typeof pendingLandingConfirmExistingSchema>;
+export const pendingLandingConfirmExistingResultSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("confirmed"), raw: z.string().max(64 * 1024 * 1024) }),
+  z.strictObject({ kind: z.literal("held") }),
+  z.strictObject({ kind: z.literal("uncertain") }),
+]);
+export type PendingLandingConfirmExistingResult = z.infer<typeof pendingLandingConfirmExistingResultSchema>;
 
 export const pendingLandingReturnSyncSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("source-removal-capability") }),
