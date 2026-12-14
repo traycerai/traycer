@@ -147,6 +147,7 @@ interface ServerState {
   descriptorsFailure: BotConnectorSettingsFailure | null;
   descriptorsGate: Promise<void> | null;
   webhook: BotWebhook | null;
+  webhookFailure: BotConnectorSettingsFailure | null;
   /** Only the next create may return this synthetic issue. */
   nextWebhook: IssuedBotWebhook | null;
   webhookWriteGate: Promise<void> | null;
@@ -430,7 +431,12 @@ function answerWebhook(
   op: "webhook.get" | "webhook.create" | "webhook.remove",
 ): BotConnectorSettingsResult {
   if (op === "webhook.get") {
-    return { kind: "ok", answer: { op, webhook: state.webhook } };
+    return (
+      state.webhookFailure ?? {
+        kind: "ok",
+        answer: { op, webhook: state.webhook },
+      }
+    );
   }
   if (op === "webhook.remove") {
     setWebhook(state, null);
@@ -564,6 +570,7 @@ export function createServer(init: Partial<ServerState>): Server {
     descriptorsFailure: null,
     descriptorsGate: null,
     webhook: null,
+    webhookFailure: null,
     nextWebhook: null,
     webhookWriteGate: null,
     picture: {

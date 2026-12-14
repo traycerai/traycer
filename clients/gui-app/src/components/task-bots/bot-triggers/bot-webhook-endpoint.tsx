@@ -3,6 +3,7 @@ import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bo
 import type { IssuedBotWebhook } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { isBotConnectorOutage } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import {
   useBotWebhookCreateMutation,
   useBotWebhookQuery,
@@ -26,7 +27,10 @@ export function BotWebhookEndpoint(props: {
   const remove = useBotWebhookRemoveMutation(props.bot);
   const { key, setIssued, awaitingDisplay } = useIssuedWebhookKey(
     props.installKey,
-    read.data?.installKey,
+    read.isError && !isBotConnectorOutage(read.error)
+      ? undefined
+      : read.data?.installKey,
+    read.isSuccess,
   );
   // Only the issuing view can lose an unseen key to Save. Its unmount
   // releases the block even if the old descriptor never catches up.
@@ -131,6 +135,7 @@ export function BotWebhookEndpoint(props: {
 function useIssuedWebhookKey(
   installKey: string | null,
   addressInstallKey: string | undefined,
+  addressReady: boolean,
 ): {
   readonly key: string | null;
   readonly awaitingDisplay: boolean;
@@ -139,9 +144,14 @@ function useIssuedWebhookKey(
   const [view, setView] = useState<{
     readonly issued: IssuedBotWebhook;
     readonly lastDescriptor: string | null;
+    readonly displayed: boolean;
   } | null>(null);
   const setIssued = (issued: IssuedBotWebhook | null): void => {
-    setView(issued === null ? null : { issued, lastDescriptor: installKey });
+    setView(
+      issued === null
+        ? null
+        : { issued, lastDescriptor: installKey, displayed: false },
+    );
   };
   if (view === null) return { key: null, awaitingDisplay: false, setIssued };
 
@@ -157,12 +167,15 @@ function useIssuedWebhookKey(
     setView(null);
     return { key: null, awaitingDisplay: false, setIssued };
   }
-  if (installKey !== lastDescriptor)
-    setView({ issued, lastDescriptor: installKey });
-  const awaitingDisplay = !matches && installKey !== null;
+  // A failed address refresh can retain the matching install in the cache
+  // while the view shows only Retry. Count only a render with Copy Key.
+  const visible = addressReady && (matches || installKey === null);
+  const displayed = view.displayed || visible;
+  if (installKey !== lastDescriptor || displayed !== view.displayed)
+    setView({ issued, lastDescriptor: installKey, displayed });
   return {
-    key: awaitingDisplay ? null : issued.key,
-    awaitingDisplay,
+    key: visible ? issued.key : null,
+    awaitingDisplay: !displayed,
     setIssued,
   };
 }

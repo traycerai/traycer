@@ -28,6 +28,7 @@ import {
 import {
   BotConnectorSettingsError,
   botConnectorReadsOf,
+  isBotConnectorOutage,
   refreshBotConnectorReads,
   sendBotConnectorCall,
   useBotConnectorViewer,
@@ -159,13 +160,6 @@ function stopOf(error: unknown): "stale" | "refused" | "unavailable" {
   if (error.failure.kind === "stale") return "stale";
   if (error.failure.kind === "unavailable") return "unavailable";
   return "refused";
-}
-
-function isOutage(error: unknown): boolean {
-  return (
-    !(error instanceof BotConnectorSettingsError) ||
-    error.failure.kind === "unavailable"
-  );
 }
 
 const UNKEYED_BOT: ConnectorBotKey = {
@@ -568,7 +562,7 @@ function offeredTriggerServices(
   readonly outage: boolean;
   readonly fetching: boolean;
 } {
-  const outage = descriptors.isError && isOutage(descriptors.error);
+  const outage = descriptors.isError && isBotConnectorOutage(descriptors.error);
   if (!descriptors.isSuccess && !outage) {
     return { services: injected, outage: false, fetching: false };
   }
@@ -598,7 +592,7 @@ function triggerRead(input: {
   if (!input.descriptorOutage && visible.length === 0) return idleRead();
   const { bindings } = input;
   if (input.descriptorOutage || bindings.isError) {
-    const refused = bindings.isError && !isOutage(bindings.error);
+    const refused = bindings.isError && !isBotConnectorOutage(bindings.error);
     const loadFailed = input.descriptorOutage || !refused;
     return {
       ...idleRead(),

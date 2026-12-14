@@ -16,6 +16,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import {
   createServer,
   opsOf,
+  type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import {
   openBotSettings,
@@ -38,6 +39,10 @@ const WEBHOOK_DESCRIPTOR: ConnectorTriggerDescriptor = {
     ],
   },
   installs: [],
+};
+const PREVIOUS_WEBHOOK_DESCRIPTOR: ConnectorTriggerDescriptor = {
+  ...WEBHOOK_DESCRIPTOR,
+  installs: [{ installKey: "previous", accountDisplayName: null }],
 };
 
 const FIRST_WEBHOOK = {
@@ -65,6 +70,23 @@ async function waitForInstalledWebhook(): Promise<void> {
     expect(dialogState.queryClient.isFetching()).toBe(0);
     expect(dialogState.queryClient.isMutating()).toBe(0);
   });
+}
+
+async function waitForReplacement(
+  server: Server,
+  installKey: string,
+): Promise<void> {
+  // Both installs show the same checkbox. Wait for the editor to ask for the new one.
+  await waitFor(() => {
+    expect(
+      server.requests.some(
+        (request) =>
+          request.op === "options.list" &&
+          request.query.installKey === installKey,
+      ),
+    ).toBe(true);
+  });
+  await waitForInstalledWebhook();
 }
 
 async function cancelAndOpen(user: UserEvent, botId: string): Promise<void> {
@@ -153,16 +175,7 @@ it("keeps the issued webhook copy controls through readback only in the creating
   expect(saveButton().disabled).toBe(true);
   server.state.descriptorsFailure = null;
   await user.click(retry);
-  await waitFor(() => {
-    expect(
-      server.requests.some(
-        (request) =>
-          request.op === "options.list" &&
-          request.query.installKey === second.installKey,
-      ),
-    ).toBe(true);
-  });
-  await waitForInstalledWebhook();
+  await waitForReplacement(server, second.installKey);
   expect(screen.queryByRole("button", { name: "Copy Key" })).not.toBeNull();
   expect(saveButton().disabled).toBe(false);
   await user.click(screen.getByRole("button", { name: "Copy Key" }));
@@ -224,18 +237,66 @@ it.each(["bindingsFailure", "descriptorsFailure"] as const)(
   },
 );
 
+it.each(["unavailable", "forbidden"] as const)(
+  "handles webhook.get returning %s before the replacement key can be shown",
+  async (failure) => {
+    const user = userEvent.setup();
+    const server = createServer({
+      descriptors: [PREVIOUS_WEBHOOK_DESCRIPTOR],
+      nextWebhook: FIRST_WEBHOOK,
+      options: [],
+    });
+    openDialog(server, OWNER_ID, false);
+    await waitForInstalledWebhook();
+
+    const descriptors = deferred();
+    server.state.descriptorsGate = descriptors.promise;
+    server.state.webhookFailure = { kind: failure };
+    await user.click(screen.getByTestId("bot-webhook-create"));
+    await screen.findByText("Couldn't load the webhook.");
+    expect(screen.queryByRole("button", { name: "Copy Key" })).toBeNull();
+    expect(dialogState.queryClient.isMutating()).toBe(0);
+
+    server.state.descriptorsGate = null;
+    descriptors.resolve();
+    await waitForReplacement(server, FIRST_WEBHOOK.installKey);
+    expect(screen.getByText("Couldn't load the webhook.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Copy Key" })).toBeNull();
+    expect(saveButton().disabled).toBe(failure === "unavailable");
+
+    server.state.webhookFailure = null;
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect((await screen.findByTestId("bot-webhook-url")).textContent).toBe(
+      FIRST_WEBHOOK.url,
+    );
+    expect(saveButton().disabled).toBe(false);
+    if (failure === "forbidden") {
+      expect(screen.queryByRole("button", { name: "Copy Key" })).toBeNull();
+      return;
+    }
+    expect(screen.getByTestId("bot-webhook-key").textContent).toBe(
+      FIRST_WEBHOOK.key,
+    );
+
+    // Later outages must not lock Save once the key has actually appeared.
+    server.state.webhookFailure = { kind: "unavailable" };
+    await act(async () => {
+      await dialogState.queryClient.invalidateQueries({
+        queryKey: ["bot-connector-settings", "webhook"],
+      });
+    });
+    await screen.findByText("Couldn't load the webhook.");
+    expect(saveButton().disabled).toBe(false);
+  },
+);
+
 it.each(["Cancel", "withdrawal", "denial"] as const)(
   "releases Save and retires an unseen replacement on %s",
   async (change) => {
     const user = userEvent.setup();
     // The removed install is still advertised when the next Create is pressed.
     const server = createServer({
-      descriptors: [
-        {
-          ...WEBHOOK_DESCRIPTOR,
-          installs: [{ installKey: "previous", accountDisplayName: null }],
-        },
-      ],
+      descriptors: [PREVIOUS_WEBHOOK_DESCRIPTOR],
       nextWebhook: FIRST_WEBHOOK,
       options: [],
     });
