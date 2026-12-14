@@ -6,7 +6,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { useRouter } from "@tanstack/react-router";
+import { useRouter, useRouterState } from "@tanstack/react-router";
 import {
   DEFAULT_HISTORY_SEARCH,
   HISTORY_SEARCH_DEBOUNCE_MS,
@@ -193,13 +193,20 @@ export function useRouteHistorySearchState(
   // link's empty search would wipe the memory the modal opens with. Read from
   // the gate and the viewport here, not from the flag the modal host
   // publishes, which a sibling mounted before it would not see yet.
+  //
+  // Nor once the person has left History: the page stays mounted with the
+  // search it last had, and the memory may since hold what they typed on the
+  // way out, which that older search must not overwrite.
   const gateOpen = useDefaultHostGateOpen();
   const isMobile = useIsMobileViewport();
   const historyShowsAsModal = gateOpen && !isMobile;
+  const onHistoryRoute = useRouterState({
+    select: (state) => isHistoryPath(state.location.pathname),
+  });
   useEffect(() => {
-    if (historyShowsAsModal) return;
+    if (historyShowsAsModal || !onHistoryRoute) return;
     useHistorySearchStore.getState().update({ ...routeSearch });
-  }, [historyShowsAsModal, routeSearch]);
+  }, [historyShowsAsModal, onHistoryRoute, routeSearch]);
 
   const dispatchRouteSearch = useCallback(
     (trackedQuery: string | null, action: RouteSearchAction): void => {
