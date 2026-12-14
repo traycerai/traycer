@@ -1448,7 +1448,13 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
         const result = await invoke();
         await Promise.all(changed);
         if (outcome === "different Clear revision") {
-          expect(result).toEqual({ result: "not-found", windowId: "" });
+          // Refused before any transfer: main attests it, so the source
+          // releases what the move held.
+          expect(result).toEqual({
+            result: "not-found",
+            windowId: "",
+            notTransferredAttemptId: request.attemptId,
+          });
           expect(registry.createCount).toBe(0);
           expect(perWindowState.get("window-a").landingDrafts).toMatchObject([
             { id: draftId, deviceOnly: { intro, content: { type: "doc" } } },
@@ -1592,6 +1598,51 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
       }
     },
   );
+
+  it("attests a marked move refused for a stale admission, and the next request moves", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "traycer-stale-move-"));
+    const windows = await registerDraftWindows(directory, true, true);
+    const landing = installLandingStore(directory, windows);
+    const event = movingDocument();
+    try {
+      await expect(loadDraftPicks(windows, 101)).resolves.toMatchObject({
+        kind: "loaded",
+      });
+      const draftId = allocateDraftId(101);
+      await admittedWindowUpdate(windows, 101, {
+        landingDrafts: [{
+          ...buildDraft(draftId),
+          content: null,
+          deviceOnly: { intro: moveIntro, content: { type: "doc" } },
+        }],
+      });
+      const admission = windows.accounts.current();
+      const admissionId = admission.writeAdmissionId ?? admission.admissionId;
+      const marked = (attemptId: string) => ({
+        attemptId,
+        recoveryDraftId: allocateDraftId(101),
+        ownershipEpoch: null,
+        clearRevision: 0,
+      });
+      expect(await draftOpenHandler()(event, draftId, admissionId + 1, marked("stale"))).toEqual({
+        result: "not-found",
+        windowId: "",
+        notTransferredAttemptId: "stale",
+      });
+      expect(windows.registry.createCount).toBe(0);
+      expect(windows.perWindowState.get("window-a").landingDrafts).toMatchObject([{ id: draftId }]);
+      // The refused attempt holds nothing: the admitted request moves.
+      expect(await draftOpenHandler()(event, draftId, admissionId, marked("admitted"))).toMatchObject({
+        result: "moved",
+        landingDraftMove: { attemptId: "admitted" },
+      });
+    } finally {
+      event.sender.emit("render-process-gone");
+      landing.dispose();
+      await closeDraftWindows(windows);
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
 
   it("bounds lost move dispositions without evicting an active attempt", async () => {
     const directory = await mkdtemp(join(tmpdir(), "traycer-lost-move-"));

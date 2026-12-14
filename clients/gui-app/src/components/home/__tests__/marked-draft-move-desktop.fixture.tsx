@@ -147,7 +147,6 @@ export function attachMoves(bound: BoundLandingWindow, plans: readonly CreatePla
   });
   const byAttemptId = new Map<string, (typeof controls)[number]>();
   const requests: DesktopMarkedDraftMoveRequest[] = [];
-  let creating = 0;
   const shell = {
     disposeFns: disposers,
     perWindowState: desktop.windows,
@@ -164,7 +163,8 @@ export function attachMoves(bound: BoundLandingWindow, plans: readonly CreatePla
       list: () => desktop.windowRegistry.records(),
       focusById: vi.fn(),
       async create(options: { beforeLoad: (id: string) => Promise<void> }) {
-        const control = controls.at(creating++);
+        // Each request creates at most one window: a refused one creates none.
+        const control = controls.at(requests.length - 1);
         if (control === undefined) throw new Error("unplanned window creation");
         const { window } = control.plan;
         desktop.openWindow(window);

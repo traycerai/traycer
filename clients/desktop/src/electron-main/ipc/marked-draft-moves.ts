@@ -206,16 +206,8 @@ export function registerMarkedDraftMoves(
 
   return (event, windowId, request, bound, lifetime, sourceRetired) => {
     const { sender, senderFrame: frame } = event;
-    const { accountId } = accounts.current();
-    if (
-      accountId === null ||
-      frame === null ||
-      frame === undefined ||
-      sender.isDestroyed() ||
-      sender.mainFrame !== frame ||
-      bridge.perWindowState.checkPendingLandingReturn === undefined
-    )
-      return null;
+    // A duplicate may already have moved. Only attest a new refusal after
+    // ruling out an outstanding attempt with either of these identities.
     const previous = documents.get(sender);
     if (previous !== undefined) {
       for (const entry of previous.attempts.values()) {
@@ -228,9 +220,17 @@ export function registerMarkedDraftMoves(
       }
       if (previous.attempts.size >= MAX_MOVES_PER_DOCUMENT) return "declined";
     }
-    // A duplicate may already have moved. Only attest a new refusal after
-    // ruling out an outstanding attempt with either of these identities.
-    if (sourceRetired) return "declined";
+    const { accountId } = accounts.current();
+    if (
+      sourceRetired ||
+      accountId === null ||
+      frame === null ||
+      frame === undefined ||
+      sender.isDestroyed() ||
+      sender.mainFrame !== frame ||
+      bridge.perWindowState.checkPendingLandingReturn === undefined
+    )
+      return "declined";
     const owner = documents.get(sender) ?? observeDocument(sender);
     documents.set(sender, owner);
 
