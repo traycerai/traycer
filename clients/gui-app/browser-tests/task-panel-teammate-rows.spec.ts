@@ -62,23 +62,21 @@ test("their bot is listed after the viewer's own, with the lock line", async () 
   expect(theirBox.y).toBeGreaterThan(ownBox.y);
 });
 
-test("their bot has no gear and no plus, and the viewer's own bot still has both", async () => {
+test('their bot has no "…", and the viewer\'s own bot still has one', async () => {
   const page = getPage();
   const theirs = theirBotRow(page);
 
   await expect(theirs).toBeVisible();
   await expect(
-    theirs.getByRole("button", { name: "Bot settings", exact: true }),
+    theirs.getByRole("button", { name: /^Bot actions for / }),
   ).toHaveCount(0);
-  await expect(
-    theirs.getByRole("button", { name: "New thread", exact: true }),
-  ).toHaveCount(0);
+  await expect(theirs.getByRole("button")).toHaveCount(0);
   const own = page.locator(
     `[data-testid="task-panel-bot-row"][data-chat-id="${OWN_BOT_ID}"]`,
   );
-  await expect(
-    own.getByRole("button", { name: "Bot settings", exact: true }),
-  ).toHaveCount(1);
+  await expect(own.getByTestId(`epic-sidebar-more-${OWN_BOT_ID}`)).toHaveCount(
+    1,
+  );
 });
 
 test("their thread is under All threads, and not under My threads", async () => {

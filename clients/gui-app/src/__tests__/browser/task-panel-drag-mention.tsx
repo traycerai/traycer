@@ -189,7 +189,7 @@ document.addEventListener(
   "click",
   (event) => {
     if (!(event.target instanceof Element)) return;
-    const control = event.target.closest("button");
+    const control = event.target.closest('button, [role="menuitem"]');
     if (control === null) return;
     clickedControls.push(
       control.getAttribute("aria-label") ?? control.textContent,
@@ -281,7 +281,7 @@ function seedChats(threadArchivedAt: number | null): void {
 }
 seedChats(null);
 
-/** The bot's fresh-thread plus shows from `epic.createChat` 1.6 on. */
+/** The menu's New thread shows from `epic.createChat` 1.6 on. */
 recordNegotiatedHostManifest(HOST_ID, {
   "epic.createChat": { major: 1, minor: 6 },
 });

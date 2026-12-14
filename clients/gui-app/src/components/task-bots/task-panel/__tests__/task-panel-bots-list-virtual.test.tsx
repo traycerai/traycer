@@ -284,10 +284,15 @@ describe("virtual Bots rows", () => {
       if (row === undefined) throw new Error("no interior settings row");
       const key = row.closest<HTMLElement>("[data-row-key]")?.dataset.rowKey;
       if (key === undefined) throw new Error("settings row has no virtual key");
-      const trigger = within(row).getByRole("button", { name: "Bot settings" });
+      const trigger = within(row).getByRole("button", {
+        name: /^Bot actions for /,
+      });
       const settingsFocus = listenForFocus(trigger);
       try {
         await user.click(trigger);
+        await user.click(
+          await screen.findByRole("menuitem", { name: "Edit bot" }),
+        );
         await screen.findByRole("dialog");
         await settingsFocus.whenFocused;
         expect(document.activeElement).not.toBe(restoreButton);
@@ -307,6 +312,9 @@ describe("virtual Bots rows", () => {
         focusReturn.dispose();
       }
       await user.click(trigger);
+      await user.click(
+        await screen.findByRole("menuitem", { name: "Edit bot" }),
+      );
       const dialog = await screen.findByRole("dialog");
       expect(store.getSnapshot().has(key)).toBe(true);
       view.rerender(panelTree("suspended"));
@@ -341,7 +349,10 @@ describe("virtual Bots rows", () => {
     const key = row.closest<HTMLElement>("[data-row-key]")?.dataset.rowKey;
     if (key === undefined) throw new Error("settings row has no virtual key");
     const user = userEvent.setup();
-    await user.click(within(row).getByRole("button", { name: "Bot settings" }));
+    await user.click(
+      within(row).getByRole("button", { name: /^Bot actions for / }),
+    );
+    await user.click(await screen.findByRole("menuitem", { name: "Edit bot" }));
     await screen.findByRole("dialog");
     const store = capturedPins.stores.at(-1);
     if (store === undefined)
@@ -486,20 +497,25 @@ describe("virtual Bots rows", () => {
   });
 });
 
-describe("closing Bot settings opened from a row's gear", () => {
+describe('closing Bot settings opened from a row\'s "…"', () => {
   /**
    * WebKit does not focus a button a person taps, so focus sits on another
-   * control when the gear is pressed. Its click is dispatched without the
-   * focus a mouse press gives it.
+   * control when the "…" is pressed. Its pointerdown opens the menu without
+   * moving focus to it, then Edit bot opens Bot settings.
    */
-  function pressGearUnfocused(row: HTMLElement): HTMLElement {
-    const gear = within(row).getByRole("button", { name: "Bot settings" });
+  async function openSettingsUnfocused(row: HTMLElement): Promise<HTMLElement> {
+    const more = within(row).getByRole("button", {
+      name: /^Bot actions for /,
+    });
     const elsewhere = screen.getByTestId("task-panel-bots-filter");
     act(() => elsewhere.focus());
     expect(document.activeElement).toBe(elsewhere);
-    expect(document.activeElement).not.toBe(gear);
-    fireEvent.click(gear);
-    return gear;
+    expect(document.activeElement).not.toBe(more);
+    fireEvent.pointerDown(more, { button: 0 });
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("menuitem", { name: "Edit bot" }));
+    return more;
   }
 
   const CLOSES = [
@@ -519,20 +535,20 @@ describe("closing Bot settings opened from a row's gear", () => {
     { surface: "bottom sheet on a phone", phone: true },
   ])("as a $surface", ({ phone }) => {
     it.each(CLOSES)(
-      "returns focus to the gear that was pressed without focus on $how",
+      'returns focus to the "…" that was pressed without focus on $how',
       async ({ close }) => {
         viewport.phone = phone;
         mountBotsList([bot("settings-000", 120), bot("settings-001", 119)]);
-        const gear = pressGearUnfocused(
+        const more = await openSettingsUnfocused(
           screen.getAllByTestId("task-panel-bot-row")[0],
         );
         await screen.findByRole("dialog");
-        const focusReturn = listenForFocus(gear);
+        const focusReturn = listenForFocus(more);
         try {
           await close(userEvent.setup());
           await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
           await focusReturn.whenFocused;
-          expect(document.activeElement).toBe(gear);
+          expect(document.activeElement).toBe(more);
         } finally {
           focusReturn.dispose();
         }
@@ -540,24 +556,24 @@ describe("closing Bot settings opened from a row's gear", () => {
     );
   });
 
-  it("returns focus to the gear of a row scrolled out of the window while Settings was open", async () => {
+  it('returns focus to the "…" of a row scrolled out of the window while Settings was open', async () => {
     taskPanelLayout.setViewport(240);
     mountBotsList(settingsBots());
     taskPanelLayout.scrollTo(960);
     const row = screen.getAllByTestId("task-panel-bot-row").at(1);
     if (row === undefined) throw new Error("no interior settings row");
-    const gear = pressGearUnfocused(row);
+    const more = await openSettingsUnfocused(row);
     await screen.findByRole("dialog");
     taskPanelLayout.scrollTo(4_800);
     expect(row.isConnected).toBe(true);
-    const focusReturn = listenForFocus(gear);
+    const focusReturn = listenForFocus(more);
     try {
       await userEvent
         .setup()
         .click(screen.getByRole("button", { name: "Cancel" }));
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       await focusReturn.whenFocused;
-      expect(document.activeElement).toBe(gear);
+      expect(document.activeElement).toBe(more);
     } finally {
       focusReturn.dispose();
     }

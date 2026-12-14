@@ -12,7 +12,7 @@ import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 import { layoutEditorUse, sharedPage } from "./support/layout-editor/pages.ts";
 
 // A bot's row in the task panel opens the bot wherever it is pressed, except
-// on the gear and the plus, which keep their own actions; its state line is
+// on the "…" button, which opens its actions menu; its state line is
 // plain text, so a press there opens the bot too. Hit testing and focus order are the claims, so every press is real
 // input by coordinates. The fixture is the real `TaskPanelBotsTab` over an
 // idle bot, a working bot and a bot whose last turn failed, which carries the
@@ -118,15 +118,15 @@ test("a click on the idle row's empty space opens the bot", async () => {
   const nameBox = await row
     .getByRole("button", { name: IDLE_BOT_NAME, exact: true })
     .boundingBox();
-  const gearBox = await row
-    .getByRole("button", { name: "Bot settings", exact: true })
+  const moreBox = await row
+    .getByTestId(`epic-sidebar-more-${IDLE_BOT_ID}`)
     .boundingBox();
-  if (rowBox === null || nameBox === null || gearBox === null) {
-    throw new Error("the idle row, its name or its gear has no layout box");
+  if (rowBox === null || nameBox === null || moreBox === null) {
+    throw new Error('the idle row, its name or its "…" has no layout box');
   }
-  const x = Math.round((nameBox.x + nameBox.width + gearBox.x) / 2);
+  const x = Math.round((nameBox.x + nameBox.width + moreBox.x) / 2);
   const y = Math.round(rowBox.y + rowBox.height / 2);
-  expect(x, "a gap between the name and the gear").toBeGreaterThan(
+  expect(x, 'a gap between the name and the "…"').toBeGreaterThan(
     nameBox.x + nameBox.width + 8,
   );
   await page.mouse.move(x, y);
@@ -146,25 +146,35 @@ test("a click at the idle bot's name opens the bot", async () => {
   await expect.poll(() => openedBotIds(page)).toEqual([IDLE_BOT_ID]);
 });
 
-test("a click at the gear opens the bot's settings and not the bot", async () => {
+test('a click at the "…" opens the actions menu, and Edit bot opens settings without opening the bot', async () => {
   const page = getPage();
   const row = rowOf(page, IDLE_BOT_ID);
   await clickWhileHovering(
     page,
     row,
-    row.getByRole("button", { name: "Bot settings", exact: true }),
+    row.getByRole("button", {
+      name: `Bot actions for ${IDLE_BOT_NAME}`,
+      exact: true,
+    }),
   );
+  await page.getByTestId(`task-panel-bot-edit-${IDLE_BOT_ID}`).click();
   await expect.poll(() => settingsOpenFor(page)).toBe(IDLE_BOT_ID);
   await nextFrames(page, 2);
   expect(await openedBotIds(page)).toEqual([]);
 });
 
-test("a click at the plus does not open the bot", async () => {
+test('choosing New thread from the "…" menu does not open the bot', async () => {
   const page = getPage();
   const row = rowOf(page, IDLE_BOT_ID);
-  const plus = row.getByRole("button", { name: "New thread", exact: true });
-  await expect(plus).toHaveCount(1);
-  await clickWhileHovering(page, row, plus);
+  await clickWhileHovering(
+    page,
+    row,
+    row.getByRole("button", {
+      name: `Bot actions for ${IDLE_BOT_NAME}`,
+      exact: true,
+    }),
+  );
+  await page.getByTestId(`task-panel-bot-new-thread-${IDLE_BOT_ID}`).click();
   await expect
     .poll(async () => (await clickedControls(page)).at(-1))
     .toBe("New thread");
@@ -192,7 +202,7 @@ test("a working bot's state line is plain text with no count, and a click on it 
   expect(await clickedControls(page)).toEqual(["Build runner"]);
 });
 
-test("Tab reaches the idle bot's open control, then its gear, then its plus", async () => {
+test('Tab reaches the idle bot\'s open control, then its "…"', async () => {
   const page = getPage();
   const row = rowOf(page, IDLE_BOT_ID);
   await page.getByRole("button", { name: "Add a bot", exact: true }).focus();
@@ -221,10 +231,9 @@ test("Tab reaches the idle bot's open control, then its gear, then its plus", as
   );
 
   await page.keyboard.press("Tab");
-  await expect(page.locator(":focus")).toHaveAccessibleName("Bot settings");
-
-  await page.keyboard.press("Tab");
-  await expect(page.locator(":focus")).toHaveAccessibleName("New thread");
+  await expect(page.locator(":focus")).toHaveAccessibleName(
+    `Bot actions for ${IDLE_BOT_NAME}`,
+  );
 });
 
 test("a failed bot's row carries the Failed chip beside its resting words, with no time of its own, and opens the bot", async () => {
@@ -296,19 +305,15 @@ test("a set-aside bot's row opens nothing wherever it is pressed, and offers Rep
   expect(await settingsOpenFor(page)).toBeNull();
 });
 
-test("Tab passes the bot that could not be checked, which offers no New thread, and reaches a set-aside bot's Report", async () => {
+test("Tab passes the bot that could not be checked, whose menu omits New thread, and reaches a set-aside bot's Report", async () => {
   const page = getPage();
   await rowOf(page, FAILED_BOT_ID)
-    .getByRole("button", { name: "New thread", exact: true })
+    .getByTestId(`epic-sidebar-more-${FAILED_BOT_ID}`)
     .focus();
 
   await page.keyboard.press("Tab");
 
-  // The unchecked bot's message box is closed, so its row has no New thread.
   const unchecked = rowOf(page, UNCHECKED_BOT_ID);
-  await expect(
-    unchecked.getByRole("button", { name: "New thread", exact: true }),
-  ).toHaveCount(0);
   await expect(unchecked.locator(":focus")).toHaveCount(1);
   const setAside = rowOf(page, SET_ASIDE_BOT_ID);
   for (let presses = 0; presses < 6; presses += 1) {
@@ -317,6 +322,19 @@ test("Tab passes the bot that could not be checked, which offers no New thread, 
   }
   await expect(page.locator(":focus")).toHaveAccessibleName("Report issue");
   await expect(setAside.locator(":focus")).toHaveCount(1);
+
+  // The unchecked bot's message box is closed, so its menu omits New thread.
+  await clickWhileHovering(
+    page,
+    unchecked,
+    unchecked.getByTestId(`epic-sidebar-more-${UNCHECKED_BOT_ID}`),
+  );
+  await expect(page.getByRole("menu")).toBeVisible();
+  await expect(
+    page.getByTestId(`task-panel-bot-new-thread-${UNCHECKED_BOT_ID}`),
+  ).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toBeHidden();
 });
 
 test("a thread under a bot that could not be checked stays open, with no reason on its row", async () => {
@@ -455,5 +473,51 @@ test.describe("a bot's name whose title changes while the row is mounted", () =>
       await marksWidth(),
       "the marks hold the freed room",
     ).toBeGreaterThanOrEqual(longMarks);
+  });
+});
+
+test.describe('a bot row\'s "…" and right-click menus in dark', () => {
+  test.use({
+    viewport: { width: 1280, height: 800 },
+    colorScheme: "dark",
+  });
+
+  test('lists the same entries from the "…" button and a right-click on the idle bot', async ({
+    page,
+  }, testInfo) => {
+    await page.goto(`${fixture("task-panel-bot-row")}?theme=dark`);
+    await page.waitForFunction("window.__botRowProbe?.ready === true");
+    const row = rowOf(page, IDLE_BOT_ID);
+    await expect(row).toBeVisible();
+    await nextFrames(page, 2);
+
+    await clickWhileHovering(
+      page,
+      row,
+      row.getByTestId(`epic-sidebar-more-${IDLE_BOT_ID}`),
+    );
+    const menu = page.getByRole("menu");
+    await expect(menu).toBeVisible();
+    const dotsLabels = (await menu.getByRole("menuitem").allTextContents()).map(
+      (text) => text.trim(),
+    );
+    expect(dotsLabels).toEqual(["Edit bot", "New thread", "Archive", "Delete"]);
+    await nextFrames(page, 2);
+    await page.screenshot({ path: testInfo.outputPath("bot-menu-dots.png") });
+
+    await page.keyboard.press("Escape");
+    await expect(menu).toBeHidden();
+
+    const rowCentre = await centreOf(row);
+    await page.mouse.click(rowCentre.x, rowCentre.y, { button: "right" });
+    await expect(menu).toBeVisible();
+    const contextLabels = (
+      await menu.getByRole("menuitem").allTextContents()
+    ).map((text) => text.trim());
+    expect(contextLabels).toEqual(dotsLabels);
+    await nextFrames(page, 2);
+    await page.screenshot({
+      path: testInfo.outputPath("bot-menu-right-click.png"),
+    });
   });
 });

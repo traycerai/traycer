@@ -20,7 +20,7 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 // Pictures, saved with the test's output path: rows-1280.png, rows-390.png and
 // rows-360.png; rows-390-working-both-labels.png and
 // rows-360-working-both-labels.png; row-256-name-focused.png (a 256 wide
-// desktop list with the name focused, gear and plus showing); card-390.png,
+// desktop list with the name focused, "…" showing); card-390.png,
 // menu-390.png and menu-360.png.
 
 const IDS = {
@@ -516,7 +516,7 @@ test.describe("a bot row in a 256 wide desktop list, its name focused", () => {
     colorScheme: "dark",
   });
 
-  test("keeps the activity's word whole beside the gear and the plus", async ({
+  test('keeps the activity\'s word whole beside the "…"', async ({
     page,
   }, testInfo) => {
     await page.goto(
@@ -533,10 +533,7 @@ test.describe("a bot row in a 256 wide desktop list, its name focused", () => {
       await row.locator("button").first().focus();
       await nextFrames(page, 2);
       await expect(
-        row.getByRole("button", { name: "Bot settings", exact: true }),
-      ).toBeVisible();
-      await expect(
-        row.getByRole("button", { name: "New thread", exact: true }),
+        row.getByTestId(`epic-sidebar-more-${expected.id}`),
       ).toBeVisible();
       const reading = await readMarks(row);
       if (expected.failed && reading.fit !== null) failedFits.add(reading.fit);
