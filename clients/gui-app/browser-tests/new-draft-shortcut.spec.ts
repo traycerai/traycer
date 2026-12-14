@@ -17,7 +17,7 @@ declare global {
     __newDraftShortcut?: {
       readonly activeSurface: () => string | null;
       readonly activeDraftIntro: () => string | null;
-      readonly closeActiveDraft: () => void;
+      readonly introOf: (surface: string) => string | null;
       readonly editorText: (surface: string) => string | null;
       readonly storedText: (surface: string) => string | null;
       readonly closedHere: (surface: string) => boolean;
@@ -312,11 +312,8 @@ test("the read settling mid-word and mid-composition loses, moves and doubles no
 
   // A new task reads again (the answer is not cached while held reads settle
   // as personal only for the reads in flight), giving a read to settle in the
-  // middle of a composition. New task goes back to an open new task rather
-  // than opening another, so the first is put away (it keeps its text) first.
-  await page.evaluate(() => {
-    window.__newDraftShortcut?.closeActiveDraft();
-  });
+  // middle of a composition. The open new task holds text, so the shortcut
+  // opens a fresh one directly.
   await queue(cdp, CTRL_N);
   const second = await newSurface(page, first, surface);
   await expect(
@@ -450,4 +447,56 @@ test("a warm window: the shortcut again goes back to the open new task and opens
   await nextFrames(page, 10);
 
   expect(await activeSurface(page)).toBe(surface);
+});
+
+test("a warm window: the shortcut on a new task with text opens a fresh empty draft and keeps the first in Drafts", async ({
+  page,
+}) => {
+  const { cdp, first } = await open(page, "cached");
+  await queue(cdp, CTRL_N);
+  const typedTask = await newSurface(page, first);
+  await expect
+    .poll(() =>
+      page.evaluate(() => window.__newDraftShortcut?.activeDraftIntro()),
+    )
+    .toBe("task");
+  await expect(
+    page.locator(
+      `[data-surface-ref="${typedTask}"] [data-testid="composer-editor"]`,
+    ),
+  ).toBeFocused();
+  await page.keyboard.type("first prompt");
+  await expect.poll(() => textOf(page, typedTask)).toBe("first prompt");
+
+  await queue(cdp, CTRL_N);
+
+  const fresh = await newSurface(page, first, typedTask);
+  await expect(
+    page.locator(
+      `[data-surface-ref="${fresh}"] [data-testid="composer-editor"]`,
+    ),
+  ).toBeFocused();
+  expect(await textOf(page, fresh)).toBe("");
+  await expect
+    .poll(() =>
+      page.evaluate(
+        (ref) => window.__newDraftShortcut?.closedHere(ref) ?? false,
+        typedTask,
+      ),
+    )
+    .toBe(true);
+  await expect
+    .poll(() =>
+      page.evaluate(
+        (ref) => window.__newDraftShortcut?.storedText(ref) ?? null,
+        typedTask,
+      ),
+    )
+    .toBe("first prompt");
+  expect(
+    await page.evaluate(
+      (ref) => window.__newDraftShortcut?.introOf(ref) ?? null,
+      typedTask,
+    ),
+  ).toBe("task");
 });
