@@ -108,15 +108,6 @@ function useIntroDraft(draftId: string | null): IntroDraft | null {
   );
 }
 
-/**
- * Draft `draftId` as a new factory this account is shown, the one kind that
- * opens on a greeting; `null` for any other draft.
- */
-export function useNewFactoryDraft(draftId: string | null): IntroDraft | null {
-  const intro = useIntroDraft(draftId);
-  return intro?.kind === "factory" ? intro : null;
-}
-
 /** Marked drafts that are open and shown to this account, oldest first. */
 export function useOpenIntroDrafts(): readonly IntroDraft[] {
   const drafts = useLandingDraftStore((state) => state.drafts);
