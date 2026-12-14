@@ -68,7 +68,6 @@ import {
 } from "@/stores/tabs/settings-open-intent-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import {
-  resetSystemTabModalColdLoadForTests,
   useSystemTabModalController,
   type SystemTabModalApi,
 } from "@/stores/tabs/use-system-tab-modal";
@@ -381,7 +380,6 @@ async function openThemeEditorThenCancel(): Promise<void> {
 describe("Rules edit through the system-tab modal shell", () => {
   beforeEach(() => {
     __resetTabNavigationControllerForTesting();
-    resetSystemTabModalColdLoadForTests();
     policy.current = {
       body: joinAutoPolicySections({
         ...EMPTY_AUTO_POLICY_SECTIONS,
@@ -397,7 +395,6 @@ describe("Rules edit through the system-tab modal shell", () => {
   afterEach(() => {
     cleanup();
     __resetTabNavigationControllerForTesting();
-    resetSystemTabModalColdLoadForTests();
     document.body.style.pointerEvents = "";
     resetStores();
   });

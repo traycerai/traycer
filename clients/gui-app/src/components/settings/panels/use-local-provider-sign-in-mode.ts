@@ -4,7 +4,11 @@ import {
   providerSupportsTerminalLogin,
   providerTerminalLoginHostBlock,
 } from "@/components/providers/provider-signin-availability";
-import { useIndependentProviderTerminalLoginSupport } from "@/hooks/providers/use-provider-terminal-login-scope-support";
+import {
+  readIndependentProviderTerminalLoginSupport,
+  useIndependentProviderTerminalLoginSupport,
+  type ProviderTerminalLoginScopeSupport,
+} from "@/hooks/providers/use-provider-terminal-login-scope-support";
 
 export type LocalProviderSignInMode = "browser" | "terminal";
 
@@ -15,6 +19,26 @@ export function useLocalProviderSignInMode(
 ): LocalProviderSignInMode | null {
   const terminalSupport = useIndependentProviderTerminalLoginSupport(hostId);
   if (state === undefined || hostId === null) return null;
+  return localProviderSignInMode(state, isLocalHost, terminalSupport);
+}
+
+export function readLocalProviderSignInMode(
+  state: ProviderCliState,
+  hostId: string,
+  isLocalHost: boolean,
+): LocalProviderSignInMode | null {
+  return localProviderSignInMode(
+    state,
+    isLocalHost,
+    readIndependentProviderTerminalLoginSupport(hostId),
+  );
+}
+
+function localProviderSignInMode(
+  state: ProviderCliState,
+  isLocalHost: boolean,
+  terminalSupport: ProviderTerminalLoginScopeSupport,
+): LocalProviderSignInMode | null {
   if (providerSupportsTerminalLogin(state.loginCapability)) {
     return terminalSupport === "supported" &&
       providerTerminalLoginHostBlock(state) === null

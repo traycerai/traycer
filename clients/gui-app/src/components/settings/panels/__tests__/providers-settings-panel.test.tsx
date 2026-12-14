@@ -49,6 +49,7 @@ import {
 import { agentGuiListHarnessesV91 } from "@traycer/protocol/host/agent/gui/contracts";
 import type { HostRpcRegistry } from "@/lib/host";
 import { hostQueryKeys, providersMutationKeys } from "@/lib/query-keys";
+import { providersListQueryKey } from "@/lib/query-keys/providers-query-keys";
 import { HOST_RESTARTING_FATAL_CODE } from "@traycer/protocol/framework/ws-protocol";
 import {
   PROVIDER_SETTINGS_UNREADABLE_COPY,
@@ -747,16 +748,21 @@ vi.mock(
       isPending: false,
       error: null,
     });
-    const useProvidersStartLogin = () => {
-      const realMutation = actual.useProvidersStartLogin(undefined);
+    const useProvidersStartLogin = (
+      admitDispatch: Parameters<typeof actual.useProvidersStartLogin>[0],
+    ) => {
+      const realMutation = actual.useProvidersStartLogin(admitDispatch);
       return providerMocks.realStartLogin ? realMutation : mockedMutation();
     };
     const useProvidersStartLoginForClient = (
       client: HostClient<HostRpcRegistry> | null,
+      admitDispatch: Parameters<
+        typeof actual.useProvidersStartLoginForClient
+      >[1],
     ) => {
       const realMutation = actual.useProvidersStartLoginForClient(
         client,
-        undefined,
+        admitDispatch,
       );
       return providerMocks.realStartLogin ? realMutation : mockedMutation();
     };
@@ -7285,6 +7291,184 @@ describe("<ProvidersSettingsPanel />", () => {
         }),
       ).toBeNull();
     });
+  });
+
+  it("does not dispatch a Local sign-in retry after its queued host report disables the sign-in", async () => {
+    const hostId = "local";
+    let providerRow = uncoveredLocalSignInProviderState();
+    let startCalls = 0;
+    let releaseHeldStart!: (
+      response: ResponseOfMethod<HostRpcRegistry, "providers.startLogin">,
+    ) => void;
+    const heldStart = new Promise<
+      ResponseOfMethod<HostRpcRegistry, "providers.startLogin">
+    >((resolve) => {
+      releaseHeldStart = resolve;
+    });
+    const notStarted: ResponseOfMethod<
+      HostRpcRegistry,
+      "providers.startLogin"
+    > = {
+      url: null,
+      started: false,
+      profileId: null,
+      userCode: null,
+      failure: null,
+      pending: null,
+      pack: null,
+      targetRefusal: "not-available-yet",
+      acceptsCode: null,
+    };
+    const { client, messenger } = buildEnvironmentClient({
+      hostId,
+      handlers: {
+        "providers.list": () => ({
+          providers: [providerRow],
+          native: null,
+          offersSignIns: true,
+        }),
+        "providers.startLogin": () => {
+          startCalls += 1;
+          if (startCalls === 1) return notStarted;
+          if (startCalls === 2) return heldStart;
+          throw new Error("Unexpected providers.startLogin dispatch");
+        },
+      },
+    });
+    providerMocks.liveList = true;
+    providerMocks.liveClient = client;
+    providerMocks.realStartLogin = true;
+    hostScopeMocks.hostId = hostId;
+    hostScopeMocks.client = { getActiveHostId: () => hostId };
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "local", hostId, hostName: "dev-box" },
+    });
+    recordNegotiatedHostManifest(hostId, {
+      "providers.list": { major: 10, minor: 20 },
+      "providers.startLogin": { major: 1, minor: 5 },
+      "providers.awaitLogin": { major: 2, minor: 4 },
+    });
+
+    const pageQueryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    rtlRender(
+      <QueryClientProvider client={pageQueryClient}>
+        <TooltipProvider>
+          <PersonalPageContext.Provider
+            value={{
+              section: "providers",
+              pick: { kind: "local", hostId, hostName: "dev-box" },
+              state: { kind: "unknown" },
+              hostName: "dev-box",
+              hostId: null,
+              client: null,
+              notices: [],
+            }}
+          >
+            <ProvidersSettingsPanel />
+          </PersonalPageContext.Provider>
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    const listKey = providersListQueryKey(hostId);
+    await waitFor(() => {
+      expect(
+        pageQueryClient.getQueryData<
+          ResponseOfMethod<HostRpcRegistry, "providers.list">
+        >(listKey)?.providers[0]?.localSignIn?.status,
+      ).toBe("signed-out");
+    });
+    await screen.findByRole("tab", { name: "Profiles & Limits" });
+    fireEvent.click(railProviderRow(/^Codex/, false));
+    openProfilesTab();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Sign in on dev-box" }),
+    );
+
+    const dialog = await screen.findByRole("dialog", {
+      name: "Sign in on dev-box",
+    });
+    expect(await within(dialog).findByRole("alert")).toBeDefined();
+    expect(
+      messenger.calls.filter((call) => call.method === "providers.startLogin"),
+    ).toHaveLength(1);
+
+    const heldRequest = client.request("providers.startLogin", {
+      providerId: "codex",
+      profileId: null,
+      createProfile: null,
+      holderId: null,
+      target: null,
+    });
+    try {
+      await waitFor(() => {
+        expect(
+          messenger.calls.filter(
+            (call) => call.method === "providers.startLogin",
+          ),
+        ).toHaveLength(2);
+      });
+
+      const retry = within(dialog).getByRole("button", { name: "Try again" });
+      expect(retry).toHaveProperty("disabled", false);
+      fireEvent.click(retry);
+      await waitFor(() => {
+        expect(
+          pageQueryClient.isMutating({
+            mutationKey: providersMutationKeys.startLogin(),
+          }),
+        ).toBe(1);
+      });
+      expect(
+        messenger.calls.filter((call) => call.method === "providers.startLogin"),
+      ).toHaveLength(2);
+
+      providerRow = {
+        ...providerRow,
+        localSignIn: { status: "disabled", needsSignIn: false },
+      };
+      await pageQueryClient.refetchQueries({ queryKey: listKey, exact: true });
+      await waitFor(() => {
+        expect(
+          pageQueryClient.getQueryData<
+            ResponseOfMethod<HostRpcRegistry, "providers.list">
+          >(listKey)?.providers[0]?.localSignIn?.status,
+        ).toBe("disabled");
+      });
+      expect(screen.getByRole("dialog", { name: "Sign in on dev-box" })).toBe(
+        dialog,
+      );
+      releaseHeldStart(notStarted);
+      await heldRequest;
+      await waitFor(() => {
+        expect(
+          pageQueryClient.isMutating({
+            mutationKey: providersMutationKeys.startLogin(),
+          }),
+        ).toBe(0);
+      });
+
+      expect(
+        messenger.calls.filter((call) => call.method === "providers.startLogin"),
+      ).toHaveLength(2);
+      expect(screen.getByRole("dialog", { name: "Sign in on dev-box" })).toBe(
+        dialog,
+      );
+      expect(within(dialog).getByRole("alert").textContent).toContain(
+        "Sign-in did not start.",
+      );
+      expect(within(dialog).getByRole("button", { name: "Try again" })).toHaveProperty(
+        "disabled",
+        true,
+      );
+    } finally {
+      releaseHeldStart(notStarted);
+      await heldRequest.catch(() => undefined);
+    }
   });
 
   it("edits and switches a managed account", async () => {

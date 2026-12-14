@@ -326,44 +326,48 @@ describe("team Providers usage sign-in", () => {
       { ...reachableHost, hostLabel: "traycer" },
       { ...reachableHost, hostId: "host-b", hostLabel: "Studio" },
     ];
+    let hostProviderEnabled = true;
     const harness = await mountTeamAntigravity("editor", hosts, {
-      providerStateForComputer: (index, state) =>
-        index % 2 === 1
-          ? {
-              ...state,
-              loginCapability: {
-                oauthArgs: [],
-                token: state.loginCapability?.token ?? null,
-                codePaste: state.loginCapability?.codePaste ?? null,
-                terminalLogin: state.loginCapability?.terminalLogin ?? null,
-                remoteSafe: {},
-                selfOpensBrowser:
-                  state.loginCapability?.selfOpensBrowser ?? null,
-              },
-              localSignIn: { status: "signed-out", needsSignIn: true },
-            }
-          : {
-              ...state,
-              profiles: [
-                ...state.profiles,
-                {
-                  ...teamProviderProfile({
-                    profileId: "ambient-agy",
-                    label: "Local Antigravity",
-                    authStatus: "authenticated",
-                    personNotice: null,
-                    apiKeyConfigured: false,
-                  }),
-                  kind: "ambient",
-                  identity: {
-                    email: "local@example.com",
-                    tier: null,
-                    accountUuid: null,
-                  },
+      providerStateForComputer: (index, state) => {
+        const reported: ProvidersListResponse["providers"][number] =
+          index % 2 === 1
+            ? {
+                ...state,
+                loginCapability: {
+                  oauthArgs: [],
+                  token: state.loginCapability?.token ?? null,
+                  codePaste: state.loginCapability?.codePaste ?? null,
+                  terminalLogin: state.loginCapability?.terminalLogin ?? null,
+                  remoteSafe: {},
+                  selfOpensBrowser:
+                    state.loginCapability?.selfOpensBrowser ?? null,
                 },
-              ],
-              localSignIn: { status: "signed-in", needsSignIn: false },
-            },
+                localSignIn: { status: "signed-out", needsSignIn: true },
+              }
+            : {
+                ...state,
+                profiles: [
+                  ...state.profiles,
+                  {
+                    ...teamProviderProfile({
+                      profileId: "ambient-agy",
+                      label: "Local Antigravity",
+                      authStatus: "authenticated",
+                      personNotice: null,
+                      apiKeyConfigured: false,
+                    }),
+                    kind: "ambient",
+                    identity: {
+                      email: "local@example.com",
+                      tier: null,
+                      accountUuid: null,
+                    },
+                  },
+                ],
+                localSignIn: { status: "signed-in", needsSignIn: false },
+              };
+        return { ...reported, enabled: hostProviderEnabled };
+      },
     });
     seedLocalSignInProfileRecords(harness);
     render(<TeamProviders />, { wrapper: harness.Wrapper });
@@ -405,6 +409,34 @@ describe("team Providers usage sign-in", () => {
         createProfile: null,
       },
     ]);
+
+    hostProviderEnabled = false;
+    await harness.queryClient.refetchQueries({
+      queryKey: ["host", "host-b", "providers.list"],
+    });
+    await waitFor(() => {
+      expect(
+        providerReportForHost(harness, "host-b")?.providers[0]?.enabled,
+      ).toBe(false);
+    });
+    expect(
+      screen.getByRole("dialog", { name: "Sign in on Studio" }),
+    ).toBeTruthy();
+
+    hostProviderEnabled = true;
+    await harness.queryClient.refetchQueries({
+      queryKey: ["host", "host-b", "providers.list"],
+    });
+    await waitFor(() => {
+      expect(
+        providerReportForHost(harness, "host-b")?.providers[0]?.enabled,
+      ).toBe(true);
+    });
+    expect(
+      screen.getByRole("dialog", { name: "Sign in on Studio" }),
+    ).toBeTruthy();
+    expect(harness.paramsOf("providers.startLogin")).toHaveLength(1);
+    expect(hostIdsOf(harness, "providers.startLogin")).toEqual(["host-b"]);
   });
 
   it("keeps a computer's last local account report visible but unavailable after transport loss", async () => {

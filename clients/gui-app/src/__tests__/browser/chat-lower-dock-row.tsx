@@ -368,6 +368,19 @@ function botWorks(state: DockState): boolean {
 
 function surfaceProps(state: DockState): ChatLowerInteractionSurfacesProps {
   const running = botWorks(state);
+  const longTodo =
+    new URLSearchParams(window.location.search).get("longTodo") === "1"
+      ? {
+          ...SAMPLE_TODO,
+          items: SAMPLE_TODO.items.flatMap((item, index) =>
+            Array.from({ length: 8 }, (_, repeat) => ({
+              ...item,
+              id: `sample-long-todo-${String(index + 1)}-${String(repeat + 1)}`,
+              text: `${item.text} ${String(repeat + 1)}`,
+            })),
+          ),
+        }
+      : SAMPLE_TODO;
   return {
     epicId: EPIC_ID,
     viewTabId: "view-tab",
@@ -463,7 +476,7 @@ function surfaceProps(state: DockState): ChatLowerInteractionSurfacesProps {
       onClone: sampleNoop,
       onContinueOnTeamHosts: sampleNoop,
     },
-    todo: state.chips === "many" ? SAMPLE_TODO : null,
+    todo: state.chips === "many" ? longTodo : null,
     restoreContext:
       state.chips === "none"
         ? { ...SAMPLE_RESTORE, accumulatedFileChanges: [] }
@@ -606,6 +619,17 @@ export function LowerDockRowFixture(): ReactElement {
       <div className="border-b border-canvas-border/70 px-4 py-2 text-ui-sm font-medium">
         Filler bot
       </div>
+      {new URLSearchParams(window.location.search).get("layeredSurface") ===
+      "1" ? (
+        <div
+          role="dialog"
+          aria-label="Fixture dialog"
+          data-testid="lower-dock-fixture-dialog"
+          className="absolute left-4 top-12 z-50"
+        >
+          <button type="button">Dialog action</button>
+        </div>
+      ) : null}
       <div
         data-chat-pane=""
         className="relative flex min-h-0 flex-1 flex-col [container-type:size]"

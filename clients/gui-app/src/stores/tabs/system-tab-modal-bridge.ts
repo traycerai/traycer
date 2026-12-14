@@ -45,28 +45,28 @@ function isPublished(): boolean {
 
 /**
  * Whether the app is up past the host-readiness gate on an ordinary route
- * (`useDefaultHostGateOpen`), published by `SystemTabModalHost`. Settings
- * opens as the modal only then: before it, the gate shows Settings only as its
- * routed page, and a modal over a page the gate holds back would be lost.
+ * (`useDefaultHostGateOpen`), published by `SystemTabModalHost`. Settings and
+ * History open as modals only then: before it, the gate shows Settings only as
+ * its routed page, and a modal over a page the gate holds back would be lost.
  */
-let settingsModalAvailable = false;
+let systemModalsAvailable = false;
 const availabilityListeners = new Set<() => void>();
 
-export function setSettingsModalAvailable(available: boolean): void {
-  if (settingsModalAvailable === available) return;
-  settingsModalAvailable = available;
+export function setSystemModalsAvailable(available: boolean): void {
+  if (systemModalsAvailable === available) return;
+  systemModalsAvailable = available;
   for (const listener of [...availabilityListeners]) listener();
 }
 
-export function isSettingsModalAvailable(): boolean {
-  return settingsModalAvailable;
+export function areSystemModalsAvailable(): boolean {
+  return systemModalsAvailable;
 }
 
-export function useSettingsModalAvailable(): boolean {
+export function useSystemModalsAvailable(): boolean {
   return useSyncExternalStore(
     subscribeAvailability,
-    isSettingsModalAvailable,
-    isSettingsModalAvailable,
+    areSystemModalsAvailable,
+    areSystemModalsAvailable,
   );
 }
 

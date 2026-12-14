@@ -31,7 +31,7 @@ import {
 import { __resetNotificationsStoreForTests } from "@/stores/notifications/notifications-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
-import { setSettingsModalAvailable } from "@/stores/tabs/system-tab-modal-bridge";
+import { setSystemModalsAvailable } from "@/stores/tabs/system-tab-modal-bridge";
 
 const activeHostIdRef = vi.hoisted(() => ({
   value: null as string | null,
@@ -209,7 +209,7 @@ describe("useNotificationCenterOpenLifecycle", () => {
 
   afterEach(() => {
     cleanup();
-    setSettingsModalAvailable(false);
+    setSystemModalsAvailable(false);
     useNotificationsPopoverStore.getState().setOpen(false);
   });
 
@@ -317,7 +317,7 @@ describe("useNotificationCenterOpenLifecycle", () => {
   ])(
     "returns focus to the bell on Escape and not on settings navigation close ($state)",
     async ({ modalAvailable }) => {
-      setSettingsModalAvailable(modalAvailable);
+      setSystemModalsAvailable(modalAvailable);
       useSettingsSectionStore.getState().setSection(null);
       const router = mountBellWithRouter();
       const bell = await screen.findByTestId("notifications-bell");

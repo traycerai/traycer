@@ -70,6 +70,8 @@ export function EnvironmentLocalSignInDialog(props: {
       hostName={computer.name}
       state={state}
       mode={mode}
+      canRetry={!computer.offline && availableMode === mode}
+      admitScopedStart={null}
       beforeWrite={(requireSignIn, checkingLifetime) =>
         computer.authorizeWrite(providerId, requireSignIn, checkingLifetime)
       }

@@ -226,6 +226,53 @@ describe("profile usage retirement", () => {
     expect(client.getQueryData(usage("remote", "ambient"))).toBeUndefined();
   });
 
+  it("retires a folded ambient reading when its provider disappears and does not restore it when the provider returns", () => {
+    const client = new QueryClient();
+    const key = providersListQueryKey("remote");
+    const markedManaged = {
+      ...profile("unknown", identity, null),
+      terminalOnThisComputer: true,
+    };
+    const provider = {
+      providerId: "codex",
+      profiles: [markedManaged],
+      localSignIn: { status: "signed-in", needsSignIn: false },
+    };
+    client.setQueryData(key, { native: null, providers: [provider] });
+    client.setQueryData(usage("remote", "ambient"), "old ambient reading");
+    render(<ProfileUsageRetirementsMount />, { wrapper: wrap(client) });
+
+    act(() => {
+      client.setQueryData(key, { native: null, providers: [] });
+    });
+
+    expect(client.getQueryData(usage("remote", "ambient"))).toBeUndefined();
+
+    const returningIdentity = {
+      ...identity,
+      spendScopeKey: { providerId: "codex", email: "next@example.test" },
+    };
+    act(() => {
+      client.setQueryData(key, {
+        native: null,
+        providers: [
+          {
+            ...provider,
+            profiles: [
+              {
+                ...markedManaged,
+                profileId: "next-work",
+                credentialIdentity: returningIdentity,
+              },
+            ],
+          },
+        ],
+      });
+    });
+
+    expect(client.getQueryData(usage("remote", "ambient"))).toBeUndefined();
+  });
+
   it("clears a mounted reader before a timeout for the next account", async () => {
     const client = new QueryClient();
     const key = usage("host-a", "work");
