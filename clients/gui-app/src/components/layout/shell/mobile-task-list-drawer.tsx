@@ -218,7 +218,7 @@ function MobileTaskListTop(props: { readonly onClose: () => void }) {
         if (control !== null) props.onClose();
       }}
     >
-      <TaskListEnvironmentSwitcher rowRef={rowRef} />
+      <TaskListEnvironmentSwitcher rowRef={rowRef} form="boxed" />
       <TaskListLoneSectionNew buttonClassName="size-8.5" />
       <MobileNotificationsButton />
       <HistoryButton />
