@@ -14,6 +14,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useMemo,
   useState,
   type ReactNode,
@@ -80,7 +81,10 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { ChatProviderFallbackState } from "@/components/chat/fallback/fallback-state";
 import { ChatLowerDock } from "@/components/chat/chat-lower-dock";
-import { ChatDockRowLeadContext } from "@/components/chat/chat-dock-compact-context";
+import {
+  ChatDockRowLeadContext,
+  type ChatDockRowLead,
+} from "@/components/chat/chat-dock-compact-context";
 import { QueueMessageInputContext } from "@/components/chat/queue-message-input-context";
 import { CHAT_SANDBOXES_ROW_CLASS } from "@/components/chat/chat-sandboxes-panel";
 import { LiveSandboxStatusRow } from "@/components/sandboxes/live-sandbox-status-row";
@@ -112,7 +116,16 @@ import {
   useCourierWorking,
 } from "@/components/courier/courier-skin-context";
 import { useCourierComposerSubmit } from "@/components/courier/courier-reply-send";
-import { CourierWorkingLine } from "@/components/courier/courier-working-line";
+import {
+  CourierWorkerList,
+  CourierWorkerSegments,
+  CourierWorkingLine,
+  CourierWorkingStatus,
+} from "@/components/courier/courier-working-line";
+import {
+  useWorkerListOpen,
+  type WorkerList,
+} from "@/stores/task-bots/working-agents-open-store";
 import {
   ComposerTopJoinContext,
   type ComposerTopJoin,
@@ -735,6 +748,7 @@ const ChatLowerInteractionSurfacesBody = memo(
     const courierWorkers = useCourierWorkerLists();
     const courierWorkingLine = useCourierWorkingLine({
       epicId: props.epicId,
+      chatId: props.chatId,
       snapshotLoaded: props.runtime.snapshotLoaded,
       selfAgent: stopControls.self,
       workers: courierWorkers,
@@ -798,15 +812,11 @@ const ChatLowerInteractionSurfacesBody = memo(
       ),
       queueItemCount: props.queue.value.items.length,
     });
-    const composerTopJoin = composerTopJoinUnder(
+    const dockLine = drawnDockLine({
       dockShown,
-      lowerSurfaceTopSpacing,
-    );
-    const composerTopSpacing = composerTopSpacingUnder(lowerSurfaceTopSpacing, {
-      courierSkin,
-      dockShown,
-      workingLine: courierWorkingLine !== null,
-      chips: chrome.strip.chips.length > 0,
+      belowDock: lowerSurfaceTopSpacing,
+      chips: chrome.strip.chips.length,
+      courier: courierWorkingLine,
     });
     const approvalVisible = approvalSurfaceVisible(
       props.runtime.snapshotLoaded,
@@ -840,10 +850,10 @@ const ChatLowerInteractionSurfacesBody = memo(
 
     const composerLayout = useMemo(
       () => ({
-        topSpacing: composerTopSpacing,
+        topSpacing: dockLine.composerTopSpacing,
         slotBottomSpacing: "normal" as const,
       }),
-      [composerTopSpacing],
+      [dockLine.composerTopSpacing],
     );
 
     const composerModel = useMemo(
@@ -887,7 +897,9 @@ const ChatLowerInteractionSurfacesBody = memo(
       <ChatComposerBannerPortalProvider hidden={keyboardFocusLayout}>
         {/* No view eye under a subagent's conversation, in any row. */}
         <CourierViewEyeSuppressed when={props.subagentView !== null}>
-          <div ref={setLowerSurfaces} className="contents">
+          {/* The group the dock's pill reads the box's focus from, so its
+            border takes the tone the box's ring takes. */}
+          <div ref={setLowerSurfaces} className="group/lower-surfaces contents">
             <ChatDockCompactStripProvider value={chrome.strip}>
               <RuntimeGatedApprovalSurface
                 model={composerModel}
@@ -911,9 +923,7 @@ const ChatLowerInteractionSurfacesBody = memo(
                   {/* The dock takes the composer's gutter (its one row on a
                       phone on its side). */}
                   <ComposerFocusLayoutContext value={focusLayout}>
-                    <ChatDockRowLeadContext
-                      value={dockShown ? courierWorkingLine : null}
-                    >
+                    <ChatDockRowLeadContext value={dockLine.lead}>
                       <ChatLowerDock
                         snapshotLoaded={props.runtime.snapshotLoaded}
                         epicId={props.epicId}
@@ -977,15 +987,14 @@ const ChatLowerInteractionSurfacesBody = memo(
                 own above the box. */}
               {!dockShown && courierWorkingLine !== null ? (
                 <ComposerSlotShell topSpacing="normal" bottomSpacing="none">
-                  {/* Laid out as the dock's chip row lays it out. */}
                   <div className="flex flex-wrap items-center gap-x-1.5 gap-y-2 pb-2">
-                    {courierWorkingLine}
+                    {courierWorkingLine.row}
                   </div>
                 </ComposerSlotShell>
               ) : null}
               {courierWorkingAnnouncer}
               <ComposerFocusLayoutContext value={focusLayout}>
-                <ComposerTopJoinContext value={composerTopJoin}>
+                <ComposerTopJoinContext value={dockLine.composerTopJoin}>
                   <ChatComposerRegion
                     model={composerModel}
                     layout={composerLayout}
@@ -1098,34 +1107,58 @@ function useChatSandboxRow(
   );
 }
 
-/**
- * The space above the composer: `close` under the bots view's row of the
- * working line and the chips, which then stands just above the message box;
- * otherwise what the dock's frame says.
- */
-function composerTopSpacingUnder(
-  belowDock: ChatLowerSurfaceTopSpacing,
-  row: {
-    readonly courierSkin: boolean;
-    readonly dockShown: boolean;
-    readonly workingLine: boolean;
-    readonly chips: boolean;
-  },
-): ChatLowerSurfaceTopSpacing {
-  const rowDrawn =
-    row.courierSkin && row.dockShown && (row.workingLine || row.chips);
-  return rowDrawn && belowDock === "normal" ? "close" : belowDock;
+interface DrawnDockLine {
+  /** The bots view's part of the dock's line, where the dock is drawn. */
+  readonly lead: ChatDockRowLead | null;
+  /**
+   * Flush (`connected`) under a dock that draws its line: the pill is a tab
+   * on whatever the line stands on, and a line of status text alone keeps
+   * its own gap above the box. Otherwise what the dock's frame says.
+   */
+  readonly composerTopSpacing: ChatLowerSurfaceTopSpacing;
+  /** What stands on the box's top edge, for the corners it squares. */
+  readonly composerTopJoin: ComposerTopJoin;
 }
 
 /**
- * What stands on the box's top edge: the dock's frame while it holds
- * something, which the composer tucks into (`connected`).
+ * The dock's line (`ChatLowerDock`) and what it means for the box under the
+ * dock, decided from the same facts the dock draws from: the frame filled (a
+ * row, the queue, an open list), the pill (a chip or a worker segment) and
+ * the bots view's status text.
  */
+function drawnDockLine(input: {
+  readonly dockShown: boolean;
+  /** What the dock's frame alone asks of the composer's top edge. */
+  readonly belowDock: ChatLowerSurfaceTopSpacing;
+  /** How many dock sections stand as segments of the pill. */
+  readonly chips: number;
+  readonly courier: CourierLine | null;
+}): DrawnDockLine {
+  if (!input.dockShown) {
+    return {
+      lead: null,
+      composerTopSpacing: input.belowDock,
+      composerTopJoin: null,
+    };
+  }
+  const lead = input.courier === null ? null : input.courier.lead;
+  const pill = input.chips > 0 || (lead !== null && lead.segments !== null);
+  const frameFilled =
+    input.belowDock === "connected" || (lead !== null && lead.list !== null);
+  const drawn = pill || lead !== null;
+  return {
+    lead,
+    composerTopSpacing: drawn ? "connected" : input.belowDock,
+    composerTopJoin: composerTopJoinUnder(frameFilled, pill),
+  };
+}
+
 function composerTopJoinUnder(
-  dockShown: boolean,
-  belowDock: ChatLowerSurfaceTopSpacing,
+  frameFilled: boolean,
+  pill: boolean,
 ): ComposerTopJoin {
-  return dockShown && belowDock === "connected" ? "frame" : null;
+  if (frameFilled) return "frame";
+  return pill ? "tab" : null;
 }
 
 function dockDrawn(
@@ -1198,14 +1231,22 @@ function dockListsActiveAgents(
   return !courierSkin && selfAgent !== null && activeAgents.length > 0;
 }
 
+interface CourierLine {
+  /** Its parts, each where the dock draws it. */
+  readonly lead: ChatDockRowLead;
+  /** The same line as one row, where the dock is not drawn. */
+  readonly row: ReactNode;
+}
+
 /**
- * A bot's or thread's working line and its workers' chips, while its turn
+ * A bot's or thread's working line and its workers' segments, while its turn
  * runs, a worker of it works or waits, or one has failed, and it is not
  * waiting on the person: then the card they answer is what stands above the
  * message box. `null` when there is none.
  */
 function useCourierWorkingLine(props: {
   readonly epicId: string;
+  readonly chatId: string;
   readonly snapshotLoaded: boolean;
   readonly selfAgent: AgentRow | null;
   readonly workers: CourierWorkerLists;
@@ -1213,9 +1254,16 @@ function useCourierWorkingLine(props: {
   readonly stopTargets: ReadonlyArray<AgentRow>;
   readonly approvals: ChatLowerApprovalsState;
   readonly interview: ChatLowerInterviewState;
-}): ReactNode {
+}): CourierLine | null {
   const courierSkin = useCourierSkin();
   const working = useCourierWorking();
+  const listId = useId();
+  // The bot's own chat, whose lists these are; the tile's chat stands in
+  // before its agent is known, when nothing is listed.
+  const open = useWorkerListOpen(
+    props.epicId,
+    props.selfAgent?.id ?? props.chatId,
+  );
   const waitingOnPerson =
     humanActionableApprovals(props.approvals.pendingApprovals).length > 0 ||
     props.approvals.pendingFileEditApprovals.length > 0 ||
@@ -1231,15 +1279,71 @@ function useCourierWorkingLine(props: {
   ) {
     return null;
   }
-  return (
-    <CourierWorkingLine
-      epicId={props.epicId}
-      chatId={props.selfAgent.id}
-      workers={props.workers}
-      stopTargets={props.stopTargets}
-      working={working}
-    />
-  );
+  return courierLineParts({
+    epicId: props.epicId,
+    chatId: props.selfAgent.id,
+    workers: props.workers,
+    stopTargets: props.stopTargets,
+    working,
+    open,
+    listId,
+  });
+}
+
+/** A bot's working line, built in its parts and as one row. */
+function courierLineParts(input: {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly workers: CourierWorkerLists;
+  readonly stopTargets: ReadonlyArray<AgentRow>;
+  readonly working: boolean;
+  /** The worker list asked for, shown while it has workers to list. */
+  readonly open: WorkerList | null;
+  readonly listId: string;
+}): CourierLine {
+  const { epicId, chatId, workers, open, listId } = input;
+  const shownList = open !== null && workers[open].length > 0 ? open : null;
+  const counted = workers.working.length > 0 || workers.failed.length > 0;
+  return {
+    lead: {
+      status: (
+        <CourierWorkingStatus
+          working={input.working}
+          workers={workers.working.length}
+        />
+      ),
+      segments: counted ? (
+        <CourierWorkerSegments
+          epicId={epicId}
+          chatId={chatId}
+          workers={workers}
+          shownList={shownList}
+          listId={listId}
+        />
+      ) : null,
+      list:
+        shownList === null ? null : (
+          <CourierWorkerList
+            epicId={epicId}
+            chatId={chatId}
+            list={shownList}
+            listId={listId}
+            workers={workers[shownList]}
+            stopTargets={input.stopTargets}
+            placement="frame"
+          />
+        ),
+    },
+    row: (
+      <CourierWorkingLine
+        epicId={epicId}
+        chatId={chatId}
+        workers={workers}
+        stopTargets={input.stopTargets}
+        working={input.working}
+      />
+    ),
+  };
 }
 
 /**
@@ -1476,8 +1580,8 @@ function ComposerSurface(props: {
   const belowSpacing: ChatLowerSurfaceTopSpacing =
     escapeHatch === null ? layout.topSpacing : "connected";
   // `underDock`: nothing stands between the dock and the box, so the dock's
-  // frame stands on the box itself and the box squares its corners for it;
-  // under a notice or a card it keeps them.
+  // frame or pill stands on the box itself and the box squares its corners
+  // for it; under a notice or a card it keeps them.
   function renderComposer(
     topSpacing: ChatLowerSurfaceTopSpacing,
     underDock: boolean,

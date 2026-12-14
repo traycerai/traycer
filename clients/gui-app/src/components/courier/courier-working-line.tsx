@@ -11,8 +11,8 @@ import { BotMessageSquare, Hourglass } from "lucide-react";
 import { AgentStopButton } from "@/components/chat/agent-stop-button";
 import { ChatDockCompactChip } from "@/components/chat/chat-dock-compact-chip";
 import { ChatDockChipIcon } from "@/components/chat/chat-dock-compact-strip";
+import { chatDockPillClass } from "@/components/chat/chat-dock-compact-context";
 import {
-  COURIER_WORKING_LINE_WORDINGS,
   courierWorkingLineState,
   courierWorkingLineText,
   type CourierWorkingLineState,
@@ -54,24 +54,11 @@ const LIST_NAMES: Readonly<Record<WorkerList, string>> = {
 };
 
 /**
- * Above a bot's or a thread's message box: on the left a line saying what
- * this chat is doing now ("Thinking", "Running a command", each followed by
- * typing dots), or, once its own turn has ended while its workers work, a
- * still "Waiting on workers". All of it in the muted text colour. On the right, at the head of the row's chips, one chip counting
- * its workers that are working or waiting, and one counting those that
- * failed, each absent at zero. A chip opens its list under the row, above the
- * box, closing the other's; Escape closes it. Each row of a list shows the
- * worker's harness, names it, opens the worker's own chat as its tab beside
- * this one, and says what it is doing.
- *
- * In the working list a Stop, shown while the row is hovered or holds focus,
- * stops a worker with everything it started: on the workers this chat could
- * always stop from here (`stopTargets`, its own working descendants), routed
- * to each one's host as it always was. A worker counted here only through a
- * thread gets no Stop, so no one gets a Stop they did not have.
- *
- * The line is not a live region: a screen reader is not told each step, and
- * reads the line where it stands.
+ * A bot's or a thread's working line where the dock is not drawn (the
+ * keyboard's one-row layout, a subagent's conversation): its three parts in
+ * one row above the box, the segments in a pill of their own and the open
+ * list on a line of its own under them. Where the dock is drawn, the parts
+ * stand apart in the dock's line and frame instead (`ChatDockRowLead`).
  */
 export function CourierWorkingLine(props: {
   readonly epicId: string;
@@ -84,34 +71,15 @@ export function CourierWorkingLine(props: {
   readonly working: boolean;
 }) {
   const { epicId, chatId, workers } = props;
-  const open = useWorkerListOpen(epicId, chatId);
-  const mobileTarget = use(MobileTileOpenTargetContext);
-  const botDoing = useCourierBotDoing();
-  const workingChipRef = useRef<HTMLSpanElement | null>(null);
-  const failedChipRef = useRef<HTMLSpanElement | null>(null);
   const listId = useId();
-  const shownList: WorkerList | null =
-    open !== null && workers[open].length > 0 ? open : null;
-  const line = useHeldLine(
-    courierWorkingLineState({
-      working: props.working,
-      doing: botDoing,
-      workers: workers.working.length,
-    }),
-    workers.working.length,
-  );
-  const onOpenWorker = (worker: CourierWorker): void => {
-    setWorkerListOpen(epicId, chatId, null);
-    openTaskChat(epicId, worker.id, mobileTarget);
-  };
-  const toggle = (list: WorkerList): void => {
-    setWorkerListOpen(epicId, chatId, shownList === list ? null : list);
-  };
+  const open = useWorkerListOpen(epicId, chatId);
+  // The list asked for, while it has workers to list.
+  const shownList = open !== null && workers[open].length > 0 ? open : null;
+  const counted = workers.working.length > 0 || workers.failed.length > 0;
   return (
-    // `contents`, so the line, the chips and the list lay out in the row
-    // that holds them: the dock's chip row, where the line takes the slack on
-    // the left, the chips stand at the head of the chips on the right, and
-    // the list takes a line of its own under them.
+    // `contents`, so the line, the pill and the list lay out in the row that
+    // holds them: the line takes the slack on the left, the pill stands at
+    // the right end, and the list takes a line of its own under them.
     <div
       className="contents"
       data-testid="courier-working-line"
@@ -119,35 +87,32 @@ export function CourierWorkingLine(props: {
       // area.
       data-mobile-shell-touch-scope=""
     >
-      <CourierStatusLine line={line} />
-      <WorkingChip
-        workers={workers.working}
-        chipRef={workingChipRef}
-        open={shownList === "working"}
-        listId={listId}
-        onToggle={() => {
-          toggle("working");
-        }}
-      />
-      <FailedChip
-        count={workers.failed.length}
-        chipRef={failedChipRef}
-        open={shownList === "failed"}
-        listId={listId}
-        onToggle={() => {
-          toggle("failed");
-        }}
-      />
+      <div className="pointer-events-none flex min-w-0 flex-1">
+        <CourierWorkingStatus
+          working={props.working}
+          workers={workers.working.length}
+        />
+      </div>
+      {counted ? (
+        <span className={chatDockPillClass("none")}>
+          <CourierWorkerSegments
+            epicId={epicId}
+            chatId={chatId}
+            workers={workers}
+            shownList={shownList}
+            listId={listId}
+          />
+        </span>
+      ) : null}
       {shownList === null ? null : (
-        <WorkerListPanel
+        <CourierWorkerList
           epicId={epicId}
           chatId={chatId}
           list={shownList}
           listId={listId}
           workers={workers[shownList]}
           stopTargets={props.stopTargets}
-          chip={shownList === "working" ? workingChipRef : failedChipRef}
-          onOpenWorker={onOpenWorker}
+          placement="row"
         />
       )}
     </div>
@@ -155,87 +120,58 @@ export function CourierWorkingLine(props: {
 }
 
 /**
- * The line on the left. It takes the row's slack and no pointer, so the
- * conversation behind it still scrolls. Its words are never cut while the row
- * can hold them: it keeps room for its longest wording, the same whatever it
- * says now, so where the chips and an open list's actions leave less than
- * that, they take a line of their own under it, and do so for every step
- * alike rather than moving as the words change. Only a row too narrow for the
- * words alone cuts them, with the typing dots, or the hourglass's "…", as the
- * one sign of it. With nothing to say it still takes the slack, so the chips
- * keep to the right.
+ * What the chat is doing now ("Thinking", "Running a command", each followed
+ * by typing dots), or, once its own turn has ended while its workers work, a
+ * still "Waiting on workers"; nothing while it has nothing to say. In the
+ * muted text colour, on one line, cut with an ellipsis where the line runs
+ * out of room before the pill.
+ *
+ * It takes no pointer: the line it stands in lets the wheel and a press
+ * through to the conversation behind it, and only the pill answers them.
+ *
+ * Not a live region: a screen reader is not told each step, and reads the
+ * line where it stands.
  */
-function CourierStatusLine(props: { readonly line: HeldLine }) {
-  const { line } = props;
+export function CourierWorkingStatus(props: {
+  readonly working: boolean;
+  /** How many of the chat's workers are working or waiting. */
+  readonly workers: number;
+}) {
+  const botDoing = useCourierBotDoing();
+  const line = useHeldLine(
+    courierWorkingLineState({
+      working: props.working,
+      doing: botDoing,
+      workers: props.workers,
+    }),
+    props.workers,
+  );
+  if (line.text === null) return null;
   return (
-    <div className="pointer-events-none mr-1.5 flex max-w-full min-w-0 flex-[1_0_auto]">
-      {line.text === null ? null : (
-        // The longest wording, unseen, in the line's own cell: the cell is as
-        // wide as it, and the line drawn over it hugs its own words. The one
-        // column can shrink below it, clipping the unseen wordings, where the
-        // row is too narrow for them; the line then cuts its words to fit.
-        <span className="grid max-w-full min-w-0 grid-cols-[minmax(0,1fr)] overflow-hidden">
-          {COURIER_WORKING_LINE_WORDINGS.map((wording) => (
-            <span
-              key={wording}
-              aria-hidden
-              className={cn(
-                STATUS_LINE_BOX,
-                "invisible col-start-1 row-start-1 select-none",
-              )}
-            >
-              <span className="whitespace-nowrap">{wording}</span>
-              <span className={cn(TYPING_DOTS_WIDTH, "shrink-0")} />
-            </span>
-          ))}
-          <span
-            data-testid="courier-working-status"
-            data-waiting={line.waiting ? "" : undefined}
-            // Opaque, as a chip is: the row it stands in has no fill of its
-            // own, so the transcript scrolls behind it. It takes the pointer
-            // as every opaque piece of the row does, so a press on it never
-            // reaches the conversation hidden behind it.
-            // Muted, as a chat app's typing indicator is: it says the chat is
-            // busy without asking to be read.
-            className={cn(
-              STATUS_LINE_BOX,
-              "pointer-events-auto col-start-1 row-start-1 max-w-full min-w-0 justify-self-start bg-canvas",
-            )}
-          >
-            {/* The chat's own work moves: its words, then typing dots after
-                them (the words carry no "…" of their own, and are clipped,
-                not given one, so the dots stay the only dots). Waiting on its
-                workers stands still, behind an hourglass. */}
-            {line.waiting ? (
-              <Hourglass className="size-3 shrink-0" aria-hidden />
-            ) : null}
-            <span
-              className={
-                line.waiting
-                  ? "truncate"
-                  : "min-w-0 overflow-hidden whitespace-nowrap"
-              }
-            >
-              {line.text}
-            </span>
-            {line.waiting ? null : (
-              <AgentSpinningDots
-                className="shrink-0"
-                testId={undefined}
-                variant="typing"
-                restOpacity={STATUS_DOTS_REST_OPACITY}
-              />
-            )}
-          </span>
-        </span>
+    <span
+      data-testid="courier-working-status"
+      data-waiting={line.waiting ? "" : undefined}
+      // Muted, as a chat app's typing indicator is: it says the chat is busy
+      // without asking to be read.
+      className="pointer-events-none flex max-w-full min-w-0 items-center gap-1 px-1.5 py-0.5 text-ui-sm font-medium text-muted-foreground"
+    >
+      {/* The chat's own work moves: its words, then typing dots after them.
+          Waiting on its workers stands still, behind an hourglass. */}
+      {line.waiting ? (
+        <Hourglass className="size-3 shrink-0" aria-hidden />
+      ) : null}
+      <span className="min-w-0 truncate">{line.text}</span>
+      {line.waiting ? null : (
+        <AgentSpinningDots
+          className="shrink-0"
+          testId={undefined}
+          variant="typing"
+          restOpacity={STATUS_DOTS_REST_OPACITY}
+        />
       )}
-    </div>
+    </span>
   );
 }
-
-/** The line's box: its words, an icon or dots beside them, its padding. */
-const STATUS_LINE_BOX =
-  "flex items-center gap-1 rounded-md px-1.5 py-0.5 text-ui-sm font-medium text-muted-foreground";
 
 /**
  * How faint the line's typing dots get, at the bottom of their pulse and when
@@ -245,29 +181,97 @@ const STATUS_LINE_BOX =
  */
 const STATUS_DOTS_REST_OPACITY = 0.9;
 
-/** The chip counting the workers working or waiting; none at zero. */
+/** The id of the box around a worker segment, for the list's focus return. */
+function workerSegmentId(listId: string, list: WorkerList): string {
+  return `${listId}-${list}`;
+}
+
+/**
+ * The chat's worker counts as segments of a pill: one counting the workers
+ * working or waiting, one counting those that failed, each absent at zero. A
+ * segment opens its list where the dock opens lists, closing whatever list
+ * was open; pressed again, or Escape on it, closes it.
+ */
+export function CourierWorkerSegments(props: {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly workers: CourierWorkerLists;
+  readonly shownList: WorkerList | null;
+  /** The open list's DOM id, shared with `CourierWorkerList`. */
+  readonly listId: string;
+}) {
+  const { epicId, chatId, shownList, listId } = props;
+  const toggle = (list: WorkerList): void => {
+    setWorkerListOpen(epicId, chatId, shownList === list ? null : list);
+  };
+  return (
+    <>
+      <WorkingChip
+        workers={props.workers.working}
+        segmentId={workerSegmentId(listId, "working")}
+        open={shownList === "working"}
+        listId={listId}
+        onToggle={() => {
+          toggle("working");
+        }}
+      />
+      <FailedChip
+        count={props.workers.failed.length}
+        segmentId={workerSegmentId(listId, "failed")}
+        open={shownList === "failed"}
+        listId={listId}
+        onToggle={() => {
+          toggle("failed");
+        }}
+      />
+    </>
+  );
+}
+
+/** Escape on an open segment closes its list and leaves focus on it. */
+function useEscapeClosesOpenSegment(
+  ref: RefObject<HTMLSpanElement | null>,
+  open: boolean,
+  onToggle: () => void,
+): void {
+  useEffect(() => {
+    const node = ref.current;
+    if (node === null || !open) return undefined;
+    const onKeyDown = (event: globalThis.KeyboardEvent): void => {
+      if (event.key !== "Escape") return;
+      if (useEpicDndStore.getState().activeSource !== null) return;
+      event.preventDefault();
+      onToggle();
+    };
+    node.addEventListener("keydown", onKeyDown);
+    return () => {
+      node.removeEventListener("keydown", onKeyDown);
+    };
+  }, [ref, open, onToggle]);
+}
+
+/** The segment counting the workers working or waiting; none at zero. */
 function WorkingChip({
   workers,
-  chipRef,
+  segmentId,
   open,
   listId,
   onToggle,
 }: {
   readonly workers: ReadonlyArray<CourierWorker>;
-  readonly chipRef: RefObject<HTMLSpanElement | null>;
+  readonly segmentId: string;
   readonly open: boolean;
   readonly listId: string;
   readonly onToggle: () => void;
 }) {
+  const ref = useRef<HTMLSpanElement | null>(null);
+  useEscapeClosesOpenSegment(ref, open, onToggle);
   const count = workers.length;
   if (count === 0) return null;
   // The icon moves only while a worker is in a turn.
   const inTurn = workers.some((worker) => worker.activity === "working");
   return (
-    <span
-      ref={chipRef}
-      className="pointer-events-auto inline-flex shrink-0 items-center"
-    >
+    <span ref={ref} id={segmentId} className={WORKER_SEGMENT_BOX}>
       <ChatDockCompactChip
         icon={<ChatDockChipIcon icon={BotMessageSquare} working={inTurn} />}
         text={`${count}`}
@@ -280,6 +284,7 @@ function WorkingChip({
         pulseToken={null}
         expanded={open}
         controls={open ? listId : null}
+        variant="segment"
         testId="courier-workers-chip"
         onClick={onToggle}
       />
@@ -287,26 +292,25 @@ function WorkingChip({
   );
 }
 
-/** The chip counting the workers that failed, in the failure tone; none at zero. */
+/** The segment counting the workers that failed, in the failure tone; none at zero. */
 function FailedChip({
   count,
-  chipRef,
+  segmentId,
   open,
   listId,
   onToggle,
 }: {
   readonly count: number;
-  readonly chipRef: RefObject<HTMLSpanElement | null>;
+  readonly segmentId: string;
   readonly open: boolean;
   readonly listId: string;
   readonly onToggle: () => void;
 }) {
+  const ref = useRef<HTMLSpanElement | null>(null);
+  useEscapeClosesOpenSegment(ref, open, onToggle);
   if (count === 0) return null;
   return (
-    <span
-      ref={chipRef}
-      className="pointer-events-auto inline-flex shrink-0 items-center"
-    >
+    <span ref={ref} id={segmentId} className={WORKER_SEGMENT_BOX}>
       <ChatDockCompactChip
         icon={
           <FAILURE_TONE.Icon
@@ -324,6 +328,7 @@ function FailedChip({
         pulseToken={null}
         expanded={open}
         controls={open ? listId : null}
+        variant="segment"
         testId="courier-failed-workers-chip"
         onClick={onToggle}
       />
@@ -331,52 +336,64 @@ function FailedChip({
   );
 }
 
+/** A worker segment's box in the pill: it takes the pointer, as the pill does. */
+const WORKER_SEGMENT_BOX = "pointer-events-auto inline-flex shrink-0";
+
 /**
- * The open list, under the row. Escape anywhere in it, or on the chip that
- * opened it, closes it and leaves focus on that chip, in one press: a
- * worker's title shows a tooltip while it holds focus, and the tooltip's own
- * dismissal of the same key does not keep the list open.
+ * The open list. In the dock it fills the frame where a pill's list opens,
+ * which draws its outline (`frame`); where the dock is not drawn it is a card
+ * of its own on a line under the row (`row`). Escape anywhere in it closes it
+ * and leaves focus on the segment that opened it, in one press: a worker's
+ * title shows a tooltip while it holds focus, and the tooltip's own dismissal
+ * of the same key does not keep the list open.
  */
-function WorkerListPanel(props: {
+export function CourierWorkerList(props: {
   readonly epicId: string;
   readonly chatId: string;
   readonly list: WorkerList;
   readonly listId: string;
   readonly workers: ReadonlyArray<CourierWorker>;
   readonly stopTargets: ReadonlyArray<AgentRow>;
-  readonly chip: RefObject<HTMLSpanElement | null>;
-  readonly onOpenWorker: (worker: CourierWorker) => void;
+  readonly placement: "frame" | "row";
 }) {
-  const { epicId, chatId, chip: chipRef, list } = props;
+  const { epicId, chatId, list, listId } = props;
+  const mobileTarget = use(MobileTileOpenTargetContext);
   const { doing } = useEpicAgentActivity(epicId);
   const listRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     const listNode = listRef.current;
-    const chip = chipRef.current;
-    if (listNode === null || chip === null) return undefined;
-    // Listened to on the list and the chip alone, so only a key pressed in
-    // them closes it; a dialog elsewhere keeps its own Escape.
+    if (listNode === null) return undefined;
+    // Listened to on the list alone, so only a key pressed in it closes it; a
+    // dialog elsewhere keeps its own Escape.
     const onKeyDown = (event: globalThis.KeyboardEvent): void => {
       if (event.key !== "Escape") return;
       if (useEpicDndStore.getState().activeSource !== null) return;
       event.preventDefault();
       setWorkerListOpen(epicId, chatId, null);
-      chip.querySelector("button")?.focus();
+      listNode.ownerDocument
+        .getElementById(workerSegmentId(listId, list))
+        ?.querySelector("button")
+        ?.focus();
     };
     listNode.addEventListener("keydown", onKeyDown);
-    chip.addEventListener("keydown", onKeyDown);
     return () => {
       listNode.removeEventListener("keydown", onKeyDown);
-      chip.removeEventListener("keydown", onKeyDown);
     };
-  }, [epicId, chatId, chipRef, list]);
+  }, [epicId, chatId, listId, list]);
+  const onOpenWorker = (worker: CourierWorker): void => {
+    setWorkerListOpen(epicId, chatId, null);
+    openTaskChat(epicId, worker.id, mobileTarget);
+  };
   return (
     <div
       ref={listRef}
-      id={props.listId}
+      id={listId}
       role="group"
       aria-label={LIST_NAMES[list]}
       data-worker-list={list}
+      // On touch each worker's Stop, 20-24px tall, gets a finger-sized hit
+      // area.
+      data-mobile-shell-touch-scope=""
       // Capped, so a long list leaves the conversation and the message box
       // in view and scrolls on its own. One grid whose columns every row
       // shares (each row is a subgrid of it): the harness icon; the title,
@@ -387,7 +404,9 @@ function WorkerListPanel(props: {
       // a row's own padding counts as a margin on its first and last cells,
       // and a fixed column would let it run into the gap.
       className={cn(
-        "pointer-events-auto order-last grid max-h-[40vh] basis-full content-start gap-x-2.5 overflow-y-auto rounded-2xl border border-input bg-card p-1.25",
+        "pointer-events-auto grid max-h-[40vh] content-start gap-x-2.5 overflow-y-auto p-1.25",
+        props.placement === "row" &&
+          "order-last basis-full rounded-2xl border border-input bg-card",
         list === "working"
           ? "grid-cols-[auto_minmax(0,1fr)_fit-content(40%)_auto]"
           : "grid-cols-[auto_minmax(0,1fr)_fit-content(40%)]",
@@ -396,7 +415,7 @@ function WorkerListPanel(props: {
       {props.workers.map((worker) => (
         <CourierWorkerRow
           key={worker.id}
-          epicId={props.epicId}
+          epicId={epicId}
           worker={worker}
           list={list}
           doing={doing.get(worker.id) ?? null}
@@ -406,7 +425,7 @@ function WorkerListPanel(props: {
                 null)
               : null
           }
-          onOpenWorker={props.onOpenWorker}
+          onOpenWorker={onOpenWorker}
         />
       ))}
     </div>

@@ -2,7 +2,6 @@ import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import { cancelActiveDockPanelResize } from "@/components/chat/chat-dock-panel-resize";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 import { cn } from "@/lib/utils";
-import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import {
   useCallback,
   useEffect,
@@ -30,10 +29,12 @@ import {
 } from "@/lib/animation/status-animation-clock";
 import {
   ChatDockCompactStripContext,
+  chatDockPillClass,
   useChatDockCompactStrip,
   type ChatDockCompactChipGlyph,
   type ChatDockCompactChipModel,
   type ChatDockCompactStripValue,
+  type ChatDockPillJoin,
 } from "@/components/chat/chat-dock-compact-context";
 
 export type {
@@ -231,11 +232,12 @@ function ChatDockCompactPill(props: {
       // `contents` at rest, a real box while a session is live: the hotspot
       // ref lands here, and a `display: contents` node has no rect for the
       // hover outline or the travelling ring to measure.
-      className={cn(props.editing ? "inline-flex items-center" : "contents")}
+      className={cn(props.editing ? "inline-flex" : "contents")}
       ref={hotspotRef}
     >
       <ChatDockCompactChip
         tone="default"
+        variant="segment"
         icon={
           <ChipGlyph glyph={props.chip.glyph} working={props.chip.working} />
         }
@@ -296,7 +298,7 @@ function ChatDockCompactPillItem(props: {
   return (
     <m.span
       ref={itemRef}
-      className="pointer-events-auto inline-flex shrink-0 items-center"
+      className="pointer-events-auto inline-flex shrink-0"
       initial={props.motionEnabled && props.settled ? PILL_HIDDEN : false}
       animate={PILL_SHOWN}
       transition={PILL_ENTER_TRANSITION}
@@ -315,34 +317,29 @@ function ChatDockCompactPillItem(props: {
 }
 
 /**
- * The compact chips, side by side ABOVE the composer at its left edge (A12,
- * L-97) - the one thing the owner kept from the artifact's compact composer.
+ * The dock's ONE pill, at the right end of the line above the composer, with
+ * every count the dock has standing as one of its segments (A12, L-97): the
+ * bots view's worker counts first (`leadSegments`), then each folded dock row
+ * in dock order. A segment with nothing to show is absent, and a dock with no
+ * segment draws no pill.
  *
- * They used to close the composer's workspace ROW, at its right edge, where
- * `overflow-hidden` clipped anything that overhung and a chip could only ever
- * appear between the workspace picker and the context-usage cluster. Above the
- * input they read as what they are: the dock's own members, folded, adjacent to
- * the rows they open.
+ * It never wraps and never truncates: the status text beside it gives way
+ * first.
  *
- * It wraps rather than truncates: a narrow tile gets a second line of pills,
- * which costs 24px of the transcript and is what a chip-sized member is for.
+ * The segments are a SWITCHER (L-142): at most one of them has its list open
+ * between the line and the composer, pressing another replaces it, and
+ * pressing the open one closes it.
  *
- * Renders nothing outside a chat tile, and nothing inside one whose every row
- * is either on screen or empty.
- *
- * The pills are a SWITCHER (L-142): at most one of them has its panel attached
- * above the composer, clicking another replaces it, and clicking the open one
- * closes it. The open panel's actions stand in a bar at the top of the panel
- * itself (`chat-dock-attached-panel.tsx`), so pills never move when actions
- * appear and never move back when they go.
- *
- * ONE quick-verb menu for the whole row (L-115, L-144), naming whichever pill
- * the pointer was over. The pills are regions like any other piece of
- * customizable chrome and the owner asked for them to answer a right-click
- * like one; a root per pill would be five roots per tile for a gesture used a
- * handful of times a session.
+ * ONE quick-verb menu for the whole pill (L-115, L-144), naming whichever
+ * segment the pointer was over. The section segments are regions like any
+ * other piece of customizable chrome and the owner asked for them to answer a
+ * right-click like one; a root per segment would be five roots per tile for a
+ * gesture used a handful of times a session.
  */
 export function ChatDockCompactStrip(props: {
+  /** The bots view's worker segments, or `null`. */
+  readonly leadSegments: ReactNode;
+  readonly join: ChatDockPillJoin;
   /**
    * Whether this chat's snapshot has landed - the dock's hydration signal,
    * passed down rather than read here because the dock owns it already.
@@ -361,7 +358,6 @@ export function ChatDockCompactStrip(props: {
 }): ReactNode {
   const editing = useLayoutEditorStore((state) => state.session !== null);
   const value = useChatDockCompactStrip();
-  const atRowEnd = useCourierSkin();
   const motionEnabled = useMotionEnabled();
   const hasChips = value !== null && value.chips.length > 0;
   // The strip arms itself one commit after it has drawn a pill over SETTLED
@@ -397,48 +393,45 @@ export function ChatDockCompactStrip(props: {
     setSettled(true);
     onSettled();
   }, [snapshotLoaded, hasChips, onSettled]);
-  if (value === null || !hasChips) return null;
+  if (!hasChips && props.leadSegments === null) return null;
   return (
     <LayoutClusterContextMenu>
       <div
         data-testid="chat-dock-compact-strip"
+        data-dock-pill={props.join}
         {...{ [LAYOUT_CLUSTER_ATTRIBUTE]: "" }}
-        className={cn(
-          // In the bots view the chips stand at the row's right end, and the
-          // row takes no pointer of its own: each chip and the open pill's
-          // actions do, and the conversation scrolls through the rest. A
-          // layout session takes the whole row back, as every other view
-          // does: a press between the chips stays on the strip, where a
-          // right-click opens nothing (a cluster's own gaps stay closed),
-          // rather than reaching the conversation under the editor.
-          "flex min-w-0 flex-wrap items-center gap-1.5",
-          atRowEnd ? "ml-auto" : "flex-1",
-          atRowEnd && !editing ? "pointer-events-none" : "pointer-events-auto",
-        )}
+        // The pill takes the pointer, hairlines included, in the bots view
+        // too, where the rest of the line lets it through to the
+        // conversation: what is opaque answers the pointer, so a press on it
+        // never reaches a message hidden behind it.
+        className={cn(chatDockPillClass(props.join), "pointer-events-auto")}
       >
-        <ChatDockChipArrival suppressed={!settled}>
-          {/* Gated on `settled` for the same reason the ring is: without it
-              a chat opening would animate every pill it opens with, which is
-              the same first-paint noise the pulse suppression above removes.
-              `initial` is read once, at mount, so a pill already drawn never
-              replays it. And no `layout` prop anywhere here: this row is
-              `flex-wrap` directly above the composer, so a layout animation
-              across a wrap boundary would move the input. */}
-          {value.chips.map((chip) => (
-            <ChatDockCompactPillItem
-              key={chip.section}
-              chip={chip}
-              editing={editing}
-              expanded={value.openSection === chip.section}
-              controls={
-                value.openSection === chip.section ? value.panelId : null
-              }
-              motionEnabled={motionEnabled}
-              settled={settled}
-              onToggle={value.onToggle}
-            />
-          ))}
-        </ChatDockChipArrival>
+        {props.leadSegments}
+        {value === null ? null : (
+          <ChatDockChipArrival suppressed={!settled}>
+            {/* Gated on `settled` for the same reason the ring is: without it
+                a chat opening would animate every segment it opens with,
+                which is the same first-paint noise the pulse suppression
+                above removes. `initial` is read once, at mount, so a segment
+                already drawn never replays it. And no `layout` prop anywhere
+                here: this pill stands on the composer, so a layout animation
+                would move the input. */}
+            {value.chips.map((chip) => (
+              <ChatDockCompactPillItem
+                key={chip.section}
+                chip={chip}
+                editing={editing}
+                expanded={value.openSection === chip.section}
+                controls={
+                  value.openSection === chip.section ? value.panelId : null
+                }
+                motionEnabled={motionEnabled}
+                settled={settled}
+                onToggle={value.onToggle}
+              />
+            ))}
+          </ChatDockChipArrival>
+        )}
       </div>
     </LayoutClusterContextMenu>
   );

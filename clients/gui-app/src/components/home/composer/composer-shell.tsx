@@ -425,9 +425,10 @@ function ComposerAreaImpl({
           {...pull.carry}
           className={cn(
             "group/composer-shell relative rounded-lg bg-foreground/3 ring-1 ring-border ring-inset focus-within:ring-ring/30",
-            // Square where the dock's frame stands on the card; the open
-            // sheet lifts away from it and keeps every corner.
+            // Square where the dock stands on the card; the open sheet lifts
+            // away from it and keeps every corner.
             !expanded && topJoin === "frame" && "rounded-t-none",
+            !expanded && topJoin === "tab" && "rounded-tr-none",
             focusRow && "flex items-center",
             // The sheet fills the SURFACE the card sits on, by taking the box
             // of the slot above (`useComposerSheetPin`). The slot is `fixed`, so
