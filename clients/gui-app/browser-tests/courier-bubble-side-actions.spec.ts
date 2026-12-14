@@ -1200,7 +1200,7 @@ test.describe("the hover area, desktop 1280x900", () => {
     ).toBeNull();
   });
 
-  test("an open message details card keeps its strip shown when the pointer moves to another row's empty side", async ({
+  test("an open message details card keeps only its strip shown when the pointer moves to another row's empty side, and hands over on Escape", async ({
     page,
   }) => {
     await openSide(page, "");
@@ -1208,25 +1208,127 @@ test.describe("the hover area, desktop 1280x900", () => {
     const other = await subjectOf(page, OWN_ONE.text);
     await pointAway(page);
 
+    const pane = await boxOf(page.locator(PANE));
     const firstGroup = await boxOf(first.group);
     const firstBubble = await boxOf(first.bubble);
     const otherGroup = await boxOf(other.group);
     const otherBubble = await boxOf(other.bubble);
+    const firstY = Math.round((firstBubble.top + firstBubble.bottom) / 2);
+    const otherY = Math.round((otherBubble.top + otherBubble.bottom) / 2);
+    const firstRow = (await readRowHover(page, firstY)).rowAtY;
+    const otherRow = (await readRowHover(page, otherY)).rowAtY;
+    expect(firstRow).toBeTruthy();
+    expect(otherRow).toBeTruthy();
+    expect(firstRow).not.toBe(otherRow);
 
-    await page.mouse.move(
-      firstGroup.right - 20,
-      (firstBubble.top + firstBubble.bottom) / 2,
-    );
+    await page.mouse.move(firstGroup.right - 20, firstY);
     await expect.poll(() => hiddenNow(first.actions)).toBe("1|auto");
     await first.line.getByRole("button", { name: "Message details" }).click();
     await expect(page.getByTestId("courier-message-details")).toBeVisible();
 
-    await page.mouse.move(
-      otherGroup.left + 20,
-      (otherBubble.top + otherBubble.bottom) / 2,
-    );
+    await page.mouse.move(otherGroup.left + 20, otherY);
     await expect(page.getByTestId("courier-message-details")).toBeVisible();
-    await expect.poll(() => hiddenNow(first.actions)).toBe("1|auto");
+    await expect
+      .poll(async () => (await readRowHover(page, otherY)).shown)
+      .toEqual([firstRow]);
+
+    await page.mouse.move(pane.left + 12, otherY);
+    await expect
+      .poll(async () => (await readRowHover(page, otherY)).shown)
+      .toEqual([firstRow]);
+
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("courier-message-details")).toHaveCount(0);
+    await expect
+      .poll(async () => (await readRowHover(page, otherY)).shown)
+      .toEqual([otherRow]);
+  });
+
+  test("keyboard-opened message details hides other rows' pointer actions until Escape, when both the focused and pointed strips show", async ({
+    page,
+  }) => {
+    await openSide(page, "");
+    const first = await subjectOf(page, BOT_ONE.text);
+    const other = await subjectOf(page, OWN_ONE.text);
+    await pointAway(page);
+
+    const firstBubble = await boxOf(first.bubble);
+    const otherGroup = await boxOf(other.group);
+    const otherBubble = await boxOf(other.bubble);
+    const firstY = Math.round((firstBubble.top + firstBubble.bottom) / 2);
+    const otherY = Math.round((otherBubble.top + otherBubble.bottom) / 2);
+    const firstRow = (await readRowHover(page, firstY)).rowAtY;
+    const otherRow = (await readRowHover(page, otherY)).rowAtY;
+    expect(firstRow).toBeTruthy();
+    expect(otherRow).toBeTruthy();
+    expect(firstRow).not.toBe(otherRow);
+
+    await focusByKey(first);
+    await tabUntilFocused(page, "Message details");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("courier-message-details")).toBeVisible();
+
+    await page.mouse.move(otherGroup.left + 20, otherY);
+    await expect
+      .poll(async () => (await readRowHover(page, otherY)).shown)
+      .toEqual([firstRow]);
+
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("courier-message-details")).toHaveCount(0);
+    await expect
+      .poll(async () => [...(await readRowHover(page, otherY)).shown].sort())
+      .toEqual([firstRow, otherRow].sort());
+  });
+
+  test("a sandbox tools update above a message leaves the message's empty side active and shows no strip beside the update", async ({
+    page,
+  }) => {
+    await openSide(page, "&toolswitch=1");
+    const subject = await subjectOf(page, OWN_ONE.text);
+    await page.locator(SCROLLER).evaluate((el) => el.scrollTo({ top: 0 }));
+    await nextFrames(page, 6);
+
+    const update = page.getByText("Tools updated", { exact: true });
+    await expect(update).toBeVisible();
+    const sameListItem = await subject.group.evaluate((group) => {
+      const updateEl = Array.from(document.querySelectorAll("span")).find(
+        (el) => el.textContent === "Tools updated",
+      );
+      const updateItem = updateEl?.closest('[style*="absolute"]') ?? null;
+      const rowItem = group.closest('[style*="absolute"]') ?? null;
+      return updateItem !== null && updateItem === rowItem;
+    });
+    expect(sameListItem).toBe(true);
+
+    await pointAway(page);
+    const pane = await boxOf(page.locator(PANE));
+    const group = await boxOf(subject.group);
+    const bubble = await boxOf(subject.bubble);
+    const updateBox = await boxOf(update);
+    const ownY = Math.round((bubble.top + bubble.bottom) / 2);
+    const updateY = Math.round((updateBox.top + updateBox.bottom) / 2);
+    const inColumn = group.left + 20;
+    const farLeft = pane.left + 12;
+    expect(inColumn).toBeLessThan(bubble.left - 200);
+    expect(farLeft).toBeLessThan(group.left - 40);
+
+    const ownRow = (await readRowHover(page, ownY)).rowAtY;
+    expect(ownRow).toBeTruthy();
+
+    await page.mouse.move(inColumn, ownY);
+    await expect
+      .poll(async () => (await readRowHover(page, ownY)).shown)
+      .toEqual([ownRow]);
+
+    await page.mouse.move(farLeft, ownY);
+    await expect
+      .poll(async () => (await readRowHover(page, ownY)).shown)
+      .toEqual([ownRow]);
+
+    await page.mouse.move(farLeft, updateY);
+    await expect
+      .poll(async () => (await readRowHover(page, updateY)).shown)
+      .toEqual([]);
   });
 
   test("scrolling under a still pointer on the empty side hands over to the message now under the pointer", async ({
