@@ -2,6 +2,7 @@ import {
   codexRetryVisibility,
   codexRetryTitle,
 } from "@traycer/protocol/host/agent/gui/retry-feedback";
+import { profileLabelFromSnapshot } from "@traycer/protocol/host/agent/gui/profile-label";
 import { useMemo, useState } from "react";
 import {
   resolveTurnPresentation,
@@ -763,25 +764,6 @@ function stoppedSignature(stopped: TurnStoppedEventInfo | null): string {
   return stopped === null
     ? "stopped:none"
     : `stopped:${stopped.stoppedAt}:${stopped.reason ?? ""}`;
-}
-
-/**
- * The account label for ONE recorded profile snapshot.
- *
- * Takes the structural pair rather than `ChatSessionAnchor` because there are
- * now two carriers of the same recorded fact - a session anchor's
- * `profileId`/`labelSnapshot`, and an assistant row's own `turnProfile` - and
- * they must render identically. A second copy of these three lines is how the
- * two start disagreeing about what a tombstoned profile reads as.
- */
-function profileLabelFromSnapshot(snapshot: {
-  readonly profileId: string | null;
-  readonly labelSnapshot: string | null;
-}): string {
-  if (snapshot.labelSnapshot !== null) {
-    return snapshot.labelSnapshot;
-  }
-  return snapshot.profileId === null ? "Terminal account" : "profile";
 }
 
 /** What the walk below learned about one durable assistant turn. */

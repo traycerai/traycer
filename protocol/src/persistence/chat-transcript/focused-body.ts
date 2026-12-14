@@ -1,4 +1,7 @@
-import type { FocusedRowClass } from "@traycer/protocol/persistence/chat-transcript/bots-view";
+import {
+  sliceBlockIndicesHomedToCards,
+  type FocusedRowClass,
+} from "@traycer/protocol/persistence/chat-transcript/bots-view";
 import {
   anchorErrorCopy,
   artifactOperationCopy,
@@ -16,8 +19,11 @@ import {
   pullRequestCommandStandIn,
   steerSenderCopy,
   toolCallCopy,
+  type FocusedTurnDetails,
 } from "@traycer/protocol/persistence/chat-transcript/focused-copies";
 import { richTextCopy } from "@traycer/protocol/persistence/chat-transcript/focused-rich-text";
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import { profileLabelFromSnapshot } from "@traycer/protocol/host/agent/gui/profile-label";
 import type { FocusedSegment } from "@traycer/protocol/persistence/chat-transcript/focused-segments";
 import type {
   FocusedSliceModel,
@@ -42,7 +48,8 @@ import type {
  * (`focused-turn.ts`), made on the original turn; this builds what they say:
  *
  * - every block a row draws, waits on or reads as a mark, copied by the kind
- *   of card it is (`focused-copies.ts`);
+ *   of card it is (`focused-copies.ts`), with the other edits a request
+ *   card lists (`foldedEditIds`), whole until served;
  * - the cards those blocks nest under, as stubs with a constant name, so the
  *   app nests and lifts as on the full turn;
  * - every steer: a person's with its text, Traycer's request answer with its
@@ -98,9 +105,11 @@ export interface FocusedSliceLayout {
  * - `missing-input`: a block a row selects, or a slice's model, is missing;
  * - `envelope`: a record's envelope cannot be copied
  *   (`assistantEnvelopeCopy`);
+ * - `folded-edits`: a slice holding two asking edits of one approval, whose
+ *   other edits the app folds into one of them by a rule not mirrored here;
+ * - `parent-cycle`: a folded edit whose chain of cards leads back to itself;
  * - `uncopyable-steer`: a steered record the body cannot copy
  *   (`personRecordCopy`: another agent's message), which a steer row draws;
- * - `folded-edits`: a request card that lists other edits of its approval;
  * - `nested-reaction`: the bot's reaction, or its clear, on a call nested
  *   under a card, which the app pairs as it does a top-level one;
  * - `unkept-request`: a settled request raised by a block the body does not
@@ -111,6 +120,7 @@ export type FocusedTurnDeclineReason =
   | "envelope"
   | "uncopyable-steer"
   | "folded-edits"
+  | "parent-cycle"
   | "nested-reaction"
   | "unkept-request";
 
@@ -126,6 +136,15 @@ export interface FocusedTurnBody {
   readonly slices: ReadonlyMap<number, FocusedSliceLayout>;
   /** The UTF-8 size of `records` and `events`. */
   readonly bytes: number;
+  /**
+   * The edits a request card lists beside its own, by block id. The card
+   * shows each under the chat's workspace folders, which are the chat's
+   * state, not its records': they are copied whole here, and shortened when
+   * the body is served, with the folders the chat has then
+   * (`foldedFileEditCopy`). Their whole paths are what the versions digest,
+   * and the byte count is an upper bound for them.
+   */
+  readonly foldedEditIds: readonly string[];
 }
 
 /**
@@ -162,13 +181,44 @@ export function focusedTurnBody(
       stubs.add(id);
     }
   }
-  if (input.slices.some((slice) => !input.models.has(slice.chunkIndex))) {
+  if (
+    input.slices.some(
+      (slice) =>
+        !input.models.has(slice.chunkIndex) ||
+        slice.blockIds.some((id) => !byId.has(id)),
+    )
+  ) {
     return { declined: "missing-input" };
+  }
+  const folded = foldedSiblingIds(input.slices, blocks, parts);
+  if (folded === "ambiguous") return { declined: "folded-edits" };
+  const foldedEditIds: string[] = [];
+  for (const id of folded) {
+    const block = byId.get(id);
+    if (block === undefined || block.type !== "file_change") {
+      return { declined: "missing-input" };
+    }
+    parts.set(id, fileEditCopy(block));
+    foldedEditIds.push(id);
+    // The cards it nests under, so the app homes it to the same card's
+    // slice as on the full turn.
+    const chain = new Set<string>([id]);
+    for (
+      let parent = block.parentBlockId ?? null;
+      parent !== null;
+      parent = byId.get(parent)?.parentBlockId ?? null
+    ) {
+      if (chain.has(parent)) return { declined: "parent-cycle" };
+      chain.add(parent);
+      if (!byId.has(parent)) return { declined: "missing-input" };
+      if (!parts.has(parent)) stubs.add(parent);
+    }
   }
   const shape = declinedShape(blocks, parts);
   if (shape !== null) return { declined: shape };
   const emptied = firstBlocksOfEmptiedRuns(blocks, parts, stubs);
   const leadingResume = leadingAutonomousResumeId(blocks);
+  const details = turnDetails(input, byId);
 
   const envelopes = input.records.map((record) =>
     assistantEnvelopeCopy(
@@ -189,7 +239,7 @@ export function focusedTurnBody(
         if (emptied.has(block.blockId)) return [emptyStub(block, turnStart)];
         return [];
       }),
-      null,
+      details,
       !turnEnded,
     ),
   );
@@ -231,14 +281,8 @@ export function focusedTurnBody(
     events,
     slices,
     bytes: focusedEncodedBytes(reduced) + focusedEncodedBytes(events),
+    foldedEditIds,
   };
-}
-
-const FILE_EDIT_BLOCK_MARKER = ":file-change:";
-
-function fileEditApprovalPrefix(blockId: string): string | null {
-  const at = blockId.lastIndexOf(FILE_EDIT_BLOCK_MARKER);
-  return at < 0 ? null : blockId.slice(0, at + FILE_EDIT_BLOCK_MARKER.length);
 }
 
 /**
@@ -249,19 +293,7 @@ function declinedShape(
   blocks: readonly OpenContentBlock[],
   parts: ReadonlyMap<string, OpenContentBlock>,
 ): FocusedTurnDeclineReason | null {
-  const askedEdits = new Set<string>();
   for (const block of blocks) {
-    if (block.type !== "file_change" || (block.request ?? null) === null) {
-      continue;
-    }
-    const prefix = fileEditApprovalPrefix(block.blockId);
-    if (prefix !== null) askedEdits.add(prefix);
-  }
-  for (const block of blocks) {
-    if (block.type === "file_change" && (block.request ?? null) === null) {
-      const prefix = fileEditApprovalPrefix(block.blockId);
-      if (prefix !== null && askedEdits.has(prefix)) return "folded-edits";
-    }
     if (
       block.type === "tool_call" &&
       block.personReaction !== undefined &&
@@ -387,6 +419,71 @@ function cardAncestorIds(
   return [...new Set(out)];
 }
 
+const FILE_EDIT_BLOCK_MARKER = ":file-change:";
+
+function fileEditApprovalPrefix(blockId: string): string | null {
+  const at = blockId.lastIndexOf(FILE_EDIT_BLOCK_MARKER);
+  return at < 0 ? null : blockId.slice(0, at + FILE_EDIT_BLOCK_MARKER.length);
+}
+
+/**
+ * The edits a kept request card lists: its approval's other edits without a
+ * request, in the same slice as drawn (folding is per homed slice,
+ * `dedupeAndFoldRequestRows`); `"ambiguous"` when a slice holds two asking
+ * edits of one approval.
+ */
+function foldedSiblingIds(
+  slices: readonly FocusedTurnSlice[],
+  blocks: readonly OpenContentBlock[],
+  parts: ReadonlyMap<string, OpenContentBlock>,
+): readonly string[] | "ambiguous" {
+  const ordered = [...slices].sort((a, b) => a.chunkIndex - b.chunkIndex);
+  const indexOf = new Map(blocks.map((block, index) => [block.blockId, index]));
+  const entries = ordered.map((slice) => ({
+    kind: "slice" as const,
+    chunkIndex: slice.chunkIndex,
+    blockIndices: slice.blockIds.flatMap((id) => {
+      const index = indexOf.get(id);
+      return index === undefined ? [] : [index];
+    }),
+  }));
+  const homed = sliceBlockIndicesHomedToCards(
+    {
+      split: ordered.some((slice) => slice.split),
+      entries,
+      nextChunkIndex: (ordered.at(-1)?.chunkIndex ?? -1) + 1,
+    },
+    blocks,
+  );
+  const out: string[] = [];
+  for (const entry of entries) {
+    const members = (homed.get(entry.chunkIndex) ?? entry.blockIndices).map(
+      (index) => blocks[index],
+    );
+    const stamped = new Set<string>();
+    const prefixes = new Set<string>();
+    for (const block of members) {
+      if (block.type !== "file_change") continue;
+      if ((block.request ?? null) === null) continue;
+      const prefix = fileEditApprovalPrefix(block.blockId);
+      if (prefix === null) continue;
+      // Two asking edits of one approval in a slice: the app folds the
+      // others into one of them by a rule the copy does not mirror.
+      if (stamped.has(prefix)) return "ambiguous";
+      stamped.add(prefix);
+      if (parts.has(block.blockId)) prefixes.add(prefix);
+    }
+    for (const block of members) {
+      if (block.type !== "file_change" || (block.request ?? null) !== null) {
+        continue;
+      }
+      const prefix = fileEditApprovalPrefix(block.blockId);
+      if (prefix !== null && prefixes.has(prefix)) out.push(block.blockId);
+    }
+  }
+  return out;
+}
+
 /**
  * The first block of each run between steers (a slice in the app's plan)
  * that keeps nothing: it becomes an empty text block, so the run still plans
@@ -508,6 +605,66 @@ function steerCopy(
     mode: block.mode,
     sender: steerSenderCopy(block.sender),
   };
+}
+
+type AssistantProfile = NonNullable<AssistantRecord["turnProfile"]>;
+
+/**
+ * The turn's details (`FocusedTurnDetails`), chosen from all its records as
+ * the app's turn accumulator chooses them, or `null` when none of its rows
+ * draws a bubble the person can open details on. Its latest recorded cost
+ * rides whether the turn runs or not, as the app shows it.
+ */
+function turnDetails(
+  input: FocusedTurnInput,
+  byId: ReadonlyMap<string, OpenContentBlock>,
+): FocusedTurnDetails | null {
+  const first = input.records.at(0);
+  const showsBubble = [...input.models.values()].some(
+    (model) =>
+      !model.hidden &&
+      model.drawnIds.some((id) => {
+        const block = byId.get(id);
+        return block !== undefined && isPersonBubble(block);
+      }),
+  );
+  if (first === undefined || !showsBubble) return null;
+  let reasoningEffort: string | null = null;
+  let serviceTier: string | null = null;
+  let envCredentialVar: string | null = null;
+  let costUsd: number | null = null;
+  let recorded: AssistantProfile | null = null;
+  for (const record of input.records) {
+    reasoningEffort = reasoningEffort ?? record.reasoningEffort;
+    serviceTier = serviceTier ?? record.serviceTier;
+    envCredentialVar = envCredentialVar ?? record.envCredentialVar;
+    costUsd = record.usage?.costUsd ?? costUsd;
+    if (record.turnProfile !== undefined) recorded = record.turnProfile;
+  }
+  return {
+    agentId: first.sender.agentId,
+    displayName: first.sender.displayName,
+    reasoningEffort,
+    serviceTier,
+    envCredentialVar,
+    profileLabel: recorded === null ? null : profileLabelFromSnapshot(recorded),
+    costUsd,
+  };
+}
+
+/**
+ * A drawn call the bots view shows as a bubble the person can react to and
+ * open details on: a send to the person that is not drawn as a request
+ * instead (`projectToolSegment`'s precedence).
+ */
+export function isPersonBubble(block: OpenContentBlock): boolean {
+  if (block.type !== "tool_call") return false;
+  const request = block.request ?? null;
+  if (request !== null && (request.input !== null || request.secret !== null)) {
+    return false;
+  }
+  const send = block.agentMessageSend ?? null;
+  return send !== null && send.receiverAgentId === COURIER_PERSON_RECIPIENT;
 }
 
 /**
