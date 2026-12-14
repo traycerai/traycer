@@ -1,4 +1,5 @@
 import {
+  isViewportReleaseDisabled,
   useBrowserViewport,
   type BrowserViewportPresentation,
 } from "./use-browser-viewport";
@@ -811,6 +812,8 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
   } = usePeekChrome(props);
   const { image, navState, armedEpoch, dialog, hasTextFocusSupport } = session;
   const { tileRef, viewportRef } = session.refs;
+  const releaseDisabled =
+    inputDisabled || isViewportReleaseDisabled(visibleViewport);
   return (
     <div
       ref={tileRef}
@@ -857,7 +860,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
           </div>
           <BrowserReleaseButton
             shown={visibleViewport.canRelease}
-            disabled={inputDisabled}
+            disabled={releaseDisabled}
             onRelease={() => {
               viewport.release();
               session.disarm();
@@ -878,7 +881,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
           loading={navState.loading}
           armed={presentedArmed}
           canRelease={visibleViewport.canRelease}
-          releaseDisabled={inputDisabled}
+          releaseDisabled={releaseDisabled}
           status={status}
           onRelease={() => {
             viewport.release();

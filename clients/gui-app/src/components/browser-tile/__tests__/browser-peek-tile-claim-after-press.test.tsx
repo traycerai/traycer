@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek-tile-render";
 import {
   CURRENT_SCREENCAST_LINE,
+  emitJpegFrame,
+  JPEG_METADATA,
   FakeStreamClient,
   PEEK_NODE,
   hostDirectoryEntryModule,
@@ -150,23 +152,7 @@ function presentLiveFrame(stream: FakeStreamSession): void {
       },
       null,
     );
-    stream.emit(
-      {
-        kind: "frame",
-        hasBinaryPayload: true,
-        sequence: 7,
-        metadata: {
-          offsetTop: 0,
-          pageScaleFactor: 1,
-          deviceWidth: 800,
-          deviceHeight: 600,
-          scrollOffsetX: 0,
-          scrollOffsetY: 0,
-          timestamp: 1,
-        },
-      },
-      new Uint8Array([1, 2, 3]),
-    );
+    emitJpegFrame(stream, 7, new Uint8Array([1, 2, 3]), JPEG_METADATA);
   });
   const image = screen.getByAltText<HTMLImageElement>("Browser screencast");
   vi.spyOn(image, "getBoundingClientRect").mockReturnValue(
@@ -180,23 +166,10 @@ function presentJpegFrame(
   sequence: number,
 ): HTMLImageElement {
   act(() => {
-    stream.emit(
-      {
-        kind: "frame",
-        hasBinaryPayload: true,
-        sequence,
-        metadata: {
-          offsetTop: 0,
-          pageScaleFactor: 1,
-          deviceWidth: 800,
-          deviceHeight: 600,
-          scrollOffsetX: 0,
-          scrollOffsetY: 0,
-          timestamp: sequence,
-        },
-      },
-      new Uint8Array([sequence, 2, 3]),
-    );
+    emitJpegFrame(stream, sequence, new Uint8Array([sequence, 2, 3]), {
+      ...JPEG_METADATA,
+      timestamp: sequence,
+    });
   });
   const image = screen.getByAltText<HTMLImageElement>("Browser screencast");
   fireEvent.load(image);

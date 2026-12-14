@@ -86,7 +86,10 @@ import {
   simulatorSessionsServerFrameSchemaV11,
   simulatorStreamServerFrameSchemaV11,
 } from "@traycer/protocol/host/simulator/stream-contracts";
-import { artifactSubscribeServerFrameSchemaV15 } from "@traycer/protocol/host/epic/artifact-subscribe";
+import {
+  artifactSubscribeServerFrameSchemaV15,
+  artifactSubscribeV17,
+} from "@traycer/protocol/host/epic/artifact-subscribe";
 
 /**
  * Mirrors `getLatestContract`'s traversal (highest major -> its
@@ -2801,12 +2804,22 @@ describe("canonical stream frame pairing (simulator streams)", () => {
 });
 
 describe("canonical stream frame pairing (artifact stream)", () => {
-  it("artifactSubscribeServerFrameSchemaV15 is the canonical serverFrameSchema for artifact.subscribe", () => {
+  it("keeps the V15 server frame for minors 5 and 6", () => {
+    const versions = hostStreamRpcRegistry["artifact.subscribe"][1].versions;
+    expect(versions[5]?.contract.serverFrameSchema).toBe(
+      artifactSubscribeServerFrameSchemaV15,
+    );
+    expect(versions[6]?.contract.serverFrameSchema).toBe(
+      artifactSubscribeServerFrameSchemaV15,
+    );
+  });
+
+  it("artifactSubscribeV17.serverFrameSchema is canonical for latest artifact.subscribe", () => {
     expect(
       latestStreamServerFrameSchema(
         hostStreamRpcRegistry["artifact.subscribe"],
       ),
-    ).toBe(artifactSubscribeServerFrameSchemaV15);
+    ).toBe(artifactSubscribeV17.serverFrameSchema);
   });
 });
 

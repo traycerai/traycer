@@ -61,9 +61,12 @@ const SNAPSHOT = {
 } as const;
 
 describe("epic.status.subscribe@1.3", () => {
-  it("is the top of the line, at the floor the host gates the frame on", () => {
+  it("keeps the migration frame available from 1.3 through the 1.4 head", () => {
     const major = hostStreamRpcRegistry["epic.status.subscribe"][1];
-    expect(major.latestMinor).toBe(EPIC_STATUS_CHAT_MIGRATION_MINOR);
+    expect(major.latestMinor).toBe(4);
+    expect(major.versions[4].contract.serverFrameSchema.parse(RESULT)).toEqual(
+      RESULT,
+    );
     expect(major.versions[EPIC_STATUS_CHAT_MIGRATION_MINOR].contract).toBe(
       epicStatusSubscribeV13,
     );

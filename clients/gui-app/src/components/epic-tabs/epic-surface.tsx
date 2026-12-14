@@ -72,14 +72,14 @@ export function EpicSurface(props: EpicSurfaceProps) {
   // (artifact/chat/terminal tree + resize rail) is dropped below md so the
   // pane container spans the full width. Its navigation re-homes into the
   // mobile tile switcher. Desktop (>=768px) is unaffected.
+  // The column keeps its loading rail and width until the session supplies
+  // a confirmed handle. The live panel and task menu are gated inside it.
   const sidebarColumn = isMobile ? null : (
-    <EpicSessionGate fallback={null}>
-      <EpicSidebarColumn
-        epicId={props.epicId}
-        tabId={props.tabId}
-        side={sidebarSide}
-      />
-    </EpicSessionGate>
+    <EpicSidebarColumn
+      epicId={props.epicId}
+      tabId={props.tabId}
+      side={sidebarSide}
+    />
   );
   return (
     <PaneSurfaceActivityContext.Provider value={activity}>
@@ -109,9 +109,7 @@ export function EpicSurface(props: EpicSurfaceProps) {
                   tab but the router boots at `/`, leaving the route-active
                   effects below unmounted. Self-gates on mobile, so desktop
                   registers nothing either way. */}
-                <EpicSessionGate fallback={null}>
-                  <MobileEpicHeaderActionsBinder tabId={props.tabId} />
-                </EpicSessionGate>
+                <MobileEpicHeaderActionsBinder tabId={props.tabId} />
                 <EpicSurfaceSheets
                   tabId={props.tabId}
                   sidebarSide={sidebarSide}
@@ -129,12 +127,12 @@ export function EpicSurface(props: EpicSurfaceProps) {
                     focusTileInstanceId={activeSearch?.focusTileInstanceId}
                   />
                 </EpicSurfaceSheets>
+                <AgentBrowserPip
+                  epicId={props.epicId}
+                  viewTabId={props.tabId}
+                  surfaceVisible={activity.visible}
+                />
                 <EpicSessionGate fallback={null}>
-                  <AgentBrowserPip
-                    epicId={props.epicId}
-                    viewTabId={props.tabId}
-                    surfaceVisible={activity.visible}
-                  />
                   <BotSettingsDialogMount epicId={props.epicId} />
                 </EpicSessionGate>
               </SimulatorCatalogProvider>
