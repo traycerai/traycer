@@ -65,8 +65,10 @@ import "@/index.css";
  * narrow-pane badge check; the screenshots leave it out.
  *
  * `window.__paneOpenerGridProbe` reports the tiles the opener opened and the
- * new-conversation request it raised, puts the pane back to a blank tab, and
- * mounts a second, inactive opener beside the first.
+ * new-conversation request it raised, puts the pane back to a blank tab,
+ * mounts a second, inactive opener beside the first, resolves the delayed
+ * publication redirect, appends local threads under an existing bot, and
+ * renames a bot in the live chat projection.
  * Driven by `browser-tests/pane-opener-grid.spec.ts`.
  */
 
@@ -92,6 +94,12 @@ interface PaneOpenerGridProbe {
   readonly reset: () => void;
   readonly mountSecondInactivePane: () => void;
   readonly resolvePublicationRedirect: () => void;
+  readonly addLocalThreads: (
+    botId: string,
+    count: number,
+    titlePrefix: string,
+  ) => void;
+  readonly renameBot: (botId: string, title: string) => void;
 }
 
 declare global {
@@ -559,6 +567,44 @@ window.__paneOpenerGridProbe = {
       const release = pendingPublicationRedirects.shift();
       release?.();
     }
+  },
+  addLocalThreads: (botId: string, count: number, titlePrefix: string) => {
+    const width = String(Math.max(count - 1, 0)).length;
+    SESSION.store.setState((state) => {
+      const nextIds = [...state.chats.allIds];
+      const nextById = { ...state.chats.byId };
+      for (let index = 0; index < count; index += 1) {
+        const suffix = String(index).padStart(width, "0");
+        const id = `local-thread-${botId}-${suffix}`;
+        const title = count === 1 ? titlePrefix : `${titlePrefix} ${suffix}`;
+        nextIds.push(id);
+        nextById[id] = chat(id, title, 1_000 + index, {
+          chatKind: "thread",
+          threadOf: botId,
+        });
+      }
+      return {
+        chats: {
+          allIds: nextIds,
+          byId: nextById,
+        },
+      };
+    });
+  },
+  renameBot: (botId: string, title: string) => {
+    SESSION.store.setState((state) => {
+      if (!Object.hasOwn(state.chats.byId, botId)) return state;
+      const existing = state.chats.byId[botId];
+      return {
+        chats: {
+          ...state.chats,
+          byId: {
+            ...state.chats.byId,
+            [botId]: { ...existing, title },
+          },
+        },
+      };
+    });
   },
 };
 

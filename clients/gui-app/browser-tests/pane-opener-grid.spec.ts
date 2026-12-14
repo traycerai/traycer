@@ -62,6 +62,12 @@ declare global {
       readonly reset: () => void;
       readonly mountSecondInactivePane: () => void;
       readonly resolvePublicationRedirect: () => void;
+      readonly addLocalThreads: (
+        botId: string,
+        count: number,
+        titlePrefix: string,
+      ) => void;
+      readonly renameBot: (botId: string, title: string) => void;
     };
   }
 }
@@ -540,6 +546,217 @@ test.describe("wide pane", () => {
     await option(page, "Threads").click();
     await searchField(page).fill("Release helper");
     await expect(option(page, /^Incumbent/)).toHaveCount(0);
+  });
+
+  test("navigated selection survives a late publication redirect parent change", async ({
+    page,
+  }) => {
+    await openPage(page, `${openerUrl("lone", "dark")}&delayedfork=1`);
+    await option(page, "Threads").click();
+    await expect(searchField(page)).toHaveAttribute("placeholder", "Threads");
+
+    await searchField(page).fill("st");
+    await expect(option(page, /^Incumbent/)).toBeVisible();
+    await expect(option(page, /^Incumbent/)).toContainText("Release helper");
+
+    await page.keyboard.press("Home");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowDown");
+    await expect(
+      option(page, /^Incumbent/).and(page.locator('[aria-selected="true"]')),
+    ).toBeVisible();
+
+    await page.evaluate(() =>
+      window.__paneOpenerGridProbe?.resolvePublicationRedirect(),
+    );
+    await expect(option(page, /^Incumbent/)).toContainText("Zyzzbot");
+    await expect(
+      option(page, /^Incumbent/).and(page.locator('[aria-selected="true"]')),
+    ).toBeVisible();
+
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () => window.__paneOpenerGridProbe?.tiles().map((t) => t.id) ?? [],
+        ),
+      )
+      .toEqual(["published-chat:pane-opener-grid-epic:viewer-1:post-1"]);
+  });
+
+  test("parent bot rename across 500 threads keeps the selected row and scroll position", async ({
+    page,
+  }) => {
+    await openPage(page, openerUrl("lone", "dark"));
+    await page.evaluate(() =>
+      window.__paneOpenerGridProbe?.addLocalThreads(
+        "bot-release",
+        500,
+        "Ticket",
+      ),
+    );
+    await option(page, "Threads").click();
+    await expect(searchField(page)).toHaveAttribute("placeholder", "Threads");
+
+    await searchField(page).fill("ticket");
+    await expect(option(page, /^Ticket 000/)).toBeVisible();
+
+    await page.keyboard.press("End");
+    const selectedOption = page
+      .getByTestId("pane-opener")
+      .first()
+      .locator('[role="option"][aria-selected="true"]');
+    await expect(selectedOption).toBeVisible();
+    const selectedValueBefore = await selectedOption.getAttribute("data-value");
+    expect(selectedValueBefore).toMatch(
+      /^open:chats:local-thread-bot-release-\d+$/,
+    );
+    expect(selectedValueBefore).not.toBe(
+      "open:chats:local-thread-bot-release-000",
+    );
+    const expectedChatId = (selectedValueBefore ?? "").replace(
+      /^open:chats:/,
+      "",
+    );
+
+    const list = page.locator("[data-pane-opener-list]");
+    await expect
+      .poll(() => list.evaluate((element) => element.scrollTop))
+      .toBeGreaterThan(0);
+    const scrollBefore = await list.evaluate((element) => element.scrollTop);
+
+    await page.evaluate(() =>
+      window.__paneOpenerGridProbe?.renameBot("bot-release", "Support desk"),
+    );
+    await expect(selectedOption).toContainText("Support desk");
+    expect(await selectedOption.getAttribute("data-value")).toBe(
+      selectedValueBefore,
+    );
+    expect(await list.evaluate((element) => element.scrollTop)).toBe(
+      scrollBefore,
+    );
+
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () => window.__paneOpenerGridProbe?.tiles().map((t) => t.id) ?? [],
+        ),
+      )
+      .toEqual([expectedChatId]);
+  });
+
+  test("live parent bot rename in an inactive split never steals focus when the row still matches", async ({
+    page,
+  }) => {
+    await openPage(page, openerUrl("lone", "dark"));
+    await page.evaluate(() => {
+      window.__paneOpenerGridProbe?.addLocalThreads("bot-release", 3, "Alpha");
+      window.__paneOpenerGridProbe?.mountSecondInactivePane();
+    });
+    await expect(page.getByTestId("pane-opener")).toHaveCount(2);
+
+    const firstInput = searchField(page);
+    const secondPane = page.getByTestId("pane-opener").nth(1);
+    const secondInput = secondPane.getByRole("combobox", {
+      name: "Open into pane",
+    });
+
+    await secondPane.getByRole("option", { name: "Threads" }).click();
+    await expect(secondInput).toHaveAttribute("placeholder", "Threads");
+    await secondInput.fill("alpha");
+    await expect(
+      secondPane.getByRole("option", { name: /^Alpha 1/ }),
+    ).toBeVisible();
+    await secondInput.focus();
+    await page.keyboard.press("ArrowDown");
+    await expect(
+      secondPane
+        .getByRole("option", { name: /^Alpha 1/ })
+        .and(page.locator('[aria-selected="true"]')),
+    ).toBeVisible();
+
+    await firstInput.focus();
+    await page.keyboard.type("file");
+    await expect(firstInput).toBeFocused();
+
+    await page.evaluate(() =>
+      window.__paneOpenerGridProbe?.renameBot("bot-release", "Support desk"),
+    );
+    await expect(
+      secondPane.getByRole("option", { name: /^Alpha 1/ }),
+    ).toContainText("Support desk");
+
+    await page.keyboard.press("s");
+    await expect(firstInput).toBeFocused();
+    await expect(firstInput).toHaveValue("files");
+    await expect(secondInput).toHaveValue("alpha");
+    await expect(
+      secondPane
+        .getByRole("option", { name: /^Alpha 1/ })
+        .and(page.locator('[aria-selected="true"]')),
+    ).toBeVisible();
+  });
+
+  test("live parent bot rename in an inactive split moves selection to the first remaining row without stealing focus", async ({
+    page,
+  }) => {
+    await openPage(page, openerUrl("lone", "dark"));
+    await page.evaluate(() => {
+      window.__paneOpenerGridProbe?.addLocalThreads(
+        "bot-docs",
+        1,
+        "Release helper handoff",
+      );
+      window.__paneOpenerGridProbe?.mountSecondInactivePane();
+    });
+    await expect(page.getByTestId("pane-opener")).toHaveCount(2);
+
+    const firstInput = searchField(page);
+    const secondPane = page.getByTestId("pane-opener").nth(1);
+    const secondInput = secondPane.getByRole("combobox", {
+      name: "Open into pane",
+    });
+
+    await secondPane.getByRole("option", { name: "Threads" }).click();
+    await expect(secondInput).toHaveAttribute("placeholder", "Threads");
+    await secondInput.fill("Release helper");
+    await expect(
+      secondPane.getByRole("option", { name: /^Release helper handoff/ }),
+    ).toBeVisible();
+    await expect(
+      secondPane.getByRole("option", { name: /^Changelog notes/ }),
+    ).toBeVisible();
+
+    await secondInput.focus();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowDown");
+    await expect(
+      secondPane
+        .getByRole("option", { name: /^Closed thread/ })
+        .and(page.locator('[aria-selected="true"]')),
+    ).toBeVisible();
+
+    await firstInput.focus();
+    await page.keyboard.type("file");
+    await expect(firstInput).toBeFocused();
+
+    await page.evaluate(() =>
+      window.__paneOpenerGridProbe?.renameBot("bot-release", "Support desk"),
+    );
+    await expect(
+      secondPane.getByRole("option", { name: /^Closed thread/ }),
+    ).toHaveCount(0);
+
+    await page.keyboard.press("s");
+    await expect(firstInput).toBeFocused();
+    await expect(firstInput).toHaveValue("files");
+    await expect(secondInput).toHaveValue("Release helper");
+    await expect(
+      secondPane
+        .getByRole("option", { name: /^Release helper handoff/ })
+        .and(page.locator('[aria-selected="true"]')),
+    ).toBeVisible();
   });
 
   test("a whitespace-only root query keeps the full categorized grid unfiltered", async ({
