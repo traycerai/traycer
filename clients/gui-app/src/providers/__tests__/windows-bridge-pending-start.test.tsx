@@ -26,7 +26,10 @@ import {
   PerWindowState,
   type PerWindowStateChange,
 } from "../../../../desktop/src/electron-main/windows/per-window-state";
-import type { PerWindowSnapshot } from "../../../../desktop/src/ipc-contracts/window-types";
+import type {
+  PerWindowLandingDraft,
+  PerWindowSnapshot,
+} from "../../../../desktop/src/ipc-contracts/window-types";
 import {
   nodeDesktopStateFs,
   type DesktopStateFs,
@@ -286,7 +289,7 @@ function neutralSettingsLayout(includeHistory: boolean) {
   };
 }
 
-async function mountVerifiedPendingStart(options: {
+interface PendingStartOptions {
   readonly idleDraftId?: string;
   readonly workingDraftId?: string;
   readonly holdAccountPreferenceInstall?: boolean;
@@ -294,7 +297,215 @@ async function mountVerifiedPendingStart(options: {
   readonly holdStartupRouteSettlement?: boolean;
   readonly seedNeutralSettingsBeforeBootstrap?: boolean;
   readonly initiallyReadable?: boolean;
-}) {
+}
+
+/** What a mounted pending start is checked against. */
+interface PendingStartFacts {
+  readonly accountId: string;
+  readonly legacyDraftId: string;
+  readonly content: DesktopJsonValue;
+  readonly writeAdmissionId: string;
+}
+
+/** The saved window's drafts: the legacy one, then the optional idle and working ones. */
+function savedStartDrafts(
+  oldDraft: PerWindowLandingDraft,
+  options: PendingStartOptions,
+): PerWindowLandingDraft[] {
+  const drafts = [oldDraft];
+  if (options.idleDraftId !== undefined)
+    drafts.push({
+      ...oldDraft,
+      id: options.idleDraftId,
+      content: landingDesktopContent("synthetic idle displaced draft"),
+      lastTouchedAt: 2,
+    });
+  if (options.workingDraftId !== undefined)
+    drafts.push({
+      ...oldDraft,
+      id: options.workingDraftId,
+      content: {
+        type: "doc",
+        content: [
+          {
+            type: "fileAttachment",
+            attrs: {
+              id: "synthetic-pending-file",
+              hash: "synthetic-pending-hash",
+              fileName: "pending.txt",
+              mediaType: "text/plain",
+              size: 1,
+              uploadState: "pending",
+            },
+          },
+        ],
+      },
+      lastTouchedAt: 3,
+    });
+  return drafts;
+}
+
+/** A readable index serves the legacy draft at bind; an unreadable one holds the route. */
+function expectBoundProjection(
+  perWindow: PerWindowState,
+  readable: boolean,
+  facts: PendingStartFacts,
+): void {
+  const projection = perWindow.landingProjection("window-1");
+  expect(projection.landingAdmissionId).toBe(facts.writeAdmissionId);
+  if (readable) {
+    expect(projection.landingRoutePending).not.toBe(true);
+    expect(
+      projection.landingDrafts.find((draft) => draft.id === facts.legacyDraftId)
+        ?.content,
+    ).toEqual(facts.content);
+    expect(projection.activeLandingDraftId).toBe(facts.legacyDraftId);
+    expect(projection.activeRoute).toBe(`/draft/${facts.legacyDraftId}`);
+  } else {
+    expect(projection.landingRoutePending).toBe(true);
+    expect(projection.landingDrafts).toEqual([]);
+    expect(projection.activeLandingDraftId).toBeNull();
+    expect(perWindow.holdsNoTabs("window-1")).toBe(true);
+  }
+}
+
+/** Bind the account's preferences, holding their install when the case asks. */
+async function bindStartAccount(
+  main: DesktopStateTestMain,
+  accountId: string,
+  holdInstall: boolean,
+): Promise<void> {
+  if (holdInstall) main.bridge.holdNextLoad = true;
+  preferenceStorage.bindAccountPreferences({ accountId, legacyEmail: null });
+  if (holdInstall) {
+    await act(() => main.bridge.waitForHeldLoadCount(1));
+    expect(preferenceStorage.boundAccountPreferences()?.accountId).toBe(
+      accountId,
+    );
+    expect(preferenceStorage.installedAccountPreferences()).toBeNull();
+  } else {
+    await waitFor(() => {
+      expect(preferenceStorage.installedAccountPreferences()).toBe(accountId);
+    });
+  }
+}
+
+/** The held `/draft/new` loader leaves the window hydrated with its route waiting. */
+function expectHeldStartupRoute(
+  perWindow: PerWindowState,
+  routerStatus: string,
+  readable: boolean,
+  facts: PendingStartFacts,
+): void {
+  const projection = perWindow.landingProjection("window-1");
+  expect(routerStatus).toBe("pending");
+  expect(screen.getByTestId("hydration-state").textContent).toBe("hydrated");
+  expect(projection.landingAdmissionId).toBe(facts.writeAdmissionId);
+  expect(desktopRestoredRouteWaiting()).toBe(true);
+  expect(desktopLandingRoutePending()).toBe(!readable);
+  if (readable) {
+    expect(projection.landingRoutePending).not.toBe(true);
+    expect(
+      projection.landingDrafts.find((draft) => draft.id === facts.legacyDraftId)
+        ?.content,
+    ).toEqual(facts.content);
+    expect(projection.activeLandingDraftId).toBe(facts.legacyDraftId);
+    expect(
+      useLandingDraftStore.getState().drafts.map(({ id }) => id),
+    ).toContain(facts.legacyDraftId);
+  } else {
+    expect(desktopPendingLandingStartAdmission()).toBe(facts.writeAdmissionId);
+    expect(projection.landingRoutePending).toBe(true);
+    expect(projection.landingDrafts).toEqual([]);
+    expect(projection.activeLandingDraftId).toBeNull();
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+  }
+}
+
+/** The installed write admission is main's, for the bound account. */
+function expectInstalledAdmission(
+  main: DesktopStateTestMain,
+  readable: boolean,
+  facts: PendingStartFacts,
+): void {
+  if (!readable)
+    expect(desktopPendingLandingStartAdmission()).toBe(facts.writeAdmissionId);
+  const installed = preferenceStorage.desktopWriteAdmission();
+  if (installed === null) throw new Error("Expected an installed admission");
+  expect(installed.accountId).toBe(facts.accountId);
+  expect(installed.writeAdmissionId ?? installed.admissionId).toBe(
+    facts.writeAdmissionId,
+  );
+  expect(installed.clearRevision ?? 0).toBe(
+    main.service.publishedClearRevision(),
+  );
+  expect(preferenceStorage.installedAccountPreferences()).toBe(facts.accountId);
+}
+
+/** The strip and draft store a settled start shows. */
+function expectSettledStartLayout(
+  options: PendingStartOptions,
+  legacyDraftId: string,
+): void {
+  const readable = options.initiallyReadable === true;
+  if (options.holdStartupRouteSettlement === true) return;
+  if (readable)
+    expect(useTabsStore.getState().stripOrder).toEqual(
+      expect.arrayContaining([{ kind: "draft", id: legacyDraftId }]),
+    );
+  else
+    expect(useTabsStore.getState().stripOrder).toEqual(
+      options.seedNeutralSettingsBeforeBootstrap === true
+        ? [{ kind: "settings", id: "settings" }]
+        : [],
+    );
+  expect(useLandingDraftStore.getState().drafts.map(({ id }) => id)).toEqual(
+    readable ? [legacyDraftId] : [],
+  );
+}
+
+/** After Clear, one fresh empty task draft is selected; returns its route. */
+function expectFreshDraftAfterClear(
+  legacyDraftId: string,
+  accountId: string,
+): string {
+  const { drafts, activeDraftId } = useLandingDraftStore.getState();
+  expect(drafts.length).toBe(1);
+  const [fresh] = drafts;
+  expect(fresh.id !== legacyDraftId, "Fresh draft ID").toBe(true);
+  expect(
+    sameJsonContent(fresh.content, EMPTY_LANDING_DRAFT_CONTENT),
+    "Empty editor document",
+  ).toBe(true);
+  expect(fresh.intro?.kind).toBe("task");
+  expect(fresh.intro?.provisional).toBe(true);
+  expect(fresh.intro?.environment.id).toBe("synthetic-unanswered-environment");
+  expect(fresh.intro?.accountId === accountId, "Task owner").toBe(true);
+  expect(activeDraftId === fresh.id, "New draft selected").toBe(true);
+  return `/draft/${fresh.id}`;
+}
+
+/** Post-Clear history: the index replay, then /draft/new, then the fresh draft, all replacing. */
+function expectPostClearHistory(
+  afterNotices: ReadonlyArray<{ readonly action: string; readonly pathname: string }>,
+  freshPath: string,
+): void {
+  const entry = afterNotices.findIndex(
+    ({ pathname }) => pathname === "/draft/new",
+  );
+  expect(entry, "Post-Clear /draft/new redirect").toBeGreaterThan(0);
+  const index = afterNotices[entry - 1];
+  expect(index.pathname === "/", "Post-Clear index replay").toBe(true);
+  expect(index.action).toBe("REPLACE");
+  expect(afterNotices[entry]?.action).toBe("REPLACE");
+  const opened = afterNotices.findIndex(
+    ({ pathname }) => pathname === freshPath,
+  );
+  expect(opened, "New draft opened after /draft/new").toBeGreaterThan(entry);
+  expect(afterNotices[opened]?.action).toBe("REPLACE");
+}
+
+async function mountVerifiedPendingStart(options: PendingStartOptions) {
   const accountId = "synthetic-pending-start-account";
   const legacyDraftId = "legacy-route-held-for-index";
   const content = landingDesktopContent("synthetic held route content");
@@ -433,51 +644,13 @@ async function mountVerifiedPendingStart(options: {
       workspace: null,
       closed: false,
     };
-    const idleDraftId = options.idleDraftId;
-    const workingDraftId = options.workingDraftId;
-    const idleDraft =
-      idleDraftId === undefined
-        ? null
-        : {
-            ...oldDraft,
-            id: idleDraftId,
-            content: landingDesktopContent("synthetic idle displaced draft"),
-            lastTouchedAt: 2,
-          };
-    const workingDraft =
-      workingDraftId === undefined
-        ? null
-        : {
-            ...oldDraft,
-            id: workingDraftId,
-            content: {
-              type: "doc",
-              content: [
-                {
-                  type: "fileAttachment",
-                  attrs: {
-                    id: "synthetic-pending-file",
-                    hash: "synthetic-pending-hash",
-                    fileName: "pending.txt",
-                    mediaType: "text/plain",
-                    size: 1,
-                    uploadState: "pending",
-                  },
-                },
-              ],
-            },
-            lastTouchedAt: 3,
-          };
+    const { idleDraftId, workingDraftId } = options;
     const saved: PerWindowSnapshot = {
       revision: 1,
       epicTabs: [],
       activeTabId: null,
       canvasByTabId: {},
-      landingDrafts: [
-        oldDraft,
-        ...(idleDraft === null ? [] : [idleDraft]),
-        ...(workingDraft === null ? [] : [workingDraft]),
-      ],
+      landingDrafts: savedStartDrafts(oldDraft, options),
       activeLandingDraftId: legacyDraftId,
       activeRoute: `/draft/${legacyDraftId}`,
       tabStripLayout: null,
@@ -553,23 +726,14 @@ async function mountVerifiedPendingStart(options: {
       await main.service.flush();
       await file.flush();
     }
-    const pendingProjection = perWindow.landingProjection("window-1");
-    expect(pendingProjection.landingAdmissionId).toBe(writeAdmissionId);
-    if (options.initiallyReadable === true) {
-      expect(pendingProjection.landingRoutePending).not.toBe(true);
-      expect(
-        pendingProjection.landingDrafts.find(
-          (draft) => draft.id === legacyDraftId,
-        )?.content,
-      ).toEqual(content);
-      expect(pendingProjection.activeLandingDraftId).toBe(legacyDraftId);
-      expect(pendingProjection.activeRoute).toBe(`/draft/${legacyDraftId}`);
-    } else {
-      expect(pendingProjection.landingRoutePending).toBe(true);
-      expect(pendingProjection.landingDrafts).toEqual([]);
-      expect(pendingProjection.activeLandingDraftId).toBeNull();
-      expect(perWindow.holdsNoTabs("window-1")).toBe(true);
-    }
+    const readable = options.initiallyReadable === true;
+    const facts: PendingStartFacts = {
+      accountId,
+      legacyDraftId,
+      content,
+      writeAdmissionId,
+    };
+    expectBoundProjection(perWindow, readable, facts);
 
     await preferenceStorage.openDesktopPreferences(main.bridge);
     useAuthStore.setState({
@@ -581,24 +745,8 @@ async function mountVerifiedPendingStart(options: {
       },
       contextMetadata: { userId: accountId, username: "Synthetic account" },
     });
-    if (options.holdAccountPreferenceInstall === true) {
-      main.bridge.holdNextLoad = true;
-    }
-    preferenceStorage.bindAccountPreferences({
-      accountId,
-      legacyEmail: null,
-    });
-    if (options.holdAccountPreferenceInstall === true) {
-      await act(() => main.bridge.waitForHeldLoadCount(1));
-      expect(preferenceStorage.boundAccountPreferences()?.accountId).toBe(
-        accountId,
-      );
-      expect(preferenceStorage.installedAccountPreferences()).toBeNull();
-    } else {
-      await waitFor(() => {
-        expect(preferenceStorage.installedAccountPreferences()).toBe(accountId);
-      });
-    }
+    const holdInstall = options.holdAccountPreferenceInstall === true;
+    await bindStartAccount(main, accountId, holdInstall);
 
     const capabilities = perWindow.capabilities();
     const desktopBridge: DesktopWindowsBridge = {
@@ -734,32 +882,7 @@ async function mountVerifiedPendingStart(options: {
     } else if (options.holdStartupRouteSettlement === true) {
       await act(() => startupRouteIsPending.promise);
       await waitFor(() => {
-        const projection = perWindow.landingProjection("window-1");
-        expect(router.state.status).toBe("pending");
-        expect(screen.getByTestId("hydration-state").textContent).toBe(
-          "hydrated",
-        );
-        expect(projection.landingAdmissionId).toBe(writeAdmissionId);
-        expect(desktopRestoredRouteWaiting()).toBe(true);
-        expect(desktopLandingRoutePending()).toBe(!options.initiallyReadable);
-        if (options.initiallyReadable === true) {
-          expect(projection.landingRoutePending).not.toBe(true);
-          expect(
-            projection.landingDrafts.find(
-              (draft) => draft.id === legacyDraftId,
-            )?.content,
-          ).toEqual(content);
-          expect(projection.activeLandingDraftId).toBe(legacyDraftId);
-          expect(
-            useLandingDraftStore.getState().drafts.map(({ id }) => id),
-          ).toContain(legacyDraftId);
-        } else {
-          expect(desktopPendingLandingStartAdmission()).toBe(writeAdmissionId);
-          expect(projection.landingRoutePending).toBe(true);
-          expect(projection.landingDrafts).toEqual([]);
-          expect(projection.activeLandingDraftId).toBeNull();
-          expect(useLandingDraftStore.getState().drafts).toEqual([]);
-        }
+        expectHeldStartupRoute(perWindow, router.state.status, readable, facts);
       }, { timeout: 2000 });
     } else {
       await waitFor(() => {
@@ -767,48 +890,17 @@ async function mountVerifiedPendingStart(options: {
           "hydrated",
         );
         expect(tabNavigationController.hasHydrated()).toBe(true);
-        expect(desktopLandingRoutePending()).toBe(
-          options.initiallyReadable !== true,
-        );
-        if (options.holdAccountPreferenceInstall !== true)
+        expect(desktopLandingRoutePending()).toBe(!readable);
+        if (!holdInstall)
           expect(screen.getByRole("button", { name: "New task" })).toBeTruthy();
       });
     }
-    if (options.holdAccountPreferenceInstall !== true) {
-      if (options.initiallyReadable !== true)
-        expect(desktopPendingLandingStartAdmission()).toBe(writeAdmissionId);
-      const installedAdmission = preferenceStorage.desktopWriteAdmission();
-      expect(installedAdmission).not.toBeNull();
-      expect(installedAdmission?.accountId).toBe(accountId);
-      expect(
-        installedAdmission?.writeAdmissionId ?? installedAdmission?.admissionId,
-      ).toBe(writeAdmissionId);
-      expect(installedAdmission?.clearRevision ?? 0).toBe(
-        main.service.publishedClearRevision(),
-      );
-      expect(preferenceStorage.installedAccountPreferences()).toBe(accountId);
-    }
+    if (holdInstall)
+      expect(screen.queryByRole("button", { name: "New task" })).toBeNull();
+    else expectInstalledAdmission(main, readable, facts);
     expect(isHomeTabEnabled()).toBe(false);
     expect(router.state.location.pathname).toBe("/draft/new");
-    if (
-      options.initiallyReadable === true &&
-      options.holdStartupRouteSettlement !== true
-    )
-      expect(useTabsStore.getState().stripOrder).toEqual(
-        expect.arrayContaining([{ kind: "draft", id: legacyDraftId }]),
-      );
-    else if (options.holdStartupRouteSettlement !== true)
-      expect(useTabsStore.getState().stripOrder).toEqual(
-        options.seedNeutralSettingsBeforeBootstrap
-          ? [{ kind: "settings", id: "settings" }]
-          : [],
-      );
-    if (options.holdAccountPreferenceInstall === true)
-      expect(screen.queryByRole("button", { name: "New task" })).toBeNull();
-    if (options.holdStartupRouteSettlement !== true)
-      expect(useLandingDraftStore.getState().drafts.map(({ id }) => id)).toEqual(
-        options.initiallyReadable === true ? [legacyDraftId] : [],
-      );
+    expectSettledStartLayout(options, legacyDraftId);
 
     return {
       accountId,
@@ -1092,6 +1184,10 @@ describe("<WindowsBridgeProvider />", () => {
           }),
         ]),
       );
+      const pendingFileAttrs: unknown = expect.objectContaining({
+        id: "synthetic-pending-file",
+        uploadState: "pending",
+      });
       expect(
         useLandingDraftStore
           .getState()
@@ -1102,10 +1198,7 @@ describe("<WindowsBridgeProvider />", () => {
           content: [
             expect.objectContaining({
               type: "fileAttachment",
-              attrs: expect.objectContaining({
-                id: "synthetic-pending-file",
-                uploadState: "pending",
-              }),
+              attrs: pendingFileAttrs,
             }),
           ],
         }),
@@ -1120,10 +1213,7 @@ describe("<WindowsBridgeProvider />", () => {
           content: [
             expect.objectContaining({
               type: "fileAttachment",
-              attrs: expect.objectContaining({
-                id: "synthetic-pending-file",
-                uploadState: "pending",
-              }),
+              attrs: pendingFileAttrs,
             }),
           ],
         }),
@@ -1255,17 +1345,18 @@ describe("<WindowsBridgeProvider />", () => {
             pathname.startsWith("/draft/") && pathname !== "/draft/new",
           ),
       ).toBe(false);
+      const idleDraftClosed: unknown = expect.arrayContaining([
+        expect.objectContaining({
+          kind: "set",
+          draftId: idleDraftId,
+          fields: { closedOnThisDevice: true },
+        }),
+      ]);
       expect(pending.updates).not.toEqual(
         expect.arrayContaining([
           expect.objectContaining({
             landingAdmissionId: pending.writeAdmissionId,
-            landingDraftEdits: expect.arrayContaining([
-              expect.objectContaining({
-                kind: "set",
-                draftId: idleDraftId,
-                fields: { closedOnThisDevice: true },
-              }),
-            ]),
+            landingDraftEdits: idleDraftClosed,
           }),
         ]),
       );
@@ -1446,16 +1537,17 @@ describe("<WindowsBridgeProvider />", () => {
         );
         expect(revokedNeutralProof.navigationId).toBeNull();
         expect(revokedNeutralProof.neutralLayout).toBeNull();
+        const anyDraftClosed: unknown = expect.arrayContaining([
+          expect.objectContaining({
+            kind: "set",
+            fields: { closedOnThisDevice: true },
+          }),
+        ]);
         expect(pending.updates).not.toEqual(
           expect.arrayContaining([
             expect.objectContaining({
               landingAdmissionId: pending.writeAdmissionId,
-              landingDraftEdits: expect.arrayContaining([
-                expect.objectContaining({
-                  kind: "set",
-                  fields: { closedOnThisDevice: true },
-                }),
-              ]),
+              landingDraftEdits: anyDraftClosed,
             }),
           ]),
         );
@@ -1496,9 +1588,11 @@ describe("<WindowsBridgeProvider />", () => {
         });
         expect(admittedOffer.landingRoutePending).not.toBe(true);
         const cachedAdmission = preferenceStorage.desktopWriteAdmission();
-        expect(cachedAdmission?.accountId).toBe(pending.accountId);
+        if (cachedAdmission === null)
+          throw new Error("Expected a cached write admission");
+        expect(cachedAdmission.accountId).toBe(pending.accountId);
         expect(
-          cachedAdmission?.writeAdmissionId ?? cachedAdmission?.admissionId,
+          cachedAdmission.writeAdmissionId ?? cachedAdmission.admissionId,
         ).toBe(pending.writeAdmissionId);
         expect(screen.getByTestId("hydration-state").textContent).toBe(
           "hydrated",
@@ -1516,7 +1610,7 @@ describe("<WindowsBridgeProvider />", () => {
 
         if (scenario === "same-token view renewal") {
           const writeAdmissionBefore =
-            cachedAdmission?.writeAdmissionId ?? cachedAdmission?.admissionId;
+            cachedAdmission.writeAdmissionId ?? cachedAdmission.admissionId;
           pending.setHoldAdmissionNotices(true);
           pending.setHoldProjectionNotices(true);
           pending.main.admissions.renewAccountView();
@@ -1524,7 +1618,7 @@ describe("<WindowsBridgeProvider />", () => {
             pending.accountId,
           );
           expect(pending.main.admissions.current().admissionId).toBeGreaterThan(
-            cachedAdmission?.admissionId ?? 0,
+            cachedAdmission.admissionId,
           );
           expect(
             pending.main.admissions.current().writeAdmissionId ??
@@ -1616,46 +1710,18 @@ describe("<WindowsBridgeProvider />", () => {
             expect(screen.getByTestId("opened-start-draft")).toBeTruthy();
           });
 
-          const { drafts, activeDraftId } = useLandingDraftStore.getState();
-          expect(drafts.length).toBe(1);
-          const [fresh] = drafts;
-          if (fresh === undefined) throw new Error("Missing post-Clear draft");
-          expect(fresh.id !== pending.legacyDraftId, "Fresh draft ID").toBe(true);
-          expect(
-            sameJsonContent(fresh.content, EMPTY_LANDING_DRAFT_CONTENT),
-            "Empty editor document",
-          ).toBe(true);
-          expect(fresh.intro?.kind).toBe("task");
-          expect(fresh.intro?.provisional).toBe(true);
-          expect(fresh.intro?.environment.id).toBe(
-            "synthetic-unanswered-environment",
+          const freshPath = expectFreshDraftAfterClear(
+            pending.legacyDraftId,
+            pending.accountId,
           );
-          expect(fresh.intro?.accountId === pending.accountId, "Task owner").toBe(
-            true,
-          );
-          expect(activeDraftId === fresh.id, "New draft selected").toBe(true);
-          const freshPath = `/draft/${fresh.id}`;
           expect(
             pending.router.state.location.pathname === freshPath,
             "The router settled on the new draft",
           ).toBe(true);
-
-          const afterNotices = pending.historyEntries.slice(beforeNotices);
-          const entry = afterNotices.findIndex(
-            ({ pathname }) => pathname === "/draft/new",
+          expectPostClearHistory(
+            pending.historyEntries.slice(beforeNotices),
+            freshPath,
           );
-          expect(entry, "Post-Clear /draft/new redirect").toBeGreaterThan(0);
-          const index = afterNotices[entry - 1];
-          expect(index?.pathname === "/", "Post-Clear index replay").toBe(true);
-          expect(index?.action).toBe("REPLACE");
-          expect(afterNotices[entry]?.action).toBe("REPLACE");
-          const opened = afterNotices.findIndex(
-            ({ pathname }) => pathname === freshPath,
-          );
-          expect(opened, "New draft opened after /draft/new").toBeGreaterThan(
-            entry,
-          );
-          expect(afterNotices[opened]?.action).toBe("REPLACE");
         }
       } finally {
         pending.main.bridge.holdCleared = false;
