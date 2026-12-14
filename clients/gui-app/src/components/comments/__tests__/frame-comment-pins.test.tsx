@@ -50,8 +50,8 @@ const openThread = elementThread("open", "open-tid", false);
 const resolvedThread = elementThread("resolved", "resolved-tid", true);
 // The list numbers every thread, resolved or not, so the resolved one is #2.
 const ordered: readonly OrderedFrameThread[] = [
-  { thread: openThread, number: 1, hasAnchor: true },
-  { thread: resolvedThread, number: 2, hasAnchor: true },
+  { thread: openThread, number: 1 },
+  { thread: resolvedThread, number: 2 },
 ];
 
 function createBridge(box: CanvasBox | null): SandboxBridgeHost {

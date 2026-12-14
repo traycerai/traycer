@@ -141,6 +141,8 @@ interface PlayProbe {
   readonly serve: (url: string) => Promise<ServedFile>;
   /** Adds the canvas-point thread (`THREAD_POINT`) to the epic's threads. */
   readonly addPointThread: () => void;
+  /** Makes board B's thread older than board A's, against their page order. */
+  readonly makeBoardBThreadOlder: () => void;
   /** Rewrites board A's file, as an agent's edit does: new bytes, new hash. */
   readonly rewriteBoardA: () => void;
 }
@@ -279,8 +281,9 @@ function elementThread(threadId: string, artboard: string): CommentThreadWire {
 }
 const THREAD_A = elementThread("thread-a", BOARD_A_PATH);
 const THREAD_B = elementThread("thread-b", BOARD_B_PATH);
-// Pinned on empty canvas. It numbers before the board threads, so it is added
-// by `addPointThread` only for the test that needs it, not seeded. At the
+// Pinned on empty canvas. It sits before the board threads in the page but is
+// created after them, so it is added by `addPointThread` only for the test
+// that needs it, not seeded. At the
 // initial viewport (60, 100, 0.6) its pin sits at the stage's right and bottom
 // edges, where a zoom-out would cut it off if its container clipped.
 const POINT_THREAD_X = 2200;
@@ -288,7 +291,7 @@ const POINT_THREAD_Y = 1270;
 const THREAD_POINT: CommentThreadWire = {
   threadId: "thread-point",
   resolved: false,
-  createdAt: 1,
+  createdAt: 3,
   comments: [
     {
       commentId: "thread-point-c1",
@@ -506,10 +509,21 @@ probeWindow.__playProbe = {
   ready: true,
   serve: (url) => artifactBridge.serve(url),
   addPointThread: () =>
+    epicHandle.store.setState((state) => ({
+      commentThreads: {
+        byArtifactId: {
+          [ARTIFACT_ID]: [
+            ...(state.commentThreads.byArtifactId[ARTIFACT_ID] ?? []),
+            THREAD_POINT,
+          ],
+        },
+      },
+    })),
+  makeBoardBThreadOlder: () =>
     epicHandle.store.setState({
       commentThreads: {
         byArtifactId: {
-          [ARTIFACT_ID]: [THREAD_A, THREAD_B, THREAD_POINT],
+          [ARTIFACT_ID]: [THREAD_A, { ...THREAD_B, createdAt: 0 }],
         },
       },
     }),
