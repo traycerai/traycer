@@ -897,9 +897,7 @@ const ChatLowerInteractionSurfacesBody = memo(
       <ChatComposerBannerPortalProvider hidden={keyboardFocusLayout}>
         {/* No view eye under a subagent's conversation, in any row. */}
         <CourierViewEyeSuppressed when={props.subagentView !== null}>
-          {/* The group the dock's pill reads the box's focus from, so its
-            border takes the tone the box's ring takes. */}
-          <div ref={setLowerSurfaces} className="group/lower-surfaces contents">
+          <div ref={setLowerSurfaces} className="contents">
             <ChatDockCompactStripProvider value={chrome.strip}>
               <RuntimeGatedApprovalSurface
                 model={composerModel}
@@ -908,11 +906,13 @@ const ChatLowerInteractionSurfacesBody = memo(
               {/* Hidden, never unmounted, under a subagent's conversation (see
             `subagentView`) and on the focus layout: the dock holds state a remount would lose - which
             panel is open, where it is scrolled, the Background rows' own
-            memory of their parents. */}
+            memory of their parents. On a phone on its side the dock scrolls
+            in a strip of its own, which reaches one pixel over the box so the
+            pill and the frame still cover the box's top edge there. */}
               <div
                 className={cn(
                   dockShown
-                    ? "contents max-md:short-landscape:block max-md:short-landscape:max-h-20 max-md:short-landscape:shrink-0 max-md:short-landscape:overflow-y-auto"
+                    ? "contents max-md:short-landscape:-mb-px max-md:short-landscape:block max-md:short-landscape:max-h-20 max-md:short-landscape:shrink-0 max-md:short-landscape:overflow-y-auto max-md:short-landscape:pb-px"
                     : "hidden",
                 )}
                 inert={!dockShown}

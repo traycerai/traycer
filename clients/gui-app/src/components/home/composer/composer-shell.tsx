@@ -428,7 +428,7 @@ function ComposerAreaImpl({
             // Square where the dock stands on the card; the open sheet lifts
             // away from it and keeps every corner.
             !expanded && topJoin === "frame" && "rounded-t-none",
-            !expanded && topJoin === "tab" && "rounded-tr-none",
+            !expanded && topJoin === "tab" && "rounded-se-none",
             focusRow && "flex items-center",
             // The sheet fills the SURFACE the card sits on, by taking the box
             // of the slot above (`useComposerSheetPin`). The slot is `fixed`, so

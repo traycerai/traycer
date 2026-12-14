@@ -336,7 +336,7 @@ export function RestoredChatComposerOwner(
           <div
             ref={setDock}
             data-restored-chat-composer={binding.tile.chatId}
-            className="pointer-events-none absolute inset-x-0 bottom-0 overflow-hidden [scrollbar-gutter:stable]"
+            className="group/lower-surfaces pointer-events-none absolute inset-x-0 bottom-0 overflow-hidden [scrollbar-gutter:stable]"
             data-chat-lower-surfaces-overlay=""
             inert={dockInert}
           >
@@ -562,8 +562,10 @@ export function ChatLowerDock(props: {
     <div
       ref={onElement}
       // Reserve the transcript's scrollbar gutter in both dock layouts so
-      // the message box shares its column. Overflow enables the gutter.
-      className="pointer-events-none absolute inset-x-0 bottom-0 z-10 overflow-hidden [scrollbar-gutter:stable]"
+      // the message box shares its column. Overflow enables the gutter. The
+      // group is where the dock's pill reads the box's focus from: the one
+      // element holding both, live or restored.
+      className="group/lower-surfaces pointer-events-none absolute inset-x-0 bottom-0 z-10 overflow-hidden [scrollbar-gutter:stable]"
       data-chat-lower-surfaces-overlay=""
     >
       <RestoredComposerContext value={null}>{children}</RestoredComposerContext>

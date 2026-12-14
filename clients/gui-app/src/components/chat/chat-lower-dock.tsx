@@ -2,6 +2,7 @@ import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import {
   use,
   useCallback,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -366,7 +367,7 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
               it says. */}
             <ChatDockLine
               lead={lead}
-              pillShown={pillShown}
+              passThrough={courierSkin}
               join={dockPillJoin(attachedSlot, lead, separatedBelow)}
               snapshotLoaded={props.snapshotLoaded}
               onSettled={markStripSettled}
@@ -469,41 +470,109 @@ function dockFrameClass(pillShown: boolean): string {
   return cn(
     DOCK_FRAME_CLASS,
     "pointer-events-auto",
-    // The pill's sides continue the frame's border.
-    pillShown && "rounded-tr-none",
+    // The pill's sides continue the frame's border, at the line's end in
+    // either direction.
+    pillShown && "rounded-se-none",
   );
 }
 
 /**
+ * The presses a pointer-transparent band must not let through: everything that
+ * clicks, focuses, selects or opens a menu. The wheel and touch scrolling are
+ * not among them, so they still reach the conversation behind the band.
+ */
+const SWALLOWED_PRESSES = [
+  "pointerdown",
+  "pointerup",
+  "mousedown",
+  "mouseup",
+  "click",
+  "dblclick",
+  "auxclick",
+  "contextmenu",
+] as const;
+
+/**
+ * In the bots view the line takes no pointer, so the wheel and a touch scroll
+ * over it still move the conversation behind it. A press there must not reach
+ * that conversation, which the opaque line hides: this swallows, before anyone
+ * else sees it, a press that lands inside the line's rectangle on something in
+ * the chat's own pane outside the line itself. The pill and anything drawn
+ * over the line from elsewhere (a menu, a dialog) answer as usual.
+ */
+function useLineSwallowsPresses(
+  line: HTMLDivElement | null,
+  enabled: boolean,
+): void {
+  useEffect(() => {
+    if (line === null || !enabled) return undefined;
+    const doc = line.ownerDocument;
+    const pane =
+      line.closest("[data-chat-pane]") ??
+      line.closest("[data-chat-lower-surfaces-overlay]")?.parentElement ??
+      null;
+    if (pane === null) return undefined;
+    const swallow = (event: MouseEvent): void => {
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      if (line.contains(target) || !pane.contains(target)) return;
+      const box = line.getBoundingClientRect();
+      if (
+        event.clientX < box.left ||
+        event.clientX > box.right ||
+        event.clientY < box.top ||
+        event.clientY > box.bottom
+      ) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    for (const type of SWALLOWED_PRESSES) {
+      doc.addEventListener(type, swallow, true);
+    }
+    return () => {
+      for (const type of SWALLOWED_PRESSES) {
+        doc.removeEventListener(type, swallow, true);
+      }
+    };
+  }, [line, enabled]);
+}
+
+/**
  * The line: the bots view's status text on the left, truncating before it
- * reaches the pill, and the pill at the right end. One line, never wrapped.
- * Opaque across its whole width, so no message shows beside or under it, and
- * in the bots view no pointer of its own outside the pill, so the wheel over
- * the status text still scrolls the conversation. Without a pill the status
- * text keeps a gap of its own above the box. Hidden when it holds nothing;
- * the strip stays mounted with the dock either way, since its arrival latch
- * is what keeps a chat opening from ringing every segment it opens with.
+ * reaches the pill, and the pill at the right end. One line of one height,
+ * whether or not the pill is there, so the conversation's inset never moves
+ * as segments come and go. Opaque across its whole width, so no message shows
+ * beside or under it, and in the bots view no pointer of its own outside the
+ * pill, so the wheel over the status text still scrolls the conversation
+ * (`useLineSwallowsPresses` keeps presses there off it). The status keeps a
+ * readable minimum while it has words, and the pill's segments scroll before
+ * it gives that up. Hidden when it holds nothing; the strip stays mounted
+ * with the dock either way, since its arrival latch is what keeps a chat
+ * opening from ringing every segment it opens with.
  */
 function ChatDockLine(props: {
   readonly lead: ChatDockRowLead | null;
-  readonly pillShown: boolean;
   readonly join: ChatDockPillJoin;
+  /** The bots view, where the line lets the pointer through. */
+  readonly passThrough: boolean;
   readonly snapshotLoaded: boolean;
   readonly onSettled: () => void;
 }): ReactNode {
   const { lead } = props;
+  const [line, setLine] = useState<HTMLDivElement | null>(null);
+  useLineSwallowsPresses(line, props.passThrough);
   return (
     <div
+      ref={setLine}
       data-testid="chat-dock-chip-row"
-      className={cn(
-        "flex min-w-0 items-end justify-end gap-2 bg-canvas empty:hidden",
-        props.pillShown ? null : "pb-2",
-      )}
+      className="flex h-7 min-w-0 items-end justify-end gap-2 bg-canvas empty:hidden"
     >
       {lead === null ? null : (
         <div
           data-testid="chat-dock-line-status"
-          className="pointer-events-none flex min-w-0 flex-1 self-center"
+          className="pointer-events-none flex min-w-0 flex-1 self-center has-[*]:min-w-24"
         >
           {lead.status}
         </div>
