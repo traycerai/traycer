@@ -7,11 +7,7 @@ import {
   isOpenLandingDraft,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
-import {
-  openIntroDraft,
-  type IntroDraftEnvironment,
-  type IntroDraftKind,
-} from "../intro-drafts";
+import { openIntroDraft, type IntroDraftEnvironment } from "../intro-drafts";
 
 const world = vi.hoisted(() => ({
   mobileApp: true,
@@ -71,13 +67,11 @@ const HELLO: JsonContent = {
   content: [{ type: "paragraph", content: [{ type: "text", text: "Hello" }] }],
 };
 
-const OTHER_KIND = { task: "factory", factory: "task" } as const;
-
-/** A Personal draft of `kind`, open, with its editor attached. */
-function openDraft(kind: IntroDraftKind): string {
+/** A Personal new task, open. */
+function openDraft(): string {
   const draftId = useLandingDraftStore.getState().createDraft(null);
   useLandingDraftStore.getState().setDraftIntro(draftId, {
-    kind,
+    kind: "task",
     environment: PERSONAL,
     badgeColor: null,
     openedAt: 1,
@@ -87,13 +81,8 @@ function openDraft(kind: IntroDraftKind): string {
   return draftId;
 }
 
-function pressNew(kind: IntroDraftKind, environment: IntroDraftEnvironment) {
-  openIntroDraft(
-    navigate,
-    { kind, environment, badgeColor: null },
-    undefined,
-    false,
-  );
+function pressNew(environment: IntroDraftEnvironment) {
+  openIntroDraft(navigate, { environment }, undefined, false);
 }
 
 /** Lets the held new-draft navigation through, as its commit does. */
@@ -130,56 +119,50 @@ afterEach(() => {
   useAuthStore.getState().setSignedOut();
 });
 
-describe("on the installed phone, a + for the other kind resumes the one draft", () => {
-  it.each(["task", "factory"] as const)(
-    "keeps a %s draft's kind, environment and text when its edit has not been stored yet",
-    (kind) => {
-      const draftId = openDraft(kind);
-      const runtime = draftRuntimeRegistry.attach(draftId);
-      if (runtime === null) throw new Error("expected the draft's runtime");
-      runtime.setSnapshot(HELLO, null);
+describe("on the installed phone, a + under another environment resumes the one draft", () => {
+  it("keeps a task draft's environment and text when its edit has not been stored yet", () => {
+    const draftId = openDraft();
+    const runtime = draftRuntimeRegistry.attach(draftId);
+    if (runtime === null) throw new Error("expected the draft's runtime");
+    runtime.setSnapshot(HELLO, null);
 
-      pressNew(OTHER_KIND[kind], TEAM);
-      vi.advanceTimersByTime(300);
+    pressNew(TEAM);
+    vi.advanceTimersByTime(300);
 
-      expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
-      expect(row(draftId)?.intro).toMatchObject({
-        kind,
-        environment: { id: PERSONAL.id },
-      });
-      expect(JSON.stringify(row(draftId)?.content)).toContain("Hello");
-      draftRuntimeRegistry.detach(draftId);
-    },
-  );
+    expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
+    expect(row(draftId)?.intro).toMatchObject({
+      kind: "task",
+      environment: { id: PERSONAL.id },
+    });
+    expect(JSON.stringify(row(draftId)?.content)).toContain("Hello");
+    draftRuntimeRegistry.detach(draftId);
+  });
 
-  it.each(["task", "factory"] as const)(
-    "keeps a %s draft's kind and environment while an upload or a dictation holds it, though its document is empty",
-    (kind) => {
-      const draftId = openDraft(kind);
-      const runtime = draftRuntimeRegistry.attach(draftId);
-      if (runtime === null) throw new Error("expected the draft's runtime");
-      const release = runtime.beginWork();
+  it("keeps a task draft's environment while an upload or a dictation holds it, though its document is empty", () => {
+    const draftId = openDraft();
+    const runtime = draftRuntimeRegistry.attach(draftId);
+    if (runtime === null) throw new Error("expected the draft's runtime");
+    const release = runtime.beginWork();
 
-      pressNew(OTHER_KIND[kind], TEAM);
-      release();
-      vi.advanceTimersByTime(300);
-
-      expect(row(draftId)?.intro).toMatchObject({
-        kind,
-        environment: { id: PERSONAL.id },
-      });
-      draftRuntimeRegistry.detach(draftId);
-    },
-  );
-
-  it("still switches the kind and environment of a draft nothing has touched", () => {
-    const draftId = openDraft("task");
-    draftRuntimeRegistry.attach(draftId);
-
-    pressNew("factory", TEAM);
+    pressNew(TEAM);
+    release();
+    vi.advanceTimersByTime(300);
 
     expect(row(draftId)?.intro).toMatchObject({
-      kind: "factory",
+      kind: "task",
+      environment: { id: PERSONAL.id },
+    });
+    draftRuntimeRegistry.detach(draftId);
+  });
+
+  it("still switches the environment of a draft nothing has touched", () => {
+    const draftId = openDraft();
+    draftRuntimeRegistry.attach(draftId);
+
+    pressNew(TEAM);
+
+    expect(row(draftId)?.intro).toMatchObject({
+      kind: "task",
       environment: { id: TEAM.id },
     });
     expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
@@ -187,9 +170,9 @@ describe("on the installed phone, a + for the other kind resumes the one draft",
   });
 
   it("does not take a draft made later for the + it refused to apply", () => {
-    const draftId = openDraft("task");
+    const draftId = openDraft();
     useLandingDraftStore.getState().setDraftContent(draftId, HELLO, null);
-    pressNew("factory", TEAM);
+    pressNew(TEAM);
 
     vi.advanceTimersByTime(1_000);
     const later = useLandingDraftStore.getState().createDraft(null);
@@ -202,16 +185,16 @@ describe("on the installed phone, a + for the other kind resumes the one draft",
 
 describe("on the installed phone, the draft a + resumes is restored while its navigation waits", () => {
   /**
-   * A Personal draft of `kind` that the + does not see: it is not in the
+   * A Personal draft that the + does not see: it is not in the
    * drafts when the + runs, and comes back during the queued navigation, as a
    * restore of the one draft does. `held` makes it an empty document with an
    * upload on its way; otherwise it holds text.
    */
-  function pressWhileAbsent(
-    kind: IntroDraftKind,
-    work: "text" | "upload",
-  ): { readonly draftId: string; readonly restore: () => void } {
-    const draftId = openDraft(kind);
+  function pressWhileAbsent(work: "text" | "upload"): {
+    readonly draftId: string;
+    readonly restore: () => void;
+  } {
+    const draftId = openDraft();
     if (work === "text") {
       useLandingDraftStore.getState().setDraftContent(draftId, HELLO, null);
     } else {
@@ -221,7 +204,7 @@ describe("on the installed phone, the draft a + resumes is restored while its na
     if (restored === undefined) throw new Error("expected the draft");
     useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
     world.queued = true;
-    pressNew(OTHER_KIND[kind], TEAM);
+    pressNew(TEAM);
     return {
       draftId,
       restore: () => {
@@ -234,22 +217,17 @@ describe("on the installed phone, the draft a + resumes is restored while its na
     };
   }
 
-  it.each([
-    { kind: "task", work: "text" },
-    { kind: "task", work: "upload" },
-    { kind: "factory", work: "text" },
-    { kind: "factory", work: "upload" },
-  ] as const)(
-    "keeps a $kind draft's kind and Personal when it comes back with $work in it",
-    ({ kind, work }) => {
-      const { draftId, restore } = pressWhileAbsent(kind, work);
+  it.each(["text", "upload"] as const)(
+    "keeps a task draft in Personal when it comes back with %s in it",
+    (work) => {
+      const { draftId, restore } = pressWhileAbsent(work);
 
       restore();
       vi.advanceTimersByTime(1_000);
 
       expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
       expect(row(draftId)?.intro).toMatchObject({
-        kind,
+        kind: "task",
         environment: { id: PERSONAL.id },
       });
       if (work === "text") {
@@ -261,13 +239,13 @@ describe("on the installed phone, the draft a + resumes is restored while its na
 
   it("still marks a draft the navigation minted new and empty", () => {
     world.queued = true;
-    pressNew("factory", TEAM);
+    pressNew(TEAM);
 
     runQueuedNavigation();
 
     const minted = useLandingDraftStore.getState().drafts.at(0);
     expect(minted?.intro).toMatchObject({
-      kind: "factory",
+      kind: "task",
       environment: { id: TEAM.id },
     });
   });

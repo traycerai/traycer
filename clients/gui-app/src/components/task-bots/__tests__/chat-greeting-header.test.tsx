@@ -11,6 +11,7 @@ import {
 import type { TranscriptOpening } from "@/lib/bots-in-tasks/bot-greeting-row";
 import { DrawnGreetingAtContext } from "../drawn-greeting-context";
 import { ChatGreetingHeader } from "../intro-conversation";
+import { NEW_FACTORY_SCRIPT } from "../intro-scripts";
 
 const CHAT_ID = "chat-greeting-header";
 const TASK_ID = "task-greeting-header";
@@ -22,7 +23,7 @@ function TimelineHeader(): ReactNode {
 }
 
 function recordGreeting(
-  script: "task" | "bot",
+  script: "task" | "bot" | "factory",
   mode: "fixed" | "none",
   taskId: string,
 ): void {
@@ -51,6 +52,18 @@ function renderGreeting(hidden: boolean): void {
 
 describe("the greeting above a bot's first message", () => {
   afterEach(cleanup);
+
+  it("draws the factory's greeting for a chat already created as a factory", () => {
+    recordGreeting("factory", "fixed", TASK_ID);
+    render(
+      <ChatGreetingHeader taskId={TASK_ID} chatId={CHAT_ID} opening="other">
+        <TimelineHeader />
+      </ChatGreetingHeader>,
+    );
+
+    const intro = screen.getByTestId("chat-greeting-intro");
+    expect(intro.textContent).toContain(NEW_FACTORY_SCRIPT.greeting);
+  });
 
   it("reads its day and its clock while message times are shown", () => {
     renderGreeting(false);

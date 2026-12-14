@@ -710,18 +710,19 @@ describe("a new task syncing to its environment", () => {
     world.change(() => {
       world.directoryReady = false;
     });
-    const factory = useLandingDraftStore
+    // The team is known only through an open draft marked as a new task under it.
+    const marked = useLandingDraftStore
       .getState()
-      .createDraftWithId("confirmed-factory", null);
-    useLandingDraftStore.getState().setDraftIntro(factory, {
-      kind: "factory",
+      .createDraftWithId("marked-team-task", null);
+    useLandingDraftStore.getState().setDraftIntro(marked, {
+      kind: "task",
       environment: {
         id: TEAM.environmentId,
         bucket: "team",
         ownerId: TEAM.ownerId,
         hostId: null,
       },
-      badgeColor: "green",
+      badgeColor: null,
       openedAt: 1,
       accountId: USER_1,
       hostId: HOST_A,
@@ -738,24 +739,18 @@ describe("a new task syncing to its environment", () => {
         <TaskListEnvironmentSwitcher rowRef={ROW_REF} />
       </QueryClientProvider>,
     );
-    act(() => startNewTask({ replace: false, environmentId: null }));
-    const { drafts, activeDraftId } = useLandingDraftStore.getState();
-    expect(
-      drafts.find((draft) => draft.id === activeDraftId)?.intro,
-    ).toMatchObject({
-      provisional: true,
-      environment: {
-        id: TEAM.environmentId,
-        bucket: "team",
-        ownerId: TEAM.ownerId,
-      },
-    });
-    act(() => useLandingDraftStore.getState().deleteDraft(factory));
-    expect(
-      useLandingDraftStore.getState().drafts.map((draft) => draft.id),
-    ).toEqual([activeDraftId]);
     openSwitcher();
     expect(switcherEntries()).toContain(TEAM.label);
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    act(() => startNewTask({ replace: false, environmentId: null }));
+    // The open new task is the team's own: the press resumes it, in the team.
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.flatMap((draft) =>
+          draft.intro === undefined ? [] : [draft.intro.environment.id],
+        ),
+    ).toEqual([TEAM.environmentId]);
   });
 
   it("keeps the team's placement after its creating host answers nonlocal with an unbound tab", async () => {

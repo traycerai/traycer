@@ -320,7 +320,7 @@ function draftText(draftId: string): string {
 }
 
 describe("a new task's Start a factory idea (real editor)", () => {
-  function mountLanding(intro: "task" | "factory" | null): string {
+  function mountLanding(intro: "task" | null): string {
     mountTestSelectionAuthority({
       hosts: [
         {
@@ -343,7 +343,7 @@ describe("a new task's Start a factory idea (real editor)", () => {
           ownerId: null,
           hostId: null,
         },
-        badgeColor: intro === "factory" ? "green" : null,
+        badgeColor: null,
         openedAt: 1,
         accountId: null,
         hostId: null,
@@ -436,13 +436,6 @@ describe("a new task's Start a factory idea (real editor)", () => {
     });
     pressIdea();
     expect(boxText()).not.toContain(FACTORY_IDEA_TEXT.trim());
-  });
-
-  it("is not offered on a new factory", async () => {
-    mountLanding("factory");
-    await waitForEditorReady();
-
-    expect(screen.queryByTestId("new-task-ideas")).toBeNull();
   });
 });
 

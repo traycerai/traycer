@@ -3,10 +3,7 @@ import type { UseNavigateResult } from "@tanstack/react-router";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
 import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
 import type { LandingOwnerTeam } from "@/components/home/composer/landing-owner-model";
-import {
-  computerGroupName,
-  type TaskListBadgeColor,
-} from "@/components/layout/tabs/side-strip/task-list-grouping";
+import { computerGroupName } from "@/components/layout/tabs/side-strip/task-list-grouping";
 import { readComposerHostIdSnapshot } from "@/lib/composer/composer-host-snapshot";
 import { isMobileApp } from "@/lib/mobile-app";
 import { navigateToTabIntent } from "@/lib/tab-navigation";
@@ -14,10 +11,7 @@ import {
   draftTabIntent,
   newMarkedDraftTabIntent,
 } from "@/lib/tab-navigation/intents";
-import {
-  authorizesCloudCapability,
-  useAuthStore,
-} from "@/stores/auth/auth-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   landingDraftIntroShown,
   sameLandingDraftIntro,
@@ -32,30 +26,20 @@ import {
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
-import { recordChatGreeting } from "@/stores/task-bots/chat-greeting-store";
-import { landFactory, whenSandboxFirstChat } from "./factory-landing";
-import { introChoiceSent } from "./intro-scripts";
-import { listedFactoryBadgeColor } from "./new-conversation-actions";
-
-export type IntroDraftKind = LandingDraftIntro["kind"];
 
 /** The list environment a draft was started under. */
 export type IntroDraftEnvironment = LandingDraftIntro["environment"];
 
-/** What a new task or factory starts with, before its first message. */
+/** Where a new task starts, before its first message. */
 export interface IntroDraftSpec {
-  readonly kind: IntroDraftKind;
   readonly environment: IntroDraftEnvironment;
-  /** The colour the factory takes once it exists; `null` for a task. */
-  readonly badgeColor: TaskListBadgeColor | null;
 }
 
 /**
- * A Start Page draft opened from the list's New task or New factory, under
- * the environment it was opened for; a new factory opens with the bot's
- * greeting above its composer. Its marker rides
- * on the draft's own row (`LandingDraftTab.intro`), so it is stored, restored
- * and moved with the text, and stays on this device.
+ * A Start Page draft opened as a new task, under the environment it was
+ * opened for. Its marker rides on the draft's own row
+ * (`LandingDraftTab.intro`), so it is stored, restored and moved with the
+ * text, and stays on this device.
  */
 export interface IntroDraft extends LandingDraftIntro {
   readonly draftId: string;
@@ -108,15 +92,6 @@ function useIntroDraft(draftId: string | null): IntroDraft | null {
   );
 }
 
-/**
- * Draft `draftId` as a new factory this account is shown, the one kind that
- * opens on a greeting; `null` for any other draft.
- */
-export function useNewFactoryDraft(draftId: string | null): IntroDraft | null {
-  const intro = useIntroDraft(draftId);
-  return intro?.kind === "factory" ? intro : null;
-}
-
 /** Marked drafts that are open and shown to this account, oldest first. */
 export function useOpenIntroDrafts(): readonly IntroDraft[] {
   const drafts = useLandingDraftStore((state) => state.drafts);
@@ -136,10 +111,9 @@ export function useOpenIntroDrafts(): readonly IntroDraft[] {
 }
 
 /**
- * Open the person's new task or factory: the open draft of that kind when
- * there is one, else a fresh draft marked with `spec`: `provisional` when
- * `spec` is the window's default read before the environment directory
- * answered. An open draft moves to `spec`'s environment only while it is
+ * Open the person's new task: the open one when there is one, else a fresh
+ * draft marked with `spec`: `provisional` when `spec` is the window's default
+ * read before the environment directory answered. An open draft moves to `spec`'s environment only while it is
  * untouched: nothing in it, stored or still being written, and nothing on
  * its way into it (an upload, a dictation, a send). Otherwise it keeps its
  * environment and opens as it is. One picked for its environment stays there,
@@ -151,7 +125,7 @@ export function openIntroDraft(
   options: { readonly replace: boolean } | undefined,
   provisional: boolean,
 ): void {
-  const existing = openIntroDraftId(spec.kind);
+  const existing = openNewTaskDraftId();
   if (existing !== null) {
     const draft = useLandingDraftStore
       .getState()
@@ -184,8 +158,6 @@ export interface IntroAdmissionHost {
   readonly owner: IntroHostOwner;
   /** Whether it is this device's own computer. */
   readonly isThisComputer: boolean;
-  /** Whether it can make a task a factory; `null` before it has said. */
-  readonly makesFactories: boolean | null;
 }
 
 /** A staged sandbox, by the team its configuration belongs to. */
@@ -196,9 +168,6 @@ export interface IntroAdmissionSandbox {
 
 const COMPUTER_OWNER_UNKNOWN =
   "Couldn't check who this computer belongs to. Try again in a moment.";
-
-const COMPUTER_CONNECTING =
-  "Still connecting to this computer. Try again in a moment.";
 
 const ANOTHER_ACCOUNTS_DRAFT =
   "This draft was started in another account. Sign in to it to send it.";
@@ -232,13 +201,6 @@ export function introDraftAdmission(input: {
   if (intro === null) return ANOTHER_ACCOUNTS_DRAFT;
   const auth = useAuthStore.getState();
   const { host, sandbox } = input;
-  if (intro.kind === "factory") {
-    const refused = factoryAdmission(
-      host,
-      authorizesCloudCapability(auth.status),
-    );
-    if (refused !== null) return refused;
-  }
   const environment = intro.environment;
   if (environment.bucket === "local") {
     return localAdmission(environment.hostId, host, sandbox);
@@ -248,21 +210,6 @@ export function introDraftAdmission(input: {
     return personalAdmission(host, sandbox, auth.profile?.userId ?? null);
   }
   return teamAdmission(environment.ownerId, host, sandbox);
-}
-
-/** A factory is kept in the cloud, by a computer that can make one. */
-function factoryAdmission(
-  host: IntroAdmissionHost | null,
-  signedIn: boolean,
-): string | null {
-  if (!signedIn) {
-    return "Sign in to start a factory. A factory can't be kept only on this computer.";
-  }
-  if (host === null || host.makesFactories === true) return null;
-  if (host.makesFactories === false) {
-    return "This computer can't make factories. Update it, or pick another computer.";
-  }
-  return COMPUTER_CONNECTING;
 }
 
 /**
@@ -398,62 +345,6 @@ function introDraftOwner(
     : { teamId: team.teamId, slug: team.slug };
 }
 
-/** The names a task and its first bot are created with; `""` for untitled. */
-export interface IntroDraftNames {
-  readonly task: string;
-  readonly bot: string;
-}
-
-/**
- * The names new factory draft `draftId`'s task and its first bot are created
- * with when it is sent with one of its greeting's choices, `text`. Untitled
- * for any other draft or message (a new task offers no choices): those are
- * named by the generated titles, which a name given at create leaves alone.
- */
-export function introDraftNames(
-  draftId: string | null,
-  text: string,
-): IntroDraftNames {
-  const intro = introDraftNow(draftId);
-  const choice =
-    intro?.kind === "factory" ? introChoiceSent(intro.kind, text) : null;
-  return { task: choice?.task ?? "", bot: choice?.bot ?? "" };
-}
-
-/**
- * The task a marked draft was sent as now exists. `intro` is the marker the
- * draft had when its text was sent: a factory draft makes it a factory, and
- * its first chat keeps the factory's greeting above its first message,
- * whatever the draft has become since. A new task opened on no greeting, so
- * its chat keeps none. The draft itself is left as it is, marker and all:
- * the landing removes it while it still holds what was sent, so it never
- * stands unmarked with that text (which would put it in the shared drafts),
- * and keeps it, still a new task or factory, when it has changed since.
- */
-export function landIntroDraft(input: {
-  readonly intro: LandingDraftIntro | null;
-  readonly epicId: string;
-  readonly chatId: string;
-  readonly hostId: string;
-}): void {
-  const { intro } = input;
-  if (intro?.kind !== "factory") return;
-  recordChatGreeting({
-    chatId: input.chatId,
-    taskId: input.epicId,
-    script: intro.kind,
-    // A new factory's draft greeted before the task existed.
-    mode: "fixed",
-    at: intro.openedAt,
-    opensInTabId: null,
-  });
-  landFactory({
-    hostId: input.hostId,
-    epicId: input.epicId,
-    badgeColor: landedBadgeColor(intro),
-  });
-}
-
 /**
  * A marked draft's marker as it stands now, to carry with its text: a send
  * takes this as it goes, and lands from it.
@@ -486,57 +377,16 @@ export function introDraftMarkedAs(
 }
 
 /**
- * The task a marked draft was sent as now exists with no chat yet: its first
- * agent starts later, on a sandbox. `intro` is the marker taken as the text
- * was handed over, which took the draft's row with it, so nothing is left to
- * clear. A factory draft makes it a factory at once, so it is one even if it
- * is closed before the agent arrives, and that agent's chat keeps the
- * factory's greeting once the sandbox has it.
+ * The open new task a press of New task opens again, `null` for none. Not one
+ * the mirror holds with nothing in it (`landingDraftLeftToMirror`, a marked
+ * draft an older version saved after syncing it): it cannot take the press's
+ * environment, so the press opens a fresh draft instead, and the mirror keeps
+ * that one.
  */
-export function landIntroDraftWithoutChat(input: {
-  readonly intro: LandingDraftIntro | null;
-  readonly epicId: string;
-  readonly hostId: string;
-}): void {
-  const { intro } = input;
-  if (intro?.kind !== "factory") return;
-  whenSandboxFirstChat(input.epicId, (chatId) => {
-    if (chatId === null) return;
-    recordChatGreeting({
-      chatId,
-      taskId: input.epicId,
-      script: intro.kind,
-      mode: "fixed",
-      at: intro.openedAt,
-      opensInTabId: null,
-    });
-  });
-  landFactory({
-    hostId: input.hostId,
-    epicId: input.epicId,
-    badgeColor: landedBadgeColor(intro),
-  });
-}
-
-/**
- * The factory's colour, chosen as it is created so a factory made since the
- * draft opened, here or elsewhere, is counted.
- */
-function landedBadgeColor(intro: LandingDraftIntro): TaskListBadgeColor | null {
-  return listedFactoryBadgeColor(intro.environment.id) ?? intro.badgeColor;
-}
-
-/**
- * The open draft of `kind` a press of that kind opens again, `null` for none.
- * Not one the mirror holds with nothing in it (`landingDraftLeftToMirror`, a
- * marked draft an older version saved after syncing it): it cannot take the
- * press's environment, so the press opens a fresh draft instead, as a press
- * of the other kind does, and the mirror keeps that one.
- */
-function openIntroDraftId(kind: IntroDraftKind): string | null {
+function openNewTaskDraftId(): string | null {
   const userId = signedInUserId();
   for (const draft of useLandingDraftStore.getState().drafts) {
-    if (!isOpenLandingDraft(draft) || draft.intro?.kind !== kind) continue;
+    if (!isOpenLandingDraft(draft) || draft.intro === undefined) continue;
     if (landingDraftLeftToMirror(draft)) continue;
     if (landingDraftIntroShown(draft.intro, userId)) return draft.id;
   }
@@ -560,8 +410,8 @@ function untouched(draft: LandingDraftTab): boolean {
 }
 
 /**
- * The only way a draft is made a new task or factory, or moved to another
- * environment or kind, a draft just opened as well: only while it is
+ * The only way a draft is made a new task, or moved to another environment,
+ * a draft just opened as well: only while it is
  * untouched, so nothing the person wrote or is adding goes somewhere they did
  * not put it. A draft just minted holds nothing and passes; one restored with
  * something in it does not. Marks in one write, with the account signed in
@@ -578,9 +428,9 @@ function markUntouchedDraft(
     .drafts.find((candidate) => candidate.id === draftId);
   if (draft === undefined || !untouched(draft)) return false;
   useLandingDraftStore.getState().setDraftIntro(draftId, {
-    kind: spec.kind,
+    kind: "task",
     environment: spec.environment,
-    badgeColor: spec.badgeColor,
+    badgeColor: null,
     openedAt: Date.now(),
     accountId: signedInUserId(),
     hostId: readComposerHostIdSnapshot(),
@@ -618,7 +468,7 @@ export function confirmProvisionalNewTasks(spec: IntroDraftSpec): void {
   for (const draft of store.drafts) {
     const intro = draft.intro;
     if (
-      intro?.kind !== "task" ||
+      intro === undefined ||
       intro.provisional !== true ||
       !isOpenLandingDraft(draft)
     ) {

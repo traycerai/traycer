@@ -76,10 +76,6 @@ vi.mock("@/lib/host/runtime", () => ({
   getHostBindingSnapshot: () => null,
 }));
 
-vi.mock("@/components/task-bots/intro-conversation", () => ({
-  NewFactoryHero: () => <div data-testid="intro-draft-hero" />,
-}));
-
 vi.mock("@/components/home/home-hero", () => ({
   HomeHero: () => <div data-testid="home-hero" />,
 }));

@@ -16,8 +16,6 @@ const START_A_FACTORY_TEXT = "/factory-onboarding lets build a factory for";
  * second click of a double click on an idea leaves the caret in the box.
  */
 export function NewTaskIdeas(props: {
-  /** A new factory opens on its own greeting and takes no ideas. */
-  readonly factory: boolean;
   /** Anything in the box, whitespace and line breaks included. */
   readonly boxHoldsAnything: boolean;
   /** A send in flight, or the draft is being sent from elsewhere. */
@@ -26,7 +24,6 @@ export function NewTaskIdeas(props: {
   readonly sendHeld: boolean;
   readonly onPick: (text: string) => void;
 }): ReactNode {
-  if (props.factory) return null;
   const offered =
     !props.boxHoldsAnything && !props.editorBusy && !props.sendHeld;
   return (
