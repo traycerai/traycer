@@ -82,6 +82,7 @@ function browserTab(
     drivenBy: [],
     boundWindowId: null,
     nativePlacement: null,
+    agentDriven: false,
   };
 }
 
