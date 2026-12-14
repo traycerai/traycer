@@ -33,6 +33,7 @@ import {
   useChatQueueCollapsed,
 } from "@/stores/chats/chat-dock-open-store";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 
 import {
   ChatDockCompactStrip,
@@ -278,6 +279,7 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
     if (pillActionsHost === null || openSection === null) return undefined;
     const onKeyDown = (event: globalThis.KeyboardEvent): void => {
       if (event.key !== "Escape") return;
+      if (useEpicDndStore.getState().activeSource !== null) return;
       event.preventDefault();
       handleEscapeAttached();
     };

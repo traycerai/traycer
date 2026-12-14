@@ -14,6 +14,7 @@ import { createPortal } from "react-dom";
 import { AnimatePresence, useIsPresent, type Transition } from "motion/react";
 import * as m from "motion/react-m";
 import { ChatDockCompactStripContext } from "@/components/chat/chat-dock-compact-context";
+import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 import {
   CHAT_DOCK_SECTION_NAME,
   type ChatDockSection,
@@ -527,6 +528,7 @@ export function ChatDockAttachedPanelSlot(props: {
     ratio: number;
     paneHeight: number;
   } | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
   // Kept so the handle cannot vanish under a pointer or a caret that is still
   // on it: raising the cap past the content is exactly the gesture that makes
   // the body stop scrolling, and L-164 takes the handle away when it does.
@@ -562,17 +564,49 @@ export function ChatDockAttachedPanelSlot(props: {
     );
   };
   const endDrag = (): void => {
+    dragCleanupRef.current?.();
+    dragCleanupRef.current = null;
     dragStart.current = null;
     setDragRatio(null);
   };
+  useEffect(
+    () => () => {
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
+    },
+    [],
+  );
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>): void => {
+    dragCleanupRef.current?.();
+    const target = event.currentTarget;
+    const pointerId = event.pointerId;
     // The one layout read of the whole gesture.
     dragStart.current = {
       clientY: event.clientY,
       ratio,
-      paneHeight: chatDockPanelPaneHeight(event.currentTarget),
+      paneHeight: chatDockPanelPaneHeight(target),
     };
-    event.currentTarget.setPointerCapture(event.pointerId);
+    target.setPointerCapture(pointerId);
+    // Escape cancels the active resize drag and nothing else: captured at the
+    // window and stopped there, so moving focus (e.g. Shift+Tab to the open
+    // chip) cannot close the panel on the same keypress, and releasing the
+    // pointer afterward saves nothing.
+    const onWindowEscape = (keyEvent: globalThis.KeyboardEvent): void => {
+      if (keyEvent.key !== "Escape") return;
+      keyEvent.preventDefault();
+      keyEvent.stopPropagation();
+      if (
+        typeof target.hasPointerCapture === "function" &&
+        target.hasPointerCapture(pointerId)
+      ) {
+        target.releasePointerCapture(pointerId);
+      }
+      endDrag();
+    };
+    window.addEventListener("keydown", onWindowEscape, true);
+    dragCleanupRef.current = () => {
+      window.removeEventListener("keydown", onWindowEscape, true);
+    };
     setDragRatio(ratio);
   };
   const handlePointerMove = (event: PointerEvent<HTMLDivElement>): void => {
@@ -621,10 +655,12 @@ export function ChatDockAttachedPanelSlot(props: {
     }
     // Listened to on the slot DOM node alone, matching `WorkerListPanel`: a
     // portalled dialog or menu in `document.body` keeps its own Escape, while
-    // an active resize drag cancels via the handle's own handler.
+    // an active resize drag cancels at window capture and an active canvas/rail
+    // drag cancels via its own document sensor.
     const onKeyDown = (event: globalThis.KeyboardEvent): void => {
       if (event.key !== "Escape") return;
       if (dragStart.current !== null) return;
+      if (useEpicDndStore.getState().activeSource !== null) return;
       event.preventDefault();
       onEscape();
     };

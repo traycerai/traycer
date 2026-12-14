@@ -36,10 +36,11 @@ import { useEpicAgentActivity } from "@/stores/agent-activity-store";
 import { openTaskChat } from "@/components/task-bots/task-panel/task-panel-open";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import {
-  setScopedWorkerListOpen,
-  useScopedWorkerListOpen,
+  setWorkerListOpen,
+  useWorkerListOpen,
   type WorkerList,
 } from "@/stores/task-bots/working-agents-open-store";
+import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 
 /**
  * The least time one wording of the line stays up, so a turn moving quickly
@@ -83,7 +84,7 @@ export function CourierWorkingLine(props: {
   readonly working: boolean;
 }) {
   const { epicId, chatId, workers } = props;
-  const open = useScopedWorkerListOpen(epicId, chatId);
+  const open = useWorkerListOpen(epicId, chatId);
   const mobileTarget = use(MobileTileOpenTargetContext);
   const botDoing = useCourierBotDoing();
   const workingChipRef = useRef<HTMLSpanElement | null>(null);
@@ -100,11 +101,11 @@ export function CourierWorkingLine(props: {
     workers.working.length,
   );
   const onOpenWorker = (worker: CourierWorker): void => {
-    setScopedWorkerListOpen(epicId, chatId, null);
+    setWorkerListOpen(epicId, chatId, null);
     openTaskChat(epicId, worker.id, mobileTarget);
   };
   const toggle = (list: WorkerList): void => {
-    setScopedWorkerListOpen(epicId, chatId, shownList === list ? null : list);
+    setWorkerListOpen(epicId, chatId, shownList === list ? null : list);
   };
   return (
     // `contents`, so the line, the chips and the list lay out in the row
@@ -357,8 +358,9 @@ function WorkerListPanel(props: {
     // them closes it; a dialog elsewhere keeps its own Escape.
     const onKeyDown = (event: globalThis.KeyboardEvent): void => {
       if (event.key !== "Escape") return;
+      if (useEpicDndStore.getState().activeSource !== null) return;
       event.preventDefault();
-      setScopedWorkerListOpen(epicId, chatId, null);
+      setWorkerListOpen(epicId, chatId, null);
       chip.querySelector("button")?.focus();
     };
     listNode.addEventListener("keydown", onKeyDown);

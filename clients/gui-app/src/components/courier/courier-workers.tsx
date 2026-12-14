@@ -32,9 +32,9 @@ import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import {
-  markScopedWorkerListShown,
-  setScopedWorkerListOpen,
-  useScopedWorkerListEntry,
+  markWorkerListShown,
+  setWorkerListOpen,
+  useWorkerListEntry,
 } from "@/stores/task-bots/working-agents-open-store";
 
 /**
@@ -215,20 +215,20 @@ function useCloseEmptiedList(
   known: boolean,
   enabled: boolean,
 ): void {
-  const entry = useScopedWorkerListEntry(epicId, chatId);
+  const entry = useWorkerListEntry(epicId, chatId);
   const working = lists.working.length;
   const failed = lists.failed.length;
   useEffect(() => {
     if (entry === null) return;
     if (!enabled) {
-      setScopedWorkerListOpen(epicId, chatId, null);
+      setWorkerListOpen(epicId, chatId, null);
       return;
     }
     const count = entry.list === "working" ? working : failed;
     if (count > 0) {
-      markScopedWorkerListShown(epicId, chatId);
+      markWorkerListShown(epicId, chatId);
       return;
     }
-    if (entry.shown && known) setScopedWorkerListOpen(epicId, chatId, null);
+    if (entry.shown && known) setWorkerListOpen(epicId, chatId, null);
   }, [epicId, chatId, entry, working, failed, known, enabled]);
 }

@@ -23,8 +23,8 @@ export interface WorkerListEntry {
  * The one list a chat has open from the chip row above its message box: either
  * one of the five dock sections or one of the two worker lists.
  *
- * Stored as one value per chat so opening any chip closes whichever list was
- * open in a single store update.
+ * Stored as one value per `(epicId, chatId)` so opening any chip closes
+ * whichever list was open in a single store update.
  */
 export type ChatDockOpenEntry = ChatDockSection | WorkerListEntry;
 
@@ -49,32 +49,6 @@ function sameWorkerEntry(
     current.list === next.list &&
     current.shown === next.shown
   );
-}
-
-/**
- * Key for legacy callers that address a worker list by `chatId` alone without
- * an `epicId`. Uses `null` in the task slot so it can never collide with a
- * scoped `chatDockKey(epicId, chatId)` where `epicId` is always a string.
- */
-function unscopedWorkerKey(chatId: string): string {
-  return JSON.stringify([null, chatId]);
-}
-
-function chatIdFromDockKey(key: string): string | null {
-  try {
-    const parsed: unknown = JSON.parse(key);
-    if (
-      Array.isArray(parsed) &&
-      parsed.length === 2 &&
-      (typeof parsed[0] === "string" || parsed[0] === null) &&
-      typeof parsed[1] === "string"
-    ) {
-      return parsed[1];
-    }
-  } catch {
-    // Non-JSON keys cannot match a chat id.
-  }
-  return null;
 }
 
 /**
@@ -106,7 +80,7 @@ function chatIdFromDockKey(key: string): string | null {
 const MAX_REMEMBERED_CHATS = 64;
 
 interface ChatDockOpenState {
-  /** Keyed by `chatDockKey` (or `unscopedWorkerKey` for chatId-only callers). */
+  /** Keyed by `chatDockKey(epicId, chatId)`. */
   readonly openByChat: ReadonlyMap<string, ChatDockOpenEntry>;
   /** Opens `section`, closing any open dock section or worker list, or closes it if already open. */
   readonly toggleSection: (chatKey: string, section: ChatDockSection) => void;
@@ -117,9 +91,9 @@ interface ChatDockOpenState {
    * or other worker list), or clears an open worker list when `entry` is null.
    */
   readonly setWorkerList: (
+    epicId: string,
     chatId: string,
     entry: WorkerListEntry | null,
-    epicId: string | null,
   ) => void;
   /**
    * Host, task and chat keys (`queueFoldKey`) whose Message queue the user
@@ -160,20 +134,10 @@ export const useChatDockOpenStore = create<ChatDockOpenState>((set) => ({
   openByChat: new Map<string, ChatDockOpenEntry>(),
   toggleSection: (chatKey, section) => {
     set((state) => {
-      const chatId = chatIdFromDockKey(chatKey);
-      const unscopedKey = chatId === null ? null : unscopedWorkerKey(chatId);
       if (state.openByChat.get(chatKey) === section) {
         const next = new Map(state.openByChat);
         next.delete(chatKey);
-        if (unscopedKey !== null) next.delete(unscopedKey);
         return { openByChat: next };
-      }
-      if (unscopedKey !== null && state.openByChat.has(unscopedKey)) {
-        const cleaned = new Map(state.openByChat);
-        cleaned.delete(unscopedKey);
-        return {
-          openByChat: withBoundedEntry(cleaned, chatKey, section),
-        };
       }
       return {
         openByChat: withBoundedEntry(state.openByChat, chatKey, section),
@@ -188,73 +152,19 @@ export const useChatDockOpenStore = create<ChatDockOpenState>((set) => ({
       return { openByChat: next };
     });
   },
-  setWorkerList: (chatId, entry, epicId) => {
+  setWorkerList: (epicId, chatId, entry) => {
+    const key = chatDockKey(epicId, chatId);
     set((state) => {
-      const unscopedKey = unscopedWorkerKey(chatId);
-      if (epicId !== null) {
-        const scopedKey = chatDockKey(epicId, chatId);
-        if (entry === null) {
-          const dropScoped = isWorkerListEntry(state.openByChat.get(scopedKey));
-          const dropUnscoped = isWorkerListEntry(
-            state.openByChat.get(unscopedKey),
-          );
-          if (!dropScoped && !dropUnscoped) return state;
-          const next = new Map(state.openByChat);
-          if (dropScoped) next.delete(scopedKey);
-          if (dropUnscoped) next.delete(unscopedKey);
-          return { openByChat: next };
-        }
-        const hasUnscoped = state.openByChat.has(unscopedKey);
-        if (
-          sameWorkerEntry(state.openByChat.get(scopedKey), entry) &&
-          !hasUnscoped
-        ) {
-          return state;
-        }
-        if (hasUnscoped) {
-          const cleaned = new Map(state.openByChat);
-          cleaned.delete(unscopedKey);
-          return {
-            openByChat: withBoundedEntry(cleaned, scopedKey, entry),
-          };
-        }
-        return {
-          openByChat: withBoundedEntry(state.openByChat, scopedKey, entry),
-        };
-      }
+      const current = state.openByChat.get(key);
       if (entry === null) {
-        const toDelete: string[] = [];
-        for (const [key, value] of state.openByChat) {
-          if (isWorkerListEntry(value) && chatIdFromDockKey(key) === chatId) {
-            toDelete.push(key);
-          }
-        }
-        if (toDelete.length === 0) return state;
+        if (!isWorkerListEntry(current)) return state;
         const next = new Map(state.openByChat);
-        for (const key of toDelete) next.delete(key);
+        next.delete(key);
         return { openByChat: next };
       }
-      const otherKeys: string[] = [];
-      for (const key of state.openByChat.keys()) {
-        if (key !== unscopedKey && chatIdFromDockKey(key) === chatId) {
-          otherKeys.push(key);
-        }
-      }
-      if (
-        sameWorkerEntry(state.openByChat.get(unscopedKey), entry) &&
-        otherKeys.length === 0
-      ) {
-        return state;
-      }
-      if (otherKeys.length > 0) {
-        const cleaned = new Map(state.openByChat);
-        for (const key of otherKeys) cleaned.delete(key);
-        return {
-          openByChat: withBoundedEntry(cleaned, unscopedKey, entry),
-        };
-      }
+      if (sameWorkerEntry(current, entry)) return state;
       return {
-        openByChat: withBoundedEntry(state.openByChat, unscopedKey, entry),
+        openByChat: withBoundedEntry(state.openByChat, key, entry),
       };
     });
   },
@@ -291,25 +201,11 @@ export function chatDockKey(epicId: string, chatId: string): string {
 
 export function selectWorkerListEntry(
   openByChat: ReadonlyMap<string, ChatDockOpenEntry>,
+  epicId: string,
   chatId: string,
-  epicId: string | null,
 ): WorkerListEntry | null {
-  if (epicId !== null) {
-    const scoped = openByChat.get(chatDockKey(epicId, chatId));
-    if (scoped !== undefined) {
-      return isWorkerListEntry(scoped) ? scoped : null;
-    }
-    const unscoped = openByChat.get(unscopedWorkerKey(chatId));
-    return isWorkerListEntry(unscoped) ? unscoped : null;
-  }
-  const unscoped = openByChat.get(unscopedWorkerKey(chatId));
-  if (isWorkerListEntry(unscoped)) return unscoped;
-  for (const [key, value] of openByChat) {
-    if (isWorkerListEntry(value) && chatIdFromDockKey(key) === chatId) {
-      return value;
-    }
-  }
-  return null;
+  const entry = openByChat.get(chatDockKey(epicId, chatId));
+  return isWorkerListEntry(entry) ? entry : null;
 }
 
 export function useChatDockOpenSection(
@@ -326,7 +222,7 @@ export function useChatDockWorkerListOpen(
   chatId: string,
 ): boolean {
   return useChatDockOpenStore(
-    (state) => selectWorkerListEntry(state.openByChat, chatId, epicId) !== null,
+    (state) => selectWorkerListEntry(state.openByChat, epicId, chatId) !== null,
   );
 }
 

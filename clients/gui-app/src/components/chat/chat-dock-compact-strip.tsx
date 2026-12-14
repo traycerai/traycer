@@ -1,4 +1,5 @@
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
+import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 import { cn } from "@/lib/utils";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import {
@@ -278,6 +279,7 @@ function ChatDockCompactPillItem(props: {
     if (node === null || !expanded) return undefined;
     const onKeyDown = (event: globalThis.KeyboardEvent): void => {
       if (event.key !== "Escape") return;
+      if (useEpicDndStore.getState().activeSource !== null) return;
       event.preventDefault();
       onToggle(chip.section);
     };
