@@ -381,16 +381,22 @@ vi.mock("@/components/browser-tile/browser-peek-tile", async () => {
     },
   };
 });
-vi.mock("@/lib/browser-view/sessions/peek-frame-cache", () => ({
-  useLastBrowserPeekFrame: () => peekFrameHarness.frame,
-  clearLastBrowserPeekFrame: vi.fn(),
-  browserPeekFrameKey: (node: {
-    readonly hostId: string;
-    readonly sessionId: string;
-    readonly tabId: string;
-    readonly instanceId: string;
-  }) => `${node.hostId}:${node.sessionId}:${node.tabId}:${node.instanceId}`,
-}));
+vi.mock(
+  "@/lib/browser-view/sessions/peek-frame-cache",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/lib/browser-view/sessions/peek-frame-cache")
+    >()),
+    useLastBrowserPeekFrame: () => peekFrameHarness.frame,
+    clearLastBrowserPeekFrame: vi.fn(),
+    browserPeekFrameKey: (node: {
+      readonly hostId: string;
+      readonly sessionId: string;
+      readonly tabId: string;
+      readonly instanceId: string;
+    }) => `${node.hostId}:${node.sessionId}:${node.tabId}:${node.instanceId}`,
+  }),
+);
 vi.mock("@/hooks/agent/use-host-reachability", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/agent/use-host-reachability")
