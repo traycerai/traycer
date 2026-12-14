@@ -6,6 +6,8 @@ import type {
   BotConnectorSettingsFailure,
   BotConnectorSettingsRequest,
   BotConnectorSettingsResult,
+  BotWebhook,
+  IssuedBotWebhook,
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type { ConnectorBotAudienceResponse } from "@traycer/protocol/environment/connector-bot-audience";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
@@ -143,6 +145,12 @@ interface ServerState {
   removalAnsweredAt: number | null;
   descriptors: ConnectorTriggerDescriptor[];
   descriptorsFailure: BotConnectorSettingsFailure | null;
+  descriptorsGate: Promise<void> | null;
+  webhook: BotWebhook | null;
+  webhookFailure: BotConnectorSettingsFailure | null;
+  /** Only the next create may return this synthetic issue. */
+  nextWebhook: IssuedBotWebhook | null;
+  webhookWriteGate: Promise<void> | null;
   /** The picture the bot's settings name; `updatedAt` is the settings version. */
   picture: ConnectorBotPictureResponse;
   /** Fails each picture.get with this. */
@@ -404,13 +412,41 @@ function answerRead(
   }
 }
 
-/** The bot has no webhook; these tests never create one. */
+/** The webhook lifecycle changes both the bot's address and its advertised install. */
+function setWebhook(state: ServerState, address: BotWebhook | null): void {
+  state.webhook = address;
+  const installs =
+    address === null
+      ? []
+      : [{ installKey: address.installKey, accountDisplayName: null }];
+  state.descriptors = state.descriptors.map((descriptor) =>
+    descriptor.provider === "webhook"
+      ? { ...descriptor, installs }
+      : descriptor,
+  );
+}
+
 function answerWebhook(
+  state: ServerState,
   op: "webhook.get" | "webhook.create" | "webhook.remove",
 ): BotConnectorSettingsResult {
-  return op === "webhook.get"
-    ? { kind: "ok", answer: { op, webhook: null } }
-    : { kind: "unavailable" };
+  if (op === "webhook.get") {
+    return (
+      state.webhookFailure ?? {
+        kind: "ok",
+        answer: { op, webhook: state.webhook },
+      }
+    );
+  }
+  if (op === "webhook.remove") {
+    setWebhook(state, null);
+    return { kind: "ok", answer: { op } };
+  }
+  const issued = state.nextWebhook;
+  if (issued === null) return { kind: "unavailable" };
+  state.nextWebhook = null;
+  setWebhook(state, { installKey: issued.installKey, url: issued.url });
+  return { kind: "ok", answer: { op, webhook: issued } };
 }
 
 /** The trigger descriptors the server lists, unless told to fail. */
@@ -532,6 +568,11 @@ export function createServer(init: Partial<ServerState>): Server {
     removalAnsweredAt: null,
     descriptors: [],
     descriptorsFailure: null,
+    descriptorsGate: null,
+    webhook: null,
+    webhookFailure: null,
+    nextWebhook: null,
+    webhookWriteGate: null,
     picture: {
       pictureId: null,
       pictureUrl: null,
@@ -597,7 +638,7 @@ export function createServer(init: Partial<ServerState>): Server {
       case "descriptors.list":
         return answerDescriptors(state);
       default:
-        return answerWebhook(request.op);
+        return answerWebhook(state, request.op);
     }
   };
   const respond = async (
@@ -662,6 +703,11 @@ function gateFor(
   request: BotConnectorSettingsRequest,
 ): Promise<void> | null {
   switch (request.op) {
+    case "webhook.create":
+    case "webhook.remove":
+      return state.webhookWriteGate;
+    case "descriptors.list":
+      return state.descriptorsGate;
     case "options.list":
       return state.optionsGate;
     case "channels.claim":
