@@ -1556,6 +1556,7 @@ describe("the legacy import's destinations and cutoffs", () => {
   it("waits for Send readiness before acknowledging a record-first window Clear judgment", async () => {
     const accountId = SYNTHETIC_ACCOUNT_A;
     const draftId = "draft-removed-by-record-first-clear";
+    const receiptId = "receipt-kept-by-record-first-clear";
     const content: StashRow = {
       type: "doc",
       content: [{ type: "paragraph", text: "pre-clear draft" }],
@@ -1604,7 +1605,24 @@ describe("the legacy import's destinations and cutoffs", () => {
       expect(await readdir(directory)).toContain(expectedAccountRecordName);
       accountRecordName = expectedAccountRecordName;
       await seededWindows.flush();
-      await writeDelivered(draftId, null);
+      await writeFile(
+        join(directory, LANDING_SENDS_FILE_NAME),
+        `${JSON.stringify({
+          formatVersion: 1,
+          generation: 0,
+          body: {
+            deliveries: [
+              {
+                draftId: receiptId,
+                epicId: null,
+                revision: 1,
+                deleteTarget: { hostId: "host-a", accountId },
+              },
+            ],
+            deliveryRevision: 1,
+          },
+        })}\n`,
+      );
       faults.unlink = /^composer-run-settings\./u;
       await seededService.clear({ requestId: "record-first-clear" });
       faults.unlink = null;
@@ -1807,6 +1825,10 @@ describe("the legacy import's destinations and cutoffs", () => {
       expect(acknowledgements.length).toBeGreaterThan(0);
       expect(acknowledgements[0]).toBe(knownDeliveryRevision);
       expect(acknowledgementEvent).toBeGreaterThan(sendReadyEvent);
+      expect(deliveries.retiredState(receiptId)).toBe("retired");
+      expect(deliveries.view()?.deliveries).toMatchObject([
+        { draftId: receiptId, deleteTarget: { hostId: "host-a", accountId } },
+      ]);
     } finally {
       releaseRecoveryUnlink.resolve();
       await recovery?.catch(() => undefined);

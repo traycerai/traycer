@@ -2727,6 +2727,16 @@ describe("worktree staging records", () => {
           value: stagingRecord("feat/b", 0),
         }),
       ).resolves.toMatchObject({ outcome: "applied" });
+      const draftBId = "draft-b-retired";
+      await windows.update(windowId, {
+        landingAdmissionId: bAdmission.writeAdmissionId ?? bAdmission.admissionId,
+        landingDrafts: [{ ...draftA, id: draftBId }],
+        activeLandingDraftId: draftBId,
+        activeRoute: `/draft/${draftBId}`,
+      });
+      await windowsStore.flush();
+      const windowsPath = join(dir, "desktop-windows.json");
+      expect(await readFile(windowsPath, "utf8")).toContain(draftBId);
       await service.flush();
       await fs.settled();
 
@@ -2864,6 +2874,10 @@ describe("worktree staging records", () => {
       expect(await fileExists(accountPath(dir, STAGING_FILE, ACCOUNT_B))).toBe(
         false,
       );
+      await windowsStore.flush();
+      const retiredWindows = await readFile(windowsPath, "utf8");
+      expect(retiredWindows).not.toContain(draftBId);
+      expect(retiredWindows).toContain(draftId);
 
       const reopenedWindowsStore = new DesktopStateStore({
         filePath: join(dir, "desktop-windows.json"),
@@ -3070,7 +3084,7 @@ async function clockAdvance(clock: FakeClock, fs: TrackedFs): Promise<void> {
 }
 
 describe("retired landing picks across a held account settings read", () => {
-  it("queues a durable lineage notification during the reread and removes only that account's retired pick", async () => {
+  it.each(["before", "during"] as const)("queues a durable lineage notification received %s the reread and removes only that account's retired pick", async (arrival) => {
     const dir = requireDirectory();
     const retiredDraftId = "retired-draft-a";
     await seedLandingRunSettings(dir, retiredDraftId);
@@ -3108,6 +3122,10 @@ describe("retired landing picks across a held account settings read", () => {
       );
     });
     try {
+      if (arrival === "during") {
+        clock.advance(1_000);
+        await held.readStarted;
+      }
       await retireAccountLandingPick(window, retiredDraftId);
       expect(lineageNotifications).toBeGreaterThan(0);
       expect(window.windows.retiredLandingPickKeys(ACCOUNT_A)).toEqual(
@@ -3116,6 +3134,7 @@ describe("retired landing picks across a held account settings read", () => {
       expect(
         await readBody(accountPath(dir, RUN_FILE, ACCOUNT_A)),
       ).toHaveProperty(`state.landingRunSettingsByDraftId.${retiredDraftId}`);
+      if (arrival === "during") held.releaseRead();
       expect(
         await readBody(accountPath(dir, RUN_FILE, ACCOUNT_B)),
       ).toHaveProperty(`state.landingRunSettingsByDraftId.${retiredDraftId}`);
@@ -3134,15 +3153,17 @@ describe("retired landing picks across a held account settings read", () => {
         "b-retired",
       );
 
-      clock.advance(1_000);
-      await held.readStarted;
-      expect(
-        await readBody(accountPath(dir, RUN_FILE, ACCOUNT_A)),
-      ).toHaveProperty(
-        `state.landingRunSettingsByDraftId.${retiredDraftId}.settings.model`,
-        "a-retired",
-      );
-      held.releaseRead();
+      if (arrival === "before") {
+        clock.advance(1_000);
+        await held.readStarted;
+        expect(
+          await readBody(accountPath(dir, RUN_FILE, ACCOUNT_A)),
+        ).toHaveProperty(
+          `state.landingRunSettingsByDraftId.${retiredDraftId}.settings.model`,
+          "a-retired",
+        );
+        held.releaseRead();
+      }
       await service.flush();
       await fs.settled();
 

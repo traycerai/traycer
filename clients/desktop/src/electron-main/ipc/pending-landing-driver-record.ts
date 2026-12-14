@@ -4,7 +4,7 @@ import {
   pendingSandboxSendChatId,
   pendingSandboxSendMessageId,
 } from "@traycer-clients/shared/sandboxes/pending-sandbox-send-ids";
-import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
+import { isFieldRecord, type PreferenceFieldRecord } from "@traycer-clients/shared/preference-field-edits";
 import { createChatRequestSchemaV15 } from "@traycer/protocol/host/epic/unary-schemas";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { pendingLandingConfirmedUnclaimedRecord } from "@/lib/sandboxes/pending-landing-issue-record";
@@ -81,6 +81,29 @@ function claimedDispatchShape(dispatch: Readonly<Record<string, unknown>>): bool
     (keys.length === 5 && key === "wakeFailureCode"));
 }
 
+/** The optional presence, observation, Retry and Stop fields a driver adds to a record. */
+function driverMetadataValid(value: PreferenceFieldRecord, stopAllowed: boolean): boolean {
+  if (Object.hasOwn(value, "createdSandbox") && (!isFieldRecord(value.createdSandbox) ||
+      Object.keys(value.createdSandbox).length !== 2 || typeof value.createdSandbox.sandboxId !== "string" ||
+      value.createdSandbox.sandboxId.trim().length === 0 || typeof value.createdSandbox.rowSeen !== "boolean")) return false;
+  if (Object.hasOwn(value, "observationRequestedAt") &&
+      (typeof value.observationRequestedAt !== "number" || !Number.isFinite(value.observationRequestedAt))) return false;
+  // The Retry a claim already took; main's retry-driver wrote it.
+  if (Object.hasOwn(value, "retryHandledId") &&
+      (typeof value.retryHandledId !== "string" || value.retryHandledId.trim().length === 0)) return false;
+  const stopping = Object.hasOwn(value, "stopRequested") || Object.hasOwn(value, "stopRequestedAt") ||
+    Object.hasOwn(value, "stopStage");
+  return !stopping || (stopAllowed && value.stopRequested === true && typeof value.stopRequestedAt === "number" &&
+    Number.isFinite(value.stopRequestedAt) && isFieldRecord(value.stopStage));
+}
+
+function withoutDriverMetadata(value: PreferenceFieldRecord): PreferenceFieldRecord {
+  const { createdSandbox: _createdSandbox, observationRequestedAt: _observationRequestedAt,
+    retryHandledId: _retryHandledId, stopRequested: _stopRequested, stopRequestedAt: _stopRequestedAt,
+    stopStage: _stopStage, ...rest } = value;
+  return rest;
+}
+
 /**
  * Strictly identify one marked pending send and its handed stage. Only an
  * `unissued` proof (writes that never claim) may prove an unclaimed record
@@ -106,22 +129,9 @@ export function pendingLandingDriverRecord(
          (stage.createdSandboxId !== null && stage.createdSandboxId !== target.sandboxId) ||
          (stage.phase === "handoff" &&
           (stage.createdHostId !== target.hostId || stage.createdSandboxId !== target.sandboxId)))) return null;
-    if (Object.hasOwn(value, "createdSandbox") && (!isFieldRecord(value.createdSandbox) ||
-        Object.keys(value.createdSandbox).length !== 2 || typeof value.createdSandbox.sandboxId !== "string" ||
-        value.createdSandbox.sandboxId.trim().length === 0 || typeof value.createdSandbox.rowSeen !== "boolean")) return null;
-    if (Object.hasOwn(value, "observationRequestedAt") &&
-        (typeof value.observationRequestedAt !== "number" || !Number.isFinite(value.observationRequestedAt))) return null;
-    // The Retry a claim already took; main's retry-driver wrote it.
-    if (Object.hasOwn(value, "retryHandledId") &&
-        (typeof value.retryHandledId !== "string" || value.retryHandledId.trim().length === 0)) return null;
     // A Stop's intent: only an unissued proof (writes that never claim) sees it.
-    const stopping = Object.hasOwn(value, "stopRequested") || Object.hasOwn(value, "stopRequestedAt") ||
-      Object.hasOwn(value, "stopStage");
-    if (stopping && (!unissued || value.stopRequested !== true || typeof value.stopRequestedAt !== "number" ||
-        !Number.isFinite(value.stopRequestedAt) || !isFieldRecord(value.stopStage))) return null;
-    const { dispatch, createdSandbox: _createdSandbox, observationRequestedAt: _observationRequestedAt,
-      retryHandledId: _retryHandledId, stopRequested: _stopRequested, stopRequestedAt: _stopRequestedAt,
-      stopStage: _stopStage, ...rest } = value;
+    if (!driverMetadataValid(value, unissued)) return null;
+    const { dispatch, ...rest } = withoutDriverMetadata(value);
     const base = pendingLandingConfirmedUnclaimedRecord(JSON.stringify({ ...rest, dispatch: null }), id, accountId, clearRevision);
     if (base === null || !pendingLandingIntroAdmitted(value.intro, accountId) ||
         // A create's presence is recorded before the stage names it (legacy's
@@ -170,21 +180,9 @@ export function pendingLandingStagelessDriverRecord(
   try {
     const value: unknown = JSON.parse(text);
     if (!isFieldRecord(value) || value.dispatch !== null) return null;
-    if (Object.hasOwn(value, "createdSandbox") && (!isFieldRecord(value.createdSandbox) ||
-        Object.keys(value.createdSandbox).length !== 2 || typeof value.createdSandbox.sandboxId !== "string" ||
-        value.createdSandbox.sandboxId.trim().length === 0 || typeof value.createdSandbox.rowSeen !== "boolean")) return null;
-    if (Object.hasOwn(value, "observationRequestedAt") &&
-        (typeof value.observationRequestedAt !== "number" || !Number.isFinite(value.observationRequestedAt))) return null;
-    if (Object.hasOwn(value, "retryHandledId") &&
-        (typeof value.retryHandledId !== "string" || value.retryHandledId.trim().length === 0)) return null;
-    if ((Object.hasOwn(value, "stopRequested") || Object.hasOwn(value, "stopRequestedAt") ||
-         Object.hasOwn(value, "stopStage")) &&
-        (value.stopRequested !== true || typeof value.stopRequestedAt !== "number" ||
-         !Number.isFinite(value.stopRequestedAt) || !isFieldRecord(value.stopStage))) return null;
-    const { createdSandbox: _createdSandbox, observationRequestedAt: _observationRequestedAt,
-      retryHandledId: _retryHandledId, stopRequested: _stopRequested, stopRequestedAt: _stopRequestedAt,
-      stopStage: _stopStage, ...rest } = value;
-    const base = pendingLandingConfirmedUnclaimedRecord(JSON.stringify(rest), id, accountId, clearRevision);
+    if (!driverMetadataValid(value, true)) return null;
+    const base = pendingLandingConfirmedUnclaimedRecord(JSON.stringify(withoutDriverMetadata(value)), id,
+      accountId, clearRevision);
     if (base === null || !pendingLandingIntroAdmitted(value.intro, accountId)) return null;
     return { raw: value, source: base.landingSource, stage: null, state: "unclaimed" };
   } catch { return null; }
