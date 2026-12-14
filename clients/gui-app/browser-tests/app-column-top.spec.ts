@@ -1408,11 +1408,9 @@ for (const scheme of ["dark", "light"] as const) {
 
       await openMacList(page, teamQuery, 3);
       await setStripWidth(page, 400);
-      await expect(switcher).toHaveAttribute("data-form", "text");
-      const label = switcher.locator("span").first();
-      expect(
-        await label.evaluate((node) => node.scrollWidth > node.clientWidth),
-      ).toBe(true);
+      // One section, so its "+" is beside the switcher: the capped label and
+      // the "+" do not fit the band's room, and the icon is drawn.
+      await expect(switcher).toHaveAttribute("data-form", "icon");
       const band = await boxOf(page.getByTestId("side-strip-title-row"));
       const button = await boxOf(switcher);
       expect(button.x + button.width).toBeLessThanOrEqual(
@@ -1425,6 +1423,21 @@ for (const scheme of ["dark", "light"] as const) {
       await switcher.focus();
       await expect(page.getByRole("tooltip")).toHaveText(longName);
       await picture("mac-wide-400-long-name");
+
+      await open(page, `placement=left&account=1&history=1${teamQuery}`);
+      await page.evaluate(() => window.__appColumnTopProbe?.openTabs(3));
+      await expect(
+        page.locator("[data-task-list-section]").first(),
+      ).toBeAttached();
+      await setStripWidth(page, 400);
+      await expect(switcher).toHaveAttribute("data-form", "text");
+      const label = switcher.locator("span").first();
+      expect(
+        await label.evaluate((node) => node.scrollWidth > node.clientWidth),
+      ).toBe(true);
+      await switcher.focus();
+      await expect(page.getByRole("tooltip")).toHaveText(longName);
+      await picture("nomac-400-long-name");
 
       await openMacList(page, teamQuery, 3);
       await setStripWidth(page, 192);
