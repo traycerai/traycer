@@ -199,7 +199,7 @@ const NOT_ASKED: Omit<ThreadStartInputs, "botChatId"> = {
 
 /**
  * The thread the tile shows, or neutral inputs when there is no start to ask
- * about for it: not a thread, a fresh one, a record that is not the tile's
+ * about for it: a published copy, not a thread, a fresh one, a record that is not the tile's
  * (another computer or person), or a bot record whose computer or owner is
  * another's. A hidden bot record is no reason: its threads still answer.
  */
@@ -210,8 +210,11 @@ function threadStartInputs(
 ): ThreadStartInputs {
   const chats = s.chats.byId;
   const thread = Object.hasOwn(chats, chatId) ? chats[chatId] : null;
+  // A published copy (not live) is never asked: it claims nothing.
   const anchored =
-    tile === null || thread === null ? null : tilesAnchoredThread(thread, tile);
+    tile === null || !tile.live || thread === null
+      ? null
+      : tilesAnchoredThread(thread, tile);
   if (anchored === null) return { ...NOT_ASKED, botChatId: chatId };
   const bot = Object.hasOwn(chats, anchored.botChatId)
     ? chats[anchored.botChatId]
