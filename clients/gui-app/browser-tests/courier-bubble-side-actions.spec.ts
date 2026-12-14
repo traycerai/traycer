@@ -5,6 +5,7 @@ import {
   boxOf,
   contentUnder,
   expectActionsShown,
+  groupOf,
   layoutOf,
   settledBubble,
   tabUntilFocused,
