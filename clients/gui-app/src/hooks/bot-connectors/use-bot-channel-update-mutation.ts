@@ -137,7 +137,7 @@ async function sendChannelUpdate(
       !(error instanceof BotConnectorSettingsError) ||
       error.failure.kind !== "channel_refused"
     ) {
-      void refreshEveryRead();
+      await refreshEveryRead();
     }
     throw error;
   }

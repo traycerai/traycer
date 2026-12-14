@@ -195,13 +195,6 @@ function emptyDraft(stamp: string, client: BotConnectorSettingsClient): Draft {
     audienceEdit: null,
   };
 }
-
-/**
- * The bot's Channels section: available providers, Slack settings and who
- * may message the bot. Server reads use the bot's full key. Edits wait for
- * Save; Connect and Disconnect act at once. Drafts belong to the bot and
- * viewer they were made for: another bot or account starts clean.
- */
 function channelsFormSave(args: {
   readonly canEdit: boolean;
   readonly channelsErrored: boolean;
@@ -213,10 +206,7 @@ function channelsFormSave(args: {
   readonly draft: Draft;
   readonly audience: ConnectorBotAudienceResponse | undefined;
   readonly channelUpdatePending: boolean;
-}): {
-  readonly writes: BotSettingsFieldWrite[];
-  readonly renameForWrites: string | null;
-} {
+}): BotSettingsFieldWrite[] {
   const renameForWrites = args.channelUpdatePending ? null : args.rename;
   const writes =
     args.canEdit && !args.channelsErrored
@@ -229,9 +219,15 @@ function channelsFormSave(args: {
           audience: args.audience,
         })
       : [];
-  return { writes, renameForWrites };
+  return writes;
 }
 
+/**
+ * The bot's Channels section: available providers, Slack settings and who
+ * may message the bot. Server reads use the bot's full key. Edits wait for
+ * Save; Connect and Disconnect act at once. Drafts belong to the bot and
+ * viewer they were made for: another bot or account starts clean.
+ */
 export function useBotChannelsForm(args: {
   readonly bot: ConnectorBotKey;
   readonly botName: string;
@@ -307,7 +303,7 @@ export function useBotChannelsForm(args: {
     draft,
   });
 
-  const { writes } = channelsFormSave({
+  const writes = channelsFormSave({
     canEdit,
     channelsErrored: channels.isError,
     context,
@@ -792,10 +788,18 @@ async function writeHandle(
   if (pendingChannelUpdates(queryClient, mutationKey) > 0) {
     return false;
   }
-  const live = connectedSlack(
-    queryClient.getQueryData<ReadonlyArray<BotChannel>>(channelsKey(context)),
-  );
-  if (live === null || !live.enabled || live.installKey !== installKey) {
+  const key = channelsKey(context);
+  let live = connectedSlackRead(queryClient, key);
+  if (live === undefined) {
+    await refreshRead(context, key);
+    live = connectedSlackRead(queryClient, key);
+  }
+  if (
+    live === undefined ||
+    live === null ||
+    !live.enabled ||
+    live.installKey !== installKey
+  ) {
     return false;
   }
   const origin = liveSignIn(viewer.client, viewer.signIn);
@@ -809,7 +813,6 @@ async function writeHandle(
       },
       origin,
     );
-    const key = channelsKey(context);
     if (
       !holdChannelsAnswer(context, (current) =>
         withChannel(current, answer.channel),
@@ -971,7 +974,13 @@ function connectedSlackRead(
   key: readonly unknown[],
 ): SlackConnectedChannel | null | undefined {
   const state = queryClient.getQueryState(key);
-  if (state?.status !== "success" || state.isInvalidated) return undefined;
+  if (
+    state?.status !== "success" ||
+    state.isInvalidated ||
+    state.fetchStatus !== "idle"
+  ) {
+    return undefined;
+  }
   return connectedSlack(
     queryClient.getQueryData<ReadonlyArray<BotChannel>>(key),
   );
