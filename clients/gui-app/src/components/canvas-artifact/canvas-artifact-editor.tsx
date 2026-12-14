@@ -7,6 +7,7 @@ import { resolveCanvasBoardLink } from "./canvas-links";
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -400,6 +401,41 @@ function CanvasShownViewport({
   }, [x, y, zoom, onShown]);
   return null;
 }
+
+/**
+ * Reports, on the next frame, when React Flow's own store measures a new pane
+ * size: `fitBounds` and `setCenter` read `width` and `height` from that store.
+ * The frame's wait matters: the controlled viewport is synced later in the
+ * same commit, and that sync would interrupt a glide started now.
+ */
+function CanvasFlowSize({ onSize }: { readonly onSize: () => void }) {
+  const width = useStore((state) => state.width);
+  const height = useStore((state) => state.height);
+  const report = useEffectEvent(onSize);
+  useLayoutEffect(() => {
+    if (width <= 0 || height <= 0) return;
+    const frame = window.requestAnimationFrame(() => report());
+    return () => window.cancelAnimationFrame(frame);
+  }, [width, height]);
+  return null;
+}
+
+type RevealTarget =
+  | {
+      readonly kind: "board";
+      readonly bounds: {
+        readonly x: number;
+        readonly y: number;
+        readonly width: number;
+        readonly height: number;
+      };
+    }
+  | {
+      readonly kind: "point";
+      readonly x: number;
+      readonly y: number;
+      readonly zoom: number;
+    };
 
 /**
  * The expansion wraps the editor instead of living inside it, because the
@@ -860,10 +896,11 @@ function CanvasEditorSurface({
       flow?.screenToFlowPosition(point) ?? point,
     [flow],
   );
+  const activeRevealRef = useRef<RevealTarget | null>(null);
   const {
     push: pushWheelStep,
     follow: followPinch,
-    cancel: cancelWheelSettlement,
+    cancel: cancelWheel,
     settling: wheelSettling,
     onShown: onShownViewport,
   } = useCanvasWheelCamera({
@@ -877,6 +914,34 @@ function CanvasEditorSurface({
     onSettle: setSettledViewport,
     onSeen: seenViewport.show,
   });
+  // Every camera move that takes over the view calls this, so it also ends a
+  // reveal still waiting to refit to a pane that is changing size.
+  const cancelWheelSettlement = useCallback((): void => {
+    activeRevealRef.current = null;
+    cancelWheel();
+  }, [cancelWheel]);
+  // A comment's board or point is revealed while the comments list may still
+  // be opening beside the canvas. Until the reveal's glide ends, a new pane
+  // size from React Flow re-runs it, so it fits the canvas the list leaves.
+  const startReveal = useCallback(
+    (target: RevealTarget): void => {
+      if (flow === null) return;
+      // Its own copy, so the glide a refit interrupts cannot end the refit.
+      const reveal = { ...target };
+      activeRevealRef.current = reveal;
+      const moved =
+        reveal.kind === "board"
+          ? flow.fitBounds(reveal.bounds, { padding: 0.15, duration: 200 })
+          : flow.setCenter(reveal.x, reveal.y, {
+              zoom: reveal.zoom,
+              duration: 200,
+            });
+      void Promise.resolve(moved).finally(() => {
+        if (activeRevealRef.current === reveal) activeRevealRef.current = null;
+      });
+    },
+    [flow],
+  );
   // A canvas often opens before its boards do. A layout effect, so a page
   // that lands on its first board is never drawn anywhere else first. React
   // Flow is handed the view and reports it back, as it does any other move.
@@ -955,7 +1020,7 @@ function CanvasEditorSurface({
         setSettledViewport(centered);
         return true;
       }
-      void flow.setCenter(x, y, { zoom, duration: 200 });
+      startReveal({ kind: "point", x, y, zoom });
       return true;
     },
     [
@@ -965,6 +1030,7 @@ function CanvasEditorSurface({
       pageViews,
       stopPlay,
       cancelWheelSettlement,
+      startReveal,
       viewport,
       size,
       activeFullscreen,
@@ -987,10 +1053,10 @@ function CanvasEditorSurface({
       setChosenPage(boardPage);
       const frame = boardFrame(board);
       cancelWheelSettlement();
-      void flow.fitBounds(
-        { x: frame.x, y: frame.y, width: frame.w, height: frame.h },
-        { padding: 0.15, duration: 200 },
-      );
+      startReveal({
+        kind: "board",
+        bounds: { x: frame.x, y: frame.y, width: frame.w, height: frame.h },
+      });
       return true;
     },
     [
@@ -1001,6 +1067,7 @@ function CanvasEditorSurface({
       viewport,
       stopPlay,
       cancelWheelSettlement,
+      startReveal,
       flow,
       rememberBoard,
       activeFullscreen,
@@ -1672,6 +1739,13 @@ function CanvasEditorSurface({
                       className={presentation.backgroundClassName}
                     />
                     <CanvasShownViewport onShown={onShownViewport} />
+                    <CanvasFlowSize
+                      onSize={() => {
+                        const active = activeRevealRef.current;
+                        if (active !== null && activeFullscreen === null)
+                          startReveal(active);
+                      }}
+                    />
                   </ReactFlow>
                   {/* Everything else placed in canvas coordinates sits in
                       the overlay layer, so it scales with the boards
