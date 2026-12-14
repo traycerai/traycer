@@ -56,4 +56,19 @@ describe("an unconfirmed marked send its landing left behind", () => {
     });
     expect(main.raw(row.pendingKey)).toBe("null");
   });
+
+  it("goes back to Drafts with no sandbox when its stage is gone", async () => {
+    const row = await seedUnconfirmedMarked();
+    publishAccountBinding();
+    endLanding(row);
+    main.setRaw(row.stageKey, "null");
+    await reloadFromMain();
+    mount();
+
+    await waitFor(() => {
+      expect(main.commits).toBe(1);
+    });
+    expect(main.drafts.has(recoveryDraftIdOf(row.id))).toBe(true);
+    expect(main.raw(row.pendingKey)).toBe("null");
+  });
 });
