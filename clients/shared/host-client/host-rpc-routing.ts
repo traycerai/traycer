@@ -111,9 +111,19 @@ export type HostRpcRoute =
   | "target-host-live-pool-at-rest";
 
 export type HostUnaryRpcMethod = keyof HostRpcRegistry & string;
+
+/** Retained in the protocol for older peers; these have no client route. */
+export const RETAINED_SKILL_CONFIGURATION_METHODS = [
+  "environment.configuration.skills.list",
+  "environment.configuration.skills.remove",
+  "environment.configuration.skills.setPolicy",
+  "environment.configuration.skills.setProviders",
+] as const;
+
 export type ClientHostUnaryRpcMethod = Exclude<
   HostUnaryRpcMethod,
-  keyof typeof PROFILE_SYNC_LINK_RPC_METHODS
+  | keyof typeof PROFILE_SYNC_LINK_RPC_METHODS
+  | (typeof RETAINED_SKILL_CONFIGURATION_METHODS)[number]
 >;
 export type HostStreamRpcMethod = keyof HostStreamRpcRegistry & string;
 
@@ -240,10 +250,6 @@ const TEAM_COMPUTER_ENVIRONMENT_METHODS: ReadonlySet<string> = new Set([
   "environment.configuration.guide.get",
   "environment.configuration.guide.reset",
   "environment.configuration.guide.set",
-  "environment.configuration.skills.list",
-  "environment.configuration.skills.remove",
-  "environment.configuration.skills.setPolicy",
-  "environment.configuration.skills.setProviders",
   "environment.configuration.skills.upload",
 ]);
 
@@ -745,12 +751,8 @@ export const HOST_UNARY_RPC_ROUTES = {
   "environment.configuration.mcpServers.setEnabled": "account-wide",
   "environment.configuration.policy.put": "account-wide",
   "environment.configuration.skills.import": "target-host",
-  "environment.configuration.skills.list": "account-wide",
-  "environment.configuration.skills.remove": "account-wide",
   "environment.configuration.skills.restoreBundled": "target-host",
   "environment.configuration.skills.search": "target-host",
-  "environment.configuration.skills.setPolicy": "account-wide",
-  "environment.configuration.skills.setProviders": "account-wide",
   "environment.configuration.skills.state": "target-host",
   "environment.configuration.skills.update": "target-host",
   "environment.configuration.skills.upload": "account-wide",

@@ -10,7 +10,10 @@ import type {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { PROFILE_SYNC_LINK_RPC_METHODS } from "@traycer/protocol/host/profile-sync-link-contracts";
-import { HOST_UNARY_RPC_ROUTES } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import {
+  HOST_UNARY_RPC_ROUTES,
+  RETAINED_SKILL_CONFIGURATION_METHODS,
+} from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { ConditionPollEpisodeCoordinator } from "@/lib/query/condition-poll-episode-coordinator";
 import { CATALOG_PROBE_TIMEOUT_MAX_SECONDS } from "@traycer/protocol/config/schema";
 import { CATALOG_LIST_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/catalog-list-response-timeout";
@@ -136,6 +139,13 @@ const EXPECTED_PROTOCOL_RETAINED_PROFILE_SYNC_METHODS = [
   "providers.profileSync.syncNow",
 ].sort();
 
+const EXPECTED_RETAINED_SKILL_CONFIGURATION_METHODS = [
+  "environment.configuration.skills.list",
+  "environment.configuration.skills.remove",
+  "environment.configuration.skills.setPolicy",
+  "environment.configuration.skills.setProviders",
+].sort();
+
 // @ts-expect-error The phantom method field must reject a policy under another key.
 const wrongKeyPolicy: ErasedConditionPollPolicy<"agent.gui.listHarnesses"> =
   typedToErasedPolicy;
@@ -181,26 +191,36 @@ describe("host method poll policy table", () => {
     }
   });
 
-  it("omits exactly the protocol-retained profile-sync methods from app policy and polling", () => {
+  it("omits exactly the protocol-retained profile-sync and skill configuration methods from app policy and polling", () => {
     const protocolRetained = Object.keys(PROFILE_SYNC_LINK_RPC_METHODS).sort();
+    const skillConfigurationRetained = [
+      ...RETAINED_SKILL_CONFIGURATION_METHODS,
+    ].sort();
+    const retained = [
+      ...protocolRetained,
+      ...skillConfigurationRetained,
+    ].sort();
     expect(protocolRetained).toEqual(
       EXPECTED_PROTOCOL_RETAINED_PROFILE_SYNC_METHODS,
     );
+    expect(skillConfigurationRetained).toEqual(
+      EXPECTED_RETAINED_SKILL_CONFIGURATION_METHODS,
+    );
     expect(
       Object.keys(hostRpcRegistry)
-        .filter((method) => protocolRetained.includes(method))
+        .filter((method) => retained.includes(method))
         .sort(),
-    ).toEqual(protocolRetained);
+    ).toEqual(retained);
     expect(
       Object.keys(HOST_METHOD_POLL_TABLE).filter((method) =>
-        protocolRetained.includes(method),
+        retained.includes(method),
       ),
     ).toEqual([]);
 
     const queryClient = new QueryClient();
     const coordinator = new ConditionPollEpisodeCoordinator(queryClient);
     try {
-      for (const method of protocolRetained) {
+      for (const method of retained) {
         expect(coordinator.pollOptionsFor(method, true)).toEqual({});
       }
     } finally {

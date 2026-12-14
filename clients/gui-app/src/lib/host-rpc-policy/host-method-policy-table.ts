@@ -2585,10 +2585,6 @@ export const HOST_METHOD_POLL_TABLE = {
     ...LATEST_SCHEDULING,
     poll: CONFIGURATION_READ_POLL,
   },
-  "environment.configuration.skills.list": {
-    ...LATEST_SCHEDULING,
-    poll: CONFIGURATION_READ_POLL,
-  },
   "environment.configuration.skills.state": {
     ...LATEST_SCHEDULING,
     poll: CONFIGURATION_READ_POLL,
@@ -2647,21 +2643,6 @@ export const HOST_METHOD_POLL_TABLE = {
     poll: null,
   },
   "environment.configuration.mcpServers.setEnabled": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  "environment.configuration.skills.remove": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  "environment.configuration.skills.setProviders": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  "environment.configuration.skills.setPolicy": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,
