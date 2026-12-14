@@ -110,8 +110,10 @@ import {
 import {
   emptyLandingDraftWorkspaceSnapshot,
   flushLandingDraftProjection,
+  landingDraftsUseDesktopProjection,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
+import { landingImagePartition } from "@/lib/composer/landing-image-store";
 import { parseLandingDraftIntro } from "@/stores/home/landing-draft-intro";
 import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
 import {
@@ -140,6 +142,7 @@ import {
   waitPendingSandboxSendReservation,
   markPendingSandboxSendHanded,
   forgetPendingSandboxSendHanded,
+  pendingSandboxLandingInFlight,
 } from "@/lib/sandboxes/pending-sandbox-send-ownership";
 export { pendingSandboxSendHandedHere } from "@/lib/sandboxes/pending-sandbox-send-ownership";
 import {
@@ -743,6 +746,80 @@ function withdrawGuardedPublication(context: HandContext, published: HandPublica
     return unwind !== null && unwindCapturedPublication(unwind);
   } catch {
     // A failed read cannot prove that the pending copy is safe to withdraw.
+    return false;
+  }
+}
+
+/** The source of this window's own unconfirmed marked send that nothing runs or returns; `null` otherwise. */
+function idleMarkedSendSource(send: PendingSandboxSend): PendingLandingSourceRef | null {
+  const { id, landingSource } = send;
+  if (landingSource === undefined || send.epicConfirmed || (send.dispatch ?? null) !== null ||
+      send.returnRequested !== undefined || pendingDispatchInFlight(id) || readPendingSandboxSend(id) !== send ||
+      landingSource.windowId !== landingImagePartition()) return null;
+  return landingSource;
+}
+
+/** Whether this window writes for the send's account, on the drafts main projects to it. */
+function markedSendAccountCurrent(userId: string | null): boolean {
+  return userId !== null && desktopUndeliveredSends() && landingDraftsUseDesktopProjection() &&
+    desktopWriteAdmission()?.accountId === userId && (useAuthStore.getState().profile?.userId ?? null) === userId;
+}
+
+/**
+ * Whether an unconfirmed marked send is a second copy of a draft this window
+ * still holds: main serves exactly this record, and its landing source is
+ * this window's draft, of the same incarnation. A source in another window,
+ * or one the projection has not loaded, is not proven present.
+ */
+export function markedSourceStillPresent(send: PendingSandboxSend): boolean {
+  try {
+    const source = idleMarkedSendSource(send);
+    if (source === null || !markedSendAccountCurrent(send.userId) ||
+        source.clearRevision !== currentDesktopClearRevision()) return false;
+    const served = readUndeliveredSendAt(recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), send.id));
+    if (served.value !== pendingSandboxSendRecordText(send) || served.revision !== source.clearRevision) return false;
+    const rows = useLandingDraftStore.getState().drafts.filter((draft) => draft.id === source.draftId);
+    return rows.length === 1 && (rows[0].ownershipEpoch ?? null) === source.ownershipEpoch;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Drop an unconfirmed marked send whose source draft is still here, so the
+ * draft is the message's only copy: main's record is tombstoned only while it
+ * is exactly the one served, and the draft keeps the send's sandbox, which its
+ * composer stages when it shows the draft on an empty surface. `true` once
+ * the send is gone; `false` leaves it as it was, or gone from main only.
+ */
+export async function dropSourcePresentMarkedSend(id: string, current: () => boolean): Promise<boolean> {
+  const reservationCurrent = await waitPendingSandboxSendReservation(id);
+  const send = readPendingSandboxSend(id);
+  const source = send === null ? undefined : send.landingSource;
+  if (reservationCurrent === null || send === null || source === undefined) return false;
+  const { draftId, clearRevision } = source;
+  try {
+    if (!current() || !reservationCurrent() || pendingSandboxLandingInFlight(id) ||
+        !markedSourceStillPresent(send)) return false;
+    const key = recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), id);
+    const written = writeUndeliveredSends(
+      [{ kind: "put", key, expected: pendingSandboxSendRecordText(send), value: UNDELIVERED_SEND_TOMBSTONE }],
+      clearRevision,
+    );
+    if (written.kind !== "written" || written.revision !== clearRevision || written.outcomes[0] !== "written" ||
+        readUndeliveredSendAt(key).value !== UNDELIVERED_SEND_TOMBSTONE) return false;
+    const stage = readStagedSandbox(pendingSendSurfaceKey(id));
+    if (stage !== null)
+      useLandingDraftStore.getState().setDraftReturnedSandbox(draftId, stagedSandboxDestination(stage));
+    usePendingSandboxSendStore.setState((state) => {
+      if (state.sends[id] !== send) return state;
+      const sends = { ...state.sends };
+      delete sends[id];
+      return { sends };
+    });
+    clearEndedPendingStage(id);
+    return !Object.hasOwn(usePendingSandboxSendStore.getState().sends, id);
+  } catch {
     return false;
   }
 }

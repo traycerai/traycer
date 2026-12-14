@@ -15,11 +15,17 @@ import {
   ManualSendsClock,
 } from "@/lib/persist/__tests__/undelivered-sends-test-main";
 import { nodeUndeliveredSendsFs } from "../../../../../../desktop/src/electron-main/desktop-state/undelivered-sends-store";
-import { recordMapStorageKey } from "@/lib/persist/keys";
+import {
+  recordMapStorageKey,
+  recordMapStoragePrefix,
+} from "@/lib/persist/keys";
 import type { HostDirectoryFixture } from "./landing-composer-real-actions-harness-core";
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
 import type { LandingComposerActions } from "@/components/home/hooks/use-landing-composer-actions";
-import type { StagedSandboxTarget } from "@/stores/composer/staged-sandbox-store";
+import type {
+  StagedSandbox,
+  StagedSandboxTarget,
+} from "@/stores/composer/staged-sandbox-store";
 import type { RealSignInBinding } from "@/hooks/environment/__tests__/real-sign-in-binding";
 import type { QueuedEpicRequester } from "@/hooks/epic/__tests__/queued-epic-create-fixture";
 
@@ -58,6 +64,12 @@ const CREATE_ANSWERS = {
     result: { roomInfo: null, task: null, initialTurnStarted: true },
     error: null,
   },
+  // The first press's handoff is refused as in afterRefusedHand, but main
+  // keeps its record; once the window drops it, the second press is accepted.
+  afterKeptRecord: {
+    result: { roomInfo: null, task: null, initialTurnStarted: true },
+    error: null,
+  },
   refused: {
     result: null,
     error: { code: "E_NO_PROVIDER", message: "No provider is signed in" },
@@ -81,6 +93,7 @@ const CREATE_COMPLETIONS = {
   accepted: "resolved",
   afterRefusedHand: "resolved",
   afterSupersededPress: "resolved",
+  afterKeptRecord: "resolved",
   refused: "rejected",
   unknownAbsent: "rejected",
 } as const;
@@ -90,6 +103,7 @@ const PRESSES = {
   accepted: { presses: 1, launches: 1 },
   afterRefusedHand: { presses: 2, launches: 2 },
   afterSupersededPress: { presses: 2, launches: 1 },
+  afterKeptRecord: { presses: 2, launches: 2 },
   refused: { presses: 1, launches: 1 },
   unknownAbsent: { presses: 1, launches: 1 },
 } as const;
@@ -963,27 +977,8 @@ describe("desktop staged placement", () => {
         if (ready === null || ready.sendTaken)
           throw new Error("the source stage is not ready");
       };
-      if (outcome === "afterRefusedHand") {
-        // Main refuses the published send's stage key: the record is taken
-        // back from main, the stage comes back to the composer, and the
-        // person is told, with no create.
-        const keySaved = stageStore.stagedCreateKeySaved;
-        let refusedChecks = 0;
-        const keySpy = vi
-          .spyOn(stageStore, "stagedCreateKeySaved")
-          .mockImplementation((surfaceKey, clientRequestId) => {
-            if (refusedChecks > 0) return keySaved(surfaceKey, clientRequestId);
-            refusedChecks += 1;
-            return false;
-          });
-        testSpies.push(() => keySpy.mockRestore());
-        requireReadyStage();
-        const stageAtPress = readStagedSandbox(SURFACE);
-        fireEvent.click(screen.getByRole("button", { name: "Submit landing" }));
-        mark("observe-refused-submit-terminal");
-        const refusedTerminal = await observe(submitTerminal.promise);
-        expect(refusedTerminal).toEqual({ kind: "resolved", value: false });
-        expect(refusedChecks).toBe(1);
+      /** The refused send was taken back from main, and its stage came back to the composer, which says so. */
+      const expectWithdrawn = (stageAtPress: StagedSandbox | null): void => {
         expect(
           screen.getByTestId("composer-host-notice").textContent,
         ).toContain("Message not sent. Try again.");
@@ -1001,6 +996,132 @@ describe("desktop staged placement", () => {
             !Object.hasOwn(mainPendingBefore.entries, key),
         );
         expect(withdrawn.map(([, value]) => value)).toEqual(["null"]);
+      };
+      /**
+       * Main kept the refused send with its stage. A reload reads both again,
+       * and the window, owning the send as its driver does, finds its source
+       * draft still here and drops it: main's copy is tombstoned, and the
+       * composer stages the send's sandbox again with its create key.
+       */
+      const dropKeptRecord = async (
+        stageAtPress: StagedSandbox | null,
+      ): Promise<void> => {
+        const kept = Object.keys(
+          pendingStore.usePendingSandboxSendStore.getState().sends,
+        ).filter((id) => !Object.hasOwn(pendingBefore, id));
+        expect(kept).toHaveLength(1);
+        const [keptId] = kept;
+        const keptKey = recordMapStorageKey(pendingName, keptId);
+        const keptSurface = pendingStore.pendingSendSurfaceKey(keptId);
+        expect(readStagedSandbox(SURFACE)).toBeNull();
+        expect(screen.queryByTestId("composer-host-notice")).toBeNull();
+        mark("reload-kept-send");
+        await wait(
+          Promise.all([
+            pendingStore.usePendingSandboxSendStore.persist.rehydrate(),
+            stageStore.useStagedSandboxStore.persist.rehydrate(),
+          ]),
+        );
+        const reloaded = pendingStore.readPendingSandboxSend(keptId);
+        if (reloaded === null) throw new Error("the reload lost the kept send");
+        expect(
+          sendsPort.listUndeliveredSends(pendingName).entries[keptKey],
+        ).toBe(pendingStore.pendingSandboxSendRecordText(reloaded));
+        const keptStage = readStagedSandbox(keptSurface);
+        if (keptStage === null || keptStage.clientRequestId === null)
+          throw new Error("the reload lost the kept stage's create key");
+        mark("load-reconciliation");
+        const sendModule = await load(
+          import("@/lib/sandboxes/pending-sandbox-send"),
+        );
+        const ownershipModule = await load(
+          import("@/lib/sandboxes/pending-sandbox-send-ownership"),
+        );
+        const ownership =
+          ownershipModule.holdPendingSandboxSendOwnership(keptId);
+        let holding = true;
+        const releaseOwnership = (): void => {
+          if (holding) ownership.release();
+          holding = false;
+        };
+        testSpies.push(releaseOwnership);
+        mark("own-kept-send");
+        expect(await wait(ownership.ready)).toBe(true);
+        const owned = pendingStore.readPendingSandboxSend(keptId);
+        if (owned === null) throw new Error("the owner lost the kept send");
+        expect(sendModule.markedSourceStillPresent(owned)).toBe(true);
+        mark("drop-kept-send");
+        expect(
+          await wait(
+            Promise.resolve(
+              act(() =>
+                sendModule.dropSourcePresentMarkedSend(keptId, () => true),
+              ),
+            ),
+          ),
+        ).toBe(true);
+        releaseOwnership();
+        expect(
+          sendsPort.listUndeliveredSends(pendingName).entries[keptKey],
+        ).toBe("null");
+        expect(pendingStore.readPendingSandboxSend(keptId)).toBeNull();
+        expect(readStagedSandbox(keptSurface)).toBeNull();
+        expect(readStagedSandbox(SURFACE)).toMatchObject({
+          target: stageAtPress?.target,
+          clientRequestId: keptStage.clientRequestId,
+          sendTaken: false,
+        });
+      };
+      /**
+       * Main refuses the published send's stage key, so the first press
+       * creates nothing and the draft keeps the message. With
+       * `keepRecord`, main also refuses the handoff's own withdrawal.
+       */
+      const pressRefused = async (keepRecord: boolean): Promise<void> => {
+        const keySaved = stageStore.stagedCreateKeySaved;
+        let refusedChecks = 0;
+        const keySpy = vi
+          .spyOn(stageStore, "stagedCreateKeySaved")
+          .mockImplementation((surfaceKey, clientRequestId) => {
+            if (refusedChecks > 0) return keySaved(surfaceKey, clientRequestId);
+            refusedChecks += 1;
+            return false;
+          });
+        testSpies.push(() => keySpy.mockRestore());
+        const writeSends = sendsPort.writeUndeliveredSends;
+        const pendingRecords = recordMapStoragePrefix(pendingName);
+        let conflicts = keepRecord ? 1 : 0;
+        const writeSpy = vi
+          .spyOn(sendsPort, "writeUndeliveredSends")
+          .mockImplementation((writes, revision) => {
+            const withdrawal = writes.some(
+              (write) =>
+                write.kind === "put" &&
+                write.value === "null" &&
+                write.key.startsWith(pendingRecords),
+            );
+            if (!withdrawal || conflicts === 0)
+              return writeSends(writes, revision);
+            conflicts -= 1;
+            return {
+              kind: "written",
+              revision,
+              outcomes: writes.map(() => "conflict" as const),
+            };
+          });
+        testSpies.push(() => writeSpy.mockRestore());
+        requireReadyStage();
+        const stageAtPress = readStagedSandbox(SURFACE);
+        fireEvent.click(screen.getByRole("button", { name: "Submit landing" }));
+        mark("observe-refused-submit-terminal");
+        const refusedTerminal = await observe(submitTerminal.promise);
+        expect(refusedTerminal).toEqual({ kind: "resolved", value: false });
+        expect(refusedChecks).toBe(1);
+        expect(conflicts).toBe(0);
+        keySpy.mockRestore();
+        writeSpy.mockRestore();
+        if (keepRecord) await dropKeptRecord(stageAtPress);
+        else expectWithdrawn(stageAtPress);
         expect(
           activeLedger.windows.get("window-1").landingDrafts,
         ).toContainEqual(
@@ -1011,7 +1132,6 @@ describe("desktop staged placement", () => {
             .requestCompletions()
             .filter(({ method }) => method === "epic.create"),
         ).toEqual([]);
-        keySpy.mockRestore();
         submitTerminal = Promise.withResolvers<SubmitTerminal>();
         mark("composer-ready-again");
         await wait(
@@ -1026,7 +1146,7 @@ describe("desktop staged placement", () => {
             { timeout: 15_000 },
           ),
         );
-      }
+      };
       /** Press, change the pick while that press holds its staged attempt, press again. */
       const pressThenSupersede = async (): Promise<void> => {
         requireReadyStage();
@@ -1055,6 +1175,14 @@ describe("desktop staged placement", () => {
         submitTerminal = Promise.withResolvers<SubmitTerminal>();
         releaseAdmission.resolve();
       };
+      await {
+        accepted: () => Promise.resolve(),
+        afterRefusedHand: () => pressRefused(false),
+        afterKeptRecord: () => pressRefused(true),
+        afterSupersededPress: () => Promise.resolve(),
+        refused: () => Promise.resolve(),
+        unknownAbsent: () => Promise.resolve(),
+      }[outcome]();
       if (outcome === "afterSupersededPress") await pressThenSupersede();
       else {
         requireReadyStage();
@@ -1151,6 +1279,7 @@ describe("desktop staged placement", () => {
         accepted: () => Promise.resolve(),
         afterRefusedHand: () => Promise.resolve(),
         afterSupersededPress: () => Promise.resolve(),
+        afterKeptRecord: () => Promise.resolve(),
         refused: () => Promise.resolve(),
         unknownAbsent: serveAbsentLookup,
       }[outcome]();
@@ -1191,6 +1320,7 @@ describe("desktop staged placement", () => {
         accepted: expectAccepted,
         afterRefusedHand: expectAccepted,
         afterSupersededPress: expectAccepted,
+        afterKeptRecord: expectAccepted,
         refused: expectReturned,
         unknownAbsent: expectReturned,
       }[outcome]();
@@ -1245,4 +1375,8 @@ describe("desktop staged placement", () => {
   it("returns a Start-page sandbox Send to Drafts when its dropped create made no task", ({
     signal,
   }) => stagedSend("unknownAbsent", signal));
+
+  it("drops a refused Start-page handoff main kept, once reloaded, for its draft and sandbox, and sends the next press once", ({
+    signal,
+  }) => stagedSend("afterKeptRecord", signal));
 });
