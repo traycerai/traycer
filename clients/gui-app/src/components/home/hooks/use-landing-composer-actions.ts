@@ -1277,6 +1277,7 @@ export function useLandingComposerActions(
                   recordConfirmedDelivery();
                 discardRetiredLandingEpic({ epicId, chatId });
               } else if (outcome === "landed") {
+                useFirstTaskGuideStore.getState().dismiss();
                 clearConsumedLandingWorktreeIntent(workspaceContext);
                 markEpicCreatedThisSession(epicId, activeHostId);
                 seedRecovery.run?.();
