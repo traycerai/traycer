@@ -635,7 +635,7 @@ describe("the page's tabs", () => {
     expect(pageTab("Skills", 6).getAttribute("aria-selected")).toBe("true");
   });
 
-  it("shows no number on Skills or Deleted at zero, and one where there is something", async () => {
+  it("shows no number on Skills or Deleted at zero", async () => {
     const empty = new SkillStoreShell();
     mountSkillsPage(empty, "team", "admin");
     const user = userEvent.setup();
