@@ -88,6 +88,9 @@ export function TaskOrganizationMenu(props: {
   const editGroup = useEditGroupAction(groupId, props.onEditGroup);
   const groups = useOrganizationView((view) => view?.groups, Object.is);
   const groupSubmenu = useWideSubmenu();
+  // A row's context menu goes on with its own items below these; the "⋯"
+  // dropdown holds these alone, and a divider would end it.
+  const trailingSeparator = props.dropdown === true ? null : <MenuSeparator />;
   if (organization === null) return null;
   // A host that has answered and does not have the RPC is the one case worth
   // saying out loud. Everything else - no handshake yet, a readiness flap, a
@@ -100,7 +103,7 @@ export function TaskOrganizationMenu(props: {
           <Group />
           Update this device to organize tasks
         </MenuItem>
-        <MenuSeparator />
+        {trailingSeparator}
       </>
     ) : null;
   const canEditOrganization = organization.supported;
@@ -232,7 +235,7 @@ export function TaskOrganizationMenu(props: {
           Remove from group
         </MenuItem>
       ) : null}
-      <MenuSeparator />
+      {trailingSeparator}
     </>
   );
 }
