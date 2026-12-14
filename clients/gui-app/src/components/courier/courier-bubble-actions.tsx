@@ -51,12 +51,12 @@ const OPEN_ON_POINT =
   "pointer-events-none opacity-0 transition-opacity group-hover/courier-bubble:pointer-events-auto group-hover/courier-bubble:opacity-100 group-focus-within/courier-bubble:pointer-events-auto group-focus-within/courier-bubble:opacity-100 has-data-[state=open]:pointer-events-auto has-data-[state=open]:opacity-100";
 
 /**
- * Off a touch screen: shown while the pointer is over the bubble
+ * Off a touch screen: shown while the pointer is anywhere on the bubble's row
+ * of the list ({@link ROW_POINTED}), over the bubble
  * (`data-courier-bubble-box`) or over the strip and the 8px between them,
  * while a key's focus is on the bubble or on one of its actions, and while a
- * menu opened from one of them is open; not over the rest of the row, the
- * thread's chip or the cards under the bubble. A click leaves nothing that
- * shows them: the bubble takes focus from a click, and only a key's focus
+ * menu opened from one of them is open. A click leaves nothing that shows
+ * them: the bubble takes focus from a click, and only a key's focus
  * (`:focus-visible`) counts; a card the pointer opened hands no focus back as
  * it closes. They fade in over 150ms and out over 100ms, and stop taking the
  * pointer at once.
@@ -64,6 +64,7 @@ const OPEN_ON_POINT =
 const SHOWN_WHILE_POINTED = cn(
   "pointer-events-none opacity-0 transition-opacity duration-100 ease-in motion-reduce:transition-none",
   "group-has-[[data-courier-bubble-box]:hover]/courier-bubble:pointer-events-auto group-has-[[data-courier-bubble-box]:hover]/courier-bubble:opacity-100 group-has-[[data-courier-bubble-box]:hover]/courier-bubble:duration-150 group-has-[[data-courier-bubble-box]:hover]/courier-bubble:ease-out",
+  "in-[div:hover>[data-row-key]:only-child]:pointer-events-auto in-[div:hover>[data-row-key]:only-child]:opacity-100 in-[div:hover>[data-row-key]:only-child]:duration-150 in-[div:hover>[data-row-key]:only-child]:ease-out",
   "hover:pointer-events-auto hover:opacity-100 hover:duration-150 hover:ease-out",
   "group-has-[[data-courier-bubble-box]:focus-visible]/courier-bubble:pointer-events-auto group-has-[[data-courier-bubble-box]:focus-visible]/courier-bubble:opacity-100 group-has-[[data-courier-bubble-box]:focus-visible]/courier-bubble:duration-150 group-has-[[data-courier-bubble-box]:focus-visible]/courier-bubble:ease-out",
   "has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100 has-[:focus-visible]:duration-150 has-[:focus-visible]:ease-out",
@@ -112,6 +113,16 @@ const BUBBLE_GROUP = "[data-courier-bubble-group]";
 
 /** The bubble's own box, the part of the group the pointer shows them from. */
 const BUBBLE_BOX = "[data-courier-bubble-box]";
+
+/**
+ * A row of the list under the pointer, as {@link SHOWN_WHILE_POINTED} reads it
+ * (`in-[…]`, the same selector): the virtual list draws each row alone in a
+ * box as wide as the list, and the boxes meet with no gap, so the pointer is
+ * on one row wherever it is level with it, beside the reading column too. A
+ * row holds at most one bubble: a bot's turn is cut into a row per text block
+ * (`assistantTurnPartCuts`).
+ */
+const ROW_POINTED = "div:hover > [data-row-key]:only-child";
 
 /** Where a bubble's actions stand off a touch screen. */
 type EdgePlacement = "beside" | "edge";
@@ -261,6 +272,10 @@ function CourierBubbleEdgeLine(props: {
       inset = new MutationObserver(follow);
       inset.observe(scroller, { attributes: true, attributeFilter: ["style"] });
     };
+    // The pointer shows them from anywhere on the row, which it enters before
+    // the bubble.
+    const rowBox = line.closest("[data-row-key]")?.parentElement ?? null;
+    rowBox?.addEventListener("pointerenter", begin);
     box?.addEventListener("pointerenter", begin);
     box?.addEventListener("focusin", begin);
     line.addEventListener("focusin", begin);
@@ -270,6 +285,7 @@ function CourierBubbleEdgeLine(props: {
     return () => {
       observer.disconnect();
       buttons.disconnect();
+      rowBox?.removeEventListener("pointerenter", begin);
       box?.removeEventListener("pointerenter", begin);
       box?.removeEventListener("focusin", begin);
       line.removeEventListener("focusin", begin);
@@ -415,6 +431,7 @@ function scrollParent(element: HTMLElement): HTMLElement | null {
 function showing(group: Element | null, line: HTMLElement): boolean {
   const box = group?.querySelector(BUBBLE_BOX) ?? null;
   return (
+    line.closest(ROW_POINTED) !== null ||
     box?.matches(":hover, :focus-visible") === true ||
     line.matches(":hover") ||
     line.querySelector(":focus-visible") !== null ||
