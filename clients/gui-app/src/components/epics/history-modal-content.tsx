@@ -1,6 +1,9 @@
 import { useLayoutEffect, useState, type ReactNode } from "react";
 import type { HistoryScope } from "@/lib/history-scope";
-import { registerHistoryModalScope } from "@/lib/history-scope-handoff";
+import {
+  registerHistoryModalScope,
+  takeArmedHistoryModalScope,
+} from "@/lib/history-scope-handoff";
 import { EpicsListPanel } from "@/components/epics/epics-list-panel";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 
@@ -17,7 +20,9 @@ export interface HistoryModalContentProps {
 export function HistoryModalContent(
   props: HistoryModalContentProps,
 ): ReactNode {
-  const [scope, onScopeChange] = useState<HistoryScope>("all");
+  const [scope, onScopeChange] = useState<HistoryScope>(
+    takeArmedHistoryModalScope,
+  );
   useLayoutEffect(() => registerHistoryModalScope(scope), [scope]);
   // No autofocus on a touch pointer: focusing the search input raises the
   // on-screen keyboard over half the just-opened sheet. The pointer is what

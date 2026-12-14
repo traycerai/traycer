@@ -26,7 +26,7 @@ export type SystemTabOverlaySearch = z.infer<
   typeof systemTabOverlaySearchSchema
 >;
 
-type SystemOverlayParamKey = "settingsOverlay" | "historyOverlay";
+export type SystemOverlayParamKey = "settingsOverlay" | "historyOverlay";
 
 /**
  * Root search keys that mark an overlay open. Presence of a key in a stored

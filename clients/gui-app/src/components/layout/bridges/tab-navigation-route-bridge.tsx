@@ -20,7 +20,10 @@ import {
 } from "@/stores/tabs/desktop-tabs-persistence";
 
 import { usePendingLandingDraftRoute } from "@/lib/drafts/use-pending-landing-draft-route";
-import { parseSystemTabOverlayView } from "@/lib/system-tab-overlay-search";
+import {
+  parseSystemTabOverlayView,
+  type SystemTabOverlayView,
+} from "@/lib/system-tab-overlay-search";
 
 export interface TabNavigationHistoryEvent {
   readonly location: {
@@ -194,12 +197,12 @@ export function TabNavigationRouteBridge(): null {
         // the route this window already showed at shutdown is not a user
         // navigation away from anything, so no guard should prompt on it.
         router.history.replace(
-          // Settings opened over the startup placeholder stays open over the
+          // A modal opened over the startup placeholder stays open over the
           // page the window restores.
-          parseSystemTabOverlayView(router.state.location.search)
-            .settingsOverlay
-            ? hrefWithSettingsOverlay(restoredRoute)
-            : restoredRoute,
+          hrefWithSystemModal(
+            restoredRoute,
+            parseSystemTabOverlayView(router.state.location.search),
+          ),
           undefined,
           { ignoreBlocker: true },
         );
@@ -245,9 +248,16 @@ export function TabNavigationRouteBridge(): null {
   return null;
 }
 
-/** `href` with the Settings modal open over it. */
-function hrefWithSettingsOverlay(href: string): string {
+/** `href` with the modal `overlay` has open, if any, open over it. */
+function hrefWithSystemModal(
+  href: string,
+  overlay: SystemTabOverlayView,
+): string {
+  if (!overlay.settingsOverlay && !overlay.historyOverlay) return href;
   const url = new URL(href, "http://restored.invalid");
-  url.searchParams.set("settingsOverlay", "true");
+  url.searchParams.set(
+    overlay.settingsOverlay ? "settingsOverlay" : "historyOverlay",
+    "true",
+  );
   return `${url.pathname}${url.search}${url.hash}`;
 }

@@ -10,11 +10,11 @@ import "@/components/home/home-touch-targets.css";
 import {
   useSystemTabModalController,
   useSystemTabModalRefreshGuard,
-  useSettingsPageBecomesModal,
+  useSystemPageBecomesModal,
   type SystemModalActive,
 } from "@/stores/tabs/use-system-tab-modal";
 import {
-  setSettingsModalAvailable,
+  setSystemModalsAvailable,
   setSystemTabModalApi,
 } from "@/stores/tabs/system-tab-modal-bridge";
 import { useDefaultHostGateOpen } from "@/components/layout/use-default-host-gate-open";
@@ -43,16 +43,16 @@ export function SystemTabModalHost(): ReactNode {
   const modal = useSystemTabModalController();
   useSystemTabModalRefreshGuard();
   // Mounted on Settings' routed page too, which the readiness gate lets
-  // through while it holds the rest of the app: Settings becomes the modal
-  // only once the gate would let an ordinary route through.
+  // through while it holds the rest of the app: Settings and History become
+  // modals only once the gate would let an ordinary route through.
   const gateOpen = useDefaultHostGateOpen();
   useEffect(() => {
-    setSettingsModalAvailable(gateOpen);
+    setSystemModalsAvailable(gateOpen);
     return () => {
-      setSettingsModalAvailable(false);
+      setSystemModalsAvailable(false);
     };
   }, [gateOpen]);
-  useSettingsPageBecomesModal();
+  useSystemPageBecomesModal();
   const open = modal.active !== null;
   const editingTheme = useThemeLibraryStore((state) => state.draft !== null);
   // The one observer of this window's Settings opening and closing, which is
