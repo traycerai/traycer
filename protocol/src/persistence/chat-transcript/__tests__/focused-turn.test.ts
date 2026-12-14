@@ -493,7 +493,7 @@ describe("focusedTurnSlices", () => {
       expect(bareWaitingDenial.drawnIds).toEqual([]);
     });
 
-    it("classes a top-level bot reaction tool as decoration and a nested one as none", () => {
+    it("classes a top-level bot reaction tool as decoration and a nested one as full", () => {
       const topLevel = singleSlice(
         [
           toolCall({
@@ -522,9 +522,46 @@ describe("focusedTurnSlices", () => {
         "claude",
         [],
       );
-      expect(nested.focusedClass).toBe("none");
-      expect(nested.drawnIds).toEqual([]);
-      expect(nested.decorationIds).toEqual([]);
+      expect(nested.focusedClass).toBe("full");
+    });
+
+    it("classes a card holding only a nested bot reaction as full", () => {
+      const model = singleSlice(
+        [
+          subagent({ blockId: "card-only" }),
+          toolCall({
+            blockId: "react-only",
+            toolName: "traycer_react",
+            parentBlockId: "card-only",
+            personReaction: REACTION_STAMP,
+          }),
+        ],
+        "claude",
+        [],
+      );
+      expect(model.focusedClass).toBe("full");
+    });
+
+    it("classes a top-level reaction with a nested clear as full", () => {
+      const model = singleSlice(
+        [
+          toolCall({
+            blockId: "react-top",
+            toolName: "traycer_react",
+            personReaction: REACTION_STAMP,
+          }),
+          subagent({ blockId: "card-1" }),
+          toolCall({
+            blockId: "clear-nested",
+            toolName: "traycer_react",
+            parentBlockId: "card-1",
+            personReaction: { ...REACTION_STAMP, emoji: null },
+          }),
+        ],
+        "claude",
+        [],
+      );
+      expect(model.focusedClass).toBe("full");
     });
 
     it("keeps a reaction decoration on a drawn artifact-stamped tool call", () => {
