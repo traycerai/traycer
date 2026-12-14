@@ -853,12 +853,77 @@ const SEED_FACTS: readonly SeedFact[] = [
   "codexRetryLifecycle",
 ];
 
+/**
+ * What the oracle holds of the rows sent whole and of the bot's reactions
+ * under a card: a `full` row is a recovery reply and one the app draws; a
+ * slice with a reaction under a card is never `full` or `none`.
+ */
+function checkFullRows(input: {
+  readonly seed: number;
+  readonly rawBlocks: readonly RawBlock[];
+  readonly descriptors: readonly TranscriptRowDescriptor[];
+  readonly classByRowId: ReadonlyMap<string, string | undefined>;
+  readonly drawnByApp: ReadonlySet<string>;
+}): {
+  readonly unexplained: string[];
+  readonly hidden: string[];
+  readonly nestedReactionSlices: number;
+} {
+  const rawById = new Map(
+    input.rawBlocks.map((block) => [String(block["blockId"]), block]),
+  );
+  const hangsUnder = (block: RawBlock, ids: ReadonlySet<string>): boolean => {
+    const seen = new Set<string>();
+    let parent = block["parentBlockId"];
+    while (typeof parent === "string" && !seen.has(parent)) {
+      if (ids.has(parent)) return true;
+      seen.add(parent);
+      parent = rawById.get(parent)?.["parentBlockId"];
+    }
+    return false;
+  };
+  const isNestedReaction = (block: RawBlock): boolean =>
+    block["type"] === "tool_call" &&
+    block["personReaction"] !== undefined &&
+    typeof block["parentBlockId"] === "string" &&
+    rawById.has(block["parentBlockId"]);
+  const isRecoveryReply = (block: RawBlock): boolean =>
+    block["type"] === "text" && block["externalReply"] !== undefined;
+  const unexplained: string[] = [];
+  const hidden: string[] = [];
+  let nestedReactionSlices = 0;
+  for (const descriptor of input.descriptors) {
+    const where = `seed=${input.seed} row=${descriptor.rowId}`;
+    if (descriptor.source.kind !== "assistant-slice") {
+      if (input.classByRowId.get(descriptor.rowId) === "full") {
+        unexplained.push(where);
+      }
+      continue;
+    }
+    const own = new Set(descriptor.source.blockIds);
+    const members = input.rawBlocks.filter(
+      (block) => own.has(String(block["blockId"])) || hangsUnder(block, own),
+    );
+    const cls = input.classByRowId.get(descriptor.rowId);
+    if (members.some(isNestedReaction)) {
+      nestedReactionSlices += 1;
+      if (cls === "none" || cls === "full") {
+        unexplained.push(`${where}: nested reaction slice is ${cls}`);
+      }
+    }
+    if (cls !== "full") continue;
+    if (!members.some(isRecoveryReply)) unexplained.push(where);
+    else if (!input.drawnByApp.has(descriptor.rowId)) hidden.push(where);
+  }
+  return { unexplained, hidden, nestedReactionSlices };
+}
+
 describe("focusedRowClasses oracle against rendered-messages + projectCourierTranscript", () => {
   it(`agrees with the real renderer across ${TURN_COUNT} generated turns`, () => {
     const mismatches: string[] = [];
     const unexplainedFull: string[] = [];
     const hiddenFull: string[] = [];
-    let nestedReactionFullCount = 0;
+    let nestedReactionSlices = 0;
     let totalAssistantSlices = 0;
     let drawnAssistantSlices = 0;
     let hiddenAssistantSlices = 0;
@@ -951,65 +1016,16 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
         ]),
       );
 
-      const rawById = new Map(
-        generated.rawBlocks.map((block) => [String(block["blockId"]), block]),
-      );
-      const hangsUnder = (
-        block: Record<string, unknown>,
-        ids: ReadonlySet<string>,
-      ) => {
-        const seen = new Set<string>();
-        let parent = block["parentBlockId"];
-        while (typeof parent === "string" && !seen.has(parent)) {
-          if (ids.has(parent)) return true;
-          seen.add(parent);
-          parent = rawById.get(parent)?.["parentBlockId"];
-        }
-        return false;
-      };
-      // Why a slice is sent whole: the bot's reaction or clear on a call
-      // under a card, or a recovery reply drawn from the agent's own text.
-      const fullReasonOf = (
-        descriptor: (typeof descriptors)[number],
-      ): "nested-reaction" | "recovery-reply" | null => {
-        if (descriptor.source.kind !== "assistant-slice") return null;
-        const own = new Set(descriptor.source.blockIds);
-        const members = generated.rawBlocks.filter(
-          (block) =>
-            own.has(String(block["blockId"])) || hangsUnder(block, own),
-        );
-        if (
-          members.some(
-            (block) =>
-              block["type"] === "tool_call" &&
-              block["personReaction"] !== undefined &&
-              typeof block["parentBlockId"] === "string" &&
-              rawById.has(block["parentBlockId"]),
-          )
-        ) {
-          return "nested-reaction";
-        }
-        return members.some(
-          (block) =>
-            block["type"] === "text" && block["externalReply"] !== undefined,
-        )
-          ? "recovery-reply"
-          : null;
-      };
-      for (const descriptor of descriptors) {
-        if (classByRowId.get(descriptor.rowId) !== "full") continue;
-        const reason = fullReasonOf(descriptor);
-        if (reason === null) {
-          unexplainedFull.push(`seed=${seed} row=${descriptor.rowId}`);
-          continue;
-        }
-        if (reason === "nested-reaction") nestedReactionFullCount += 1;
-        if (!drawnByApp.has(descriptor.rowId)) {
-          hiddenFull.push(
-            `seed=${seed} row=${descriptor.rowId} reason=${reason}`,
-          );
-        }
-      }
+      const fullRows = checkFullRows({
+        seed,
+        rawBlocks: generated.rawBlocks,
+        descriptors,
+        classByRowId,
+        drawnByApp,
+      });
+      unexplainedFull.push(...fullRows.unexplained);
+      hiddenFull.push(...fullRows.hidden);
+      nestedReactionSlices += fullRows.nestedReactionSlices;
 
       const nestedSendIds = new Set(
         generated.rawBlocks
@@ -1207,7 +1223,7 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
     expect(mismatches).toEqual([]);
     expect(unexplainedFull).toEqual([]);
     expect(hiddenFull).toEqual([]);
-    expect(nestedReactionFullCount).toBeGreaterThanOrEqual(1);
+    expect(nestedReactionSlices).toBeGreaterThanOrEqual(1);
     expect(totalAssistantSlices).toBeGreaterThan(0);
     expect(drawnAssistantSlices / totalAssistantSlices).toBeGreaterThanOrEqual(
       0.2,

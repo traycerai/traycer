@@ -493,7 +493,7 @@ describe("focusedTurnSlices", () => {
       expect(bareWaitingDenial.drawnIds).toEqual([]);
     });
 
-    it("classes a top-level bot reaction tool as decoration and a nested one as full", () => {
+    it("classes a top-level bot reaction tool as decoration, and a nested one the same", () => {
       const topLevel = singleSlice(
         [
           toolCall({
@@ -522,10 +522,12 @@ describe("focusedTurnSlices", () => {
         "claude",
         [],
       );
-      expect(nested.focusedClass).toBe("full");
+      expect(nested.focusedClass).toBe("decoration");
+      expect(nested.drawnIds).toEqual([]);
+      expect(nested.decorationIds).toEqual(["react-nested"]);
     });
 
-    it("classes a card holding only a nested bot reaction as full", () => {
+    it("classes a card holding only a nested bot reaction as decoration", () => {
       const model = singleSlice(
         [
           subagent({ blockId: "card-only" }),
@@ -539,10 +541,11 @@ describe("focusedTurnSlices", () => {
         "claude",
         [],
       );
-      expect(model.focusedClass).toBe("full");
+      expect(model.focusedClass).toBe("decoration");
+      expect(model.decorationIds).toEqual(["react-only"]);
     });
 
-    it("classes a top-level reaction with a nested clear as full", () => {
+    it("classes a top-level reaction with a nested clear as decoration", () => {
       const model = singleSlice(
         [
           toolCall({
@@ -561,7 +564,31 @@ describe("focusedTurnSlices", () => {
         "claude",
         [],
       );
-      expect(model.focusedClass).toBe("full");
+      expect(model.focusedClass).toBe("decoration");
+      expect([...model.decorationIds].sort()).toEqual([
+        "clear-nested",
+        "react-top",
+      ]);
+    });
+
+    it("keeps a slice with a pending interview and a nested reaction pending, the reaction a decoration", () => {
+      const model = singleSlice(
+        [
+          interview({ blockId: "iv-open", status: "streaming" }),
+          subagent({ blockId: "card-1" }),
+          toolCall({
+            blockId: "react-nested",
+            toolName: "traycer_react",
+            parentBlockId: "card-1",
+            personReaction: REACTION_STAMP,
+          }),
+        ],
+        "claude",
+        [],
+      );
+      expect(model.focusedClass).toBe("pending");
+      expect(model.pendingInterviewIds).toEqual(["iv-open"]);
+      expect(model.decorationIds).toContain("react-nested");
     });
 
     it("keeps a reaction decoration on a drawn artifact-stamped tool call", () => {
