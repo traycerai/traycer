@@ -1,4 +1,10 @@
-import { expect, test, type Page } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from "@playwright/test";
 
 import { centreOf, nextFrames } from "./support/fixtures.ts";
 import {
@@ -109,6 +115,70 @@ async function expectSubmenuOnScreen(page: Page, phone: Phone): Promise<void> {
   expectOnScreen(await page.getByRole("menu").last().boundingBox(), phone);
 }
 
+/**
+ * An element's text lies on one line: the boxes of its text nodes (not of any
+ * inline element inside it) start at tops no more than half a line apart.
+ */
+async function expectOneLine(text: Locator): Promise<void> {
+  await expect(text).toBeVisible();
+  const lines = await text.evaluate((element) => {
+    const lineHeight = Number.parseFloat(getComputedStyle(element).lineHeight);
+    const tolerance = Number.isFinite(lineHeight) ? lineHeight / 2 : 8;
+    const tops: number[] = [];
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    for (
+      let node = walker.nextNode();
+      node !== null;
+      node = walker.nextNode()
+    ) {
+      if ((node.textContent ?? "").trim() === "") continue;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      for (const rect of Array.from(range.getClientRects()))
+        tops.push(rect.top);
+    }
+    tops.sort((a, b) => a - b);
+    let count = 0;
+    let previous = Number.NEGATIVE_INFINITY;
+    for (const top of tops) {
+      if (top - previous > tolerance) count += 1;
+      previous = top;
+    }
+    return count;
+  });
+  expect(lines).toBe(1);
+}
+
+/** The Labels submenu keeps the width of its rows, however narrow the room beside its menu. */
+async function expectLabelsRowsReadable(
+  page: Page,
+  phone: Phone,
+): Promise<void> {
+  await expectLabelsSubmenuOnScreen(page, phone);
+  const submenu = page.getByRole("menu").last();
+  const box = await submenu.boundingBox();
+  expect(box).not.toBeNull();
+  expect(box?.width ?? 0).toBeGreaterThanOrEqual(200);
+  await expectOneLine(
+    submenu
+      .getByRole("menuitemcheckbox", { name: /Factory/ })
+      .getByText("This task couldn't be read."),
+  );
+  await expectOneLine(submenu.getByText("Manage labels…"));
+}
+
+/** A picture of the 360-wide browser case, for a person to look at. */
+async function saveLabelsShot(shot: {
+  readonly page: Page;
+  readonly mode: Mode;
+  readonly phone: Phone;
+  readonly testInfo: TestInfo;
+  readonly name: string;
+}): Promise<void> {
+  if (shot.mode.app || shot.phone.width !== 360) return;
+  await shot.page.screenshot({ path: shot.testInfo.outputPath(shot.name) });
+}
+
 function defineMenuTests(mode: Mode, phone: Phone): void {
   for (const [where, dx] of [
     ["the row's centre", null],
@@ -135,16 +205,61 @@ function defineMenuTests(mode: Mode, phone: Phone): void {
   }
 
   for (const dx of [100, edgePressX(phone)]) {
-    test(`a row's Labels submenu, opened from a press at x=${String(dx)}, is wholly on screen`, async ({
+    test(`a row's Labels submenu, at a press at x=${String(dx)}, keeps its rows readable and stays open under the pointer`, async ({
       page,
-    }) => {
+    }, testInfo) => {
+      await page.clock.install();
       await openDrawer(page, mode, null);
       const point = await titlePoint(page, OTHER_TASK, dx);
       await page.mouse.click(point.x, point.y, { button: "right" });
       await expect(page.getByRole("menu").first()).toBeVisible();
 
       await page.getByRole("menuitem", { name: "Labels" }).hover();
-      await expectLabelsSubmenuOnScreen(page, phone);
+      await expectLabelsRowsReadable(page, phone);
+      // Radix's submenu timers (100 ms to open, 300 ms of pointer grace) run on the
+      // installed clock: advancing it past them is the claim.
+      await page.clock.runFor(600);
+      await expect(page.getByRole("menu")).toHaveCount(2);
+      await saveLabelsShot({
+        page,
+        mode,
+        phone,
+        testInfo,
+        name: "labels-submenu-360-hover.png",
+      });
+    });
+  }
+
+  if (phone.width === 360) {
+    test("the keyboard moving to another row closes a Labels submenu a resting pointer held open, leaving one submenu", async ({
+      page,
+    }) => {
+      await openDrawer(page, mode, null);
+      const point = await titlePoint(page, OTHER_TASK, edgePressX(phone));
+      await page.mouse.click(point.x, point.y, { button: "right" });
+      const menu = page.getByRole("menu").first();
+      await expect(menu).toBeVisible();
+      const labels = page.getByRole("menuitem", {
+        name: "Labels",
+        exact: true,
+      });
+      await labels.hover();
+      await expect(page.getByRole("menu")).toHaveCount(2);
+      await nextFrames(page, 10);
+
+      // The mouse stays where it is: only the keyboard moves from here.
+      await page.keyboard.press("ArrowDown");
+      await nextFrames(page, 4);
+      await page.keyboard.press("ArrowDown");
+      await nextFrames(page, 4);
+      await page.keyboard.press("ArrowRight");
+      await nextFrames(page, 10);
+
+      await expect(labels).not.toHaveAttribute("aria-expanded", "true");
+      await expect(page.getByRole("menu")).toHaveCount(2);
+      await expect(
+        menu.locator('[role="menuitem"][aria-expanded="true"]'),
+      ).toHaveCount(1);
     });
   }
 
@@ -181,18 +296,27 @@ function defineMenuTests(mode: Mode, phone: Phone): void {
       await expectSubmenuOnScreen(page, phone);
     });
 
-    test("a menu held open near the left edge keeps its Labels submenu on screen", async ({
-      page,
-    }) => {
-      await openDrawer(page, mode, null);
-      const point = await titlePoint(page, OTHER_TASK, edgePressX(phone));
-      const finger = await holdFinger(page, point, 900);
-      await expect(page.getByRole("menu").first()).toBeVisible();
-      await finger.lift();
-      await nextFrames(page, 10);
-      await page.getByRole("menuitem", { name: "Labels" }).tap();
-      await expectLabelsSubmenuOnScreen(page, phone);
-    });
+    for (const dx of [100, edgePressX(phone)]) {
+      test(`a Labels submenu opened by a long press at x=${String(dx)} and a tap keeps its rows readable`, async ({
+        page,
+      }, testInfo) => {
+        await openDrawer(page, mode, null);
+        const point = await titlePoint(page, OTHER_TASK, dx);
+        const finger = await holdFinger(page, point, 900);
+        await expect(page.getByRole("menu").first()).toBeVisible();
+        await finger.lift();
+        await nextFrames(page, 10);
+        await page.getByRole("menuitem", { name: "Labels" }).tap();
+        await expectLabelsRowsReadable(page, phone);
+        await saveLabelsShot({
+          page,
+          mode,
+          phone,
+          testInfo,
+          name: "labels-submenu-360-tap.png",
+        });
+      });
+    }
   });
 }
 
