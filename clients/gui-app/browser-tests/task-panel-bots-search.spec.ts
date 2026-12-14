@@ -4,7 +4,7 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 async function openBots(
   page: Page,
   drawer: boolean,
-  extra = "",
+  extra: string,
 ): Promise<void> {
   await page.goto(
     `${fixture("task-panel-tabs")}?thread=1&drawer=${drawer ? "1" : "0"}${extra}`,
@@ -19,7 +19,7 @@ test.describe("Bots panel task search on desktop", () => {
   test("replaces title and message results, marks snippets, and Escape restores the list", async ({
     page,
   }) => {
-    await openBots(page, false);
+    await openBots(page, false, "");
     const input = page.getByTestId("task-panel-bots-search-input");
     await expect(
       page.getByTestId("task-panel-bots-search-results"),
@@ -105,7 +105,7 @@ test.describe("Bots panel task search for what a bot said", () => {
   test("finds nothing the bot said on a host that cannot search replies", async ({
     page,
   }) => {
-    await openBots(page, false);
+    await openBots(page, false, "");
     await page.getByTestId("task-panel-bots-search-input").fill("shipped");
     await expect(page.getByText("…and no messages match.")).toBeVisible();
     await expect(
@@ -125,7 +125,7 @@ test.describe("Bots panel task search in the phone drawer", () => {
   test("keeps a touch-sized hit target and scrolls the last result into view", async ({
     page,
   }) => {
-    await openBots(page, true);
+    await openBots(page, true, "");
     const input = page.getByTestId("task-panel-bots-search-input");
     const inputBox = await input.boundingBox();
     if (inputBox === null) throw new Error("search input has no layout box");
@@ -164,7 +164,7 @@ test.describe("Bots panel task search in the phone drawer", () => {
   test("scrolls the last of many results above a shrunken viewport and leaves it the hit target", async ({
     page,
   }) => {
-    await openBots(page, true);
+    await openBots(page, true, "");
     const input = page.getByTestId("task-panel-bots-search-input");
     await input.focus();
     await page.keyboard.type("many");

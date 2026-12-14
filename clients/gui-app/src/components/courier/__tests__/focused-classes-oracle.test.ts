@@ -8,7 +8,11 @@ import {
 import { PERMISSION_WAITING_REASON_OPENING } from "@traycer/protocol/host/agent/gui/subscribe";
 import { UNCHECKED_COMMAND_NOTICE_PREFIX } from "@traycer/protocol/persistence/chat-transcript/bots-view";
 import { focusedRowClasses } from "@traycer/protocol/persistence/chat-transcript/focused-classes";
-import { projectTranscriptRows } from "@traycer/protocol/persistence/chat-transcript/row-projection";
+import type { FocusedSliceModel } from "@traycer/protocol/persistence/chat-transcript/focused-turn";
+import {
+  projectTranscriptRows,
+  type TranscriptRowDescriptor,
+} from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import {
   chatEventSchema,
   type ChatEvent,
@@ -323,340 +327,333 @@ function generateChat(seed: number): GeneratedChat {
     }
   };
 
-  const pushBlock = (): void => {
-    const choice = rng.int(20);
-    switch (choice) {
-      case 0:
+  const blockPushers: ReadonlyArray<() => void> = [
+    (): void => {
+      rawBlocks.push(
+        base("text", nextId("txt"), {
+          text: rng.chance(0.2) ? "" : "agent prose",
+          providerNotice: null,
+        }),
+      );
+    },
+    (): void => {
+      rawBlocks.push(
+        base("reasoning", nextId("rsn"), {
+          content: rng.chance(0.2) ? "" : "thinking...",
+        }),
+      );
+    },
+    (): void => {
+      rawBlocks.push(
+        base("tool_call", nextId("tool"), {
+          toolName: "Read",
+          error: null,
+        }),
+      );
+    },
+    (): void => {
+      rawBlocks.push(
+        base("tool_call", nextId("send"), {
+          toolName: "traycer_send_message",
+          error: null,
+          agentMessageSend: {
+            receiverAgentId: "person",
+            message: "hello person",
+            responseId: null,
+            expectReply: false,
+          },
+        }),
+      );
+    },
+    (): void => {
+      rawBlocks.push(
+        base("tool_call", nextId("esend"), {
+          toolName: "traycer_send_message",
+          status: "errored",
+          error: "refused",
+          agentMessageSend: {
+            receiverAgentId: "person",
+            message: "failed send",
+            responseId: null,
+            expectReply: false,
+          },
+        }),
+      );
+    },
+    (): void => {
+      rawBlocks.push(
+        base("tool_call", nextId("art"), {
+          toolName: "WriteArtifact",
+          error: null,
+          artifact: ARTIFACT_STAMP,
+        }),
+      );
+    },
+    (): void => {
+      rawBlocks.push(
+        base("tool_call", nextId("qtool"), {
+          toolName: "Ask",
+          error: null,
+          request: INPUT_REQUEST_STAMP,
+        }),
+      );
+    },
+    (): void => {
+      const prefix = nextId("ap");
+      const hasReq = rng.chance(0.5);
+      rawBlocks.push(
+        base("file_change", `${prefix}:file-change:0`, {
+          filePath: "a.ts",
+          operation: "edit",
+          diffSource: "none",
+          reason: "snapshot",
+          request: hasReq ? PERMISSION_REQUEST_STAMP : null,
+        }),
+      );
+      if (rng.chance(0.5)) {
         rawBlocks.push(
-          base("text", nextId("txt"), {
-            text: rng.chance(0.2) ? "" : "agent prose",
-            providerNotice: null,
-          }),
-        );
-        break;
-      case 1:
-        rawBlocks.push(
-          base("reasoning", nextId("rsn"), {
-            content: rng.chance(0.2) ? "" : "thinking...",
-          }),
-        );
-        break;
-      case 2:
-        rawBlocks.push(
-          base("tool_call", nextId("tool"), {
-            toolName: "Read",
-            error: null,
-          }),
-        );
-        break;
-      case 3:
-        rawBlocks.push(
-          base("tool_call", nextId("send"), {
-            toolName: "traycer_send_message",
-            error: null,
-            agentMessageSend: {
-              receiverAgentId: "person",
-              message: "hello person",
-              responseId: null,
-              expectReply: false,
-            },
-          }),
-        );
-        break;
-      case 4:
-        rawBlocks.push(
-          base("tool_call", nextId("esend"), {
-            toolName: "traycer_send_message",
-            status: "errored",
-            error: "refused",
-            agentMessageSend: {
-              receiverAgentId: "person",
-              message: "failed send",
-              responseId: null,
-              expectReply: false,
-            },
-          }),
-        );
-        break;
-      case 5:
-        rawBlocks.push(
-          base("tool_call", nextId("art"), {
-            toolName: "WriteArtifact",
-            error: null,
-            artifact: ARTIFACT_STAMP,
-          }),
-        );
-        break;
-      case 6:
-        rawBlocks.push(
-          base("tool_call", nextId("qtool"), {
-            toolName: "Ask",
-            error: null,
-            request: INPUT_REQUEST_STAMP,
-          }),
-        );
-        break;
-      case 7: {
-        const prefix = nextId("ap");
-        const hasReq = rng.chance(0.5);
-        rawBlocks.push(
-          base("file_change", `${prefix}:file-change:0`, {
-            filePath: "a.ts",
+          base("file_change", `${prefix}:file-change:1`, {
+            filePath: "b.ts",
             operation: "edit",
             diffSource: "none",
             reason: "snapshot",
-            request: hasReq ? PERMISSION_REQUEST_STAMP : null,
+            request: null,
           }),
         );
-        if (rng.chance(0.5)) {
-          rawBlocks.push(
-            base("file_change", `${prefix}:file-change:1`, {
-              filePath: "b.ts",
-              operation: "edit",
-              diffSource: "none",
-              reason: "snapshot",
-              request: null,
-            }),
-          );
-        }
-        break;
       }
-      case 8: {
-        const variant = rng.int(3);
-        const decision =
-          variant === 0
-            ? null
-            : variant === 1
-              ? { approved: true, reason: null }
-              : {
-                  approved: false,
-                  reason: `${PERMISSION_WAITING_REASON_OPENING} pending`,
-                };
-        rawBlocks.push(
-          base("approval", nextId("ap"), {
-            toolName: "Bash",
-            description: null,
-            decision,
-          }),
-        );
-        break;
+    },
+    (): void => {
+      const variant = rng.int(3);
+      let decision: { approved: boolean; reason: string | null } | null;
+      if (variant === 0) decision = null;
+      else if (variant === 1) decision = { approved: true, reason: null };
+      else {
+        decision = {
+          approved: false,
+          reason: `${PERMISSION_WAITING_REASON_OPENING} pending`,
+        };
       }
-      case 9: {
-        const variant = rng.int(3);
-        rawBlocks.push(
-          base("interview", nextId("iv"), {
-            toolName: null,
-            title: null,
-            description: null,
-            questions: [],
-            answers: [],
-            error: null,
-            status: variant === 0 ? "streaming" : "completed",
-            outcome: variant === 1 ? "answered" : null,
-            metadata: variant === 2 ? { forkedWithoutAnswer: true } : null,
-          }),
-        );
-        break;
+      rawBlocks.push(
+        base("approval", nextId("ap"), {
+          toolName: "Bash",
+          description: null,
+          decision,
+        }),
+      );
+    },
+    (): void => {
+      const variant = rng.int(3);
+      rawBlocks.push(
+        base("interview", nextId("iv"), {
+          toolName: null,
+          title: null,
+          description: null,
+          questions: [],
+          answers: [],
+          error: null,
+          status: variant === 0 ? "streaming" : "completed",
+          outcome: variant === 1 ? "answered" : null,
+          metadata: variant === 2 ? { forkedWithoutAnswer: true } : null,
+        }),
+      );
+    },
+    (): void => {
+      const variant = rng.int(4);
+      let code: string | null = null;
+      if (variant === 2) code = QUEUE_PAUSED_AFTER_ERROR_CODE;
+      else if (variant === 3 && harnessId === "codex") {
+        code = rng.pick([
+          RETRY_IN_PROGRESS_ERROR_CODE,
+          RETRY_RECOVERED_ERROR_CODE,
+        ]);
       }
-      case 10: {
-        const variant = rng.int(4);
+      rawBlocks.push(
+        base("error", nextId("err"), {
+          message: variant === 3 ? "Reconnecting 1/3" : "boom",
+          recoverable: true,
+          code,
+          failure: variant === 1 ? FAILURE_DETAIL : null,
+        }),
+      );
+    },
+    (): void => {
+      rawBlocks.push(
+        base("text", nextId("rnotice"), {
+          text: "",
+          providerNotice: RECEIPT_NOTICE,
+        }),
+      );
+    },
+    (): void => {
+      rawBlocks.push(
+        base("text", `${UNCHECKED_COMMAND_NOTICE_PREFIX}${nextId("cmd")}`, {
+          text: "",
+          providerNotice: PLAIN_NOTICE,
+        }),
+      );
+    },
+    (): void => {
+      const cardId = nextId("sub");
+      const spawnId = rng.chance(0.4) ? nextId("spawn") : null;
+      if (spawnId !== null) {
         rawBlocks.push(
-          base("error", nextId("err"), {
-            message: variant === 3 ? "Reconnecting 1/3" : "boom",
-            recoverable: true,
-            code:
-              variant === 2
-                ? QUEUE_PAUSED_AFTER_ERROR_CODE
-                : variant === 3 && harnessId === "codex"
-                  ? rng.pick([
-                      RETRY_IN_PROGRESS_ERROR_CODE,
-                      RETRY_RECOVERED_ERROR_CODE,
-                    ])
-                  : null,
-            failure: variant === 1 ? FAILURE_DETAIL : null,
-          }),
-        );
-        break;
-      }
-      case 11:
-        rawBlocks.push(
-          base("text", nextId("rnotice"), {
-            text: "",
-            providerNotice: RECEIPT_NOTICE,
-          }),
-        );
-        break;
-      case 12:
-        rawBlocks.push(
-          base("text", `${UNCHECKED_COMMAND_NOTICE_PREFIX}${nextId("cmd")}`, {
-            text: "",
-            providerNotice: PLAIN_NOTICE,
-          }),
-        );
-        break;
-      case 13: {
-        const cardId = nextId("sub");
-        const spawnId = rng.chance(0.4) ? nextId("spawn") : null;
-        if (spawnId !== null) {
-          rawBlocks.push(
-            base("tool_call", spawnId, {
-              toolName: "Agent",
-              error: null,
-              artifact: rng.chance(0.5) ? ARTIFACT_STAMP : null,
-            }),
-          );
-        }
-        rawBlocks.push(
-          base("subagent", cardId, {
-            name: "helper",
-            task: "work",
-            progressUpdates: [],
-            result: null,
-            spawnToolCallId: spawnId,
-          }),
-        );
-        cardIds.push(cardId);
-        const childCount = 1 + rng.int(3);
-        for (let i = 0; i < childCount; i += 1) {
-          pushNestedChild(cardId);
-        }
-        break;
-      }
-      case 14: {
-        const ownerId = nextId("own");
-        const isSend = rng.chance(0.5);
-        rawBlocks.push(
-          base("tool_call", ownerId, {
-            toolName: isSend ? "traycer_send_message" : "CustomTool",
-            error: null,
-            ...(isSend
-              ? {
-                  agentMessageSend: {
-                    receiverAgentId: "person",
-                    message: "promoted send",
-                    responseId: null,
-                    expectReply: false,
-                  },
-                }
-              : {}),
-          }),
-        );
-        rawBlocks.push(
-          base("text", nextId("ownchild"), {
-            text: "child text",
-            providerNotice: null,
-            parentBlockId: ownerId,
-          }),
-        );
-        break;
-      }
-      case 15:
-        rawBlocks.push(
-          base("tool_call", nextId("react"), {
-            toolName: "traycer_react",
-            error: null,
-            personReaction: REACTION_STAMP,
-          }),
-        );
-        break;
-      case 16: {
-        const editId = nextId("edit");
-        rawBlocks.push(
-          base("tool_call", editId, {
-            toolName: "Edit",
+          base("tool_call", spawnId, {
+            toolName: "Agent",
             error: null,
             artifact: rng.chance(0.5) ? ARTIFACT_STAMP : null,
           }),
         );
+      }
+      rawBlocks.push(
+        base("subagent", cardId, {
+          name: "helper",
+          task: "work",
+          progressUpdates: [],
+          result: null,
+          spawnToolCallId: spawnId,
+        }),
+      );
+      cardIds.push(cardId);
+      const childCount = 1 + rng.int(3);
+      for (let i = 0; i < childCount; i += 1) {
+        pushNestedChild(cardId);
+      }
+    },
+    (): void => {
+      const ownerId = nextId("own");
+      const isSend = rng.chance(0.5);
+      rawBlocks.push(
+        base("tool_call", ownerId, {
+          toolName: isSend ? "traycer_send_message" : "CustomTool",
+          error: null,
+          ...(isSend
+            ? {
+                agentMessageSend: {
+                  receiverAgentId: "person",
+                  message: "promoted send",
+                  responseId: null,
+                  expectReply: false,
+                },
+              }
+            : {}),
+        }),
+      );
+      rawBlocks.push(
+        base("text", nextId("ownchild"), {
+          text: "child text",
+          providerNotice: null,
+          parentBlockId: ownerId,
+        }),
+      );
+    },
+    (): void => {
+      rawBlocks.push(
+        base("tool_call", nextId("react"), {
+          toolName: "traycer_react",
+          error: null,
+          personReaction: REACTION_STAMP,
+        }),
+      );
+    },
+    (): void => {
+      const editId = nextId("edit");
+      rawBlocks.push(
+        base("tool_call", editId, {
+          toolName: "Edit",
+          error: null,
+          artifact: rng.chance(0.5) ? ARTIFACT_STAMP : null,
+        }),
+      );
+      rawBlocks.push(
+        base("file_change", `${editId}:file-change:0`, {
+          filePath: "e.ts",
+          operation: "edit",
+          diffSource: "none",
+          reason: "snapshot",
+          request: null,
+        }),
+      );
+    },
+    (): void => {
+      if (cardIds.length > 0) {
+        pushNestedChild(rng.pick(cardIds));
+      } else {
         rawBlocks.push(
-          base("file_change", `${editId}:file-change:0`, {
-            filePath: "e.ts",
-            operation: "edit",
-            diffSource: "none",
-            reason: "snapshot",
-            request: null,
+          base("text", nextId("txt"), {
+            text: "fallback prose",
+            providerNotice: null,
           }),
         );
-        break;
       }
-      case 17:
-        if (cardIds.length > 0) {
-          pushNestedChild(rng.pick(cardIds));
-        } else {
-          rawBlocks.push(
-            base("text", nextId("txt"), {
-              text: "fallback prose",
-              providerNotice: null,
-            }),
-          );
-        }
-        break;
-      case 18: {
-        const outerCardId = nextId("sub");
+    },
+    (): void => {
+      const outerCardId = nextId("sub");
+      rawBlocks.push(
+        base("subagent", outerCardId, {
+          name: "helper",
+          task: "work",
+          progressUpdates: [],
+          result: null,
+          spawnToolCallId: null,
+        }),
+      );
+      cardIds.push(outerCardId);
+      let targetCardId = outerCardId;
+      if (rng.chance(0.5)) {
+        const innerCardId = nextId("sub");
         rawBlocks.push(
-          base("subagent", outerCardId, {
-            name: "helper",
-            task: "work",
+          base("subagent", innerCardId, {
+            name: "nested-helper",
+            task: "nested work",
             progressUpdates: [],
             result: null,
             spawnToolCallId: null,
+            parentBlockId: outerCardId,
           }),
         );
-        cardIds.push(outerCardId);
-        let targetCardId = outerCardId;
-        if (rng.chance(0.5)) {
-          const innerCardId = nextId("sub");
-          rawBlocks.push(
-            base("subagent", innerCardId, {
-              name: "nested-helper",
-              task: "nested work",
-              progressUpdates: [],
-              result: null,
-              spawnToolCallId: null,
-              parentBlockId: outerCardId,
-            }),
-          );
-          cardIds.push(innerCardId);
-          targetCardId = innerCardId;
-        }
-        const opId = nextId("op");
-        rawBlocks.push(
-          base("tool_call", opId, {
-            toolName: "traycer_send_message",
-            error: null,
-            parentBlockId: targetCardId,
-            agentMessageSend: {
-              receiverAgentId: "person",
-              message: "overlapped send",
-              responseId: null,
-              expectReply: false,
-            },
-          }),
-        );
-        rawBlocks.push(
-          base("tool_call", `${opId}:2`, {
-            toolName: "Edit",
-            error: null,
-            parentBlockId: targetCardId,
-          }),
-        );
-        rawBlocks.push(
-          base("file_change", `${opId}:2:file-change:0`, {
-            filePath: "overlap.ts",
-            operation: "edit",
-            diffSource: "none",
-            reason: "snapshot",
-            request: null,
-            parentBlockId: targetCardId,
-          }),
-        );
-        hasNestedPrefixEditOverlap = true;
-        break;
+        cardIds.push(innerCardId);
+        targetCardId = innerCardId;
       }
-      default:
-        pushSteer();
-        break;
-    }
+      const opId = nextId("op");
+      rawBlocks.push(
+        base("tool_call", opId, {
+          toolName: "traycer_send_message",
+          error: null,
+          parentBlockId: targetCardId,
+          agentMessageSend: {
+            receiverAgentId: "person",
+            message: "overlapped send",
+            responseId: null,
+            expectReply: false,
+          },
+        }),
+      );
+      rawBlocks.push(
+        base("tool_call", `${opId}:2`, {
+          toolName: "Edit",
+          error: null,
+          parentBlockId: targetCardId,
+        }),
+      );
+      rawBlocks.push(
+        base("file_change", `${opId}:2:file-change:0`, {
+          filePath: "overlap.ts",
+          operation: "edit",
+          diffSource: "none",
+          reason: "snapshot",
+          request: null,
+          parentBlockId: targetCardId,
+        }),
+      );
+      hasNestedPrefixEditOverlap = true;
+    },
+    (): void => {
+      pushSteer();
+    },
+  ];
+
+  const pushBlock = (): void => {
+    blockPushers[rng.int(20)]();
   };
 
   const events: ChatEvent[] = [];
@@ -829,6 +826,33 @@ function summarizeBlocks(rawBlocks: readonly RawBlock[]): string {
   );
 }
 
+type SeedFact =
+  | "liftedNestedSend"
+  | "promotedToolCard"
+  | "anchorOnNonLastSlice"
+  | "suppressedSpawnOrEdit"
+  | "hiddenCodexRetrySlice"
+  | "receiptNoticeWithAnchor"
+  | "nestedPrefixEditOverlap"
+  | "homedAcrossSteer"
+  | "pendingInterview"
+  | "decorationOnlySlice"
+  | "codexRetryLifecycle";
+
+const SEED_FACTS: readonly SeedFact[] = [
+  "liftedNestedSend",
+  "promotedToolCard",
+  "anchorOnNonLastSlice",
+  "suppressedSpawnOrEdit",
+  "hiddenCodexRetrySlice",
+  "receiptNoticeWithAnchor",
+  "nestedPrefixEditOverlap",
+  "homedAcrossSteer",
+  "pendingInterview",
+  "decorationOnlySlice",
+  "codexRetryLifecycle",
+];
+
 describe("focusedRowClasses oracle against rendered-messages + projectCourierTranscript", () => {
   it(`agrees with the real renderer across ${TURN_COUNT} generated turns`, () => {
     const mismatches: string[] = [];
@@ -836,20 +860,35 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
     let totalAssistantSlices = 0;
     let drawnAssistantSlices = 0;
     let hiddenAssistantSlices = 0;
-    let liftedNestedSendSeeds = 0;
-    let promotedToolCardSeeds = 0;
-    let anchorOnNonLastSliceSeeds = 0;
-    let suppressedSpawnOrEditSeeds = 0;
-    let hiddenCodexRetrySliceSeeds = 0;
-    let receiptNoticeWithAnchorSeeds = 0;
-    let nestedPrefixEditOverlapSeeds = 0;
-    let homedAcrossSteerSeeds = 0;
-    let pendingInterviewSeeds = 0;
-    let decorationOnlySliceSeeds = 0;
-    let codexRetryLifecycleSeeds = 0;
+    const seedCounts: Record<SeedFact, number> = {
+      liftedNestedSend: 0,
+      promotedToolCard: 0,
+      anchorOnNonLastSlice: 0,
+      suppressedSpawnOrEdit: 0,
+      hiddenCodexRetrySlice: 0,
+      receiptNoticeWithAnchor: 0,
+      nestedPrefixEditOverlap: 0,
+      homedAcrossSteer: 0,
+      pendingInterview: 0,
+      decorationOnlySlice: 0,
+      codexRetryLifecycle: 0,
+    };
 
     for (let seed = 1; seed <= TURN_COUNT; seed += 1) {
       const generated = generateChat(seed);
+      const facts: Record<SeedFact, boolean> = {
+        liftedNestedSend: false,
+        promotedToolCard: false,
+        anchorOnNonLastSlice: false,
+        suppressedSpawnOrEdit: false,
+        hiddenCodexRetrySlice: false,
+        receiptNoticeWithAnchor: false,
+        nestedPrefixEditOverlap: generated.hasNestedPrefixEditOverlap,
+        homedAcrossSteer: generated.hasHomedAcrossSteer,
+        pendingInterview: false,
+        decorationOnlySlice: false,
+        codexRetryLifecycle: generated.hasCodexRetryLifecycle,
+      };
       const input: RenderedMessagesInput = {
         messages: [...generated.messages],
         events: [...generated.events],
@@ -910,24 +949,7 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
         ]),
       );
 
-      for (const cls of classes) {
-        if (cls === "full") fullCount += 1;
-      }
-
-      for (const descriptor of descriptors) {
-        if (descriptor.source.kind !== "assistant-slice") continue;
-        totalAssistantSlices += 1;
-        const cls = classByRowId.get(descriptor.rowId);
-        if (drawnByApp.has(descriptor.rowId)) drawnAssistantSlices += 1;
-        if (cls === "none" || cls === "decoration") hiddenAssistantSlices += 1;
-      }
-
-      let hitLiftedSend = false;
-      let hitPromotedCard = false;
-      let hitNonLastAnchor = false;
-      let hitSuppressedTool = false;
-      let hitHiddenCodexRetry = false;
-      let hitReceiptWithAnchor = false;
+      fullCount += classes.filter((cls) => cls === "full").length;
 
       const nestedSendIds = new Set(
         generated.rawBlocks
@@ -950,156 +972,176 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
           .map((block) => String(block["blockId"])),
       );
 
-      for (const turnModel of turns.values()) {
-        if (turnModel === "unknown") continue;
+      const scanSliceContent = (
+        slice: FocusedSliceModel,
+        visibleIds: Set<string>,
+      ): void => {
+        for (const drawnId of slice.drawnIds) {
+          if (nestedSendIds.has(drawnId)) facts.liftedNestedSend = true;
+        }
+        for (const segment of slice.segments) {
+          visibleIds.add(segment.id);
+          if (segment.kind === "card" && segment.block.type === "tool_call") {
+            facts.promotedToolCard = true;
+          }
+          for (const child of segment.children) {
+            visibleIds.add(child.id);
+          }
+        }
+      };
+      const scanSliceMarkers = (
+        slice: FocusedSliceModel,
+        isBeforeLastChunk: boolean,
+      ): void => {
+        if (slice.manualRungAnchorId === null) return;
+        if (isBeforeLastChunk) facts.anchorOnNonLastSlice = true;
+        if (
+          slice.routingSettledNoticeId !== null &&
+          slice.drawnIds.includes(slice.manualRungAnchorId) &&
+          slice.drawnIds.includes(slice.routingSettledNoticeId)
+        ) {
+          facts.receiptNoticeWithAnchor = true;
+        }
+      };
+      const scanTurn = (
+        turnModel: ReadonlyMap<number, FocusedSliceModel>,
+      ): void => {
         const maxChunk = Math.max(...turnModel.keys());
         const visibleIds = new Set<string>();
         for (const [chunkIndex, slice] of turnModel) {
-          for (const drawnId of slice.drawnIds) {
-            if (nestedSendIds.has(drawnId)) hitLiftedSend = true;
-          }
-          for (const segment of slice.segments) {
-            visibleIds.add(segment.id);
-            if (segment.kind === "card" && segment.block.type === "tool_call") {
-              hitPromotedCard = true;
-            }
-            for (const child of segment.children) {
-              visibleIds.add(child.id);
-            }
-          }
-          if (slice.manualRungAnchorId !== null && chunkIndex < maxChunk) {
-            hitNonLastAnchor = true;
-          }
+          scanSliceContent(slice, visibleIds);
+          scanSliceMarkers(slice, chunkIndex < maxChunk);
           if (
             generated.harnessId === "codex" &&
             slice.hidden &&
             slice.segments.length === 0
           ) {
-            hitHiddenCodexRetry = true;
-          }
-          if (
-            slice.manualRungAnchorId !== null &&
-            slice.routingSettledNoticeId !== null &&
-            slice.drawnIds.includes(slice.manualRungAnchorId) &&
-            slice.drawnIds.includes(slice.routingSettledNoticeId)
-          ) {
-            hitReceiptWithAnchor = true;
+            facts.hiddenCodexRetrySlice = true;
           }
         }
         for (const id of suppressibleToolIds) {
-          if (!visibleIds.has(id)) hitSuppressedTool = true;
+          if (!visibleIds.has(id)) facts.suppressedSpawnOrEdit = true;
         }
+      };
+      for (const turnModel of turns.values()) {
+        if (turnModel === "unknown") continue;
+        scanTurn(turnModel);
       }
 
-      if (hitLiftedSend) liftedNestedSendSeeds += 1;
-      if (hitPromotedCard) promotedToolCardSeeds += 1;
-      if (hitNonLastAnchor) anchorOnNonLastSliceSeeds += 1;
-      if (hitSuppressedTool) suppressedSpawnOrEditSeeds += 1;
-      if (hitHiddenCodexRetry) hiddenCodexRetrySliceSeeds += 1;
-      if (hitReceiptWithAnchor) receiptNoticeWithAnchorSeeds += 1;
-      if (generated.hasNestedPrefixEditOverlap) {
-        nestedPrefixEditOverlapSeeds += 1;
-      }
-      if (generated.hasHomedAcrossSteer) homedAcrossSteerSeeds += 1;
-      if (generated.hasCodexRetryLifecycle) codexRetryLifecycleSeeds += 1;
+      const checkDrawnSegments = (
+        descriptor: TranscriptRowDescriptor,
+        sliceModel: FocusedSliceModel,
+      ): void => {
+        // Per-row unordered set of drawn assistant segment ids.
+        const drawnAppRow = drawnRowById.get(descriptor.rowId);
+        if (drawnAppRow === undefined || drawnAppRow.role !== "assistant") {
+          return;
+        }
+        const appSegIds = new Set(
+          drawnAppRow.segments.map((segment) => segment.id),
+        );
+        const modelSegIds = new Set(sliceModel.drawnIds);
+        const sameSize = appSegIds.size === modelSegIds.size;
+        const allMatch =
+          sameSize && [...appSegIds].every((id) => modelSegIds.has(id));
+        if (!allMatch) {
+          mismatches.push(
+            `seed=${seed} row=${descriptor.rowId}: drawn segment set mismatch app=${JSON.stringify([...appSegIds])} model=${JSON.stringify([...modelSegIds])}`,
+          );
+        }
+      };
 
-      let seedHasPending = false;
-      let seedHasDecorationOnly = false;
+      // Pending and decoration facts checked against rendered (pre-projection) rows.
+      const checkRenderedFacts = (
+        descriptor: TranscriptRowDescriptor,
+        cls: string | undefined,
+      ): void => {
+        const renderedAppRow = renderedRowById.get(descriptor.rowId);
+        if (
+          renderedAppRow === undefined ||
+          renderedAppRow.role !== "assistant"
+        ) {
+          return;
+        }
+        const appPendingIds = renderedAppRow.segments
+          .filter(
+            (segment) =>
+              segment.kind === "interview" &&
+              segment.status === "streaming" &&
+              !segment.forkedWithoutAnswer,
+          )
+          .map((segment) => segment.id);
+        const appReactionIds = renderedAppRow.segments
+          .filter(
+            (segment) =>
+              segment.kind === "tool" && botReactionBlockIds.has(segment.id),
+          )
+          .map((segment) => segment.id);
+        if (drawnByApp.has(descriptor.rowId)) return;
+        if (appPendingIds.length > 0 && cls !== "pending") {
+          mismatches.push(
+            `seed=${seed} row=${descriptor.rowId}: app has pending interviews ${JSON.stringify(appPendingIds)} but class=${String(cls)}`,
+          );
+        }
+        if (
+          appPendingIds.length === 0 &&
+          appReactionIds.length > 0 &&
+          cls !== "decoration"
+        ) {
+          mismatches.push(
+            `seed=${seed} row=${descriptor.rowId}: app has top-level bot reactions ${JSON.stringify(appReactionIds)} but class=${String(cls)}`,
+          );
+        }
+      };
+
       for (const descriptor of descriptors) {
         if (descriptor.source.kind !== "assistant-slice") continue;
         const cls = classByRowId.get(descriptor.rowId);
-        if (cls === "pending") seedHasPending = true;
-        if (cls === "decoration") seedHasDecorationOnly = true;
+        totalAssistantSlices += 1;
+        if (drawnByApp.has(descriptor.rowId)) drawnAssistantSlices += 1;
+        if (cls === "none" || cls === "decoration") hiddenAssistantSlices += 1;
+        if (cls === "pending") facts.pendingInterview = true;
+        if (cls === "decoration") facts.decorationOnlySlice = true;
 
         const turnModel = turns.get(descriptor.source.turnKey);
-        const sliceModel =
-          turnModel === undefined || turnModel === "unknown"
-            ? undefined
-            : turnModel.get(descriptor.source.chunkIndex);
+        if (turnModel === undefined || turnModel === "unknown") continue;
+        const sliceModel = turnModel.get(descriptor.source.chunkIndex);
         if (sliceModel === undefined) continue;
 
-        // Per-row unordered set of drawn assistant segment ids.
-        const drawnAppRow = drawnRowById.get(descriptor.rowId);
-        if (drawnAppRow !== undefined && drawnAppRow.role === "assistant") {
-          const appSegIds = new Set(
-            drawnAppRow.segments.map((segment) => segment.id),
-          );
-          const modelSegIds = new Set(sliceModel.drawnIds);
-          const sameSize = appSegIds.size === modelSegIds.size;
-          const allMatch =
-            sameSize && [...appSegIds].every((id) => modelSegIds.has(id));
-          if (!allMatch) {
+        checkDrawnSegments(descriptor, sliceModel);
+        checkRenderedFacts(descriptor, cls);
+      }
+      for (const fact of SEED_FACTS) {
+        if (facts[fact]) seedCounts[fact] += 1;
+      }
+
+      const checkDrawnAgreement = (): void => {
+        for (const rowId of drawnByApp) {
+          const cls = classByRowId.get(rowId);
+          if (cls !== "drawn" && cls !== "full") {
             mismatches.push(
-              `seed=${seed} row=${descriptor.rowId}: drawn segment set mismatch app=${JSON.stringify([...appSegIds])} model=${JSON.stringify([...modelSegIds])}`,
+              `seed=${seed} harness=${generated.harnessId} row=${rowId}: app drew row but class=${String(cls)} blocks=${summarizeBlocks(generated.rawBlocks)}`,
             );
           }
         }
 
-        // Pending and decoration facts checked against rendered (pre-projection) rows.
-        const renderedAppRow = renderedRowById.get(descriptor.rowId);
-        if (
-          renderedAppRow !== undefined &&
-          renderedAppRow.role === "assistant"
-        ) {
-          const appPendingIds = renderedAppRow.segments
-            .filter(
-              (segment) =>
-                segment.kind === "interview" &&
-                segment.status === "streaming" &&
-                !segment.forkedWithoutAnswer,
-            )
-            .map((segment) => segment.id);
-          const appReactionIds = renderedAppRow.segments
-            .filter(
-              (segment) =>
-                segment.kind === "tool" && botReactionBlockIds.has(segment.id),
-            )
-            .map((segment) => segment.id);
-          if (
-            !drawnByApp.has(descriptor.rowId) &&
-            appPendingIds.length > 0 &&
-            cls !== "pending"
-          ) {
+        for (const [rowId, cls] of classByRowId) {
+          if (cls === "drawn" && !drawnByApp.has(rowId)) {
             mismatches.push(
-              `seed=${seed} row=${descriptor.rowId}: app has pending interviews ${JSON.stringify(appPendingIds)} but class=${String(cls)}`,
+              `seed=${seed} harness=${generated.harnessId} row=${rowId}: class=drawn but app did not draw it blocks=${summarizeBlocks(generated.rawBlocks)}`,
             );
           }
           if (
-            !drawnByApp.has(descriptor.rowId) &&
-            appPendingIds.length === 0 &&
-            appReactionIds.length > 0 &&
-            cls !== "decoration"
+            (cls === "none" || cls === "decoration") &&
+            drawnByApp.has(rowId)
           ) {
             mismatches.push(
-              `seed=${seed} row=${descriptor.rowId}: app has top-level bot reactions ${JSON.stringify(appReactionIds)} but class=${String(cls)}`,
+              `seed=${seed} harness=${generated.harnessId} row=${rowId}: class=${cls} but app drew it blocks=${summarizeBlocks(generated.rawBlocks)}`,
             );
           }
         }
-      }
-      if (seedHasPending) pendingInterviewSeeds += 1;
-      if (seedHasDecorationOnly) decorationOnlySliceSeeds += 1;
-
-      for (const rowId of drawnByApp) {
-        const cls = classByRowId.get(rowId);
-        if (cls !== "drawn" && cls !== "full") {
-          mismatches.push(
-            `seed=${seed} harness=${generated.harnessId} row=${rowId}: app drew row but class=${String(cls)} blocks=${summarizeBlocks(generated.rawBlocks)}`,
-          );
-        }
-      }
-
-      for (const [rowId, cls] of classByRowId) {
-        if (cls === "drawn" && !drawnByApp.has(rowId)) {
-          mismatches.push(
-            `seed=${seed} harness=${generated.harnessId} row=${rowId}: class=drawn but app did not draw it blocks=${summarizeBlocks(generated.rawBlocks)}`,
-          );
-        }
-        if ((cls === "none" || cls === "decoration") && drawnByApp.has(rowId)) {
-          mismatches.push(
-            `seed=${seed} harness=${generated.harnessId} row=${rowId}: class=${cls} but app drew it blocks=${summarizeBlocks(generated.rawBlocks)}`,
-          );
-        }
-      }
+      };
+      checkDrawnAgreement();
     }
 
     expect(mismatches).toEqual([]);
@@ -1111,17 +1153,17 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
     expect(hiddenAssistantSlices / totalAssistantSlices).toBeGreaterThanOrEqual(
       0.2,
     );
-    expect(liftedNestedSendSeeds).toBeGreaterThanOrEqual(1);
-    expect(promotedToolCardSeeds).toBeGreaterThanOrEqual(1);
-    expect(anchorOnNonLastSliceSeeds).toBeGreaterThanOrEqual(1);
-    expect(suppressedSpawnOrEditSeeds).toBeGreaterThanOrEqual(1);
-    expect(hiddenCodexRetrySliceSeeds).toBeGreaterThanOrEqual(1);
-    expect(receiptNoticeWithAnchorSeeds).toBeGreaterThanOrEqual(1);
-    expect(nestedPrefixEditOverlapSeeds).toBeGreaterThanOrEqual(10);
-    expect(homedAcrossSteerSeeds).toBeGreaterThanOrEqual(20);
-    expect(pendingInterviewSeeds).toBeGreaterThanOrEqual(10);
-    expect(decorationOnlySliceSeeds).toBeGreaterThanOrEqual(10);
-    expect(codexRetryLifecycleSeeds).toBeGreaterThanOrEqual(10);
+    expect(seedCounts.liftedNestedSend).toBeGreaterThanOrEqual(1);
+    expect(seedCounts.promotedToolCard).toBeGreaterThanOrEqual(1);
+    expect(seedCounts.anchorOnNonLastSlice).toBeGreaterThanOrEqual(1);
+    expect(seedCounts.suppressedSpawnOrEdit).toBeGreaterThanOrEqual(1);
+    expect(seedCounts.hiddenCodexRetrySlice).toBeGreaterThanOrEqual(1);
+    expect(seedCounts.receiptNoticeWithAnchor).toBeGreaterThanOrEqual(1);
+    expect(seedCounts.nestedPrefixEditOverlap).toBeGreaterThanOrEqual(10);
+    expect(seedCounts.homedAcrossSteer).toBeGreaterThanOrEqual(20);
+    expect(seedCounts.pendingInterview).toBeGreaterThanOrEqual(10);
+    expect(seedCounts.decorationOnlySlice).toBeGreaterThanOrEqual(10);
+    expect(seedCounts.codexRetryLifecycle).toBeGreaterThanOrEqual(10);
   });
 
   it("homes a nested send across a steer onto part 0 in both the GUI and focusedRowClasses", () => {

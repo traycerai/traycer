@@ -1,6 +1,7 @@
 import { v4 as uuidv4 } from "uuid";
 import { create } from "zustand";
 import type { AutoJudgeNoticeMarker } from "@traycer/protocol/persistence/chat-transcript/row-order";
+import type { ExternalReplyStamp } from "@traycer/protocol/persistence/epic/content-blocks";
 import type {
   BotAnnouncement,
   BotQuestion,
@@ -8,6 +9,7 @@ import type {
   BotSurfaceReference,
   BotFeedbackDraftProjection,
   ConversationRequest,
+  ExternalUserMessage,
 } from "@traycer/protocol/persistence/epic/messages";
 import type {
   ChatQueueSteerMode,
@@ -62,6 +64,7 @@ import type {
   ToolInputDetail,
   WorkflowMeta,
 } from "@traycer/protocol/persistence/epic/content-blocks";
+import type { ConnectorProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
 import type { ParsedTaskTodo } from "@traycer/protocol/host/agent/gui/task-todo-tools";
 
 export type {
@@ -173,6 +176,7 @@ export interface ToolSegment {
   taskTodoItems: ReadonlyArray<ParsedTaskTodo> | null;
   error: string | null;
   agentMessageSend: AgentMessageSend | null;
+  externalReply?: ExternalReplyStamp;
   // The shell a `traycer_run_shell` call created, stamped on the block at
   // completion. Null for every other tool call; also null on a run_shell block
   // written before the host carried this, which the start card reads as "no
@@ -233,6 +237,9 @@ export interface ToolSegment {
   // other call). Routes the call to the draft's card.
   feedbackDraft: ToolCallFeedbackDraftStamp | null;
   readonly sandboxSetupProposal?: ToolCallSandboxSetupProposalStamp;
+  // A connector the host proposed on this call. Absent for every other call
+  // and from an older host. The card reads the catalogue id and dismissal.
+  readonly connectorProposal?: ConnectorProposalStamp;
   // The question or secret request this call raised for a person
   // (`chat.subscribe@1.54`); its `input` or its `secret` is never null here.
   // Absent for every other call and from an older host.
@@ -499,6 +506,9 @@ export type MessageSegment =
       id: string;
       kind: "text";
       markdown: string;
+      externalReply?: ExternalReplyStamp;
+      /** The text block's own timestamp, so a later status does not move it. */
+      sentAt?: number;
       browserSession?: BrowserSessionReference;
       isStreaming: boolean;
       assistantImageContext?: AssistantMarkdownImageContext;
@@ -859,6 +869,11 @@ export interface ChatMessage {
    * Absent on every other row.
    */
   slackMessage?: SlackUserMessage;
+  /** Attributed vendor sender, present only on an external message. */
+  externalMessage?: Pick<
+    ExternalUserMessage,
+    "sender" | "replyable" | "late" | "occurredAt"
+  >;
   /**
    * The announcement this assistant row is, on a bot channel (Tracy Bots):
    * its kind and the one thing it points at. Absent on every other row.

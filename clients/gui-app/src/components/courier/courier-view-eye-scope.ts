@@ -10,11 +10,10 @@ import {
  * What a press leaves for the eye that follows it. A switch can move the eye
  * between the footer row and its own row (Detailed view draws the full
  * question card in the composer's place), and the eye drawn there is a new
- * button: it keeps the words up to the same moment and takes the focus.
+ * button: it takes the focus, and keeps the words up to the scope's
+ * `wordsUntil`.
  */
 export interface ViewEyePress {
-  /** Until when the words stay after the last press that switched. */
-  wordsUntil: number;
   /** Whether the press had the focus, which the next eye drawn takes. */
   focusPending: boolean;
 }
@@ -27,6 +26,9 @@ export interface ViewEyeScope {
   readonly rowEyes: number;
   readonly setRowEyes: Dispatch<SetStateAction<number>>;
   readonly press: RefObject<ViewEyePress>;
+  /** Until when the words stay after the last press that switched. */
+  readonly wordsUntil: number;
+  readonly setWordsUntil: Dispatch<SetStateAction<number>>;
 }
 
 export const CourierViewEyeScopeContext = createContext<ViewEyeScope | null>(

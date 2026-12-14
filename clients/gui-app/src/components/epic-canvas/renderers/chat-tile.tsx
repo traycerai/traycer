@@ -49,6 +49,7 @@ import {
   useDrawnOldHistory,
   courierHasMessages,
   useMarkCourierChatSeen,
+  type TileChatOwner,
 } from "@/components/courier/use-courier-chat";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
@@ -703,6 +704,16 @@ interface ChatTileSessionViewProps {
    * synthesized loaded and never waits.
    */
   readonly preContent: ChatTilePreContentFrame | null;
+}
+
+/**
+ * A published copy heads a thread only when its tile names both the computer
+ * and the person whose chat it is; an unnamed owner could be anyone's thread.
+ */
+function copyOwnerKnown(owner: TileChatOwner): boolean {
+  return (
+    owner.hostId !== null && owner.hostId.length > 0 && owner.userId !== null
+  );
 }
 
 /**
@@ -2976,12 +2987,15 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
               className="flex h-full min-h-0 flex-col"
               onPointerDownCapture={clearComposerHighlight}
             >
-              <CourierThreadHeader
-                taskId={view.currentEpicId}
-                chatId={view.node.id}
-                sessionHostId={hostId}
-                owner={tileChatOwner}
-              />
+              {props.isLiveSession || copyOwnerKnown(tileChatOwner) ? (
+                <CourierThreadHeader
+                  taskId={view.currentEpicId}
+                  chatId={view.node.id}
+                  sessionHostId={hostId}
+                  owner={tileChatOwner}
+                  instanceId={view.node.instanceId}
+                />
+              ) : null}
               {/* A flex CONTAINER (not just an item): ChatSessionMessagesSurface's
                * transcript root relies on `flex-1` from ITS immediate parent to
                * get a definite height (h-full on LegendList needs a real

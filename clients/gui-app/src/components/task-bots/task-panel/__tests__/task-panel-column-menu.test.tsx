@@ -1,6 +1,12 @@
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import {
+  cleanup,
+  render,
+  screen,
+  within,
+  type RenderResult,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
@@ -145,7 +151,7 @@ function menuOrder(menu: HTMLElement): string[] {
   );
 }
 
-function renderMenu(drawer: boolean): ReturnType<typeof render> {
+function renderMenu(drawer: boolean): RenderResult {
   const tree = (
     <TooltipProvider>
       <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" />

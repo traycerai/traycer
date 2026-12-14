@@ -22,6 +22,11 @@ import {
   type TaskEnvironmentAttachmentResult,
 } from "@traycer-clients/shared/host-client/task-environment-attachment";
 import {
+  botConnectorSettingsViaHttp,
+  type BotConnectorSettingsRequest,
+  type BotConnectorSettingsResult,
+} from "@traycer-clients/shared/host-client/bot-connector-settings";
+import {
   skillsRequestViaHttp,
   type SkillsRequestResult,
   type SkillsRoute,
@@ -1441,6 +1446,19 @@ export class MobileRunnerHost implements IRunnerHost {
     request: TaskEnvironmentAttachmentRequest,
   ): Promise<TaskEnvironmentAttachmentResult> {
     return attachTaskEnvironmentViaHttp(
+      this.serverBaseUrl,
+      bearerToken,
+      await this.iapProxyToken(),
+      nativeEnvironmentTransport,
+      request,
+    );
+  }
+
+  async botConnectorSettings(
+    bearerToken: string,
+    request: BotConnectorSettingsRequest,
+  ): Promise<BotConnectorSettingsResult> {
+    return botConnectorSettingsViaHttp(
       this.serverBaseUrl,
       bearerToken,
       await this.iapProxyToken(),

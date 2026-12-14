@@ -1,0 +1,541 @@
+import { describe, expect, it } from "vitest";
+import {
+  connectorInstallListResponseSchema,
+  connectorInstallListResponseReaderSchema,
+  connectorInstallProvidersResponseSchema,
+  connectorInstallProvidersResponseReaderSchema,
+  connectorInstallSummarySchema,
+  environmentConnectorsResponseSchema,
+  environmentConnectorsResponseReaderSchema,
+} from "@traycer/protocol/environment/connector-installs";
+
+const MCP_SERVER_ID = "550e8400-e29b-41d4-a716-446655440000";
+const OTHER_SERVER_ID = "f47ac10b-58cc-4372-a567-0e02b2c3d479";
+const INSTALL_KEY = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+const OTHER_INSTALL_KEY = "6ba7b810-9dad-41d1-80b4-00c04fd430c8";
+const OWNERSHIP_GENERATION = "9b2f5c1e-3a4d-4e6f-8a7b-1c2d3e4f5a6b";
+
+const install = {
+  id: "github:installation:opaque-7f4c",
+  environmentId: "environment-1",
+  provider: "github",
+  vendorAccountId: "vendor-account-1",
+  vendorAccountLabel: "Example workspace",
+  botAddress: "canonical-bot-address",
+  status: "connected",
+  statusReason: null,
+} as const;
+
+const noSnapshot = { tools: null, install: null } as const;
+const toolsSnapshot = {
+  serverId: MCP_SERVER_ID,
+  updatedAt: "2026-12-12T08:30:00.000Z",
+} as const;
+const installSnapshot = {
+  installKey: INSTALL_KEY,
+  ownershipGeneration: OWNERSHIP_GENERATION,
+  credentialRevision: 3,
+} as const;
+// Direct installs are non-GitHub; their combined-read id is the snapshot's installKey.
+const slackInstall = {
+  ...install,
+  id: INSTALL_KEY,
+  provider: "slack",
+  botAddress: null,
+} as const;
+const slackConnector = {
+  catalogueId: "slack",
+  tools: { status: "connected", serverId: MCP_SERVER_ID },
+  events: { status: "connected", installs: [slackInstall] },
+  actionSnapshot: { tools: toolsSnapshot, install: installSnapshot },
+} as const;
+
+describe("credential-free connector install list", () => {
+  it("accepts opaque install ids and each public status with nullable bot address", () => {
+    expect(connectorInstallSummarySchema.parse(install)).toEqual(install);
+    expect(
+      connectorInstallSummarySchema.parse({ ...install, botAddress: null })
+        .botAddress,
+    ).toBeNull();
+    for (const status of [
+      "connected",
+      "awaiting_approval",
+      "disconnected",
+    ] as const) {
+      expect(
+        connectorInstallSummarySchema.parse({ ...install, status }).status,
+      ).toBe(status);
+    }
+    expect(
+      connectorInstallSummarySchema.safeParse({ ...install, status: "error" })
+        .success,
+    ).toBe(false);
+    expect(
+      connectorInstallSummarySchema.safeParse({ ...install, botAddress: "" })
+        .success,
+    ).toBe(false);
+  });
+
+  it("parses the installs list shape and rejects credential-bearing or extra fields", () => {
+    expect(
+      connectorInstallListResponseSchema.parse({ installs: [install] }),
+    ).toEqual({ installs: [install] });
+    expect(
+      connectorInstallListResponseSchema.safeParse({ installs: [] }).success,
+    ).toBe(true);
+    expect(
+      connectorInstallListResponseSchema.safeParse({ install }).success,
+    ).toBe(false);
+    expect(
+      connectorInstallListResponseSchema.safeParse({
+        installs: [{ ...install, credentials: {} }],
+      }).success,
+    ).toBe(false);
+    expect(
+      connectorInstallListResponseSchema.safeParse({
+        installs: [install],
+        credentials: {},
+      }).success,
+    ).toBe(false);
+  });
+});
+
+describe("credential-free combined environment connector response", () => {
+  it("accepts both GitHub managed-elsewhere event states", () => {
+    for (const status of ["connected", "disconnected"] as const) {
+      const response = {
+        connectors: [
+          {
+            catalogueId: "github",
+            tools: null,
+            events: { kind: "managed_elsewhere", status, installs: [] },
+            actionSnapshot: noSnapshot,
+          },
+        ],
+      };
+      expect(environmentConnectorsResponseSchema.parse(response)).toEqual(
+        response,
+      );
+    }
+  });
+
+  it("preserves managed-elsewhere kind in tolerant reads and rejects other shapes", () => {
+    const managed = {
+      kind: "managed_elsewhere",
+      status: "connected",
+      installs: [],
+    } as const;
+    const additiveResponse = {
+      futurePage: true,
+      connectors: [
+        {
+          catalogueId: "github",
+          tools: null,
+          events: { ...managed, futureEventsFact: true },
+          actionSnapshot: noSnapshot,
+          futureConnectorFact: true,
+        },
+      ],
+    };
+    expect(
+      environmentConnectorsResponseReaderSchema.parse(additiveResponse),
+    ).toEqual({
+      connectors: [
+        {
+          catalogueId: "github",
+          tools: null,
+          events: managed,
+          actionSnapshot: noSnapshot,
+        },
+      ],
+    });
+
+    for (const events of [
+      { ...managed, installs: [{ ...install, botAddress: null }] },
+      { ...managed, status: "awaiting_approval" },
+      { ...managed, kind: "unknown" },
+    ]) {
+      expect(
+        environmentConnectorsResponseSchema.safeParse({
+          connectors: [
+            {
+              catalogueId: "github",
+              tools: null,
+              events,
+              actionSnapshot: noSnapshot,
+            },
+          ],
+        }).success,
+      ).toBe(false);
+    }
+    expect(
+      environmentConnectorsResponseSchema.safeParse({
+        connectors: [
+          {
+            catalogueId: "slack",
+            tools: null,
+            events: managed,
+            actionSnapshot: noSnapshot,
+          },
+        ],
+      }).success,
+    ).toBe(false);
+  });
+
+  it("preserves catalogue ids and offered tools and event status", () => {
+    const response = {
+      connectors: [
+        {
+          catalogueId: "github",
+          tools: { status: "connected", serverId: MCP_SERVER_ID },
+          events: null,
+          actionSnapshot: { tools: toolsSnapshot, install: null },
+        },
+        slackConnector,
+        {
+          catalogueId: "linear",
+          tools: { status: "disconnected", serverId: null },
+          events: null,
+          actionSnapshot: noSnapshot,
+        },
+      ],
+    } as const;
+
+    expect(environmentConnectorsResponseSchema.parse(response)).toEqual(
+      response,
+    );
+  });
+
+  it("allows hidden Slack tools to retain their canonical snapshot", () => {
+    const hiddenSlackTools = { ...slackConnector, tools: null };
+    for (const schema of [
+      environmentConnectorsResponseSchema,
+      environmentConnectorsResponseReaderSchema,
+    ]) {
+      expect(schema.parse({ connectors: [hiddenSlackTools] })).toEqual({
+        connectors: [hiddenSlackTools],
+      });
+    }
+  });
+
+  it("requires offered tools with no server to have no tools snapshot", () => {
+    const disconnected = {
+      ...slackConnector,
+      tools: { status: "disconnected", serverId: null },
+    } as const;
+    for (const schema of [
+      environmentConnectorsResponseSchema,
+      environmentConnectorsResponseReaderSchema,
+    ]) {
+      expect(schema.safeParse({ connectors: [disconnected] }).success).toBe(
+        false,
+      );
+      const withoutToolsSnapshot = {
+        ...disconnected,
+        actionSnapshot: { ...disconnected.actionSnapshot, tools: null },
+      };
+      expect(schema.parse({ connectors: [withoutToolsSnapshot] })).toEqual({
+        connectors: [withoutToolsSnapshot],
+      });
+    }
+  });
+
+  it("requires a UUID server id for connected tools", () => {
+    const connector = {
+      catalogueId: "github",
+      tools: { status: "connected", serverId: MCP_SERVER_ID },
+      events: null,
+      actionSnapshot: { tools: toolsSnapshot, install: null },
+    } as const;
+    expect(
+      environmentConnectorsResponseSchema.parse({ connectors: [connector] }),
+    ).toEqual({ connectors: [connector] });
+    expect(
+      environmentConnectorsResponseSchema.parse({
+        connectors: [
+          {
+            ...connector,
+            tools: { status: "disconnected", serverId: null },
+            actionSnapshot: noSnapshot,
+          },
+        ],
+      }),
+    ).toMatchObject({
+      connectors: [{ tools: { status: "disconnected", serverId: null } }],
+    });
+    expect(
+      environmentConnectorsResponseSchema.safeParse({
+        connectors: [
+          {
+            ...connector,
+            tools: { status: "connected", serverId: null },
+          },
+        ],
+      }).success,
+    ).toBe(false);
+    for (const serverId of ["mcp-server-1", ""]) {
+      expect(
+        environmentConnectorsResponseSchema.safeParse({
+          connectors: [
+            { ...connector, tools: { status: "connected", serverId } },
+          ],
+        }).success,
+      ).toBe(false);
+    }
+  });
+
+  it("requires at least one offered tools or events part", () => {
+    expect(
+      environmentConnectorsResponseSchema.safeParse({
+        connectors: [
+          {
+            catalogueId: "github",
+            tools: null,
+            events: null,
+            actionSnapshot: noSnapshot,
+          },
+        ],
+      }).success,
+    ).toBe(false);
+  });
+
+  it("limits environment events to one install with matching status", () => {
+    const connector = {
+      catalogueId: "slack",
+      tools: null,
+      events: { status: "disconnected", installs: [] },
+      actionSnapshot: noSnapshot,
+    } as const;
+    expect(
+      environmentConnectorsResponseSchema.parse({ connectors: [connector] }),
+    ).toEqual({ connectors: [connector] });
+
+    const connectedSnapshot = { tools: null, install: installSnapshot };
+    expect(
+      environmentConnectorsResponseSchema.safeParse({
+        connectors: [
+          {
+            ...connector,
+            events: { status: "connected", installs: [slackInstall] },
+            actionSnapshot: connectedSnapshot,
+          },
+        ],
+      }).success,
+    ).toBe(true);
+    for (const { events, actionSnapshot } of [
+      {
+        events: { status: "connected", installs: [] },
+        actionSnapshot: noSnapshot,
+      },
+      {
+        events: { status: "disconnected", installs: [slackInstall] },
+        actionSnapshot: connectedSnapshot,
+      },
+      {
+        events: {
+          status: "connected",
+          installs: [slackInstall, { ...slackInstall, id: OTHER_INSTALL_KEY }],
+        },
+        actionSnapshot: connectedSnapshot,
+      },
+    ]) {
+      expect(
+        environmentConnectorsResponseSchema.safeParse({
+          connectors: [{ ...connector, events, actionSnapshot }],
+        }).success,
+      ).toBe(false);
+    }
+  });
+
+  it("requires a strict action snapshot on every connector", () => {
+    const { actionSnapshot: _omitted, ...withoutSnapshot } = slackConnector;
+    for (const schema of [
+      environmentConnectorsResponseSchema,
+      environmentConnectorsResponseReaderSchema,
+    ]) {
+      expect(schema.safeParse({ connectors: [slackConnector] }).success).toBe(
+        true,
+      );
+      expect(schema.safeParse({ connectors: [withoutSnapshot] }).success).toBe(
+        false,
+      );
+      expect(
+        schema.safeParse({
+          connectors: [
+            {
+              ...slackConnector,
+              actionSnapshot: { tools: toolsSnapshot },
+            },
+          ],
+        }).success,
+      ).toBe(false);
+    }
+    expect(
+      environmentConnectorsResponseSchema.safeParse({
+        connectors: [
+          {
+            ...slackConnector,
+            actionSnapshot: { ...slackConnector.actionSnapshot, extra: true },
+          },
+        ],
+      }).success,
+    ).toBe(false);
+  });
+
+  it("ties the action snapshot to the selected tools server and install", () => {
+    const githubWithInstallSnapshot = {
+      catalogueId: "github",
+      tools: { status: "connected", serverId: MCP_SERVER_ID },
+      events: null,
+      actionSnapshot: { tools: toolsSnapshot, install: installSnapshot },
+    };
+    const inconsistent = [
+      {
+        ...slackConnector,
+        actionSnapshot: { tools: null, install: installSnapshot },
+      },
+      {
+        ...slackConnector,
+        actionSnapshot: {
+          tools: { ...toolsSnapshot, serverId: OTHER_SERVER_ID },
+          install: installSnapshot,
+        },
+      },
+      {
+        ...slackConnector,
+        tools: { status: "disconnected", serverId: MCP_SERVER_ID },
+        actionSnapshot: { tools: null, install: installSnapshot },
+      },
+      {
+        ...slackConnector,
+        actionSnapshot: { tools: toolsSnapshot, install: null },
+      },
+      {
+        ...slackConnector,
+        actionSnapshot: {
+          tools: toolsSnapshot,
+          install: { ...installSnapshot, installKey: OTHER_INSTALL_KEY },
+        },
+      },
+      {
+        ...slackConnector,
+        events: { status: "disconnected", installs: [] },
+      },
+      githubWithInstallSnapshot,
+    ];
+    for (const connector of inconsistent) {
+      for (const schema of [
+        environmentConnectorsResponseSchema,
+        environmentConnectorsResponseReaderSchema,
+      ]) {
+        expect(schema.safeParse({ connectors: [connector] }).success).toBe(
+          false,
+        );
+      }
+    }
+
+    // A retained install snapshot stays valid when the events part is not offered.
+    const retainedInstall = { ...slackConnector, events: null };
+    for (const schema of [
+      environmentConnectorsResponseSchema,
+      environmentConnectorsResponseReaderSchema,
+    ]) {
+      expect(schema.safeParse({ connectors: [retainedInstall] }).success).toBe(
+        true,
+      );
+    }
+  });
+
+  it("rejects credentials from combined connector and nested install summaries", () => {
+    expect(
+      environmentConnectorsResponseSchema.safeParse({
+        connectors: [
+          {
+            catalogueId: "github",
+            tools: null,
+            events: {
+              status: "disconnected",
+              installs: [],
+            },
+            actionSnapshot: noSnapshot,
+            credentials: { token: "never public" },
+          },
+        ],
+      }).success,
+    ).toBe(false);
+    expect(
+      environmentConnectorsResponseSchema.safeParse({
+        connectors: [
+          {
+            ...slackConnector,
+            events: {
+              status: "connected",
+              installs: [
+                { ...slackInstall, credentials: { token: "never public" } },
+              ],
+            },
+          },
+        ],
+      }).success,
+    ).toBe(false);
+  });
+
+  it("strips additive fields from response readers and keeps serializers strict", () => {
+    const installWithAddition = { ...install, futureInstallFact: true };
+    expect(
+      connectorInstallListResponseReaderSchema.parse({
+        futurePage: true,
+        installs: [installWithAddition],
+      }),
+    ).toEqual({ installs: [install] });
+    expect(
+      connectorInstallListResponseSchema.safeParse({
+        futurePage: true,
+        installs: [install],
+      }).success,
+    ).toBe(false);
+
+    expect(
+      connectorInstallProvidersResponseReaderSchema.parse({
+        futurePage: true,
+        providers: [{ id: "github", futureProviderFact: true }],
+      }),
+    ).toEqual({ providers: [{ id: "github" }] });
+    expect(
+      connectorInstallProvidersResponseSchema.safeParse({
+        providers: [{ id: "github", futureProviderFact: true }],
+      }).success,
+    ).toBe(false);
+
+    const connector = {
+      catalogueId: "slack",
+      tools: {
+        status: "connected",
+        serverId: MCP_SERVER_ID,
+        futureToolsFact: true,
+      },
+      events: {
+        status: "connected",
+        installs: [{ ...slackInstall, futureInstallFact: true }],
+        futureEventsFact: true,
+      },
+      actionSnapshot: {
+        tools: { ...toolsSnapshot, futureToolsSnapshotFact: true },
+        install: { ...installSnapshot, futureInstallSnapshotFact: true },
+        futureSnapshotFact: true,
+      },
+      futureConnectorFact: true,
+    };
+    expect(
+      environmentConnectorsResponseReaderSchema.parse({
+        connectors: [connector],
+        futurePage: true,
+      }),
+    ).toEqual({ connectors: [slackConnector] });
+    expect(
+      environmentConnectorsResponseSchema.safeParse({
+        connectors: [connector],
+      }).success,
+    ).toBe(false);
+  });
+});

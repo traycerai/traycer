@@ -183,12 +183,20 @@ export function NotUpdatedLine(props: {
         <Lock className="mt-0.5 size-3 shrink-0" aria-hidden />
         <span className="min-w-0">{words.line}</span>
       </span>
-      {props.inDrawer ? <span className="min-w-0">{words.notice}</span> : null}
-      {!props.inDrawer && tooltipsOff ? (
-        <span className="sr-only">{words.notice}</span>
-      ) : null}
+      {notUpdatedNotice(words.notice, props.inDrawer, tooltipsOff)}
     </span>
   );
+}
+
+/** The notice in the row's own text: shown in the drawer, read out where tooltips are off. */
+function notUpdatedNotice(
+  notice: string,
+  inDrawer: boolean,
+  tooltipsOff: boolean,
+): ReactNode {
+  if (inDrawer) return <span className="min-w-0">{notice}</span>;
+  if (tooltipsOff) return <span className="sr-only">{notice}</span>;
+  return null;
 }
 
 export function TeammateLine(props: { readonly line: string }): ReactNode {

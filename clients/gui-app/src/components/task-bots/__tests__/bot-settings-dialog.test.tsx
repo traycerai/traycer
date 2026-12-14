@@ -1,5 +1,13 @@
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   act,
   cleanup,
@@ -22,6 +30,13 @@ import {
 } from "@traycer/protocol/host/index";
 import { AgentDeleteConfirmDialog } from "@/components/epic-canvas/sidebar/agent-delete-confirm-dialog";
 import { BotSettingsDialogMount } from "@/components/task-bots/bot-settings-dialog";
+import {
+  createServer,
+  NOT_CONNECTED_SLACK,
+  signIn,
+  signOut,
+} from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import {
   closeBotSettings,
   openBotSettings,
@@ -54,7 +69,8 @@ import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/o
 /**
  * The bot settings dialog, on a host that supports the run-settings methods: a
  * bot has no memory, and its model is changed below the composer, so the dialog
- * reads and writes neither. Name, Mascot and Slack are what it holds.
+ * reads and writes neither. Name, Description, Mascot, the bot's Channels and
+ * who can message it are what it holds.
  */
 
 const spineRef = vi.hoisted<{ value: HostClient<HostRpcRegistry> | null }>(
@@ -314,18 +330,23 @@ function mountScenario(scenario: Scenario): Mounted {
   const epic = newEmptyEpicSession(TASK_ID, hostId);
   seedTask(epic.store, chats, scenario.notInTree);
   const viewTabId = useEpicCanvasStore.getState().openEpicTab(TASK_ID, "Task");
+  // The bot's chat platforms: none connected, so the Channels section adds
+  // no field of its own to the ones these tests hold.
+  const connectors = createServer({ channels: [NOT_CONNECTED_SLACK] });
   render(
     <QueryClientProvider client={queryClient}>
-      <EpicSessionContext value={epic}>
-        <EpicSessionHostClientContext
-          value={spine.createRequester(mockLocalHostEntry)}
-        >
-          <EpicViewTabContext value={viewTabId}>
-            <BotSettingsDialogMount epicId={TASK_ID} />
-            {scenario.alongside}
-          </EpicViewTabContext>
-        </EpicSessionHostClientContext>
-      </EpicSessionContext>
+      <BotConnectorSettingsClientContext value={connectors.client}>
+        <EpicSessionContext value={epic}>
+          <EpicSessionHostClientContext
+            value={spine.createRequester(mockLocalHostEntry)}
+          >
+            <EpicViewTabContext value={viewTabId}>
+              <BotSettingsDialogMount epicId={TASK_ID} />
+              {scenario.alongside}
+            </EpicViewTabContext>
+          </EpicSessionHostClientContext>
+        </EpicSessionContext>
+      </BotConnectorSettingsClientContext>
     </QueryClientProvider>,
   );
   act(() => {
@@ -379,16 +400,26 @@ describe("a bot's settings dialog, with no Memory field", () => {
     );
   });
 
-  it("holds Name, Description, Mascot and Slack, in that order, and no other field", async () => {
+  it("holds Name, Description, Mascot, Channels and who can message the bot, in that order, and no other field", async () => {
+    // Signed in, so the Channels section draws.
+    signIn(OWNER_ID);
+    onTestFinished(signOut);
     mountDialog({ mascotWriteLands: true });
     await screen.findByRole("dialog");
     const dialog = screen.getByRole("dialog");
+    await within(dialog).findAllByText("Not connected");
 
     // A field's heading is its label, or the caption above its controls.
     const headings = Array.from(
       dialog.querySelectorAll('label[data-slot="label"], span[id].font-medium'),
     ).map((heading) => heading.textContent.trim());
-    expect(headings).toEqual(["Name", "Description", "Mascot", "Slack"]);
+    expect(headings).toEqual([
+      "Name",
+      "Description",
+      "Mascot",
+      "Channels",
+      "Who can message",
+    ]);
     expect(within(dialog).queryByText("Runs on")).toBeNull();
     expect(within(dialog).getByLabelText("Name")).toBeTruthy();
   });

@@ -284,14 +284,15 @@ async function expectNoPageOverflow(page: Page): Promise<void> {
 }
 
 /** One mark: sized, centred on its label, before it and inside its row. */
-async function expectMarkOf(
-  where: string,
-  row: Locator,
-  mark: string,
-  size: number,
-  label: Locator,
-  container: Locator,
-): Promise<void> {
+async function expectMarkOf(check: {
+  readonly where: string;
+  readonly row: Locator;
+  readonly mark: string;
+  readonly size: number;
+  readonly label: Locator;
+  readonly container: Locator;
+}): Promise<void> {
+  const { where, row, mark, size, label, container } = check;
   const found = row.locator(mark);
   await expect(found, where).toHaveCount(1);
   const markBox = await box(found);
@@ -317,14 +318,14 @@ async function expectMarkOf(
 async function expectMark(page: Page, spec: MarkCase): Promise<void> {
   const row = spec.row(page);
   await expect(row, spec.where).toHaveCount(1);
-  await expectMarkOf(
-    spec.where,
+  await expectMarkOf({
+    where: spec.where,
     row,
-    spec.mark,
-    spec.size,
-    spec.label(row),
-    spec.container(row),
-  );
+    mark: spec.mark,
+    size: spec.size,
+    label: spec.label(row),
+    container: spec.container(row),
+  });
 }
 
 for (const viewport of VIEWPORTS) {
@@ -400,7 +401,14 @@ test("the Chat usage dialog draws the bot's mascot in its title at desktop 1280"
   await expect(dialog.locator(ANY_MARK)).toHaveCount(1);
   await nextFrames(page, 3);
 
-  await expectMarkOf("chat-usage title", dialog, BOT, 16, title, dialog);
+  await expectMarkOf({
+    where: "chat-usage title",
+    row: dialog,
+    mark: BOT,
+    size: 16,
+    label: title,
+    container: dialog,
+  });
   await expect(dialog.getByText("this bot's full history")).toBeVisible();
 
   const overflow = await dialog.evaluate(
@@ -427,14 +435,14 @@ test("the Archive bot confirm draws a mark beside each working chat at desktop 1
     await expect(row.locator(".working-dots"), `${kind} spinner`).toHaveCount(
       1,
     );
-    await expectMarkOf(
-      `archive-bot ${kind}`,
+    await expectMarkOf({
+      where: `archive-bot ${kind}`,
       row,
-      MARKS[kind],
-      14,
-      row.getByText(TITLES[kind], { exact: true }),
-      row,
-    );
+      mark: MARKS[kind],
+      size: 14,
+      label: row.getByText(TITLES[kind], { exact: true }),
+      container: row,
+    });
   }
 
   const overflow = await dialog.evaluate(

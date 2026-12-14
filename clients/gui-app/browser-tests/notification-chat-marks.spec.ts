@@ -83,10 +83,7 @@ async function readRow(page: Page, id: string): Promise<RowReading> {
       );
       if (entry === null) throw new Error(`no row ${id}`);
       const slot = entry.querySelector("span[aria-hidden].size-6");
-      const markElement =
-        markTestId === undefined
-          ? null
-          : entry.querySelector(`[data-testid="${markTestId}"]`);
+      const markElement = entry.querySelector(`[data-testid="${markTestId}"]`);
       return {
         entry: need(entry),
         slot: need(slot),

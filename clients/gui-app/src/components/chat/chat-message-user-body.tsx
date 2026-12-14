@@ -104,6 +104,8 @@ import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
 import { useCourierBubbleQuoteColor } from "@/components/courier/use-courier-quote-color";
 import { CourierPersonMessageReaction } from "@/components/courier/courier-reaction-marks";
 import { SlackMark } from "@/components/icons/slack-mark";
+import { externalSenderName } from "@/components/chat/external-sender-label";
+import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
 import { collapseToSingleLine } from "@/lib/text/format-single-line";
 import { deriveA2AReceivedCollapsibleKey } from "@/components/chat/chat-collapsible-key";
 import { moveChatTimelineScroller } from "@/components/chat/chat-timeline-follow-latch";
@@ -258,6 +260,15 @@ export function UserMessageBody({
     );
   }
 
+  if (message.externalMessage !== undefined) {
+    return (
+      <ExternalMessageDisplayView
+        message={message}
+        external={message.externalMessage}
+      />
+    );
+  }
+
   if (editing !== null) {
     return courierSkin ? (
       <CourierUserMessageEditor editing={editing} />
@@ -320,6 +331,33 @@ export function UserMessageBody({
   }
 
   return <UserMessageDisplayView message={message} actions={actions} />;
+}
+
+function ExternalMessageDisplayView(props: {
+  readonly message: ChatMessageModel;
+  readonly external: NonNullable<ChatMessageModel["externalMessage"]>;
+}): ReactNode {
+  const { message, external } = props;
+  // A bot's conversation draws the time inside the bubble instead.
+  const courierSkin = useCourierSkin();
+  return (
+    <div className="flex min-w-0 w-full flex-col gap-1.5">
+      <div className="flex min-w-0 items-center gap-1.5 text-ui-sm">
+        <ExternalProviderMark provider={external.sender.provider} />
+        <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+          {externalSenderName(external.sender)}
+        </span>
+        {courierSkin ? null : (
+          <ChatMessageTimestamp
+            timestamp={userMessageShownSentAt(message)}
+            separated={false}
+            instanceId={message.id}
+          />
+        )}
+      </div>
+      <UserMessageDisplayView message={message} actions={null} />
+    </div>
+  );
 }
 
 /**
@@ -752,6 +790,22 @@ function useCourierReplyQuote(
   );
 }
 
+/**
+ * The send time the row shows. An external message shows the vendor's
+ * `occurredAt`; `at` stays the admission-ordered anchor.
+ */
+function userMessageShownSentAt(message: ChatMessageModel): number {
+  return (
+    message.externalMessage?.occurredAt ?? message.sentAt ?? message.createdAt
+  );
+}
+
+function userMessageReplyAuthor(message: ChatMessageModel): string {
+  return message.externalMessage === undefined
+    ? courierBubbleAuthor(message)
+    : externalSenderName(message.externalMessage.sender);
+}
+
 function UserMessageDisplayView({
   message,
   actions,
@@ -805,11 +859,6 @@ function UserMessageDisplayView({
     />
   );
 
-  const profileProvenance = useTombstonedProfileLabel(message.sessionAnchor);
-  // Present whenever `profileProvenance` is (the resolver only returns a
-  // verdict for an anchor with a non-null `profileId`) - re-derived separately
-  // since the hook's return doesn't narrow `sessionAnchor` for TypeScript.
-  const tombstoneIdentity = tombstoneFooterIdentity(message.sessionAnchor);
   const confirmingDelete = actions?.confirmingDelete === true;
   const visibleSteerBadge = visibleUserSteerBadge(message);
   // Only clamp while collapsed; expanding drops both the height cap and the
@@ -842,7 +891,8 @@ function UserMessageDisplayView({
     copyText,
     structuredContent: message.structuredContent,
     onEdit: courierEditAction(actions),
-    author: courierBubbleAuthor(message),
+    author: userMessageReplyAuthor(message),
+    shownSentAt: userMessageShownSentAt(message),
     bubble,
     column,
   };
@@ -854,11 +904,7 @@ function UserMessageDisplayView({
       data-user-message-display=""
       data-courier-bubble-group=""
     >
-      {visibleSteerBadge !== null ? (
-        <div className="mb-1.5">
-          <UserMessageSteerBadge badge={visibleSteerBadge} />
-        </div>
-      ) : null}
+      <UserMessageSteerBadgeRow badge={visibleSteerBadge} />
       <div
         // In a bot's conversation a click or tap focuses the bubble, which is
         // what shows its actions in the line under it where there is no hover.
@@ -924,16 +970,41 @@ function UserMessageDisplayView({
       </div>
       <CourierPersonMessageReaction messageId={message.id} />
       <UserMessageCourierLine place="below" {...courierLine} />
-      {profileProvenance !== null && tombstoneIdentity !== null ? (
-        <UserMessageTombstonedProfileFooter
-          profileId={tombstoneIdentity.profileId}
-          harnessId={tombstoneIdentity.harnessId}
-          accentColor={tombstoneIdentity.accentColor}
-          label={profileProvenance.label}
-          removed={profileProvenance.removedOnThisHost}
-        />
-      ) : null}
+      <UserMessageTombstonedProfileSlot sessionAnchor={message.sessionAnchor} />
     </div>
+  );
+}
+
+/** The message's steer badge over its bubble, until it has been steered. */
+function UserMessageSteerBadgeRow(props: {
+  readonly badge: ChatMessageSteerBadge | null;
+}): ReactNode {
+  if (props.badge === null) return null;
+  return (
+    <div className="mb-1.5">
+      <UserMessageSteerBadge badge={props.badge} />
+    </div>
+  );
+}
+
+/** The footer naming a removed profile the message was sent under, if any. */
+function UserMessageTombstonedProfileSlot(props: {
+  readonly sessionAnchor: ChatMessageModel["sessionAnchor"];
+}): ReactNode {
+  const profileProvenance = useTombstonedProfileLabel(props.sessionAnchor);
+  // Present whenever `profileProvenance` is (the resolver only returns a
+  // verdict for an anchor with a non-null `profileId`) - re-derived separately
+  // since the hook's return doesn't narrow `sessionAnchor` for TypeScript.
+  const tombstoneIdentity = tombstoneFooterIdentity(props.sessionAnchor);
+  if (profileProvenance === null || tombstoneIdentity === null) return null;
+  return (
+    <UserMessageTombstonedProfileFooter
+      profileId={tombstoneIdentity.profileId}
+      harnessId={tombstoneIdentity.harnessId}
+      accentColor={tombstoneIdentity.accentColor}
+      label={profileProvenance.label}
+      removed={profileProvenance.removedOnThisHost}
+    />
   );
 }
 
@@ -1040,6 +1111,8 @@ interface UserMessageCourierInput {
   readonly onEdit: (() => void) | null;
   /** Who a reply to it names: "You" for the viewer's own, else the writer. */
   readonly author: string;
+  /** The send time Message details names; differs from `at` only for an external message. */
+  readonly shownSentAt: number;
   /** The bubble's frame, beside which its actions stand. */
   readonly bubble: HTMLElement | null;
   /** The column the bubble stands in, where the room beside it is measured. */
@@ -1151,7 +1224,7 @@ function userMessageCourierLineActions(
       details={
         <CourierMessageDetailsButton
           details={{
-            sentAt: props.at,
+            sentAt: props.shownSentAt,
             steered: props.steered,
             sentByStartedAgent: false,
             turn: null,

@@ -1,4 +1,3 @@
-import type { ReactNode } from "react";
 import { expect } from "vitest";
 import { render } from "@testing-library/react";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
@@ -8,10 +7,7 @@ import {
   chatProjection,
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
-import {
-  __getOpenEpicRegistryForTests,
-  EpicSessionContext,
-} from "@/lib/registries/epic-session-registry";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
@@ -20,7 +16,7 @@ import type { ChatProjection } from "@/stores/epics/open-epic/types";
  * it, for the suites that check which mark a surface draws for a chat. A
  * surface that names a chat reads the task through the real registry, so a
  * suite warms the task with {@link warmMarkTask} and provides it with
- * {@link MarkTask}.
+ * `MarkTask` (`mark-task.tsx`).
  */
 export const MARK_HOST_ID = "host-a";
 export const BOT_ID = "mark-bot";
@@ -73,18 +69,6 @@ export function warmMarkTask(
   hostId: string | null,
 ): OpenEpicStoreHandle {
   return warmTask(epicId, markChats(hostId));
-}
-
-/** The surrounding task session of a surface, as the open task provides it. */
-export function MarkTask(props: {
-  readonly handle: OpenEpicStoreHandle;
-  readonly children: ReactNode;
-}): ReactNode {
-  return (
-    <EpicSessionContext.Provider value={props.handle}>
-      {props.children}
-    </EpicSessionContext.Provider>
-  );
 }
 
 export interface MarkCounts {

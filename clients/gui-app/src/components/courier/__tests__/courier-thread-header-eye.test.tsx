@@ -84,6 +84,7 @@ function header(owner: TileChatOwner): ReactNode {
       chatId={THREAD}
       sessionHostId={HOST}
       owner={owner}
+      instanceId="thread-tile"
     />
   );
 }

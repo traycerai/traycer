@@ -726,6 +726,7 @@ const ChatLowerInteractionSurfacesBody = memo(
     // The composer's footer row is hidden on the one-row layout of a short
     // keyboard viewport (`chat-composer.tsx`); the eye's own row follows it.
     const shortKeyboard = useShortKeyboardViewport();
+    const bareEyeRowHidden = focusLayout && shortKeyboard;
     const dockShown = dockDrawn(props.subagentView, keyboardFocusLayout);
     const courierWorkers = useCourierWorkerLists();
     const courierWorkingLine = useCourierWorkingLine({
@@ -974,7 +975,7 @@ const ChatLowerInteractionSurfacesBody = memo(
                 />
               </ComposerFocusLayoutContext>
               <CourierBareEyeRow
-                hidden={focusLayout && shortKeyboard}
+                hidden={bareEyeRowHidden}
                 frame={bareEyeRowFrame}
               />
               <StopChildrenDialog

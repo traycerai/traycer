@@ -26,6 +26,7 @@ import { useEnvironmentSecretsQuery } from "@/hooks/environment/team/use-secrets
 import {
   useConfigurationMcpServerSave,
   type EnvironmentMcpServer,
+  type GuardedConnectorFence,
   type McpServerEnableOutcome,
 } from "@/hooks/environment/team/use-mcp-servers";
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
@@ -71,6 +72,8 @@ export function McpServerDialog(props: {
   readonly displayName?: string;
   readonly tokenOnly?: boolean;
   readonly enableAfterSave?: boolean;
+  /** "pending": the read on screen predates this server, so Save waits for a fresh render. */
+  readonly fence: GuardedConnectorFence | "pending" | null;
   readonly onSaved?: (enableOutcome: McpServerEnableOutcome) => void;
   readonly onClose: () => void;
 }): ReactNode {
@@ -115,6 +118,7 @@ export function McpServerDialog(props: {
   const submit = (): void => {
     if (
       source.kind !== "pool" ||
+      props.fence === "pending" ||
       credential === null ||
       !validToken ||
       !validSelection
@@ -124,7 +128,7 @@ export function McpServerDialog(props: {
     const serverName = props.displayName ?? form.name.trim();
     const refusalSecret = refusedSecret(form, server, secretList);
     submittedCredential.set(credential);
-    put.mutate(mcpServerSave(form, server, source.environmentId), {
+    put.mutate(mcpServerSave(form, server, source.environmentId, props.fence), {
       onSettled: submittedCredential.clear,
       onSuccess: (result) => {
         if (result.outcome === "saved") {
@@ -193,6 +197,7 @@ export function McpServerDialog(props: {
               !mcpServerReady(form, credential) ||
               !validToken ||
               !validSelection ||
+              props.fence === "pending" ||
               put.isPending
             }
             onClick={submit}

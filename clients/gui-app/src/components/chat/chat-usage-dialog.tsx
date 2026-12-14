@@ -35,11 +35,11 @@ import {
 } from "@/stores/chats/chat-usage-dialog-store";
 import { cn } from "@/lib/utils";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
+import { ResolvedTaskChatMarkIcon } from "@/components/task-bots/task-chat-mark-icon";
 import {
-  ResolvedTaskChatMarkIcon,
   useOpenTaskHandle,
   useResolvedTaskChatMark,
-} from "@/components/task-bots/task-chat-mark-icon";
+} from "@/components/task-bots/use-task-chat-mark";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { chatNoun } from "@/lib/display-title";
 
@@ -133,7 +133,7 @@ function ChatUsageDialogBody(props: {
   const sameCurrent =
     epicId !== null && current !== null && current.epicId === epicId;
   const registered = useOpenTaskHandle(sameCurrent ? null : epicId);
-  const handle = epicId === null ? current : sameCurrent ? current : registered;
+  const handle = epicId === null || sameCurrent ? current : registered;
   const mark = useResolvedTaskChatMark(handle, {
     chatId: target.chatId,
     ownerUserId: target.ownerUserId ?? null,

@@ -33,12 +33,15 @@ import { EnvironmentMcpServersPage } from "@/components/settings/environment/env
 import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
 import { declaredServer, negotiateMethods } from "./mcp-skills-test-support";
 import { authnMcpServer } from "./team-environment-cloud-handlers";
-import { mountTeamPage, poolSource } from "./team-configuration-test-support";
+import {
+  mountSignedInTeamPage,
+  poolSource,
+} from "./team-configuration-test-support";
 
 describe("The MCP servers page", () => {
   it("keeps Add custom beside Connectors, and Remove on each row", async () => {
     negotiateMethods(ALL_METHODS);
-    const harness = mountTeamPage(
+    const harness = mountSignedInTeamPage(
       poolSource("editor"),
       handlers({
         servers: () => [
@@ -83,7 +86,7 @@ describe("The MCP servers page", () => {
     "reads a server's transport, tool count and providers as one line: $phrase",
     async ({ off, phrase }) => {
       negotiateMethods(ALL_METHODS);
-      const harness = mountTeamPage(
+      const harness = mountSignedInTeamPage(
         poolSource("editor"),
         handlers({
           servers: () => [
@@ -122,7 +125,7 @@ describe("The MCP servers page", () => {
 
   it("says no provider uses a server every provider is off for, with no tool count", async () => {
     negotiateMethods(ALL_METHODS);
-    const harness = mountTeamPage(
+    const harness = mountSignedInTeamPage(
       poolSource("editor"),
       handlers({
         servers: () => [
@@ -152,7 +155,7 @@ describe("The MCP servers page", () => {
 
   it("counts a single tool in the singular, and drops the count when the host does not list the server", async () => {
     negotiateMethods(ALL_METHODS);
-    const harness = mountTeamPage(
+    const harness = mountSignedInTeamPage(
       poolSource("editor"),
       handlers({
         servers: () => [
@@ -179,7 +182,7 @@ describe("The MCP servers page", () => {
 
   it("stops the tools spinner once the enabled reads answer, though Antigravity's read is off, and saves a tool under its own provider", async () => {
     negotiateMethods(ALL_METHODS);
-    const harness = mountTeamPage(
+    const harness = mountSignedInTeamPage(
       poolSource("editor"),
       handlers({
         servers: () => [declaredServer({ serverId: "srv-1", name: "github" })],
@@ -222,7 +225,7 @@ describe("The MCP servers page", () => {
 
   it("labels a stdio server's command when its card is open", async () => {
     negotiateMethods(ALL_METHODS);
-    const harness = mountTeamPage(
+    const harness = mountSignedInTeamPage(
       poolSource("editor"),
       handlers({
         servers: () => [
@@ -263,7 +266,7 @@ describe("The MCP servers page", () => {
       toolToggles: {},
       offFor: [],
     };
-    const harness = mountTeamPage(poolSource("editor"), {
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
       ...handlers({
         servers: () => [
           declaredServer({
@@ -340,7 +343,7 @@ describe("The MCP servers page", () => {
     negotiateMethods(ALL_METHODS);
     let enabled = true;
     const item = { key: "github", revision: 4, toolToggles: {}, offFor: [] };
-    const harness = mountTeamPage(poolSource("editor"), {
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
       ...handlers({
         servers: () => [
           declaredServer({
@@ -406,7 +409,7 @@ describe("The MCP servers page", () => {
 
   it("keeps the server enabled when authn refuses its revision-guarded item DELETE", async () => {
     negotiateMethods(ALL_METHODS);
-    const harness = mountTeamPage(poolSource("editor"), {
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
       ...handlers({
         servers: () => [declaredServer({ serverId: "srv-1", name: "github" })],
         hostServers: [],
@@ -453,7 +456,7 @@ describe("The MCP servers page", () => {
     "shows the inline refusal line when authn answers 5xx: $message",
     async ({ item, message }) => {
       negotiateMethods(ALL_METHODS);
-      const harness = mountTeamPage(poolSource("editor"), {
+      const harness = mountSignedInTeamPage(poolSource("editor"), {
         ...handlers({
           servers: () => [
             declaredServer({ serverId: "srv-1", name: "github", item }),
@@ -481,7 +484,7 @@ describe("The MCP servers page", () => {
     "toasts $message when the authn transport rejects without an answer",
     async ({ item, message }) => {
       negotiateMethods(ALL_METHODS);
-      const harness = mountTeamPage(poolSource("editor"), {
+      const harness = mountSignedInTeamPage(poolSource("editor"), {
         ...handlers({
           servers: () => [
             declaredServer({ serverId: "srv-1", name: "github", item }),
@@ -522,7 +525,7 @@ describe("The MCP servers page", () => {
     "shows the switch's refusal line for an authn item-write answer ($reason)",
     async ({ reason, line }) => {
       negotiateMethods(ALL_METHODS);
-      const harness = mountTeamPage(poolSource("editor"), {
+      const harness = mountSignedInTeamPage(poolSource("editor"), {
         ...handlers({
           servers: () => [
             declaredServer({ serverId: "srv-1", name: "github", item: null }),
@@ -569,7 +572,7 @@ describe("The MCP servers page", () => {
 
   it("shows the standing permission refusal when authn forbids the switch item write", async () => {
     negotiateMethods(ALL_METHODS);
-    const harness = mountTeamPage(poolSource("editor"), {
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
       ...handlers({
         servers: () => [
           declaredServer({ serverId: "srv-1", name: "github", item: null }),
@@ -601,7 +604,7 @@ describe("The MCP servers page", () => {
       enabled: true,
       toolToggles: { [providerIdToGuiHarnessId("codex")]: { search: false } },
     };
-    const harness = mountTeamPage(poolSource("editor"), {
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
       ...handlers({
         servers: () => [
           declaredServer({
@@ -676,7 +679,7 @@ describe("The MCP servers page", () => {
 
   it("shows one mixed shared tool switch and saves its state across providers once", async () => {
     negotiateMethods(ALL_METHODS);
-    const harness = mountTeamPage(
+    const harness = mountSignedInTeamPage(
       poolSource("editor"),
       handlers({
         servers: () => [
@@ -751,7 +754,7 @@ describe("The MCP servers page", () => {
 
   it("turns a mixed tool off for the provider that had it on when Disable all saves", async () => {
     negotiateMethods(ALL_METHODS);
-    const harness = mountTeamPage(
+    const harness = mountSignedInTeamPage(
       poolSource("editor"),
       handlers({
         servers: () => [
@@ -814,7 +817,7 @@ describe("The MCP servers page", () => {
 
   it("enables Disable all for a mixed tool that is the only one on anywhere, and saves that provider off", async () => {
     negotiateMethods(ALL_METHODS);
-    const harness = mountTeamPage(
+    const harness = mountSignedInTeamPage(
       poolSource("editor"),
       handlers({
         servers: () => [
@@ -870,7 +873,7 @@ describe("The MCP servers page", () => {
 
   it("leaves a mixed tool's providers as stored when another tool is the one saved", async () => {
     negotiateMethods(ALL_METHODS);
-    const harness = mountTeamPage(
+    const harness = mountSignedInTeamPage(
       poolSource("editor"),
       handlers({
         servers: () => [
@@ -930,7 +933,7 @@ describe("The MCP servers page", () => {
 
   it("saves an endpoint and its tool switches in one authn server write", async () => {
     negotiateMethods(ALL_METHODS);
-    const harness = mountTeamPage(poolSource("editor"), {
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
       ...handlers({
         servers: () => [
           declaredServer({
@@ -1028,7 +1031,7 @@ describe("The MCP servers page", () => {
 
   it("writes a shared tool setting only to providers that listed it", async () => {
     negotiateMethods(ALL_METHODS);
-    const harness = mountTeamPage(
+    const harness = mountSignedInTeamPage(
       poolSource("editor"),
       handlers({
         servers: () => [
@@ -1120,7 +1123,7 @@ describe("The MCP servers page", () => {
       const providersList = base["providers.list"];
       if (providersList === undefined)
         throw new Error("The harness serves providers.list.");
-      const harness = mountTeamPage(poolSource("editor"), {
+      const harness = mountSignedInTeamPage(poolSource("editor"), {
         ...base,
         "providers.list": (request) => {
           if (failing && request.native !== null) {
@@ -1157,7 +1160,7 @@ describe("The MCP servers page", () => {
       const providersList = base["providers.list"];
       if (providersList === undefined)
         throw new Error("The harness serves providers.list.");
-      const harness = mountTeamPage(poolSource("editor"), {
+      const harness = mountSignedInTeamPage(poolSource("editor"), {
         ...base,
         "providers.list": (request) => {
           if (request.native !== null) {
@@ -1201,7 +1204,7 @@ describe("The MCP servers page", () => {
 
     it("says the provider has not listed the server's tools yet when the read answers without it", async () => {
       negotiateMethods(ALL_METHODS);
-      const harness = mountTeamPage(
+      const harness = mountSignedInTeamPage(
         poolSource("editor"),
         handlers({
           servers: () => [claudeOnly()],
@@ -1268,7 +1271,7 @@ describe("The MCP servers page", () => {
     "asks before removing a server from $configuration, naming its secret only when it has one",
     async ({ source, credential, secrets, lines }) => {
       negotiateMethods(ALL_METHODS);
-      const harness = mountTeamPage(source, {
+      const harness = mountSignedInTeamPage(source, {
         ...handlers({
           servers: () => [
             declaredServer({ serverId: "srv-1", name: "github", credential }),
@@ -1297,7 +1300,7 @@ describe("The MCP servers page", () => {
 
   it("removes an owned credential with its server id and no separate secret delete", async () => {
     negotiateMethods(ALL_METHODS);
-    const harness = mountTeamPage(personalPoolSource(), {
+    const harness = mountSignedInTeamPage(personalPoolSource(), {
       ...handlers({
         servers: () => [
           declaredServer({
@@ -1341,7 +1344,7 @@ describe("The MCP servers page", () => {
 
   it("sends nothing when the removal is cancelled, and one delete by id when it is confirmed", async () => {
     negotiateMethods(ALL_METHODS);
-    const harness = mountTeamPage(
+    const harness = mountSignedInTeamPage(
       poolSource("editor"),
       handlers({
         servers: () => [declaredServer({ serverId: "srv-1", name: "github" })],
@@ -1387,7 +1390,7 @@ describe("The MCP servers page", () => {
     "says $line on the page when the host answers a removal $outcome, keeping the server listed",
     async ({ outcome, line }) => {
       negotiateMethods(ALL_METHODS);
-      const harness = mountTeamPage(poolSource("editor"), {
+      const harness = mountSignedInTeamPage(poolSource("editor"), {
         ...handlers({
           servers: () => [
             declaredServer({ serverId: "srv-1", name: "github" }),
@@ -1418,7 +1421,7 @@ describe("The MCP servers page", () => {
 
   it("gives a viewer the servers with no Add, Edit, Remove or switch", async () => {
     negotiateMethods(ALL_METHODS);
-    const harness = mountTeamPage(
+    const harness = mountSignedInTeamPage(
       poolSource("viewer"),
       handlers({
         servers: () => [declaredServer({ serverId: "srv-1", name: "github" })],
@@ -1442,7 +1445,7 @@ describe("The MCP servers page", () => {
 
   it("reads the Personal environment rather than the team environment", async () => {
     negotiateMethods(ALL_METHODS);
-    const harness = mountTeamPage(
+    const harness = mountSignedInTeamPage(
       personalPoolSource(),
       handlers({ servers: () => [], hostServers: [] }),
     );
@@ -1456,7 +1459,7 @@ describe("The MCP servers page", () => {
 
   it("offers the first connector on an empty page", async () => {
     negotiateMethods(ALL_METHODS);
-    const harness = mountTeamPage(
+    const harness = mountSignedInTeamPage(
       poolSource("editor"),
       handlers({ servers: () => [], hostServers: [] }),
     );
@@ -1483,7 +1486,7 @@ describe("The MCP servers page", () => {
     async ({ held, line, link }) => {
       negotiateMethods(ALL_METHODS);
       windowHostBoundary.hostId = reachableHost.hostId;
-      const harness = mountTeamPage(
+      const harness = mountSignedInTeamPage(
         poolSource("editor"),
         handlers({ servers: () => [], hostServers: held }),
       );
@@ -1501,7 +1504,7 @@ describe("The MCP servers page", () => {
   it("says nothing about servers on this computer when the viewing host is another computer", async () => {
     negotiateMethods(ALL_METHODS);
     windowHostBoundary.hostId = "host-elsewhere";
-    const harness = mountTeamPage(
+    const harness = mountSignedInTeamPage(
       poolSource("editor"),
       handlers({
         servers: () => [],
@@ -1520,7 +1523,7 @@ describe("The MCP servers page", () => {
   it("says the read failed, and Retry reads again", async () => {
     negotiateMethods(ALL_METHODS);
     let fail = true;
-    const harness = mountTeamPage(poolSource("editor"), {
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
       ...handlers({ servers: () => [], hostServers: [] }),
       "environment.configuration.mcpServers.list": () => {
         if (fail) throw new Error("host unavailable");
@@ -1546,7 +1549,7 @@ describe("The MCP servers page", () => {
     negotiateMethods({
       "environment.configuration.items": { major: 1, minor: 0 },
     });
-    const harness = mountTeamPage(poolSource("editor"), {
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
       ...handlers({
         servers: () => [declaredServer({ serverId: "srv-1", name: "github" })],
         hostServers: [],

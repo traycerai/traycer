@@ -48,10 +48,20 @@ export function CourierViewEyeScope(props: {
 }): ReactNode {
   const { chatId, loaded, hasMessages } = props;
   const [rowEyes, setRowEyes] = useState(0);
-  const press = useRef<ViewEyePress>({ wordsUntil: 0, focusPending: false });
+  const press = useRef<ViewEyePress>({ focusPending: false });
+  const [wordsUntil, setWordsUntil] = useState(0);
   const scope = useMemo(
-    () => ({ chatId, loaded, hasMessages, rowEyes, setRowEyes, press }),
-    [chatId, loaded, hasMessages, rowEyes],
+    () => ({
+      chatId,
+      loaded,
+      hasMessages,
+      rowEyes,
+      setRowEyes,
+      press,
+      wordsUntil,
+      setWordsUntil,
+    }),
+    [chatId, loaded, hasMessages, rowEyes, wordsUntil],
   );
   return (
     <CourierViewEyeScopeContext value={scope}>
@@ -118,7 +128,15 @@ function ChatViewEye(props: {
   readonly scope: ViewEyeScope;
   readonly inRow: boolean;
 }): ReactNode {
-  const { chatId, loaded, hasMessages, setRowEyes, press } = props.scope;
+  const {
+    chatId,
+    loaded,
+    hasMessages,
+    setRowEyes,
+    press,
+    wordsUntil,
+    setWordsUntil,
+  } = props.scope;
   const shown = useCourierViewEyeShown(chatId, loaded, hasMessages);
   const detailed = useCourierDetailedView(chatId);
   const unwrittenBot = useIsUnwrittenBot(chatId, loaded, hasMessages);
@@ -134,7 +152,9 @@ function ChatViewEye(props: {
   return (
     <ViewEye
       detailed={detailed}
-      press={press}
+      pressRef={press}
+      wordsUntil={wordsUntil}
+      setWordsUntil={setWordsUntil}
       onSwitch={(next) => {
         if (unwrittenBot) setUnwrittenBotDetailedView(chatId, next);
         else setCourierDetailedView(chatId, next);
@@ -150,11 +170,14 @@ function ChatViewEye(props: {
  */
 export function NewBotsDetailedViewToggle(): ReactNode {
   const detailed = useNewBotsDetailedView();
-  const press = useRef<ViewEyePress>({ wordsUntil: 0, focusPending: false });
+  const press = useRef<ViewEyePress>({ focusPending: false });
+  const [wordsUntil, setWordsUntil] = useState(0);
   return (
     <ViewEye
       detailed={detailed}
-      press={press}
+      pressRef={press}
+      wordsUntil={wordsUntil}
+      setWordsUntil={setWordsUntil}
       onSwitch={setNewBotsDetailedView}
     />
   );
@@ -171,10 +194,13 @@ export function NewBotsDetailedViewToggle(): ReactNode {
  */
 function ViewEye(props: {
   readonly detailed: boolean;
-  readonly press: RefObject<ViewEyePress>;
+  readonly pressRef: RefObject<ViewEyePress>;
+  /** Until when the words stay after the last press that switched. */
+  readonly wordsUntil: number;
+  readonly setWordsUntil: (until: number) => void;
   readonly onSwitch: (detailed: boolean) => void;
 }): ReactNode {
-  const { detailed, press, onSwitch } = props;
+  const { detailed, pressRef, wordsUntil, setWordsUntil, onSwitch } = props;
   const motion = useMotionEnabled();
   const focusIntent = usePaneActivationFocusIntent();
   const [hovered, setHovered] = useState(false);
@@ -182,11 +208,10 @@ function ViewEye(props: {
   // An eye drawn in another's place right after a press keeps its words up to
   // the same moment. Each press that switches restarts the two seconds.
   const [justSwitched, setJustSwitched] = useState(
-    () => press.current.wordsUntil > Date.now(),
+    () => wordsUntil > Date.now(),
   );
-  const [switches, setSwitches] = useState(0);
   useEffect(() => {
-    const left = press.current.wordsUntil - Date.now();
+    const left = wordsUntil - Date.now();
     if (left <= 0) return;
     const timer = setTimeout(() => {
       setJustSwitched(false);
@@ -194,23 +219,23 @@ function ViewEye(props: {
     return () => {
       clearTimeout(timer);
     };
-  }, [press, switches]);
+  }, [wordsUntil]);
   // The focus stays on the eye across a switch, whether it is this button or
   // one drawn in its place, and the card that takes the composer's place does
   // not take it on its next frame: the pane is told the person's focus is on
   // a control.
   const button = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
-    if (!press.current.focusPending) return;
-    press.current.focusPending = false;
+    if (!pressRef.current.focusPending) return;
+    pressRef.current.focusPending = false;
     // Only right after the press: a switch that left no eye hands nothing on
     // to an eye drawn later.
-    if (press.current.wordsUntil <= Date.now()) return;
+    if (wordsUntil <= Date.now()) return;
     const node = button.current;
     if (node === null) return;
     node.focus({ preventScroll: true });
     focusIntent.mark(node, node.closest('[data-testid="chat-tile"]') ?? node);
-  }, [detailed, focusIntent, press]);
+  }, [detailed, focusIntent, pressRef, wordsUntil]);
   const open = hovered || focusVisible || justSwitched;
   return (
     // Finger-sized on touch: the row gives a 24px button no slop of its own.
@@ -219,6 +244,7 @@ function ViewEye(props: {
         ref={button}
         type="button"
         variant="outline"
+        size="icon-pill"
         aria-label={detailed ? "Leave detailed view" : "Detailed view"}
         aria-pressed={detailed}
         data-testid="courier-detailed-view-toggle"
@@ -244,15 +270,12 @@ function ViewEye(props: {
         }}
         onClick={(event) => {
           const from = event.currentTarget;
-          press.current.focusPending =
+          pressRef.current.focusPending =
             from.ownerDocument.activeElement === from;
-          press.current.wordsUntil =
-            Date.now() + VIEW_EYE_WORDS_AFTER_SWITCH_MS;
+          setWordsUntil(Date.now() + VIEW_EYE_WORDS_AFTER_SWITCH_MS);
           onSwitch(!detailed);
           setJustSwitched(true);
-          setSwitches((n) => n + 1);
         }}
-        className="h-6 shrink-0 gap-0 rounded-full px-1.25"
       >
         <Eye className="size-3.5" aria-hidden />
         <span

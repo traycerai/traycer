@@ -73,7 +73,7 @@ import type {
 import type {
   ChatRecordHeadStamp,
   ChatRecordRemovalReason,
-  ChatRecordSummaryV17,
+  CompatibleChatRecordSummary,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   EMPTY_CHAT_RECORD_HEADS,
@@ -304,7 +304,7 @@ export interface EpicRuntimeBinding {
     docGuid: string | null,
   ): void;
   /** Tell the worker who is signed in. See the spawner's member. */
-  currentUser(userId: string | null): void;
+  currentUser(userId: string | null, viewerEpoch: number): void;
   /** Ends the transport while the replica lives on. */
   detach(): void;
   /** Ends the worker. */
@@ -928,7 +928,7 @@ export interface OpenEpicState {
    * `chats` identical to the doc projection.
    */
   applyChatRecords: (
-    records: readonly ChatRecordSummaryV17[],
+    records: readonly CompatibleChatRecordSummary[],
     issuedAtSeq: number | null,
   ) => void;
   /**
@@ -1790,6 +1790,19 @@ export function isProjectionPatch(
   return typeof value === "object" && value !== null;
 }
 
+/** Remove viewer-bound external facts until a new account-scoped store opens. */
+function withoutExternalFacts(chats: ChatsSlice): ChatsSlice {
+  let changed = false;
+  const byId = { ...chats.byId };
+  for (const id of chats.allIds) {
+    const chat = chats.byId[id];
+    if (chat.external === undefined || chat.external === null) continue;
+    byId[id] = { ...chat, external: undefined };
+    changed = true;
+  }
+  return changed ? { ...chats, byId } : chats;
+}
+
 /**
  * The title the projection currently shows for a node on any of the three
  * record planes, `null` when none holds it. Read by the rename-in-flight
@@ -1823,6 +1836,9 @@ export function createOpenEpicStore(
   options: OpenEpicStoreOptions,
 ): OpenEpicStoreHandle {
   const { epicId, userId, hostId } = options;
+  let lastExternalViewer = useAuthStore.getState().profile?.userId ?? null;
+  let externalViewerEpoch = 1;
+  let externalFactsTrusted = false;
   /**
    * Renames stamped on the overlay whose outcome has not been applied, by
    * request id. Each holds the `rename-in-flight.ts` mark for its node until
@@ -2385,7 +2401,10 @@ export function createOpenEpicStore(
 
   const isDisposed = (): boolean => disposed;
 
-  type StoreProjection = Omit<EpicRuntimeProjection, "bindingEpoch">;
+  type StoreProjection = Omit<
+    EpicRuntimeProjection,
+    "bindingEpoch" | "externalFactsEpoch"
+  >;
 
   function applyAcknowledgedCommentDeletions(
     patch: Partial<StoreProjection>,
@@ -2582,6 +2601,24 @@ export function createOpenEpicStore(
     );
   }
 
+  function maskUntrustedExternalFacts(
+    projection: Omit<Partial<EpicRuntimeProjection>, "externalFactsEpoch">,
+    epoch: number | null | undefined,
+  ): Omit<Partial<EpicRuntimeProjection>, "externalFactsEpoch"> {
+    if (lastExternalViewer !== null && epoch === externalViewerEpoch)
+      externalFactsTrusted = true;
+    if (externalFactsTrusted) return projection;
+    return {
+      ...projection,
+      ...(projection.chats === undefined
+        ? {}
+        : { chats: withoutExternalFacts(projection.chats) }),
+      ...(projection.chatRecords === undefined
+        ? {}
+        : { chatRecords: withoutExternalFacts(projection.chatRecords) }),
+    };
+  }
+
   function applyProjection(
     patch: Partial<EpicRuntimeProjection>,
     revision: number,
@@ -2609,7 +2646,12 @@ export function createOpenEpicStore(
         "[open-epic] projection applied before the store attached",
       );
     }
-    const { bindingEpoch, ...workerProjected } = patch;
+    const { externalFactsEpoch, ...projectionPatch } = patch;
+    const safePatch = maskUntrustedExternalFacts(
+      projectionPatch,
+      externalFactsEpoch,
+    );
+    const { bindingEpoch, ...workerProjected } = safePatch;
     const current = api.getState();
     propagateHeldWriterAuthority(current, patch);
     reconcileBodyAuthority(patch, current);
@@ -6906,12 +6948,19 @@ export function createOpenEpicStore(
   // below tracks. Pushing the option instead made a caller that namespaces by
   // nothing (every test harness) start the worker with no viewer, and a null
   // viewer hides nothing.
-  runtime.currentUser(useAuthStore.getState().profile?.userId ?? null);
+  runtime.currentUser(lastExternalViewer, externalViewerEpoch);
 
-  unsubscribeAuthUserId = useAuthStore.subscribe((state, prevState) => {
+  unsubscribeAuthUserId = useAuthStore.subscribe((state) => {
     const nextUserId = state.profile?.userId ?? null;
-    const prevUserId = prevState.profile?.userId ?? null;
-    if (nextUserId === prevUserId || disposed) return;
+    if (nextUserId === lastExternalViewer || disposed) return;
+    lastExternalViewer = nextUserId;
+    externalViewerEpoch += 1;
+    externalFactsTrusted = false;
+    const current = store.getState();
+    store.setState({
+      chats: withoutExternalFacts(current.chats),
+      chatRecords: withoutExternalFacts(current.chatRecords),
+    });
     // An answer scoped to the previous viewer cannot authorize absence for the
     // next one. The viewer-keyed query will set this again when its own result
     // is applied.
@@ -6926,7 +6975,7 @@ export function createOpenEpicStore(
     // would rebuild them for the identity being replaced.
     if (nextUserId !== userId)
       namedBodies.discard("revoke", sendBodyBindingFence);
-    runtime.currentUser(nextUserId);
+    runtime.currentUser(nextUserId, externalViewerEpoch);
     runtime.command({
       kind: "mark-chat-records-not-authoritative",
       payload: {},

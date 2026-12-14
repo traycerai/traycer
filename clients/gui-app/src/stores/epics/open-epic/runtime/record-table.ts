@@ -485,6 +485,8 @@ export interface RecordTable<TRow, TSlice> {
   deltaIncompleteSeq(): number;
   /** Whether a removal for `retractionId` has been absorbed this session. */
   isRetracted(retractionId: string): boolean;
+  /** Whether this snapshot can observe the retained row across its ingest fence. */
+  snapshotMayObserve(rowKey: string, issuedAtSeq: number | null): boolean;
   applySnapshot(
     rows: readonly TRow[],
     issuedAtSeq: number | null,
@@ -723,6 +725,8 @@ export function createRecordTable<TRow, TSlice>(
     snapshotIncompleteSeq: () => snapshotIncompleteSeq,
     deltaIncompleteSeq: () => deltaIncompleteSeq,
     isRetracted: (retractionId) => retractions.has(retractionId),
+    snapshotMayObserve: (rowKey, issuedAtSeq) =>
+      (rowSeq.get(rowKey) ?? 0) <= (issuedAtSeq ?? snapshotFence),
 
     forgetRetractions(): void {
       retractions.clear();

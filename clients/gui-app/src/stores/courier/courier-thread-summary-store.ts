@@ -2,11 +2,15 @@ import { create } from "zustand";
 
 /**
  * Who wrote a thread's newest message: the person at this window, the bot,
- * or someone else in a shared task.
+ * someone else in a shared task, or an external sender on a connector.
  */
-export type CourierThreadAuthor = "you" | "bot" | "someone";
+export type CourierThreadAuthor = "you" | "bot" | "someone" | "external";
 
-/** Another person who wrote in a thread, as the chip draws them. */
+/**
+ * Another person who wrote in a thread, as the chip draws them. For an
+ * external sender `userId` is empty: the name is the sanitized connector
+ * label, and the chip must not draw a Traycer avatar for it.
+ */
 export interface CourierThreadSender {
   readonly userId: string;
   readonly name: string;
@@ -16,7 +20,10 @@ export interface CourierThreadSender {
 /** The newest message of a thread, as its chip shows it. */
 export interface CourierThreadNewest {
   readonly author: CourierThreadAuthor;
-  /** Who wrote it when `author` is `"someone"`; `null` otherwise. */
+  /**
+   * Who wrote it when `author` is `"someone"` or `"external"`; `null`
+   * otherwise. An external sender is not a Traycer user.
+   */
   readonly sender: CourierThreadSender | null;
   readonly text: string;
   readonly at: number | null;

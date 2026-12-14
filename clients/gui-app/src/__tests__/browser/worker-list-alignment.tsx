@@ -59,12 +59,12 @@ const DOING_SHORT = "Reading files";
 const DOING_LONG =
   "Running the full integration suite against the staging database and waiting for the nightly migration job to finish before it checks the results";
 
+/** A worker with no activity is a failed one. */
 function worker(
   id: string,
   title: string,
   harnessId: string | null,
   activity: CourierWorker["activity"],
-  failed: boolean,
 ): CourierWorker {
   return {
     id,
@@ -74,48 +74,39 @@ function worker(
     harnessId,
     pendingMove: false,
     activity,
-    failed,
+    failed: activity === null,
   };
 }
 
 const SIX_WORKING: ReadonlyArray<CourierWorker> = [
-  worker("wla-1", LONG_TITLE, "claude", "working", false),
-  worker("wla-2", "Fix", "codex", "working", false),
+  worker("wla-1", LONG_TITLE, "claude", "working"),
+  worker("wla-2", "Fix", "codex", "working"),
   worker(
     "wla-3",
     "Write the release notes for the spring update",
     null,
     "working",
-    false,
   ),
-  worker(
-    "wla-4",
-    "Check the mobile layout",
-    "no-such-harness",
-    "working",
-    false,
-  ),
+  worker("wla-4", "Check the mobile layout", "no-such-harness", "working"),
   worker(
     "wla-5",
     "Wait for the deploy to finish and tell me",
     "claude",
     "waiting",
-    false,
   ),
-  worker("wla-6", "Watch the build", "codex", "waiting", false),
+  worker("wla-6", "Watch the build", "codex", "waiting"),
 ];
 
 const FAILED: ReadonlyArray<CourierWorker> = [
-  worker("wla-f1", LONG_TITLE, "claude", null, true),
-  worker("wla-f2", "Ok", "codex", null, true),
+  worker("wla-f1", LONG_TITLE, "claude", null),
+  worker("wla-f2", "Ok", "codex", null),
   worker(
     "wla-f3",
     "Rebuild the search index after the schema change",
     null,
     null,
-    true,
   ),
-  worker("wla-f4", "Try the other approach", "no-such-harness", null, true),
+  worker("wla-f4", "Try the other approach", "no-such-harness", null),
 ];
 
 const FILLER =
@@ -140,7 +131,6 @@ const ELEVEN: ReadonlyArray<CourierWorker> = Array.from(
       filled(index, [20, 60, 120][index % 3] ?? 20),
       ELEVEN_HARNESSES[index % 4] ?? null,
       "working",
-      false,
     ),
 );
 
@@ -154,34 +144,56 @@ const SHORT: ReadonlyArray<CourierWorker> = SHORT_NAMES.map((name, index) =>
     name,
     SHORT_HARNESSES[index] ?? null,
     "working",
-    false,
   ),
 );
-const WORKING = BIG ? ELEVEN : ALL_STOPS ? SHORT : SIX_WORKING;
-const STOPPABLE: ReadonlyArray<string> = BIG
-  ? ELEVEN.filter((_, index) => index % 2 === 0).map((w) => w.id)
-  : ALL_STOPS
-    ? SHORT.map((w) => w.id)
-    : ["wla-1", "wla-2", "wla-4"];
-const WORKING_IDS = BIG
-  ? ELEVEN.map((w) => w.id)
-  : ALL_STOPS
-    ? SHORT.map((w) => w.id)
-    : ["wla-1", "wla-2", "wla-3", "wla-4"];
-const DOING_BY_ID: ReadonlyArray<readonly [string, string]> = BIG
-  ? ELEVEN.flatMap((w, index) => {
-      const line = ELEVEN_DOING[index % 3];
-      return line === null || line === undefined ? [] : [[w.id, line] as const];
-    })
-  : ALL_STOPS
-    ? SHORT.flatMap((w, index) =>
+/** The workers the page draws, and which of them work, stop and say what. */
+interface FixtureLists {
+  readonly working: ReadonlyArray<CourierWorker>;
+  readonly stoppable: ReadonlyArray<string>;
+  readonly workingIds: ReadonlyArray<string>;
+  readonly doingById: ReadonlyArray<readonly [string, string]>;
+}
+
+function fixtureLists(): FixtureLists {
+  if (BIG) {
+    return {
+      working: ELEVEN,
+      stoppable: ELEVEN.filter((_, index) => index % 2 === 0).map((w) => w.id),
+      workingIds: ELEVEN.map((w) => w.id),
+      doingById: ELEVEN.flatMap((w, index) => {
+        const line = ELEVEN_DOING[index % 3];
+        return line === null ? [] : [[w.id, line] as const];
+      }),
+    };
+  }
+  if (ALL_STOPS) {
+    return {
+      working: SHORT,
+      stoppable: SHORT.map((w) => w.id),
+      workingIds: SHORT.map((w) => w.id),
+      doingById: SHORT.flatMap((w, index) =>
         index % 2 === 0 ? [[w.id, "Reading files"] as const] : [],
-      )
-    : [
-        ["wla-1", DOING_SHORT],
-        ["wla-2", DOING_LONG],
-        ["wla-3", "Editing files"],
-      ];
+      ),
+    };
+  }
+  return {
+    working: SIX_WORKING,
+    stoppable: ["wla-1", "wla-2", "wla-4"],
+    workingIds: ["wla-1", "wla-2", "wla-3", "wla-4"],
+    doingById: [
+      ["wla-1", DOING_SHORT],
+      ["wla-2", DOING_LONG],
+      ["wla-3", "Editing files"],
+    ],
+  };
+}
+
+const {
+  working: WORKING,
+  stoppable: STOPPABLE,
+  workingIds: WORKING_IDS,
+  doingById: DOING_BY_ID,
+} = fixtureLists();
 
 seedWorkingLine(DOING_SHORT);
 useAgentActivityStore.setState({

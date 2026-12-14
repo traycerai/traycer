@@ -7,6 +7,7 @@ import { acquireHostConnection } from "@traycer-clients/shared/host-client/host-
 import { isReopenableHostStreamClose } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import {
   readStreamClientViewer,
+  readStreamClientViewerGeneration,
   useStreamHostId,
   useStreamMethodSupport,
   useWsStreamClient,
@@ -21,6 +22,7 @@ import {
   requestHistoryActivityRefresh,
 } from "@/hooks/home/use-optimistic-activity-history-items";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
 import { isChatVisibleToUser } from "@/stores/epics/open-epic/projection-helpers";
 import type { RecordListRevision } from "@traycer/protocol/host/epic/record-list-revision";
 
@@ -201,11 +203,21 @@ export function ChatRecordsStreamMount(): ReactNode {
       // The identity this session subscribes as: whom its frames answer for,
       // taken from the client instance that answers them.
       const answeredForViewer = readStreamClientViewer(streamClient);
+      const openedGeneration = readStreamClientViewerGeneration(streamClient);
+      if (
+        openedGeneration === null ||
+        openedGeneration !== currentViewerGeneration()
+      )
+        return;
       client = new ChatRecordsStreamClient({
         wsStreamClient: streamClient,
         callbacks: {
           onDelta: (delta, listRevision) => {
-            if (currentClient !== client) return;
+            if (
+              currentClient !== client ||
+              openedGeneration !== currentViewerGeneration()
+            )
+              return;
             // A delivered delta is the usable-session proof for this stream
             // (it has no initial state frame to reset on).
             reopenScheduler.resetBackoff();
@@ -238,9 +250,19 @@ export function ChatRecordsStreamMount(): ReactNode {
       currentClient = client;
     }
 
+    let authGeneration = currentViewerGeneration();
+    const unsubscribeAuth = useAuthStore.subscribe(() => {
+      const nextGeneration = currentViewerGeneration();
+      if (nextGeneration === authGeneration) return;
+      authGeneration = nextGeneration;
+      const client = currentClient;
+      currentClient = null;
+      client?.close();
+    });
     openClient();
     return () => {
       disposed = true;
+      unsubscribeAuth();
       reopenScheduler.dispose();
       const client = currentClient;
       currentClient = null;

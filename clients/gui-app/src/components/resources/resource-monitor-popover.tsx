@@ -3643,13 +3643,13 @@ function buildOwnerRow(
   });
   return {
     snapshot,
-    label: ownerLabel(
+    label: ownerLabel({
       snapshot,
-      ownerTileRef(location, closedTile),
+      ref: ownerTileRef(location, closedTile),
       record,
       titleKind,
-      null,
-    ),
+      liveArtifactTitle: null,
+    }),
     canOpen: canOpenOwner(snapshot, location, closedTile, record),
     tabOrder:
       input.canvasIndex.tabOrderByOwner.get(key) ?? Number.MAX_SAFE_INTEGER,
@@ -3779,13 +3779,13 @@ function buildSyntheticAgentRow(
     };
     return {
       snapshot,
-      label: ownerLabel(
+      label: ownerLabel({
         snapshot,
-        ownerTileRef(location, closedTile),
+        ref: ownerTileRef(location, closedTile),
         record,
         titleKind,
-        null,
-      ),
+        liveArtifactTitle: null,
+      }),
       canOpen: canOpenOwner(snapshot, location, closedTile, record),
       tabOrder:
         input.canvasIndex.tabOrderByOwner.get(key) ?? Number.MAX_SAFE_INTEGER,
@@ -3935,13 +3935,13 @@ function resolvedOwnerLabel(
   row: OwnerDisplayRow,
   liveArtifactTitle: string | null,
 ): string {
-  return ownerLabel(
-    row.snapshot,
-    ownerTileRef(row.location, row.closedTile),
-    row.record,
-    row.titleKind,
+  return ownerLabel({
+    snapshot: row.snapshot,
+    ref: ownerTileRef(row.location, row.closedTile),
+    record: row.record,
+    titleKind: row.titleKind,
     liveArtifactTitle,
-  );
+  });
 }
 
 function ownerHierarchyMatchesSearch(
@@ -5072,13 +5072,14 @@ function ownerTileRef(
   return location?.ref ?? closedTile?.node ?? null;
 }
 
-function ownerLabel(
-  snapshot: OwnerResourceSnapshotWireV15,
-  ref: EpicNodeRef | null,
-  record: EpicNodeRecord | null,
-  titleKind: ChatTitleKind,
-  liveArtifactTitle: string | null,
-): string {
+function ownerLabel(input: {
+  readonly snapshot: OwnerResourceSnapshotWireV15;
+  readonly ref: EpicNodeRef | null;
+  readonly record: EpicNodeRecord | null;
+  readonly titleKind: ChatTitleKind;
+  readonly liveArtifactTitle: string | null;
+}): string {
+  const { snapshot, ref, record, titleKind, liveArtifactTitle } = input;
   if (snapshot.owner.kind === "terminal") {
     if (ref?.type === "terminal" && ref.titleSource === "manual") {
       return ref.name;

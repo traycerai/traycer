@@ -30,7 +30,7 @@ function handPng(
   height: number,
   colorType: number,
   scanlines: number[][],
-  bitDepth = 8,
+  bitDepth: number,
 ): Buffer {
   const header = Buffer.alloc(13);
   header.writeUInt32BE(width, 0);
@@ -77,6 +77,7 @@ describe("decodePng", () => {
       2,
       2,
       rows.map((row) => [0, ...row]),
+      8,
     );
 
     expect([...decodePng(png).data]).toEqual(expectedRgba);
@@ -142,7 +143,7 @@ describe("decodePng", () => {
       ],
     ];
     for (const [, scanlines] of cases) {
-      expect([...decodePng(handPng(3, 2, 2, scanlines)).data]).toEqual(
+      expect([...decodePng(handPng(3, 2, 2, scanlines, 8)).data]).toEqual(
         expectedRgba,
       );
     }
@@ -155,7 +156,7 @@ describe("decodePng", () => {
   });
 
   it("rejects a PNG that is not 8-bit RGB or RGBA", () => {
-    expect(() => decodePng(handPng(1, 1, 0, [[0, 7]]))).toThrow(
+    expect(() => decodePng(handPng(1, 1, 0, [[0, 7]], 8))).toThrow(
       "unsupported PNG: not RGBA or RGB",
     );
     expect(() => decodePng(handPng(1, 1, 6, [[0, 1, 2, 3, 4]], 16))).toThrow(

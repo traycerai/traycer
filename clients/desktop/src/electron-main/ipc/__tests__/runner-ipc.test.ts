@@ -998,6 +998,7 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.listEnvironments,
           RunnerHostInvoke.saveAutoPolicy,
           RunnerHostInvoke.attachTaskEnvironment,
+          RunnerHostInvoke.botConnectorSettings,
           RunnerHostInvoke.skillsRequest,
           RunnerHostInvoke.getSandboxCosts,
           RunnerHostInvoke.getSandboxCost,

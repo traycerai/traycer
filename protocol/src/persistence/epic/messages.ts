@@ -330,6 +330,23 @@ export const slackUserMessageSchema = lazySchema(() =>
 );
 export type SlackUserMessage = z.infer<typeof slackUserMessageSchema>;
 
+/** An attributed message received from a conversation outside Traycer. */
+export const externalUserMessageSchema = lazySchema(() =>
+  z.object({
+    kind: z.literal("external"),
+    content: jsonContentSchema,
+    sender: z.object({
+      displayName: z.string().nullable(),
+      provider: z.string().min(1),
+    }),
+    replyable: z.boolean(),
+    late: z.boolean(),
+    /** The vendor event's time; the row timestamp continues to order arrivals. */
+    occurredAt: z.number().finite().optional(),
+  }),
+);
+export type ExternalUserMessage = z.infer<typeof externalUserMessageSchema>;
+
 const userAuthoredMessagePreTicket13Fields = {
   kind: lazySchema(() => z.literal("user")),
   content: jsonContentSchema,
@@ -399,22 +416,31 @@ export const userMessagePayloadSchemaPreSlack = lazySchema(() =>
   ]),
 );
 
-export const userMessagePayloadSchema = lazySchema(() =>
+/** The payload union through chat.subscribe 1.54. */
+export const userMessagePayloadSchemaPreExternal = lazySchema(() =>
   z.discriminatedUnion("kind", [
     userAuthoredMessageSchema,
     agentUserMessageSchema,
     slackUserMessageSchema,
   ]),
 );
+export const userMessagePayloadSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    userAuthoredMessageSchema,
+    agentUserMessageSchema,
+    slackUserMessageSchema,
+    externalUserMessageSchema,
+  ]),
+);
 export type UserMessagePayload = z.infer<typeof userMessagePayloadSchema>;
 export type AgentUserMessage = z.infer<typeof agentUserMessageSchema>;
 
 /**
- * A user row's sender names its message's kind, except a Slack message's,
- * which the bot's own `user` sender carries (see `slackUserMessageSchema`).
+ * A user row's sender names its message's kind. Slack and external messages
+ * use the bot's `user` sender and carry their outside attribution in the payload.
  */
 export function userMessageSenderTypeFor(kind: string): string {
-  return kind === "slack" ? "user" : kind;
+  return kind === "slack" || kind === "external" ? "user" : kind;
 }
 
 const userMessageSenderKindRefine = (
@@ -810,6 +836,17 @@ export const userMessageSchema = lazySchema(() =>
        * decode and draws the row without its badge. Not a bot row's
        * `repliesTo`, which names the member's message the bot answers.
        */
+      repliesTo: z.string().min(1).max(255).optional(),
+    })
+    .superRefine(userMessageSenderKindRefine),
+);
+export const userMessageSchemaPreExternal = lazySchema(() =>
+  z
+    .object({
+      ...userMessageSchemaPreCanvas.shape,
+      message: userMessagePayloadSchemaPreExternal,
+      spoken: z.literal(true).optional(),
+      questionAnswers: botQuestionAnswerSetSchema.optional(),
       repliesTo: z.string().min(1).max(255).optional(),
     })
     .superRefine(userMessageSenderKindRefine),
