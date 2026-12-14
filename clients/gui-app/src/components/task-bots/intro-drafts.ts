@@ -112,13 +112,13 @@ export function useOpenIntroDrafts(): readonly IntroDraft[] {
 }
 
 /**
- * Open the person's new task: the open one when there is one, else a fresh
+ * Open the person's new task: the open one while it is untouched (nothing in
+ * it, stored or still being written, and nothing on its way into it: an
+ * upload, a dictation, a send), moved to `spec`'s environment; else a fresh
  * draft marked with `spec`: `provisional` when `spec` is the window's default
- * read before the environment directory answered. An open draft moves to `spec`'s environment only while it is
- * untouched: nothing in it, stored or still being written, and nothing on
- * its way into it (an upload, a dictation, a send). Otherwise it keeps its
- * environment and opens as it is. One picked for its environment stays there,
- * however the directory answers.
+ * read before the environment directory answered. A new task with something
+ * in it is left exactly as it is, environment included. One picked for its
+ * environment stays there, however the directory answers.
  */
 export function openIntroDraft(
   navigate: UseNavigateResult<string>,
@@ -378,9 +378,12 @@ export function introDraftMarkedAs(
 }
 
 /**
- * The open new task a press of New task opens again, `null` for none. Not one
- * the mirror holds with nothing in it (`landingDraftLeftToMirror`, a marked
- * draft an older version saved after syncing it): it cannot take the press's
+ * The open new task a press of New task opens again, `null` for none. Only
+ * one with nothing of the person's in it or on its way: a press is for a
+ * clean composer, so with text in the open one it opens a fresh draft, and
+ * the one with text keeps its text and environment in Drafts. Not one the
+ * mirror holds with nothing in it (`landingDraftLeftToMirror`, a marked draft
+ * an older version saved after syncing it): it cannot take the press's
  * environment, so the press opens a fresh draft instead, and the mirror keeps
  * that one.
  */
@@ -390,7 +393,9 @@ function openNewTaskDraftId(): string | null {
     if (!isOpenLandingDraft(draft) || draft.intro === undefined) continue;
     if (
       pendingTasks.getState().has(draft.id) ||
-      landingDraftLeftToMirror(draft)
+      landingDraftLeftToMirror(draft) ||
+      !isLandingDraftEmpty(draft) ||
+      draftRuntimeRegistry.workInFlight(draft.id)
     )
       continue;
     if (landingDraftIntroShown(draft.intro, userId)) return draft.id;
