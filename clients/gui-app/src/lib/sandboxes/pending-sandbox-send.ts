@@ -358,13 +358,31 @@ function handoffPatch(send: PendingSandboxSend, clientRequestId: string) {
   };
 }
 
-function handoffStoresReady(): boolean {
+/** A send that could not be saved stays with its composer. */
+function notifySendNotSaved(kind: PendingSandboxSendRequest["kind"]): void {
+  if (!desktopUndeliveredSends()) {
+    notifySandboxDraftSaveFailed();
+    return;
+  }
+  switch (kind) {
+    case "terminal":
+      toast.error("Couldn't create the terminal.");
+      break;
+    case "fork":
+      toast.error("Couldn't fork the agent.");
+      break;
+    default:
+      toast.error("Your message couldn't be saved. Try again.");
+  }
+}
+
+function handoffStoresReady(kind: PendingSandboxSendRequest["kind"]): boolean {
   if (
     sandboxStorageReady(useStagedSandboxStore.persist) &&
     sandboxStorageReady(usePendingSandboxSendStore.persist)
   )
     return true;
-  if (!desktopUndeliveredSends()) notifySandboxDraftSaveFailed();
+  notifySendNotSaved(kind);
   return false;
 }
 
@@ -374,7 +392,7 @@ export function reserveSandboxAttachment(input: PendingSandboxSendInput): {
   readonly hand: () => string | null;
   readonly release: () => void;
 } | null {
-  if (!handoffStoresReady()) return null;
+  if (!handoffStoresReady(input.request.kind)) return null;
   const stage = readStagedSandbox(input.fromSurfaceKey);
   if (
     stage === null ||
@@ -442,7 +460,7 @@ function publishPendingSend(
   fromSurfaceKey: string,
   send: PendingSandboxSend,
 ): string | null {
-  if (!handoffStoresReady()) return null;
+  if (!handoffStoresReady(send.request.kind)) return null;
   const stage = readStagedSandbox(fromSurfaceKey);
   if (
     stage === null ||
@@ -476,20 +494,7 @@ function publishPendingSend(
     transfer?.restore();
     forgetPendingSandboxSendHanded(id);
     ownership.release();
-    if (!desktopUndeliveredSends()) {
-      notifySandboxDraftSaveFailed();
-      return null;
-    }
-    switch (send.request.kind) {
-      case "terminal":
-        toast.error("Couldn't create the terminal.");
-        break;
-      case "fork":
-        toast.error("Couldn't fork the agent.");
-        break;
-      default:
-        toast.error("Your message couldn't be saved. Try again.");
-    }
+    notifySendNotSaved(send.request.kind);
     return null;
   };
   try {
