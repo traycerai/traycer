@@ -11,6 +11,7 @@ import {
   guardPhases,
   holdMoveAdmission,
   INITIAL,
+  mountMarkedEditor,
   ownedBy,
   seedMarkedDraft,
   SOURCE,
@@ -231,6 +232,7 @@ describe("a marked draft move through the hook", () => {
     "forward notice received",
     "deferred transfer",
     "unbound destination",
+    "a late edit replaces the source snapshot",
   ] as const)(
     "releases the sandbox only for a proven return when the destination closes before the reply (%s)",
     async (order, { signal }) => {
@@ -249,6 +251,10 @@ describe("a marked draft move through the hook", () => {
         const { id } = await seedMarkedDraft(bound, owned);
         const { surfaceKey, staged, destination, clientRequestId } =
           stageForMove(id);
+        const mounted =
+          order === "a late edit replaces the source snapshot"
+            ? await mountMarkedEditor(bound, signal, id)
+            : null;
         const transport = attachMoves(bound, [
           {
             window: DESTINATION,
@@ -273,7 +279,8 @@ describe("a marked draft move through the hook", () => {
         bound.beforeClose(() => hook.unmount());
         const [moveEnd] = watchMoveEnds();
         at("destination loads");
-        if (order === "unbound destination") desktop.hold(SOURCE);
+        if (order === "unbound destination" || mounted !== null)
+          desktop.hold(SOURCE);
         hook.result.current.requestOpenInNewWindow({ draftId: id });
         await owned(
           Promise.race([
@@ -325,8 +332,18 @@ describe("a marked draft move through the hook", () => {
         )?.ownershipEpoch;
         expect(typeof forwardEpoch).toBe("string");
 
+        if (mounted !== null)
+          act(() => mounted.editor.insertDictatedText(" late edit"));
+        const lateContent = mounted?.runtime.store.getState().content;
+        const recoveryDraftId = transport.requests.at(0)?.recoveryDraftId;
         at("destination closes after ownership changes");
         desktop.closeWindow(DESTINATION);
+        if (mounted !== null) {
+          // The forward notice writes the late edit into main before the close write finishes.
+          act(() => desktop.deliver(SOURCE));
+          expect(JSON.stringify(lateContent)).toContain("late edit");
+          expect(desktop.draftIds(SOURCE)).toContain(recoveryDraftId);
+        }
         await owned(desktop.disk.flush());
         if (order === "deferred transfer") {
           expect(rowsOf(id)).toHaveLength(1);
@@ -355,6 +372,15 @@ describe("a marked draft move through the hook", () => {
               returnedSandbox: destination,
             },
           ]);
+          if (mounted !== null) {
+            expect(
+              useLandingDraftStore
+                .getState()
+                .drafts.filter((row) => row.id !== id),
+            ).toMatchObject([
+              { id: recoveryDraftId, closed: true, content: lateContent },
+            ]);
+          }
           expect(
             useStagedSandboxStore.getState().begin(surfaceKey, false, 2, false),
           ).toBe(clientRequestId);

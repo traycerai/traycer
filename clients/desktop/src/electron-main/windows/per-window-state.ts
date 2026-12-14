@@ -2756,7 +2756,10 @@ export class PerWindowState {
           readonly owner: TransferredDraftOwner;
           readonly readSourceMove?: ReadSourceMove | undefined;
         }
-      | { readonly restored: readonly string[] }
+      | {
+          readonly restored: ReadonlyMap<string, string | null>;
+          readonly bound: () => boolean;
+        }
       | null,
   ): Promise<void> {
     const entries = Object.fromEntries(
@@ -2787,11 +2790,42 @@ export class PerWindowState {
     // the first write attempt answers IPC and a successful write publishes.
     if (this.store === null) publication?.publish();
     else await this.store.setWindowSnapshots(entries, [], publication);
-    if (transfer !== null && !("restored" in transfer)) return;
+    if (transfer !== null) {
+      if ("restored" in transfer && transfer.bound())
+        for (const windowId of windowIds)
+          this.publishHandedDrafts(windowId, transfer.restored);
+      return;
+    }
     for (const [windowId, snapshot] of Object.entries(entries)) {
       if (this.snapshots.get(windowId) === snapshot)
-        this.publishWindowUpdate(windowId, transfer?.restored ?? []);
+        this.publishWindowUpdate(windowId, []);
     }
+  }
+
+  // A late edit can replace the snapshot while the close write is pending.
+  // Its echo is suppressed, so report the handed rows the survivor still owns.
+  private publishHandedDrafts(
+    windowId: string,
+    epochs: ReadonlyMap<string, string | null>,
+  ): void {
+    if (!this.snapshots.has(windowId)) return;
+    const projection = this.landingProjection(windowId);
+    const restored = projection.landingDrafts.flatMap(
+      ({ id, ownershipEpoch }) => {
+        const epoch = ownershipEpoch ?? null;
+        return epochs.get(id) === epoch &&
+          this.ownsLandingIncarnation(windowId, id, epoch) &&
+          this.delivered?.hasPendingRetirement?.(id) !== true
+          ? [id]
+          : [];
+      },
+    );
+    if (restored.length === 0) return;
+    this.events.emit("change", {
+      windowId,
+      snapshot: { ...projection, landingDraftsRestored: restored },
+      origin: "landing-restore",
+    });
   }
 
   private publishLandingTransfer(
@@ -2906,7 +2940,20 @@ export class PerWindowState {
           landingDrafts: [...destination.landingDrafts, ...handed],
         },
       },
-      returnsMarkedDraft ? { restored: handed.map(({ id }) => id) } : null,
+      returnsMarkedDraft
+        ? {
+            restored: new Map(
+              handed.map(({ id, ownershipEpoch }) => [
+                id,
+                ownershipEpoch ?? null,
+              ]),
+            ),
+            bound: this.landingMoveLifetime(
+              target,
+              this.landingBindings.get(target)?.writeAdmissionId,
+            ),
+          }
+        : null,
     ).catch(() => undefined);
     return true;
   }
