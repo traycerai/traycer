@@ -135,7 +135,7 @@ describe("<SystemTabModalSurface /> Escape", () => {
   });
 });
 
-describe("<SystemTabModalSurface /> promotion", () => {
+describe("<SystemTabModalSurface /> title bar", () => {
   // Settings is only ever the modal on a window wider than a phone.
   it("draws no Open as tab button on Settings, and keeps Close", async () => {
     render(
@@ -157,23 +157,21 @@ describe("<SystemTabModalSurface /> promotion", () => {
     screen.getByTestId("system-tab-modal-close-settings");
   });
 
-  it("promotes History from its title bar without marking a settings handoff", async () => {
-    const onPromote = vi.fn();
+  it("draws no Open as tab button on History either, and keeps Close", async () => {
     render(
       <DialogPrimitive.Root open>
         <SystemTabModalSurface
           active={{ kind: "history", section: null }}
           editingTheme={false}
           onClose={() => undefined}
-          onPromote={onPromote}
+          onPromote={() => undefined}
         />
       </DialogPrimitive.Root>,
     );
     await waitForDismissableLayerListener();
 
-    fireEvent.click(screen.getByTestId("system-tab-modal-promote-history"));
-
-    expect(onPromote).toHaveBeenCalledTimes(1);
-    expect(useSettingsSearchStore.getState().handoffPending).toBe(false);
+    expect(screen.queryByTestId("system-tab-modal-promote-history")).toBeNull();
+    expect(screen.queryByRole("button", { name: /as a tab/i })).toBeNull();
+    screen.getByTestId("system-tab-modal-close-history");
   });
 });

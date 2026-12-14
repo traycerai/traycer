@@ -1,4 +1,3 @@
-import { prepareHistoryScopeForPromotion } from "@/lib/history-scope-handoff";
 import { History } from "lucide-react";
 import { HistoryModalContent } from "@/components/epics/history-modal-content";
 import { isHistoryPath } from "@/stores/tabs/kinds/history";
@@ -22,10 +21,6 @@ export const historyOverlayModule: SystemOverlayModule<"history"> = {
       input.value.length > 0
     );
   },
-  promotion: {
-    prepare: prepareHistoryScopeForPromotion,
-    // Nothing outlives a refusal: the navigation consumed the handed-over
-    // scope (`consumeHistoryScopeForPromotion`) before it was refused.
-    abandon: () => undefined,
-  },
+  // On a wide window History is only ever this modal: no "Open as tab".
+  promotion: null,
 };
