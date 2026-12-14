@@ -492,8 +492,13 @@ const QUEUED_ITEM: ChatQueuedPromptItem = {
   },
   accountContext: { type: "PERSONAL" },
   sentFromHostId: null,
-  createdAtMs: 100,
-  updatedAtMs: 100,
+  delivery: "next_turn",
+  status: "pending",
+  targetTurnId: null,
+  steerRequest: null,
+  fallbackReason: null,
+  createdAt: 100,
+  updatedAt: 100,
 };
 
 function composerShellClasses(): ReadonlyArray<string> {
@@ -537,7 +542,7 @@ describe("composer top-corner join under the dock frame", () => {
         }}
         interview={{
           ...base.interview,
-          unanswerable: ["block-stuck"],
+          unanswerable: [{ blockId: "block-stuck", requestedAt: 100 }],
         }}
       />,
     );
