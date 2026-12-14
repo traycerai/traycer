@@ -135,19 +135,20 @@ function LocalProviderBrowserLogin(
   const client = useHostClientForHostId(hostId);
   const isLocalHost = client?.getActiveHost()?.kind !== "remote";
   const openLink = useOpenLink();
-  const startAdmitted = useRef(false);
   const admitDispatch =
     beforeWrite === null ? undefined : () => beforeWrite(false, undefined);
+  const startAdmittedRef = useRef(false);
   const startLogin = useProvidersStartLoginForClient(
     client,
     beforeWrite === null
       ? (admitScopedStart ?? undefined)
       : async () => {
+          // Repeated start calls can attach while the CLI's login probe is unchecked.
           const admission = await beforeWrite(
-            !startAdmitted.current,
+            !startAdmittedRef.current,
             undefined,
           );
-          startAdmitted.current = true;
+          startAdmittedRef.current = true;
           return admission;
         },
   );
@@ -191,8 +192,10 @@ function LocalProviderBrowserLogin(
     },
     onFailed: () => {},
   });
-  const start = (): void =>
+  const start = (): void => {
+    startAdmittedRef.current = false;
     flow.start({ label: null, shareSkillsAndPlugins: false });
+  };
   const startOnMount = useEffectEvent(start);
   const started = useRef(false);
   useEffect(() => {
@@ -267,6 +270,7 @@ function LocalProviderTerminalLogin(
     props;
   const navigate = useNavigate();
   const [attempt, setAttempt] = useState(0);
+  const [allocationFailed, setAllocationFailed] = useState(false);
   const login = useLandingProviderStartTerminalLogin({
     providerId: state.providerId,
     hostId,
@@ -319,7 +323,14 @@ function LocalProviderTerminalLogin(
     },
   });
   const start = useEffectEvent(() => {
-    login.start(allocateLandingDraftId());
+    let draftId: string;
+    try {
+      draftId = allocateLandingDraftId();
+    } catch {
+      setAllocationFailed(true);
+      return;
+    }
+    login.start(draftId);
   });
   useLayoutEffect(() => {
     const controller = new AbortController();
@@ -330,7 +341,9 @@ function LocalProviderTerminalLogin(
     });
     return () => controller.abort(terminalDialogClosed());
   }, [attempt, lifetimeRef]);
-  const failure = login.error?.message;
+  const failure = allocationFailed
+    ? "Couldn't open a sign-in terminal."
+    : login.error?.message;
   const body =
     failure === undefined ? (
       <p className="flex items-center gap-2 text-ui-sm text-muted-foreground">
@@ -348,6 +361,7 @@ function LocalProviderTerminalLogin(
           disabled={!props.canRetry}
           onClick={() => {
             login.reset();
+            setAllocationFailed(false);
             setAttempt(attempt + 1);
           }}
         >

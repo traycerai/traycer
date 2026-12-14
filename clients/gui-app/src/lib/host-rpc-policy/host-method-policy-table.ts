@@ -1593,6 +1593,10 @@ export const HOST_METHOD_POLL_TABLE = {
   "epic.readCloudChatPart": { ...LATEST_SCHEDULING, poll: null },
   "epic.listCloudChatPayloads": { ...LATEST_SCHEDULING, poll: null },
   "epic.readCloudChatPayload": { ...LATEST_SCHEDULING, poll: null },
+  // Whether threads' starting messages are still in their bots' chats. Not
+  // polled: the thread's view asks again when it opens, regains focus or
+  // reconnects, and when it sees the bot's chat change.
+  "epic.readThreadStarts": { ...LATEST_SCHEDULING, poll: null },
   // One chat image attachment's bytes. Not polled, and it must not be: the
   // answer is content-addressed, so a hash that resolved once resolves to the
   // same bytes forever and a hash that missed is re-driven by the image blob

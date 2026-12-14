@@ -7294,7 +7294,11 @@ describe("<ProvidersSettingsPanel />", () => {
     });
   });
 
-  it.each(["disabled report", "providers.list error"] as const)(
+  it.each([
+    "disabled report",
+    "providers.list error",
+    "selection changed before commit",
+  ] as const)(
     "does not dispatch a Local sign-in retry after its queued host report %s",
     async (failureMode) => {
       const hostId = "local";
@@ -7460,6 +7464,37 @@ describe("<ProvidersSettingsPanel />", () => {
             (call) => call.method === "providers.startLogin",
           ),
         ).toHaveLength(2);
+
+        if (failureMode === "selection changed before commit") {
+          await act(async () => {
+            useSettingsEnvironmentPickStore.getState().setPick({
+              kind: "personal",
+            });
+            releaseHeldStart(notStarted);
+            await heldRequest;
+          });
+          await waitFor(() => {
+            expect(
+              pageQueryClient.isMutating({
+                mutationKey: providersMutationKeys.startLogin(),
+              }),
+            ).toBe(0);
+          });
+          expect(pageQueryClient.getQueryState(listKey)?.status).toBe(
+            "success",
+          );
+          expect(
+            pageQueryClient.getQueryData<
+              ResponseOfMethod<HostRpcRegistry, "providers.list">
+            >(listKey)?.providers[0]?.localSignIn?.status,
+          ).toBe("signed-out");
+          expect(
+            messenger.calls.filter(
+              (call) => call.method === "providers.startLogin",
+            ),
+          ).toHaveLength(2);
+          return;
+        }
 
         if (failureMode === "disabled report") {
           providerRow = {

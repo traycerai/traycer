@@ -538,7 +538,10 @@ describe("useProvidersSetProfileEnabledForClient host-scoped mutation", () => {
         );
       });
       expect(queryClient.getQueryState(listKey)?.status).toBe("error");
-      expect(queryClient.getQueryData(listKey)).toEqual(retainedOptimisticList);
+      expect(queryClient.getQueryData(listKey)).toEqual(snapshot);
+      expect(profileEnabled(queryClient.getQueryData(listKey), "work")).toBe(
+        false,
+      );
 
       releaseRefetch(refreshedList);
       await waitFor(() => expect(mutation.result.current.isError).toBe(true));
