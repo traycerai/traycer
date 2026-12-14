@@ -231,12 +231,15 @@ function CourierBubbleEdgeLine(props: {
       if (showing(group, strip)) placeNow();
       else stop();
     }
+    // Hidden only while it shows for a row too short in view to hold it: a
+    // strip left hidden would also leave the key's order.
     function stop(): void {
       scroller?.removeEventListener("scroll", follow);
       view?.disconnect();
       inset?.disconnect();
       view = null;
       inset = null;
+      strip.style.visibility = "";
     }
     const begin = (): void => {
       scroller ??= scrollParent(line);
@@ -251,7 +254,18 @@ function CourierBubbleEdgeLine(props: {
     // The pointer shows them from anywhere on the row, which it enters before
     // the bubble.
     const rowBox = line.closest(ROW_BOX);
+    // Once the pointer has left and the strip has faded out, so a strip
+    // hidden for a sliver of a row is not drawn again mid-fade.
+    const leave = (): void => {
+      Promise.all(strip.getAnimations().map((fade) => fade.finished)).then(
+        () => {
+          if (!showing(group, strip)) stop();
+        },
+        () => undefined,
+      );
+    };
     rowBox?.addEventListener("pointerenter", begin);
+    rowBox?.addEventListener("pointerleave", leave);
     box?.addEventListener("pointerenter", begin);
     box?.addEventListener("focusin", begin);
     line.addEventListener("focusin", begin);
@@ -276,6 +290,7 @@ function CourierBubbleEdgeLine(props: {
       // A line removed with its menu open hands the pane back once it is gone.
       queueMicrotask(markMenuOpen);
       rowBox?.removeEventListener("pointerenter", begin);
+      rowBox?.removeEventListener("pointerleave", leave);
       box?.removeEventListener("pointerenter", begin);
       box?.removeEventListener("focusin", begin);
       line.removeEventListener("focusin", begin);
