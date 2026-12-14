@@ -546,7 +546,9 @@ describe("TeamProviders items", () => {
     );
     const field = await screen.findByLabelText("claude-pack pinned version");
     expect(screen.queryByText(/unreported-pack/)).toBeNull();
-    expect(screen.queryByLabelText("unreported-pack pinned version")).toBeNull();
+    expect(
+      screen.queryByLabelText("unreported-pack pinned version"),
+    ).toBeNull();
     await userEvent.clear(field);
     await userEvent.type(field, "1.3.0");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));

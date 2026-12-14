@@ -7609,10 +7609,14 @@ describe("<ProvidersSettingsPanel />", () => {
       await screen.findByRole("dialog", { name: "Sign in on dev-box" });
       await waitFor(() => {
         expect(
-          messenger.calls.filter((call) => call.method === "providers.startLogin"),
+          messenger.calls.filter(
+            (call) => call.method === "providers.startLogin",
+          ),
         ).toHaveLength(1);
         expect(
-          messenger.calls.filter((call) => call.method === "providers.awaitLogin"),
+          messenger.calls.filter(
+            (call) => call.method === "providers.awaitLogin",
+          ),
         ).toHaveLength(1);
       });
       const originalStart = namedHostDispatches.mock.calls.find(
@@ -7654,10 +7658,14 @@ describe("<ProvidersSettingsPanel />", () => {
         ).toBeNull();
       });
       expect(
-        messenger.calls.filter((call) => call.method === "providers.startLogin"),
+        messenger.calls.filter(
+          (call) => call.method === "providers.startLogin",
+        ),
       ).toHaveLength(1);
       expect(
-        messenger.calls.filter((call) => call.method === "providers.awaitLogin"),
+        messenger.calls.filter(
+          (call) => call.method === "providers.awaitLogin",
+        ),
       ).toHaveLength(1);
 
       hostScopeMocks.status = "ready";
@@ -7670,13 +7678,19 @@ describe("<ProvidersSettingsPanel />", () => {
         within(dialog).getByRole("button", { name: "Cancel sign-in" }),
       ).toBeTruthy();
       expect(
-        messenger.calls.filter((call) => call.method === "providers.startLogin"),
+        messenger.calls.filter(
+          (call) => call.method === "providers.startLogin",
+        ),
       ).toHaveLength(1);
       expect(
-        messenger.calls.filter((call) => call.method === "providers.awaitLogin"),
+        messenger.calls.filter(
+          (call) => call.method === "providers.awaitLogin",
+        ),
       ).toHaveLength(1);
 
-      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel sign-in" }));
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "Cancel sign-in" }),
+      );
       await waitFor(() => {
         expect(providerMocks.cancelLoginMutate).toHaveBeenCalledTimes(1);
       });

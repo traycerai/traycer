@@ -388,9 +388,11 @@ describe("team Providers usage sign-in", () => {
     const localSignIns = screen.getByRole("group", { name: "Local sign-ins" });
     expect(within(localSignIns).getByText("local@example.com")).toBeTruthy();
     expect(within(localSignIns).getByText("traycer")).toBeTruthy();
-    expect(within(localSignIns).getByRole("menuitem", {
-      name: /Not signed in.*Studio/,
-    })).toBeTruthy();
+    expect(
+      within(localSignIns).getByRole("menuitem", {
+        name: /Not signed in.*Studio/,
+      }),
+    ).toBeTruthy();
     expect(within(localSignIns).getByText("Studio")).toBeTruthy();
     const signInOnStudio = within(localSignIns).getByRole("menuitem", {
       name: /Not signed in.*Studio/,
