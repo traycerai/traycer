@@ -498,7 +498,7 @@ describe("the view eye in a chat tile's lower surface", () => {
 
     render(
       <>
-        <CourierFloatingEye hidden={subagentView !== null} />
+        <CourierFloatingEye hidden />
         <ChatLowerInteractionSurfaces {...props({}, { subagentView })} />
       </>,
       "bot",

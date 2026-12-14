@@ -72,17 +72,24 @@ afterEach(() => {
 
 /** The toggle for `BOT`, in a tile whose header is for `headerChat`. */
 function mountToggle(headerChat: string | null): void {
-  mountToggleFor(headerChat, undefined, true, true, false);
+  mountToggleFor({
+    headerChat,
+    oldHistory: undefined,
+    hasMessages: true,
+    loaded: true,
+    hidden: false,
+  });
 }
 
 /** The toggle for `BOT` whose host states `oldHistory` for it. */
-function mountToggleFor(
-  headerChat: string | null,
-  oldHistory: ChatOldHistory | undefined,
-  hasMessages: boolean,
-  loaded: boolean,
-  hidden: boolean,
-): void {
+function mountToggleFor(options: {
+  readonly headerChat: string | null;
+  readonly oldHistory: ChatOldHistory | undefined;
+  readonly hasMessages: boolean;
+  readonly loaded: boolean;
+  readonly hidden: boolean;
+}): void {
+  const { headerChat, oldHistory, hasMessages, loaded, hidden } = options;
   const chats = [BOT, OTHER_BOT].map((id) =>
     chatProjection(id, {
       hostId: HOST,
@@ -143,7 +150,13 @@ describe("the Detailed view eye", () => {
 
   it("is hidden while a subagent's conversation is open", () => {
     setCourierDetailedView(BOT, false);
-    mountToggleFor(null, undefined, true, true, true);
+    mountToggleFor({
+      headerChat: null,
+      oldHistory: undefined,
+      hasMessages: true,
+      loaded: true,
+      hidden: true,
+    });
     expect(screen.queryByTestId("courier-floating-eye")).toBeNull();
     expect(toggle()).toBeNull();
   });
@@ -176,14 +189,26 @@ describe("the Detailed view eye", () => {
     it("is not drawn while nothing has been sent since the update", () => {
       setCourierDetailedView(BOT, false);
 
-      mountToggleFor(null, UNFOLDED, true, true, false);
+      mountToggleFor({
+        headerChat: null,
+        oldHistory: UNFOLDED,
+        hasMessages: true,
+        loaded: true,
+        hidden: false,
+      });
 
       expect(toggle()).toBeNull();
     });
 
     it("is drawn pressed when the chat is kept in Detailed view, and gone once the person leaves it", () => {
       setCourierDetailedView(BOT, true);
-      mountToggleFor(null, UNFOLDED, true, true, false);
+      mountToggleFor({
+        headerChat: null,
+        oldHistory: UNFOLDED,
+        hasMessages: true,
+        loaded: true,
+        hidden: false,
+      });
       expect(toggle()?.getAttribute("aria-label")).toBe("Leave detailed view");
 
       fireEvent.click(screen.getByTestId("courier-detailed-view-toggle"));
@@ -194,7 +219,13 @@ describe("the Detailed view eye", () => {
     it("is drawn once her first message has folded the old conversation", () => {
       setCourierDetailedView(BOT, false);
 
-      mountToggleFor(null, FOLDED, true, true, false);
+      mountToggleFor({
+        headerChat: null,
+        oldHistory: FOLDED,
+        hasMessages: true,
+        loaded: true,
+        hidden: false,
+      });
 
       expect(toggle()?.getAttribute("aria-label")).toBe("Detailed view");
     });
@@ -202,28 +233,58 @@ describe("the Detailed view eye", () => {
 
   it("is drawn pressed in Detailed view before the chat holds a message, and as the eye in a bot nothing has been written in", () => {
     setCourierDetailedView(BOT, true);
-    mountToggleFor(null, undefined, false, true, false);
+    mountToggleFor({
+      headerChat: null,
+      oldHistory: undefined,
+      hasMessages: false,
+      loaded: true,
+      hidden: false,
+    });
     expect(toggle()?.getAttribute("aria-label")).toBe("Leave detailed view");
     cleanup();
 
     setCourierDetailedView(BOT, false);
-    mountToggleFor(null, undefined, false, true, false);
+    mountToggleFor({
+      headerChat: null,
+      oldHistory: undefined,
+      hasMessages: false,
+      loaded: true,
+      hidden: false,
+    });
     expect(toggle()?.getAttribute("aria-label")).toBe("Detailed view");
   });
 
   it("is not drawn before the chat's snapshot has loaded, empty or not", () => {
     setCourierDetailedView(BOT, false);
 
-    mountToggleFor(null, undefined, false, false, false);
+    mountToggleFor({
+      headerChat: null,
+      oldHistory: undefined,
+      hasMessages: false,
+      loaded: false,
+      hidden: false,
+    });
     expect(toggle()).toBeNull();
     cleanup();
 
-    mountToggleFor(null, undefined, true, false, false);
+    mountToggleFor({
+      headerChat: null,
+      oldHistory: undefined,
+      hasMessages: true,
+      loaded: false,
+      hidden: false,
+    });
     expect(toggle()).toBeNull();
     cleanup();
 
     setCourierDetailedView(BOT, true);
-    mountToggleFor(null, undefined, true, false, false);
+    mountToggleFor({
+      headerChat: null,
+      oldHistory: undefined,
+      hasMessages: true,
+      loaded: false,
+      hidden: false,
+    });
     expect(toggle()).toBeNull();
   });
 
@@ -236,7 +297,13 @@ describe("the Detailed view eye", () => {
     }
 
     function mountWithReaders(hasMessages: boolean): void {
-      mountToggleFor(null, undefined, hasMessages, true, false);
+      mountToggleFor({
+        headerChat: null,
+        oldHistory: undefined,
+        hasMessages,
+        loaded: true,
+        hidden: false,
+      });
       render(
         <>
           <span data-testid="default">

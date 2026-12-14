@@ -198,7 +198,6 @@ for (const layout of LAYOUTS) {
         const eye = page.locator(EYE);
         await eye.focus();
         const beforeHandle = await eye.elementHandle();
-        if (beforeHandle === null) throw new Error("missing eye handle");
 
         await page.keyboard.press("Enter");
         await expect(eye).toHaveAttribute("aria-pressed", String(!detailed));

@@ -44,17 +44,16 @@ afterEach(() => {
   useThemeLibraryStore.setState({ panelAnimations: true });
 });
 
+const realMatchMedia = window.matchMedia.bind(window);
+
 function stubCoarsePointer(coarse: boolean): void {
-  vi.spyOn(window, "matchMedia").mockImplementation((query: string) => ({
-    matches: query === "(pointer: coarse)" ? coarse : false,
-    media: query,
-    onchange: null,
-    addListener: () => undefined,
-    removeListener: () => undefined,
-    addEventListener: () => undefined,
-    removeEventListener: () => undefined,
-    dispatchEvent: () => false,
-  }));
+  vi.spyOn(window, "matchMedia").mockImplementation(
+    (query: string): MediaQueryList =>
+      Object.defineProperty(realMatchMedia(query), "matches", {
+        configurable: true,
+        value: query === "(pointer: coarse)" ? coarse : false,
+      }),
+  );
 }
 
 function Default(): string {
