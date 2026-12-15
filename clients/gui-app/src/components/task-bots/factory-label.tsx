@@ -1,7 +1,11 @@
 import { useEffect, type ReactNode } from "react";
+import { Check } from "lucide-react";
 import { create } from "zustand";
 import type { TaskKind } from "@traycer/protocol/host/epic/task-kind";
-import { factoryAppearance } from "@/components/layout/tabs/side-strip/task-list-grouping";
+import {
+  factoryAppearance,
+  type TaskListBadgeColor,
+} from "@/components/layout/tabs/side-strip/task-list-grouping";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { ContextMenuCheckboxItem } from "@/components/ui/context-menu";
 import { DropdownMenuCheckboxItem } from "@/components/ui/dropdown-menu";
@@ -53,27 +57,116 @@ function settlePendingKind(key: string, kind: TaskKind): void {
   }
 }
 
-/**
- * "Factory", the system label at the top of a task's Labels menu. It is the
- * task's kind: ticking it makes the task a factory in place, with the
- * colour a new factory in its environment takes, and unticking makes it a
- * task again, without the colour. Its bots carry on either way. A press closes
- * the menu, as the row then moves between the factories and the tasks, and
- * the row stays busy until the new kind is read back. It stays in the menu
- * while it can't be changed, saying why.
- */
-export function FactoryLabelItem(props: {
+interface FactoryLabelTarget {
   readonly taskId: string;
   /** Whether the person may change the task. */
   readonly canEdit: boolean;
   /** Whether the read that says if the person may change the task failed. */
   readonly rightsUnknown: boolean;
-  /** Drawn in a dropdown menu rather than a context menu. */
-  readonly dropdown: boolean;
-}): ReactNode {
+}
+
+/**
+ * "Factory", the system label in a task's Labels menu. It is the task's
+ * kind: ticking it makes the task a factory in place, with the colour a new
+ * factory in its environment takes, and unticking makes it a task again,
+ * without the colour. Its bots carry on either way. A press closes the menu,
+ * as the row then moves between the factories and the tasks, and the row
+ * stays busy until the new kind is read back. It stays in the menu while it
+ * can't be changed, saying why.
+ */
+export function FactoryLabelItem(
+  props: FactoryLabelTarget & {
+    /** Drawn in a dropdown menu rather than a context menu. */
+    readonly dropdown: boolean;
+  },
+): ReactNode {
   const CheckboxItem = props.dropdown
     ? DropdownMenuCheckboxItem
     : ContextMenuCheckboxItem;
+  const factory = useFactoryLabel(props);
+  return (
+    <CheckboxItem
+      checked={factory.checked}
+      disabled={factory.disabled}
+      onCheckedChange={factory.toggle}
+    >
+      <FactoryLabelContent factory={factory} />
+    </CheckboxItem>
+  );
+}
+
+/**
+ * The same Factory row on the phone's Labels sheet, which is not a menu. A
+ * press closes the sheet through `onPressed`, as it closes the menu.
+ */
+export function FactoryLabelSheetRow(
+  props: FactoryLabelTarget & {
+    readonly onPressed: () => void;
+  },
+): ReactNode {
+  const factory = useFactoryLabel(props);
+  return (
+    <button
+      type="button"
+      role="checkbox"
+      aria-checked={factory.checked}
+      disabled={factory.disabled}
+      data-labels-panel-row=""
+      className="flex w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-start text-ui-sm outline-hidden select-none hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground disabled:opacity-50 pointer-coarse:min-h-11"
+      onClick={() => {
+        factory.toggle();
+        props.onPressed();
+      }}
+    >
+      <FactoryLabelContent factory={factory} />
+      {factory.checked ? (
+        <Check className="size-4 shrink-0" aria-hidden />
+      ) : null}
+    </button>
+  );
+}
+
+interface FactoryLabelState {
+  readonly checked: boolean;
+  readonly disabled: boolean;
+  readonly busy: boolean;
+  readonly blocker: string | null;
+  readonly badgeColor: TaskListBadgeColor | null;
+  readonly toggle: () => void;
+}
+
+function FactoryLabelContent(props: {
+  readonly factory: FactoryLabelState;
+}): ReactNode {
+  const { factory } = props;
+  return (
+    <>
+      <FactoryBadge color={factory.badgeColor} className={undefined} />
+      <span className="flex min-w-0 flex-col">
+        <span className="flex items-center gap-1.5">
+          Factory
+          {factory.busy ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId={undefined}
+              variant={undefined}
+            />
+          ) : null}
+        </span>
+        {factory.blocker === null ? null : (
+          <small className="text-ui-xs text-muted-foreground">
+            {factory.blocker}
+          </small>
+        )}
+      </span>
+      <span className="ms-auto shrink-0 ps-3 text-ui-xs whitespace-nowrap text-muted-foreground">
+        System
+      </span>
+    </>
+  );
+}
+
+function useFactoryLabel(props: FactoryLabelTarget): FactoryLabelState {
   const listed = useListedTask(props.taskId);
   const hostCanChange = useHostSupportsMethod(
     listed.hostId,
@@ -101,64 +194,42 @@ export function FactoryLabelItem(props: {
     props.canEdit,
     props.rightsUnknown,
   );
-  return (
-    <CheckboxItem
-      checked={factory}
-      disabled={blocker !== null || busy}
-      onCheckedChange={() => {
-        if (blocker !== null || busy || listed.hostId === null || key === null)
-          return;
-        const kind: TaskKind = factory ? "task" : "factory";
-        setPendingKind(key, { kind, written: false });
-        setTaskKind
-          .mutateAsync({
-            hostId: listed.hostId,
-            epicId: props.taskId,
-            kind,
-            appearance: factory
-              ? null
-              : factoryAppearance(environmentColor ?? nextColor),
-          })
-          .then(
-            () => {
-              if (usePendingKindStore.getState().byKey[key]?.kind !== kind)
-                return;
-              setPendingKind(key, { kind, written: true });
-              window.setTimeout(() => {
-                settlePendingKind(key, kind);
-              }, KIND_READ_BACK_MS);
-            },
-            // The hook says why; the row can be pressed again.
-            () => {
+  return {
+    checked: factory,
+    disabled: blocker !== null || busy,
+    busy,
+    blocker,
+    badgeColor: factory ? row.badgeColor : null,
+    toggle: () => {
+      if (blocker !== null || busy || listed.hostId === null || key === null)
+        return;
+      const kind: TaskKind = factory ? "task" : "factory";
+      setPendingKind(key, { kind, written: false });
+      setTaskKind
+        .mutateAsync({
+          hostId: listed.hostId,
+          epicId: props.taskId,
+          kind,
+          appearance: factory
+            ? null
+            : factoryAppearance(environmentColor ?? nextColor),
+        })
+        .then(
+          () => {
+            if (usePendingKindStore.getState().byKey[key]?.kind !== kind)
+              return;
+            setPendingKind(key, { kind, written: true });
+            window.setTimeout(() => {
               settlePendingKind(key, kind);
-            },
-          );
-      }}
-    >
-      <FactoryBadge
-        color={factory ? row.badgeColor : null}
-        className={undefined}
-      />
-      <span className="flex min-w-0 flex-col">
-        <span className="flex items-center gap-1.5">
-          Factory
-          {busy ? (
-            <AgentSpinningDots
-              className={undefined}
-              testId={undefined}
-              variant={undefined}
-            />
-          ) : null}
-        </span>
-        {blocker === null ? null : (
-          <small className="text-ui-xs text-muted-foreground">{blocker}</small>
-        )}
-      </span>
-      <span className="ms-auto shrink-0 ps-3 text-ui-xs whitespace-nowrap text-muted-foreground">
-        System
-      </span>
-    </CheckboxItem>
-  );
+            }, KIND_READ_BACK_MS);
+          },
+          // The hook says why; the row can be pressed again.
+          () => {
+            settlePendingKind(key, kind);
+          },
+        );
+    },
+  };
 }
 
 /** Why the task's kind can't be changed from here, or `null`. */

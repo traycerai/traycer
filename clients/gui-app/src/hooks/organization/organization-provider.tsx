@@ -573,7 +573,15 @@ export function OrganizationProvider({
         : null}
       {children}
       <OrganizationDialogHost
-        dialog={supported && dialog?.scope === scope ? dialog.value : null}
+        dialog={
+          // The phone's Labels sheet is the desktop's Labels submenu, which
+          // stays open while edits can't be sent: its Factory row does not
+          // go through organization, and its label rows turn read-only.
+          dialog?.scope === scope &&
+          (supported || dialog.value.kind === "task-labels-sheet")
+            ? dialog.value
+            : null
+        }
         onClose={() => setDialog(null)}
         returnFocusTo={dialog?.returnFocusTo}
       />

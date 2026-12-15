@@ -1,14 +1,8 @@
 import { useEpicCollaboratorsQuery } from "@/hooks/epics/use-epic-collaborators-query";
 import { useMutation } from "@tanstack/react-query";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
-import {
-  sendOnPress,
-  useWritePress,
-  type WritePress,
-} from "@/hooks/use-write-press";
+import { useWritePress, type WritePress } from "@/hooks/use-write-press";
 import { organizationKeys } from "@/lib/query-keys/organization-query-keys";
-import { toastFromHostError } from "@/lib/host-error-toast";
-import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 import {
   useId,
   useRef,
@@ -64,12 +58,22 @@ import {
   labelOwnerName,
 } from "./organization-label-owner";
 import { captureOrganizationDialogOpener } from "./organization-dialog-focus";
-import { useServedByCloud } from "@/lib/host/serving-decision";
+import {
+  isSystemLabelName,
+  sendLabelCommandOnPress,
+  SYSTEM_LABEL_NAME_REFUSAL,
+} from "./label-editing";
+import {
+  TaskLabelsSheet,
+  type TaskLabelsSheetRequest,
+} from "./task-labels-sheet";
 
 export type OrganizationDialog =
-  | { kind: "labels"; taskId: string; canEdit: boolean; poolFallback?: boolean }
+  | { kind: "labels"; taskId: string; canEdit: boolean }
   | { kind: "new-group"; taskId: string }
-  | { kind: "manage-labels" };
+  | { kind: "manage-labels" }
+  | { kind: "copy-label"; taskId: string; label: TaskLabel }
+  | ({ kind: "task-labels-sheet" } & TaskLabelsSheetRequest);
 
 export function OrganizationDialogHost(props: {
   readonly dialog: OrganizationDialog | null;
@@ -79,6 +83,14 @@ export function OrganizationDialogHost(props: {
   const { dialog, onClose } = props;
   const openerRef = useRef<HTMLElement | null>(null);
   if (dialog === null) return null;
+  if (dialog.kind === "task-labels-sheet")
+    return (
+      <TaskLabelsSheet
+        request={dialog}
+        onClose={onClose}
+        returnFocusTo={props.returnFocusTo ?? null}
+      />
+    );
   return (
     <Dialog
       open
@@ -111,19 +123,11 @@ function OrganizationDialogBody({
   dialog,
   onClose,
 }: {
-  readonly dialog: OrganizationDialog;
+  readonly dialog: Exclude<OrganizationDialog, { kind: "task-labels-sheet" }>;
   readonly onClose: () => void;
 }) {
   switch (dialog.kind) {
     case "labels":
-      if (dialog.poolFallback)
-        return (
-          <TabLabelsEditor
-            key={dialog.taskId}
-            taskId={dialog.taskId}
-            canEdit={dialog.canEdit}
-          />
-        );
       return (
         <TaskLabelsEditor
           key={dialog.taskId}
@@ -141,6 +145,15 @@ function OrganizationDialogBody({
       );
     case "manage-labels":
       return <ManageLabels />;
+    case "copy-label":
+      return (
+        <LabelEditor
+          key={`${dialog.label.ownerId}:${dialog.label.labelId}`}
+          editor={{ kind: "copy", label: dialog.label, taskId: dialog.taskId }}
+          applyTaskId={dialog.taskId}
+          onClose={onClose}
+        />
+      );
   }
 }
 
@@ -305,7 +318,7 @@ function LabelEditor(props: {
       (props.editor.kind !== "edit" ||
         l.labelId !== props.editor.label.labelId),
   );
-  const reserved = normalized === "imported" || normalized === "automation";
+  const reserved = isSystemLabelName(name);
   const capturePress = useWritePress();
   const saveLabel = usePressCapturedMutation<void, Error, boolean, WritePress>(
     capturePress,
@@ -313,19 +326,8 @@ function LabelEditor(props: {
       mutationKey: organizationKeys.workflow("save-label"),
       mutationFn: async (reuse, write) => {
         if (organization === null) return;
-        // A new label is attached once it exists: both go out only on the
-        // sign-in the person saved on.
-        const command = (action: OrganizationCommandAction): Promise<void> => {
-          let started = false;
-          return sendOnPress(write, "organization.command", null, () => {
-            started = true;
-            return organization.command(action);
-          }).catch((error: unknown) => {
-            if (!started && error instanceof SettingsSaveSignInEndedError)
-              toastFromHostError(error, "Couldn't save organization changes.");
-            throw error;
-          });
-        };
+        const command = (action: OrganizationCommandAction): Promise<void> =>
+          sendLabelCommandOnPress(organization, write, action);
         const editor = props.editor;
         let labelId: string = crypto.randomUUID();
         if (editor.kind === "edit") labelId = editor.label.labelId;
@@ -406,7 +408,7 @@ function LabelEditor(props: {
       />
       {reserved ? (
         <p className="text-ui-xs text-destructive">
-          This name belongs to a system label. Choose another name.
+          {SYSTEM_LABEL_NAME_REFUSAL}
         </p>
       ) : null}
       {/* A pending create may already be present in the optimistic catalog. */}
@@ -447,26 +449,6 @@ function LabelEditor(props: {
         </SaveButton>
       </DialogFooter>
     </form>
-  );
-}
-
-function TabLabelsEditor(props: {
-  readonly taskId: string;
-  readonly canEdit: boolean;
-}) {
-  const servedByCloud = useServedByCloud();
-  const hasLabels = useOrganizationView(
-    (view) => view?.taskLabels[props.taskId] !== undefined,
-    Object.is,
-  );
-  // The pool checks this task's grant before returning label state; the server
-  // uses the same permission to read and change its organization.
-  const poolCanEdit = servedByCloud && hasLabels;
-  return (
-    <TaskLabelsEditor
-      taskId={props.taskId}
-      canEdit={props.canEdit || poolCanEdit}
-    />
   );
 }
 
