@@ -350,12 +350,13 @@ test("following the end of a bot's chat, a row the bots view is known not to dra
   await nextFrames(page, 10);
   const frames = await stopSampling(page);
 
-  // Rows outside the eager tail still need a placeholder to load on scroll.
+  // The bots view lists only ready stretches and never draws a placeholder row.
   const anyPlaceholder = frames.filter((frame) => frame.placeholdersInView > 0);
   test.info().annotations.push({
     type: "frames with any placeholder in view",
     description: `${String(anyPlaceholder.length)} of ${String(frames.length)}`,
   });
+  expect(anyPlaceholder.length).toBe(0);
   expect(frames.length, "frames sampled").toBeGreaterThan(100);
   const knownHidden = frames.filter(
     (frame) => frame.knownHiddenPlaceholders > 0,
