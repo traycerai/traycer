@@ -52,6 +52,7 @@ import type {
   InterviewSegment,
   ToolSegment,
 } from "@/stores/composer/chat-store";
+import { Toaster } from "@/components/ui/sonner";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
   createFixtureMessengerFactory,
@@ -951,6 +952,7 @@ export function CourierBubbleLineRoomFixture(): ReactNode {
                   </div>
                 ) : null}
               </div>
+              <Toaster />
             </TombstonedProfileContext>
           </TabHostContext>
         </EpicViewTabContext>

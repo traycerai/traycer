@@ -190,6 +190,7 @@ import { AccentDot } from "@/components/providers/accent-dot";
 import { HarnessIcon } from "@/components/home/pickers/harness-icon";
 import type { ProviderId } from "@/components/home/data/landing-options";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
+import { useCourierCopiedToast } from "@/components/courier/use-copy-text-entry";
 import {
   composerAttachmentsHoldSend,
   useComposerHashPaste,
@@ -1277,6 +1278,7 @@ function CourierUserMessageActionsLine(props: {
   const { copied, onCopy } = useUserMessageCopy(
     input.copyText,
     input.structuredContent,
+    useCourierCopiedToast(),
   );
   // With no text to copy, More would hold nothing: the bubble draws none.
   const more: ReadonlyArray<CourierBubbleMoreEntry> =
@@ -2146,10 +2148,11 @@ function useSentImageBytesResolver(): (
 function useUserMessageCopy(
   text: string,
   structuredContent: JsonContent | null,
+  onCopied: (() => void) | null,
 ): { readonly copied: boolean; readonly onCopy: () => void } {
   const { copied, copy, copyWith } = useClipboardCopy({
     resetMs: COPIED_RESET_MS,
-    onSuccess: null,
+    onSuccess: onCopied,
     onError: handleCopyError,
   });
   const resolveAttachmentBytes = useSentImageBytesResolver();
@@ -2209,7 +2212,7 @@ function MessageCopyButton({
   structuredContent: JsonContent | null;
   size: MessageActionIconSize;
 }): ReactNode {
-  const { copied, onCopy } = useUserMessageCopy(text, structuredContent);
+  const { copied, onCopy } = useUserMessageCopy(text, structuredContent, null);
 
   return (
     <MessageActionButton
@@ -2260,7 +2263,7 @@ function UserMessageTouchMenu({
   readonly copyText: string;
   readonly structuredContent: JsonContent | null;
 }): ReactNode {
-  const { onCopy } = useUserMessageCopy(copyText, structuredContent);
+  const { onCopy } = useUserMessageCopy(copyText, structuredContent, null);
   const canModify = actions !== null && actions.enabled;
   const onEdit = canModify ? actions.onEdit : null;
   const onDeleteRequest = canModify ? actions.onDeleteRequest : null;

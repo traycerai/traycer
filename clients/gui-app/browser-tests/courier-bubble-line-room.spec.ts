@@ -972,15 +972,18 @@ async function openLine(page: Page, subject: Subject): Promise<void> {
     await page.evaluate(() => matchMedia("(pointer: coarse)").matches),
   ).toBe(true);
   await subject.bubble.tap({ position: { x: 30, y: 10 } });
-  await expectActionsShown(touchStrip(page));
-  await nextFrames(page, 4);
+  await expect(focusOverlay(page)).toHaveCount(1);
+  await expect(focusMenu(page)).toBeVisible();
+  await nextFrames(page, 12);
 }
 
-/** The strip a tap shows: drawn over the list in the conversation's layer, not in a row. */
-function touchStrip(page: Page): Locator {
-  return page
-    .locator('[data-testid="courier-touch-layer"]')
-    .locator('[data-testid="courier-bubble-line"]');
+/** The focus overlay a tap opens over the list, outside the rows. */
+function focusOverlay(page: Page): Locator {
+  return page.getByRole("dialog", { name: "Message actions" });
+}
+
+function focusMenu(page: Page): Locator {
+  return page.getByTestId("courier-focus-menu");
 }
 
 /** A real touch at a point, which lands on whatever is there. */
@@ -1072,29 +1075,29 @@ test.describe("phone 390x844", () => {
 
       // The actions are drawn over the list, not in the bubble's row, so no
       // row moves for them.
-      await expect(touchStrip(page)).toHaveCount(1);
+      await expect(focusOverlay(page)).toHaveCount(1);
       await expect(
         subject.group.getByTestId("courier-bubble-line"),
       ).toHaveCount(0);
       expect(await rowBoxes(page)).toEqual(rowsBefore);
     });
   }
-  test("a tap on the decided approval under an opened line opens the approval", async ({
+
+  test("closing the overlay restores taps on the decided approval under the message", async ({
     page,
   }, testInfo) => {
     await openFixture(page);
     const subject = await subjectOf(page, APPROVAL_CASE);
     const trigger = nextOf(subject).getByRole("button").first();
     await openLine(page, subject);
+    await page.keyboard.press("Escape");
+    await expect(focusOverlay(page)).toHaveCount(0);
 
     const box = await boxOf(trigger);
     const x = box.left + 30;
-    // Its top edge: the strip never stands over a control, so a tap there
-    // reaches the control.
     expect(await hitIsIn(trigger, x, box.top + 2)).toBe(true);
     const events = await touchAt(page, x, box.top + 2, testInfo);
 
-    // The press and the release both land on the approval's own button.
     expect(events).toEqual([
       "pointerdown:BUTTON:Approved 1 request",
       "mousedown:BUTTON:Approved 1 request",
@@ -1102,6 +1105,7 @@ test.describe("phone 390x844", () => {
       "click:BUTTON:Approved 1 request",
     ]);
     await expect(trigger).toHaveAttribute("aria-expanded", "true");
+    await expect(focusOverlay(page)).toHaveCount(0);
   });
 });
 
@@ -1112,7 +1116,7 @@ test.describe("phone 390x844, a message with a card right under it", () => {
     isMobile: true,
   });
 
-  test("with the bubble's upper edge clipped, a tap shows the docked strip, and a tap at the approval's top edge fires the approval", async ({
+  test("with the bubble's upper edge clipped, a tap opens the overlay, and closing it leaves the approval's top edge hittable", async ({
     page,
   }, testInfo) => {
     await openFixture(page);
@@ -1130,11 +1134,10 @@ test.describe("phone 390x844, a message with a card right under it", () => {
     const now = await boxOf(subject.bubble);
 
     await page.touchscreen.tap(now.left + 24, list.top + 40);
-    await nextFrames(page, 12);
+    await expect(focusOverlay(page)).toHaveCount(1);
+    await page.keyboard.press("Escape");
+    await expect(focusOverlay(page)).toHaveCount(0);
 
-    const strip = touchStrip(page);
-    await expect(strip).toHaveCount(1);
-    await expect(strip).toHaveAttribute("data-placement", "docked");
     const box = await boxOf(trigger);
     const x = box.left + 30;
     expect(await hitIsIn(trigger, x, box.top + 2)).toBe(true);
@@ -1145,13 +1148,14 @@ test.describe("phone 390x844, a message with a card right under it", () => {
       "mouseup:BUTTON:Approved 1 request",
       "click:BUTTON:Approved 1 request",
     ]);
+    await expect(focusOverlay(page)).toHaveCount(0);
   });
 });
 
 test.describe("tablet 820x1180, touch", () => {
   // Wide enough for the pill, but a finger drives it: Chrome reports a coarse
-  // pointer only while it emulates a mobile device, so the actions are the
-  // line under the bubble, as on a phone, and never the pill.
+  // pointer only while it emulates a mobile device, so the actions open in the
+  // focus overlay, as on a phone, and never the pill.
   test.use({
     viewport: { width: 820, height: 1180 },
     hasTouch: true,
@@ -1163,30 +1167,30 @@ test.describe("tablet 820x1180, touch", () => {
   }) => {
     await openFixture(page);
     const subject = await subjectOf(page, ANSWERED_CASE);
-    await expect(touchStrip(page)).toHaveCount(0);
+    await expect(focusOverlay(page)).toHaveCount(0);
     const rowsBefore = await rowBoxes(page);
 
     await openLine(page, subject);
 
-    await expect(touchStrip(page)).toHaveCSS("position", "absolute");
+    await expect(focusMenu(page)).toHaveCSS("position", "absolute");
     expect(await rowBoxes(page)).toEqual(rowsBefore);
   });
-  test("a tap on the decided approval under an opened line opens the approval, not the details", async ({
+
+  test("after closing the overlay, a tap on the decided approval opens the approval, not the overlay", async ({
     page,
   }, testInfo) => {
     await openFixture(page);
     const subject = await subjectOf(page, APPROVAL_CASE);
     const trigger = nextOf(subject).getByRole("button").first();
     await openLine(page, subject);
-    await picture(page, testInfo, "pill-review-tablet-open");
+    await page.keyboard.press("Escape");
+    await expect(focusOverlay(page)).toHaveCount(0);
 
     const box = await boxOf(trigger);
     const x = box.left + 30;
     expect(await hitIsIn(trigger, x, box.top + 2)).toBe(true);
-
     const events = await touchAt(page, x, box.top + 2, testInfo);
 
-    // The press and the release both land on the approval's own button.
     expect(events).toEqual([
       "pointerdown:BUTTON:Approved 1 request",
       "mousedown:BUTTON:Approved 1 request",
@@ -1194,23 +1198,24 @@ test.describe("tablet 820x1180, touch", () => {
       "click:BUTTON:Approved 1 request",
     ]);
     await expect(trigger).toHaveAttribute("aria-expanded", "true");
-    await expect(page.getByTestId("courier-message-details")).toHaveCount(0);
+    await expect(focusOverlay(page)).toHaveCount(0);
   });
 
-  test("a tap on the answered question's toggle under an opened line opens the card, not the details", async ({
+  test("after closing the overlay, a tap on the answered question's toggle opens the card, not the overlay", async ({
     page,
   }, testInfo) => {
     await openFixture(page);
     const subject = await subjectOf(page, ANSWERED_CASE);
     const toggle = nextOf(subject).locator("button[aria-expanded]").first();
     await openLine(page, subject);
+    await page.keyboard.press("Escape");
+    await expect(focusOverlay(page)).toHaveCount(0);
 
     const box = await boxOf(toggle);
     const x = box.left + 30;
     expect(await hitIsIn(toggle, x, box.top + 2)).toBe(true);
     const events = await touchAt(page, x, box.top + 2, testInfo);
 
-    // The press and the release both land on the toggle itself.
     expect(
       events.map((event) => event.split(":")[0] + ":" + event.split(":")[1]),
     ).toEqual([
@@ -1220,10 +1225,10 @@ test.describe("tablet 820x1180, touch", () => {
       "click:BUTTON",
     ]);
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
-    await expect(page.getByTestId("courier-message-details")).toHaveCount(0);
+    await expect(focusOverlay(page)).toHaveCount(0);
   });
 
-  test("a tap on a link in the bubble's last line reaches the link under an opened line", async ({
+  test("a tap on a link in the bubble's last line reaches the link under an opened overlay", async ({
     page,
   }, testInfo) => {
     await openFixture(page);
@@ -1249,7 +1254,6 @@ test.describe("tablet 820x1180, touch", () => {
     });
 
     const box = await boxOf(link);
-    // The link's own bottom edge, where the line used to reach over it.
     const x = (box.left + box.right) / 2;
     expect(await hitIsIn(link, x, box.bottom - 2)).toBe(true);
     await touchAt(page, x, box.bottom - 2, testInfo);
@@ -1263,40 +1267,22 @@ test.describe("tablet 820x1180, touch", () => {
     ["answered question", ANSWERED_CASE],
     ["decided approval", APPROVAL_CASE],
   ] as const) {
-    test(`opened, its buttons keep 44px of height and leave what follows its own: ${label}`, async ({
+    test(`opened, its menu rows keep 44px of height: ${label}`, async ({
       page,
     }) => {
       await openFixture(page);
       const subject = await subjectOf(page, bubbleCase);
-      const next = nextOf(subject);
       await openLine(page, subject);
 
-      // Details is the trigger the touch scope once left without a hit area:
-      // it must be there to be measured.
+      const menu = focusMenu(page);
       await expect(
-        touchStrip(page).getByRole("button", { name: "Message details" }),
+        menu.getByRole("menuitem", { name: "Message details" }),
       ).toHaveCount(1);
-      const buttons = touchStrip(page).getByRole("button");
-      const count = await buttons.count();
+      const items = menu.getByRole("menuitem");
+      const count = await items.count();
       expect(count).toBeGreaterThan(0);
       for (let i = 0; i < count; i += 1) {
-        // The hit area is one run of points that reach the button, 44px or more.
-        expect(await hitSpanOf(buttons.nth(i))).toBeGreaterThanOrEqual(44);
-      }
-
-      // What follows keeps its own controls: the strip covers none of them.
-      const controls = next.getByRole("button");
-      const controlCount = await controls.count();
-      for (let i = 0; i < controlCount; i += 1) {
-        const control = controls.nth(i);
-        const at = await boxOf(control);
-        expect(
-          await hitIsIn(
-            control,
-            (at.left + at.right) / 2,
-            (at.top + at.bottom) / 2,
-          ),
-        ).toBe(true);
+        expect(await hitSpanOf(items.nth(i))).toBeGreaterThanOrEqual(44);
       }
     });
   }

@@ -918,13 +918,14 @@ async function expectFocusLandedOn(
   await nextFrames(page, 10);
 
   if (touch) {
-    // On a phone its actions are the strip over the list: Reply is in it.
+    // On a phone its actions open in the focus menu over the list: Reply is first.
     const onReply = await page.evaluate(() => {
       const active = document.activeElement;
       return (
-        active?.getAttribute("aria-label") === "Reply" &&
+        active?.getAttribute("role") === "menuitem" &&
+        active.textContent.trim() === "Reply" &&
         document
-          .querySelector('[data-testid="courier-touch-layer"]')
+          .querySelector('[data-testid="courier-focus-menu"]')
           ?.contains(active) === true
       );
     });
