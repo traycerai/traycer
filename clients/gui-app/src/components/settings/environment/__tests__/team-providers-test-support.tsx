@@ -229,7 +229,6 @@ export function publishSettingsApi(
     openHistory: () => undefined,
     close: () => undefined,
     setSection,
-    promoteToTab: () => undefined,
     isOverlayActive: () => true,
   });
 }

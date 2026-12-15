@@ -34,11 +34,6 @@ function Frame(props: { readonly open: boolean }): ReactNode {
         contentClassName="h-1/4 w-1/4"
         dataAttributes={{}}
         headerActions={null}
-        promote={{
-          ariaLabel: "Open as tab",
-          testId: "promote",
-          onPromote: () => undefined,
-        }}
         closeTestId="close"
         onClose={() => undefined}
         onEscapeKeyDown={() => undefined}

@@ -146,12 +146,6 @@ export interface CreatePhaseMigrationForSplitCommand extends CreateDraftForSplit
   readonly name: string | undefined;
 }
 
-export interface CreateSystemForSplitCommand extends CreateDraftForSplitCommand {
-  readonly systemKind: "history" | "settings";
-  readonly name: string;
-  readonly lastPath: string;
-}
-
 /**
  * Pairing keeps its requested visual order while the caller explicitly names
  * the member that should own focus after the one layout transaction commits.
@@ -1095,39 +1089,6 @@ export class TabCommandCoordinator {
             .openPhaseMigrationTabWithId(ref.id, command.phaseId, command.name);
         });
       },
-      applyRemovals: () => undefined,
-    });
-    return ref;
-  }
-
-  createSystemForSplit(command: CreateSystemForSplitCommand): TabRef | null {
-    const ref: TabRef = { kind: command.systemKind, id: command.systemKind };
-    const layout = currentLayoutForFillableSplit(command);
-    if (layout.systemTabs[command.systemKind] !== null) return null;
-    const withSystem = {
-      ...layout,
-      systemTabs: {
-        ...layout.systemTabs,
-        [command.systemKind]: {
-          id: command.systemKind,
-          kind: command.systemKind,
-          name: command.name,
-          lastPath: command.lastPath,
-        },
-      },
-    };
-    const next = replaceFillableSide(
-      withSystem,
-      { ...command, ref },
-      canFillSplitRef,
-    );
-    if (next === withSystem) return null;
-    this.execute({
-      layout: next,
-      reservedAdditions: [ref],
-      pendingRemovals: [],
-      projectSourceCompatibility: true,
-      applySources: () => undefined,
       applyRemovals: () => undefined,
     });
     return ref;

@@ -158,7 +158,6 @@ const MODAL_API: SystemTabModalApi = {
   openHistory: () => undefined,
   close: () => undefined,
   setSection: () => undefined,
-  promoteToTab: () => undefined,
   isOverlayActive: (kind) => kind === VARIANT.active.kind,
 };
 setSystemTabModalApi(MODAL_API);
@@ -211,7 +210,6 @@ export function Fixture(): ReactNode {
           active={VARIANT.active}
           editingTheme={false}
           onClose={() => undefined}
-          onPromote={() => undefined}
         />
       </Ready>
     </DialogPrimitive.Root>

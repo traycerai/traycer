@@ -420,7 +420,6 @@ function renderInModal(onClose: () => void): void {
           active={{ kind: "history", section: null }}
           editingTheme={false}
           onClose={onClose}
-          onPromote={() => undefined}
         />
       </DialogPrimitive.Root>
     ),

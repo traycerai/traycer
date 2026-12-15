@@ -8,10 +8,9 @@ declare global {
   }
 }
 
-// On a window wider than a phone, Settings is only the modal: its title bar
-// has no "Open Settings as a tab" button, while History's modal keeps its own.
-// The phone keeps the full-screen Settings page, a list of sections at
-// /settings. The surfaces are the real ones (see
+// On a window wider than a phone, Settings and History are only modals: their
+// title bars have Close and no "Open as a tab" button. The phone keeps the
+// full-screen Settings page, a list of sections at /settings. The surfaces are the real ones (see
 // `src/__tests__/browser/settings-modal-only.tsx`); each test saves its
 // screenshot before it asserts.
 

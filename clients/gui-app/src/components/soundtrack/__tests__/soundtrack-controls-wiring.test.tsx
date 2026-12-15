@@ -192,7 +192,6 @@ describe("the controls under a real router's Settings overlay", () => {
               active={{ kind: "settings", section: null }}
               editingTheme={false}
               onClose={() => undefined}
-              onPromote={() => undefined}
             />
           </DialogPrimitive.Root>
         ) : null}
