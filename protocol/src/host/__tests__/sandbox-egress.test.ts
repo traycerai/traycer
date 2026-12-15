@@ -7,7 +7,6 @@ import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-flo
 import {
   SANDBOX_EGRESS_REFUSAL_CODES,
   SANDBOX_EGRESS_SNAPSHOT_MAX_EVENTS,
-  SANDBOX_SECRET_REQUEST_TOOL,
   sandboxEgressEventSchema,
   sandboxEgressSubscribeClientFrameSchemaV10,
   sandboxEgressSubscribeServerFrameSchemaV10,
@@ -28,7 +27,8 @@ const REFUSED = {
   host: "db.example.com",
   protocol: "mysql",
   secret: "DB_PASSWORD",
-  howToRequest: SANDBOX_SECRET_REQUEST_TOOL,
+  // A value earlier gateways wrote; the field stays an open string.
+  howToRequest: "traycer_secret_request",
 };
 
 const TEARDOWN = {
@@ -159,10 +159,6 @@ describe("sandbox egress constants", () => {
     "SANDBOX_GUEST_NOT_CONFIGURED",
   ])("lists the %s refusal code", (code) => {
     expect(SANDBOX_EGRESS_REFUSAL_CODES).toContain(code);
-  });
-
-  it("names the secret request tool", () => {
-    expect(SANDBOX_SECRET_REQUEST_TOOL).toBe("traycer_secret_request");
   });
 });
 

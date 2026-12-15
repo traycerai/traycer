@@ -144,10 +144,6 @@ import { markdownToPlainText } from "@/lib/markdown/markdown-to-plain-text";
 import type { NotificationEntry } from "@traycer/protocol/notifications/notification-entry";
 import { formatNotification } from "@traycer/protocol/notifications/notification-formatter";
 import {
-  secretsNotificationDetail,
-  type SecretsNotificationDetail,
-} from "@/lib/notifications/secrets-notification-detail";
-import {
   isBotNotification,
   isDroppedNotification,
 } from "@/lib/notifications/dropped-notification-kinds";
@@ -172,10 +168,6 @@ export interface MergedNotificationRow {
    * the normalized navigation payload, where GUI chats and TUI agents both
    * intentionally route through a chat-shaped target. */
   readonly agentSurface?: "gui" | "tui" | null;
-  /** A secrets row's own facts (the grant request to decide, the export's
-   * expiry), read from its typed payload. Absent or `null` on every other
-   * row, and on a secrets row whose payload this build cannot read. */
-  readonly secrets?: SecretsNotificationDetail | null;
   /** What an agent's request asks for, from a `request.opened` row's typed
    * payload. Absent or `null` on every other row, and on a request row whose
    * payload this build cannot read. */
@@ -3003,7 +2995,6 @@ function rowFromHostEntryForOrigin(
     body: presentation.body,
     payload: known === null ? null : navigationPayloadFromKnown(known),
     agentSurface: agentSurfaceOfKnown(known),
-    secrets: secretsNotificationDetail(entry.kind, entry.payload),
     requestKind: requestKindOfKnown(known),
     chatSender: chatSenderOfKnown(known),
     filedChatTitle: promptChatTitleOfKnown(known),
@@ -3095,7 +3086,6 @@ export function rowFromCloudFeedRow(
     body: fallback.body,
     payload: known === null ? null : navigationPayloadFromKnown(known),
     agentSurface: agentSurfaceOfKnown(known),
-    secrets: secretsNotificationDetail(row.entry.kind, row.entry.payload),
     requestKind: requestKindOfKnown(known),
     chatSender: chatSenderOfKnown(known),
     filedChatTitle:
@@ -3237,8 +3227,8 @@ function isCurrentHostNotificationPageMutation(
 
 /**
  * Second-stage semantic parse, shared by a row's navigation, request kind,
- * surface, sender and filed chat name (the presentation and the secrets
- * detail read the payload on their own): the known payload schemas are the
+ * surface, sender and filed chat name (the presentation reads the payload on
+ * its own): the known payload schemas are the
  * ONLY contract. A payload this build understands, under its matching row
  * kind, maps to a typed navigation target compile-linked to the producer
  * schemas; anything else (a payload from a newer host, a malformed row, or a
@@ -3342,6 +3332,7 @@ const UNSHOWN_PAYLOAD_KINDS = [
   "worktree_deletion",
   "worktree_auto_cleanup",
   "secret_export_minted",
+  "secret_grant_request",
 ] as const;
 
 type UnshownPayload = Extract<
@@ -3416,11 +3407,6 @@ function navigationPayloadFromKnown(
     // the detached folder is a fact about the task's workspace.
     case "workspace_recovery":
       return navigationPayloadForWorkspaceRecovery(known.epicId, known.chatId);
-    // A grant request is about a sandbox agent's chat when the host could name
-    // one, and about nothing navigable otherwise: the decision is complete on
-    // the row itself.
-    case "secret_grant_request":
-      return navigationPayloadForSecretsRow(known.epicId, known.chatId);
   }
 }
 
@@ -3477,14 +3463,6 @@ function navigationPayloadForCollabRow(
         threadId: known.threadId,
       };
   }
-}
-
-function navigationPayloadForSecretsRow(
-  epicId: string | undefined,
-  chatId: string | undefined,
-): NotificationPayload | null {
-  if (epicId === undefined || chatId === undefined) return null;
-  return { kind: "chat", epicId, chatId };
 }
 
 function navigationPayloadForChatStopped(

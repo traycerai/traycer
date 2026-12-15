@@ -9,10 +9,17 @@ export const settingsDetailsQueryKeys = {
   ) => ["settings-details", hostId, subject, viewerUserId] as const,
   export: (subject: DetailsSubject) =>
     ["settings-details-export", subject] as const,
+  secretCapabilities: (environmentId: string, viewerUserId: string) =>
+    ["settings-secrets-capabilities", environmentId, viewerUserId] as const,
+  secretAccessLists: () => ["settings-secrets-access-list"] as const,
+  secretAccessList: (environmentId: string, viewerUserId: string) =>
+    ["settings-secrets-access-list", environmentId, viewerUserId] as const,
 };
 
 export const settingsDetailsMutationKeys = {
   secretCreate: () => ["environment.secrets.create"] as const,
+  secretValueCreate: () => ["environment.secrets.values.create"] as const,
+  secretAccessSave: () => ["environment.secrets.access.put"] as const,
   secretDestroy: () => ["environment.secrets.destroy"] as const,
   // Details' Retry of a removal: the versions read, then Remove again.
   secretRemovalRetry: () =>

@@ -95,7 +95,6 @@ import {
 } from "@traycer-clients/shared/host-client/voice-sessions";
 import { voiceLiveWindows } from "../windows/voice-live-windows";
 import {
-  decideSecretRequestViaHttp,
   replaceEnvironmentApiKeyViaHttp,
   fetchEnvironmentProvidersViaHttp,
   fetchSandboxGrantsViaHttp,
@@ -119,7 +118,6 @@ import {
   parseSandboxLifecycleVerb,
   parseSandboxVerbGesture,
   parseSandboxPatchRequest,
-  parseSecretRequestDecision,
   parseUpdateHostVersionPolicyInput,
 } from "./ipc-parsers";
 import type { RunnerIpcBridge } from "./runner-ipc-bridge";
@@ -1174,28 +1172,6 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
         bridge.options.authnBaseUrl,
         bearerToken,
         parseRequiredId(environmentId, "getEnvironmentProviders.environmentId"),
-      );
-    },
-  );
-
-  bridge.handleInvoke(
-    RunnerHostInvoke.decideSecretRequest,
-    async (
-      _event,
-      bearerToken: unknown,
-      environmentId: unknown,
-      requestId: unknown,
-      decision: unknown,
-    ) => {
-      assertString(bearerToken, "decideSecretRequest.bearerToken");
-      assertNullableString(environmentId, "decideSecretRequest.environmentId");
-      assertString(requestId, "decideSecretRequest.requestId");
-      return decideSecretRequestViaHttp(
-        bridge.options.authnBaseUrl,
-        bearerToken,
-        environmentId,
-        requestId,
-        parseSecretRequestDecision(decision),
       );
     },
   );

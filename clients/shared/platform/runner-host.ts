@@ -87,9 +87,7 @@ import type {
   EnvironmentProvidersFetchResult,
   SandboxGrantsFetchResult,
   TeamEnvironmentFetchResult,
-  SecretRequestDecideFetchResult,
 } from "../host-client/sandbox-secrets";
-import type { SecretRequestDecision } from "@traycer/protocol/host/sandbox-secrets";
 import type {
   SandboxAutomationOpenTarget,
   SandboxCreateRequest,
@@ -712,8 +710,7 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
   ): Promise<SandboxAutomationOpenFetchResult>;
   /**
    * The secrets broker (authn), with the user's bearer: the grants one
-   * sandbox host holds, and the answer to an agent's grant request. See
-   * `host-client/sandbox-secrets.ts`.
+   * sandbox host holds. See `host-client/sandbox-secrets.ts`.
    */
   getSandboxGrants(
     bearerToken: string,
@@ -736,12 +733,6 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
     bearerToken: string,
     environmentId: string,
   ): Promise<EnvironmentProvidersFetchResult>;
-  decideSecretRequest(
-    bearerToken: string,
-    environmentId: string | null,
-    requestId: string,
-    decision: SecretRequestDecision,
-  ): Promise<SecretRequestDecideFetchResult>;
   openExternalLink(url: string): Promise<void>;
 
   /**
