@@ -3138,6 +3138,46 @@ describe("<HarnessModelPicker />", () => {
     ).not.toBe("work-profile");
   });
 
+  it("only browses a provider with multiple managed sign-ins when its catalog reports a local sign-out", async () => {
+    const signedOutClaude: HarnessOption = {
+      ...CLAUDE_HARNESS,
+      authStatus: "unauthenticated",
+    };
+    queryMock.harnesses = [CODEX_HARNESS, signedOutClaude];
+    queryMock.catalogHarnesses = [
+      catalogHarness(CODEX_HARNESS, codexModels()),
+      catalogHarness(signedOutClaude, claudeModels()),
+    ];
+    const profiles = claudeProfilesForDropdown();
+    const work = profiles.find((profile) => profile.kind === "managed");
+    if (work === undefined) throw new Error("Expected a managed profile");
+    queryMock.providerStates = [
+      providerCliStateWithProfiles({
+        providerId: "claude-code",
+        profiles: [
+          ...profiles,
+          { ...work, profileId: "personal-profile", label: "Personal" },
+        ],
+      }),
+    ];
+    const { store, selections } = renderPicker(undefined);
+
+    await openPicker();
+    const claudeTab = screen.getByRole("tab", { name: "Claude" });
+    expect(claudeTab.getAttribute("data-degraded")).toBeNull();
+    fireEvent.click(claudeTab);
+
+    expect(claudeTab.getAttribute("aria-selected")).toBe("true");
+    expect(store.getState().selection.harnessId).toBe("codex");
+    expect(selections).toEqual([]);
+
+    fireEvent.click(screen.getByRole("menuitem", { name: "Personal" }));
+    expect(store.getState().selection).toMatchObject({
+      harnessId: "claude",
+      profileId: "personal-profile",
+    });
+  });
+
   it("reflects provider profile rename and recolor in the trigger and dropdown", async () => {
     const initialColor = PROVIDER_PROFILE_ACCENT_COLORS[0];
     const nextColor = PROVIDER_PROFILE_ACCENT_COLORS[4];

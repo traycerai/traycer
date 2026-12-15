@@ -162,7 +162,10 @@ import {
   providerIdToGuiHarnessId,
   sortGuiHarnessesByProviderOrder,
 } from "@/lib/provider-ordering";
-import { isProviderAmbientSignedOut } from "@/lib/providers/provider-ambient-auth";
+import {
+  isHarnessRowSignedOut,
+  isProviderAmbientSignedOut,
+} from "@/lib/providers/provider-ambient-auth";
 import { isProviderSignedOutCatalogError } from "@/lib/providers/provider-signed-out-catalog-error";
 import type { ProfileRowAdmission } from "@/components/providers/provider-profile-model";
 import {
@@ -183,7 +186,6 @@ const EMPTY_MODELS: ReadonlyArray<ModelOption> = [];
 // the commands prewarm query below, where an empty set is the correct shape
 // (see the comment at its call site).
 const EMPTY_COMMANDS_WORKING_DIRECTORIES: ReadonlyArray<string> = [];
-const EMPTY_DEGRADED_HARNESS_IDS: ReadonlySet<GuiHarnessId> = new Set();
 const EMPTY_PROFILES_BY_HARNESS_ID: ReadonlyMap<
   GuiHarnessId,
   ReadonlyArray<ProviderProfile>
@@ -582,13 +584,6 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     enabled: activityEnabled,
     subscribed: activityEnabled,
   });
-  const degradedHarnessIds = useMemo(
-    () =>
-      providersQuery.data === undefined
-        ? EMPTY_DEGRADED_HARNESS_IDS
-        : degradedHarnessIdsFromProviderStates(providersQuery.data.providers),
-    [providersQuery.data],
-  );
   // Managed-pack readiness, from the SAME `providers.list` response the rail
   // already reads for degraded/profile state - no extra query, no extra poll.
   const opencodeLine = useChatOpencodeLine();
@@ -845,6 +840,17 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       ),
     [catalog.harnesses, cloudTraycer, harnesses],
   );
+  const degradedHarnessIds = useMemo(() => {
+    const signedOut = degradedHarnessIdsFromProviderStates(
+      providersQuery.data?.providers ?? [],
+    );
+    for (const harness of catalogHarnesses) {
+      if (harness.enabled && isHarnessRowSignedOut(harness)) {
+        signedOut.add(harness.id);
+      }
+    }
+    return signedOut;
+  }, [catalogHarnesses, providersQuery.data]);
   const refreshCatalog = useRefreshHarnessCatalogForClient(runTargetClient);
   const runTargetReadiness = useReactiveHostReadiness(runTargetClient);
   const runTargetReachability = useHostReachability(targetHostId);
@@ -2327,7 +2333,7 @@ function orderModelPickerHarnesses<T extends HarnessOption>(
 
 function degradedHarnessIdsFromProviderStates(
   providers: ReadonlyArray<ProviderCliState>,
-): ReadonlySet<GuiHarnessId> {
+): Set<GuiHarnessId> {
   return new Set(
     providers.flatMap((provider) =>
       providerNeedsPickerReauth(provider)
