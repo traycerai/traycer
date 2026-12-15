@@ -242,9 +242,15 @@ const LIST_LINE_MARGIN_PX = 8;
  * pane: everything under the line (a question card, the message box) takes
  * the height it takes, and the list gets what the pane has left, never more
  * than every chip's list keeps. Shrinking the list moves the line down by
- * the same amount, so one measure settles it. Written to the element's style
- * rather than held in state: it is the box's own geometry, and nothing reads
- * it back.
+ * the same amount, so one measure settles it.
+ *
+ * Measured whenever the lower stack as a whole changes height (whatever in
+ * it grew: a card arriving, a child's card opening, the box growing) or the
+ * pane does. The stack is a bottom-anchored block whose children reach it
+ * through `display: contents` wrappers, and its height is what the transcript
+ * insets itself by, so the list cannot simply be the one flex child that
+ * shrinks. Written to the element's style rather than held in state: it is
+ * the box's own geometry, and nothing reads it back.
  */
 function useListKeepsLineInPane(
   listRef: RefObject<HTMLDivElement | null>,
@@ -267,13 +273,14 @@ function useListKeepsLineInPane(
       list.style.maxHeight = `min(${CHAT_DOCK_LIST_MAX_HEIGHT_CSS}, ${room}px)`;
     };
     fit();
-    if (pane === null) return undefined;
     const observer = new ResizeObserver(fit);
-    observer.observe(pane);
+    const stack = list.closest("[data-chat-lower-surfaces-overlay]");
+    if (stack !== null) observer.observe(stack);
+    if (pane !== null) observer.observe(pane);
     return () => {
       observer.disconnect();
     };
-  });
+  }, [listRef]);
 }
 
 /**
