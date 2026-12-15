@@ -3743,6 +3743,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   );
   const blockReveal = useChatNavigationBlockReveal({
     getScroller,
+    rowIndexByKeyRef,
   });
   const activeNavigationSettleCleanupRef =
     useRef<ActiveNavigationSettleCleanup | null>(null);
@@ -6225,7 +6226,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         )
           return null;
         return blockId !== null
-          ? chatBlockCenteredScrollTop(scrollNode, messageId, blockId)
+          ? chatBlockCenteredScrollTop(
+              scrollNode,
+              messageId,
+              blockId,
+              rowIndexByKeyRef.current,
+            )
           : issueTarget(index);
       };
       // The furthest a card's centre can be, on the reader's side `from`,
@@ -6453,7 +6459,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           // nonetheless mounted where the browser clamped. That is a landing
           // the reader can see, so it still rings and reveals its card.
           // Overscan can keep a row mounted far outside the viewport.
-          const row = queryMountedChatRowRoot(scrollNode, landingRow().rowKey);
+          const { rowKey, index } = landingRow();
+          const row =
+            index === undefined
+              ? null
+              : queryMountedChatRowRoot(scrollNode, rowKey);
           const viewport = scrollNode.getBoundingClientRect();
           const bounds = row?.getBoundingClientRect();
           if (
