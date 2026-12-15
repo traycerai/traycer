@@ -2,7 +2,7 @@ import { usePoolTierHostClient } from "@/hooks/host/use-pool-tier";
 import { readServingTierHostId } from "@/lib/host/app-serving-decision";
 import { useConfigurationKey } from "@/components/settings/environment/use-configuration-key";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
-import { useCallback, useState, type ReactNode } from "react";
+import { memo, useCallback, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -10,7 +10,10 @@ import { AddSecretDialog } from "@/components/settings/secrets/add-secret-dialog
 import { RemovedSecretRow } from "@/components/settings/secrets/removed-secret-row";
 import { SecretRow } from "@/components/settings/secrets/secret-row";
 import { EnvironmentSecretsPage } from "@/components/settings/secrets/secrets-page-environment";
-import { useEnvironmentSecretsForm } from "@/hooks/environment/team/use-environment-secret-access";
+import {
+  useEnvironmentSecretsForm,
+  useEnvironmentSecretsWriter,
+} from "@/hooks/environment/team/use-environment-secret-access";
 import { isListedSecret } from "@/components/settings/secrets/listed-secrets";
 import { Button } from "@/components/ui/button";
 import { useEnvironmentSecretsQuery } from "@/hooks/environment/team/use-secrets-query";
@@ -25,7 +28,10 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { ignoreError } from "@/lib/browser-view/ignore-error";
 import { SECRET_READS } from "@/lib/environment/delta-fed-reads";
 import { hostQueryKeys } from "@/lib/query-keys";
-import { useBoundedRead } from "@/hooks/environment/team/use-bounded-read";
+import {
+  useBoundedRead,
+  type BoundedRead,
+} from "@/hooks/environment/team/use-bounded-read";
 import { useConfigurationName } from "@/components/settings/environment/team-pick-label";
 import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
 import {
@@ -119,13 +125,7 @@ function SecretsReadFailureBanner(props: {
   );
 }
 
-/**
- * The configuration's secrets, read through the serving tier, with Add a
- * secret and each row's Verify for editors. No value is ever read back;
- * refusals stay beside the action that caused them. Where the environment
- * takes keys by name and value, its editors get that form instead.
- */
-export function SecretsPage(props: {
+interface SecretsPageProps {
   readonly client: HostClient<HostRpcRegistry>;
   readonly hostId: string | null;
   /** In place of the list when there is no secret: the configuration's text. */
@@ -134,51 +134,48 @@ export function SecretsPage(props: {
   readonly hostName: (hostId: string) => string;
   /** Where the environment form puts Add secret; without it, below the list. */
   readonly onHeaderActionChange?: (action: ReactNode) => void;
-}): ReactNode {
-  const queryClient = useQueryClient();
-  const [adding, setAdding] = useState(false);
-  const configurationClient = usePoolTierHostClient(props.client);
-  const list = useEnvironmentSecretsQuery(configurationClient);
-  const canEdit = useCanEditConfiguration();
-  // Keep the last answer beside a refetch error instead of replacing its rows
-  // with an empty claim while their completion is still unknown.
-  const { secrets, removing } = secretRows(list.data);
-  const environment = useEnvironmentSecretsForm(
-    configurationClient,
-    canEdit,
-    secretsListStamp(secrets),
-  );
-  const { enabled: environmentForm, refreshAccess } = environment;
-  // Retry first asks again for what naming the environment needed.
+}
+
+/** What the page's bounded read watches of the list read. */
+interface SecretsListRead {
+  readonly isPending: boolean;
+  readonly isError: boolean;
+  readonly refetch: () => Promise<unknown>;
+}
+
+/**
+ * The list's read, bounded. Retry redials the computer the reads go to (the
+ * server pool in a build that has one), asks again for what naming the
+ * environment needed, reads the keys' access again where the form has it,
+ * and reads the list again.
+ */
+function useSecretsListRead(
+  configurationClient: HostClient<HostRpcRegistry>,
+  list: SecretsListRead,
+  accessFailed: boolean,
+  refreshAccess: (() => void) | null,
+): BoundedRead {
   const { retry: retryEnvironment } =
     useSecretsEnvironment(configurationClient);
   const { refetch: refetchList } = list;
-  // The computer the reads go to: the server pool in a build that has one.
   const servingHostId = configurationClient.getActiveHostId();
   const refetch = useCallback(() => {
     if (servingHostId !== null) redialHostForRetry(servingHostId);
     retryEnvironment();
-    if (environmentForm) refreshAccess();
+    if (refreshAccess !== null) refreshAccess();
     return refetchList();
-  }, [
-    servingHostId,
-    retryEnvironment,
-    environmentForm,
-    refreshAccess,
-    refetchList,
-  ]);
-  const read = useBoundedRead({
+  }, [servingHostId, retryEnvironment, refreshAccess, refetchList]);
+  return useBoundedRead({
     isPending: list.isPending,
-    isError: list.isError || environment.accessFailed,
+    isError: list.isError || accessFailed,
     refetch,
   });
-  const audience = useSecretsAudience();
-  const configurationKey = useConfigurationKey();
-  const viewerId = useCloudChatViewerId();
+}
 
-  // Stable, so the inline replace that closes over it keeps its identity.
-  const { hostId } = props;
-  const reread = useCallback((): void => {
+/** Reads the list, versions and rotation again. Stable for a host. */
+function useSecretsReread(hostId: string | null): () => void {
+  const queryClient = useQueryClient();
+  return useCallback((): void => {
     for (const method of SECRET_READS) {
       void queryClient
         .invalidateQueries({
@@ -190,36 +187,102 @@ export function SecretsPage(props: {
         .catch(ignoreError);
     }
   }, [queryClient, hostId]);
+}
 
-  const readFailure = (
-    <SecretsReadFailureBanner
-      failed={read.failed}
-      text={readFailureText(audience.personal, audience.name)}
-      onRetry={read.retry}
+/**
+ * The configuration's secrets, read through the serving tier, with Add a
+ * secret and each row's Verify for editors. No value is ever read back;
+ * refusals stay beside the action that caused them. Where the environment
+ * takes keys by name and value, its editors get that form instead.
+ *
+ * Each form reads and draws its own list and is memoized, so the capabilities
+ * answer that picks the form does not draw it again. Drawn then, a form could
+ * show a first failure that the configuration's first revision is about to
+ * ask again, and lose a Retry pressed on that banner when the next failure
+ * replaces it.
+ */
+export function SecretsPage(props: SecretsPageProps): ReactNode {
+  const canEdit = useCanEditConfiguration();
+  const writer = useEnvironmentSecretsWriter(
+    usePoolTierHostClient(props.client),
+    canEdit,
+  );
+  return writer.enabled ? (
+    <EnvironmentFormSecretsPage {...props} />
+  ) : (
+    <ReleasedSecretsPage {...props} />
+  );
+}
+
+const EnvironmentFormSecretsPage = memo(function EnvironmentFormSecretsPage(
+  props: SecretsPageProps,
+): ReactNode {
+  const configurationClient = usePoolTierHostClient(props.client);
+  const list = useEnvironmentSecretsQuery(configurationClient);
+  const canEdit = useCanEditConfiguration();
+  // Keep the last answer beside a refetch error instead of replacing its rows
+  // with an empty claim while their completion is still unknown.
+  const { secrets, removing } = secretRows(list.data);
+  const environment = useEnvironmentSecretsForm(
+    configurationClient,
+    canEdit,
+    secretsListStamp(secrets),
+  );
+  const read = useSecretsListRead(
+    configurationClient,
+    list,
+    environment.accessFailed,
+    environment.refreshAccess,
+  );
+  const audience = useSecretsAudience();
+  const reread = useSecretsReread(props.hostId);
+  return (
+    <EnvironmentSecretsPage
+      client={configurationClient}
+      hostId={props.hostId}
+      hostName={props.hostName}
+      configurationName={audience.name}
+      networkPolicy={environment.networkPolicy}
+      secrets={secrets}
+      removing={removing}
+      accessById={environment.accessById}
+      accessStale={environment.accessStale}
+      onRefreshAccess={environment.refreshAccess}
+      readFailure={
+        <SecretsReadFailureBanner
+          failed={read.failed}
+          text={readFailureText(audience.personal, audience.name)}
+          onRetry={read.retry}
+        />
+      }
+      onChanged={reread}
+      onHeaderActionChange={props.onHeaderActionChange}
     />
   );
-  if (environmentForm) {
-    return (
-      <EnvironmentSecretsPage
-        client={configurationClient}
-        hostId={props.hostId}
-        hostName={props.hostName}
-        configurationName={audience.name}
-        networkPolicy={environment.networkPolicy}
-        secrets={secrets}
-        removing={removing}
-        accessById={environment.accessById}
-        accessStale={environment.accessStale}
-        onRefreshAccess={refreshAccess}
-        readFailure={readFailure}
-        onChanged={reread}
-        onHeaderActionChange={props.onHeaderActionChange}
-      />
-    );
-  }
+});
+
+const ReleasedSecretsPage = memo(function ReleasedSecretsPage(
+  props: SecretsPageProps,
+): ReactNode {
+  const [adding, setAdding] = useState(false);
+  const configurationClient = usePoolTierHostClient(props.client);
+  const list = useEnvironmentSecretsQuery(configurationClient);
+  const read = useSecretsListRead(configurationClient, list, false, null);
+  const canEdit = useCanEditConfiguration();
+  const audience = useSecretsAudience();
+  const configurationKey = useConfigurationKey();
+  const viewerId = useCloudChatViewerId();
+  const reread = useSecretsReread(props.hostId);
+  // Keep the last answer beside a refetch error instead of replacing its rows
+  // with an empty claim while their completion is still unknown.
+  const { secrets, removing } = secretRows(list.data);
   return (
     <section className="flex flex-col gap-3" data-testid="secrets-page">
-      {readFailure}
+      <SecretsReadFailureBanner
+        failed={read.failed}
+        text={readFailureText(audience.personal, audience.name)}
+        onRetry={read.retry}
+      />
       {canEdit &&
       secrets !== null &&
       secrets.length === 0 &&
@@ -301,4 +364,4 @@ export function SecretsPage(props: {
       ) : null}
     </section>
   );
-}
+});
