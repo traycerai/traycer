@@ -45,24 +45,19 @@ const PERSON_STAMP_MIN = "5.75em";
  * order.
  *
  * One exception to a corner without a status: a person's message the host
- * holds and the bot has not taken reads "Waiting" before its time
- * (`waiting`), whatever holds it. Where the message waits for the running
- * turn to end, the word is a button that asks whether to end the turn. It
- * shows with message times hidden too. The room grows by it from the moment
- * the message is sent (`waitingRoom`), and the word's place stays, empty,
- * after the bot takes it, so neither its coming nor its going moves a line.
+ * holds and the bot has not taken reads "Waiting" in place of its time
+ * (`waiting`), whatever holds it, and its time once the bot has it. The word
+ * fits the room the time keeps, so with times shown nothing moves as it
+ * comes and goes. With times hidden the corner shows only while the word
+ * does, in the room of the word itself. Where a step can be taken for the
+ * message, the word is a button that opens it.
  */
 export function CourierStampedBubble(props: {
   readonly side: "bot" | "person";
   readonly time: CourierBubbleTime | null;
   readonly faded: boolean;
-  /** "Waiting" before the time, or `null` for a message the bot has. */
+  /** "Waiting" in place of the time, or `null` for a message the bot has. */
   readonly waiting: CourierBubbleWaiting | null;
-  /**
-   * Keeps the room "Waiting" takes whether or not it shows, so the word's
-   * coming or going moves no line of the text.
-   */
-  readonly waitingRoom: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   const timesShown = useTimestampsShown();
@@ -70,9 +65,8 @@ export function CourierStampedBubble(props: {
     props.time !== null && timesShown && hasRenderableMessageTime(props.time.at)
       ? props.time
       : null;
-  const waitingRoom = props.waiting !== null || props.waitingRoom;
-  const stamped = time !== null || waitingRoom;
-  const room = stamped ? roomLabel(props.side, time, waitingRoom) : null;
+  const stamped = time !== null || props.waiting !== null;
+  const room = stamped ? roomLabel(props.side, time) : null;
   const frameRef = useRef<HTMLDivElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   // Whether the copy is drawn on the last line decides where the time goes,
@@ -118,12 +112,7 @@ export function CourierStampedBubble(props: {
         {props.children}
       </div>
       {stamped ? (
-        <BubbleStamp
-          side={props.side}
-          time={time}
-          waiting={props.waiting}
-          waitingRoom={waitingRoom}
-        />
+        <BubbleStamp side={props.side} time={time} waiting={props.waiting} />
       ) : null}
     </div>
   );
@@ -147,24 +136,18 @@ export interface CourierWaitingStep {
 }
 
 const WAITING_LABEL = "Waiting";
-const WAITING_SEPARATOR = " · ";
-
 /**
  * The label the last line of text keeps room for: on the person's side the
  * widest clock this device writes, so the room holds whichever time the
- * message reads, the device's at send or the host's once stored; on the
- * bot's, whose times do not change, its own. "Waiting" goes before it.
+ * message reads, the device's at send or the host's once stored, and
+ * "Waiting" in its place; on the bot's, whose times do not change, its own.
+ * With times hidden only "Waiting" draws a corner, in its own room.
  */
 function roomLabel(
   side: "bot" | "person",
   time: CourierBubbleTime | null,
-  waiting: boolean,
 ): string {
-  const clock = time === null ? null : clockRoom(side, time);
-  if (!waiting) return clock ?? "";
-  return clock === null
-    ? WAITING_LABEL
-    : `${WAITING_LABEL}${WAITING_SEPARATOR}${clock}`;
+  return time === null ? WAITING_LABEL : clockRoom(side, time);
 }
 
 function clockRoom(side: "bot" | "person", time: CourierBubbleTime): string {
@@ -203,10 +186,8 @@ function BubbleStamp(props: {
   readonly side: "bot" | "person";
   readonly time: CourierBubbleTime | null;
   readonly waiting: CourierBubbleWaiting | null;
-  /** Keeps the word's place, hidden while `waiting` is `null`. */
-  readonly waitingRoom: boolean;
 }): ReactNode {
-  const { time, waiting, waitingRoom } = props;
+  const { time, waiting } = props;
   return (
     <span
       data-testid="courier-bubble-stamp"
@@ -214,35 +195,32 @@ function BubbleStamp(props: {
       className={cn("text-ui-xs tabular-nums", STAMP_TONE[props.side])}
     >
       <span>
-        {waitingRoom ? <WaitingWord waiting={waiting} /> : null}
-        {waitingRoom && time !== null ? (
-          <span aria-hidden className={cn(waiting === null && "invisible")}>
-            {WAITING_SEPARATOR}
-          </span>
-        ) : null}
-        {time === null ? null : (
+        {waiting !== null ? <WaitingWord waiting={waiting} /> : null}
+        {waiting === null && time !== null ? (
           <time dateTime={new Date(time.at).toISOString()}>{time.label}</time>
-        )}
+        ) : null}
       </span>
     </span>
   );
 }
 
 /**
- * "Waiting": hidden while the message is not waiting, its place kept; text
- * where nothing can be done for it now; else the button.
+ * "Waiting": text where nothing can be done for the message now, hidden from
+ * assistive technology, which reads the row's own status line; else the
+ * button.
  */
 function WaitingWord(props: {
-  readonly waiting: CourierBubbleWaiting | null;
+  readonly waiting: CourierBubbleWaiting;
 }): ReactNode {
-  const { waiting } = props;
-  if (waiting === null) {
-    return <span className="invisible">{WAITING_LABEL}</span>;
+  const { step } = props.waiting;
+  if (step === null) {
+    return (
+      <span aria-hidden data-testid="courier-waiting">
+        {WAITING_LABEL}
+      </span>
+    );
   }
-  if (waiting.step === null) {
-    return <span data-testid="courier-waiting">{WAITING_LABEL}</span>;
-  }
-  return <WaitingButton step={waiting.step} />;
+  return <WaitingButton step={step} />;
 }
 
 /**

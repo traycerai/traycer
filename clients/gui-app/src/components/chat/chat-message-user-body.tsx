@@ -866,7 +866,7 @@ function UserMessageDisplayView({
   const timesShown = useTimestampsShown();
   // On its way to the model until the bot takes it: drawn with the thin bar
   // on the bubble's edge, fainter until the host has it, and "Waiting" in
-  // its corner from then until the bot takes it.
+  // place of its time from then until the bot takes it.
   const status = userRowStatus(message, actions);
   useLayoutEffect(() => {
     const el = contentRef.current;
@@ -1145,11 +1145,9 @@ const WAITING_STEP_LABEL: Readonly<Record<WaitingSendOffer["action"], string>> =
  * the message's way to the model; the content alone anywhere else. Until the
  * host has the message its content is drawn fainter there (`faded`). While
  * the host holds it and the bot has not taken it, whatever the reason, it
- * reads "Waiting" there too. One that must wait for the running turn makes
- * the word a button, named by what its question offers, where this chat can
- * answer it now. The word's room is
- * kept from the send on, for as long as the row is drawn, so the text never
- * moves when the word comes or goes.
+ * reads "Waiting" there in place of its time. One that must wait for the
+ * running turn makes the word a button, named by what its question offers,
+ * where this chat can answer it now.
  */
 function UserMessageStamp(props: {
   readonly messageId: string;
@@ -1162,8 +1160,6 @@ function UserMessageStamp(props: {
   const time = useCourierThreadMarks()?.personBubbleTime.get(props.messageId);
   const waitingSend = useWaitingSend();
   const { status, waitingQueueItemId } = props;
-  const [onItsWaySeen, setOnItsWaySeen] = useState(status !== null);
-  if (status !== null && !onItsWaySeen) setOnItsWaySeen(true);
   const waiting = useMemo((): CourierBubbleWaiting | null => {
     if (status !== "waiting") return null;
     const offer =
@@ -1187,7 +1183,6 @@ function UserMessageStamp(props: {
       time={time ?? null}
       faded={status === "sending"}
       waiting={waiting}
-      waitingRoom={onItsWaySeen}
     >
       {props.children}
     </CourierStampedBubble>
