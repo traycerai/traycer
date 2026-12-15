@@ -374,8 +374,10 @@ export function CourierWorkerList(props: {
  * The chat goes on working; the composer's Stop is its own. Drawn while
  * there is something of the person's at work to stop.
  *
- * On touch it has a row of its own, a finger high, so its hit area never
- * reaches into the first worker's row under it.
+ * On touch it has a row of its own, a finger high, and a clear band under
+ * that row: a phone moves a tap that lands on nothing onto the nearest
+ * control, so a tap on the top of the first worker's row must not find Stop
+ * all within reach.
  */
 function WorkersStopAll(props: {
   readonly epicId: string;
@@ -386,7 +388,7 @@ function WorkersStopAll(props: {
   if (roots.length === 0) return null;
   return (
     <div
-      className="col-span-full flex items-center justify-end pointer-coarse:min-h-[44px]"
+      className="col-span-full flex items-center justify-end pointer-coarse:mb-3 pointer-coarse:min-h-[44px]"
       data-testid="courier-workers-stop-all-row"
     >
       <Button
