@@ -199,9 +199,11 @@ import {
   refreshSeatedRows,
   restreamBodyObservations,
   refreshDeferredTurn,
+  settledTurnAt,
   skeletonOrdinalByRowId,
   streamWindowMessage,
   touchTranscriptRange,
+  turnsReachedBy,
   updateWindowMessage,
   withholdOvertakenUnavailableProof,
   updatedPositionalBodyOrdinals,
@@ -213,6 +215,10 @@ import {
   type RangeBodyAuthority,
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
+import {
+  RANGE_RECORD_CACHE_MIN_BYTES,
+  createRangeRecordCache,
+} from "@/stores/chats/range-record-cache";
 import { createSkeletonResumeOfferHolder } from "@/stores/chats/skeleton-resume-offer";
 import {
   forgetAllSkeletonsForResume,
@@ -514,6 +520,8 @@ export type ChatStreamClientHandle = Pick<
       | "queuePauseReasonProtocolSupported"
       | "managedCommandsOpenOnlyProtocolSupported"
       | "queuedWorktreeIntentProtocolSupported"
+      // Absent reads as `null`: a double that cannot say declares nothing.
+      | "heldRecordsLine"
     >
   >;
 
@@ -2789,6 +2797,11 @@ export interface ChatSessionStoreOptions {
   readonly userId: string | null;
   /** A live directory read, also usable while the chat has no mounted reader. */
   readonly readServingHostVersion?: (() => string | null) | undefined;
+  /**
+   * What the held-record cache keeps beyond the window's own records:
+   * `RANGE_RECORD_CACHE_MIN_BYTES` unless a test shrinks it.
+   */
+  readonly rangeRecordCacheMinBytes?: number | undefined;
   /**
    * Injected so this factory never touches `window`. Production passes
    * `createRendererRuntimeEnvironment()`; tests pass a fake.
@@ -6873,6 +6886,17 @@ export function createChatSessionStoreWithNotificationDependencies(
       const state = deferredWindowedSnapshotAux ?? get();
       return state.activeTurn?.turnId ?? null;
     };
+    /** Both turns that may be writing: the published one and the deferred one. */
+    const writingTurns = (): ReadonlySet<string> => {
+      const turns = new Set<string>();
+      for (const turn of [
+        get().activeTurn?.turnId,
+        deferredWindowedSnapshotAux?.activeTurn?.turnId,
+      ]) {
+        if (turn !== undefined) turns.add(turn);
+      }
+      return turns;
+    };
     const observedTurnWriteMarks = new Map<string, number>();
     interface ObservedInterviewSettlement extends RangeInterviewObservation {
       readonly awaitingBody: boolean;
@@ -8040,6 +8064,118 @@ export function createChatSessionStoreWithNotificationDependencies(
         demand.pending = null;
     };
 
+    /**
+     * Records `chat.subscribe@1.59` answers served whole, so a later ask can
+     * declare them and the host can leave their bodies out. Every answer fills
+     * it, whatever becomes of the answer; nothing in it is ever drawn except
+     * where an answer names its exact tag as current.
+     */
+    const rangeRecordCache = createRangeRecordCache(
+      options.rangeRecordCacheMinBytes ?? RANGE_RECORD_CACHE_MIN_BYTES,
+    );
+
+    /** Charge what the cache holds that the window does not. */
+    const settleRangeRecordCache = (): void => {
+      const state = get();
+      const window = state.transcriptWindow;
+      // The rows surfaces require, and the turns the index names there.
+      const ordinals = new Set(requiredHydrationOrdinalsOf(state).all);
+      if (visibleTranscriptRange !== null) {
+        for (
+          let ordinal = visibleTranscriptRange.fromOrdinal;
+          ordinal < visibleTranscriptRange.toOrdinal;
+          ordinal += 1
+        )
+          ordinals.add(ordinal);
+      }
+      const writers = writingTurns();
+      const turns = new Set<string>();
+      for (const ordinal of ordinals) {
+        const turn = settledTurnAt(window, ordinal, writers);
+        if (turn !== null) turns.add(turn);
+      }
+      // The window's record ledger serves its stale tier too, so a record a
+      // void carried is held until a re-seat or release drops it.
+      const { records } = window;
+      const size = rangeRecordCache.settle(
+        (kind, id) =>
+          kind === "message"
+            ? records.messages.get(id)?.record
+            : records.events.get(id)?.record,
+        { turns, ordinals },
+      );
+      if (
+        disposed ||
+        !ownedStateAccount.updateRangeRecordCacheSize(size) ||
+        !storeReady
+      )
+        return;
+      const total = ownedStateAccount.size();
+      memory.chatWindows.recordOwnedStateSize(
+        holderId,
+        total.rawBytes,
+        total.estimatedHeapBytes,
+      );
+      settleOwnedStateBudget();
+    };
+
+    /**
+     * The answer with each omission put back - `null` when a copy is gone -
+     * after the cache keeps what it served whole and unpins the request.
+     */
+    const receiveHeldRecords = (
+      range: OpenChatRangeResponse,
+    ): OpenChatRangeResponse | null => {
+      const restored = rangeRecordCache.restore(range);
+      // The ledger forgets a request at a rebuild or at its cap; the read
+      // stays on the wire, and in `readsInFlight`, until this answer.
+      const { requestId } = range;
+      rangeRecordCache.remember(
+        range,
+        streamClient?.heldRecordsLine?.() ?? null,
+        readsInFlight.get(requestId)?.request.range ??
+          recovery.range(requestId)?.range ??
+          null,
+      );
+      rangeRecordCache.release(requestId);
+      return restored;
+    };
+
+    const sendLoadRange = (
+      client: ChatStreamClientHandle,
+      request: HydrationRequest,
+    ): void => {
+      const turns = turnsReachedBy(get().transcriptWindow, request.range);
+      const held = rangeRecordCache.declare(
+        request.requestId,
+        client.heldRecordsLine?.() ?? null,
+        turns === null
+          ? { kind: "ordinals", range: request.range }
+          : { kind: "turns", turns },
+      );
+      client.requestTranscriptRange({
+        requestId: request.requestId,
+        epoch: request.epoch,
+        fromOrdinal: request.range.fromOrdinal,
+        // The two bounds mean different things and the conversion is here.
+        // `OrdinalRange.toOrdinal` is EXCLUSIVE (see its declaration);
+        // `ChatLoadRangeRequest.toOrdinal` is inclusive at both ends, as is the
+        // `sliceTranscriptRange` that serves it. Forwarding it unchanged asked
+        // for one row more than the plan on every request - and at a gap
+        // boundary that extra row is the first row of the span already held,
+        // so it also pulled a body the client did not need across the wire.
+        //
+        // `planTranscriptHydration` never returns an empty range, so
+        // `toOrdinal - 1` cannot fall below `fromOrdinal`.
+        toOrdinal: request.range.toOrdinal - 1,
+        // The host clamps this to its own ceiling regardless, so asking for the
+        // full frame budget is asking for "as much as one frame holds" rather
+        // than a number this side has to keep in step.
+        maxBytes: TRANSCRIPT_RANGE_MAX_BYTES,
+        ...(held.length > 0 ? { held: [...held] } : {}),
+      });
+    };
+
     const sendHydrationRequest = (
       client: ChatStreamClientHandle,
       request: HydrationRequest,
@@ -8095,26 +8231,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           };
         }
       }
-      client.requestTranscriptRange({
-        requestId,
-        epoch,
-        fromOrdinal: next.fromOrdinal,
-        // The two bounds mean different things and the conversion is here.
-        // `OrdinalRange.toOrdinal` is EXCLUSIVE (see its declaration);
-        // `ChatLoadRangeRequest.toOrdinal` is inclusive at both ends, as is the
-        // `sliceTranscriptRange` that serves it. Forwarding it unchanged asked
-        // for one row more than the plan on every request - and at a gap
-        // boundary that extra row is the first row of the span already held,
-        // so it also pulled a body the client did not need across the wire.
-        //
-        // `planTranscriptHydration` never returns an empty range, so
-        // `toOrdinal - 1` cannot fall below `fromOrdinal`.
-        toOrdinal: next.toOrdinal - 1,
-        // The host clamps this to its own ceiling regardless, so asking for the
-        // full frame budget is asking for "as much as one frame holds" rather
-        // than a number this side has to keep in step.
-        maxBytes: TRANSCRIPT_RANGE_MAX_BYTES,
-      });
+      sendLoadRange(client, request);
       // The cap binding is a SUPERSEDE-AND-REPLAN, never silent trust: the
       // evicted oldest entries are replaced by one NEW wider request covering
       // their rows, whose own entry carries the obligation. A response to an
@@ -8137,32 +8254,38 @@ export function createChatSessionStoreWithNotificationDependencies(
           reconsiderPassiveRead(entry);
         }
         retireObservedTurnWrites();
-        const evictedFrom = Math.min(
-          ...capEvicted.map((entry) => entry.range.fromOrdinal),
-        );
-        const evictedTo = Math.max(
-          ...capEvicted.map((entry) => entry.range.toOrdinal),
-        );
-        const widerRequestId = uuidv4();
-        recovery.openRange({
-          requestId: widerRequestId,
+        const wider: HydrationRequest = {
+          requestId: uuidv4(),
           epoch,
-          range: { fromOrdinal: evictedFrom, toOrdinal: evictedTo },
+          range: {
+            fromOrdinal: Math.min(
+              ...capEvicted.map((entry) => entry.range.fromOrdinal),
+            ),
+            toOrdinal: Math.max(
+              ...capEvicted.map((entry) => entry.range.toOrdinal),
+            ),
+          },
+          deadline: performance.now() + HYDRATION_REQUEST_TIMEOUT_MS,
+        };
+        // An evicted read is still on the wire, and the replacement would ask
+        // for the bodies it carries again; the planner re-derives these rows
+        // once that answer lands or its deadline passes.
+        if (readHoldingBack(get().transcriptWindow, wider.range) !== null)
+          return;
+        recovery.openRange({
+          requestId: wider.requestId,
+          epoch,
+          range: wider.range,
         });
         // Dated like any other request. It replaces the evicted entries'
         // obligations, and it inherits nothing from them: it is sent NOW, so
         // what it can contain is what the current mark says.
-        hydrationRequestMarks.set(widerRequestId, {
+        hydrationRequestMarks.set(wider.requestId, {
           ...requestMark,
           wait: null,
         });
-        client.requestTranscriptRange({
-          requestId: widerRequestId,
-          epoch,
-          fromOrdinal: evictedFrom,
-          toOrdinal: evictedTo - 1,
-          maxBytes: TRANSCRIPT_RANGE_MAX_BYTES,
-        });
+        noteReadInFlight(wider);
+        sendLoadRange(client, wider);
       }
     };
 
@@ -8205,6 +8328,125 @@ export function createChatSessionStoreWithNotificationDependencies(
       }
     };
 
+    /**
+     * A read on the wire, kept until its answer arrives - seated, stale or
+     * discarded, it fills the record cache either way - or its original
+     * deadline passes. Neither an index change nor a rebuild of the live
+     * subscription drops it: the host answers every `loadRange` it received.
+     * Only a lost connection does.
+     */
+    interface ReadInFlight {
+      readonly request: HydrationRequest;
+      /** The connection it went out on; a later one never answers it. */
+      readonly connection: number;
+      /** Turns being written when it went out: they come back untagged. */
+      readonly writers: ReadonlySet<string>;
+      /** The settled turns it reaches; `null` while no index of its epoch has named its rows. */
+      turns: ReadonlySet<string> | null;
+      /** An `updated` rewrote a body it asked for after it went out. */
+      bodyChanged: boolean;
+    }
+
+    const readsInFlight = new Map<string, ReadInFlight>();
+
+    /**
+     * The settled turns `range` reaches, or `null` when the current index
+     * does not name every row of it.
+     */
+    const settledTurnsOf = (
+      window: TranscriptWindow,
+      range: OrdinalRange,
+      writers: ReadonlySet<string>,
+    ): ReadonlySet<string> | null => {
+      if (turnsReachedBy(window, range) === null) return null;
+      const turns = new Set<string>();
+      for (
+        let ordinal = range.fromOrdinal;
+        ordinal < range.toOrdinal;
+        ordinal += 1
+      ) {
+        const turn = settledTurnAt(window, ordinal, writers);
+        if (turn !== null) turns.add(turn);
+      }
+      return turns;
+    };
+
+    /** Drop reads that can no longer be answered: past their deadline, or sent on a lost connection. */
+    const dropDeadReads = (): void => {
+      const now = performance.now();
+      for (const [requestId, read] of readsInFlight) {
+        if (read.connection !== connectionEpoch || read.request.deadline <= now)
+          readsInFlight.delete(requestId);
+      }
+    };
+
+    const noteReadInFlight = (request: HydrationRequest): void => {
+      dropDeadReads();
+      const writers = writingTurns();
+      readsInFlight.set(request.requestId, {
+        request,
+        connection: connectionEpoch,
+        writers,
+        turns: settledTurnsOf(get().transcriptWindow, request.range, writers),
+        bodyChanged: false,
+      });
+    };
+
+    /**
+     * The read on the wire an ordinary plan over `range` waits for, if any:
+     * one reaching a settled turn the plan reaches, no body of it rewritten
+     * since; or, while the plan's rows are unnamed, one asking for every
+     * ordinal the plan asks for, when those were a settled turn's rows as it
+     * went out - or, unnamed then too, when no turn was being written. A live
+     * turn's rows are asked again on purpose: a later read carries writes an
+     * earlier one missed.
+     */
+    const readHoldingBack = (
+      window: TranscriptWindow,
+      range: OrdinalRange,
+    ): HydrationRequest | null => {
+      dropDeadReads();
+      const planTurns = settledTurnsOf(window, range, writingTurns());
+      for (const read of readsInFlight.values()) {
+        const { request } = read;
+        if (read.bodyChanged) continue;
+        if (read.turns === null && request.epoch === window.epoch)
+          read.turns = settledTurnsOf(window, request.range, read.writers);
+        const asksPlan =
+          request.range.fromOrdinal <= range.fromOrdinal &&
+          range.toOrdinal <= request.range.toOrdinal;
+        if (read.turns === null) {
+          if (asksPlan && read.writers.size === 0) return request;
+        } else if (planTurns === null) {
+          if (asksPlan && read.turns.size > 0) return request;
+        } else if ([...read.turns].some((turn) => planTurns.has(turn))) {
+          return request;
+        }
+      }
+      return null;
+    };
+
+    /**
+     * Whether an ordinary plan waits for a read already on the wire. A plan
+     * for a pending question, a jump or a Find result never waits.
+     */
+    const awaitsReadInFlight = (
+      state: ChatSessionState,
+      range: OrdinalRange,
+    ): boolean => {
+      if (
+        requiredHydrationOrdinalsOf(state).blocking.some(
+          (ordinal) =>
+            ordinal >= range.fromOrdinal && ordinal < range.toOrdinal,
+        )
+      )
+        return false;
+      const holding = readHoldingBack(state.transcriptWindow, range);
+      if (holding === null) return false;
+      if (inFlightHydrationRequest !== holding) awaitHydration(holding);
+      return true;
+    };
+
     const requestPlannedHydration = (): void => {
       const client = streamClient;
       if (client === null) return;
@@ -8217,6 +8459,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         return;
       }
       const ordinary = nextHydrationRange(state);
+      if (ordinary !== null && awaitsReadInFlight(state, ordinary)) return;
       const passive =
         ordinary === null ? nextPassiveFollowRange(transcriptWindow) : null;
       const next = ordinary ?? passive?.range ?? null;
@@ -8239,6 +8482,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         pendingTail = request;
       }
       awaitHydration(request);
+      if (passive === null) noteReadInFlight(request);
       sendHydrationRequest(client, request, passive);
     };
 
@@ -8275,9 +8519,26 @@ export function createChatSessionStoreWithNotificationDependencies(
       },
       accepted: TranscriptWindow,
     ): void => {
-      if (!recovery.hasOpenRanges()) return;
       const before = get().transcriptWindow;
       const bodyInvalidated = bodyInvalidatingOrdinals(input.changes);
+      // A read whose answer this rewrite outdates holds nothing back. A
+      // `reindexed` moves rows, not bodies: a read it voids still brings
+      // records the cache keeps.
+      if (bodyInvalidated !== "all") {
+        const rewritten = recordSharingOrdinals(before, bodyInvalidated);
+        for (const read of readsInFlight.values()) {
+          const { epoch, range } = read.request;
+          if (
+            epoch === input.epoch &&
+            rewritten.some(
+              (ordinal) =>
+                ordinal >= range.fromOrdinal && ordinal < range.toOrdinal,
+            )
+          )
+            read.bodyChanged = true;
+        }
+      }
+      if (!recovery.hasOpenRanges()) return;
       if (bodyInvalidated !== "all" && !accepted.invalidated) {
         const positional = new Set(
           updatedPositionalBodyOrdinals(before, accepted, bodyInvalidated),
@@ -10104,6 +10365,8 @@ export function createChatSessionStoreWithNotificationDependencies(
       // now reports.
       windowedLine = false;
       resetHydration(null);
+      rangeRecordCache.clear();
+      readsInFlight.clear();
       clearStreamCompletionWatchdog();
       // Not merely unawaited: this line no longer HAS ordinals, so an answer
       // still in the air describes a coordinate space nothing here can read.
@@ -11989,24 +12252,34 @@ export function createChatSessionStoreWithNotificationDependencies(
         // `resnapshot` rather than a range when the window is invalidated.
         requestPlannedHydration();
       },
-      onRange: (frame) => {
+      onRange: (incoming) => {
         // Same downgrade guard as `onSkeletonChunk`.
         if (
           disposed ||
           !windowedLine ||
-          !matchesChat(options, frame.epicId, frame.chatId)
+          !matchesChat(options, incoming.epicId, incoming.chatId)
         ) {
           return;
         }
+        // Records the host left out are put back first, so everything below
+        // sees the complete answer it would have sent.
+        const restored = receiveHeldRecords(incoming.range);
+        const frame =
+          restored === null ? incoming : { ...incoming, range: restored };
         const tracked =
           inFlightHydrationRequest?.requestId === frame.range.requestId
             ? inFlightHydrationRequest
             : null;
         // Retire the mark even when the answer is stale or refused by the fold.
-        const { stale, sentUnderMark } = retireRangeAnswerMark(frame.range);
+        const retired = retireRangeAnswerMark(frame.range);
+        const { sentUnderMark } = retired;
+        // An omission with no copy to put back is asked for again; the cache
+        // no longer holds that copy, so the next ask does not declare it.
+        const stale = retired.stale || restored === null;
         // This request is answered: it can neither be superseded nor seat
         // anything again, whichever way the staleness check just went.
         const answered = recovery.closeRange(frame.range.requestId);
+        readsInFlight.delete(frame.range.requestId);
         clearPassiveRetry(frame.range.requestId);
         if (pendingTail?.requestId === frame.range.requestId)
           pendingTail = null;
@@ -12038,6 +12311,7 @@ export function createChatSessionStoreWithNotificationDependencies(
             // was the one being waited for.
             awaited: tracked !== null,
           });
+          settleRangeRecordCache();
           // Seat nothing. The ordinals stay unhydrated, so the re-plan below
           // asks for them again - which is the whole point: a discarded
           // response costs a round trip, a seated stale one costs a row that
@@ -12106,6 +12380,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           if (deferredWindowedSnapshot === null) flushBlockDeltas();
           commitChatWindowBudget(window);
         }
+        settleRangeRecordCache();
         requestPlannedHydration();
       },
       readSkeletonResume: () =>
@@ -16304,6 +16579,8 @@ export function createChatSessionStoreWithNotificationDependencies(
         lease.unregister();
         clearBufferedDeltas();
         resetHydration(null);
+        rangeRecordCache.clear();
+        readsInFlight.clear();
         recovery.dropAll();
         forgetCatchUpBudget();
         clearResnapshotRequestTimer();

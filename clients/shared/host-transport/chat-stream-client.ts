@@ -9,6 +9,7 @@ import {
   type OpenChatSubscribeWindowedServerFrame,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
+import { chatSubscribeSupportsHeldRecords } from "@traycer/protocol/host/agent/gui/chat-subscribe-held-records";
 import {
   CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR,
   type ChatOpenExpectation,
@@ -591,6 +592,19 @@ export class ChatStreamClient {
       version.major === 1 &&
       version.minor >= CHAT_SUBSCRIBE_REQUEST_MINOR
     );
+  }
+
+  /**
+   * The negotiated minor when THIS session's line carries held records
+   * (`chat.subscribe@1.59`), or `null` below it. A caller keeps the records it
+   * may declare apart per line, because a later line can serve a record in a
+   * shape an earlier one did not.
+   */
+  heldRecordsLine(): number | null {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return version !== null && chatSubscribeSupportsHeldRecords(version)
+      ? version.minor
+      : null;
   }
 
   /** Whether THIS session's host can materialize hash-only draft images at send. */

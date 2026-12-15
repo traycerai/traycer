@@ -65,6 +65,10 @@ const PRIVATE_COLLECTION_DECISIONS = {
   unconfirmedInterviewRows:
     "temporary ordinal set for snapshot proof withholding",
   hydrationRequestMarks: "at most eight outstanding range requests",
+  readsInFlight:
+    "one entry per range read on the wire, dropped at its answer, its deadline or a lost connection",
+  turns: "temporary settled turns a range or the required rows reach",
+  ordinals: "temporary required ordinals for one record cache settle",
   noticesSuppressedAfterDispatch: "short timeout per in-flight refusal notice",
   stickySweptByAction:
     "bounded by in-flight actions; values reference recovery evidence",

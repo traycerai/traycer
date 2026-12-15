@@ -7883,6 +7883,90 @@ function sharedTurnContext(
   };
 }
 
+function namedByCurrentStream(
+  window: TranscriptWindow,
+  ordinal: number,
+): boolean {
+  return (
+    ordinal >= 0 &&
+    ordinal < window.skeletonStreamCoveredThrough &&
+    window.skeleton[ordinal] !== undefined
+  );
+}
+
+/**
+ * The turn of the row the CURRENT index stream names at `ordinal`, when that
+ * turn is not being written; otherwise `null`.
+ *
+ * A steer row's id names a user record, not a turn. It belongs to the turn
+ * whose slices sit on both sides of it with its anchor; the prompt before a
+ * turn has a slice on one side only, so it never counts as the turn's row.
+ */
+export function settledTurnAt(
+  window: TranscriptWindow,
+  ordinal: number,
+  writers: ReadonlySet<string>,
+): string | null {
+  if (window.invalidated || !namedByCurrentStream(window, ordinal)) return null;
+  const entry = window.skeleton[ordinal];
+  if (entry === undefined) return null;
+  const turn =
+    assistantRowTurnKey(entry.rowId) ??
+    bracketingTurn(window, ordinal, entry.createdAt);
+  return turn === null || writers.has(turn) ? null : turn;
+}
+
+function bracketingTurn(
+  window: TranscriptWindow,
+  ordinal: number,
+  anchor: number,
+): string | null {
+  const nearestSlice = (step: number): string | null => {
+    for (
+      let probe = ordinal + step;
+      namedByCurrentStream(window, probe);
+      probe += step
+    ) {
+      const entry = window.skeleton[probe];
+      if (entry?.createdAt !== anchor) return null;
+      const turn = assistantRowTurnKey(entry.rowId);
+      if (turn !== null) return turn;
+    }
+    return null;
+  };
+  const before = nearestSlice(-1);
+  return before !== null && before === nearestSlice(1) ? before : null;
+}
+
+/**
+ * The turns whose records a range over `range` can serve: every assistant row
+ * in it, and the one on each side, which a steer row at either end belongs to.
+ * `null` while the current index does not yet name every row of the range.
+ */
+export function turnsReachedBy(
+  window: TranscriptWindow,
+  range: OrdinalRange,
+): ReadonlySet<string> | null {
+  for (
+    let ordinal = range.fromOrdinal;
+    ordinal < range.toOrdinal;
+    ordinal += 1
+  ) {
+    if (window.invalidated || !namedByCurrentStream(window, ordinal))
+      return null;
+  }
+  const turns = new Set<string>();
+  for (
+    let ordinal = range.fromOrdinal - 1;
+    ordinal <= range.toOrdinal;
+    ordinal += 1
+  ) {
+    const turn = turnKeyAt(window, ordinal);
+    if (turn !== null) turns.add(turn);
+  }
+  return turns;
+}
+
 /** A repair or read started under a partial index can vouch only for served rows. */
 type RangeSeatAuthority =
   | HeldBodyAuthority
