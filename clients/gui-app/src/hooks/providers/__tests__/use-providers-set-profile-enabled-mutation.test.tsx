@@ -598,7 +598,10 @@ describe("useProvidersSetProfileEnabledForClient host-scoped mutation", () => {
       "providers.list",
       { native: null },
     );
-    queryClient.setQueryData(exactA, providersListWithPersonalProfile(false));
+    const reportUpdatedAt = 1000;
+    queryClient.setQueryData(exactA, providersListWithPersonalProfile(false), {
+      updatedAt: reportUpdatedAt,
+    });
 
     const mutation = renderHook(
       () =>
@@ -623,6 +626,9 @@ describe("useProvidersSetProfileEnabledForClient host-scoped mutation", () => {
     });
     await waitFor(() => expect(pending.result.current("work")).toBe(true));
     expect(profileEnabled(queryClient.getQueryData(exactA), "work")).toBe(true);
+    expect(queryClient.getQueryState(exactA)?.dataUpdatedAt).toBe(
+      reportUpdatedAt,
+    );
 
     act(() => {
       mutation.result.current.mutate({

@@ -34,7 +34,10 @@ export function patchSuccessfulProvidersList(
   const current = queryClient.getQueryState<ProvidersListResponse>(queryKey);
   if (current?.status !== "success" || current.data === undefined)
     return undefined;
-  queryClient.setQueryData(queryKey, update(current.data));
+  // Partial writes do not refresh the full list's sign-in observations.
+  queryClient.setQueryData(queryKey, update(current.data), {
+    updatedAt: current.dataUpdatedAt,
+  });
   return current.data;
 }
 

@@ -203,6 +203,8 @@ function providersListEnvelope(providers: ReadonlyArray<ProviderListRow>) {
 }
 
 const queryMock = vi.hoisted(() => ({
+  harnessesUpdatedAt: 0,
+  providersUpdatedAt: 0,
   /** The cloud catalog's Traycer models, read for a sandbox refusal only. */
   harnesses: [] as HarnessOption[],
   catalogHarnesses: [] as CatalogHarness[],
@@ -376,6 +378,7 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
       queryMock.providerStates;
     return {
       data: activity.enabled ? providersListEnvelope(providers) : undefined,
+      dataUpdatedAt: queryMock.providersUpdatedAt,
       isPending: false,
       isError: false,
       error: null,
@@ -645,6 +648,7 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
       : queryMock.harnesses;
     return {
       data: activity.enabled ? { harnesses } : undefined,
+      dataUpdatedAt: queryMock.harnessesUpdatedAt,
       isPending: activity.enabled && queryMock.harnessesLoading,
       isError: queryMock.harnessesError !== null,
       error: queryMock.harnessesError,
@@ -1433,6 +1437,8 @@ function claudeProfilesForDropdown(): ProviderCliState["profiles"] {
 describe("<HarnessModelPicker />", () => {
   beforeEach(() => {
     installCatalog();
+    queryMock.harnessesUpdatedAt = 0;
+    queryMock.providersUpdatedAt = 0;
     queryMock.harnessesLoading = false;
     queryMock.harnessesError = null;
     queryMock.catalogHarnessesLoading = false;
@@ -3139,6 +3145,8 @@ describe("<HarnessModelPicker />", () => {
   });
 
   it("only browses a provider with multiple managed sign-ins when its catalog reports a local sign-out", async () => {
+    queryMock.harnessesUpdatedAt = 2000;
+    queryMock.providersUpdatedAt = 1000;
     const signedOutClaude: HarnessOption = {
       ...CLAUDE_HARNESS,
       authStatus: "unauthenticated",
@@ -3175,6 +3183,35 @@ describe("<HarnessModelPicker />", () => {
     expect(store.getState().selection).toMatchObject({
       harnessId: "claude",
       profileId: "personal-profile",
+    });
+  });
+
+  it("chooses Local from a newer sign-in report despite an older signed-out catalog", async () => {
+    const signedOutClaude: HarnessOption = {
+      ...CLAUDE_HARNESS,
+      authStatus: "unauthenticated",
+    };
+    queryMock.harnessesUpdatedAt = 1000;
+    queryMock.providersUpdatedAt = 2000;
+    queryMock.harnesses = [CODEX_HARNESS, signedOutClaude];
+    queryMock.catalogHarnesses = [
+      catalogHarness(CODEX_HARNESS, codexModels()),
+      catalogHarness(signedOutClaude, claudeModels()),
+    ];
+    queryMock.providerStates = [
+      providerCliStateWithProfiles({
+        providerId: "claude-code",
+        profiles: claudeProfilesForDropdown(),
+      }),
+    ];
+    const { store } = renderPicker(undefined);
+
+    await openPicker();
+    fireEvent.click(screen.getByRole("tab", { name: "Claude" }));
+
+    expect(store.getState().selection).toMatchObject({
+      harnessId: "claude",
+      profileId: null,
     });
   });
 

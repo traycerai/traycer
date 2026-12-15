@@ -164,6 +164,7 @@ import {
 } from "@/lib/provider-ordering";
 import {
   isHarnessRowSignedOut,
+  isProviderAmbientAuthenticated,
   isProviderAmbientSignedOut,
 } from "@/lib/providers/provider-ambient-auth";
 import { isProviderSignedOutCatalogError } from "@/lib/providers/provider-signed-out-catalog-error";
@@ -584,6 +585,21 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     enabled: activityEnabled,
     subscribed: activityEnabled,
   });
+  const newerSignedInHarnessIds = useMemo(
+    () =>
+      new Set(
+        providersQuery.dataUpdatedAt >= harnessesQuery.dataUpdatedAt
+          ? providersQuery.data?.providers
+              .filter(isProviderAmbientAuthenticated)
+              .map((provider) => providerIdToGuiHarnessId(provider.providerId))
+          : undefined,
+      ),
+    [
+      harnessesQuery.dataUpdatedAt,
+      providersQuery.data,
+      providersQuery.dataUpdatedAt,
+    ],
+  );
   // Managed-pack readiness, from the SAME `providers.list` response the rail
   // already reads for degraded/profile state - no extra query, no extra poll.
   const opencodeLine = useChatOpencodeLine();
@@ -673,8 +689,11 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     () =>
       harnessesQuery.data === undefined
         ? []
-        : orderModelPickerHarnesses(harnessesQuery.data.harnesses),
-    [harnessesQuery.data],
+        : orderModelPickerHarnesses(
+            harnessesQuery.data.harnesses,
+            newerSignedInHarnessIds,
+          ),
+    [harnessesQuery.data, newerSignedInHarnessIds],
   );
   const selectedHarness = harnesses.find(
     (harness) => harness.id === selection.harnessId,
@@ -837,8 +856,9 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     () =>
       orderModelPickerHarnesses(
         withCloudTraycerModels(catalog.harnesses, harnesses, cloudTraycer),
+        newerSignedInHarnessIds,
       ),
-    [catalog.harnesses, cloudTraycer, harnesses],
+    [catalog.harnesses, cloudTraycer, harnesses, newerSignedInHarnessIds],
   );
   const degradedHarnessIds = useMemo(() => {
     const signedOut = degradedHarnessIdsFromProviderStates(
@@ -2334,8 +2354,15 @@ function withCloudTraycerModels(
  */
 function orderModelPickerHarnesses<T extends HarnessOption>(
   harnesses: ReadonlyArray<T>,
+  newerSignedInHarnessIds: ReadonlySet<GuiHarnessId>,
 ): ReadonlyArray<T> {
-  return sortGuiHarnessesByProviderOrder(harnesses);
+  return sortGuiHarnessesByProviderOrder(
+    harnesses.map((harness) =>
+      newerSignedInHarnessIds.has(harness.id) && isHarnessRowSignedOut(harness)
+        ? { ...harness, authStatus: "authenticated" as const }
+        : harness,
+    ),
+  );
 }
 
 function degradedHarnessIdsFromProviderStates(
