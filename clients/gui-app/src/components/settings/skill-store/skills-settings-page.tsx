@@ -154,8 +154,7 @@ export function SkillsSettingsPage(props: {
           onClose={() => setOpen(null)}
           onRemoved={() => {
             setOpen(null);
-            if (shown.skill.builtIn !== null && shown.skill.reviewer)
-              setTab("deleted");
+            if (shown.skill.builtIn !== null) setTab("deleted");
           }}
           onReview={(change) =>
             setOpen({

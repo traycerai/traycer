@@ -30,6 +30,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 export type Author = {
   readonly person: string | null;
   readonly bot: { readonly name: string | null } | null;
+  readonly traycer?: boolean;
 };
 
 export type Place =
@@ -91,6 +92,7 @@ export type DeletedSkill = {
     readonly at: number;
   };
   readonly restore: string | null;
+  readonly builtIn?: boolean;
 };
 
 export type HistoryVersion = {
@@ -135,14 +137,14 @@ export function minutesAgo(minutes: number): number {
 
 export const WHOLE_ENVIRONMENT: Place = { kind: "environment" };
 
-export const NOBODY: Author = { person: null, bot: null };
+export const NOBODY: Author = { person: null, bot: null, traycer: false };
 
 export function byPerson(person: string): Author {
-  return { person, bot: null };
+  return { person, bot: null, traycer: false };
 }
 
 export function byBot(name: string | null): Author {
-  return { person: null, bot: { name } };
+  return { person: null, bot: { name }, traycer: false };
 }
 
 /** A skill with a copy in use here; override only what a case is about. */
@@ -154,6 +156,7 @@ export function listedSkill(
     frozen: false,
     reviewer: true,
     shared: `${fields.skillId}-v1`,
+    builtIn: null,
     inUse: {
       version: `${fields.skillId}-v1`,
       name: fields.skillId,
@@ -193,6 +196,7 @@ export function deletedSkill(
       at: minutesAgo(60),
     },
     restore: `${fields.skillId}-v1`,
+    builtIn: false,
     ...fields,
   };
 }

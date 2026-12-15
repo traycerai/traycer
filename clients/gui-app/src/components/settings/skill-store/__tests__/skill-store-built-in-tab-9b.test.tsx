@@ -21,6 +21,7 @@ import {
   answered,
   byBot,
   deletedSkill,
+  findNotice,
   historyVersion,
   listedSkill,
   minutesAgo,
@@ -496,6 +497,146 @@ describe("the Built-in tab", () => {
     await user.click(await screen.findByRole("tab", { name: "Built-in" }));
     const restored = await openShippedSkill(user, "traycer-removed");
     expect(within(restored).getByText("Follows Traycer")).toBeTruthy();
+  });
+
+  it("lets a member restore a built-in after the idle list confirms no wait", async () => {
+    const waiting = waitingChange({
+      version: "pending-v1",
+      name: "traycer-removed",
+    });
+    const shell = shellWith(
+      listedSkill({
+        skillId: "copy-removed",
+        builtIn: { name: "traycer-removed", settled: "marker-v1" },
+        shared: "gone-v1",
+        frozen: true,
+        inUse: null,
+        waiting: [waiting],
+      }),
+    );
+    const removed = deletedBuiltIn({
+      skillId: "copy-removed",
+      name: "traycer-removed",
+    });
+    shell.deleted = [
+      {
+        ...removed,
+        deleted: { ...removed.deleted, version: "gone-v1" },
+        restore: "marker-v1",
+      },
+    ];
+    const releaseInitialList = shell.hold("list");
+    shell.onWrite = () => {
+      const restore = waitingChange({
+        version: "restore-pending-v2",
+        name: "traycer-removed",
+        reason: "Restored",
+        by: { person: "Me", bot: null },
+      });
+      shell.skills = [
+        listedSkill({
+          skillId: "copy-removed",
+          builtIn: { name: "traycer-removed", settled: "marker-v1" },
+          shared: "gone-v1",
+          frozen: true,
+          reviewer: false,
+          inUse: null,
+          waiting: [restore],
+        }),
+      ];
+      return answered({
+        outcome: "waiting",
+        skillId: "copy-removed",
+        version: "restore-pending-v2",
+      });
+    };
+    const harness = mountBuiltInPage(shell, false, "editor");
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
+    const deleted = await screen.findByLabelText("Deleted skills");
+
+    expect(
+      within(deleted).queryByRole("button", { name: "Restore" }),
+    ).toBeNull();
+    expect(within(deleted).queryByText("A change is waiting.")).toBeNull();
+    releaseInitialList();
+
+    expect(
+      await within(deleted).findByText("A change is waiting."),
+    ).toBeTruthy();
+    expect(
+      within(deleted).queryByRole("button", { name: "Restore" }),
+    ).toBeNull();
+
+    shell.skills = [];
+    const releaseRefetch = shell.hold("list");
+    window.dispatchEvent(new Event("focus"));
+    await waitFor(() => expect(shell.callsTo("list")).toHaveLength(2));
+    expect(within(deleted).queryByText("A change is waiting.")).toBeNull();
+    expect(
+      within(deleted).queryByRole("button", { name: "Restore" }),
+    ).toBeNull();
+    releaseRefetch();
+
+    const restore = await within(deleted).findByRole("button", {
+      name: "Restore",
+    });
+    await user.click(restore);
+
+    await findNotice("Sent for approval");
+    expect(shell.writes()).toEqual([
+      {
+        kind: "restore",
+        skillId: "copy-removed",
+        base: "gone-v1",
+        version: "marker-v1",
+        reason: "Restored",
+      },
+    ]);
+    expect(
+      await within(deleted).findByText("A change is waiting."),
+    ).toBeTruthy();
+    expect(
+      within(deleted).queryByRole("button", { name: "Restore" }),
+    ).toBeNull();
+    await user.click(await screen.findByRole("tab", { name: "Built-in" }));
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    expect(
+      within(strip).getByRole("button", { name: "traycer-removed" }),
+    ).toBeTruthy();
+    expect(harness.queryClient.isFetching()).toBe(0);
+  });
+
+  it("withholds a removed built-in's waiting dot and Restore when the list read fails", async () => {
+    const shell = shellWith();
+    const removed = deletedBuiltIn({
+      skillId: "copy-removed",
+      name: "traycer-removed",
+    });
+    shell.deleted = [
+      {
+        ...removed,
+        deleted: { ...removed.deleted, version: "gone-v1" },
+        restore: "marker-v1",
+      },
+    ];
+    shell.failing.set("list", { kind: "no_response" });
+    const harness = mountBuiltInPage(shell, false, "editor");
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
+    const deleted = await screen.findByLabelText("Deleted skills");
+    await waitFor(() => {
+      expect(
+        harness.queryClient.getQueryState(
+          skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
+        )?.status,
+      ).toBe("error");
+    });
+
+    expect(within(deleted).queryByText("A change is waiting.")).toBeNull();
+    expect(
+      within(deleted).queryByRole("button", { name: "Restore" }),
+    ).toBeNull();
   });
 
   it("opens a changed built-in's stored detail over the host-needed card", async () => {
@@ -1057,6 +1198,18 @@ describe("the Built-in tab", () => {
     expect(await screen.findByText("Updates with the app.")).toBeTruthy();
   });
 
+  it("does not offer widening from a changed built-in", async () => {
+    const shell = shellWith(changedSkill(undefined));
+    mountBuiltInPage(shell, true, "admin");
+    const user = userEvent.setup();
+    await openBuiltIn(user);
+    const dialog = await openShippedSkill(user, "traycer-changed");
+
+    expect(within(dialog).queryByRole("button", { name: "Team" })).toBeNull();
+    await user.click(within(dialog).getByRole("button", { name: "More" }));
+    expect(screen.queryByRole("menuitem", { name: "Widen" })).toBeNull();
+  });
+
   it("shows the Frozen action explanation", async () => {
     const shell = shellWith();
     mountBuiltInPage(shell, true, "admin");
@@ -1193,7 +1346,7 @@ describe("the Built-in tab", () => {
         deletedBuiltIn({ skillId: "copy-new", name: "traycer-new" }),
       ];
       return answered({
-        outcome: "live_here",
+        outcome: "live",
         skillId: "copy-new",
         version: "gone-v1",
       });
@@ -1218,10 +1371,11 @@ describe("the Built-in tab", () => {
         "delete",
       ]);
     });
-    expect(shell.writes()[1]).toMatchObject({
+    expect(shell.writes()[1]).toEqual({
+      kind: "delete",
       skillId: "copy-new",
       base: "copy-new-v1",
-      requireReviewer: true,
+      reason: "Removed",
     });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(
@@ -1258,9 +1412,13 @@ describe("the Built-in tab", () => {
           version: "copy-new-v1",
         });
       }
+      shell.skills = [];
+      shell.deleted = [
+        deletedBuiltIn({ skillId: "copy-changed", name: "traycer-changed" }),
+      ];
       return answered({
-        outcome: "live_here",
-        skillId: "copy-new",
+        outcome: "live",
+        skillId: "copy-changed",
         version: "gone-v1",
       });
     };
@@ -1418,7 +1576,6 @@ describe("the Built-in tab", () => {
           base: "copy-v2",
           version: "settled-v1",
           reason: "Restored",
-          requireReviewer: true,
         },
       ]);
     });
@@ -1448,12 +1605,11 @@ describe("the Built-in tab", () => {
       ).toEqual(["adopt", "delete"]);
     });
     expect(shell.writes()[1]).toMatchObject({ release: RELEASE });
-    expect(shell.writes()[2]).toMatchObject({
+    expect(shell.writes()[2]).toEqual({
       kind: "delete",
       skillId: "copy-changed",
       base: "adopted-v1",
       reason: "Removed",
-      requireReviewer: true,
     });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(
@@ -1587,6 +1743,12 @@ describe("the Built-in tab", () => {
 
       await waitFor(() => expect(shell.writes()).toHaveLength(2));
       await waitFor(() => expect(shell.callsTo("deleted")).toHaveLength(2));
+      expect(shell.writes()[1]).toEqual({
+        kind: "delete",
+        skillId: "copy-new",
+        base: "copy-new-v1",
+        reason: "Removed",
+      });
       expect(await screen.findByText("Sent for approval")).toBeTruthy();
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       const strip = await screen.findByRole("region", {
@@ -1610,7 +1772,7 @@ describe("the Built-in tab", () => {
     }
   });
 
-  it("moves an unfrozen member's live removal to Deleted without approval", async () => {
+  it("removes an unfrozen built-in live and moves it to Deleted", async () => {
     const shell = shellWith(
       changedSkill({
         reviewer: false,
@@ -1637,12 +1799,12 @@ describe("the Built-in tab", () => {
     await user.click(within(dialog).getByRole("button", { name: "More" }));
     await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
 
+    await findNotice("Removed");
     await waitFor(() =>
       expect(
         screen.queryByRole("button", { name: /^traycer-changed/ }),
       ).toBeNull(),
     );
-    expect(screen.queryByText("Sent for approval")).toBeNull();
     await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
     expect(
       (await screen.findByLabelText("Deleted skills")).textContent,

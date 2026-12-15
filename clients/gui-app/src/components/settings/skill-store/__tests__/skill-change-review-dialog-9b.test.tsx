@@ -41,6 +41,12 @@ const REVIEW_HOST = { ...reachableHost, hostId: "mock-remote" };
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
   useNavigate: () => routerNavigation.navigate,
+  useRouter: () => ({
+    navigate: routerNavigation.navigate,
+    history: { back: vi.fn() },
+    state: { location: { state: undefined } },
+  }),
+  useRouterState: () => false,
 }));
 
 vi.mock(
@@ -294,6 +300,115 @@ describe("Traycer's update review", () => {
       }
     },
   );
+
+  it("keeps a built-in when its last wait settles, but drops a waiting-only ordinary skill", async () => {
+    const builtIn = builtinSkill([traycerUpdate("built-in-waiting")], {
+      shared: "app-v0",
+      inUse: null,
+      frozen: true,
+    });
+    const ordinary = listedSkill({
+      skillId: "new-ordinary",
+      shared: null,
+      inUse: null,
+      waiting: [
+        waitingChange({ version: "ordinary-waiting", name: "new-ordinary" }),
+      ],
+    });
+    const settledBuiltIn = builtinSkill([], {
+      builtIn: { name: "traycer-review", settled: "built-in-waiting" },
+      frozen: true,
+      shared: "settled-v2",
+      inUse: null,
+    });
+    const shell = shellWith(builtIn, ordinary);
+    shell.addVersion(
+      "settled-v2",
+      { "SKILL.md": "built-in-waiting wording\n" },
+      { name: "traycer-review" },
+    );
+    let releaseList = (): void => {
+      throw new Error("The list read is not held.");
+    };
+    const harness = mountReviewPage(shell);
+    shell.onWrite = (operation) => {
+      const skillId = String(operation.skillId);
+      releaseList = shell.hold("list");
+      if (skillId === "traycer-review") {
+        shell.skills = [settledBuiltIn, ordinary];
+      } else {
+        shell.skills = [settledBuiltIn];
+      }
+      return answered({
+        outcome: "live",
+        skillId,
+        version: skillId === "traycer-review" ? "settled-v2" : "ordinary-v2",
+      });
+    };
+    const user = userEvent.setup();
+    const builtInReview = await openReview(user, "traycer-review");
+    const takeTraycer = within(builtInReview).getByRole("button", {
+      name: "Take Traycer's",
+    });
+    await waitFor(() => {
+      if (takeTraycer.hasAttribute("disabled"))
+        throw new Error("Review choice is disabled");
+    });
+    const beforeBuiltInWrite = shell.callsTo("list").length;
+    await user.click(takeTraycer);
+    await waitFor(() =>
+      expect(shell.callsTo("list").length).toBeGreaterThan(beforeBuiltInWrite),
+    );
+
+    await waitFor(() => {
+      const strip = screen.getByRole("region", { name: "Needs approval" });
+      expect(
+        within(strip).queryByRole("button", { name: "traycer-review" }),
+      ).toBeNull();
+      expect(within(strip).getByText("new-ordinary")).toBeTruthy();
+    });
+    await user.click(screen.getByRole("tab", { name: "Built-in" }));
+    const retainedBuiltIn = await screen.findByRole("button", {
+      name: /^traycer-review/,
+    });
+    expect(within(retainedBuiltIn).getByLabelText("Frozen")).toBeTruthy();
+    releaseList();
+    await waitFor(() => {
+      expect(
+        harness.queryClient.getQueryState(
+          skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
+        )?.fetchStatus,
+      ).toBe("idle");
+    });
+
+    await user.click(screen.getByRole("tab", { name: /^Skills/ }));
+    const ordinaryStrip = await screen.findByRole("region", {
+      name: "Needs approval",
+    });
+    await user.click(
+      within(ordinaryStrip).getByRole("button", { name: "Review" }),
+    );
+    const ordinaryReview = await screen.findByRole("dialog");
+    const declineOrdinary = within(ordinaryReview).getByRole("button", {
+      name: "Decline",
+    });
+    await waitFor(() => {
+      if (declineOrdinary.hasAttribute("disabled"))
+        throw new Error("Review choice is disabled");
+    });
+    const beforeOrdinaryWrite = shell.callsTo("list").length;
+    await user.click(declineOrdinary);
+    await waitFor(() =>
+      expect(shell.callsTo("list").length).toBeGreaterThan(beforeOrdinaryWrite),
+    );
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("region", { name: "Needs approval" }),
+      ).toBeNull();
+      expect(screen.getByText("No skills yet.")).toBeTruthy();
+    });
+    releaseList();
+  });
 
   it("compares the current copy with Traycer's update, then the settled marker with the update", async () => {
     const shell = shellWith(builtinSkill([traycerUpdate("traycer-v1")], {}));

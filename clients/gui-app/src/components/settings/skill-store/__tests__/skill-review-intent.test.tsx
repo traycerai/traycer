@@ -2,7 +2,11 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SkillsRequestResult } from "@traycer-clients/shared/host-client/skills-request";
-import type { TeamPageHarness } from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import {
+  requireViewingHostClient,
+  type TeamPageHarness,
+} from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import type { SkillListAnswer } from "@/hooks/skill-store/use-skill-store-reads";
 import { skillListSchema } from "@/lib/skill-store/skill-store-answers";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
@@ -18,11 +22,17 @@ import {
   byBot,
   listedSkill,
   mountSkillsPage,
+  mountSkillsPageWithHandlers,
   SkillStoreShell,
   unmountSkillsPage,
   waitingChange,
   type ListedSkill,
 } from "./skill-store-test-support";
+
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: (hostId: string | null) =>
+    hostId === null ? null : requireViewingHostClient(),
+}));
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
   const { DiffStandIn, DiffFrameStandIn } = await import("./diff-stand-in");
@@ -499,6 +509,86 @@ describe("a review opened from the bell onto the Skills page", () => {
     expect(
       screen.getByRole("searchbox", { name: "Search skills" }),
     ).toBeTruthy();
+  });
+
+  it("keeps a built-in opened from Needs approval when the bell read returns", async () => {
+    const user = userEvent.setup();
+    const builtInChange = waitingChange({
+      version: "built-in-w1",
+      name: "traycer-review",
+    });
+    const builtIn = listedSkill({
+      skillId: "traycer-review",
+      builtIn: { name: "traycer-review", settled: "app-v0" },
+      shared: "app-v0",
+      frozen: true,
+      inUse: null,
+      waiting: [builtInChange],
+    });
+    const shell = new SkillStoreShell();
+    shell.skills = [builtIn];
+    const mounted = mountSkillsPageWithHandlers(shell, "team", "admin", {
+      "environment.host.list": () => ({ hosts: [reachableHost] }),
+      "environment.builtInSkills.list": () => ({
+        outcome: "listed",
+        release: "app-v1",
+        skills: [
+          { name: "traycer-review", description: "Review instructions." },
+        ],
+      }),
+      "environment.builtInSkills.read": ({ name }) => ({
+        outcome: "read",
+        release: "app-v1",
+        files: [
+          {
+            path: "SKILL.md",
+            content: btoa(
+              `---\nname: ${name}\ndescription: Review instructions.\n---\nShipped instructions.\n`,
+            ),
+          },
+        ],
+      }),
+    });
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    holdSnapshots(mounted.harness, shell);
+    holdLists = true;
+
+    act(() =>
+      armSkillReviewOpenIntent({
+        environmentId: ENVIRONMENT_ID,
+        skillId: "traycer-review",
+        version: "built-in-w1",
+      }),
+    );
+    await waitFor(() => expect(listCalls).toBe(1));
+    await user.click(
+      within(strip).getByRole("button", { name: "traycer-review" }),
+    );
+
+    await waitFor(() => {
+      expect(
+        screen
+          .getByRole("tab", { name: "Built-in", hidden: true })
+          .getAttribute("aria-selected"),
+      ).toBe("true");
+    });
+    const detail = await screen.findByRole("dialog", {
+      name: "traycer-review",
+    });
+    await releaseGeneration(0);
+    await waitFor(() =>
+      expect(mounted.harness.queryClient.isFetching()).toBe(0),
+    );
+
+    expect(
+      screen
+        .getByRole("tab", { name: "Built-in", hidden: true })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(screen.getByRole("dialog", { name: "traycer-review" })).toBe(detail);
+    expect(
+      within(detail).queryByRole("button", { name: "Decline" }),
+    ).toBeNull();
   });
 
   it("drops the open when another person is signed in before it is confirmed", async () => {
