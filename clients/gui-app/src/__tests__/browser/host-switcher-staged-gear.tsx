@@ -48,7 +48,6 @@ export function Fixture(): ReactElement {
           inertExceptHostId={null}
           hosts={[LAPTOP]}
           selected={LAPTOP}
-          activeHostId={LAPTOP.hostId}
           onSelect={() => undefined}
           action={null}
           surface="inline"
@@ -75,6 +74,7 @@ export function Fixture(): ReactElement {
                 disabled: false,
               },
             ],
+            showConnectComputer: false,
             rememberedConfigurationKey: null,
             stagedConfigurationKey: "personal",
             stagedLabel: STAGED_LABEL,

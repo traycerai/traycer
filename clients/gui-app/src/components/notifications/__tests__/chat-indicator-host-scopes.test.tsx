@@ -1439,8 +1439,7 @@ describe("ChatIndicatorHostScopes", () => {
       { hostId: HOST_B, chatId: "chat-b" },
     ]);
 
-    // Host B is not the app-wide active host. Before the partition it was
-    // never asked, so `chat-b` could not light whatever its own host knew.
+    // Host B owns chat-b and needs a separate query even when host A serves the app.
     await waitFor(() => {
       expect(screen.getByTestId(`probe-${HOST_A}-chat-a`).textContent).toBe(
         "fork",

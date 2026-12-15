@@ -246,6 +246,11 @@ test("every row of the composer's picker starts on one icon column and one text 
         ?.getBoundingClientRect().left ?? -2,
     ),
   }));
+  const connect = await popup
+    .getByRole("button", { name: "Connect a computer" })
+    .boundingBox();
+  if (connect === null) throw new Error("Connect a computer did not lay out");
+  expect(Math.abs(connect.x - columns[0].icon)).toBeLessThanOrEqual(1);
   // A glyph is centred in its box, so its edge may land on the half pixel.
   expect(Math.abs(edges.heading - columns[0].icon)).toBeLessThanOrEqual(1);
   expect(Math.abs(edges.configuration - columns[0].icon)).toBeLessThanOrEqual(

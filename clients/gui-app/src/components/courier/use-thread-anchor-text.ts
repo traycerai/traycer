@@ -1,11 +1,6 @@
 import { useCallback, useSyncExternalStore } from "react";
 import type { OpenMessage } from "@traycer/protocol/persistence/epic/open-harness-records";
 import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
-import {
-  isTailHydrated,
-  unhydratedRowCount,
-  type TranscriptWindow,
-} from "@/stores/chats/transcript-window";
 
 /** Where a thread branched from: its bot's chat and the message there. */
 export interface ThreadAnchorSource {
@@ -46,12 +41,12 @@ export function useThreadAnchorText(source: ThreadAnchorSource): string | null {
 }
 
 /**
- * Whether the message a thread branched from is known to be gone from its
- * bot's chat: that conversation is open in this window with every row held,
- * and none of them is the anchor. `false` for a fresh thread, and whenever
- * this window cannot tell.
+ * Whether the bot's chat open in this window holds the message a thread
+ * branched from, by its id or a bubble's block id: an exact sighting, which
+ * outranks any answer read from elsewhere. `false` for a fresh thread, and
+ * whenever this window does not hold the bot's chat or that message.
  */
-export function useThreadAnchorRemoved(source: ThreadAnchorSource): boolean {
+export function useThreadAnchorSeen(source: ThreadAnchorSource): boolean {
   const { anchorMessageId } = source;
   const handle = useExistingChatSessionHandle(
     source.taskId,
@@ -65,24 +60,16 @@ export function useThreadAnchorRemoved(source: ThreadAnchorSource): boolean {
         : handle.store.subscribe(listener),
     [anchorMessageId, handle],
   );
-  const getSnapshot = useCallback(() => {
-    if (handle === null || anchorMessageId === null) return false;
-    const state = handle.store.getState();
-    if (!state.snapshotLoaded) return false;
-    if (!holdsWholeTranscript(state.transcriptWindow)) return false;
-    return !state.messages.some((message) =>
-      holdsAnchor(message, anchorMessageId),
-    );
-  }, [anchorMessageId, handle]);
+  const getSnapshot = useCallback(
+    () =>
+      handle !== null &&
+      anchorMessageId !== null &&
+      handle.store
+        .getState()
+        .messages.some((message) => holdsAnchor(message, anchorMessageId)),
+    [anchorMessageId, handle],
+  );
   return useSyncExternalStore(subscribe, getSnapshot, () => false);
-}
-
-/**
- * Every row of the transcript is held. Off the windowed line the window is
- * empty and the messages are the whole transcript.
- */
-function holdsWholeTranscript(window: TranscriptWindow): boolean {
-  return isTailHydrated(window) && unhydratedRowCount(window) === 0;
 }
 
 /** The anchor is this message: a person's message, or one of the bot's bubbles. */

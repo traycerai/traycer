@@ -1213,9 +1213,8 @@ vi.mock("@/hooks/rate-limits/use-provider-rate-limit-refresh", () => ({
     isRefreshing: false,
   }),
 }));
-// Host picker plumbing: a single active host and no transient client means
-// the panel renders inline (no runtime-context re-provide), and `useHostBinding`
-// returns null without a `<HostRuntimeProvider>`.
+// With one serving computer and no scoped client, the panel renders inline.
+// Without a HostRuntimeProvider, useHostBinding returns null.
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => "local",
 }));
@@ -1564,7 +1563,7 @@ import { RunnerHostContext } from "@/providers/runner-host-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
 import { toast } from "sonner";
-import { redactEmail } from "@/lib/providers/redact-email";
+import { redactEmail } from "@traycer/protocol/utils/text/redact-email";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import {

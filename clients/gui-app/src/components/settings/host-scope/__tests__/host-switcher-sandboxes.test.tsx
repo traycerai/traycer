@@ -166,7 +166,6 @@ function renderSwitcher(input: {
       inertExceptHostId={null}
       hosts={input.hosts}
       selected={input.selected}
-      activeHostId={PERSONAL.hostId}
       onSelect={onSelect}
       action={input.action}
       surface="field"

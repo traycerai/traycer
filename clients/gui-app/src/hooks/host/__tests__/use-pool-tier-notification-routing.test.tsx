@@ -325,7 +325,6 @@ function setup(options: {
       },
     ],
     localHostId: computer.hostId,
-    savedPick: computer.hostId,
     readyComputers: [computer.hostId],
     pool: options.withPool ? "ready" : "disabled",
   });

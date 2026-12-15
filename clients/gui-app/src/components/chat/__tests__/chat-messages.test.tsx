@@ -3934,7 +3934,7 @@ describe("ChatMessages scroll policy", () => {
       }
     });
 
-    it("routes row-only external jumps through navigation and highlights for three seconds", async () => {
+    it("routes row-only external jumps through navigation and highlights for 2.2 seconds", async () => {
       const messages = makeCompletedTranscript(6);
       const target = messages[2];
       const { rerenderWith } = renderChatMessages({
@@ -3967,7 +3967,7 @@ describe("ChatMessages scroll policy", () => {
       expect(getScrollNode().dataset.scrollMode).toBe("following-end");
 
       act(() => {
-        vi.advanceTimersByTime(2_999);
+        vi.advanceTimersByTime(2_199);
       });
       expect(targetRow?.dataset.navigationHighlighted).toBe("true");
 

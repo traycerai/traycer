@@ -106,9 +106,7 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => "host-test",
 }));
 
-// The Epic session resolves its host through the selection authority's derived
-// pointer, not the active-host projection above - seed the
-// decider at its own name (the convention in epic-shell-usage-entry-point).
+// The epic session reads the authority's effective host directly.
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => "host-test",
   useDerivedEffectiveHostId: () => "host-test",

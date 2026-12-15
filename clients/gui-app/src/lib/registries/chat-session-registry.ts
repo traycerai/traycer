@@ -591,6 +591,22 @@ export function useTileSessionAddress(
 }
 
 /**
+ * Whether a tile of the chat is on a canvas now: a session kept warm after
+ * its last tile closed does not count.
+ */
+export function useChatHasOpenTile(epicId: string, chatId: string): boolean {
+  return useSyncExternalStore(subscribeTileSessionAddresses, () =>
+    [...tileSessionAddresses.values()].some(
+      (entry) =>
+        entry.epicId === epicId &&
+        (typeof entry.address === "string"
+          ? entry.address
+          : entry.address.chatId) === chatId,
+    ),
+  );
+}
+
+/**
  * Whether `handle` is still the session registered at `address` for `epicId`
  * on `hostId`, built under exactly `expectationToken` (null: none). Proof made
  * on a session holds only while both do: a rebuilt, evicted or re-scoped

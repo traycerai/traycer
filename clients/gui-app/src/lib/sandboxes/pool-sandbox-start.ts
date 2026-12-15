@@ -1,12 +1,10 @@
-import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { SandboxCreateAccepted } from "@traycer/protocol/host/sandbox-control";
 import type { HostDirectoryService } from "@/lib/host";
 import {
-  buildHostScopeOptions,
-  type HostScopeOption,
-} from "@/components/settings/host-scope/host-scope-model";
-import type { ActivationOutcome } from "@/components/settings/host-scope/use-host-scope";
-import { toastWakeFailed, WAKE_TIMEOUT_MS } from "@/lib/sandboxes/sandbox-wake";
+  toastWakeFailed,
+  WAKE_TIMEOUT_MS,
+  wakeSandboxOnPickWithNotice,
+} from "@/lib/sandboxes/sandbox-wake";
 import type { AttributableDurableStreamTransport } from "@/lib/host/durable-stream-transport";
 import { dialableHostEndpoint } from "@/lib/host/transport-key";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
@@ -16,30 +14,18 @@ interface PoolSandboxStart {
   readonly accepted: SandboxCreateAccepted;
   readonly directory: HostDirectoryService;
   readonly current: () => boolean;
-  readonly personal: boolean;
-  readonly activate: (
-    option: HostScopeOption,
-    report: (show: () => void) => void,
-    current: () => boolean,
-  ) => Promise<ActivationOutcome>;
   readonly openTransport: (
     hostId: string,
   ) => AttributableDurableStreamTransport;
-  readonly place: (hostId: string) => void;
-  /**
-   * Runs once the sandbox serves: as the app's serving computer for a
-   * Personal start, or placed on this surface for a team's.
-   */
-  readonly served: (() => void) | null;
+  readonly onReady: () => void;
 }
 
-function ready(hostId: string, personal: boolean): boolean {
-  const { leases, servingPeer } = useSelectionAuthorityStore.getState();
-  return (
-    (!personal ||
-      (servingPeer?.kind === "computer" && servingPeer.hostId === hostId)) &&
-    leases.some((lease) => lease.hostId === hostId && lease.status === "ready")
-  );
+function ready(hostId: string): boolean {
+  return useSelectionAuthorityStore
+    .getState()
+    .leases.some(
+      (lease) => lease.hostId === hostId && lease.status === "ready",
+    );
 }
 
 function watch<T>(
@@ -58,113 +44,76 @@ function watch<T>(
   return { answer, stop };
 }
 
-function settleReadiness(
-  input: PoolSandboxStart,
-  outcome: "ready" | "expired" | "sign-in-ended" | (() => void),
-): void {
-  if (outcome === "sign-in-ended" || !input.current()) return;
-  if (outcome === "expired") {
-    toastWakeFailed();
-  } else if (outcome === "ready") {
-    if (!input.personal) input.place(input.accepted.hostId);
-    input.served?.();
-  } else {
-    outcome();
-  }
-}
-
 export async function finishPoolSandboxStart(
   input: PoolSandboxStart,
 ): Promise<void> {
-  const { accepted, directory, current, personal } = input;
+  const { accepted, directory, current } = input;
   const { hostId, sandbox } = accepted;
-  let timer: number | undefined;
   const budgetMs = Math.max(WAKE_TIMEOUT_MS, sandbox.wakeBudgetMs ?? 0);
   const expiresAt = Date.now() + budgetMs;
-  const elapsed = new Promise<"expired">((resolve) => {
-    timer = window.setTimeout(() => resolve("expired"), budgetMs);
-  });
+  const failure = Promise.withResolvers<() => void>();
+  const timer = window.setTimeout(
+    () => failure.resolve(toastWakeFailed),
+    budgetMs,
+  );
   const signInEnded = watch<"sign-in-ended">(
     () => (current() ? null : "sign-in-ended"),
     useAuthStore.subscribe,
   );
-  const fail = (): void => {
-    if (current()) toastWakeFailed();
-  };
   let transport: AttributableDurableStreamTransport | null = null;
   try {
-    const listed = watch<HostDirectoryEntry>(
+    // A repeated create can return a sleeping sandbox. Wake it before
+    // waiting for a route, since a sleeping sandbox can have none.
+    let wakeRequested = false;
+    const listed = watch<"dialable">(
       () => {
         const entry = directory.findById(hostId);
-        if (personal || dialableHostEndpoint(entry) !== null) return entry;
-        return null;
+        if (entry === null) return null;
+        if (!wakeRequested && !ready(hostId)) {
+          wakeRequested = wakeSandboxOnPickWithNotice(
+            entry,
+            sandbox,
+            (show) => {
+              if (Date.now() < expiresAt) failure.resolve(show);
+            },
+            current,
+          );
+        }
+        return dialableHostEndpoint(entry) === null ? null : "dialable";
       },
       (check) => {
         const subscription = directory.onChange(check);
         return () => subscription.dispose();
       },
     );
-    const entry = await Promise.race([
+    const route = await Promise.race([
       listed.answer,
-      elapsed,
+      failure.promise,
       signInEnded.answer,
     ]).finally(listed.stop);
-    if (entry === "sign-in-ended" || !current()) return;
-    if (entry === "expired") {
-      fail();
+    if (route === "sign-in-ended" || !current()) return;
+    if (route !== "dialable") {
+      route();
       return;
     }
 
-    let reportWakeFailure: (show: () => void) => void = () => undefined;
-    const wake = new Promise<() => void>((resolve) => {
-      reportWakeFailure = (show) => {
-        if (Date.now() < expiresAt) resolve(show);
-      };
-    });
-    if (personal) {
-      const [option] = buildHostScopeOptions({
-        directory: [entry],
-        registry: [],
-        sandboxes: [sandbox],
-        localHostId: null,
-        activeHostId: null,
-        hasLiveSession: () => ready(hostId, false),
-        leases: useSelectionAuthorityStore.getState().leases,
-        authorityAttached: useSelectionAuthorityStore.getState().attached,
-        localService: undefined,
-        localPlatform: null,
-        localHostSettingUp: false,
-        localHostTerminalRunNote: null,
-        nowMs: Date.now(),
-      });
-      const outcome = await input.activate(option, reportWakeFailure, current);
-      if (!current() || outcome === "reported") return;
-      if (outcome === "declined") {
-        fail();
-        return;
-      }
-    } else if (!ready(hostId, false)) {
-      // Team hosts are ineligible for the app-wide dial. Keep a session until
-      // the surface can claim its pin and open its own connection.
-      transport = input.openTransport(hostId);
-    }
-
-    // Activate can answer after the deadline. Its refusal owns the notice,
-    // and a sandbox already serving at the successful reply counts as ready.
-    const connected = watch(
-      () => (ready(hostId, personal) ? "ready" : null),
+    // Keep a session until the requesting surface can open its own connection.
+    if (!ready(hostId)) transport = input.openTransport(hostId);
+    const connected = watch<"ready">(
+      () => (ready(hostId) ? "ready" : null),
       useSelectionAuthorityStore.subscribe,
     );
     const outcome = await Promise.race([
       connected.answer,
-      elapsed,
-      wake,
+      failure.promise,
       signInEnded.answer,
     ]).finally(connected.stop);
-    settleReadiness(input, outcome);
+    if (outcome === "sign-in-ended" || !current()) return;
+    if (outcome === "ready") input.onReady();
+    else outcome();
   } finally {
     signInEnded.stop();
-    if (timer !== undefined) clearTimeout(timer);
+    clearTimeout(timer);
     transport?.close();
   }
 }

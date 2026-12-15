@@ -16,7 +16,7 @@ describe("useServedByCloud", () => {
     expect(result.current).toBe(true);
   });
 
-  it("is true when the pool serves while a computer remains the saved pick", () => {
+  it("is true when the pool serves while the only computer is connecting", () => {
     mountTestSelectionAuthority({
       hosts: [
         {
@@ -26,7 +26,6 @@ describe("useServedByCloud", () => {
           route: "relay",
         },
       ],
-      savedPick: "computer-1",
     });
     expect(useSelectionAuthorityStore.getState().servingPeer).toEqual({
       kind: "pool",

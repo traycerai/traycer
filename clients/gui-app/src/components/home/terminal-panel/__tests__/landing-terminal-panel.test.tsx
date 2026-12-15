@@ -2273,7 +2273,6 @@ describe("<LandingTerminalPanel />", () => {
           route: "relay" as const,
         },
       ],
-      savedPick: "placement-computer",
       readyComputers: ["unrelated-team-computer"],
     });
     authority.goCold("placement-computer");
@@ -3283,9 +3282,7 @@ describe("<LandingTerminalPanel />", () => {
     expect(mocks.browserStreamHostIds).toContain("host-f");
   });
 
-  // The other half of the LRU: an activation past the bound brings its device
-  // in and must make room by evicting the least recently activated one that
-  // is not pinned - never the target, never the newly active host.
+  // Eviction protects both the target and the host of the selected browser tab.
   it("activating a row of an unwatched host mounts it and evicts the least recently activated non-pinned host", async () => {
     mocks.activeHostId = "host-a";
     mocks.clientActiveHostId = "host-a";
@@ -3326,7 +3323,7 @@ describe("<LandingTerminalPanel />", () => {
       LANDING_BROWSER_WATCHED_HOST_CAP,
     );
     expect(mocks.browserStreamHostIds).not.toContain("host-b");
-    // The target and the newly active host both survive the eviction.
+    // The target and the selected browser tab's host both survive eviction.
     expect(mocks.browserStreamHostIds).toContain("host-a");
   });
 

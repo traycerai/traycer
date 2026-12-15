@@ -865,7 +865,6 @@ describe("HostCompatibilityProvider startup consumers", () => {
     act(() => {
       useSelectionAuthorityStore.getState().applyKernelSnapshot({
         attached: true,
-        preferredHostId: hostB.hostId,
         targetHostId: hostB.hostId,
         effectiveHostId: hostB.hostId,
         servingPeer: { kind: "computer", hostId: hostB.hostId },
@@ -886,7 +885,6 @@ describe("HostCompatibilityProvider startup consumers", () => {
     act(() => {
       useSelectionAuthorityStore.getState().applyKernelSnapshot({
         attached: true,
-        preferredHostId: hostA.hostId,
         targetHostId: hostA.hostId,
         effectiveHostId: hostA.hostId,
         servingPeer: { kind: "computer", hostId: hostA.hostId },
@@ -1043,7 +1041,6 @@ describe("HostCompatibilityProvider startup consumers", () => {
     act(() => {
       useSelectionAuthorityStore.getState().applyKernelSnapshot({
         attached: true,
-        preferredHostId: hostB.hostId,
         targetHostId: hostB.hostId,
         effectiveHostId: hostB.hostId,
         servingPeer: { kind: "computer", hostId: hostB.hostId },
@@ -1075,7 +1072,6 @@ describe("HostCompatibilityProvider startup consumers", () => {
     act(() => {
       useSelectionAuthorityStore.getState().applyKernelSnapshot({
         attached: true,
-        preferredHostId: hostA.hostId,
         targetHostId: hostA.hostId,
         effectiveHostId: hostA.hostId,
         servingPeer: { kind: "computer", hostId: hostA.hostId },

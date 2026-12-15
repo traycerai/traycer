@@ -2,12 +2,8 @@
  * The seam through which a window's TRANSPORTS feed the selection authority's
  * evidence kernel (connection registry §1b, redesign P1.3).
  *
- * P1.1 landed the kernel with its producers deliberately unwired, so that the
- * failover engine could never be built on an evidence vacuum by accident: with
- * nothing reporting, every lease reads `connecting`, derivation returns
- * preferred-or-local, and nothing ever moves. This module is the wiring, and it
- * exists as its own narrow interface rather than passing the kernel itself so
- * that `host-transport` never depends on the authority's client/IPC surface.
+ * This interface lets transports report evidence without depending on the
+ * authority client or IPC.
  *
  * ## The classification rule (do not soften it)
  *

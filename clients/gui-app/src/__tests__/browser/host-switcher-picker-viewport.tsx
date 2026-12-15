@@ -144,7 +144,6 @@ export function Fixture(): ReactElement {
             inertExceptHostId={null}
             hosts={hosts}
             selected={selected}
-            activeHostId={demo ? null : "picker-host-01"}
             onSelect={(hostId) => {
               const next = hosts.find((host) => host.hostId === hostId);
               if (next !== undefined) setSelected(next);

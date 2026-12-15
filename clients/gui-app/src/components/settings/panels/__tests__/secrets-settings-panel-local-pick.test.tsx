@@ -26,7 +26,6 @@ const WINDOW_HOST_ID = "host-window";
 
 const harness = vi.hoisted(() => ({
   hosts: [] as HostScopeOption[],
-  activeHostId: null as string | null,
   ambientClient: null as HostClient<HostRpcRegistry> | null,
   updateHostVersionPolicy:
     vi.fn<
@@ -37,9 +36,6 @@ const harness = vi.hoisted(() => ({
 vi.mock("@/providers/use-runner-host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/providers/use-runner-host")>()),
   useRunnerHost: () => ({
-    selectionAuthority: {
-      activate: () => Promise.resolve({ ok: true as const }),
-    },
     hostManagement: null,
   }),
 }));
@@ -51,7 +47,6 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
     useHostOptions: () =>
       hostOptionsFixture({
         hosts: harness.hosts,
-        activeHostId: harness.activeHostId,
       }),
   };
 });
@@ -80,11 +75,6 @@ vi.mock("@/hooks/host/use-host-client-for", () => ({
   useHostClientFor: () => null,
 }));
 
-vi.mock("@/lib/analytics", () => ({
-  Analytics: { getInstance: () => ({ track: () => undefined }) },
-  AnalyticsEvent: { HostSelected: "HostSelected" },
-}));
-
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import { SecretsSettingsPanel } from "@/components/settings/panels/secrets-settings-panel";
 import { PersonalPageFrame } from "@/components/settings/personal/personal-page-frame";
@@ -99,7 +89,6 @@ afterEach(() => {
     defaultPick: PERSONAL_PICK,
   });
   harness.hosts = [];
-  harness.activeHostId = null;
   harness.ambientClient = null;
   harness.updateHostVersionPolicy.mockReset();
   resetNegotiatedManifests();
@@ -120,7 +109,6 @@ function renderSecrets(): void {
     hostId: WINDOW_HOST_ID,
     handlers: {},
   }).client;
-  harness.activeHostId = WINDOW_HOST_ID;
   render(
     <QueryClientProvider
       client={

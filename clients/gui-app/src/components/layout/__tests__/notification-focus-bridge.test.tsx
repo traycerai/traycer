@@ -76,18 +76,14 @@ vi.mock("@/stores/notifications/merged-notifications", async (importActual) => {
   };
 });
 
-// The bridge reads `useEffectiveHostId()` now - the
-// authority's derived effective host, not the directory's active-host
-// hook - so that is the seam this fixture drives.
+// The bridge reads the authority's effective host through useEffectiveHostId.
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => activeHostIdRef.value,
   useDerivedEffectiveHostId: () => activeHostIdRef.value,
 }));
 
-// The notification centre reads its host from `useNotificationResolveHost` (the local
-// host that owns the streams), not from the app-wide active host. Projected
-// from this suite's existing host ref so the scenario it was already
-// describing is unchanged.
+// The notification streams belong to the local computer. Drive their owner
+// through the same fixture as the notification resolver.
 vi.mock("@/hooks/notifications/use-notification-host", () => ({
   useNotificationResolveHostId: () => activeHostIdRef.value,
   useNotificationResolveHost: () => ({
@@ -1327,7 +1323,7 @@ describe("NotificationFocusBridge", () => {
     expect(activate).not.toHaveBeenCalled();
     expect(markAsRead).not.toHaveBeenCalled();
     expect(navigateSpy).not.toHaveBeenCalled();
-    // Active host must stay put - no automatic host switching.
+    // Opening a notification must leave the serving computer unchanged.
     expect(activeHostIdRef.value).toBe(mockLocalHostEntry.hostId);
   });
 

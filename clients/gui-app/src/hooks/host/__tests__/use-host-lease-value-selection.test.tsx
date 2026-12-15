@@ -42,7 +42,6 @@ function publish(leases: readonly HostLeaseSnapshot[]): void {
   act(() => {
     useSelectionAuthorityStore.getState().applyKernelSnapshot({
       attached: true,
-      preferredHostId: "host-a",
       targetHostId: "host-a",
       effectiveHostId: "host-a",
       servingPeer: { kind: "computer", hostId: "host-a" },

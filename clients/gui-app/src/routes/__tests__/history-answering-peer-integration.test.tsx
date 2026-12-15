@@ -251,9 +251,11 @@ describe("History routes its loader, hook, and retained pages through one answer
       { hostId: POOL_HOST_ID, cursor: "pool-cursor" },
     ]);
 
-    await act(async () => {
-      authority.connectComputer(PERSONAL_HOST_ID);
-      expect(await authority.activate(PERSONAL_HOST_ID)).toEqual({ ok: true });
+    act(() => {
+      expect(authority.connectComputer(PERSONAL_HOST_ID).servingPeer).toEqual({
+        kind: "computer",
+        hostId: PERSONAL_HOST_ID,
+      });
     });
     await waitFor(() => {
       expect(

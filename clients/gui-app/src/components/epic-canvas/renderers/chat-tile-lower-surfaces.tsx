@@ -118,6 +118,8 @@ import {
 } from "@/components/courier/courier-skin-context";
 import { useIsCourierChat } from "@/components/courier/use-courier-chat";
 import { useCourierComposerSubmit } from "@/components/courier/courier-reply-send";
+import { heldReplyQuoteOf } from "@/components/courier/courier-reply-quote";
+import { QueueEditReplyQuoteContext } from "@/components/courier/use-reply-quote-edit";
 import {
   CourierWorkerList,
   CourierWorkingLine,
@@ -2186,7 +2188,15 @@ function LiveChatComposer(props: {
     editingQueuedMessage,
     submit: model.composer.onSubmitMessage,
   });
-  return (
+  // A queued reply's quote is held out of the message box while it is edited
+  // and drawn above it; the tile's save puts it back.
+  const queueEditReplyQuote = useMemo(
+    () =>
+      heldReplyQuoteOf(model.queue.editingItem?.message.content ?? null)
+        ?.quote ?? null,
+    [model.queue.editingItem],
+  );
+  const composer = (
     <ChatComposerInSlot
       key={model.queue.editingItem?.queueItemId}
       taskId={model.composer.nodeId}
@@ -2252,6 +2262,11 @@ function LiveChatComposer(props: {
       }
       restingSandbox={model.access.restingSandbox ?? null}
     />
+  );
+  return (
+    <QueueEditReplyQuoteContext value={queueEditReplyQuote}>
+      {composer}
+    </QueueEditReplyQuoteContext>
   );
 }
 

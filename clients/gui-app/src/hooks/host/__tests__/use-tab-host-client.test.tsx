@@ -307,7 +307,6 @@ describe("useTabHostClient", () => {
     );
     useSelectionAuthorityStore.getState().applyKernelSnapshot({
       attached: true,
-      preferredHostId: APP_SERVING_HOST.hostId,
       targetHostId: APP_SERVING_HOST.hostId,
       effectiveHostId: APP_SERVING_HOST.hostId,
       servingPeer: { kind: "computer", hostId: APP_SERVING_HOST.hostId },

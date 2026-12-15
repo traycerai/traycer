@@ -1580,9 +1580,10 @@ export const HOST_METHOD_POLL_TABLE = {
   "epic.readCloudChatPart": { ...LATEST_SCHEDULING, poll: null },
   "epic.listCloudChatPayloads": { ...LATEST_SCHEDULING, poll: null },
   "epic.readCloudChatPayload": { ...LATEST_SCHEDULING, poll: null },
-  // Whether threads' starting messages are still in their bots' chats. Not
-  // polled: the thread's view asks again when it opens, regains focus or
-  // reconnects, and when it sees the bot's chat change.
+  // Whether a thread's starting message is still in its bot's chat. Not
+  // polled: a view reads again whenever its bot record's head changes (a new
+  // entry), on focus, and, while that record is hidden, a bounded few times
+  // of its own (`use-thread-start.ts`).
   "epic.readThreadStarts": { ...LATEST_SCHEDULING, poll: null },
   // One chat image attachment's bytes. Not polled, and it must not be: the
   // answer is content-addressed, so a hash that resolved once resolves to the

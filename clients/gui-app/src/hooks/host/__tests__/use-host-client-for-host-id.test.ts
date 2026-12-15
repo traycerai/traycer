@@ -206,7 +206,6 @@ describe("useHostClientForHostId", () => {
     // "the default host switched" is a fact about the selection layer.
     useSelectionAuthorityStore.getState().applyKernelSnapshot({
       attached: true,
-      preferredHostId: TARGET_B.hostId,
       targetHostId: TARGET_B.hostId,
       effectiveHostId: TARGET_B.hostId,
       servingPeer: { kind: "computer", hostId: TARGET_B.hostId },

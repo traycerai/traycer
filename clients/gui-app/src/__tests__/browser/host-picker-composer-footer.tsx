@@ -32,8 +32,8 @@ const HOSTS = [
 
 /**
  * The composer's host chip with a shortlist, the browse row and the whole
- * footer: two sandbox configurations, the new-sandbox offer and its gear, and
- * the manage link. `browser-tests/host-switcher-staged-gear.spec.ts` checks
+ * footer: two sandbox configurations, the new-sandbox offer and its gear,
+ * Connect a computer and the manage link. `browser-tests/host-switcher-staged-gear.spec.ts` checks
  * that every row of the popup shares one icon column and one text column.
  */
 export function Fixture(): ReactElement {
@@ -45,7 +45,6 @@ export function Fixture(): ReactElement {
           inertExceptHostId={null}
           hosts={HOSTS}
           selected={HOSTS[0]}
-          activeHostId={null}
           onSelect={() => undefined}
           action={null}
           surface="inline"
@@ -84,6 +83,7 @@ export function Fixture(): ReactElement {
             stagedConfigurationKey: null,
             stagedLabel: null,
             stagedBusy: false,
+            showConnectComputer: true,
             onPickHost: () => undefined,
             onPickNew: () => undefined,
             onOpenShape: () => undefined,

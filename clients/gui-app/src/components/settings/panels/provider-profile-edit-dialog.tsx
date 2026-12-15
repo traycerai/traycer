@@ -73,7 +73,7 @@ import {
   useHostClient,
   type HostRpcRegistry,
 } from "@/lib/host";
-import { redactEmail } from "@/lib/providers/redact-email";
+import { redactEmail } from "@traycer/protocol/utils/text/redact-email";
 import {
   ProviderProfileReauthPanel,
   type ReauthSignInOutcomes,

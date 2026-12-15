@@ -60,14 +60,18 @@ import { ChatDiffTargetContext } from "@/components/chat/chat-diff-target";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { ChatLowerDock } from "@/components/chat/chat-lower-dock";
 import {
-  queuedPromptMessageIds,
+  localSendHiddenPromptIds,
   queueWithoutPersistedPrompts,
   splitWaitingPersonSends,
 } from "@/components/chat/chat-queue-utils";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { SteerSettingsConflictDialog } from "@/components/chat/segments/steer-settings-conflict-dialog";
-import { WaitingSendContext } from "@/components/chat/waiting-send-context";
+import {
+  WaitingSendContext,
+  type WaitingSend,
+  type WaitingSendOffer,
+} from "@/components/chat/waiting-send-context";
 import {
   ChatSessionMessagesSurface,
   type ChatSessionMessagesSurfaceProps,
@@ -423,14 +427,17 @@ function turnFor(messageId: string): ChatActiveTurn {
   };
 }
 
-function queuedItem(messageId: string, text: string): ChatQueuedPromptItem {
+function queuedItem(
+  messageId: string,
+  content: JsonContent,
+): ChatQueuedPromptItem {
   return {
     kind: "prompt",
     queueItemId: `queue-${messageId}`,
     messageId,
     message: {
       kind: "user",
-      content: promptContent(text, false),
+      content,
       browserAnnotations: [],
     },
     sender: { type: "user", userId: OWNER_ID },
@@ -448,6 +455,14 @@ function queuedItem(messageId: string, text: string): ChatQueuedPromptItem {
 }
 
 const sentTexts = new Map<string, string>();
+const sentContents = new Map<string, JsonContent>();
+
+function sentContent(messageId: string): JsonContent {
+  return (
+    sentContents.get(messageId) ??
+    promptContent(sentTexts.get(messageId) ?? "", false)
+  );
+}
 let lastSentMessageId: string | null = null;
 let stopCount = 0;
 let queued: ChatQueuedItem[] = [];
@@ -688,6 +703,7 @@ const driver: SendDriver = {
     });
     if (sent === null) throw new Error("the send was refused");
     sentTexts.set(sent.messageId, text);
+    sentContents.set(sent.messageId, promptContent(text, options.image));
     return sent.messageId;
   },
   host: {
@@ -703,7 +719,7 @@ const driver: SendDriver = {
           sender: { type: "user", userId: OWNER_ID },
           message: {
             kind: "user",
-            content: promptContent(sentTexts.get(messageId) ?? "", false),
+            content: sentContent(messageId),
             browserAnnotations: [],
           },
           timestamp: 250,
@@ -723,7 +739,7 @@ const driver: SendDriver = {
           sender: { type: "user", userId: OWNER_ID },
           message: {
             kind: "user",
-            content: promptContent(sentTexts.get(messageId) ?? "", false),
+            content: sentContent(messageId),
             browserAnnotations: [],
           },
           timestamp: Date.now(),
@@ -744,10 +760,7 @@ const driver: SendDriver = {
       });
     },
     queueAdded: (messageId) => {
-      queued = [
-        ...queued,
-        queuedItem(messageId, sentTexts.get(messageId) ?? ""),
-      ];
+      queued = [...queued, queuedItem(messageId, sentContent(messageId))];
       emitQueue();
     },
     queueRemoved: () => {
@@ -768,7 +781,7 @@ const driver: SendDriver = {
         : [
             ...queued,
             {
-              ...queuedItem(messageId, sentTexts.get(messageId) ?? ""),
+              ...queuedItem(messageId, sentContent(messageId)),
               status,
               delivery,
               targetTurnId,
@@ -800,7 +813,10 @@ const driver: SendDriver = {
       queued = [
         ...queued,
         {
-          ...queuedItem(messageId, "A note from another agent"),
+          ...queuedItem(
+            messageId,
+            promptContent("A note from another agent", false),
+          ),
           sender: {
             type: "agent",
             harnessId: "claude",
@@ -1062,6 +1078,8 @@ const WAITING_CHANGED: ReadonlyArray<string> = WAITING_SEND_NOW
 interface WaitingDialogProbe {
   /** Queue item ids "End turn and send" sent. */
   readonly steered: string[];
+  /** Queue item ids whose Waiting dialog was opened. */
+  readonly opened: string[];
 }
 
 declare global {
@@ -1069,7 +1087,7 @@ declare global {
     __waitingDialog?: WaitingDialogProbe;
   }
 }
-const waitingDialogProbe: WaitingDialogProbe = { steered: [] };
+const waitingDialogProbe: WaitingDialogProbe = { steered: [], opened: [] };
 window.__waitingDialog = waitingDialogProbe;
 
 /**
@@ -1087,6 +1105,7 @@ function submitFromComposer(input: ChatComposerSubmitInput): boolean {
   });
   if (sent === null) return false;
   sentTexts.set(sent.messageId, input.contentText);
+  sentContents.set(sent.messageId, input.content);
   lastSentMessageId = sent.messageId;
   return true;
 }
@@ -1202,7 +1221,7 @@ export function Fixture(): ReactElement {
     COURIER,
   );
   const queue = queueWithoutPersistedPrompts(queueSplit.panel, state.messages);
-  const queuedPromptIds = queuedPromptMessageIds(state.queue.items);
+  const queuedPromptIds = localSendHiddenPromptIds(state);
   const unansweredSendIds = useMemo(
     () => unansweredActionIds(state.pendingActions, state.hashOnlyRecoveries),
     [state.pendingActions, state.hashOnlyRecoveries],
@@ -1268,6 +1287,46 @@ export function Fixture(): ReactElement {
     queue,
     todo: null,
   });
+  const waitingSend = useMemo((): WaitingSend | null => {
+    if (!WAITING) return null;
+    const offers = new Map<string, WaitingSendOffer>();
+    if (
+      state.connectionStatus === "open" &&
+      state.access?.canAct === true &&
+      state.activeTurn !== null &&
+      state.activeTurn.status !== "stopping"
+    ) {
+      const action: WaitingSendOffer["action"] = WAITING_SEND_NOW
+        ? "send_now"
+        : "end_turn";
+      for (const item of state.queue.items) {
+        if (
+          item.kind !== "prompt" ||
+          item.delivery !== "next_turn" ||
+          (item.status !== "pending" && item.status !== "fallback")
+        ) {
+          continue;
+        }
+        offers.set(item.queueItemId, {
+          queueItemId: item.queueItemId,
+          action,
+          pending: false,
+        });
+      }
+    }
+    return {
+      open: (queueItemId) => {
+        waitingDialogProbe.opened.push(queueItemId);
+        setAskedQueueItemId(queueItemId);
+      },
+      offers,
+    };
+  }, [
+    state.access?.canAct,
+    state.activeTurn,
+    state.connectionStatus,
+    state.queue.items,
+  ]);
   return (
     <LayoutOverrideContext value={TIMESTAMPS_LAYOUT}>
       <CourierSkinContext value={COURIER}>
@@ -1276,7 +1335,7 @@ export function Fixture(): ReactElement {
             {composerStatus ?? "none"}
           </div>
           <div className="flex min-h-0 flex-1 flex-col">
-            <WaitingSendContext value={WAITING ? setAskedQueueItemId : null}>
+            <WaitingSendContext value={waitingSend}>
               <ChatSessionMessagesSurface
                 oldHistory={null}
                 snapshotLoaded={state.snapshotLoaded}

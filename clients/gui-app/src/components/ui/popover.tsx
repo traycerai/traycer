@@ -46,11 +46,17 @@ function PopoverTrigger({
  *   footer bands, which needs the larger radius to stay concentric with them.
  *   `overflow-hidden` clips those bands to the radius and wins over the
  *   content's own scroll, so a panel's list scrolls in a descendant.
+ * - `strip` — one row of small keys (a message's reactions), as wide as they
+ *   are, on a 4px shell with 2px between them and 12px corners, and never
+ *   wider than the room its collision boundary leaves: keys that may shrink
+ *   share what there is.
  */
 const POPOVER_CONTENT_LAYOUTS = {
   padded: "gap-2.5 rounded-lg p-2.5",
   bare: "gap-0 rounded-lg p-0",
   panel: "gap-0 overflow-hidden rounded-xl p-0",
+  strip:
+    "w-fit max-w-(--radix-popover-content-available-width) flex-row gap-0.5 rounded-2xl p-1",
 } as const;
 
 type PopoverContentProps = React.ComponentProps<

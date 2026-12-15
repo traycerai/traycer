@@ -119,7 +119,7 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => {
     useEpicChatHarnessId: () => null,
     useEpicPermissionRole: () => holder.role,
     // The chat projection's OWN host. Deliberately distinct from the `hostId` on
-    // the records above, which is the app-wide ACTIVE host for chat rows.
+    // the records above, which is the serving computer for chat rows.
     useEpicNodeHostId: (nodeId: string) =>
       holder.ownerHostIdByNodeId[nodeId] ?? null,
     // The lists sort by tree-node recency; expose nodes for the fixtures so the
