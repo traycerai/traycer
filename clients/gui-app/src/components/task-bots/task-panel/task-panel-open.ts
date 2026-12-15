@@ -12,8 +12,10 @@ import {
 } from "@/lib/bots-in-tasks";
 import {
   openInBotsPane,
+  taskChatDropTileRef,
   taskChatTileRef,
 } from "@/lib/bots-in-tasks/open-task-pane";
+import { readChatPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 import {
   commitWithoutNavigation,
@@ -43,7 +45,14 @@ import {
   makeOpenableNodeRef,
   type EpicCanvasTileRef,
 } from "@/stores/epics/canvas/types";
-import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
+import type {
+  OpenEpicState,
+  OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
+import type {
+  ArtifactProjection,
+  ChatProjection,
+} from "@/stores/epics/open-epic/types";
 import {
   isLeftPanelSwitchedOff,
   useLeftPanelStore,
@@ -85,23 +94,66 @@ export function openBotTab(
   openInBotsPane(taskId, node);
 }
 
-/**
- * The tile a drop of a task panel bot or thread row opens: the one a click on
- * that row opens ({@link openBotTab}, `openThread`), so a chat already open in
- * the task is found and moved rather than opened twice, and a chat whose
- * computer refuses the task's store opens as its published copy.
- *
- * `null` when the task is closed, the chat is gone, another chat now holds
- * its id (`sameChatIdentity`, as a drop on a message box asks). A row whose
- * click opens nothing drags as mention-only and never reaches the canvas, so
- * its ref only draws the drag chip.
- */
-export function draggedTaskChatTileRef(dragged: {
+/** A task panel bot or thread row's drag, as its payload names the chat. */
+interface DraggedTaskChat {
   readonly epicId: string;
+  readonly viewTabId: string;
   readonly nodeId: string;
   readonly hostId: string;
   readonly ownerUserId: string | null;
-}): EpicCanvasTileRef | null {
+}
+
+/**
+ * The tile a task panel bot or thread row's drag stands for, as its drag chip
+ * draws it: see {@link droppedTaskChatTileRef}, without the check that the
+ * chat still opens (a mention-only row's chip draws it too).
+ *
+ * `null` when the task is closed, the chat is gone, or another chat now holds
+ * its id (`sameChatIdentity`, as a drop on a message box asks).
+ */
+export function draggedTaskChatTileRef(
+  dragged: DraggedTaskChat,
+): EpicCanvasTileRef | null {
+  const live = liveDraggedChat(dragged);
+  if (live === null) return null;
+  const list = taskPanelChatList(live.state, live.chat.id);
+  return dropTileRef(dragged, live, list === "threads" ? "thread" : "bot");
+}
+
+/**
+ * The tile a drop of a task panel bot or thread row opens on the canvas or
+ * the header strip, read at the drop: the one a click on the row opens
+ * ({@link openBotTab}, `openThread`), its published copy when its computer
+ * refuses the task's store, or its tab already open in the drag's view, as a
+ * fresh instance (`taskChatDropTileRef`).
+ *
+ * `null`, and the layout is left alone, when the chat is not the dragged one
+ * any more ({@link draggedTaskChatTileRef}) or no longer opens as its row did
+ * at drag start: archived, set aside, being moved, or no longer a bot or
+ * thread of the task, all of which can change while the pointer is down.
+ */
+export function droppedTaskChatTileRef(
+  dragged: DraggedTaskChat,
+): EpicCanvasTileRef | null {
+  const live = liveDraggedChat(dragged);
+  if (live === null) return null;
+  const { handle, state, chat } = live;
+  const list = taskPanelChatList(state, chat.id);
+  if (list !== "bots" && list !== "threads") return null;
+  if (chat.archivedAt !== null || chat.pendingMove) return null;
+  if (readChatPowers(handle, chat.id, chat.hostId) === "set-aside") {
+    return null;
+  }
+  return dropTileRef(dragged, live, list === "threads" ? "thread" : "bot");
+}
+
+interface LiveDraggedChat {
+  readonly handle: OpenEpicStoreHandle;
+  readonly state: OpenEpicState;
+  readonly chat: ChatProjection;
+}
+
+function liveDraggedChat(dragged: DraggedTaskChat): LiveDraggedChat | null {
   const handle = getOpenEpicRegistry().peek(dragged.epicId);
   if (handle === null) return null;
   const state = handle.store.getState();
@@ -114,16 +166,22 @@ export function draggedTaskChatTileRef(dragged: {
     hostId: dragged.hostId,
     userId: dragged.ownerUserId,
   };
-  if (!sameChatIdentity(row, live)) return null;
-  const kind =
-    taskPanelChatList(state, chat.id) === "threads" ? "thread" : "bot";
-  return taskChatTileRef({
+  return sameChatIdentity(row, live) ? { handle, state, chat } : null;
+}
+
+function dropTileRef(
+  dragged: DraggedTaskChat,
+  live: LiveDraggedChat,
+  kind: "bot" | "thread",
+): EpicCanvasTileRef {
+  return taskChatDropTileRef({
     taskId: dragged.epicId,
-    chatId: chat.id,
-    name: displayTitle(chat.title, kind),
-    ownerHostId: chat.hostId,
-    ownerUserId: chat.userId,
-    sessionHostId: handle.hostId,
+    viewTabId: dragged.viewTabId,
+    chatId: live.chat.id,
+    name: displayTitle(live.chat.title, kind),
+    ownerHostId: live.chat.hostId,
+    ownerUserId: live.chat.userId,
+    sessionHostId: live.handle.hostId,
   });
 }
 

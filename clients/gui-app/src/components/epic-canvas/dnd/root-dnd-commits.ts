@@ -71,7 +71,10 @@ import { appLogger } from "@/lib/logger";
 import { noticeWriteEndedWithReplacedSession } from "@/lib/registries/notice-write-ended-with-replaced-session";
 import { EpicSessionEndedError } from "@/stores/epics/open-epic/store";
 import { epicNodeRefForNodeId } from "@/lib/epic-selectors";
-import { draggedTaskChatTileRef } from "@/components/task-bots/task-panel/task-panel-open";
+import {
+  draggedTaskChatTileRef,
+  droppedTaskChatTileRef,
+} from "@/components/task-bots/task-panel/task-panel-open";
 import { copyEpicSidebarTabState } from "@/lib/epics/copy-epic-sidebar-tab-state";
 import { useEpicSidebarExpansionStore } from "@/stores/epics/epic-sidebar-expansion-store";
 import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
@@ -139,9 +142,11 @@ export function sourceToTileRef(
   source: EpicCanvasDragSourceData,
 ): EpicCanvasTileRef | null {
   if (source.kind === SIDEBAR_NODE_DND_TYPE && source.chatRow) {
-    // A task panel bot or thread row opens the tile a click on it opens: the
-    // tab already open for its chat (which the drop then moves), or its
-    // published copy when its computer refuses the task's store.
+    // A task panel bot or thread row stands for the tile a click on it opens:
+    // its tab already open in the drag's view (as a fresh instance, which a
+    // drop there resolves to a move of that tab), or its published copy when
+    // its computer refuses the task's store. The drop itself re-reads whether
+    // the chat still opens (`droppedTileRef`).
     return draggedTaskChatTileRef(source);
   }
   if (source.kind === SIDEBAR_NODE_DND_TYPE) {
@@ -180,6 +185,20 @@ export function sourceToTileRef(
     return makeOpenableNodeRef({ ...source.agent, instanceId: uuidv4() });
   }
   return null;
+}
+
+/**
+ * {@link sourceToTileRef} at the drop, for a commit: a task panel bot or
+ * thread row opens only while its chat still opens as the row did at drag
+ * start (`droppedTaskChatTileRef`); `null` leaves the layout alone.
+ */
+function droppedTileRef(
+  source: EpicCanvasDragSourceData,
+): EpicCanvasTileRef | null {
+  if (source.kind === SIDEBAR_NODE_DND_TYPE && source.chatRow) {
+    return droppedTaskChatTileRef(source);
+  }
+  return sourceToTileRef(source);
 }
 
 /**
@@ -592,7 +611,7 @@ export function commitResolvedCanvasDrop(
     }
     return false;
   }
-  const tile = sourceToTileRef(drop.source);
+  const tile = droppedTileRef(drop.source);
   if (tile !== null) {
     const placed = placeResolvedCanvasTile(
       {
@@ -639,7 +658,7 @@ export function commitHeaderStripDrop(
     copyEpicSidebarTabState(source.viewTabId, tabId);
     return { epicId: source.epicId, tabId };
   }
-  const tile = sourceToTileRef(source);
+  const tile = droppedTileRef(source);
   if (tile === null) return null;
   // Single store write: the new header tab lands directly at `insertIndex`
   // (mirrors `tearOffTabIntoNewHeaderTab`), so the tab-sync subscriber never
