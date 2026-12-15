@@ -82,7 +82,7 @@ function ChatDraftWithAttachHarness(props: {
   const editorRef = useRef<ComposerPromptEditorHandle | null>(null);
   const draft = useChatComposerDraft({
     address: epic1Chat(chatId),
-    hostId: "host-1",
+    hostId: tabHostId ?? "host-1",
     editorRef,
     editorReadyTick,
     takesMention,

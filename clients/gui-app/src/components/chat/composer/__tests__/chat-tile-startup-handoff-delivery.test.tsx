@@ -22,6 +22,7 @@ import {
   tileUi,
   installChatTileStartupHandoffHooks,
 } from "./chat-tile-startup-handoff-test-support";
+import { editorOf } from "./composer-editor-dom-support";
 import { useLayoutEffect } from "react";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -108,6 +109,12 @@ describe("text typed before the chat's host answers", () => {
     expect(editor.textContent).toContain("saved");
     expect(answers.submit?.sendDisabled).toBe(true);
     await user.click(editor);
+    // A jsdom click has no layout coordinates. Place the caret at the
+    // intended append position before typing through the real editor.
+    act(() => {
+      const tiptap = editorOf(editor);
+      tiptap.commands.setTextSelection(tiptap.state.doc.content.size - 1);
+    });
     await user.keyboard(" + unsent");
     expect(editor.textContent).toContain("saved + unsent");
     expect(savedText()).not.toContain("unsent");

@@ -3,6 +3,7 @@ import {
   openRenderer,
   start,
   editedContent,
+  mirroredDraft,
 } from "./mirrored-draft-delivery.fixture";
 import { expect, it, vi } from "vitest";
 import { DesktopStateTestMain } from "./desktop-state-test-bridge";
@@ -13,6 +14,7 @@ import {
   address,
   base,
   dispatchCaptured,
+  parkComposerProjection,
   target,
 } from "./mirrored-draft-delivery-test-support";
 
@@ -41,6 +43,70 @@ it("publishes a live row again to a renderer opened while the retirement ledger 
   expect(second.composer.readComposerDraftSnapshot(address).content).toEqual(
     MESSAGE_CONTENT,
   );
+});
+
+it("lets a sibling send the admitted original while keeping an unseen edit of its replica", async () => {
+  const { main, ledger, renderer: editing } = await start();
+  const store = editing.composer;
+  store.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, MESSAGE_CONTENT, null);
+  store.recordComposerAuthoredEdit(address);
+  const { draftId, generation } = store.readComposerDraftSnapshot(address);
+  if (draftId === null) throw new Error("expected shared ID");
+  store.composerDraftRememberSynced(draftId, 1, generation, target.hostId);
+  await main.flush();
+
+  const release = parkComposerProjection(main, "w2");
+  const sending = await openRenderer(main, ledger, "w2");
+  expect(
+    store.applyComposerHostDocument({
+      ...mirroredDraft({
+        draftId,
+        kind: "chat-composer",
+        chatId: address.chatId,
+        content: MESSAGE_CONTENT,
+      }),
+      origin: "replica",
+      ownerHostId: "other-host",
+      adoption: { state: "adopted", hostId: "other-host" },
+    }),
+  ).toBe(true);
+  expect(store.readComposerDraftSnapshot(address).origin).toBe("replica");
+  store.setAuthoredComposerSnapshot(address, target.hostId, editedContent, {
+    from: 1,
+    to: 1,
+  });
+  await main.flush();
+  expect(sending.composer.readComposerDraftSnapshot(address)).toMatchObject({
+    draftId,
+    content: MESSAGE_CONTENT,
+  });
+  const messageId = dispatchCaptured(sending);
+  expect(sending.session.sent.some((action) => action.kind === "send")).toBe(
+    true,
+  );
+  release();
+  sending.session.callbacks().onMessageDeliveryChanged({
+    ...base,
+    kind: "messageDeliveryChanged",
+    delivery: {
+      messageId,
+      revision: 1,
+      state: {
+        phase: "started",
+        turnId: "turn",
+        assistantMessageId: "assistant-message",
+      },
+      worktreeIntent: null,
+    },
+  });
+  await main.flush();
+  expect(ledger.store.retiredState(draftId)).toBe("retired");
+  const reopened = await openRenderer(main, ledger, "w3");
+  const replacement = reopened.composer.readComposerDraftSnapshot(address);
+  expect(replacement.draftId).not.toBe(draftId);
+  expect(replacement.content).toEqual(editedContent);
 });
 
 it.each(["caret movement", "authored edit"])(

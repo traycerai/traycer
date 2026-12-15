@@ -4357,11 +4357,14 @@ export class DesktopStateService {
       this.landingStagingRetirements?.retiredState(edit.draftId) === "retired"
     )
       return null;
-    const slot = admitAuthoredDraftEdit(
-      edit,
-      current,
-      fork && taken === undefined,
-    );
+    // A detach used to arrive as a preference write before authorship.
+    // Like that write it cannot replace a slot main has already admitted:
+    // another window can still send its observed version of that ID.
+    const mayDetach =
+      fork &&
+      taken === undefined &&
+      !this.draftTakeSlots.has(draftTakeSlotKey(address));
+    const slot = admitAuthoredDraftEdit(edit, current, mayDetach);
     if (slot === null) return null;
     if (slot.draftId !== edit.draftId)
       this.takenDraftAddresses.set(edit.draftId, address);
