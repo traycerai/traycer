@@ -2073,6 +2073,9 @@ export class TabNavigationController {
       return true;
     }
     if (intent.kind === "history") {
+      // A plain History open starts on all scopes, as `openHistory` does; a
+      // link carries its own scope through `prepareSystemPageModal`.
+      armHistoryModalScope("all");
       this.showSystemModal(navigate, "history");
       return true;
     }

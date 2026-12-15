@@ -185,6 +185,8 @@ interface SendDriver {
   probe: () => ScrollProbe;
   /** The message id of the last send the composer made, or `null`. */
   lastMessageId: () => string | null;
+  /** Number of times the composer's Stop button has been pressed. */
+  stops: () => number;
   ready: boolean;
 }
 
@@ -446,6 +448,7 @@ function queuedItem(messageId: string, text: string): ChatQueuedPromptItem {
 
 const sentTexts = new Map<string, string>();
 let lastSentMessageId: string | null = null;
+let stopCount = 0;
 let queued: ChatQueuedItem[] = [];
 
 function emitQueue(): void {
@@ -648,6 +651,7 @@ const driver: SendDriver = {
   probe: readProbe,
   ready: false,
   lastMessageId: () => lastSentMessageId,
+  stops: () => stopCount,
   open,
   park: (text) => {
     const content = promptContent(text, false);
@@ -1360,6 +1364,7 @@ export function Fixture(): ReactElement {
                       hasPendingApprovals={false}
                       stopDisabled={false}
                       onStopTurn={() => {
+                        stopCount += 1;
                         handle.store.getState().stopTurn();
                       }}
                       workspaceControls={null}

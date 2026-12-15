@@ -1,0 +1,146 @@
+import type { ReactNode } from "react";
+import { Archive, Pencil, Plus, Trash2 } from "lucide-react";
+import {
+  openBotConfirm,
+  openBotSettings,
+} from "@/components/task-bots/bot-settings-dialog-store";
+import type { SidebarRowMenuEntry } from "@/components/epic-canvas/sidebar/sidebar-row-menu-items";
+import { useBotArchiveSupported } from "@/hooks/epic/use-chat-archive-support";
+import { startFreshThread } from "@/lib/bots-in-tasks";
+import { isEditableRole } from "@/lib/epic-permissions";
+import { useEpicPermissionRole } from "@/lib/epic-selectors";
+import type { TaskChatRow } from "./task-bots-model";
+
+/** What a bot row's menu needs to act for the row it was opened from. */
+export interface BotRowMenuTarget {
+  readonly epicId: string;
+  readonly sessionHostId: string;
+  readonly bot: TaskChatRow;
+  /** Whether the row offers New thread: the bot takes one here, from this person. */
+  readonly offersThread: boolean;
+  /** The row's "…", which a dialog opened from the menu gives focus back to. */
+  readonly opener: () => HTMLElement | null;
+  /** Keeps the row mounted until that dialog has given focus back. */
+  readonly holdAnchor: (() => () => void) | null;
+}
+
+/**
+ * A bot row's menu entries, from its "…" and its context menu (a long press on
+ * touch): Edit bot, New thread, Archive and Delete. Edit bot opens the bot's
+ * settings, where its name, description, mascot and connectors are. Archive
+ * and Delete are offered where the settings offer them (to the bot's owner,
+ * with an editor role) and open the confirms the settings open, which say
+ * why one cannot run now and keep it from running. Nothing here reads the
+ * rest of the task, so a list of many bots pays nothing for its menus.
+ */
+export function BotRowMenuContent(props: {
+  readonly target: BotRowMenuTarget;
+  readonly render: (entries: ReadonlyArray<SidebarRowMenuEntry>) => ReactNode;
+}): ReactNode {
+  const { target } = props;
+  const { epicId, bot } = target;
+  const canEditTask = isEditableRole(useEpicPermissionRole());
+  const archiveSupported = useBotArchiveSupported(
+    bot.hostId ?? target.sessionHostId,
+  );
+  const leading = leadingEntries(target);
+  if (!bot.ownedByViewer || !canEditTask) return props.render(leading);
+  const confirm = (view: "archive" | "delete"): void => {
+    openBotConfirm({
+      taskId: epicId,
+      botChatId: bot.id,
+      view,
+      opener: target.opener(),
+      releaseAnchor: target.holdAnchor?.() ?? null,
+    });
+  };
+  const archive: ReadonlyArray<SidebarRowMenuEntry> = archiveSupported
+    ? [
+        {
+          kind: "item",
+          id: "archive-bot",
+          label: "Archive",
+          icon: <Archive className="size-3.5" />,
+          disabled: false,
+          disabledTooltip: null,
+          variant: "default",
+          testIds: {
+            dropdown: `task-panel-bot-archive-${bot.id}`,
+            context: `task-panel-bot-context-archive-${bot.id}`,
+          },
+          onSelect: () => {
+            confirm("archive");
+          },
+        },
+      ]
+    : [];
+  return props.render([
+    ...leading,
+    ...archive,
+    { kind: "separator", id: "before-delete" },
+    {
+      kind: "item",
+      id: "delete-bot",
+      label: "Delete",
+      icon: <Trash2 className="size-3.5" />,
+      disabled: false,
+      disabledTooltip: null,
+      variant: "destructive",
+      testIds: {
+        dropdown: `task-panel-bot-delete-${bot.id}`,
+        context: `task-panel-bot-context-delete-${bot.id}`,
+      },
+      onSelect: () => {
+        confirm("delete");
+      },
+    },
+  ]);
+}
+
+/** Edit bot and, where the row offers it, New thread. */
+function leadingEntries(
+  target: BotRowMenuTarget,
+): ReadonlyArray<SidebarRowMenuEntry> {
+  const { epicId, bot } = target;
+  const edit: SidebarRowMenuEntry = {
+    kind: "item",
+    id: "edit-bot",
+    label: "Edit bot",
+    icon: <Pencil className="size-3.5" />,
+    disabled: false,
+    disabledTooltip: null,
+    variant: "default",
+    testIds: {
+      dropdown: `task-panel-bot-edit-${bot.id}`,
+      context: `task-panel-bot-context-edit-${bot.id}`,
+    },
+    onSelect: () => {
+      openBotSettings(
+        epicId,
+        bot.id,
+        target.opener(),
+        target.holdAnchor?.() ?? null,
+      );
+    },
+  };
+  if (!target.offersThread) return [edit];
+  return [
+    edit,
+    {
+      kind: "item",
+      id: "new-thread",
+      label: "New thread",
+      icon: <Plus className="size-3.5" />,
+      disabled: false,
+      disabledTooltip: null,
+      variant: "default",
+      testIds: {
+        dropdown: `task-panel-bot-new-thread-${bot.id}`,
+        context: `task-panel-bot-context-new-thread-${bot.id}`,
+      },
+      onSelect: () => {
+        startFreshThread(epicId, bot.id);
+      },
+    },
+  ];
+}

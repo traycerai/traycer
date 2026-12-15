@@ -75,10 +75,13 @@ const headerTitleState = vi.hoisted(() => ({
   liveTitle: null as string | null,
   reading: null as ArtifactSyncReading | null,
 }));
-const updateTitleMutateSpy = vi.hoisted(() => vi.fn());
+const updateTitleMutateSpy = vi.hoisted(() =>
+  vi.fn().mockResolvedValue(undefined),
+);
 vi.mock("@/hooks/epic/use-epic-title-mutation", () => ({
   useEpicUpdateTitle: () => ({
     mutate: updateTitleMutateSpy,
+    mutateAsync: updateTitleMutateSpy,
     isPending: false,
   }),
 }));
@@ -398,6 +401,35 @@ describe("MobileAppHeader", () => {
     expect(
       (await screen.findByTestId("mobile-epic-header-title")).tagName,
     ).toBe("SPAN");
+  });
+
+  it("abandons an in-progress title edit instead of committing it to the next task on tab switch", async () => {
+    presentEpicTab("t1", "e1", "Task A");
+    renderAt("/");
+
+    const titleButton = await screen.findByTestId("mobile-epic-header-title");
+    fireEvent.keyDown(titleButton, { key: "Enter" });
+    const input = screen.getByTestId("mobile-epic-header-title-input");
+    fireEvent.change(input, { target: { value: "Draft for A" } });
+
+    act(() => {
+      presentEpicTab("t2", "e2", "Task B");
+    });
+
+    // On a stale mount without a per-task key, the input survives the switch
+    // and blurring it commits task A's draft onto task B.
+    const remainingInput = screen.queryByTestId(
+      "mobile-epic-header-title-input",
+    );
+    if (remainingInput !== null) {
+      fireEvent.blur(remainingInput);
+    }
+
+    expect(updateTitleMutateSpy).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("mobile-epic-header-title-input")).toBeNull();
+    expect(screen.getByTestId("mobile-header-title").textContent).toBe(
+      "Task B",
+    );
   });
 
   it("always renders the rate-limit control", async () => {

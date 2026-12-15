@@ -22,11 +22,12 @@ async function loadFixture(page: Page): Promise<Locator> {
   await page.waitForFunction("window.__botRowProbe?.ready === true");
   return page
     .locator(`[data-testid="task-panel-bot-row"][data-chat-id="${BOT_ID}"]`)
-    .getByRole("button", { name: "Bot settings", exact: true });
+    .getByTestId(`epic-sidebar-more-${BOT_ID}`);
 }
 
 async function openSettings(page: Page): Promise<Locator> {
   await (await loadFixture(page)).click();
+  await page.getByTestId(`task-panel-bot-edit-${BOT_ID}`).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
   // The Channels section draws once the bot's connector settings are read.
@@ -124,28 +125,38 @@ for (const viewport of [
     });
 
     for (const closeWith of ["Cancel", "Escape"] as const) {
-      test(`returns focus to the gear pressed without focus when ${closeWith} closes it`, async ({
+      test(`returns focus to the "…" pressed without focus when ${closeWith} closes it`, async ({
         page,
       }) => {
-        const gear = await loadFixture(page);
+        const more = await loadFixture(page);
         const elsewhere = page
           .locator(
             `[data-testid="task-panel-bot-row"]:not([data-chat-id="${BOT_ID}"])`,
           )
           .first()
-          .getByRole("button", { name: "Bot settings", exact: true });
+          .getByRole("button", { name: /^Bot actions for / });
         await elsewhere.focus();
         await expect(elsewhere).toBeFocused();
 
         // A tap in WebKit activates the button without focusing it; a
         // Playwright click would focus it in Chrome.
-        await gear.evaluate((element) => {
-          if (element instanceof HTMLElement) element.click();
+        await more.evaluate((element) => {
+          if (element instanceof HTMLElement) {
+            element.dispatchEvent(
+              new PointerEvent("pointerdown", {
+                bubbles: true,
+                cancelable: true,
+                button: 0,
+                pointerType: "mouse",
+              }),
+            );
+          }
         });
+        await page.getByTestId(`task-panel-bot-edit-${BOT_ID}`).click();
         const dialog = page.getByRole("dialog");
         await expect(dialog).toBeVisible();
         // The open dialog hides the page from role queries, so the press is
-        // shown to have left focus off the gear by what holds it instead.
+        // shown to have left focus off the "…" by what holds it instead.
         await expect(dialog.locator(":focus")).toHaveCount(1);
 
         if (closeWith === "Cancel") {
@@ -156,7 +167,7 @@ for (const viewport of [
           await page.keyboard.press("Escape");
         }
         await expect(dialog).toBeHidden();
-        await expect(gear).toBeFocused();
+        await expect(more).toBeFocused();
       });
     }
 

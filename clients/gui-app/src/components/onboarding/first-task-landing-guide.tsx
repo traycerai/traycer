@@ -125,8 +125,7 @@ const TASKS_SELECTORS = {
   "tasks-menu": '[data-testid="mobile-nav-trigger"]',
   // The first task's row rather than the list around it: the step's action
   // presses its target, and that has to open a TASK.
-  "tasks-pick":
-    '[data-testid="mobile-task-list"] [role="tab"][data-tab-kind="epic"]',
+  "tasks-pick": '[data-testid="mobile-nav-task-row"]',
 } as const;
 
 /**

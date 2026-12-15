@@ -143,7 +143,7 @@ function ThreadsTabBody(props: {
               props.bots.some((bot) => bot.threads.length > 0) ||
               teammateThreads
                 ? "No threads here. All threads shows the rest."
-                : `No threads yet. Start one with + Thread on a bot, or ${tap ? "tap" : "hover"} a message and choose Create thread.`
+                : `No threads yet. Start one with New thread in a bot's menu, or ${tap ? "tap" : "hover"} a message and choose Create thread.`
             }
             action={null}
           />

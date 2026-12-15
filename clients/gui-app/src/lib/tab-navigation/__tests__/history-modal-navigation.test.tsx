@@ -163,6 +163,25 @@ describe("a History intent on a wide window", () => {
     expect(router.history.canGoBack()).toBe(false);
   });
 
+  it("starts on all scopes when the modal was last left on Messages", async () => {
+    armHistoryModalScope("messages");
+    const epicPath = seedEpicTab();
+    const router = buildRouter([epicPath]);
+    render(<RouterProvider router={router} />);
+    await waitFor(() => expect(router.state.location.pathname).toBe(epicPath));
+
+    act(() => {
+      activateTabIntent(router.navigate, historyTabIntent(), undefined);
+    });
+
+    await waitFor(() => {
+      expect(router.state.location.search).toMatchObject({
+        historyOverlay: true,
+      });
+    });
+    expect(useHistoryModalScopeStore.getState().scope).toBe("all");
+  });
+
   it("still opens the History tab on a phone", async () => {
     setWindowWidth(PHONE_WIDTH);
     const epicPath = seedEpicTab();

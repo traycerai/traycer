@@ -7,6 +7,7 @@
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout";
 import {
@@ -196,10 +197,18 @@ function marks(): Readonly<Record<string, string | undefined>> {
   );
 }
 
-function offersNewThread(chatId: string): boolean {
-  return (
-    within(rowOf(chatId)).queryByRole("button", { name: "New thread" }) !== null
+async function offersNewThread(chatId: string): Promise<boolean> {
+  const more = within(rowOf(chatId)).queryByTestId(
+    `epic-sidebar-more-${chatId}`,
   );
+  if (more === null) return false;
+  const user = userEvent.setup();
+  await user.click(more);
+  await screen.findByRole("menu");
+  const offered =
+    screen.queryByTestId(`task-panel-bot-new-thread-${chatId}`) !== null;
+  await user.keyboard("{Escape}");
+  return offered;
 }
 
 beforeEach(() => {
@@ -238,7 +247,7 @@ describe("the task panel's Bots list while chats carry a reason", () => {
     ).not.toBeNull();
   });
 
-  it("drops a row's mark once its own host states its kind", () => {
+  it("drops a row's mark once its own host states its kind", async () => {
     renderBotsTab();
     setResult(HELD);
 
@@ -253,27 +262,27 @@ describe("the task panel's Bots list while chats carry a reason", () => {
       "full",
     ]);
     expect(screen.queryByText("Read-only until updated")).toBeNull();
-    expect(offersNewThread("set-aside")).toBe(true);
+    expect(await offersNewThread("set-aside")).toBe(true);
   });
 
-  it("offers no New thread under a top-level chat that could not be checked, and offers it once the chat is a stated bot", () => {
+  it("offers no New thread under a top-level chat that could not be checked, and offers it once the chat is a stated bot", async () => {
     renderBotsTab();
     setResult(HELD);
 
-    expect(offersNewThread("unchecked")).toBe(false);
+    expect(await offersNewThread("unchecked")).toBe(false);
 
     setResult({});
     stateEveryKind();
 
-    expect(offersNewThread("unchecked")).toBe(true);
+    expect(await offersNewThread("unchecked")).toBe(true);
   });
 
-  it("offers no New thread for a nested unchecked chat, which has no row, or for a set-aside one", () => {
+  it("offers no New thread for a nested unchecked chat, which has no row, or for a set-aside one", async () => {
     renderBotsTab();
     setResult(HELD);
 
     expect(rows().map((row) => row.dataset.chatId)).not.toContain("nested");
-    expect(offersNewThread("set-aside")).toBe(false);
+    expect(await offersNewThread("set-aside")).toBe(false);
   });
 });
 
@@ -301,7 +310,6 @@ describe("the task panel's set-aside bot row keeps its Report in view", () => {
     setResult(HELD);
 
     const actions = actionsOf("set-aside");
-    expect(actions.className).toContain("opacity-100");
     expect(actions.className).not.toContain("opacity-0");
     expect(actions.className).not.toContain("group-hover/bot:opacity-100");
     // Room for the controls with no hover to ask for it.
@@ -319,7 +327,7 @@ describe("the task panel's set-aside bot row keeps its Report in view", () => {
     const reserved = textColumnOf("set-aside").className.split(" ");
     expect(reserved).toContain("pe-7");
     expect(reserved.some((name) => name.startsWith("group-"))).toBe(false);
-    expect(actionsOf("set-aside").className).toContain("opacity-100");
+    expect(actionsOf("set-aside").className).not.toContain("opacity-0");
   });
 
   it("leaves another bot row's actions hover-only, as before", () => {
@@ -327,12 +335,13 @@ describe("the task panel's set-aside bot row keeps its Report in view", () => {
     setResult(HELD);
 
     for (const chatId of ["unchecked", "updating"]) {
-      const actions = actionsOf(chatId);
-      expect(actions.className).toContain("opacity-0");
-      expect(actions.className).toContain("group-hover/bot:opacity-100");
-      expect(actions.className).toContain("group-focus-within/bot:opacity-100");
-      // Room for the gear alone: neither row offers New thread while it is
-      // being updated or could not be checked.
+      const more = within(rowOf(chatId)).getByTestId(
+        `epic-sidebar-more-${chatId}`,
+      );
+      expect(more.className).toContain("opacity-0");
+      expect(more.className).toContain("group-hover/bot:opacity-100");
+      expect(more.className).toContain("group-focus-within/bot:opacity-100");
+      // Room for the "…": hover or focus reserves one icon's space.
       expect(textColumnOf(chatId).className).toContain("group-hover/bot:pe-7");
     }
   });

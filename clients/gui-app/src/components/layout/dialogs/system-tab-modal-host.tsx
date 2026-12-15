@@ -18,6 +18,10 @@ import {
   setSystemTabModalApi,
 } from "@/stores/tabs/system-tab-modal-bridge";
 import { useDefaultHostGateOpen } from "@/components/layout/use-default-host-gate-open";
+import { useRouterState } from "@tanstack/react-router";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { isSettingsPath } from "@/stores/tabs/kinds/settings";
+import { isHistoryPath } from "@/lib/history-search";
 import {
   overlayConsumesEscape,
   overlayMeta,
@@ -56,8 +60,16 @@ export function SystemTabModalHost(): ReactNode {
   // A modal flag the URL carries while the gate is closed (this host mounted
   // only for Settings' routed page) is not drawn: the modals open over the
   // running app, and History needs a host the gate is still waiting for. It
-  // shows once the gate opens.
-  const shown = gateOpen ? modal.active : null;
+  // shows once the gate opens. Nor is one drawn over a Settings or History
+  // page on a wide window: that page is about to become its own modal
+  // (`useSystemPageBecomesModal`), which replaces the flag.
+  const isMobile = useIsMobileViewport();
+  const onSystemPage = useRouterState({
+    select: (state) =>
+      isSettingsPath(state.location.pathname) ||
+      isHistoryPath(state.location.pathname),
+  });
+  const shown = gateOpen && (isMobile || !onSystemPage) ? modal.active : null;
   const open = shown !== null;
   const editingTheme = useThemeLibraryStore((state) => state.draft !== null);
   // The one observer of this window's Settings opening and closing, which is

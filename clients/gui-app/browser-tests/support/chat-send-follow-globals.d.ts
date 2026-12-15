@@ -33,6 +33,7 @@ interface ChatFollowDriver {
     kind: "idle" | "background-only" | "activating" | "running",
   ) => void;
   readonly lastMessageId: () => string | null;
+  readonly stops: () => number;
   readonly probe: () => ChatFollowReading;
   /** Parks a message as the tile parks one; nothing is sent. */
   readonly park: (text: string) => void;
