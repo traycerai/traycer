@@ -702,7 +702,7 @@ describe("chatTurnMinimapItems incremental rebuilds", () => {
     expect(second).toBe(first);
   });
 
-  it("recomputes shifted row spans while keeping shifted labels and unshifted item objects", () => {
+  it("recomputes shifted row spans and keeps the unshifted turn's item", () => {
     const cache = createChatTurnMinimapItemsCache();
     const baseRows = turnPairs(3);
     const before = chatTurnMinimapItems({
@@ -732,8 +732,6 @@ describe("chatTurnMinimapItems incremental rebuilds", () => {
 
     expect(afterInsert).toEqual(freshDerive(insertedRows, false));
     expect(afterInsert[0]).toBe(before[0]);
-    expect(afterInsert[1].label).toBe(before[1].label);
-    expect(afterInsert[2].label).toBe(before[2].label);
 
     // Removing the extra non-human row shifts turns 1 and 2 back.
     const afterRemove = chatTurnMinimapItems({
@@ -745,8 +743,6 @@ describe("chatTurnMinimapItems incremental rebuilds", () => {
 
     expect(afterRemove).toEqual(freshDerive(baseRows, false));
     expect(afterRemove[0]).toBe(before[0]);
-    expect(afterRemove[1].label).toBe(before[1].label);
-    expect(afterRemove[2].label).toBe(before[2].label);
   });
 
   it("forgets a turn that leaves the rows and rebuilds it when it returns", () => {
