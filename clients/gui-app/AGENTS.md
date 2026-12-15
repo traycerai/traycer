@@ -383,7 +383,11 @@ allow-forms"`, never `allow-same-origin`, on the loader's own origin
   scheme from an opaque frame, so a script or font file there never loads.
   `lib/sandbox/__tests__/sandbox-index.test.ts` holds this.
 - **Policies.** An app's CSP is built deny-by-default from normalized metadata (`lib/sandbox/mcp-csp.ts`);
-  its `allow` attribute only from the `SANDBOX_PERMISSIONS` enum.
+  its `allow` attribute only from the `SANDBOX_PERMISSIONS` enum. A served
+  artifact page's frame delegates `fullscreen` and nothing else
+  (`sandboxAllowAttribute`), and the desktop grants it to artifact
+  page URLs only, so a `<video>` on the page can go fullscreen. That is the
+  browser's own element fullscreen, not the overlay owner's below.
 - **Bridge** (`lib/sandbox/bridge-host.ts`). Trust is `event.source ===
 frame.contentWindow` (the origin is always `"null"`), armed by the loader's
   nonce; any later document disposes the bridge. App methods go to
@@ -395,6 +399,11 @@ frame.contentWindow` (the origin is always `"null"`), armed by the loader's
   artifacts tree opens in an app tile without the confirm. The app cannot prove
   that click either, so the path must never reach anything outside the tree (no
   workspace file, no other Epic, no URL). Every other frame link keeps it.
+- **Picture-in-picture.** The bootstrap reports a video entering its
+  floating window and, when it plays on after leaving it, the leave; on
+  desktop the app then brings its window forward on the tile that holds the
+  frame. The page can send that report with no window ever floating, so it
+  must never do more than that.
 - **Fullscreen** (`lib/sandbox/overlay-owner.ts`). One TOP-LAYER SURFACE per
   window, counting both a fullscreen app and an expanded artifact
   (`components/artifacts/artifact-expansion.tsx`), so the two are mutually

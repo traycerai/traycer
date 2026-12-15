@@ -43,6 +43,7 @@ import type {
 import type {
   DesktopStateStore,
   LandingRecoveryReceiptCandidate,
+  LandingReturnFile,
   PendingLandingReturnLookup,
 } from "./desktop-state-store";
 
@@ -1312,6 +1313,7 @@ export class PerWindowState {
       readonly retirement: "live" | "pending" | "retired";
       readonly windowId: string;
       readonly ownershipEpoch: string | null;
+      readonly file: LandingReturnFile;
     } | null,
   ): PendingLandingReturnLookup {
     if (removed === null) this.followClear();
@@ -1334,7 +1336,10 @@ export class PerWindowState {
     )
       return { kind: "held" };
 
-    const row = this.store.lookupPendingLandingReturn(accountId, draftId);
+    const row =
+      removed?.retirement === "retired" && removed.file === "busy-file"
+        ? this.store.lookupRetiredLandingSource(accountId, draftId)
+        : this.store.lookupPendingLandingReturn(accountId, draftId);
     if (row.kind === "absent") {
       // Removal leaves a moved row's epoch in memory to fence stale writers.
       // After restart a missing epoch cannot prove a previously moved source.
@@ -1374,19 +1379,22 @@ export class PerWindowState {
         accountId,
         source.clearRevision,
         source.draftId,
-        { ...source, retirement: "live" },
+        { ...source, retirement: "live", file: "settled-file" },
       ).kind === "absent"
     );
   }
 
   /** A retired source is never evidence that an unissued send may resume.
-   * Only the operation named by the ledger and its saved lineage can finish. */
+   * Only the operation named by the ledger and its saved lineage can finish.
+   * `busy-file` lets an active retirement or confirmation prove it while an
+   * unrelated window write runs; recovery keeps `settled-file`. */
   stagedLandingSourceRetired(
     requesterWindowId: string,
     accountId: string,
     writeAdmissionId: number,
     pendingId: string,
     source: PendingLandingSourceRef,
+    file: LandingReturnFile,
   ): boolean {
     const { draftId, clearRevision } = source;
     return (
@@ -1401,7 +1409,7 @@ export class PerWindowState {
         accountId,
         clearRevision,
         draftId,
-        { ...source, retirement: "retired" },
+        { ...source, retirement: "retired", file },
       ).kind === "absent" &&
       this.store?.getLandingDraftLineage()[draftId]?.status === "retired" &&
       this.store.getDurableLandingDraftLineage(accountId)[draftId]?.status ===
@@ -1476,6 +1484,7 @@ export class PerWindowState {
         writeAdmissionId,
         pendingId,
         source,
+        "busy-file",
       )
     );
   }
@@ -1514,7 +1523,7 @@ export class PerWindowState {
           accountId,
           clearRevision,
           draftId,
-          { ...source, retirement: "pending" },
+          { ...source, retirement: "pending", file: "settled-file" },
         );
         if (row.kind === "saved") return "stale";
         return row.kind === "absent" ? "ready" : "held";

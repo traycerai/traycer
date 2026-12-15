@@ -1,6 +1,7 @@
 // Shared by the app and the standalone loader bundle. Keep runtime imports
 // limited to assets: the loader must not pull in app code.
 import FIGTREE_FONT_URL from "@fontsource-variable/figtree/files/figtree-latin-wght-normal.woff2?inline";
+import { PICTURE_IN_PICTURE_SETTLE_MS } from "../picture-in-picture-return";
 import { PAGE_INSET_TOP_VARIABLE } from "./theme-map";
 
 const INITIAL_DOCTYPE = /^\s*<!doctype(?:\s+[^>]*)?>/i;
@@ -56,6 +57,7 @@ interface BootstrapConfig {
   readonly artifactRootPath: string | null;
   /** The page's starting `--traycer-page-inset-top`, or `""` for none. */
   readonly pageInset: string;
+  readonly pictureInPictureSettleMs: number;
 }
 
 /**
@@ -172,6 +174,39 @@ function bootstrapMain(config: BootstrapConfig): void {
       root.style.background = background;
     }
   };
+
+  // A video left its floating picture-in-picture window. The window's
+  // minimise and Back to tab buttons leave it playing, and the app then
+  // brings the reader back to this page; its Close button pauses it a moment
+  // after the leave, so the play state is read once that pause has landed.
+  // Entering is reported too, so the app can tell a video that took the
+  // window over from a reader leaving it. Only the browser's own events
+  // count: a page script's `dispatchEvent` reports nothing, though that
+  // proves no window floated, since the page can post the report itself.
+  window.addEventListener(
+    "enterpictureinpicture",
+    (event) => {
+      if (!event.isTrusted) return;
+      notify("traycer/notifications/picture-in-picture-entered", {
+        nonce: config.nonce,
+      });
+    },
+    true,
+  );
+  window.addEventListener(
+    "leavepictureinpicture",
+    (event) => {
+      const video = event.target;
+      if (!event.isTrusted || !(video instanceof HTMLVideoElement)) return;
+      window.setTimeout(() => {
+        if (video.paused) return;
+        notify("traycer/notifications/picture-in-picture-left", {
+          nonce: config.nonce,
+        });
+      }, config.pictureInPictureSettleMs);
+    },
+    true,
+  );
 
   window.addEventListener("error", (event) => {
     if (loaded) return;
@@ -921,6 +956,7 @@ export const buildDocument = (resource: LoaderResource): string => {
       resource.theme.variables.find(
         ([name]) => name === PAGE_INSET_TOP_VARIABLE,
       )?.[1] ?? "",
+    pictureInPictureSettleMs: PICTURE_IN_PICTURE_SETTLE_MS,
   };
   return (
     "<!doctype html>" +

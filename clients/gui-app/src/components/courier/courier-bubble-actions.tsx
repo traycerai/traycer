@@ -21,6 +21,8 @@ import {
   courierCapsuleGapPx,
   courierCapsuleRowRoomPx,
 } from "@/components/courier/courier-strip-room";
+import { CourierFocusMenuItem } from "@/components/courier/courier-focus-menu";
+import { useCourierFocusMenu } from "@/components/courier/use-courier-focus-menu";
 import { CourierBubbleTouchLine } from "@/components/courier/courier-touch-actions";
 import {
   CourierActionLineContext,
@@ -342,7 +344,8 @@ function CourierBubbleCapsule(props: {
     line.addEventListener("focusin", begin);
     line.addEventListener("keydown", escape);
     // A menu opening or closing here, as its trigger's `data-state` says,
-    // gives the pane to this bubble's actions or hands it back.
+    // gives the pane to this bubble's actions or hands it back; so does its
+    // trigger going away with the menu open (the host no longer offering it).
     const markMenuOpen = (): void => {
       pane?.toggleAttribute(MENU_OPEN, pane.querySelector(OPEN_MENU) !== null);
     };
@@ -350,6 +353,7 @@ function CourierBubbleCapsule(props: {
     menus.observe(line, {
       attributes: true,
       attributeFilter: ["data-state"],
+      childList: true,
       subtree: true,
     });
     // Drawn while they already show, as when a bubble finishes streaming
@@ -740,6 +744,17 @@ export function BubbleActionButton(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const { size, tooltipBoundary } = useCourierActionLine();
+  const focusMenu = useCourierFocusMenu();
+  if (focusMenu !== null) {
+    return (
+      <CourierFocusMenuItem
+        menu={focusMenu}
+        label={props.label}
+        onSelect={props.onClick}
+        icon={props.children}
+      />
+    );
+  }
   return (
     <TooltipWrapper
       label={props.label}

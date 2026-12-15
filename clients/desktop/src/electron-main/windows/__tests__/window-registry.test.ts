@@ -8,12 +8,14 @@ class FakeWindow implements RegistryManagedWindow {
   private visible = false;
   private focused = false;
   private maximized = false;
+  private minimized = false;
   private title = "";
   closeCalls = 0;
   destroyCalls = 0;
   focusCalls = 0;
   maximizeCalls = 0;
   minimizeCalls = 0;
+  restoreCalls = 0;
   showCalls = 0;
   unmaximizeCalls = 0;
 
@@ -47,8 +49,18 @@ class FakeWindow implements RegistryManagedWindow {
     return this.maximized;
   }
 
+  isMinimized(): boolean {
+    return this.minimized;
+  }
+
   minimize(): void {
     this.minimizeCalls += 1;
+    this.minimized = true;
+  }
+
+  restore(): void {
+    this.restoreCalls += 1;
+    this.minimized = false;
   }
 
   maximize(): void {
@@ -158,6 +170,52 @@ describe("WindowRegistry", () => {
     expect(registry.getRecordById(windowA)).toBeNull();
     expect(registry.mostRecentlyFocusedId()).toBe(windowB);
     expect(changes.length).toBeGreaterThan(0);
+  });
+
+  it("brings a minimised window back when it is focused", async () => {
+    const created: FakeWindow[] = [];
+    const registry = new WindowRegistry<FakeWindow>({
+      createWindow: () => {
+        const window = new FakeWindow(30);
+        created.push(window);
+        return window;
+      },
+      loadWindow: async () => undefined,
+    });
+    const windowId = await registry.create({
+      initialRoute: "/",
+      beforeLoad: null,
+    });
+    created[0].minimize();
+
+    expect(registry.focusById(windowId)).toBe(true);
+
+    expect(created[0].isMinimized()).toBe(false);
+    expect(created[0].isFocused()).toBe(true);
+  });
+
+  // Restoring a window that is not minimised can undo its maximised state.
+  it("leaves a maximised window as it is when it is focused", async () => {
+    const created: FakeWindow[] = [];
+    const registry = new WindowRegistry<FakeWindow>({
+      createWindow: () => {
+        const window = new FakeWindow(40);
+        created.push(window);
+        return window;
+      },
+      loadWindow: async () => undefined,
+    });
+    const windowId = await registry.create({
+      initialRoute: "/",
+      beforeLoad: null,
+    });
+    created[0].maximize();
+
+    expect(registry.focusById(windowId)).toBe(true);
+
+    expect(created[0].restoreCalls).toBe(0);
+    expect(created[0].isMaximized()).toBe(true);
+    expect(created[0].isFocused()).toBe(true);
   });
 
   it("force-closes a hidden window that intercepted normal close", async () => {
