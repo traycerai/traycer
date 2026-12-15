@@ -190,6 +190,13 @@ export const fetchServer: ServerFetch = async (url, init) => {
       resolve(new Response(body, { status, headers }));
     });
     req.on("error", reject);
+    // Node does not infer framing for DELETE. Without a byte length the
+    // origin can see an empty JSON request even when end() receives "{}".
+    if (init.body) {
+      req.setHeader("Content-Length", Buffer.byteLength(init.body));
+    } else {
+      req.removeHeader("Content-Type");
+    }
     req.end(init.body);
   });
 };
