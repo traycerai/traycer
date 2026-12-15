@@ -17,7 +17,6 @@ declare global {
   interface Window {
     __touchClicks?: string[];
     __focusAnimateKeyframes?: Array<ReadonlyArray<string>>;
-    __focusTapCapStartedAt?: number;
   }
 }
 
@@ -1763,16 +1762,12 @@ test.describe("phone 390 keyboard dismissal", () => {
     });
 
     const point = await bodyPointWithinVisibleList(subject);
-    await page.evaluate(() => {
-      window.__focusTapCapStartedAt = performance.now();
-    });
+    await page.clock.install();
     await page.touchscreen.tap(point.x, point.y);
     await expect(composer).not.toBeFocused();
     await composer.focus();
-    // The pending open has a real 600 ms cap, so prove that interval elapsed.
-    await page.waitForFunction(
-      () => performance.now() - (window.__focusTapCapStartedAt ?? 0) > 700,
-    );
+    // Past the 600 ms cap.
+    await page.clock.runFor(700);
     await expect(dialogOf(page)).toHaveCount(0);
     await expect(trigger).toHaveAttribute("aria-expanded", "false");
   });
