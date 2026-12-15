@@ -141,6 +141,49 @@ export function courierReplyQuoteOf(
   return quote;
 }
 
+/** A reply's quote held out of an edit: the node as stored, and its reading. */
+export interface HeldReplyQuote {
+  readonly node: JsonContent;
+  readonly quote: CourierReplyQuote;
+}
+
+/**
+ * The quote an edit of `content` holds out of the editor: the leading quote of
+ * a reply that names the message it answers. `null` for any other message,
+ * one leading with a quote the person wrote or with a reply's quote from
+ * before replies named their message included: those edit as text.
+ */
+export function heldReplyQuoteOf(
+  content: JsonContent | null,
+): HeldReplyQuote | null {
+  const quote = leadingReplyQuote(content);
+  if (content === null || quote === null || quote.quoted === null) return null;
+  // A quote read from the content is its first node.
+  const [node] = content.content ?? [];
+  return { node, quote };
+}
+
+/** `own`, what the person wrote, sent behind the held quote as stored. */
+export function withHeldReplyQuote(
+  held: HeldReplyQuote,
+  own: JsonContent,
+): JsonContent {
+  return { ...own, content: [held.node, ...(own.content ?? [])] };
+}
+
+/**
+ * What the person wrote in `edited`, an edit of `original`: all of it, or for
+ * a reply whose quote the edit holds, what follows that quote. Whether an
+ * edit may be sent is read from this.
+ */
+export function editOwnContent(
+  original: JsonContent | null,
+  edited: JsonContent,
+): JsonContent {
+  if (heldReplyQuoteOf(original) === null) return edited;
+  return leadingReplyQuote(edited)?.rest ?? edited;
+}
+
 /**
  * An edit of a reply, as it is sent: the editor keeps no id on a quote, so a
  * quote the edit left as it was gets back the id of the message it answers,

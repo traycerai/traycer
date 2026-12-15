@@ -1,8 +1,11 @@
-import { useMemo } from "react";
-import type { JsonContent } from "@traycer/protocol/common/registry";
-import { leadingReplyQuote } from "@traycer/protocol/host/courier/reply-quote";
+import { createContext, useMemo } from "react";
 import type { ChatMessageEditing } from "@/components/chat/chat-message";
-import type { CourierReplyQuote } from "@/components/courier/courier-reply-quote";
+import {
+  editOwnContent,
+  heldReplyQuoteOf,
+  withHeldReplyQuote,
+  type CourierReplyQuote,
+} from "@/components/courier/courier-reply-quote";
 import { contentIsSubmittable } from "@/lib/composer/composer-content";
 
 /** The edit of a message, with the reply quote it leads with held out of it. */
@@ -25,44 +28,32 @@ export interface ReplyQuoteEdit {
  */
 export function useReplyQuoteEdit(editing: ChatMessageEditing): ReplyQuoteEdit {
   const { initialContent } = editing;
-  const held = useMemo(() => {
-    const quote = leadingReplyQuote(initialContent);
-    if (quote === null || quote.quoted === null) return null;
-    // A quote read from the content is its first node.
-    const [node] = initialContent.content ?? [];
-    return { quote, node };
-  }, [initialContent]);
+  const held = useMemo(
+    () => heldReplyQuoteOf(initialContent),
+    [initialContent],
+  );
   return useMemo(() => {
     if (held === null) return { editing, quote: null };
-    const { quote, node } = held;
-    const own = withoutLeadingNode(editing.currentContent, node);
+    const own = editOwnContent(initialContent, editing.currentContent);
     return {
-      quote,
+      quote: held.quote,
       editing: {
         ...editing,
-        initialContent: quote.rest,
+        initialContent: held.quote.rest,
         currentContent: own,
         canSubmit: editing.canSubmit && contentIsSubmittable(own),
         onSnapshot: (content, selection) => {
-          editing.onSnapshot(
-            { ...content, content: [node, ...(content.content ?? [])] },
-            selection,
-          );
+          editing.onSnapshot(withHeldReplyQuote(held, content), selection);
         },
       },
     };
-  }, [editing, held]);
+  }, [editing, held, initialContent]);
 }
 
 /**
- * The person's content of an edit whose every snapshot leads with `node`; read
- * as a reply's quote again should the content no longer hold `node` itself.
+ * The reply quote of the queued message the chat's message box is editing,
+ * held out of the box (`heldReplyQuoteOf`) and drawn above it as a card;
+ * `null` outside such an edit.
  */
-function withoutLeadingNode(
-  content: JsonContent,
-  node: JsonContent,
-): JsonContent {
-  const nodes = content.content ?? [];
-  if (nodes[0] === node) return { ...content, content: nodes.slice(1) };
-  return leadingReplyQuote(content)?.rest ?? content;
-}
+export const QueueEditReplyQuoteContext =
+  createContext<CourierReplyQuote | null>(null);

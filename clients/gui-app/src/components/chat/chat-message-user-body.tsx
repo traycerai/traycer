@@ -1816,6 +1816,11 @@ function InlineUserMessageEditor(props: {
         isActive={focused}
         disabled={editing.pending}
         placeholder="Edit message"
+        // The reply's card is text beside the editor, so the editor says
+        // whose message it answers.
+        accessibleName={
+          quote === null ? "Edit message" : `Edit reply to ${quote.author}`
+        }
         editorClassName="max-h-[min(60vh,18rem)] min-h-9 overflow-y-auto text-ui leading-7 text-foreground"
         stabilizeImageAttachmentCaret={false}
         onDocumentChange={onDocumentChange}
@@ -1842,6 +1847,7 @@ function InlineUserMessageEditor(props: {
       onSelectionChange,
       pickerStore,
       hasPastedImageBytes,
+      quote,
       reingestPendingImages,
       submit,
     ],

@@ -43,7 +43,10 @@ import {
   revertPromptArtifactCount,
   type RevertScope,
 } from "@/lib/chat/file-edits-below-message";
-import { withCourierReplyTarget } from "@/components/courier/courier-reply-quote";
+import {
+  editOwnContent,
+  withCourierReplyTarget,
+} from "@/components/courier/courier-reply-quote";
 import {
   editClearsLaterMessages,
   editClearsQuotedMessage,
@@ -66,6 +69,7 @@ import {
   inlineHashOnlyImageBytes,
 } from "@/lib/composer/image-atoms";
 import { withHeldComposerContentImageRoots } from "@/lib/composer/composer-content-image-roots";
+import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import { toast } from "sonner";
 
 import { appLogger } from "@/lib/logger";
@@ -738,6 +742,15 @@ export function useChatMessageActions(
       revertArtifacts: boolean,
     ) => {
       if (!canModifyMessages) return;
+      // Read again at the send itself: an image removed while its upload was
+      // in flight can empty an edit Send was pressed on. With nothing of the
+      // person's own left, a reply's held quote included, nothing is sent and
+      // the edit stays open.
+      if (
+        !contentIsSubmittable(editOwnContent(edit.initialContent, edit.content))
+      ) {
+        return;
+      }
       const sender = userMessageSenderForProfile(profile);
       if (sender === null) return;
       const committed = committedInlineEditRef.current;

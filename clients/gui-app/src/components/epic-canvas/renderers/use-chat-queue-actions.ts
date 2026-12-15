@@ -43,6 +43,7 @@ import type { QueueEditFollowUpReplacement } from "@/stores/chats/queue-edit-cus
 import { queuedPromptHasBegun } from "@/stores/chats/chat-effective-queue";
 import { sameJsonContent } from "@/stores/home/landing-draft-content";
 import { appendBelow } from "@/components/chat/quote/append-quote-to-draft";
+import { heldReplyQuoteOf } from "@/components/courier/courier-reply-quote";
 import { toast } from "sonner";
 import type {
   WaitingSend,
@@ -646,9 +647,12 @@ export function useChatQueueActions(
         dispatchUi({ type: "endQueueEdit" });
         return;
       }
+      // A reply's quote is not the person's to edit: the composer gets what
+      // they wrote, and the save puts the quote back in front as stored.
+      const replyQuote = heldReplyQuoteOf(item.message.content);
       const loaded = {
         messageId: item.messageId,
-        content: item.message.content,
+        content: replyQuote?.quote.rest ?? item.message.content,
       };
       const current = queuedEditRestoreDraftRef.current;
       if (current === null) {
@@ -675,13 +679,14 @@ export function useChatQueueActions(
         kind: "chat-composer",
         key: chatDraftKey(draftAddress),
       });
-      replaceDraftContent(draftAddress, item.message.content, null);
+      replaceDraftContent(draftAddress, loaded.content, null);
       dispatchUi({
         type: "beginQueueEdit",
         queueItemId: item.queueItemId,
         // Minted here rather than in the reducer, so a double-invoked reducer
         // cannot mint two.
         sessionId: uuidv4(),
+        replyQuote,
       });
     },
     [
