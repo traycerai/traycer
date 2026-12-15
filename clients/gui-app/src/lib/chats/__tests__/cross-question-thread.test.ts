@@ -38,15 +38,48 @@ const interview = openAssistantMessageSchema.parse({
       description: "One decision is required.",
       questions: [
         {
-          questionId: "q1",
-          question: "Why?",
-          header: "Reason",
+          questionId: null,
+          question: "Enable caching?",
+          header: "Staging",
+          options: [],
+          multiSelect: false,
+          allowsCustomAnswer: null,
+        },
+        {
+          questionId: null,
+          question: "Enable caching?",
+          header: "Production",
           options: [],
           multiSelect: false,
           allowsCustomAnswer: null,
         },
       ],
-      answers: [],
+      answers: [
+        {
+          questionId: null,
+          question: "Enable caching?",
+          values: ["Yes"],
+          notes: null,
+          selection: {
+            questionIndex: 0,
+            optionIndices: [],
+            optionLabels: [],
+            customText: "Yes",
+          },
+        },
+        {
+          questionId: null,
+          question: "Enable caching?",
+          values: ["No"],
+          notes: null,
+          selection: {
+            questionIndex: 1,
+            optionIndices: [],
+            optionLabels: [],
+            customText: "No",
+          },
+        },
+      ],
       error: null,
       metadata: null,
       outcome: null,
@@ -94,11 +127,33 @@ describe("cross question thread routing", () => {
     expect(mocks.createWithDraft).toHaveBeenCalledWith(
       "task",
       "bot",
-      { messageId: "block-1", at: 456, text: "Why?" },
-      expect.objectContaining({ type: "blockquote" }),
-    );
-    expect(JSON.stringify(mocks.createWithDraft.mock.calls[0][3])).toContain(
-      "Reason: Why?",
+      {
+        messageId: "block-1",
+        at: 456,
+        text: "Enable caching?\nEnable caching?",
+      },
+      {
+        type: "blockquote",
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "Staging: Enable caching?" }],
+          },
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "Answer: Yes" }],
+          },
+          { type: "paragraph" },
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "Production: Enable caching?" }],
+          },
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "Answer: No" }],
+          },
+        ],
+      },
     );
     expect(mocks.create).not.toHaveBeenCalled();
   });
@@ -112,14 +167,10 @@ describe("cross question thread routing", () => {
       expect.anything(),
     );
   });
-  it("creates an unanchored thread without a draft when the block is missing", () => {
+  it("returns false without creating a thread when the block is missing", () => {
     mocks.side.mockReturnValue({ kind: "thread", botChatId: "bot" });
-    expect(crossQuestionInThread({ ...input, messages: [] })).toBe(true);
-    expect(mocks.create).toHaveBeenCalledWith("task", "bot", {
-      messageId: "block-1",
-      at: null,
-      text: "",
-    });
+    expect(crossQuestionInThread({ ...input, messages: [] })).toBe(false);
+    expect(mocks.create).not.toHaveBeenCalled();
     expect(mocks.createWithDraft).not.toHaveBeenCalled();
   });
 });
