@@ -9478,6 +9478,29 @@ function dedupeLedgerRecordsInOrder<T>(
   return out;
 }
 
+// A body rewrite can keep the ledger revision. Only viewport touches can
+// prove that every input to row projection stayed the same. A spread loses
+// this association, and all consecutive touches point directly to one source.
+const rowProjectionSources = new WeakMap<TranscriptWindow, TranscriptWindow>();
+
+/** For row content and order only. Position, hydration and LRU need the live window. */
+export function transcriptRowProjectionWindow(
+  window: TranscriptWindow | null,
+): TranscriptWindow | null {
+  return window === null ? null : (rowProjectionSources.get(window) ?? window);
+}
+
+function touchedWindow(
+  previous: TranscriptWindow,
+  next: TranscriptWindow,
+): TranscriptWindow {
+  rowProjectionSources.set(
+    next,
+    rowProjectionSources.get(previous) ?? previous,
+  );
+  return next;
+}
+
 /**
  * Advance `touchedAt` on every span overlapping `range`.
  *
@@ -9521,7 +9544,7 @@ export function touchTranscriptRange(
   if (range === null) {
     return window.visibleOrdinals === null
       ? window
-      : { ...window, visibleOrdinals: null };
+      : touchedWindow(window, { ...window, visibleOrdinals: null });
   }
   const overlaps = (span: HydratedSpan): boolean =>
     span.fromOrdinal < range.toOrdinal && spanEnd(span) > range.fromOrdinal;
@@ -9542,7 +9565,9 @@ export function touchTranscriptRange(
     window.visibleOrdinals.fromOrdinal === range.fromOrdinal &&
     window.visibleOrdinals.toOrdinal === range.toOrdinal;
   if (!touchedSpans && !touchedStale) {
-    return sameRange ? window : { ...window, visibleOrdinals: range };
+    return sameRange
+      ? window
+      : touchedWindow(window, { ...window, visibleOrdinals: range });
   }
   const clock = window.clock + 1;
   // The bump lands on the records backing the rows each span is drawing IN
@@ -9592,7 +9617,7 @@ export function touchTranscriptRange(
       collect(span, staleDrawn(span));
     }
   }
-  return {
+  return touchedWindow(window, {
     ...window,
     visibleOrdinals: sameRange ? window.visibleOrdinals : range,
     // No revision bump: warmth is not something the structural memos read.
@@ -9606,7 +9631,7 @@ export function touchTranscriptRange(
       revision: window.records.revision,
     },
     clock,
-  };
+  });
 }
 
 /**
@@ -9618,6 +9643,7 @@ function withTouchStamp<T>(
   ids: ReadonlySet<string>,
   clock: number,
 ): ReadonlyMap<string, LedgerRecordEntry<T>> {
+  if (ids.size === 0) return entries;
   const next = new Map(entries);
   for (const id of ids) {
     const entry = next.get(id);

@@ -69,6 +69,7 @@ import {
 } from "@/components/chat/chat-transcript-row-height-memory";
 import {
   planTranscriptHydration,
+  transcriptRowProjectionWindow,
   unhydratedRowCount,
 } from "@/stores/chats/transcript-window";
 import {
@@ -2937,12 +2938,14 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // ordinal, so the window and its hydration do not move.
   const courierSkin = useCourierSkin();
   const judgingApprovalIds = useCourierJudgingApprovals();
+  // Position and follow proofs still need the exact current window.
+  const rowWindow = transcriptRowProjectionWindow(transcriptWindow);
   // An old chat's cut: its old part is drawn classic, whole until the person
   // writes again and folded after. The fold is closed whenever the chat opens.
   const oldHistory = useCourierOldHistory();
   const cutNow = useMemo(
-    () => oldHistoryCut({ oldHistory, messages, window: transcriptWindow }),
-    [messages, oldHistory, transcriptWindow],
+    () => oldHistoryCut({ oldHistory, messages, window: rowWindow }),
+    [messages, oldHistory, rowWindow],
   );
   // Held by value: a new message moves no cut, so what is built from it below
   // (the timeline's row renderer among them) holds still while a turn streams.
@@ -3007,13 +3010,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     () =>
       requestAnswerPlacements(
         viewMessages,
-        transcriptWindow === null
+        rowWindow === null
           ? null
-          : transcriptWindow.skeleton.flatMap((entry) =>
+          : rowWindow.skeleton.flatMap((entry) =>
               entry === undefined ? [] : [entry.rowId],
             ),
       ),
-    [viewMessages, transcriptWindow],
+    [viewMessages, rowWindow],
   );
   // What the list draws. Every part-key lookup (the reader anchor, block
   // jumps, activity-group reveal) reads this same sequence so a bot view's
@@ -3037,7 +3040,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
             messages,
             drawn: renderedMessages,
             cut: oldHistoryCutNow,
-            transcript: transcriptWindow,
+            transcript: rowWindow,
             tailStart,
             saved: savedForView,
           })
@@ -3049,7 +3052,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       renderedMessages,
       savedForView,
       tailStart,
-      transcriptWindow,
+      rowWindow,
     ],
   );
   const followOmittedOrdinals = useMemo(
@@ -3063,7 +3066,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     () =>
       transcriptRowsForView(
         transcriptListRows({
-          window: transcriptWindow,
+          window: rowWindow,
           rendered: renderedMessages,
           splitLongTurns,
           oldHistory:
@@ -3079,7 +3082,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       renderedMessages,
       rowView,
       splitLongTurns,
-      transcriptWindow,
+      rowWindow,
     ],
   );
 

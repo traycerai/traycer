@@ -45,6 +45,7 @@ import {
   spanTouchStamp,
   streamWindowMessage,
   touchTranscriptRange,
+  transcriptRowProjectionWindow,
   transcriptWindowChargedBytes,
   transcriptHydrationGaps,
   unhydratedRowCount,
@@ -4148,6 +4149,66 @@ describe("stale spans", () => {
   });
 });
 
+describe("row projection across viewport touches", () => {
+  it("retires the source on a spread, a same-revision body rewrite and a new epoch", () => {
+    const initial = applyRangeResponse(
+      windowWithSkeleton(30),
+      rangeResponse({
+        epoch: 1,
+        fromOrdinal: 0,
+        rowIds: ["row-0"],
+        messages: [userMessage("row-0", 0)],
+        events: [event("event-1", 1)],
+      }),
+      null,
+      null,
+    );
+    const range = { fromOrdinal: 0, toOrdinal: 1 };
+    const warm = touchTranscriptRange(initial, range);
+    expect(warm.records.messages.get("row-0")?.touchedAt).toBe(warm.clock);
+    expect(warm.records.events).toBe(initial.records.events);
+    expect(transcriptRowProjectionWindow(warm)).toBe(initial);
+    const gap = touchTranscriptRange(warm, { fromOrdinal: 12, toOrdinal: 13 });
+    expect(gap.visibleOrdinals).toEqual({ fromOrdinal: 12, toOrdinal: 13 });
+    expect(transcriptRowProjectionWindow(gap)).toBe(initial);
+    const cleared = touchTranscriptRange(gap, null);
+    expect(cleared.visibleOrdinals).toBeNull();
+    expect(transcriptRowProjectionWindow(cleared)).toBe(initial);
+    const copy = { ...cleared };
+    expect(transcriptRowProjectionWindow(copy)).toBe(copy);
+
+    const rewritten = messageWithText(userMessage("row-0", 0), "new body");
+    const edited = streamWindowMessage(
+      cleared,
+      "row-0",
+      () => rewritten,
+      null,
+    ).window;
+    expect(edited.records.revision).toBe(initial.records.revision);
+    const touched = touchTranscriptRange(edited, range);
+    const source = transcriptRowProjectionWindow(touched);
+    expect(source).toBe(edited);
+    expect(source?.records.messages.get("row-0")?.record).toBe(rewritten);
+
+    const rebased = applyWindowedSnapshot(
+      touched,
+      {
+        epoch: 2,
+        rowCount: 30,
+        indexRevision: null,
+        tail: { fromOrdinal: 30, messages: [], events: [] },
+      },
+      null,
+      null,
+    );
+    expect(transcriptRowProjectionWindow(rebased)).toBe(rebased);
+    const stale = touchTranscriptRange(rebased, range);
+    expect(stale.staleSpans).toHaveLength(1);
+    expect(stale.records.messages.get("row-0")?.touchedAt).toBe(stale.clock);
+    expect(transcriptRowProjectionWindow(stale)).toBe(rebased);
+  });
+});
+
 describe("eviction", () => {
   it("evicts the coldest span first and never the tail", () => {
     let window = windowWithSkeleton(30);
@@ -4285,6 +4346,29 @@ describe("eviction", () => {
       null,
       [],
     );
+    // Compare against a fresh copy of both ledgers with the same row warmed.
+    const messages = new Map(window.records.messages);
+    const entry = messages.get("row-0");
+    if (entry === undefined) throw new Error("missing oldest row");
+    const clock = window.clock + 1;
+    messages.set("row-0", { ...entry, touchedAt: clock });
+    const rebuilt = evictTranscriptWindowToBudget(
+      {
+        ...window,
+        clock,
+        visibleOrdinals: { fromOrdinal: 0, toOrdinal: 2 },
+        records: {
+          ...window.records,
+          messages,
+          events: new Map(window.records.events),
+        },
+      },
+      window.hydratedBytes - 1,
+      null,
+      [],
+    );
+    expect(evicted).toEqual(rebuilt);
+    expect(transcriptRowProjectionWindow(evicted)).toBe(evicted);
     // The now-untouched span at 10 is the coldest, so it goes instead of 0.
     expect(evicted.spans.map((span) => span.fromOrdinal)).toEqual([0, 28]);
   });

@@ -331,9 +331,10 @@ import {
   QueuedMessageStagesContext,
   type QueuedMessageStages,
 } from "@/components/chat/queued-message-stages";
-import type {
-  OrdinalRange,
-  TranscriptWindow,
+import {
+  transcriptRowProjectionWindow,
+  type OrdinalRange,
+  type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 import {
   chatTranscriptEventRowId,
@@ -4883,7 +4884,9 @@ function useChatTileSessionViewModel(
   // the newest card from their source, and the rows they leave behind are
   // omitted the same way. Their neighbours are proven against the window's
   // ordinals, which only the windowed line has.
-  const foldWindow = windowedTranscript ? transcript.transcriptWindow : null;
+  const foldWindow = transcriptRowProjectionWindow(
+    windowedTranscript ? transcript.transcriptWindow : null,
+  );
   const paintedMessages = useMemo(
     () => foldBackgroundEventRows(unfoldedPaintedMessages, foldWindow),
     [unfoldedPaintedMessages, foldWindow],

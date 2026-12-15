@@ -1,6 +1,10 @@
 import { cleanup, fireEvent } from "@testing-library/react";
 import type { ComponentProps, ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { opening } from "@/components/epic-canvas/__tests__/chat-tile-courier-reactions-fixtures";
+import { windowOf } from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
+import { touchTranscriptRange } from "@/stores/chats/transcript-window";
+import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import {
   FOLDED,
@@ -15,6 +19,7 @@ import {
   scene,
   settle,
 } from "./chat-messages-old-history-helpers";
+import { skeletonEntry, userModel } from "./chat-turn-minimap-test-fixtures";
 
 vi.mock("@/hooks/pr/use-owner-pr-references", () => ({
   useOwnerPrItems: () => [],
@@ -29,6 +34,7 @@ vi.mock("@/hooks/pr/use-owner-pr-references", () => ({
 const handed = vi.hoisted(() => ({
   oldHistory: [] as unknown[],
   getMessageActions: [] as unknown[],
+  rows: [] as (readonly TranscriptListRow[])[],
   renders: 0,
 }));
 
@@ -41,6 +47,7 @@ vi.mock("@/components/chat/chat-timeline", async (importOriginal) => {
       props: ComponentProps<typeof actual.ChatTimeline>,
     ): ReactElement {
       handed.renders += 1;
+      handed.rows.push(props.rows);
       handed.oldHistory.push(props.oldHistory);
       handed.getMessageActions.push(props.getMessageActions);
       return <actual.ChatTimeline {...props} />;
@@ -52,6 +59,7 @@ beforeEach(() => {
   handed.oldHistory.length = 0;
   handed.getMessageActions.length = 0;
   handed.renders = 0;
+  handed.rows.length = 0;
   installOldHistoryEnvironment();
 });
 
@@ -87,6 +95,46 @@ function streamed(
 function distinctOldHistory(): number {
   return new Set(handed.oldHistory).size;
 }
+
+it("reuses the bot view rows across viewport reports and replaces a renamed placeholder", async () => {
+  const body = opening();
+  const tail = skeletonEntry(body.messageId, "user", "Question");
+  const window = windowOf({
+    rowCount: 2,
+    skeleton: [skeletonEntry("before", "user", null), tail],
+    skeletonComplete: true,
+    spans: [{ fromOrdinal: 1, rowIds: [body.messageId], messages: [body] }],
+    invalidated: false,
+  });
+  const view = mount({
+    ...scene(null, [userModel(body.messageId, "Question")]),
+    transcriptWindow: window,
+  });
+  await settle();
+  const start = handed.rows.length;
+  const original = handed.rows[start - 1];
+  expect(original.map((row) => row.key)).toEqual(["before", body.messageId]);
+  const warm = touchTranscriptRange(window, { fromOrdinal: 1, toOrdinal: 2 });
+  view.update({ transcriptWindow: warm });
+  const cold = touchTranscriptRange(warm, { fromOrdinal: 0, toOrdinal: 1 });
+  view.update({ transcriptWindow: cold });
+  await settle();
+  expect(handed.rows.length).toBeGreaterThan(start);
+  for (const rows of handed.rows.slice(start)) expect(rows).toBe(original);
+
+  view.update({
+    transcriptWindow: {
+      ...cold,
+      skeleton: [skeletonEntry("after", "user", null), tail],
+      skeletonRevision: cold.skeletonRevision + 1,
+    },
+  });
+  await settle();
+  expect(handed.rows.at(-1)?.map((row) => row.key)).toEqual([
+    "after",
+    body.messageId,
+  ]);
+});
 
 describe("what an old chat's list hands its timeline while a turn streams", () => {
   it("is one and the same old-history object, with the chat not folded", async () => {
