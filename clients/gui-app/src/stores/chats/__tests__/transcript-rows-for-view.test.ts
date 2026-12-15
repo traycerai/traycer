@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { botGreetingMessageId } from "@traycer/protocol/host/courier/constants";
+import {
+  botGreetingMessageId,
+  isBotGreetingMessageId,
+} from "@traycer/protocol/host/courier/constants";
+import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
 import { buildRowSkeleton } from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
@@ -22,12 +26,18 @@ import {
   type TranscriptListRow,
 } from "@/stores/chats/transcript-list-rows";
 import {
+  NO_READY_EDGE_ALLOWANCE,
+  readyStretchDemand,
+  readyStretchEdges,
   transcriptReadyStretches,
   type TranscriptReadyRows,
   type TranscriptReadyStretch,
   type TranscriptReadyView,
 } from "@/stores/chats/transcript-ready-rows";
-import type { TranscriptWindow } from "@/stores/chats/transcript-window";
+import {
+  EAGER_TAIL_ROW_COUNT,
+  type TranscriptWindow,
+} from "@/stores/chats/transcript-window";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 
 function personRecord(messageId: string, timestamp: number): Message {
@@ -390,5 +400,261 @@ describe("a person's message steered into a running turn", () => {
     });
 
     expect(plan(rows)).toEqual(["row:0", "hole:1", "row:2"]);
+  });
+});
+
+describe("stale hidden-row memory under the bots view rules", () => {
+  function courierReadyView(
+    window: TranscriptWindow,
+    withheldRowIds: ReadonlySet<string>,
+  ): TranscriptReadyView {
+    const greetingEndRowId = courierGreetingEndRowId(window);
+    return {
+      withheldRowIds,
+      hidesIndexedRow: (entry) =>
+        entry.rowId !== greetingEndRowId && courierHidesUnloadedRow(entry),
+      remembersRow: (entry) =>
+        entry.rowId !== greetingEndRowId &&
+        !isBotGreetingMessageId(entry.rowId) &&
+        requestIdOfAnswerMessage(entry.rowId) === null,
+    };
+  }
+
+  function personRange(fromOrdinal: number, toOrdinal: number) {
+    const entries: RowSkeletonEntry[] = [];
+    const ids: string[] = [];
+    const models: ChatMessageModel[] = [];
+    for (let ordinal = fromOrdinal; ordinal < toOrdinal; ordinal += 1) {
+      const id = `p-${String(ordinal)}`;
+      ids.push(id);
+      entries.push(entryOf(personRecord(id, ordinal + 1)));
+      models.push(personModel(id));
+    }
+    return { entries, ids, models };
+  }
+
+  it("does not remember a request-answer row hidden beside its request card, so eviction asks for it again", () => {
+    const rowCount = EAGER_TAIL_ROW_COUNT + 6;
+    const answerId = "request-answer:req-1";
+    const tail = personRange(3, rowCount);
+    const skeleton: RowSkeletonEntry[] = [
+      entryOf(P0),
+      skeletonEntry("turn-req"),
+      entryOf(agentRecord(answerId, 2)),
+      ...tail.entries,
+    ];
+    const allIds = ["p-0", "turn-req", answerId, ...tail.ids];
+    const drawnModels = [personModel("p-0"), model("turn-req"), ...tail.models];
+    const loadedWindow = windowOf({
+      rowCount,
+      spans: [span(0, allIds)],
+      skeleton,
+      skeletonComplete: true,
+      invalidated: false,
+    });
+    const initial = transcriptReadyStretches({
+      rows: transcriptListRows({
+        window: loadedWindow,
+        rendered: drawnModels,
+        splitLongTurns: false,
+        oldHistory: null,
+      }),
+      view: courierReadyView(loadedWindow, new Set([answerId])),
+      rowCount,
+      skeleton: loadedWindow.skeleton,
+      remembered: new Map(),
+    });
+    expect(initial.hiddenByBody.has(2)).toBe(false);
+
+    const evictedWindow = windowOf({
+      rowCount,
+      spans: [span(0, ["p-0", "turn-req"]), span(3, tail.ids)],
+      skeleton,
+      skeletonComplete: true,
+      invalidated: false,
+    });
+    const afterEviction = transcriptReadyStretches({
+      rows: transcriptListRows({
+        window: evictedWindow,
+        rendered: drawnModels,
+        splitLongTurns: false,
+        oldHistory: null,
+      }),
+      view: courierReadyView(evictedWindow, new Set()),
+      rowCount,
+      skeleton: evictedWindow.skeleton,
+      remembered: initial.hiddenByBody,
+    });
+    expect(afterEviction.undecidedOrdinals).toEqual([2]);
+    const endStretch =
+      afterEviction.stretches[afterEviction.stretches.length - 1];
+    expect(endStretch.loadingAbove).toBe(2);
+    const edges = readyStretchEdges(
+      evictedWindow,
+      afterEviction,
+      endStretch,
+      NO_READY_EDGE_ALLOWANCE,
+    );
+    const demand = readyStretchDemand({
+      edges,
+      visible: { fromOrdinal: 3, toOrdinal: 6 },
+      atTop: true,
+      atBottom: false,
+    });
+    expect(demand).not.toBeNull();
+    expect(
+      demand !== null && demand.fromOrdinal <= 2 && demand.toOrdinal > 2,
+    ).toBe(true);
+  });
+
+  it("does not remember the greeting row or the row ending the greeting turn, so eviction makes both undecided", () => {
+    const rowCount = EAGER_TAIL_ROW_COUNT + 6;
+    const greetingId = botGreetingMessageId("chat-1");
+    const greetingEndId = "a-end";
+    const tail = personRange(3, rowCount);
+    const skeleton: RowSkeletonEntry[] = [
+      entryOf(agentRecord(greetingId, 1)),
+      skeletonEntry("turn-greeting"),
+      entryOf(agentRecord(greetingEndId, 2)),
+      ...tail.entries,
+    ];
+    const allIds = [greetingId, "turn-greeting", greetingEndId, ...tail.ids];
+    const drawnModels = [model("turn-greeting"), ...tail.models];
+    const loadedWindow = windowOf({
+      rowCount,
+      spans: [span(0, allIds)],
+      skeleton,
+      skeletonComplete: true,
+      invalidated: false,
+    });
+    expect(courierGreetingEndRowId(loadedWindow)).toBe(greetingEndId);
+
+    const initial = transcriptReadyStretches({
+      rows: transcriptListRows({
+        window: loadedWindow,
+        rendered: drawnModels,
+        splitLongTurns: false,
+        oldHistory: null,
+      }),
+      view: courierReadyView(
+        loadedWindow,
+        new Set([greetingId, greetingEndId]),
+      ),
+      rowCount,
+      skeleton: loadedWindow.skeleton,
+      remembered: new Map(),
+    });
+    expect(initial.hiddenByBody.has(0)).toBe(false);
+    expect(initial.hiddenByBody.has(2)).toBe(false);
+
+    const evictedWindow = windowOf({
+      rowCount,
+      spans: [span(1, ["turn-greeting"]), span(3, tail.ids)],
+      skeleton,
+      skeletonComplete: true,
+      invalidated: false,
+    });
+    const afterEviction = transcriptReadyStretches({
+      rows: transcriptListRows({
+        window: evictedWindow,
+        rendered: drawnModels,
+        splitLongTurns: false,
+        oldHistory: null,
+      }),
+      view: courierReadyView(evictedWindow, new Set()),
+      rowCount,
+      skeleton: evictedWindow.skeleton,
+      remembered: initial.hiddenByBody,
+    });
+    expect(afterEviction.undecidedOrdinals).toEqual([0, 2]);
+    const endStretch =
+      afterEviction.stretches[afterEviction.stretches.length - 1];
+    expect(endStretch.loadingAbove).toBe(2);
+  });
+
+  it("re-decides a judge-held approval row once its bodyDigest changes and draws it after reload", () => {
+    const rowCount = EAGER_TAIL_ROW_COUNT + 6;
+    const prefix = personRange(0, 3);
+    const tail = personRange(4, rowCount);
+    const approvalId = "turn-approval";
+    const judgingEntry: RowSkeletonEntry = {
+      ...skeletonEntry(approvalId),
+      bodyDigest: "d-judging",
+    };
+    const decidedEntry: RowSkeletonEntry = {
+      ...judgingEntry,
+      bodyDigest: "d-decided",
+    };
+    const judgingSkeleton = [...prefix.entries, judgingEntry, ...tail.entries];
+    const loadedWindow = windowOf({
+      rowCount,
+      spans: [span(0, [...prefix.ids, approvalId, ...tail.ids])],
+      skeleton: judgingSkeleton,
+      skeletonComplete: true,
+      invalidated: false,
+    });
+    const baseDrawn = [...prefix.models, ...tail.models];
+    const initial = transcriptReadyStretches({
+      rows: transcriptListRows({
+        window: loadedWindow,
+        rendered: baseDrawn,
+        splitLongTurns: false,
+        oldHistory: null,
+      }),
+      view: courierReadyView(loadedWindow, new Set([approvalId])),
+      rowCount,
+      skeleton: loadedWindow.skeleton,
+      remembered: new Map(),
+    });
+    expect(initial.hiddenByBody.get(3)).toBe(judgingEntry);
+
+    const decidedColdWindow = windowOf({
+      rowCount,
+      spans: [span(0, prefix.ids), span(4, tail.ids)],
+      skeleton: [...prefix.entries, decidedEntry, ...tail.entries],
+      skeletonComplete: true,
+      invalidated: false,
+    });
+    const afterDecision = transcriptReadyStretches({
+      rows: transcriptListRows({
+        window: decidedColdWindow,
+        rendered: baseDrawn,
+        splitLongTurns: false,
+        oldHistory: null,
+      }),
+      view: courierReadyView(decidedColdWindow, new Set()),
+      rowCount,
+      skeleton: decidedColdWindow.skeleton,
+      remembered: initial.hiddenByBody,
+    });
+    expect(afterDecision.undecidedOrdinals).toEqual([3]);
+    expect(
+      afterDecision.stretches[afterDecision.stretches.length - 1].loadingAbove,
+    ).toBe(3);
+
+    const reloadedWindow = windowOf({
+      rowCount,
+      spans: [span(0, [...prefix.ids, approvalId, ...tail.ids])],
+      skeleton: [...prefix.entries, decidedEntry, ...tail.entries],
+      skeletonComplete: true,
+      invalidated: false,
+    });
+    const afterReload = transcriptReadyStretches({
+      rows: transcriptListRows({
+        window: reloadedWindow,
+        rendered: [...prefix.models, model(approvalId), ...tail.models],
+        splitLongTurns: false,
+        oldHistory: null,
+      }),
+      view: courierReadyView(reloadedWindow, new Set()),
+      rowCount,
+      skeleton: reloadedWindow.skeleton,
+      remembered: afterDecision.hiddenByBody,
+    });
+    expect(afterReload.undecidedOrdinals).toEqual([]);
+    expect(afterReload.stretches).toHaveLength(1);
+    expect(
+      afterReload.stretches[0].rows.some((row) => row.key === approvalId),
+    ).toBe(true);
   });
 });
