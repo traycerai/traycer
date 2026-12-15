@@ -30,6 +30,7 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import { ComposerAttachmentDropZone } from "@/components/chat/composer/composer-attachment-drop-zone";
 import {
   ComposerPromptEditor,
@@ -236,12 +237,18 @@ function Row(props: {
   readonly chat: TaskChatRow;
   readonly rowKind: "bot" | "thread";
 }): ReactNode {
+  const powers = useChatRowPowers(props.chat.id, props.chat.hostId);
+  const opens =
+    props.rowKind === "bot"
+      ? powers !== "set-aside" && !props.chat.pendingMove
+      : powers !== "set-aside";
   const { setNodeRef: dragRef, onPointerDown } = useTaskPanelChatDrag({
     epicId: EPIC_ID,
     viewTabId: VIEW_TAB_ID,
     sessionHostId: HOST_ID,
     chat: props.chat,
     rowKind: props.rowKind,
+    opens,
   });
   return (
     <button
@@ -460,7 +467,7 @@ describe("a task panel row dragged to a message box", () => {
       kind: SIDEBAR_NODE_DND_TYPE,
       nodeId: THREAD_ID,
       chatRow: true,
-      mentionOnly: true,
+      mentionOnly: false,
     });
     act(() => {
       controls.unmountRow(THREAD_ID);
@@ -484,7 +491,7 @@ describe("a task panel row dragged to a message box", () => {
       hostId: HOST_ID,
       nodeId: BOT_ID,
       chatRow: true,
-      mentionOnly: true,
+      mentionOnly: false,
     });
 
     await moveOverMessageBox();
@@ -502,7 +509,7 @@ describe("a task panel row dragged to a message box", () => {
       kind: SIDEBAR_NODE_DND_TYPE,
       nodeId: BOT_ID,
       chatRow: true,
-      mentionOnly: true,
+      mentionOnly: false,
     });
     act(() => {
       fireEvent.keyDown(document, { code: "Escape", key: "Escape" });
@@ -517,7 +524,7 @@ describe("a task panel row dragged to a message box", () => {
       kind: SIDEBAR_NODE_DND_TYPE,
       nodeId: THREAD_ID,
       chatRow: true,
-      mentionOnly: true,
+      mentionOnly: false,
     });
     act(() => {
       controls.unmountRow(THREAD_ID);
@@ -536,7 +543,7 @@ describe("a task panel row dragged to a message box", () => {
       kind: SIDEBAR_NODE_DND_TYPE,
       nodeId: BOT_ID,
       chatRow: true,
-      mentionOnly: true,
+      mentionOnly: false,
     });
     cleanup();
     expect(keptSourceForLastActive()).toBeNull();
