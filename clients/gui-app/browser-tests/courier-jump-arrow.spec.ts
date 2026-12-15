@@ -23,14 +23,30 @@ async function openChat(page: Page, width: number): Promise<void> {
 
 async function scrollUpUntilArrow(page: Page): Promise<void> {
   const transcript = page.locator(SCROLLER);
+  const arrow = page.locator(PILL);
   await expect(transcript).toBeVisible();
   for (let count = 0; count < 3; count += 1) {
+    if ((await arrow.getAttribute("aria-hidden")) !== "true") break;
+    if (await transcript.evaluate((node) => node.scrollTop <= 0)) break;
     await transcript.hover();
+    const scrollEnded = page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          const node = document.querySelector(
+            '[data-testid="chat-messages-scroll"]',
+          );
+          if (node === null) {
+            resolve();
+            return;
+          }
+          node.addEventListener("scrollend", () => resolve(), { once: true });
+        }),
+    );
     await page.mouse.wheel(0, -500);
-    await page.waitForTimeout(80);
+    await scrollEnded;
   }
-  await expect(page.locator(PILL)).not.toHaveAttribute("aria-hidden", "true");
-  await expect(page.locator(PILL)).toBeVisible();
+  await expect(arrow).not.toHaveAttribute("aria-hidden", "true");
+  await expect(arrow).toBeVisible();
 }
 
 async function tapScrollUp(page: Page): Promise<void> {

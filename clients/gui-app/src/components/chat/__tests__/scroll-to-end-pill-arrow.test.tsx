@@ -1,4 +1,10 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ScrollToEndPillState } from "@/components/chat/chat-scroll-to-end-pill-state";
 import { ScrollToEndPill } from "@/components/chat/scroll-to-end-pill";
@@ -84,5 +90,35 @@ describe("ScrollToEndPill arrow variant", () => {
     renderArrow(state);
     fireEvent.focus(screen.getByRole("button", { name: label }));
     expect((await screen.findByRole("tooltip")).textContent).toBe(label);
+  });
+
+  it("keeps the tooltip closed when the arrow hides and returns", async () => {
+    const { onClick, rerender } = renderArrow({ kind: "plain" });
+    const renderState = (state: ScrollToEndPillState): void => {
+      rerender(
+        <ScrollToEndPill
+          state={state}
+          onClick={onClick}
+          bottomOffsetPx={84}
+          variant="arrow"
+        />,
+      );
+    };
+
+    fireEvent.focus(screen.getByRole("button", { name: "Jump to latest" }));
+    expect((await screen.findByRole("tooltip")).textContent).toBe(
+      "Jump to latest",
+    );
+
+    renderState({ kind: "hidden" });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    renderState({ kind: "new-reply" });
+    await act(async () => {});
+    expect(
+      screen.queryByRole("tooltip", {
+        name: "New reply, jump to latest",
+      }),
+    ).toBeNull();
   });
 });
