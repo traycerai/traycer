@@ -47,7 +47,8 @@ import {
 const SHOW_ALL_VIEW: TranscriptReadyView = {
   withheldRowIds: new Set(),
   hidesIndexedRow: () => false,
-  remembersRow: () => true,
+  hasFreshBody: () => true,
+  hidesByOwnBody: () => true,
 };
 
 const EMPTY_REMEMBERED: ReadonlyMap<number, RowSkeletonEntry> = new Map();
@@ -373,7 +374,8 @@ describe("transcriptReadyStretches", () => {
     const view: TranscriptReadyView = {
       withheldRowIds: new Set([rowId(1)]),
       hidesIndexedRow: (entry) => entry.rowId === rowId(3),
-      remembersRow: () => true,
+      hasFreshBody: () => true,
+      hidesByOwnBody: () => true,
     };
 
     const ready = transcriptReadyStretches({
@@ -503,7 +505,8 @@ describe("transcriptReadyStretches", () => {
     const view: TranscriptReadyView = {
       withheldRowIds: new Set(),
       hidesIndexedRow: courierHidesUnloadedRow,
-      remembersRow: () => true,
+      hasFreshBody: () => true,
+      hidesByOwnBody: () => true,
     };
 
     const carriedWindow = windowOf({
@@ -789,12 +792,13 @@ describe("transcriptReadyStretches", () => {
     expect(second.hiddenByBody).toBe(first.hiddenByBody);
   });
 
-  it("does not remember a row with remembersRow false and cuts when its body is evicted", () => {
+  it("does not remember a row with hidesByOwnBody false and cuts when its body is evicted", () => {
     const rowCount = EAGER_TAIL_ROW_COUNT + 10;
     const view: TranscriptReadyView = {
       withheldRowIds: new Set(),
       hidesIndexedRow: () => false,
-      remembersRow: (entry) => entry.rowId !== rowId(5),
+      hasFreshBody: () => true,
+      hidesByOwnBody: (id) => id !== rowId(5),
     };
     const { window: loadedWindow, rows: loadedRows } = buildList({
       rowCount,
@@ -1346,7 +1350,8 @@ describe("readyStretchEdges", () => {
       withheldRowIds: new Set(),
       hidesIndexedRow: (entry) =>
         entry.rowId !== rowId(0) && entry.rowId !== rowId(21),
-      remembersRow: () => true,
+      hasFreshBody: () => true,
+      hidesByOwnBody: () => true,
     };
     const indexHiddenReady = transcriptReadyStretches({
       rows,
@@ -1451,7 +1456,8 @@ describe("readyStretchEdges", () => {
     const view: TranscriptReadyView = {
       withheldRowIds: new Set(),
       hidesIndexedRow: (entry) => entry.rowId !== rowId(21),
-      remembersRow: () => true,
+      hasFreshBody: () => true,
+      hidesByOwnBody: () => true,
     };
     const ready = transcriptReadyStretches({
       rows,

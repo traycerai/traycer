@@ -786,6 +786,7 @@ function marksFor(
       unseen,
       endCards: new Set(),
       greetedAt: null,
+      previousAt: null,
       group: false,
       viewerUserId: null,
       ownerUserId: null,

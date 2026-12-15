@@ -54,6 +54,7 @@ function dayLabels(): ReadonlyArray<string> {
     <ChatGreetingHeader taskId={TASK_ID} chatId={CHAT_ID} opening="other">
       <CourierThreadProvider
         isOldMessage={null}
+        previousAt={null}
         rows={transcriptListRows({
           window: null,
           rendered: [message],

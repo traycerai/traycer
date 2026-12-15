@@ -195,7 +195,8 @@ describe("transcriptReadyStretches vs main transcriptRowsForView cost", () => {
     const readyView: TranscriptReadyView = {
       withheldRowIds: chat.withheldRowIds,
       hidesIndexedRow: courierHidesUnloadedRow,
-      remembersRow: () => true,
+      hasFreshBody: () => true,
+      hidesByOwnBody: () => true,
     };
 
     // Seed our path's remembered map with one build so subsequent builds start warm.

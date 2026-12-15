@@ -129,7 +129,8 @@ function botsView(input: {
       input.all.filter((row) => !drawnIds.has(row.id)).map((row) => row.id),
     ),
     hidesIndexedRow: courierHidesUnloadedRow,
-    remembersRow: () => true,
+    hasFreshBody: () => true,
+    hidesByOwnBody: () => true,
   };
   const full = transcriptListRows({
     window: input.window,
@@ -413,10 +414,11 @@ describe("stale hidden-row memory under the bots view rules", () => {
       withheldRowIds,
       hidesIndexedRow: (entry) =>
         entry.rowId !== greetingEndRowId && courierHidesUnloadedRow(entry),
-      remembersRow: (entry) =>
-        entry.rowId !== greetingEndRowId &&
-        !isBotGreetingMessageId(entry.rowId) &&
-        requestIdOfAnswerMessage(entry.rowId) === null,
+      hasFreshBody: () => true,
+      hidesByOwnBody: (rowId) =>
+        rowId !== greetingEndRowId &&
+        !isBotGreetingMessageId(rowId) &&
+        requestIdOfAnswerMessage(rowId) === null,
     };
   }
 

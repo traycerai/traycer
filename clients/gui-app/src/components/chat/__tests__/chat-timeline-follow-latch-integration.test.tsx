@@ -404,6 +404,7 @@ function renderTimeline(
                   {courierThread ? (
                     <CourierThreadProvider
                       isOldMessage={null}
+                      previousAt={null}
                       rows={rows}
                       sourceRows={messages}
                       epicId="task"

@@ -239,6 +239,7 @@ function placementWithOld(
   render(
     <CourierThreadProvider
       isOldMessage={isOldMessage}
+      previousAt={null}
       rows={transcriptListRows({
         window: null,
         rendered: projected,

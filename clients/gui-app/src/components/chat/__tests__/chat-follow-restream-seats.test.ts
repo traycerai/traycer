@@ -3504,7 +3504,8 @@ describe("passive proof during mixed setup hydration", () => {
     const rowView: TranscriptReadyView = {
       withheldRowIds,
       hidesIndexedRow: courierHidesUnloadedRow,
-      remembersRow: () => true,
+      hasFreshBody: () => true,
+      hidesByOwnBody: () => true,
     };
     const rows = readyTailRows(list, rowView, window);
     expect(rows.map((row) => [row.key, row.ordinal])).toEqual([
@@ -3689,7 +3690,8 @@ describe("passive proof during mixed setup hydration", () => {
       const rowView: TranscriptReadyView = {
         withheldRowIds: new Set<string>(),
         hidesIndexedRow: stable ? courierHidesUnloadedRow : () => false,
-        remembersRow: () => true,
+        hasFreshBody: () => true,
+        hidesByOwnBody: () => true,
       };
       const shown = readyTailRows(
         setupTranscriptRows(window, []),
@@ -3731,7 +3733,8 @@ describe("passive proof during mixed setup hydration", () => {
     const rowView: TranscriptReadyView = {
       withheldRowIds: new Set<string>(),
       hidesIndexedRow: () => false,
-      remembersRow: () => true,
+      hasFreshBody: () => true,
+      hidesByOwnBody: () => true,
     };
     const shown = readyTailRows(
       setupTranscriptRows(window, []),
@@ -3757,7 +3760,8 @@ describe("passive proof during mixed setup hydration", () => {
     const rowView: TranscriptReadyView = {
       withheldRowIds: new Set<string>(),
       hidesIndexedRow: courierHidesUnloadedRow,
-      remembersRow: () => true,
+      hasFreshBody: () => true,
+      hidesByOwnBody: () => true,
     };
     const rows = readyTailRows(setupTranscriptRows(ready, []), rowView, ready);
     expect(rows.map(({ key }) => key)).toEqual([reader.messageId]);
@@ -3854,7 +3858,8 @@ describe("passive proof during mixed setup hydration", () => {
     const rowView: TranscriptReadyView = {
       withheldRowIds: new Set([hiddenId]),
       hidesIndexedRow: courierHidesUnloadedRow,
-      remembersRow: () => true,
+      hasFreshBody: () => true,
+      hidesByOwnBody: () => true,
     };
     const rows = readyTailRows(
       transcriptListRows({
