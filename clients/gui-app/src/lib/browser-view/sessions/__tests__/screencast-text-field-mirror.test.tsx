@@ -2199,67 +2199,6 @@ describe("remote text field mirror", () => {
     ).toEqual(["textEdit", "textSelect", "keyboard"]);
   });
 
-  it("waits for both independent Held causes, then delivers queued field actions once in order", () => {
-    const mounted = readyMirroredField();
-    const { controller, imeInput, sent, setInputHeld } = mounted;
-    controller.noteStreamHeld();
-    setInputHeld(true);
-
-    imeInput.value = "a";
-    imeInput.setSelectionRange(1, 1);
-    fireEvent(imeInput, insert("a", undefined));
-    imeInput.setSelectionRange(0, 0);
-    fireEvent.select(imeInput);
-    act(() => runNextAnimationFrame());
-    fireEvent.keyDown(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
-    fireEvent.keyUp(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
-
-    expect(
-      sent.filter(
-        (frame) =>
-          frame.kind === "textEdit" ||
-          frame.kind === "textSelect" ||
-          frame.kind === "keyboard",
-      ),
-    ).toEqual([]);
-
-    controller.noteStreamResumed();
-    expect(
-      sent.filter(
-        (frame) =>
-          frame.kind === "textEdit" ||
-          frame.kind === "textSelect" ||
-          frame.kind === "keyboard",
-      ),
-    ).toEqual([]);
-
-    setInputHeld(false);
-    controller.noteStreamResumed();
-    expect(
-      sent
-        .filter(
-          (frame) =>
-            frame.kind === "textEdit" ||
-            frame.kind === "textSelect" ||
-            frame.kind === "keyboard",
-        )
-        .map((frame) => frame.kind),
-    ).toEqual(["textEdit", "textSelect", "keyboard", "keyboard"]);
-    expect(
-      sent.filter(
-        (frame) =>
-          frame.kind === "textEdit" ||
-          frame.kind === "textSelect" ||
-          frame.kind === "keyboard",
-      ),
-    ).toMatchObject([
-      { kind: "textEdit", editSeq: 1, text: "a" },
-      { kind: "textSelect", editSeq: 2, selectionStart: 0, selectionEnd: 0 },
-      { kind: "keyboard", type: "rawKeyDown", code: "ArrowLeft" },
-      { kind: "keyboard", type: "keyUp", code: "ArrowLeft" },
-    ]);
-  });
-
   it.each([3_000, 8_000])(
     "keeps composition and keyboard focus through a %s ms held interruption",
     (interruptionMs) => {

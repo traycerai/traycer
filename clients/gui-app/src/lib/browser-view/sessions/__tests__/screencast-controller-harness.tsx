@@ -124,7 +124,6 @@ export interface MountedController {
    * or `null` (the default) for a viewer that owns no row close.
    */
   readonly setRequestCloseTab: (value: (() => void) | null) => void;
-  readonly setInputHeld: (value: boolean) => void;
 }
 
 /** `mountController`'s tunable seams. */
@@ -153,7 +152,6 @@ export function mountController(
   let hostJudgesStalePress = true;
   let requestNewTab: (() => void) | null = null;
   let requestCloseTab: (() => void) | null = null;
-  let inputHeld = false;
   const engaged: number[] = [];
   const composingReports: boolean[] = [];
   const captured: { current: ScreencastController | null } = { current: null };
@@ -173,7 +171,6 @@ export function mountController(
       readVideoPainting: () => videoPainting,
       readHostJudgesStalePress: () => hostJudgesStalePress,
       readNativeTouch: options?.readNativeTouch,
-      readInputHeld: () => inputHeld,
       refs: {
         tileRef,
         viewportRef,
@@ -252,9 +249,6 @@ export function mountController(
     },
     setRequestCloseTab: (value) => {
       requestCloseTab = value;
-    },
-    setInputHeld: (value) => {
-      inputHeld = value;
     },
   };
 }

@@ -682,7 +682,7 @@ describe("BrowserPeekTile video plane", () => {
     expect(paintedPictureVisible()).toBe(false);
   });
 
-  it("keeps the painted JPEG visible and suppresses input before video paints", async () => {
+  it("keeps the painted JPEG visible and still delivers input before video paints", async () => {
     renderTile();
     paintJpeg(7, [1, 2, 3]);
     const initialImage = screencastImage();
@@ -702,7 +702,11 @@ describe("BrowserPeekTile video plane", () => {
 
     const frameCountAtHold = pointerFrames().length;
     clickTile(button);
-    expect(pointerFrames().slice(frameCountAtHold)).toEqual([]);
+    expect(
+      pointerFrames()
+        .slice(frameCountAtHold)
+        .map((frame) => frame.type),
+    ).toEqual(["down", "up"]);
     expect(paintedPictureVisible()).toBe(true);
     expect(screen.queryByText("Reconnecting")).toBeNull();
   });
@@ -1669,7 +1673,8 @@ describe("BrowserPeekTile video plane", () => {
     ).toHaveLength(1);
   });
 
-  it("clears a held reconnect marker on a fresh video frame before continuation", async () => {
+  it("keeps a held reconnect marker through a fresh video frame until continuation", async () => {
+    vi.useFakeTimers();
     const callbacks = installQueuedVideoFrameCallbacks();
     renderTile();
     const stream = liveStream();
@@ -1686,6 +1691,14 @@ describe("BrowserPeekTile video plane", () => {
       stream.emitContinuityStatus("reconnecting", "held");
     });
     expect(screen.queryByText("Stale")).toBeNull();
+    expect(screen.queryByText("Reconnecting")).toBeNull();
+    act(() => {
+      vi.advanceTimersByTime(4_999);
+    });
+    expect(screen.queryByText("Reconnecting")).toBeNull();
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
     expect(screen.getByText("Reconnecting")).toBeTruthy();
 
     const nextFrame = callbacks.findLast((queued) => queued.source === source);
@@ -1698,12 +1711,13 @@ describe("BrowserPeekTile video plane", () => {
       picture: paintedPictureVisible(),
       stale: screen.queryByText("Stale") !== null,
       reconnecting: screen.queryByText("Reconnecting") !== null,
-    }).toEqual({ picture: true, stale: false, reconnecting: false });
+    }).toEqual({ picture: true, stale: false, reconnecting: true });
 
     act(() => {
       stream.emitContinuityStatus("open", "continued");
     });
     expect(paintedPictureVisible()).toBe(true);
+    expect(screen.queryByText("Reconnecting")).toBeNull();
 
     act(() => {
       peers[0].handlers.onFailure("track-ended");
@@ -1711,7 +1725,8 @@ describe("BrowserPeekTile video plane", () => {
     expect(screen.queryByText("Reconnecting")).toBeNull();
   });
 
-  it("clears a held reconnect marker when a fresh JPEG finishes loading", () => {
+  it("keeps a held reconnect marker through a fresh JPEG until continuation", () => {
+    vi.useFakeTimers();
     renderTile();
     const stream = liveStream();
     paintJpeg(1, [1, 2, 3]);
@@ -1724,6 +1739,10 @@ describe("BrowserPeekTile video plane", () => {
       stream.emitContinuityStatus("reconnecting", "held");
     });
     expect(screen.queryByText("Stale")).toBeNull();
+    expect(screen.queryByText("Reconnecting")).toBeNull();
+    act(() => {
+      vi.advanceTimersByTime(5_000);
+    });
     expect(screen.getByText("Reconnecting")).toBeTruthy();
 
     paintJpeg(2, [4, 5, 6]);
@@ -1736,7 +1755,12 @@ describe("BrowserPeekTile video plane", () => {
       picture: paintedPictureVisible(),
       stale: screen.queryByText("Stale") !== null,
       reconnecting: screen.queryByText("Reconnecting") !== null,
-    }).toEqual({ picture: true, stale: false, reconnecting: false });
+    }).toEqual({ picture: true, stale: false, reconnecting: true });
+
+    act(() => {
+      stream.emitContinuityStatus("open", "continued");
+    });
+    expect(screen.queryByText("Reconnecting")).toBeNull();
   });
 
   it.each(["failed", "complete"] as const)(
@@ -1810,30 +1834,6 @@ describe("BrowserPeekTile video plane", () => {
     ]);
   });
 
-  it("clears a held reconnect marker when the next JPEG matches the decoded still", async () => {
-    renderTile();
-    const stream = liveStream();
-    paintJpeg(1, [1, 2, 3]);
-    const image = screencastImage();
-    if (image === null) throw new Error("expected the initial JPEG");
-    markImageComplete(image);
-    fireEvent.load(image);
-
-    act(() => {
-      stream.emitContinuityStatus("reconnecting", "held");
-    });
-    fireEvent.load(image);
-    expect(screen.queryByText("Stale")).toBeNull();
-    expect(screen.getByText("Reconnecting")).toBeTruthy();
-
-    await act(async () => {
-      jpegFrame(2, [1, 2, 3]);
-      await Promise.resolve();
-    });
-    expect(paintedPictureVisible()).toBe(true);
-    expect(screen.queryByText("Reconnecting")).toBeNull();
-  });
-
   it("keeps the last JPEG visible without a loader during a live video fallback", async () => {
     renderTile();
     paintJpeg(1, [1, 2, 3]);
@@ -1896,7 +1896,7 @@ describe("BrowserPeekTile video plane", () => {
     });
     expect(screen.getByText("Reconnecting")).toBeTruthy();
     emitRttProbe(2);
-    expect(screen.getByText("Reconnecting")).toBeTruthy();
+    expect(screen.queryByText("Reconnecting")).toBeNull();
 
     const decoded = callbacks.findLast(
       (queued) => queued.source === video.srcObject,
@@ -1918,7 +1918,7 @@ describe("BrowserPeekTile video plane", () => {
       liveStream().emitContinuityStatus("open", "continued");
     });
 
-    expect(screen.getByText("Reconnecting")).toBeTruthy();
+    expect(screen.queryByText("Reconnecting")).toBeNull();
     expect(screen.queryByText("Live")).toBeNull();
     expect(screencastImage()?.hidden).toBe(false);
 
@@ -3475,11 +3475,7 @@ describe("BrowserPeekTile input ack", () => {
         null,
       );
     });
-    paintJpeg(1, [4, 5, 6]);
-    const image = screencastImage();
-    if (image === null) throw new Error("expected the recovered picture");
-    markImageComplete(image);
-    fireEvent.load(image);
+    expect(screen.queryByText("Reconnecting")).toBeNull();
     expect(mirroredEdits(stream)).toMatchObject([
       { kind: "textEdit", editSeq: 1, text: "a" },
       { kind: "textEdit", editSeq: 2, text: "b" },
@@ -3763,7 +3759,7 @@ describe("BrowserPeekTile input ack", () => {
     },
   );
 
-  it("clears the revoked epoch watchdog and ignores a stale revoke of the active epoch", () => {
+  it("keeps the active arm usable after a stale revoke and a slow edit acknowledgement", () => {
     vi.useFakeTimers();
     const matchMedia = window.matchMedia.bind(window);
     vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
@@ -3880,23 +3876,12 @@ describe("BrowserPeekTile input ack", () => {
       );
       vi.advanceTimersByTime(3_000);
     });
-    const pointerCountWhileStalled = pointerFrames().length;
+    const beforeClick = pointerFrames().length;
     clickTile(controls);
-    expect(pointerFrames()).toHaveLength(pointerCountWhileStalled);
-
-    act(() => {
-      stream.emit(
-        {
-          kind: "inputAck",
-          hasBinaryPayload: false,
-          armEpoch: 2,
-          lastSeq: epochTwoEdit.seq,
-        },
-        null,
-      );
-    });
-    clickTile(controls);
-    expect(pointerFrames()).toHaveLength(pointerCountWhileStalled + 2);
+    expect(pointerFrames().slice(beforeClick)).toMatchObject([
+      { type: "down", armEpoch: 2 },
+      { type: "up", armEpoch: 2 },
+    ]);
   });
 });
 
