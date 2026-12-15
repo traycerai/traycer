@@ -78,7 +78,7 @@ export function CourierThreadHeader(props: {
     botHostId: facts?.botHostId ?? null,
     anchorMessageId: facts?.anchorMessageId ?? null,
   });
-  const start = useThreadStart({ taskId, chatId });
+  const start = useThreadStart(chatId);
   if (facts === null) return null;
   const vendorUrl = facts.external?.url ?? null;
   return (

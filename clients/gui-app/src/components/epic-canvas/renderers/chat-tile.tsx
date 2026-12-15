@@ -623,7 +623,7 @@ import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 import { ChatTitleKindContext } from "@/lib/bots-in-tasks/chat-title-kind-context";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
-import { ThreadStartTileContext } from "@/components/courier/thread-start-tile-context";
+import { ThreadStartTileScope } from "@/components/courier/thread-start-tile-scope";
 
 import type { UserMessageSender } from "@traycer/protocol/persistence/epic/schemas";
 
@@ -2306,8 +2306,8 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     [courierChat, view.messages, view.activeTurnId, view.currentEpicId],
   );
   const hostId = useTabHostId();
-  // The thread's opening line and header read its start through this: a
-  // published copy (not live) claims nothing, and both check one identity.
+  // The tile reads its thread's start once, on this one identity, for the
+  // opening line and the header: a published copy (not live) claims nothing.
   const threadStartTile = useMemo(
     () => ({
       live: props.isLiveSession,
@@ -3010,7 +3010,12 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
           <SubagentContinueAsChatContext.Provider
             value={subagentContinueAsChat}
           >
-            <ThreadStartTileContext value={threadStartTile}>
+            <ThreadStartTileScope
+              taskId={view.currentEpicId}
+              chatId={view.node.id}
+              tile={threadStartTile}
+              visible={view.surfaceVisible}
+            >
               <div
                 data-testid="chat-tile"
                 data-node-id={view.node.id}
@@ -3292,7 +3297,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                   onOpenChange={view.fork.onOpenChange}
                 />
               </div>
-            </ThreadStartTileContext>
+            </ThreadStartTileScope>
           </SubagentContinueAsChatContext.Provider>
         </ChatScrollToBlockContext.Provider>
       </ChatDiffTargetContext.Provider>
