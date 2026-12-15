@@ -328,13 +328,6 @@ function renderAppAt(initialPath: string) {
   return router;
 }
 
-async function flushNav(): Promise<void> {
-  for (let i = 0; i < 5; i++) {
-    await Promise.resolve();
-  }
-  await new Promise<void>((resolve) => setTimeout(resolve, 0));
-}
-
 describe("app route tab-strip navigation", () => {
   beforeEach(() => {
     window.localStorage.clear();
@@ -349,38 +342,14 @@ describe("app route tab-strip navigation", () => {
     resetStores();
   });
 
-  it("switches from an epic tab to the open history tab and a draft tab", async () => {
+  it("switches from an epic tab to a draft tab", async () => {
     const epicTabId = useEpicCanvasStore
       .getState()
       .openEpicTab("epic-current", "Current Epic");
-    useTabsStore.getState().openSystemTab({
-      kind: "history",
-      name: "History",
-      lastPath: "/epics",
-    });
     const draftId = useLandingDraftStore.getState().createDraft(null);
     const router = renderAppAt(`/epics/epic-current/${epicTabId}`);
     await screen.findByTestId("epic-route-session-body");
 
-    fireEvent.click(screen.getByTestId("history-button"));
-    await waitFor(() => {
-      expect(router.state.location.pathname).toBe("/epics");
-    });
-
-    await router.navigate({
-      to: "/epics/$epicId/$tabId",
-      params: { epicId: "epic-current", tabId: epicTabId },
-      search: {
-        focusedAt: undefined,
-        focusArtifactId: undefined,
-        focusAgentPublicId: undefined,
-        focusThreadId: undefined,
-        migrationSource: undefined,
-        focusPaneId: undefined,
-        focusTileInstanceId: undefined,
-      },
-    });
-    await flushNav();
     fireEvent.click(screen.getByTestId(`tab-draft-${draftId}`));
     await waitFor(() => {
       expect(router.state.location.pathname).toBe(`/draft/${draftId}`);

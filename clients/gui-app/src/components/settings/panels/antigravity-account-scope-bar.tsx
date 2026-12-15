@@ -1,3 +1,4 @@
+import { localSignInOnComputer } from "@traycer/protocol/host/agent/gui/profile-label";
 import type { ReactNode } from "react";
 import { Info } from "lucide-react";
 import { PROVIDER_DISPLAY_NAMES } from "@traycer/protocol/host/provider-schemas";
@@ -23,18 +24,12 @@ function noProfileShortcutHint(): ProfileDropdownShortcutHint | null {
   return null;
 }
 
-function ownLoginLabel(providerLabel: string, hostName: string | null): string {
-  return hostName === null
-    ? `${providerLabel}'s own login`
-    : `${providerLabel}'s own login on ${hostName}`;
-}
-
 function labelledPin(
   pin: ProfilePinResolution,
-  ownLogin: string,
+  localSignIn: string,
 ): ProfilePinResolution {
   if (pin.kind !== "row" || pin.profile.kind !== "ambient") return pin;
-  return { kind: "row", profile: { ...pin.profile, label: ownLogin } };
+  return { kind: "row", profile: { ...pin.profile, label: localSignIn } };
 }
 
 export function AntigravityAccountScopeBar(props: {
@@ -55,9 +50,9 @@ export function AntigravityAccountScopeBar(props: {
   }).data;
   const offersSignIns = listOffersSignIns(providersList);
   const providerLabel = PROVIDER_DISPLAY_NAMES[state.providerId];
-  const ownLogin = ownLoginLabel(providerLabel, hostName);
+  const localSignIn = localSignInOnComputer(hostName);
   const labelledProfiles = state.profiles.map((profile) =>
-    profile.kind === "ambient" ? { ...profile, label: ownLogin } : profile,
+    profile.kind === "ambient" ? { ...profile, label: localSignIn } : profile,
   );
   const addProfileDisabled = !context.canAddProfile;
 
@@ -76,7 +71,7 @@ export function AntigravityAccountScopeBar(props: {
           unresolvedTriggerProfile={null}
           providerLabel={providerLabel}
           profiles={labelledProfiles}
-          pin={labelledPin(selection.pin, ownLogin)}
+          pin={labelledPin(selection.pin, localSignIn)}
           onSelectProfile={context.onSelectedProfileIdChange}
           onCreateProfile={context.onAddProfile}
           createProfileDisabled={addProfileDisabled}

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";
 import { transcriptRowLocatorSchema } from "@traycer/protocol/persistence/chat-transcript/locate-row";
-import { chatSubscribeV158 } from "../agent/gui/subscribe";
+import { openChatSubscribeWindowedServerFrameSchemaV158 } from "../agent/gui/subscribe";
 import {
   chatLoadRangeRequestSchema,
   chatLocateRowResponseSchema,
@@ -51,7 +51,7 @@ const serverFrameSchema = lazySchema(() => {
   // Reuse only the published transcript frames of the frozen contract.
   // This method never inherits actions or a later chat.subscribe minor.
   const [snapshot, skeleton, accumulated, , range] =
-    chatSubscribeV158.serverFrameSchema.options;
+    openChatSubscribeWindowedServerFrameSchemaV158.options;
   return z.discriminatedUnion("kind", [
     snapshot.extend({
       revision: z.string().min(1),

@@ -1150,12 +1150,19 @@ describe("a leg already under way when its session is superseded", () => {
       getBearerToken: () => "bearer-token",
       identity: { userId: "user-kept" },
     };
-    await queueLeg(gated("same-turn-first", gate.factory));
-    await queueLeg(gated("same-turn-second", gate.factory));
-    await queueLeg({
-      ...gated("same-turn-kept", gate.factory),
-      bearerSource: kept,
-    });
+    // Only foreground dials take a released slot synchronously. Give every
+    // leg a fresh stream so the second could dial inside the sweep too.
+    for (const input of [
+      gated("same-turn-first", gate.factory),
+      gated("same-turn-second", gate.factory),
+      { ...gated("same-turn-kept", gate.factory), bearerSource: kept },
+    ]) {
+      const view = await queueLeg({
+        ...input,
+        streamRegistry: cursorStreamRegistry,
+      });
+      view.session.subscribe("cursor.subscribe", { cursor: null });
+    }
 
     gate.freeOneSlot();
     // No await between: the sweep runs before the gate's grant is observed.

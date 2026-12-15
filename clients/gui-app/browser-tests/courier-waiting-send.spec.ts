@@ -1,0 +1,144 @@
+import { expect, test, type Page } from "@playwright/test";
+
+import { fixture, nextFrames } from "./support/fixtures.ts";
+
+// A bot's conversation draws "Waiting" beside the time of a message the host
+// holds for the next turn, and a tap on it opens the steer dialog. Real input
+// in Chrome decides what jsdom cannot: where the dialog's send button lands
+// under a finger, what Enter does on the focused button, and which control a
+// press just above the time reaches.
+//
+// Drives `src/__tests__/browser/chat-send-follow.html?courier&waiting`: the
+// real store, transcript and dialog, with `window.__waitingDialog` counting
+// the sends the dialog answered.
+
+test.use({ colorScheme: "dark" });
+
+const LONG_MESSAGE = Array.from(
+  { length: 16 },
+  (_, index) => `Sentence ${String(index + 1)} of a long message that wraps.`,
+).join(" ");
+
+async function openRunning(page: Page): Promise<void> {
+  await page.goto(
+    `${fixture("chat-send-follow")}?courier&waiting&bot=${encodeURIComponent("Deploy bot")}`,
+  );
+  await page.waitForFunction("window.__followDriver?.ready === true");
+  await page.evaluate(() => {
+    window.__followDriver?.open("running");
+  });
+}
+
+/** Sends `text` and has the host hold it for the next turn. */
+async function sendHeldForNextTurn(page: Page, text: string): Promise<void> {
+  await page.getByRole("textbox").click();
+  await page.keyboard.insertText(text);
+  // On a phone, Return adds a line; the composer's button sends.
+  const queue = page.getByRole("button", { name: "Queue", exact: true });
+  if ((await queue.count()) > 0) await queue.click();
+  else await page.keyboard.press("Enter");
+  await page.waitForFunction(
+    () => window.__followDriver?.lastMessageId() !== null,
+  );
+  await page.evaluate(() => {
+    const id = window.__followDriver?.lastMessageId() ?? "";
+    window.__followDriver?.host.queueStatus(id, "pending", "next_turn");
+  });
+  await expect(page.getByTestId("courier-waiting-send")).toBeVisible();
+}
+
+function sentFromDialog(page: Page): Promise<number> {
+  return page.evaluate(() => window.__waitingDialog?.steered.length ?? -1);
+}
+
+test("Enter on the dialog's focused Wait closes it and sends nothing", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await openRunning(page);
+  await sendHeldForNextTurn(page, "Use Codex for the rest of this");
+
+  await page.getByTestId("courier-waiting-send").click();
+  await page.getByRole("button", { name: /^Wait/ }).focus();
+  await page.keyboard.press("Enter");
+
+  await expect(page.getByTestId("steer-settings-conflict-dialog")).toHaveCount(
+    0,
+  );
+  expect(await sentFromDialog(page)).toBe(0);
+});
+
+for (const width of [390, 320]) {
+  test.describe(`a phone ${String(width)} wide`, () => {
+    test.use({ hasTouch: true, isMobile: true });
+
+    test("a double tap on Waiting does not end the turn, a later tap on the button does", async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 470 });
+      await openRunning(page);
+      await sendHeldForNextTurn(page, LONG_MESSAGE);
+      const waiting = page.getByTestId("courier-waiting-send");
+      const box = await waiting.boundingBox();
+      if (box === null) throw new Error("Waiting is not drawn");
+      const x = box.x + box.width / 2;
+      const y = box.y + box.height / 2;
+
+      for (const gapMs of [100, 300]) {
+        await page.touchscreen.tap(x, y);
+        await page.waitForTimeout(gapMs);
+        // The dialog's send button opens under the finger that opened it.
+        const under = await page.evaluate(
+          ([px, py]) =>
+            document
+              .elementFromPoint(px, py)
+              ?.closest("button")
+              ?.getAttribute("data-testid") ?? null,
+          [x, y],
+        );
+        expect(under).toBe("steer-settings-conflict-confirm");
+        await page.touchscreen.tap(x, y);
+        await nextFrames(page, 5);
+        expect(await sentFromDialog(page)).toBe(0);
+        await page.keyboard.press("Escape");
+        await expect(
+          page.getByTestId("steer-settings-conflict-dialog"),
+        ).toHaveCount(0);
+      }
+
+      await page.touchscreen.tap(x, y);
+      await page.waitForTimeout(700);
+      const confirm = await page
+        .getByTestId("steer-settings-conflict-confirm")
+        .boundingBox();
+      if (confirm === null) throw new Error("the dialog's button is not drawn");
+      await page.touchscreen.tap(
+        confirm.x + confirm.width / 2,
+        confirm.y + confirm.height / 2,
+      );
+      await nextFrames(page, 5);
+      expect(await sentFromDialog(page)).toBe(1);
+    });
+
+    test("a press at the bottom of Show more reaches Show more, not Waiting", async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 470 });
+      await openRunning(page);
+      await sendHeldForNextTurn(page, LONG_MESSAGE);
+      const more = await page
+        .getByRole("button", { name: /Show more/ })
+        .boundingBox();
+      if (more === null) throw new Error("Show more is not drawn");
+
+      const hit = await page.evaluate(
+        ([px, py]) =>
+          document.elementFromPoint(px, py)?.closest("button")?.textContent ??
+          null,
+        [more.x + more.width / 2, more.y + more.height - 1],
+      );
+
+      expect(hit).toMatch(/Show more/);
+    });
+  });
+}

@@ -487,8 +487,9 @@ function useOnboardingWaitingCodePaste(args: {
   const submitLoginCode = useProvidersSubmitLoginCode(
     submittedLoginCode.read,
     submittedLoginCode.clear,
+    undefined,
   );
-  const touchLogin = useProvidersTouchLogin();
+  const touchLogin = useProvidersTouchLogin(undefined);
   const codePasteEnabled = acceptsCode;
   const touchLoginMutate = touchLogin.mutate;
   const attemptKey = `${loginUrl ?? ""}|${userCode ?? ""}`;
@@ -917,9 +918,9 @@ function SignInToEnableButton(props: {
   );
   const supportsLoginOwnership = useProvidersLoginOwnership();
   const loginClient = useOptionalHostClient();
-  const startLogin = useProvidersStartLogin();
-  const awaitLogin = useHostScopedProvidersAwaitLogin();
-  const ensurePack = useProvidersEnsurePack();
+  const startLogin = useProvidersStartLogin(undefined);
+  const awaitLogin = useHostScopedProvidersAwaitLogin(undefined);
+  const ensurePack = useProvidersEnsurePack(undefined);
   const cancelLogin = useProvidersCancelLogin();
   // One press can be several `providers.startLogin` calls: the host answers
   // `pending` while the provider's pack downloads or its login child is

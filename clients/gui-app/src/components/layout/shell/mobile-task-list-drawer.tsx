@@ -2,6 +2,7 @@ import { useEffect, useRef, type MouseEvent, type ReactNode } from "react";
 import { HistoryButton } from "@/components/layout/header/history-button";
 import { HistoryNavButtons } from "@/components/layout/header/history-nav-buttons";
 import { MobileNavDrawerSurface } from "@/components/layout/shell/mobile-nav-drawer-surface";
+import { useCloseOnSurfaceChange } from "@/components/layout/shell/use-close-on-surface-change";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
 import {
   ColumnCoversScreenContext,
@@ -22,7 +23,10 @@ import { TaskListInDrawerContext } from "@/components/layout/tabs/side-strip/tas
 import { useTabStripController } from "@/components/layout/tabs/tab-strip-controller";
 import { TabStripIndicatorScope } from "@/components/layout/tabs/tab-strip-indicator-scope";
 import { MobileNotificationsButton } from "@/components/notifications/mobile-notifications-button";
-import { HoverCardGroup } from "@/components/ui/hover-card";
+import {
+  HOVER_CARD_OPEN_DELAY_MS,
+  HoverCardGroup,
+} from "@/components/ui/hover-card";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { TooltipsOnVisibleFocusContext } from "@/components/ui/tooltip-wrapper";
 import { isMobileApp } from "@/lib/mobile-app";
@@ -30,9 +34,6 @@ import { cn } from "@/lib/utils";
 import { useWindowsBridgeHydrated } from "@/providers/windows-bridge-context";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-store";
-import { selectHostFocusedRef } from "@/stores/tabs/selectors";
-import { useTabsStore } from "@/stores/tabs/store";
-import { useShallow } from "zustand/react/shallow";
 
 /** Room for a row's name beside its state, with a strip of the task in sight. */
 const TASK_LIST_DRAWER_WIDTH = "w-[82%]";
@@ -87,22 +88,6 @@ export function MobileTaskListDrawer(): ReactNode {
   );
 }
 
-/** Closes the drawer whenever the surface the window presents changes. */
-function useCloseOnSurfaceChange(): void {
-  const focusKey = useTabsStore(
-    useShallow((state) => {
-      const focused = selectHostFocusedRef(state);
-      return focused === null ? null : `${focused.kind}:${focused.id}`;
-    }),
-  );
-  const previous = useRef(focusKey);
-  useEffect(() => {
-    if (previous.current === focusKey) return;
-    previous.current = focusKey;
-    useMobileNavStore.getState().setOpen(false);
-  }, [focusKey]);
-}
-
 function MobileTaskListPanel(props: { readonly onClose: () => void }) {
   const { onClose } = props;
   const controller = useTabStripController();
@@ -143,7 +128,7 @@ function MobileTaskListPanel(props: { readonly onClose: () => void }) {
   return (
     <TaskListInDrawerContext value>
       <DrawerScope>
-        <HoverCardGroup openDelayMs={0}>
+        <HoverCardGroup openDelayMs={HOVER_CARD_OPEN_DELAY_MS}>
           <div
             data-testid="mobile-task-list"
             className="flex h-full min-h-0 flex-col bg-shell-ground text-canvas-foreground"

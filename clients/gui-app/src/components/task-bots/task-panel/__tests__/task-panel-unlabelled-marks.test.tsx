@@ -9,6 +9,7 @@
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout";
 import {
@@ -356,11 +357,18 @@ describe("a task whose own computer runs an older Traycer", () => {
 });
 
 describe("New thread under a bot with no stated kind that a person may write to", () => {
-  function offersNewThread(chatId: string): boolean {
-    return (
-      within(rowOf(chatId)).queryByRole("button", { name: "New thread" }) !==
-      null
+  async function offersNewThread(chatId: string): Promise<boolean> {
+    const more = within(rowOf(chatId)).queryByTestId(
+      `epic-sidebar-more-${chatId}`,
     );
+    if (more === null) return false;
+    const user = userEvent.setup();
+    await user.click(more);
+    await screen.findByRole("menu");
+    const offered =
+      screen.queryByTestId(`task-panel-bot-new-thread-${chatId}`) !== null;
+    await user.keyboard("{Escape}");
+    return offered;
   }
 
   beforeEach(() => {
@@ -376,15 +384,15 @@ describe("New thread under a bot with no stated kind that a person may write to"
     forgetChatCreatedHere("kindless");
   });
 
-  it("is not offered while the chat is only being updated: nothing says it is open", () => {
+  it("is not offered while the chat is only being updated: nothing says it is open", async () => {
     renderBotsTab();
     setResult({ kindlessAreUpdating: true });
 
-    expect(offersNewThread("kindless")).toBe(false);
-    expect(offersNewThread("labelled")).toBe(true);
+    expect(await offersNewThread("kindless")).toBe(false);
+    expect(await offersNewThread("labelled")).toBe(true);
   });
 
-  it("is offered under a chat the lane names exempt", () => {
+  it("is offered under a chat the lane names exempt", async () => {
     renderBotsTab();
 
     setResult({
@@ -393,23 +401,23 @@ describe("New thread under a bot with no stated kind that a person may write to"
     });
 
     expect(marks().kindless).toBe("full");
-    expect(offersNewThread("kindless")).toBe(true);
+    expect(await offersNewThread("kindless")).toBe(true);
   });
 
-  it("is offered under a chat this window made", () => {
+  it("is offered under a chat this window made", async () => {
     noteChatCreatedHere("kindless");
     renderBotsTab();
 
     expect(marks().kindless).toBe("full");
-    expect(offersNewThread("kindless")).toBe(true);
+    expect(await offersNewThread("kindless")).toBe(true);
   });
 
-  it("is offered under a team computer's chat, which its host says it never sorts", () => {
+  it("is offered under a team computer's chat, which its host says it never sorts", async () => {
     renderBotsTab();
 
     setResult({ sortsChats: false });
 
     expect(marks().kindless).toBe("full");
-    expect(offersNewThread("kindless")).toBe(true);
+    expect(await offersNewThread("kindless")).toBe(true);
   });
 });

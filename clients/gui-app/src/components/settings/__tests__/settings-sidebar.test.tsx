@@ -984,11 +984,10 @@ describe("<SettingsSidebar /> scope groups", () => {
 
     expect(screen.getByRole("heading", { name: "Hosts" })).not.toBeNull();
     fireEvent.click(screen.getByTestId("settings-host-switcher"));
-    expect(screen.getByText("Look at another host")).not.toBeNull();
     expect(
-      screen.getByText("Changes what this window shows. Nothing is created."),
+      screen.getByRole("heading", { name: "Choose a host" }),
     ).not.toBeNull();
-    expect(screen.queryByText("View host")).toBeNull();
+    expect(screen.queryByText("Look at another host")).toBeNull();
     expect(
       screen.getByTestId("settings-host-switcher-option-host-member"),
     ).not.toBeNull();
@@ -1038,7 +1037,7 @@ describe("<SettingsSidebar /> scope groups", () => {
       ).toBe(false);
     }
   });
-  describe("the Viewing note on the Host group", () => {
+  describe("the Host group heading", () => {
     async function showHost(activeName: string | null): Promise<void> {
       const { hostScopeOptionFixture } =
         await import("@/components/settings/host-scope/host-scope-fixture");
@@ -1064,18 +1063,17 @@ describe("<SettingsSidebar /> scope groups", () => {
       await renderRail();
     }
 
-    it("says nothing while Traycer cloud serves and no computer is active", async () => {
+    it("does not add an active-host comparison when the shown host is unchanged", async () => {
       await showHost(null);
 
       expect(screen.queryByTestId("settings-host-viewing-note")).toBeNull();
     });
 
-    it("names the computer that serves when the Host group shows another one", async () => {
+    it("does not compare the shown host with the app-wide host", async () => {
       await showHost("Computer B");
 
-      expect(screen.getByTestId("settings-host-viewing-note").textContent).toBe(
-        "Viewing — the active host is Computer B.",
-      );
+      expect(screen.queryByTestId("settings-host-viewing-note")).toBeNull();
+      expect(screen.getByRole("heading", { name: "Hosts" })).not.toBeNull();
     });
   });
 });

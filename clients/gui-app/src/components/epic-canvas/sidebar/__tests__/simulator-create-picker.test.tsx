@@ -32,6 +32,8 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { createAppQueryClient } from "@/lib/query-client";
+import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
+import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { resetSimulatorPendingOpensForTests } from "@/stores/epics/simulator-pending-opens-store";
 import { TILE_KIND_SIMULATOR } from "@/stores/epics/canvas/tile-kinds";
 import type { SimulatorTileRef } from "@/stores/epics/canvas/types";
@@ -41,26 +43,20 @@ const EPIC = "epic-1";
 
 const world = vi.hoisted(() => ({
   client: null as HostClient<HostRpcRegistry> | null,
+  remoteClient: null as HostClient<HostRpcRegistry> | null,
   negotiated: null as SchemaVersion | false | null,
   /** The manifest registry's three states for every simulator method. */
   support: true as boolean | null,
+  hosts: [] as HostScopeOption[],
+  readHosts: vi.fn<() => readonly HostScopeOption[]>(),
   openTile: vi.fn(),
   toastError: vi.fn(),
 }));
 
 vi.mock("@/components/settings/host-scope/use-host-options", () => ({
   useHostOptions: () => ({
-    hosts: [
-      {
-        hostId: "mock-local",
-        name: "Studio Mac",
-        connectable: true,
-        health: { state: "online" },
-        sandbox: null,
-        entry: null,
-        item: null,
-      },
-    ],
+    hosts: world.hosts,
+    readHosts: world.readHosts,
   }),
 }));
 vi.mock("@/hooks/browser/use-browser-open-host", () => ({
@@ -77,7 +73,8 @@ vi.mock("@/hooks/host/use-surface-host-pin", () => ({
   useSurfaceHostPin: () => ({ followingHostId: "mock-local" }),
 }));
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  useHostClientForHostId: () => world.client,
+  useHostClientForHostId: (hostId: string | null) =>
+    hostId === "remote-mac" ? world.remoteClient : world.client,
 }));
 vi.mock("@/hooks/host/use-host-negotiated-method-version", () => ({
   useHostNegotiatedMethodVersion: () => world.negotiated,
@@ -231,6 +228,7 @@ function instancesNow(): SimulatorInstancesResponse {
 
 const opens: unknown[] = [];
 const shutdowns: unknown[] = [];
+const configurations: unknown[] = [];
 /** Whether the host's instance read refuses, as a dropped dial does. */
 const instancesFail = { on: false };
 /** Whether it never answers at all, which is its own first frame. */
@@ -258,6 +256,20 @@ let queryClient: QueryClient;
 function freshQueryClient(): void {
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+}
+
+function simulatorHostOption(
+  hostId: string,
+  name: string,
+  isLocalMachine: boolean,
+): HostScopeOption {
+  return hostScopeOptionFixture({
+    hostId,
+    name,
+    isLocalMachine,
+    connectable: true,
+    health: { state: "online", label: "Online", detail: null, tone: "live" },
   });
 }
 
@@ -385,12 +397,22 @@ describe("SimulatorCreatePicker", () => {
     freshQueryClient();
     opens.length = 0;
     shutdowns.length = 0;
+    configurations.length = 0;
     instancesFail.on = false;
     instancesOwed.on = false;
     reads.list = 0;
     resetBootState();
     pack.state = READY_PACK;
     world.support = true;
+    world.hosts = [
+      simulatorHostOption("mock-local", "Studio Mac", true),
+      simulatorHostOption("north-mac", "Alpha Mac", false),
+      simulatorHostOption("east-mac", "Bravo Mac", false),
+      simulatorHostOption("west-mac", "Charlie Mac", false),
+      simulatorHostOption("remote-mac", "Remote Mac", false),
+    ];
+    world.readHosts.mockReset();
+    world.readHosts.mockImplementation(() => world.hosts);
     world.negotiated = { major: 1, minor: 1 };
     world.openTile.mockReset();
     world.toastError.mockReset();
@@ -410,6 +432,7 @@ describe("SimulatorCreatePicker", () => {
           return instancesNow();
         },
         "config.simulator.set": () => {
+          configurations.push(true);
           // The host takes the flip and starts fetching the tools.
           pack.state = { kind: "installing", reason: null, progress: 0 };
           return { enabled: true, idleMinutes: 15 };
@@ -428,17 +451,23 @@ describe("SimulatorCreatePicker", () => {
         },
       },
     });
+    const remoteEntry = { ...mockLocalHostEntry, hostId: "remote-mac" };
     const spine = new HostClient<HostRpcRegistry>({
       registry: hostRpcRegistry,
       invalidator: { invalidateHostScope: () => undefined },
       schedulingPolicy: hostRpcSchedulingPolicy,
-      findHostById: (hostId) => (hostId === HOST ? mockLocalHostEntry : null),
+      findHostById: (hostId) => {
+        if (hostId === HOST) return mockLocalHostEntry;
+        if (hostId === "remote-mac") return remoteEntry;
+        return null;
+      },
       messenger,
     });
     spine.setRequestContext(
       createRequestContextFixture({ origin: "renderer" }),
     );
     world.client = spine.createRequester(mockLocalHostEntry);
+    world.remoteClient = spine.createRequester(remoteEntry);
   });
   afterEach(cleanup);
 
@@ -491,6 +520,111 @@ describe("SimulatorCreatePicker", () => {
       expect(typeof requestId).toBe("string");
     }
     expect(new Set(requestIds).size).toBe(3);
+  });
+
+  it("keeps device search and the outer picker open while choosing a machine through Browse", async () => {
+    const user = await openPicker();
+    const deviceSearch = screen.getByRole("textbox", {
+      name: "Search devices",
+    });
+    await user.type(deviceSearch, "iPad");
+    await waitFor(() => expect(reads.list).toBe(1));
+    const readsBeforeChoosing = reads.list;
+
+    await user.click(screen.getByRole("combobox", { name: "Machine" }));
+    await user.click(
+      await screen.findByRole("button", { name: "Browse all hosts" }),
+    );
+    const hostSearch = await screen.findByRole("combobox", {
+      name: "Search hosts",
+    });
+    await user.type(hostSearch, "Remote Mac");
+    await user.click(await screen.findByRole("option", { name: /Remote Mac/ }));
+
+    await waitFor(() => expect(reads.list).toBe(readsBeforeChoosing + 1));
+    expect(screen.getByTestId("simulator-create-picker")).toBeTruthy();
+    expect(
+      screen.getByRole("textbox", { name: "Search devices" }),
+    ).toHaveProperty("value", "iPad");
+    expect(screen.getByRole("combobox", { name: "Machine" }).textContent).toBe(
+      "Remote Mac",
+    );
+    expect(opens).toEqual([]);
+    expect(shutdowns).toEqual([]);
+    expect(configurations).toEqual([]);
+    expect(world.openTile).not.toHaveBeenCalled();
+    expect(world.readHosts).toHaveBeenCalled();
+  });
+
+  it("rejects a host whose eligibility changed before the machine choice", async () => {
+    const user = await openPicker();
+    await user.click(screen.getByRole("combobox", { name: "Machine" }));
+    await user.click(
+      await screen.findByRole("button", { name: "Browse all hosts" }),
+    );
+    const hostSearch = await screen.findByRole("combobox", {
+      name: "Search hosts",
+    });
+    await user.type(hostSearch, "Remote Mac");
+    const staleOption = await screen.findByRole("option", {
+      name: /Remote Mac/,
+    });
+    const readCount = world.readHosts.mock.calls.length;
+    world.hosts = world.hosts.filter((host) => host.hostId !== "remote-mac");
+
+    await user.click(staleOption);
+
+    expect(world.readHosts.mock.calls.length).toBeGreaterThan(readCount);
+    expect(screen.getByRole("combobox", { name: "Machine" }).textContent).toBe(
+      "Studio Mac",
+    );
+    expect(screen.getByTestId("simulator-create-picker")).toBeTruthy();
+    expect(opens).toEqual([]);
+    expect(shutdowns).toEqual([]);
+    expect(configurations).toEqual([]);
+    expect(world.openTile).not.toHaveBeenCalled();
+  });
+
+  it("keeps coarse-pointer focus on the machine trigger and confines Escape to its popup", async () => {
+    const originalMatchMedia = window.matchMedia;
+    const matchMedia = vi
+      .spyOn(window, "matchMedia")
+      .mockImplementation((query) => {
+        const result = originalMatchMedia.call(window, query);
+        Object.defineProperty(result, "matches", {
+          configurable: true,
+          value: query === "(pointer: coarse)",
+        });
+        return result;
+      });
+    try {
+      const user = await openPicker();
+      const deviceSearch = screen.getByRole("textbox", {
+        name: "Search devices",
+      });
+      await user.type(deviceSearch, "iPad");
+      const machine = screen.getByRole("combobox", { name: "Machine" });
+      await user.click(machine);
+      const hostSearch = await screen.findByRole("combobox", {
+        name: "Search hosts",
+      });
+
+      expect(hostSearch).not.toBe(document.activeElement);
+      await user.keyboard("{Escape}");
+
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("combobox", { name: "Search hosts" }),
+        ).toBeNull(),
+      );
+      expect(screen.getByTestId("simulator-create-picker")).toBeTruthy();
+      expect(
+        screen.getByRole("textbox", { name: "Search devices" }),
+      ).toHaveProperty("value", "iPad");
+      expect(machine).toBe(document.activeElement);
+    } finally {
+      matchMedia.mockRestore();
+    }
   });
 
   it("lists a device it just booted once, under Running, when reopened inside the freshness window", async () => {

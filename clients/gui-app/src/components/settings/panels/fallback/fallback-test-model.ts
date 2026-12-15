@@ -1,3 +1,4 @@
+import { LOCAL_SIGN_IN_LABEL } from "@traycer/protocol/host/agent/gui/profile-label";
 import {
   EXCLUDED_FALLBACK_REASONS,
   REASON_ELIGIBLE_RUNGS,
@@ -27,7 +28,6 @@ import {
   type HostNotificationStoppedReason,
 } from "@traycer/protocol/host/notifications/payloads";
 import { providerCliIdForHarness } from "@/lib/provider-ordering";
-import { TERMINAL_ACCOUNT_LABEL } from "@/components/chat/fallback/fallback-identity";
 import {
   catalogModelForFamily,
   type FallbackCatalogOptions,
@@ -395,7 +395,7 @@ const MATCHES_NAMED = 2;
 
 /**
  * The account a row's first usable match runs on, by name: the account's own
- * label, the Terminal account's for `null` on a provider that has accounts,
+ * label, the local sign-in's for `null` on a provider that has accounts,
  * and nothing for `null` on one that has none (Traycer), where there is no
  * account to name.
  */
@@ -407,7 +407,7 @@ export function testAccountLabel(
   if (profileId !== null) return labelFor(profileId);
   const gui = guiHarnessIdSchema.safeParse(harnessId);
   if (!gui.success || providerCliIdForHarness(gui.data) === null) return null;
-  return TERMINAL_ACCOUNT_LABEL;
+  return LOCAL_SIGN_IN_LABEL;
 }
 
 /**

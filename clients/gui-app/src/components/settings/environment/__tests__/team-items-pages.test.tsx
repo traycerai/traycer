@@ -180,10 +180,13 @@ describe("Environment page subtitles", () => {
   ])(
     "$pageName names its configuration",
     async ({ pageName, page, team, personal, teamSplit, personalSplit }) => {
-      const mount =
+      const mount = (
+        source: Parameters<typeof mountTeamPage>[0],
+        pageHandlers: Parameters<typeof mountTeamPage>[1],
+      ) =>
         pageName === "Permissions"
-          ? mountVerifiedTeamProvidersPage
-          : mountTeamPage;
+          ? mountVerifiedTeamProvidersPage(source, pageHandlers, null)
+          : mountTeamPage(source, pageHandlers);
       const teamHarness = mount(poolSource("editor"), handlers);
       render(page, { wrapper: teamHarness.Wrapper });
       await expectSentence(team, "Acme", teamSplit);
@@ -274,10 +277,13 @@ describe("Environment page subtitles", () => {
         pick,
       });
       setPhoneLayoutOnly(true);
-      const mount =
+      const mount = (
+        source: Parameters<typeof mountTeamPage>[0],
+        pageHandlers: Parameters<typeof mountTeamPage>[1],
+      ) =>
         pageTitle === "Permissions"
-          ? mountVerifiedTeamProvidersPage
-          : mountTeamPage;
+          ? mountVerifiedTeamProvidersPage(source, pageHandlers, null)
+          : mountTeamPage(source, pageHandlers);
       const harness = mount(source, handlers);
       render(
         <SettingsSectionContext value={section}>{page}</SettingsSectionContext>,

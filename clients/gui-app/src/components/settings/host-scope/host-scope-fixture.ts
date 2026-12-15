@@ -141,8 +141,11 @@ export function hostScopeFixture(overrides: Partial<HostScope>): HostScope {
     overrides.host === undefined
       ? hostScopeOptionFixture({ hostId: "host-a" })
       : overrides.host;
+  const hosts = overrides.hosts ?? (host === null ? [] : [host]);
   return {
-    hosts: host === null ? [] : [host],
+    hosts,
+    readHostAtDispatch: (hostId) =>
+      hosts.find((option) => option.hostId === hostId) ?? null,
     host,
     hostId: host?.hostId ?? null,
     hostLabel: host?.name ?? "No host",

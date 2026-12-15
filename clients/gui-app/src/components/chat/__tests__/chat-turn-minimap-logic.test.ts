@@ -154,7 +154,7 @@ describe("chat turn minimap logic", () => {
         viewportWidth: 720,
         contentMaxWidth: 48 * 15,
       }),
-    ).toBe(11);
+    ).toBe(22);
     expect(
       resolveChatTurnMinimapHitStripWidth({
         rootFontSize: 15,
@@ -171,7 +171,7 @@ describe("chat turn minimap logic", () => {
         viewportWidth: 1280,
         contentMaxWidth: 1256,
       }),
-    ).toBe(12);
+    ).toBe(24);
   });
 
   it("keeps endpoint markers inside the hit target", () => {

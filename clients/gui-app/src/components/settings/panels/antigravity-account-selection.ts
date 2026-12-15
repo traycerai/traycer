@@ -10,7 +10,7 @@ import {
 } from "@/components/providers/provider-profile-model";
 
 export const ANTIGRAVITY_TERMINAL_SHARED_SCOPE_NOTICE =
-  "Changes to this Terminal account edit ~/.gemini and also reach your other agy sessions.";
+  "Changes to this local sign-in also affect Antigravity outside Traycer on this computer.";
 
 export interface AntigravityAccountTabContext {
   readonly state: ProviderCliState;

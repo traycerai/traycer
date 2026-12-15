@@ -19,7 +19,8 @@ export type PointerEventType =
   | "pointerdown"
   | "pointermove"
   | "pointerup"
-  | "pointercancel";
+  | "pointercancel"
+  | "lostpointercapture";
 
 export function pointerEvent(
   type: PointerEventType,

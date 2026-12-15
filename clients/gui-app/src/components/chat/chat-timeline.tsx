@@ -42,6 +42,7 @@ import {
 } from "@legendapp/list/react";
 import type { PrLightItem } from "@traycer/protocol/host/pr-schemas";
 import { appLogger } from "@/lib/logger";
+import { CHAT_TRANSCRIPT_COLUMN_CLASS } from "@/components/chat/chat-transcript-column";
 import { cn } from "@/lib/utils";
 import { ChatEmptyState } from "@/components/chat/chat-empty-state";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
@@ -1230,10 +1231,10 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
       data-follow-stamp={renderedRowStamp(message)}
       data-navigation-highlighted={highlightRow ? "true" : undefined}
       className={cn(
-        // The message box's column, as a bot's row has it: the reading width
-        // caps the content box inside the box's own 1rem gutter, so the
-        // transcript and the message box share both edges at any width.
-        "mx-auto box-content w-[calc(100%-2rem)] rounded-lg px-4 transition-[background-color,box-shadow] duration-300 [contain:layout_paint_style] [.traycer-panel-resizing_&:not([data-panel-resize-visible])]:[content-visibility:hidden]",
+        // The message box's column, as a bot's row has it
+        // (`chat-transcript-column.ts`).
+        CHAT_TRANSCRIPT_COLUMN_CLASS,
+        "rounded-lg transition-[background-color,box-shadow] duration-300 [contain:layout_paint_style] [.traycer-panel-resizing_&:not([data-panel-resize-visible])]:[content-visibility:hidden]",
         // The gap BELOW a row, which a split turn's inner boundaries must not
         // have: each part's own `py-1` meets its neighbour's for exactly the
         // `gap-2` the turn has between items when it is drawn whole.
@@ -1311,10 +1312,7 @@ function CourierStandalonePullRequestCards() {
   return (
     <div
       data-testid="courier-standalone-pull-requests"
-      className={cn(
-        "mx-auto box-content w-[calc(100%-2rem)] px-4",
-        readingWidth.className,
-      )}
+      className={cn(CHAT_TRANSCRIPT_COLUMN_CLASS, readingWidth.className)}
       style={{ maxWidth: readingWidth.maxWidth }}
     >
       <CourierPullRequestCardList
@@ -1393,7 +1391,8 @@ function CourierTimelineRow({
       data-follow-stamp={renderedRowStamp(message)}
       data-navigation-highlighted={highlightRow ? "true" : undefined}
       className={cn(
-        "mx-auto box-content flex w-[calc(100%-2rem)] flex-col rounded-lg px-4 transition-[background-color,box-shadow] duration-300 [contain:layout_paint_style] [.traycer-panel-resizing_&:not([data-panel-resize-visible])]:[content-visibility:hidden]",
+        CHAT_TRANSCRIPT_COLUMN_CLASS,
+        "flex flex-col rounded-lg transition-[background-color,box-shadow] duration-300 [contain:layout_paint_style] [.traycer-panel-resizing_&:not([data-panel-resize-visible])]:[content-visibility:hidden]",
         courierRowPaddingClassName(marks.afterRunEnd.has(rowKey), phone),
         readingWidth.className,
         highlightRow && COURIER_NAVIGATION_HIGHLIGHT_CLASSNAME,

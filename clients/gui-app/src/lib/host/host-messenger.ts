@@ -57,7 +57,10 @@ import {
   type IRemoteSession,
   type RemoteHostTransport,
 } from "@traycer-clients/shared/host-transport/remote/index";
-import { MESSENGER_DIAL_INTEREST } from "@traycer-clients/shared/host-transport/remote/remote-dial-demand";
+import {
+  MESSENGER_DIAL_INTEREST,
+  type RemoteDialInterest,
+} from "@traycer-clients/shared/host-transport/remote/remote-dial-demand";
 import type { RowConfirmationAttach } from "@traycer-clients/shared/host-transport/row-confirmation";
 import { DEFAULT_DIAL_TIMEOUT_MS } from "@traycer-clients/shared/host-transport/transport-config";
 import { createWhatwgStreamWebSocketFactory } from "@traycer-clients/shared/host-transport/whatwg-stream-ws-factory";
@@ -129,6 +132,8 @@ export interface BuildRawHostMessengerForTargetParams<
   Registry extends VersionedRpcRegistry,
 > {
   readonly target: HostDirectoryEntry;
+  /** The return watch keeps ordinary ownership so a parked relay can hear host_attached. */
+  readonly dialDemand?: RemoteDialInterest;
   /**
    * The in-memory directory's current row for a host, read on every remote
    * dial: `target` is this binding's snapshot, and the session it builds
@@ -233,7 +238,7 @@ export function buildRawHostMessengerForTarget<
     >({
       hostId: params.target.hostId,
       userId: params.userId,
-      dialDemand: MESSENGER_DIAL_INTEREST,
+      ...(params.dialDemand && { dialDemand: params.dialDemand }),
       relayAttachUrl: params.target.websocketUrl,
       authnBaseUrl: params.authnBaseUrl,
       hostPublicKey: params.target.publicKey,
@@ -911,6 +916,7 @@ class RuntimeHostMessenger<
 
     const built = buildRawHostMessengerForTarget({
       target,
+      dialDemand: MESSENGER_DIAL_INTEREST,
       resolveTarget: this.resolveTarget,
       confirmRowBeforeSignIn: this.confirmRowBeforeSignIn,
       userId,

@@ -44,6 +44,7 @@ export function openLandingSignInTerminal(args: {
   readonly replacedSessionId: string | null;
   /** The dead sign-in tab a "Start again" was pressed on, if any. */
   readonly launchedFromSessionId: string | null;
+  readonly dismissed?: boolean;
 }): void {
   const {
     landingPageId,
@@ -61,6 +62,10 @@ export function openLandingSignInTerminal(args: {
   for (const retired of [replacedSessionId, launchedFromSessionId]) {
     if (retired === null || retired === sessionId) continue;
     store.removeHostTerminal(hostId, retired);
+  }
+  if (args.dismissed === true) {
+    store.discardHostTerminal(hostId, sessionId);
+    return;
   }
   store.addTab({
     kind: "terminal",

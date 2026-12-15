@@ -28,6 +28,11 @@ import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import * as DesktopTabsPersistence from "@/stores/tabs/desktop-tabs-persistence";
 import * as preferenceStorage from "@/lib/persist/preference-storage";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  PHONE_WIDTH,
+  restoreWindowWidth,
+  setWindowWidth,
+} from "@/__tests__/window-width";
 
 interface HistoryObserverInput {
   readonly location: {
@@ -217,6 +222,7 @@ function pendingSettingsSnapshot() {
 
 afterEach(() => {
   cleanup();
+  restoreWindowWidth();
   DesktopTabsPersistence.clearDesktopTabsPersistence();
   vi.restoreAllMocks();
   __resetTabNavigationControllerForTesting();
@@ -263,6 +269,36 @@ describe("TabNavigationRouteBridge restored-route replacement", () => {
     expect(observed).not.toHaveBeenCalled();
   });
 
+  it.each([
+    {
+      restored: "settingsOverlay",
+      open: "historyOverlay",
+    },
+    {
+      restored: "historyOverlay",
+      open: "settingsOverlay",
+    },
+  ] as const)(
+    "replays a restored route that carried $restored with only the $open modal opened over the placeholder",
+    async ({ restored, open }) => {
+      seedRestoredRoute(`/epics/e1/tab-1?${restored}=true`);
+      testState.routerLocation = {
+        pathname: "/draft/new",
+        search: { [open]: true },
+        searchStr: `?${open}=true`,
+        state: {},
+      };
+
+      render(<TabNavigationRouteBridge />);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(testState.replaceCalls).toEqual([
+        { path: `/epics/e1/tab-1?${open}=true`, ignoreBlocker: true },
+      ]);
+    },
+  );
+
   it("observes a genuine post-hydration entry with the parsed search shape", async () => {
     // Novelty guard for the assertion above - the subscription has to be live,
     // or "never observed" would hold against a bridge that never subscribed.
@@ -302,6 +338,8 @@ describe("TabNavigationRouteBridge restored-route replacement", () => {
   });
 
   it("lets an escape-hatch navigation made before hydration outrank the desktop restored route", () => {
+    // The Settings tab is the phone's Settings; a wider window shows the modal.
+    setWindowWidth(PHONE_WIDTH);
     // THE REGRESSION, in the arm where this bridge DOES see the commit: the
     // press landed after it mounted but before Windows hydration. The restored
     // route must stand down for a navigation that declares itself. (The arm
@@ -359,6 +397,8 @@ describe("TabNavigationRouteBridge restored-route replacement", () => {
   // satisfies, so the twin below must behave IDENTICALLY to the case above -
   // the extra key must not change what this bridge does.
   it("lets a desktop-menu escape-hatch navigation (both markers) outrank the desktop restored route", () => {
+    // The Settings tab is the phone's Settings; a wider window shows the modal.
+    setWindowWidth(PHONE_WIDTH);
     testState.hydrated = false;
     seedRestoredRoute("/epics/epic-1/tab-1?focusPaneId=p1");
     const { rerender } = render(<TabNavigationRouteBridge />);

@@ -110,6 +110,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // the letter the key types, whatever the layout, as the native menu reads
   // its accelerators. A platform convention, not a registered chord.
   "desktop/src/electron-main/browser-view/manager/browser-view-chords.ts": 4,
+  // Held input ignores a modifier pressed alone. Browser zoom follows the
+  // typed symbol after the physical chord matcher has declined the key.
+  "desktop/src/electron-main/browser-view/manager/browser-view-entry-factory.ts": 2,
   // A key held while focus was in an agent's tab is sent on as the key that
   // was typed: its `key` and the character it types go to Chromium as they
   // came, and macOS's standard key bindings are looked up by that character,
@@ -140,10 +143,13 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/chat/queued-message-surface.tsx": 2,
   "gui-app/src/components/chat/segments/pending-interview/use-interview-card.ts": 5,
   "gui-app/src/components/chat/segments/revert-on-edit-dialog.tsx": 1,
-  "gui-app/src/components/chat/segments/steer-settings-conflict-dialog.tsx": 1,
   // Escape steps the open-as-chat view back one breadcrumb level; a named
   // non-printable key, not a registered shortcut.
   "gui-app/src/components/chat/subagent-chat-view.tsx": 1,
+  // The host guard tracks the row reached by arrows, Home, End, Page Up/Down
+  // or cmdk's Ctrl+N/J/P/K and checks Enter against it. The letters follow
+  // the layout so the guard agrees with cmdk and the pane opener.
+  "gui-app/src/components/command-palette/use-browser-host-command-guard.ts": 4,
   "gui-app/src/components/composer/drafts/composer-drafts-control.tsx": 5,
   "gui-app/src/components/comments/comment-composer.tsx": 2,
   // Escape in the composer drops the message a bot reply is quoting. A named
@@ -162,6 +168,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/epic-canvas/canvas/tab-strip.tsx": 2,
   "gui-app/src/components/epic-canvas/comm-graph/office/comm-graph-office-canvas.tsx": 1,
   "gui-app/src/components/epic-canvas/document-preview/document-search-bar.tsx": 2,
+  // The read-only pane lets named navigation keys and native Copy reach
+  // the browser while ordinary actions are still blocked.
+  "gui-app/src/components/epic-canvas/opening/opening-slot.tsx": 2,
   "gui-app/src/components/epic-canvas/pip/agent-browser-pip.tsx": 6,
   "gui-app/src/components/epic-canvas/renderers/managed-command-output-tile.tsx": 3,
   "gui-app/src/components/epic-canvas/renderers/terminal-tile-xterm.tsx": 5,
@@ -210,6 +219,10 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/resources/resource-monitor-popover.tsx": 6,
   "gui-app/src/components/sandbox/sandbox-frame.tsx": 1,
   "gui-app/src/components/settings/controls/chord-capture-core.tsx": 2,
+  // Type-to-search needs the actual character the layout produced. Right
+  // Arrow, Page Up/Down, Escape, Tab and Enter control inspection, dismissal
+  // and selection within the picker. None resolve a registered binding.
+  "gui-app/src/components/settings/host-scope/host-choice-list.tsx": 10,
   // Escape closes an open dialog while its dismiss layer is still arming: a
   // named key, not a registered chord.
   "gui-app/src/components/ui/dialog.tsx": 1,
@@ -314,6 +327,10 @@ const PRINTABLE_CHARACTER_MATCHES: Readonly<
   "gui-app/src/components/epic-canvas/tile-select-all-bridge.tsx": {
     chars: ["A", "a"],
     why: "platform mod+A select-all convention",
+  },
+  "gui-app/src/components/epic-canvas/opening/opening-slot.tsx": {
+    chars: ["c"],
+    why: "native Copy follows the C produced by the reader's keyboard layout",
   },
   "gui-app/src/lib/browser-view/sessions/screencast-input-encoding.ts": {
     chars: ["v", "y"],

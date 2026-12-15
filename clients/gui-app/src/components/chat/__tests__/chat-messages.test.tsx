@@ -17309,4 +17309,50 @@ describe("ChatMessages scroll policy", () => {
       expect(onScrollRequestSettled).toHaveBeenCalledTimes(1);
     });
   });
+
+  it("a scrolled chat does not keep the transcript windows it has replaced", async () => {
+    const v8 = await import("node:v8");
+    const vm = await import("node:vm");
+    // V8 gives gc() to a context created while --expose_gc is set. Create one
+    // and put the flag back as it was, so the later files sharing this worker
+    // do not get gc() in their new contexts.
+    const exposedBefore = vm.runInNewContext("typeof gc") === "function";
+    if (!exposedBefore) v8.setFlagsFromString("--expose_gc");
+    const gcContext = vm.createContext({});
+    if (!exposedBefore) v8.setFlagsFromString("--no-expose_gc");
+
+    const messages = makeCompletedTranscript(60);
+    const { rerenderWith } = renderChatMessages({
+      messages,
+      instanceId: "scrolled-chat-releases-replaced-windows",
+      transcriptWindow: completeWindow(messages),
+    });
+    await settleLegendList();
+
+    const windowUpdates = 10;
+    const replacedWindows: Array<WeakRef<TranscriptWindow>> = [];
+    for (let i = 1; i <= windowUpdates; i++) {
+      const nextWindow = completeWindow(messages);
+      if (i < windowUpdates) {
+        replacedWindows.push(new WeakRef(nextWindow));
+      }
+      rerenderWith({ transcriptWindow: nextWindow });
+      // Scrolling between updates advances the reader anchor generation so
+      // window-dependent and anchor-dependent callbacks alternate renders.
+      await fireScrollTopAndFlush(i % 2 === 0 ? 0 : 200 + i * 10);
+      await advanceLegendListFrames(2);
+    }
+
+    // A WeakRef holds its target until the job that created it ends. The
+    // awaited act and frame steps above have already ended those jobs, so the
+    // passes need no yield of their own.
+    for (let pass = 0; pass < 6; pass++) {
+      vm.runInContext("gc()", gcContext);
+    }
+
+    const retainedCount = replacedWindows.filter(
+      (ref) => ref.deref() !== undefined,
+    ).length;
+    expect(retainedCount).toBe(0);
+  });
 });

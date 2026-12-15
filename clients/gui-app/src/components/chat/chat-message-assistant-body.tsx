@@ -779,7 +779,12 @@ function CourierTextItem({
               besideActions={besideActions}
               ref={setBubble}
             >
-              <CourierStampedBubble side="bot" time={time} faded={false}>
+              <CourierStampedBubble
+                side="bot"
+                time={time}
+                faded={false}
+                waiting={null}
+              >
                 {quote === null ? null : <CourierBubbleQuote quote={quote} />}
                 <TextSegment
                   findUnitId={chatFindSegmentUnitId(id)}
@@ -1582,7 +1587,7 @@ function AssistantSpeedMetaRow(props: { readonly meta: AssistantTurnMeta }) {
 /**
  * The Profile row's value, annotated when an environment variable - not the
  * named profile - is what actually authenticated the turn:
- * `Terminal account (bypassed — env: ANTHROPIC_API_KEY)`.
+ * `Local sign-in (bypassed — env: ANTHROPIC_API_KEY)`.
  *
  * The bare label alone answers "which account ran this?" WRONG in that case,
  * because a provider CLI prefers an env key/token over its own signed-in store.

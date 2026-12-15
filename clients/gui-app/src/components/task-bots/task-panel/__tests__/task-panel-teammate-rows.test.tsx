@@ -421,13 +421,12 @@ describe("a teammate's bot in the Bots list", () => {
     expect(within(theirs).getByText(LOCK_LINE)).not.toBeNull();
   });
 
-  it("offers nothing to act on: no settings, no new thread, no needs-you mark", () => {
+  it("offers nothing to act on: no actions menu, no needs-you mark", () => {
     renderTab("bots", [THEIR_BOT]);
 
     const theirs = screen.getByTestId("task-panel-teammate-bot-row");
 
-    expect(within(theirs).queryByLabelText("Bot settings")).toBeNull();
-    expect(within(theirs).queryByLabelText("New thread")).toBeNull();
+    expect(within(theirs).queryByLabelText(/^Bot actions for /)).toBeNull();
     expect(theirs.querySelector(".bg-warning")).toBeNull();
     expect(theirs.querySelector("button")).toBeNull();
   });

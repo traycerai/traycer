@@ -33,7 +33,7 @@ export function BotTriggersSection(props: {
       <h2 className="text-ui-sm font-medium text-foreground">Triggers</h2>
       {controller.needsSetup ? (
         <p className="text-ui-xs text-muted-foreground">
-          In Connectors, select this bot’s environment before connecting a
+          In Connectors, select Personal or this bot’s team before connecting a
           service.
         </p>
       ) : null}

@@ -73,6 +73,40 @@ function credentialChanged(
   );
 }
 
+function localSignInUsageOwner(
+  profiles: readonly ProviderProfile[],
+): ProviderProfile | undefined {
+  // Older lists can also include the ambient row. The marked managed card
+  // can still draw from its usage cache.
+  return (
+    profiles.find(
+      (profile) =>
+        profile.kind === "managed" && profile.terminalOnThisComputer === true,
+    ) ?? profiles.find((profile) => profile.kind === "ambient")
+  );
+}
+
+function foldedLocalSignInChanged(
+  previous: readonly ProviderProfile[],
+  current: readonly ProviderProfile[],
+  retained: readonly ProviderProfile[],
+): boolean {
+  const before = localSignInUsageOwner(previous);
+  const after = localSignInUsageOwner(current);
+  if (
+    before === undefined ||
+    (before.kind !== "managed" && after?.kind !== "managed")
+  )
+    return false;
+  if (after === undefined) return true;
+  const knownBefore =
+    retained.find((profile) => profile.profileId === before.profileId) ??
+    before;
+  return before.profileId === after.profileId
+    ? credentialChanged(knownBefore, after)
+    : identityRelation(knownBefore, after) !== "same";
+}
+
 function homeWasRetired(
   before: ProviderProfile,
   after: ProviderProfile,
@@ -111,7 +145,12 @@ export function observeProfileUsageRetirements(
     if (old === undefined) {
       previous.set(hostId, next);
     } else {
-      retireChangedProfiles(queryClient, hostId, old, next);
+      retireChangedProfiles(
+        queryClient,
+        hostId,
+        { listed: latest.get(hostId), retained: old },
+        next,
+      );
       const current = retainKnownObservations(old, next);
       previous.set(
         hostId,
@@ -154,9 +193,18 @@ export function observeProfileUsageRetirements(
 function retireChangedProfiles(
   queryClient: QueryClient,
   hostId: string,
-  old: ProvidersListResponse,
+  previous: {
+    readonly listed: ProvidersListResponse | undefined;
+    readonly retained: ProvidersListResponse;
+  },
   next: ProvidersListResponse,
 ): void {
+  const priorProviders = new Map(
+    previous.listed?.providers.map((provider) => [
+      provider.providerId,
+      provider,
+    ]),
+  );
   const currentProviders = new Map(
     next.providers.map((provider) => [provider.providerId, provider]),
   );
@@ -166,8 +214,20 @@ function retireChangedProfiles(
       removedIds.add(JSON.stringify([removed.providerId, id]));
     }
   }
-  for (const provider of old.providers) {
+  for (const provider of previous.retained.providers) {
     const current = currentProviders.get(provider.providerId);
+    const prior = priorProviders.get(provider.providerId);
+    // Retained credential evidence can include a row that no longer owns the
+    // local sign-in. Use the actual lists, including a provider's absence.
+    if (
+      prior !== undefined &&
+      foldedLocalSignInChanged(
+        prior.profiles,
+        current?.profiles ?? [],
+        provider.profiles,
+      )
+    )
+      retireProfileUsage(queryClient, hostId, provider.providerId, "ambient");
     const profiles = new Map(
       current?.profiles.map((profile) => [profile.profileId, profile]) ?? [],
     );

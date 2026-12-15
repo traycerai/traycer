@@ -305,7 +305,7 @@ function TeamProfileReauthDialog(
   const client = props.client;
   const startLoginHostId = useRequesterHostId(client);
   const openLink = useOpenLink();
-  const startLogin = useProvidersStartLoginForClient(client);
+  const startLogin = useProvidersStartLoginForClient(client, undefined);
   const awaitLogin = useProvidersDestinationAwaitLoginForClient(
     { client, getCacheHostId: () => client?.getActiveHostId() ?? null },
     true,
@@ -318,9 +318,10 @@ function TeamProfileReauthDialog(
     client,
     submittedLoginCode.read,
     submittedLoginCode.clear,
+    undefined,
   );
-  const touchLogin = useProvidersTouchLoginForClient(client);
-  const ensurePack = useProvidersEnsurePackForClient(client);
+  const touchLogin = useProvidersTouchLoginForClient(client, undefined);
+  const ensurePack = useProvidersEnsurePackForClient(client, undefined);
   const supportsLoginOwnership = useProvidersLoginOwnershipForClient(client);
   const flow = useProviderDestinationLoginFlow(
     {

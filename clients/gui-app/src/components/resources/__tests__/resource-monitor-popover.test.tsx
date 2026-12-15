@@ -5083,6 +5083,30 @@ describe("ResourceMonitorPopover · stopping a shell rather than killing it", ()
 });
 
 describe("ResourceMonitorPopover · host picker", () => {
+  it("keeps listed hosts available and retries a partially failed directory", () => {
+    const retryLists = vi.fn();
+    hostScopeMock.scope = watchingSecondHostScope({
+      listsFailed: true,
+      retryLists,
+    });
+    hostScopeMock.hasExplicitPick = true;
+    hostScopeMock.streamBinding = fakeScopedStreamBinding();
+    installStubFactory();
+    renderPopover();
+
+    fireEvent.click(screen.getByRole("button", { name: "Resources" }));
+    fireEvent.click(screen.getByTestId("settings-host-switcher"));
+
+    expect(
+      screen.getByTestId("settings-host-switcher-option-host-a"),
+    ).not.toBeNull();
+    expect(
+      screen.getByTestId("settings-host-switcher-partial-failure").textContent,
+    ).toContain("Some hosts may be missing");
+    fireEvent.click(screen.getByTestId("settings-host-switcher-retry-lists"));
+    expect(retryLists).toHaveBeenCalledOnce();
+  });
+
   it("hides the picker when there is only one host to pick", () => {
     installStubFactory();
     renderPopover();
@@ -5111,9 +5135,9 @@ describe("ResourceMonitorPopover · host picker", () => {
       screen.getByRole("button", { name: "Settings host: host-b" }),
     );
     expect(
-      within(
-        screen.getByTestId("settings-host-switcher-option-host-b"),
-      ).getByText("Computer"),
+      screen.getByRole("option", {
+        name: "the host Personal · Remote computer",
+      }),
     ).not.toBeNull();
   });
 

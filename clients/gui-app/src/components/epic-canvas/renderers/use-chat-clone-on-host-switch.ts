@@ -174,7 +174,7 @@ export function useChatCloneOnHostSwitch(
         explicitTargetProfileId,
         onProfileFallbackToAmbient: () => {
           toast(
-            "Continuing on the Terminal account - your profile isn't available on this host.",
+            "Continuing with the local sign-in. Your profile isn't available on this computer.",
           );
         },
         onPermissionModeUnsupported: (resolution) => {

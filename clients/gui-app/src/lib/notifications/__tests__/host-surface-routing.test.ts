@@ -1,5 +1,23 @@
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  navigationTarget,
+  searchOnEmptyPage,
+} from "@/lib/tab-navigation/__tests__/navigation-options";
+import {
+  clearModalApi,
+  publishModalApi,
+  standControllerOnAPage,
+} from "@/lib/tab-navigation/__tests__/wide-app-window";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type Mock,
+} from "vitest";
+import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import {
   isNotificationPayloadRoutable,
   parseNotificationPayload,
@@ -27,6 +45,15 @@ import {
   settingsHostSelection,
 } from "@/stores/settings/__tests__/settings-host-scope-test-support";
 
+/** A wide window opens the Settings modal on `section` over the current page. */
+function expectSettingsModal(navigate: Mock, section: string): void {
+  expect(navigate).toHaveBeenCalledTimes(1);
+  const options: unknown = navigate.mock.calls[0]?.[0];
+  expect(navigationTarget(options)).toBe(".");
+  expect(searchOnEmptyPage(options)).toEqual({ settingsOverlay: true });
+  expect(useSettingsSectionStore.getState().section).toBe(section);
+}
+
 /**
  * The `hostSurface` destination family: a notification about a host-managed
  * resource opens a host surface, not a document inside an epic.
@@ -50,6 +77,12 @@ describe("host surface notification routing", () => {
       focusedRunId: null,
     });
     useSettingsHostScopeStore.getState().reset();
+    standControllerOnAPage();
+    publishModalApi();
+  });
+
+  afterEach(() => {
+    clearModalApi();
   });
 
   it("opens Settings → Worktrees and remembers the section on the tab", () => {
@@ -60,12 +93,8 @@ describe("host surface notification routing", () => {
       1_000,
     );
 
-    expect(navigate).toHaveBeenCalledWith(
-      expect.objectContaining({ to: "/settings/worktrees" }),
-    );
-    expect(useTabsStore.getState().systemTabs.settings?.lastPath).toBe(
-      "/settings/worktrees",
-    );
+    expectSettingsModal(navigate, "worktrees");
+    expect(useTabsStore.getState().systemTabs.settings).toBeNull();
   });
 
   it("opens Settings → Alerts for a hooks-removed notice, and does not scope Settings to the computer it names", () => {
@@ -85,13 +114,9 @@ describe("host surface notification routing", () => {
       { originHostId: "host-work-laptop", effectiveHostId: "host-this-window" },
     );
 
-    expect(navigate).toHaveBeenCalledWith(
-      expect.objectContaining({ to: "/settings/alerts" }),
-    );
+    expectSettingsModal(navigate, "alerts");
     expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
-    expect(useTabsStore.getState().systemTabs.settings?.lastPath).toBe(
-      "/settings/alerts",
-    );
+    expect(useTabsStore.getState().systemTabs.settings).toBeNull();
   });
 
   it.each([
@@ -189,9 +214,7 @@ describe("host surface notification routing", () => {
       1_000,
     );
 
-    expect(navigate).toHaveBeenCalledWith(
-      expect.objectContaining({ to: "/settings/worktrees" }),
-    );
+    expectSettingsModal(navigate, "worktrees");
   });
 
   it("is routable with or without a focus hint", () => {
@@ -275,9 +298,7 @@ describe("host surface notification routing", () => {
       1_000,
     );
 
-    expect(navigate).toHaveBeenCalledWith(
-      expect.objectContaining({ to: "/settings/worktrees" }),
-    );
+    expectSettingsModal(navigate, "worktrees");
     expect(useWorktreeCleanupViewStore.getState()).toMatchObject({
       view: "cleanupHistory",
       focusedRunId: "run-42",
@@ -330,12 +351,8 @@ describe("host surface notification routing", () => {
     if (payload === null) throw new Error("expected a host-surface payload");
     routeNotification(navigate, payload, 1_000);
 
-    expect(navigate).toHaveBeenCalledWith(
-      expect.objectContaining({ to: "/settings/worktrees" }),
-    );
-    expect(useTabsStore.getState().systemTabs.settings?.lastPath).toBe(
-      "/settings/worktrees",
-    );
+    expectSettingsModal(navigate, "worktrees");
+    expect(useTabsStore.getState().systemTabs.settings).toBeNull();
     // No `hostId` on the row means no retarget: the user keeps administering
     // whichever host they were already on.
     expect(settingsHostSelection()?.hostId ?? null).toBe("host-a");

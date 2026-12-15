@@ -119,10 +119,10 @@ import {
 import { useCourierComposerSubmit } from "@/components/courier/courier-reply-send";
 import {
   CourierWorkerList,
-  CourierWorkerSegments,
   CourierWorkingLine,
   CourierWorkingStatus,
 } from "@/components/courier/courier-working-line";
+import { courierWorkerSections } from "@/components/courier/courier-worker-sections";
 import {
   useWorkerListOpen,
   type WorkerList,
@@ -903,11 +903,13 @@ const ChatLowerInteractionSurfacesBody = memo(
             panel is open, where it is scrolled, the Background rows' own
             memory of their parents. On a phone on its side the dock scrolls
             in a strip of its own, which reaches one pixel over the box so the
-            pill and the frame still cover the box's top edge there. */}
+            pill and the frame still cover the box's top edge there. The strip
+            is a line high, and makes room for an open list beside its
+            switcher, which then scrolls inside it when it is longer. */}
               <div
                 className={cn(
                   dockShown
-                    ? "contents max-md:short-landscape:-mb-px max-md:short-landscape:block max-md:short-landscape:max-h-20 max-md:short-landscape:shrink-0 max-md:short-landscape:overflow-y-auto max-md:short-landscape:pb-px"
+                    ? "contents max-md:short-landscape:-mb-px max-md:short-landscape:block max-md:short-landscape:max-h-20 max-md:short-landscape:shrink-0 max-md:short-landscape:overflow-y-auto max-md:short-landscape:pb-px max-md:short-landscape:has-[[data-dock-list-open]]:max-h-[50dvh]"
                     : "hidden",
                 )}
                 inert={!dockShown}
@@ -1137,7 +1139,8 @@ function drawnDockLine(input: {
     };
   }
   const lead = input.courier === null ? null : input.courier.lead;
-  const pill = input.chips > 0 || (lead !== null && lead.segments !== null);
+  const pill =
+    input.chips > 0 || (lead !== null && lead.workerSections.length > 0);
   const frameFilled =
     input.belowDock === "connected" || (lead !== null && lead.list !== null);
   const drawn = pill || lead !== null;
@@ -1298,7 +1301,6 @@ function courierLineParts(input: {
 }): CourierLine {
   const { epicId, chatId, workers, open, listId } = input;
   const shownList = open !== null && workers[open].length > 0 ? open : null;
-  const counted = workers.working.length > 0 || workers.failed.length > 0;
   return {
     lead: {
       status: (
@@ -1307,15 +1309,13 @@ function courierLineParts(input: {
           workers={workers.working.length}
         />
       ),
-      segments: counted ? (
-        <CourierWorkerSegments
-          epicId={epicId}
-          chatId={chatId}
-          workers={workers}
-          shownList={shownList}
-          listId={listId}
-        />
-      ) : null,
+      workerSections: courierWorkerSections({
+        epicId,
+        chatId,
+        workers,
+        shownList,
+        listId,
+      }),
       list:
         shownList === null ? null : (
           <CourierWorkerList
@@ -2345,7 +2345,9 @@ function ReadOnlyComposerNotice(props: {
       // On touch its 24px Stop, Try again and Clone get a finger-sized hit
       // area.
       data-mobile-shell-touch-scope=""
-      className="flex flex-wrap items-start gap-2 rounded-md border border-canvas-border/70 bg-canvas px-3 py-2 text-ui-sm text-muted-foreground"
+      // A container, so the worker's Message bot can take a row of its own in
+      // a narrow bar whatever the window's width.
+      className="@container/read-only-notice flex flex-wrap items-start gap-2 rounded-md border border-canvas-border/70 bg-canvas px-3 py-2 text-ui-sm text-muted-foreground"
     >
       {/* The same lock the sidebar row and tab strip mark read-only chats
           with, aligned to the first line of a notice that can wrap. */}

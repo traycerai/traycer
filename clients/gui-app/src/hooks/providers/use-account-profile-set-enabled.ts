@@ -53,7 +53,11 @@ export function useAccountProfileSetEnabledForClient(
     readonly environmentId: string | undefined;
   },
 ): { readonly mutate: (variables: SetEnabledRequest) => void } {
-  const local = useProvidersSetProfileEnabledForClient(client, providerId);
+  const local = useProvidersSetProfileEnabledForClient(
+    client,
+    providerId,
+    undefined,
+  );
   const auth = useHostBinding()?.auth ?? null;
   const queryClient = useQueryClient();
   const hostId = useRequesterHostId(client);

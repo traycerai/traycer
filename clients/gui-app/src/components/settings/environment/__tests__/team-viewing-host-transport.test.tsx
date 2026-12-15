@@ -27,6 +27,7 @@ import {
   resetTeamPageHarness,
   type TeamPageHarness,
 } from "./team-configuration-test-support";
+import { providerComputer } from "./team-providers-test-support";
 
 // A team page reads through the team's viewing host, which is not the host
 // this window runs on. A transport failure from that read says nothing about
@@ -187,9 +188,16 @@ describe("a team page whose viewing host's read failed in transport", () => {
         Promise.reject(transportFailure("host.getRateLimitUsage")),
     });
 
-    render(<TeamProviderLiveFacts providerId="openrouter" />, {
-      wrapper: wrapperOf(harness),
-    });
+    render(
+      <TeamProviderLiveFacts
+        providerId="openrouter"
+        computer={providerComputer("host-remote", "Team box", {
+          providers: [state],
+          native: null,
+        })}
+      />,
+      { wrapper: wrapperOf(harness) },
+    );
 
     expect(
       await screen.findByText(/Couldn't load usage limits\. Try refreshing\./),

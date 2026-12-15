@@ -224,7 +224,7 @@ function ProfileUnavailableBanner({
       <div className="flex flex-wrap items-center gap-3">
         {onContinueOnAmbient === null ? null : (
           <Button size="sm" variant="secondary" onClick={onContinueOnAmbient}>
-            Continue on Terminal account
+            Continue with local sign-in
           </Button>
         )}
         <Button size="sm" variant="ghost" onClick={openProviderSettings}>
@@ -725,7 +725,7 @@ function OAuthReauthForm({
   readonly hostBlock: ProviderHostBlock | null;
   readonly isLocalHost: boolean;
 }) {
-  const startLogin = useProvidersStartLogin();
+  const startLogin = useProvidersStartLogin(undefined);
   const awaitLogin = useProvidersAwaitLogin();
   const cancelLogin = useProvidersCancelLogin();
   const submittedLoginCode = useSubmittedSecretInput<string>(
@@ -734,9 +734,10 @@ function OAuthReauthForm({
   const submitLoginCode = useProvidersSubmitLoginCode(
     submittedLoginCode.read,
     submittedLoginCode.clear,
+    undefined,
   );
-  const touchLogin = useProvidersTouchLogin();
-  const ensurePack = useProvidersEnsurePack();
+  const touchLogin = useProvidersTouchLogin(undefined);
+  const ensurePack = useProvidersEnsurePack(undefined);
 
   const supportsLoginOwnership = useProvidersLoginOwnership();
   const tabHostId = useTabHostId();

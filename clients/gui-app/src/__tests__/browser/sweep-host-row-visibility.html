@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Sweep host count visibility</title>
+  </head>
+  <body>
+    <div id="viewport" style="height: 80px; overflow: auto">
+      <div style="height: 80px"></div>
+      <div id="row" style="height: 36px">Studio</div>
+    </div>
+    <script type="module">
+      import { createSweepRowObserver } from "../../components/epics/sweep-host-row-visibility.ts";
+
+      const row = document.getElementById("row");
+      const observe = createSweepRowObserver();
+      observe(row, (visible) => {
+        row.dataset.visible = String(visible);
+      });
+    </script>
+  </body>
+</html>

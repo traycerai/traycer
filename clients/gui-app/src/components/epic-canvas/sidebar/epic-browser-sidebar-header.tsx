@@ -1,18 +1,19 @@
-import { ListFilter, RotateCcw, Search } from "lucide-react";
-import { useCallback, useEffect, useRef, type KeyboardEvent } from "react";
+import { Check, ListFilter, RotateCcw, Search } from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
 import { createPortal } from "react-dom";
-import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
-  DropdownMenuItem,
   DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
   DropdownMenuSeparator,
-  DropdownMenuShortcut,
   DropdownMenuSub,
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
@@ -23,12 +24,10 @@ import type { LeftPanelSlotProps } from "@/components/epic-canvas/sidebar/left-p
 import { PanelSearchField } from "@/components/epic-canvas/sidebar/epic-sidebar-search-field";
 import { BrowserCreatePicker } from "./browser-create-picker";
 import { useBrowserListModel } from "./use-browser-list-model";
-import { HostOptionRow } from "@/components/settings/host-scope/host-option-row";
-import {
-  AVAILABLE_HOST_ROW_SURFACE_STATE,
-  isHostOptionSelectable,
-  pickableHostOptions,
-} from "@/components/settings/host-scope/host-option-model";
+import { HostChoiceList } from "@/components/settings/host-scope/host-choice-list";
+import { useEpicNodeHostIds } from "@/hooks/epic/use-epic-node-host-ids";
+import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
+import { useBrowserLinkHostChoices } from "./browser-link-host-choices";
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import {
   useSurfaceHostPin,
@@ -45,10 +44,12 @@ import {
   usePanelHeaderMenuOpen,
   usePanelHeaderMenuStore,
 } from "@/stores/epics/panel-header-menu-store";
-import { wakeSandboxOnPick } from "@/lib/sandboxes/sandbox-wake";
 
 export const BROWSERS_PANEL_ID = "browsers";
-const FOLLOW_TASK_HOST_VALUE = "browser-follow-task-host";
+function focusHostSearch(content: HTMLDivElement | null): void {
+  if (!isCoarsePointer())
+    content?.querySelector<HTMLInputElement>('[role="combobox"]')?.focus();
+}
 
 /** The Browsers header's add control. */
 export function BrowsersPanelAdd(props: LeftPanelSlotProps) {
@@ -100,6 +101,17 @@ export function BrowserOfflineFilter(props: {
   readonly tabId: string;
   readonly mobile: boolean;
 }) {
+  const [hostMenuOpen, setHostMenuOpen] = useState(false);
+  const hostMenuTrigger = useRef<HTMLDivElement>(null);
+  const hostMenuContent = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!hostMenuOpen || isCoarsePointer()) return;
+    // A pointer-opened Radix submenu focuses its trigger during the opening press.
+    const frame = requestAnimationFrame(() =>
+      focusHostSearch(hostMenuContent.current),
+    );
+    return () => cancelAnimationFrame(frame);
+  }, [hostMenuOpen]);
   const preferences = useBrowserPanelPreferences(props.epicId);
   const filterOpen = usePanelHeaderMenuOpen(
     props.tabId,
@@ -114,6 +126,7 @@ export function BrowserOfflineFilter(props: {
   const surfaceKey = useTabSurfaceKey("browsers", props.tabId);
   return (
     <DropdownMenu
+      modal={false}
       open={filterOpen}
       onOpenChange={(open) =>
         setMenuOpen(props.tabId, BROWSERS_PANEL_ID, "filter", open)
@@ -156,10 +169,39 @@ export function BrowserOfflineFilter(props: {
           Show offline hosts
         </DropdownMenuCheckboxItem>
         <DropdownMenuSeparator />
-        <DropdownMenuSub>
-          <DropdownMenuSubTrigger>Open links on</DropdownMenuSubTrigger>
-          <DropdownMenuSubContent className="flex w-[min(90vw,20rem)] flex-col overflow-hidden">
-            <BrowserHostFilterChoices surfaceKey={surfaceKey} />
+        <DropdownMenuSub open={hostMenuOpen} onOpenChange={setHostMenuOpen}>
+          <DropdownMenuSubTrigger
+            ref={hostMenuTrigger}
+            onClick={(event) => {
+              if (!hostMenuOpen || isCoarsePointer()) return;
+              event.preventDefault();
+              focusHostSearch(hostMenuContent.current);
+            }}
+            onPointerLeave={(event) => {
+              if (hostMenuOpen) event.preventDefault();
+            }}
+          >
+            Open links on
+          </DropdownMenuSubTrigger>
+          <DropdownMenuSubContent
+            ref={hostMenuContent}
+            onFocus={(event) => {
+              if (event.target === event.currentTarget)
+                focusHostSearch(event.currentTarget);
+            }}
+            className="flex w-[min(90vw,28rem)] flex-col overflow-hidden"
+          >
+            <BrowserHostFilterChoices
+              surfaceKey={surfaceKey}
+              epicId={props.epicId}
+              onDismiss={() => {
+                setHostMenuOpen(false);
+                hostMenuTrigger.current?.focus();
+              }}
+              onAccepted={() =>
+                setMenuOpen(props.tabId, BROWSERS_PANEL_ID, "filter", false)
+              }
+            />
           </DropdownMenuSubContent>
         </DropdownMenuSub>
       </DropdownMenuContent>
@@ -172,102 +214,94 @@ export function BrowserOfflineFilter(props: {
  * pin `useBrowserOpenHost` reads. Browser discovery does not read or write
  * this selection.
  */
-export function BrowserHostFilterChoices(props: {
+function BrowserHostFilterChoices(props: {
   readonly surfaceKey: string;
+  readonly epicId: string;
+  readonly onDismiss: () => void;
+  readonly onAccepted: () => void;
 }) {
   const options = useHostOptions();
   const hostPin = useSurfaceHostPin(props.surfaceKey);
-  const value = hostPin.selection ?? FOLLOW_TASK_HOST_VALUE;
-  // A picker: no burst sandbox (see `pickableHostOptions`); the pinned host
-  // always keeps its row.
-  const pickableHosts = pickableHostOptions(options.hosts, hostPin.selection);
+  const taskHostIds = useEpicNodeHostIds();
+  const { choices, choose, recentIds } = useBrowserLinkHostChoices(
+    options,
+    hostPin,
+    taskHostIds,
+    props,
+  );
   const followingHostName =
-    options.hosts.find((host) => host.hostId === hostPin.followingHostId)
-      ?.name ?? "Task host";
-  return (
+    choices.find((host) => host.hostId === hostPin.followingHostId)?.name ??
+    "Task host";
+  const missingPin =
+    options.listsResolved &&
+    !options.listsFailed &&
+    hostPin.selection !== null &&
+    !choices.some((choice) => choice.hostId === hostPin.selection);
+  const actions = (
     <>
-      <DropdownMenuLabel className="shrink-0">Open links on</DropdownMenuLabel>
-      <div className="min-h-0 overflow-y-auto">
-        <DropdownMenuRadioGroup value={value}>
-          <DropdownMenuRadioItem
-            value={FOLLOW_TASK_HOST_VALUE}
-            onSelect={(event) => {
-              event.preventDefault();
-              hostPin.setSelection(null);
-            }}
-          >
-            <span className="shrink-0">Follow task host</span>
-            <DropdownMenuShortcut className="min-w-0">
-              <span className="block truncate">{followingHostName}</span>
-            </DropdownMenuShortcut>
-          </DropdownMenuRadioItem>
-          {pickableHosts.length > 0 ? <DropdownMenuSeparator /> : null}
-          {pickableHosts.map((host) => (
-            <DropdownMenuRadioItem
-              key={host.hostId}
-              value={host.hostId}
-              disabled={
-                !isHostOptionSelectable(
-                  host,
-                  "pin",
-                  AVAILABLE_HOST_ROW_SURFACE_STATE,
-                )
-              }
-              onSelect={(event) => {
-                event.preventDefault();
-                wakeSandboxOnPick(host, null);
-                hostPin.setSelection(host.hostId);
-              }}
-            >
-              <HostOptionRow
-                host={host}
-                picked={hostPin.selection === host.hostId}
-                active={host.hostId === options.activeHostId}
-                intent="pin"
-                surfaceState={AVAILABLE_HOST_ROW_SURFACE_STATE}
-                updateView={null}
-                nameRef={null}
-                environmentLabel={null}
-              />
-            </DropdownMenuRadioItem>
-          ))}
-        </DropdownMenuRadioGroup>
-        {options.isLoading ? (
-          <DropdownMenuItem disabled>
-            <AgentSpinningDots
-              className={undefined}
-              testId={undefined}
-              variant={undefined}
-              tone="muted"
-            />
-            {options.hosts.length === 0
-              ? "Loading hosts…"
-              : "Loading more hosts…"}
-          </DropdownMenuItem>
-        ) : null}
-        {!options.isLoading &&
-        options.hosts.length === 0 &&
-        !options.listsFailed ? (
-          <DropdownMenuItem disabled>No hosts available</DropdownMenuItem>
-        ) : null}
-        {options.listsFailed && !options.isLoading ? (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              onSelect={(event) => {
-                event.preventDefault();
-                options.retryLists();
-              }}
-            >
-              <RotateCcw className="size-4" aria-hidden />
-              {options.hosts.length === 0
-                ? "Try loading hosts again"
-                : "Some hosts may be missing"}
-            </DropdownMenuItem>
-          </>
-        ) : null}
-      </div>
+      {missingPin ? (
+        <p role="status">The selected host is unavailable.</p>
+      ) : null}
+      <Button
+        type="button"
+        size="sm"
+        variant="ghost"
+        aria-pressed={hostPin.selection === null}
+        className="w-full justify-start"
+        onClick={() => {
+          hostPin.setSelection(null);
+          props.onAccepted();
+        }}
+      >
+        Follow task host
+        <span className="min-w-0 flex-1 truncate text-end text-muted-foreground">
+          {followingHostName}
+        </span>
+        {hostPin.selection === null ? <Check aria-hidden /> : null}
+      </Button>
+      {options.isLoading ? (
+        <p role="status">
+          {choices.length === 0 ? "Loading hosts…" : "Loading more hosts…"}
+        </p>
+      ) : null}
+      {options.listsFailed && !options.isLoading ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={options.retryLists}
+        >
+          <RotateCcw aria-hidden />
+          {choices.length === 0
+            ? "Try loading hosts again"
+            : "Retry loading missing hosts"}
+        </Button>
+      ) : null}
     </>
+  );
+  if (choices.length === 0 && (options.isLoading || options.listsFailed)) {
+    return (
+      <>
+        <DropdownMenuLabel>Open links on</DropdownMenuLabel>
+        {actions}
+      </>
+    );
+  }
+  return (
+    <HostChoiceList
+      choices={choices}
+      selectedId={hostPin.selection}
+      recentIds={recentIds}
+      heading="Open links on"
+      alwaysShowSearch
+      onChoose={(hostId) => {
+        const choice = choices.find((row) => row.hostId === hostId);
+        if (choice !== undefined && choose(choice)) props.onAccepted();
+      }}
+      onDismiss={props.onDismiss}
+      renderRow={null}
+      footer={actions}
+    />
   );
 }
 

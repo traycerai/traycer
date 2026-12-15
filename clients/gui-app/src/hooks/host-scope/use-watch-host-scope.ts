@@ -57,12 +57,15 @@ export function useWatchHostScope(): WatchHostScope {
     setScopedHostId,
     defaultsToFirstHost: !servedByCloud,
   });
+  const { readHostAtDispatch } = scope;
   const setHostId = useCallback(
     (hostId: string) => {
-      const host = scope.hosts.find((option) => option.hostId === hostId);
-      if (host !== undefined) selectHost({ hostId, name: host.name });
+      const host = readHostAtDispatch(hostId);
+      if (host === null) return false;
+      selectHost({ hostId, name: host.name });
+      return true;
     },
-    [scope.hosts, selectHost],
+    [readHostAtDispatch, selectHost],
   );
   return {
     scope: {

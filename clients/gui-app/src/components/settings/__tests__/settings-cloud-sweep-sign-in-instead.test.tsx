@@ -12,8 +12,11 @@ import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { hostOptionsFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
+import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 import {
+  answerHostList,
   registerSweepHarness,
   renderSection,
   settle,
@@ -41,7 +44,7 @@ vi.mock("@/hooks/host/use-host-scoped-mutation", () => ({
 vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
   useSystemTabModalActions: () => ({ openSettings: mocks.openSettings }),
 }));
-// Both host lists fail, and the account has no computer to show instead.
+// The account host lists fail, and the account has no computer to show instead.
 vi.mock("@/components/settings/host-scope/use-host-options", () => ({
   useHostOptions: () =>
     hostOptionsFixture({ hosts: [], activeHostId: null, listsFailed: true }),
@@ -62,6 +65,9 @@ afterEach(() => {
 
 describe("Sign in instead from a chat Traycer cloud serves", () => {
   it("opens Providers on the host lists' failure notice, not the deep-link spinner", async () => {
+    answerHostList(() => {
+      throw new Error("Personal computer inventory unavailable");
+    });
     const pending = pendingFallback({
       state: "hold",
       reason: "auth",
@@ -99,11 +105,18 @@ describe("Sign in instead from a chat Traycer cloud serves", () => {
     );
     cleanup();
 
+    useSettingsEnvironmentPickStore.setState({
+      pick: null,
+      defaultPick: PERSONAL_PICK,
+      defaultHostId: null,
+    });
     await renderSection("providers");
     await settle();
 
     expect(screen.queryByTestId("providers-deep-link-pending")).toBeNull();
-    expect(screen.getByRole("navigation", { name: "Providers" })).toBeTruthy();
+    expect(screen.getByTestId("host-scope-lists-failed")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+    expect(useSettingsEnvironmentPickStore.getState().pick).toBeNull();
     expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
   });
 });

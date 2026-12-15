@@ -753,7 +753,7 @@ export interface AssistantTurnMeta {
    * disagreement is the whole point. `profileLabel` is the account the user
    * SELECTED; this is the credential the provider CLI actually USED, and a CLI
    * prefers an env key/token over its own signed-in store. When this is
-   * non-null the tooltip annotates the profile row, because "Terminal account"
+   * non-null the tooltip annotates the profile row, because "Local sign-in"
    * on its own would otherwise be a confident, wrong answer to "what ran this?"
    *
    * Read, never derived: the host stamps it on the turn record from the spawn
@@ -1081,6 +1081,13 @@ export interface ChatMessage {
   runState: ChatMessageRunState | null;
   sessionAnchor: ChatSessionAnchor | null;
   steerBadge: ChatMessageSteerBadge | null;
+  /**
+   * The host's queue item of a person's message that must wait for the
+   * running turn to end: held for the next turn, not steered into this one.
+   * Its bubble says "Waiting" and offers to end the turn. Absent on every
+   * other row, including a steer on its way.
+   */
+  waitingForTurn?: { readonly queueItemId: string };
 }
 
 /**

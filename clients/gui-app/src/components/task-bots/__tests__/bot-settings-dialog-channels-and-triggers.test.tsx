@@ -57,6 +57,7 @@ import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import {
   getSystemTabModalApi,
+  setSystemModalsAvailable,
   setSystemTabModalApi,
 } from "@/stores/tabs/system-tab-modal-bridge";
 import { useSystemTabModalController } from "@/stores/tabs/use-system-tab-modal";
@@ -438,7 +439,10 @@ it.each([
       useSettingsEnvironmentPickStore.setState(picks);
       useSettingsHostScopeStore.setState(hosts);
       useSettingsSectionStore.setState(settings);
+      setSystemModalsAvailable(false);
     });
+    // The app is up past the readiness gate, where Settings opens as the modal.
+    setSystemModalsAvailable(true);
     hosts.selectHost(
       { kind: "team", environmentId: "team-a" },
       { hostId: HOST_ID, name: "Bot computer" },
@@ -467,7 +471,9 @@ it.each([
     const setup = await region.findByRole("button", {
       name: `Open Connectors to set up ${service}`,
     });
-    expect(region.getByText(/select this bot’s environment/)).not.toBeNull();
+    expect(
+      region.getByText(/In Connectors, select Personal or this bot’s team/),
+    ).not.toBeNull();
     expect(region.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(region.queryByRole("checkbox")).toBeNull();
     await user.click(setup);

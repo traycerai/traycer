@@ -31,6 +31,7 @@ import {
 import { __resetNotificationsStoreForTests } from "@/stores/notifications/notifications-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
+import { setSystemModalsAvailable } from "@/stores/tabs/system-tab-modal-bridge";
 
 const activeHostIdRef = vi.hoisted(() => ({
   value: null as string | null,
@@ -154,7 +155,7 @@ function createRunnerHost(): MockRunnerHost {
   });
 }
 
-function mountBellWithRouter(): void {
+function mountBellWithRouter() {
   const queryClient = createTestQueryClient();
   const rootRoute = createRootRoute({
     component: () => <Outlet />,
@@ -170,8 +171,14 @@ function mountBellWithRouter(): void {
       </RunnerHostProvider>
     ),
   });
+  // The routed Settings page a gated window or a phone opens instead of the modal.
+  const settingsAlertsRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/settings/alerts",
+    component: () => null,
+  });
   const router = createRouter({
-    routeTree: rootRoute.addChildren([indexRoute]),
+    routeTree: rootRoute.addChildren([indexRoute, settingsAlertsRoute]),
     history: createMemoryHistory({ initialEntries: ["/"] }),
   });
   render(
@@ -179,6 +186,7 @@ function mountBellWithRouter(): void {
       <RouterProvider router={router} />
     </QueryClientProvider>,
   );
+  return router;
 }
 
 describe("useNotificationCenterOpenLifecycle", () => {
@@ -201,6 +209,7 @@ describe("useNotificationCenterOpenLifecycle", () => {
 
   afterEach(() => {
     cleanup();
+    setSystemModalsAvailable(false);
     useNotificationsPopoverStore.getState().setOpen(false);
   });
 
@@ -302,45 +311,59 @@ describe("useNotificationCenterOpenLifecycle", () => {
     });
   });
 
-  it("returns focus to the bell on Escape and not on settings navigation close", async () => {
-    useSettingsSectionStore.getState().setSection(null);
-    mountBellWithRouter();
-    const bell = await screen.findByTestId("notifications-bell");
+  it.each([
+    { state: "app up", modalAvailable: true },
+    { state: "gated or phone", modalAvailable: false },
+  ])(
+    "returns focus to the bell on Escape and not on settings navigation close ($state)",
+    async ({ modalAvailable }) => {
+      setSystemModalsAvailable(modalAvailable);
+      useSettingsSectionStore.getState().setSection(null);
+      const router = mountBellWithRouter();
+      const bell = await screen.findByTestId("notifications-bell");
 
-    fireEvent.keyDown(bell, { key: "Enter" });
-    fireEvent.click(bell);
-    const popover = await screen.findByTestId("notifications-popover");
-    const heading = popover.querySelector("h2");
-    if (heading === null) throw new Error("missing heading");
-    await waitFor(() => {
-      expect(document.activeElement).toBe(heading);
-    });
+      fireEvent.keyDown(bell, { key: "Enter" });
+      fireEvent.click(bell);
+      const popover = await screen.findByTestId("notifications-popover");
+      const heading = popover.querySelector("h2");
+      if (heading === null) throw new Error("missing heading");
+      await waitFor(() => {
+        expect(document.activeElement).toBe(heading);
+      });
 
-    fireEvent.keyDown(popover, { key: "Escape" });
-    await waitFor(() => {
-      expect(screen.queryByTestId("notifications-popover")).toBeNull();
-    });
-    // Tooltip may remount the trigger node; identity is by testid, not ref.
-    expect(document.activeElement?.getAttribute("data-testid")).toBe(
-      "notifications-bell",
-    );
+      fireEvent.keyDown(popover, { key: "Escape" });
+      await waitFor(() => {
+        expect(screen.queryByTestId("notifications-popover")).toBeNull();
+      });
+      // Tooltip may remount the trigger node; identity is by testid, not ref.
+      expect(document.activeElement?.getAttribute("data-testid")).toBe(
+        "notifications-bell",
+      );
 
-    act(() => {
-      useNotificationsPopoverStore.getState().setOpen(true);
-    });
-    await screen.findByTestId("notifications-popover");
-    // Header gear is a direct button (no overflow menu).
-    expect(screen.queryByTestId("notifications-overflow-menu")).toBeNull();
-    fireEvent.click(await screen.findByTestId("notifications-open-settings"));
+      act(() => {
+        useNotificationsPopoverStore.getState().setOpen(true);
+      });
+      await screen.findByTestId("notifications-popover");
+      // Header gear is a direct button (no overflow menu).
+      expect(screen.queryByTestId("notifications-overflow-menu")).toBeNull();
+      fireEvent.click(await screen.findByTestId("notifications-open-settings"));
 
-    await waitFor(() => {
-      expect(screen.queryByTestId("notifications-popover")).toBeNull();
-    });
-    // Settings close is not Escape - focus must not be forced onto the bell.
-    expect(document.activeElement?.getAttribute("data-testid")).not.toBe(
-      "notifications-bell",
-    );
-    // The gear opens Alerts: which kinds interrupt is this device's setting.
-    expect(useSettingsSectionStore.getState().section).toBe("alerts");
-  });
+      await waitFor(() => {
+        expect(screen.queryByTestId("notifications-popover")).toBeNull();
+      });
+      // Settings close is not Escape - focus must not be forced onto the bell.
+      expect(document.activeElement?.getAttribute("data-testid")).not.toBe(
+        "notifications-bell",
+      );
+      // The gear opens Alerts: which kinds interrupt is this device's setting.
+      if (modalAvailable) {
+        expect(useSettingsSectionStore.getState().section).toBe("alerts");
+        expect(router.state.location.search).toMatchObject({
+          settingsOverlay: true,
+        });
+      } else {
+        expect(router.state.location.pathname).toBe("/settings/alerts");
+      }
+    },
+  );
 });

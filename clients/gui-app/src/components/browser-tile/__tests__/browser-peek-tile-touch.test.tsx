@@ -4,6 +4,8 @@ import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CURRENT_SCREENCAST_LINE,
+  emitJpegFrame,
+  JPEG_METADATA,
   FakeStreamClient,
   PEEK_NODE,
   hostDirectoryEntryModule,
@@ -31,6 +33,11 @@ import {
   sessionInfo,
   tabInfo,
 } from "@/lib/browser-view/sessions/__tests__/browser-session-test-kit";
+
+const PRE_NATIVE_TOUCH_LINE = {
+  major: 2,
+  minor: BROWSER_SCREENCAST_NATIVE_INPUT_MINOR - 1,
+};
 
 const hookState = vi.hoisted(() => ({
   streamClient: null as FakeStreamClient | null,
@@ -181,23 +188,7 @@ function presentLiveFrame(stream: FakeStreamSession): void {
       },
       null,
     );
-    stream.emit(
-      {
-        kind: "frame",
-        hasBinaryPayload: true,
-        sequence: 7,
-        metadata: {
-          offsetTop: 0,
-          pageScaleFactor: 1,
-          deviceWidth: 800,
-          deviceHeight: 600,
-          scrollOffsetX: 0,
-          scrollOffsetY: 0,
-          timestamp: 1,
-        },
-      },
-      JPEG_SEQ_7,
-    );
+    emitJpegFrame(stream, 7, JPEG_SEQ_7, JPEG_METADATA);
   });
   const image = screen.getByAltText<HTMLImageElement>("Browser screencast");
   vi.spyOn(image, "getBoundingClientRect").mockReturnValue(
@@ -322,23 +313,11 @@ function renderNativeTouchTile(
  */
 function paintNextFrame(stream: FakeStreamSession, sequence: number): void {
   act(() => {
-    stream.emit(
-      {
-        kind: "frame",
-        hasBinaryPayload: true,
-        sequence,
-        metadata: {
-          offsetTop: 0,
-          pageScaleFactor: 1,
-          deviceWidth: 800,
-          deviceHeight: 600,
-          scrollOffsetX: 0,
-          scrollOffsetY: 40 * (sequence - 7),
-          timestamp: 2,
-        },
-      },
-      new Uint8Array([9, 9, 9]),
-    );
+    emitJpegFrame(stream, sequence, new Uint8Array([9, 9, 9]), {
+      ...JPEG_METADATA,
+      scrollOffsetY: 40 * (sequence - 7),
+      timestamp: 2,
+    });
   });
   fireEvent.load(screen.getByAltText<HTMLImageElement>("Browser screencast"));
 }
@@ -765,10 +744,7 @@ describe("BrowserPeekTile touch translation", () => {
     {
       mode: "older fallback",
       release: "stationary",
-      line: {
-        major: CURRENT_SCREENCAST_LINE.major,
-        minor: Math.max(0, CURRENT_SCREENCAST_LINE.minor - 1),
-      },
+      line: PRE_NATIVE_TOUCH_LINE,
       releaseX: 400,
       releaseY: 300,
       expectedTypes: [],
@@ -776,10 +752,7 @@ describe("BrowserPeekTile touch translation", () => {
     {
       mode: "older fallback",
       release: "displaced",
-      line: {
-        major: CURRENT_SCREENCAST_LINE.major,
-        minor: Math.max(0, CURRENT_SCREENCAST_LINE.minor - 1),
-      },
+      line: PRE_NATIVE_TOUCH_LINE,
       releaseX: 450,
       releaseY: 325,
       expectedTypes: [],
@@ -826,13 +799,7 @@ describe("BrowserPeekTile touch translation", () => {
 
   it.each([
     ["negotiated native touch", CURRENT_SCREENCAST_LINE],
-    [
-      "older screencast fallback",
-      {
-        major: CURRENT_SCREENCAST_LINE.major,
-        minor: Math.max(0, CURRENT_SCREENCAST_LINE.minor - 1),
-      },
-    ],
+    ["older screencast fallback", PRE_NATIVE_TOUCH_LINE],
   ] as const)(
     "retires the pre-arm pinch without replaying its input under %s",
     (_label, line) => {
@@ -893,13 +860,7 @@ describe("BrowserPeekTile touch translation", () => {
   );
 
   it("keeps the wheel fallback when native touch was not negotiated", () => {
-    const stream = renderNativeTouchTile(
-      {
-        major: CURRENT_SCREENCAST_LINE.major,
-        minor: Math.max(0, CURRENT_SCREENCAST_LINE.minor - 1),
-      },
-      {},
-    );
+    const stream = renderNativeTouchTile(PRE_NATIVE_TOUCH_LINE, {});
     const overlay = overlayButton();
     fireEvent.pointerDown(overlay, {
       ...touchInit({ clientX: 400, clientY: 400, buttons: 1 }),

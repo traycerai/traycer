@@ -13,7 +13,10 @@ import {
 import { createPortal } from "react-dom";
 import { AnimatePresence, useIsPresent, type Transition } from "motion/react";
 import * as m from "motion/react-m";
-import { ChatDockCompactStripContext } from "@/components/chat/chat-dock-compact-context";
+import {
+  ChatDockCompactStripContext,
+  ChatDockPhoneLineContext,
+} from "@/components/chat/chat-dock-compact-context";
 import {
   cancelActiveDockPanelResize,
   registerDockPanelResize,
@@ -456,6 +459,27 @@ function usePanelEase(
 }
 
 /**
+ * How the open panel is named: by its section's name, or, under the phone's
+ * switcher, as the panel of the switcher's selected tab.
+ */
+function panelNaming(
+  tab: string | null,
+  sectionName: string,
+): {
+  readonly role: "region" | "tabpanel";
+  readonly "aria-label": string | undefined;
+  readonly "aria-labelledby": string | undefined;
+} {
+  return tab === null
+    ? {
+        role: "region",
+        "aria-label": sectionName,
+        "aria-labelledby": undefined,
+      }
+    : { role: "tabpanel", "aria-label": undefined, "aria-labelledby": tab };
+}
+
+/**
  * THE slot the pills switch over: one box above the composer, with the resize
  * handle on its top edge and whichever pill is open inside it (L-142).
  *
@@ -690,6 +714,9 @@ export function ChatDockAttachedPanelSlot(props: {
   }, [present, onEscape]);
 
   const sectionName = CHAT_DOCK_SECTION_NAME[props.section];
+  // Under the phone's switcher the list is its selected tab's panel, named by
+  // that tab.
+  const tab = useContext(ChatDockPhoneLineContext)?.tab ?? null;
   // Spelled out rather than keyed by `CHAT_DOCK_PANEL_HEIGHT_PROPERTY`, the
   // same way the class below spells it: a computed key is a style object the
   // design linter cannot read, and `chat-dock-panel-pane-height.test.tsx`
@@ -703,8 +730,7 @@ export function ChatDockAttachedPanelSlot(props: {
     <m.div
       ref={slotRef}
       id={props.panelId}
-      role="region"
-      aria-label={sectionName}
+      {...panelNaming(tab, sectionName)}
       data-testid="chat-dock-attached-panel-slot"
       data-panel-leaving={present ? undefined : "true"}
       // The two decisions this component makes about motion, drawn where a

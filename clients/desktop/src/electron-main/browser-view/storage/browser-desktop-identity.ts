@@ -113,7 +113,13 @@ export type DesktopHybridIdentityAttestation = DesktopIdentityAttestation & {
  */
 let identity: Promise<DesktopIdentityRecord | null> | null = null;
 let hybridIdentity: Promise<HybridIdentityRecord | null> | null = null;
-let hybridDirectorySync: Promise<void> | null = null;
+
+type HybridDirectorySyncFlight = {
+  readonly load: Promise<HybridIdentityRecord | null>;
+  readonly promise: Promise<void>;
+};
+
+let hybridDirectorySync: HybridDirectorySyncFlight | null = null;
 
 export function browserDesktopIdentityFilePath(): string {
   return join(app.getPath("userData"), DESKTOP_IDENTITY_FILE_NAME);
@@ -410,11 +416,49 @@ function canonicalBase64(value: string, bytes: number): Buffer | null {
     : null;
 }
 
+function clearHybridDirectorySyncIf(
+  expected: Promise<HybridIdentityRecord | null> | null,
+): void {
+  if (expected !== null && hybridDirectorySync?.load === expected) {
+    hybridDirectorySync = null;
+  }
+}
+
+/** Clear the module-global hybrid memo only when it still holds the failing promise. */
+function clearHybridIdentityIf(
+  expected: Promise<HybridIdentityRecord | null> | null,
+): void {
+  if (expected !== null && hybridIdentity === expected) {
+    hybridIdentity = null;
+  }
+  clearHybridDirectorySyncIf(expected);
+}
+
+/** One userData directory sync per in-flight hybrid load; retries start a new sync. */
+async function awaitHybridDirectoryDurable(
+  load: Promise<HybridIdentityRecord | null>,
+): Promise<void> {
+  if (hybridDirectorySync === null || hybridDirectorySync.load !== load) {
+    const bound = load;
+    const promise = syncDirectory(app.getPath("userData")).catch(
+      (error: unknown) => {
+        if (hybridDirectorySync?.load === bound) {
+          hybridDirectorySync = null;
+        }
+        throw error;
+      },
+    );
+    hybridDirectorySync = { load: bound, promise };
+  }
+  await hybridDirectorySync.promise;
+}
+
 async function loadOrMintHybridIdentity(
   classical: DesktopIdentityRecord,
 ): Promise<HybridIdentityRecord | null> {
   const classicalPublicKey = classical.publicKey;
-  hybridIdentity ??= (async () => {
+  let loaded: Promise<HybridIdentityRecord | null> | null = null;
+  loaded = hybridIdentity ??= (async () => {
     const path = browserDesktopHybridIdentityFilePath(classicalPublicKey);
     const file = await readIdentityFile(path);
     if (file.kind === "data") {
@@ -468,19 +512,23 @@ async function loadOrMintHybridIdentity(
     }
   })().then(
     (record) => {
-      if (record === null) hybridIdentity = null;
+      if (record === null) clearHybridIdentityIf(loaded);
       return record;
     },
     (error: unknown) => {
-      hybridIdentity = null;
+      clearHybridIdentityIf(loaded);
       throw error;
     },
   );
-  const record = await hybridIdentity;
-  return record?.classicalPublicKey === classicalPublicKey &&
+  const record = await loaded;
+  if (
+    record?.classicalPublicKey === classicalPublicKey &&
     (!classical.encrypted || record.encrypted)
-    ? record
-    : null;
+  ) {
+    return record;
+  }
+  clearHybridIdentityIf(loaded);
+  return null;
 }
 
 /** Sign the same host-bound challenge with the persisted classical and PQ keys. */
@@ -488,6 +536,7 @@ export async function attestHybridDesktopIdentity(input: {
   readonly hostId: string;
   readonly nonce: string;
 }): Promise<DesktopHybridIdentityAttestation | null> {
+  let failingHybrid: Promise<HybridIdentityRecord | null> | null = null;
   try {
     const classical = await loadOrMintIdentity();
     if (classical === null) return null;
@@ -501,8 +550,11 @@ export async function attestHybridDesktopIdentity(input: {
       format: "der",
       type: "pkcs8",
     });
-    const hybrid = await loadOrMintHybridIdentity(classical);
+    const hybridLoad = loadOrMintHybridIdentity(classical);
+    const hybridSource = hybridIdentity;
+    const hybrid = await hybridLoad;
     if (hybrid === null) return null;
+    failingHybrid = hybridSource;
     const publicKey = canonicalBase64(
       hybrid.publicKey,
       ML_DSA_65_PUBLIC_KEY_BYTES,
@@ -513,16 +565,14 @@ export async function attestHybridDesktopIdentity(input: {
         )
       : hybrid.wrappedPrivateKey;
     const secretKey = canonicalBase64(secretText, ML_DSA_65_SECRET_KEY_BYTES);
-    if (publicKey === null || secretKey === null) return null;
+    if (publicKey === null || secretKey === null) {
+      clearHybridIdentityIf(hybridSource);
+      return null;
+    }
 
     // A published sidecar may be visible before its directory entry is durable.
-    hybridDirectorySync ??= syncDirectory(app.getPath("userData")).catch(
-      (error: unknown) => {
-        hybridDirectorySync = null;
-        throw error;
-      },
-    );
-    await hybridDirectorySync;
+    if (hybridSource === null) return null;
+    await awaitHybridDirectoryDurable(hybridSource);
 
     const bytes = canonicalHybridDesktopIdentityAttestBytes({
       ...input,
@@ -530,8 +580,11 @@ export async function attestHybridDesktopIdentity(input: {
       mlDsaPublicKey: hybrid.publicKey,
     });
     const pqSignature = signMlDsa65(bytes, Uint8Array.from(secretKey));
-    if (!verifyMlDsa65(pqSignature, bytes, Uint8Array.from(publicKey)))
+    if (!verifyMlDsa65(pqSignature, bytes, Uint8Array.from(publicKey))) {
+      clearHybridIdentityIf(hybridSource);
       return null;
+    }
+    failingHybrid = null;
     const signature = cryptoSign(null, bytes, privateKey).toString("base64");
     return {
       publicKey: classical.publicKey,
@@ -542,6 +595,7 @@ export async function attestHybridDesktopIdentity(input: {
       mlDsaSignature: Buffer.from(pqSignature).toString("base64"),
     };
   } catch (error) {
+    clearHybridIdentityIf(failingHybrid);
     log.warn("[browser-view] hybrid desktop identity attestation failed", {
       error: describeLogError(error),
     });

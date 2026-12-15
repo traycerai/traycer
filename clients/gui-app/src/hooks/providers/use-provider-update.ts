@@ -91,7 +91,7 @@ export function useProviderUpdateForClient(
     "providers.refreshPackDiscovery",
   );
   const refresh = useProvidersRefreshPackDiscoveryForClient(client, null);
-  const ensure = useProvidersEnsurePackForClient(client);
+  const ensure = useProvidersEnsurePackForClient(client, undefined);
   const capturePress = useWritePress();
   const press = usePressCapturedMutation<
     UpdatePress,

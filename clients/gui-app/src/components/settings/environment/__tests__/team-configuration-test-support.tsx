@@ -1386,12 +1386,13 @@ export function mountSignedInTeamPage(
 export function mountVerifiedTeamProvidersPage(
   source: ConfigurationSource,
   handlers: MockHandlerMap<HostRpcRegistry>,
+  negotiated: Readonly<Record<string, { major: number; minor: number }>> | null,
 ): TeamPageHarness {
   return buildVerifiedTeamProvidersPage(
     {
       source,
       handlers,
-      negotiated: null,
+      negotiated,
       withPool: false,
       boundarySection: null,
       boundaryTarget: null,
@@ -2134,7 +2135,24 @@ export function resetTeamPageHarness(): void {
   teamProviderKeyHttpBoundary.calls.length = 0;
 }
 
+export function setTeamPageHostDirectoryAvailability(
+  hostId: string,
+  available: boolean,
+): void {
+  for (const { directory } of activeTeamPageRuntimes) {
+    if (directory instanceof TeamPageHostDirectory)
+      directory.setHostAvailable(hostId, available);
+  }
+}
+
 class TeamPageHostDirectory extends HostDirectoryService {
+  private readonly unavailableHostIds = new Set<string>();
+
+  setHostAvailable(hostId: string, available: boolean): void {
+    if (available) this.unavailableHostIds.delete(hostId);
+    else this.unavailableHostIds.add(hostId);
+  }
+
   constructor(runnerHost: IRunnerHost, withPool: boolean) {
     super({
       runnerHost,
@@ -2150,16 +2168,32 @@ class TeamPageHostDirectory extends HostDirectoryService {
   private readonly withPool: boolean;
 
   override list(): Promise<readonly HostDirectoryEntry[]> {
-    return Promise.resolve([mockLocalHostEntry, mockRemoteHostEntry]);
+    return Promise.resolve([
+      mockLocalHostEntry,
+      mockRemoteHostEntry,
+      ...environmentProviderHostEntries.filter(
+        (entry) => !this.unavailableHostIds.has(entry.hostId),
+      ),
+    ]);
   }
 
   override findById(hostId: string): HostDirectoryEntry | null {
     if (hostId === mockLocalHostEntry.hostId) return mockLocalHostEntry;
     if (hostId === mockRemoteHostEntry.hostId) return mockRemoteHostEntry;
+    const providerHost = environmentProviderHostEntries.find(
+      (entry) =>
+        entry.hostId === hostId && !this.unavailableHostIds.has(hostId),
+    );
+    if (providerHost !== undefined) return providerHost;
     if (this.withPool && hostId === poolEntry.hostId) return poolEntry;
     return null;
   }
 }
+
+const environmentProviderHostEntries: readonly HostDirectoryEntry[] = [
+  { ...mockRemoteHostEntry, hostId: "host-a", label: "Traycer test host A" },
+  { ...mockRemoteHostEntry, hostId: "host-b", label: "Traycer test host B" },
+];
 
 export function authnAnswer(
   status: number,

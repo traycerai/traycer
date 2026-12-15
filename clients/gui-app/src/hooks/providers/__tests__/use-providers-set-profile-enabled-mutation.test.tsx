@@ -1,5 +1,9 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
-import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
+import {
+  QueryClientProvider,
+  QueryObserver,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import { toast } from "sonner";
@@ -7,7 +11,10 @@ import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { ProfileRecordEnablementResult } from "@traycer-clients/shared/host-client/provider-profile-enablement";
-import type { RequestOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostRpcError,
+  type RequestOfMethod,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import {
   DEFAULT_PROVIDER_NATIVE_CAPABILITIES,
@@ -309,7 +316,12 @@ describe("useProvidersSetProfileEnabledForClient host-scoped mutation", () => {
     queryClient.setQueryData(exactB, snapshotB);
 
     const mutation = renderHook(
-      () => useProvidersSetProfileEnabledForClient(clientA, "claude-code"),
+      () =>
+        useProvidersSetProfileEnabledForClient(
+          clientA,
+          "claude-code",
+          undefined,
+        ),
       { wrapper },
     );
     const pending = renderHook(
@@ -382,7 +394,12 @@ describe("useProvidersSetProfileEnabledForClient host-scoped mutation", () => {
     const snapshot = projectedProvidersList(false);
     queryClient.setQueryData(listKey, snapshot);
     const mutation = renderHook(
-      () => useProvidersSetProfileEnabledForClient(client, "claude-code"),
+      () =>
+        useProvidersSetProfileEnabledForClient(
+          client,
+          "claude-code",
+          undefined,
+        ),
       { wrapper: wrapperFor(queryClient) },
     );
 
@@ -417,6 +434,124 @@ describe("useProvidersSetProfileEnabledForClient host-scoped mutation", () => {
     expect(messenger.calls.map((call) => call.method)).toEqual([
       "providers.setProfileEnabled",
     ]);
+  });
+
+  it("keeps an optimistic profile value and list error until the invalidation refetch succeeds", async () => {
+    const queryClient = createAppQueryClient();
+    let rejectRequest: (error: Error) => void = () => undefined;
+    const pendingRequest = new Promise<{
+      profileId: string;
+      enabled: boolean;
+    }>((_resolve, reject) => {
+      rejectRequest = (error) => reject(error);
+    });
+    const spine = new HostClient<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      invalidator: createHostQueryInvalidator(queryClient),
+      findHostById: findTestHost,
+      messenger: new MockHostMessenger<HostRpcRegistry>({
+        registry: hostRpcRegistry,
+        requestId: () => "req-profile-enabled-list-error",
+        handlers: {
+          "providers.setProfileEnabled": () => pendingRequest,
+        },
+      }),
+    });
+    spine.setRequestContext(
+      createRequestContextFixture({
+        origin: "renderer",
+        bearerToken: "tok-profile-enabled-list-error",
+      }),
+    );
+    const client = spine.createRequester(HOST_A);
+    const listKey = hostQueryKeys.method<HostRpcRegistry, "providers.list">(
+      HOST_A.hostId,
+      "providers.list",
+      { native: null },
+    );
+    const snapshot = projectedProvidersList(false);
+    const refreshedList: ProjectedProvidersList = {
+      ...projectedProvidersList(false),
+      offersSignIns: false,
+    };
+    let listReads = 0;
+    let releaseRefetch!: (response: ProvidersListResponse) => void;
+    const heldRefetch = new Promise<ProvidersListResponse>((resolve) => {
+      releaseRefetch = resolve;
+    });
+    queryClient.setQueryData(listKey, snapshot);
+    const observer = new QueryObserver(queryClient, {
+      queryKey: listKey,
+      queryFn: () => {
+        listReads += 1;
+        if (listReads === 1) {
+          throw new HostRpcError({
+            code: "RPC_ERROR",
+            message: "providers.list failed",
+            requestId: "req-profile-enabled-list-error",
+            method: "providers.list",
+            fatalDetails: null,
+          });
+        }
+        return heldRefetch;
+      },
+      staleTime: Infinity,
+      retry: false,
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    try {
+      const mutation = renderHook(
+        () =>
+          useProvidersSetProfileEnabledForClient(
+            client,
+            "claude-code",
+            undefined,
+          ),
+        { wrapper: wrapperFor(queryClient) },
+      );
+
+      act(() => {
+        mutation.result.current.mutate({
+          providerId: "claude-code",
+          profileId: "work",
+          enabled: true,
+        });
+      });
+      await waitFor(() => {
+        expect(queryClient.getQueryData(listKey)).toEqual(
+          withProfileEnabled(snapshot, "work", true),
+        );
+      });
+
+      await act(async () => {
+        await observer.refetch();
+      });
+      expect(queryClient.getQueryState(listKey)?.status).toBe("error");
+      const retainedOptimisticList = withProfileEnabled(snapshot, "work", true);
+      expect(queryClient.getQueryData(listKey)).toEqual(retainedOptimisticList);
+
+      act(() => rejectRequest(new Error("profile write rejected")));
+      await waitFor(() => expect(listReads).toBe(2));
+      await waitFor(() => {
+        expect(queryClient.getQueryState(listKey)?.fetchStatus).toBe(
+          "fetching",
+        );
+      });
+      expect(queryClient.getQueryState(listKey)?.status).toBe("error");
+      expect(queryClient.getQueryData(listKey)).toEqual(snapshot);
+      expect(profileEnabled(queryClient.getQueryData(listKey), "work")).toBe(
+        false,
+      );
+
+      releaseRefetch(refreshedList);
+      await waitFor(() => expect(mutation.result.current.isError).toBe(true));
+      expect(queryClient.getQueryState(listKey)?.status).toBe("success");
+      expect(queryClient.getQueryData(listKey)).toEqual(refreshedList);
+      expect(listReads).toBe(2);
+    } finally {
+      unsubscribe();
+      releaseRefetch(refreshedList);
+    }
   });
 
   it("rolls back only the failed profile across overlapping optimistic enables", async () => {
@@ -466,7 +601,12 @@ describe("useProvidersSetProfileEnabledForClient host-scoped mutation", () => {
     queryClient.setQueryData(exactA, providersListWithPersonalProfile(false));
 
     const mutation = renderHook(
-      () => useProvidersSetProfileEnabledForClient(clientA, "claude-code"),
+      () =>
+        useProvidersSetProfileEnabledForClient(
+          clientA,
+          "claude-code",
+          undefined,
+        ),
       { wrapper },
     );
     const pending = renderHook(
@@ -847,7 +987,11 @@ describe("useProvidersSetProfileEnabledForClient host-scoped mutation", () => {
     const wrapper = wrapperFor(queryClient);
     const mutation = renderHook(
       ({ client }: { readonly client: HostClient<HostRpcRegistry> }) =>
-        useProvidersSetProfileEnabledForClient(client, "claude-code"),
+        useProvidersSetProfileEnabledForClient(
+          client,
+          "claude-code",
+          undefined,
+        ),
       { initialProps: { client: clientA }, wrapper },
     );
     const pendingA = renderHook(

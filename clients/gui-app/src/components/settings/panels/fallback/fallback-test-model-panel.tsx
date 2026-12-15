@@ -1,3 +1,4 @@
+import { LOCAL_SIGN_IN_LABEL } from "@traycer/protocol/host/agent/gui/profile-label";
 import {
   useEffect,
   useId,
@@ -60,10 +61,7 @@ import {
   type PermissionMode,
 } from "@/components/home/data/landing-options";
 import { HarnessIcon } from "@/components/home/pickers/harness-icon";
-import {
-  TERMINAL_ACCOUNT_LABEL,
-  buildFallbackProfileLabels,
-} from "@/components/chat/fallback/fallback-identity";
+import { buildFallbackProfileLabels } from "@/components/chat/fallback/fallback-identity";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -212,7 +210,7 @@ const NO_PICKS: TestPicks = {
   kind: "rate_limit",
 };
 
-/** The Account select's stand-in for the Terminal account's `null`. */
+/** The Account select's stand-in for the local sign-in's `null`. */
 const TERMINAL_ACCOUNT_VALUE = "__terminal-account__";
 
 const NO_ACCOUNTS: readonly TestAccountOption[] = [];
@@ -473,7 +471,7 @@ interface TestHarnessOption {
   readonly supportedPermissionModes: readonly PermissionMode[];
 }
 
-/** One account the Account picker offers; `profileId: null` is the Terminal account. */
+/** One account the Account picker offers; `profileId: null` is the local sign-in. */
 interface TestAccountOption {
   readonly profileId: string | null;
   readonly label: string;
@@ -685,7 +683,7 @@ function useTestAccount(
     const labels = buildFallbackProfileLabels(providersData.providers);
     return profiles.map((profile) =>
       profile.kind === "ambient"
-        ? { profileId: null, label: TERMINAL_ACCOUNT_LABEL }
+        ? { profileId: null, label: LOCAL_SIGN_IN_LABEL }
         : {
             profileId: profile.profileId,
             label: labels.get(profile.profileId) ?? profile.label,
@@ -708,8 +706,8 @@ function useTestAccount(
     providersData !== undefined,
   );
   // A seed the picker does not offer is not a default: with nothing
-  // remembered the seed is `null`, the Terminal account, and a provider whose
-  // Terminal account is disabled lists no such option (D1). The first
+  // remembered the seed is `null`, the local sign-in, and a provider whose
+  // local sign-in is disabled lists no such option (D1). The first
   // listed account is then the default, as it is what the picker shows first.
   const first = accounts.at(0);
   if (
