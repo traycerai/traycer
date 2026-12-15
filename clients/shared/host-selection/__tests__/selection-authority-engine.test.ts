@@ -4313,7 +4313,7 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
     }
   });
 
-  it("returns from the pool to effective computer A after the serving fallback drops, regardless of readiness order", () => {
+  it("holds the pool after losing the effective computer, then serves from A regardless of readiness order", () => {
     for (const readyOrder of [
       ["computer-a", "computer-b"],
       ["computer-b", "computer-a"],
@@ -4324,7 +4324,7 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
           identityGeneration: 0,
           localHostId: null,
           hosts: [
-            fleetHost("incumbent", "remote"),
+            routedHost("incumbent", "direct"),
             fleetHost("computer-a", "remote"),
             fleetHost("computer-b", "remote"),
           ],
@@ -4351,7 +4351,7 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
         report("pool", "pool-session", "established");
         report("incumbent", "incumbent-session", "established");
         expect(engine.snapshot()).toMatchObject({
-          effectiveHostId: "computer-a",
+          effectiveHostId: "incumbent",
           servingPeer: { kind: "computer", hostId: "incumbent" },
         });
         report("incumbent", "incumbent-session", "lost");
