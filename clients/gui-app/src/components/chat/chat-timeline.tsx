@@ -70,7 +70,8 @@ import {
   COURIER_NAVIGATION_HIGHLIGHT_CLASSNAME,
   NavigationHighlightStoreContext,
   useNavigationHighlightStore,
-  useRowNavigationHighlight,
+  useReplayNavigationHighlight,
+  useRowNavigationHighlightGeneration,
 } from "@/components/chat/chat-navigation-highlight";
 import type { NextStepActionHandler } from "@/components/chat/segments/next-steps-action-group";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
@@ -304,6 +305,8 @@ export interface ChatTimelineProps {
    * and event rows.
    */
   readonly navigationHighlightedBlockId?: string | null;
+  /** Monotonic landing counter so repeated jumps to the same target replay the highlight animation. */
+  readonly navigationHighlightedGeneration?: number;
   /**
    * Where this transcript's measured row heights are kept, so a placeholder for
    * a row the list has already drawn stands at the height that row really
@@ -371,6 +374,7 @@ export const ChatTimeline = memo(function ChatTimeline({
   isTranscriptWindowInvalidated,
   navigationHighlightedMessageId,
   navigationHighlightedBlockId,
+  navigationHighlightedGeneration,
   rowHeightMemory = null,
   onItemSizeChanged,
   onRowMount,
@@ -501,6 +505,7 @@ export const ChatTimeline = memo(function ChatTimeline({
   const navigationHighlightStore = useNavigationHighlightStore(
     navigationHighlightedMessageId,
     navigationHighlightedBlockId,
+    navigationHighlightedGeneration,
   );
 
   const header = use(ChatTimelineHeaderContext);
@@ -1191,13 +1196,15 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
   const share = useChatTimelineRowShare(sharedStore, message);
   const readingWidth = useReadingWidthStyle();
   const marks = useCourierThreadMarks();
+  const rowRef = useRef<HTMLDivElement | null>(null);
   const highlightStore = use(NavigationHighlightStoreContext);
-  const navigationHighlight = useRowNavigationHighlight(
+  const highlightGeneration = useRowNavigationHighlightGeneration(
     highlightStore,
     message.id,
   );
+  useReplayNavigationHighlight(highlightGeneration, rowRef);
   const { onRowMount } = share;
-  const highlightRow = navigationHighlight === "row";
+  const highlightRow = highlightGeneration > 0;
 
   // LegendList's size callback is not a mount callback: a recycled row whose
   // cached height is unchanged does not report a size delta. Find needs this
@@ -1211,7 +1218,7 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
     // tall as the row, and without what the list draws beside the row in the
     // same item, such as a sandbox tools update.
     return (
-      <div data-courier-row-box="">
+      <div ref={rowRef} data-courier-row-box="">
         <CourierTimelineRow
           rowKey={rowKey}
           message={message}
@@ -1226,6 +1233,7 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
 
   return (
     <div
+      ref={rowRef}
       data-message-id={message.id}
       data-row-key={rowKey}
       data-follow-stamp={renderedRowStamp(message)}

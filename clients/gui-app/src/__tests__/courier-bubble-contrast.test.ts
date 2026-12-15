@@ -74,10 +74,15 @@ const CODE = matchSource(
   /\[data-courier-bubble\] \.md-prose :where\(:not\(pre\) > code\) \{\s*background: color-mix\(in oklch, currentColor (\d+)%, transparent\);/,
   "the bubble's inline-code color-mix background",
 );
-const HIGHLIGHT = matchSource(
+const HIGHLIGHT_TINT = matchSource(
   "index.css",
-  /\.courier-navigation-highlight::after[^{]*\{\s*background-color:\s*color-mix\(in srgb, var\(--color-([a-z-]+)\) (\d+)%, transparent\);\s*box-shadow:\s*inset 0 0 0 [\d.]+px\s*color-mix\(in srgb, var\(--color-([a-z-]+)\) (\d+)%, transparent\);/,
-  "the courier navigation highlight overlay's tint and ring tokens",
+  /\.courier-navigation-highlight::before[^{]*\{\s*z-index:\s*-1;\s*background-color:\s*color-mix\(in srgb, var\(--color-([a-z-]+)\) (\d+)%, transparent\);/,
+  "the courier navigation highlight ::before tint token",
+);
+const HIGHLIGHT_RING = matchSource(
+  "index.css",
+  /\.courier-navigation-highlight::after[^{]*\{\s*box-shadow:\s*inset 0 0 0 [\d.]+px\s*color-mix\(in srgb, var\(--color-([a-z-]+)\) (\d+)%, transparent\);/,
+  "the courier navigation highlight ::after ring token",
 );
 const DIVIDER = matchSource(
   "components/chat/chat-timeline.tsx",
@@ -102,12 +107,12 @@ const QUOTE_TINT: Tint = { token: `--${QUOTE[1]}`, alpha: percent(QUOTE[2]) };
 // `currentColor` inside the bubble is the foreground.
 const CODE_TINT: Tint = { token: "--foreground", alpha: percent(CODE[1]) };
 const REVEAL_TINT: Tint = {
-  token: `--${HIGHLIGHT[1]}`,
-  alpha: percent(HIGHLIGHT[2]),
+  token: `--${HIGHLIGHT_TINT[1]}`,
+  alpha: percent(HIGHLIGHT_TINT[2]),
 };
 const REVEAL_RING: Tint = {
-  token: `--${HIGHLIGHT[3]}`,
-  alpha: percent(HIGHLIGHT[4]),
+  token: `--${HIGHLIGHT_RING[1]}`,
+  alpha: percent(HIGHLIGHT_RING[2]),
 };
 const STAMP_BOT_TOKEN = `--${STAMP[1]}`;
 const STAMP_PERSON_TOKEN = `--${STAMP[2]}`;

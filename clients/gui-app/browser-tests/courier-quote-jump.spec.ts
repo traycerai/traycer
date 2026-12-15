@@ -26,6 +26,7 @@ declare global {
       readonly requestJump: (target: {
         readonly kind: string;
         readonly messageId?: string;
+        readonly blockId?: string;
         readonly snippet?: string;
         readonly at?: number;
       }) => void;
@@ -251,6 +252,27 @@ for (const layout of LAYOUTS) {
 
       await expect(page.getByText(MIDDLE_TEXT).first()).toBeVisible();
       const targetBlock = blockOf(page, MIDDLE_SEND_ID);
+      await expect(targetBlock).toHaveAttribute(
+        "data-navigation-highlighted",
+        "true",
+      );
+      const overlayLayers = await targetBlock.evaluate((node) => {
+        const host = getComputedStyle(node);
+        const before = getComputedStyle(node, "::before");
+        const after = getComputedStyle(node, "::after");
+        return {
+          isolation: host.isolation,
+          beforeZIndex: before.zIndex,
+          beforeBg: before.backgroundColor,
+          afterBg: after.backgroundColor,
+          afterShadow: after.boxShadow,
+        };
+      });
+      expect(overlayLayers.isolation).toBe("isolate");
+      expect(overlayLayers.beforeZIndex).toBe("-1");
+      expect(overlayLayers.beforeBg).not.toBe("rgba(0, 0, 0, 0)");
+      expect(overlayLayers.afterBg).toBe("rgba(0, 0, 0, 0)");
+      expect(overlayLayers.afterShadow).not.toBe("none");
       await expectLandedAndHeld(page, targetBlock);
       // The highlight hugs the bubble itself rather than stretching into the
       // empty beside-action strip lane, and keeps the message text at full
@@ -512,5 +534,68 @@ test.describe("a reply to a bot message starting with bold markdown", () => {
     expect(
       await page.evaluate(() => window.__quoteJumpProbe?.landings()),
     ).toEqual([BOT_TURN_ROW]);
+  });
+});
+
+test.describe("repeated jumps to an already-highlighted target", () => {
+  test.use({ viewport: { width: 1280, height: 800 } });
+
+  test("replays the highlight overlay animation from the start when jumping to the same send again", async ({
+    page,
+  }) => {
+    await openFixture(page);
+    await stripOf(page, PERSON_STRIP_TEXT).click();
+
+    const targetBlock = blockOf(page, MIDDLE_SEND_ID);
+    await expect(targetBlock).toHaveAttribute(
+      "data-navigation-highlighted",
+      "true",
+    );
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.__quoteJumpProbe?.landings().length ?? 0),
+      )
+      .toBe(1);
+    await nextFrames(page, SETTLE_FRAMES);
+
+    const elapsedBeforeReplay = await targetBlock.evaluate((node) =>
+      node
+        .getAnimations({ subtree: true })
+        .filter(
+          (animation): animation is CSSAnimation =>
+            "animationName" in animation &&
+            animation.animationName === "navigation-highlight-overlay",
+        )
+        .map((animation) => Number(animation.currentTime ?? 0)),
+    );
+    expect(elapsedBeforeReplay).toHaveLength(2);
+    for (const elapsed of elapsedBeforeReplay) {
+      expect(elapsed).toBeGreaterThan(250);
+    }
+
+    await page.evaluate((blockId) => {
+      window.__quoteJumpProbe?.requestJump({ kind: "block", blockId });
+    }, MIDDLE_SEND_ID);
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.__quoteJumpProbe?.landings().length ?? 0),
+      )
+      .toBe(2);
+
+    const elapsedAfterReplay = await targetBlock.evaluate((node) =>
+      node
+        .getAnimations({ subtree: true })
+        .filter(
+          (animation): animation is CSSAnimation =>
+            "animationName" in animation &&
+            animation.animationName === "navigation-highlight-overlay",
+        )
+        .map((animation) => Number(animation.currentTime ?? 0)),
+    );
+    expect(elapsedAfterReplay).toHaveLength(2);
+    for (let i = 0; i < elapsedAfterReplay.length; i += 1) {
+      expect(elapsedAfterReplay[i]).toBeLessThan(elapsedBeforeReplay[i]);
+      expect(elapsedAfterReplay[i]).toBeLessThan(250);
+    }
   });
 });

@@ -3578,6 +3578,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const [navigationHighlight, setNavigationHighlight] =
     useState<ChatNavigationHighlightTarget | null>(null);
   const navigationHighlightTimeoutRef = useRef<number | null>(null);
+  const navigationHighlightGenerationRef = useRef(0);
   const getScroller = useCallback(
     (): HTMLElement | null =>
       chatTimelineRef.current?.getScrollableNode() ?? null,
@@ -3681,7 +3682,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       if (navigationHighlightTimeoutRef.current !== null) {
         window.clearTimeout(navigationHighlightTimeoutRef.current);
       }
-      setNavigationHighlight({ messageId, blockId });
+      navigationHighlightGenerationRef.current += 1;
+      setNavigationHighlight({
+        messageId,
+        blockId,
+        generation: navigationHighlightGenerationRef.current,
+      });
       navigationHighlightTimeoutRef.current = window.setTimeout(() => {
         navigationHighlightTimeoutRef.current = null;
         blockReveal.clearReveal();
@@ -8128,6 +8134,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       isTranscriptWindowInvalidated={transcriptWindow?.invalidated === true}
       navigationHighlightedMessageId={navigationHighlight?.messageId ?? null}
       navigationHighlightedBlockId={navigationHighlight?.blockId ?? null}
+      navigationHighlightedGeneration={navigationHighlight?.generation}
       rowHeightMemory={rowHeightMemory}
       onItemSizeChanged={onChatTimelineItemSizeChanged}
       onRowMount={onChatTimelineRowMount}
