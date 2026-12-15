@@ -183,6 +183,7 @@ function AgentStopRow(props: {
           hostId={agent.hostId}
           label="Stop all"
           iconOnly
+          scope={null}
           testId="agent-stop-all"
         />
       ) : (
@@ -193,6 +194,7 @@ function AgentStopRow(props: {
             hostId={agent.hostId}
             label="Stop"
             iconOnly
+            scope={null}
             testId={undefined}
           />
         </StopAffordance>

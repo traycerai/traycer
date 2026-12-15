@@ -38,12 +38,23 @@ function StopButtonShell(props: {
   /** Hover label; `tooltip` rather than `title` so a call site cannot be read
    *  as the native attribute. */
   readonly tooltip: string | undefined;
+  /** What a press stops, in plain words ("this chat and its workers"), or `null`. */
+  readonly scope: string | null;
   readonly onClick: (() => void) | undefined;
   readonly testId: string | undefined;
 }) {
+  // A scope is said in the tooltip ("Stop this chat and its workers") and in
+  // the accessible name, which starts with the words the button shows.
+  const scopeTooltip = props.scope === null ? undefined : `Stop ${props.scope}`;
+  const scopeName =
+    props.scope === null ? undefined : `${props.label}, ${props.scope}`;
   return (
     <TooltipWrapper
-      label={props.iconOnly ? (props.tooltip ?? props.label) : props.tooltip}
+      label={
+        props.iconOnly
+          ? (props.tooltip ?? props.label)
+          : (props.tooltip ?? scopeTooltip)
+      }
       side="top"
       sideOffset={undefined}
       align={undefined}
@@ -62,7 +73,7 @@ function StopButtonShell(props: {
           className="shrink-0"
           disabled={props.disabled}
           onClick={props.onClick}
-          aria-label={props.iconOnly ? props.label : undefined}
+          aria-label={props.iconOnly ? props.label : scopeName}
           data-testid={props.testId}
         >
           {props.pending ? (
@@ -88,6 +99,7 @@ function ReachableStopButton(props: {
   readonly agentId: string;
   readonly label: string;
   readonly iconOnly: boolean;
+  readonly scope: string | null;
   readonly testId: string | undefined;
 }) {
   const stop = useHostMutation<HostRpcRegistry, "agent.stop">({
@@ -102,6 +114,7 @@ function ReachableStopButton(props: {
   return (
     <StopButtonShell
       tooltip={undefined}
+      scope={props.scope}
       label={props.label}
       disabled={stop.isPending}
       pending={stop.isPending}
@@ -132,6 +145,8 @@ export function AgentStopButton(props: {
   readonly hostId: string;
   readonly label: string;
   readonly iconOnly: boolean;
+  /** What a press stops, in plain words, for its tooltip and name; `null` for none. */
+  readonly scope: string | null;
   readonly testId: string | undefined;
 }) {
   const tabHostId = useTabHostId();
@@ -155,6 +170,7 @@ export function AgentStopButton(props: {
             ? `Runs on ${reachability.hostLabel}`
             : undefined
         }
+        scope={props.scope}
         label={props.label}
         disabled
         pending={false}
@@ -171,6 +187,7 @@ export function AgentStopButton(props: {
       agentId={props.agentId}
       label={props.label}
       iconOnly={props.iconOnly}
+      scope={props.scope}
       testId={props.testId}
     />
   );

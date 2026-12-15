@@ -96,6 +96,7 @@ export function ActiveAgentsPanel(props: {
               hostId={props.self.hostId}
               label="Stop all"
               iconOnly={false}
+              scope="this chat and its workers"
               testId="agent-stop-all"
             />
           </div>
@@ -131,6 +132,8 @@ export function ActiveAgentsHeader({
     <CollapsibleTrigger
       className="group/agents flex min-w-0 flex-1 items-center text-left"
       variant="panel"
+      // One name for the row, rather than the pulse's and the words' together.
+      aria-label={`Workers, ${String(workingCount)} working`}
     >
       <ChevronDown
         aria-hidden
