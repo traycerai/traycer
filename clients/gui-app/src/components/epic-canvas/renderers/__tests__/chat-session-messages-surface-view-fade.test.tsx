@@ -77,6 +77,8 @@ function noop(): void {
 interface FakeAnimation {
   playState: AnimationPlayState;
   cancelCount: number;
+  readonly finished: Promise<FakeAnimation>;
+  readonly finish: () => void;
   readonly cancel: () => void;
 }
 
@@ -106,12 +108,33 @@ function installAnimateRecorder(): AnimateRecorder {
       keyframes: Keyframe[] | PropertyIndexedKeyframes | null,
       options: number | KeyframeAnimationOptions | undefined,
     ): FakeAnimation {
+      let resolveFinished: (value: FakeAnimation) => void = () => undefined;
+      let rejectFinished: (reason: Error) => void = () => undefined;
+      let settled = false;
+      const finished = new Promise<FakeAnimation>((resolve, reject) => {
+        resolveFinished = resolve;
+        rejectFinished = reject;
+      });
       const animation: FakeAnimation = {
         playState: "running",
         cancelCount: 0,
+        finished,
+        finish: () => {
+          animation.playState = "finished";
+          if (!settled) {
+            settled = true;
+            resolveFinished(animation);
+          }
+        },
         cancel: () => {
           animation.cancelCount += 1;
           animation.playState = "idle";
+          if (!settled) {
+            settled = true;
+            rejectFinished(
+              new DOMException("The animation was cancelled.", "AbortError"),
+            );
+          }
         },
       };
       calls.push({ target: this, keyframes, options, animation });
@@ -585,5 +608,50 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
       firstContainer,
     );
     expect(recorder.calls).toHaveLength(0);
+  });
+
+  it("releases the fade reference once finished settles so hiding afterwards does not cancel it", async () => {
+    const view = render(
+      <SurfaceHarness
+        queryClient={queryClient}
+        epicHandle={epicHandle}
+        chatId={CHAT_ID}
+        courierSkin
+        snapshotLoaded
+        surfaceVisible
+      />,
+    );
+
+    view.rerender(
+      <SurfaceHarness
+        queryClient={queryClient}
+        epicHandle={epicHandle}
+        chatId={CHAT_ID}
+        courierSkin={false}
+        snapshotLoaded
+        surfaceVisible
+      />,
+    );
+    expect(recorder.calls).toHaveLength(1);
+    const fade = recorder.calls[0].animation;
+
+    await act(async () => {
+      fade.finish();
+      await Promise.resolve();
+    });
+
+    // Hiding the pane after the fade has settled must not call cancel() on it:
+    // the surface already dropped its reference when `finished` resolved.
+    view.rerender(
+      <SurfaceHarness
+        queryClient={queryClient}
+        epicHandle={epicHandle}
+        chatId={CHAT_ID}
+        courierSkin={false}
+        snapshotLoaded
+        surfaceVisible={false}
+      />,
+    );
+    expect(fade.cancelCount).toBe(0);
   });
 });
