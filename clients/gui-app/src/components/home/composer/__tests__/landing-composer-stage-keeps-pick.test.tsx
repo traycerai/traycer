@@ -1692,6 +1692,38 @@ describe("a landing composer with a named last run", () => {
 });
 
 describe("a signed-out Terminal login on the landing composer", () => {
+  it.each([
+    ["uses the sole signed-in profile", false, WORK_PROFILE],
+    ["keeps an explicitly saved Local sign-in", true, null],
+  ] as const)(
+    "%s when the catalog reports sign-out before the provider list",
+    async (_name, explicitLocal, expectedProfileId) => {
+      publishSignedOutTerminal([WORK_PROFILE], true);
+      host.harnesses = {
+        harnesses: host.harnesses.harnesses.map((harness) =>
+          harness.id === "claude"
+            ? { ...harness, enabled: true, authStatus: "unauthenticated" }
+            : harness,
+        ),
+      };
+      if (explicitLocal)
+        useComposerHarnessMemoryStore
+          .getState()
+          .recordExplicitProfilePick("claude", null);
+      seedSignedOutTerminal();
+      mount(null, null);
+
+      await waitFor(() => {
+        expect(toolbar().getState().defaultAccount).toMatchObject({
+          profileId: expectedProfileId,
+        });
+      });
+      expect(toolbar().getState().selection.profileId).toBe(expectedProfileId);
+      expect(toolbar().getState().accountChosen).toBe(false);
+      expect(toolbar().getState().values.selection.profileId).toBeNull();
+    },
+  );
+
   it("shows the one signed-in profile, and the first keystroke mints Terminal with the default bit", async () => {
     publishSignedOutTerminal([WORK_PROFILE], false);
     const stored = seedSignedOutTerminal();

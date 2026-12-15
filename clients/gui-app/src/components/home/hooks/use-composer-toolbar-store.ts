@@ -439,7 +439,7 @@ export function useComposerToolbarStore(
   const otherProfileIds = useOtherComposerProfiles(
     hostId,
     harnessId,
-    list,
+    { list, harnesses },
     defaultsSignedOutAccount === true && focusedKind !== null,
   );
   const catalogSelection = useMemo(

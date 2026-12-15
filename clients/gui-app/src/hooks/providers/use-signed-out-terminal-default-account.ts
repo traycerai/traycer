@@ -1,13 +1,18 @@
 import { useLayoutEffect } from "react";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
-import type { GuiHarnessId } from "@traycer/protocol/host/index";
+import type {
+  GuiHarnessId,
+  GuiHarnessOption,
+} from "@traycer/protocol/host/index";
 import type { ProvidersListResponse } from "@traycer/protocol/host/provider-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
   defaultProfileForSignedOutTerminal,
   isDefinitiveProviderAuthStatus,
+  isHarnessRowSignedOut,
   isProviderAmbientAuthenticated,
+  soleSignedInProfileFromRows,
   usableNamedProfileId,
 } from "@traycer-clients/shared/providers/provider-ambient-auth";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
@@ -34,11 +39,15 @@ function keepsExplicitLocalPin(
 }
 
 function defaultProfileId(
-  provider: ProvidersListResponse["providers"][number],
+  source: {
+    readonly provider: ProvidersListResponse["providers"][number];
+    readonly catalogSignedOut: boolean;
+  },
   seededProfileId: string | null,
   local: string | null,
   explicit: string | null | undefined,
 ): string | null {
+  const { provider, catalogSignedOut } = source;
   // Only an account pick updates the persisted default. A null seed or
   // per-computer memory can come from history without an account choice.
   if (explicit === null && keepsExplicitLocalPin(provider)) return null;
@@ -50,21 +59,49 @@ function defaultProfileId(
   const remembered =
     explicit === null ? null : usableNamedProfileId(provider, local);
   return (
-    saved ?? remembered ?? defaultProfileForSignedOutTerminal(provider, null)
+    saved ??
+    remembered ??
+    defaultProfileForSignedOutTerminal(provider, null) ??
+    (catalogSignedOut && provider.localSignIn?.status !== "disabled"
+      ? soleSignedInProfileFromRows({
+          profiles: provider.profiles,
+          ambientSignedOut: true,
+        })
+      : null)
+  );
+}
+
+function catalogReportsLocalSignOut(
+  harnesses: readonly GuiHarnessOption[] | undefined,
+  harnessId: GuiHarnessId,
+): boolean {
+  return (
+    harnesses?.some(
+      (harness) =>
+        harness.id === harnessId &&
+        harness.enabled &&
+        isHarnessRowSignedOut(harness),
+    ) ?? false
   );
 }
 
 export function useComposerDefaultProfileId(
   hostId: string | null,
   harnessId: GuiHarnessId,
-  provider: ProvidersListResponse["providers"][number] | undefined,
+  source: {
+    readonly provider: ProvidersListResponse["providers"][number] | undefined;
+    readonly catalogSignedOut: boolean;
+  },
   seededProfileId: string | null,
 ): string | null {
   return useComposerHarnessMemoryStore((state) =>
-    provider === undefined
+    source.provider === undefined
       ? null
       : defaultProfileId(
-          provider,
+          {
+            provider: source.provider,
+            catalogSignedOut: source.catalogSignedOut,
+          },
           seededProfileId,
           state.resolveLastProfile(hostId, harnessId),
           state.lastExplicitProfileByHarness[harnessId],
@@ -76,11 +113,15 @@ export function useComposerDefaultProfileId(
 export function useOtherComposerProfiles(
   hostId: string | null,
   current: GuiHarnessId,
-  list: ProvidersListResponse | undefined,
+  source: {
+    readonly list: ProvidersListResponse | undefined;
+    readonly harnesses: readonly GuiHarnessOption[] | undefined;
+  },
   enabled: boolean,
 ): Partial<Record<GuiHarnessId, string>> | null {
   return useComposerHarnessMemoryStore(
     useShallow((state) => {
+      const { list, harnesses } = source;
       const profiles: Partial<Record<GuiHarnessId, string>> = {};
       if (!enabled) return profiles;
       if (hostId === null || list === undefined) return null;
@@ -92,7 +133,10 @@ export function useOtherComposerProfiles(
         )
           continue;
         const id = defaultProfileId(
-          provider,
+          {
+            provider,
+            catalogSignedOut: catalogReportsLocalSignOut(harnesses, harnessId),
+          },
           null,
           state.resolveLastProfile(hostId, harnessId),
           state.lastExplicitProfileByHarness[harnessId],
@@ -153,10 +197,17 @@ export function useSignedOutTerminalDefaultAccount(
     pin?.kind === "removed" ||
     (pin?.kind === "row" &&
       !isDefinitiveProviderAuthStatus(pin.profile.auth.status));
+  const catalogSignedOut = useStore(
+    toolbarStore,
+    (state) =>
+      hostId !== null &&
+      state.catalog.hostId === hostId &&
+      catalogReportsLocalSignOut(state.catalog.harnesses, harnessId),
+  );
   const profileId = useComposerDefaultProfileId(
     hostId,
     harnessId,
-    provider,
+    { provider, catalogSignedOut },
     seededProfileId,
   );
   const explicitLocalPin = useComposerHarnessMemoryStore(

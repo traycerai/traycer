@@ -985,7 +985,10 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   const defaultProfileId = useComposerDefaultProfileId(
     catalogHostId,
     resolvedActiveProviderId,
-    previewProvider,
+    {
+      provider: previewProvider,
+      catalogSignedOut: degradedHarnessIds.has(resolvedActiveProviderId),
+    },
     null,
   );
   const activePanelProfileId = useMemo(() => {
