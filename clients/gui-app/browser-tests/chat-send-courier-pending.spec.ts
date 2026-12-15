@@ -88,12 +88,12 @@ test("a message sent while a turn runs reads sent and waiting for the bot once t
   );
   await expect(sendingBar(page)).toHaveCount(1);
   await expect(statusText(page)).toHaveCount(0);
-  await expect(stampOf(page, messageId).locator("time")).toHaveCount(1);
+  await expect(stampOf(page, messageId).locator("time")).toHaveCount(0);
+  await expect(
+    rowOf(page, messageId).getByTestId("courier-waiting"),
+  ).toHaveText("Waiting");
   await expect(page.getByTestId("queued-message-row")).toHaveCount(0);
 });
-
-/** A clock label as the app writes it: "9:25 AM" or "09:25". */
-const CLOCK = /^\d{1,2}:\d{2}(\s?[AP]M)?$/u;
 
 const SHORT_BOT = "Deploy bot";
 const LONG_BOT =

@@ -1928,6 +1928,7 @@ describe("explainWaitingSend", () => {
         ack(callbacks, {
           clientActionId: frame.clientActionId,
           action: "queueSteerNow",
+          refusedUnconfirmed: false,
         });
       });
 
@@ -1990,8 +1991,11 @@ describe("explainWaitingSend", () => {
         handle.store.setState({
           liveAssistantMessage: {
             turnId: "turn-1",
-            messageId: "assistant-live",
             startedAt: 100,
+            blocksVersion: 1,
+            imageResolutions: [],
+            imageResolutionsVersion: 0,
+            timestamp: 101,
             blocks: [
               {
                 type: "text",
@@ -2012,7 +2016,6 @@ describe("explainWaitingSend", () => {
             },
             reasoningEffort: null,
             serviceTier: null,
-            envCredentialVar: null,
           },
         });
       });
