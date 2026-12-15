@@ -108,14 +108,21 @@ function near(a: Rgb, b: Rgb, tolerance: number): boolean {
   );
 }
 
-async function openScene(page: Page): Promise<void> {
+async function openScene(
+  page: Page,
+  theme: "dark" | "light" = "dark",
+  greeted = false,
+): Promise<void> {
   await page.goto(
-    `${fixture("courier-bubble-line-room")}?scene=capsule&react=1`,
+    `${fixture("courier-bubble-line-room")}?scene=capsule&react=1${greeted ? "&greeted=1" : ""}`,
   );
   await page.waitForFunction(
     () => window.__courierBubbleLineRoom?.ready === true,
   );
-  await page.evaluate(() => window.__courierBubbleLineRoom?.setTheme("dark"));
+  await page.evaluate(
+    (mode) => window.__courierBubbleLineRoom?.setTheme(mode),
+    theme,
+  );
   await nextFrames(page, 4);
 }
 
@@ -127,6 +134,20 @@ async function showCapsule(page: Page, text: string): Promise<Locator> {
   await nextFrames(page, 4);
   await expect(capsule).toHaveAttribute("data-placement", "beside");
   return capsule;
+}
+
+async function expectCapsuleAtFirstRowTop(capsule: Locator): Promise<void> {
+  const offset = await capsule.evaluate((element) => {
+    const row = element.closest("[data-row-key]");
+    if (row === null) throw new Error("the capsule has no transcript row");
+    return (
+      element.getBoundingClientRect().top - row.getBoundingClientRect().top
+    );
+  });
+  expect(
+    Math.abs(offset),
+    "the first row has no day line above its bubble",
+  ).toBeLessThanOrEqual(1);
 }
 
 async function expectPaintContained(capsule: Locator): Promise<void> {
@@ -234,8 +255,18 @@ test("keeps the message actions capsule edge whole under another bot message", a
 test("keeps the message actions capsule edge whole on the first chat row", async ({
   page,
 }) => {
-  await openScene(page);
+  await openScene(page, "dark", true);
   const capsule = await showCapsule(page, "block:capsule-long");
+  await expectCapsuleAtFirstRowTop(capsule);
+  await expectPaintContained(capsule);
+  await expectWholeHairline(page, capsule);
+});
+
+test("keeps the message actions capsule edge whole under another bot message in light theme", async ({
+  page,
+}) => {
+  await openScene(page, "light");
+  const capsule = await showCapsule(page, "block:capsule-reacted");
   await expectPaintContained(capsule);
   await expectWholeHairline(page, capsule);
 });
