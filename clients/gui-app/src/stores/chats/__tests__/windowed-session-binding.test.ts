@@ -21524,7 +21524,7 @@ describe("passive follow repair for hidden bot rows", () => {
           expect(withheldRowIds.has(first.rowId)).toBe(true);
           // With a hydrated tail and no greeting or history cut, the production
           // view keeps every undecided placeholder and masks withheld models.
-          const stretches = transcriptReadyStretches({
+          const { stretches } = transcriptReadyStretches({
             rows: transcriptListRows({
               window,
               rendered: drawn,
@@ -22096,7 +22096,7 @@ describe("passive follow repair for hidden bot rows", () => {
               withheldRowIds.has(first.rowId) &&
                 withheldRowIds.has(second.rowId),
             ).toBe(true);
-            const stretches = transcriptReadyStretches({
+            const { stretches } = transcriptReadyStretches({
               rows: transcriptListRows({
                 window,
                 rendered: visible,

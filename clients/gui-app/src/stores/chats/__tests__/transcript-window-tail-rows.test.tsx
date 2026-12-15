@@ -182,7 +182,7 @@ function botsRows(
   });
   if (!withView) return rows;
   const drawnIds = new Set(drawn.map((row) => row.id));
-  const stretches = transcriptReadyStretches({
+  const { stretches } = transcriptReadyStretches({
     rows,
     view: {
       withheldRowIds: new Set(

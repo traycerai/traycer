@@ -23,6 +23,7 @@ import {
 } from "@/stores/chats/transcript-list-rows";
 import {
   transcriptReadyStretches,
+  type TranscriptReadyRows,
   type TranscriptReadyStretch,
   type TranscriptReadyView,
 } from "@/stores/chats/transcript-ready-rows";
@@ -104,6 +105,7 @@ function botsView(input: {
   readonly all: readonly ChatMessageModel[];
 }): {
   readonly full: readonly TranscriptListRow[];
+  readonly ready: TranscriptReadyRows;
   readonly stretch: TranscriptReadyStretch;
   readonly shown: readonly TranscriptListRow[];
 } {
@@ -124,13 +126,13 @@ function botsView(input: {
     splitLongTurns: false,
     oldHistory: null,
   });
-  const stretches = transcriptReadyStretches({
+  const ready = transcriptReadyStretches({
     rows: full,
     view,
     rowCount: input.window.rowCount,
   });
-  const stretch = stretches[stretches.length - 1];
-  return { full, stretch, shown: stretch.rows };
+  const stretch = ready.stretches[ready.stretches.length - 1];
+  return { full, ready, stretch, shown: stretch.rows };
 }
 
 function plan(rows: readonly TranscriptListRow[]): readonly string[] {
@@ -217,7 +219,7 @@ describe("the bots view's list leaves out the rows it hides", () => {
 
   it("leaves a new bot's unloaded greeting instruction undecided while omitting an agent message beside it", () => {
     const greeting = agentRecord(botGreetingMessageId("chat-1"), 2);
-    const { stretch, shown } = botsView({
+    const { ready, shown } = botsView({
       window: windowOf({
         rowCount: 3,
         spans: [span(0, ["p-0"])],
@@ -231,11 +233,11 @@ describe("the bots view's list leaves out the rows it hides", () => {
     // The greeting row is not drawn once loaded, but the greeting turn after
     // it is read through it, so it stays undecided while the agent message is omitted.
     expect(plan(shown)).toEqual(["row:0"]);
-    expect(stretch.omittedOrdinals).toEqual([2]);
+    expect(ready.undecidedOrdinals).toEqual([1]);
   });
 
   it("leaves no placeholder for an unloaded reaction to a send", () => {
-    const { stretch, shown } = botsView({
+    const { ready, stretch, shown } = botsView({
       window: windowOf({
         rowCount: 2,
         spans: [span(0, ["p-0"])],
@@ -250,7 +252,8 @@ describe("the bots view's list leaves out the rows it hides", () => {
     });
 
     expect(plan(shown)).toEqual(["row:0"]);
-    expect(stretch.omittedOrdinals).toEqual([1]);
+    expect(ready.undecidedOrdinals).toEqual([]);
+    expect(stretch.loadingAbove).toBeNull();
   });
 });
 

@@ -1910,7 +1910,7 @@ describe("passive proof during mixed setup hydration", () => {
     view: TranscriptReadyView,
     rowCount: number,
   ): readonly TranscriptListRow[] {
-    const stretches = transcriptReadyStretches({ rows, view, rowCount });
+    const { stretches } = transcriptReadyStretches({ rows, view, rowCount });
     return stretches[stretches.length - 1].rows;
   }
 

@@ -262,7 +262,7 @@ describe("a person's reaction that ends a new bot's greeting turn", () => {
   });
 
   it("is not omitted as hidden in the bots view's ready stretch before it loads", () => {
-    const stretches = transcriptReadyStretches({
+    const { stretches, undecidedOrdinals } = transcriptReadyStretches({
       rows: listOf(false),
       view: {
         withheldRowIds: new Set(),
@@ -273,7 +273,7 @@ describe("a person's reaction that ends a new bot's greeting turn", () => {
     const stretch = stretches[stretches.length - 1];
 
     expect(stretch.rows).toEqual([]);
-    expect(stretch.omittedOrdinals).toEqual([4]);
+    expect(undecidedOrdinals).toEqual([0, 1, 2, 3]);
   });
 
   it("is omitted like any other reaction when the index does not open with the greeting", () => {
