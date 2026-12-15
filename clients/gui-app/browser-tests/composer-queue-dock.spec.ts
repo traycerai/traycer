@@ -23,7 +23,7 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 //
 // What is NOT here, because a DOM test decides it: that the queue is not a
 // pill, that its rows, Pause and Delete are drawn without a click, that an
-// agent's reply is a queued row and is not counted by the Active agents pill,
+// agent's reply is a queued row and is not counted by the Workers pill,
 // that every combination of pills is drawn. Those are jsdom tests next to the
 // dock (`components/chat/__tests__/`). This file keeps the claims only a real
 // layout engine can measure: where the boxes are.

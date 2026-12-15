@@ -884,7 +884,7 @@ describe("Escape and focus for both panel kinds", () => {
     assertOnlyListMounted(null, false);
   });
 
-  it("yields Escape to an active keyboard drag on an Active agents row, then closes once the drag ends", async () => {
+  it("yields Escape to an active keyboard drag on a Workers row, then closes once the drag ends", async () => {
     await renderDetailedActiveAgentsDock();
     const chip = focusAndClickChip("activeAgents");
     assertOnlyListMounted("activeAgents", true);
@@ -922,7 +922,7 @@ describe("Escape and focus for both panel kinds", () => {
     }
   });
 
-  it("yields Escape to an active pointer drag on an Active agents row, then closes once the drag ends", async () => {
+  it("yields Escape to an active pointer drag on a Workers row, then closes once the drag ends", async () => {
     await renderDetailedActiveAgentsDock();
     const chip = focusAndClickChip("activeAgents");
     assertOnlyListMounted("activeAgents", true);

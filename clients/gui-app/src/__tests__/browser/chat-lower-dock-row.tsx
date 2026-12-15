@@ -134,7 +134,7 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * - `view`: `bots` (conversation skin) or `detailed` (skin off; the line
  *   stands where it does in the conversation);
  * - `chat`: `bot` (a bot's chat, with the working line in both views) or
- *   `agent` (not a bot's chat: no working line, skin off, Active agents chip);
+ *   `agent` (not a bot's chat: no working line, skin off, Workers chip);
  * - `preset`: `compact` (default) or `default` (only as a query parameter);
  * - `question`: a pending question, which the working line gives way to;
  * - `queue`: a message queued behind the running turn;

@@ -252,7 +252,7 @@ for (const viewport of VIEWPORTS) {
       await assertOnlyListVisible(page, null);
     });
 
-    test("switches cleanly between Active agents and sibling dock lists in a non-bot Detailed chat", async ({
+    test("switches cleanly between Workers and sibling dock lists in a non-bot Detailed chat", async ({
       page,
     }) => {
       await openFixture(
@@ -274,7 +274,7 @@ for (const viewport of VIEWPORTS) {
         }
       }
 
-      // Clicking Active agents again closes it.
+      // Clicking Workers again closes it.
       await page
         .locator(
           viewport.width < 600

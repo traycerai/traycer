@@ -1487,7 +1487,7 @@ describe("a bot's working line counts its workers, not its threads", () => {
     expect(stopsOf(byName("Direct worker"))).toEqual(["direct@other-host"]);
   });
 
-  it("Workers list Stop all (Detailed and Focus) sends the exact same agent.stop request as the Active agents row's Stop all", async () => {
+  it("Workers list Stop all (Detailed and Focus) sends the exact same agent.stop request as the Workers row's Stop all", async () => {
     useRealStopButton.current = true;
     const recordStopFor = async (input: {
       readonly chatKind: "bot" | "agent";

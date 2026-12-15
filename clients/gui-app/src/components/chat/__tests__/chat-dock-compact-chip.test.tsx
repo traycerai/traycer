@@ -570,8 +570,8 @@ describe("the pill's tooltip", () => {
     // The layout editor draws these chips as PICTURES in its form, with no
     // counts and an `onClick` that does nothing - so "Click to open" under
     // one would be a lie. `tooltipLines={null}` is what those five sites pass.
-    renderChip({ ...baseProps(), label: "Active agents", tooltipLines: null });
+    renderChip({ ...baseProps(), label: "Workers", tooltipLines: null });
 
-    expect((await openTooltip()).textContent).toBe("Active agents");
+    expect((await openTooltip()).textContent).toBe("Workers");
   });
 });

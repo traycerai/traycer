@@ -1800,7 +1800,7 @@ describe("the dock's Sandboxes member over the sandbox list", () => {
   });
 });
 
-describe("a bot's worker line vs Active agents across Focus and Detailed views", () => {
+describe("a bot's worker line vs the dock Workers row across Focus and Detailed views", () => {
   let failureSeq = 0;
 
   function seedChats(chatKind: "bot" | "agent"): void {
@@ -1871,7 +1871,7 @@ describe("a bot's worker line vs Active agents across Focus and Detailed views",
     { skin: false, label: "Detailed view (skin off)" },
     { skin: true, label: "Focus view (skin on)" },
   ])(
-    "renders the bot's working status, Workers and Failed segments, and no Active agents chip or row in $label",
+    "renders the bot's working status, Workers and Failed segments, and no dock Workers chip or row in $label",
     ({ skin }) => {
       seedChats("bot");
       useLayoutStore
@@ -1903,7 +1903,7 @@ describe("a bot's worker line vs Active agents across Focus and Detailed views",
     },
   );
 
-  it("suppresses the full-size Active agents row in a bot's chat even in Detailed view", () => {
+  it("suppresses the full-size Workers row in a bot's chat even in Detailed view", () => {
     seedChats("bot");
     useLayoutStore
       .getState()
@@ -1929,7 +1929,7 @@ describe("a bot's worker line vs Active agents across Focus and Detailed views",
     expect(screen.queryByTestId("chat-dock-chip-activeAgents")).toBeNull();
   });
 
-  it("still renders the Active agents chip and full row in a non-bot chat with the skin off", () => {
+  it("still renders the Workers chip and full row in a non-bot chat with the skin off", () => {
     seedChats("agent");
     useLayoutStore
       .getState()

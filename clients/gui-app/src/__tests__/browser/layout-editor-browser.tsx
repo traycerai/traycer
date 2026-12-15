@@ -387,7 +387,7 @@ function ClipFadeCase(): ReactNode {
  * the pixel.
  *
  * Their own runtime island rather than the fixture's root: two of the four
- * (Active agents, Background) resolve a host client and a mutation, so they
+ * (Workers, Background) resolve a host client and a mutation, so they
  * need the app-wide runtime the parity sections above deliberately do without
  * - the whole fixture inside a `LazyMotion` would also hand `contextUsage` a
  * live leaf it is excused from having.
@@ -453,7 +453,7 @@ const dockMetricMessengerFactory: MessengerFactory<HostRpcRegistry> = ({
 const ONE_CHANGED_FILE = SAMPLE_RESTORE.accumulatedFileChanges.slice(0, 1);
 const ONE_BACKGROUND_ITEM = SAMPLE_BACKGROUND_ITEMS.slice(0, 1);
 const ONE_TODO = { ...SAMPLE_TODO, items: SAMPLE_TODO.items.slice(0, 1) };
-/** The Active agents panel's one row is the chat itself, with no children. */
+/** The Workers panel's one row is the chat itself, with no children. */
 const NO_AGENT_DESCENDANTS = SAMPLE_AGENT_DESCENDANTS.slice(0, 0);
 
 /**
