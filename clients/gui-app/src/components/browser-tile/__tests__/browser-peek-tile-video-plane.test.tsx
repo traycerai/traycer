@@ -788,6 +788,11 @@ describe("BrowserPeekTile video plane", () => {
     fireEvent.keyDown(ime, { key: "ArrowLeft", code: "ArrowLeft" });
     fireEvent.keyUp(ime, { key: "ArrowLeft", code: "ArrowLeft" });
     fireEvent.click(back);
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    expect(back).toHaveProperty("disabled", true);
+    act(() => {
+      stream.emitContinuityStatus("open", "continued");
+    });
     fireEvent.click(screen.getByRole("button", { name: "Forward" }));
     fireEvent.click(screen.getByRole("button", { name: "Reload" }));
     const address = screen.getByRole<HTMLInputElement>("textbox", {
@@ -821,10 +826,6 @@ describe("BrowserPeekTile video plane", () => {
         .map((frame) => JSON.stringify(frame)),
     );
     expect(screen.queryByText("Reconnecting")).toBeNull();
-    act(() => {
-      stream.emitContinuityStatus("open", "continued");
-    });
-    expect(ordered()).toMatchObject(expectedOrder);
   });
 
   it("sends a queued video tap on its press epoch when the painted plane's epoch changes", async () => {
@@ -1939,14 +1940,13 @@ describe("BrowserPeekTile video plane", () => {
       jpegFrame(2, [1, 2, 3]);
       expect(image.hidden).toBe(true);
       clickTile(button);
-      expect(pointerFrames().map(pointerAim)).toEqual(UNAIMED_CLICK);
+      expect(pointerFrames()).toEqual([]);
       await Promise.resolve();
     });
 
     expect(image.hidden).toBe(false);
     clickTile(button);
     expect(pointerFrames().map(pointerAim)).toEqual([
-      ...UNAIMED_CLICK,
       ["down", 2, null],
       ["up", 2, null],
     ]);
@@ -2196,27 +2196,53 @@ describe("BrowserPeekTile video plane", () => {
   });
 
   describe("input routing", () => {
-    // Each pair of columns gives the outcome with both channels, then
-    // without them. An open mux can ask for a grant on the first action.
+    // What a person can do. "all": page input and the toolbar. "nav": the
+    // toolbar only, since navigation needs no picture coordinates. "none".
+    // Columns: open mux with both channels, open mux without them, held mux
+    // with both channels, held mux without them.
     const TABLE = [
-      // picture, grant,                  open mux,    held mux
-      ["decoded video", "none", true, true, false, false],
-      ["decoded video", "hover pre-arm", true, true, true, false],
-      ["decoded video", "engaged", true, true, true, false],
-      ["valid cover", "none", true, true, false, false],
-      ["valid cover", "hover pre-arm", true, true, true, false],
-      ["valid cover", "engaged", true, true, true, false],
-      ["stale cover", "none", false, false, false, false],
-      ["stale cover", "hover pre-arm", false, false, false, false],
-      ["stale cover", "engaged", false, false, false, false],
+      ["decoded video", "none", "all", "all", "none", "none"],
+      ["decoded video", "hover pre-arm", "all", "all", "all", "none"],
+      ["decoded video", "engaged", "all", "all", "all", "none"],
+      ["valid cover", "none", "all", "all", "none", "none"],
+      ["valid cover", "hover pre-arm", "all", "all", "all", "none"],
+      ["valid cover", "engaged", "all", "all", "all", "none"],
+      ["same-epoch pushState", "none", "all", "all", "none", "none"],
+      ["same-epoch pushState", "hover pre-arm", "all", "all", "all", "none"],
+      ["same-epoch pushState", "engaged", "all", "all", "all", "none"],
+      ["stale cover", "none", "nav", "nav", "none", "none"],
+      ["stale cover", "hover pre-arm", "nav", "nav", "nav", "none"],
+      ["stale cover", "engaged", "nav", "nav", "nav", "none"],
+      ["fallback before JPEG paint", "none", "nav", "nav", "none", "none"],
+      [
+        "fallback before JPEG paint",
+        "hover pre-arm",
+        "nav",
+        "nav",
+        "none",
+        "none",
+      ],
+      ["fallback before JPEG paint", "engaged", "nav", "nav", "none", "none"],
     ] as const;
     type Picture = (typeof TABLE)[number][0];
     const ROWS = TABLE.flatMap(
-      ([picture, grant, both, muxOnly, peerOnly, neither]) => [
-        { picture, grant, mux: "open", channels: "open", enabled: both },
-        { picture, grant, mux: "open", channels: "missing", enabled: muxOnly },
-        { picture, grant, mux: "held", channels: "open", enabled: peerOnly },
-        { picture, grant, mux: "held", channels: "missing", enabled: neither },
+      ([picture, grant, openBoth, openMissing, heldBoth, heldMissing]) => [
+        { picture, grant, mux: "open", channels: "open", outcome: openBoth },
+        {
+          picture,
+          grant,
+          mux: "open",
+          channels: "missing",
+          outcome: openMissing,
+        },
+        { picture, grant, mux: "held", channels: "open", outcome: heldBoth },
+        {
+          picture,
+          grant,
+          mux: "held",
+          channels: "missing",
+          outcome: heldMissing,
+        },
       ],
     );
 
@@ -2249,7 +2275,7 @@ describe("BrowserPeekTile video plane", () => {
     /** A video-mode session showing `picture`, with the surface boxed to 800x600. */
     async function mountSession(picture: Picture): Promise<HTMLElement> {
       renderTile();
-      if (picture === "decoded video") {
+      if (picture !== "valid cover" && picture !== "stale cover") {
         await offer(1, "video");
         decodeCurrentVideo();
       } else {
@@ -2294,6 +2320,32 @@ describe("BrowserPeekTile video plane", () => {
       });
     }
 
+    /** What happens to the picture after the grant and the hold. */
+    function disturb(picture: Picture): void {
+      if (picture === "stale cover") navigateToEpoch10();
+      else if (picture === "same-epoch pushState")
+        emitNav("http://localhost:3000/a#section", false);
+      else if (picture === "fallback before JPEG paint")
+        emitCaptureMode("jpeg");
+    }
+
+    /** The first picture that can be verified against the new target. */
+    function presentNewPicture(picture: Picture): {
+      readonly castSequence: number | null;
+      readonly viewportEpoch: number | null;
+    } {
+      if (picture === "stale cover") {
+        decodeCurrentVideo();
+        return { castSequence: null, viewportEpoch: 10 };
+      }
+      paintJpeg(8, [4, 5, 6]);
+      const image = screencastImage();
+      if (image === null) throw new Error("expected the fallback JPEG");
+      giveSurfaceABox(image);
+      paintImage(image);
+      return { castSequence: 8, viewportEpoch: null };
+    }
+
     function holdMux(): void {
       act(() => {
         liveStream().emitContinuityStatus("reconnecting", "held");
@@ -2306,39 +2358,49 @@ describe("BrowserPeekTile video plane", () => {
       });
     }
 
+    function goBackFrames(): Array<Record<string, unknown>> {
+      return liveStream().sentFrames.filter((frame) => frame.kind === "goBack");
+    }
+
     it.each(ROWS)(
-      "$picture, grant $grant, mux $mux, channels $channels",
-      async ({ picture, grant, mux, channels, enabled }) => {
+      "$picture, grant $grant, mux $mux, channels $channels: $outcome",
+      async ({ picture, grant, mux, channels, outcome }) => {
+        vi.useFakeTimers();
+        const page = outcome === "all";
+        const nav = outcome !== "none";
         const button = await mountSession(picture);
         const peer = channels === "open" ? openInputChannelPair(0) : null;
+        let granted = grant !== "none";
         if (grant === "hover pre-arm") {
           fireEvent.pointerEnter(button);
           grantClaim("preArm");
         }
         if (grant === "engaged") armTile();
         if (mux === "held") holdMux();
-        if (picture === "stale cover") navigateToEpoch10();
+        disturb(picture);
+        const asksForGrant = (): boolean =>
+          liveStream().sentFrames.some((frame) => frame.kind === "arm");
+        // The grant arrives after the first action that asked for it.
+        const answerAsk = (): void => {
+          if (granted || !asksForGrant()) return;
+          grantClaim("arm");
+          granted = true;
+        };
 
         const ime = screen.getByRole("textbox", { name: "Browser IME input" });
-        expect(button.getAttribute("aria-disabled") === "true").toBe(!enabled);
-        expect(ime.getAttribute("aria-disabled") === "true").toBe(!enabled);
-        expect(screen.getByRole("button", { name: "Back" })).toHaveProperty(
-          "disabled",
-          !enabled,
-        );
+        const back = screen.getByRole("button", { name: "Back" });
+        expect(button.getAttribute("aria-disabled") === "true").toBe(!page);
+        expect(ime.getAttribute("aria-disabled") === "true").toBe(!page);
+        expect(back).toHaveProperty("disabled", !nav);
 
         clickTile(button);
-        if (grant === "none" && enabled) grantClaim("arm");
-        if (!enabled && grant === "none")
-          expect(
-            liveStream().sentFrames.some((frame) => frame.kind === "arm"),
-          ).toBe(false);
-
+        if (!page) wheelTile(button);
+        if (!page && !granted) expect(asksForGrant()).toBe(false);
+        answerAsk();
         if (peer !== null)
           expect(peer.reliable.sends).toEqual(
             pointerFrames().map((frame) => JSON.stringify(frame)),
           );
-
         const target = {
           viewportEpoch: 9,
           castSequence: null,
@@ -2346,34 +2408,115 @@ describe("BrowserPeekTile video plane", () => {
           normalizedY: 0.5,
         };
         expect(pointerFrames()).toMatchObject(
-          enabled
+          page
             ? [
                 { type: "down", ...target },
                 { type: "up", ...target },
               ]
             : [],
         );
+
+        // A working route never reads as loss, however long the page stays
+        // unchanged.
+        advance(5_000);
+        if (nav) expect(screen.queryByText("Reconnecting")).toBeNull();
+
+        // A mux-only action ends the channels' lead until the mux catches up,
+        // so on a held mux it comes last.
+        const pressBack = (): void => {
+          fireEvent.click(back);
+          answerAsk();
+          expect(goBackFrames()).toMatchObject(nav ? [{ kind: "goBack" }] : []);
+          if (!nav && !granted) expect(asksForGrant()).toBe(false);
+        };
+        if (mux === "open") pressBack();
+
+        if (!page && nav) {
+          const presented = presentNewPicture(picture);
+          expect(button.getAttribute("aria-disabled")).not.toBe("true");
+          clickTile(button);
+          answerAsk();
+          expect(pointerFrames()).toMatchObject([
+            {
+              type: "down",
+              ...presented,
+              normalizedX: 0.5,
+              normalizedY: 0.5,
+            },
+            { type: "up", ...presented },
+          ]);
+        }
+        if (mux === "held") pressBack();
       },
     );
 
-    it("retires a cover that navigation made stale and aims at the new epoch once real video decodes", async () => {
-      const button = await mountSession("valid cover");
-      openInputChannelPair(0);
-      armTile();
-      navigateToEpoch10();
-      expect(button.getAttribute("aria-disabled")).toBe("true");
-      clickTile(button);
-      expect(pointerFrames()).toEqual([]);
+    it.each([
+      { order: "Back before the hold", recovery: "a covering ack" },
+      { order: "Back before the hold", recovery: "a live mux" },
+      { order: "Back during the hold", recovery: "a covering ack" },
+      { order: "Back during the hold", recovery: "a live mux" },
+    ])(
+      "$order stops page input behind it and times the marker from the demotion, then $recovery restores it",
+      async ({ order, recovery }) => {
+        vi.useFakeTimers();
+        const button = await mountSession("decoded video");
+        const { reliable } = openInputChannelPair(0);
+        armTile();
+        const back = screen.getByRole("button", { name: "Back" });
+        if (order === "Back before the hold") {
+          fireEvent.click(back);
+          holdMux();
+        } else {
+          holdMux();
+          advance(3_000);
+          fireEvent.click(back);
+        }
+        const sent = goBackFrames().at(0);
+        if (typeof sent?.seq !== "number" || typeof sent.armEpoch !== "number")
+          throw new Error("expected a sequenced Back");
+        const { armEpoch, seq } = sent;
+        expect(goBackFrames()).toHaveLength(1);
 
-      decodeCurrentVideo();
+        expect(button.getAttribute("aria-disabled")).toBe("true");
+        clickTile(button);
+        expect(pointerFrames()).toEqual([]);
+        advance(4_999);
+        expect(screen.queryByText("Reconnecting")).toBeNull();
+        advance(1);
+        expect(screen.getByText("Reconnecting")).toBeTruthy();
 
-      expect(button.getAttribute("aria-disabled")).not.toBe("true");
-      clickTile(button);
-      expect(pointerFrames()).toMatchObject([
-        { type: "down", viewportEpoch: 10, normalizedX: 0.5, normalizedY: 0.5 },
-        { type: "up", viewportEpoch: 10, normalizedX: 0.5, normalizedY: 0.5 },
-      ]);
-    });
+        act(() => {
+          if (recovery === "a covering ack") {
+            liveStream().emit(
+              {
+                kind: "inputAck",
+                hasBinaryPayload: false,
+                armEpoch,
+                lastSeq: seq,
+              },
+              null,
+            );
+          } else {
+            liveStream().emitContinuityStatus("open", "continued");
+          }
+        });
+
+        expect(screen.queryByText("Reconnecting")).toBeNull();
+        expect(button.getAttribute("aria-disabled")).not.toBe("true");
+        const beforeClick = reliable.sends.length;
+        clickTile(button);
+        expect(pointerFrames()).toMatchObject([
+          { type: "down", viewportEpoch: 9, castSequence: null },
+          { type: "up", viewportEpoch: 9, castSequence: null },
+        ]);
+        // A continuation opens the mux but cannot lift its ordering barrier.
+        expect(reliable.sends.slice(beforeClick)).toEqual(
+          recovery === "a covering ack"
+            ? pointerFrames().map((frame) => JSON.stringify(frame))
+            : [],
+        );
+      },
+    );
 
     it("counts only the part of a transport mask without working channels", async () => {
       vi.useFakeTimers();

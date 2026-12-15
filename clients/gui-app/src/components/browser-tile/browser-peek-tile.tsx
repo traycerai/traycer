@@ -468,7 +468,7 @@ function disabledViewport(
     viewport.watchOnly &&
     sessions?.lifecycle === "live" &&
     session.presentation === "live" &&
-    !session.inputHeld;
+    session.inputAccess === "all";
   const noop = (): void => {};
   return {
     ...viewport,
@@ -706,7 +706,8 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
 
   const { hasTextFocusSupport } = session;
   const unavailable = crashed || session.presentation === "unavailable";
-  const inputDisabled = presentedViewport.inputDisabled || session.inputHeld;
+  const access = presentedViewport.inputDisabled ? "none" : session.inputAccess;
+  const inputDisabled = access !== "all";
   const visibleViewport = disabledViewport(
     presentedViewport,
     inputDisabled,
@@ -723,14 +724,15 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
   }, [tileRef]);
   // `navigationsEnded` when Enter on the start page asked for the keyboard.
   const pageFocusOwedAtEndCountRef = useRef<number | null>(null);
+  const navigationDisabled = access === "none";
   const chrome = useScreencastTileChrome({
     profile: sessionProfile,
     navState,
     navigationsEnded: session.navigationsEnded,
     initialUrl: node.initialUrl,
-    disabled: inputDisabled,
+    disabled: navigationDisabled,
     onNavigateUrl: (url) => {
-      if (inputDisabled) return false;
+      if (navigationDisabled) return false;
       session.requestNav({ kind: "navigate", url });
       return true;
     },
@@ -804,7 +806,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
   // would then land on a layout that is gone, and the host refuses it, so the
   // claim waits for that press.
   const claimFitOn = (event: SyntheticEvent): void => {
-    if (session.inputHeld) return;
+    if (session.inputAccess !== "all") return;
     session.afterPressReachesHost(() => viewport.onInteraction(event));
   };
 
@@ -1209,6 +1211,7 @@ function ScreencastPeekSurface(props: ScreencastPeekSurfaceProps) {
   const frameSize = session.frameSize;
   // During a recoverable hold the same IME must keep the keyboard and focus.
   const controlsDisabled = props.watchOnly || props.unavailable;
+  const pageDisabled = session.inputAccess !== "all";
   const keyInputProps = {
     ...(inputOwnerId === null
       ? {}
@@ -1221,7 +1224,7 @@ function ScreencastPeekSurface(props: ScreencastPeekSurfaceProps) {
     // focus to the app's next field instead of sending Enter to the page.
     enterKeyHint: "enter" as const,
     disabled: props.showStartPage || controlsDisabled,
-    "aria-disabled": session.inputHeld || undefined,
+    "aria-disabled": pageDisabled || undefined,
     className: "pointer-events-none absolute left-0 top-0 size-px opacity-0",
     ...session.imeHandlers,
   };
@@ -1232,8 +1235,8 @@ function ScreencastPeekSurface(props: ScreencastPeekSurfaceProps) {
         type="button"
         hidden={props.showStartPage}
         disabled={controlsDisabled}
-        aria-disabled={session.inputHeld || undefined}
-        tabIndex={controlsDisabled || session.inputHeld ? -1 : undefined}
+        aria-disabled={pageDisabled || undefined}
+        tabIndex={controlsDisabled || pageDisabled ? -1 : undefined}
         className={SCREENCAST_SURFACE_CLASS}
         aria-label="Browser screencast controls"
         data-history-gesture-owner=""

@@ -91,7 +91,7 @@ function reconnectWithField(
       sampleSeq: 0,
     }),
   );
-  controller.noteStreamResumed();
+  controller.setInputAccess("all");
   return () => {
     const run = controller.noteFrameArrived(2, FRAME_METADATA);
     controller.notePresentedFrame({ sequence: 2, run });
@@ -204,7 +204,7 @@ describe("remote text field mirror", () => {
       controller.noteTextField(
         field({ text: "a", selectionStart: 1, selectionEnd: 1 }),
       );
-      controller.noteStreamResumed();
+      controller.setInputAccess("all");
 
       expect(
         sent.filter(
@@ -239,7 +239,7 @@ describe("remote text field mirror", () => {
     controller.noteTextField(
       field({ text: "", selectionStart: 0, selectionEnd: 0 }),
     );
-    controller.noteStreamResumed();
+    controller.setInputAccess("all");
 
     expect(
       sent.filter((frame) => frame.kind === "textEdit" && frame.armEpoch === 2),
@@ -311,7 +311,7 @@ describe("remote text field mirror", () => {
     controller.noteTextField(
       field({ text: "", selectionStart: 0, selectionEnd: 0 }),
     );
-    controller.noteStreamResumed();
+    controller.setInputAccess("all");
 
     expect(
       sent
@@ -338,7 +338,7 @@ describe("remote text field mirror", () => {
     controller.noteTextField(
       field({ text: "", selectionStart: 0, selectionEnd: 0 }),
     );
-    controller.noteStreamResumed();
+    controller.setInputAccess("all");
 
     expect(
       sent.filter((frame) => frame.kind === "textEdit" && frame.armEpoch === 2),
@@ -618,7 +618,7 @@ describe("remote text field mirror", () => {
     expect(document.activeElement).toBe(imeInput);
 
     const beforeHeldInput = sent.length;
-    controller.noteStreamHeld();
+    controller.setInputAccess("none");
     imeInput.value = "typed!";
     imeInput.setSelectionRange(6, 6);
     fireEvent(imeInput, insert("!", undefined));
@@ -642,7 +642,7 @@ describe("remote text field mirror", () => {
     controller.noteTextField(
       field({ text: "", selectionStart: 0, selectionEnd: 0 }),
     );
-    controller.noteStreamResumed();
+    controller.setInputAccess("all");
     expect(
       sent
         .slice(beforeReconnect)
@@ -696,7 +696,7 @@ describe("remote text field mirror", () => {
     ).toHaveLength(1);
 
     const beforeHeldActions = sent.length;
-    controller.noteStreamHeld();
+    controller.setInputAccess("none");
     fireEvent.keyDown(imeInput, {
       key: "ArrowLeft",
       code: "ArrowLeft",
@@ -743,7 +743,7 @@ describe("remote text field mirror", () => {
     controller.notePresentedFrame(presentedAt(1));
     fireEvent.keyDown(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
     const beforeRelease = sent.length;
-    controller.noteStreamHeld();
+    controller.setInputAccess("none");
     fireEvent.keyUp(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
     expect(sent.slice(beforeRelease)).toEqual([]);
 
@@ -762,7 +762,7 @@ describe("remote text field mirror", () => {
     const { controller, imeInput, sent } = mounted;
     controller.notePresentedFrame(presentedAt(1));
     fireEvent.keyDown(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
-    controller.noteStreamHeld();
+    controller.setInputAccess("none");
     fireEvent.keyDown(imeInput, {
       key: "ArrowLeft",
       code: "ArrowLeft",
@@ -807,7 +807,7 @@ describe("remote text field mirror", () => {
     const { controller, imeInput, sent } = mounted;
     controller.notePresentedFrame(presentedAt(1));
     fireEvent.keyDown(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
-    controller.noteStreamHeld();
+    controller.setInputAccess("none");
     fireEvent.keyDown(imeInput, {
       key: "ArrowLeft",
       code: "ArrowLeft",
@@ -830,7 +830,7 @@ describe("remote text field mirror", () => {
     controller.noteTextField(
       field({ text: "ab", selectionStart: 2, selectionEnd: 2, sampleSeq: 1 }),
     );
-    controller.noteStreamHeld();
+    controller.setInputAccess("none");
     imeInput.value = "a";
     imeInput.setSelectionRange(1, 1);
     fireEvent(imeInput, insert("", "deleteContentBackward"));
@@ -846,7 +846,7 @@ describe("remote text field mirror", () => {
     controller.noteTextField(
       field({ text: "ab", selectionStart: 2, selectionEnd: 2, sampleSeq: 0 }),
     );
-    controller.noteStreamResumed();
+    controller.setInputAccess("all");
 
     expect(sent.filter((frame) => frame.kind === "textEdit")).toMatchObject([
       {
@@ -868,7 +868,7 @@ describe("remote text field mirror", () => {
       controller.noteTextField(
         field({ text: "ab", selectionStart: 2, selectionEnd: 2, sampleSeq: 1 }),
       );
-      controller.noteStreamHeld();
+      controller.setInputAccess("none");
       imeInput.value = "abc";
       imeInput.setSelectionRange(3, 3);
       fireEvent(imeInput, insert("c", "insertText"));
@@ -891,7 +891,7 @@ describe("remote text field mirror", () => {
           }),
         );
       }
-      controller.noteStreamResumed();
+      controller.setInputAccess("all");
 
       expect(sent.filter((frame) => frame.kind === "textEdit")).toEqual([]);
       expect(imeInput.value).toBe("ab");
@@ -928,7 +928,7 @@ describe("remote text field mirror", () => {
       controller.noteTextField(
         field({ text: "ab", selectionStart: 2, selectionEnd: 2, sampleSeq: 1 }),
       );
-      controller.noteStreamHeld();
+      controller.setInputAccess("none");
       imeInput.value = "a";
       imeInput.setSelectionRange(1, 1);
       fireEvent(imeInput, insert("", "deleteContentBackward"));
@@ -951,7 +951,7 @@ describe("remote text field mirror", () => {
           }),
         );
       }
-      controller.noteStreamResumed();
+      controller.setInputAccess("all");
 
       expect(sent.filter((frame) => frame.kind === "textEdit")).toEqual([]);
       expect(imeInput.value).toBe("ab");
@@ -989,7 +989,7 @@ describe("remote text field mirror", () => {
     controller.noteTextField(
       field({ text: "a", selectionStart: 1, selectionEnd: 1 }),
     );
-    controller.noteStreamResumed();
+    controller.setInputAccess("all");
 
     expect(
       sent.filter(
@@ -1018,7 +1018,7 @@ describe("remote text field mirror", () => {
         sampleSeq: 1,
       }),
     );
-    controller.noteStreamHeld();
+    controller.setInputAccess("none");
     fireEvent.compositionStart(imeInput);
     fireEvent.compositionEnd(imeInput, { data: "cat" });
     expect(
@@ -1040,7 +1040,7 @@ describe("remote text field mirror", () => {
         sampleSeq: 0,
       }),
     );
-    controller.noteStreamResumed();
+    controller.setInputAccess("all");
 
     expect(imeInput.value).toBe("cat");
     expect(
@@ -1077,7 +1077,7 @@ describe("remote text field mirror", () => {
         sampleSeq: 0,
       }),
     );
-    controller.noteStreamResumed();
+    controller.setInputAccess("all");
     expect(imeInput.value).toBe("cat");
     expect(imeInput.selectionStart).toBe(3);
 
@@ -1103,7 +1103,7 @@ describe("remote text field mirror", () => {
         sampleSeq: 1,
       }),
     );
-    controller.noteStreamHeld();
+    controller.setInputAccess("none");
     fireEvent.compositionStart(imeInput);
     imeInput.value = "cats";
     imeInput.setSelectionRange(4, 4);
@@ -1122,7 +1122,7 @@ describe("remote text field mirror", () => {
         sampleSeq: 0,
       }),
     );
-    controller.noteStreamResumed();
+    controller.setInputAccess("all");
 
     expect(imeInput.value).toBe("cats");
     fireEvent.compositionEnd(imeInput, { data: "s" });
@@ -1142,8 +1142,8 @@ describe("remote text field mirror", () => {
       { targetToken: "field-1", editSeq: 1, text: "A" },
     ]);
 
-    controller.noteStreamHeld();
-    controller.noteStreamResumed();
+    controller.setInputAccess("none");
+    controller.setInputAccess("all");
     expect(sent.filter((frame) => frame.kind === "textEdit")).toHaveLength(1);
 
     controller.noteTextField(
@@ -1287,7 +1287,7 @@ describe("remote text field mirror", () => {
 
       const beforeHeldPair = sent.length;
       if (ackOrder === "after") acknowledgeRead();
-      controller.noteStreamHeld();
+      controller.setInputAccess("none");
       typeCodeLessCharacter(mounted, {
         key: "A",
         shiftKey: true,
@@ -1307,7 +1307,7 @@ describe("remote text field mirror", () => {
           appliedSeq: 1,
         }),
       );
-      controller.noteStreamResumed();
+      controller.setInputAccess("all");
       expect(
         sent.slice(beforeHeldPair).filter((frame) => frame.kind === "keyboard"),
       ).toEqual([]);
@@ -1339,7 +1339,7 @@ describe("remote text field mirror", () => {
         sampleSeq: 2,
       }),
     );
-    controller.noteStreamHeld();
+    controller.setInputAccess("none");
     const beforeRelease = sent.length;
     fireEvent.keyUp(imeInput, { key: "a", code: "", shiftKey: false });
     expect(sent.slice(beforeRelease)).toEqual([]);
@@ -1354,7 +1354,7 @@ describe("remote text field mirror", () => {
         appliedSeq: 1,
       }),
     );
-    controller.noteStreamResumed();
+    controller.setInputAccess("all");
 
     const releases = sent.filter(
       (frame) => frame.kind === "keyboard" && frame.type === "keyUp",
@@ -1389,7 +1389,7 @@ describe("remote text field mirror", () => {
       }),
     );
 
-    controller.noteStreamHeld();
+    controller.setInputAccess("none");
     typeCodeLessCharacter(mounted, {
       key: "a",
       shiftKey: false,
@@ -1710,7 +1710,7 @@ describe("remote text field mirror", () => {
 
   it("keeps an unsent held raw key and read when the reconnect snapshot matches its prediction", () => {
     const { controller, imeInput, sent } = readyMirroredField();
-    controller.noteStreamHeld();
+    controller.setInputAccess("none");
     fireEvent.keyDown(imeInput, { key: "x", code: "KeyX" });
     const beforeInput = new InputEvent("beforeinput", {
       bubbles: true,
@@ -1743,7 +1743,7 @@ describe("remote text field mirror", () => {
         appliedSeq: 0,
       }),
     );
-    controller.noteStreamResumed();
+    controller.setInputAccess("all");
 
     expect(
       sent.filter(
@@ -1851,7 +1851,7 @@ describe("remote text field mirror", () => {
         appliedSeq: 0,
       }),
     );
-    controller.noteStreamResumed();
+    controller.setInputAccess("all");
 
     expect(
       sent.filter(
@@ -2093,7 +2093,7 @@ describe("remote text field mirror", () => {
     imeInput.value = "axy";
     imeInput.setSelectionRange(3, 3);
     fireEvent(imeInput, insert("y", "insertText"));
-    controller.noteStreamHeld();
+    controller.setInputAccess("none");
     const beforeHeldRelease = sent.length;
     fireEvent.keyUp(imeInput, { key: "x", code: "KeyX" });
     expect(sent.slice(beforeHeldRelease)).toEqual([]);
@@ -2107,7 +2107,7 @@ describe("remote text field mirror", () => {
         sampleSeq: 2,
       }),
     );
-    controller.noteStreamResumed();
+    controller.setInputAccess("all");
     fireEvent.keyUp(imeInput, { key: "y", code: "KeyY" });
 
     expect(
@@ -2175,7 +2175,7 @@ describe("remote text field mirror", () => {
 
   it("holds ordered edits, selections, and keys until the stream resumes", () => {
     const { controller, imeInput, sent } = readyMirroredField();
-    controller.noteStreamHeld();
+    controller.setInputAccess("none");
     imeInput.value = "a";
     imeInput.setSelectionRange(1, 1);
     fireEvent(imeInput, insert("a", undefined));
@@ -2189,7 +2189,7 @@ describe("remote text field mirror", () => {
         ["textEdit", "textSelect", "keyboard"].includes(frame.kind),
       ),
     ).toEqual([]);
-    controller.noteStreamResumed();
+    controller.setInputAccess("all");
     expect(
       sent
         .filter((frame) =>
@@ -2205,7 +2205,7 @@ describe("remote text field mirror", () => {
       vi.useFakeTimers();
       const mounted = readyMirroredField();
       const { controller, imeInput, sent } = mounted;
-      controller.noteStreamHeld();
+      controller.setInputAccess("none");
       fireEvent.compositionStart(imeInput);
       imeInput.value = "漢";
       imeInput.setSelectionRange(1, 1);
@@ -2228,7 +2228,7 @@ describe("remote text field mirror", () => {
       ).toEqual([]);
 
       fireEvent.compositionEnd(imeInput, { data: "漢" });
-      controller.noteStreamResumed();
+      controller.setInputAccess("all");
       expect(document.activeElement).toBe(imeInput);
       expect(sent.filter((frame) => frame.kind === "textEdit")).toMatchObject([
         { kind: "textEdit", text: "漢", composing: true },
@@ -2528,7 +2528,7 @@ describe("remote text field mirror", () => {
         sampleSeq: 2,
       }),
     );
-    controller.noteStreamResumed();
+    controller.setInputAccess("all");
 
     const replayed = sent
       .slice(start)
@@ -2641,7 +2641,7 @@ describe("remote text field mirror", () => {
     controller.noteTextField(
       field({ text: "a", selectionStart: 1, selectionEnd: 1, sampleSeq: 1 }),
     );
-    controller.noteStreamHeld();
+    controller.setInputAccess("none");
     imeInput.value = "ab";
     imeInput.setSelectionRange(2, 2);
     fireEvent(imeInput, insert("b", undefined));
@@ -2660,7 +2660,7 @@ describe("remote text field mirror", () => {
         sampleSeq: 2,
       }),
     );
-    controller.noteStreamResumed();
+    controller.setInputAccess("all");
 
     expect(
       sent.slice(beforeReconnect).filter((frame) => frame.kind === "textEdit"),
@@ -2673,7 +2673,7 @@ describe("remote text field mirror", () => {
     controller.noteTextField(
       field({ text: "a", selectionStart: 1, selectionEnd: 1, sampleSeq: 1 }),
     );
-    controller.noteStreamHeld();
+    controller.setInputAccess("none");
     imeInput.value = "ab";
     imeInput.setSelectionRange(2, 2);
     fireEvent(imeInput, insert("b", undefined));
@@ -2692,7 +2692,7 @@ describe("remote text field mirror", () => {
         sampleSeq: 2,
       }),
     );
-    controller.noteStreamResumed();
+    controller.setInputAccess("all");
 
     expect(
       sent.slice(beforeReconnect).filter((frame) => frame.kind === "textEdit"),

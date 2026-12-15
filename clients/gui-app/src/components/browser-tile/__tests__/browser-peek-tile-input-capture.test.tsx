@@ -2131,9 +2131,7 @@ describe("BrowserPeekTile input capture", () => {
       ...touchPointerEvent({ clientX: 200, clientY: 300, buttons: 0 }),
     });
 
-    expect(framesOfKind(stream, "pointer").map(pointerAim)).toEqual(
-      UNAIMED_CLICK,
-    );
+    expect(framesOfKind(stream, "pointer")).toEqual([]);
   });
 
   it("ignores a late image load after the presentation was retired", () => {
@@ -2156,9 +2154,7 @@ describe("BrowserPeekTile input capture", () => {
       ...touchPointerEvent({ clientX: 200, clientY: 300, buttons: 0 }),
     });
 
-    expect(framesOfKind(stream, "pointer").map(pointerAim)).toEqual(
-      UNAIMED_CLICK,
-    );
+    expect(framesOfKind(stream, "pointer")).toEqual([]);
   });
 
   it("resets click counting when a buffered click is lost", () => {
