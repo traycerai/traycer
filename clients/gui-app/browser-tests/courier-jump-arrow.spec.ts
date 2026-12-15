@@ -146,33 +146,80 @@ test.describe("phone", () => {
     if (box === null) throw new Error("arrow has no bounds");
     const x = box.x + box.width / 2;
     const y = box.y + box.height / 2;
-    await page.touchscreen.tap(x, y);
-    const tooltipSamples = await page.evaluate(
-      () =>
-        new Promise<boolean[]>((resolve) => {
-          const samples: boolean[] = [];
-          let count = 0;
-          const sample = (): void => {
-            const tooltip = Array.from(
-              document.querySelectorAll<HTMLElement>(
-                '[data-slot="tooltip-content"]:not([data-state="closed"])',
-              ),
-            ).find((element) => element.textContent.includes("Jump to latest"));
-            samples.push(
-              tooltip !== undefined &&
-                getComputedStyle(tooltip).display !== "none" &&
-                Number.parseFloat(getComputedStyle(tooltip).opacity) > 0 &&
-                tooltip.getBoundingClientRect().width > 0,
-            );
-            count += 1;
-            if (count === 30) resolve(samples);
-            else requestAnimationFrame(sample);
-          };
+    await page.evaluate(() => {
+      const probe = window as Window & {
+        __arrowTooltipSeen: boolean;
+        __arrowTooltipSampling: boolean;
+        __arrowTooltipSamples: number;
+        __arrowTooltipObserver: MutationObserver;
+      };
+      probe.__arrowTooltipSeen = false;
+      probe.__arrowTooltipSampling = false;
+      probe.__arrowTooltipSamples = 0;
+      const recordTooltip = (): void => {
+        if (
+          Array.from(
+            document.querySelectorAll('[data-slot="tooltip-content"]'),
+          ).some((element) => element.textContent.includes("Jump to latest"))
+        ) {
+          probe.__arrowTooltipSeen = true;
+        }
+      };
+      probe.__arrowTooltipObserver = new MutationObserver(() => {
+        try {
+          recordTooltip();
+        } catch {
+          probe.__arrowTooltipSeen = true;
+        }
+      });
+      probe.__arrowTooltipObserver.observe(document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        characterData: true,
+      });
+      const sample = (): void => {
+        try {
+          if (probe.__arrowTooltipSampling) {
+            recordTooltip();
+            probe.__arrowTooltipSamples += 1;
+          }
+        } catch {
+          probe.__arrowTooltipSeen = true;
+          probe.__arrowTooltipSamples += 1;
+        }
+        if (probe.__arrowTooltipSamples >= 30) {
+          probe.__arrowTooltipSampling = false;
+          probe.__arrowTooltipObserver.disconnect();
+        } else {
           requestAnimationFrame(sample);
+        }
+      };
+      requestAnimationFrame(sample);
+    });
+    await page.touchscreen.tap(x, y);
+    await page.evaluate(() => {
+      const probe = window as Window & {
+        __arrowTooltipSampling: boolean;
+      };
+      probe.__arrowTooltipSampling = true;
+    });
+    await nextFrames(page, 30);
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const probe = window as Window & {
+            __arrowTooltipSamples: number;
+          };
+          return probe.__arrowTooltipSamples;
         }),
-    );
-    expect(tooltipSamples).toHaveLength(30);
-    expect(tooltipSamples.some(Boolean)).toBe(false);
+      )
+      .toBe(30);
+    const tooltipSeen = await page.evaluate(() => {
+      const probe = window as Window & { __arrowTooltipSeen: boolean };
+      return probe.__arrowTooltipSeen;
+    });
+    expect(tooltipSeen).toBe(false);
     await expect
       .poll(() =>
         scroller.evaluate(
