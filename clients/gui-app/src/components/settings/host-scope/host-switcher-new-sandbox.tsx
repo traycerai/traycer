@@ -176,18 +176,22 @@ function NewSandboxTerms(props: {
     close();
   });
   const cards = use(HostChoiceFooterCardContext);
+  // Told once per opening: the list's value is new on each of its renders,
+  // and telling it again would dismiss a host card that is about to open.
+  const tellOpened = useEffectEvent((shut: () => void) => cards?.opened(shut));
+  const tellClosed = useEffectEvent((shut: () => void) => cards?.closed(shut));
   useEffect(() => {
     if (!open) return;
     const shut = (): void => setShown(null);
-    cards?.opened(shut);
+    tellOpened(shut);
     // The list answers Escape for everything inside it, wherever focus is;
     // the card is the layer on top while it is shown.
     window.addEventListener("keydown", closeOnEscape, true);
     return () => {
-      cards?.closed(shut);
+      tellClosed(shut);
       window.removeEventListener("keydown", closeOnEscape, true);
     };
-  }, [open, cards]);
+  }, [open]);
   return (
     <Popover
       open={open}

@@ -332,6 +332,14 @@ test("the new-sandbox offer is one line and its terms open from the info button"
   await page.keyboard.press("Escape");
   await expect(terms).toHaveCount(0);
   await expect(popup).toBeVisible();
+
+  // The other order: a pinned card gives way to a host's hovered card.
+  await info.click();
+  await expect(terms).toBeVisible();
+  await popup.getByRole("option", { name: /^Air/ }).hover();
+  await popup.getByRole("button", { name: "Details for Air" }).hover();
+  await expect(hostCard).toBeVisible();
+  await expect(terms).toHaveCount(0);
 });
 
 test("a short window keeps every filter on one line and more than one host in view", async ({
