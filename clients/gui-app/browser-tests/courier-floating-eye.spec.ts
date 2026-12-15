@@ -452,8 +452,10 @@ test.describe("subagent drill-in in a real chat tile", () => {
 
 test.describe("line inserted above the redrawn conversation", () => {
   test.use({
-    viewport: { width: 1280, height: 800 },
+    viewport: { width: 390, height: 844 },
     deviceScaleFactor: 1,
+    isMobile: true,
+    hasTouch: true,
   });
 
   test("moves the eye down with the new transcript after a view switch", async ({
@@ -463,6 +465,7 @@ test.describe("line inserted above the redrawn conversation", () => {
 
     const floating = page.locator(FLOATING);
     const transcript = page.locator(TRANSCRIPT).first();
+    await expect(page.locator(MINIMAP_GROUP)).toBeHidden();
 
     // Switch view so the conversation remounts a new [data-chat-transcript].
     await page.evaluate(() => window.__eyeProbe?.chooseView(true));
