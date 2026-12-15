@@ -105,7 +105,7 @@ const host = vi.hoisted(() => ({
   renderPicker: false,
   /** Whether the directory has a row for the composer's host. */
   directoryNamesHost: true,
-  /** A registered remote computer the directory lists beside the local one. */
+  /** A remote computer the host list shows beside the local one. */
   remoteComputer: null as "team" | "teamDirectoryOnly" | "personal" | null,
   /** The host's Traycer list, by slug and chip label. */
   traycerHostModels: [{ slug: "traycer-default", label: "traycer-default" }],
