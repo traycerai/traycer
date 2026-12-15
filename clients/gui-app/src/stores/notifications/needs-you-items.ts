@@ -234,25 +234,30 @@ const filedByEpic = weakMapMemoize((items: readonly NeedsYouItem[]) => {
   return groups;
 });
 
+type PromptScope = "all" | { readonly epicId: string } | null;
+
 // Bot summaries only need the prompt and its destination. Live titles are
 // subscribed to by the surfaces that actually display them.
 export function useFiledNeedsYouItems(
-  epicId: string | null,
+  scope: PromptScope,
 ): readonly NeedsYouItem[] {
   return useMergedNotificationSelector((rows) => {
+    if (scope === null) return NO_ITEMS;
     const items = filedItems(rows);
-    return epicId === null
+    return scope === "all"
       ? items
-      : (filedByEpic(items).get(epicId) ?? NO_ITEMS);
+      : (filedByEpic(items).get(scope.epicId) ?? NO_ITEMS);
   });
 }
 
 /**
- * Every prompt waiting on the person, newest first (the merged feed's order).
+ * Live titles for the requested prompts, newest first. A null scope reads none.
  * One item per chat and kind: the host keys a prompt row per chat.
  */
-export function useNeedsYouItems(): ReadonlyArray<NeedsYouItem> {
-  const filed = useFiledNeedsYouItems(null);
+export function useNeedsYouItems(
+  scope: PromptScope,
+): ReadonlyArray<NeedsYouItem> {
+  const filed = useFiledNeedsYouItems(scope);
   const refs = useMemo(
     () =>
       filed.map((item) => ({

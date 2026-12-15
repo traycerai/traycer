@@ -593,15 +593,6 @@ export function useMergedNotificationRows(): readonly MergedNotificationRow[] {
   return useMergedNotificationSelector((rows) => rows);
 }
 
-const mergedIds = weakMapMemoize(
-  (rows: readonly MergedNotificationRow[]) => rows.map((row) => row.feedId),
-  { resultEqualityCheck: sameOrderedItems },
-);
-
-export function useMergedNotificationIds(): readonly string[] {
-  return useMergedNotificationSelector(mergedIds);
-}
-
 export interface MergedNotificationOccurrenceEntry {
   readonly feedId: string;
   readonly occurrenceKey: string;

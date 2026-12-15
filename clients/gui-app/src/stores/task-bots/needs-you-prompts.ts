@@ -225,7 +225,7 @@ const promptsOf = weakMapMemoize(needsYouPromptsOf);
 export function useNeedsYouPrompts(
   epicId: string | null,
 ): readonly NeedsYouPrompt[] {
-  const items = useFiledNeedsYouItems(epicId);
+  const items = useFiledNeedsYouItems(epicId === null ? "all" : { epicId });
   const answers = useSyncExternalStore(
     subscribeLiveAnswers,
     () => liveAnswersFor(epicId),

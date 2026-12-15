@@ -15,6 +15,7 @@ import {
 } from "@/hooks/notifications/use-browser-attention";
 import { useOpenMobileNotificationCenter } from "@/hooks/notifications/use-open-mobile-notification-center";
 import { useNeedsYouPrompts } from "@/stores/task-bots/needs-you-prompts";
+import { useNeedsYouItems } from "@/stores/notifications/needs-you-items";
 import {
   cloudNotificationFeedId,
   useCloudNotificationsStore,
@@ -24,7 +25,6 @@ import {
   useAttentionNotificationIds,
   useBlockingAttentionCount,
   useListedNotificationUnreadCounts,
-  useMergedNotificationIds,
   useMergedNotificationOccurrenceEntries,
   useMergedNotificationRow,
   useMergedNotificationRows,
@@ -141,7 +141,9 @@ describe("shared merged notification projection", () => {
       return { ...hook, renders };
     };
 
-    const ids = renderConsumer(useMergedNotificationIds);
+    const ids = renderConsumer(() =>
+      useMergedNotificationRows().map((row) => row.feedId),
+    );
     const occurrences = renderConsumer(useMergedNotificationOccurrenceEntries);
     const attention = renderConsumer(useAttentionNotificationIds);
     const blocking = renderConsumer(useBlockingAttentionCount);
@@ -309,8 +311,23 @@ describe("shared merged notification projection", () => {
       },
       { wrapper },
     );
+    const liveItemsRenders = { current: 0 };
+    const liveItems = renderHook(
+      () => {
+        liveItemsRenders.current += 1;
+        return useNeedsYouItems({ epicId: "epic-1" });
+      },
+      { wrapper },
+    );
     expect(result.current).toEqual([
       { epicId: "epic-1", chatId: "chat-1", reason: "approval" },
+    ]);
+    const firstItems = liveItems.result.current;
+    expect(firstItems).toMatchObject([
+      {
+        row: { payload: { epicId: "epic-1", chatId: "chat-1" } },
+        reason: "approval",
+      },
     ]);
 
     const unrelated = cloudRow("entry-b", 20, "epic-2", null);
@@ -326,6 +343,8 @@ describe("shared merged notification projection", () => {
       { epicId: "epic-1", chatId: "chat-1", reason: "approval" },
     ]);
     expect(renders.current).toBe(1);
+    expect(liveItems.result.current).toBe(firstItems);
+    expect(liveItemsRenders.current).toBe(1);
   });
 
   it("shares a nonempty Recent array when an attention-only row arrives", () => {
@@ -456,7 +475,10 @@ describe("shared merged notification projection", () => {
       },
       { wrapper },
     );
-    const mergedIds = renderHook(() => useMergedNotificationIds(), { wrapper });
+    const mergedIds = renderHook(
+      () => useMergedNotificationRows().map((row) => row.feedId),
+      { wrapper },
+    );
     const taskRenders = { current: 0 };
     const task = renderHook(
       () => {
