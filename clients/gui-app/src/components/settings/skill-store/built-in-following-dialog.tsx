@@ -63,13 +63,13 @@ export function BuiltInFollowingDialog(props: {
   const canChange = props.storeStatus === "ready";
   const waitingCount = props.skill?.waiting.length ?? 0;
   const frozen = props.skill?.frozen ?? true;
-  const freezing = action.isPending && action.variables !== "remove";
+  const freezing = action.isPending && action.variables.kind !== "remove";
   return (
     <SkillDialogView
       name={props.name}
       removeDescription={REMOVE_DESCRIPTION}
       confirmRemoval={props.reviewer}
-      removalBase={null}
+      removalBase={props.skill?.shared ?? null}
       reviewer={props.reviewer}
       frozen={frozen}
       waiting={props.skill?.waiting.at(0)}
@@ -108,13 +108,11 @@ export function BuiltInFollowingDialog(props: {
       )}
       onClose={props.onClose}
       onReview={props.onReview}
-      onFreeze={(frozen) => action.mutate(frozen ? "freeze" : "unfreeze")}
-      onRemove={(_base, done) =>
-        action.mutate("remove", {
-          onSuccess: (result) => {
-            if (result.kind === "stale") done(false);
-          },
-        })
+      onFreeze={(frozen) =>
+        action.mutate({ kind: frozen ? "freeze" : "unfreeze" })
+      }
+      onRemove={(base, done) =>
+        action.mutate({ kind: "remove", base, onFailed: () => done(false) })
       }
       onReset={null}
     />

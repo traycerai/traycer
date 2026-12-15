@@ -76,8 +76,8 @@ interface SkillWrite {
  * Deleted and History are read again, so whatever the person sees next is
  * the server's. One that got no answer may still have been delivered, so it
  * is read again too and is not sent a second time. A transport failure of
- * that read leaves what was already shown. An onWritten callback runs before
- * refresh only while the initiating control is still mounted.
+ * that read leaves what was already shown. The onWritten and onFailed
+ * callbacks run before refresh while the initiating control is still mounted.
  */
 
 export function useSkillStoreWrite<TVariables>(
@@ -94,6 +94,7 @@ export function useSkillStoreWrite<TVariables>(
     readonly onWritten:
       | ((variables: TVariables, outcome: SkillWritten["outcome"]) => void)
       | null;
+    readonly onFailed?: (variables: TVariables) => void;
   },
 ): UseMutationResult<SkillWriteResult, Error, TVariables> {
   const { prepare, failure, otherSkillId } = options;
@@ -149,13 +150,16 @@ export function useSkillStoreWrite<TVariables>(
       );
     },
     onSuccess: (result, variables) => {
-      if (result.kind === "stale") sayChangedWhileLooking();
-      else {
+      if (result.kind === "stale") {
+        sayChangedWhileLooking();
+        if (mounted.current) options.onFailed?.(variables);
+      } else {
         toast.success(result.notice);
         if (mounted.current) options.onWritten?.(variables, result.outcome);
       }
     },
     onError: (error, variables) => {
+      if (mounted.current) options.onFailed?.(variables);
       // The account changed before an answer. Nothing here is this write's
       // failure, and the write is not sent again.
       if (error instanceof SupersededAuthEraError) return;
