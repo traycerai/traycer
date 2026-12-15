@@ -106,3 +106,16 @@ export function resolveWaitingSelection(
     return { kind: "review", skillId: skill.skillId, version: waiting.version };
   return { kind: "built-in", name: skill.builtIn.name };
 }
+
+/** A following detail becomes store-backed when its in-use copy changes. */
+export function resolveChangedSelection(
+  open: OpenOverList | null,
+  list: SkillList | null | undefined,
+): OpenOverList | null {
+  if (open?.kind !== "built-in" || list === null || list === undefined)
+    return null;
+  const skill = list.skills.find(
+    (entry) => entry.builtIn?.name === open.name && entry.inUse !== null,
+  );
+  return skill === undefined ? null : { kind: "skill", skillId: skill.skillId };
+}

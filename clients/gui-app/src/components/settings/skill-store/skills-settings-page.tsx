@@ -38,6 +38,7 @@ import {
   type ConfirmedReview,
   selectedSkillId,
   resolveWaitingSelection,
+  resolveChangedSelection,
   type OpenOverList,
   type ShownOverList,
 } from "./skill-open-selection";
@@ -245,7 +246,9 @@ function usePageSelection(
       setOpen({ kind: "skill", skillId: skill.skillId });
     else setOpen({ kind: "built-in-waiting", skillId: skill.skillId });
   };
-  const resolved = resolveWaitingSelection(open, list, deleted);
+  const resolved =
+    resolveChangedSelection(open, list) ??
+    resolveWaitingSelection(open, list, deleted);
   if (resolved !== null) setOpen(resolved);
   return { open, setOpen, shown, openSkill, clearReview };
 }

@@ -47,14 +47,16 @@ export function SkillHistoryTab(props: {
       </div>
     );
   }
-  const entries = historyEntries(
+  const { entries, currentVersion } = historyEntries(
     history.data,
     props.skill.inUse?.version ?? props.skill.shared ?? "",
     props.skill.builtIn?.settled ?? null,
   );
   const chosenIndex = Math.max(
     0,
-    entries.findIndex((entry) => entry.version === chosenVersion),
+    entries.findIndex(
+      (entry) => entry.version === (chosenVersion ?? currentVersion),
+    ),
   );
   const chosen = entries.at(chosenIndex);
   const changeable = changeableSkill(props.skill);
@@ -65,7 +67,7 @@ export function SkillHistoryTab(props: {
           <li key={entry.version}>
             <HistoryEntryButton
               entry={entry}
-              current={entry === entries.at(0)}
+              current={entry.version === currentVersion}
               chosen={entry === chosen}
               onChoose={() => setChosenVersion(entry.version)}
             />
@@ -81,7 +83,8 @@ export function SkillHistoryTab(props: {
             beforeVersion={entries.at(chosenIndex + 1)?.version ?? null}
             version={chosen.version}
             action={
-              changeable === null || chosenIndex === 0 ? null : (
+              changeable === null ||
+              chosen.version === currentVersion ? null : (
                 <RestoreThisVersion
                   environmentId={props.environmentId}
                   skill={changeable}

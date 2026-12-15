@@ -1,17 +1,23 @@
 import "../../../../../__tests__/test-browser-apis";
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { requireViewingHostClient } from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import {
+  requireViewingHostClient,
+  type TeamPageHarness,
+} from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { setMobileApp } from "@/lib/mobile-app";
+import { skillStoreQueryKeys } from "@/lib/query-keys";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import {
   SkillStoreShell,
+  ENVIRONMENT_ID,
+  SIGNED_IN_USER,
   answered,
   byBot,
   diffLines,
@@ -101,7 +107,16 @@ function builtinSkill(
   return listedSkill({
     skillId: "traycer-review",
     builtIn: { name: "traycer-review", settled: "app-v0" },
+    frozen: true,
     shared: "ours-v1",
+    inUse: {
+      version: "ours-v1",
+      name: "traycer-review",
+      description: "our current wording",
+      places: [{ kind: "environment" }],
+      changedAt: minutesAgo(10),
+      usedInstead: null,
+    },
     waiting,
     ...fields,
   });
@@ -150,15 +165,15 @@ function ordinaryWaitingSkill(): ListedSkill {
   });
 }
 
-function mountReviewPage(shell: SkillStoreShell): void {
-  mountSkillsPageWithHandlers(shell, "team", "admin", {
+function mountReviewPage(shell: SkillStoreShell): TeamPageHarness {
+  return mountSkillsPageWithHandlers(shell, "team", "admin", {
     "environment.host.list": () => ({ hosts: [REVIEW_HOST] }),
     "environment.builtInSkills.list": () => ({
       outcome: "listed",
       release: "app-v1",
       skills: [{ name: "traycer-review", description: "Review instructions." }],
     }),
-  });
+  }).harness;
 }
 
 function traycerUpdate(version: string): WaitingChange {
@@ -209,17 +224,27 @@ describe("Traycer's update review", () => {
       const change = traycerUpdate("traycer-v1");
       const other = ordinaryWaitingSkill();
       const shell = shellWith(builtinSkill([change], {}), other);
+      const reconciledVersion = "reconciled-v2";
+      shell.addVersion(
+        reconciledVersion,
+        {
+          "SKILL.md": takeTraycer
+            ? "traycer-v1 wording\n"
+            : "our current wording\n",
+        },
+        { name: "traycer-review" },
+      );
       shell.onWrite = () => {
         shell.skills = [
           builtinSkill([], {
             builtIn: { name: "traycer-review", settled: "traycer-v1" },
-            shared: resultVersion,
+            shared: reconciledVersion,
             inUse: takeTraycer
               ? null
               : {
-                  version: "ours-v1",
+                  version: reconciledVersion,
                   name: "traycer-review",
-                  description: "Our current wording.",
+                  description: "our current wording",
                   places: [{ kind: "environment" }],
                   changedAt: minutesAgo(20),
                   usedInstead: null,
@@ -230,7 +255,7 @@ describe("Traycer's update review", () => {
         return answered({
           outcome: "live",
           skillId: "traycer-review",
-          version: resultVersion,
+          version: reconciledVersion,
         });
       };
       mountReviewPage(shell);
@@ -322,25 +347,34 @@ describe("Traycer's update review", () => {
         at: minutesAgo(60),
       });
       const traycerChange = traycerUpdate("traycer-v1");
-      const otherAgentChange = waitingChange({
-        version: "other-agent-v1",
-        name: "traycer-review",
-        by: byBot("Scribe"),
-        at: minutesAgo(45),
-      });
       const sibling = ordinaryWaitingSkill();
       const shell = shellWith(
-        builtinSkill([agentChange, traycerChange, otherAgentChange], {}),
+        builtinSkill([agentChange, traycerChange], {}),
         sibling,
+      );
+      const reconciledVersion = "reconciled-v2";
+      shell.addVersion(
+        reconciledVersion,
+        {
+          "SKILL.md":
+            resultVersion === "ours-v1"
+              ? "our current wording\n"
+              : "agent-v1 wording\n",
+        },
+        { name: "traycer-review" },
       );
       shell.onWrite = () => {
         shell.skills = [
           builtinSkill([], {
-            shared: resultVersion,
+            builtIn: { name: "traycer-review", settled: "traycer-v1" },
+            shared: reconciledVersion,
             inUse: {
-              version: resultVersion,
+              version: reconciledVersion,
               name: "traycer-review",
-              description: "Settled team copy.",
+              description:
+                resultVersion === "ours-v1"
+                  ? "our current wording"
+                  : "agent-v1 wording",
               places: [{ kind: "environment" }],
               changedAt: minutesAgo(20),
               usedInstead: null,
@@ -351,7 +385,7 @@ describe("Traycer's update review", () => {
         return answered({
           outcome: "live",
           skillId: "traycer-review",
-          version: resultVersion,
+          version: reconciledVersion,
         });
       };
       mountReviewPage(shell);
@@ -361,11 +395,6 @@ describe("Traycer's update review", () => {
       expect(
         within(review).getByText(
           "Traycer's update is also waiting on this skill. Either choice drops it.",
-        ),
-      ).toBeTruthy();
-      expect(
-        within(review).getByText(
-          "Another change is waiting on this skill. Either choice drops it.",
         ),
       ).toBeTruthy();
       const choice = within(review).getByRole("button", { name: button });
@@ -382,7 +411,7 @@ describe("Traycer's update review", () => {
             kind: "reconcile",
             skillId: "traycer-review",
             base: "ours-v1",
-            replaced: ["agent-v1", "traycer-v1", "other-agent-v1"],
+            replaced: ["agent-v1", "traycer-v1"],
             result: { version: resultVersion },
             reason,
           },
@@ -397,6 +426,16 @@ describe("Traycer's update review", () => {
           within(strip).getByRole("button", { name: "another-skill" }),
         ).toBeTruthy();
       });
+      await user.click(screen.getByRole("tab", { name: "Built-in" }));
+      await user.click(await screen.findByRole("button", { name: /^Changed/ }));
+      const retained = await screen.findByRole("button", {
+        name: /^traycer-review/,
+      });
+      expect(retained.textContent).toContain(
+        resultVersion === "ours-v1"
+          ? "our current wording"
+          : "agent-v1 wording",
+      );
     },
   );
 
@@ -450,17 +489,15 @@ describe("Traycer's update review", () => {
       pool: "disabled",
     });
     authority.goCold("dead-computer");
-    const shell = shellWith(builtinSkill([traycerUpdate("traycer-v1")], {}));
-    mountSkillsPage(shell, "team", "admin");
+    const sibling = ordinaryWaitingSkill();
+    const shell = shellWith(
+      builtinSkill([traycerUpdate("traycer-v1")], {}),
+      sibling,
+    );
+    const harness = mountReviewPage(shell);
     const user = userEvent.setup();
     const review = await openReview(user, "traycer-review");
 
-    await waitFor(() => {
-      expect(diffLines()).toEqual({
-        removed: ["our current wording"],
-        added: ["traycer-v1 wording"],
-      });
-    });
     const merge = within(review).getByRole("button", {
       name: "Merge with an agent",
     });
@@ -500,6 +537,47 @@ describe("Traycer's update review", () => {
     });
     expect(shell.writes()).toEqual([]);
     expect(screen.queryByRole("dialog")).toBeNull();
+
+    shell.addVersion(
+      "merged-v2",
+      { "SKILL.md": "Saved merged wording.\n" },
+      { name: "traycer-review" },
+    );
+    shell.skills = [
+      builtinSkill([], {
+        builtIn: { name: "traycer-review", settled: "traycer-v1" },
+        shared: "merged-v2",
+        inUse: {
+          version: "merged-v2",
+          name: "traycer-review",
+          description: "Saved merged copy.",
+          places: [{ kind: "environment" }],
+          changedAt: minutesAgo(1),
+          usedInstead: null,
+        },
+      }),
+      sibling,
+    ];
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        queryKey: skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
+      });
+    });
+    await user.click(screen.getByRole("tab", { name: "Built-in" }));
+    await user.click(await screen.findByRole("button", { name: /^Changed/ }));
+    const merged = await screen.findByRole("button", {
+      name: /^traycer-review/,
+    });
+    expect(merged.textContent).toContain("Saved merged copy.");
+    const approvals = await screen.findByRole("region", {
+      name: "Needs approval",
+    });
+    expect(
+      within(approvals).queryByRole("button", { name: "traycer-review" }),
+    ).toBeNull();
+    expect(
+      within(approvals).getByRole("button", { name: "another-skill" }),
+    ).toBeTruthy();
   });
 
   it("omits Merge with an agent when no personal computer is available", async () => {
@@ -619,6 +697,13 @@ describe("Traycer's update review", () => {
     const user = userEvent.setup();
     const review = await openReview(user, "traycer-review");
 
+    const take = within(review).getByRole("button", {
+      name: "Take Traycer's",
+    });
+    await waitFor(() => {
+      if (take.hasAttribute("disabled"))
+        throw new Error("Traycer decision is not ready");
+    });
     const merge = within(review).getByRole("button", {
       name: "Merge with an agent",
     });

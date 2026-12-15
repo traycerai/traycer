@@ -22,12 +22,10 @@ import type {
   DeletedSkill,
   ListedSkill,
   SkillList,
-  WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
 import { FROZEN_LOCK_TOOLTIP } from "@/lib/skill-store/skill-store-words";
 import { NeedsApproval, SkillSearch } from "./skill-list-tab";
 import type { OpenOverList } from "./skill-open-selection";
-import { SkillDialog } from "./skill-dialog";
 import { BuiltInFollowingDialog } from "./built-in-following-dialog";
 
 type BuiltInTabProps = {
@@ -165,6 +163,7 @@ function BuiltInList(props: {
   );
   const openName = props.open?.kind === "built-in" ? props.open.name : null;
   const chosen = props.rows.find((row) => row.name === openName);
+  const query = search.trim().toLocaleLowerCase();
   const { onOpen } = props;
   useEffect(() => {
     if (openName !== null && chosen === undefined) onOpen(null);
@@ -202,28 +201,33 @@ function BuiltInList(props: {
       </div>
       <BuiltInEntries
         rows={(changed ? changedRows : props.rows).filter((row) =>
-          `${row.name} ${row.description}`
-            .toLocaleLowerCase()
-            .includes(search.trim().toLocaleLowerCase()),
+          `${row.name} ${row.description}`.toLocaleLowerCase().includes(query),
         )}
-        onOpen={(name) => props.onOpen({ kind: "built-in", name })}
+        onOpen={(row) => {
+          if (row.skill !== null && row.skill.inUse !== null)
+            props.onOpenSkill(row.skill);
+          else props.onOpen({ kind: "built-in", name: row.name });
+        }}
       />
-      {chosen === undefined ? null : (
-        <BuiltInOpen
+      {chosen === undefined ||
+      (chosen.skill !== null && chosen.skill.inUse !== null) ? null : (
+        <BuiltInFollowingDialog
           key={chosen.name}
-          row={chosen}
           environmentId={props.environmentId}
+          name={chosen.name}
+          skill={chosen.skill}
           reviewer={props.list.reviewer}
           client={props.client}
           onClose={() => props.onOpen(null)}
           onRemoved={props.onRemoved}
-          onReview={(skill, change) =>
-            props.onOpen({
-              kind: "review",
-              skillId: skill.skillId,
-              version: change.version,
-            })
-          }
+          onReview={(change) => {
+            if (chosen.skill !== null)
+              props.onOpen({
+                kind: "review",
+                skillId: chosen.skill.skillId,
+                version: change.version,
+              });
+          }}
         />
       )}
     </div>
@@ -232,7 +236,7 @@ function BuiltInList(props: {
 
 function BuiltInEntries(props: {
   readonly rows: readonly BuiltInRow[];
-  readonly onOpen: (name: string) => void;
+  readonly onOpen: (row: BuiltInRow) => void;
 }): ReactNode {
   return (
     <div className="flex flex-col overflow-hidden rounded-lg border border-border/60">
@@ -243,7 +247,7 @@ function BuiltInEntries(props: {
           <BuiltInEntry
             key={row.name}
             row={row}
-            onOpen={() => props.onOpen(row.name)}
+            onOpen={() => props.onOpen(row)}
           />
         ))
       )}
@@ -319,41 +323,5 @@ function BuiltInAge(props: { readonly at: number }): ReactNode {
   const age = useCompactRelativeTime(props.at);
   return (
     <span className="text-ui-xs text-muted-foreground tabular-nums">{age}</span>
-  );
-}
-
-function BuiltInOpen(props: {
-  readonly row: BuiltInRow;
-  readonly environmentId: string;
-  readonly reviewer: boolean;
-  readonly client: HostClient<HostRpcRegistry> | null;
-  readonly onClose: () => void;
-  readonly onRemoved: () => void;
-  readonly onReview: (skill: ListedSkill, change: WaitingChange) => void;
-}): ReactNode {
-  const skill = props.row.skill;
-  if (skill !== null && skill.inUse !== null)
-    return (
-      <SkillDialog
-        environmentId={props.environmentId}
-        skill={skill}
-        onClose={props.onClose}
-        onRemoved={props.onRemoved}
-        onReview={(change) => props.onReview(skill, change)}
-      />
-    );
-  return (
-    <BuiltInFollowingDialog
-      environmentId={props.environmentId}
-      name={props.row.name}
-      skill={skill}
-      reviewer={props.reviewer}
-      client={props.client}
-      onClose={props.onClose}
-      onRemoved={props.onRemoved}
-      onReview={(change) => {
-        if (skill !== null) props.onReview(skill, change);
-      }}
-    />
   );
 }

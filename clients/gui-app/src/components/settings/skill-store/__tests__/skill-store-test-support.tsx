@@ -1,5 +1,4 @@
 import { Toaster, toast } from "sonner";
-import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import {
   cleanup,
   render,
@@ -438,18 +437,9 @@ export function mountSkillsPageWithHandlers(
   });
   shell.environmentId = source.environmentId;
   signInAsPerson(harness, shell);
-  const runnerHost = new MockRunnerHost({
-    signInUrl: "https://auth.traycer.invalid/sign-in",
-    authnBaseUrl: "https://authn.traycer.invalid",
-    localHost: null,
-    hosts: [],
-    workspaceFolderPickerPaths: undefined,
-    hasLocalHost: undefined,
-    traycerCli: undefined,
-  });
   render(
     <harness.Wrapper>
-      <RunnerHostProvider runnerHost={runnerHost}>
+      <RunnerHostProvider runnerHost={harness.runnerHost}>
         <SkillsSettingsPage environmentId={source.environmentId} />
         <Toaster />
       </RunnerHostProvider>

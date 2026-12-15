@@ -19,24 +19,45 @@ export type HistoryEntry = {
  * when this environment uses one that is not shared. After a decline the copy
  * in use is the decline itself, which is shared, so it is never drawn. An
  * accepted change is one line naming the agent that asked and the admin who
- * approved. The first entry is Current.
+ * approved. Current is resolved before adding the settled Traycer marker.
  */
 export function historyEntries(
   history: SkillHistory,
   inUseVersion: string,
   markerVersion: string | null,
-): HistoryEntry[] {
-  const relevant = history.versions.filter(
+): {
+  readonly entries: HistoryEntry[];
+  readonly currentVersion: string | null;
+} {
+  const versions = history.versions;
+  const inUseIndex = versions.findIndex(
+    (version) => version.version === inUseVersion,
+  );
+  const inUse = inUseIndex < 0 ? undefined : versions.at(inUseIndex);
+  const shared = versions.filter(
+    (version) => version.shared && version.settled?.took !== "nothing",
+  );
+  const current =
+    inUse?.settled?.took === "nothing"
+      ? versions
+          .slice(0, inUseIndex)
+          .findLast(
+            (version) => version.shared && version.settled?.took !== "nothing",
+          )
+      : (inUse ?? shared.at(-1));
+  const relevant = versions.filter(
     (version) =>
       (version.shared && version.settled?.took !== "nothing") ||
       version.version === markerVersion ||
-      (version.version === inUseVersion && !version.shared),
+      version === current,
   );
-  const current = relevant.find((version) => version.version === inUseVersion);
   const others = relevant.filter((version) => version !== current).toReversed();
-  return (current === undefined ? others : [current, ...others]).map(
-    historyEntry,
-  );
+  return {
+    entries: (current === undefined ? others : [current, ...others]).map(
+      historyEntry,
+    ),
+    currentVersion: current?.version ?? null,
+  };
 }
 
 function historyEntry(version: SkillHistoryVersion): HistoryEntry {
