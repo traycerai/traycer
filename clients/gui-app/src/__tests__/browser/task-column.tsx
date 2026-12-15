@@ -80,10 +80,12 @@ interface TaskColumnProbe {
   readonly setActivePanel: (panelId: RailPanelId) => void;
   readonly setWarningStatus: (warning: boolean) => void;
   readonly setPendingChange: (present: boolean) => void;
+  readonly setRejectedChange: (present: boolean) => void;
   readonly setReparentFailure: (present: boolean) => void;
   readonly setMusicControls: (enabled: boolean) => void;
   readonly setMusicWaitingForLock: (waiting: boolean) => void;
   readonly setTeamSlug: (slug: string | null) => void;
+  readonly openedTiles: () => ReadonlyArray<string>;
 }
 
 declare global {
@@ -439,6 +441,33 @@ export function Column(): ReactNode {
             : [],
         });
       },
+      setRejectedChange: (present) => {
+        SESSION.store.setState({
+          writeCommands: present
+            ? [
+                {
+                  commandId: "task-column-rejected-1",
+                  intent: {
+                    kind: "rename-artifact",
+                    artifactId: "task-column-plan",
+                    title: "Release plan v2",
+                  },
+                  state: "rejected",
+                  delivery: "settled",
+                  issuedAtMs: NOW,
+                  attempts: 1,
+                  expectedEntityVersion: null,
+                  resolution: {
+                    kind: "rejected",
+                    code: "CONFLICT",
+                    reason: "Change was refused",
+                    retryable: false,
+                  },
+                },
+              ]
+            : [],
+        });
+      },
       setReparentFailure: (present) => {
         SESSION.store.setState({
           poolReplacementReparentFailures: present
@@ -526,6 +555,18 @@ export function Column(): ReactNode {
             hasMore: false,
           },
         );
+      },
+      openedTiles: () => {
+        const tiles: string[] = [];
+        for (const canvas of Object.values(
+          useEpicCanvasStore.getState().canvasByTabId,
+        )) {
+          if (canvas === undefined) continue;
+          for (const ref of Object.values(canvas.tilesByInstanceId)) {
+            if (ref !== undefined) tiles.push(`${ref.type}:${ref.id}`);
+          }
+        }
+        return tiles;
       },
     };
     return () => {
