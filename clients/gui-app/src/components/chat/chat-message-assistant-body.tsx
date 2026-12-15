@@ -698,7 +698,7 @@ function courierTurnDetails(input: {
 /**
  * A bot's bubble and the next steps its message offers under it, one width:
  * the bubble's own fit/max-width cap, and while there are steps never
- * narrower than a step can be read at.
+ * narrower than a step can be read at (the bubble then fills that width).
  */
 function CourierBubbleWithNextSteps(props: {
   readonly blockId: string;
@@ -762,6 +762,8 @@ function CourierTextItem({
   const time = marks?.botBubbleTime.get(key) ?? null;
   const pullRequests = pullRequestCards?.byBubble.get(key) ?? [];
   const quote = courierSegmentQuote(segment);
+  const nextSteps = segment.nextSteps ?? [];
+  const hasNextSteps = nextSteps.length > 0;
   const copyText = useCopyTextEntry(segment.markdown);
   const at = courierSegmentTime(segment) ?? sentAt;
   const liftedFrom = courierLiftedSendCard(segment);
@@ -819,21 +821,27 @@ function CourierTextItem({
         >
           <CourierBubbleWithNextSteps
             blockId={segment.id}
-            nextSteps={segment.nextSteps ?? []}
+            nextSteps={nextSteps}
             nextStepActions={nextStepActions}
             besideActions={besideActions}
           >
             {/* Holds just the bubble, so the actions that float on its bottom
                 edge stand on the bubble and not under its steps; the anchor
-                hugs the bubble so a highlight does too. */}
+                hugs the bubble so a highlight does too. Over steps the bubble
+                fills their width, so no step reaches past it into the lane
+                its actions stand in. */}
             <div className="relative">
               <ChatBlockNavigationAnchor
                 blockId={id}
-                className="w-fit max-w-full rounded-4xl"
+                className={cn(
+                  "max-w-full rounded-4xl",
+                  hasNextSteps ? "w-full" : "w-fit",
+                )}
               >
                 <CourierBotBubble
                   focusable={actions !== null}
                   besideActions={false}
+                  fills={hasNextSteps}
                   ref={setBubble}
                 >
                   <CourierStampedBubble

@@ -98,15 +98,18 @@ export const COURIER_PERSON_BUBBLE_WIDTH =
  * chat's column is its measure: a long reply reaches the column's edge rather
  * than stopping at prose's own line cap, less the room the bot's actions stand
  * in beside its bubbles where they do (`besideActions`), which the greeting
- * keeps too so it is no wider than the bubbles under it.
+ * keeps too so it is no wider than the bubbles under it. A bubble that
+ * `fills` takes the whole width of the box it stands in instead of its
+ * text's: over next steps, so the bubble and its steps are one width.
  */
 export function CourierBotBubble(props: {
   readonly ref: Ref<HTMLDivElement> | null;
   readonly focusable: boolean;
   readonly besideActions: boolean;
+  readonly fills: boolean;
   readonly children: ReactNode;
 }) {
-  const { ref, focusable, besideActions, children } = props;
+  const { ref, focusable, besideActions, fills, children } = props;
   const touch = useCourierTouchLine();
   return (
     <div
@@ -117,7 +120,8 @@ export function CourierBotBubble(props: {
       tabIndex={focusable ? courierBubbleTabIndex(touch) : undefined}
       style={{ "--courier-strip-room": COURIER_STRIP_ROOM } as CSSProperties}
       className={cn(
-        "relative w-fit min-w-0 outline-none [--md-block-measure:none] [overflow-wrap:anywhere] [&_.prose]:leading-normal [&_.prose_:is(p,ul,ol)]:my-2",
+        "relative min-w-0 outline-none [--md-block-measure:none] [overflow-wrap:anywhere] [&_.prose]:leading-normal [&_.prose_:is(p,ul,ol)]:my-2",
+        fills ? "w-full" : "w-fit",
         besideActions ? COURIER_BOT_BUBBLE_WIDTH : "max-w-full",
         COURIER_BOT_BUBBLE,
         // The outline brightens while the bubble's actions show, as
