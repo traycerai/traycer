@@ -290,8 +290,9 @@ export function CourierFocusOverlay(props: {
   // first (as Escape), and no edge swipe reaches the app under it.
   useBlockingLayerClaim(true);
 
-  // While it is open: a screen reader reads it alone (the card opened from
-  // it, drawn beside it, stays readable); focus that leaves it for anything
+  // While it is open: a screen reader reads it alone, the rest of the page
+  // hidden from it here rather than by `aria-modal`, so the card opened from
+  // it, drawn beside it, stays readable; focus that leaves it for anything
   // but the message (a link in the message, then Tab) closes it; and when an
   // action the person's focus is on goes (the host took the message, so its
   // actions changed), focus moves to the action of the same name, else to
@@ -377,7 +378,6 @@ export function CourierFocusOverlay(props: {
     <div
       ref={rootRef}
       role="dialog"
-      aria-modal="true"
       aria-label="Message actions"
       data-testid="courier-focus"
       data-closing={closing ? "" : undefined}

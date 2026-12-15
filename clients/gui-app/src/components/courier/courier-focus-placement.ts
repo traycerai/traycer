@@ -72,12 +72,15 @@ export function placeCourierFocus(input: {
     size === null ? null : { top, left: left(size.width) };
   const pillNeed = pill === null ? 0 : pill.height + FOCUS_GAP_PX;
   const menuNeed = menu.height + FOCUS_GAP_PX;
-  const above = message.top - room.top;
+  // What stands above the message never reaches past the room's foot, even
+  // for a message whose top is in view below it (in the inset band).
+  const top = Math.min(message.top, room.bottom + FOCUS_GAP_PX);
+  const above = top - room.top;
   const below = room.bottom - lower;
   const belowSplit = (): FocusPlacement | null =>
     pillNeed <= above && menuNeed <= below
       ? {
-          pill: at(pill, message.top - pillNeed),
+          pill: at(pill, top - pillNeed),
           menu: { top: lower + FOCUS_GAP_PX, left: left(menu.width) },
           side: "below",
           menuMaxHeight: null,
@@ -85,7 +88,7 @@ export function placeCourierFocus(input: {
       : null;
   const aboveBoth = (): FocusPlacement | null => {
     if (pillNeed + menuNeed > above) return null;
-    const menuTop = message.top - menuNeed;
+    const menuTop = top - menuNeed;
     return {
       pill: at(pill, menuTop - pillNeed),
       menu: { top: menuTop, left: left(menu.width) },
