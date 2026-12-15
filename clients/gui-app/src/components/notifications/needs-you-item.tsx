@@ -20,7 +20,7 @@ import type {
 const REASON_TONE: Readonly<Record<NeedsYouReason, IndicatorTone>> = {
   approval: APPROVAL_TONE,
   reply: INTERVIEW_TONE,
-  // A grant request lights the same pending-approval glyph as a command.
+  // A secret request lights the same pending-approval glyph as a command.
   secret: APPROVAL_TONE,
 };
 

@@ -322,6 +322,14 @@ describe("desktop tabs persistence", () => {
     tabs.focusRef(refA);
     const updates: DesktopPerWindowStatePatch[] = [];
     const bridge = acknowledgedBridge(updates);
+    await bridge.perWindowState.update({
+      epicTabs: [
+        { id: tabA, epicId: "epic-a", name: "Alpha" },
+        { id: tabB, epicId: "epic-b", name: "Beta" },
+      ],
+      activeTabId: tabA,
+    });
+    updates.length = 0;
     installDesktopTabsPersistence(bridge, 0);
     updateDesktopTabsActiveRoute("/epics/epic-a/tab-a");
     const first = await flushDesktopTabsPersistence();

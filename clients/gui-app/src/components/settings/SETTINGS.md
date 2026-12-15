@@ -1042,7 +1042,7 @@ Folder groups in the fork, terminal, file-tree, Git Diff and History pickers are
 sentences that name the pick: **Select folder**, **Choose a folder**, **Add a
 folder to see changes**, and **the folder you pick here**. The stacked fork chooser heads
 the host list **Host** and the folder section **Folders**. While a sandbox is
-staged, the workspace summary reads **Empty sandbox**. Every fork says **Makes
+staged, no folder control is shown. Every fork says **Makes
 a second chat there. This one stays where it is.** under the harness and above
 the host and folder pick. A fork onto another computer
 shows, at rest under the chooser: **Folder paths don't travel between
@@ -1197,12 +1197,13 @@ that cannot load reads "Couldn't load details." with Retry. **Add a secret**
 offers API key and database login, with "Provider keys are set on each
 provider's page, under Providers." where Providers opens that page
 (`lib/sandboxes/secret-intake-form.ts`: server address, port, login, database,
-variables, mode, "Every sandbox gets it", the database's plaintext lines and
-their disclosure version). The server address's hint is "Where this key is sent,
-e.g. api.stripe.com. Separate several with commas."; the mode is "Agents use it
-without seeing it (recommended)" or "Agents can read it", the second with its
-warning. A kind none of whose protocols is brokered is greyed with the
-catalogue's own line. The form and Save's confirmation carry "Stored encrypted
+variables, mode, the database's plaintext lines and their disclosure
+version; a create always sends `sandboxesByDefault: true`). The server
+address's hint is "Where this key is sent, e.g. api.stripe.com. Separate
+several with commas."; the mode is "Agents use it without seeing it
+(recommended)" or "Agents can read it", the second with its warning. A kind
+none of whose protocols is brokered is greyed with the catalogue's own line.
+The form and Save's confirmation carry "Stored encrypted
 in Traycer's cloud. Sandboxes use it without seeing it." and How Traycer
 handles this, and nothing else before Save. A team's provider key opens it
 with the key's name filled in (`prefill`). The typed value is sent by a direct `client.request`, never through

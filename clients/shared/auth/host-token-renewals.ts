@@ -73,8 +73,7 @@ export function startHostTokenRenewals(deps: HostTokenRenewalDeps): () => void {
     const localHostId = deps.localHostId();
     if (localHostId !== null) hostIds.push(localHostId);
     const at = new Map<string, number>();
-    if (hostIds.length === 0) return at;
-    const signInEndsAt = tokens.signInEndsAt(userId);
+    let signInEndsAt: number | null | undefined;
     for (const hostId of hostIds) {
       const held = tokens.current(userId, hostId);
       if (
@@ -84,6 +83,15 @@ export function startHostTokenRenewals(deps: HostTokenRenewalDeps): () => void {
       )
         continue;
       const due = held.expiresAtMs - DEFAULT_REFRESH_LEAD_MS;
+      // Both branches below pick the same time outside the minimum
+      // delay. Ask main only if its answer can change a due time, once
+      // for this calculation, including when the answer is null.
+      if (due >= now + DEFAULT_REFRESH_MIN_DELAY_MS) {
+        at.set(hostId, due);
+        continue;
+      }
+      if (signInEndsAt === undefined)
+        signInEndsAt = tokens.signInEndsAt(userId);
       at.set(
         hostId,
         signInOutlivesHostToken(

@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { ChatDockSection } from "@/lib/chat/chat-dock-sections";
+import type { ChatDockPanel } from "@/lib/chat/chat-dock-sections";
 
 /**
  * Which of a bot or thread chat's two worker lists above its message box is
@@ -26,14 +26,14 @@ export interface RequestsListEntry {
 
 /**
  * The one list a chat has open from the chip row above its message box: one
- * of the five dock sections, one of the two worker lists, or the open
+ * of the dock panels, one of the two worker lists, or the open
  * requests.
  *
  * Stored as one value per `(epicId, chatId)` so opening any chip closes
  * whichever list was open in a single store update.
  */
 export type ChatDockOpenEntry =
-  | ChatDockSection
+  | ChatDockPanel
   | WorkerListEntry
   | RequestsListEntry;
 
@@ -53,7 +53,7 @@ function isRequestsListEntry(
 
 function isDockSection(
   entry: ChatDockOpenEntry | undefined,
-): entry is ChatDockSection {
+): entry is ChatDockPanel {
   return typeof entry === "string";
 }
 
@@ -100,7 +100,7 @@ interface ChatDockOpenState {
   /** Keyed by `chatDockKey(epicId, chatId)`. */
   readonly openByChat: ReadonlyMap<string, ChatDockOpenEntry>;
   /** Opens `section`, closing any open dock section or worker list, or closes it if already open. */
-  readonly toggleSection: (chatKey: string, section: ChatDockSection) => void;
+  readonly toggleSection: (chatKey: string, section: ChatDockPanel) => void;
   /** Closes an open dock section for `chatKey` without disturbing a worker list. */
   readonly closeSection: (chatKey: string) => void;
   /**
@@ -249,9 +249,7 @@ export function selectWorkerListEntry(
   return isWorkerListEntry(entry) ? entry : null;
 }
 
-export function useChatDockOpenSection(
-  chatKey: string,
-): ChatDockSection | null {
+export function useChatDockOpenSection(chatKey: string): ChatDockPanel | null {
   return useChatDockOpenStore((state) => {
     const entry = state.openByChat.get(chatKey);
     return isDockSection(entry) ? entry : null;

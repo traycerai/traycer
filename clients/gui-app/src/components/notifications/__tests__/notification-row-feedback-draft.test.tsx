@@ -126,7 +126,6 @@ function buildRow(
       chatId: "chat-1",
       blockId: "block-1",
     },
-    secrets: null,
     hostKind: "feedback.drafted",
     appLocalKind: null,
     globalEntry: null,

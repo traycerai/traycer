@@ -82,6 +82,16 @@ export function composerDraftReadyToSend(input: {
   );
 }
 
+// The app never moves itself to a sandbox, nor to a team's computer other
+// than this one, so a connection held to either is no computer coming back.
+function connectsOnItsOwn(host: HostScopeOption): boolean {
+  return (
+    host.kind !== "sandbox" &&
+    (host.isLocalMachine ||
+      (host.item?.owner?.kind ?? host.entry?.owner?.kind) !== "team")
+  );
+}
+
 // The pool can serve before discovery finishes and while a returning
 // computer proves it can stay connected. Neither warrants a paid default.
 function useNoReadyComputer(hosts: readonly HostScopeOption[]): boolean {
@@ -99,7 +109,7 @@ function useNoReadyComputer(hosts: readonly HostScopeOption[]): boolean {
         (lease) =>
           lease.status === "ready" &&
           !hosts.some(
-            (host) => host.hostId === lease.hostId && host.kind === "sandbox",
+            (host) => host.hostId === lease.hostId && !connectsOnItsOwn(host),
           ),
       ),
   );

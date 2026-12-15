@@ -17,6 +17,7 @@ import {
 } from "@/lib/persist/routed-persist";
 import {
   desktopLandingDraftAdmission,
+  desktopAllowedDraftIds,
   type DesktopDraftDelivery,
 } from "@/lib/persist/landing-sends-port";
 import { deserializedEntries } from "@/lib/persist/serialized-entries";
@@ -1135,7 +1136,7 @@ export function readStoredComposerDraftContent(
   const { name, storage } = useComposerDraftStore.persist.getOptions();
   if (name === undefined || storage === undefined) return null;
   const stored = storage.getItem(name);
-  if (stored === null || stored instanceof Promise) return null;
+  if (stored === null || "then" in stored) return null;
   const persisted: unknown = stored.state;
   if (!hasDraftMap(persisted)) return null;
   const key = chatDraftKey(address);
@@ -1429,7 +1430,20 @@ export function applyComposerHostDocuments(
 ): ReadonlyArray<string | null> {
   const before = useComposerDraftStore.getState().drafts;
   let drafts = before;
+  const allowed = desktopAllowedDraftIds(
+    documents.flatMap((doc) =>
+      doc.kind === "chat-composer" ? [doc.draftId] : [],
+    ),
+  );
   const takenBy = documents.map((document) => {
+    if (document.kind !== "chat-composer") return null;
+    if (
+      !(
+        allowed?.has(document.draftId) ??
+        desktopLandingDraftAdmission(document.draftId) === "allowed"
+      )
+    )
+      return null;
     const next = draftsWithHostDocument(drafts, document);
     if (next === null) return null;
     drafts = next.drafts;
@@ -1445,13 +1459,11 @@ export function applyComposerHostDocuments(
  */
 function draftsWithHostDocument(
   drafts: Partial<Record<string, DraftState>>,
-  document: DraftDocument,
+  document: Extract<DraftDocument, { kind: "chat-composer" }>,
 ): {
   readonly drafts: Partial<Record<string, DraftState>>;
   readonly key: string;
 } | null {
-  if (document.kind !== "chat-composer") return null;
-  if (desktopLandingDraftAdmission(document.draftId) !== "allowed") return null;
   const { epicId, chatId } = document.target;
   // A row is its chat in its task: a document that names no task, or an
   // empty one, has no row to land on. A row saved under an empty task or chat

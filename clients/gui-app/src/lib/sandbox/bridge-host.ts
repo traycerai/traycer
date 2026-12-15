@@ -174,6 +174,14 @@ export interface SandboxBridgeEvents {
   readonly onRelativeLink?: (href: string) => void;
   /** Only from the proven page of a served plain-html artifact. */
   readonly onArtifactLink?: (link: SandboxArtifactLink) => void;
+  /** A video in the proven page took the floating picture-in-picture window. */
+  readonly onPictureInPictureEntered?: () => void;
+  /**
+   * A video in the proven page left its floating picture-in-picture window and
+   * plays on. The page can send this with no window ever having floated, so
+   * what the app does with it must stay with the tile that holds the frame.
+   */
+  readonly onPictureInPictureLeft?: () => void;
   readonly onStatus: (status: SandboxStatus) => void;
   readonly onSize: (size: SandboxSize) => void;
   /**
@@ -1318,6 +1326,23 @@ export class SandboxBridgeHost {
     });
   }
 
+  /** Only the page that proved itself with the armed nonce reports these. */
+  private relayPictureInPicture(method: string, params: unknown): void {
+    if (
+      this.phase !== "ready" ||
+      this.crashed ||
+      !isRecord(params) ||
+      params.nonce !== this.options.document.nonce
+    ) {
+      return;
+    }
+    if (method === "traycer/notifications/picture-in-picture-entered") {
+      this.options.events.onPictureInPictureEntered?.();
+    } else if (method === "traycer/notifications/picture-in-picture-left") {
+      this.options.events.onPictureInPictureLeft?.();
+    }
+  }
+
   private dispatch(message: InboundMessage): void {
     const { method, id, params } = message;
     switch (method) {
@@ -1363,6 +1388,7 @@ export class SandboxBridgeHost {
     if (id === null) {
       this.receiveCanvasNotification(method, params);
       this.relayScroll(method, params);
+      this.relayPictureInPicture(method, params);
       return;
     }
     this.handleRequest(id, method, params);

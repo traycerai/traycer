@@ -18,11 +18,13 @@ import {
   VIEWER_REACTION_KEY,
   type CourierReactions,
 } from "@/components/courier/courier-reaction-pairing";
+import type { CourierReactionEmoji } from "@/components/courier/courier-reactions";
 import {
   CourierReactionsContext,
   type CourierReactionsValue,
 } from "@/components/courier/courier-reactions-context";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
+import { DrawnGreetingAtContext } from "@/components/task-bots/drawn-greeting-context";
 import {
   SandboxSetupTranscriptContext,
   type SandboxSetupTranscript,
@@ -44,6 +46,7 @@ import { readCourierReply } from "@/stores/courier/courier-reply-store";
 import { encodeBase64 } from "@/stores/epics/open-epic/runtime/dirty-watermark";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { WAITING_STATUS_LABEL } from "@/stores/composer/chat-store";
 import type {
   ApprovalSegment,
@@ -51,6 +54,7 @@ import type {
   InterviewSegment,
   ToolSegment,
 } from "@/stores/composer/chat-store";
+import { Toaster } from "@/components/ui/sonner";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
   createFixtureMessengerFactory,
@@ -84,8 +88,15 @@ declare global {
     __courierBubbleLineRoom?: {
       readonly ready: true;
       readonly setTheme: (mode: "light" | "dark") => void;
+      readonly reactions: () => ReadonlyArray<{
+        onMessageId: string;
+        onBlockId: string;
+        emoji: string | null;
+      }>;
       /** Adds a send to the running turn, as the agent's next message would. */
       readonly appendSend: () => void;
+      /** Replaces the running turn's latest send while its row stays mounted. */
+      readonly setRunningText: (text: string) => void;
       /** Appends a bot row while the test keeps focus on a prior action. */
       readonly appendBotMessage: () => void;
       /** The text of the reply the message box holds, or `null`. */
@@ -94,13 +105,17 @@ declare global {
       readonly setEditable: (editable: boolean) => void;
       /** Binds the bot's chat (`?scope=late` starts without it), which mounts the actions of every message drawn. */
       readonly bindScope: () => void;
+      /** Removes the chat scope while leaving the transcript mounted. */
+      readonly unbindScope: () => void;
       /**
        * What the person's twelve-line message ("Own twelve") offers: only to
        * copy (the host has not stored it), the four actions, or those and Edit.
        */
       readonly setOwnActions: (mode: OwnActions) => void;
+      readonly setOwnText: (text: string) => void;
       /** The height the message box takes over the list's foot (`--transcript-end-inset`). */
       readonly setComposerInset: (px: number) => void;
+      readonly hasThreadTab: () => boolean;
     };
   }
 }
@@ -132,12 +147,19 @@ const MENTION =
   new URLSearchParams(window.location.search).get("mention") === "1";
 const SCENE = new URLSearchParams(window.location.search).get("scene");
 const SIDE_SCENE = SCENE === "side";
+/** `?greeted=1`: the fixed greeting was drawn at the start of this conversation. */
+const GREETED =
+  new URLSearchParams(window.location.search).get("greeted") === "1";
 /**
  * `?scene=capsule`: screenshot scene for the corner capsule design, with a
  * long bot reply, a reacted bot reply right under it, a short bot reply, an
  * own message and a bot follow-up.
  */
 const CAPSULE_SCENE = SCENE === "capsule";
+const CAPSULE_CURRENT_REACTION: CourierReactionEmoji =
+  new URLSearchParams(window.location.search).get("current") === "party"
+    ? "🎉"
+    : "👍";
 const HAS_PANE_CHROME = SIDE_SCENE || CAPSULE_SCENE;
 /** `?extra=1`: a one-word bot bubble and a bot bubble with a link after the first bot bubble, and a long bot bubble last. */
 const EXTRA_ROWS =
@@ -178,14 +200,23 @@ const CAPSULE_REACTIONS: CourierReactions = {
   personReactionsBySend: new Map([
     [
       courierSendKey("record-1", "capsule-reacted"),
-      new Map([[VIEWER_REACTION_KEY, "👍"]]),
+      new Map([[VIEWER_REACTION_KEY, CAPSULE_CURRENT_REACTION]]),
     ],
   ]),
 };
+const reactionCalls: Array<{
+  onMessageId: string;
+  onBlockId: string;
+  emoji: string | null;
+}> = [];
 const REACTIONS_VALUE: CourierReactionsValue = {
   reactions: CAPSULE_SCENE ? CAPSULE_REACTIONS : NO_COURIER_REACTIONS,
   viewerUserId: VIEWER_ID,
-  react: REACT ? () => undefined : null,
+  react: REACT
+    ? (call) => {
+        reactionCalls.push(call);
+      }
+    : null,
 };
 const TEAMMATE_ID = "courier-bubble-line-room-teammate";
 const TEAMMATE_NAME = "Dana Okafor";
@@ -371,9 +402,22 @@ function runningRow(at: number, sends: number): ChatMessage {
     completedAt: null,
     runState: "running",
     persistentMessageId: `record-${String(RUNNING_ROW_INDEX)}`,
-    segments: RUNNING_SENDS.slice(0, sends).map((send) =>
-      bubble(`running-${send.name}`, at, send.text),
-    ),
+    segments: [
+      ...RUNNING_SENDS.slice(0, sends).map((send) =>
+        bubble(`running-${send.name}`, at, send.text),
+      ),
+      ...Array.from(
+        { length: Math.max(0, sends - RUNNING_SENDS.length) },
+        (_, index) => {
+          const growthIndex = RUNNING_SENDS.length + index + 1;
+          return bubble(
+            `running-growth-${String(growthIndex)}`,
+            at,
+            `Growth ${String(growthIndex)}`,
+          );
+        },
+      ),
+    ],
   };
 }
 
@@ -390,6 +434,16 @@ const SVG =
   btoa(
     '<svg xmlns="http://www.w3.org/2000/svg" width="240" height="90"><rect width="240" height="90" fill="#88a"/></svg>',
   );
+const IMAGE_ATTACHMENT = {
+  kind: "image",
+  hash: null,
+  mediaType: "image/svg+xml",
+  dataUrl: SVG,
+  name: "chart",
+  size: 100,
+} as const;
+const INTERACTIVE_IMAGE =
+  new URLSearchParams(window.location.search).get("interactive-image") === "1";
 const LONG = Array.from(
   { length: 30 },
   (_, i) => `Line ${String(i)} of a long message the person pasted in.`,
@@ -474,6 +528,12 @@ function sideConversation(): ChatMessage[] {
               "Linkline: see [the page](https://example.com/page)",
             ),
           ]),
+          botRow(26, at(1), [
+            bubble("side-image", at(1), `Image: the chart\n\n![chart](${SVG})`),
+          ]),
+          botRow(27, at(1), [
+            quoted("side-quote", at(1), "Quote: yes, that one is checked."),
+          ]),
         ]
       : []),
     {
@@ -494,6 +554,7 @@ function sideConversation(): ChatMessage[] {
           // Plain text above the last bubble, so no control sits next to it.
           botRow(11, at(9), [bubble("plain", at(9), lines("Plain", 3))]),
           botRow(10, at(9), [bubble("tail", at(9), long("Tail"))]),
+          runningRow(at(10), 3),
         ]
       : []),
     ...(GROUP ? groupRows(at(8)) : []),
@@ -626,6 +687,14 @@ function conversation(): ChatMessage[] {
       statusLabel: WAITING_STATUS_LABEL,
     },
     ...(GROUP ? groupRows(later + 6 * MINUTE_MS) : []),
+    ...(INTERACTIVE_IMAGE
+      ? [
+          {
+            ...personRow(29, later + 7 * MINUTE_MS, "Interactive image: chart"),
+            attachments: [IMAGE_ATTACHMENT],
+          },
+        ]
+      : []),
   ];
 }
 
@@ -722,6 +791,19 @@ function bindChats(): void {
 }
 if (!LATE_SCOPE) bindChats();
 
+if (SIDE_SCENE) {
+  const tabId = useEpicCanvasStore
+    .getState()
+    .resolveTargetTabForEpic(EPIC_ID, "Release task");
+  useEpicCanvasStore.getState().openBotsPaneTileInTab(tabId, {
+    id: CHAT_ID,
+    instanceId: INSTANCE_ID,
+    type: "chat",
+    name: BOT_NAME,
+    hostId: HOST_ID,
+  });
+}
+
 // The side and capsule scenes' bot offers Create thread once its computer takes thread creation.
 if (HAS_PANE_CHROME) {
   recordNegotiatedHostManifest(HOST_ID, {
@@ -750,6 +832,7 @@ function Conversation(): ReactNode {
   useLayoutEffect(() => {
     window.__courierBubbleLineRoom = {
       ready: true,
+      reactions: () => [...reactionCalls],
       setTheme: (mode) => {
         useSettingsStore.getState().setTheme(mode);
       },
@@ -757,6 +840,9 @@ function Conversation(): ReactNode {
         readCourierReply({ hostId: HOST_ID, chatId: CHAT_ID })?.text ?? null,
       setEditable,
       bindScope: bindChats,
+      unbindScope: () => {
+        SESSION.store.setState({ chats: { allIds: [], byId: {} } });
+      },
       setOwnActions: (mode) => {
         setOwnActions(mode);
         setMessages((before) =>
@@ -765,6 +851,18 @@ function Conversation(): ReactNode {
               ? {
                   ...message,
                   statusLabel: mode === "copy-only" ? "Sent" : null,
+                }
+              : message,
+          ),
+        );
+      },
+      setOwnText: (text) => {
+        setMessages((before) =>
+          before.map((message) =>
+            message.persistentMessageId === OWN_TWELVE_RECORD
+              ? {
+                  ...message,
+                  content: text,
                 }
               : message,
           ),
@@ -780,6 +878,16 @@ function Conversation(): ReactNode {
           ]),
         ]);
       },
+      hasThreadTab: () => {
+        const store = useEpicCanvasStore.getState();
+        return Object.values(store.canvasByTabId).some(
+          (canvas) =>
+            canvas !== undefined &&
+            Object.values(canvas.tilesByInstanceId).some(
+              (tile) => tile?.type === "chat" && tile.id === THREAD_CHAT_ID,
+            ),
+        );
+      },
       appendSend: () => {
         setMessages((before) =>
           before.map((message) =>
@@ -787,6 +895,29 @@ function Conversation(): ReactNode {
               ? message
               : runningRow(message.createdAt, message.segments.length + 1),
           ),
+        );
+      },
+      setRunningText: (text) => {
+        setMessages((before) =>
+          before.map((message) => {
+            if (message.runState === null) return message;
+            const last = message.segments.at(-1);
+            if (
+              last === undefined ||
+              last.kind !== "tool" ||
+              last.agentMessageSend === null
+            ) {
+              return message;
+            }
+            const updated: ToolSegment = {
+              ...last,
+              agentMessageSend: { ...last.agentMessageSend, message: text },
+            };
+            return {
+              ...message,
+              segments: [...message.segments.slice(0, -1), updated],
+            };
+          }),
         );
       },
     };
@@ -893,7 +1024,7 @@ useAuthStore.setState({
 });
 
 export function CourierBubbleLineRoomFixture(): ReactNode {
-  return (
+  const content = (
     <FixtureProviders
       queryClient={queryClient}
       runnerHost={runnerHost}
@@ -931,11 +1062,17 @@ export function CourierBubbleLineRoomFixture(): ReactNode {
                   </div>
                 ) : null}
               </div>
+              <Toaster />
             </TombstonedProfileContext>
           </TabHostContext>
         </EpicViewTabContext>
       </EpicSessionContext>
     </FixtureProviders>
+  );
+  return GREETED ? (
+    <DrawnGreetingAtContext value={START}>{content}</DrawnGreetingAtContext>
+  ) : (
+    content
   );
 }
 

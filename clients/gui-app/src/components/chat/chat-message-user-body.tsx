@@ -15,6 +15,8 @@ import {
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import { useSampledNow } from "@/lib/relative-time";
 import { CourierQuoteStrip } from "@/components/courier/courier-quote-strip";
+import { ReplyQuoteEditCard } from "@/components/courier/courier-reply-edit";
+import { useReplyQuoteEdit } from "@/components/courier/use-reply-quote-edit";
 import {
   COURIER_PERSON_REPLY_AUTHOR,
   courierPersonName,
@@ -188,6 +190,7 @@ import { AccentDot } from "@/components/providers/accent-dot";
 import { HarnessIcon } from "@/components/home/pickers/harness-icon";
 import type { ProviderId } from "@/components/home/data/landing-options";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
+import { useCourierCopiedToast } from "@/components/courier/use-copy-text-entry";
 import {
   composerAttachmentsHoldSend,
   useComposerHashPaste,
@@ -1275,6 +1278,7 @@ function CourierUserMessageActionsLine(props: {
   const { copied, onCopy } = useUserMessageCopy(
     input.copyText,
     input.structuredContent,
+    useCourierCopiedToast(),
   );
   // With no text to copy, More would hold nothing: the bubble draws none.
   const more: ReadonlyArray<CourierBubbleMoreEntry> =
@@ -1601,11 +1605,10 @@ function CourierUserMessageEditor({
   );
 }
 
-function InlineUserMessageEditor({
-  editing,
-}: {
+function InlineUserMessageEditor(props: {
   editing: ChatMessageEditing;
 }): ReactNode {
+  const { editing, quote } = useReplyQuoteEdit(props.editing);
   const [pickerStore] = useState(() => createComposerPickerStore());
   const editorRef = useRef<ComposerPromptEditorHandle | null>(null);
   const paneFocused = usePaneFocused();
@@ -1815,6 +1818,11 @@ function InlineUserMessageEditor({
         isActive={focused}
         disabled={editing.pending}
         placeholder="Edit message"
+        // The reply's card is text beside the editor, so the editor says
+        // whose message it answers.
+        accessibleName={
+          quote === null ? "Edit message" : `Edit reply to ${quote.author}`
+        }
         editorClassName="max-h-[min(60vh,18rem)] min-h-9 overflow-y-auto text-ui leading-7 text-foreground"
         stabilizeImageAttachmentCaret={false}
         onDocumentChange={onDocumentChange}
@@ -1841,6 +1849,7 @@ function InlineUserMessageEditor({
       onSelectionChange,
       pickerStore,
       hasPastedImageBytes,
+      quote,
       reingestPendingImages,
       submit,
     ],
@@ -1848,6 +1857,9 @@ function InlineUserMessageEditor({
   const editorSlot = useMemo(
     () => (
       <>
+        {quote === null ? null : (
+          <ReplyQuoteEditCard quote={quote} chatId={editing.currentChatId} />
+        )}
         <ChatComposerAttachmentsStrip
           draftAddress={null}
           hostId={null}
@@ -1860,7 +1872,13 @@ function InlineUserMessageEditor({
         {editor}
       </>
     ),
-    [editing.currentContent, editor, removeImageAttachment],
+    [
+      editing.currentChatId,
+      editing.currentContent,
+      editor,
+      quote,
+      removeImageAttachment,
+    ],
   );
   const toolbar = useMemo(
     () => (
@@ -2130,10 +2148,11 @@ function useSentImageBytesResolver(): (
 function useUserMessageCopy(
   text: string,
   structuredContent: JsonContent | null,
+  onCopied: (() => void) | null,
 ): { readonly copied: boolean; readonly onCopy: () => void } {
   const { copied, copy, copyWith } = useClipboardCopy({
     resetMs: COPIED_RESET_MS,
-    onSuccess: null,
+    onSuccess: onCopied,
     onError: handleCopyError,
   });
   const resolveAttachmentBytes = useSentImageBytesResolver();
@@ -2193,7 +2212,7 @@ function MessageCopyButton({
   structuredContent: JsonContent | null;
   size: MessageActionIconSize;
 }): ReactNode {
-  const { copied, onCopy } = useUserMessageCopy(text, structuredContent);
+  const { copied, onCopy } = useUserMessageCopy(text, structuredContent, null);
 
   return (
     <MessageActionButton
@@ -2244,7 +2263,7 @@ function UserMessageTouchMenu({
   readonly copyText: string;
   readonly structuredContent: JsonContent | null;
 }): ReactNode {
-  const { onCopy } = useUserMessageCopy(copyText, structuredContent);
+  const { onCopy } = useUserMessageCopy(copyText, structuredContent, null);
   const canModify = actions !== null && actions.enabled;
   const onEdit = canModify ? actions.onEdit : null;
   const onDeleteRequest = canModify ? actions.onDeleteRequest : null;

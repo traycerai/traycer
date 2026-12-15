@@ -85,7 +85,6 @@ import { cn } from "@/lib/utils";
 import {
   COURIER_BOT_BUBBLE_WIDTH,
   CourierBotBubble,
-  CourierPullRequestCard,
 } from "@/components/courier/courier-cards";
 import { COURIER_STRIP_ROOM } from "@/components/courier/courier-strip-room";
 import {
@@ -95,10 +94,7 @@ import {
 } from "@/components/courier/courier-reaction-marks";
 import { CourierAnsweredQuestionCard } from "@/components/courier/courier-answered-question-card";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
-import {
-  CourierPullRequestCardsContext,
-  useCourierThreadMarks,
-} from "@/components/courier/courier-thread-context";
+import { useCourierThreadMarks } from "@/components/courier/courier-thread-context";
 import { courierSegmentKey } from "@/components/courier/courier-thread-marks";
 import { CourierBubbleQuote } from "@/components/courier/courier-bubble-quote";
 import { CourierStampedBubble } from "@/components/courier/courier-bubble-stamp";
@@ -719,10 +715,8 @@ function CourierTextItem({
   const marks = useCourierThreadMarks();
   const scope = useCourierChatScope();
   const scrollToBlock = useScrollToChatBlock();
-  const pullRequestCards = use(CourierPullRequestCardsContext);
   const key = courierSegmentKey(messageId, segment.id);
   const time = marks?.botBubbleTime.get(key) ?? null;
-  const pullRequests = pullRequestCards?.byBubble.get(key) ?? [];
   const quote = courierSegmentQuote(segment);
   const copyText = useCopyTextEntry(segment.markdown);
   const at = courierSegmentTime(segment) ?? sentAt;
@@ -830,15 +824,6 @@ function CourierTextItem({
             align="start"
           />
         )}
-        {pullRequestCards === null
-          ? null
-          : pullRequests.map((pr) => (
-              <CourierPullRequestCard
-                key={pr.prUrl}
-                pr={pr}
-                onOpen={pullRequestCards.open}
-              />
-            ))}
       </div>
     </div>
   );

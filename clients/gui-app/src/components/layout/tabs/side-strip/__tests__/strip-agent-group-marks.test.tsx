@@ -168,7 +168,6 @@ function promptNotification(chatId: string): MergedNotificationRow {
       sessionId: undefined,
       artifactId: undefined,
     },
-    secrets: null,
     hostKind: "approval.requested",
     appLocalKind: null,
     globalEntry: null,

@@ -22,7 +22,12 @@ import { BackgroundItemsPanel } from "@/components/chat/chat-background-items-pa
 import { ChatSandboxesPanel } from "@/components/chat/chat-sandboxes-panel";
 import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
 import type { PinnedTodoSnapshot } from "@/components/chat/chat-pinned-todos";
-import type { ChatDockSection } from "@/lib/chat/chat-dock-sections";
+import { ChatPullRequestsPanel } from "@/components/chat/chat-pull-requests-panel";
+import type { OwnerPrItem } from "@/hooks/pr/use-owner-pr-references";
+import type {
+  ChatDockPanel,
+  ChatDockSection,
+} from "@/lib/chat/chat-dock-sections";
 import type { AgentRow } from "@/hooks/agent/use-agent-stop-controls";
 import { QueuedMessagePanel } from "@/components/chat/queued-message-surface";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
@@ -40,6 +45,11 @@ import {
   ChatDockPhoneSwitcher,
 } from "@/components/chat/chat-dock-compact-strip";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import {
+  CHAT_DOCK_OVERLAY_LIST_ATTRIBUTE,
+  useChatDockListRoom,
+} from "@/components/chat/chat-dock-overlay-list";
+import { CHAT_DOCK_GROUND_ATTRIBUTE } from "@/components/chat/chat-dock-outside-press";
 import {
   ChatDockAttachedPanelSlot,
   ChatDockPillActionsHostProvider,
@@ -154,6 +164,7 @@ export interface ChatLowerDockProps {
   readonly backgroundItems: ReadonlyArray<BackgroundItem> | undefined;
   /** The sandboxes this chat's agent created, oldest first. */
   readonly sandboxes: ReadonlyArray<SandboxSummary>;
+  readonly pullRequests?: readonly OwnerPrItem[];
   /**
    * One sandbox's row in the Sandboxes panel. The surface's own, because a
    * row's Open and Stop act on a real sandbox in a chat and on nothing in the
@@ -248,6 +259,9 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
   // State rather than a ref: the phone's line reads the dock's box to tell a
   // tap outside it and to find its controls.
   const [dock, setDock] = useState<HTMLDivElement | null>(null);
+  // The room an open list may take, for every list's box to read from its
+  // first frame.
+  useChatDockListRoom(dock);
   const lineListOpen = useChatDockLineListOpen(props.epicId, props.chatId);
   // The node an open pill's actions are portalled into. State rather than a
   // ref because the panels that fill it render in the same commit and must
@@ -357,10 +371,21 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
         >
           <div
             ref={setDock}
-            className={cn("pointer-events-none", dockGutter(oneRowBelow))}
+            className={cn(
+              "pointer-events-none",
+              // While a list a chip opened lies over the conversation, the
+              // dock is solid and takes the pointer across the pane's whole
+              // width, from its top down to the message box, so no message
+              // shows or answers beside the line or the list. Read from the
+              // list's own mark, so it also holds while the list collapses.
+              "has-[[data-chat-dock-overlay-list]]:pointer-events-auto has-[[data-chat-dock-overlay-list]]:bg-canvas",
+              dockGutter(oneRowBelow),
+            )}
             data-testid="chat-lower-dock"
+            {...{ [CHAT_DOCK_GROUND_ATTRIBUTE]: "" }}
           >
             <div
+              {...{ [CHAT_DOCK_GROUND_ATTRIBUTE]: "" }}
               className={cn(
                 // No gap: the pill stands on the frame, or on the composer
                 // under an empty frame, as a tab on its top-right corner.
@@ -677,7 +702,7 @@ function ChatDockLine(props: {
  * The open requests' list or a bot's chat's open worker list, where a
  * section's list opens: one list at a time, so it and the attached slot never
  * draw together. It draws the rule under itself as the slot does, or the pixel
- * the frame's tuck takes.
+ * the frame's tuck takes, and like the slot it lies over the conversation.
  */
 function DockLineList(props: {
   readonly list: ReactNode;
@@ -685,7 +710,10 @@ function DockLineList(props: {
 }): ReactNode {
   if (props.list === null) return null;
   return (
-    <div className={props.separated ? "border-b border-border/50" : "pb-px"}>
+    <div
+      {...{ [CHAT_DOCK_OVERLAY_LIST_ATTRIBUTE]: "" }}
+      className={props.separated ? "border-b border-border/50" : "pb-px"}
+    >
       {props.list}
     </div>
   );
@@ -735,7 +763,7 @@ function dockRows(props: {
  * readers of that one fact cannot disagree.
  */
 function dockPanel(props: {
-  readonly section: ChatDockSection;
+  readonly section: ChatDockPanel;
   readonly attached: boolean;
   readonly separated: boolean;
   readonly editing: boolean;
@@ -762,10 +790,14 @@ function dockPanel(props: {
 }
 
 function dockPanelContent(
-  section: ChatDockSection,
+  section: ChatDockPanel,
   separated: boolean,
   dock: ChatLowerDockProps,
 ): ReactNode {
+  if (section === "pullRequests") {
+    if (!dock.pullRequests?.length) return null;
+    return <ChatPullRequestsPanel items={dock.pullRequests} />;
+  }
   if (section === "filesChanged") {
     return (
       <ChatAccumulatedChangesPanel

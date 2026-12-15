@@ -87,6 +87,7 @@ import {
 } from "@/lib/query-keys";
 import { pendingSend } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { holdPendingSandboxSendOwnership } from "@/lib/sandboxes/pending-sandbox-send-ownership";
+import * as pendingStageAuthority from "@/lib/sandboxes/pending-stage-authority";
 import {
   pendingSendSurfaceKey,
   usePendingSandboxSendStore,
@@ -3707,5 +3708,93 @@ describe("a setup draft's own stage once its draft is gone", () => {
       useSurfaceHostSelectionStore.getState().selections[WINDOW_SURFACE_KEY],
     ).toBe(NEW_HOST_ID);
     expect(auth.verbs).toEqual([]);
+  });
+});
+
+describe("waking an existing sandbox for a pending send", () => {
+  /** The signed-in owner's pending send, staged on an existing resting sandbox. */
+  function pendingOnRestingSandbox(id: string): Promise<boolean> {
+    useAuthStore
+      .getState()
+      .setSignedIn(
+        { userId: "user-1", userName: "U", email: "u@example.com" },
+        { userId: "user-1", username: "U" },
+        [],
+      );
+    onTestFinished(() => useAuthStore.getState().setSignedOut());
+    surfaceKey = pendingSendSurfaceKey(id);
+    usePendingSandboxSendStore.getState().add(pendingSend({ id }));
+    onTestFinished(() => {
+      usePendingSandboxSendStore.setState({ sends: {} });
+    });
+    useStagedSandboxStore.getState().stage(surfaceKey, RESTING);
+    const ownership = holdPendingSandboxSendOwnership(id);
+    onTestFinished(ownership.release);
+    return ownership.ready;
+  }
+
+  function restingHarness() {
+    return harness(
+      {
+        lists: [
+          listOf(
+            row({
+              id: "sbx_resting",
+              hostId: "host-resting",
+              state: "awake",
+              guestConfigured: true,
+            }),
+          ),
+        ],
+        entries: [{ ...DIALABLE, hostId: "host-resting" }],
+      },
+      true,
+    );
+  }
+
+  it("makes no wake call and records no created sandbox on a first held observation, then wakes once when a resumed run is ready", async () => {
+    expect(await pendingOnRestingSandbox("send-held-wake")).toBe(true);
+    const hold = vi
+      .spyOn(pendingStageAuthority, "holdPendingSandboxStageObservation")
+      .mockReturnValueOnce(null);
+    onTestFinished(() => hold.mockRestore());
+    const { wake, deps } = restingHarness();
+
+    await run(false, deps);
+
+    expect(hold).toHaveBeenCalledTimes(1);
+    expect(hold).toHaveBeenCalledWith(surfaceKey);
+    expect(wake).not.toHaveBeenCalled();
+    expect(stageOf()).toMatchObject({
+      phase: "creating",
+      createdSandboxId: null,
+      createdHostId: null,
+    });
+
+    await resumeRetained(deps);
+
+    expect(hold).toHaveBeenCalledTimes(2);
+    expect(wake).toHaveBeenCalledTimes(1);
+    expect(wake).toHaveBeenCalledWith("host-resting", "send");
+  });
+
+  it("makes no wake call when the stage is cancelled as the existing sandbox reports booting", async () => {
+    expect(await pendingOnRestingSandbox("send-cancel-at-boot")).toBe(true);
+    const { wake, deps } = restingHarness();
+    let cancellations = 0;
+    const unsubscribe = useStagedSandboxStore.subscribe((state) => {
+      const stage = state.bySurface[surfaceKey];
+      if (stage?.phase !== "creating" || stage.step !== "booting") return;
+      unsubscribe();
+      cancellations += 1;
+      useStagedSandboxStore.getState().cancel(surfaceKey);
+    });
+    onTestFinished(unsubscribe);
+
+    await run(false, deps);
+
+    expect(cancellations).toBe(1);
+    expect(wake).not.toHaveBeenCalled();
+    expect(stageOf().phase).toBe("staged");
   });
 });

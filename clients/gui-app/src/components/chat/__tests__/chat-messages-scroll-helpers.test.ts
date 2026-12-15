@@ -15,6 +15,7 @@ import {
   chatTimelineNavigationSettledAtLocation,
   chatTimelineRowKeyForBlock,
   chatViewportAnchorRowIndex,
+  createLandingRowLookup,
   CHAT_ARROW_SCROLL_STEP_PX,
   CHAT_TIMELINE_NAVIGATION_VIEW_OFFSET_PX,
   selectActiveUserMessageId,
@@ -134,6 +135,34 @@ describe("chatTimelineLocationForMessage", () => {
     expect(
       chatTimelineLocationForMessage("missing", indexById, false),
     ).toBeNull();
+  });
+});
+
+it("tracks a gliding block through slice moves and a new split without rescanning unchanged messages", () => {
+  const first = textSegment("first");
+  const card = subagentSegment("card", []);
+  const turn = { ...assistant("turn", 2), segments: [first, card] };
+  const messages = [user("u", 1), turn];
+  const rows = rowsOf(messages);
+  const find = vi.spyOn(messages, "find");
+  const lookup = createLandingRowLookup(turn.id, card.id, true);
+  expect(lookup(messages, buildRowKeyToIndex(rows))).toEqual({
+    rowKey: "turn",
+    index: 1,
+  });
+  expect(lookup(messages, buildRowKeyToIndex(rows.slice(1)))).toEqual({
+    rowKey: "turn",
+    index: 0,
+  });
+  expect(
+    lookup(messages, buildRowKeyToIndex(rows.slice(0, 1))).index,
+  ).toBeUndefined();
+  expect(find).toHaveBeenCalledTimes(1);
+
+  const streamed = [{ ...turn, segments: [first, textSegment("new"), card] }];
+  expect(lookup(streamed, buildRowKeyToIndex(rowsOf(streamed)))).toEqual({
+    rowKey: "turn#new",
+    index: 1,
   });
 });
 
@@ -576,13 +605,17 @@ describe("placeChatReaderAnchor over a long turn's parts", () => {
   }
 
   function placed(capture: ChatTimelineReaderAnchorCapture) {
-    return placeChatReaderAnchor(capture, rowsOf([turn]), [turn], true).map(
-      ({ key, offsetInRow, screenOffset }) => ({
-        key,
-        offsetInRow,
-        screenOffset,
-      }),
-    );
+    const rows = rowsOf([turn]);
+    return placeChatReaderAnchor(
+      capture,
+      { rows, listIndex: buildRowKeyToIndex(rows) },
+      [turn],
+      true,
+    ).map(({ key, offsetInRow, screenOffset }) => ({
+      key,
+      offsetInRow,
+      screenOffset,
+    }));
   }
 
   it("keeps the offset in the row while the part still has its key", () => {
@@ -630,9 +663,10 @@ describe("placeChatReaderAnchor over a long turn's parts", () => {
     // The messages in hand cut no part, so the segment maps to the whole turn.
     const uncut = { ...turn, segments: [textSegment("text-first")] };
 
+    const rows = rowsOf([turn]);
     const keys = placeChatReaderAnchor(
       captureIn("text-later", null),
-      rowsOf([turn]),
+      { rows, listIndex: buildRowKeyToIndex(rows) },
       [uncut],
       true,
     ).map(({ key, offsetInRow }) => ({ key, offsetInRow }));

@@ -12,7 +12,11 @@ import {
   freshSpanNamesRow,
   hasCurrentUnavailableDeclaration,
 } from "@/components/chat/chat-follow-window-proof";
-import { isTranscriptListRowUnchanged } from "@/components/chat/chat-stable-rows";
+import {
+  indexTranscriptRows,
+  isTranscriptListRowUnchanged,
+  type IndexedTranscriptRows,
+} from "@/components/chat/chat-stable-rows";
 import {
   savedReaderAnchorFields,
   readingViewOffset,
@@ -38,8 +42,8 @@ import {
 } from "@/components/chat/chat-timeline-follow-latch";
 import {
   acceptExhaustedPersistedRestoreFallback,
-  buildRowKeyToIndex,
   chatTimelineRowKeyForBlock,
+  createLandingRowLookup,
   CHAT_ARROW_SCROLL_STEP_PX,
   CHAT_TIMELINE_NAVIGATION_VIEW_OFFSET_PX,
   chatTimelineLocationForMessage,
@@ -219,9 +223,10 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 import { isEpicCanvasTileInstanceLive } from "@/stores/epics/canvas/tile-instance-liveness";
 import { resolveHostedTileOwnership } from "@/components/epic-canvas/surface-host/hosted-tile-resolver";
 import { ConcealmentKeepsBoxContext } from "@/components/epic-canvas/surface-host/concealment-keeps-box-context";
-import type {
-  ChatMessage as ChatMessageModel,
-  MessageSegment,
+import {
+  type ChatMessage as ChatMessageModel,
+  isUnstoredLocalSend,
+  type MessageSegment,
 } from "@/stores/composer/chat-store";
 import {
   createFallbackAnnouncementObserver,
@@ -652,6 +657,10 @@ export type ChatMessageScrollRequest =
 
 const COURIER_KEY_PREFIX = "courier:";
 const EMPTY_BACKGROUND_TOOL_BLOCK_IDS: ReadonlySet<string> = new Set();
+const lastListIndex = new WeakMap<
+  RefObject<LegendListRef | null>,
+  IndexedTranscriptRows
+>();
 const EMPTY_ROW_INDEX_BY_KEY: ReadonlyMap<string, number> = new Map();
 /** Stable identity, so the legacy line's skeleton hand-off stays a no-op. */
 const EMPTY_ROW_SKELETON: readonly (RowSkeletonEntry | undefined)[] = [];
@@ -1130,6 +1139,23 @@ function currentRestoreOwner(
     return false;
   return window.spans.some(
     (span) => span.rowIds[ordinal - span.fromOrdinal] === row.key,
+  );
+}
+
+/**
+ * No proof makes the tail a destination while a closed fold, an index with no
+ * rows, or a send the host has not stored yet ends the list.
+ */
+function restoreDestinationCanBeProven(
+  window: TranscriptWindow,
+  rows: readonly TranscriptListRow[],
+): boolean {
+  const displayed = rows.at(-1);
+  return (
+    window.rowCount > 0 &&
+    displayed !== undefined &&
+    displayed.kind !== "fold" &&
+    !(displayed.kind === "hydrated" && isUnstoredLocalSend(displayed.model))
   );
 }
 
@@ -3232,13 +3258,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     ],
   );
 
-  // Which rows hold a folded old chat's old conversation, for its pull request
-  // cards; `null` while nothing is folded.
-  const oldHistoryOldMessage = useMemo(() => {
-    const cut = oldHistoryCutNow;
-    if (cut?.kind !== "fold") return null;
-    return (message: ChatMessageModel) => isOldHistoryRow(cut, message);
-  }, [oldHistoryCutNow]);
   const firstRowMount = useRef<((row: HTMLElement) => void) | null>(null);
   const foldRow = useRef<HTMLDivElement | null>(null);
   // Which rows the list draws classic, and the fold's toggle.
@@ -3401,6 +3420,15 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     () => transcriptRowSliceRows(chatRows, resolvedRowSlice),
     [chatRows, resolvedRowSlice],
   );
+  const chatTimelineRef = useRef<LegendListRef | null>(null);
+  const listIndex = useMemo(() => {
+    const next = indexTranscriptRows(
+      listRows,
+      lastListIndex.get(chatTimelineRef),
+    );
+    lastListIndex.set(chatTimelineRef, next);
+    return next.byKey;
+  }, [listRows]);
   // A restored row becomes LegendList's own `initialScrollIndex`
   // measurement bootstrap - the same self-correcting path
   // `initialScrollAtEnd` uses, carrying the saved pixel offset. `null` for a
@@ -3510,7 +3538,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const resolvePendingRestoreEndLandingRef = useRef<(() => boolean) | null>(
     null,
   );
-  const chatTimelineRef = useRef<LegendListRef | null>(null);
   // The skeleton is how a measured row is matched back to the `byteLength` it
   // was estimated from. A layout effect rather than a render-time call: this
   // writes, and the memory must not be advanced by a render React discards.
@@ -3527,6 +3554,17 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // reactive: the height memory has to be told, and nothing else would.
   const uiFontSize = useSettingsStore((state) => state.uiFontSize);
   const followLatchRef = useRef<ChatTimelineFollowLatch | null>(null);
+  // A bot conversation's tapped message holds the view still while its
+  // actions are open over it, as a finger resting on the transcript does in
+  // both places that one holds it: the follow latch and the list's scroller.
+  const holdCourierView = useCallback((): (() => void) => {
+    const releaseLatch = followLatchRef.current?.holdContact() ?? null;
+    const releaseList = chatTimelineRef.current?.holdTouchScroll() ?? null;
+    return () => {
+      releaseList?.();
+      releaseLatch?.();
+    };
+  }, []);
   const [readerAnchorSource, setReaderAnchorSource] = useState<
     ChatTimelineFollowLatch["readerAnchor"] | null
   >(null);
@@ -3555,6 +3593,18 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       baselineEpoch,
     };
   }, [readerSession, baselineEpoch]);
+  // A held stream resumes with the same window and rows. This is what re-runs
+  // a restore that waited on the baseline when its connection opens again.
+  const subscribeToReaderSession = useCallback(
+    (onChange: () => void): (() => void) =>
+      readerSession?.store.subscribe(onChange) ?? (() => undefined),
+    [readerSession],
+  );
+  const readerBaselineIsCurrent = useSyncExternalStore(
+    subscribeToReaderSession,
+    () =>
+      hasCurrentFollowBaseline(readerSession?.store.getState(), baselineEpoch),
+  );
   useEffect(() => {
     const proof = parkedProofRef.current;
     if (proof !== null && proof.owner !== readerSession?.store) {
@@ -3670,11 +3720,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const resolvedRowSliceRef =
     useRef<ResolvedTranscriptRowSlice>(resolvedRowSlice);
   const listStartRef = useRef(resolvedRowSlice.start);
-  // Seeded EMPTY, not with `buildRowKeyToIndex(listRows)`: a `useRef`
-  // argument is evaluated on every render and discarded after the first, and
-  // this one is an O(rows) map build per streaming token. Its layout effect
-  // populates it before paint. Unlike `listRowsRef`, no descendant layout
-  // callback consumes this map, so it does not need insertion-phase freshness.
+  // Navigation sees only committed list positions. The full chat can
+  // contain both earlier and later rows outside this height-capped slice.
   const rowIndexByKeyRef = useRef(EMPTY_ROW_INDEX_BY_KEY);
   const scrollRequestRef = useRef(scrollRequest);
   const handledScrollRequestIdRef = useRef<number | null>(null);
@@ -3730,6 +3777,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   );
   const blockReveal = useChatNavigationBlockReveal({
     getScroller,
+    rowIndexByKeyRef,
   });
   const activeNavigationSettleCleanupRef =
     useRef<ActiveNavigationSettleCleanup | null>(null);
@@ -4135,16 +4183,16 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         ? []
         : placeChatReaderAnchor(
             readerCapture,
-            chatRows,
+            { rows: chatRows, listIndex },
             renderedMessages,
             splitLongTurns,
           ),
-    [chatRows, readerCapture, renderedMessages, splitLongTurns],
+    [chatRows, listIndex, readerCapture, renderedMessages, splitLongTurns],
   );
-  const inSlice = useMemo(() => {
-    const keys = new Set(listRows.map((row) => row.key));
-    return placements.filter(({ key }) => keys.has(key));
-  }, [listRows, placements]);
+  const inSlice = useMemo(
+    () => placements.filter(({ key }) => listIndex.has(key)),
+    [listIndex, placements],
+  );
   const stablePlacements = useStableValue(inSlice, sameReaderAnchorPlacements);
   const preferredReaderKey = placements.at(0)?.key;
   const visibleReaderKey = stablePlacements.at(0)?.key;
@@ -4212,11 +4260,16 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     };
   }, [blockedReaderSlice, readerGeneration, sliceRequest, stablePlacements]);
   const retainedReaderAnchorGeneration = readerAnchor?.generation;
-  const heldOrdinal =
-    preferredReaderKey === undefined
-      ? null
-      : (chatRows.find((row) => row.key === preferredReaderKey)?.ordinal ??
-        null);
+  const heldOrdinal = useMemo(() => {
+    if (preferredReaderKey === undefined) return null;
+    const index = listIndex.get(preferredReaderKey);
+    if (index !== undefined && listIndex.size === chatRows.length) {
+      return chatRows[index].ordinal;
+    }
+    return (
+      chatRows.find((row) => row.key === preferredReaderKey)?.ordinal ?? null
+    );
+  }, [chatRows, listIndex, preferredReaderKey]);
   useLayoutEffect(() => {
     if (heldOrdinal === null || !readerSession) return;
     return readerSession.store.getState().holdTranscriptOrdinal(heldOrdinal);
@@ -5027,8 +5080,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   }, [chatRows, listRows, renderedMessages, resolvedRowSlice]);
 
   useLayoutEffect(() => {
-    rowIndexByKeyRef.current = buildRowKeyToIndex(listRows);
-  }, [listRows]);
+    rowIndexByKeyRef.current = listIndex;
+  }, [listIndex]);
 
   // The navigation a re-seat was made for runs once the list holds the new
   // slice: LegendList took the rows in its own layout effect, which runs
@@ -6130,23 +6183,16 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     (request: PendingScrollRequestLanding): boolean => {
       const { messageId, blockId, requestId } = request;
       const list = chatTimelineRef.current;
-      // The part that draws the named card - see `chatTimelineRowKeyForBlock`.
-      // Re-resolved on every issue below, because a turn still streaming can
-      // grow a part between them.
-      const rowKey = (): string =>
-        chatTimelineRowKeyForBlock(
-          renderedMessagesRef.current,
-          messageId,
-          blockId,
-          splitLongTurns,
-        );
-      const initialIndex = rowIndexByKeyRef.current.get(rowKey());
+      const lookup = createLandingRowLookup(messageId, blockId, splitLongTurns);
+      const landingRow = () =>
+        lookup(renderedMessagesRef.current, rowIndexByKeyRef.current);
+      const { rowKey: initialKey, index: initialIndex } = landingRow();
       if (!list) return false;
       if (initialIndex === undefined) {
         // A row of the chat outside the list's slice: re-seat around it. The
         // request stays pending, and the `listRows` effect below lands it
         // once the list holds the row.
-        if (revealRowInSlice(rowKey(), () => undefined, null) === "revealing")
+        if (revealRowInSlice(initialKey, () => undefined, null) === "revealing")
           glideSpentRequestIdRef.current = requestId;
         return false;
       }
@@ -6177,7 +6223,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const viewOffset = (): number => {
         if (request.kind === "message")
           return CHAT_TIMELINE_NAVIGATION_VIEW_OFFSET_PX;
-        const row = queryMountedChatRowRoot(scrollNode, rowKey());
+        const row = queryMountedChatRowRoot(scrollNode, landingRow().rowKey);
         const divider = row?.querySelector<HTMLElement>(
           "[data-unread-divider]",
         );
@@ -6186,8 +6232,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           : row.getBoundingClientRect().top -
               divider.getBoundingClientRect().top;
       };
-      const targetIndex = (): number | null =>
-        rowIndexByKeyRef.current.get(rowKey()) ?? null;
+      const targetIndex = (): number | null => landingRow().index ?? null;
       // Idempotent: the cleanup below runs `finish` again after a landing
       // that already settled, and ownership must be released exactly once.
       let landingFinished = false;
@@ -6208,11 +6253,20 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       // landing. `null` while the row (or card) is not mounted, so a glide
       // never runs toward an estimate.
       const glideDestination = (): number | null => {
-        if (queryMountedChatRowRoot(scrollNode, rowKey()) === null) return null;
-        if (blockId !== null)
-          return chatBlockCenteredScrollTop(scrollNode, messageId, blockId);
-        const index = targetIndex();
-        return index === null ? null : issueTarget(index);
+        const { rowKey, index } = landingRow();
+        if (
+          index === undefined ||
+          queryMountedChatRowRoot(scrollNode, rowKey) === null
+        )
+          return null;
+        return blockId !== null
+          ? chatBlockCenteredScrollTop(
+              scrollNode,
+              messageId,
+              blockId,
+              rowIndexByKeyRef.current,
+            )
+          : issueTarget(index);
       };
       // The furthest a card's centre can be, on the reader's side `from`,
       // while only its row's position and size are known.
@@ -6322,8 +6376,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           });
       };
       const landedOnHydratedRow = (): boolean => {
-        const index = targetIndex();
-        if (index === null) return false;
+        const { rowKey, index } = landingRow();
+        if (index === undefined) return false;
         if (
           !chatTimelineNavigationLandedAtLocation(
             {
@@ -6338,7 +6392,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         ) {
           return false;
         }
-        return queryMountedChatRowRoot(scrollNode, rowKey()) !== null;
+        return queryMountedChatRowRoot(scrollNode, rowKey) !== null;
       };
 
       const landedOnGlideBlock = (): boolean => {
@@ -6439,7 +6493,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           // nonetheless mounted where the browser clamped. That is a landing
           // the reader can see, so it still rings and reveals its card.
           // Overscan can keep a row mounted far outside the viewport.
-          const row = queryMountedChatRowRoot(scrollNode, rowKey());
+          const { rowKey, index } = landingRow();
+          const row =
+            index === undefined
+              ? null
+              : queryMountedChatRowRoot(scrollNode, rowKey);
           const viewport = scrollNode.getBoundingClientRect();
           const bounds = row?.getBoundingClientRect();
           if (
@@ -7591,7 +7649,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         rowKeys,
       );
       if (!neighbor?.anchorMessageId) {
-        retireGoneAnchor(false, undefined);
+        settleNeverNamedRestore();
         return;
       }
       const key = neighbor.anchorMessageId;
@@ -7755,6 +7813,46 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       );
     },
   );
+  // The finished index names every row and none is the saved one. A restore
+  // parked at the tail, or waiting for a missing part of a turn, takes the
+  // end itself once the tail is proven current: the tail hydrating below the
+  // parked view moves the end away from it, and a passive replay waits for a
+  // view at the strict bottom. Any other restore, or a tail no proof can make
+  // current, retires at once and leaves the follow to the latch.
+  const settleNeverNamedRestore = useEffectEvent((): void => {
+    const store = readerSession?.store;
+    const window = transcriptWindowRef.current;
+    if (
+      !(initialParkAtEnd || isSavedTurnPart) ||
+      store === undefined ||
+      window === null ||
+      !restoreDestinationCanBeProven(window, chatRowsRef.current)
+    ) {
+      retireGoneAnchor(false, undefined);
+      return;
+    }
+    const authorityIsCurrent = (): boolean => {
+      const state = store.getState();
+      return (
+        restoreAuthorityRef.current.store === store &&
+        restoreAuthorityRef.current.baselineEpoch === baselineEpoch &&
+        transcriptWindowRef.current === window &&
+        state.transcriptWindow === window &&
+        hasCurrentFollowBaseline(state, baselineEpoch)
+      );
+    };
+    if (!authorityIsCurrent()) return;
+    if (!currentRestoreDestination(window, chatRowsRef.current)) {
+      requestRestoreProof(window.rowCount - 1);
+      return;
+    }
+    retireGoneAnchor(
+      true,
+      () =>
+        authorityIsCurrent() &&
+        currentRestoreDestination(window, chatRowsRef.current),
+    );
+  });
   const finishUnavailableRestore = useEffectEvent(
     (
       row: Extract<TranscriptListRow, { readonly kind: "placeholder" }>,
@@ -7955,6 +8053,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     isSavedTurnPart,
     phoneRestore,
     readerSession,
+    readerBaselineIsCurrent,
     holdTranscriptOrdinal,
     releaseParkedRow,
     transcriptWindow,
@@ -8409,6 +8508,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     <ChatTimeline
       oldHistory={timelineOldHistory}
       rows={listRows}
+      rowIndex={listIndex}
       readerAnchor={readerAnchor}
       readerAnchorSourceForProp={readerAnchorSource}
       onReaderAnchorSource={setReaderAnchorSource}
@@ -8502,15 +8602,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                   inert={subagentDrillIn.openId !== null}
                 >
                   {courierSkin ? (
-                    <CourierThreadProvider
-                      rows={chatRows}
-                      sourceRows={messages}
-                      isOldMessage={oldHistoryOldMessage}
-                      epicId={epicId}
-                      hostId={hostId}
-                      chatId={taskId}
-                    >
-                      <CourierTouchLayer>{timeline}</CourierTouchLayer>
+                    <CourierThreadProvider rows={chatRows} chatId={taskId}>
+                      <CourierTouchLayer holdView={holdCourierView}>
+                        {timeline}
+                      </CourierTouchLayer>
                     </CourierThreadProvider>
                   ) : (
                     timeline
@@ -8546,6 +8641,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                       state={scrollToEndPillState}
                       onClick={() => scrollToEnd(true, "pill", undefined)}
                       bottomOffsetPx={endInset + 4}
+                      // A bot's conversation says what the bot is doing in
+                      // its working line; its button is only an arrow.
+                      variant={courierSkin ? "arrow" : "words"}
                     />
                   ) : null}
                 </div>

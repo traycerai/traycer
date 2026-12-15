@@ -1,5 +1,13 @@
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import { cancelActiveDockPanelResize } from "@/components/chat/chat-dock-panel-resize";
+import {
+  CHAT_DOCK_LIST_CHROME_ATTRIBUTE,
+  CHAT_DOCK_OVERLAY_LIST_ATTRIBUTE,
+} from "@/components/chat/chat-dock-overlay-list";
+import {
+  isDockHidden,
+  useOutsidePressCloses,
+} from "@/components/chat/chat-dock-outside-press";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 import { cn } from "@/lib/utils";
 import {
@@ -19,7 +27,14 @@ import {
   useChatDockOpenStore,
 } from "@/stores/chats/chat-dock-open-store";
 import * as m from "motion/react-m";
-import { Bot, Box, FileDiff, ListChecks, type LucideIcon } from "lucide-react";
+import {
+  Bot,
+  Box,
+  FileDiff,
+  GitPullRequest,
+  ListChecks,
+  type LucideIcon,
+} from "lucide-react";
 import { MessageSquareClock } from "@/components/notifications/message-square-clock";
 import {
   ChatDockChipArrival,
@@ -28,7 +43,7 @@ import {
 } from "@/components/chat/chat-dock-compact-chip";
 import {
   CHAT_DOCK_SECTION_NAME,
-  type ChatDockSection,
+  type ChatDockPanel,
 } from "@/lib/chat/chat-dock-sections";
 import { LAYOUT_CLUSTER_ATTRIBUTE } from "@/components/layout-editor/canvas/region-drag";
 import { LayoutClusterContextMenu } from "@/components/layout-editor/region-quick-verbs";
@@ -70,6 +85,7 @@ export function ChatDockCompactStripProvider(props: {
 
 const GLYPH_ICONS: Readonly<Record<ChatDockCompactChipGlyph, LucideIcon>> = {
   filesChanged: FileDiff,
+  pullRequests: GitPullRequest,
   activeAgents: Bot,
   // The section's own mark, resting and working alike - the same
   // chat-with-a-clock `StatusGlyph` draws for background-only
@@ -249,7 +265,7 @@ function ChatDockCompactPill(props: {
       ref={hotspotRef}
     >
       <ChatDockCompactChip
-        tone="default"
+        tone={props.chip.tone ?? "default"}
         variant="segment"
         more={0}
         icon={
@@ -316,7 +332,7 @@ function ChatDockCompactPillItem(props: {
   readonly controls: string | null;
   readonly motionEnabled: boolean;
   readonly settled: boolean;
-  readonly onToggle: (section: ChatDockSection) => void;
+  readonly onToggle: (section: ChatDockPanel) => void;
 }): ReactNode {
   const { chip, expanded, onToggle } = props;
   const itemRef = useRef<HTMLSpanElement | null>(null);
@@ -438,7 +454,7 @@ function lineSectionChip(
 /**
  * Most urgent first, for the phone's one chip and its switcher: the requests
  * that wait on the person, failed workers, then working ones (or a chat's own
- * agents), then changed files, background work, sandboxes and the todo.
+ * agents), then changed files, pull requests, background work, sandboxes and the todo.
  */
 const PHONE_SECTION_ORDER: ReadonlyArray<string> = [
   "requests",
@@ -446,6 +462,7 @@ const PHONE_SECTION_ORDER: ReadonlyArray<string> = [
   "working",
   "activeAgents",
   "filesChanged",
+  "pullRequests",
   "background",
   "sandboxes",
   "todo",
@@ -470,7 +487,7 @@ function chipLineSection(
     name: CHAT_DOCK_SECTION_NAME[chip.section],
     text: chip.text,
     words: null,
-    tone: "default",
+    tone: chip.tone ?? "default",
     working: chip.working,
     lineDeltas: chip.lineDeltas,
     awake: chip.awake,
@@ -567,9 +584,10 @@ export function ChatDockPhoneChip(props: {
  * The line on a phone, built once for the chip, the switcher and the open
  * list (`ChatDockPhoneLineContext`); nothing elsewhere, where each section
  * draws its own segment. It also holds what the phone does with the open
- * list: an emptied list gives way to the next, a tap outside closes it, each
- * list keeps its place while the switcher swaps them, and focus stays on its
- * section when the layout switches between the phone's and the desktop's.
+ * list: an emptied list gives way to the next, each list keeps its place
+ * while the switcher swaps them, and focus stays on its section when the
+ * layout switches between the phone's and the desktop's. A press outside
+ * closes the open list in either layout.
  */
 export function ChatDockPhoneLineProvider(props: {
   readonly phone: boolean;
@@ -584,10 +602,9 @@ export function ChatDockPhoneLineProvider(props: {
   const { dock } = props;
   const strip = useChatDockCompactStrip();
   const tabIdBase = useId();
-  const sections = props.phone
-    ? phoneLineSections(props.workerSections, strip)
-    : null;
-  const open = sections?.find((section) => section.open) ?? null;
+  const lineSections = phoneLineSections(props.workerSections, strip);
+  const sections = props.phone ? lineSections : null;
+  const open = lineSections.find((section) => section.open) ?? null;
   const storedOpen = useChatDockOpenStore((state) =>
     state.openByChat.has(chatDockKey(props.epicId, props.chatId)),
   );
@@ -595,7 +612,7 @@ export function ChatDockPhoneLineProvider(props: {
     storedOpen,
     ready: props.snapshotLoaded,
   });
-  useOutsideTapCloses(dock, open);
+  useOutsidePressCloses(dock, open, props.phone);
   useListPlaceKept(dock, openListKey(props.workerSections, strip), props.phone);
   useFocusKeptAcrossLayouts(dock, props.phone);
   return (
@@ -702,7 +719,7 @@ function useEmptiedListMovesOn(
     // Nothing moves on while the dock is hidden under the keyboard's one-row
     // layout: its worker lists are the row's then, and a list closed there
     // on purpose must not read as one that emptied.
-    if (sections === null || dock === null || isHidden(dock)) {
+    if (sections === null || dock === null || isDockHidden(dock)) {
       last.current = null;
       return;
     }
@@ -731,71 +748,6 @@ function useEmptiedListMovesOn(
     focusOn.current = null;
     focusDockControl(dock, key);
   });
-}
-
-/**
- * Whether the dock is out of reach: hidden under the keyboard's one-row
- * layout, whose wrapper is inert while it is, or in a tile that is not shown.
- */
-function isHidden(dock: HTMLElement): boolean {
-  return dock.closest("[inert]") !== null;
-}
-
-/** What draws over the chat and keeps its own taps. */
-const LAYERED_SURFACES =
-  '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]';
-
-/**
- * On a phone, a tap outside the dock closes its open list; one in a menu, a
- * dialog or a popover drawn over the chat is theirs. Focus the tap left on
- * nothing returns to the chip. A scroll is not a tap and leaves it open.
- *
- * Where the press STARTED decides it: choosing a tab swaps the list and moves
- * the switcher before the press ends, and a click whose press and release
- * land on different elements goes to their common ancestor, which is
- * outside the dock.
- */
-function useOutsideTapCloses(
-  dock: HTMLDivElement | null,
-  open: ChatDockLineSection | null,
-): void {
-  const pressedOutside = useRef(false);
-  useEffect(() => {
-    if (dock === null || open === null) return undefined;
-    const doc = dock.ownerDocument;
-    const onPointerDown = (event: PointerEvent): void => {
-      const target = event.target;
-      pressedOutside.current =
-        // A dock hidden under the keyboard's one-row layout keeps its open
-        // list for when it is back; a tap then is not a dismissal.
-        !isHidden(dock) &&
-        target instanceof Element &&
-        !dock.contains(target) &&
-        target.closest(LAYERED_SURFACES) === null;
-    };
-    // A scroll that started outside ends here, not in a click.
-    const onPointerCancel = (): void => {
-      pressedOutside.current = false;
-    };
-    const onClick = (): void => {
-      if (!pressedOutside.current) return;
-      pressedOutside.current = false;
-      open.toggle();
-      if (doc.activeElement === null || doc.activeElement === doc.body) {
-        dock
-          .querySelector<HTMLElement>("[data-dock-phone-chip] button")
-          ?.focus();
-      }
-    };
-    doc.addEventListener("pointerdown", onPointerDown, true);
-    doc.addEventListener("pointercancel", onPointerCancel, true);
-    doc.addEventListener("click", onClick);
-    return () => {
-      doc.removeEventListener("pointerdown", onPointerDown, true);
-      doc.removeEventListener("pointercancel", onPointerCancel, true);
-      doc.removeEventListener("click", onClick);
-    };
-  }, [dock, open]);
 }
 
 /**
@@ -1014,6 +966,11 @@ export function ChatDockPhoneSwitcher(): ReactNode {
       activationMode="manual"
       onValueChange={(key) => {
         sections.find((section) => section.key === key)?.toggle();
+      }}
+      // The top of the open list, over the conversation with it.
+      {...{
+        [CHAT_DOCK_OVERLAY_LIST_ATTRIBUTE]: "",
+        [CHAT_DOCK_LIST_CHROME_ATTRIBUTE]: "",
       }}
       className="gap-0"
     >

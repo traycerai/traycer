@@ -131,23 +131,22 @@ describe("the pill panel hugs its content, up to a share of the chat pane", () =
   it("caps the body rather than sizing it", () => {
     renderPanelInPane(PANE_HEIGHT);
 
-    // Read as CLASSES, not as a substring: `max-h-[...]` contains `h-[...]`,
-    // so a `toContain` here would pass against the very utility this test
-    // exists to refuse.
+    // Read as class tokens so the panel-height share may be combined with
+    // another cap without allowing a fixed height.
     const classes = (
       screen.getByTestId("panel-rows").getAttribute("class") ?? ""
     )
       .split(/\s+/)
       .filter(Boolean);
-    // The whole of L-151 in two lines: the share is the point the body STOPS
-    // growing, and nothing anywhere tells it how tall to be. Five todo rows
-    // draw five todo rows; a long file list stops here and scrolls.
-    expect(classes).toContain(
-      `max-h-[var(${CHAT_DOCK_PANEL_HEIGHT_PROPERTY})]`,
+    // The body's cap includes the pane share and can also honor a smaller
+    // dock-list room; five todo rows still draw naturally, and long lists scroll.
+    const panelHeightCaps = classes.filter(
+      (token) =>
+        token.startsWith("max-h-[") &&
+        token.includes(`var(${CHAT_DOCK_PANEL_HEIGHT_PROPERTY})`),
     );
-    expect(classes).not.toContain(
-      `h-[var(${CHAT_DOCK_PANEL_HEIGHT_PROPERTY})]`,
-    );
+    expect(panelHeightCaps).toHaveLength(1);
+    expect(classes.some((token) => token.startsWith("h-["))).toBe(false);
     expect(classes).toContain("overflow-y-auto");
   });
 

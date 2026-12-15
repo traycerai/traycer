@@ -100,6 +100,10 @@ import {
   outlinePaneOf,
   usePaneEmphasisStore,
 } from "@/stores/epics/canvas/pane-emphasis-store";
+import {
+  setTileVideoFloating,
+  useFloatingVideoTilesStore,
+} from "@/stores/epics/canvas/floating-video-tiles-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   WORKSPACE_FILE_TAB_KIND,
@@ -992,6 +996,16 @@ function specTab(n: number): EpicCanvasTileRef {
   };
 }
 
+function fileTab(n: number): EpicCanvasTileRef {
+  return {
+    id: `file-${n}`,
+    instanceId: `inst-file-${n}`,
+    type: "file",
+    name: `File ${n}`,
+    hostId: "host-A",
+  };
+}
+
 function pane(
   tabs: ReadonlyArray<EpicCanvasTileRef>,
   activeTabId: string | null,
@@ -1323,6 +1337,7 @@ describe("<TabGroupView />", () => {
     testState.stableTileSurfaceHostEnabled = false;
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     usePaneEmphasisStore.setState({ outlinedInstanceId: null, flash: null });
+    useFloatingVideoTilesStore.setState({ instanceIds: new Set() });
   });
 
   it("defers pane activation until after activation-safe child clicks run", async () => {
@@ -1503,6 +1518,28 @@ describe("<TabGroupView />", () => {
     expect(testState.unmounts.get("spec-1")).toBe(1);
     expect(testState.unmounts.get("spec-2")).toBeUndefined();
     expect(testState.unmounts.get("terminal-1")).toBeUndefined();
+  });
+
+  // A body that unmounts under a floating video leaves the detached video
+  // playing in its window with nothing to stop it.
+  it("keeps a floating file tile's body mounted in a hidden pane while it is not the active tab, until it stops floating", async () => {
+    const tabs = [fileTab(1), specTab(1)];
+    seedCanvas(tabs, "inst-file-1");
+    const { rerender } = render(groupView(tabs, "inst-file-1", true));
+    seedCanvas(tabs, "inst-spec-1");
+    rerender(groupView(tabs, "inst-spec-1", true));
+    await waitFor(() => {
+      expect(testState.mounts.get("file-1")).toBe(1);
+    });
+    act(() => setTileVideoFloating("inst-file-1", true));
+
+    rerender(groupView(tabs, "inst-spec-1", false));
+    expect(testState.unmounts.get("file-1")).toBeUndefined();
+    expect(testState.unmounts.get("spec-1")).toBeUndefined();
+
+    act(() => setTileVideoFloating("inst-file-1", false));
+    expect(testState.unmounts.get("file-1")).toBe(1);
+    expect(testState.unmounts.get("spec-1")).toBeUndefined();
   });
 
   it("conceals inactive html tabs via visibility while keeping canvas tabs display:none", () => {

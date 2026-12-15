@@ -38,7 +38,6 @@ import {
 } from "@traycer/protocol/host/agent/gui/path-display";
 import { deriveInterviewReviewModel } from "@traycer/protocol/host/agent/gui/interview-review-model";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
-import { pullRequestCallOf } from "@traycer/protocol/persistence/chat-transcript/pull-request-calls";
 import { notificationAnchorRowSource } from "@traycer/protocol/persistence/chat-transcript/row-order";
 import { markdownArtifactKindSchema } from "@traycer/protocol/common/registry";
 import { presentationForUntypedCode } from "@traycer/protocol/host/agent/gui/agent-failure-presentation";
@@ -205,8 +204,7 @@ function toolCallPayload(block: ToolCallBlock): ToolCallPayload {
  *   agent's private work;
  * - an artifact: the artifact card's stamp;
  * - beside any of them, the bot's reaction (the mark and the message it is
- *   on) and, for a call that opened a pull request (`pull-request-calls.ts`),
- *   a create tool naming only the repository.
+ *   on).
  *
  * A stamp a call carries but does not draw is not sent, so nothing hides
  * under the card the app draws: a displaced send to the person leaves an
@@ -220,15 +218,8 @@ export function toolCallCopy(block: ToolCallBlock): ToolCallBlock {
   const artifact = block.artifact ?? null;
   const reaction = block.personReaction ?? null;
   const quoted = block.quotedPersonMessage;
-  const pullRequest = pullRequestCallOf(block);
   return {
     ...neutralToolCallCopy(block),
-    ...(pullRequest === null
-      ? {}
-      : {
-          toolName: PULL_REQUEST_TOOL_NAME,
-          inputDetail: repositoryFields(pullRequest.repository),
-        }),
     error:
       payload === "failedSend" && block.error !== null ? SEND_FAILED : null,
     agentMessageSend:
@@ -279,9 +270,6 @@ const NEUTRAL_ID = "-";
 
 /** The error a failed send to the person carries in its copy. */
 const SEND_FAILED = "The message was not sent.";
-
-/** The tool name a pull request call's copy carries. */
-const PULL_REQUEST_TOOL_NAME = "create_pull_request";
 
 /** A send to the person with `message`, and no reply routing. */
 function personSendCopy(message: string): AgentMessageSend {
@@ -453,57 +441,6 @@ function requestSettlementCopy(
   return copy;
 }
 
-type CommandBlock = Extract<OpenContentBlock, { readonly type: "command" }>;
-
-/**
- * A command that opened a pull request (`pull-request-calls.ts`), as the
- * focused view is sent it: the same block kind (so nothing nests or lifts
- * differently), running only `gh pr create` with the repository it named;
- * `null` for any other command, which the focused view reads nothing of.
- */
-export function pullRequestCommandStandIn(
-  block: CommandBlock,
-): CommandBlock | null {
-  const call = pullRequestCallOf(block);
-  if (call === null) return null;
-  const copy: Every<CommandBlock> = {
-    blockId: block.blockId,
-    status: block.status,
-    timestamp: block.timestamp,
-    parentBlockId: block.parentBlockId,
-    type: "command",
-    command:
-      call.repository === null
-        ? "gh pr create"
-        : `gh pr create --repo ${call.repository}`,
-    cwd: null,
-    exitCode: block.exitCode,
-    backgroundTask: block.backgroundTask,
-    stopped: block.stopped,
-  };
-  return copy;
-}
-
-type FieldsDetail = Extract<ToolInputDetail, { readonly kind: "fields" }>;
-type FieldsEntry = FieldsDetail["entries"][number];
-
-/** A pull request create tool's fields: the repository's owner and name only. */
-function repositoryFields(repository: string | null): FieldsDetail | null {
-  if (repository === null) return null;
-  const [owner, repo] = repository.split("/");
-  const entry = (key: string, label: string, value: string): FieldsEntry => {
-    const copy: Every<FieldsEntry> = { key, label, value };
-    return copy;
-  };
-  const detail: Every<FieldsDetail> = {
-    kind: "fields",
-    entries: [
-      entry("owner", "Owner", owner),
-      entry("repo", "Repository", repo),
-    ],
-  };
-  return detail;
-}
 // ---------------------------------------------------------------------------
 // Approvals, file edits, interviews
 // ---------------------------------------------------------------------------
@@ -616,6 +553,8 @@ export function openApprovalCopy(block: ApprovalBlock): ApprovalBlock {
   return copy;
 }
 
+type FieldsDetail = Extract<ToolInputDetail, { readonly kind: "fields" }>;
+type FieldsEntry = FieldsDetail["entries"][number];
 type CommandDetail = Extract<ToolInputDetail, { readonly kind: "command" }>;
 
 /** A call's input as a card shows it, each kind rebuilt. */

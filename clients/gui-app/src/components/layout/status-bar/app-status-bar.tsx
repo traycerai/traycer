@@ -313,7 +313,7 @@ function ScopedAppStatusBar(props: {
           with a pick that cannot be reached.
         */}
         <Popover open={usagePanelOpen} onOpenChange={setUsageOpen}>
-          <div className="flex h-6 items-center gap-2 px-2 text-ui-xs tabular-nums">
+          <div className="@container/status-bar flex h-6 items-center gap-2 px-2 text-ui-xs tabular-nums">
             {cluster("left")}
             {/*
               The row's one GROWER: the spare room has to be absorbed by

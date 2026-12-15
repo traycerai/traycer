@@ -89,6 +89,11 @@ import { CHAT_SANDBOXES_ROW_CLASS } from "@/components/chat/chat-sandboxes-panel
 import { LiveSandboxStatusRow } from "@/components/sandboxes/live-sandbox-status-row";
 import { ChatDockCompactStripProvider } from "@/components/chat/chat-dock-compact-strip";
 import { dockMemberMaterialised } from "@/components/chat/chat-dock-fold";
+import { CHAT_DOCK_ROOM_STRIP_ATTRIBUTE } from "@/components/chat/chat-dock-overlay-list";
+import {
+  useOwnerPrItems,
+  type OwnerPrItem,
+} from "@/hooks/pr/use-owner-pr-references";
 import type { ChatDockSection } from "@/lib/chat/chat-dock-sections";
 import { useShortLandscape } from "@/hooks/ui/use-short-landscape";
 import {
@@ -118,6 +123,8 @@ import {
 } from "@/components/courier/courier-skin-context";
 import { useIsCourierChat } from "@/components/courier/use-courier-chat";
 import { useCourierComposerSubmit } from "@/components/courier/courier-reply-send";
+import { heldReplyQuoteOf } from "@/components/courier/courier-reply-quote";
+import { QueueEditReplyQuoteContext } from "@/components/courier/use-reply-quote-edit";
 import {
   CourierWorkerList,
   CourierWorkingLine,
@@ -210,6 +217,7 @@ import { chatNoun } from "@/lib/display-title";
 type ComposerSlotBottomSpacing = "normal" | "none";
 
 export interface ChatLowerInteractionSurfacesProps {
+  readonly pullRequests?: readonly OwnerPrItem[] | null;
   readonly epicId: string;
   readonly viewTabId: string;
   readonly chatId: string;
@@ -513,6 +521,22 @@ export function ChatDockWorkspaceControls(props: {
   );
 }
 
+/** Keep host PR updates local to the composer, outside the transcript. */
+export const ChatTileLowerSurfaces = memo(function ChatTileLowerSurfaces(
+  props: ChatLowerInteractionSurfacesProps & { readonly courierChat: boolean },
+) {
+  const pullRequests = useOwnerPrItems({
+    hostId: props.hostId,
+    epicId: props.epicId,
+    ownerId: props.chatId,
+    ownerKind: "chat",
+    enabled: props.courierChat,
+  });
+  return (
+    <ChatLowerInteractionSurfaces {...props} pullRequests={pullRequests} />
+  );
+});
+
 /**
  * Memoized: a stream frame that changes none of these props (the transcript's
  * own frames) re-renders the tile body above, not the composer and queues.
@@ -761,6 +785,7 @@ const ChatLowerInteractionSurfacesBody = memo(
       workers: courierWorkers.working.length,
     });
     const chrome = useChatDockChrome({
+      pullRequests: props.pullRequests,
       snapshotLoaded: props.runtime.snapshotLoaded,
       epicId: props.epicId,
       chatId: props.chatId,
@@ -785,14 +810,7 @@ const ChatLowerInteractionSurfacesBody = memo(
     // nothing whatever it holds.
     const onScreen = (section: ChatDockSection, hasContent: boolean): boolean =>
       hasContent && dockMemberMaterialised(chrome.hotspots[section]);
-    const {
-      pinnedStackVisible,
-      queueVisible,
-      dockAgentsVisible,
-      dockBackgroundVisible,
-      dockSandboxesVisible,
-      topSpacing: lowerSurfaceTopSpacing,
-    } = drawnDockFrame(dockShown, {
+    const frameContent: LowerSurfaceFrameInput = {
       folded: chrome.folded,
       openSection: chrome.openSection,
       todoHasContent: onScreen(
@@ -810,7 +828,23 @@ const ChatLowerInteractionSurfacesBody = memo(
         chrome.hotspots.sandboxes.hasContent,
       ),
       queueItemCount: props.queue.value.items.length,
-    });
+    };
+    // The open chip's list lies over the conversation, so the frame it joins
+    // (the composer's top edge) counts it, while everything that sizes the
+    // stack's own height reads the rows in flow without it: sized by the open
+    // list, the queue would shrink and the approval drop its padding as the
+    // list opens, and the conversation would move after all.
+    const { topSpacing: lowerSurfaceTopSpacing } = drawnDockFrame(
+      dockShown,
+      frameContent,
+    );
+    const {
+      pinnedStackVisible,
+      queueVisible,
+      dockAgentsVisible,
+      dockBackgroundVisible,
+      dockSandboxesVisible,
+    } = drawnDockFrame(dockShown, { ...frameContent, openSection: null });
     const dockLine = drawnDockLine({
       dockShown,
       belowDock: lowerSurfaceTopSpacing,
@@ -915,6 +949,7 @@ const ChatLowerInteractionSurfacesBody = memo(
             is a line high, and makes room for an open list beside its
             switcher, which then scrolls inside it when it is longer. */}
             <div
+              {...{ [CHAT_DOCK_ROOM_STRIP_ATTRIBUTE]: "" }}
               className={cn(
                 dockShown
                   ? "contents max-md:short-landscape:-mb-px max-md:short-landscape:block max-md:short-landscape:max-h-20 max-md:short-landscape:shrink-0 max-md:short-landscape:overflow-y-auto max-md:short-landscape:pb-px max-md:short-landscape:has-[[data-dock-list-open]]:max-h-[50dvh]"
@@ -930,6 +965,7 @@ const ChatLowerInteractionSurfacesBody = memo(
                 <ComposerFocusLayoutContext value={focusLayout}>
                   <ChatDockRowLeadContext value={dockLine.lead}>
                     <ChatLowerDock
+                      pullRequests={props.pullRequests ?? []}
                       snapshotLoaded={props.runtime.snapshotLoaded}
                       epicId={props.epicId}
                       chatId={props.chatId}
@@ -1717,20 +1753,29 @@ function ComposerSurface(props: {
 
 /**
  * The child agents' open permission cards, in a slot of their own above the
- * dock's line; none on a phone, nor while the requests' list is open, where
- * their rows in that list open them.
+ * dock's line; none on a phone. While the requests' list is open their rows
+ * in that list open them, so the cards are hidden and out of reach, but keep
+ * their place: the list lies over the conversation, and a stack dropped from
+ * under it would move every message down.
  */
 function ChildRequestStackSlot(props: {
   readonly shown: OpenRequestsShown | null;
 }): ReactNode {
   const phone = useIsMobileViewport();
   const { shown } = props;
-  if (phone || shown === null || shown.line.list !== null) return null;
+  if (phone || shown === null) return null;
   if (!shown.entries.some((entry) => entry.child !== null)) return null;
+  const listOpen = shown.line.list !== null;
   return (
-    <ComposerSlotShell topSpacing="normal" bottomSpacing="none">
-      <ChildRequestStack entries={shown.entries} />
-    </ComposerSlotShell>
+    <div
+      className={cn("contents", listOpen && "[&>*]:invisible")}
+      inert={listOpen}
+      aria-hidden={listOpen || undefined}
+    >
+      <ComposerSlotShell topSpacing="normal" bottomSpacing="none">
+        <ChildRequestStack entries={shown.entries} />
+      </ComposerSlotShell>
+    </div>
   );
 }
 
@@ -1749,7 +1794,7 @@ function DocklessLine(props: {
     <ComposerSlotShell topSpacing="normal" bottomSpacing="none">
       <div className="flex flex-wrap items-center justify-end gap-x-1.5 gap-y-2 pb-2">
         {courier === null ? null : (
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-2">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5">
             {courier.row}
           </div>
         )}
@@ -2186,7 +2231,15 @@ function LiveChatComposer(props: {
     editingQueuedMessage,
     submit: model.composer.onSubmitMessage,
   });
-  return (
+  // A queued reply's quote is held out of the message box while it is edited
+  // and drawn above it; the tile's save puts it back.
+  const queueEditReplyQuote = useMemo(
+    () =>
+      heldReplyQuoteOf(model.queue.editingItem?.message.content ?? null)
+        ?.quote ?? null,
+    [model.queue.editingItem],
+  );
+  const composer = (
     <ChatComposerInSlot
       key={model.queue.editingItem?.queueItemId}
       taskId={model.composer.nodeId}
@@ -2252,6 +2305,11 @@ function LiveChatComposer(props: {
       }
       restingSandbox={model.access.restingSandbox ?? null}
     />
+  );
+  return (
+    <QueueEditReplyQuoteContext value={queueEditReplyQuote}>
+      {composer}
+    </QueueEditReplyQuoteContext>
   );
 }
 

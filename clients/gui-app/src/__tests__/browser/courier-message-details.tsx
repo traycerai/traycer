@@ -37,6 +37,11 @@ import type {
 import "@/lib/theme-applier";
 import "@/index.css";
 
+/** The conversation's view needs no holding here: nothing follows its end. */
+function noHold(): () => void {
+  return () => undefined;
+}
+
 /**
  * A BOT'S BUBBLE WITH ITS MESSAGE DETAILS, in real Chrome.
  *
@@ -225,7 +230,7 @@ export function DetailsFixture(): ReactNode {
                       tileInstanceId={TILE_INSTANCE_ID}
                     >
                       <div className="relative flex h-safe-dvh w-full flex-col justify-center bg-background p-4 text-foreground">
-                        <CourierTouchLayer>
+                        <CourierTouchLayer holdView={noHold}>
                           <TabHostProvider hostId={HOST_ID}>
                             <Bubble />
                           </TabHostProvider>
