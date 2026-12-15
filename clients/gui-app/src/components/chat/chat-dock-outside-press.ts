@@ -21,16 +21,19 @@ function clickSlopPx(pointerType: string): number {
 /**
  * Whether a press landed on its element's own scrollbar rather than its
  * content: dragging or clicking the conversation's scrollbar scrolls it and
- * is no dismissal.
+ * is no dismissal. Only an axis that overflows has a scrollbar, so a press on
+ * the border of a control that does not scroll is still a press outside.
  */
 function onOwnScrollbar(target: Element, event: PointerEvent): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const box = target.getBoundingClientRect();
   const x = event.clientX - box.left - target.clientLeft;
   const y = event.clientY - box.top - target.clientTop;
+  const scrollsDown = target.scrollHeight > target.clientHeight;
+  const scrollsAcross = target.scrollWidth > target.clientWidth;
   return (
-    (target.clientWidth > 0 && x >= target.clientWidth) ||
-    (target.clientHeight > 0 && y >= target.clientHeight)
+    (scrollsDown && target.clientWidth > 0 && x >= target.clientWidth) ||
+    (scrollsAcross && target.clientHeight > 0 && y >= target.clientHeight)
   );
 }
 
@@ -79,6 +82,8 @@ export function useOutsidePressCloses(
     readonly slop: number;
     readonly x: number;
     readonly y: number;
+    /** Whether the pointer has travelled past the slop since the press. */
+    moved: boolean;
   } | null>(null);
   const closed = open === null;
   useEffect(() => {
@@ -106,8 +111,21 @@ export function useOutsidePressCloses(
               slop: clickSlopPx(event.pointerType),
               x: event.clientX,
               y: event.clientY,
+              moved: false,
             }
           : null;
+    };
+    // A drag that returns to where it started is still a drag: the click it
+    // ends in lands at the press point, so the travel is noted on the way.
+    const onPointerMove = (event: PointerEvent): void => {
+      const from = pressed.current;
+      if (from === null || from.moved || event.pointerId !== from.pointerId)
+        return;
+      if (
+        Math.hypot(event.clientX - from.x, event.clientY - from.y) > from.slop
+      ) {
+        from.moved = true;
+      }
     };
     // A scroll that started outside ends here, not in a click.
     const onPointerCancel = (): void => {
@@ -123,6 +141,7 @@ export function useOutsidePressCloses(
       if (event instanceof PointerEvent && event.pointerId !== from.pointerId)
         return;
       if (
+        from.moved ||
         Math.hypot(event.clientX - from.x, event.clientY - from.y) > from.slop
       ) {
         return;
@@ -136,10 +155,12 @@ export function useOutsidePressCloses(
       }
     };
     doc.addEventListener("pointerdown", onPointerDown, true);
+    doc.addEventListener("pointermove", onPointerMove, true);
     doc.addEventListener("pointercancel", onPointerCancel, true);
     doc.addEventListener("click", onClick, true);
     return () => {
       doc.removeEventListener("pointerdown", onPointerDown, true);
+      doc.removeEventListener("pointermove", onPointerMove, true);
       doc.removeEventListener("pointercancel", onPointerCancel, true);
       doc.removeEventListener("click", onClick, true);
     };
