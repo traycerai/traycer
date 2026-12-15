@@ -131,7 +131,7 @@ function HostChoiceCue(props: {
                 data-host-wake=""
                 className="peer block overflow-hidden data-overflow:invisible"
               >
-                {wake}
+                {choice.wakeCue ?? wake}
               </span>
               <span className="absolute inset-0 hidden peer-data-overflow:block">
                 Wake details…
