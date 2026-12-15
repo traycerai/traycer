@@ -5,6 +5,7 @@ import type {
   ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import type { GuiHarnessCatalogEntry } from "@/hooks/harnesses/use-gui-harness-catalog";
 import { guiHarnessIdToProviderId } from "@/lib/provider-ordering";
 import {
@@ -22,6 +23,67 @@ import { isProviderSignedOutCatalogError } from "@/lib/providers/provider-signed
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
 import { ProviderSetupTerminalAction } from "@/components/home/pickers/provider-setup-terminal-action";
 import { useProviderTerminalLoginScopeSupported } from "@/hooks/providers/use-provider-terminal-login-scope-support";
+import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
+import { computerNameFromLabel } from "@/lib/host/host-name";
+
+export function PickerLocalSignIn(props: {
+  readonly state: ProviderCliState;
+  readonly providerLabel: string;
+  readonly terminalLoginSurface: ProviderTerminalLoginSurface | null;
+  readonly runTargetHostId: string;
+  readonly onClosePicker: () => void;
+  readonly onSignInInSettings: () => void;
+}): ReactNode {
+  const { state, runTargetHostId, terminalLoginSurface } = props;
+  const host = useHostDirectoryEntry(runTargetHostId);
+  const computer = computerNameFromLabel(host?.label ?? null, runTargetHostId);
+  const scopeSupport = useProviderTerminalLoginScopeSupported(
+    terminalLoginSurface,
+    runTargetHostId,
+  );
+  const setup = resolveProviderTerminalSetup(state.providerId, state);
+  const placement =
+    setup === null
+      ? null
+      : providerSetupActionPlacement(
+          setup,
+          terminalLoginSurface !== null,
+          scopeSupport,
+        );
+  const preparingLabel =
+    placement === "preparing" && setup !== null
+      ? providerSetupPreparingLabel(setup, state.providerId)
+      : null;
+  return (
+    <div className="flex min-w-0 shrink-0 flex-col items-start gap-1.5 border-b px-3 py-2 text-ui-xs text-muted-foreground">
+      <span className="wrap-anywhere text-foreground/90">
+        {props.providerLabel} isn't signed in on {computer}
+      </span>
+      {placement === "here" && setup !== null ? (
+        <ProviderSetupTerminalAction
+          providerId={state.providerId}
+          guidance={{ ...setup.guidance, terminalActionLabel: "Sign in" }}
+          surface={terminalLoginSurface}
+          runTargetHostId={runTargetHostId}
+          onBeforeStart={props.onClosePicker}
+        />
+      ) : (
+        <Button
+          type="button"
+          size="sm"
+          variant="secondary"
+          disabled={preparingLabel !== null}
+          onClick={props.onSignInInSettings}
+        >
+          Sign in
+        </Button>
+      )}
+      {preparingLabel === null ? null : (
+        <span role="status">{preparingLabel}</span>
+      )}
+    </div>
+  );
+}
 
 /**
  * The ambient account line for the browsed provider - rendered in the slot the

@@ -1,4 +1,5 @@
 import { useStore } from "zustand";
+import { QueryClientContext } from "@tanstack/react-query";
 import { useChatOpencodeLine } from "@/hooks/harnesses/chat-opencode-line-context";
 import {
   maxModeTooltipCopy,
@@ -79,6 +80,7 @@ import {
   type RefObject,
 } from "react";
 import { HarnessModelPickerPanel } from "@/components/home/pickers/harness-model-picker-panel";
+import { PickerLocalSignIn } from "@/components/home/pickers/harness-model-picker-auth-line";
 import { modelUltracodeOffered } from "@/components/home/data/model-ultracode";
 import type { UltracodeFooterConfig } from "@/components/home/pickers/ultracode-footer-button";
 import { useHarnessModelPickerState } from "@/components/home/pickers/harness-model-picker-state";
@@ -133,6 +135,7 @@ import { useProviderProfileEnablementPending } from "@/hooks/providers/use-provi
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { computerNameFromLabel } from "@/lib/host/host-name";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
+import { providersListQueryKey } from "@/lib/query-keys/providers-query-keys";
 import {
   hostLabelAtSentenceStart,
   useHostReachability,
@@ -160,6 +163,7 @@ import {
   sortGuiHarnessesByProviderOrder,
 } from "@/lib/provider-ordering";
 import { isProviderAmbientSignedOut } from "@/lib/providers/provider-ambient-auth";
+import { isProviderSignedOutCatalogError } from "@/lib/providers/provider-signed-out-catalog-error";
 import type { ProfileRowAdmission } from "@/components/providers/provider-profile-model";
 import {
   paneActivationDeferProps,
@@ -1008,15 +1012,21 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     selection.harnessId,
     selection.profileId,
   ]);
-  const { entry: activeProvider, retryModels } = useBrowsedProviderCatalogEntry(
-    {
-      runTargetClient,
-      browsedProviderId: resolvedActiveProviderId,
-      browsedProfileId: activePanelProfileId,
-      catalogHarnesses,
-      catalogActive,
-      cloudTraycer,
-    },
+  const {
+    entry: activeProvider,
+    retryModels,
+    ambientSignOutAt,
+  } = useBrowsedProviderCatalogEntry({
+    runTargetClient,
+    browsedProviderId: resolvedActiveProviderId,
+    browsedProfileId: activePanelProfileId,
+    catalogHarnesses,
+    catalogActive,
+    cloudTraycer,
+  });
+  useRefreshProviderListOnAmbientSignOut(
+    runTargetReadiness.hostId,
+    ambientSignOutAt,
   );
   // `focusTab` is the caller's, not this function's: a CTA that promises a
   // specific destination ("Set up CLI" -> the CLI candidates on General) has to
@@ -1025,32 +1035,29 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   // just set - the CTA's own write landed first and lost. Required rather than
   // defaulted so every site states where it sends the user.
   function openProviderSettings(focusTab: string): void {
-    focusProviderSettings(focusTab, false);
+    focusProviderSettings(focusTab, false, activePanelProfileId);
   }
-  // Settings starts the sign-in only for a managed account on a host that
-  // takes one (`ProviderDetail`'s `shouldStartInReauth`); otherwise it
-  // opens on the account.
   function signInBrowsedProfile(): void {
-    focusProviderSettings("usage", true);
+    focusProviderSettings("usage", true, activePanelProfileId);
   }
-  function focusProviderSettings(focusTab: string, startSignIn: boolean): void {
+  function focusProviderSettings(
+    focusTab: string,
+    startSignIn: boolean,
+    profileId: string | null,
+  ): void {
     // Settings has its own host scope. The picker may be following the
     // app-wide default (`runTargetHostId === null`), so hand Settings the
     // concrete host backing this picker rather than the follow-default
     // sentinel; otherwise a remembered Settings scope could win instead.
-    const focusHostId =
-      runTargetClient === null
-        ? runTargetHostId
-        : runTargetClient.getActiveHostId();
+    const focusHostId = runTargetReadiness.hostId ?? runTargetHostId;
     closeOnly();
     const focus = useProvidersFocusStore.getState();
     focus.setProfileFocus({
       harnessId: resolvedActiveProviderId,
       hostId: focusHostId,
-      // Provider settings uses the wire profile identity. The picker uses
-      // `null` for that same ambient row at commit sites, so restore its wire
-      // sentinel before handing the one-shot focus intent across surfaces.
-      profileId: activePanelProfileId ?? "ambient",
+      // Settings takes the wire id for the local sign-in, which the picker
+      // stores as a null profile selection.
+      profileId: profileId ?? "ambient",
       startSignIn,
     });
     focus.setFocusTab(focusTab);
@@ -1107,6 +1114,15 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       ) ?? null,
     [providersQuery.data, resolvedActiveProviderId],
   );
+  const localSignIn = pickerLocalSignIn({
+    state: activeProviderState,
+    providerLabel: activePanelLabel,
+    terminalLoginSurface,
+    runTargetHostId: runTargetReadiness.hostId,
+    hostUnavailableLabel,
+    onClosePicker: closeOnly,
+    onSignInInSettings: () => focusProviderSettings("usage", true, null),
+  });
   // Which profile each harness's rail dot reflects: the active provider's
   // browsed profile, plus the composer's already-committed selection's
   // profile when browsing a DIFFERENT provider (so its dot doesn't silently
@@ -1552,6 +1568,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         onOpenHostUpdates={openHostUpdates}
         onClosePicker={closeOnly}
         onSignInProfile={signInBrowsedProfile}
+        localSignIn={localSignIn}
         onRetryModels={retryModelsWhenReady(hostStarting, retryModels)}
         listRef={listRef}
         listKey={listKey}
@@ -2045,6 +2062,7 @@ function useBrowsedProviderCatalogEntry(input: {
 }): {
   readonly entry: GuiHarnessCatalogEntry | null;
   readonly retryModels: (() => void) | null;
+  readonly ambientSignOutAt: number;
 } {
   const entry =
     input.catalogHarnesses.find(
@@ -2072,6 +2090,16 @@ function useBrowsedProviderCatalogEntry(input: {
     },
   );
   const modelsLoading = fetchGate && modelsQuery.isPending;
+  const ambientProviderId =
+    hostListsModels && input.browsedProfileId === null
+      ? guiHarnessIdToProviderId(input.browsedProviderId)
+      : null;
+  const ambientSignOutAt =
+    input.catalogActive &&
+    ambientProviderId !== null &&
+    isProviderSignedOutCatalogError(ambientProviderId, modelsQuery.error)
+      ? modelsQuery.errorUpdatedAt
+      : 0;
   const refetchModels = modelsQuery.refetch;
   const retryModels = useMemo(
     () =>
@@ -2104,7 +2132,33 @@ function useBrowsedProviderCatalogEntry(input: {
     modelsQuery.data?.models,
     modelsQuery.error,
   ]);
-  return { entry: browsedEntry, retryModels };
+  return { entry: browsedEntry, retryModels, ambientSignOutAt };
+}
+
+// The catalog can discover sign-out while providers.list is still cached.
+// The host owns the coverage verdict, so ask it once for this failure even
+// if the refetch fails or leaves the catalog's error in place.
+function useRefreshProviderListOnAmbientSignOut(
+  hostId: string | null,
+  signedOutAt: number,
+): void {
+  const queryClient = use(QueryClientContext);
+  const refreshedThroughByHost = useRef(new Map<string, number>());
+  useEffect(() => {
+    if (hostId === null || queryClient === undefined) return;
+    const refreshedThrough = refreshedThroughByHost.current.get(hostId) ?? 0;
+    if (signedOutAt > refreshedThrough) {
+      refreshedThroughByHost.current.set(hostId, signedOutAt);
+      const target = { queryKey: providersListQueryKey(hostId), exact: true };
+      // Refetch alone joins an in-flight first read. Cancel that snapshot
+      // before invalidating the captured host's list.
+      void queryClient
+        .cancelQueries(target)
+        .then(() =>
+          queryClient.invalidateQueries(target, { cancelRefetch: false }),
+        );
+    }
+  }, [hostId, queryClient, signedOutAt]);
 }
 
 /**
@@ -2505,6 +2559,32 @@ function retryModelsWhenReady(
   retryModels: (() => void) | null,
 ): (() => void) | null {
   return hostStarting ? null : retryModels;
+}
+
+function pickerLocalSignIn(input: {
+  readonly state: ProvidersListResponse["providers"][number] | null;
+  readonly providerLabel: string;
+  readonly terminalLoginSurface: ProviderTerminalLoginSurface | null;
+  readonly runTargetHostId: string | null;
+  readonly hostUnavailableLabel: string | null;
+  readonly onClosePicker: () => void;
+  readonly onSignInInSettings: () => void;
+}): ReactElement | null {
+  const { state, runTargetHostId, hostUnavailableLabel, ...row } = input;
+  if (
+    runTargetHostId === null ||
+    hostUnavailableLabel !== null ||
+    state?.localSignIn?.needsSignIn !== true
+  ) {
+    return null;
+  }
+  return (
+    <PickerLocalSignIn
+      {...row}
+      state={state}
+      runTargetHostId={runTargetHostId}
+    />
+  );
 }
 
 function modelPickerHostUnavailableLabel(args: {
