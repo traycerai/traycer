@@ -20,9 +20,11 @@ import { TRANSCRIPT_WINDOW_MAX_BYTES } from "@/stores/replica-memory/budget-limi
  * below the rows, never between two messages.
  *
  * A row whose loaded body drew nothing is REMEMBERED as hidden, by its index
- * entry ({@link readyRowSignature}), for as long as the index describes it the
- * same way: dropping its body later does not make it undecided again, so
- * nothing drawn ever depends on a hidden row staying loaded.
+ * entry, for as long as the index describes it the same way (row id and body
+ * digest): dropping its body later does not make it undecided again, so
+ * nothing drawn ever depends on a hidden row staying loaded. A row whose
+ * drawing depends on other rows is not remembered
+ * ({@link TranscriptReadyView.remembersRow}).
  *
  * One exception, the live edge: an undecided row among the transcript's last
  * {@link EAGER_TAIL_ROW_COUNT} does not end the stretch. A new message or a
@@ -57,18 +59,23 @@ export interface TranscriptReadyRows {
   /** The first ordinal a stretch reaches: a fold's classic end, else 0. */
   readonly floorOrdinal: number;
   /**
-   * Every row whose body drew nothing, by ordinal, with its entry's
-   * {@link readyRowSignature}: what the next build is given to remember.
+   * Every remembered row whose body drew nothing, by ordinal, with its index
+   * entry: what the next build is given. The same map as the build was given
+   * when nothing in it changed.
    */
-  readonly hiddenByBody: ReadonlyMap<number, string>;
+  readonly hiddenByBody: ReadonlyMap<number, RowSkeletonEntry>;
 }
 
-/**
- * What a remembered decision is tied to: the row and its body as the index
- * describes them. A new index, or a change to the row, names a different one.
- */
-export function readyRowSignature(entry: RowSkeletonEntry): string {
-  return `${entry.rowId}\n${entry.bodyDigest}`;
+/** Whether `entry` describes the row and body `remembered` was decided on. */
+function sameRowAndBody(
+  remembered: RowSkeletonEntry,
+  entry: RowSkeletonEntry,
+): boolean {
+  return (
+    remembered === entry ||
+    (remembered.rowId === entry.rowId &&
+      remembered.bodyDigest === entry.bodyDigest)
+  );
 }
 
 /** What the bots view decides about a row before its body loads. */
@@ -77,6 +84,11 @@ export interface TranscriptReadyView {
   readonly withheldRowIds: ReadonlySet<string>;
   /** Rows whose index entry alone shows that the view draws nothing. */
   readonly hidesIndexedRow: (entry: RowSkeletonEntry) => boolean;
+  /**
+   * Rows whose hidden decision may be remembered: whether they draw depends
+   * on their own body only, which the entry's digest covers.
+   */
+  readonly remembersRow: (entry: RowSkeletonEntry) => boolean;
 }
 
 type PlaceholderRow = Extract<TranscriptListRow, { kind: "placeholder" }>;
@@ -90,15 +102,73 @@ type PlaceholderRow = Extract<TranscriptListRow, { kind: "placeholder" }>;
 function decide(
   row: PlaceholderRow,
   view: TranscriptReadyView,
-  remembered: ReadonlyMap<number, string>,
+  remembered: ReadonlyMap<number, RowSkeletonEntry>,
 ): "undecided" | "scanned" | "known" {
   if (view.withheldRowIds.has(row.key)) return "scanned";
   if (row.provenance !== "index" || row.entry === null) return "undecided";
   if (row.unavailable === true || view.hidesIndexedRow(row.entry))
     return "known";
-  return remembered.get(row.ordinal) === readyRowSignature(row.entry)
+  const known = remembered.get(row.ordinal);
+  return known !== undefined && sameRowAndBody(known, row.entry)
     ? "scanned"
     : "undecided";
+}
+
+/**
+ * The rows whose body drew nothing, as a build finds them: added to the
+ * stretch being built, and kept for the next build when the view may
+ * remember them.
+ */
+interface ScanLog {
+  readonly note: (into: number[], ordinal: number) => void;
+  readonly skipped: (into: number[], from: number, to: number) => void;
+  readonly hiddenByBody: () => ReadonlyMap<number, RowSkeletonEntry>;
+}
+
+function scanLog(
+  skeleton: readonly (RowSkeletonEntry | undefined)[],
+  view: TranscriptReadyView,
+  remembered: ReadonlyMap<number, RowSkeletonEntry>,
+): ScanLog {
+  // Ordinals to remember, ascending; a map is built only when they differ
+  // from what was remembered, so a streamed update allocates none.
+  const rememberable: number[] = [];
+  let changed = false;
+  const note = (into: number[], ordinal: number): void => {
+    into.push(ordinal);
+    const entry = skeleton[ordinal];
+    if (entry === undefined || !view.remembersRow(entry)) return;
+    rememberable.push(ordinal);
+    if (remembered.get(ordinal) !== entry) changed = true;
+  };
+  return {
+    note,
+    /**
+     * Ordinals the rows skip draw nothing: a person's reaction or a row the
+     * index hides (both settled without a body), or a body the renderer
+     * dropped, which is what reaching past an edge cost.
+     */
+    skipped(into: number[], from: number, to: number): void {
+      for (let ordinal = from; ordinal < to; ordinal += 1) {
+        const entry = skeleton[ordinal];
+        if (
+          entry === undefined ||
+          (entry.personReaction !== true && !view.hidesIndexedRow(entry))
+        )
+          note(into, ordinal);
+      }
+    },
+    hiddenByBody(): ReadonlyMap<number, RowSkeletonEntry> {
+      if (!changed && rememberable.length === remembered.size)
+        return remembered;
+      const next = new Map<number, RowSkeletonEntry>();
+      for (const ordinal of rememberable) {
+        const entry = skeleton[ordinal];
+        if (entry !== undefined) next.set(ordinal, entry);
+      }
+      return next;
+    },
+  };
 }
 
 /**
@@ -113,25 +183,10 @@ export function transcriptReadyStretches(input: {
   /** The current index, which settles a row the rows skip. */
   readonly skeleton: readonly (RowSkeletonEntry | undefined)[];
   /** The previous build's {@link TranscriptReadyRows.hiddenByBody}. */
-  readonly remembered: ReadonlyMap<number, string>;
+  readonly remembered: ReadonlyMap<number, RowSkeletonEntry>;
 }): TranscriptReadyRows {
   const { rows, view, rowCount, skeleton, remembered } = input;
-  const hiddenByBody = new Map<number, string>();
-  const noteScanned = (ordinal: number): void => {
-    const entry = skeleton[ordinal];
-    if (entry !== undefined)
-      hiddenByBody.set(ordinal, readyRowSignature(entry));
-  };
-  // An ordinal the rows skip draws nothing: a person's reaction, a row the
-  // index hides (both settled without a body), or a body the renderer
-  // dropped, which is what reaching past an edge cost.
-  const skippedWasScanned = (ordinal: number): boolean => {
-    const entry = skeleton[ordinal];
-    return (
-      entry === undefined ||
-      (entry.personReaction !== true && !view.hidesIndexedRow(entry))
-    );
-  };
+  const log = scanLog(skeleton, view, remembered);
   const liveEdgeFrom = Math.max(0, rowCount - EAGER_TAIL_ROW_COUNT);
   const floorOrdinal = rows[0]?.kind === "fold" ? rows[0].ordinalEnd : 0;
   const stretches: TranscriptReadyStretch[] = [];
@@ -148,22 +203,14 @@ export function transcriptReadyStretches(input: {
       continue;
     }
     const { ordinal } = row;
-    for (let skipped = next; skipped < ordinal; skipped += 1) {
-      if (skippedWasScanned(skipped)) {
-        scanned.push(skipped);
-        noteScanned(skipped);
-      }
-    }
+    log.skipped(scanned, next, ordinal);
     next = Math.max(next, ordinal + 1);
     if (row.kind !== "placeholder") {
       drawn.push(row);
       continue;
     }
     const decision = decide(row, view, remembered);
-    if (decision === "scanned") {
-      scanned.push(ordinal);
-      noteScanned(ordinal);
-    }
+    if (decision === "scanned") log.note(scanned, ordinal);
     if (decision !== "undecided") continue;
     undecidedOrdinals.push(ordinal);
     if (ordinal >= liveEdgeFrom) {
@@ -188,12 +235,7 @@ export function transcriptReadyStretches(input: {
     }
     loadingAbove = ordinal;
   }
-  for (let skipped = next; skipped < rowCount; skipped += 1) {
-    if (skippedWasScanned(skipped)) {
-      scanned.push(skipped);
-      noteScanned(skipped);
-    }
-  }
+  log.skipped(scanned, next, rowCount);
   stretches.push({
     rows: drawn,
     loadingAbove,
@@ -201,7 +243,12 @@ export function transcriptReadyStretches(input: {
     scannedOrdinals: scanned,
     pendingOrdinals: pending,
   });
-  return { stretches, undecidedOrdinals, floorOrdinal, hiddenByBody };
+  return {
+    stretches,
+    undecidedOrdinals,
+    floorOrdinal,
+    hiddenByBody: log.hiddenByBody(),
+  };
 }
 
 function includesSorted(sorted: readonly number[], value: number): boolean {
