@@ -4,7 +4,7 @@ import { act, cleanup, render } from "@testing-library/react";
 import { createElement } from "react";
 import { AllSelection, TextSelection } from "@tiptap/pm/state";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { canvasAnnotationRecordSchema } from "@traycer/protocol/persistence/epic/schemas";
 import { editorOf } from "@/components/chat/composer/__tests__/composer-editor-dom-support";
@@ -562,3 +562,49 @@ it.each(["text", "pending image"])(
     ).not.toContain("pending-image");
   },
 );
+
+it("takes a sibling quote carrying the same edit stamp as a coalesced remap", async () => {
+  const { main, ledger } = await launchOverSeededFile(
+    {
+      drafts: {},
+      pendingSubmittedDraftDeletes: NO_FENCES,
+      draftSlotsByAddress: {
+        [key(identity.chatId)]: { draftId: "successor", used: false },
+      },
+    },
+    null,
+  );
+  const bridge = main.openWindow("w2");
+  const open = vi.spyOn(main, "openWindow").mockReturnValueOnce(bridge);
+  const editor = await harness.openRenderer(main, ledger, "w2");
+  open.mockRestore();
+  bridge.holdReplies = true;
+  const parked = bridge.replyParked();
+  editor.composer.setAuthoredComposerSnapshot(
+    address,
+    identity.hostId,
+    typedDocument("typed"),
+    { from: 2, to: 2 },
+  );
+  await parked;
+  await main.flush();
+  const sibling = await harness.openRenderer(main, ledger, "w3");
+  const original = sibling.composer.readComposerDraftSnapshot(address);
+  expect(original.draftId).toBe("successor");
+  expect(original.draftEditId).toEqual(expect.any(String));
+  const quoted = typedDocument("typed with a quote");
+  sibling.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, quoted, null);
+  expect(sibling.composer.readComposerDraftSnapshot(address).draftEditId).toBe(
+    original.draftEditId,
+  );
+  await main.flush();
+  bridge.holdReplies = false;
+  bridge.releaseReplies();
+  await main.flush();
+  expect(editor.composer.readComposerDraftSnapshot(address)).toMatchObject({
+    draftId: "successor",
+    content: quoted,
+  });
+});

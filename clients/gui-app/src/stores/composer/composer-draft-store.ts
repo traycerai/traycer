@@ -944,6 +944,19 @@ function rowsServedAsHeld(
   return kept;
 }
 
+// replaceDraft can append a quote without changing the authorship stamp.
+// Retain live editor state only for main's exact remap, never for a
+// subsequent sibling write carrying that same stamp.
+function isRemappedSnapshot(raw: unknown, retained: DraftState): boolean {
+  const { returnedDraftDeliveries: _debts, ...row } =
+    persistedDraftRow(retained);
+  const expected = JSON.stringify({ ...row, selection: null });
+  return (
+    serializeUnstampedMirroredDraft(raw) ===
+    serializeUnstampedMirroredDraft(expected)
+  );
+}
+
 function rowsPreservedOverStaleOwnProjection(
   persisted: Partial<Record<string, DraftState>>,
   held: Partial<Record<string, DraftState>>,
@@ -975,7 +988,6 @@ function rowsPreservedOverStaleOwnProjection(
             publication: null,
             supersedes: null,
           };
-    kept[key] = retained;
     // Main strips the selection when moving an edit to another ID. If
     // this is that exact edit, remember the live row for the same raw
     // projection next time, including when another chat alone changed.
@@ -985,8 +997,11 @@ function rowsPreservedOverStaleOwnProjection(
       retained !== current &&
       read.draft.draftEditId === retained.draftEditId &&
       read.draft.draftId === retained.draftId
-    )
+    ) {
+      if (!isRemappedSnapshot(read.raw, retained)) continue;
       readRows.set(key, { raw: read.raw, draft: retained });
+    }
+    kept[key] = retained;
   }
   return kept;
 }
