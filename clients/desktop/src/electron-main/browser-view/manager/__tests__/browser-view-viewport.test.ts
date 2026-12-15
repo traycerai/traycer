@@ -508,31 +508,34 @@ describe("BrowserViewViewport", () => {
     expect(drawingHolds).toEqual([]);
   });
 
-  it("keeps a saved site zoom the navigation chose on a remote-held tab", async () => {
-    const size: BrowserViewportGeometry = { width: 800, height: 600, dpr: 1 };
-    const webContents = new ZoomScaledReadbackWebContents(size);
-    const remote = createUnacknowledgedViewport(
-      size,
-      () => false,
-      true,
-      webContents,
-    );
-    await remote.viewport.apply(remote.entry, {
-      ...viewportInput(),
-      intent: { mode: "fit" },
-      geometry: size,
-      remoteHolder: true,
-    });
+  it.each([
+    { remoteHolder: true, width: 390, height: 844 },
+    { remoteHolder: false, width: 260, height: 563 },
+  ])(
+    "keeps Fit at $width by $height after navigating to 150% zoom with remoteHolder=$remoteHolder",
+    async ({ remoteHolder, width, height }) => {
+      const input = viewportInput();
+      const webContents = new ZoomScaledReadbackWebContents(input.geometry);
+      const { viewport, entry } = createUnacknowledgedViewport(
+        input.geometry,
+        () => false,
+        true,
+        webContents,
+      );
+      await viewport.apply(entry, {
+        ...input,
+        intent: { mode: "fit" },
+        remoteHolder,
+      });
 
-    // Electron applies the new origin's saved zoom as the navigation commits.
-    webContents.setZoomFactor(2);
-    const presentedBefore = remote.presentedIntents.length;
+      webContents.setZoomFactor(1.5);
+      await viewport.refreshAfterNavigation(entry);
 
-    await remote.viewport.refreshAfterNavigation(remote.entry);
-
-    expect(webContents.getZoomFactor()).toBe(2);
-    expect(remote.presentedIntents).toHaveLength(presentedBefore);
-  });
+      expect(webContents.getZoomFactor()).toBe(1.5);
+      const css = await webContents.executeJavaScript("", false);
+      expect(css).toMatchObject({ width, height });
+    },
+  );
 
   it.each([
     { zoom: 1.5, applied: 1.5 },

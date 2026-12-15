@@ -640,8 +640,24 @@ export class BrowserViewAgentFocus {
       issuedAt,
       async (send) => {
         const bracketId = randomUUID();
-        const opened =
-          (await this.begin(window, entry, bracketId)) !== "abandoned";
+        // A person's focus move into a waiting tab is theirs. Neither
+        // guard should attribute it to this input before its turn.
+        const release = await this.turnFor(window).acquire(
+          kind === "field" ? entry : null,
+          remainingInputTime(refusal),
+          window.pageEnded.signal,
+        );
+        if (release === null) throw new Error(NOT_SENT_MESSAGE);
+        let opened: boolean;
+        try {
+          const blocked = beforeMove();
+          if (blocked !== null) throw new Error(blocked);
+          opened = (await this.begin(window, entry, bracketId)) !== "abandoned";
+        } catch (error) {
+          release();
+          throw error;
+        }
+        void moved.promise.then(release);
         if (kind === "press") tab.pressesInFlight += 1;
         if (opened) tab.inFlight += 1;
         // Close a late bracket too, even if this input was abandoned.
@@ -655,17 +671,6 @@ export class BrowserViewAgentFocus {
           if (!opened) throw new Error(NOT_SENT_MESSAGE);
           const refused = beforeMove();
           if (refused !== null) throw new Error(refused);
-          // Other tabs can prepare and observe independently. Only a
-          // focus move through its hand-back needs the window turn.
-          const release = await this.turnFor(window).acquire(
-            kind === "field" ? entry : null,
-            remainingInputTime(refusal),
-            window.pageEnded.signal,
-          );
-          if (release === null) throw new Error(NOT_SENT_MESSAGE);
-          void moved.promise.then(release);
-          const blocked = beforeMove();
-          if (blocked !== null) throw new Error(blocked);
           if (kind === "field") {
             tab.fieldsInFlight += 1;
             fieldInFlight = true;

@@ -22,6 +22,7 @@ import type {
 import { BrowserDebugSession } from "../../debug/browser-debug-session";
 import { FakeWebContents } from "../../debug/__tests__/browser-debug-session-test-support";
 import { BrowserFieldObserver } from "../browser-field-observer";
+import { BrowserInputTurn } from "../browser-input-turn";
 import { FIELD_SAMPLE } from "./input-event-fixtures";
 import {
   BrowserViewAgentFocus,
@@ -1763,6 +1764,53 @@ describe("BrowserViewAgentFocus", () => {
     } finally {
       h.window.emit("render-process-gone");
       resolveField?.({ outcome: "applied", sample: null });
+      await field;
+      if (waiting !== null) await waiting;
+    }
+  });
+
+  it("respects a person's focus move into a tab waiting for the window turn", async () => {
+    const h = new FocusHarness();
+    h.focusTile("agent");
+    h.ownerContents.debugger.attach("1.3");
+    h.owner.agentCdpLease = h.entry.agentCdpLease;
+    const nativeSend = h.deferNextCommand("agent", "Input.insertText", {});
+    setFocusedFieldEdit(h.session, async () => {
+      await h.entryContents.debugger.sendCommand(
+        "Input.insertText",
+        { text: FIELD_EDIT.operation.text },
+        undefined,
+      );
+      return { outcome: "applied", sample: null };
+    });
+    const acquire = vi.spyOn(BrowserInputTurn.prototype, "acquire");
+    const field = h.dispatch(FIELD_EDIT);
+    let waiting: Promise<BrowserCdpResult> | null = null;
+    try {
+      await nativeSend.started;
+      const held = new Set(acquire.mock.contexts);
+      acquire.mockClear();
+      waiting = h.dispatchOn(h.owner, h.ownerContents, KEY);
+      // Only the window turn is shared by these two tabs.
+      await vi.waitFor(() => {
+        expect(acquire.mock.contexts.some((turn) => held.has(turn))).toBe(true);
+      });
+
+      h.focusTile("owner");
+      expect(h.focus.suppressesTileFocus(h.owner)).toBe(false);
+      expect(h.signals).not.toContainEqual(
+        expect.objectContaining({ kind: "begin", registrationId: "owner" }),
+      );
+      expect(h.focus.redirectStrayKey(h.owner, personKey("b", "KeyB"))).toBe(
+        false,
+      );
+
+      nativeSend.release();
+      await expect(waiting).resolves.toEqual(NOT_SENT_KEY);
+      expect(h.keyCommands("owner")).toEqual([]);
+    } finally {
+      acquire.mockRestore();
+      nativeSend.release();
       await field;
       if (waiting !== null) await waiting;
     }

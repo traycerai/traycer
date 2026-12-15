@@ -195,18 +195,25 @@ export class BrowserViewViewport {
       this.states.get(entry) !== state
     )
       return;
-    // Fit keeps the guest's outer size. Site zoom changes how many CSS
-    // pixels fit inside it. Only a fixed viewport needs a new presentation.
     const current = await this.readGeometry(entry);
-    const geometry =
-      confirmed.intent.mode === "fixed" &&
-      (current.width !== confirmed.intent.width ||
-        current.height !== confirmed.intent.height)
-        ? await this.land(entry, {
-            ...confirmed,
-            revision: state.latest.revision,
-          })
-        : current;
+    // Local Fit follows the pane. A remote holder keeps its CSS layout
+    // even when a site's saved zoom changes the required guest size.
+    const needsResize =
+      confirmed.intent.mode === "fixed"
+        ? current.width !== confirmed.intent.width ||
+          current.height !== confirmed.intent.height
+        : confirmed.remoteHolder &&
+          !withinNativePixel(
+            current,
+            confirmed.geometry,
+            entry.webContents.getZoomFactor(),
+          );
+    const geometry = needsResize
+      ? await this.land(entry, {
+          ...confirmed,
+          revision: state.latest.revision,
+        })
+      : current;
     state.confirmed = { ...confirmed, geometry };
     state.confirmedZoom = entry.webContents.getZoomFactor();
   }
@@ -335,12 +342,7 @@ export class BrowserViewViewport {
       signal.throwIfAborted();
       // The renderer acknowledges the outer size before the guest lays it
       // out. Within one native pixel Fit is done and fixed can correct it.
-      const tolerance = Math.ceil(1 / zoom);
-      if (
-        Math.abs(geometry.width - target.width) <= tolerance &&
-        Math.abs(geometry.height - target.height) <= tolerance
-      )
-        return geometry;
+      if (withinNativePixel(geometry, target, zoom)) return geometry;
       await new Promise<void>((resolve) => setTimeout(resolve, 25));
       signal.throwIfAborted();
     }
@@ -425,6 +427,18 @@ export class BrowserViewViewport {
     });
     return acknowledged.finally(() => drawing?.release());
   }
+}
+
+function withinNativePixel(
+  geometry: BrowserViewportGeometry,
+  target: Pick<BrowserViewportGeometry, "width" | "height">,
+  zoom: number,
+): boolean {
+  const tolerance = Math.ceil(1 / zoom);
+  return (
+    Math.abs(geometry.width - target.width) <= tolerance &&
+    Math.abs(geometry.height - target.height) <= tolerance
+  );
 }
 
 function withinViewportDeadline<T>(
