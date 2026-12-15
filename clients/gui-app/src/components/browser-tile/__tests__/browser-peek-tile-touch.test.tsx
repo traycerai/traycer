@@ -240,6 +240,7 @@ interface NativeTouchTileOptions {
   readonly reportViewport?: BrowserSessionsState["reportViewport"];
   readonly setViewport?: BrowserSessionsState["setViewport"];
   readonly applied?: { readonly width: number; readonly height: number };
+  readonly agentDriven?: boolean;
 }
 
 function appliedTouchSessions(
@@ -283,7 +284,12 @@ function appliedTouchSessions(
       sessionInfo({
         sessionId: PEEK_NODE.sessionId,
         hostId: PEEK_NODE.hostId,
-        tabs: [tabInfo({ tabId: PEEK_NODE.tabId, agentDriven: false })],
+        tabs: [
+          tabInfo({
+            tabId: PEEK_NODE.tabId,
+            agentDriven: options?.agentDriven === true,
+          }),
+        ],
       }),
     ],
     errorMessage: null,
@@ -618,6 +624,7 @@ describe("BrowserPeekTile touch translation", () => {
     );
     const stream = renderNativeTouchTile(CURRENT_SCREENCAST_LINE, {
       owned: false,
+      agentDriven: true,
       reportViewport,
       setViewport,
     });
@@ -625,9 +632,11 @@ describe("BrowserPeekTile touch translation", () => {
       await vi.advanceTimersByTimeAsync(350);
     });
     reportViewport.mockClear();
-    const gate = document.querySelector('div[aria-hidden="true"].touch-none');
+    const gate = screen.getByRole("button", {
+      name: "Take over",
+    }).parentElement;
     if (!(gate instanceof HTMLDivElement))
-      throw new Error("expected the watch-only viewport gate");
+      throw new Error("expected the watcher's viewport gate");
     const frame = gate.parentElement;
     if (!(frame instanceof HTMLDivElement))
       throw new Error("expected the painted native preview frame");
@@ -676,13 +685,66 @@ describe("BrowserPeekTile touch translation", () => {
     expect(keyboardFrames(stream)).toEqual([]);
   });
 
+  it("does not magnify the picture for an ordinary tab another viewer holds", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
+    const setViewport = vi.fn<BrowserSessionsState["setViewport"]>(() =>
+      Promise.resolve(),
+    );
+    renderNativeTouchTile(CURRENT_SCREENCAST_LINE, {
+      owned: false,
+      agentDriven: false,
+      setViewport,
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(350);
+    });
+    const target =
+      document.querySelector('div[aria-hidden="true"].touch-none') ??
+      overlayButton();
+    const frame = screen
+      .getByAltText("Browser screencast")
+      .closest("div.shrink-0");
+    if (!(frame instanceof HTMLDivElement))
+      throw new Error("expected the painted native preview frame");
+    const before = { width: frame.style.width, height: frame.style.height };
+
+    for (const [pointerId, clientX] of [
+      [10, 100],
+      [11, 200],
+    ] as const) {
+      fireEvent.pointerDown(target, {
+        ...touchInit({ clientX, clientY: 100, buttons: 1 }),
+        pointerId,
+        isPrimary: pointerId === 10,
+      });
+    }
+    fireEvent.pointerMove(target, {
+      ...touchInit({ clientX: 300, clientY: 100, buttons: 1 }),
+      pointerId: 11,
+      isPrimary: false,
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(350);
+    });
+
+    expect({
+      width: frame.style.width,
+      height: frame.style.height,
+    }).toEqual(before);
+    expect(setViewport).not.toHaveBeenCalled();
+  });
+
   it("paints the next layout at its own size after a watcher's pinch, as if no pinch had happened", async () => {
     vi.useFakeTimers();
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
     const nextLayout = { width: 500, height: 700 };
     const paintedFrame = (): HTMLDivElement => {
-      const gate = document.querySelector('div[aria-hidden="true"].touch-none');
+      const gate = screen.getByRole("button", {
+        name: "Take over",
+      }).parentElement;
       const frame = gate?.parentElement;
       if (!(frame instanceof HTMLDivElement))
         throw new Error("expected the painted native preview frame");
@@ -706,7 +768,9 @@ describe("BrowserPeekTile touch translation", () => {
       true,
       CURRENT_SCREENCAST_LINE,
     );
-    const fresh = renderPeekTile(tile({ owned: false, applied: nextLayout }));
+    const fresh = renderPeekTile(
+      tile({ owned: false, agentDriven: true, applied: nextLayout }),
+    );
     presentLiveFrame(liveStream());
     await act(async () => {
       await vi.advanceTimersByTimeAsync(350);
@@ -722,14 +786,16 @@ describe("BrowserPeekTile touch translation", () => {
       true,
       CURRENT_SCREENCAST_LINE,
     );
-    const mounted = renderPeekTile(tile({ owned: false }));
+    const mounted = renderPeekTile(tile({ owned: false, agentDriven: true }));
     presentLiveFrame(liveStream());
     await act(async () => {
       await vi.advanceTimersByTimeAsync(350);
     });
-    const gate = document.querySelector('div[aria-hidden="true"].touch-none');
+    const gate = screen.getByRole("button", {
+      name: "Take over",
+    }).parentElement;
     if (!(gate instanceof HTMLDivElement))
-      throw new Error("expected the watch-only viewport gate");
+      throw new Error("expected the watcher's viewport gate");
     for (const [pointerId, clientX] of [
       [10, 100],
       [11, 200],
@@ -756,7 +822,9 @@ describe("BrowserPeekTile touch translation", () => {
       });
     }
 
-    mounted.rerender(tile({ owned: false, applied: nextLayout }));
+    mounted.rerender(
+      tile({ owned: false, agentDriven: true, applied: nextLayout }),
+    );
     await act(async () => {
       await vi.advanceTimersByTimeAsync(350);
     });

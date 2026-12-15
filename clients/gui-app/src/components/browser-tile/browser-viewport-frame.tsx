@@ -134,10 +134,10 @@ export function BrowserViewportFrame({
         });
         if (fingers.current.size < 2 || controller === null) return;
         const [[firstId, first], [, second]] = fingers.current;
-        if (!viewport.watchOnly && !onPinchStart?.(firstId)) return;
+        if (!viewport.takeoverRequired && !onPinchStart?.(firstId)) return;
         event.preventDefault();
         event.stopPropagation();
-        if (!viewport.watchOnly || fingers.current.size !== 2) return;
+        if (!viewport.takeoverRequired || fingers.current.size !== 2) return;
         // Keep a watcher's pinch local even outside the painted picture.
         try {
           event.currentTarget.setPointerCapture(firstId);
@@ -162,7 +162,7 @@ export function BrowserViewportFrame({
         const points = [...fingers.current.values()];
         const [first, second] = points;
         if (
-          !viewport.watchOnly ||
+          !viewport.takeoverRequired ||
           gesture === null ||
           controller === null ||
           points.length < 2 ||
@@ -316,7 +316,7 @@ function ViewportGate({
             "absolute inset-0 z-30 flex items-center justify-center",
             viewport.claimRequired
               ? "pointer-events-none opacity-0 focus-within:opacity-100"
-              : "pointer-events-auto",
+              : "pointer-events-auto touch-pan-x touch-pan-y",
           )}
         >
           <Button type="button" onClick={viewport.takeOver}>

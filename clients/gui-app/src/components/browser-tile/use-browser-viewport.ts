@@ -215,7 +215,11 @@ export function useBrowserViewport(input: {
     setPreviewOrigin,
     previewScaleSetting,
     setPreviewScale,
-  } = useViewportPreview(state, nativeViewport, { opened, watchOnly, area });
+  } = useViewportPreview(state, nativeViewport, {
+    opened,
+    takeoverRequired,
+    area,
+  });
 
   useEffect(() => {
     geometryRef.current = null;
@@ -828,14 +832,14 @@ function viewportOwnership(
 }
 
 function previewLayout(
-  watchOnly: boolean,
+  takeoverRequired: boolean,
   state: BrowserViewportState | null,
   area: { readonly width: number; readonly height: number },
 ): string | null {
   // Only watchers can magnify the picture with the controls closed.
-  // Their magnification ends as soon as the pane or page changes size.
-  return watchOnly && state !== null
-    ? `${area.width}x${area.height}/${state.applied?.width}x${state.applied?.height}/${state.intent.mode}`
+  // A different holder can present a new layout at the same dimensions.
+  return takeoverRequired && state !== null
+    ? `${area.width}x${area.height}/${state.applied?.width}x${state.applied?.height}/${state.intent.mode}/${state.fitOwnerId ?? ""}`
     : null;
 }
 
@@ -844,11 +848,11 @@ function useViewportPreview(
   nativeViewport: BrowserGuestViewportPresentation | null,
   {
     opened,
-    watchOnly,
+    takeoverRequired,
     area,
   }: {
     readonly opened: boolean;
-    readonly watchOnly: boolean;
+    readonly takeoverRequired: boolean;
     readonly area: { readonly width: number; readonly height: number };
   },
 ) {
@@ -862,10 +866,10 @@ function useViewportPreview(
     opened ||
     state?.intent.mode === "fixed" ||
     nativeViewport?.intent.mode === "fixed";
-  const layout = previewLayout(watchOnly, state, area);
+  const layout = previewLayout(takeoverRequired, state, area);
   if (
     preview !== null &&
-    (preview.layout !== layout || (!watchOnly && !expanded))
+    (preview.layout !== layout || (!takeoverRequired && !expanded))
   ) {
     setPreview(null);
   }
