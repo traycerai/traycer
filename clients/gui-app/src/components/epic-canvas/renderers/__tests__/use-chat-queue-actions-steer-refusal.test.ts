@@ -1136,7 +1136,7 @@ describe("explainWaitingSend", () => {
 
     expect(queueSteerNow).toHaveBeenCalledTimes(1);
     expect(queueSteerNow).toHaveBeenCalledWith("queue-1", null, true, {
-      initiatorId: "tile-a",
+      initiatorId: "waiting-send:tile-a",
       editSettings: null,
     });
     expect(tile.result.current.steerRestart.open).toBe(false);
@@ -1203,7 +1203,7 @@ describe("explainWaitingSend", () => {
 
     expect(queueSteerNow).toHaveBeenCalledTimes(1);
     expect(queueSteerNow).toHaveBeenCalledWith("queue-1", null, false, {
-      initiatorId: "tile-a",
+      initiatorId: "waiting-send:tile-a",
       editSettings: null,
     });
     expect(tile.result.current.steerRestart.open).toBe(false);
@@ -1439,5 +1439,362 @@ describe("explainWaitingSend", () => {
     });
     expect(running.tile.result.current.steerRestart.open).toBe(false);
     expect(running.queueSteerNow).not.toHaveBeenCalled();
+  });
+
+  function setupSendNowChat(input: {
+    readonly items: ReadonlyArray<ChatQueuedPromptItem>;
+    readonly activeTurn: ChatActiveTurn;
+  }) {
+    const chat = openRunningChatOn(true);
+    chat.handle.store.setState({
+      activeTurn: input.activeTurn,
+      queue: { status: "idle", items: [...input.items] },
+    });
+    const realSteer: ChatActions["queueSteerNow"] = (
+      queueItemId,
+      newSettings,
+      restartConfirmed,
+      options,
+    ) =>
+      chat.handle.store
+        .getState()
+        .queueSteerNow(queueItemId, newSettings, restartConfirmed, options);
+    const tile = renderHook(() =>
+      useChatQueueActions(tileInput(chat.handle, "tile-a", realSteer)),
+    );
+    const steerFrames = () =>
+      chat.sent.flatMap((frame) =>
+        frame.kind === "queueSteerNow" ? [frame] : [],
+      );
+    return { ...chat, tile, steerFrames };
+  }
+
+  it("keeps B's waiting dialog and identity intact when A's Send now refusal arrives late, sending zero confirmed frames for A", () => {
+    const steeringTurn: ChatActiveTurn = {
+      ...runningTurn("turn-1"),
+      sameTurnSteeringSupported: true,
+    };
+    const itemA: ChatQueuedPromptItem = {
+      ...queuedRow(),
+      queueItemId: "queue-a",
+      messageId: "queued-message-a",
+      status: "fallback",
+      settings: SETTINGS,
+      updatedAt: 1,
+    };
+    const itemB: ChatQueuedPromptItem = {
+      ...queuedRow(),
+      queueItemId: "queue-b",
+      messageId: "queued-message-b",
+      status: "fallback",
+      settings: SETTINGS,
+      updatedAt: 1,
+    };
+    const { callbacks, tile, steerFrames } = setupSendNowChat({
+      items: [itemA, itemB],
+      activeTurn: steeringTurn,
+    });
+
+    act(() => {
+      tile.result.current.explainWaitingSend("queue-a");
+    });
+    act(() => {
+      tile.result.current.steerRestart.onRestart();
+    });
+    const [frameA] = steerFrames();
+    expect(frameA).toEqual(
+      expect.objectContaining({
+        queueItemId: "queue-a",
+        restartConfirmed: false,
+      }),
+    );
+
+    act(() => {
+      tile.result.current.explainWaitingSend("queue-b");
+    });
+    const identityB = tile.result.current.steerRestart.identity;
+    const waitingB = tile.result.current.steerRestart.waiting;
+    expect(tile.result.current.steerRestart.open).toBe(true);
+    expect(waitingB?.kind).toBe("send_now");
+
+    act(() => {
+      ack(callbacks, {
+        clientActionId: frameA.clientActionId,
+        action: "queueSteerNow",
+        refusedUnconfirmed: true,
+        steerRestartReasons: ["images"],
+      });
+    });
+
+    expect(tile.result.current.steerRestart.open).toBe(true);
+    expect(tile.result.current.steerRestart.identity).toBe(identityB);
+    expect(tile.result.current.steerRestart.waiting).toEqual(waitingB);
+    expect(tile.result.current.steerRestart.reasons).toEqual([]);
+
+    act(() => {
+      tile.result.current.steerRestart.onRestart();
+    });
+
+    expect(
+      steerFrames().filter(
+        (frame) => frame.queueItemId === "queue-a" && frame.restartConfirmed,
+      ),
+    ).toEqual([]);
+    expect(
+      steerFrames().filter((frame) => frame.queueItemId === "queue-b"),
+    ).toEqual([
+      expect.objectContaining({
+        queueItemId: "queue-b",
+        restartConfirmed: false,
+      }),
+    ]);
+  });
+
+  it("drops a stale Send now refusal after the item is edited and opens send_now again", () => {
+    const steeringTurn: ChatActiveTurn = {
+      ...runningTurn("turn-1"),
+      sameTurnSteeringSupported: true,
+    };
+    const { handle, callbacks, tile, steerFrames } = setupSendNowChat({
+      items: [
+        {
+          ...queuedRow(),
+          status: "fallback",
+          settings: SETTINGS,
+          updatedAt: 1,
+        },
+      ],
+      activeTurn: steeringTurn,
+    });
+
+    act(() => {
+      tile.result.current.explainWaitingSend("queue-1");
+    });
+    act(() => {
+      tile.result.current.steerRestart.onRestart();
+    });
+    const [frame1] = steerFrames();
+
+    act(() => {
+      ack(callbacks, {
+        clientActionId: frame1.clientActionId,
+        action: "queueSteerNow",
+        refusedUnconfirmed: true,
+        steerRestartReasons: ["images"],
+      });
+    });
+
+    act(() => {
+      handle.store.setState({
+        queue: {
+          status: "idle",
+          items: [
+            {
+              ...queuedRow(),
+              message: {
+                kind: "user",
+                content: textDoc("edited"),
+                browserAnnotations: [],
+              },
+              status: "fallback",
+              settings: SETTINGS,
+              updatedAt: 2,
+            },
+          ],
+        },
+      });
+    });
+
+    act(() => {
+      tile.result.current.explainWaitingSend("queue-1");
+    });
+
+    expect(tile.result.current.steerRestart.open).toBe(true);
+    expect(tile.result.current.steerRestart.waiting?.kind).toBe("send_now");
+    expect(tile.result.current.steerRestart.reasons).toEqual([]);
+    expect(handle.store.getState().steerRestartRefusals).toEqual([]);
+    expect(steerFrames().filter((frame) => frame.restartConfirmed)).toEqual([]);
+  });
+
+  it("drops a Send now refusal that arrived while no turn ran and opens send_now on the next turn", () => {
+    const steeringTurn: ChatActiveTurn = {
+      ...runningTurn("turn-1"),
+      sameTurnSteeringSupported: true,
+    };
+    const { handle, callbacks, tile, steerFrames } = setupSendNowChat({
+      items: [
+        {
+          ...queuedRow(),
+          status: "fallback",
+          settings: SETTINGS,
+          updatedAt: 1,
+        },
+      ],
+      activeTurn: steeringTurn,
+    });
+
+    act(() => {
+      tile.result.current.explainWaitingSend("queue-1");
+    });
+    act(() => {
+      tile.result.current.steerRestart.onRestart();
+    });
+    const [frame1] = steerFrames();
+
+    act(() => {
+      callbacks.onTurnStateChanged({
+        kind: "turnStateChanged",
+        hasBinaryPayload: false,
+        epicId: "epic-1",
+        chatId: NODE_ID,
+        runStatus: "idle",
+        activeTurn: null,
+      });
+      ack(callbacks, {
+        clientActionId: frame1.clientActionId,
+        action: "queueSteerNow",
+        refusedUnconfirmed: true,
+        steerRestartReasons: ["images"],
+      });
+      callbacks.onTurnStateChanged({
+        kind: "turnStateChanged",
+        hasBinaryPayload: false,
+        epicId: "epic-1",
+        chatId: NODE_ID,
+        runStatus: "running",
+        activeTurn: {
+          ...runningTurn("turn-2"),
+          sameTurnSteeringSupported: true,
+        },
+      });
+    });
+
+    act(() => {
+      tile.result.current.explainWaitingSend("queue-1");
+    });
+
+    expect(tile.result.current.steerRestart.open).toBe(true);
+    expect(tile.result.current.steerRestart.waiting?.kind).toBe("send_now");
+    expect(tile.result.current.steerRestart.reasons).toEqual([]);
+    expect(handle.store.getState().steerRestartRefusals).toEqual([]);
+    expect(steerFrames().filter((frame) => frame.restartConfirmed)).toEqual([]);
+  });
+
+  it("holds a Send now refusal quietly until explainWaitingSend opens the restart dialog, then confirms once and removes the refusal", () => {
+    const steeringTurn: ChatActiveTurn = {
+      ...runningTurn("turn-1"),
+      sameTurnSteeringSupported: true,
+    };
+    const { handle, callbacks, tile, steerFrames } = setupSendNowChat({
+      items: [
+        {
+          ...queuedRow(),
+          status: "fallback",
+          settings: SETTINGS,
+          updatedAt: 1,
+        },
+      ],
+      activeTurn: steeringTurn,
+    });
+
+    act(() => {
+      tile.result.current.explainWaitingSend("queue-1");
+    });
+    act(() => {
+      tile.result.current.steerRestart.onRestart();
+    });
+    const [frame1] = steerFrames();
+
+    act(() => {
+      ack(callbacks, {
+        clientActionId: frame1.clientActionId,
+        action: "queueSteerNow",
+        refusedUnconfirmed: true,
+        steerRestartReasons: ["images"],
+      });
+    });
+
+    expect(tile.result.current.steerRestart.open).toBe(false);
+    expect(handle.store.getState().steerRestartRefusals).toHaveLength(1);
+
+    act(() => {
+      tile.result.current.explainWaitingSend("queue-1");
+    });
+
+    expect(tile.result.current.steerRestart.open).toBe(true);
+    expect(tile.result.current.steerRestart.reasons).toEqual(["images"]);
+    expect(tile.result.current.steerRestart.waiting).toBeNull();
+
+    act(() => {
+      tile.result.current.steerRestart.onRestart();
+    });
+
+    expect(steerFrames().filter((frame) => frame.restartConfirmed)).toEqual([
+      expect.objectContaining({
+        queueItemId: "queue-1",
+        newSettings: null,
+        restartConfirmed: true,
+      }),
+    ]);
+    expect(tile.result.current.steerRestart.open).toBe(false);
+    expect(handle.store.getState().steerRestartRefusals).toEqual([]);
+  });
+
+  it("keeps the held Send now refusal when Wait closes the restart dialog so a second tap opens it again", () => {
+    const steeringTurn: ChatActiveTurn = {
+      ...runningTurn("turn-1"),
+      sameTurnSteeringSupported: true,
+    };
+    const { handle, callbacks, tile, steerFrames } = setupSendNowChat({
+      items: [
+        {
+          ...queuedRow(),
+          status: "fallback",
+          settings: SETTINGS,
+          updatedAt: 1,
+        },
+      ],
+      activeTurn: steeringTurn,
+    });
+
+    act(() => {
+      tile.result.current.explainWaitingSend("queue-1");
+    });
+    act(() => {
+      tile.result.current.steerRestart.onRestart();
+    });
+    const [frame1] = steerFrames();
+
+    act(() => {
+      ack(callbacks, {
+        clientActionId: frame1.clientActionId,
+        action: "queueSteerNow",
+        refusedUnconfirmed: true,
+        steerRestartReasons: ["images"],
+      });
+    });
+
+    act(() => {
+      tile.result.current.explainWaitingSend("queue-1");
+    });
+    expect(tile.result.current.steerRestart.open).toBe(true);
+    expect(tile.result.current.steerRestart.reasons).toEqual(["images"]);
+    expect(tile.result.current.steerRestart.waiting).toBeNull();
+
+    act(() => {
+      tile.result.current.steerRestart.onOpenChange(false);
+    });
+
+    expect(tile.result.current.steerRestart.open).toBe(false);
+    expect(steerFrames().filter((frame) => frame.restartConfirmed)).toEqual([]);
+    expect(handle.store.getState().steerRestartRefusals).toHaveLength(1);
+
+    act(() => {
+      tile.result.current.explainWaitingSend("queue-1");
+    });
+
+    expect(tile.result.current.steerRestart.open).toBe(true);
+    expect(tile.result.current.steerRestart.reasons).toEqual(["images"]);
+    expect(tile.result.current.steerRestart.waiting).toBeNull();
   });
 });
