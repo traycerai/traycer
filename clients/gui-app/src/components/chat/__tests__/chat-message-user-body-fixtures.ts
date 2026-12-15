@@ -1,23 +1,18 @@
-import type { ReactNode } from "react";
+import { createElement, type ReactNode } from "react";
 import { render as rtlRender, screen } from "@testing-library/react";
 import { vi } from "vitest";
 import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
-import { UserMessageBody } from "@/components/chat/chat-message-user-body";
-import type { CourierChatScope } from "@/components/courier/courier-chat-scope";
-import { CourierChatScopeContext } from "@/components/courier/courier-chat-scope";
-import { CourierSkinContext } from "@/components/courier/courier-skin-context";
-import { CourierThreadContext } from "@/components/courier/courier-thread-context";
-import { courierClockLabel } from "@/components/courier/courier-time-label";
-import type { CourierThreadMarks } from "@/components/courier/courier-thread-marks";
-import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
-import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 import type {
   ChatMessageDeliveryPhase,
   ChatMessageUserActions,
 } from "@/components/chat/chat-message";
-import { LayoutOverrideContext } from "@/lib/layout-overrides";
+import type { CourierChatScope } from "@/components/courier/courier-chat-scope";
+import { courierClockLabel } from "@/components/courier/courier-time-label";
+import type { CourierThreadMarks } from "@/components/courier/courier-thread-marks";
+import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
+import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 
 export const TAB_HOST_ID = "host-1";
 export const SENT_AT = new Date(2026, 5, 10, 10, 30).getTime();
@@ -108,7 +103,7 @@ export const MARKS: CourierThreadMarks = {
   unreadFrom: null,
 };
 
-const scope: CourierChatScope = {
+export const COURIER_SCOPE: CourierChatScope = {
   taskId: "task-1",
   chatId: "bot-1",
   hostId: TAB_HOST_ID,
@@ -118,44 +113,11 @@ const scope: CourierChatScope = {
   canCreateThread: false,
 };
 
-export function Conversation(props: {
-  readonly bubbles: boolean;
-  readonly children: ReactNode;
-}): ReactNode {
-  return (
-    <CourierSkinContext value={props.bubbles}>
-      <CourierChatScopeContext value={scope}>
-        {props.children}
-      </CourierChatScopeContext>
-    </CourierSkinContext>
-  );
-}
-
-export function Stamped(props: {
-  readonly bubbles: boolean;
-  readonly hidden: boolean;
-  readonly message: ChatMessageModel;
-}): ReactNode {
-  return (
-    <LayoutOverrideContext
-      value={
-        props.hidden ? { values: { timestamps: { shown: "hidden" } } } : {}
-      }
-    >
-      <CourierThreadContext value={MARKS}>
-        <Conversation bubbles={props.bubbles}>
-          <UserMessageBody actions={null} message={props.message} />
-        </Conversation>
-      </CourierThreadContext>
-    </LayoutOverrideContext>
-  );
-}
-
-export function TestProviders({ children }: { readonly children: ReactNode }) {
-  return (
-    <ChatExpansionTestProviders tileInstanceId="user-body-test-tile">
-      <TabHostProvider hostId={TAB_HOST_ID}>{children}</TabHostProvider>
-    </ChatExpansionTestProviders>
+function TestProviders({ children }: { readonly children: ReactNode }) {
+  return createElement(
+    ChatExpansionTestProviders,
+    { tileInstanceId: "user-body-test-tile" },
+    createElement(TabHostProvider, { hostId: TAB_HOST_ID }, children),
   );
 }
 

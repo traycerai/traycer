@@ -15,7 +15,6 @@ import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-sto
 import { resetStatusAnimationClockForTests } from "@/lib/animation/status-animation-clock";
 import { LayoutOverrideContext } from "@/lib/layout-overrides";
 import {
-  Conversation,
   deliveryUserActions,
   MARKS,
   NO_BACKGROUND_TOOL_BLOCK_IDS,
@@ -23,10 +22,13 @@ import {
   render,
   SENT_AT,
   sendingBar,
-  Stamped,
   stubResizeObserver,
   visibleStatusTexts,
 } from "@/components/chat/__tests__/chat-message-user-body-fixtures";
+import {
+  Conversation,
+  Stamped,
+} from "@/components/chat/__tests__/chat-message-user-body-fixture-components";
 import { courierClockLabel } from "@/components/courier/courier-time-label";
 import { courierWidestClockLabel } from "@/components/courier/courier-time-label";
 import type { CourierThreadMarks } from "@/components/courier/courier-thread-marks";
@@ -96,8 +98,8 @@ beforeEach(() => {
       getState: () => ({
         chats: { byId: {}, allIds: [] },
         hasAttachmentBytes: () => false,
-        readAttachmentBytes: async (_hash: string, _signal: AbortSignal) =>
-          null,
+        readAttachmentBytes: (_hash: string, _signal: AbortSignal) =>
+          Promise.resolve(null),
       }),
       subscribe: () => () => undefined,
     },

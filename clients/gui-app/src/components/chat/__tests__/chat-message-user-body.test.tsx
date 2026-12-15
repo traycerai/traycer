@@ -17,18 +17,20 @@ import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-exp
 import {
   AGENT_CONTENT,
   agentMessage,
-  Conversation,
   deliveryUserActions,
   NO_BACKGROUND_TOOL_BLOCK_IDS,
   plainUserMessage,
   render,
   SENT_AT,
   sendingBar,
-  Stamped,
   stubResizeObserver,
   TAB_HOST_ID,
   visibleStatusTexts,
 } from "@/components/chat/__tests__/chat-message-user-body-fixtures";
+import {
+  Conversation,
+  Stamped,
+} from "@/components/chat/__tests__/chat-message-user-body-fixture-components";
 import { deriveA2AReceivedCollapsibleKey } from "@/components/chat/chat-collapsible-key";
 import { UserMessageBody } from "@/components/chat/chat-message-user-body";
 import {
