@@ -45,6 +45,11 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 
+/** The conversation's view needs no holding here: nothing follows its end. */
+function noHold(): () => void {
+  return () => undefined;
+}
+
 /**
  * A bubble's More with one entry is a Copy button, not a menu of one; with
  * two or more it is the three-dots menu; with none it is nothing.
@@ -200,22 +205,20 @@ describe("a bot's bubble in its conversation", () => {
 });
 
 describe("on a phone", () => {
-  it("draws Copy text at Reply's size in the strip a tap on the bubble shows over the list", () => {
+  it("draws Copy text as a menu row in the focus overlay a tap on the bubble opens", () => {
     mobile.phone = true;
-    // jsdom has no visual viewport; a window with none reads as the whole screen.
-    vi.stubGlobal("visualViewport", null);
     renderIn(<TappableBubble />);
-    expect(screen.queryByTestId("courier-bubble-line")).toBeNull();
+    expect(
+      screen.queryByRole("dialog", { name: "Message actions" }),
+    ).toBeNull();
 
     fireEvent.pointerDown(screen.getByText("hello"));
     fireEvent.click(screen.getByText("hello"));
 
-    const line = screen.getByTestId("courier-bubble-line");
-    expect(screen.getByTestId("courier-touch-layer").contains(line)).toBe(true);
-    const copy = within(line).getByRole("button", { name: "Copy text" });
-    const reply = within(line).getByRole("button", { name: "Reply" });
-    expect(reply.getAttribute("data-size")).toBe("icon-sm-touch");
-    expect(copy.getAttribute("data-size")).toBe("icon-sm-touch");
+    const dialog = screen.getByRole("dialog", { name: "Message actions" });
+    const menu = within(dialog).getByRole("menu", { name: "Actions" });
+    const copy = within(menu).getByRole("menuitem", { name: "Copy text" });
+    const reply = within(menu).getByRole("menuitem", { name: "Reply" });
     expect(copy.className).toBe(reply.className);
   });
 
@@ -264,10 +267,16 @@ describe("on a phone", () => {
 function TappableBubble(): ReactNode {
   const [bubble, setBubble] = useState<HTMLElement | null>(null);
   const [column, setColumn] = useState<HTMLElement | null>(null);
+  const bindBubble = (el: HTMLDivElement | null): void => {
+    if (el !== null) {
+      el.getBoundingClientRect = () => new DOMRect(16, 300, 200, 40);
+    }
+    setBubble(el);
+  };
   return (
-    <CourierTouchLayer>
+    <CourierTouchLayer holdView={noHold}>
       <div ref={setColumn}>
-        <div ref={setBubble} data-courier-bubble-box="">
+        <div ref={bindBubble} data-courier-bubble-box="">
           hello
         </div>
         <CourierBubbleLine

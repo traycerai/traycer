@@ -140,8 +140,8 @@ describe("placeCourierFocus", () => {
     const room: FocusBox = { top: 8, bottom: 836, left: 8, right: 382 };
     const menu: FocusSize = { width: 232, height: 157 };
     const placed = placeCourierFocus({
-      message: { top: 840, bottom: 900, left: 16, right: 260 },
-      lower: 900,
+      message: { top: 850, bottom: 910, left: 16, right: 260 },
+      lower: 910,
       room,
       pill: null,
       menu,
@@ -158,8 +158,8 @@ describe("placeCourierFocus", () => {
     const pill: FocusSize = { width: 272, height: 52 };
     const menu: FocusSize = { width: 232, height: 157 };
     const placed = placeCourierFocus({
-      message: { top: 840, bottom: 900, left: 16, right: 260 },
-      lower: 900,
+      message: { top: 850, bottom: 910, left: 16, right: 260 },
+      lower: 910,
       room,
       pill,
       menu,
@@ -171,6 +171,7 @@ describe("placeCourierFocus", () => {
     expect(placed.pill.top + pill.height).toBeLessThanOrEqual(
       placed.menu.top - 8,
     );
+    expect(placed.menu.top + menu.height).toBeLessThanOrEqual(room.bottom);
   });
 
   it("keeps the pill and menu together near the top over a tall message", () => {
