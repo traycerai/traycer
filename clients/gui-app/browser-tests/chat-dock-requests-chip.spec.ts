@@ -456,7 +456,14 @@ test.describe("review regressions: B1, B2, B3, B9, LATER", () => {
         pageErrors.push(error.message);
       });
       page.on("console", (msg) => {
-        if (msg.type() === "error") consoleErrors.push(msg.text());
+        // A static asset the fixture page does not serve (its favicon) is
+        // not what this sweep is about: React's own errors are.
+        if (
+          msg.type() === "error" &&
+          !msg.text().startsWith("Failed to load resource")
+        ) {
+          consoleErrors.push(msg.text());
+        }
       });
 
       await openDock(page, {
@@ -629,6 +636,60 @@ test.describe("review regressions: B1, B2, B3, B9, LATER", () => {
         await nextFrames(page, 4);
 
         await assertInViewport();
+      });
+
+      test(`B3b: a question arriving while the list is open (${scenario.name})`, async ({
+        page,
+      }) => {
+        await page.setViewportSize({ width: 1280, height: scenario.height });
+        await openDock(page, {
+          working: "agents",
+          agents: "3",
+          chips: "many",
+          view: "bots",
+          preset: scenario.preset,
+          pane: "700",
+          root: "18",
+          requests: "3",
+          childRequests: "2",
+        });
+
+        const chip = page.locator(REQUESTS_CHIP);
+        await chip.click();
+        const list = page.locator(REQUESTS_LIST);
+        await expect(list).toBeVisible();
+        await nextFrames(page, 4);
+
+        await page.evaluate(() => {
+          window.__lowerDock?.set({ question: true });
+        });
+        await expect(
+          page.getByText("Which of these should the bot work on first?"),
+        ).toBeVisible();
+        await nextFrames(page, 4);
+
+        const listHeader = list.getByText("Open requests", { exact: true });
+        await expect
+          .poll(
+            async () => {
+              const [chipBox, headerBox, composerBox] = await Promise.all([
+                boxOf(chip),
+                boxOf(listHeader),
+                boxOf(page.locator(COMPOSER)),
+              ]);
+              return {
+                chipInView: chipBox.y >= 0,
+                headerInView: headerBox.y >= 0,
+                composerInView: composerBox.y >= 0,
+              };
+            },
+            { timeout: 2_000 },
+          )
+          .toEqual({
+            chipInView: true,
+            headerInView: true,
+            composerInView: true,
+          });
       });
     }
   });
