@@ -19660,7 +19660,11 @@ describe("<ChatTile />", () => {
       });
       onTestFinished(unsubscribe);
 
-      fireEvent.click(screen.getByTestId("courier-bubble-quote"));
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: /Early question.*go to message/i,
+        }),
+      );
 
       expect(parked).toHaveLength(1);
       expect(parked[0]).toMatchObject({

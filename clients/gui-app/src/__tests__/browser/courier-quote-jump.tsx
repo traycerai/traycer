@@ -761,6 +761,7 @@ function Conversation(): ReactNode {
           <ChatQuoteJumpContext value={quoteJump}>
             <div
               className="flex min-h-0 flex-1 flex-col"
+              style={{ display: paneVisible ? undefined : "none" }}
               data-chat-keyboard-scroll-scope=""
               data-active="true"
             >
