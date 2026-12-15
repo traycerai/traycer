@@ -208,6 +208,11 @@ import {
   useRegionShown,
 } from "@/lib/layout-overrides";
 import { appLogger } from "@/lib/logger";
+import { watchOpenSurface } from "@/lib/perf/open-timing";
+import {
+  isTileSurfacePaintHeld,
+  subscribeTileSurfacePaintHold,
+} from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
 import { isThinkingShown } from "@/stores/layout/layout-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { isEpicCanvasTileInstanceLive } from "@/stores/epics/canvas/tile-instance-liveness";
@@ -3078,6 +3083,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     if (cut?.kind !== "fold") return null;
     return (message: ChatMessageModel) => isOldHistoryRow(cut, message);
   }, [oldHistoryCutNow]);
+  const firstRowMount = useRef<((row: HTMLElement) => void) | null>(null);
+  const foldRow = useRef<HTMLDivElement | null>(null);
   // Which rows the list draws classic, and the fold's toggle.
   const timelineOldHistory = useMemo((): ChatTimelineOldHistory | null => {
     const cut = oldHistoryCutNow;
@@ -3088,6 +3095,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         if (cut.kind === "whole") return true;
         if (row.kind === "hydrated") return isOldHistoryRow(cut, row.model);
         return row.entry !== null && row.entry.createdAt < cut.before;
+      },
+      foldRef: (row) => {
+        foldRow.current = row;
+        if (row) firstRowMount.current?.(row);
       },
       onToggleFold: () => {
         setOldHistoryOpen((open) => !open);
@@ -7730,8 +7741,104 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     onTimelineItemSizeChanged();
   }, [onTimelineItemSizeChanged]);
 
+  // Use the exact slice handed to ChatTimeline. A bot can project away
+  // every message, and a closed divider can be the only item left.
+  const empty = listRows.length === 0;
+  const foldOnly =
+    listRows.length === 1 && listRows[0].kind === "fold" && !listRows[0].open;
+  useLayoutEffect(() => {
+    if (!visible || systemOverlayActive) return;
+    return watchOpenSurface(instanceId, epicId, taskId, (finish) => {
+      let cancel: (() => void) | undefined;
+      let stopped = false;
+      const rows = new Set<Element>();
+      const check = (): void => {
+        if (stopped) return;
+        if (isTileSurfacePaintHeld(instanceId) || (!empty && !rows.size)) {
+          cancel?.();
+          cancel = undefined;
+          return;
+        }
+        if (cancel) return;
+        cancel = scheduleChatTimelineDoubleRaf(() => {
+          cancel = undefined;
+          if (stopped || isTileSurfacePaintHeld(instanceId)) return;
+          if (empty) return finish("empty");
+          const viewport = getScroller()?.getBoundingClientRect();
+          if (!viewport) return;
+          for (const row of rows) {
+            const box = row.getBoundingClientRect();
+            if (
+              row.isConnected &&
+              box.height > 0 &&
+              box.width > 0 &&
+              box.bottom > viewport.top &&
+              box.top < viewport.bottom &&
+              box.right > viewport.left &&
+              box.left < viewport.right
+            ) {
+              finish(foldOnly ? "folded" : "painted");
+              return;
+            }
+          }
+        });
+      };
+      // LegendList mounts buffered rows too. Let the browser intersect actual
+      // rows with all clipping ancestors, including the scroller.
+      const observer = new IntersectionObserver((entries) => {
+        for (const entry of entries) {
+          if (
+            entry.isIntersecting &&
+            entry.intersectionRect.height > 0 &&
+            entry.intersectionRect.width > 0
+          )
+            rows.add(entry.target);
+          else rows.delete(entry.target);
+        }
+        check();
+      });
+      const unsubscribe = subscribeTileSurfacePaintHold(instanceId, check);
+      if (empty) {
+        check();
+      } else if (foldOnly) {
+        firstRowMount.current = (row) => {
+          if (row === foldRow.current) observer.observe(row);
+        };
+        if (foldRow.current) observer.observe(foldRow.current);
+      } else {
+        const selector = "[data-message-id][data-row-key]";
+        firstRowMount.current = (element) => {
+          const row = element.matches(selector)
+            ? element
+            : element.querySelector(selector);
+          if (row) observer.observe(row);
+        };
+        getScroller()
+          ?.querySelectorAll(selector)
+          .forEach((row) => observer.observe(row));
+      }
+      return () => {
+        stopped = true;
+        firstRowMount.current = null;
+        unsubscribe();
+        observer.disconnect();
+        cancel?.();
+      };
+    });
+  }, [
+    empty,
+    epicId,
+    foldOnly,
+    getScroller,
+    instanceId,
+    systemOverlayActive,
+    taskId,
+    visible,
+  ]);
+
   const onChatTimelineRowMount = useCallback(
-    (messageId: string): void => {
+    (messageId: string, row: HTMLElement | null): void => {
+      if (row) firstRowMount.current?.(row);
       scheduleChatFindMountedHighlightSync();
       blockReveal.onRowMount(messageId);
     },

@@ -577,6 +577,7 @@ import {
 } from "./chat-approval-visibility";
 import { chatActivityIndicator } from "@/stores/chats/chat-run-activity";
 import { useSurfaceViewStore } from "@/stores/chats/surface-view-store";
+import { displayChatStore } from "@/lib/perf/open-timing";
 import { useChatTileRevealPaintHold } from "./chat-tile-reveal-paint-hold";
 import {
   chatTileUiReducer,
@@ -6744,6 +6745,12 @@ function ContextUsageChipForChat(props: {
 export function ChatSessionMessagesSurface(
   props: ChatSessionMessagesSurfaceProps,
 ): ReactNode {
+  const reader = props.readerSession?.store;
+  const instanceId = props.node.instanceId;
+  useLayoutEffect(() => {
+    if (props.surfaceVisible && reader)
+      return displayChatStore(instanceId, reader.getState);
+  }, [instanceId, props.surfaceVisible, reader]);
   const courierSkin = useCourierSkin();
   const fadeTarget = useViewSwitchFade({
     chatId: props.node.id,

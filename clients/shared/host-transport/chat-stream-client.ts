@@ -48,6 +48,8 @@ import type { IStreamClient, StreamParamsProvider } from "./i-stream-client";
  * these directly into Zustand so raw stream envelopes do not leak into React.
  */
 export interface ChatStreamCallbacks {
+  /** Local observation only. The store decides which snapshot was accepted. */
+  readonly onOpenStream?: ((stream: IStreamSession) => void) | undefined;
   readonly onSnapshot: (
     frame: Extract<ChatSubscribeServerFrame, { readonly kind: "snapshot" }>,
   ) => void;
@@ -475,6 +477,7 @@ export class ChatStreamClient {
       pinned,
       paramsProvider,
     );
+    options.callbacks.onOpenStream?.(this.session);
     // The serving peer checks the expectation before it sends anything, so a
     // pinned session's first frame is the acceptance.
     let acceptanceReported = !pinned;
