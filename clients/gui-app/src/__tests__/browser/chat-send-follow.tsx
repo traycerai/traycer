@@ -319,7 +319,9 @@ function earlierTurn(kind: "starting" | "running"): ChatActiveTurn {
   };
 }
 
-const SEED_TURNS = 36;
+const SEED_TURNS = Number(
+  new URLSearchParams(window.location.search).get("seedTurns") ?? "36",
+);
 
 function seededAssistantMessage(
   turn: number,

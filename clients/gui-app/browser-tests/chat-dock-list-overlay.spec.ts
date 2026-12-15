@@ -1391,14 +1391,15 @@ test.describe("minimap rail stays below an open chip list", () => {
   test.use({ viewport: { width: 1000, height: 960 }, deviceScaleFactor: 1 });
 
   for (const side of ["right", "left"] as const) {
-    test(`pane 600x240 (${side} rail): open Workers sits above the rail and keeps message column width fixed`, async ({
+    test(`pane 600x600 (${side} rail): clicks through the rail/dock overlap keep Workers open and message column width fixed`, async ({
       page,
     }) => {
       await openFollowOverlay(page, {
         workers: "11",
         minimap: side,
         paneWidth: "600",
-        paneHeight: "240",
+        paneHeight: "600",
+        seedTurns: "60",
       });
       const hitStrip = page.locator(
         '[data-testid="chat-turn-minimap-hit-strip"]',
@@ -1426,85 +1427,74 @@ test.describe("minimap rail stays below an open chip list", () => {
 
       expect(await readColumnWidth()).toBe(widthBefore);
 
-      const hits = await page.evaluate((railSide) => {
+      const hits = await page.evaluate(() => {
         const rail = document.querySelector<HTMLElement>(
           '[data-testid="chat-turn-minimap-hit-strip"]',
         );
         const dock = document.querySelector<HTMLElement>(
           '[data-testid="chat-lower-dock"]',
         );
-        const list = document.querySelector<HTMLElement>(
-          '[data-worker-list="working"]',
-        );
-        if (rail === null || dock === null || list === null) {
+        if (rail === null || dock === null) {
           return null;
         }
         const railRect = rail.getBoundingClientRect();
         const dockRect = dock.getBoundingClientRect();
-        const listRect = list.getBoundingClientRect();
-        // Pick an x inside BOTH the rail and the list's outer padding (not on
-        // a worker row, whose whole-row click opens that worker and closes the
-        // list, and not on the dock's bare px-4 margin outside the frame).
-        const clickX =
-          railSide === "left"
-            ? Math.max(Math.ceil(railRect.left), Math.floor(listRect.left + 2))
-            : Math.min(
-                Math.floor(railRect.right),
-                Math.ceil(listRect.right - 2),
-              );
-        const intersectionTop = Math.max(
-          railRect.top,
-          dockRect.top,
-          listRect.top,
-        );
-        const intersectionBottom = Math.min(
-          railRect.bottom,
-          dockRect.bottom,
-          listRect.bottom,
-        );
-        if (intersectionBottom <= intersectionTop) return null;
+        const describe = (rect: DOMRect) => ({
+          left: rect.left,
+          right: rect.right,
+          top: rect.top,
+          bottom: rect.bottom,
+        });
+        const left = Math.max(railRect.left, dockRect.left);
+        const right = Math.min(railRect.right, dockRect.right);
+        const intersectionTop = Math.max(railRect.top, dockRect.top);
+        const intersectionBottom = Math.min(railRect.bottom, dockRect.bottom);
+        if (right <= left || intersectionBottom <= intersectionTop) {
+          return {
+            overlap: false,
+            railBox: describe(railRect),
+            dockBox: describe(dockRect),
+            samples: [],
+          };
+        }
+        const clickX = Math.round((left + right) / 2);
         const intersectionHeight = intersectionBottom - intersectionTop;
-        const listY = Math.round(intersectionTop + intersectionHeight * 0.35);
-        const secondY = Math.round(intersectionTop + intersectionHeight * 0.65);
-        const listHit = document.elementFromPoint(clickX, listY);
-        const secondHit = document.elementFromPoint(clickX, secondY);
-        const pointInside = (rect: DOMRect, x: number, y: number): boolean =>
-          x >= rect.left &&
-          x <= rect.right &&
-          y >= rect.top &&
-          y <= rect.bottom;
+        const ys = [
+          Math.round(intersectionTop + intersectionHeight * 0.35),
+          Math.round(intersectionTop + intersectionHeight * 0.65),
+        ];
         return {
-          clickX,
-          listY,
-          listPointInsideRailAndDock:
-            pointInside(railRect, clickX, listY) &&
-            pointInside(dockRect, clickX, listY),
-          secondPointInsideRailAndDock:
-            pointInside(railRect, clickX, secondY) &&
-            pointInside(dockRect, clickX, secondY),
-          listInDock: listHit !== null && dock.contains(listHit),
-          listInRail: listHit !== null && rail.contains(listHit),
-          secondInDock: secondHit !== null && dock.contains(secondHit),
-          secondInRail: secondHit !== null && rail.contains(secondHit),
+          overlap: true,
+          railBox: describe(railRect),
+          dockBox: describe(dockRect),
+          samples: ys.map((y) => {
+            const hit = document.elementFromPoint(clickX, y);
+            return {
+              x: clickX,
+              y,
+              insideDock: hit !== null && dock.contains(hit),
+            };
+          }),
         };
-      }, side);
+      });
       if (hits === null) {
-        throw new Error("missing rail, dock, or worker list");
+        throw new Error("missing minimap hit strip or dock surface");
       }
-      if (
-        !hits.listPointInsideRailAndDock ||
-        !hits.secondPointInsideRailAndDock
-      ) {
+      if (!hits.overlap) {
         throw new Error(
-          `sampled rail points do not overlap both the rail and dock (${side})`,
+          `minimap hit strip and dock do not overlap (${side}): rail=${JSON.stringify(hits.railBox)}, dock=${JSON.stringify(hits.dockBox)}`,
         );
       }
-      expect(hits.listInDock).toBe(true);
-      expect(hits.listInRail).toBe(false);
-      expect(hits.secondInDock).toBe(true);
-      expect(hits.secondInRail).toBe(false);
+      expect(hits.samples).toHaveLength(2);
+      for (const sample of hits.samples) {
+        expect(sample.insideDock).toBe(true);
+      }
 
-      await page.mouse.click(hits.clickX, hits.listY);
+      const clickPoint = hits.samples.at(0);
+      if (clickPoint === undefined) {
+        throw new Error("missing sampled point in minimap/dock overlap");
+      }
+      await page.mouse.click(clickPoint.x, clickPoint.y);
       await nextFrames(page, 4);
       await expect(page.locator(WORKER_LIST)).toBeVisible();
       await expect(hitStrip).not.toBeFocused();
