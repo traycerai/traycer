@@ -629,7 +629,6 @@ describe("ChatSessionRegistry", () => {
         events: [],
         archivedAt: null,
         pinnedUserProviderHandle: null,
-        lastDeliveredRolesDigest: null,
       };
       stream.onConnectionStatus("open", null, null, null);
       stream.onSnapshot({

@@ -10,7 +10,7 @@ import {
   type CourierThreadMarks,
   type CourierMarksContext,
 } from "@/components/courier/courier-thread-marks";
-import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import { requestAnswerMessageId } from "@/components/chat/segments/use-request-session";
 import {
   settlement,

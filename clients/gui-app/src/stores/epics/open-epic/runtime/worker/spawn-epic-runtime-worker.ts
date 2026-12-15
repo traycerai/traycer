@@ -313,7 +313,7 @@ export interface EpicRuntimeWorkerHandle {
    * declared the event and the worker host handled it; the producer was simply
    * never written, so the fold ran with a null user for the whole session and
    * a null user is the fail-OPEN direction: foreign chats
-   * are not hidden, and same-account role claims do not project.
+   * are not hidden.
    *
    * Pushed rather than answered on demand, because the worker needs it before
    * its first projection and identity arrives on main's own schedule (the auth

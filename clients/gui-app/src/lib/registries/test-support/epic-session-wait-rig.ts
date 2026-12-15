@@ -160,7 +160,6 @@ function stateSnapshot(
     epicMeta: { revision: 0, meta: { title: "Wait task", updatedAt: 1000 } },
     artifactRecords: artifactIds.map(specRecord),
     deletedArtifacts: deletedIds.map(deletedRecord),
-    roleClaims: { revision: 0, claims: [] },
     commentThreads: [],
   });
   if (frame.kind !== "snapshot") throw new Error("expected state snapshot");
@@ -1076,7 +1075,6 @@ async function openWaitRigForHostClientKind(
       commentThreadUpserts: [],
       commentThreadRemovals: [],
       epicMeta: null,
-      roleClaims: null,
     });
     if (frame.kind !== "delta") throw new Error("expected a state delta");
     act(() => session.state.onDelta(frame));
@@ -1326,7 +1324,6 @@ async function openWaitRigForHostClientKind(
         commentThreadUpserts: [],
         commentThreadRemovals: [],
         epicMeta: null,
-        roleClaims: null,
       });
       if (frame.kind !== "delta") throw new Error("expected a state delta");
       act(() => poolSession.state.onDelta(frame));
@@ -1417,7 +1414,6 @@ async function openWaitRigForHostClientKind(
         commentThreadUpserts: [],
         commentThreadRemovals: [],
         epicMeta: null,
-        roleClaims: null,
       });
       if (tombstone.kind !== "delta") throw new Error("expected a state delta");
       const lane = poolLaneOf(artifactId);

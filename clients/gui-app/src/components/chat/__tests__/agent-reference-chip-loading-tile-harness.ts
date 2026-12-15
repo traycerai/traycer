@@ -443,7 +443,6 @@ function snapshot(callbacks: ChatStreamCallbacks, owner: string): void {
         events: [],
         archivedAt: null,
         pinnedUserProviderHandle: null,
-        lastDeliveredRolesDigest: null,
       },
       access: { role: "owner", ownerUserId: owner, canAct: true },
       queue: { status: "idle", items: [] },

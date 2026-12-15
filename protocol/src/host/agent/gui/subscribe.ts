@@ -5956,7 +5956,7 @@ export const chatSubscribeV14 = defineStreamRpcContract({
 // `chat: chatSchemaV15` (not live `chatSchema`) for the same reason `1.4`
 // uses `chatSchemaV14`: a released line must not follow the persistence
 // schema by reference, or every later field addition to `chatSchema` (e.g.
-// `pinnedUserProviderHandle`, `lastDeliveredRolesDigest`) silently leaks onto
+// `pinnedUserProviderHandle`) silently leaks onto
 // this frozen wire shape. Caught by `released-baseline-compat.test.ts`.
 const chatSnapshotSchemaV15 = lazySchema(() =>
   z.object({

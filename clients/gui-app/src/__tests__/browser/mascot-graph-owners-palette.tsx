@@ -342,7 +342,6 @@ function HoverTrigger(props: {
         hostId={props.hostId}
         ownerHostUnreachable={false}
         ownerKind="chat"
-        roleClaims={[]}
         extraContent={null}
         side="bottom"
       />

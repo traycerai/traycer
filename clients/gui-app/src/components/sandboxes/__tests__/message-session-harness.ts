@@ -87,7 +87,6 @@ export function createMessageSessionHarness(input: {
             events: [],
             archivedAt: null,
             pinnedUserProviderHandle: null,
-            lastDeliveredRolesDigest: null,
           },
           access: { role: "owner", ownerUserId: input.userId, canAct: true },
           queue: { status: "idle", items: [] },

@@ -57,14 +57,8 @@ import {
   collectAssistantReplyText,
 } from "@/lib/chat/collect-assistant-reply-text";
 import { QueryClientContext, type QueryClient } from "@tanstack/react-query";
-import type { RoleClaim } from "@traycer/protocol/persistence/epic/role-claims";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import {
-  useEpicAgentRoleClaimsByAgentId,
-  useEpicArtifactRecords,
-  useOpenEpicId,
-  type EpicTreeRecord,
-} from "@/lib/epic-selectors";
+import { useOpenEpicId } from "@/lib/epic-selectors";
 import { useOptionalHostClient, type HostRpcRegistry } from "@/lib/host";
 import { spokenParagraphsFromRenderedReply } from "@/lib/speech/spoken-reply-dom";
 import {
@@ -1303,17 +1297,13 @@ function readRenderedReply(
 /**
  * The label a reference chip would show for `referenceId`, read synchronously
  * from what the window already holds (never sending a host request): first the
- * open task's agents and role claims, then a task chip or located agent chip.
+ * open task's agents, then a task chip or located agent chip.
  */
 function resolveCachedReferenceChipLabel(args: {
   readonly queryClient: QueryClient | undefined;
   readonly hostClient: HostClient<HostRpcRegistry> | null;
   readonly openTask: {
     readonly taskId: string;
-    readonly records: ReadonlyArray<EpicTreeRecord>;
-    readonly roleClaimsByAgentId: Readonly<
-      Record<string, readonly RoleClaim[]>
-    >;
     readonly chats: ReadonlyArray<ListedChatRow>;
   } | null;
   readonly referenceId: string;
@@ -1322,13 +1312,10 @@ function resolveCachedReferenceChipLabel(args: {
   if (args.openTask !== null) {
     const resolution = resolveAgentReference({
       referenceId: args.referenceId,
-      records: args.openTask.records,
-      roleClaimsByAgentId: args.openTask.roleClaimsByAgentId,
       chats: args.openTask.chats,
     });
     switch (resolution.kind) {
       case "listed-chat":
-      case "legacy":
         return resolution.label;
       case "tie":
       case "pending-move":
@@ -1406,19 +1393,17 @@ function ResolvedBoundaryReplyReadAloud({
   // are read under the key they were cached by.
   const hostClient = useTaskRecordRequester(useOptionalHostClient());
   const taskId = useOpenEpicId();
-  const records = useEpicArtifactRecords();
-  const roleClaimsByAgentId = useEpicAgentRoleClaimsByAgentId();
   const chats = useListedChatRows();
   const resolveAgentLabel = useCallback<AgentLabelResolver>(
     (referenceId, display) =>
       resolveCachedReferenceChipLabel({
         queryClient,
         hostClient,
-        openTask: { taskId, records, roleClaimsByAgentId, chats },
+        openTask: { taskId, chats },
         referenceId,
         display,
       }),
-    [queryClient, hostClient, taskId, records, roleClaimsByAgentId, chats],
+    [queryClient, hostClient, taskId, chats],
   );
   return (
     <BoundaryReplyReadAloud

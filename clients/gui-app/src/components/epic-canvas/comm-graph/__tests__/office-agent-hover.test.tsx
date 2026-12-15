@@ -13,13 +13,11 @@ vi.mock("@/hooks/agent/use-host-reachability", () => ({
 vi.mock("@/lib/epic-selectors", () => ({
   useEpicNodeHostId: () => "host-a",
   useEpicNodeOwnerKind: () => "chat",
-  useEpicAgentRoleClaims: () => [],
 }));
 
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReactElement } from "react";
-import type { RoleClaim } from "@traycer/protocol/persistence/epic/role-claims";
 import { OfficeAgentHover } from "@/components/epic-canvas/comm-graph/office/office-agent-hover";
 import { followOfficeHover } from "@/components/epic-canvas/comm-graph/office/office-hover-follow";
 import { OfficeHoverSupplement } from "@/components/epic-canvas/comm-graph/office/office-hover-supplement";
@@ -27,26 +25,13 @@ import type { OfficeHitRegion } from "@/lib/comm-graph/office/office-types";
 
 const RECT = { x: 40, y: 24, width: 16, height: 20 };
 
-const CLAIM: RoleClaim = {
-  claimId: "claim-1",
-  role: "Edge owner",
-  scope: "comm-graph edges",
-  agentId: "agent-1",
-  userId: "user-1",
-  claimedAt: 1,
-};
-
-function renderHover(
-  onSelect: (agentId: string) => void,
-  roleClaims: readonly RoleClaim[],
-) {
+function renderHover(onSelect: (agentId: string) => void) {
   return render(
     <OfficeAgentHover
       epicId="epic-1"
       agentId="agent-1"
       name="Reviewer"
       screenRect={RECT}
-      roleClaims={roleClaims}
       extraContent={
         <OfficeHoverSupplement
           status="working"
@@ -82,7 +67,7 @@ afterEach(() => {
 
 describe("OfficeAgentHover", () => {
   it("renders the shared agent tooltip rather than a card of its own", () => {
-    renderHover(vi.fn(), []);
+    renderHover(vi.fn());
 
     const props = tooltipProps();
     expect(props.epicId).toBe("epic-1");
@@ -98,7 +83,7 @@ describe("OfficeAgentHover", () => {
   });
 
   it("appends the floor's own reading under the shared card", () => {
-    renderHover(vi.fn(), []);
+    renderHover(vi.fn());
 
     render(tooltipProps().extraContent as ReactElement);
     expect(
@@ -106,17 +91,8 @@ describe("OfficeAgentHover", () => {
     ).toBe("Working · large model");
   });
 
-  it("passes the role claims it was given straight through to the shared tooltip", () => {
-    // The claims come from the canvas's ONE bulk selector, never from a
-    // per-agent hook opened here - this pins that the component hands over
-    // exactly what it was given, with no lookup of its own in between.
-    renderHover(vi.fn(), [CLAIM]);
-
-    expect(tooltipProps().roleClaims).toEqual([CLAIM]);
-  });
-
   it("puts the trigger exactly over the character it describes", () => {
-    renderHover(vi.fn(), []);
+    renderHover(vi.fn());
 
     render(tooltipProps().trigger as ReactElement);
     const trigger = screen.getByTestId(
@@ -132,7 +108,7 @@ describe("OfficeAgentHover", () => {
 
   it("selects the agent when the trigger is clicked", () => {
     const onSelect = vi.fn();
-    renderHover(onSelect, []);
+    renderHover(onSelect);
 
     render(tooltipProps().trigger as ReactElement);
     fireEvent.click(

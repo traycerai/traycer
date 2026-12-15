@@ -170,7 +170,6 @@ function stateSnapshot(
     artifactRecords: [],
     deletedArtifacts,
     commentThreads: [],
-    roleClaims: { revision: 1, claims: [] },
     epicMeta: {
       revision: 1,
       meta: { title: "Lane epic", updatedAt: 1000 },
@@ -338,7 +337,6 @@ export function openLaneRig(options: LaneRigOptions): LaneRig {
       artifactUpserts: [],
       commentThreadUpserts: [],
       commentThreadRemovals: [],
-      roleClaims: null,
       ...changes,
     });
     if (parsed.kind !== "delta") {

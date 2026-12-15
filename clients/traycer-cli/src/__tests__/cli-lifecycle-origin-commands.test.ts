@@ -6,7 +6,7 @@ import type { Command } from "commander";
 // ONE list, shared by the desktop and the CLI - `LIFECYCLE_ORIGIN_COMMANDS`
 // (`protocol/src/config/lifecycle-origin-commands.ts`). The CLI's own
 // `assertLifecycleOriginCommands` (`index.ts`) already checks its
-// registrations against that list on every `buildProgramWithAgentRoles`
+// registrations against that list on every `buildProgram`
 // call, including the plain `buildProgram()` this suite (and
 // `cli-lifecycle-origin-flag.test.ts`) uses. This file pins the SAME
 // invariant independently: walking the built program directly and comparing

@@ -362,15 +362,6 @@ import {
   agentActivitySubscribeV14,
 } from "@traycer/protocol/host/agent/activity";
 import {
-  agentRolesClaimUpgradeV10ToV11,
-  agentRolesClaimV10,
-  agentRolesClaimV11,
-  agentRolesListV10,
-  agentRolesRelinquishUpgradeV10ToV11,
-  agentRolesRelinquishV10,
-  agentRolesRelinquishV11,
-} from "@traycer/protocol/host/agent/roles";
-import {
   agentGuiGetPlanV10,
   agentGuiListCommandsV10,
   agentGuiListCommandsV11,
@@ -9398,62 +9389,6 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
       },
       downgradePathsFromLatest: {},
     },
-  },
-  // Agent role claims. Non-floor, so each declares its missing-peer behavior:
-  // an old host simply does not advertise them and the caller gets
-  // E_HOST_UNSUPPORTED for these calls only. Registered here in the SAME change
-  // that adds the resolvers - advertising a method the host cannot dispatch is
-  // exactly how a terminal-agent method once shipped broken.
-  "agent.roles.claim": {
-    1: {
-      // @1.1 adds `deferredToPrompt` on the awareness report. @1.0 stays
-      // installed and FROZEN; a negotiated v1.0 peer gets deferred ids folded
-      // into `unreachable` at host dispatch after canonical v1.1 validation
-      // (not via a preprocess wrapper on the released v1.0 schema).
-      latestMinor: 1,
-      versions: {
-        0: {
-          contract: agentRolesClaimV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: agentRolesClaimV11,
-          upgradeFromPreviousVersion: agentRolesClaimUpgradeV10ToV11,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    degrade: { kind: "unsupported" },
-  },
-  "agent.roles.list": {
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: agentRolesListV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    degrade: { kind: "unsupported" },
-  },
-  "agent.roles.relinquish": {
-    1: {
-      latestMinor: 1,
-      versions: {
-        0: {
-          contract: agentRolesRelinquishV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: agentRolesRelinquishV11,
-          upgradeFromPreviousVersion: agentRolesRelinquishUpgradeV10ToV11,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    degrade: { kind: "unsupported" },
   },
   "agent.inbox.read": {
     degrade: { kind: "unsupported" },

@@ -17,7 +17,7 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
  * Field-for-field what the renderer's terminal slice renders plus the launch
  * fields it forwards - i.e. the persisted record MINUS the host-internal
  * bookkeeping that must never reach a client (`pinnedUserProviderHandle`,
- * `lastDeliveredRolesDigest`, `pendingForkSourceHarnessSessionId`).
+ * `pendingForkSourceHarnessSessionId`).
  *
  * `archived` / `archivedAt` ship as the same pair the chat row carries and
  * for the same reason: the boolean is the rendering-authoritative field every

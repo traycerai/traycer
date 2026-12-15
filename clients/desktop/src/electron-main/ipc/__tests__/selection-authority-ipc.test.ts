@@ -153,17 +153,6 @@ vi.mock("../../selection/preferred-host-store", async (importOriginal) => {
   };
 });
 
-const featureSettings = vi.hoisted(() => ({ agentRoles: false }));
-vi.mock("@traycer/protocol/config/store", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@traycer/protocol/config/store")>()),
-  readFeatureSettings: vi.fn(async () => ({
-    agentRoles: featureSettings.agentRoles,
-  })),
-  setAgentRolesEnabled: vi.fn(async (enabled: boolean) => {
-    featureSettings.agentRoles = enabled;
-  }),
-}));
-
 type InvokeHandler = (
   event: unknown,
   ...args: unknown[]
@@ -710,7 +699,6 @@ beforeEach(() => {
   sentMessages.length = 0;
   fetchRegisteredHostsMock.mockReset();
   fetchRegisteredHostsMock.mockResolvedValue({ kind: "network-error" });
-  featureSettings.agentRoles = false;
 });
 
 afterEach(() => {

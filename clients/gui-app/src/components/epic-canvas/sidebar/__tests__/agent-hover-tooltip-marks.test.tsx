@@ -23,7 +23,6 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { RoleClaim } from "@traycer/protocol/persistence/epic/role-claims";
 import type { WorktreeBindingOwnerKind } from "@traycer/protocol/host/worktree-schemas";
 import { AgentHoverTooltip } from "@/components/epic-canvas/sidebar/agent-hover-tooltip";
 import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
@@ -45,15 +44,6 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 
 const EPIC_ID = "epic-hover-marks";
 
-const CLAIM: RoleClaim = {
-  claimId: "claim-1",
-  role: "Edge owner",
-  scope: "comm-graph edges",
-  agentId: BOT_ID,
-  userId: "user-1",
-  claimedAt: 1,
-};
-
 afterEach(() => {
   cleanup();
   coolAllEpics();
@@ -63,7 +53,6 @@ afterEach(() => {
 function renderHover(args: {
   readonly nodeId: string;
   readonly ownerKind: WorktreeBindingOwnerKind | null;
-  readonly roleClaims: readonly RoleClaim[];
   readonly extra: boolean;
   readonly hostId: string | null;
 }): RenderResult {
@@ -78,7 +67,6 @@ function renderHover(args: {
         hostId={args.hostId}
         ownerHostUnreachable={false}
         ownerKind={args.ownerKind}
-        roleClaims={args.roleClaims}
         extraContent={
           args.extra ? <span data-testid="caller-extra">Working</span> : null
         }
@@ -104,7 +92,6 @@ describe("the fallback label", () => {
     renderHover({
       nodeId: id,
       ownerKind: "chat",
-      roleClaims: [],
       extra: false,
       hostId: null,
     });
@@ -119,7 +106,6 @@ describe("the fallback label", () => {
     renderHover({
       nodeId: BOT_ID,
       ownerKind: "chat",
-      roleClaims: [],
       extra: false,
       hostId: null,
     });
@@ -127,11 +113,10 @@ describe("the fallback label", () => {
     expectSavedLook(await openTooltip(), 12);
   });
 
-  it("keeps the mark above the roles and the caller's content", async () => {
+  it("keeps the mark above the caller's content", async () => {
     renderHover({
       nodeId: THREAD_ID,
       ownerKind: "chat",
-      roleClaims: [CLAIM],
       extra: true,
       hostId: null,
     });
@@ -141,14 +126,12 @@ describe("the fallback label", () => {
     expect(markCounts(label)).toEqual(THREAD_MARK);
     expect(within(label).getByText("Agent name")).toBeTruthy();
     expect(within(label).getByTestId("caller-extra")).toBeTruthy();
-    expect(label.textContent).toContain("Edge owner");
   });
 
   it("draws no chat mark for a terminal agent", async () => {
     renderHover({
       nodeId: BOT_ID,
       ownerKind: "terminal-agent",
-      roleClaims: [CLAIM],
       extra: false,
       hostId: null,
     });
@@ -169,7 +152,6 @@ describe("the host card's header", () => {
     renderHover({
       nodeId,
       ownerKind,
-      roleClaims: [],
       extra: false,
       hostId: MARK_HOST_ID,
     });

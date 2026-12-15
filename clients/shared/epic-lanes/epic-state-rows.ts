@@ -65,7 +65,6 @@ import type {
   EpicDeletedArtifactRecord,
   EpicMeta,
 } from "@traycer/protocol/host/epic/state-subscribe";
-import type { RoleClaim } from "@traycer/protocol/persistence/epic/role-claims";
 
 /** One row on the records lane, tagged by which population it came from. */
 export type EpicStateRow =
@@ -83,13 +82,6 @@ export type EpicStateRow =
       readonly kind: "comment-thread";
       readonly record: EpicCommentThreadRecord;
     }
-  /**
-   * The whole visible role-claim SET, revisioned as a set rather than per
-   * claim: a claim is created and destroyed but never updated, so a per-claim
-   * revision would guard a change that cannot happen. What races is the set,
-   * and the set revision is what fences it.
-   */
-  | { readonly kind: "role-claims"; readonly claims: readonly RoleClaim[] }
   /** The epic's metadata, complete. Replaces whatever is held. */
   | { readonly kind: "epic-meta"; readonly meta: EpicMeta }
   /**
@@ -134,12 +126,6 @@ export function commentThreadRowId(
 ): string {
   return `${COMMENT_THREAD_ROW_PREFIX}${JSON.stringify([artifactId, threadId])}`;
 }
-
-/**
- * The role-claim set's row key. A singleton: the whole set is one row, replaced
- * wholesale and fenced by the set's own revision.
- */
-export const ROLE_CLAIMS_ROW_ID = "role-claims";
 
 /**
  * The epic-metadata row's key. Also a singleton, and the whole and patch shapes

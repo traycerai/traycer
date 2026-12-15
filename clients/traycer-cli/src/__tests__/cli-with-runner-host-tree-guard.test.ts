@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { buildProgramWithAgentRoles } from "../index";
+import { buildProgram } from "../index";
 import { config } from "../config";
 import * as relocation from "../host/cgroup-relocation";
 import * as foreground from "../host/foreground-host-run";
@@ -17,7 +17,7 @@ import * as processIdentity from "../store/process-identity";
 import { makeCtx } from "../commands/__tests__/command-test-helpers";
 
 async function run(...argv: string[]): Promise<void> {
-  const program = buildProgramWithAgentRoles(false);
+  const program = buildProgram();
   await program.exitOverride().parseAsync(["host", ...argv], { from: "user" });
 }
 

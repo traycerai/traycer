@@ -124,8 +124,6 @@ export const runnerMutationKeys = {
   // Settings → log level (desktop/cli/host). Machine-local config, not
   // host-scoped, so a single static key suffices.
   logLevelsSet: () => ["runner.logLevels.set"] as const,
-  agentRolesEnabledSet: () =>
-    ["runner.featureSettings.agentRoles.set"] as const,
   agentFeedbackEnabledSet: () =>
     ["runner.featureSettings.agentFeedback.set"] as const,
   setAllowPrereleaseUpdates: () =>

@@ -2051,7 +2051,6 @@ describe("planCampus", () => {
         statusById: new Map(),
         nameById: new Map(),
         hostNameById: new Map(),
-        roleClaims: {},
         projector,
         lod: 2,
         zoom: 1,

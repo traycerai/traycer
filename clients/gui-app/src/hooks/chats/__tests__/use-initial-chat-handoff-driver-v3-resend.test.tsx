@@ -178,7 +178,6 @@ function markSnapshotLoadedAndActable(
     events: [],
     archivedAt: null,
     pinnedUserProviderHandle: null,
-    lastDeliveredRolesDigest: null,
   };
   handle.store.setState({
     connectionStatus: "open",

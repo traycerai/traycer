@@ -46,7 +46,6 @@ describe("collectReplicaMemoryTelemetry", () => {
         artifacts: 4,
         chats: 2,
         deletedArtifacts: 0,
-        roleClaims: 3,
         treeNodes: 5,
       }),
     });
@@ -56,7 +55,6 @@ describe("collectReplicaMemoryTelemetry", () => {
       artifacts: 4,
       chats: 2,
       deletedArtifacts: 0,
-      roleClaims: 3,
       treeNodes: 5,
     });
     expect(telemetry.accountant.takenAtMs).toBe(12);

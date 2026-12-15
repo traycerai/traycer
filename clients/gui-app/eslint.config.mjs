@@ -1348,13 +1348,10 @@ const restyleExemptions = [
     // A badge that floats OVER something rather than sitting in the flow, so
     // it needs an opaque plate the ambient variants deliberately do not have:
     // a shortcut chip over the command list, an edge label over the graph
-    // canvas, an agent role chip over a sidebar row that is itself tinted.
-    // `agent-role-badges` also takes `border-current/30`, which is the row's
-    // colour and not a colour at all.
+    // canvas.
     files: [
       "src/components/command-palette/palette-cmdk.tsx",
       "src/components/epic-canvas/comm-graph/comm-graph-edge.tsx",
-      "src/components/epic-canvas/sidebar/agent-role-badges.tsx",
     ],
     contracts: [{ pattern: "^Badge$", allow: ["color", "effects", "shape"] }],
   },

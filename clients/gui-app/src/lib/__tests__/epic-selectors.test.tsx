@@ -19,8 +19,6 @@ import {
   useEpicArtifactRecords,
   useEpicChatBackupHasNoCloudTask,
   useEpicChatHarnessId,
-  useEpicAgentRoleClaims,
-  useEpicAgentRoleClaimsByAgentId,
   useEpicAgentReference,
   useEpicCommentsHaveNoUsableRoom,
   useEpicFileArtifactViewer,
@@ -29,10 +27,6 @@ import {
   useRegisteredEpicLiveAgents,
 } from "@/lib/epic-selectors";
 
-const featureSettings = vi.hoisted(() => ({ enabled: true }));
-vi.mock("@/hooks/runner/use-runner-feature-settings-query", () => ({
-  useAgentRolesEnabled: () => featureSettings.enabled,
-}));
 // The app-wide addressable host, deliberately DIFFERENT from any session
 // host below: the record fallback must never read it.
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
@@ -55,7 +49,6 @@ const handles: OpenedStoreForTest[] = [];
 afterEach(() => {
   cleanup();
   __getOpenEpicRegistryForTests().disposeAll();
-  featureSettings.enabled = true;
   for (const handle of handles) {
     handle.dispose();
   }
@@ -374,30 +367,15 @@ describe("useEpicAgentReference", () => {
     expect(result.current).toBeNull();
   });
 
-  it("rejects short, ambiguous, and role-claim prefixes", () => {
+  it("rejects short and ambiguous prefixes", () => {
     const handle = handleWithAgents("epic-unresolved-agent-reference");
     const secondChatId = "9600b202-3333-4333-8333-333333333333";
-    const roleClaimId = "feedface-4444-4444-8444-444444444444";
     handle.store.setState({
       chats: {
         allIds: [chatId, secondChatId],
         byId: {
           [chatId]: chat(chatId, "claude"),
           [secondChatId]: chat(secondChatId, "codex"),
-        },
-      },
-      agentRoles: {
-        byAgentId: {
-          [chatId]: [
-            {
-              claimId: roleClaimId,
-              agentId: chatId,
-              userId: "user-1",
-              role: "Reviewer",
-              scope: "prefix tests",
-              claimedAt: 1,
-            },
-          ],
         },
       },
     });
@@ -413,9 +391,6 @@ describe("useEpicAgentReference", () => {
     expect(result.current).toBeNull();
 
     rerender({ referenceId: "9600b202" });
-    expect(result.current).toBeNull();
-
-    rerender({ referenceId: "feed" });
     expect(result.current).toBeNull();
   });
 });
@@ -527,44 +502,6 @@ describe("useEpicSyncPillState", () => {
     });
 
     expect(result.current).toBe("synced");
-  });
-});
-
-describe("agent role selectors", () => {
-  const claim = {
-    claimId: "11111111-1111-4111-8111-111111111111",
-    agentId: "agent-1",
-    userId: "user-1",
-    role: "Planner",
-    scope: "selector tests",
-    claimedAt: 1,
-  };
-
-  it("hides projected claims while disabled and restores them without a Yjs update", () => {
-    const handle = createHandle("epic-role-selector-gate");
-    handle.store.setState({
-      agentRoles: { byAgentId: { "agent-1": [claim] } },
-    });
-
-    const { result, rerender } = renderHook(
-      () => ({
-        claims: useEpicAgentRoleClaims("agent-1"),
-        byAgent: useEpicAgentRoleClaimsByAgentId(),
-      }),
-      { wrapper: openEpicWrapper(handle) },
-    );
-    expect(result.current.claims).toEqual([claim]);
-    expect(result.current.byAgent).toEqual({ "agent-1": [claim] });
-
-    featureSettings.enabled = false;
-    rerender();
-    expect(result.current.claims).toEqual([]);
-    expect(result.current.byAgent).toEqual({});
-
-    featureSettings.enabled = true;
-    rerender();
-    expect(result.current.claims).toEqual([claim]);
-    expect(result.current.byAgent).toEqual({ "agent-1": [claim] });
   });
 });
 

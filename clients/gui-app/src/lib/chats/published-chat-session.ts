@@ -317,7 +317,6 @@ export function publishedChatSessionState(
       isTitleEditedByUser: false,
       settings: null,
       pinnedUserProviderHandle: null,
-      lastDeliveredRolesDigest: null,
       activeSessionChain: null,
       claudePendingWakes: [],
       // No `messages`/`events` here: the record is a `ChatSessionRecord`, and
