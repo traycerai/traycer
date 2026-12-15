@@ -146,7 +146,8 @@ describe("the sample sidebar's icon rail", () => {
     for (const stack of stacks) {
       expect(stack.querySelectorAll("[data-layout-region]")).toHaveLength(1);
     }
-    expect(toolbar().querySelectorAll("[data-layout-region]")).toHaveLength(5);
+    // Terminals now contributes its own region node to the toolbar.
+    expect(toolbar().querySelectorAll("[data-layout-region]")).toHaveLength(6);
     expect(screen.queryAllByTestId("epic-rail-divider")).toHaveLength(0);
   });
 

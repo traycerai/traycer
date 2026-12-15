@@ -11,6 +11,11 @@ import {
   useLayoutStore,
 } from "@/stores/layout/layout-store";
 
+type StoredRailEntry = {
+  readonly kind: string;
+  readonly id: string;
+};
+
 const VERSION_12_DEFAULT_RAIL: ReadonlyArray<RailEntry> = [
   { kind: "panel", id: "railBots" },
   { kind: "stack", id: "stack:railBots+railArtifacts" },
@@ -93,7 +98,7 @@ describe("version 12 rail migration", () => {
   });
 
   it("recognizes the earlier version-11 rail with legacy panels that reading drops", () => {
-    const legacyPanels = [
+    const legacyPanels: ReadonlyArray<StoredRailEntry> = [
       ...OLD_VERSION_11_RAIL,
       { kind: "panel", id: "railAgents" },
       { kind: "panel", id: "railThreads" },
@@ -106,7 +111,7 @@ describe("version 12 rail migration", () => {
   });
 
   it("keeps a version-11 rail with a divider exactly as stored", () => {
-    const arranged = [
+    const arranged: ReadonlyArray<RailEntry> = [
       ...OLD_VERSION_11_RAIL,
       { kind: "divider", id: "divider:1" },
     ];
@@ -125,7 +130,7 @@ describe("version 12 rail migration", () => {
   it.each([7, 8, 9, 10])(
     "moves an untouched version-%i rail to the current default",
     (version) => {
-      const formerDefault = [
+      const formerDefault: ReadonlyArray<StoredRailEntry> = [
         { kind: "panel", id: "railAgents" },
         { kind: "stack", id: "stack:railAgents+railArtifacts" },
         { kind: "panel", id: "railArtifacts" },
@@ -154,7 +159,7 @@ describe("version 12 rail migration", () => {
   );
 
   it("keeps an arranged version-10 rail", () => {
-    const arranged: ReadonlyArray<RailEntry> = [
+    const arranged: ReadonlyArray<StoredRailEntry> = [
       { kind: "panel", id: "railAgents" },
       { kind: "stack", id: "stack:railAgents+railArtifacts" },
       { kind: "panel", id: "railArtifacts" },
