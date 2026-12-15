@@ -1,7 +1,5 @@
 import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
-import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import { usePanelVisibilityOverrides } from "@/lib/layout/rail-view";
 import {
   censusOf,
   classifiableChat,
@@ -134,11 +132,9 @@ export interface PanelRowRef {
 /**
  * Whether a chat has a task panel row a reveal can land on: a bot, which Bots
  * lists; a thread someone has written in or that branched from a message,
- * which Threads lists, while Threads can be shown (`threadsShown`), unless
- * it is set aside (`threadSetAside`): its row offers Report alone and carries
- * no node a reveal finds. Bots lists only the person's own threads under a
- * bot, with no row a reveal finds, so it never stands in. No panel lists a
- * worker.
+ * which Threads lists and Bots lists under its bot (every thread under All
+ * threads), unless it is set aside (`threadSetAside`): its row offers Report
+ * alone and carries no node a reveal finds. No panel lists a worker.
  */
 export function revealableTaskChat(
   state: Pick<
@@ -146,7 +142,6 @@ export function revealableTaskChat(
     "chats" | "artifacts" | "deletedArtifacts" | "chatMigration"
   >,
   chatId: string,
-  threadsShown: boolean,
   threadSetAside: (chat: {
     readonly id: string;
     readonly hostId: string | null;
@@ -154,7 +149,7 @@ export function revealableTaskChat(
 ): boolean {
   const list = taskPanelChatList(state, chatId);
   if (list === "bots") return true;
-  if (list !== "threads" || !threadsShown) return false;
+  if (list !== "threads") return false;
   const chat = chatRow(state.chats.byId, chatId);
   return (
     chat !== null &&
@@ -170,10 +165,6 @@ export function revealableTaskChat(
  * task's session there is no panel, so no row.
  */
 export function useTaskPanelHasRow(row: PanelRowRef): boolean {
-  const phone = useIsMobileViewport();
-  const overrides = usePanelVisibilityOverrides();
-  // The phone's drawer lists every panel, those switched off under its More.
-  const threadsShown = phone || overrides.threads !== false;
   const hostId = useMaybeEpicStore(
     (state) => chatRow(state.chats.byId, row.id)?.hostId ?? null,
     null,
@@ -183,8 +174,7 @@ export function useTaskPanelHasRow(row: PanelRowRef): boolean {
   const setAside = useChatRowPowers(row.id, hostId) === "set-aside";
   return useMaybeEpicStore(
     (state) =>
-      !row.published &&
-      revealableTaskChat(state, row.id, threadsShown, () => setAside),
+      !row.published && revealableTaskChat(state, row.id, () => setAside),
     false,
   );
 }

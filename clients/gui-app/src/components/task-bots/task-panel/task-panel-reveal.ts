@@ -49,11 +49,11 @@ export function revealedPanelRowOf(tab: EpicCanvasTileRef): PanelRowRef | null {
 
 /**
  * Shows the list that has a row for a chat and asks it to reveal the row: a
- * bot in Bots, a thread in Threads, switching Threads to every thread when
- * the person did not start this one. Only a chat with such a row is
- * revealed ({@link revealableTaskChat}): no list has one for a worker, for a
- * thread nobody has written in, or for any thread while Threads is switched
- * off on the desktop.
+ * bot in Bots, a thread in Threads, or under its bot in Bots while Threads is
+ * switched off on the desktop, switching the list to All threads when the
+ * person did not start this one. Only a chat with such a row is revealed
+ * ({@link revealableTaskChat}): no list has one for a worker or for a thread
+ * nobody has written in.
  */
 export function revealChatInTaskPanel(
   handle: OpenEpicStoreHandle,
@@ -68,15 +68,18 @@ export function revealChatInTaskPanel(
     !revealableTaskChat(
       state,
       chatId,
-      phone || !isLeftPanelSwitchedOff("threads"),
       (chat) => readChatPowers(handle, chat.id, chat.hostId) === "set-aside",
     )
   ) {
     return;
   }
-  const list = taskPanelChatList(state, chatId);
-  if (list !== "bots" && list !== "threads") return;
-  if (list === "threads") {
+  const chatList = taskPanelChatList(state, chatId);
+  if (chatList !== "bots" && chatList !== "threads") return;
+  const list =
+    chatList === "threads" && !phone && isLeftPanelSwitchedOff("threads")
+      ? "bots"
+      : chatList;
+  if (chatList === "threads") {
     const chat = state.chats.byId[chatId];
     const starterUserId = recordedStarter(
       state.chatRecordStarters,

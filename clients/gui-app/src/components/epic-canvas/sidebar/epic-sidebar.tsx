@@ -563,9 +563,9 @@ const botsRailSlots = (
   loading: emptyLoadingSlots(GenericLoadingPanelBody),
 });
 
-/** The Bots header's filter: workers, working ones, archived ones. */
+/** The Bots header's filter: whose threads, and archived bots. */
 function BotsPanelActions(props: LeftPanelHeaderSlotProps) {
-  return <BotsRailFilter epicId={props.epicId} />;
+  return <BotsRailFilter epicId={props.epicId} tabId={props.tabId} />;
 }
 
 const PANEL_SLOTS_BY_ID: Readonly<Record<RailPanelId, LeftPanelModeSlots>> = {
