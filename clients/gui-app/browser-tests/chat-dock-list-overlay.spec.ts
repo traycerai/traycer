@@ -139,7 +139,7 @@ async function assertListFitsSplitPane(
   expect(metrics.after).toBeGreaterThan(metrics.before);
 }
 
-async function assertChipLineStaysInsidePaneAcrossFrames(
+async function assertChipLineStaysInsidePaneUntilSettled(
   page: Page,
   click: () => Promise<void>,
 ): Promise<void> {
@@ -150,20 +150,42 @@ async function assertChipLineStaysInsidePaneAcrossFrames(
       recorder.setAttribute("data-dock-line-frame-recorder", "");
       document.body.append(recorder);
       const gaps: number[] = [];
+      let lastPaneTop: number | null = null;
+      let lastChipRowTop: number | null = null;
+      let stableFrames = 0;
+      let frameCount = 0;
       const sample = (): void => {
+        frameCount += 1;
+        if (frameCount >= 600) {
+          recorder.dataset.frameCapReached = "true";
+          recorder.dataset.complete = "true";
+          return;
+        }
         const pane = document.querySelector<HTMLElement>(paneSelector);
         const chipRow = document.querySelector<HTMLElement>(chipRowSelector);
         if (pane === null || chipRow === null) {
           throw new Error("missing pane or dock chip row during animation");
         }
-        gaps.push(
-          chipRow.getBoundingClientRect().top -
-            pane.getBoundingClientRect().top,
-        );
-        const clickCompletedAt = Number(recorder.dataset.clickCompletedAt);
+        const paneTop = pane.getBoundingClientRect().top;
+        const chipRowTop = chipRow.getBoundingClientRect().top;
+        gaps.push(chipRowTop - paneTop);
+        if (paneTop === lastPaneTop && chipRowTop === lastChipRowTop) {
+          stableFrames += 1;
+        } else {
+          stableFrames = 0;
+        }
+        lastPaneTop = paneTop;
+        lastChipRowTop = chipRowTop;
+        const animationsRunning = document
+          .getAnimations()
+          .some(
+            (animation) =>
+              animation.playState === "running" || animation.pending,
+          );
         if (
-          Number.isFinite(clickCompletedAt) &&
-          performance.now() - clickCompletedAt >= 400
+          recorder.dataset.clickCompleted === "true" &&
+          stableFrames >= 8 &&
+          !animationsRunning
         ) {
           recorder.dataset.minimumGap = String(Math.min(...gaps));
           recorder.dataset.frameCount = String(gaps.length);
@@ -180,14 +202,16 @@ async function assertChipLineStaysInsidePaneAcrossFrames(
   await click();
   const recorder = page.locator("[data-dock-line-frame-recorder]");
   await recorder.evaluate((element) => {
-    element.setAttribute("data-click-completed-at", String(performance.now()));
+    element.setAttribute("data-click-completed", "true");
   });
   await expect(recorder).toHaveAttribute("data-complete", "true");
   const result = await recorder.evaluate((element) => ({
     minimumGap: Number(element.getAttribute("data-minimum-gap")),
     frameCount: Number(element.getAttribute("data-frame-count")),
   }));
+  const frameCapReached = await recorder.getAttribute("data-frame-cap-reached");
   await recorder.evaluate((element) => element.remove());
+  expect(frameCapReached).toBeNull();
   expect(result.frameCount).toBeGreaterThan(5);
   expect(result.minimumGap).toBeGreaterThanOrEqual(0);
 }
@@ -224,10 +248,47 @@ async function waitForStableHeight(
     .toBe(true);
 }
 
+async function waitForStableBoxAcrossFrames(locator: Locator): Promise<void> {
+  await expect(locator).toBeVisible();
+  const settled = await locator.evaluate(
+    (element) =>
+      new Promise<boolean>((resolve) => {
+        let previous: ReadonlyArray<number> | null = null;
+        let stableFrames = 0;
+        let frameCount = 0;
+        const sample = (): void => {
+          frameCount += 1;
+          if (frameCount > 600) {
+            resolve(false);
+            return;
+          }
+          const rect = element.getBoundingClientRect();
+          const current = [rect.x, rect.y, rect.width, rect.height];
+          const previousBox = previous;
+          if (
+            previousBox !== null &&
+            current.every((value, index) => value === previousBox[index])
+          ) {
+            stableFrames += 1;
+          } else {
+            stableFrames = 0;
+          }
+          previous = current;
+          if (stableFrames >= 4) {
+            resolve(true);
+            return;
+          }
+          requestAnimationFrame(sample);
+        };
+        requestAnimationFrame(sample);
+      }),
+  );
+  expect(settled).toBe(true);
+}
+
 /**
- * Samples every animation frame from before `action()` until 400 ms after it
- * completes, then asserts that scroller geometry, scrollTop, last-row top,
- * every visible row's height, and the transcript's bottom inset never change.
+ * Samples every animation frame until the transcript geometry settles with no
+ * running animation, then checks the scroller, rows and bottom inset.
  */
 async function assertUnmovedAcrossFrames(
   page: Page,
@@ -263,9 +324,19 @@ async function assertUnmovedAcrossFrames(
       rowHeights,
     };
     const samples: OverlayFrameSample[] = [];
-    let running = true;
-    const t0 = performance.now();
+    let actionCompleted = false;
+    let frameCount = 0;
+    let stableFrames = 0;
+    let previous: OverlayFrameSample | null = null;
+    const finish = (settled: boolean): void => {
+      window.__overlayFrameResult = {
+        baseline: initial,
+        samples,
+        settled,
+      };
+    };
     const record = () => {
+      frameCount += 1;
       const s = document.querySelector<HTMLElement>(scrollerSelector);
       if (s !== null && window.__dockOverlay !== undefined) {
         const r = s.getBoundingClientRect();
@@ -285,7 +356,6 @@ async function assertUnmovedAcrossFrames(
           }
         }
         samples.push({
-          t: performance.now() - t0,
           scrollerTop: r.top,
           scrollerHeight: r.height,
           scrollTop: s.scrollTop,
@@ -293,40 +363,67 @@ async function assertUnmovedAcrossFrames(
           inset: window.__dockOverlay.inset(),
           rowHeights: heights,
         });
+        const current = samples[samples.length - 1];
+        if (current === undefined) throw new Error("frame sample missing");
+        const rowHeightsUnchanged =
+          previous !== null &&
+          Object.keys(previous.rowHeights).length ===
+            Object.keys(current.rowHeights).length &&
+          Object.entries(previous.rowHeights).every(
+            ([id, height]) => current.rowHeights[id] === height,
+          );
+        const boxesUnchanged =
+          previous !== null &&
+          previous.scrollerTop === current.scrollerTop &&
+          previous.scrollerHeight === current.scrollerHeight &&
+          previous.scrollTop === current.scrollTop &&
+          previous.lastRowTop === current.lastRowTop &&
+          previous.inset === current.inset &&
+          rowHeightsUnchanged;
+        stableFrames = boxesUnchanged ? stableFrames + 1 : 0;
+        previous = current;
+        const animationsRunning = document
+          .getAnimations()
+          .some(
+            (animation) =>
+              animation.playState === "running" || animation.pending,
+          );
+        if (actionCompleted && stableFrames >= 8 && !animationsRunning) {
+          finish(true);
+          return;
+        }
       }
-      if (running) requestAnimationFrame(record);
+      if (frameCount >= 600) {
+        finish(false);
+        return;
+      }
+      requestAnimationFrame(record);
     };
     requestAnimationFrame(record);
     window.__overlayFrameStop = () => {
-      running = false;
-      return { baseline: initial, samples };
+      actionCompleted = true;
     };
     return initial;
   }, SCROLLER);
 
   await action();
-  await page.waitForFunction(
-    () =>
-      new Promise<boolean>((resolve) => {
-        const start = performance.now();
-        const wait = () => {
-          if (performance.now() - start >= 400) {
-            resolve(true);
-            return;
-          }
-          requestAnimationFrame(wait);
-        };
-        requestAnimationFrame(wait);
-      }),
-  );
+  await page.evaluate(() => {
+    if (window.__overlayFrameStop === undefined) {
+      throw new Error("recorder stop hook missing");
+    }
+    window.__overlayFrameStop();
+  });
+  await page.waitForFunction(() => window.__overlayFrameResult !== undefined);
 
   const result = await page.evaluate(() => {
-    const stop = window.__overlayFrameStop;
+    const finished = window.__overlayFrameResult;
+    delete window.__overlayFrameResult;
     delete window.__overlayFrameStop;
-    if (stop === undefined) throw new Error("recorder not running");
-    return stop();
+    if (finished === undefined) throw new Error("recorder did not finish");
+    return finished;
   });
 
+  expect(result.settled).toBe(true);
   expect(result.samples.length).toBeGreaterThan(5);
   for (const sample of result.samples) {
     expect(sample.scrollerTop).toBe(baseline.scrollerTop);
@@ -628,7 +725,7 @@ test.describe("tall window with a short split pane: lists fit through every swit
     );
     expect(queueHeight).toBeGreaterThan(250);
 
-    await assertChipLineStaysInsidePaneAcrossFrames(page, () =>
+    await assertChipLineStaysInsidePaneUntilSettled(page, () =>
       page.locator(WORKERS_CHIP).click(),
     );
     await waitForStableHeight(page, page.locator(WORKER_LIST));
@@ -637,7 +734,7 @@ test.describe("tall window with a short split pane: lists fit through every swit
       await queue.evaluate((element) => element.getBoundingClientRect().height),
     ).toBe(queueHeight);
 
-    await assertChipLineStaysInsidePaneAcrossFrames(page, () =>
+    await assertChipLineStaysInsidePaneUntilSettled(page, () =>
       page.locator(FILES_CHIP).click(),
     );
     await waitForStableHeight(page, page.locator(ATTACHED_PANEL));
@@ -647,12 +744,12 @@ test.describe("tall window with a short split pane: lists fit through every swit
     ).toBe(queueHeight);
 
     const chip = page.locator(REQUESTS_CHIP);
-    await assertChipLineStaysInsidePaneAcrossFrames(page, () => chip.click());
+    await assertChipLineStaysInsidePaneUntilSettled(page, () => chip.click());
     const list = page.locator(REQUESTS_LIST);
     await waitForStableHeight(page, list);
     await assertListFitsSplitPane(page, list, REQUESTS_LIST);
 
-    await assertChipLineStaysInsidePaneAcrossFrames(page, () =>
+    await assertChipLineStaysInsidePaneUntilSettled(page, () =>
       page.locator(WORKERS_CHIP).click(),
     );
     await waitForStableHeight(page, page.locator(WORKER_LIST));
@@ -1391,6 +1488,75 @@ test.describe("minimap rail stays below an open chip list", () => {
 });
 
 test.describe("dock bare margin dismissal and scrollbar drag while a list is open", () => {
+  test("a press on the detailed dock's centered bare top ground closes Workers once", async ({
+    page,
+  }) => {
+    await openLowerDockFixture(page, { view: "detailed" });
+    await page.locator(WORKERS_CHIP).click();
+    await waitForStableHeight(page, page.locator(WORKER_LIST));
+    await waitForStableBoxAcrossFrames(page.locator(WORKER_LIST));
+
+    const point = await page.evaluate(
+      ([dockSelector, chipRowSelector, frameSelector, listSelector]) => {
+        const dock = document.querySelector<HTMLElement>(dockSelector);
+        if (dock === null) return null;
+        const ground = dock.querySelector<HTMLElement>(
+          ":scope > [data-chat-dock-ground]",
+        );
+        const chipRow = dock.querySelector<HTMLElement>(chipRowSelector);
+        const frame = dock.querySelector<HTMLElement>(frameSelector);
+        if (ground === null || chipRow === null || frame === null) return null;
+        const groundBox = ground.getBoundingClientRect();
+        const chipRowBox = chipRow.getBoundingClientRect();
+        const x = Math.round(groundBox.left + groundBox.width / 2);
+        const y = Math.round(
+          groundBox.top + (chipRowBox.top - groundBox.top) / 2,
+        );
+        const hit = document.elementFromPoint(x, y);
+        if (
+          hit === null ||
+          !ground.contains(hit) ||
+          !hit.hasAttribute("data-chat-dock-ground") ||
+          hit.closest(chipRowSelector) !== null ||
+          frame.contains(hit) ||
+          hit.closest(listSelector) !== null ||
+          y >= chipRowBox.top
+        ) {
+          return null;
+        }
+        return { x, y };
+      },
+      [
+        '[data-testid="chat-lower-dock"]',
+        CHIP_ROW,
+        '[data-testid="chat-dock-frame"]',
+        WORKER_LIST,
+      ] as const,
+    );
+    if (point === null) {
+      throw new Error("no bare point in the centered dock top spacing");
+    }
+
+    const ground = page.locator(
+      '[data-testid="chat-lower-dock"] > div[data-chat-dock-ground]',
+    );
+    await ground.evaluate((element) => {
+      element.dataset.groundPressCount = "0";
+      element.addEventListener(
+        "click",
+        () => {
+          element.dataset.groundPressCount = String(
+            Number(element.dataset.groundPressCount) + 1,
+          );
+        },
+        { once: true },
+      );
+    });
+    await page.mouse.click(point.x, point.y);
+    await expect(page.locator(WORKER_LIST)).toHaveCount(0);
+    await expect(ground).toHaveAttribute("data-ground-press-count", "1");
+  });
+
   test("clicking the dock bare margin left or right of the open list closes it once", async ({
     page,
   }) => {
@@ -1517,6 +1683,7 @@ test.describe("layering: dialogs and tooltips paint above the z-50 dock", () => 
     // 1. Dialog (Undo all confirmation) above Files changed list
     await page.locator(FILES_CHIP).click();
     await waitForStableHeight(page, page.locator(ATTACHED_PANEL));
+    await waitForStableBoxAcrossFrames(page.locator(ATTACHED_SLOT));
     await page.locator('[data-testid="accumulated-undo-all"]').click();
     const dialog = page.locator('[data-testid="undo-all-dialog"]');
     await expect(dialog).toBeVisible();
@@ -1538,10 +1705,22 @@ test.describe("layering: dialogs and tooltips paint above the z-50 dock", () => 
     // 2. Tooltip shown from inside the Workers list paints in a body portal at >= z-50
     await page.locator(WORKERS_CHIP).click();
     await waitForStableHeight(page, page.locator(WORKER_LIST));
-    await page
+    await waitForStableBoxAcrossFrames(page.locator(WORKER_LIST));
+    const workerTitle = page
       .locator(`${WORKER_LIST} [data-testid="courier-worker-row"] button`)
-      .first()
-      .hover();
+      .first();
+    await page.locator(WORKERS_CHIP).focus();
+    for (let tabCount = 0; tabCount < 32; tabCount += 1) {
+      await page.keyboard.press("Tab");
+      if (
+        await workerTitle.evaluate(
+          (element) => element === document.activeElement,
+        )
+      ) {
+        break;
+      }
+    }
+    await expect(workerTitle).toBeFocused();
     const tooltip = page.locator('[data-slot="tooltip-content"]').first();
     await expect(tooltip).toBeVisible();
     const tooltipAbove = await page.evaluate(() => {

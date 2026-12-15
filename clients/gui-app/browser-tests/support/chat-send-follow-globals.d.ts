@@ -79,7 +79,6 @@ interface DockOverlayProbe {
 }
 
 interface OverlayFrameSample {
-  readonly t: number;
   readonly scrollerTop: number;
   readonly scrollerHeight: number;
   readonly scrollTop: number;
@@ -101,6 +100,7 @@ interface OverlayFrameBaseline {
 interface OverlayRecorderResult {
   readonly baseline: OverlayFrameBaseline;
   readonly samples: ReadonlyArray<OverlayFrameSample>;
+  readonly settled: boolean;
 }
 
 interface Window {
@@ -118,6 +118,7 @@ interface Window {
   };
   /** `?dock=overlay`: controls and inset reading for the dock list overlay spec. */
   __dockOverlay?: DockOverlayProbe;
-  /** Frame recorder stop hook for `chat-dock-list-overlay.spec.ts`. */
-  __overlayFrameStop?: () => OverlayRecorderResult;
+  /** Frame recorder completion hooks for `chat-dock-list-overlay.spec.ts`. */
+  __overlayFrameStop?: () => void;
+  __overlayFrameResult?: OverlayRecorderResult;
 }
