@@ -2,9 +2,10 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
-// Representative checks for the shared Labels and "Add to group" submenus
+// Representative checks for the wide "Add to group" submenu
 // (`use-wide-submenu.ts`), exercised on the live left side strip at a narrow
-// 360px viewport where a press near the left edge leaves the least room.
+// 360px viewport where a press near the left edge leaves the least room. At
+// this width Labels is not a submenu but a row that opens a sheet.
 
 const NARROW = { width: 360, height: 780 } as const;
 const STRIP_URL = `${fixture("side-tab-strip")}?edge=left`;
@@ -99,46 +100,42 @@ async function expectSubmenuReadable(
 
 test.use({ viewport: NARROW, deviceScaleFactor: 1 });
 
-for (const kind of [
-  { trigger: "Labels", oneLine: ["Manage labels…"] },
-  { trigger: "Add to group", oneLine: ["New group…", "Work"] },
-] as const) {
-  test(`${kind.trigger} submenu opened near the left edge stays readable, on screen, and open under the pointer`, async ({
-    page,
-  }) => {
-    await page.clock.install();
-    await openStrip(page);
-    await openRowMenuAtEdge(page);
+test("Add to group submenu opened near the left edge stays readable, on screen, and open under the pointer", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await openStrip(page);
+  await openRowMenuAtEdge(page);
 
-    await page.getByRole("menuitem", { name: kind.trigger }).hover();
-    await expectSubmenuReadable(page, kind.oneLine);
-    // Radix's submenu timers (100 ms to open, 300 ms of pointer grace) run on
-    // the installed clock: advancing past them proves the submenu stays open.
-    await page.clock.runFor(600);
-    await expect(page.getByRole("menu")).toHaveCount(2);
-  });
-}
+  await page.getByRole("menuitem", { name: "Add to group" }).hover();
+  await expectSubmenuReadable(page, ["New group…", "Work"]);
+  // Radix's submenu timers (100 ms to open, 300 ms of pointer grace) run on
+  // the installed clock: advancing past them proves the submenu stays open.
+  await page.clock.runFor(600);
+  await expect(page.getByRole("menu")).toHaveCount(2);
+});
 
-test("the keyboard moving to another row closes a Labels submenu a resting pointer held open, leaving one submenu", async ({
+test("the keyboard moving to another row closes a submenu a resting pointer held open, leaving one submenu", async ({
   page,
 }) => {
   await openStrip(page);
   await openRowMenuAtEdge(page);
   const menu = page.getByRole("menu").first();
-  const labels = page.getByRole("menuitem", { name: "Labels", exact: true });
-  await labels.hover();
+  const appearance = page.getByRole("menuitem", {
+    name: "Task appearance",
+    exact: true,
+  });
+  await appearance.hover();
   await expect(page.getByRole("menu")).toHaveCount(2);
   await nextFrames(page, 10);
 
   // The mouse stays where it is: only the keyboard moves from here.
   await page.keyboard.press("ArrowDown");
   await nextFrames(page, 4);
-  await page.keyboard.press("ArrowDown");
-  await nextFrames(page, 4);
   await page.keyboard.press("ArrowRight");
   await nextFrames(page, 10);
 
-  await expect(labels).not.toHaveAttribute("aria-expanded", "true");
+  await expect(appearance).not.toHaveAttribute("aria-expanded", "true");
   await expect(page.getByRole("menu")).toHaveCount(2);
   await expect(
     menu.locator('[role="menuitem"][aria-expanded="true"]'),

@@ -36,6 +36,7 @@ import type {
   OrganizationAction,
   OrganizationView,
 } from "@traycer/protocol/host/organization/contracts";
+import type { OrganizationDialog } from "@/components/organization/organization-dialogs";
 import { OrganizationMetadata } from "@/components/organization/organization-metadata";
 import { OrganizationProvider } from "@/hooks/organization/organization-provider";
 import {
@@ -107,8 +108,11 @@ const state = vi.hoisted(() => {
   // What the pool tier resolves the surface's stream to. `null` is the
   // no-pool plan, where the answer is the surface's own stream.
   const poolStream: { current: FakeStreamClient | null } = { current: null };
+  // The dialog the provider last asked its host to show.
+  const shownDialog: { current: unknown } = { current: null };
   return {
     viewFromCache: false,
+    shownDialog,
     client,
     identity,
     view,
@@ -217,7 +221,10 @@ vi.mock("@/hooks/host/use-host-query", () => ({
 }));
 
 vi.mock("@/components/organization/organization-dialogs", () => ({
-  OrganizationDialogHost: () => null,
+  OrganizationDialogHost: (props: { readonly dialog: unknown }) => {
+    state.shownDialog.current = props.dialog;
+    return null;
+  },
 }));
 
 vi.mock("@/lib/epic-selectors", async (load) => {
@@ -284,6 +291,7 @@ function resetStores(): void {
     }),
   );
   state.view = emptyView();
+  state.shownDialog.current = null;
 }
 
 function OrganizationStateProbe() {
@@ -1758,6 +1766,56 @@ describe("OrganizationProvider host support", () => {
       renderProvider(new QueryClient(), <SupportProbe />);
 
       expect(screen.getByTestId("support").textContent).toBe(expected);
+    },
+  );
+});
+
+describe("OrganizationProvider dialogs", () => {
+  const LABELS_SHEET: OrganizationDialog = {
+    kind: "task-labels-sheet",
+    taskId: "task-1",
+    canEdit: true,
+    poolLabelFallback: false,
+    rightsUnknown: false,
+    title: "Task",
+  };
+
+  function OpenDialog(props: { readonly dialog: OrganizationDialog }) {
+    const organization = useOrganization();
+    return (
+      <button
+        type="button"
+        onClick={() => organization?.openDialog(props.dialog)}
+      >
+        Open dialog
+      </button>
+    );
+  }
+
+  function openDialog(dialog: OrganizationDialog): void {
+    renderProvider(new QueryClient(), <OpenDialog dialog={dialog} />);
+    fireEvent.click(screen.getByRole("button", { name: "Open dialog" }));
+  }
+
+  it("shows the phone's Labels sheet while the host cannot take organization commands, where its rows turn read-only", () => {
+    state.support.current = false;
+
+    openDialog(LABELS_SHEET);
+
+    expect(state.shownDialog.current).toEqual(LABELS_SHEET);
+  });
+
+  it.each([
+    { hostSupport: true, shown: { kind: "manage-labels" } },
+    { hostSupport: false, shown: null },
+  ])(
+    "shows the Manage labels window only while the host takes organization commands ($hostSupport)",
+    ({ hostSupport, shown }) => {
+      state.support.current = hostSupport;
+
+      openDialog({ kind: "manage-labels" });
+
+      expect(state.shownDialog.current).toEqual(shown);
     },
   );
 });
