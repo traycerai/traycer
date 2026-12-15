@@ -1281,9 +1281,11 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       // Selecting a model keeps the picker open; it only closes on an outside
       // click / escape (handled by Popover's onOpenChange -> closeOnly).
       const state = store.getState();
-      // A cached model on another provider does not choose between accounts.
+      // An existing composer's model click would commit the browsed account.
+      // A new composer can still resolve its default after switching models.
       if (
         row.harnessId !== state.selection.harnessId &&
+        !state.catalog.defaultsSignedOutAccount &&
         railEntryBrowseOnly({
           profiles: profilesByHarnessId.get(row.harnessId) ?? [],
           ambientSignedOut: degradedHarnessIds.has(row.harnessId),
