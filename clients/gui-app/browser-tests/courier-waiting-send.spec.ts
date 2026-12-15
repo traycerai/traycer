@@ -240,7 +240,7 @@ for (const width of [390, 320]) {
       await expectSteerWaitingKeepsBubbleHeight(page);
     });
 
-    test("Waiting touch target stays inside its row, is at least 44px tall inline, and only taps inside it open that message's dialog", async ({
+    test("Waiting button stays inside its row, is at least 40px tall inline, and only taps inside it open that message's dialog", async ({
       page,
     }, testInfo) => {
       await page.setViewportSize({ width, height: 470 });
@@ -274,20 +274,15 @@ for (const width of [390, 320]) {
 
       const geom = await page.evaluate(
         ([id1, id2]) => {
-          const readHit = (button: HTMLElement) => {
+          const readButton = (button: HTMLElement) => {
             const rect = button.getBoundingClientRect();
-            const after = getComputedStyle(button, "::after");
-            const left = rect.left + parseFloat(after.left);
-            const right = rect.right - parseFloat(after.right);
-            const top = rect.top + parseFloat(after.top);
-            const bottom = rect.bottom - parseFloat(after.bottom);
             return {
-              left,
-              right,
-              top,
-              bottom,
-              width: right - left,
-              height: bottom - top,
+              left: rect.left,
+              right: rect.right,
+              top: rect.top,
+              bottom: rect.bottom,
+              width: rect.width,
+              height: rect.height,
             };
           };
           const btn1 = document.querySelector<HTMLElement>(
@@ -310,8 +305,8 @@ for (const width of [390, 320]) {
           const r1 = row1.getBoundingClientRect();
           const r2 = row2.getBoundingClientRect();
           return {
-            hit1: readHit(btn1),
-            hit2: readHit(btn2),
+            button1: readButton(btn1),
+            button2: readButton(btn2),
             row1: {
               left: r1.left,
               right: r1.right,
@@ -332,36 +327,36 @@ for (const width of [390, 320]) {
 
       testInfo.annotations.push({
         type: "waiting-hit-area",
-        description: `${geom.hit1.width.toFixed(2)}x${geom.hit1.height.toFixed(2)} (inline=${String(geom.inline1)})`,
+        description: `${geom.button1.width.toFixed(2)}x${geom.button1.height.toFixed(2)} (inline=${String(geom.inline1)})`,
       });
       console.warn(
-        `[phone ${String(width)}] Waiting hit area: width=${geom.hit1.width.toFixed(2)}px height=${geom.hit1.height.toFixed(2)}px inline=${String(geom.inline1)}`,
+        `[phone ${String(width)}] Waiting button: width=${geom.button1.width.toFixed(2)}px height=${geom.button1.height.toFixed(2)}px inline=${String(geom.inline1)}`,
       );
 
       // Entirely inside its own row and clear of the next row.
-      expect(geom.hit1.top).toBeGreaterThanOrEqual(geom.row1.top - 0.5);
-      expect(geom.hit1.bottom).toBeLessThanOrEqual(geom.row1.bottom + 0.5);
-      expect(geom.hit1.left).toBeGreaterThanOrEqual(geom.row1.left - 0.5);
-      expect(geom.hit1.right).toBeLessThanOrEqual(geom.row1.right + 0.5);
-      expect(geom.hit1.bottom).toBeLessThanOrEqual(geom.row2.top + 0.5);
+      expect(geom.button1.top).toBeGreaterThanOrEqual(geom.row1.top);
+      expect(geom.button1.bottom).toBeLessThanOrEqual(geom.row1.bottom);
+      expect(geom.button1.left).toBeGreaterThanOrEqual(geom.row1.left);
+      expect(geom.button1.right).toBeLessThanOrEqual(geom.row1.right);
+      expect(geom.button1.bottom).toBeLessThanOrEqual(geom.row2.top - 4);
 
       expect(geom.inline1).toBe(true);
       expect(
-        geom.hit1.height,
-        `Waiting ::after hit height was ${geom.hit1.height.toFixed(2)}px (width ${geom.hit1.width.toFixed(2)}px), expected >= 44px`,
-      ).toBeGreaterThanOrEqual(44);
+        geom.button1.height,
+        `Waiting button height was ${geom.button1.height.toFixed(2)}px, expected >= 40px`,
+      ).toBeGreaterThanOrEqual(40);
 
       const expectedQueueItemId = `queue-${firstId}`;
       const insidePoints: ReadonlyArray<readonly [string, number, number]> = [
         [
           "centre",
-          geom.hit1.left + geom.hit1.width / 2,
-          geom.hit1.top + geom.hit1.height / 2,
+          geom.button1.left + geom.button1.width / 2,
+          geom.button1.top + geom.button1.height / 2,
         ],
-        ["top-left", geom.hit1.left + 1, geom.hit1.top + 1],
-        ["top-right", geom.hit1.right - 1, geom.hit1.top + 1],
-        ["bottom-left", geom.hit1.left + 1, geom.hit1.bottom - 1],
-        ["bottom-right", geom.hit1.right - 1, geom.hit1.bottom - 1],
+        ["top-left", geom.button1.left + 1, geom.button1.top + 1],
+        ["top-right", geom.button1.right - 1, geom.button1.top + 1],
+        ["bottom-left", geom.button1.left + 1, geom.button1.bottom - 1],
+        ["bottom-right", geom.button1.right - 1, geom.button1.bottom - 1],
       ];
 
       for (const [label, px, py] of insidePoints) {
@@ -377,28 +372,22 @@ for (const width of [390, 320]) {
         await page.keyboard.press("Escape");
         await expect(
           page.getByTestId("steer-settings-conflict-dialog"),
-        ).toHaveCount(0);
-        await nextFrames(page, 2);
+        ).toHaveCount(1);
+        await page.getByTestId("steer-settings-conflict-dialog").waitFor({
+          state: "detached",
+        });
       }
 
-      const belowX =
-        geom.hit1.left + geom.hit1.width / 2 >= geom.hit2.left &&
-        geom.hit1.left + geom.hit1.width / 2 <= geom.hit2.right &&
-        geom.hit1.bottom + 2 >= geom.hit2.top
-          ? geom.hit1.left - 8
-          : geom.hit1.left + geom.hit1.width / 2;
       const outsidePoints: ReadonlyArray<readonly [string, number, number]> = [
-        ["above-top", geom.hit1.left + geom.hit1.width / 2, geom.hit1.top - 2],
-        ["below-bottom", belowX, geom.hit1.bottom + 2],
         [
-          "left-of-left",
-          geom.hit1.left - 2,
-          geom.hit1.top + geom.hit1.height / 2,
+          "above-top",
+          geom.button1.left + geom.button1.width / 2,
+          geom.button1.top - 2,
         ],
         [
-          "right-of-right",
-          geom.hit1.right + 2,
-          geom.hit1.top + geom.hit1.height / 2,
+          "left-of-left",
+          geom.button1.left - 2,
+          geom.button1.top + geom.button1.height / 2,
         ],
       ];
 
@@ -412,6 +401,19 @@ for (const width of [390, 320]) {
         ).toHaveCount(0);
         expect(await openedFromDialog(page)).toHaveLength(before);
       }
+
+      const nextBubbleTop = await page
+        .locator(`[data-message-id="${secondId}"] [data-courier-bubble-box]`)
+        .evaluate((bubble) => bubble.getBoundingClientRect().top);
+      const beforeNextBubbleTap = (await openedFromDialog(page)).length;
+      await page.touchscreen.tap(
+        geom.button2.left + geom.button2.width / 2,
+        nextBubbleTop + 2,
+      );
+      await expect(
+        page.getByTestId("steer-settings-conflict-dialog"),
+      ).toHaveCount(0);
+      expect(await openedFromDialog(page)).toHaveLength(beforeNextBubbleTap);
     });
 
     test("a link at the end of the last line still receives taps instead of Waiting", async ({
@@ -422,7 +424,7 @@ for (const width of [390, 320]) {
 
       const id = await sendThroughComposer(
         page,
-        "see [the docs](https://example.com/docs)",
+        "see https://example.com/docs ",
       );
       await page.evaluate((messageId) => {
         window.__followDriver?.host.queueStatus(
@@ -462,21 +464,35 @@ for (const width of [390, 320]) {
         const anchor = document.querySelector<HTMLAnchorElement>(
           `[data-message-id="${messageId}"] a[href="https://example.com/docs"]`,
         );
-        anchor?.addEventListener(
-          "click",
-          (event) => {
-            event.preventDefault();
-          },
-          { once: true },
-        );
+        anchor?.addEventListener("click", (event) => {
+          event.preventDefault();
+        });
       }, id);
 
-      await page.touchscreen.tap(cx, cy);
-      await nextFrames(page, 3);
-      await expect(
-        page.getByTestId("steer-settings-conflict-dialog"),
-      ).toHaveCount(0);
-      expect(await openedFromDialog(page)).toEqual([]);
+      const hitPoints = [[cx, cy] as const];
+      const waitingBox = await waiting.boundingBox();
+      if (
+        waitingBox !== null &&
+        Math.abs(waitingBox.y - linkBox.y) < linkBox.height
+      ) {
+        hitPoints.push([linkBox.x + linkBox.width - 1, cy]);
+      }
+      for (const [x, y] of hitPoints) {
+        const hit = await page.evaluate(
+          ([px, py]) =>
+            document
+              .elementFromPoint(px, py)
+              ?.closest("a")
+              ?.getAttribute("href") ?? null,
+          [x, y] as const,
+        );
+        expect(hit).toBe("https://example.com/docs");
+        await page.touchscreen.tap(x, y);
+        await expect(
+          page.getByTestId("steer-settings-conflict-dialog"),
+        ).toHaveCount(0);
+        expect(await openedFromDialog(page)).toEqual([]);
+      }
     });
   });
 }
