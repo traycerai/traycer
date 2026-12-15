@@ -199,7 +199,7 @@ describe("<ChatDeadTileBanner />", () => {
     expect(screen.getByTestId("chat-dead").textContent).toContain(
       'Clone this worker to continue while "mac-mini" is offline; the original stays there.',
     );
-    // The clone lands on the app's active host, which need not be the machine
+    // The clone lands on the connected computer, which need not be the machine
     // the reader is at, so the sentence names no place for it.
     expect(screen.getByTestId("chat-dead").textContent).not.toContain(
       "on this device",
@@ -260,7 +260,7 @@ describe("<ChatDeadTileBanner />", () => {
 
     const text = screen.getByTestId("chat-dead-absent").textContent;
     expect(text).toContain(
-      `This worker's history isn't available on "mac-mini". Continuing here creates a new bot on the active host; this one stays bound to "mac-mini".`,
+      `This worker's history isn't available on "mac-mini". Continuing here creates a new bot on the connected computer. This one stays on "mac-mini".`,
     );
     expect(text).not.toContain("is offline");
     expect(text).toContain("history isn't available");
@@ -269,12 +269,7 @@ describe("<ChatDeadTileBanner />", () => {
     expect(text).toContain("mac-mini");
   });
 
-  // The same "not here" answer, from the host this device is
-  // CONNECTED to. Both sentences above would print the reader's own machine
-  // as somewhere their history is unavailable / stays bound to - the copy
-  // that sent two live debugging sessions after a healthy host on
-  // 2026-08-11. This variant names no host and promises no return, because
-  // the host already answered.
+  // The connected computer answered, so promising a return to it would mislead.
   it("names no host, and no bound-host disclosure, when this device's own host answered that the chat is not here", () => {
     render(
       <ChatDeadTileBanner
@@ -298,7 +293,7 @@ describe("<ChatDeadTileBanner />", () => {
     expect(text).toContain("no longer on this host");
     expect(text).not.toContain("mac-mini");
     expect(text).not.toContain("is offline");
-    expect(text).not.toContain("stays bound to");
+    expect(text).not.toContain("This one stays on");
     // The published copy is named, so the reader knows what they are reading.
     expect(text).toContain("last published copy");
     // The Clone offer survives the reword - a copy with no way forward is
@@ -339,7 +334,7 @@ describe("<ChatDeadTileBanner />", () => {
     expect(text).toContain("no longer shared with you");
     expect(text).not.toContain("mac-mini");
     expect(text).not.toContain("is offline");
-    expect(text).not.toContain("stays bound to");
+    expect(text).not.toContain("This one stays on");
     // Every OTHER reason ends in "clone it and carry on". This one cannot: the
     // clone would have to read a transcript the server just stopped serving
     // this viewer, so the button would be an invitation to a failure.
@@ -430,7 +425,7 @@ describe("<ChatDeadTileBanner />", () => {
         "host-offline" as const,
         null,
         null,
-        "This worker belongs to another collaborator and runs on their computer, which isn't connected here. Showing the last published copy. Cloning creates your own bot on the active host.",
+        "This worker belongs to another collaborator and runs on their computer, which isn't connected here. Showing the last published copy. Cloning creates your own bot on the connected computer.",
       ],
       [
         "chat-not-visible" as const,
@@ -442,7 +437,7 @@ describe("<ChatDeadTileBanner />", () => {
         "chat-not-on-this-host" as const,
         null,
         null,
-        "This worker belongs to another collaborator, and its history isn't available here. Showing the last published copy. Cloning creates your own bot on the active host.",
+        "This worker belongs to another collaborator, and its history isn't available here. Showing the last published copy. Cloning creates your own bot on the connected computer.",
       ],
     ])(
       "names the collaborator and the clone target for %s (%s, %s)",
@@ -1000,7 +995,7 @@ describe("<ChatDeadTileBanner />: the clone is always a bot", () => {
   it("says a thread's clone creates a new bot, while the sentence about the chat names the thread", () => {
     const text = bannerText("chat-not-visible", "thread");
     expect(text).toContain(
-      `This thread's history isn't available on "mac-mini". Continuing here creates a new bot on the active host; this one stays bound to "mac-mini".`,
+      `This thread's history isn't available on "mac-mini". Continuing here creates a new bot on the connected computer. This one stays on "mac-mini".`,
     );
   });
 

@@ -515,7 +515,6 @@ function setSubtreeSelectionFleet(remoteIsDead: boolean): void {
   useSelectionAuthorityStore.setState((state) => ({
     ...state,
     attached: true,
-    preferredHostId: LOCAL.hostId,
     targetHostId: LOCAL.hostId,
     effectiveHostId: LOCAL.hostId,
     leases: [

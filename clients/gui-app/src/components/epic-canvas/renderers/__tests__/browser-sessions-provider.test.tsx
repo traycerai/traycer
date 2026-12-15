@@ -785,6 +785,7 @@ describe("BrowserSessionsProvider (ticket 08 epic subscription)", () => {
     expect(box.style.width).toBe("800px");
     expect(box.style.height).toBe("600px");
 
+    const framesBeforeLoss = coordinatorStream.sentFrames.length;
     vi.useFakeTimers();
     act(() => {
       coordinatorStream.emitStatus("reconnecting", "held");
@@ -887,6 +888,12 @@ describe("BrowserSessionsProvider (ticket 08 epic subscription)", () => {
     expect(width).toHaveProperty("disabled", false);
     expect(height).toHaveProperty("disabled", false);
     expect(release).toHaveProperty("disabled", false);
+    // Losing the connection and getting it back is not a person using the tab.
+    expect(
+      coordinatorStream.sentFrames
+        .slice(framesBeforeLoss)
+        .filter((frame) => frame.kind === "reportViewport" && frame.claim),
+    ).toEqual([]);
     rendered.unmount();
   });
 

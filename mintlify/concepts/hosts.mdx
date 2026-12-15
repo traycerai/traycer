@@ -5,7 +5,9 @@ description: "Understand the Traycer process that runs agents, terminals and fil
 
 A **host** is the Traycer process that connects the app to workspace folders, files, terminals, git state and coding agents on one machine. Each machine you use runs its own host. The app can use a host on the same computer or on another machine you've added to your account.
 
-Most of the time you don't manage hosts directly. You notice them when Traycer is starting, when a machine is offline or updating, or when a tab belongs to a different machine.
+Traycer connects automatically to the host on this computer. If it can't reach that host, it tries another of your online hosts. If no computer is online, it connects to Traycer Cloud.
+
+You can still draft a new Task or agent in Traycer Cloud. When the picker suggests **New Personal sandbox**, check the cost before sending. Selecting it starts nothing. Sending starts the sandbox.
 
 ## What The Host Owns
 
@@ -26,21 +28,13 @@ You can have more than one host. For example, your laptop and a workstation can 
 
 To add one, open the host picker in Settings and choose **Add host…**. See [Remote hosts](/concepts/hosts/remote-hosts).
 
-The picker lists every host on your account. Rows show an **Active** tag on the active host, a short status word when a host needs attention (such as offline or restarting), and an update word such as updating or update waiting.
+The picker shows each host's status and any updates in progress.
 
 <Note>
 Traycer on native Windows and Traycer inside WSL are separate hosts, each with its own folders, tools and agents.
 </Note>
 
-## The Active Host
-
-The **active host** is where new work starts unless you choose otherwise. It is shared by every Traycer window.
-
-To change it, open **Settings › Host › Overview** for another host and click **Activate**. See [Overview](/settings/host#header).
-
-**Failover.** If the active host can't be reached, Traycer switches to another host that is working and shows "Switched to &lt;host&gt;". It switches back once the host you chose has been reachable for about 20 seconds.
-
-**Choosing a host for one piece of work.** Several places let you pick a host without changing the active host:
+## Choosing A Host
 
 | Place | What the host picker does |
 |---|---|
@@ -48,18 +42,17 @@ To change it, open **Settings › Host › Overview** for another host and click
 | The new agent dialog | Chooses where the new agent runs. |
 | **New terminal** | Chooses the host and folder where the terminal opens. |
 | The **Fork agent** dialog | Chooses where the forked agent runs. |
-| Settings | Chooses which host the Host settings pages show. It never changes the active host. |
+| Settings | Chooses which host's settings you view and change. |
 
 ## Tabs And Their Host
 
-Every agent, terminal, file and diff tab belongs to the host it was opened on, for as long as the tab exists. Changing the active host doesn't move them.
+Agents, terminals, files and diffs stay on the host where you opened them, even when Traycer connects to another host.
 
 | Tab | Behavior |
 |---|---|
-| **Agent** | Stays on its host. To continue while that host is offline, clone it onto another host. The clone is a new agent; the original stays where it was. |
-| **Terminal** | Can't move. If its host goes away, the terminal is closed; start a new one. |
-| **File preview** | Loads from its own host, whatever the active host is. |
-| **Git diff** | Loads from its own host, whatever the active host is. |
+| **Agent** | If its host is offline, you can clone the agent on the computer Traycer is connected to. The original stays on its host. |
+| **Terminal** | Wait for the computer to reconnect. If the terminal is permanently closed, start a new one. |
+| **File preview** and **Git diff** | Load again when their host comes back online. |
 
 When a tab's host is unreachable, the tab says so. See [Host-Bound Tabs](/reference/troubleshooting#host-bound-tabs).
 

@@ -1681,7 +1681,6 @@ describe("open-session durability status in the connection pill", () => {
     const rig = await openStatusRig(POOL_HOST_ID, POOL_SNAPSHOT, null, null);
     const authority = mountTestSelectionAuthority({
       hosts: [fleetHost(COMPUTER_HOST_ID, "remote")],
-      savedPick: COMPUTER_HOST_ID,
       readyComputers: [COMPUTER_HOST_ID],
     });
     expect(authority.snapshot().servingPeer).toEqual({
@@ -1724,7 +1723,6 @@ describe("open-session durability status in the connection pill", () => {
       );
       const authority = mountTestSelectionAuthority({
         hosts: [fleetHost(COMPUTER_HOST_ID, "remote")],
-        savedPick: COMPUTER_HOST_ID,
         readyComputers: [COMPUTER_HOST_ID],
       });
       expect(authority.snapshot().servingPeer).toEqual({
@@ -1793,7 +1791,6 @@ describe("open-session durability status in the connection pill", () => {
     const authority = mountTestSelectionAuthority({
       hosts: [fleetHost(COMPUTER_HOST_ID, "remote")],
       authenticatedSessions: true,
-      savedPick: COMPUTER_HOST_ID,
       readyComputers: [COMPUTER_HOST_ID],
     });
     expect(authority.snapshot().servingPeer).toEqual({

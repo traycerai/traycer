@@ -37,7 +37,6 @@ it("waits for an explicit discovery answer before serving an empty fleet from th
   expect(useSelectionAuthorityStore.getState().servingPeer).toBeNull();
   authority.publishFleet([], null);
   expect(useSelectionAuthorityStore.getState()).toMatchObject({
-    preferredHostId: null,
     targetHostId: null,
     effectiveHostId: null,
     servingPeer: { kind: "pool" },

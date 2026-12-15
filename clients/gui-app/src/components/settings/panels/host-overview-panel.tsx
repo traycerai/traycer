@@ -1,3 +1,10 @@
+import { TEAM_MEMBERSHIP_REQUIRED_MESSAGE } from "@traycer-clients/shared/host-transport/local-open-auth";
+import { DOOR_STATE_TITLES } from "@/lib/host/door-state-titles";
+import {
+  useHostDoorState,
+  hostDoorStateFor,
+} from "@/stores/host/host-door-state-store";
+import { useSignOutConfirmStore } from "@/stores/auth/sign-out-confirm-store";
 import { useHostStatusReading } from "@/components/settings/host-scope/use-host-read-refusal";
 import { useServedByCloud } from "@/lib/host/serving-decision";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
@@ -20,11 +27,7 @@ import {
 } from "@/components/host/host-restart-copy";
 import { DoctorSheet } from "@/components/settings/panels/host-settings-doctor-sheet";
 import { HostIdentityCard } from "@/components/settings/host-scope/host-identity-card";
-import {
-  hostOptionCanActivate,
-  hostOptionTeamOwner,
-  isTeamComputerElsewhere,
-} from "@/components/settings/host-scope/host-option-model";
+import { hostOptionTeamOwner } from "@/components/settings/host-scope/host-option-model";
 import { HostLifecycleModeLine } from "@/components/settings/host-scope/host-lifecycle-mode-line";
 import {
   MINIMUM_HOST_VERSION,
@@ -212,13 +215,8 @@ const LOCAL_RECORD_TICK_MS = 1_000;
  * machine, so no surface built on it can be part of a page that promises to
  * describe any host.
  *
- * A PINNED HEADER OVER FOUR TABS. The header is who this host is and the verbs
- * that act on it - name, tag, Activate, the `⋯` menu, the health line, what is
- * working now - and it never moves, so switching tabs never hides Restart or
- * Activate. Under it, the notices strip - the update in flight, the account's
- * wait on open work, the offline notice, each only while it applies
- * (`host-overview-notices.tsx`) - and then Installation · Updates · Data ·
- * Ports, one body at a time (`host-overview-tabs.tsx`). Each tab body is its
+ * The host name, actions, health and notices stay visible across tabs
+ * (`host-overview-notices.tsx`, `host-overview-tabs.tsx`). Each tab body is its
  * own component (`host-overview-*-tab.tsx`) and draws what it is handed: the
  * queries, the mutations and every dialog stay HERE, so the update card in the
  * strip, the answer card and the version list on Updates are still one hook
@@ -263,6 +261,9 @@ export function HostOverviewPanel(props: {
   const host = scope.host;
   // Only the owner or a team Admin or Editor can read a held plan.
   const previousAccount = useHostPreviousAccount(scope.hostId);
+  const localDoor = useHostDoorState(
+    host?.isLocalMachine || host?.entry?.kind === "local" ? host.hostId : null,
+  );
 
   // THE SCOPE'S OWN CLIENT, read directly rather than through the ambient
   // binding.
@@ -1782,8 +1783,6 @@ export function HostOverviewPanel(props: {
       doctorDegrade={doctorDegrade}
       restartPending={restartDialogOwnDispatch}
       anyPending={anyPending}
-      isActive={host.isActive}
-      connectable={host.connectable}
       // Only offered when there is an override to clear. A host running
       // under its own default name has nothing to reset, and the write
       // would be the no-op `submitRename` already guards.
@@ -1795,19 +1794,6 @@ export function HostOverviewPanel(props: {
       resetNameDegrade={renameDegrade}
       onRestart={() => openRestartConfirm()}
       onOpenDoctor={() => setDoctorOpen(true)}
-      // A management-only row (the Automations pod or an unconfirmed
-      // sandbox) appears in the list but cannot be activated.
-      onMakeActive={
-        hostOptionCanActivate(host)
-          ? () => {
-              void scope.makeActive(host.hostId);
-            }
-          : null
-      }
-      teamOwned={
-        host.sandbox?.teamOwned === true || isTeamComputerElsewhere(host)
-      }
-      activateBusy={scope.isActivating}
       onCopyHostId={() => hostIdCopy.copy(host.hostId)}
     />
   );
@@ -1884,6 +1870,33 @@ export function HostOverviewPanel(props: {
 
   // A sandbox comes back by its own Resume; a second one would be billed.
   const computerNeeded = servedByCloud && host.sandbox === null;
+  // A placed local computer can still answer while refusing this account.
+  const membershipRefused = localDoor?.kind === "not-a-member";
+  let offlineNotice = null;
+  if (previousAccount === null && (offline || membershipRefused)) {
+    if (membershipRefused) {
+      offlineNotice = {
+        message: TEAM_MEMBERSHIP_REQUIRED_MESSAGE,
+        onSwitchAccount: () => {
+          // A change of sign-in clears the refusal. A stale press must not
+          // offer to sign the new account out.
+          if (hostDoorStateFor(localDoor.hostId) === localDoor)
+            useSignOutConfirmStore.getState().setOpen(true);
+        },
+      };
+    } else if (
+      localDoor?.kind === "token-expired" ||
+      localDoor?.kind === "token-unavailable"
+    ) {
+      offlineNotice = DOOR_STATE_TITLES[localDoor.kind];
+    } else {
+      offlineNotice = describeHostOfflineNotice({
+        hostName: displayName,
+        view: operationView,
+        accountKnowsHost: registryItem !== null,
+      });
+    }
+  }
   const notices = (
     <HostOverviewNotices
       previousAccount={
@@ -1899,15 +1912,7 @@ export function HostOverviewPanel(props: {
       // One notice carrying what the page last knew, in place of every other
       // unreachable wording in the strip - including the update card's
       // retained "Last seen: …", whose phase the notice carries instead.
-      offlineNotice={
-        offline && previousAccount === null
-          ? describeHostOfflineNotice({
-              hostName: displayName,
-              view: operationView,
-              accountKnowsHost: registryItem !== null,
-            })
-          : null
-      }
+      offlineNotice={offlineNotice}
       // Also while a restart hides the offline line: it may be the only way
       // back for a host Settings shows from its account row.
       offlineRetry={

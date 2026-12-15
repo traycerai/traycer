@@ -5,8 +5,10 @@ import {
 import { occupyComposerDraft } from "@/lib/persist/draft-take-source";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
+import { useShallow } from "zustand/react/shallow";
 import { v4 as uuidv4 } from "uuid";
 import type {
+  ChatActiveTurn,
   ChatQueueSteerRestartReason,
   OpenChatQueuedItem,
   OpenChatQueuedPromptItem,
@@ -42,6 +44,10 @@ import { queuedPromptHasBegun } from "@/stores/chats/chat-effective-queue";
 import { sameJsonContent } from "@/stores/home/landing-draft-content";
 import { appendBelow } from "@/components/chat/quote/append-quote-to-draft";
 import { toast } from "sonner";
+import type {
+  WaitingSend,
+  WaitingSendOffer,
+} from "@/components/chat/waiting-send-context";
 import type { ChatTileUiAction } from "./chat-tile-session-state";
 
 const SETTINGS_RESTART_REASONS: ReadonlyArray<ChatQueueSteerRestartReason> = [
@@ -143,12 +149,115 @@ function canActOnWaitingItem(
   queueItemId: string,
 ): boolean {
   return (
+    chatCanActOnWaitingSends(state) &&
+    !queueItemsInFlight(state.pendingActions).has(queueItemId)
+  );
+}
+
+/**
+ * Whether this chat can answer a waiting message's question at all: it is
+ * connected, may act, and a turn runs that is not stopping.
+ */
+function chatCanActOnWaitingSends(state: ChatSessionState): boolean {
+  return (
     state.connectionStatus === "open" &&
     state.access?.canAct === true &&
     state.activeTurn !== null &&
-    state.activeTurn.status !== "stopping" &&
-    !queueItemsInFlight(state.pendingActions).has(queueItemId)
+    state.activeTurn.status !== "stopping"
   );
+}
+
+/**
+ * What the question about a waiting message offers, whether or not it can be
+ * answered now: ending the turn (`restart`: other settings, a harness that
+ * cannot steer, or the host's refusal), or an unconfirmed steer (`send_now`).
+ */
+function waitingSendStep(
+  activeTurn: ChatActiveTurn,
+  item: OpenChatQueuedPromptItem,
+  refusal: SteerRestartRefusal | null,
+): Pick<WaitingSendQuestion, "reasons" | "changed"> & {
+  readonly kind: "restart" | "send_now";
+} {
+  if (refusal !== null) {
+    return { kind: "restart", reasons: refusal.reasons, changed: [] };
+  }
+  const decision = decideSteerSettings(activeTurn, item.settings);
+  if (decision.kind === "interrupt_restart") {
+    return {
+      kind: "restart",
+      reasons: SETTINGS_RESTART_REASONS,
+      changed: decision.changed,
+    };
+  }
+  if (!activeTurn.sameTurnSteeringSupported) {
+    return { kind: "restart", reasons: ["harness"], changed: [] };
+  }
+  return { kind: "send_now", reasons: [], changed: [] };
+}
+
+/**
+ * What a tap on a waiting message's "Waiting" leads to, by its queue item,
+ * before the tap: the question's offer, and whether a frame about the item
+ * is on its way (`pending`: a tap does nothing). `null` where the question
+ * could only explain: the word is then text, and opens nothing.
+ */
+function waitingSendOffer(
+  state: ChatSessionState,
+  queueItemId: string,
+  refusal: SteerRestartRefusal | null,
+): WaitingSendOffer | null {
+  const activeTurn = state.activeTurn;
+  const item = waitingPromptItem(state, queueItemId);
+  if (activeTurn === null || item === null) return null;
+  if (!chatCanActOnWaitingSends(state)) return null;
+  const step = waitingSendStep(activeTurn, item, refusal);
+  return {
+    queueItemId,
+    action: step.kind === "restart" ? "end_turn" : "send_now",
+    pending: queueItemsInFlight(state.pendingActions).has(queueItemId),
+  };
+}
+
+/**
+ * Every waiting message's offer, one string each, so a store update that
+ * changes none (a streamed token) re-renders nothing: the action, then
+ * `1` or `0` for pending, then the queue item's id, which may hold a colon.
+ */
+function waitingSendOfferTokens(
+  state: ChatSessionState,
+  initiatorId: string,
+  sent: ReadonlyMap<string, SentNow>,
+): string[] {
+  const tokens: string[] = [];
+  for (const item of state.queue.items) {
+    if (item.kind !== "prompt") continue;
+    const { queueItemId } = item;
+    const refusal = sendNowRefusals(state, initiatorId, queueItemId, sent);
+    const offer = waitingSendOffer(state, queueItemId, refusal.current);
+    if (offer === null) continue;
+    tokens.push(
+      `${offer.action}:${offer.pending ? "1" : "0"}:${offer.queueItemId}`,
+    );
+  }
+  return tokens;
+}
+
+function waitingSendOffersFromTokens(
+  tokens: ReadonlyArray<string>,
+): ReadonlyMap<string, WaitingSendOffer> {
+  const offers = new Map<string, WaitingSendOffer>();
+  for (const token of tokens) {
+    const action = token.startsWith("end_turn:") ? "end_turn" : "send_now";
+    const rest = token.slice(action.length + 1);
+    const queueItemId = rest.slice(2);
+    offers.set(queueItemId, {
+      queueItemId,
+      action,
+      pending: rest.startsWith("1"),
+    });
+  }
+  return offers;
 }
 
 /**
@@ -170,38 +279,12 @@ function waitingSendQuestion(
     heldReason: item.fallbackReason,
     refusal: null,
   };
-  const actionable = canActOnWaitingItem(state, queueItemId);
-  if (refusal !== null) {
-    return {
-      ...bound,
-      kind: actionable ? "restart" : "explain",
-      reasons: refusal.reasons,
-      changed: [],
-      refusal,
-    };
-  }
-  const decision = decideSteerSettings(activeTurn, item.settings);
-  if (decision.kind === "interrupt_restart") {
-    return {
-      ...bound,
-      kind: actionable ? "restart" : "explain",
-      reasons: SETTINGS_RESTART_REASONS,
-      changed: decision.changed,
-    };
-  }
-  if (!activeTurn.sameTurnSteeringSupported) {
-    return {
-      ...bound,
-      kind: actionable ? "restart" : "explain",
-      reasons: ["harness"],
-      changed: [],
-    };
-  }
+  const step = waitingSendStep(activeTurn, item, refusal);
   return {
     ...bound,
-    kind: actionable ? "send_now" : "explain",
-    reasons: [],
-    changed: [],
+    ...step,
+    kind: canActOnWaitingItem(state, queueItemId) ? step.kind : "explain",
+    refusal,
   };
 }
 
@@ -318,11 +401,11 @@ export interface ChatQueueActionsResult {
   ) => void;
   readonly steerQueuedItemNow: (item: OpenChatQueuedPromptItem) => void;
   /**
-   * Asks whether to end the running turn for a message waiting for it, by its
-   * queue item, saying why it waits. Nothing is sent until the person
-   * confirms; a message no longer waiting asks nothing.
+   * A waiting message's "Waiting": what a tap on it offers, by queue item, and
+   * the question the tap opens, saying why it waits. Nothing is sent until
+   * the person confirms; a message no longer waiting asks nothing.
    */
-  readonly explainWaitingSend: (queueItemId: string) => void;
+  readonly waitingSend: WaitingSend;
   readonly handleComposerSettingsChange: (
     settings: ChatRunSettings,
     settingsForHistory: ChatRunSettings,
@@ -802,6 +885,19 @@ export function useChatQueueActions(
     },
     [handle.store, waitingInitiatorId],
   );
+  const waitingOfferTokens = useStore(
+    handle.store,
+    useShallow((state) =>
+      waitingSendOfferTokens(state, waitingInitiatorId, sentNow.current),
+    ),
+  );
+  const waitingSend = useMemo(
+    (): WaitingSend => ({
+      open: explainWaitingSend,
+      offers: waitingSendOffersFromTokens(waitingOfferTokens),
+    }),
+    [explainWaitingSend, waitingOfferTokens],
+  );
   // The question closes, unanswered, once its turn or its item moves on,
   // including while the tile is hidden.
   useEffect(() => {
@@ -1002,7 +1098,7 @@ export function useChatQueueActions(
     cancelQueueEditMode,
     reorderQueuedItem,
     steerQueuedItemNow,
-    explainWaitingSend,
+    waitingSend,
     handleComposerSettingsChange,
     // An open Waiting question is answered before any other: nothing replaces
     // a dialog on screen, and each question mounts its own (`identity`).

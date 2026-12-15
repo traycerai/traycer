@@ -758,7 +758,6 @@ function renderTabOnTheWindowsComputer(): void {
   act(() => {
     useSelectionAuthorityStore.getState().applyKernelSnapshot({
       attached: true,
-      preferredHostId: null,
       targetHostId: TAB_HOST_ID,
       effectiveHostId: TAB_HOST_ID,
       servingPeer: { kind: "computer", hostId: TAB_HOST_ID },
@@ -1551,7 +1550,6 @@ describe("a task tab whose computer falls below the minimum host version", () =>
       seams.effectiveHostId = WINDOW_HOST_ID;
       useSelectionAuthorityStore.getState().applyKernelSnapshot({
         attached: true,
-        preferredHostId: WINDOW_HOST_ID,
         targetHostId: WINDOW_HOST_ID,
         effectiveHostId: WINDOW_HOST_ID,
         servingPeer: { kind: "computer", hostId: WINDOW_HOST_ID },
@@ -1579,7 +1577,6 @@ describe("a task tab whose computer falls below the minimum host version", () =>
 
       useSelectionAuthorityStore.getState().applyKernelSnapshot({
         attached: true,
-        preferredHostId: WINDOW_HOST_ID,
         targetHostId: WINDOW_HOST_ID,
         effectiveHostId,
         servingPeer,

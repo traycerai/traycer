@@ -326,7 +326,6 @@ function otherComputerServes(): {
     initialIdentityKey: USER_ID,
     clock,
     poolConfigured: true,
-    seedPreferred: SERVING_ID,
   });
   listedRows = [
     {

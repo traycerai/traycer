@@ -49,7 +49,6 @@ export function analyticsModule(): object {
         identify: () => undefined,
       }),
     },
-    AnalyticsEvent: { HostSelected: "HostSelected" },
     trackSettingChanged: () => undefined,
   };
 }
@@ -115,7 +114,6 @@ export async function hostOptionsModule(): Promise<object> {
         });
         world.options = hostOptionsFixture({
           hosts,
-          activeHostId: world.activeHostId,
           listsFailed: world.listsFailed,
         });
       }

@@ -8,7 +8,7 @@ import { resolveSurfaceReadiness } from "@/components/layout/host-readiness-cont
  *
  * `resolveSurfaceReadiness` had no direct coverage at all before this file,
  * which is how the arm below kept its proxy for as long as it did: with the
- * active host present but not dialable, the choice between "still loading" and
+ * default host present but not dialable, the choice between "still loading" and
  * "cannot be reached" was made by asking *is there an id* — a question that
  * knows nothing about the host. A definitively dead host answered
  * `loading-host` whenever no id had resolved, and a host that was merely

@@ -735,7 +735,6 @@ export interface IpcHostController {
 }
 
 export interface RunnerIpcOptions {
-  readonly desktopState?: DesktopStateService;
   readonly sandboxArtifacts?: SandboxArtifactServer;
   readonly host: IpcHostLifecycle;
   readonly hostController: IpcHostController;
@@ -754,7 +753,6 @@ export interface RunnerIpcOptions {
 }
 
 export interface RunnerIpcRegistryOptions {
-  readonly desktopState?: DesktopStateService;
   readonly sandboxArtifacts?: SandboxArtifactServer;
   readonly host: IpcHostLifecycle;
   readonly hostController: IpcHostController;

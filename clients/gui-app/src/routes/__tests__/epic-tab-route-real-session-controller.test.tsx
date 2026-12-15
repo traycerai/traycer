@@ -49,7 +49,7 @@ import {
   openTestEpicTab,
   type ControlledTestEpicStream,
 } from "@/lib/registries/test-support/epic-session-controller-test-support";
-import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { serveComputer } from "@/lib/host/test-support/serving-computer";
 import {
   assertPoolTaskLanes,
   COMPLETE_TEST_LANE_MANIFEST,
@@ -332,20 +332,7 @@ describe("EpicRoute with the real session controller", () => {
     });
     installControllerEnvironment(harness.runtime, queryClient);
     const controller = getEpicSessionController();
-    const authority = mountTestSelectionAuthority({
-      hosts: [
-        {
-          hostId: COMPUTER_HOST_ID,
-          kind: "remote",
-          teamOwned: false,
-          route: "relay" as const,
-        },
-      ],
-      savedPick: COMPUTER_HOST_ID,
-      readyComputers: [COMPUTER_HOST_ID],
-    });
-    authority.connectComputer(COMPUTER_HOST_ID);
-    expect(await authority.activate(COMPUTER_HOST_ID)).toEqual({ ok: true });
+    const authority = serveComputer(COMPUTER_HOST_ID);
     const computerStreams: ControlledTestEpicStream[] = [];
     installTestLegacyEpicStreamFactory(computerStreams);
     act(() => {
@@ -451,20 +438,7 @@ describe("EpicRoute with the real session controller", () => {
     });
     installControllerEnvironment(harness.runtime, queryClient);
     const controller = getEpicSessionController();
-    const authority = mountTestSelectionAuthority({
-      hosts: [
-        {
-          hostId: COMPUTER_HOST_ID,
-          kind: "remote",
-          teamOwned: false,
-          route: "relay" as const,
-        },
-      ],
-      savedPick: COMPUTER_HOST_ID,
-      readyComputers: [COMPUTER_HOST_ID],
-    });
-    authority.connectComputer(COMPUTER_HOST_ID);
-    expect(await authority.activate(COMPUTER_HOST_ID)).toEqual({ ok: true });
+    const authority = serveComputer(COMPUTER_HOST_ID);
     const computerStreams: ControlledTestEpicStream[] = [];
     installTestLegacyEpicStreamFactory(computerStreams);
     act(() => {
@@ -572,20 +546,7 @@ describe("EpicRoute with the real session controller", () => {
     });
     installControllerEnvironment(harness.runtime, queryClient);
     const controller = getEpicSessionController();
-    const authority = mountTestSelectionAuthority({
-      hosts: [
-        {
-          hostId: COMPUTER_HOST_ID,
-          kind: "remote",
-          teamOwned: false,
-          route: "relay" as const,
-        },
-      ],
-      savedPick: COMPUTER_HOST_ID,
-      readyComputers: [COMPUTER_HOST_ID],
-    });
-    authority.connectComputer(COMPUTER_HOST_ID);
-    expect(await authority.activate(COMPUTER_HOST_ID)).toEqual({ ok: true });
+    serveComputer(COMPUTER_HOST_ID);
     const streams: ControlledTestEpicStream[] = [];
     installTestLegacyEpicStreamFactory(streams);
     act(() => {

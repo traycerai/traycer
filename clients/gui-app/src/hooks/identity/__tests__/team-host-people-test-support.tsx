@@ -218,7 +218,6 @@ export async function createTeamPeopleHarness(
     owner,
   };
   let requestSeq = 0;
-  runnerHost.selectionPreferredStore.save(VIEWER_USER_ID, TEAM_HOST_ID);
   runnerHost.selectionIdentity.set(VIEWER_USER_ID);
   runnerHost.setHosts([remoteHost]);
   recordNegotiatedHostMethods(

@@ -171,7 +171,15 @@ const browserTabInfoV28Schema = lazySchema(() =>
     .strict(),
 );
 const browserTabInfoSchema = lazySchema(() =>
-  browserTabInfoV28Schema.extend({ agentDriven: z.boolean() }),
+  browserTabInfoV28Schema.extend({
+    /**
+     * An agent is acting on this tab now (an agent-opened tab with an open
+     * action burst). Only then does a viewer that does not hold the tab need
+     * `takeOverTab`; otherwise the tab is used as one the person opened. The
+     * host republishes the row when it changes.
+     */
+    agentDriven: z.boolean(),
+  }),
 );
 export type BrowserTabInfo = z.infer<typeof browserTabInfoSchema>;
 

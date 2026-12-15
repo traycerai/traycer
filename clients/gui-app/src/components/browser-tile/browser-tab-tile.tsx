@@ -27,7 +27,6 @@ import {
 import { offersContinueHere } from "./browser-native-elsewhere";
 import {
   BrowserPeekTile,
-  type BrowserCrashRecoveryChange,
   type BrowserPeekCompleteMeaning,
   type BrowserPeekNode,
 } from "./browser-peek-tile";
@@ -178,8 +177,6 @@ export function PendingBrowserTabTile(props: {
 }
 
 interface BrowserTabTileSurfaceProps extends BrowserTabTileProps {
-  readonly recoveryActive: boolean;
-  readonly onCrashRecoveryChange: (change: BrowserCrashRecoveryChange) => void;
   readonly hostUnreachable: boolean;
   readonly hostLabel: string;
   readonly frameGeneration: number;
@@ -196,7 +193,6 @@ interface BrowserTabTileSurfaceProps extends BrowserTabTileProps {
    * reconnecting" on a client that has no native tabs to reconnect.
    */
   readonly canMaterializeElectron: boolean;
-  readonly supportsNativeBrowserShape: boolean;
   /**
    * THIS renderer's desktop window id, or `null` off Electron - the string the
    * host echoes as `BrowserTabInfo.boundWindowId` for the route holding a
@@ -410,15 +406,7 @@ function streamsTab(
   session: BrowserSessionInfo,
   tab: BrowserSessionInfo["tabs"][number],
 ): boolean {
-  if (props.recoveryActive) return true;
-  // Older desktops need the native surface or its missing-binding actions.
-  // Even an explicit Reopen cannot make a legacy peer handle crash Retry.
-  if (
-    tab.status === "crashed" &&
-    session.runtime.kind === "electron" &&
-    props.canMaterializeElectron
-  )
-    return props.supportsNativeBrowserShape;
+  if (tab.status === "crashed") return true;
   if (props.remoteWakeStatus === "placed") return false;
   if (session.runtime.kind !== "electron" || !props.canMaterializeElectron) {
     return true;
@@ -449,7 +437,6 @@ function isPendingPlacement(
 ): boolean {
   return (
     tab.status !== "crashed" &&
-    !props.recoveryActive &&
     (props.remoteWakeStatus === "pending" ||
       (props.remoteDesktopPlacementPending &&
         session.runtime.kind === "dormant"))
@@ -518,8 +505,6 @@ function renderStreamedTab(
       scope={browserTileScope(props.placement)}
       node={stream.node}
       visible={props.visible}
-      recoveryActive={props.recoveryActive}
-      onCrashRecoveryChange={props.onCrashRecoveryChange}
       hostUnreachable={held}
       onConvertToPip={props.onConvertToPip}
       onRequestNewTab={props.onRequestNewTab}
@@ -702,8 +687,7 @@ const BROWSER_TAB_REBIND_DEADLINE_MS = 10_000;
  * dormant tab takes, which asks the host to attach the tab again and publish a
  * fresh binding.
  *
- * Only the initial wait owns a timer here. A legacy crash stays on this
- * surface during Reopen, so use the parent's wake deadline for that attempt.
+ * Only the initial wait owns a timer here. Reopen uses the parent's wake deadline.
  */
 function BrowserTabRebindWait(props: {
   readonly onWake: () => void;
@@ -1326,59 +1310,6 @@ function useRemoteDormantSessionWake(args: {
   };
 }
 
-function isReadyNativeTab(
-  sessions: BrowserSessionsState,
-  session: BrowserSessionInfo | undefined,
-  tab: BrowserSessionInfo["tabs"][number] | undefined,
-  binding: ElectronTabBinding | null,
-): boolean {
-  return (
-    sessions.inventoryReady &&
-    sessions.lifecycle === "live" &&
-    sessions.canMaterializeElectron &&
-    session?.runtime.kind === "electron" &&
-    tab?.status === "ready" &&
-    binding !== null
-  );
-}
-
-function useCrashRecovery(
-  node: BrowserTileNode,
-  frameGeneration: number,
-  readyNativeTab: boolean,
-): {
-  readonly active: boolean;
-  readonly onChange: (change: BrowserCrashRecoveryChange) => void;
-} {
-  const recoveryIdentity = JSON.stringify([
-    browserPeekFrameKey(node),
-    frameGeneration,
-  ]);
-  const [recovery, setRecovery] = useState<{
-    readonly identity: string;
-    readonly phase: "pending" | "failed";
-  } | null>(null);
-  // Inventory can precede the acknowledgement. After a refusal, a live
-  // local binding may arrive later, but its absence must never cause attach.
-  const active =
-    recovery?.identity === recoveryIdentity &&
-    (recovery.phase === "pending" || !readyNativeTab);
-  if (recovery !== null && !active) setRecovery(null);
-  return {
-    active,
-    onChange: (change) => {
-      if (change === "pending") {
-        setRecovery({ identity: recoveryIdentity, phase: change });
-        return;
-      }
-      setRecovery((current) => {
-        if (current?.identity !== recoveryIdentity) return current;
-        return change === "failed" ? { ...current, phase: change } : null;
-      });
-    },
-  };
-}
-
 export function BrowserTabTile(props: BrowserTabTileProps) {
   const frameGeneration = useBrowserPeekFrameGeneration();
   useBrowserPeekFrameOwner(browserPeekFrameKey(props.node), frameGeneration);
@@ -1396,12 +1327,6 @@ export function BrowserTabTile(props: BrowserTabTileProps) {
     props.node.tabId,
     props.node.hostId,
   );
-  const { active: recoveryActive, onChange: onCrashRecoveryChange } =
-    useCrashRecovery(
-      props.node,
-      frameGeneration,
-      isReadyNativeTab(sessions, session, tab, binding),
-    );
   const demotionNote = useRuntimeDemotionNote(
     session?.runtime.kind ?? null,
     session?.runtime.revision ?? null,
@@ -1570,28 +1495,26 @@ export function BrowserTabTile(props: BrowserTabTileProps) {
       session,
       tab,
       tabId: props.node.tabId,
-      visible: props.visible && !recoveryActive,
+      visible: props.visible,
       hostReachable: reachability.status !== "unreachable",
       binding,
       wakeActive,
       wakeExpired,
     });
   const attachRequestedTabIdRef = useRef<string | null>(null);
-  const shouldRequestAttach =
-    !recoveryActive &&
-    shouldRequestTabAttach({
-      canMaterializeElectron: sessions.canMaterializeElectron,
-      inventoryReady: sessions.inventoryReady,
-      visible: props.visible,
-      session,
-      tab,
-      binding,
-      desktopWindowId,
-      remoteDesktopAcceptance: sessions.remoteDesktopAcceptance,
-      hostReachable: reachability.status !== "unreachable",
-      attachUnsupported: attachUnsupportedReason !== null,
-      suppressRemoteTabAttach,
-    });
+  const shouldRequestAttach = shouldRequestTabAttach({
+    canMaterializeElectron: sessions.canMaterializeElectron,
+    inventoryReady: sessions.inventoryReady,
+    visible: props.visible,
+    session,
+    tab,
+    binding,
+    desktopWindowId,
+    remoteDesktopAcceptance: sessions.remoteDesktopAcceptance,
+    hostReachable: reachability.status !== "unreachable",
+    attachUnsupported: attachUnsupportedReason !== null,
+    suppressRemoteTabAttach,
+  });
   // A LAYOUT effect, and that one word is the whole ordering guarantee.
   //
   // On the activation this effect exists for - a dormant tab, in the window
@@ -1675,12 +1598,7 @@ export function BrowserTabTile(props: BrowserTabTileProps) {
           hostUnreachable={reachability.status === "unreachable"}
           hostLabel={reachability.hostLabel}
           frameGeneration={frameGeneration}
-          recoveryActive={recoveryActive}
-          onCrashRecoveryChange={onCrashRecoveryChange}
           canMaterializeElectron={sessions.canMaterializeElectron}
-          supportsNativeBrowserShape={
-            sessions.supportsNativeBrowserShape === true
-          }
           desktopWindowId={desktopWindowId}
           remoteDesktopAcceptance={sessions.remoteDesktopAcceptance}
           reopenTabHere={sessions.reopenTabHere}

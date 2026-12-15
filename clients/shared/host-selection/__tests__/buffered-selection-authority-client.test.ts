@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   SELECTION_AUTHORITY_CONTRACT_VERSION,
-  type ActivateResult,
   type HostLeaseSnapshot,
   type SelectionAttachRequest,
   type SelectionAttachResult,
@@ -25,7 +24,6 @@ function snapshotAt(revision: number): SelectionAuthoritySnapshot {
   return {
     contractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
     revision,
-    preferredHostId: null,
     targetHostId: null,
     effectiveHostId: null,
     servingPeer: null,
@@ -36,7 +34,6 @@ function snapshotAt(revision: number): SelectionAuthoritySnapshot {
 
 function selectionChangeStub(): SelectionChange {
   return {
-    preferredHostId: null,
     targetHostId: null,
     effectiveHostId: null,
     servingPeer: null,
@@ -107,10 +104,6 @@ class FakeTransport implements SelectionAuthorityClientTransport {
     readonly incarnationId: string;
     readonly report: SelectionEvidenceReport;
   }> = [];
-  readonly activateCalls: Array<{
-    readonly incarnationId: string;
-    readonly hostId: string;
-  }> = [];
 
   /**
    * Incremented by every subscription's `dispose()` - the three the
@@ -125,11 +118,6 @@ class FakeTransport implements SelectionAuthorityClientTransport {
     incarnationId: string,
     report: SelectionEvidenceReport,
   ) => Promise<void> = () => Promise.resolve();
-  activateImpl: (
-    incarnationId: string,
-    hostId: string,
-  ) => Promise<ActivateResult> = () =>
-    Promise.resolve({ ok: false, reason: "unrecognized" });
 
   private readonly attachDeferreds: Array<Deferred<SelectionAttachResult>> = [];
   private readonly selectionListeners = new Set<
@@ -177,11 +165,6 @@ class FakeTransport implements SelectionAuthorityClientTransport {
   ): Promise<void> {
     this.reportEvidenceCalls.push({ incarnationId, report });
     return this.reportEvidenceImpl(incarnationId, report);
-  }
-
-  activate(incarnationId: string, hostId: string): Promise<ActivateResult> {
-    this.activateCalls.push({ incarnationId, hostId });
-    return this.activateImpl(incarnationId, hostId);
   }
 
   onSelectionChanged(
@@ -411,7 +394,7 @@ describe("BufferedSelectionAuthorityClient - attach-once and seq guards", () => 
 });
 
 describe("BufferedSelectionAuthorityClient - incarnation stamping", () => {
-  it("reportEvidence and activate stamp the incarnation from the attach result; a rejected reportEvidence resolves without throwing", async () => {
+  it("reportEvidence stamps the incarnation from the attach result; a rejected reportEvidence resolves without throwing", async () => {
     const transport = new FakeTransport([1]);
     const client = new BufferedSelectionAuthorityClient(
       transport,
@@ -430,9 +413,6 @@ describe("BufferedSelectionAuthorityClient - incarnation stamping", () => {
 
     await client.reportEvidence(dialReportStub("H", "a1"));
     expect(transport.reportEvidenceCalls[0]?.incarnationId).toBe("inc-77");
-
-    await client.activate("H");
-    expect(transport.activateCalls[0]?.incarnationId).toBe("inc-77");
 
     transport.reportEvidenceImpl = () => Promise.reject(new Error("dropped"));
     await expect(

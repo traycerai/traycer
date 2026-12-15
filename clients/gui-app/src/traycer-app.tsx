@@ -92,6 +92,7 @@ import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
 // load (mirrors `theme-applier.ts`). The class drives the `wco:`
 // Tailwind variant so titlebar insets toggle on fullscreen.
 import "@/lib/window-controls-overlay";
+import { installOpenSelection } from "@/lib/perf/open-selection";
 import { startMainThreadBlockProbe } from "@/lib/perf/main-thread-block-probe";
 import { markStartupFirstPaint } from "@/lib/perf/startup-marks";
 import { appLogger, describeLogError } from "@/lib/logger";
@@ -105,7 +106,14 @@ import { RouterProvider, useRouterState } from "@tanstack/react-router";
 import type { RemoteHostFetcher } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { LazyMotion, domMax } from "motion/react";
-import { lazy, Suspense, useCallback, useMemo, type ReactNode } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  type ReactNode,
+} from "react";
 
 const ReactQueryDevtools = import.meta.env.DEV
   ? lazy(() =>
@@ -180,6 +188,7 @@ export interface TraycerAppProps {
  * entry - this component is a plain React element.
  */
 export function TraycerApp(props: TraycerAppProps): ReactNode {
+  useEffect(installOpenSelection, []);
   const desktopWindowId = readDesktopWindowId(props.runnerHost);
   const router = useMemo(
     () => createAppRouter(props.initialRoute ?? null, desktopWindowId),

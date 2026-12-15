@@ -22,7 +22,6 @@
  * their parser boundary, so domain code here never sees unparsed input.
  */
 import {
-  type ActivateResult,
   type HostLeaseSnapshot,
   type LiveSessionAnnouncement,
   type SelectionAttachRequest,
@@ -54,7 +53,6 @@ export interface SelectionAuthorityClientTransport {
     incarnationId: string,
     report: SelectionEvidenceReport,
   ): Promise<void>;
-  activate(incarnationId: string, hostId: string): Promise<ActivateResult>;
   onSelectionChanged(
     listener: (event: SelectionRevisioned<SelectionChange>) => void,
   ): SelectionSubscription;
@@ -274,22 +272,6 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
     }
   }
 
-  activate(hostId: string): Promise<ActivateResult> {
-    const incarnationId = this.incarnationId;
-    if (incarnationId === null) {
-      return Promise.resolve({ ok: false, reason: "not-attached" });
-    }
-    return this.transport
-      .activate(incarnationId, hostId)
-      .catch((error: unknown) => {
-        this.log.warn("[selection-client] activate failed", {
-          error: String(error),
-        });
-        const refused: ActivateResult = { ok: false, reason: "unrecognized" };
-        return refused;
-      });
-  }
-
   onSelectionChanged(
     listener: (event: SelectionRevisioned<SelectionChange>) => void,
   ): SelectionSubscription {
@@ -490,10 +472,6 @@ export class RotatingSelectionAuthorityClient implements SelectionAuthorityClien
 
   reportEvidence(report: SelectionEvidenceReport): Promise<void> {
     return this.instance.reportEvidence(report);
-  }
-
-  activate(hostId: string): Promise<ActivateResult> {
-    return this.instance.activate(hostId);
   }
 
   onSelectionChanged(

@@ -153,8 +153,7 @@ vi.mock("@/hooks/providers/use-providers-ensure-pack-mutation", () => ({
   }),
 }));
 
-// Capability gate for Manage versions — evaluated against the scoped hostId
-// prop, never an ambient active-host hook.
+// Manage versions checks capabilities on the scoped host ID passed to the panel.
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostMethodSchemaVersion: (
     _hostId: string | null,

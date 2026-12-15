@@ -46,8 +46,7 @@ vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
 }));
 // The account host lists fail, and the account has no computer to show instead.
 vi.mock("@/components/settings/host-scope/use-host-options", () => ({
-  useHostOptions: () =>
-    hostOptionsFixture({ hosts: [], activeHostId: null, listsFailed: true }),
+  useHostOptions: () => hostOptionsFixture({ hosts: [], listsFailed: true }),
 }));
 vi.mock("@/hooks/chats/use-cloud-chat-queries", async (original) => ({
   ...(await original<typeof import("@/hooks/chats/use-cloud-chat-queries")>()),

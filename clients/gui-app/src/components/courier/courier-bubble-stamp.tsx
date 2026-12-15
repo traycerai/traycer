@@ -8,6 +8,7 @@ import type { CourierBubbleTime } from "@/components/courier/courier-thread-mark
 import { courierWidestClockLabel } from "@/components/courier/courier-time-label";
 import { useTimestampsShown } from "@/components/chat/use-timestamp-drawn";
 import { hasRenderableMessageTime } from "@/lib/relative-time";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 import "./courier-bubble-stamp.css";
 
@@ -43,17 +44,20 @@ const PERSON_STAMP_MIN = "5.75em";
  * The time is a `<time>` naming the full instant, after the text in reading
  * order.
  *
- * One exception to a corner without a status: a person's message that must
- * wait for the running turn to end reads "Waiting" before its time
- * (`waiting`), a button that asks whether to end the turn. The room grows by
- * it while it shows, and it shows with message times hidden too.
+ * One exception to a corner without a status: a person's message the host
+ * holds and the bot has not taken reads "Waiting" in place of its time
+ * (`waiting`), whatever holds it, and its time once the bot has it. The word
+ * fits the room the time keeps, so with times shown nothing moves as it
+ * comes and goes. With times hidden the corner shows only while the word
+ * does, in the room of the word itself. Where a step can be taken for the
+ * message, the word is a button that opens it.
  */
 export function CourierStampedBubble(props: {
   readonly side: "bot" | "person";
   readonly time: CourierBubbleTime | null;
   readonly faded: boolean;
-  /** Opens why the message waits, or `null` for a message not waiting. */
-  readonly waiting: (() => void) | null;
+  /** "Waiting" in place of the time, or `null` for a message the bot has. */
+  readonly waiting: CourierBubbleWaiting | null;
   readonly children: ReactNode;
 }): ReactNode {
   const timesShown = useTimestampsShown();
@@ -62,9 +66,7 @@ export function CourierStampedBubble(props: {
       ? props.time
       : null;
   const stamped = time !== null || props.waiting !== null;
-  const room = stamped
-    ? roomLabel(props.side, time, props.waiting !== null)
-    : null;
+  const room = stamped ? roomLabel(props.side, time) : null;
   const frameRef = useRef<HTMLDivElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   // Whether the copy is drawn on the last line decides where the time goes,
@@ -116,25 +118,36 @@ export function CourierStampedBubble(props: {
   );
 }
 
-const WAITING_LABEL = "Waiting";
-const WAITING_SEPARATOR = " · ";
+/**
+ * A message the bot has not taken. `step` is what a tap on "Waiting" leads
+ * to, or `null` where nothing can be done for it now, and the word is text.
+ */
+export interface CourierBubbleWaiting {
+  readonly step: CourierWaitingStep | null;
+}
 
+/** The step a tap on "Waiting" opens, named by `label`. */
+export interface CourierWaitingStep {
+  /** The button's name and tooltip, such as "Waiting. Send now". */
+  readonly label: string;
+  /** A request about the message is on its way: a tap does nothing. */
+  readonly pending: boolean;
+  readonly onOpen: () => void;
+}
+
+const WAITING_LABEL = "Waiting";
 /**
  * The label the last line of text keeps room for: on the person's side the
  * widest clock this device writes, so the room holds whichever time the
- * message reads, the device's at send or the host's once stored; on the
- * bot's, whose times do not change, its own. "Waiting" goes before it.
+ * message reads, the device's at send or the host's once stored, and
+ * "Waiting" in its place; on the bot's, whose times do not change, its own.
+ * With times hidden only "Waiting" draws a corner, in its own room.
  */
 function roomLabel(
   side: "bot" | "person",
   time: CourierBubbleTime | null,
-  waiting: boolean,
 ): string {
-  const clock = time === null ? null : clockRoom(side, time);
-  if (!waiting) return clock ?? "";
-  return clock === null
-    ? WAITING_LABEL
-    : `${WAITING_LABEL}${WAITING_SEPARATOR}${clock}`;
+  return time === null ? WAITING_LABEL : clockRoom(side, time);
 }
 
 function clockRoom(side: "bot" | "person", time: CourierBubbleTime): string {
@@ -172,7 +185,7 @@ const STAMP_TONE = {
 function BubbleStamp(props: {
   readonly side: "bot" | "person";
   readonly time: CourierBubbleTime | null;
-  readonly waiting: (() => void) | null;
+  readonly waiting: CourierBubbleWaiting | null;
 }): ReactNode {
   const { time, waiting } = props;
   return (
@@ -182,37 +195,76 @@ function BubbleStamp(props: {
       className={cn("text-ui-xs tabular-nums", STAMP_TONE[props.side])}
     >
       <span>
-        {waiting === null ? null : <WaitingButton onOpen={waiting} />}
-        {waiting !== null && time !== null ? (
-          <span aria-hidden>{WAITING_SEPARATOR}</span>
-        ) : null}
-        {time === null ? null : (
+        {waiting !== null ? <WaitingWord waiting={waiting} /> : null}
+        {waiting === null && time !== null ? (
           <time dateTime={new Date(time.at).toISOString()}>{time.label}</time>
-        )}
+        ) : null}
       </span>
     </span>
   );
 }
 
 /**
+ * "Waiting": text where nothing can be done for the message now, hidden from
+ * assistive technology, which reads the row's own status line; else the
+ * button.
+ */
+function WaitingWord(props: {
+  readonly waiting: CourierBubbleWaiting;
+}): ReactNode {
+  const { step } = props.waiting;
+  if (step === null) {
+    return (
+      <span aria-hidden data-testid="courier-waiting">
+        {WAITING_LABEL}
+      </span>
+    );
+  }
+  return <WaitingButton step={step} />;
+}
+
+/**
  * "Waiting", in the time's own type so it fits the room kept for it, with a
  * hit area larger than the word that takes no room. It grows sideways and
- * down only: Show more sits just above the time. A tap asks whether to end
- * the running turn; it does not select the bubble.
+ * down only: Show more sits just above the time. On a touch screen the
+ * button's own box is the larger area (`courier-bubble-stamp.css`), so a tap
+ * near its edge is the button's and not the next message's; its focus ring
+ * stays on the word. A tap opens the question its name says; it does not select the
+ * bubble. While a request about the message is on its way it is drawn
+ * fainter and a tap does nothing.
  */
-function WaitingButton(props: { readonly onOpen: () => void }): ReactNode {
+function WaitingButton(props: {
+  readonly step: CourierWaitingStep;
+}): ReactNode {
+  const { step } = props;
   return (
-    <button
-      type="button"
-      data-testid="courier-waiting-send"
-      aria-haspopup="dialog"
-      onClick={(event) => {
-        event.stopPropagation();
-        props.onOpen();
-      }}
-      className="relative cursor-pointer underline decoration-dotted underline-offset-2 hover:decoration-solid focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none after:absolute after:-inset-x-1.5 after:top-0 after:-bottom-2.5 after:content-['']"
-    >
-      {WAITING_LABEL}
-    </button>
+    <TooltipWrapper label={step.label} side="top" sideOffset={6} align="end">
+      <button
+        type="button"
+        data-testid="courier-waiting-send"
+        data-courier-waiting-send=""
+        aria-haspopup="dialog"
+        aria-label={step.label}
+        aria-disabled={step.pending || undefined}
+        aria-busy={step.pending || undefined}
+        onClick={(event) => {
+          event.stopPropagation();
+          if (!step.pending) step.onOpen();
+        }}
+        className={cn(
+          "group/waiting relative focus-visible:outline-none after:absolute after:-inset-x-1.5 after:top-0 after:-bottom-2.5 after:content-['']",
+          step.pending ? "cursor-default opacity-55" : "cursor-pointer",
+        )}
+      >
+        <span
+          className={cn(
+            "rounded-sm underline decoration-dotted underline-offset-2 group-focus-visible/waiting:ring-2 group-focus-visible/waiting:ring-ring",
+            !step.pending && "group-hover/waiting:decoration-solid",
+          )}
+        >
+          {WAITING_LABEL}
+        </span>
+      </button>
+    </TooltipWrapper>
   );
 }

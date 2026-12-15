@@ -1063,7 +1063,7 @@ describe("<SettingsSidebar /> scope groups", () => {
       await renderRail();
     }
 
-    it("does not add an active-host comparison when the shown host is unchanged", async () => {
+    it("omits the computer comparison when no computer serves the app", async () => {
       await showHost(null);
 
       expect(screen.queryByTestId("settings-host-viewing-note")).toBeNull();

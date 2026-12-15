@@ -355,7 +355,7 @@ describe("PrDiffTile call-and-degrade", () => {
   });
 
   it("issues nothing while the tab client's readiness is unresolved", async () => {
-    // A non-null client whose active host has not resolved yet (startup,
+    // A non-null client whose tab host has not resolved yet (startup,
     // sign-in change, reconnect). Probing now would cache a transport error
     // under `staleTime: Infinity` with `retry: false` - a wedged tile.
     tabHostClient.getActiveHostId.mockReturnValue(null);

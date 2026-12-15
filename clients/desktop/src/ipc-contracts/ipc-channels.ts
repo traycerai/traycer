@@ -464,14 +464,11 @@ export const RunnerHostInvoke = {
   traycerDoctorRepairIfIdle: "runnerHost:traycer:doctor:repairIfIdle",
   traycerHostNameGet: "runnerHost:traycer:host:name:get",
   traycerHostNameSet: "runnerHost:traycer:host:name:set",
-  // Selection authority (host-lifecycle redesign, D16 / P1.1). The engine
-  // lives in main; windows claim an attach generation, report connection
-  // evidence, and write Activate through these. Binding rules and the
-  // request/result shapes are in `selection-authority-ipc.ts`; the constants
-  // below are type-linked to its maps by `SelectionAuthorityChannels`.
+  // Windows attach to the authority in main, report connection evidence and
+  // request fleet refreshes. SelectionAuthorityChannels checks these names
+  // against the maps in `selection-authority-ipc.ts`.
   selectionAttach: "runnerHost:selection:attach",
   selectionReportEvidence: "runnerHost:selection:reportEvidence",
-  selectionActivate: "runnerHost:selection:activate",
   selectionRefreshFleet: "runnerHost:selection:refreshFleet",
   zoomGet: "runnerHost:zoom:get",
   zoomSet: "runnerHost:zoom:set",
@@ -808,7 +805,6 @@ export const SelectionAuthorityChannels = {
   invoke: {
     attach: RunnerHostInvoke.selectionAttach,
     reportEvidence: RunnerHostInvoke.selectionReportEvidence,
-    activate: RunnerHostInvoke.selectionActivate,
     refreshFleet: RunnerHostInvoke.selectionRefreshFleet,
   },
   event: {

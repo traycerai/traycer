@@ -1276,7 +1276,6 @@ describe("RunnerIpcBridge", () => {
           // Selection authority (D16 / P1.1), plus P1.3's fleet-refresh edge.
           RunnerHostInvoke.selectionAttach,
           RunnerHostInvoke.selectionReportEvidence,
-          RunnerHostInvoke.selectionActivate,
           RunnerHostInvoke.selectionRefreshFleet,
         ].sort(),
       );
@@ -5011,7 +5010,6 @@ exit 1
           revision: expect.any(Number),
           change: {
             cause: "fleet-shift",
-            preferredHostId: null,
             targetHostId: null,
             effectiveHostId: null,
             previousEffectiveHostId: null,

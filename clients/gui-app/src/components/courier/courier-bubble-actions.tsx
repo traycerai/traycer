@@ -342,7 +342,8 @@ function CourierBubbleCapsule(props: {
     line.addEventListener("focusin", begin);
     line.addEventListener("keydown", escape);
     // A menu opening or closing here, as its trigger's `data-state` says,
-    // gives the pane to this bubble's actions or hands it back.
+    // gives the pane to this bubble's actions or hands it back; so does its
+    // trigger going away with the menu open (the host no longer offering it).
     const markMenuOpen = (): void => {
       pane?.toggleAttribute(MENU_OPEN, pane.querySelector(OPEN_MENU) !== null);
     };
@@ -350,6 +351,7 @@ function CourierBubbleCapsule(props: {
     menus.observe(line, {
       attributes: true,
       attributeFilter: ["data-state"],
+      childList: true,
       subtree: true,
     });
     // Drawn while they already show, as when a bubble finishes streaming
