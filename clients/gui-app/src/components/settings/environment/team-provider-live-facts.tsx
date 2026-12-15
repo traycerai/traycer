@@ -65,15 +65,17 @@ export function TeamProviderLiveFacts(props: {
     hostLabel: null,
     hostId: null,
   };
+  const offlineMessage =
+    computer?.offline === true ? `${unreachableNoticeTitle(computer)}.` : null;
   const offlineNotice =
-    computer?.offline === true ? (
+    offlineMessage === null ? null : (
       <p
         role="status"
         className="wrap-anywhere text-ui-sm text-muted-foreground"
       >
-        {unreachableNoticeTitle(computer)}.
+        {offlineMessage}
       </p>
-    ) : null;
+    );
   const noHost = (
     <TeamContentNeedsHost
       content="rate-limits"
@@ -93,7 +95,8 @@ export function TeamProviderLiveFacts(props: {
           />
         </div>
         <TeamViewingHostBinding unavailable={offlineNotice ?? noHost}>
-          {teamProviderListFailure(computer, viewingHostId) ?? offlineNotice}
+          {teamProviderListFailure(computer, viewingHostId, offlineMessage) ??
+            offlineNotice}
           {state === undefined ? null : (
             <>
               <NextRunBinaryLine
@@ -122,13 +125,14 @@ export function TeamProviderLiveFacts(props: {
 function teamProviderListFailure(
   computer: Pick<EnvironmentProviderComputer, "query"> | null,
   hostId: string | null,
+  offlineMessage: string | null,
 ): ReactNode {
   const query = computer?.query;
   if (query?.isError !== true || query.refetch === null) return null;
   const { refetch } = query;
   return (
     <TeamReadFailed
-      message="Couldn't read this host's providers."
+      message={offlineMessage ?? "Couldn't read this host's providers."}
       onRetry={() => {
         if (hostId !== null) redialHostForRetry(hostId);
         void refetch();
