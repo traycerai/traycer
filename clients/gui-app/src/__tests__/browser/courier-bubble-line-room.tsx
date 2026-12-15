@@ -18,6 +18,7 @@ import {
   VIEWER_REACTION_KEY,
   type CourierReactions,
 } from "@/components/courier/courier-reaction-pairing";
+import type { CourierReactionEmoji } from "@/components/courier/courier-reactions";
 import {
   CourierReactionsContext,
   type CourierReactionsValue,
@@ -84,6 +85,11 @@ declare global {
     __courierBubbleLineRoom?: {
       readonly ready: true;
       readonly setTheme: (mode: "light" | "dark") => void;
+      readonly reactions: () => ReadonlyArray<{
+        onMessageId: string;
+        onBlockId: string;
+        emoji: string | null;
+      }>;
       /** Adds a send to the running turn, as the agent's next message would. */
       readonly appendSend: () => void;
       /** Appends a bot row while the test keeps focus on a prior action. */
@@ -138,6 +144,10 @@ const SIDE_SCENE = SCENE === "side";
  * own message and a bot follow-up.
  */
 const CAPSULE_SCENE = SCENE === "capsule";
+const CAPSULE_CURRENT_REACTION: CourierReactionEmoji =
+  new URLSearchParams(window.location.search).get("current") === "party"
+    ? "🎉"
+    : "👍";
 const HAS_PANE_CHROME = SIDE_SCENE || CAPSULE_SCENE;
 /** `?extra=1`: a one-word bot bubble and a bot bubble with a link after the first bot bubble, and a long bot bubble last. */
 const EXTRA_ROWS =
@@ -178,14 +188,23 @@ const CAPSULE_REACTIONS: CourierReactions = {
   personReactionsBySend: new Map([
     [
       courierSendKey("record-1", "capsule-reacted"),
-      new Map([[VIEWER_REACTION_KEY, "👍"]]),
+      new Map([[VIEWER_REACTION_KEY, CAPSULE_CURRENT_REACTION]]),
     ],
   ]),
 };
+const reactionCalls: Array<{
+  onMessageId: string;
+  onBlockId: string;
+  emoji: string | null;
+}> = [];
 const REACTIONS_VALUE: CourierReactionsValue = {
   reactions: CAPSULE_SCENE ? CAPSULE_REACTIONS : NO_COURIER_REACTIONS,
   viewerUserId: VIEWER_ID,
-  react: REACT ? () => undefined : null,
+  react: REACT
+    ? (call) => {
+        reactionCalls.push(call);
+      }
+    : null,
 };
 const TEAMMATE_ID = "courier-bubble-line-room-teammate";
 const TEAMMATE_NAME = "Dana Okafor";
@@ -750,6 +769,7 @@ function Conversation(): ReactNode {
   useLayoutEffect(() => {
     window.__courierBubbleLineRoom = {
       ready: true,
+      reactions: () => [...reactionCalls],
       setTheme: (mode) => {
         useSettingsStore.getState().setTheme(mode);
       },
