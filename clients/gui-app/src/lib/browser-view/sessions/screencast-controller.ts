@@ -139,6 +139,48 @@ const EDITING_KEYS: ReadonlySet<string> = new Set([
   "Enter",
 ]);
 
+/**
+ * What a single-line field holds once `after` replaced part of `before`: the
+ * inserted text loses its trailing line breaks and every other line break
+ * becomes one space, as the page's own input does.
+ */
+function singleLineValue(
+  before: TextFieldValue,
+  after: TextFieldValue,
+): TextFieldValue {
+  let start = 0;
+  while (
+    start < before.text.length &&
+    start < after.text.length &&
+    before.text[start] === after.text[start]
+  )
+    start += 1;
+  let end = after.text.length;
+  let oldEnd = before.text.length;
+  while (
+    end > start &&
+    oldEnd > start &&
+    before.text[oldEnd - 1] === after.text[end - 1]
+  ) {
+    end -= 1;
+    oldEnd -= 1;
+  }
+  const inserted = after.text.slice(start, end);
+  const fitted = inserted
+    .replace(/(?:\r\n|\r|\n)+$/, "")
+    .replace(/\r\n|\r|\n/g, " ");
+  const place = (offset: number): number =>
+    offset >= end
+      ? offset - inserted.length + fitted.length
+      : Math.min(offset, start + fitted.length);
+  return {
+    ...after,
+    text: after.text.slice(0, start) + fitted + after.text.slice(end),
+    selectionStart: place(after.selectionStart),
+    selectionEnd: place(after.selectionEnd),
+  };
+}
+
 function keyChangesText(key: string): boolean {
   return key.length === 1 || EDITING_KEYS.has(key);
 }
@@ -1442,8 +1484,9 @@ export function createScreencastController(options: {
    * returns: while an open stream cannot take text (held, limited to
    * navigation, or lost and redialling) or a page dialog is open, it is not
    * taken where it is made. Only a mirrored field's typing, checked by its
-   * field identity, is held instead: its draft. Typing made before the first
-   * stream opens goes once it does.
+   * field identity, is held instead, as its draft and never as a key
+   * (`refuseFieldKey`); a page dialog refuses the draft too. Typing made
+   * before the first stream opens goes once it does.
    */
   const refusesUnchecked = (): boolean =>
     activeDialog !== null ||
@@ -1489,17 +1532,35 @@ export function createScreencastController(options: {
       (action) => action.kind === "input" && isNavigationFrame(action.input),
     );
 
+  /** Held keys a mirrored field applied itself: its draft keeps their text. */
+  const keysInDraft = (): ReadonlySet<string> =>
+    new Set(
+      isMirroring()
+        ? heldFieldActions.flatMap((action) =>
+            action.kind === "input" &&
+            action.input.kind === "key" &&
+            action.input.frame.type === "char"
+              ? [action.input.identity]
+              : [],
+          )
+        : [],
+    );
+
   /**
    * Drops the field's held typing from `from` on: text, keys (only those
-   * that change text when `textOnly`) and the places of numbered operations.
-   * Answers whether text-changing input went.
+   * that change text when `textOnly`) and, unless `textOnly`, the places of
+   * numbered operations. Answers whether text-changing input went.
    */
   const dropHeldTyping = (from: number, textOnly: boolean): boolean => {
     // A different field on the same arm still owes releases for sent keys.
     const owed = new Set(sentKeyDowns);
+    const applied = textOnly ? keysInDraft() : new Set<string>();
+    const losesText = (input: ControllerInput): boolean =>
+      typesText(input) &&
+      !(input.kind === "key" && applied.has(input.identity));
     let lost = false;
     heldFieldActions = heldFieldActions.filter((action, index) => {
-      if (action.kind !== "input") return index < from;
+      if (action.kind !== "input") return textOnly || index < from;
       const { input } = action;
       if (input.kind === "key" && input.frame.type === "keyUp")
         return owed.delete(input.identity) || index < from;
@@ -1507,7 +1568,7 @@ export function createScreencastController(options: {
         index < from ||
         isNavigationFrame(input) ||
         (textOnly && !typesText(input));
-      if (!keeps && typesText(input)) lost = true;
+      if (!keeps && losesText(input)) lost = true;
       if (input.kind !== "key") return keeps;
       if (keeps && input.frame.type === "rawKeyDown") owed.add(input.identity);
       if (!keeps && !owed.has(input.identity))
@@ -1548,10 +1609,16 @@ export function createScreencastController(options: {
     return at < heldFieldActions.length && dropHeldTyping(at, false);
   };
 
+  /**
+   * No key waits as itself across an edge, a mirrored field's included: what
+   * the field applied stays in its draft, and the rest is dropped. Releases
+   * owed for sent downs, and keys that change no text, keep their place.
+   */
   const retireHeldTyping = (why: TypingRetirement): boolean => {
     if (why.kind === "word") return false;
     if (why.kind === "arm" && !why.keepsField) return dropHeldTyping(0, false);
-    return !isMirroring() && dropHeldTyping(0, true);
+    if (isMirroring()) fieldMirror.draftReads(lastSentEditSeq);
+    return dropHeldTyping(0, true);
   };
 
   const cutFieldOperations = (from: TypingCut): boolean => {
@@ -1678,14 +1745,15 @@ export function createScreencastController(options: {
 
   /**
    * A mark of this word on the page is cancelled at once on an open stream,
-   * whatever the access: the cancel types nothing and ends only this word. A
-   * page dialog, a lost stream and a replaced arm have the host cancel it.
+   * whatever the access, held included: the cancel types nothing and ends
+   * only this word, and is never kept for later. A page dialog, a lost stream
+   * and a replaced arm have the host cancel it.
    */
   const cancelMarkOnPage = (mirror: MirroredComposition): void => {
     if (
       mirror.phase !== "marked" ||
       activeArmEpoch !== mirror.armEpoch ||
-      transportHeld() ||
+      !streamOpen ||
       activeDialog !== null
     )
       return;
@@ -2020,6 +2088,29 @@ export function createScreencastController(options: {
     input.setSelectionRange(before.selectionStart, before.selectionEnd);
   };
 
+  /**
+   * The proxy is a textarea. A single-line field keeps no line break, by
+   * whichever way one arrives (paste, typed or dropped text), so the proxy is
+   * given what the page will hold and the prediction agrees with it. A word's
+   * marked text is left to the keyboard, which owns it until the word ends.
+   */
+  const readFieldControl = (
+    input: ScreencastTextControl,
+    before: TextFieldValue,
+  ): TextFieldValue => {
+    const after = readMirrorControl(input);
+    if (
+      textField?.multiline !== false ||
+      mirrorComposing ||
+      !/[\r\n]/.test(after.text)
+    )
+      return after;
+    const fitted = singleLineValue(before, after);
+    input.value = fitted.text;
+    input.setSelectionRange(fitted.selectionStart, fitted.selectionEnd);
+    return fitted;
+  };
+
   const recordMirrorInput = (input: ScreencastTextControl): void => {
     if (!inputEnabled) return;
     if (activeDialog !== null) {
@@ -2036,7 +2127,7 @@ export function createScreencastController(options: {
     beforeMirrorInput = null;
     rejectedMark = null;
     if (before === null) return;
-    const after = readMirrorControl(input);
+    const after = readFieldControl(input, before);
     const edits = fieldMirror.edit(
       before,
       after,
@@ -2309,6 +2400,10 @@ export function createScreencastController(options: {
     }
     const input = refs.imeInputRef.current;
     if (input === null) return;
+    if (activeDialog !== null) {
+      tellTypingDropped();
+      return;
+    }
     queueFieldSelection(input);
     flushFieldSelection();
     beforeMirrorInput = readMirrorControl(input);
@@ -4657,6 +4752,32 @@ export function createScreencastController(options: {
     );
   };
 
+  /**
+   * A mirrored field's text key while unchecked typing is refused, a page
+   * dialog included, is never held as a key. One the field can apply is left
+   * to it, so its edit joins the draft or is refused with it
+   * (`recordMirrorInput`); one that cannot change the field is dropped and
+   * told.
+   */
+  const refuseFieldKey = (
+    event: ReactKeyboardEvent<ScreencastTextControl>,
+  ): boolean => {
+    const key = event.key;
+    if (
+      !isMirroring() ||
+      composing ||
+      !keyChangesText(key) ||
+      isInputMethodKey(event.nativeEvent, key) ||
+      !refusesUnchecked()
+    )
+      return false;
+    if (key.length !== 1 && !mirrorAcceptsKey(event)) {
+      event.preventDefault();
+      tellTypingDropped();
+    }
+    return true;
+  };
+
   const handlePhysicalFieldKey = (
     event: ReactKeyboardEvent<ScreencastTextControl>,
   ): boolean => {
@@ -4675,9 +4796,6 @@ export function createScreencastController(options: {
       key.length === 1 &&
       ((!event.ctrlKey && !event.metaKey) ||
         event.getModifierState("AltGraph"));
-    // While the page cannot take it, a printable key is left to the field:
-    // what it types joins the field's draft (`recordMirrorInput`).
-    if (isText && refusesUnchecked()) return true;
     if (activeArmEpoch === null) armForGesture();
     const stamp = typedStamp();
     const { identity, down } = prepareKeyDown(event, stamp);
@@ -4730,7 +4848,7 @@ export function createScreencastController(options: {
   ): void => {
     // A new keystroke: the text of the one before it has come or never will.
     abandonedKey = null;
-    if (activeDialog !== null) return;
+    if (refuseFieldKey(event) || activeDialog !== null) return;
     const key = event.key;
     if (handlePhysicalFieldKey(event)) return;
     if (handledFieldKey(event)) return;
@@ -4860,13 +4978,18 @@ export function createScreencastController(options: {
       shiftKey: false,
       repeat: false,
     };
+    // It stands for an edit the field did not make, so nothing keeps it.
+    if (refusesUnchecked()) {
+      tellTypingDropped();
+      return;
+    }
     if (shouldHoldFieldInput()) {
       const { identity, down } = prepareKeyDown(key, typedStamp());
       sendInput({ kind: "key", identity, frame: down.frame });
       sendInput({ kind: "key", identity, frame: releaseOf(down.frame) });
       return;
     }
-    if (activeDialog !== null || (activeArmEpoch !== null && textTargetLost)) {
+    if (activeArmEpoch !== null && textTargetLost) {
       tellTypingDropped();
     } else if (activeArmEpoch === null) {
       armForGesture();
@@ -4931,6 +5054,24 @@ export function createScreencastController(options: {
     if (forwardedKeyDowns.has(identity) || keysHeldForGrant().has(identity))
       return;
     sendSyntheticKey("Backspace");
+  };
+
+  /**
+   * A word in the mirrored field. One started under a page dialog is not
+   * taken, to its end.
+   */
+  const startFieldComposition = (input: ScreencastTextControl): void => {
+    setPendingKey(null);
+    discardCompositionEnd = false;
+    rejectedMark = activeDialog === null ? null : "displaced";
+    if (rejectedMark === null) {
+      queueFieldSelection(input);
+      flushFieldSelection();
+    }
+    mirrorComposing = true;
+    composing = true;
+    beforeMirrorInput = readMirrorControl(input);
+    reportComposing(true);
   };
 
   const endFieldComposition = (input: ScreencastTextControl): boolean => {
@@ -5576,15 +5717,7 @@ export function createScreencastController(options: {
       onCompositionStart: (event) => {
         if (!inputEnabled) return;
         if (isMirroring()) {
-          setPendingKey(null);
-          discardCompositionEnd = false;
-          rejectedMark = null;
-          queueFieldSelection(event.currentTarget);
-          flushFieldSelection();
-          mirrorComposing = true;
-          composing = true;
-          beforeMirrorInput = readMirrorControl(event.currentTarget);
-          reportComposing(true);
+          startFieldComposition(event.currentTarget);
           return;
         }
         if (event.currentTarget === spentMirroredInput) return;
@@ -5703,6 +5836,7 @@ export function createScreencastController(options: {
 function maySendWhileHeld(frame: ScreencastInputFrame): boolean {
   return (
     (frame.kind === "keyboard" && frame.type === "keyUp") ||
+    (frame.kind === "composition" && frame.operation.kind === "cancel") ||
     (frame.kind === "pointer" &&
       (frame.type === "up" ||
         frame.type === "touchEnd" ||

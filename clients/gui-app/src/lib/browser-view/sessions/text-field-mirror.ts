@@ -554,6 +554,40 @@ export class TextFieldMirror {
     return lost;
   }
 
+  /**
+   * A key whose effect was only predicted cannot wait to be sent as a key.
+   * Each unsent caret read becomes the edit its key was predicted to make,
+   * checked on return like any edit, or a selection where the key changed no
+   * text. The draft keeps what the field shows.
+   */
+  draftReads(lastSentSequence: number): void {
+    const sent = this.sentThrough(lastSentSequence);
+    this.pending = this.pending.map((operation, index): TextFieldOperation => {
+      if (operation.kind !== "textRead" || operation.editSeq <= sent)
+        return operation;
+      const before = index === 0 ? this.base : this.states.at(index - 1);
+      const after = this.states[index];
+      const prediction = this.predictions.get(operation.editSeq);
+      this.predictions.delete(operation.editSeq);
+      if (prediction === undefined || before === null || before === undefined)
+        return {
+          kind: "textSelect",
+          editSeq: operation.editSeq,
+          documentToken: operation.documentToken,
+          targetToken: operation.targetToken,
+          selectionStart: after.windowStart + after.value.selectionStart,
+          selectionEnd: after.windowStart + after.value.selectionEnd,
+        };
+      this.rememberReplacement(
+        prediction,
+        before.value,
+        after.value,
+        before.windowStart,
+      );
+      return prediction;
+    });
+  }
+
   /** Whether an open stream was lost and the next one has sent no sample yet. */
   awaitsNewSubscription(): boolean {
     return this.awaitingSnapshot;

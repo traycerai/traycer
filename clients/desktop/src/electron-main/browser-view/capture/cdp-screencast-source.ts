@@ -305,6 +305,8 @@ export class CdpScreencastSource implements NativeCaptureSource {
     readonly ready: (supported: boolean) => void;
   } | null = null;
   private textFocusContext: number | null = null;
+  /** The observer's install failed: no observation until it installs again. */
+  private textFocusFailed = false;
   /** Readiness goes out before the first frame, once the install is sent. */
   private awaitingTextFocusReadiness = false;
   /** The session the screencast runs on, once attached. */
@@ -341,10 +343,6 @@ export class CdpScreencastSource implements NativeCaptureSource {
   ): void {
     this.textFocusReporter = { observation: report, ready };
     this.awaitingTextFocusReadiness = true;
-  }
-
-  fieldReaderFailed(): void {
-    this.sink?.failed("source_unavailable");
   }
 
   start(params: NativeCaptureParams, sink: NativeCaptureSourceSink): void {
@@ -505,13 +503,14 @@ export class CdpScreencastSource implements NativeCaptureSource {
    * Sends the observer's install and reports readiness then, never on its
    * answer: a page sitting on a dialog answers nothing, not even the binding,
    * until the dialog closes, and the observer reports the document once the
-   * page runs again. Only an install that answers with an error ends this
-   * producer: the host holds its generation ready, and that never goes back.
-   * The frame goes out on the capture socket ahead of its close.
+   * page runs again. An install that answers with an error is the
+   * observer's alone, never the capture's: it reports nothing until the next
+   * document commits and it installs again (`handleNavigation`).
    */
   private installTextFocus(sessions: CaptureSessions, sessionId: string): void {
     const reporter = this.textFocusReporter;
     if (reporter === null) return;
+    this.textFocusFailed = false;
     void Promise.all([
       sessions.send(sessionId, "Runtime.addBinding", {
         name: BROWSER_DOCUMENT_SCOPE_BINDING,
@@ -525,8 +524,8 @@ export class CdpScreencastSource implements NativeCaptureSource {
       }),
     ]).catch(() => {
       if (this.events !== sessionId || this.stopped) return;
-      reporter.ready(false);
-      this.sink?.failed("source_unavailable");
+      this.textFocusFailed = true;
+      this.clearTextFocus();
     });
     if (!this.awaitingTextFocusReadiness) return;
     this.awaitingTextFocusReadiness = false;
@@ -543,6 +542,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
   private handleTextFocusBinding(params: unknown): void {
     if (
       this.textFocusReporter === null ||
+      this.textFocusFailed ||
       !isRecord(params) ||
       params.name !== BROWSER_DOCUMENT_SCOPE_BINDING ||
       typeof params.payload !== "string" ||
@@ -663,6 +663,12 @@ export class CdpScreencastSource implements NativeCaptureSource {
     if (event === "commit") {
       this.outstanding = Math.max(0, this.outstanding - 1);
       this.raiseFence(PAINT_HOLDING_LIMIT_MS);
+      if (
+        this.textFocusFailed &&
+        this.sessions !== null &&
+        this.events !== null
+      )
+        this.installTextFocus(this.sessions, this.events);
       return;
     }
     this.outstanding = 0;

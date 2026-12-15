@@ -216,7 +216,6 @@ export class BrowserViewNativeCapture {
         fieldSubscription ??= this.fieldObserverFor(entry).subscribe(
           report,
           ready,
-          () => source.fieldReaderFailed(),
         );
       },
       setTextFieldObservation: (enabled, observationGeneration) =>

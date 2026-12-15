@@ -26,6 +26,14 @@ type TextField = Extract<BrowserScreencastServerFrame, { kind: "textField" }>;
  */
 type End = "R1" | "R2" | "W" | "L" | "E";
 
+/** The access that takes the page away from text: the edge a hold starts at. */
+type Edge = "navigation" | "none";
+const EDGES = ["navigation", "none"] as const;
+
+function edgeName(edge: Edge): string {
+  return edge === "none" ? " · access none" : "";
+}
+
 interface Cell {
   readonly name: string;
   readonly run: () => Trace;
@@ -171,6 +179,12 @@ function physical(
   press(mounted, key, code, false);
 }
 
+/** Access returns; from `none` it comes back through navigation. */
+function lift(mounted: MountedController, edge: Edge): void {
+  if (edge === "none") mounted.controller.setInputAccess("navigation");
+  mounted.controller.setInputAccess("all");
+}
+
 function reopen(mounted: MountedController, snapshot: TextField): void {
   const { controller } = mounted;
   controller.noteStreamLost(true);
@@ -190,17 +204,34 @@ afterEach(() => {
 });
 
 /** A phone with a mirrored field holding `a`, caret after it. */
-function mirroredPhone(): MountedController {
+function mirroredPhoneOf(snapshot: TextField): MountedController {
   coarsePointer();
   const mounted = mountController(undefined);
   mounted.controller.noteTextFieldReady(true);
   mounted.imeInput.focus();
   armViaGesture(mounted, 1);
   mounted.controller.notePresentedFrame(presentedAt(1));
-  mounted.controller.noteTextField(
+  mounted.controller.noteTextField(snapshot);
+  return mounted;
+}
+
+function mirroredPhone(): MountedController {
+  return mirroredPhoneOf(
     field({ text: "a", selectionStart: 1, selectionEnd: 1, sampleSeq: 1 }),
   );
-  return mounted;
+}
+
+/** A single-line mirrored field holding `a`, caret after it. */
+function singleLinePhone(): MountedController {
+  return mirroredPhoneOf(
+    field({
+      text: "a",
+      selectionStart: 1,
+      selectionEnd: 1,
+      sampleSeq: 1,
+      multiline: false,
+    }),
+  );
 }
 
 const SAME_FIELD = field({
@@ -320,15 +351,79 @@ function row2Before(end: End, sample: TextField): Trace {
   return traceOf(mounted);
 }
 
+/**
+ * A key the field applies itself: in jsdom an unconsumed key has no default
+ * action, so the field's own edit is simulated.
+ */
+function fieldKey(
+  mounted: MountedController,
+  typed: {
+    readonly key: string;
+    readonly inputType: string;
+    readonly value: string;
+    readonly caret: number;
+  },
+): boolean {
+  const { imeInput } = mounted;
+  const { key, inputType, value, caret } = typed;
+  const notPrevented = fireEvent.keyDown(imeInput, { key, code: key });
+  if (notPrevented) {
+    imeInput.value = value;
+    imeInput.setSelectionRange(caret, caret);
+    fireEvent(
+      imeInput,
+      new InputEvent("input", { bubbles: true, inputType, data: null }),
+    );
+  }
+  fireEvent.keyUp(imeInput, { key, code: key });
+  return notPrevented;
+}
+
 function row2During(end: End): Trace {
   const mounted = mirroredPhone();
   mounted.controller.setInputAccess("navigation");
-  tap(mounted, "Backspace", "Backspace");
+  const notPrevented = fieldKey(mounted, {
+    key: "Backspace",
+    inputType: "deleteContentBackward",
+    value: "",
+    caret: 0,
+  });
+  expect(notPrevented).toBe(true);
   endFieldHold(mounted, end, SAME_FIELD);
   return traceOf(mounted);
 }
 
-const BACKSPACE = ["key rawKeyDown Backspace", "key keyUp Backspace"];
+const AT_START = field({
+  text: "a",
+  selectionStart: 0,
+  selectionEnd: 0,
+  sampleSeq: 2,
+});
+
+function row2AtStart(end: End): Trace {
+  const mounted = mirroredPhone();
+  mounted.controller.noteTextField(AT_START);
+  mounted.controller.setInputAccess("navigation");
+  const notPrevented = fieldKey(mounted, {
+    key: "Backspace",
+    inputType: "deleteContentBackward",
+    value: "a",
+    caret: 0,
+  });
+  expect(notPrevented).toBe(false);
+  expect(timesTold(mounted.fieldConflicts)).toBe(1);
+  endFieldHold(mounted, end, AT_START);
+  return traceOf(mounted);
+}
+
+function row2BehindRead(end: End): Trace {
+  const mounted = afterXPending();
+  physical(mounted, { key: "Y", code: "KeyY", value: "axY", caret: 3 });
+  mounted.controller.setInputAccess("navigation");
+  endFieldHold(mounted, end, X_LANDED);
+  return traceOf(mounted);
+}
+
 const X_PREVENTED = field({
   text: "a",
   selectionStart: 1,
@@ -337,40 +432,42 @@ const X_PREVENTED = field({
   sampleSeq: 2,
 });
 
-cell(
-  "row 2 · field keys · before · R1",
-  () => row2Before("R1", X_LANDED),
-  [...READ_OF_X, ...BACKSPACE],
-  0,
-);
+// A Backspace held behind X's read, which the field never applied, is dropped
+// and told at the edge; the read stays.
+for (const end of ["R1", "R2", "W", "L"] as const) {
+  cell(
+    `row 2 · field keys · before · ${end}`,
+    () => row2Before(end, X_LANDED),
+    READ_OF_X,
+    1,
+  );
+}
 cell(
   "row 2 · field keys · before · R1 (prediction fails)",
   () => row2Before("R1", X_PREVENTED),
   READ_OF_X,
   1,
 );
-cell(
-  "row 2 · field keys · before · R2",
-  () => row2Before("R2", X_LANDED),
-  READ_OF_X,
-  1,
-);
-cell(
-  "row 2 · field keys · before · W",
-  () => row2Before("W", X_LANDED),
-  READ_OF_X,
-  1,
-);
-cell(
-  "row 2 · field keys · before · L",
-  () => row2Before("L", X_LANDED),
-  [...READ_OF_X, ...BACKSPACE],
-  0,
-);
-cell("row 2 · field keys · during · R1", () => row2During("R1"), BACKSPACE, 0);
-cell("row 2 · field keys · during · R2", () => row2During("R2"), [], 1);
-cell("row 2 · field keys · during · W", () => row2During("W"), [], 1);
-cell("row 2 · field keys · during · L", () => row2During("L"), BACKSPACE, 0);
+for (const end of ["R1", "R2", "W", "L"] as const) {
+  cell(
+    `row 2 · field keys · during · ${end}`,
+    () => row2During(end),
+    end === "R1" || end === "L" ? ["edit "] : [],
+    end === "R1" || end === "L" ? 0 : 1,
+  );
+  cell(
+    `row 2 · field keys · during, at offset 0 · ${end}`,
+    () => row2AtStart(end),
+    [],
+    1,
+  );
+  cell(
+    `row 2 · printable key behind a read · before · ${end}`,
+    () => row2BehindRead(end),
+    end === "R1" || end === "L" ? [...READ_OF_X, "edit Y"] : READ_OF_X,
+    end === "R1" || end === "L" ? 0 : 1,
+  );
+}
 
 // Rows 3 and 4: keys held for a field with no mirror (a phone's password field).
 const KEYS_FIELD = field({ mode: "keys", inputType: "password", sampleSeq: 2 });
@@ -399,11 +496,11 @@ function keysPhone(): MountedController {
   return mounted;
 }
 
-function endKeysHold(mounted: MountedController, end: End): void {
+function endKeysHold(mounted: MountedController, end: End, edge: Edge): void {
   const { controller } = mounted;
   if (end === "R1") {
     controller.noteTextField(KEYS_FIELD);
-    controller.setInputAccess("all");
+    lift(mounted, edge);
   } else if (end === "R2") {
     controller.noteTextField(OTHER_KEYS_FIELD);
     controller.setInputAccess("all");
@@ -420,7 +517,7 @@ function row3(end: End): Trace {
   physical(mounted, { key: "k", code: "KeyK", value: "k", caret: 1 });
   tap(mounted, "ArrowLeft", "ArrowLeft");
   mounted.controller.setInputAccess("navigation");
-  endKeysHold(mounted, end);
+  endKeysHold(mounted, end, "navigation");
   return traceOf(mounted);
 }
 
@@ -429,7 +526,7 @@ function row4(end: End): Trace {
   mounted.controller.setInputAccess("navigation");
   physical(mounted, { key: "k", code: "KeyK", value: "k", caret: 1 });
   tap(mounted, "ArrowLeft", "ArrowLeft");
-  endKeysHold(mounted, end);
+  endKeysHold(mounted, end, "navigation");
   return traceOf(mounted);
 }
 
@@ -611,9 +708,9 @@ function wordSent(): MountedController {
   return mounted;
 }
 
-function endWord(mounted: MountedController, end: End): void {
+function endWord(mounted: MountedController, end: End, edge: Edge): void {
   const { controller } = mounted;
-  if (end === "R1") controller.setInputAccess("all");
+  if (end === "R1") lift(mounted, edge);
   else if (end === "R2") {
     advertise(mounted, "editable-other");
     controller.setInputAccess("all");
@@ -640,44 +737,48 @@ function endWord(mounted: MountedController, end: End): void {
 const WORD_ENDS = ["R1", "R2", "W", "L", "E"] as const;
 
 // Row 7: a word's operations held for the grant while the page takes no text.
-function row7(end: End): Trace {
+function row7(end: End, edge: Edge): Trace {
   const mounted = wordSent();
-  mounted.controller.setInputAccess("navigation");
+  mounted.controller.setInputAccess(edge);
   composeTo(mounted, "cats");
   fireEvent.compositionEnd(mounted.imeInput, { data: "cats" });
-  endWord(mounted, end);
+  endWord(mounted, end, edge);
   return traceOf(mounted);
 }
 
-for (const end of WORD_ENDS) {
-  cell(
-    `row 7 · word ops · during · ${end}`,
-    () => row7(end),
-    ["word update cat", "word cancel"],
-    1,
-  );
+for (const edge of EDGES) {
+  for (const end of WORD_ENDS) {
+    cell(
+      `row 7 · word ops · during · ${end}${edgeName(edge)}`,
+      () => row7(end, edge),
+      ["word update cat", "word cancel"],
+      1,
+    );
+  }
 }
 
 // Row 13: an open word with no held operation.
-function row13(end: End): Trace {
+function row13(end: End, edge: Edge): Trace {
   const mounted = wordSent();
-  mounted.controller.setInputAccess("navigation");
-  endWord(mounted, end);
+  mounted.controller.setInputAccess(edge);
+  endWord(mounted, end, edge);
   fireEvent.compositionEnd(mounted.imeInput, { data: "cat" });
   return traceOf(mounted);
 }
 
-for (const end of WORD_ENDS) {
-  cell(
-    `row 13 · open word · before · ${end}`,
-    () => row13(end),
-    ["word update cat", "word cancel"],
-    end === "E" ? 0 : 1,
-  );
+for (const edge of EDGES) {
+  for (const end of WORD_ENDS) {
+    cell(
+      `row 13 · open word · before · ${end}${edgeName(edge)}`,
+      () => row13(end, edge),
+      ["word update cat", "word cancel"],
+      end === "E" ? 0 : 1,
+    );
+  }
 }
 
 // Row 14: a word started while the page takes no text.
-function row14(finalText: string): Trace {
+function row14(finalText: string, edge: Edge): Trace {
   const mounted = mountController(undefined);
   mounted.controller.setVisible(true);
   mounted.imeInput.focus();
@@ -685,64 +786,75 @@ function row14(finalText: string): Trace {
   const run = mounted.controller.noteFrameArrived(7, FRAME_7);
   mounted.controller.notePresentedFrame({ sequence: 7, run });
   advertise(mounted, TARGET);
-  mounted.controller.setInputAccess("navigation");
+  mounted.controller.setInputAccess(edge);
   fireEvent.compositionStart(mounted.imeInput);
   composeTo(mounted, "cat");
-  mounted.controller.setInputAccess("all");
+  lift(mounted, edge);
   fireEvent.compositionEnd(mounted.imeInput, { data: finalText });
   return traceOf(mounted);
 }
 
-cell(
-  "row 14 · word start · during · ended with text",
-  () => row14("cat"),
-  [],
-  1,
-);
-cell("row 14 · word start · during · ended empty", () => row14(""), [], 0);
-
-// Row 15: a word the person cancelled.
-function row15(end: End): Trace {
-  const mounted = wordSent();
-  mounted.controller.setInputAccess("navigation");
-  composeTo(mounted, "");
-  fireEvent.compositionEnd(mounted.imeInput, { data: "" });
-  endWord(mounted, end);
-  return traceOf(mounted);
-}
-
-for (const end of WORD_ENDS) {
+for (const edge of EDGES) {
   cell(
-    `row 15 · cancelled word · any · ${end}`,
-    () => row15(end),
-    ["word update cat", "word cancel"],
+    `row 14 · word start · during · ended with text${edgeName(edge)}`,
+    () => row14("cat", edge),
+    [],
+    1,
+  );
+  cell(
+    `row 14 · word start · during · ended empty${edgeName(edge)}`,
+    () => row14("", edge),
+    [],
     0,
   );
 }
 
-// Row 16: a word grown past the limits.
-function row16(finalText: string): Trace {
+// Row 15: a word the person cancelled.
+function row15(end: End, edge: Edge): Trace {
   const mounted = wordSent();
-  mounted.controller.setInputAccess("navigation");
+  mounted.controller.setInputAccess(edge);
+  composeTo(mounted, "");
+  fireEvent.compositionEnd(mounted.imeInput, { data: "" });
+  endWord(mounted, end, edge);
+  return traceOf(mounted);
+}
+
+for (const edge of EDGES) {
+  for (const end of WORD_ENDS) {
+    cell(
+      `row 15 · cancelled word · any · ${end}${edgeName(edge)}`,
+      () => row15(end, edge),
+      ["word update cat", "word cancel"],
+      0,
+    );
+  }
+}
+
+// Row 16: a word grown past the limits.
+function row16(finalText: string, edge: Edge): Trace {
+  const mounted = wordSent();
+  mounted.controller.setInputAccess(edge);
   for (let length = 1; length <= 91; length += 1)
     composeTo(mounted, "x".repeat(length * 50));
-  mounted.controller.setInputAccess("all");
+  lift(mounted, edge);
   fireEvent.compositionEnd(mounted.imeInput, { data: finalText });
   return traceOf(mounted);
 }
 
-cell(
-  "row 16 · over the limit · during · ended with its text",
-  () => row16("x".repeat(91 * 50)),
-  ["word update cat", "word cancel"],
-  1,
-);
-cell(
-  "row 16 · over the limit · during · ended empty",
-  () => row16(""),
-  ["word update cat", "word cancel"],
-  0,
-);
+for (const edge of EDGES) {
+  cell(
+    `row 16 · over the limit · during · ended with its text${edgeName(edge)}`,
+    () => row16("x".repeat(91 * 50), edge),
+    ["word update cat", "word cancel"],
+    1,
+  );
+  cell(
+    `row 16 · over the limit · during · ended empty${edgeName(edge)}`,
+    () => row16("", edge),
+    ["word update cat", "word cancel"],
+    0,
+  );
+}
 cell(
   "row 16 · word text over the composition limit",
   () => {
@@ -832,62 +944,64 @@ function keysWord(): MountedController {
   return mounted;
 }
 
-for (const end of ["R1", "R2", "W", "L"] as const) {
+for (const edge of EDGES) {
+  for (const end of ["R1", "R2", "W", "L"] as const) {
+    cell(
+      `row 11 · word without mirror · before · ${end}${edgeName(edge)}`,
+      () => {
+        const mounted = keysWord();
+        typeIme(mounted, "秘密", "秘密");
+        mounted.controller.setInputAccess(edge);
+        endKeysHold(mounted, end, edge);
+        fireEvent.compositionEnd(mounted.imeInput, { data: "秘密" });
+        return traceOf(mounted);
+      },
+      [],
+      1,
+    );
+  }
+
   cell(
-    `row 11 · word without mirror · before · ${end}`,
+    `row 11 · word without mirror · started with access, typed under the edge${edgeName(edge)}`,
     () => {
-      const mounted = keysWord();
-      typeIme(mounted, "秘密", "秘密");
-      mounted.controller.setInputAccess("navigation");
-      endKeysHold(mounted, end);
-      fireEvent.compositionEnd(mounted.imeInput, { data: "秘密" });
+      const mounted = keysPhone();
+      fireEvent.compositionStart(mounted.imeInput);
+      mounted.controller.setInputAccess(edge);
+      typeIme(mounted, "cat", "cat");
+      fireEvent.compositionEnd(mounted.imeInput, { data: "cat" });
       return traceOf(mounted);
     },
     [],
     1,
   );
+
+  cell(
+    `row 12 · word without mirror · during · any${edgeName(edge)}`,
+    () => {
+      const mounted = keysPhone();
+      mounted.controller.setInputAccess(edge);
+      fireEvent.compositionStart(mounted.imeInput);
+      typeIme(mounted, "秘密", "秘密");
+      fireEvent.compositionEnd(mounted.imeInput, { data: "秘密" });
+      lift(mounted, edge);
+      return traceOf(mounted);
+    },
+    [],
+    1,
+  );
+  cell(
+    `row 12 · word without mirror · started at the edge and ended empty${edgeName(edge)}`,
+    () => {
+      const mounted = keysPhone();
+      mounted.controller.setInputAccess(edge);
+      fireEvent.compositionStart(mounted.imeInput);
+      fireEvent.compositionEnd(mounted.imeInput, { data: "" });
+      return traceOf(mounted);
+    },
+    [],
+    0,
+  );
 }
-
-cell(
-  "row 11 · word without mirror · started with access, typed under navigation",
-  () => {
-    const mounted = keysPhone();
-    fireEvent.compositionStart(mounted.imeInput);
-    mounted.controller.setInputAccess("navigation");
-    typeIme(mounted, "cat", "cat");
-    fireEvent.compositionEnd(mounted.imeInput, { data: "cat" });
-    return traceOf(mounted);
-  },
-  [],
-  1,
-);
-
-cell(
-  "row 12 · word without mirror · during · any",
-  () => {
-    const mounted = keysPhone();
-    mounted.controller.setInputAccess("navigation");
-    fireEvent.compositionStart(mounted.imeInput);
-    typeIme(mounted, "秘密", "秘密");
-    fireEvent.compositionEnd(mounted.imeInput, { data: "秘密" });
-    mounted.controller.setInputAccess("all");
-    return traceOf(mounted);
-  },
-  [],
-  1,
-);
-cell(
-  "row 12 · word without mirror · started under navigation and ended empty",
-  () => {
-    const mounted = keysPhone();
-    mounted.controller.setInputAccess("navigation");
-    fireEvent.compositionStart(mounted.imeInput);
-    fireEvent.compositionEnd(mounted.imeInput, { data: "" });
-    return traceOf(mounted);
-  },
-  [],
-  0,
-);
 
 // Row 18: typing made while a page dialog is open.
 cell(
@@ -1155,6 +1269,211 @@ describe("typing places", () => {
 
       expect(typingFrames(mounted.sent)).toEqual([]);
       expect(timesTold(mounted.fieldConflicts)).toBe(1);
+    });
+
+    it("sequence 8 · a Backspace left to the field is not sent and is told once when the field then reports other text", () => {
+      const mounted = mirroredPhone();
+      const { controller } = mounted;
+      controller.setInputAccess("navigation");
+      expect(
+        fieldKey(mounted, {
+          key: "Backspace",
+          inputType: "deleteContentBackward",
+          value: "",
+          caret: 0,
+        }),
+      ).toBe(true);
+      controller.noteTextField(
+        field({
+          text: "ac",
+          selectionStart: 2,
+          selectionEnd: 2,
+          sampleSeq: 3,
+        }),
+      );
+      controller.setInputAccess("all");
+
+      expect(typingFrames(mounted.sent)).toEqual([]);
+      expect(timesTold(mounted.fieldConflicts)).toBe(1);
+    });
+
+    it("sequence 9 · a word's cancel goes at the none edge with the stream open and is not repeated", () => {
+      const mounted = wordSent();
+      const { controller } = mounted;
+      controller.setCaptureMode("jpeg");
+      controller.setInputAccess("none");
+      const atEdge = mounted.sent.length;
+      controller.setInputAccess("navigation");
+      controller.setInputAccess("all");
+      fireEvent.compositionEnd(mounted.imeInput, { data: "cat" });
+
+      expect(typingFrames(mounted.sent)).toEqual([
+        "word update cat",
+        "word cancel",
+      ]);
+      expect(atEdge).toBeLessThanOrEqual(mounted.sent.length);
+      expect(
+        mounted.sent.flatMap((frame) =>
+          frame.kind === "composition" && frame.operation.kind === "cancel"
+            ? [[frame.armEpoch, frame.targetToken, frame.compositionId]]
+            : [],
+        ),
+      ).toEqual([[1, TARGET, 1]]);
+      expect(typingFrames(mounted.sent.slice(-1))).toEqual(["word cancel"]);
+      expect(timesTold(mounted.fieldConflicts)).toBe(1);
+    });
+
+    it.each([
+      ["insertLineBreak", "a", 1],
+      ["deleteContentBackward", "a", 0],
+    ] as const)(
+      "sequence 10 · a soft keyboard's %s refused under a dialog sends nothing and tells once",
+      (inputType, value, caret) => {
+        const mounted = mirroredPhoneOf(
+          field({
+            text: value,
+            selectionStart: caret,
+            selectionEnd: caret,
+            sampleSeq: 1,
+            multiline: false,
+          }),
+        );
+        const { controller, imeInput } = mounted;
+        controller.setInputAccess("navigation");
+        controller.setActiveDialog(pageDialog(1));
+        const beforeInput = new InputEvent("beforeinput", {
+          bubbles: true,
+          cancelable: true,
+          inputType,
+        });
+        fireEvent(imeInput, beforeInput);
+        controller.handleBeforeInput(beforeInput);
+        controller.setActiveDialog(null);
+        controller.setInputAccess("all");
+
+        expect(typingFrames(mounted.sent)).toEqual([]);
+        expect(timesTold(mounted.fieldConflicts)).toBe(1);
+      },
+    );
+
+    it.each([
+      ["insertLineBreak", "a", 1],
+      ["deleteContentBackward", "a", 0],
+    ] as const)(
+      "sequence 10 · a soft keyboard's %s refused under navigation alone is prevented, sends nothing and tells once",
+      (inputType, value, caret) => {
+        const mounted = mirroredPhoneOf(
+          field({
+            text: value,
+            selectionStart: caret,
+            selectionEnd: caret,
+            sampleSeq: 1,
+            multiline: false,
+          }),
+        );
+        const { controller, imeInput } = mounted;
+        controller.setInputAccess("navigation");
+        const beforeInput = new InputEvent("beforeinput", {
+          bubbles: true,
+          cancelable: true,
+          inputType,
+        });
+        fireEvent(imeInput, beforeInput);
+        controller.handleBeforeInput(beforeInput);
+        expect(beforeInput.defaultPrevented).toBe(true);
+        controller.setInputAccess("all");
+
+        expect(typingFrames(mounted.sent)).toEqual([]);
+        expect(timesTold(mounted.fieldConflicts)).toBe(1);
+      },
+    );
+
+    it.each([
+      ["with text", "cat", 1],
+      ["ended empty", "", 0],
+    ] as const)(
+      "sequence 11 · a mirrored composition started under a dialog is not taken after the dialog closes, %s",
+      (_name, final, told) => {
+        const mounted = mirroredPhone();
+        const { controller, imeInput } = mounted;
+        controller.setActiveDialog(pageDialog(1));
+        fireEvent.compositionStart(imeInput);
+        controller.setActiveDialog(null);
+        imeInput.value = `a${final}`;
+        imeInput.setSelectionRange(1 + final.length, 1 + final.length);
+        fireEvent(
+          imeInput,
+          new InputEvent("input", {
+            bubbles: true,
+            inputType: "insertCompositionText",
+            data: final,
+            isComposing: true,
+          }),
+        );
+        fireEvent.compositionEnd(imeInput, { data: final });
+
+        expect(typingFrames(mounted.sent)).toEqual([]);
+        expect(imeInput.value).toBe("a");
+        expect(timesTold(mounted.fieldConflicts)).toBe(told);
+      },
+    );
+
+    it("sequence 12 · a paste chord under navigation is left to the field and its paste goes as a draft edit", () => {
+      const mounted = mirroredPhone();
+      const { controller, imeInput } = mounted;
+      controller.setVisible(true);
+      controller.setInputAccess("navigation");
+      const notPrevented = fireEvent.keyDown(imeInput, {
+        key: "v",
+        code: "KeyV",
+        ctrlKey: true,
+      });
+      fireEvent(imeInput, pasteOf("q"));
+      fireEvent.keyUp(imeInput, { key: "v", code: "KeyV", ctrlKey: true });
+      expect(notPrevented).toBe(true);
+      expect(typingFrames(mounted.sent)).toEqual([]);
+
+      controller.setInputAccess("all");
+      controller.noteTextField(SAME_FIELD);
+
+      expect(typingFrames(mounted.sent)).toEqual(["edit q"]);
+      expect(timesTold(mounted.fieldConflicts)).toBe(0);
+    });
+
+    it("sequence 13 · Enter under navigation is prevented and told in a single-line field", () => {
+      const mounted = singleLinePhone();
+      mounted.controller.setInputAccess("navigation");
+      const notPrevented = fireEvent.keyDown(mounted.imeInput, {
+        key: "Enter",
+        code: "Enter",
+      });
+      fireEvent.keyUp(mounted.imeInput, { key: "Enter", code: "Enter" });
+      expect(notPrevented).toBe(false);
+      expect(timesTold(mounted.fieldConflicts)).toBe(1);
+
+      mounted.controller.setInputAccess("all");
+      mounted.controller.noteTextField(SAME_FIELD);
+
+      expect(typingFrames(mounted.sent)).toEqual([]);
+      expect(timesTold(mounted.fieldConflicts)).toBe(1);
+    });
+
+    it("sequence 13 · Enter under navigation in a multiline field is left to the field and goes as a draft edit", () => {
+      const mounted = mirroredPhone();
+      mounted.controller.setInputAccess("navigation");
+      expect(
+        fieldKey(mounted, {
+          key: "Enter",
+          inputType: "insertLineBreak",
+          value: "a\n",
+          caret: 2,
+        }),
+      ).toBe(true);
+      mounted.controller.setInputAccess("all");
+      mounted.controller.noteTextField(SAME_FIELD);
+
+      expect(typingFrames(mounted.sent)).toEqual(["edit \n"]);
+      expect(timesTold(mounted.fieldConflicts)).toBe(0);
     });
   });
 

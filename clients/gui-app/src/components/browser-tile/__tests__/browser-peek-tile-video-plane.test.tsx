@@ -3263,6 +3263,16 @@ describe("BrowserPeekTile input ack", () => {
       code: "ArrowLeft",
       castSequence: 2,
     });
+    expect(
+      sentTyping.filter((frame) => frame.kind === "textEdit"),
+    ).toMatchObject([
+      {
+        text: "c",
+        documentToken: "document-1",
+        targetToken: "field-1",
+        editSeq: 1,
+      },
+    ]);
     const keyUps = sentTyping.filter(
       (frame) => frame.kind === "keyboard" && frame.type === "keyUp",
     );
@@ -3380,10 +3390,17 @@ describe("BrowserPeekTile input ack", () => {
     expect(typingSent()).toEqual(["textEdit"]);
     expect(
       stream.sentFrames.filter((frame) => frame.kind === "textEdit"),
-    ).toMatchObject([{ text: "b" }]);
+    ).toMatchObject([
+      {
+        text: "b",
+        documentToken: "document-1",
+        targetToken: "field-1",
+        editSeq: 1,
+      },
+    ]);
   });
 
-  it("replays a physical key buffered behind an earlier edit across resume", () => {
+  it("sends a physical key buffered behind an earlier edit as a draft edit on the resumed arm", () => {
     const matchMedia = window.matchMedia.bind(window);
     vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
       ...matchMedia(query),
@@ -3500,47 +3517,25 @@ describe("BrowserPeekTile input ack", () => {
     markImageComplete(resumedImage);
     fireEvent.load(resumedImage);
 
-    const resumedInput = stream.sentFrames.filter(
-      (frame) =>
-        (frame.kind === "keyboard" || frame.kind === "textRead") &&
-        frame.armEpoch === 2,
-    );
     expect(
-      resumedInput.map((frame) =>
-        frame.kind === "keyboard"
-          ? `keyboard:${String(frame.type)}:${String(frame.key)}`
-          : "textRead",
+      stream.sentFrames.filter(
+        (frame) =>
+          (frame.kind === "keyboard" || frame.kind === "textRead") &&
+          frame.armEpoch === 2,
       ),
-    ).toEqual([
-      "keyboard:rawKeyDown:b",
-      "keyboard:char:b",
-      "textRead",
-      "keyboard:keyUp:b",
-    ]);
-    expect(
-      resumedInput
-        .filter(
-          (frame) =>
-            frame.kind === "keyboard" &&
-            (frame.type === "rawKeyDown" || frame.type === "char"),
-        )
-        .map((frame) => frame.castSequence),
-    ).toEqual([2, 2]);
-    expect(
-      resumedInput.filter((frame) => frame.kind === "textRead"),
-    ).toMatchObject([
-      { editSeq: 1, documentToken: "document-1", targetToken: "field-1" },
-    ]);
-    expect(
-      resumedInput.filter(
-        (frame) => frame.kind === "keyboard" && frame.type === "keyUp",
-      ),
-    ).toHaveLength(1);
+    ).toEqual([]);
     expect(
       stream.sentFrames.filter(
         (frame) => frame.kind === "textEdit" && frame.armEpoch === 2,
       ),
-    ).toEqual([]);
+    ).toMatchObject([
+      {
+        text: "b",
+        documentToken: "document-1",
+        targetToken: "field-1",
+        editSeq: 1,
+      },
+    ]);
   });
 
   it("does not resume a field tail after deliberate close and retry", () => {

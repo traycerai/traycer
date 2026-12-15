@@ -18,6 +18,7 @@ import {
 import * as inputTurn from "../browser-input-turn";
 import { BrowserFieldObserver } from "../browser-field-observer";
 import type { BrowserFieldSubscription } from "../browser-field-observer";
+import type { BrowserDebugSession } from "../../debug/browser-debug-session";
 import { createHarness } from "../../debug/__tests__/browser-debug-session-test-support";
 import type { FakeDebugger } from "../../debug/__tests__/browser-debug-session-test-support";
 
@@ -58,20 +59,15 @@ interface SubscribedReader {
   readonly samples: BrowserFieldReaderSample[];
   readonly observationGenerations: number[];
   readonly readinessNotifications: boolean[];
-  readonly failures: number[];
   readonly subscription: BrowserFieldSubscription;
   waitForSamples(count: number): Promise<void>;
-  waitForFailure(): Promise<void>;
 }
 
 function subscribe(observer: BrowserFieldObserver): SubscribedReader {
   const samples: BrowserFieldReaderSample[] = [];
   const observationGenerations: number[] = [];
   const readinessNotifications: boolean[] = [];
-  const failures: number[] = [];
   const sampleWaiters: Array<() => void> = [];
-  let failureCount = 0;
-  const failureWaiters: Array<() => void> = [];
   let resolveReady!: (supported: boolean) => void;
   const ready = new Promise<boolean>((resolve) => {
     resolveReady = resolve;
@@ -86,26 +82,16 @@ function subscribe(observer: BrowserFieldObserver): SubscribedReader {
       readinessNotifications.push(supported);
       resolveReady(supported);
     },
-    () => {
-      failureCount += 1;
-      failures.push(failureCount);
-      for (const resolve of failureWaiters.splice(0)) resolve();
-    },
   );
   return {
     ready,
     samples,
     observationGenerations,
     readinessNotifications,
-    failures,
     subscription,
     waitForSamples: async (count) => {
       while (samples.length < count)
         await new Promise<void>((resolve) => sampleWaiters.push(resolve));
-    },
-    waitForFailure: async () => {
-      if (failureCount > 0) return;
-      await new Promise<void>((resolve) => failureWaiters.push(resolve));
     },
   };
 }
@@ -126,6 +112,62 @@ function setup(executionContextId: number) {
     successfulStopResponse,
   );
   return { ...harness, observer: new BrowserFieldObserver(harness.session) };
+}
+
+/** Settles with `"pending"` after the work already queued has run, never on a clock. */
+async function answeredAtOnce<T>(answer: Promise<T>): Promise<T | "pending"> {
+  return Promise.race([
+    answer,
+    new Promise<"pending">((resolve) => {
+      setTimeout(() => resolve("pending"), 0);
+    }),
+  ]);
+}
+
+/** A quiet reader answers every field command at once as a changed target, with no sample. */
+async function expectFieldCommandsRefused(h: {
+  readonly session: BrowserDebugSession;
+}): Promise<void> {
+  const operations = [
+    {
+      kind: "edit",
+      documentToken: sample.documentToken,
+      targetToken: sample.targetToken ?? "",
+      deleteBefore: 0,
+      deleteAfter: 0,
+      replaceComposing: false,
+      expectedSelection: null,
+      text: "x",
+      composing: false,
+    },
+    {
+      kind: "read",
+      documentToken: sample.documentToken,
+      targetToken: sample.targetToken ?? "",
+    },
+    {
+      kind: "select",
+      documentToken: sample.documentToken,
+      targetToken: sample.targetToken ?? "",
+      selectionStart: 0,
+      selectionEnd: 1,
+    },
+  ] as const;
+  for (const operation of operations) {
+    await expect(
+      answeredAtOnce(
+        h.session.dispatch(ROOT_TARGET, {
+          kind: "cdpApplyTextEdit",
+          operation,
+        }),
+      ),
+    ).resolves.toEqual({
+      kind: "cdpApplyTextEdit",
+      ok: true,
+      outcome: "target-changed",
+      sample: null,
+    });
+  }
 }
 
 function emitSample(
@@ -2000,11 +2042,12 @@ describe("BrowserFieldObserver", () => {
     }
   });
 
-  it("fails enabled observation when the reader returns an invalid current sample", async () => {
+  it("goes quiet when the reader returns an invalid current sample, and reports again on the next document", async () => {
     const h = setup(45);
     const reader = subscribe(h.observer);
     try {
       await expect(reader.ready).resolves.toBe(true);
+      h.session.setFieldEditHandler(h.observer.apply.bind(h.observer));
       h.webContents.debugger.responses.set("Runtime.evaluate", {
         result: { value: null },
       });
@@ -2016,8 +2059,20 @@ describe("BrowserFieldObserver", () => {
             BROWSER_FIELD_READER_OBSERVE,
           ) > 0,
       );
-      await reader.waitForFailure();
+      await expectFieldCommandsRefused(h);
+
       expect(reader.samples).toEqual([]);
+      expect(reader.readinessNotifications).toEqual([true]);
+
+      h.webContents.debugger.responses.set("Runtime.evaluate", {
+        result: { value: sample },
+      });
+      // No `setEnabled` since the failure: the subscription enabled before it
+      // reports on the next document by itself.
+      h.observer.navigationStarted();
+      h.observer.navigationSettled();
+      await reader.waitForSamples(1);
+      expect(reader.samples.at(-1)?.text).toBe(sample.text);
     } finally {
       reader.subscription.release();
       h.session.dispose();
@@ -2054,8 +2109,6 @@ describe("BrowserFieldObserver", () => {
 
       expect(first.readinessNotifications).toEqual([false]);
       expect(second.readinessNotifications).toEqual([false]);
-      expect(first.failures).toEqual([]);
-      expect(second.failures).toEqual([]);
     } finally {
       third?.subscription.release();
       first.subscription.release();
@@ -2064,11 +2117,15 @@ describe("BrowserFieldObserver", () => {
     }
   });
 
-  it("fails a previously supported capture when a later binding installation fails", async () => {
+  it("goes quiet when a later binding installation fails, and reports again on the next document", async () => {
     const h = setup(69);
     const reader = subscribe(h.observer);
     try {
       await expect(reader.ready).resolves.toBe(true);
+      reader.subscription.setEnabled(true, 1);
+      await reader.waitForSamples(1);
+      h.session.setFieldEditHandler(h.observer.apply.bind(h.observer));
+      const samplesBefore = reader.samples.length;
       const bindingAttempts = h.webContents.debugger.commands.filter(
         (command) => command.method === "Runtime.addBinding",
       ).length;
@@ -2085,10 +2142,19 @@ describe("BrowserFieldObserver", () => {
             (command) => command.method === "Runtime.addBinding",
           ).length > bindingAttempts,
       );
-      await reader.waitForFailure();
+      await expectFieldCommandsRefused(h);
 
+      expect(reader.samples).toHaveLength(samplesBefore);
       expect(reader.readinessNotifications).toEqual([true]);
-      expect(reader.failures).toEqual([1]);
+
+      h.webContents.debugger.failures.delete("Runtime.addBinding");
+      h.webContents.debugger.responses.set("Runtime.evaluate", {
+        result: { value: { ...sample, documentToken: "document-2" } },
+      });
+      // No `setEnabled` since the failure, as above.
+      h.observer.navigationStarted();
+      h.observer.navigationSettled();
+      await reader.waitForSamples(samplesBefore + 1);
     } finally {
       reader.subscription.release();
       h.session.dispose();
@@ -2748,7 +2814,6 @@ describe("BrowserFieldObserver", () => {
           ) >= 2,
       );
       await reader.waitForSamples(1);
-      expect(reader.failures).toEqual([]);
       expect(reader.readinessNotifications).toEqual([true]);
       expect(reader.samples).toEqual([currentSample]);
 
@@ -2907,7 +2972,6 @@ describe("BrowserFieldObserver", () => {
       ).rejects.toThrow("activation reconciled");
 
       expect(reader.readinessNotifications).toEqual([true]);
-      expect(reader.failures).toEqual([]);
       expect(
         h.webContents.debugger.commands.some(
           (command) =>
@@ -2953,7 +3017,6 @@ describe("BrowserFieldObserver", () => {
       settleObservation(85, currentSample);
       await reader.waitForSamples(1);
       expect(reader.readinessNotifications).toEqual([true]);
-      expect(reader.failures).toEqual([]);
       expect(reader.samples).toEqual([currentSample]);
       expect(
         h.webContents.debugger.commands.some((command) =>

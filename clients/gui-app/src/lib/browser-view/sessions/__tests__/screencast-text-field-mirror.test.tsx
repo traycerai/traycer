@@ -54,6 +54,26 @@ function timesTold(conflicts: readonly boolean[]): number {
     .length;
 }
 
+/**
+ * A Backspace the field applies itself. In jsdom an unconsumed key has no
+ * default action, so the deletion is simulated; the press must not be prevented.
+ */
+function backspaceLeftToField(
+  imeInput: HTMLTextAreaElement,
+  value: string,
+  caret: number,
+): void {
+  const notPrevented = fireEvent.keyDown(imeInput, {
+    key: "Backspace",
+    code: "Backspace",
+  });
+  expect(notPrevented).toBe(true);
+  imeInput.value = value;
+  imeInput.setSelectionRange(caret, caret);
+  fireEvent(imeInput, insert("", "deleteContentBackward"));
+  fireEvent.keyUp(imeInput, { key: "Backspace", code: "Backspace" });
+}
+
 function insert(data: string, inputType: string | undefined): InputEvent {
   return new InputEvent("input", {
     bubbles: true,
@@ -3172,6 +3192,115 @@ describe("remote text field mirror", () => {
     });
   });
 
+  describe("a single-line mirrored field", () => {
+    const SINGLE_LINE = {
+      multiline: false,
+      inputType: "search",
+    } as const;
+
+    function textEdits(sent: MountedController["sent"]) {
+      return sent.flatMap((frame) =>
+        frame.kind === "textEdit" ? [frame] : [],
+      );
+    }
+
+    it("sends a long paste in two pieces with no line break and one space for each break but the last", () => {
+      const mounted = readyMirroredField();
+      const { controller, sent, fieldConflicts } = mounted;
+      controller.noteTextField(field({ ...SINGLE_LINE, sampleSeq: 1 }));
+      const line = "a".repeat(63);
+
+      controller.preparePaste()(`${line}\n`.repeat(128));
+
+      const pieces = textEdits(sent);
+      expect(pieces).toHaveLength(2);
+      for (const piece of pieces) expect(piece.text).not.toMatch(/[\r\n]/);
+      const fitted = Array.from({ length: 128 }, () => line).join(" ");
+      expect(pieces.map((piece) => piece.text).join("")).toBe(fitted);
+      expect(fitted).toHaveLength(8191);
+      const first = pieces[0]?.text.length ?? 0;
+      expect(pieces[1]?.expectedSelection).toEqual({
+        start: first,
+        end: first,
+      });
+
+      controller.noteTextField(
+        field({
+          ...SINGLE_LINE,
+          text: fitted.slice(first - 2000, first),
+          windowStart: first - 2000,
+          selectionStart: first,
+          selectionEnd: first,
+          appliedSeq: 1,
+          sampleSeq: 2,
+        }),
+      );
+      controller.noteTextField(
+        field({
+          ...SINGLE_LINE,
+          text: fitted.slice(fitted.length - 2000),
+          windowStart: fitted.length - 2000,
+          selectionStart: fitted.length,
+          selectionEnd: fitted.length,
+          appliedSeq: 2,
+          sampleSeq: 3,
+        }),
+      );
+      expect(timesTold(fieldConflicts)).toBe(0);
+    });
+
+    it("keeps a draft typed after a fitted paste, and sends it once the sample confirms the fitted text", () => {
+      const mounted = readyMirroredField();
+      const { controller, imeInput, sent, fieldConflicts } = mounted;
+      controller.noteTextField(field({ ...SINGLE_LINE, sampleSeq: 1 }));
+
+      controller.preparePaste()("a\nb");
+      expect(textEdits(sent).map((frame) => frame.text)).toEqual(["a b"]);
+      controller.setInputAccess("navigation");
+      imeInput.value = `${imeInput.value}c`;
+      imeInput.setSelectionRange(imeInput.value.length, imeInput.value.length);
+      fireEvent(imeInput, insert("c", "insertText"));
+      controller.noteTextField(
+        field({
+          ...SINGLE_LINE,
+          text: "a b",
+          selectionStart: 3,
+          selectionEnd: 3,
+          appliedSeq: 1,
+          sampleSeq: 2,
+        }),
+      );
+      expect(timesTold(fieldConflicts)).toBe(0);
+      controller.setInputAccess("all");
+
+      expect(textEdits(sent).map((frame) => frame.text)).toEqual(["a b", "c"]);
+      expect(timesTold(fieldConflicts)).toBe(0);
+    });
+
+    it("fits typed text the way the page will, in the proxy and in the edit", () => {
+      const mounted = readyMirroredField();
+      const { controller, imeInput, sent } = mounted;
+      controller.noteTextField(field({ ...SINGLE_LINE, sampleSeq: 1 }));
+
+      imeInput.value = "a\nb";
+      imeInput.setSelectionRange(3, 3);
+      fireEvent(imeInput, insert("a\nb", "insertText"));
+
+      expect(imeInput.value).toBe("a b");
+      expect(textEdits(sent).map((frame) => frame.text)).toEqual(["a b"]);
+    });
+
+    it("sends a paste with its line break in a multiline field", () => {
+      const mounted = readyMirroredField();
+      const { controller, sent } = mounted;
+      controller.noteTextField(field({ sampleSeq: 1 }));
+
+      controller.preparePaste()("a\nb");
+
+      expect(textEdits(sent).map((frame) => frame.text)).toEqual(["a\nb"]);
+    });
+  });
+
   describe("navigating after a prediction was revised", () => {
     it("sends the navigation and none of the typing made against an unread caret", () => {
       const { controller, imeInput, sent, fieldConflicts } =
@@ -3326,8 +3455,7 @@ describe("remote text field mirror", () => {
       imeInput.value = "ab";
       imeInput.setSelectionRange(2, 2);
       fireEvent(imeInput, insert("b", undefined));
-      fireEvent.keyDown(imeInput, { key: "Backspace", code: "Backspace" });
-      fireEvent.keyUp(imeInput, { key: "Backspace", code: "Backspace" });
+      backspaceLeftToField(imeInput, "a", 1);
       return mounted;
     }
 
@@ -3351,17 +3479,13 @@ describe("remote text field mirror", () => {
       expect(timesTold(mounted.fieldConflicts)).toBe(1);
     });
 
-    it("sends the edit and then the Backspace when the edit still fits", () => {
+    it("sends the edit and then the deletion as draft edits when the edit still fits", () => {
       const mounted = backspaceAfterLocalInsert();
 
       const paintResume = reconnectWithField(mounted, "field-1", "a", 1);
       paintResume();
 
-      expect(resumedFrames(mounted.sent)).toEqual([
-        "textEdit",
-        "rawKeyDown Backspace",
-        "keyUp Backspace",
-      ]);
+      expect(resumedFrames(mounted.sent)).toEqual(["textEdit", "textEdit"]);
       expect(timesTold(mounted.fieldConflicts)).toBe(0);
     });
   });
@@ -3437,14 +3561,22 @@ describe("remote text field mirror", () => {
       return mounted;
     }
 
-    it("sends no Backspace and tells once for a deletion that never reached the page", () => {
-      const mounted = offlineKey("Backspace", "Backspace");
+    it("sends no deletion and tells once for a draft deletion the refused resume drops", () => {
+      const mounted = readyMirroredField();
+      mounted.controller.notePresentedFrame(presentedAt(1));
+      mounted.controller.noteTextField(
+        field({ text: "a", selectionStart: 1, selectionEnd: 1, sampleSeq: 1 }),
+      );
+      mounted.controller.noteStreamLost(true);
+      backspaceLeftToField(mounted.imeInput, "", 0);
 
       resumeRefused(mounted);
 
       expect(
         mounted.sent.filter(
-          (frame) => frame.kind === "keyboard" && frame.armEpoch === 2,
+          (frame) =>
+            (frame.kind === "keyboard" || frame.kind === "textEdit") &&
+            frame.armEpoch === 2,
         ),
       ).toEqual([]);
       expect(timesTold(mounted.fieldConflicts)).toBe(1);
@@ -3471,8 +3603,7 @@ describe("remote text field mirror", () => {
       fireEvent.keyDown(imeInput, { key: "Shift", code: "ShiftLeft" });
       controller.setInputAccess("none");
       fireEvent.keyUp(imeInput, { key: "Shift", code: "ShiftLeft" });
-      fireEvent.keyDown(imeInput, { key: "Backspace", code: "Backspace" });
-      fireEvent.keyUp(imeInput, { key: "Backspace", code: "Backspace" });
+      backspaceLeftToField(imeInput, "", 0);
 
       controller.noteTextField(
         field({
@@ -3669,9 +3800,12 @@ describe("remote text field mirror", () => {
       imeInput.setSelectionRange(2, 2);
       fireEvent(imeInput, insert("x", "insertText"));
       fireEvent.keyUp(imeInput, { key: "x", code: "KeyX" });
-      fireEvent.keyDown(imeInput, { key: "Backspace", code: "Backspace" });
+      const backspaceNotPrevented = fireEvent.keyDown(imeInput, {
+        key: "Backspace",
+        code: "Backspace",
+      });
       fireEvent.keyUp(imeInput, { key: "Backspace", code: "Backspace" });
-      return mounted;
+      return { ...mounted, backspaceNotPrevented };
     }
 
     function keyFrames(sent: MountedController["sent"]): string[] {
@@ -3747,26 +3881,32 @@ describe("remote text field mirror", () => {
       expect(timesTold(fieldConflicts)).toBe(1);
     });
 
-    it("sends the Backspace on arm 2 when a same-field resume shows the key landed", () => {
+    it("drops a Backspace held behind an unconfirmed key at the reconnect and tells once, though the resume shows the key landed", () => {
       const mounted = pressXThenBackspace();
-      const { sent, fieldConflicts } = mounted;
+      const { sent, fieldConflicts, backspaceNotPrevented } = mounted;
+      expect(backspaceNotPrevented).toBe(false);
 
       const paintResume = reconnectWithField(mounted, "field-1", "axb", 2);
       paintResume();
 
       expect(
-        sent.flatMap((frame) =>
-          frame.kind === "keyboard" && frame.armEpoch === 2
-            ? [`${frame.type} ${frame.code}`]
-            : [],
+        sent.filter(
+          (frame) =>
+            (frame.kind === "keyboard" || frame.kind === "textEdit") &&
+            frame.armEpoch === 2,
         ),
-      ).toEqual(["rawKeyDown Backspace", "keyUp Backspace"]);
-      expect(timesTold(fieldConflicts)).toBe(0);
+      ).toEqual([]);
+      expect(
+        sent.filter(
+          (frame) => frame.kind === "textRead" && frame.armEpoch === 1,
+        ),
+      ).toHaveLength(1);
+      expect(timesTold(fieldConflicts)).toBe(1);
     });
   });
 
   describe("a held deletion under navigation-only access", () => {
-    it("shows the pending status without a draft and sends the Backspace when access returns", () => {
+    it("shows the draft deletion as pending and sends it as one edit when access returns", () => {
       const { controller, imeInput, sent, fieldInputs } = readyMirroredField();
       controller.notePresentedFrame(presentedAt(1));
       controller.noteTextField(
@@ -3774,19 +3914,15 @@ describe("remote text field mirror", () => {
       );
       controller.setInputAccess("navigation");
 
-      fireEvent.keyDown(imeInput, { key: "Backspace", code: "Backspace" });
-      fireEvent.keyUp(imeInput, { key: "Backspace", code: "Backspace" });
+      backspaceLeftToField(imeInput, "a", 1);
 
-      expect(fieldInputs.at(-1)).toMatchObject({ draft: "" });
-      expect(sent.filter((frame) => frame.kind === "keyboard")).toEqual([]);
+      expect(fieldInputs.at(-1)).toMatchObject({ draft: "a" });
+      expect(sent.filter((frame) => frame.kind === "textEdit")).toEqual([]);
 
       controller.setInputAccess("all");
 
-      expect(
-        sent.flatMap((frame) =>
-          frame.kind === "keyboard" ? [`${frame.type} ${frame.code}`] : [],
-        ),
-      ).toEqual(["rawKeyDown Backspace", "keyUp Backspace"]);
+      expect(sent.filter((frame) => frame.kind === "keyboard")).toEqual([]);
+      expect(sent.filter((frame) => frame.kind === "textEdit")).toHaveLength(1);
       expect(fieldInputs.at(-1)).toMatchObject({ draft: null });
     });
   });

@@ -1703,7 +1703,6 @@ describe("BrowserViewAgentFocus", () => {
     const subscription = observer.subscribe(
       () => firstSample.resolve(),
       supported.resolve,
-      () => firstSample.reject(new Error("Reader failed")),
     );
     h.session.setFieldEditHandler(observer.apply.bind(observer));
     let field: Promise<BrowserCdpResult> | null = null;
