@@ -434,16 +434,17 @@ function answer(
   rowIds: readonly string[],
   messages: readonly Message[],
 ): void {
-  answerAt(1, opened, request, rowIds, messages);
+  answerAt({ epoch: 1, opened, request, rowIds, messages });
 }
 
-function answerAt(
-  epoch: number,
-  opened: Opened,
-  request: ChatLoadRangeRequest,
-  rowIds: readonly string[],
-  messages: readonly Message[],
-): void {
+function answerAt(input: {
+  readonly epoch: number;
+  readonly opened: Opened;
+  readonly request: ChatLoadRangeRequest;
+  readonly rowIds: readonly string[];
+  readonly messages: readonly Message[];
+}): void {
+  const { epoch, opened, request, rowIds, messages } = input;
   act(() => {
     opened.callbacks().onRange({
       kind: "range",
@@ -1149,13 +1150,13 @@ describe("stale silent turn rebased into a send", () => {
         );
         if (request === undefined)
           throw new Error("expected a range request for ordinal 0");
-        answerAt(
-          2,
+        answerAt({
+          epoch: 2,
           opened,
           request,
-          ["assistant:turn-0"],
-          [sendTurn("turn-0", 1)],
-        );
+          rowIds: ["assistant:turn-0"],
+          messages: [sendTurn("turn-0", 1)],
+        });
         await refresh();
 
         expect(screen.queryByText("All done.")).not.toBeNull();

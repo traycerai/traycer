@@ -588,7 +588,7 @@ describe("courierThreadMarks, a long turn drawn as many items", () => {
 
 describe("courierThreadMarks, previousAt above a partial stretch", () => {
   it("omits dayBefore on the first row when previousAt is on the same day, and shows it when previousAt is on an earlier day", () => {
-    const first = person(0, START + 60 * 60_000, "First in stretch");
+    const first = person(0, START + 60 * 60_000);
     const sameDayMarks = courierThreadMarks([row(first)], {
       ...CONTEXT,
       greetedAt: null,
