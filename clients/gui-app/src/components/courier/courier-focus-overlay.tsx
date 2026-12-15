@@ -308,7 +308,8 @@ export function CourierFocusOverlay(props: {
       if (target === bubble) return;
       dismissRef.current("outside");
     };
-    let focused: FocusedAction | null = null;
+    // The menu's first action took focus as it opened, before this listened.
+    let focused = focusedAction(root, document.activeElement);
     const onRootFocus = (event: FocusEvent): void => {
       focused = focusedAction(root, event.target);
     };
