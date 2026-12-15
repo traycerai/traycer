@@ -60,6 +60,33 @@ function cloudRow(
   };
 }
 
+function cloudOperationRow(entryId: string): HostNotificationsCloudFeedRowV110 {
+  const entry: HostNotificationsCloudFeedRowV110["entry"] = {
+    id: entryId,
+    updatedAt: 10,
+    readAt: null,
+    kind: "host.operation.finished",
+    sourceRef: "command-2",
+    severity: "done",
+    outcome: "completed",
+    epicId: null,
+    chatId: null,
+    payload: {
+      kind: "testbox_provision",
+      operation: "testbox.provision",
+      title: "Test box ready",
+      message: "Provisioned 1 test box.",
+    },
+  };
+  return {
+    entryId,
+    originHostId: "host-1",
+    coalesceKey: entryId,
+    entry,
+    presentation: { epicTitle: null, chatTitle: null },
+  };
+}
+
 describe("shared merged notification projection", () => {
   const wrapper = ({ children }: { readonly children: ReactNode }) =>
     createElement(
@@ -260,5 +287,111 @@ describe("shared merged notification projection", () => {
       { epicId: "epic-1", chatId: "chat-1", reason: "approval" },
     ]);
     expect(renders.current).toBe(1);
+  });
+
+  it("keeps A stable when B is cleared after A's marker changes", () => {
+    const first = cloudRow("entry-a", 10, "epic-1", null);
+    const second = cloudRow("entry-b", 20, "epic-2", null);
+    act(() => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [first, second],
+        summary: { totalCount: 2, unreadCount: 2, attentionCount: 2 },
+        version: 1,
+      });
+    });
+
+    const rowRenders = { current: 0 };
+    const rowA = renderHook(
+      () => {
+        rowRenders.current += 1;
+        return useMergedNotificationRow(cloudNotificationFeedId("entry-a"));
+      },
+      { wrapper },
+    );
+    const mergedIds = renderHook(() => useMergedNotificationIds(), { wrapper });
+    const taskRenders = { current: 0 };
+    const task = renderHook(
+      () => {
+        taskRenders.current += 1;
+        return useNeedsYouPrompts("epic-1");
+      },
+      { wrapper },
+    );
+    const initialRowA = rowA.result.current;
+    expect(initialRowA?.readAt).toBeNull();
+    expect(mergedIds.result.current).toEqual([
+      cloudNotificationFeedId("entry-b"),
+      cloudNotificationFeedId("entry-a"),
+    ]);
+    expect(task.result.current).toHaveLength(1);
+    expect(task.result.current[0]).toMatchObject({
+      epicId: "epic-1",
+      chatId: "chat-1",
+      reason: "approval",
+    });
+
+    act(() => {
+      useCloudNotificationsStore.getState().markReadLocally("entry-a", 42);
+    });
+    const readRowA = rowA.result.current;
+    const readTaskPrompt = task.result.current;
+    expect(readRowA).not.toBe(initialRowA);
+    expect(readRowA?.readAt).toBe(42);
+    expect(rowRenders.current).toBe(2);
+    const taskRenderCountAfterARead = taskRenders.current;
+
+    const state = useCloudNotificationsStore.getState();
+    act(() => {
+      state.confirmEntryClearOverlay({
+        entryId: "entry-b",
+        version: 2,
+        accountId: state.accountId,
+        overlayEpoch: state.overlayEpoch,
+      });
+    });
+
+    expect(rowA.result.current).toBe(readRowA);
+    expect(task.result.current).toBe(readTaskPrompt);
+    expect(task.result.current).toHaveLength(1);
+    expect(mergedIds.result.current).toEqual([
+      cloudNotificationFeedId("entry-a"),
+    ]);
+    expect(rowRenders.current).toBe(2);
+    expect(taskRenders.current).toBe(taskRenderCountAfterARead);
+  });
+
+  it("parses a future host operation once at ingress, not on marker-only updates", () => {
+    const parseCommon = vi.spyOn(
+      notificationContracts,
+      "parseHostOperationCommonPayload",
+    );
+    const operation = cloudOperationRow("testbox.provision:command-2");
+    act(() => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [operation],
+        summary: { totalCount: 1, unreadCount: 0, attentionCount: 0 },
+        version: 1,
+      });
+    });
+
+    expect(parseCommon).toHaveBeenCalledTimes(1);
+    const { result } = renderHook(() => useMergedNotificationRows(), {
+      wrapper,
+    });
+    expect(result.current).toHaveLength(1);
+    expect(result.current[0]).toMatchObject({
+      title: "Test box ready",
+      body: "Provisioned 1 test box.",
+    });
+    expect(parseCommon).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      useCloudNotificationsStore
+        .getState()
+        .markReadLocally("testbox.provision:command-2", 42);
+    });
+
+    expect(result.current[0]?.readAt).toBe(42);
+    expect(parseCommon).toHaveBeenCalledTimes(1);
   });
 });

@@ -2,6 +2,7 @@ import { weakMapMemoize } from "reselect";
 import {
   parseKnownHostNotificationPayloadForKind,
   parseHostNotificationChatSender,
+  parseHostOperationCommonPayload,
   type HostNotificationCloudEntryV210,
   type HostNotificationKnownPayload,
 } from "@traycer/protocol/host/notifications/contracts";
@@ -21,7 +22,13 @@ const validate = weakMapMemoize(
     // Presentation reads the raw sender. Navigation uses only a sender that
     // the parsed payload keeps. Payload schemas leave that field opaque.
     const chatSender = known !== null && "sender" in known ? sender : null;
-    return { known, sender, chatSender };
+    // Future operations can carry common copy even when the kind-specific
+    // payload is unknown.
+    const common =
+      kind === "host.operation.finished"
+        ? parseHostOperationCommonPayload(payload)
+        : null;
+    return { known, sender, chatSender, common };
   },
 );
 

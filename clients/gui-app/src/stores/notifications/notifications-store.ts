@@ -139,7 +139,7 @@ function createNotificationsReplica(): NotificationsReplica {
     lastEntryIds = sameIds(entryIds, lastEntryIds) ? lastEntryIds : entryIds;
     lastUnread = unread;
     return {
-      entries: out,
+      entries: lastEntries,
       entryIds: lastEntryIds,
       unreadCount: unread,
       changed: true,

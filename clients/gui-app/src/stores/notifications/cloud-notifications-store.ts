@@ -646,12 +646,16 @@ function stripPendingEntryReadToken(
   return changed ? { ...overlay, entryReads } : overlay;
 }
 
+// A pending read can project a new wrapper around the same raw entry on
+// every clear or expiry. Share against the previous visible rows only.
 function rowsRecordFromList(
+  previous: CloudNotificationsState["rows"] | null,
   rowList: ReadonlyArray<HostNotificationsCloudFeedRowV110>,
 ): Partial<Record<string, HostNotificationsCloudFeedRowV110>> {
   const rows: Partial<Record<string, HostNotificationsCloudFeedRowV110>> = {};
   for (const row of rowList) {
-    rows[rowKey(row)] = row;
+    const key = rowKey(row);
+    rows[key] = previous === null ? row : replaceEqualDeep(previous[key], row);
   }
   return rows;
 }
@@ -1338,7 +1342,7 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
           now,
         );
         const rawSnapshot: CloudNotificationsRawSnapshot = {
-          rows: rowsRecordFromList(kept.rows),
+          rows: rowsRecordFromList(null, kept.rows),
           rowList: kept.rows,
           summary: kept.summary,
           version: input.version,
@@ -1349,11 +1353,9 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
           activeOverlay,
         );
         const previousRawRows = state.rawSnapshot?.rows;
-        const rows: Partial<Record<string, HostNotificationsCloudFeedRowV110>> =
-          {};
+        const rows = rowsRecordFromList(state.rows, projected.rows);
         for (const row of projected.rows) {
           const key = rowKey(row);
-          rows[key] = replaceEqualDeep(state.rows[key], row);
           if (
             state.hasSnapshot &&
             (previousRawRows === undefined
@@ -1727,7 +1729,7 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
             nextOverlay,
           );
           return {
-            rows: rowsRecordFromList(projected.rows),
+            rows: rowsRecordFromList(state.rows, projected.rows),
             summary: projected.summary,
             mutationOverlay: nextOverlay,
           };
@@ -1836,7 +1838,7 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
             nextOverlay,
           );
           return {
-            rows: rowsRecordFromList(projected.rows),
+            rows: rowsRecordFromList(state.rows, projected.rows),
             summary: projected.summary,
             mutationOverlay: nextOverlay,
           };
@@ -1978,7 +1980,7 @@ function expireMutationOverlays(): void {
       activeOverlay,
     );
     return {
-      rows: rowsRecordFromList(projected.rows),
+      rows: rowsRecordFromList(state.rows, projected.rows),
       summary: projected.summary,
       mutationOverlay: activeOverlay,
     };

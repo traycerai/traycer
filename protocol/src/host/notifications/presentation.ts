@@ -10,6 +10,7 @@ import {
   parseHostOperationCommonPayload,
   parseKnownHostNotificationPayloadForKind,
   type HostNotificationChatSender,
+  type HostOperationCommonPayload,
   type HostNotificationKnownPayload,
   type HostNotificationRotationProducer,
   type HostNotificationStoppedReason,
@@ -53,7 +54,11 @@ export function formatHostNotificationPresentation(
     known === null || known.kind === "epic"
       ? null
       : parseHostNotificationChatSender(entry.payload);
-  return formatKnownHostNotificationPresentation(entry, known, sender);
+  const common =
+    entry.kind === "host.operation.finished"
+      ? parseHostOperationCommonPayload(entry.payload)
+      : null;
+  return formatKnownHostNotificationPresentation(entry, known, sender, common);
 }
 
 /** For feed readers that already validated this entry's payload against its
@@ -63,6 +68,7 @@ export function formatKnownHostNotificationPresentation(
   entry: HostNotificationCloudEntryV210,
   known: HostNotificationKnownPayload | null,
   sender: HostNotificationChatSender | null,
+  common: HostOperationCommonPayload | null,
 ): HostNotificationPresentation {
   const { agentName, title, agentContext } = knownPresentationContext(
     known,
@@ -128,11 +134,7 @@ export function formatKnownHostNotificationPresentation(
         body: `${agentContext} • ${agentRequestStatus(entry.resolvedAt, known)}`,
       };
     case "host.operation.finished":
-      return hostOperationFinishedPresentation(
-        entry.outcome,
-        entry.payload,
-        known,
-      );
+      return hostOperationFinishedPresentation(entry.outcome, common, known);
     // Host-composed title, agent-authored reason as the context. The reason is
     // the only thing that says WHICH wall was hit, so it leads the body; a
     // payload this build cannot parse still gets the title and the status.
@@ -820,11 +822,10 @@ function browserHumanNeededReason(
  */
 function hostOperationFinishedPresentation(
   outcome: HostNotificationOutcome,
-  payload: Record<string, unknown>,
+  common: HostOperationCommonPayload | null,
   known: HostNotificationKnownPayload | null,
 ): HostNotificationPresentation {
   const operationCopy = known === null ? null : hostOperationKnownCopy(known);
-  const common = parseHostOperationCommonPayload(payload);
   return {
     title:
       operationCopy?.title ??

@@ -119,6 +119,7 @@ import {
   type HostNotificationsSummaryV110,
   type HostNotificationAgentRequestPayload,
   type HostNotificationChatSender,
+  type HostOperationCommonPayload,
   type HostNotificationChatStoppedPayload,
   type HostNotificationCloudEntryV210,
   type HostNotificationKnownPayload,
@@ -2943,6 +2944,7 @@ function formatHostNotificationRowPresentation(
   entry: HostNotificationCloudEntryV210,
   known: HostNotificationKnownPayload | null,
   sender: HostNotificationChatSender | null,
+  common: HostOperationCommonPayload | null,
 ): HostNotificationPresentation {
   if (
     entry.kind !== "agent.stopped" ||
@@ -2950,14 +2952,24 @@ function formatHostNotificationRowPresentation(
     known?.kind !== "chat" ||
     known.personReply === undefined
   ) {
-    return formatKnownHostNotificationPresentation(entry, known, sender);
+    return formatKnownHostNotificationPresentation(
+      entry,
+      known,
+      sender,
+      common,
+    );
   }
   const rawPreview = known.personReply.preview;
   const plain = markdownToPlainText(rawPreview).replace(/\s+/g, " ").trim();
   const preview =
     plain.length > 0 ? plain : rawPreview.replace(/\s+/g, " ").trim();
   if (preview === rawPreview) {
-    return formatKnownHostNotificationPresentation(entry, known, sender);
+    return formatKnownHostNotificationPresentation(
+      entry,
+      known,
+      sender,
+      common,
+    );
   }
   return formatKnownHostNotificationPresentation(
     entry,
@@ -2966,6 +2978,7 @@ function formatHostNotificationRowPresentation(
       personReply: { ...known.personReply, preview },
     },
     sender,
+    common,
   );
 }
 
@@ -2979,11 +2992,12 @@ const rowFromHostEntryForOrigin = weakMapMemoize(
     originHostId: string | null,
     feedId: string,
   ): MergedNotificationRow {
-    const { known, sender, chatSender } = validatedFeedPayload(entry);
+    const { known, sender, chatSender, common } = validatedFeedPayload(entry);
     const presentation = formatHostNotificationRowPresentation(
       entry,
       known,
       sender,
+      common,
     );
     return {
       feedId,
@@ -3073,11 +3087,12 @@ export const rowFromGlobalEntry = weakMapMemoize(function rowFromGlobalEntry(
 export const rowFromCloudFeedRow = weakMapMemoize(function rowFromCloudFeedRow(
   row: HostNotificationsCloudFeedRowV110,
 ): MergedNotificationRow {
-  const { known, sender, chatSender } = validatedFeedPayload(row.entry);
+  const { known, sender, chatSender, common } = validatedFeedPayload(row.entry);
   const fallback = formatHostNotificationRowPresentation(
     row.entry,
     known,
     sender,
+    common,
   );
   const title =
     nonEmptyCloudPresentationTitle(row.presentation.epicTitle) ??
