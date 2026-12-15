@@ -465,7 +465,8 @@ export interface ChatTimelineFollowLatch {
    * release ends it as a lift ends a touch, once no finger is down and no
    * other holder remains, so follow resumes exactly as after a still tap.
    * Holders and fingers are counted apart: a finger lifting while held ends
-   * nothing, and a release while a finger is down leaves the finger's arm.
+   * nothing, and the last release ends the contact even where a finger's
+   * lift went to the holding surface rather than the transcript.
    */
   readonly holdContact: () => () => void;
   /** A handled toward-end key moved nothing at the physical end. */
@@ -5518,7 +5519,11 @@ export function useChatTimelineFollowLatch(
       if (released) return;
       released = true;
       contactHoldersRef.current -= 1;
-      if (contactHoldersRef.current > 0 || fingerDownRef.current) return;
+      if (contactHoldersRef.current > 0) return;
+      // The last hold ends the contact. A finger's lift may have gone to the
+      // surface that held it, never to the transcript, so its down state is
+      // not waited on; a finger still down arms again at its next touch.
+      fingerDownRef.current = false;
       contactRef.current?.release();
     };
   }, []);
