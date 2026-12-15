@@ -17,6 +17,7 @@ import { readServingTierHostId } from "@/lib/host/app-serving-decision";
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";
 import {
   useHostMutation,
+  type HostDispatchAdmissionFor,
   type SettingsSaveFollow,
 } from "@/hooks/host/use-host-query";
 import {
@@ -168,6 +169,9 @@ interface UseHostScopedMutationArgs<
   readonly followSettingsSave?:
     | SettingsSaveFollow<HostRpcRegistry, Method>
     | undefined;
+  readonly admitDispatch?:
+    | HostDispatchAdmissionFor<RequestOfMethod<HostRpcRegistry, Method>>
+    | undefined;
   /** See `UseHostMutationOptions.prepareRequest`. */
   readonly prepareRequest?:
     | ((
@@ -221,6 +225,7 @@ export function useHostScopedMutationForClient<
     dispatchSignalFor: args.dispatchSignalFor ?? null,
     mapVariables: (variables) => variables,
     prepareRequest: args.prepareRequest,
+    admitDispatch: args.admitDispatch,
     followSettingsSave: args.followSettingsSave,
     options: {
       mutationKey: args.mutationKey,

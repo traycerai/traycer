@@ -100,6 +100,7 @@ import type {
   EnvironmentPendingUpload,
   EnvironmentReviewEntry,
   EnvironmentSecretV12,
+  EnvironmentStatusResponseV13,
 } from "@traycer/protocol/host/environment-schemas";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
@@ -382,6 +383,7 @@ describe("ProviderEnvOverridesSection on a Personal page with a held value", () 
   interface HostFacts {
     readonly secrets: readonly EnvironmentSecretV12[];
     readonly pendingUploads: readonly EnvironmentPendingUpload[];
+    readonly planes?: EnvironmentStatusResponseV13["planes"];
     /** Methods a host from before the removal would still answer. */
     readonly retiredAnswers: Readonly<Record<string, () => unknown>>;
   }
@@ -396,6 +398,7 @@ describe("ProviderEnvOverridesSection on a Personal page with a held value", () 
   beforeEach(() => {
     useSettingsEnvironmentPickStore.setState({
       defaultPick: { kind: "personal" },
+      pick: null,
     });
     useAuthStore.setState({ status: "signed-in" });
   });
@@ -426,7 +429,14 @@ describe("ProviderEnvOverridesSection on a Personal page with a held value", () 
     };
     const handlers: MockHandlerMap<HostRpcRegistry> = {
       "environment.status": () =>
-        environmentStatusFixture({ pendingUploads: [...facts.pendingUploads] }),
+        environmentStatusFixture({
+          planes: facts.planes ?? {
+            records: "moved",
+            broker: "moved",
+            room: "moved",
+          },
+          pendingUploads: [...facts.pendingUploads],
+        }),
       "environment.list": () => environmentList,
       "environment.secrets.list": () => ({
         secrets: [...facts.secrets],
@@ -801,11 +811,15 @@ describe("ProviderEnvOverridesSection on a Personal page with a held value", () 
     });
   });
 
-  it("asks the host for no own values and shows none, while a pending edit still reads Pending", async () => {
+  it("asks the Local host for no own values and shows none, while a pending edit still reads Pending", async () => {
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "local", hostId: HOST_ID, hostName: "dev-box" },
+    });
     mountOnPersonalPage(
       [],
       {
         ...NO_FACTS,
+        planes: { records: "local", broker: "moved", room: "moved" },
         pendingUploads: [
           pendingUploadFixture({
             kind: "env_override",

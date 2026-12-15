@@ -145,6 +145,8 @@ interface ProfileDropdownProps {
    *  a row with no home is missing. Team records carry no presence, so the
    *  Team sections pass `false`. */
   readonly offersSignIns: boolean;
+  readonly accountDetails?: ReadonlyMap<string, string>;
+  readonly localSignIns?: ReactNode;
 }
 
 /**
@@ -213,6 +215,8 @@ function ProfileDropdownView({
     showTerminalBadge,
     terminalComputerName,
     offersSignIns,
+    accountDetails,
+    localSignIns,
   } = props;
   const rowIdPrefix = useId();
   const triggerId = `${rowIdPrefix}-trigger`;
@@ -269,6 +273,7 @@ function ProfileDropdownView({
     showTerminalBadge,
     terminalComputerName,
     offersSignIns,
+    accountDetails,
   };
 
   return (
@@ -368,6 +373,7 @@ function ProfileDropdownView({
             />
           </Fragment>
         ))}
+        {localSignIns}
         {onCreateProfile !== null ? (
           <>
             <DropdownMenuSeparator />
@@ -471,6 +477,7 @@ interface ProfileDropdownRowContext {
   readonly onSelectProfile: ProfileDropdownProps["onSelectProfile"];
   readonly showTerminalBadge: boolean;
   readonly terminalComputerName: string | null;
+  readonly accountDetails: ReadonlyMap<string, string> | undefined;
   readonly offersSignIns: boolean;
 }
 
@@ -509,6 +516,12 @@ function ProfileDropdownRow(props: {
     admissionByProfileId: props.context.admissionByProfileId,
     showTerminalBadge: props.context.showTerminalBadge,
     terminalComputerName: props.context.terminalComputerName,
+    terminalLine:
+      props.context.accountDetails?.get(props.profile.profileId) ??
+      profileTerminalAccountLine(
+        props.profile,
+        props.context.terminalComputerName,
+      ),
     offersSignIns: props.context.offersSignIns,
     disabledPickRefused:
       !enablementPending &&
@@ -867,6 +880,7 @@ function computeProfileRowState(input: {
   > | null;
   readonly showTerminalBadge: boolean;
   readonly terminalComputerName: string | null;
+  readonly terminalLine: string | null;
   readonly offersSignIns: boolean;
   /** A pick of the row is refused because its account is disabled and the list offers no switch. */
   readonly disabledPickRefused: boolean;
@@ -892,10 +906,7 @@ function computeProfileRowState(input: {
     rowDisabled ? admission : null,
     input.disabledPickRefused,
   );
-  const terminalLine = profileTerminalAccountLine(
-    input.profile,
-    input.terminalComputerName,
-  );
+  const { terminalLine } = input;
   const accessibleLabel = profileRowAccessibleLabel({
     identity,
     profile: input.profile,

@@ -923,11 +923,25 @@ under
 **Profiles**; the selected profile's account name stays under it, and Use is a
 switch when the person can edit, otherwise On or Off as text. The executable
 path and version stay inside the rate-limit card. A rail subtitle reads **key**
-only when a live team key is set; a linked plan and "no plan" show no subtitle.
-Only controls with a persisted team store are rendered. MCP rows expose the
+when a live key is set. When the provider has no profiles or linked plan,
+the rail can report **local sign-in** or **not signed in** from the computers'
+answers.
+Environment controls use the persisted configuration. MCP rows expose the
 server id and tool toggles; declarations and Add are absent. Provider Details
 uses the persisted kind and key. Personal rows offer it only when applied-item
 metadata proves the address.
+
+The profile picker lists environment profiles first, with the names of the
+computers that use each account as their local sign-in. Other local sign-ins
+appear below. A confirmed signed-out computer shows **Sign in on <computer>**
+when it has no enabled profile covering it. The action starts browser or
+terminal sign-in for that computer. On Personal, **Add a profile** and
+**Sign in again** let the person choose a computer for a managed profile.
+A previously read offline
+computer still shows its last report. The app keeps validated reports in
+window memory while Settings observes them and for up to 30 minutes after the
+last observer leaves, while the environment inventory remains in memory. After a restart or on a first visit without a report,
+an offline computer has no account row or signed-out verdict.
 
 ## Scope: the organising idea
 

@@ -6,6 +6,7 @@ import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import {
+  TEAM_TEST_VIEWER,
   requireTeamHostClient,
   resetTeamPageHarness,
 } from "./team-configuration-test-support";
@@ -20,21 +21,22 @@ export const teamOpenLink = links.openLink;
 
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
-  useHostClient: () => requireTeamHostClient(),
+  useHostClient: (await import("@/lib/host/runtime")).useHostClient,
 }));
 vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
-  useHostClient: () => requireTeamHostClient(),
 }));
 vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/chats/use-cloud-chat-queries")
   >()),
-  useCloudChatViewerId: () => "user-me",
+  useCloudChatViewerId: () => TEAM_TEST_VIEWER,
 }));
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: (hostId: string | null) =>
-    hostId === null ? null : requireTeamHostClient(),
+    hostId === null
+      ? null
+      : requireTeamHostClient().createRequesterForHostId(hostId),
 }));
 vi.mock("@/components/settings/secrets/secret-row", () => ({
   SecretRow: () => null,

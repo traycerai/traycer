@@ -10,7 +10,7 @@ export function TeamReadFailed(props: {
   return (
     <p
       role="status"
-      className="flex flex-wrap items-baseline gap-x-1 text-ui-sm text-muted-foreground"
+      className="flex flex-wrap items-baseline gap-x-1 wrap-anywhere text-ui-sm text-muted-foreground"
     >
       {props.message}
       <TeamReadRetry onRetry={props.onRetry} />

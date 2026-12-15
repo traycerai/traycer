@@ -369,23 +369,27 @@ function cachedHostRow(
 describe("the drawer after a sign-in move", () => {
   it("loads the history again under the refreshed bearer", async () => {
     let reads = 0;
-    const harness = mountVerifiedTeamProvidersPage(poolSource("editor"), {
-      "environment.list": () => ({ environments: [] }),
-      "environment.history": () => {
-        reads += 1;
-        if (reads === 1) throw new Error("The history read was refused.");
-        return history({
-          entries: [
-            {
-              at: AT,
-              actor: { label: "Me", tombstoned: false },
-              operation: "set",
-              outcome: "applied",
-            },
-          ],
-        });
+    const harness = mountVerifiedTeamProvidersPage(
+      poolSource("editor"),
+      {
+        "environment.list": () => ({ environments: [] }),
+        "environment.history": () => {
+          reads += 1;
+          if (reads === 1) throw new Error("The history read was refused.");
+          return history({
+            entries: [
+              {
+                at: AT,
+                actor: { label: "Me", tombstoned: false },
+                operation: "set",
+                outcome: "applied",
+              },
+            ],
+          });
+        },
       },
-    });
+      null,
+    );
     await waitFor(() =>
       expect(harness.auth.currentAuthEra().identity).toBe("team-test-user"),
     );

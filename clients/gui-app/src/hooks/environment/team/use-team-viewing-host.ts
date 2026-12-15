@@ -5,7 +5,7 @@ import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type {
-  EnvironmentHostListResponseV11,
+  EnvironmentHostListResponseV12,
   EnvironmentHostRecordV11,
 } from "@traycer/protocol/host/environment/contracts";
 import { useConfigurationSource } from "@/components/settings/environment/configuration-source";
@@ -60,7 +60,7 @@ const NO_HOSTS: readonly EnvironmentHostRecordV11[] = [];
 const NO_RECENT: readonly string[] = [];
 
 export interface TeamViewingHost {
-  readonly hosts: UseQueryResult<EnvironmentHostListResponseV11, HostRpcError>;
+  readonly hosts: UseQueryResult<EnvironmentHostListResponseV12, HostRpcError>;
   readonly viewingHost: EnvironmentHostRecordV11 | null;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly selectHost: (hostId: string) => boolean;
@@ -73,6 +73,12 @@ export interface TeamViewingHost {
  * picked from that list, or no host; neither falls through to Personal.
  */
 export function useTeamViewingHost(): TeamViewingHost {
+  return useTeamViewingHostWithInventoryRetention(undefined);
+}
+
+export function useTeamViewingHostWithInventoryRetention(
+  gcTime: number | undefined,
+): TeamViewingHost {
   const source = useConfigurationSource();
   const viewerId = useCloudChatViewerId();
   const authorized = useAuthStore((state) =>
@@ -83,6 +89,7 @@ export function useTeamViewingHost(): TeamViewingHost {
     environmentId,
     enabled: source.kind === "pool",
     poll: true,
+    gcTime,
   });
   const key = JSON.stringify([viewerId, environmentId]);
   const pickedId = useViewingHosts((state) => state.picks[key]);

@@ -1,13 +1,20 @@
 /** Fixtures and queries shared by the team Providers page suites. */
 import { fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { HostDispatchAdmission } from "@/hooks/host/use-host-query";
+import type { CachedProviderProfilesReader } from "@/hooks/providers/use-cached-providers-list";
+import { removedProfilesForProvider } from "@/components/providers/provider-profile-model";
 import type { EnvironmentConfigurationItem } from "@traycer/protocol/host/environment/configuration-contracts";
 import type {
   ProviderAuth,
   ProviderCliState,
   ProviderProfile,
   ProviderProfilePersonNotice,
+  ProvidersListResponse,
 } from "@traycer/protocol/host/provider-schemas";
+import type { EnvironmentProviderComputer } from "@/components/settings/environment/use-environment-provider-computers";
 import type { SettingsSectionId } from "@/lib/settings-sections";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { configurationItem } from "./team-configuration-test-support";
@@ -324,4 +331,42 @@ export function handlers(items: () => EnvironmentConfigurationItem[]) {
       legacyMembers: [],
     }),
   } as const;
+}
+
+export function providerComputer(
+  hostId: string,
+  name: string,
+  list: ProvidersListResponse,
+): EnvironmentProviderComputer {
+  const queryClient = new QueryClient();
+  const queryKey = ["provider-computer-test", hostId];
+  const queryFn = (): Promise<ProvidersListResponse> => Promise.resolve(list);
+  queryClient.setQueryData(queryKey, list);
+  const query = new QueryObserver<ProvidersListResponse, HostRpcError>(
+    queryClient,
+    { queryKey, queryFn },
+  ).getCurrentResult();
+  return {
+    hostId,
+    name,
+    offline: false,
+    list,
+    query,
+    authorizeWrite: (): Promise<HostDispatchAdmission> =>
+      Promise.resolve({
+        signal: new AbortController().signal,
+        release: () => {},
+      }),
+    profilesReader: (providerId): CachedProviderProfilesReader => ({
+      listedProfiles: () => ({
+        profiles:
+          list.providers.find((provider) => provider.providerId === providerId)
+            ?.profiles ?? [],
+        removedProfiles: removedProfilesForProvider(list, providerId),
+        readFailed: false,
+        profileRecordsEnvironmentId: list.profileRecordsEnvironmentId,
+      }),
+      rereadList: async () => {},
+    }),
+  };
 }
