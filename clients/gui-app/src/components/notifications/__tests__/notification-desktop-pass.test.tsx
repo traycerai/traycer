@@ -1053,12 +1053,13 @@ describe("notification desktop-pass design corrections", () => {
         renderPopoverRouter(noopFilterMenuOpenChange);
 
         const body = await screen.findByTestId("notification-body");
+        vi.useFakeTimers();
         fireEvent.pointerMove(body);
         fireEvent.focus(body);
         fireEvent.mouseEnter(body);
 
         await act(async () => {
-          await Promise.resolve();
+          await vi.advanceTimersByTimeAsync(1_000);
         });
         expect(
           screen.queryByRole("tooltip", { name: body.textContent }),
@@ -1067,6 +1068,7 @@ describe("notification desktop-pass design corrections", () => {
           document.querySelector('[data-slot="tooltip-content"]'),
         ).toBeNull();
       } finally {
+        vi.useRealTimers();
         Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
           configurable: true,
           get: () => 0,
