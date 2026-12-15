@@ -15,11 +15,14 @@ import {
   createRoute,
   createRouter,
   type RouterHistory,
+  type UseNavigateResult,
 } from "@tanstack/react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";
 import {
   __resetTabNavigationControllerForTesting,
+  activateTabIntent,
+  historyTabIntent,
   __resetTabNavigationHydrationForTesting,
 } from "@/lib/tab-navigation";
 import {
@@ -427,6 +430,44 @@ describe("useSystemPageBecomesModal", () => {
       });
       return { router, epicPath };
     }
+
+    it.each([
+      {
+        opener: "openHistory",
+        open: (_navigate: UseNavigateResult<string>): void => {
+          hostControl.modal?.openHistory();
+        },
+      },
+      {
+        opener: "a History intent",
+        open: (navigate: UseNavigateResult<string>): void => {
+          activateTabIntent(navigate, historyTabIntent(), undefined);
+        },
+      },
+    ])(
+      "opens no Settings modal over the History modal the person opened ($opener) before the step lands",
+      async ({ open }) => {
+        const { router, epicPath } = await widenFromPhoneDetail();
+
+        act(() => {
+          open(router.navigate);
+        });
+        await waitFor(() => {
+          expect(router.state.location.pathname).toBe(epicPath);
+        });
+        await act(async () => {
+          await router.latestLoadPromise;
+        });
+
+        expect(router.state.location.search).toMatchObject({
+          historyOverlay: true,
+        });
+        expect(router.state.location.search).not.toHaveProperty(
+          "settingsOverlay",
+        );
+        expectHandOverEnded();
+      },
+    );
 
     it("opens no modal once the window narrows to a phone before the step lands", async () => {
       const { router, epicPath } = await widenFromPhoneDetail();
