@@ -112,15 +112,7 @@ export function BuiltInSkillsTab(props: BuiltInTabProps): ReactNode {
   const readFailure =
     catalogFailed || props.storeStatus === "failed" ? failure : null;
   let body: ReactNode;
-  if (
-    (catalogFailed && shipped.data === undefined) ||
-    (readFailure !== null && !hasStoreData)
-  ) {
-    body = failure;
-  } else if (
-    scope.viewingHost === null ||
-    shipped.data?.outcome === "not_served"
-  ) {
+  if (scope.viewingHost === null || shipped.data?.outcome === "not_served") {
     body = (
       <>
         {readFailure}

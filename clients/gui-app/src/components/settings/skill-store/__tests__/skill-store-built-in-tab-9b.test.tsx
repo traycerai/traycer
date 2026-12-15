@@ -15,6 +15,7 @@ import {
 } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
+import type { ChosenSignIn } from "@/lib/auth/auth-service";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   SkillStoreShell,
@@ -1617,6 +1618,36 @@ describe("the Built-in tab", () => {
     );
   });
 
+  it.each([
+    ["no eligible viewing computer", { hosts: [] }],
+    ["the host does not serve built-in skills", { listNotServed: true }],
+  ] as const)(
+    "shows the first Skills read failure with computer guidance when %s",
+    async (_condition, options) => {
+      const shell = shellWith();
+      shell.failing.set("list", { kind: "no_response" });
+      mountBuiltInPageWithOptions(shell, true, "admin", options);
+      await openBuiltIn(userEvent.setup());
+
+      await waitFor(() => {
+        expect(screen.getByText("Couldn't read Acme's skills.")).toBeTruthy();
+        expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+        expect(
+          screen
+            .getAllByRole("status")
+            .some((status) =>
+              status.textContent.includes("Skills need a host running Acme."),
+            ),
+        ).toBe(true);
+      });
+      expect(
+        screen.queryByRole("button", {
+          name: /^traycer-(new|changed|removed)/,
+        }),
+      ).toBeNull();
+    },
+  );
+
   it("automatically recovers on another host after an unsupported built-in method", async () => {
     const shell = shellWith();
     const harness = mountBuiltInPageWithOptions(shell, true, "admin", {
@@ -2393,12 +2424,28 @@ describe("the Built-in tab", () => {
       });
     };
     const harness = mountBuiltInPage(shell, true, "admin");
-    const isOriginalSignInCurrent = harness.auth.signInCurrent.bind(
-      harness.auth,
+    const originalSignIn: ChosenSignIn = {
+      identityGeneration: 1,
+      accountGeneration: 1,
+      sessionFamily: "first-session",
+      userId: SIGNED_IN_USER,
+    };
+    const replacementSignIn: ChosenSignIn = {
+      identityGeneration: 2,
+      accountGeneration: 1,
+      sessionFamily: "second-session",
+      userId: SIGNED_IN_USER,
+    };
+    let activeSignIn = originalSignIn;
+    vi.spyOn(harness.auth, "chosenSignIn").mockImplementation(
+      () => activeSignIn,
     );
-    let signedInAgain = false;
-    vi.spyOn(harness.auth, "signInCurrent").mockImplementation((chosen) =>
-      signedInAgain ? false : isOriginalSignInCurrent(chosen),
+    vi.spyOn(harness.auth, "signInCurrent").mockImplementation(
+      (chosen) =>
+        chosen.identityGeneration === activeSignIn.identityGeneration &&
+        chosen.accountGeneration === activeSignIn.accountGeneration &&
+        chosen.sessionFamily === activeSignIn.sessionFamily &&
+        chosen.userId === activeSignIn.userId,
     );
     const user = userEvent.setup();
     await openBuiltIn(user);
@@ -2423,8 +2470,10 @@ describe("the Built-in tab", () => {
         subscriptionStatus: null,
       }),
     );
-    signedInAgain = true;
+    activeSignIn = replacementSignIn;
     signInAsPerson(harness, shell);
+    expect(harness.auth.signInCurrent(originalSignIn)).toBe(false);
+    expect(harness.auth.signInCurrent(replacementSignIn)).toBe(true);
     releaseAdopt();
 
     await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
