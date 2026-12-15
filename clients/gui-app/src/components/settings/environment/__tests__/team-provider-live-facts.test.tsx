@@ -265,7 +265,7 @@ describe("TeamProviderLiveFacts", () => {
       providers: reads.providers,
       native: null,
     });
-    const refetch = vi.fn(computer.query.refetch);
+    const refetch = vi.fn(() => Promise.resolve());
     render(
       <ConfigurationSourceContext.Provider value={POOL}>
         <TeamProviderLiveFacts
