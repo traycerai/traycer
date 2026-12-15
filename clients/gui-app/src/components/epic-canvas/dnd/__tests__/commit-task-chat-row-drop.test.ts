@@ -166,7 +166,7 @@ function changeChatForGesture(
   const handle = openTaskSession();
   let chat = CHAT;
   if (change === "archived") {
-    chat = { ...CHAT, archivedAt: "2026-12-15T00:00:00Z" };
+    chat = { ...CHAT, archivedAt: 1 };
   } else if (change === "pending-move") {
     chat = { ...CHAT, pendingMove: true };
   } else if (change === "not-listed") {
