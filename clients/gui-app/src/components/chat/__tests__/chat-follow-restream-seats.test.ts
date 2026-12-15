@@ -3736,7 +3736,7 @@ describe("passive proof during mixed setup hydration", () => {
     const shown = readyTailRows(
       setupTranscriptRows(window, []),
       rowView,
-      window.rowCount,
+      window,
     );
     expect(shown.map(({ key }) => key)).toEqual([readerId, latestId]);
     expect(measuredViewTailIsCurrent(window, shown, readerId, rowView)).toBe(

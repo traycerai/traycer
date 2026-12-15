@@ -348,6 +348,6 @@ describe("transcriptReadyStretches vs main transcriptRowsForView cost", () => {
         ].join(" | "),
       ),
     ];
-    console.log(`\n${lines.join("\n")}\n`);
+    process.stdout.write(`\n${lines.join("\n")}\n`);
   });
 });
