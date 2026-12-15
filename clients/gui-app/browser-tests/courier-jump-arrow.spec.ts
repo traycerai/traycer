@@ -1,6 +1,15 @@
 import { expect, test, type Page } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
+declare global {
+  interface Window {
+    __arrowTooltipSeen?: boolean;
+    __arrowTooltipSampling?: boolean;
+    __arrowTooltipSamples?: number;
+    __arrowTooltipObserver?: MutationObserver;
+  }
+}
+
 const URL = `${fixture("courier-old-chat-eye")}?history=folded&long=1`;
 const SCROLLER = '[data-testid="chat-messages-scroll"]';
 const PILL = "[data-chat-scroll-pill]";
@@ -147,32 +156,26 @@ test.describe("phone", () => {
     const x = box.x + box.width / 2;
     const y = box.y + box.height / 2;
     await page.evaluate(() => {
-      const probe = window as Window & {
-        __arrowTooltipSeen: boolean;
-        __arrowTooltipSampling: boolean;
-        __arrowTooltipSamples: number;
-        __arrowTooltipObserver: MutationObserver;
-      };
-      probe.__arrowTooltipSeen = false;
-      probe.__arrowTooltipSampling = false;
-      probe.__arrowTooltipSamples = 0;
+      window.__arrowTooltipSeen = false;
+      window.__arrowTooltipSampling = false;
+      window.__arrowTooltipSamples = 0;
       const recordTooltip = (): void => {
         if (
           Array.from(
             document.querySelectorAll('[data-slot="tooltip-content"]'),
           ).some((element) => element.textContent.includes("Jump to latest"))
         ) {
-          probe.__arrowTooltipSeen = true;
+          window.__arrowTooltipSeen = true;
         }
       };
-      probe.__arrowTooltipObserver = new MutationObserver(() => {
+      window.__arrowTooltipObserver = new MutationObserver(() => {
         try {
           recordTooltip();
         } catch {
-          probe.__arrowTooltipSeen = true;
+          window.__arrowTooltipSeen = true;
         }
       });
-      probe.__arrowTooltipObserver.observe(document.body, {
+      window.__arrowTooltipObserver.observe(document.body, {
         childList: true,
         subtree: true,
         attributes: true,
@@ -180,17 +183,19 @@ test.describe("phone", () => {
       });
       const sample = (): void => {
         try {
-          if (probe.__arrowTooltipSampling) {
+          if (window.__arrowTooltipSampling === true) {
             recordTooltip();
-            probe.__arrowTooltipSamples += 1;
+            window.__arrowTooltipSamples =
+              (window.__arrowTooltipSamples ?? 0) + 1;
           }
         } catch {
-          probe.__arrowTooltipSeen = true;
-          probe.__arrowTooltipSamples += 1;
+          window.__arrowTooltipSeen = true;
+          window.__arrowTooltipSamples =
+            (window.__arrowTooltipSamples ?? 0) + 1;
         }
-        if (probe.__arrowTooltipSamples >= 30) {
-          probe.__arrowTooltipSampling = false;
-          probe.__arrowTooltipObserver.disconnect();
+        if ((window.__arrowTooltipSamples ?? 0) >= 30) {
+          window.__arrowTooltipSampling = false;
+          window.__arrowTooltipObserver?.disconnect();
         } else {
           requestAnimationFrame(sample);
         }
@@ -199,26 +204,19 @@ test.describe("phone", () => {
     });
     await page.touchscreen.tap(x, y);
     await page.evaluate(() => {
-      const probe = window as Window & {
-        __arrowTooltipSampling: boolean;
-      };
-      probe.__arrowTooltipSampling = true;
+      window.__arrowTooltipSampling = true;
     });
     await nextFrames(page, 30);
     await expect
       .poll(() =>
         page.evaluate(() => {
-          const probe = window as Window & {
-            __arrowTooltipSamples: number;
-          };
-          return probe.__arrowTooltipSamples;
+          return window.__arrowTooltipSamples ?? 0;
         }),
       )
       .toBe(30);
-    const tooltipSeen = await page.evaluate(() => {
-      const probe = window as Window & { __arrowTooltipSeen: boolean };
-      return probe.__arrowTooltipSeen;
-    });
+    const tooltipSeen = await page.evaluate(
+      () => window.__arrowTooltipSeen === true,
+    );
     expect(tooltipSeen).toBe(false);
     await expect
       .poll(() =>
