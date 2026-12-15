@@ -335,17 +335,49 @@ function swipeTile(button: HTMLElement): void {
   fireEvent.pointerUp(button, { ...finger, clientY: 200, buttons: 0 });
 }
 
-function openInputChannels(index: number): void {
+interface FakeChannel extends MediaDataChannel {
+  readonly sends: string[];
+  /** Opens or closes it and tells the registry, as a real channel does. */
+  readonly setOpen: (open: boolean) => void;
+}
+
+function fakeChannel(label: string): FakeChannel {
+  const sends: string[] = [];
+  let open = true;
+  const channel: FakeChannel = {
+    label,
+    sends,
+    isOpen: () => open,
+    send: (payload) => sends.push(payload),
+    close: () => {},
+    onStateChange: null,
+    setOpen: (next) => {
+      open = next;
+      act(() => {
+        channel.onStateChange?.();
+      });
+    },
+  };
+  return channel;
+}
+
+/** Opens both input channels; the reliable one records what rides it. */
+function openInputChannelPair(index: number): {
+  readonly reliable: FakeChannel;
+  readonly lossy: FakeChannel;
+} {
   const { handlers } = peers[index];
-  for (const label of ["input-reliable", "input-lossy"] as const) {
-    handlers.onDataChannel({
-      label,
-      isOpen: () => true,
-      send: () => {},
-      close: () => {},
-      onStateChange: null,
-    });
-  }
+  const reliable = fakeChannel("input-reliable");
+  const lossy = fakeChannel("input-lossy");
+  act(() => {
+    handlers.onDataChannel(lossy);
+    handlers.onDataChannel(reliable);
+  });
+  return { reliable, lossy };
+}
+
+function openInputChannels(index: number): FakeChannel {
+  return openInputChannelPair(index).reliable;
 }
 
 function pointerFrames(): Array<Record<string, unknown>> {
@@ -682,7 +714,8 @@ describe("BrowserPeekTile video plane", () => {
     expect(paintedPictureVisible()).toBe(false);
   });
 
-  it("keeps the painted JPEG visible and suppresses input before video paints", async () => {
+  it("aims a click and a wheel at the incoming video epoch using the visible JPEG's geometry during a plane switch", async () => {
+    vi.useFakeTimers();
     renderTile();
     paintJpeg(7, [1, 2, 3]);
     const initialImage = screencastImage();
@@ -694,16 +727,104 @@ describe("BrowserPeekTile video plane", () => {
     if (image === null) throw new Error("expected the JPEG cover");
     expect(image.hidden).toBe(false);
     expect(loaderShown()).toBe(false);
-
-    emitCaptureMode("video");
     const button = armTile();
     giveSurfaceABox(button);
     giveSurfaceABox(image);
 
-    const frameCountAtHold = pointerFrames().length;
     clickTile(button);
-    expect(pointerFrames().slice(frameCountAtHold)).toEqual([]);
+    wheelTile(button);
+    act(() => {
+      vi.advanceTimersToNextFrame();
+    });
+
+    const centered = { castSequence: null, normalizedX: 0.5, normalizedY: 0.5 };
+    expect(pointerFrames()).toMatchObject([
+      { type: "down", viewportEpoch: 9, ...centered },
+      { type: "up", viewportEpoch: 9, ...centered },
+      { type: "wheel", viewportEpoch: 9, ...centered },
+    ]);
     expect(paintedPictureVisible()).toBe(true);
+    expect(screen.queryByText("Reconnecting")).toBeNull();
+  });
+
+  it("keeps page and toolbar actions ordered through a held mux with open input channels", async () => {
+    renderTile();
+    await offer(1, "video");
+    const video = attachTrack(0);
+    giveSurfaceABox(video);
+    markDecodedSize(video, 800, 600);
+    act(() => {
+      fireEvent.loadedMetadata(video);
+    });
+    decodeFrame(video);
+    const reliable = openInputChannels(0);
+    const stream = liveStream();
+    act(() => {
+      stream.emit(
+        {
+          kind: "navState",
+          hasBinaryPayload: false,
+          url: "http://localhost:3000/b",
+          canGoBack: true,
+          canGoForward: true,
+          loading: false,
+        },
+        null,
+      );
+    });
+    const button = armTile();
+    giveSurfaceABox(button);
+    const back = screen.getByRole("button", { name: "Back" });
+    const ime = screen.getByRole("textbox", { name: "Browser IME input" });
+
+    act(() => {
+      stream.emitContinuityStatus("reconnecting", "held");
+    });
+    expect(button.getAttribute("aria-disabled")).not.toBe("true");
+    expect(ime.getAttribute("aria-disabled")).not.toBe("true");
+    expect(back).toHaveProperty("disabled", false);
+
+    clickTile(button);
+    fireEvent.keyDown(ime, { key: "ArrowLeft", code: "ArrowLeft" });
+    fireEvent.keyUp(ime, { key: "ArrowLeft", code: "ArrowLeft" });
+    fireEvent.click(back);
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    expect(back).toHaveProperty("disabled", true);
+    act(() => {
+      stream.emitContinuityStatus("open", "continued");
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Forward" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+    const address = screen.getByRole<HTMLInputElement>("textbox", {
+      name: "Browser address",
+    });
+    expect(address.disabled).toBe(false);
+    const url = "https://example.com/next";
+    fireEvent.focus(address);
+    fireEvent.change(address, { target: { value: url } });
+    if (address.form === null) throw new Error("expected the address form");
+    fireEvent.submit(address.form);
+
+    const ordered = (): Array<Record<string, unknown>> =>
+      stream.sentFrames.filter((frame) => typeof frame.seq === "number");
+    const expectedOrder = [
+      { kind: "pointer", type: "down", seq: 0 },
+      { kind: "pointer", type: "up", seq: 1 },
+      { kind: "keyboard", type: "rawKeyDown", code: "ArrowLeft", seq: 2 },
+      { kind: "keyboard", type: "keyUp", code: "ArrowLeft", seq: 3 },
+      { kind: "goBack", seq: 4 },
+      { kind: "goForward", seq: 5 },
+      { kind: "reload", seq: 6 },
+      { kind: "navigate", seq: 7, url },
+    ];
+    expect(ordered()).toMatchObject(expectedOrder);
+    // Both paths share the same sequence space. Reliable input is mirrored
+    // for acknowledgement and navigation stays on the ordered mux.
+    expect(reliable.sends).toEqual(
+      ordered()
+        .slice(0, 4)
+        .map((frame) => JSON.stringify(frame)),
+    );
     expect(screen.queryByText("Reconnecting")).toBeNull();
   });
 
@@ -756,6 +877,8 @@ describe("BrowserPeekTile video plane", () => {
       );
     });
 
+    expect(pointerFrames()).toEqual([]);
+    decodeFrame(video);
     // Epoch 9 is superseded, so the host refuses it, and the tap still takes
     // control.
     expect(pointerFrames()).toMatchObject([
@@ -802,6 +925,8 @@ describe("BrowserPeekTile video plane", () => {
       );
     });
     fireEvent.pointerUp(button, { ...touch, buttons: 0 });
+    expect(pointerFrames().slice(frameCount)).toEqual([]);
+    decodeFrame(video);
 
     expect(pointerFrames().slice(frameCount)).toMatchObject([
       { type: "down", viewportEpoch: 9 },
@@ -1669,7 +1794,8 @@ describe("BrowserPeekTile video plane", () => {
     ).toHaveLength(1);
   });
 
-  it("clears a held reconnect marker on a fresh video frame before continuation", async () => {
+  it("keeps a held reconnect marker through a fresh video frame until continuation", async () => {
+    vi.useFakeTimers();
     const callbacks = installQueuedVideoFrameCallbacks();
     renderTile();
     const stream = liveStream();
@@ -1682,6 +1808,12 @@ describe("BrowserPeekTile video plane", () => {
     presentQueuedVideoCallback(video, firstFrame, 50);
     expect(paintedPictureVisible()).toBe(true);
 
+    // The transport's own five-second mask passes silently before it reports
+    // a held connection, so the marker is due the moment it does.
+    act(() => {
+      vi.advanceTimersByTime(5_000);
+    });
+    expect(screen.queryByText("Reconnecting")).toBeNull();
     act(() => {
       stream.emitContinuityStatus("reconnecting", "held");
     });
@@ -1698,12 +1830,13 @@ describe("BrowserPeekTile video plane", () => {
       picture: paintedPictureVisible(),
       stale: screen.queryByText("Stale") !== null,
       reconnecting: screen.queryByText("Reconnecting") !== null,
-    }).toEqual({ picture: true, stale: false, reconnecting: false });
+    }).toEqual({ picture: true, stale: false, reconnecting: true });
 
     act(() => {
       stream.emitContinuityStatus("open", "continued");
     });
     expect(paintedPictureVisible()).toBe(true);
+    expect(screen.queryByText("Reconnecting")).toBeNull();
 
     act(() => {
       peers[0].handlers.onFailure("track-ended");
@@ -1711,7 +1844,8 @@ describe("BrowserPeekTile video plane", () => {
     expect(screen.queryByText("Reconnecting")).toBeNull();
   });
 
-  it("clears a held reconnect marker when a fresh JPEG finishes loading", () => {
+  it("keeps a held reconnect marker through a fresh JPEG until continuation", () => {
+    vi.useFakeTimers();
     renderTile();
     const stream = liveStream();
     paintJpeg(1, [1, 2, 3]);
@@ -1720,6 +1854,10 @@ describe("BrowserPeekTile video plane", () => {
     markImageComplete(initialImage);
     fireEvent.load(initialImage);
 
+    act(() => {
+      vi.advanceTimersByTime(5_000);
+    });
+    expect(screen.queryByText("Reconnecting")).toBeNull();
     act(() => {
       stream.emitContinuityStatus("reconnecting", "held");
     });
@@ -1736,7 +1874,12 @@ describe("BrowserPeekTile video plane", () => {
       picture: paintedPictureVisible(),
       stale: screen.queryByText("Stale") !== null,
       reconnecting: screen.queryByText("Reconnecting") !== null,
-    }).toEqual({ picture: true, stale: false, reconnecting: false });
+    }).toEqual({ picture: true, stale: false, reconnecting: true });
+
+    act(() => {
+      stream.emitContinuityStatus("open", "continued");
+    });
+    expect(screen.queryByText("Reconnecting")).toBeNull();
   });
 
   it.each(["failed", "complete"] as const)(
@@ -1797,41 +1940,16 @@ describe("BrowserPeekTile video plane", () => {
       jpegFrame(2, [1, 2, 3]);
       expect(image.hidden).toBe(true);
       clickTile(button);
-      expect(pointerFrames().map(pointerAim)).toEqual(UNAIMED_CLICK);
+      expect(pointerFrames()).toEqual([]);
       await Promise.resolve();
     });
 
     expect(image.hidden).toBe(false);
     clickTile(button);
     expect(pointerFrames().map(pointerAim)).toEqual([
-      ...UNAIMED_CLICK,
       ["down", 2, null],
       ["up", 2, null],
     ]);
-  });
-
-  it("clears a held reconnect marker when the next JPEG matches the decoded still", async () => {
-    renderTile();
-    const stream = liveStream();
-    paintJpeg(1, [1, 2, 3]);
-    const image = screencastImage();
-    if (image === null) throw new Error("expected the initial JPEG");
-    markImageComplete(image);
-    fireEvent.load(image);
-
-    act(() => {
-      stream.emitContinuityStatus("reconnecting", "held");
-    });
-    fireEvent.load(image);
-    expect(screen.queryByText("Stale")).toBeNull();
-    expect(screen.getByText("Reconnecting")).toBeTruthy();
-
-    await act(async () => {
-      jpegFrame(2, [1, 2, 3]);
-      await Promise.resolve();
-    });
-    expect(paintedPictureVisible()).toBe(true);
-    expect(screen.queryByText("Reconnecting")).toBeNull();
   });
 
   it("keeps the last JPEG visible without a loader during a live video fallback", async () => {
@@ -1896,7 +2014,7 @@ describe("BrowserPeekTile video plane", () => {
     });
     expect(screen.getByText("Reconnecting")).toBeTruthy();
     emitRttProbe(2);
-    expect(screen.getByText("Reconnecting")).toBeTruthy();
+    expect(screen.queryByText("Reconnecting")).toBeNull();
 
     const decoded = callbacks.findLast(
       (queued) => queued.source === video.srcObject,
@@ -1918,7 +2036,7 @@ describe("BrowserPeekTile video plane", () => {
       liveStream().emitContinuityStatus("open", "continued");
     });
 
-    expect(screen.getByText("Reconnecting")).toBeTruthy();
+    expect(screen.queryByText("Reconnecting")).toBeNull();
     expect(screen.queryByText("Live")).toBeNull();
     expect(screencastImage()?.hidden).toBe(false);
 
@@ -2075,6 +2193,408 @@ describe("BrowserPeekTile video plane", () => {
       ["down", 37, null],
       ["up", 37, null],
     ]);
+  });
+
+  describe("input routing", () => {
+    // What a person can do. "all": page input and the toolbar. "nav": the
+    // toolbar only, since navigation needs no picture coordinates. "none".
+    // Columns: open mux with both channels, open mux without them, held mux
+    // with both channels, held mux without them.
+    const TABLE = [
+      ["decoded video", "none", "all", "all", "none", "none"],
+      ["decoded video", "hover pre-arm", "all", "all", "all", "none"],
+      ["decoded video", "engaged", "all", "all", "all", "none"],
+      ["valid cover", "none", "all", "all", "none", "none"],
+      ["valid cover", "hover pre-arm", "all", "all", "all", "none"],
+      ["valid cover", "engaged", "all", "all", "all", "none"],
+      ["same-epoch pushState", "none", "all", "all", "none", "none"],
+      ["same-epoch pushState", "hover pre-arm", "all", "all", "all", "none"],
+      ["same-epoch pushState", "engaged", "all", "all", "all", "none"],
+      ["stale cover", "none", "nav", "nav", "none", "none"],
+      ["stale cover", "hover pre-arm", "nav", "nav", "nav", "none"],
+      ["stale cover", "engaged", "nav", "nav", "nav", "none"],
+      ["fallback before JPEG paint", "none", "nav", "nav", "none", "none"],
+      [
+        "fallback before JPEG paint",
+        "hover pre-arm",
+        "nav",
+        "nav",
+        "none",
+        "none",
+      ],
+      ["fallback before JPEG paint", "engaged", "nav", "nav", "none", "none"],
+    ] as const;
+    type Picture = (typeof TABLE)[number][0];
+    const ROWS = TABLE.flatMap(
+      ([picture, grant, openBoth, openMissing, heldBoth, heldMissing]) => [
+        { picture, grant, mux: "open", channels: "open", outcome: openBoth },
+        {
+          picture,
+          grant,
+          mux: "open",
+          channels: "missing",
+          outcome: openMissing,
+        },
+        { picture, grant, mux: "held", channels: "open", outcome: heldBoth },
+        {
+          picture,
+          grant,
+          mux: "held",
+          channels: "missing",
+          outcome: heldMissing,
+        },
+      ],
+    );
+
+    function emitNav(url: string, loading: boolean): void {
+      act(() => {
+        liveStream().emit(
+          {
+            kind: "navState",
+            hasBinaryPayload: false,
+            url,
+            canGoBack: true,
+            canGoForward: false,
+            loading,
+          },
+          null,
+        );
+      });
+    }
+
+    function decodeCurrentVideo(): void {
+      const video = attachTrack(0);
+      giveSurfaceABox(video);
+      markDecodedSize(video, 800, 600);
+      act(() => {
+        fireEvent.loadedMetadata(video);
+      });
+      decodeFrame(video);
+    }
+
+    /** A video-mode session showing `picture`, with the surface boxed to 800x600. */
+    async function mountSession(picture: Picture): Promise<HTMLElement> {
+      renderTile();
+      if (picture !== "valid cover" && picture !== "stale cover") {
+        await offer(1, "video");
+        decodeCurrentVideo();
+      } else {
+        paintJpeg(7, [1, 2, 3]);
+        const cover = screencastImage();
+        if (cover === null) throw new Error("expected the JPEG cover");
+        paintImage(cover);
+        await offer(1, "video");
+        giveSurfaceABox(cover);
+      }
+      emitNav("http://localhost:3000/a", false);
+      const button = screen.getByRole("button", {
+        name: "Browser screencast controls",
+      });
+      giveSurfaceABox(button);
+      return button;
+    }
+
+    /** The page navigates, and the host publishes the next document's epoch. */
+    function navigateToEpoch10(): void {
+      emitNav("http://localhost:3000/b", true);
+      emitNav("http://localhost:3000/b", false);
+      act(() => {
+        liveStream().emit(
+          { kind: "viewportEpoch", hasBinaryPayload: false, epoch: 10 },
+          null,
+        );
+      });
+    }
+
+    function grantClaim(kind: "preArm" | "arm"): void {
+      const armEpoch = liveStream().sentFrames.findLast(
+        (frame) => frame.kind === kind,
+      )?.armEpoch;
+      if (typeof armEpoch !== "number")
+        throw new Error("expected a control request");
+      act(() => {
+        liveStream().emit(
+          { kind: "armed", hasBinaryPayload: false, armEpoch },
+          null,
+        );
+      });
+    }
+
+    /** What happens to the picture after the grant and the hold. */
+    function disturb(picture: Picture): void {
+      if (picture === "stale cover") navigateToEpoch10();
+      else if (picture === "same-epoch pushState")
+        emitNav("http://localhost:3000/a#section", false);
+      else if (picture === "fallback before JPEG paint")
+        emitCaptureMode("jpeg");
+    }
+
+    /** The first picture that can be verified against the new target. */
+    function presentNewPicture(picture: Picture): {
+      readonly castSequence: number | null;
+      readonly viewportEpoch: number | null;
+    } {
+      if (picture === "stale cover") {
+        decodeCurrentVideo();
+        return { castSequence: null, viewportEpoch: 10 };
+      }
+      const image = screencastImage();
+      if (image === null) throw new Error("expected the fallback JPEG");
+      giveSurfaceABox(image);
+      paintImage(image);
+      return { castSequence: 8, viewportEpoch: null };
+    }
+
+    function holdMux(): void {
+      act(() => {
+        liveStream().emitContinuityStatus("reconnecting", "held");
+      });
+    }
+
+    function advance(ms: number): void {
+      act(() => {
+        vi.advanceTimersByTime(ms);
+      });
+    }
+
+    function goBackFrames(): Array<Record<string, unknown>> {
+      return liveStream().sentFrames.filter((frame) => frame.kind === "goBack");
+    }
+
+    function checkMarkerTiming({
+      mux,
+      picture,
+      outcome,
+    }: (typeof ROWS)[number]): void {
+      // Neither a fresh probe nor an acknowledged JPEG restores a click
+      // target until the replacement image is displayed.
+      const marker = (): HTMLElement | null =>
+        screen.queryByText("Reconnecting");
+      advance(2_000);
+      if (mux === "open") emitRttProbe(1);
+      if (picture === "fallback before JPEG paint") {
+        act(() => jpegFrame(8, [4, 5, 6]));
+        expect(liveStream().sentFrames).toContainEqual(
+          expect.objectContaining({ kind: "ack", sequence: 8 }),
+        );
+      }
+      advance(2_999);
+      if (outcome !== "none") expect(marker()).toBeNull();
+      advance(1);
+      expect(marker() !== null).toBe(outcome !== "all");
+      advance(5_000);
+      if (mux === "open") emitRttProbe(2);
+      expect(marker() !== null).toBe(outcome !== "all");
+    }
+
+    it.each(ROWS)(
+      "$picture, grant $grant, mux $mux, channels $channels: $outcome",
+      async (row) => {
+        const { picture, grant, mux, channels, outcome } = row;
+        vi.useFakeTimers();
+        const page = outcome === "all";
+        const nav = outcome !== "none";
+        const button = await mountSession(picture);
+        const peer = channels === "open" ? openInputChannelPair(0) : null;
+        let granted = grant !== "none";
+        if (grant === "hover pre-arm") {
+          fireEvent.pointerEnter(button);
+          grantClaim("preArm");
+        }
+        if (grant === "engaged") armTile();
+        if (mux === "held") {
+          holdMux();
+          // Time already spent on a held mux with a working peer is not loss
+          // of the page, so it never counts toward the marker.
+          advance(3_000);
+        }
+        disturb(picture);
+        const asksForGrant = (): boolean =>
+          liveStream().sentFrames.some((frame) => frame.kind === "arm");
+        // The grant arrives after the first action that asked for it.
+        const answerAsk = (): void => {
+          if (granted || !asksForGrant()) return;
+          grantClaim("arm");
+          granted = true;
+        };
+
+        const ime = screen.getByRole("textbox", { name: "Browser IME input" });
+        const back = screen.getByRole("button", { name: "Back" });
+        expect(button.getAttribute("aria-disabled") === "true").toBe(!page);
+        expect(ime.getAttribute("aria-disabled") === "true").toBe(!page);
+        expect(back).toHaveProperty("disabled", !nav);
+
+        clickTile(button);
+        if (!page) wheelTile(button);
+        if (!page && !granted) expect(asksForGrant()).toBe(false);
+        answerAsk();
+        if (peer !== null)
+          expect(peer.reliable.sends).toEqual(
+            pointerFrames().map((frame) => JSON.stringify(frame)),
+          );
+        const target = {
+          viewportEpoch: 9,
+          castSequence: null,
+          normalizedX: 0.5,
+          normalizedY: 0.5,
+        };
+        expect(pointerFrames()).toMatchObject(
+          page
+            ? [
+                { type: "down", ...target },
+                { type: "up", ...target },
+              ]
+            : [],
+        );
+
+        checkMarkerTiming(row);
+
+        // A mux-only action ends the channels' lead until the mux catches up,
+        // so on a held mux it comes last.
+        const pressBack = (): void => {
+          fireEvent.click(back);
+          answerAsk();
+          expect(goBackFrames()).toMatchObject(nav ? [{ kind: "goBack" }] : []);
+          if (!nav && !granted) expect(asksForGrant()).toBe(false);
+        };
+        if (mux === "open") pressBack();
+
+        if (!page && nav) {
+          const presented = presentNewPicture(picture);
+          expect(button.getAttribute("aria-disabled")).not.toBe("true");
+          expect(screen.queryByText("Reconnecting")).toBeNull();
+          clickTile(button);
+          answerAsk();
+          expect(pointerFrames()).toMatchObject([
+            {
+              type: "down",
+              ...presented,
+              normalizedX: 0.5,
+              normalizedY: 0.5,
+            },
+            { type: "up", ...presented },
+          ]);
+        }
+        if (mux === "held") pressBack();
+      },
+    );
+
+    it.each([
+      { order: "Back before the hold", recovery: "a covering ack" },
+      { order: "Back before the hold", recovery: "a live mux" },
+      { order: "Back during the hold", recovery: "a covering ack" },
+      { order: "Back during the hold", recovery: "a live mux" },
+    ])(
+      "$order stops page input behind it and times the marker from the demotion, then $recovery restores it",
+      async ({ order, recovery }) => {
+        vi.useFakeTimers();
+        const button = await mountSession("decoded video");
+        const { reliable } = openInputChannelPair(0);
+        armTile();
+        const back = screen.getByRole("button", { name: "Back" });
+        if (order === "Back before the hold") {
+          fireEvent.click(back);
+          holdMux();
+        } else {
+          holdMux();
+          advance(3_000);
+          fireEvent.click(back);
+        }
+        const sent = goBackFrames().at(0);
+        if (typeof sent?.seq !== "number" || typeof sent.armEpoch !== "number")
+          throw new Error("expected a sequenced Back");
+        const { armEpoch, seq } = sent;
+        expect(goBackFrames()).toHaveLength(1);
+
+        expect(button.getAttribute("aria-disabled")).toBe("true");
+        clickTile(button);
+        expect(pointerFrames()).toEqual([]);
+        advance(4_999);
+        expect(screen.queryByText("Reconnecting")).toBeNull();
+        advance(1);
+        expect(screen.getByText("Reconnecting")).toBeTruthy();
+
+        act(() => {
+          if (recovery === "a covering ack") {
+            liveStream().emit(
+              {
+                kind: "inputAck",
+                hasBinaryPayload: false,
+                armEpoch,
+                lastSeq: seq,
+              },
+              null,
+            );
+          } else {
+            liveStream().emitContinuityStatus("open", "continued");
+          }
+        });
+
+        expect(screen.queryByText("Reconnecting")).toBeNull();
+        expect(button.getAttribute("aria-disabled")).not.toBe("true");
+        const beforeClick = reliable.sends.length;
+        clickTile(button);
+        expect(pointerFrames()).toMatchObject([
+          { type: "down", viewportEpoch: 9, castSequence: null },
+          { type: "up", viewportEpoch: 9, castSequence: null },
+        ]);
+        // A continuation opens the mux but cannot lift its ordering barrier.
+        expect(reliable.sends.slice(beforeClick)).toEqual(
+          recovery === "a covering ack"
+            ? pointerFrames().map((frame) => JSON.stringify(frame))
+            : [],
+        );
+      },
+    );
+
+    it("counts only the part of a transport mask without working channels", async () => {
+      vi.useFakeTimers();
+      await mountSession("valid cover");
+      const { reliable } = openInputChannelPair(0);
+      armTile();
+      advance(3_000);
+      reliable.setOpen(false);
+      advance(2_000);
+      holdMux();
+      advance(2_999);
+      expect(screen.queryByText("Reconnecting")).toBeNull();
+      advance(1);
+      expect(screen.getByText("Reconnecting")).toBeTruthy();
+    });
+
+    it("counts five seconds from each loss of control while signalling is held, and starts again after the channels return", async () => {
+      vi.useFakeTimers();
+      await mountSession("decoded video");
+      const { lossy } = openInputChannelPair(0);
+      armTile();
+      holdMux();
+      const marker = (): HTMLElement | null =>
+        screen.queryByText("Reconnecting");
+
+      // Working channels are control: a held mux alone shows nothing.
+      advance(5_000);
+      expect(marker()).toBeNull();
+
+      lossy.setOpen(false);
+      expect(marker()).toBeNull();
+      advance(4_999);
+      expect(marker()).toBeNull();
+      advance(1);
+      expect(marker()).not.toBeNull();
+
+      lossy.setOpen(true);
+      expect(marker()).toBeNull();
+
+      // Two short losses in the same hold never add up to one.
+      lossy.setOpen(false);
+      advance(3_000);
+      lossy.setOpen(true);
+      lossy.setOpen(false);
+      advance(3_000);
+      expect(marker()).toBeNull();
+      advance(2_000);
+      expect(marker()).not.toBeNull();
+    });
   });
 });
 
@@ -2236,22 +2756,6 @@ describe("BrowserPeekTile input ack", () => {
       }),
     );
     fireEvent.keyUp(ime, { key, code });
-  }
-
-  interface FakeChannel extends MediaDataChannel {
-    readonly sends: string[];
-  }
-
-  function fakeChannel(label: string): FakeChannel {
-    const sends: string[] = [];
-    return {
-      label,
-      sends,
-      isOpen: () => true,
-      send: (payload) => sends.push(payload),
-      close: () => {},
-      onStateChange: null,
-    };
   }
 
   beforeEach(() => {
@@ -3475,11 +3979,7 @@ describe("BrowserPeekTile input ack", () => {
         null,
       );
     });
-    paintJpeg(1, [4, 5, 6]);
-    const image = screencastImage();
-    if (image === null) throw new Error("expected the recovered picture");
-    markImageComplete(image);
-    fireEvent.load(image);
+    expect(screen.queryByText("Reconnecting")).toBeNull();
     expect(mirroredEdits(stream)).toMatchObject([
       { kind: "textEdit", editSeq: 1, text: "a" },
       { kind: "textEdit", editSeq: 2, text: "b" },
@@ -3812,7 +4312,7 @@ describe("BrowserPeekTile input ack", () => {
     },
   );
 
-  it("clears the revoked epoch watchdog and ignores a stale revoke of the active epoch", () => {
+  it("keeps the active arm usable after a stale revoke and a slow edit acknowledgement", () => {
     vi.useFakeTimers();
     const matchMedia = window.matchMedia.bind(window);
     vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
@@ -3929,23 +4429,12 @@ describe("BrowserPeekTile input ack", () => {
       );
       vi.advanceTimersByTime(3_000);
     });
-    const pointerCountWhileStalled = pointerFrames().length;
+    const beforeClick = pointerFrames().length;
     clickTile(controls);
-    expect(pointerFrames()).toHaveLength(pointerCountWhileStalled);
-
-    act(() => {
-      stream.emit(
-        {
-          kind: "inputAck",
-          hasBinaryPayload: false,
-          armEpoch: 2,
-          lastSeq: epochTwoEdit.seq,
-        },
-        null,
-      );
-    });
-    clickTile(controls);
-    expect(pointerFrames()).toHaveLength(pointerCountWhileStalled + 2);
+    expect(pointerFrames().slice(beforeClick)).toMatchObject([
+      { type: "down", armEpoch: 2 },
+      { type: "up", armEpoch: 2 },
+    ]);
   });
 });
 

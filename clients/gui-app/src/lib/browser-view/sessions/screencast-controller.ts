@@ -221,6 +221,8 @@ export interface ScreencastImeHandlers {
   ) => void;
 }
 
+export type ScreencastInputAccess = "all" | "navigation" | "none";
+
 /**
  * The moments the controller has to tell React about. Everything else it
  * owns outright - the epochs, the queues, the pointer bookkeeping - is state no
@@ -233,13 +235,11 @@ export interface ScreencastControllerListeners {
     editConflict: boolean,
   ) => void;
   readonly onFieldInputChange: (state: ScreencastFieldInput) => void;
-  /**
-   * The viewer took CONTROL of this tab - a press, a nav, focus in the IME -
-   * as opposed to merely holding the host-side claim a hover pre-arm raised.
-   * Everything a render shows about being in control hangs off this, not off
-   * the arm epoch, which a pre-arm also owns.
-   */
-  readonly onControlEngaged: (armEpoch: number) => void;
+  /** A hover grant can send input, but only a gesture publishes control. */
+  readonly onGrant: (
+    grant: number | "preArm",
+    transport: "peer" | "mux",
+  ) => void;
   /** Local arm torn down: React must drop armed / dialog / composing state. */
   readonly onLocalArmCleared: () => void;
   readonly onComposingChange: (composing: boolean) => void;
@@ -344,8 +344,7 @@ export interface ScreencastController {
   readonly noteStreamLost: (redials: boolean) => void;
   /** A deliberate subscription replacement must not resume field ownership. */
   readonly noteStreamDetached: () => void;
-  readonly noteStreamHeld: () => void;
-  readonly noteStreamResumed: () => void;
+  readonly setInputAccess: (access: ScreencastInputAccess) => void;
   readonly noteCompositionCapability: (frame: CompositionCapability) => void;
   readonly noteTextFocus: (frame: TextFocus) => void;
   readonly noteTextFocusReady: (supported: boolean) => void;
@@ -405,7 +404,6 @@ export interface ScreencastController {
   readonly handleDocumentKeyUp: (event: KeyboardEvent) => void;
   /** The native `beforeinput`, which React's `onBeforeInput` never sees. */
   readonly handleBeforeInput: (event: InputEvent) => void;
-  /** The host's report of the tab's page, from every `navState` frame. */
   readonly noteNavState: (url: string, loading: boolean) => void;
   readonly abandonKeystrokes: () => void;
   readonly abandonPointers: () => void;
@@ -737,7 +735,6 @@ export function createScreencastController(options: {
    * would be aimed at pixels nobody can see.
    */
   readonly readVideoPainting: () => boolean;
-  readonly readInputHeld?: () => boolean;
   /**
    * Whether the host refuses a press or scroll naming a frame or epoch it no
    * longer presents (`browser.screencast@2.2`), so one the page moved under can
@@ -792,7 +789,7 @@ export function createScreencastController(options: {
   let inputEnabled = true;
   /** Whether what is sent now reaches the host, or waits for it on a resume. */
   let streamOpen = false;
-  let inputHeld = false;
+  let inputAccess: ScreencastInputAccess = "all";
   let armEpochCounter = 0;
   let desiredArmEpoch: number | null = null;
   let activeArmEpoch: number | null = null;
@@ -996,10 +993,13 @@ export function createScreencastController(options: {
     abandonedKey = null;
   };
 
-  /** An epoch can only address the decoded video that the viewer sees. */
+  // The JPEG cover and the incoming video share the host viewport. Once
+  // JPEG capture stops, the host maps that visible layout by epoch.
   const correlationToken = (): number | null => {
     if (captureMode === "video") {
-      return readVideoPainting() ? viewportEpoch : null;
+      return readVideoPainting() || presentedFrame !== null
+        ? viewportEpoch
+        : null;
     }
     return presentedCastSequence();
   };
@@ -1067,15 +1067,25 @@ export function createScreencastController(options: {
     });
   };
 
+  const publishGrant = (): void => {
+    if (activeArmEpoch !== null)
+      listeners.onGrant(
+        gestureArmed ? activeArmEpoch : "preArm",
+        inputTransport === null ? "mux" : "peer",
+      );
+  };
+
+  const setActiveTransport = (next: ScreencastInputTransport | null): void => {
+    const changed = (inputTransport === null) !== (next === null);
+    inputTransport = next;
+    if (changed) publishGrant();
+  };
+
   const sendWireInput = (
     input: ControllerInput,
     channel: BrowserInputChannelLabel | null,
   ): void => {
-    if (
-      options.readInputHeld?.() === true &&
-      !maySendWhileHeld(wireFrame(input))
-    )
-      return;
+    if (inputAccess === "none" && !maySendWhileHeld(wireFrame(input))) return;
     sendAllowedWireInput(input, channel);
   };
 
@@ -1142,7 +1152,7 @@ export function createScreencastController(options: {
     // mux until the host acks it, and promotion takes the channel back then -
     // in either capture mode, since the plane can return to video before the
     // ack does.
-    if (transport !== null) inputTransport = null;
+    if (transport !== null) setActiveTransport(null);
     lastMuxInputSeq = wire.seq;
     sendFrame(wire);
   };
@@ -1158,7 +1168,7 @@ export function createScreencastController(options: {
    */
   const adoptPendingTransport = (): void => {
     if (pendingInputTransport === null || lastMuxInputSeq !== null) return;
-    inputTransport = pendingInputTransport;
+    setActiveTransport(pendingInputTransport);
   };
 
   const releaseCapture = (captured: CapturedPointer | null): void => {
@@ -1283,8 +1293,7 @@ export function createScreencastController(options: {
   const fieldIsFocused = (): boolean =>
     isCoarsePointer() && isKeyInput(document.activeElement);
 
-  const transportHeld = (): boolean =>
-    !streamOpen || inputHeld || options.readInputHeld?.() === true;
+  const transportHeld = (): boolean => !streamOpen || inputAccess === "none";
 
   const fieldTransportBlocked = (): boolean =>
     transportHeld() || activeArmEpoch === null || !mirrorReadyToSend;
@@ -1819,7 +1828,7 @@ export function createScreencastController(options: {
     if (input !== null && isCoarsePointer())
       applyFieldSnapshot(input, frame, reconciliation.value, changed);
     flushFieldEdits();
-    if (activeArmEpoch !== null) flushPendingInput();
+    flushPendingInput();
   };
 
   /**
@@ -2142,12 +2151,11 @@ export function createScreencastController(options: {
   const engageControl = (): void => {
     if (gestureArmed) return;
     gestureArmed = true;
-    if (activeArmEpoch !== null) listeners.onControlEngaged(activeArmEpoch);
+    publishGrant();
   };
 
   const preArm = (): void => {
-    if (!inputEnabled) return;
-    if (options.readInputHeld?.() === true) return;
+    if (!inputEnabled || inputAccess !== "all") return;
     if (desiredArmEpoch !== null || activeArmEpoch !== null || preArmDenied) {
       return;
     }
@@ -2163,8 +2171,7 @@ export function createScreencastController(options: {
    * epoch matches it any more).
    */
   const armForGesture = (): void => {
-    if (!inputEnabled) return;
-    if (options.readInputHeld?.() === true) return;
+    if (!inputEnabled || inputAccess === "none") return;
     // The proxy move can run even after its arm was revoked.
     if (mirroredImeHandoffFrom !== null) return;
     if (activeArmEpoch !== null) {
@@ -2339,9 +2346,25 @@ export function createScreencastController(options: {
    * may be all there is to take it. For what it names see `mapReplayWheel`.
    */
   const flushPendingInput = (): void => {
+    if (
+      inputAccess === "none" ||
+      activeArmEpoch === null ||
+      pendingInput.length === 0 ||
+      (isMirroring() && !mirrorReadyToSend)
+    )
+      return;
+    if (inputAccess === "navigation") {
+      // A toolbar claim can be granted before the replacement picture.
+      const held = pendingInput;
+      pendingInput = [];
+      for (const entry of held) {
+        if (entry.kind === "nav") sendInput(entry.frame);
+        else pendingInput.push(entry);
+      }
+      return;
+    }
     const queued = pendingInput;
     pendingInput = [];
-    if (activeArmEpoch === null || queued.length === 0) return;
     const downAtGrant = [...pointerDowns.values()];
     pointerDowns.clear();
     let discardedOnReplay = false;
@@ -2372,9 +2395,9 @@ export function createScreencastController(options: {
     preArmDenied = false;
     adoptPendingTransport();
     activeArmEpoch = armEpoch;
-    if (gestureArmed) listeners.onControlEngaged(armEpoch);
+    publishGrant();
     flushFieldEdits();
-    if (!isMirroring() || mirrorReadyToSend) flushPendingInput();
+    flushPendingInput();
     settlePressWaiters();
   };
 
@@ -2477,6 +2500,7 @@ export function createScreencastController(options: {
       sendInput({ kind: "insertText", text, ...stamp });
       return;
     }
+    if (inputAccess !== "all") return;
     if (activeArmEpoch !== null) {
       if (!textTargetLost) sendInput({ kind: "insertText", text, ...stamp });
       return;
@@ -2769,7 +2793,7 @@ export function createScreencastController(options: {
     mirror: MirroredComposition,
     operation: BrowserCompositionOperation,
   ): boolean => {
-    if (options.readInputHeld?.() === true) return false;
+    if (inputAccess !== "all") return false;
     if (
       mirror.phase === "retired" ||
       compositionCapability?.target?.targetToken !==
@@ -3108,7 +3132,7 @@ export function createScreencastController(options: {
       heldFieldActions.push({ kind: "input", input: frame });
       return;
     }
-    if (options.readInputHeld?.() === true) return;
+    if (inputAccess === "none") return;
     invalidateLegacyTextTarget("displaced");
     if (activeArmEpoch !== null) {
       sendInput(frame);
@@ -3386,7 +3410,7 @@ export function createScreencastController(options: {
     event: ReactPointerEvent<HTMLButtonElement>,
     chorded: boolean,
   ): void => {
-    if (options.readInputHeld?.() === true) return;
+    if (inputAccess !== "all") return;
     let focusIme: PressImeFocus = null;
     let surface: PressSurface | null = null;
     if (!chorded) {
@@ -3951,7 +3975,7 @@ export function createScreencastController(options: {
       clientX: touch.startX,
       clientY: touch.startY,
     });
-    if (activeArmEpoch !== null) {
+    if (activeArmEpoch !== null && inputAccess === "all") {
       logTap(aimed ? "sent" : "stale-frame", downSequence);
       sendPointerClick(pressed, released, press);
       if (!aimed) noteLostPress();
@@ -3959,8 +3983,7 @@ export function createScreencastController(options: {
     }
     // A stale tap is judged again, and lost, when it is replayed.
     logTap(aimed ? "queued" : "stale-frame", downSequence);
-    // Still waiting on the host's `armed`: queue the pair behind whatever the
-    // finger did before it.
+    // Keep the pair together until both the grant and route are usable.
     pendingInput.push({
       kind: "tap",
       down: pressed,
@@ -4244,11 +4267,14 @@ export function createScreencastController(options: {
     event: KeyReleaseEvent,
     source: "ime" | "ime-refused" | "outside",
   ): boolean => {
+    // The grant and a usable route may return in either order. Match a
+    // release to the down still waiting in the queue before checking the arm.
+    if (pendingInput.length > 0 && holdKeyUp(event)) return true;
     if (
       activeArmEpoch === null &&
       (source !== "ime" || !shouldHoldFieldInput())
     )
-      return holdKeyUp(event);
+      return false;
     const code = screencastKeyCode(event);
     const identity =
       source === "outside"
@@ -4497,9 +4523,9 @@ export function createScreencastController(options: {
     setCaptureMode: (mode) => {
       if (mode === captureMode) return;
       captureMode = mode;
-      // The frame painted before the switch belongs to a cast that stopped or
-      // has not restarted.
-      retirePresentation();
+      // Keep the painted cover while video decodes. A fallback starts a
+      // different JPEG cast and cannot reuse the old sequence.
+      if (mode === "jpeg") retirePresentation();
       // A press made on the other plane is no longer aimed
       // (`pressStillAimed`), and still goes, naming the old plane's token: the
       // host refuses a JPEG frame once its cast stopped, and maps a video
@@ -4511,7 +4537,7 @@ export function createScreencastController(options: {
       pendingInputTransport = transport;
       // Demotion is immediate and safe (the fast frames were sent first, so
       // they arrive first); promotion waits for a drained mux.
-      if (transport === null) inputTransport = null;
+      if (transport === null) setActiveTransport(null);
       else adoptPendingTransport();
     },
     noteFrameArrived: (sequence, metadata) => {
@@ -4597,14 +4623,15 @@ export function createScreencastController(options: {
       )
         resetMirroredComposition(composition);
     },
-    noteStreamHeld: () => {
-      inputHeld = true;
-      retireUnmirroredTyping();
-    },
-    noteStreamResumed: () => {
-      inputHeld = false;
+    setInputAccess: (access) => {
+      if (inputAccess === access) return;
+      inputAccess = access;
+      if (access === "none") {
+        retireUnmirroredTyping();
+        return;
+      }
       flushFieldEdits();
-      if (activeArmEpoch !== null) flushPendingInput();
+      flushPendingInput();
     },
     noteStreamLost: (redials) => {
       const wasStreamOpen = streamOpen;
@@ -4708,7 +4735,7 @@ export function createScreencastController(options: {
       // Editing conventions win over physical browser chords. The IME input
       // forwards the event to the page; an address field keeps its own undo.
       if (isTextHistoryShortcut(event, isMac())) return;
-      if (isScreencastModChord(event, "l")) {
+      if (inputAccess !== "none" && isScreencastModChord(event, "l")) {
         event.preventDefault();
         event.stopPropagation();
         claimedLocalCodes.add(event.code);
@@ -4718,7 +4745,7 @@ export function createScreencastController(options: {
         focusScreencastAddressBar(tile);
         return;
       }
-      if (isScreencastModChord(event, "r")) {
+      if (inputAccess !== "none" && isScreencastModChord(event, "r")) {
         event.preventDefault();
         event.stopPropagation();
         claimedLocalCodes.add(event.code);
@@ -4816,8 +4843,7 @@ export function createScreencastController(options: {
     abandonKeystrokes,
     abandonPointers,
     handleWheel: (event, surface) => {
-      if (!inputEnabled) return;
-      if (options.readInputHeld?.() === true) return;
+      if (!inputEnabled || inputAccess !== "all") return;
       // A tile without control that is not showing asks for nothing.
       if (activeArmEpoch === null && !visible) return;
       event.preventDefault();
@@ -4848,7 +4874,7 @@ export function createScreencastController(options: {
     },
     overlayHandlers: {
       onFocus: (event) => {
-        if (!inputEnabled) return;
+        if (!inputEnabled || inputAccess !== "all") return;
         if (followsPageTextFocus() || isWindowFocusRestore(event.target))
           return;
         keyInput()?.focus();
@@ -4864,7 +4890,7 @@ export function createScreencastController(options: {
       // it leaves; a deliberate gesture arm is not, so control survives the
       // pointer wandering off the tile.
       onPointerLeave: () => {
-        if (!gestureArmed) detachLocalArm();
+        if (!gestureArmed) clearLocalArm(true);
       },
       // A finger is translated before it reaches the pointer path: forwarded
       // verbatim it becomes a mouse drag, which on the remote page selects
@@ -4872,8 +4898,7 @@ export function createScreencastController(options: {
       // settlement when the touch viewer can read page focus; its other
       // buttons keep the pointer path and their button.
       onPointerDown: (event) => {
-        if (!inputEnabled) return;
-        if (options.readInputHeld?.() === true) return;
+        if (!inputEnabled || inputAccess !== "all") return;
         if (event.pointerType === "touch" && readNativeTouch?.() === true) {
           onNativeTouchDown(event);
           return;
@@ -4890,8 +4915,7 @@ export function createScreencastController(options: {
         onPointerDown(event, false);
       },
       onPointerMove: (event) => {
-        if (!inputEnabled) return;
-        if (options.readInputHeld?.() === true) return;
+        if (!inputEnabled || inputAccess !== "all") return;
         if (
           event.pointerType === "touch" &&
           (nativeTouches.size > 0 || readNativeTouch?.() === true)
@@ -5012,15 +5036,12 @@ export function createScreencastController(options: {
         releaseForwardedKeys(true);
       },
       onKeyDown: (event) => {
-        if (
-          inputEnabled &&
-          (fieldIsFocused() || options.readInputHeld?.() !== true)
-        )
+        if (inputEnabled && (fieldIsFocused() || inputAccess === "all"))
           onImeKeyDown(event);
       },
       onKeyUp: onImeKeyUp,
       onPaste: (event) => {
-        if (!inputEnabled) return;
+        if (!inputEnabled || (inputAccess !== "all" && !isMirroring())) return;
         setPendingKey(null);
         if (!visible) return;
         const text = event.clipboardData.getData("text/plain");
@@ -5035,7 +5056,7 @@ export function createScreencastController(options: {
         commitText(text, typedStamp());
       },
       onCompositionStart: (event) => {
-        if (!inputEnabled) return;
+        if (!inputEnabled || (inputAccess !== "all" && !isMirroring())) return;
         if (isMirroring()) {
           setPendingKey(null);
           discardCompositionEnd = false;
