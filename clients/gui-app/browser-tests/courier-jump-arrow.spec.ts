@@ -46,6 +46,27 @@ async function tapScrollUp(page: Page): Promise<void> {
     touchPoints: [],
   });
   await expect(page.locator(PILL)).not.toHaveAttribute("aria-hidden", "true");
+  await page.evaluate(async () => {
+    const scroller = document.querySelector<HTMLElement>(
+      '[data-testid="chat-messages-scroll"]',
+    );
+    if (scroller === null) throw new Error("scroller is missing");
+    await new Promise<void>((resolve, reject) => {
+      let previousTop = scroller.scrollTop;
+      let stableFrames = 0;
+      let frames = 0;
+      const sample = (): void => {
+        const currentTop = scroller.scrollTop;
+        stableFrames = currentTop === previousTop ? stableFrames + 1 : 0;
+        previousTop = currentTop;
+        frames += 1;
+        if (stableFrames >= 10) resolve();
+        else if (frames >= 240) reject(new Error("scroll did not settle"));
+        else requestAnimationFrame(sample);
+      };
+      requestAnimationFrame(sample);
+    });
+  });
 }
 
 test.describe("desktop", () => {
@@ -98,15 +119,14 @@ test.describe("desktop", () => {
     const arrow = page.locator(PILL);
     await page.keyboard.press("Tab");
     await arrow.evaluate((button) => (button as HTMLElement).focus());
-    await expect(page.locator('[data-slot="tooltip-content"]')).toContainText(
-      "Jump to latest",
-    );
+    const openTooltip = page
+      .locator('[data-slot="tooltip-content"]:not([data-state="closed"])')
+      .filter({ hasText: "Jump to latest" });
+    await expect(openTooltip).toBeVisible();
 
     await page.mouse.move(0, 0);
     await arrow.hover();
-    await expect(page.locator('[data-slot="tooltip-content"]')).toContainText(
-      "Jump to latest",
-    );
+    await expect(openTooltip).toBeVisible();
   });
 });
 
@@ -124,25 +144,21 @@ test.describe("phone", () => {
     const arrow = page.locator(PILL);
     const box = await arrow.boundingBox();
     if (box === null) throw new Error("arrow has no bounds");
-    const client = await page.context().newCDPSession(page);
     const x = box.x + box.width / 2;
     const y = box.y + box.height / 2;
-    await client.send("Input.dispatchTouchEvent", {
-      type: "touchStart",
-      touchPoints: [{ x, y }],
-    });
-    await client.send("Input.dispatchTouchEvent", {
-      type: "touchEnd",
-      touchPoints: [],
-    });
+    await page.touchscreen.tap(x, y);
     const tooltipSamples = await page.evaluate(
       () =>
         new Promise<boolean[]>((resolve) => {
           const samples: boolean[] = [];
           let count = 0;
           const sample = (): void => {
-            const tooltip = document.querySelector<HTMLElement>(
-              '[data-slot="tooltip-content"]',
+            const tooltip = Array.from(
+              document.querySelectorAll<HTMLElement>(
+                '[data-slot="tooltip-content"]:not([data-state="closed"])',
+              ),
+            ).find((element) =>
+              element.textContent?.includes("Jump to latest"),
             );
             samples.push(
               tooltip !== null &&
