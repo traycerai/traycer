@@ -47,7 +47,7 @@ function chat(title: string, chatKind: "bot" | "thread"): ChatProjection {
   return {
     id: CHAT_ID,
     title,
-    parentId: chatKind === "thread" ? "parent-bot" : undefined,
+    parentId: chatKind === "thread" ? "parent-bot" : null,
     threadOf: chatKind === "thread" ? "parent-bot" : undefined,
     chatKind,
     createdAt: 1,

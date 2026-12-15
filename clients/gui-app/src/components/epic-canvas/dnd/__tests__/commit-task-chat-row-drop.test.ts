@@ -10,7 +10,10 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
-import type { EpicNodeRef } from "@/stores/epics/canvas/types";
+import type {
+  EpicCanvasTileRef,
+  EpicNodeRef,
+} from "@/stores/epics/canvas/types";
 import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
@@ -35,7 +38,7 @@ const noopStreamClientFactory: EpicStreamClientFactory = () => ({
 const CHAT: ChatProjection = {
   id: CHAT_ID,
   title: "Build runner",
-  parentId: undefined,
+  parentId: null,
   threadOf: undefined,
   chatKind: "bot",
   createdAt: 1,
@@ -87,26 +90,27 @@ function canvasFor(tabId: string) {
   return canvas;
 }
 
-function chatRefs(tabId: string) {
+function chatRefs(tabId: string): ReadonlyArray<EpicCanvasTileRef> {
   return Object.values(canvasFor(tabId).tilesByInstanceId).filter(
-    (ref) => ref.type === "chat" && ref.id === CHAT_ID,
+    (ref): ref is EpicCanvasTileRef =>
+      ref !== undefined && ref.type === "chat" && ref.id === CHAT_ID,
   );
 }
 
 function paneAt(tabId: string, index: number) {
-  const pane = collectPanes(canvasFor(tabId).root)[index];
+  const pane = collectPanes(canvasFor(tabId).root).at(index);
   if (pane === undefined) throw new Error(`pane ${index} missing for ${tabId}`);
   return pane;
 }
 
-function tileForInstance(tabId: string, instanceId: string): EpicNodeRef {
+function tileForInstance(tabId: string, instanceId: string): EpicCanvasTileRef {
   const ref = canvasFor(tabId).tilesByInstanceId[instanceId];
   if (ref === undefined)
     throw new Error(`tile ${instanceId} missing for ${tabId}`);
   return ref;
 }
 
-function firstChatRef(tabId: string): EpicNodeRef {
+function firstChatRef(tabId: string): EpicCanvasTileRef {
   const ref = chatRefs(tabId)[0];
   if (ref === undefined) throw new Error(`chat ref missing for ${tabId}`);
   return ref;
