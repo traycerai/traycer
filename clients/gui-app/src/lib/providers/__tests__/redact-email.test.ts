@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { redactEmail } from "../redact-email";
+import { redactEmail } from "@traycer/protocol/utils/text/redact-email";
 
 describe("redactEmail", () => {
   it("keeps the first local-part char and the domain's first char", () => {

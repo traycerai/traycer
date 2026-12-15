@@ -11,7 +11,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { createReportIssueContext } from "@/lib/report-issue-context";
-import { redactEmail } from "@/lib/providers/redact-email";
+import { redactEmail } from "@traycer/protocol/utils/text/redact-email";
 import {
   ProfileDropdown,
   type ProfileDropdownShortcutHint,
