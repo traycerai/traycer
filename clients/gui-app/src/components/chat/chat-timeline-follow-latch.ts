@@ -458,6 +458,16 @@ export interface ChatTimelineFollowLatch {
   /** Cancels any app-owned correction and supersedes a pending LegendList
    *  end command before a real reader gesture. */
   readonly noteReaderGesture: (intent: ChatTimelineReaderGestureIntent) => void;
+  /**
+   * Holds the view as a finger resting on the transcript does, for a surface
+   * the person is reading it through (a tapped message's actions), and
+   * returns the release. The hold arms the contact `touchstart` arms; the
+   * release ends it as a lift ends a touch, once no finger is down and no
+   * other holder remains, so follow resumes exactly as after a still tap.
+   * Holders and fingers are counted apart: a finger lifting while held ends
+   * nothing, and a release while a finger is down leaves the finger's arm.
+   */
+  readonly holdContact: () => () => void;
   /** A handled toward-end key moved nothing at the physical end. */
   readonly noteReaderKeyAtEnd: () => void;
   /** Owns an explicit animated/non-animated "go live" operation. */
@@ -2297,6 +2307,16 @@ export function useChatTimelineFollowLatch(
   // report, not from the view the lift saw.
   const liftAwaitsLandingRef = useRef(false);
   const lastTouchClientYRef = useRef<number | null>(null);
+  /** Whether a finger is on the transcript now (its last touch left one). */
+  const fingerDownRef = useRef(false);
+  /** Surfaces holding the contact (`holdContact`), apart from fingers. */
+  const contactHoldersRef = useRef(0);
+  /** The arm and release `holdContact` uses, from the effect that owns the
+   *  transcript's touch listeners. */
+  const contactRef = useRef<{
+    readonly arm: () => void;
+    readonly release: () => void;
+  } | null>(null);
   // Whether an owned free navigation still owns the view: from its begin
   // until its completion, reader input, an end navigation or unmount. Its
   // arm cannot say so - the navigation's own first report may consume it.
@@ -5049,6 +5069,10 @@ export function useChatTimelineFollowLatch(
     };
     const handleTouchStart = (event: TouchEvent): void => {
       lastTouchClientYRef.current = event.touches.item(0)?.clientY ?? null;
+      fingerDownRef.current = true;
+      armContact();
+    };
+    const armContact = (): void => {
       touchAwayFloorRef.current = null;
       const liveNode = listRef.current?.getScrollableNode();
       const geometry = liveNode ? readScrollGeometry(liveNode) : null;
@@ -5134,8 +5158,15 @@ export function useChatTimelineFollowLatch(
     };
     const clearTouch = (event: TouchEvent): void => {
       lastTouchClientYRef.current = null;
+      const lifted = event.touches.length === 0;
+      if (lifted) fingerDownRef.current = false;
+      // A surface still holds the contact: its release ends it.
+      if (contactHoldersRef.current > 0) return;
+      releaseContact(lifted);
+    };
+    const releaseContact = (lifted: boolean): void => {
       const travel = readerAnchorTravelRef.current;
-      if (travel?.kind === "touch" && event.touches.length === 0) {
+      if (travel?.kind === "touch" && lifted) {
         travel.lifted = true;
       }
       const liveNode = listRef.current?.getScrollableNode();
@@ -5326,6 +5357,12 @@ export function useChatTimelineFollowLatch(
     touchRoot.addEventListener("touchstart", onTranscriptTouch, {
       passive: true,
     });
+    contactRef.current = {
+      arm: armContact,
+      release: () => {
+        releaseContact(true);
+      },
+    };
     touchRoot.addEventListener("touchmove", onTranscriptTouch, {
       passive: true,
     });
@@ -5430,6 +5467,7 @@ export function useChatTimelineFollowLatch(
         handleFrameScrollGesture,
       );
       touchRoot.removeEventListener("touchstart", onTranscriptTouch);
+      contactRef.current = null;
       touchRoot.removeEventListener("touchmove", onTranscriptTouch);
       touchRoot.removeEventListener("touchend", onTranscriptTouch);
       touchRoot.removeEventListener("touchcancel", onTranscriptTouch);
@@ -5468,6 +5506,22 @@ export function useChatTimelineFollowLatch(
     retireReaderAnchorForMove,
     supersedePendingEndCorrection,
   ]);
+
+  const holdContact = useCallback((): (() => void) => {
+    contactHoldersRef.current += 1;
+    // A finger already down holds the view with its own arm.
+    if (contactHoldersRef.current === 1 && !fingerDownRef.current) {
+      contactRef.current?.arm();
+    }
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      contactHoldersRef.current -= 1;
+      if (contactHoldersRef.current > 0 || fingerDownRef.current) return;
+      contactRef.current?.release();
+    };
+  }, []);
 
   const noteReaderAnchorSupplied = useCallback(
     (
@@ -5549,6 +5603,7 @@ export function useChatTimelineFollowLatch(
       requestPassiveReplay,
       setFollowIntent: setExplicitFollowIntent,
       noteReaderGesture,
+      holdContact,
       noteReaderKeyAtEnd,
       beginOwnedEndNavigation,
       beginOwnedFreeNavigation,
@@ -5583,6 +5638,7 @@ export function useChatTimelineFollowLatch(
       followEndIfPermitted,
       requestPassiveReplay,
       hasPendingEndCorrection,
+      holdContact,
       isAtStrictEnd,
       noteReaderAnchorSupplied,
       noteReaderGesture,
