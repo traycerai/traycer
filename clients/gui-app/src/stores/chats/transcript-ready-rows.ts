@@ -1,4 +1,7 @@
-import { TRANSCRIPT_RANGE_MAX_BYTES } from "@traycer/protocol/persistence/chat-transcript/read-range";
+import {
+  TRANSCRIPT_RANGE_ENVELOPE_RESERVE_BYTES,
+  TRANSCRIPT_RANGE_MAX_BYTES,
+} from "@traycer/protocol/persistence/chat-transcript/read-range";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 import {
@@ -360,14 +363,25 @@ export function pickTranscriptReadyStretch(
 export const READY_EDGE_HIDDEN_SCAN_BYTES = TRANSCRIPT_WINDOW_MAX_BYTES;
 
 /**
- * A row's expected load size: the index's, or for a row the index has not
- * described yet, a twentieth of a range.
+ * What one range answer holds for the rows: the store asks with the full
+ * range budget, and the host keeps its envelope's share back from it.
+ */
+const READY_PAGE_BYTES =
+  TRANSCRIPT_RANGE_MAX_BYTES - TRANSCRIPT_RANGE_ENVELOPE_RESERVE_BYTES;
+
+/** A row id's quotes and comma, and its record's separator, in an answer. */
+const ROW_FRAME_BYTES = 4;
+
+/**
+ * A row's expected share of an answer: its records by the index, plus its id
+ * and separators, which the answer carries too; for a row the index has not
+ * described yet, a twentieth of an answer.
  */
 function expectedRowBytes(window: TranscriptWindow, ordinal: number): number {
-  return (
-    window.skeleton[ordinal]?.byteLength ??
-    Math.floor(TRANSCRIPT_RANGE_MAX_BYTES / EAGER_TAIL_ROW_COUNT)
-  );
+  const entry = window.skeleton[ordinal];
+  if (entry === undefined)
+    return Math.floor(READY_PAGE_BYTES / EAGER_TAIL_ROW_COUNT);
+  return entry.byteLength + entry.rowId.length + ROW_FRAME_BYTES;
 }
 
 /** One edge of the shown stretch. */
@@ -429,7 +443,7 @@ function pageFrom(
     const next = step < 0 ? from - 1 : to;
     if (step < 0 ? next < limit : next >= limit) break;
     const nextBytes = expectedRowBytes(window, next);
-    if (bytes + nextBytes > TRANSCRIPT_RANGE_MAX_BYTES) break;
+    if (bytes + nextBytes > READY_PAGE_BYTES) break;
     bytes += nextBytes;
     if (step < 0) from = next;
     else to = next + 1;
