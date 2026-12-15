@@ -15,6 +15,10 @@ import {
 } from "./host-switcher-choices";
 import { HostSwitcherNewSandbox } from "./host-switcher-new-sandbox";
 import {
+  HOST_PICKER_ACTION_ICON,
+  HOST_PICKER_ACTION_ROW,
+} from "./host-picker-action-row";
+import {
   PickerPopover,
   PickerPopoverContent,
   PickerPopoverTrigger,
@@ -730,20 +734,21 @@ function HostSwitcherMenu(
                 />
               )}
               {action === null ? null : (
-                <Button
+                <button
                   type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="w-full justify-start"
+                  className={HOST_PICKER_ACTION_ROW}
                   data-testid={action.testId}
                   onClick={() => {
                     onDismiss();
                     action.onSelect();
                   }}
                 >
-                  <action.icon aria-hidden />
+                  <action.icon
+                    aria-hidden
+                    className={HOST_PICKER_ACTION_ICON}
+                  />
                   {action.label}
-                </Button>
+                </button>
               )}
             </>
           )

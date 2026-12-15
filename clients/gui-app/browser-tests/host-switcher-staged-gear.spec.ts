@@ -194,6 +194,65 @@ test("a long staged label truncates beside the gear, which stays inside the row"
   await expect(page.getByRole("tooltip")).toHaveText(label);
 });
 
+test("every row of the composer's picker starts on one icon column and one text column", async ({
+  page,
+}) => {
+  await page.setViewportSize(VIEWPORT);
+  await page.goto(fixture("host-picker-composer-footer"));
+  await page.getByRole("button", { name: /^Host: Pro/ }).click();
+  const popup = page.getByTestId("settings-host-switcher-list");
+  await expect(popup).toBeVisible();
+  // The popup scales in, and a row measured mid-scale is off its column.
+  await popup.evaluate((element) =>
+    Promise.all(element.getAnimations().map((animation) => animation.finished)),
+  );
+
+  const rows = [
+    popup.getByRole("option").first(),
+    popup.getByRole("button", { name: "Browse all hosts" }),
+    popup.getByTestId("host-switcher-new-sandbox-team:acme"),
+    popup.getByTestId("host-switcher-manage-sandboxes"),
+  ];
+  const columns = await Promise.all(
+    rows.map((row) =>
+      row.evaluate((element) => {
+        const icon = element.querySelector("svg");
+        if (icon === null) throw new Error("a picker row has no icon");
+        const walker = element.ownerDocument.createTreeWalker(
+          element,
+          NodeFilter.SHOW_TEXT,
+        );
+        const text = walker.nextNode();
+        if (text === null) throw new Error("a picker row has no text");
+        const range = element.ownerDocument.createRange();
+        range.selectNodeContents(text);
+        return {
+          icon: Math.round(icon.getBoundingClientRect().left),
+          text: Math.round(range.getBoundingClientRect().left),
+        };
+      }),
+    ),
+  );
+  expect(columns).toHaveLength(4);
+  for (const column of columns) expect(column).toEqual(columns[0]);
+
+  const edges = await popup.evaluate((element) => ({
+    heading: Math.round(
+      element.querySelector("h3")?.getBoundingClientRect().left ?? -1,
+    ),
+    configuration: Math.round(
+      element
+        .querySelector('[aria-label="Sandbox configuration"]')
+        ?.getBoundingClientRect().left ?? -2,
+    ),
+  }));
+  // A glyph is centred in its box, so its edge may land on the half pixel.
+  expect(Math.abs(edges.heading - columns[0].icon)).toBeLessThanOrEqual(1);
+  expect(Math.abs(edges.configuration - columns[0].icon)).toBeLessThanOrEqual(
+    1,
+  );
+});
+
 test("a short window keeps every filter on one line and more than one host in view", async ({
   page,
 }) => {

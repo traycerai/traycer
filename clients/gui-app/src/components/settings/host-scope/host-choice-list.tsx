@@ -28,6 +28,10 @@ import { cn } from "@/lib/utils";
 import { HostChoiceFilters } from "./host-choice-filters";
 import type { HostChoice, HostTypeFilter } from "./host-choice-model";
 import { HostChoiceResults } from "./host-choice-results";
+import {
+  HOST_PICKER_ACTION_ICON,
+  HOST_PICKER_ACTION_ROW,
+} from "./host-picker-action-row";
 import { sameChoice, useHostChoiceGestures } from "./use-host-choice-gestures";
 import { useHostChoiceInfo } from "./use-host-choice-info";
 import { useHostChoiceRows } from "./use-host-choice-rows";
@@ -201,7 +205,13 @@ function HostChoiceHeading(props: {
 }): ReactNode {
   if (!props.heading && !props.expanded) return null;
   return (
-    <div className="flex shrink-0 items-center gap-1 px-2 py-1.5 pr-9">
+    <div
+      className={cn(
+        "flex shrink-0 items-center gap-1 py-1.5 pe-9",
+        // The title, or the back arrow's glyph, starts on the rows' icon column.
+        props.expanded ? "ps-1.75" : "ps-3",
+      )}
+    >
       {props.expanded ? (
         <Button
           type="button"
@@ -636,17 +646,18 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
         />
         {hasMore ? (
           <div className="shrink-0 p-1">
-            <Button
+            <button
               type="button"
-              size="sm"
-              variant="ghost"
-              className="w-full justify-start"
+              className={HOST_PICKER_ACTION_ROW}
               onClick={() => resetFilters(true)}
             >
-              <LayoutGrid aria-hidden />
+              <LayoutGrid aria-hidden className={HOST_PICKER_ACTION_ICON} />
               Browse all hosts
-              <ChevronRight aria-hidden className="ms-auto" />
-            </Button>
+              <ChevronRight
+                aria-hidden
+                className={cn(HOST_PICKER_ACTION_ICON, "ms-auto")}
+              />
+            </button>
           </div>
         ) : null}
         {props.footer !== null && (

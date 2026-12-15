@@ -9,6 +9,11 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { HOST_SWITCHER_LIST_ATTRIBUTE } from "./host-switcher-portal";
+import {
+  HOST_PICKER_ACTION_ICON,
+  HOST_PICKER_ACTION_ROW,
+} from "./host-picker-action-row";
+import { cn } from "@/lib/utils";
 import { configurationLabel } from "@/lib/sandboxes/sandbox-strings";
 import type { HostSwitcherComposerMode } from "./host-switcher";
 import {
@@ -54,7 +59,12 @@ export function HostSwitcherNewSandbox(props: {
           onValueChange={setPreviewKey}
           disabled={props.disabled}
         >
-          <SelectTrigger size="xs" aria-label="Sandbox configuration">
+          {/* Starts on the rows' icon column. */}
+          <SelectTrigger
+            size="xs"
+            aria-label="Sandbox configuration"
+            className="ms-2 mt-1"
+          >
             <SelectValue />
           </SelectTrigger>
           <SelectContent {...{ [HOST_SWITCHER_LIST_ATTRIBUTE]: "true" }}>
@@ -69,11 +79,11 @@ export function HostSwitcherNewSandbox(props: {
           </SelectContent>
         </Select>
       ) : null}
-      <div className="flex min-w-0 items-center gap-1">
+      <div className="flex min-w-0 items-start gap-1">
         <button
           key={offerKey}
           type="button"
-          className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1 text-start hover:bg-foreground/8 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
+          className={cn(HOST_PICKER_ACTION_ROW, "w-auto flex-1 items-start")}
           disabled={props.disabled || row.disabled}
           data-testid={`host-switcher-new-sandbox-${row.configurationKey}`}
           data-checked={picked || undefined}
@@ -89,7 +99,10 @@ export function HostSwitcherNewSandbox(props: {
               props.onDismiss();
           }}
         >
-          <Plus className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+          <Plus
+            className={cn(HOST_PICKER_ACTION_ICON, "mt-0.75")}
+            aria-hidden
+          />
           <span className="flex min-w-0 flex-1 flex-col">
             <span className="text-ui-sm wrap-break-word">{row.label}</span>
             <span className="text-ui-xs text-muted-foreground wrap-break-word">
@@ -103,6 +116,7 @@ export function HostSwitcherNewSandbox(props: {
           type="button"
           variant="ghost"
           size="icon-xs"
+          className="mt-1.5"
           aria-label={`Shape of ${row.label}`}
           data-testid={`host-switcher-new-sandbox-gear-${row.configurationKey}`}
           disabled={props.disabled || row.disabled || composer.stagedBusy}
