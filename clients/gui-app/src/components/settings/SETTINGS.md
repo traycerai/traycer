@@ -1042,7 +1042,7 @@ Folder groups in the fork, terminal, file-tree, Git Diff and History pickers are
 sentences that name the pick: **Select folder**, **Choose a folder**, **Add a
 folder to see changes**, and **the folder you pick here**. The stacked fork chooser heads
 the host list **Host** and the folder section **Folders**. While a sandbox is
-staged, the workspace summary reads **Empty sandbox**. Every fork says **Makes
+staged, no folder control is shown. Every fork says **Makes
 a second chat there. This one stays where it is.** under the harness and above
 the host and folder pick. A fork onto another computer
 shows, at rest under the chooser: **Folder paths don't travel between
