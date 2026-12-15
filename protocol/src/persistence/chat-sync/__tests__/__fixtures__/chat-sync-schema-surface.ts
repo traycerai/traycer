@@ -2493,6 +2493,10 @@ export const chatSyncSchemaSurfaceBaseline = {
                                   },
                                   "occurredAt": {
                                     "type": "number"
+                                  },
+                                  "fromCreator": {
+                                    "type": "boolean",
+                                    "const": true
                                   }
                                 },
                                 "required": [
