@@ -217,7 +217,7 @@ import { chatNoun } from "@/lib/display-title";
 type ComposerSlotBottomSpacing = "normal" | "none";
 
 export interface ChatLowerInteractionSurfacesProps {
-  readonly pullRequests?: readonly OwnerPrItem[];
+  readonly pullRequests?: readonly OwnerPrItem[] | null;
   readonly epicId: string;
   readonly viewTabId: string;
   readonly chatId: string;
@@ -965,7 +965,7 @@ const ChatLowerInteractionSurfacesBody = memo(
                 <ComposerFocusLayoutContext value={focusLayout}>
                   <ChatDockRowLeadContext value={dockLine.lead}>
                     <ChatLowerDock
-                      pullRequests={props.pullRequests}
+                      pullRequests={props.pullRequests ?? []}
                       snapshotLoaded={props.runtime.snapshotLoaded}
                       epicId={props.epicId}
                       chatId={props.chatId}

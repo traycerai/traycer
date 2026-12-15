@@ -1230,12 +1230,8 @@ const COURIER_CARD_RUN_TIME_CLASSNAME =
   "self-start px-1 pt-2 text-ui-xs text-muted-foreground tabular-nums";
 
 /**
- * One row of a bot's conversation: the reading column, the day separator that
- * opens a day, the pull requests its turn opened that no bubble followed, and
- * the time under a run of cards it ends, at the gaps around it that
- * {@link courierRowPaddingClassName} gives. The first drawn row also
- * carries, above it, the pull requests of turns before it the view draws
- * nothing of.
+ * One row of a bot's conversation, with its day separator and the time
+ * under a run of cards it ends.
  *
  * The column is the message box's: the reading width caps the row's content
  * box, inside the same 1rem gutter the box keeps from the pane's edges, so

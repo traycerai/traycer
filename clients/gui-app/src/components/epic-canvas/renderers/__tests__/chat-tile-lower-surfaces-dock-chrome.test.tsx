@@ -282,6 +282,10 @@ const PULL_REQUEST: PrLightItem = {
 const prList = vi.hoisted(() => ({
   items: new Array<PrLightItem>(),
   phone: false,
+  // A cold cache: the subscription has returned nothing yet.
+  pending: false,
+  // The subscription has failed with an error it recovers from on its own.
+  recoverableError: false,
   openLink: vi.fn(),
 }));
 vi.mock("@/lib/host/stream-auth-revalidator", () => ({
@@ -300,9 +304,22 @@ vi.mock("@/hooks/pr/use-pr-list-subscription", () => ({
     epicId: string;
   }) => ({
     data:
-      args.enabled && args.hostId === HOST_ID && args.epicId === EPIC_ID
+      !prList.pending &&
+      !prList.recoverableError &&
+      args.enabled &&
+      args.hostId === HOST_ID &&
+      args.epicId === EPIC_ID
         ? { items: prList.items }
         : null,
+    error: prList.recoverableError
+      ? {
+          kind: "error",
+          hasBinaryPayload: false,
+          message: "offline",
+          isFatal: false,
+        }
+      : null,
+    isPending: prList.pending,
   }),
 }));
 vi.mock("@/lib/links/open-link", async (original) => ({
@@ -696,6 +713,8 @@ beforeEach(() => {
 afterEach(() => {
   prList.items = [];
   prList.phone = false;
+  prList.pending = false;
+  prList.recoverableError = false;
   prList.openLink.mockClear();
   useChatDockOpenStore.setState(useChatDockOpenStore.getInitialState(), true);
   useAuthStore.setState(useAuthStore.getInitialState(), true);
@@ -776,10 +795,43 @@ describe("useChatDockChrome via ChatDockCompactStrip", () => {
         .getByRole("button", { name: "1 pull request, checks failing" })
         .getAttribute("aria-pressed"),
     ).toBe("true");
-    expect(screen.getByText("Checks · 1 failing")).toBeTruthy();
+    // `destructive-foreground` is for text on a solid fill; on the dock's
+    // light surface it is nearly invisible, so the label uses the red-text token.
+    const failingLabel = screen.getByText("Checks · 1 failing");
+    expect(failingLabel.classList.contains("text-destructive")).toBe(true);
+    expect(failingLabel.classList.contains("text-destructive-foreground")).toBe(
+      false,
+    );
     prList.items = [];
     rerender(conversation());
     expect(screen.queryByTestId("chat-dock-chip-pullRequests")).toBeNull();
+    expect(screen.queryByTestId("pull-requests-list")).toBeNull();
+  });
+
+  it("restores the open pull request panel once a cold list loads, but not over a loaded empty one", () => {
+    useLayoutStore.getState().setRegionValues("changedFiles", { size: "chip" });
+    prList.items = [PULL_REQUEST];
+    const first = render(conversation(), { wrapper: WithTestQueryClient });
+    fireEvent.click(screen.getByRole("button", { name: "1 pull request" }));
+    expect(screen.getByTestId("pull-requests-list")).toBeTruthy();
+    first.unmount();
+
+    prList.pending = true;
+    const second = render(conversation(), { wrapper: WithTestQueryClient });
+    expect(screen.queryByTestId("pull-requests-list")).toBeNull();
+    prList.pending = false;
+    prList.recoverableError = true;
+    second.rerender(conversation());
+    expect(screen.queryByTestId("pull-requests-list")).toBeNull();
+    prList.recoverableError = false;
+    second.rerender(conversation());
+    expect(screen.getByTestId("pull-requests-list")).toBeTruthy();
+
+    prList.items = [];
+    second.rerender(conversation());
+    expect(screen.queryByTestId("pull-requests-list")).toBeNull();
+    prList.items = [PULL_REQUEST];
+    second.rerender(conversation());
     expect(screen.queryByTestId("pull-requests-list")).toBeNull();
   });
 

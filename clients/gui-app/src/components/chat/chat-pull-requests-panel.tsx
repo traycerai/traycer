@@ -66,7 +66,7 @@ export function ChatPullRequestsPanel(props: {
                   {checks === null ? null : (
                     <span
                       className={cn(
-                        checks.tone === "fail" && "text-destructive-foreground",
+                        checks.tone === "fail" && "text-destructive",
                         checks.tone === "ok" && "text-success-foreground",
                       )}
                     >

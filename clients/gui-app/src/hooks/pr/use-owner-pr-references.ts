@@ -99,14 +99,20 @@ export type OwnerPrItem = PrLightItem & {
 /**
  * The full rows of the PRs associated with one owner, from the same stream as
  * {@link useOwnerListPrReferences}: one row per PR URL, base coordinates
- * known, in the stream's order.
+ * known, in the stream's order. Null while the first list is pending.
  */
 export function useOwnerPrItems(
   args: OwnerPrListArgs,
-): ReadonlyArray<OwnerPrItem> {
-  const { subscription } = useOwnerHostPrList(args);
+): ReadonlyArray<OwnerPrItem> | null {
+  const { subscription, methodSupport } = useOwnerHostPrList(args);
+  const pending =
+    args.enabled &&
+    methodSupport !== "unsupported" &&
+    subscription.data === null &&
+    subscription.error?.isFatal !== true;
   const items = args.enabled ? subscription.data?.items : undefined;
   return useMemo(() => {
+    if (pending) return null;
     const seenUrls = new Set<string>();
     return (items ?? []).filter((item): item is OwnerPrItem => {
       if (item.base === null || item.prUrl === null) return false;
@@ -118,5 +124,5 @@ export function useOwnerPrItems(
       if (owned) seenUrls.add(item.prUrl);
       return owned;
     });
-  }, [items, args.ownerId, args.ownerKind]);
+  }, [items, pending, args.ownerId, args.ownerKind]);
 }

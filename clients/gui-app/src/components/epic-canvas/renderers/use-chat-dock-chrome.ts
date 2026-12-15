@@ -59,7 +59,7 @@ export interface ChatDockChrome {
 }
 
 interface ChatDockChromeInput {
-  readonly pullRequests?: readonly OwnerPrItem[];
+  readonly pullRequests?: readonly OwnerPrItem[] | null;
   readonly snapshotLoaded: boolean;
   readonly epicId: string;
   readonly chatId: string;
@@ -362,13 +362,17 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
   // snapshot settles, so it never holds the open slot while hidden.
   const activeAgentsHiddenInBotChat =
     courierLine && storedOpenSection === "activeAgents";
+  // The PR stream may still be loading after the chat snapshot arrives.
+  const waitingForPrs =
+    storedOpenSection === "pullRequests" && pullRequests === null;
   useEffect(() => {
-    if (storedOpenSection === null) return;
+    if (storedOpenSection === null || waitingForPrs) return;
     if (!input.snapshotLoaded && !activeAgentsHiddenInBotChat) return;
     if (openSectionPillPresent) return;
     closeOpenSection(chatKey);
   }, [
     storedOpenSection,
+    waitingForPrs,
     input.snapshotLoaded,
     activeAgentsHiddenInBotChat,
     openSectionPillPresent,
