@@ -1,4 +1,13 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import fs from "node:fs/promises";
+import path from "node:path";
+import {
+  expect,
+  test,
+  type Browser,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from "@playwright/test";
 
 import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 
@@ -30,12 +39,61 @@ declare global {
         readonly snippet?: string;
         readonly at?: number;
       }) => void;
+      readonly requestGlideJump: (target: {
+        readonly kind: string;
+        readonly messageId?: string;
+        readonly blockId?: string;
+      }) => void;
+      readonly setPanelAnimations: (enabled: boolean) => void;
+      readonly appendMessage: (text: string) => void;
+      readonly growLastMessage: (extraText: string) => void;
+      readonly switchView: (courier: boolean) => void;
+      readonly issuedRequests: () => ReadonlyArray<{
+        readonly requestId: number;
+        readonly messageId: string | null;
+        readonly blockId: string | null;
+        readonly glide: true | undefined;
+      }>;
+      readonly outcomes: () => ReadonlyArray<{
+        readonly requestId: number;
+        readonly outcome: string;
+      }>;
+      readonly setPaneVisible: (visible: boolean) => void;
+      readonly jumpToEnd: () => void;
     };
     __highlightReplayCapture?: {
       readonly rewindsPerOverlay: ReadonlyArray<ReadonlyArray<number | null>>;
       readonly playStates: () => ReadonlyArray<AnimationPlayState>;
     };
+    __glideSampleDone?: Promise<ScrollSampleResult>;
   }
+}
+
+interface ScrollSample {
+  readonly frame: number;
+  readonly t: number;
+  readonly scrollTop: number;
+  readonly highlighted: boolean;
+  readonly targetHeight: number | null;
+  readonly targetTop: number | null;
+}
+
+interface ScrollSampleResult {
+  readonly viewport: number;
+  readonly startScrollTop: number;
+  readonly endScrollTop: number;
+  readonly initialTargetHeight: number | null;
+  readonly finalTargetHeight: number | null;
+  readonly finalCardCentreDelta: number | null;
+  readonly atScrollEdge: boolean;
+  readonly motionStartIndex: number;
+  readonly motion: ReadonlyArray<number>;
+  readonly distinct: ReadonlyArray<number>;
+  readonly targetTops: ReadonlyArray<number>;
+  readonly samples: ReadonlyArray<ScrollSample>;
+  readonly midGlideTriggeredAtFrame: number | null;
+  readonly midGlideTriggeredAtScrollTop: number | null;
+  readonly midGlideStep2AtFrame: number | null;
 }
 
 const SCROLLER = '[data-testid="chat-messages-scroll"]';
@@ -52,6 +110,14 @@ const MIDDLE_TEXT = /^Answer 2b:/u;
 const BOT_STRIP_TEXT = "You";
 const PERSON_QUESTION_ROW = "message-6";
 const PERSON_QUESTION_TEXT = /^Question 3:/u;
+/** `?glide=1` targets: near (~1.5 viewports up) and retarget (~2.2 viewports up). */
+const NEAR_ROW = "message-52";
+const NEAR_STRIP_SNIPPET = "Question 26:";
+const FAR_STRIP_SNIPPET = "Answer 2b:";
+const RETARGET_ROW = "message-46";
+const RETARGET_STRIP_SNIPPET = "Question 23:";
+const SHOTS_DIR = process.env.QUOTE_GLIDE_SHOTS_DIR ?? "";
+const SHOTS_PREFIX = "after-";
 /**
  * The flash's class, as `COURIER_NAVIGATION_HIGHLIGHT_CLASSNAME` spells it
  * (`chat-navigation-highlight.tsx`, which this project's specs cannot import).
@@ -60,6 +126,501 @@ const FLASH_CLASSES = ["courier-navigation-highlight"];
 const SETTLE_FRAMES = 40;
 /** About a second of frames, the reader's wait before judging where they are. */
 const HOLD_FRAMES = 60;
+
+async function openGlideFixture(page: Page, extraQuery: string): Promise<void> {
+  await page.goto(`${fixture("courier-quote-jump")}?glide=1${extraQuery}`);
+  await page.waitForFunction(() => window.__quoteJumpProbe?.ready === true);
+  await expect(page.locator(SCROLLER)).toBeVisible();
+  await expect(page.locator(STRIP)).toHaveCount(4);
+  await nextFrames(page, 4);
+}
+
+function stripContaining(page: Page, snippet: string): Locator {
+  return page.locator(STRIP).filter({ hasText: snippet }).first();
+}
+
+function dedupeMotion(values: ReadonlyArray<number>): ReadonlyArray<number> {
+  const result: number[] = [];
+  for (const value of values) {
+    const prev = result.at(-1);
+    if (prev === undefined || Math.abs(value - prev) > 0.5) {
+      result.push(value);
+    }
+  }
+  return result;
+}
+
+/**
+ * Starts sampling `scrollTop` every animation frame before the press lands,
+ * stopping once `targetSelector` carries the navigation highlight and scroll
+ * position has held steady for at least 600 ms (or after 6 s).
+ */
+async function startScrollSampler(
+  page: Page,
+  options: {
+    readonly targetSelector: string;
+    readonly midGlideMode:
+      | "none"
+      | "retarget"
+      | "append-and-grow"
+      | "hide-and-show";
+    readonly retargetMessageId: string | null;
+  },
+): Promise<void> {
+  await page.evaluate(
+    ({ scrollerSelector, targetSelector, midGlideMode, retargetMessageId }) => {
+      const scroller = document.querySelector(scrollerSelector);
+      if (!(scroller instanceof HTMLElement)) throw new Error("no scroller");
+      const startScrollTop = scroller.scrollTop;
+      const startTime = performance.now();
+      const viewport = scroller.clientHeight;
+      const readTarget = (): {
+        highlighted: boolean;
+        height: number | null;
+        top: number | null;
+        centreDelta: number | null;
+      } => {
+        const node = document.querySelector(targetSelector);
+        if (!(node instanceof HTMLElement)) {
+          return {
+            highlighted: false,
+            height: null,
+            top: null,
+            centreDelta: null,
+          };
+        }
+        const rect = node.getBoundingClientRect();
+        const scrollerRect = scroller.getBoundingClientRect();
+        const top = rect.top - scrollerRect.top;
+        const centreDelta = Math.abs(
+          top + rect.height / 2 - scrollerRect.height / 2,
+        );
+        return {
+          highlighted:
+            node.getAttribute("data-navigation-highlighted") === "true",
+          height: rect.height,
+          top,
+          centreDelta,
+        };
+      };
+      const beforeTarget = readTarget();
+      let initialTargetHeight = beforeTarget.height;
+      const samples: ScrollSample[] = [
+        {
+          frame: 0,
+          t: startTime,
+          scrollTop: startScrollTop,
+          highlighted: beforeTarget.highlighted,
+          targetHeight: beforeTarget.height,
+          targetTop: beforeTarget.top,
+        },
+      ];
+      let frame = 0;
+      let stableSince: number | null = null;
+      let prevScrollTop = startScrollTop;
+      let consecutiveMovingFrames = 0;
+      let midGlideTriggeredAtFrame: number | null = null;
+      let midGlideTriggeredAtScrollTop: number | null = null;
+      let midGlideTriggeredAtTime: number | null = null;
+      let midGlideStep2AtFrame: number | null = null;
+
+      const triggerFirstMidGlideStep = (
+        scrollTop: number,
+        now: number,
+      ): void => {
+        midGlideTriggeredAtFrame = frame;
+        midGlideTriggeredAtScrollTop = scrollTop;
+        midGlideTriggeredAtTime = now;
+        if (midGlideMode === "retarget" && retargetMessageId !== null) {
+          window.__quoteJumpProbe?.requestGlideJump({
+            kind: "message",
+            messageId: retargetMessageId,
+          });
+          return;
+        }
+        if (midGlideMode === "append-and-grow") {
+          window.__quoteJumpProbe?.appendMessage(
+            "Streaming reply line 1: a fresh bot message arrives at the tail while the reader is gliding up to the quoted question.\n\nStreaming reply line 2: more paragraphs expand the bottom of the transcript.",
+          );
+          return;
+        }
+        if (midGlideMode === "hide-and-show") {
+          window.__quoteJumpProbe?.setPaneVisible(false);
+        }
+      };
+
+      const maybeTriggerMidGlide = (scrollTop: number, now: number): void => {
+        if (midGlideMode === "none") return;
+        if (midGlideTriggeredAtFrame === null && consecutiveMovingFrames >= 2) {
+          triggerFirstMidGlideStep(scrollTop, now);
+          return;
+        }
+        if (
+          midGlideTriggeredAtFrame === null ||
+          midGlideStep2AtFrame !== null
+        ) {
+          return;
+        }
+        if (
+          midGlideMode === "append-and-grow" &&
+          frame >= midGlideTriggeredAtFrame + 2
+        ) {
+          midGlideStep2AtFrame = frame;
+          window.__quoteJumpProbe?.growLastMessage(
+            "Streaming reply line 3: the reply keeps growing mid-flight with additional lines so the bottom height grows again.",
+          );
+          return;
+        }
+        if (
+          midGlideMode === "hide-and-show" &&
+          midGlideTriggeredAtTime !== null &&
+          now - midGlideTriggeredAtTime >= 60
+        ) {
+          midGlideStep2AtFrame = frame;
+          window.__quoteJumpProbe?.setPaneVisible(true);
+        }
+      };
+
+      const buildResult = (
+        endScrollTop: number,
+        finalTargetHeight: number | null,
+        finalCardCentreDelta: number | null,
+      ): ScrollSampleResult => {
+        const firstMoveIdx = samples.findIndex(
+          (s) => Math.abs(s.scrollTop - startScrollTop) > 0.5,
+        );
+        let lastMoveIdx = -1;
+        for (let i = samples.length - 1; i >= 0; i -= 1) {
+          if (Math.abs(samples[i].scrollTop - endScrollTop) > 0.5) {
+            lastMoveIdx = i;
+            break;
+          }
+        }
+        const motionStartIndex =
+          firstMoveIdx === -1 ? 0 : Math.max(0, firstMoveIdx - 1);
+        const motion =
+          firstMoveIdx === -1
+            ? [startScrollTop]
+            : samples
+                .slice(
+                  motionStartIndex,
+                  Math.min(
+                    samples.length - 1,
+                    (lastMoveIdx === -1 ? firstMoveIdx : lastMoveIdx) + 1,
+                  ) + 1,
+                )
+                .map((s) => s.scrollTop);
+        const distinct: number[] = [];
+        for (const value of motion) {
+          const prev = distinct.at(-1);
+          if (prev === undefined || Math.abs(value - prev) > 0.5) {
+            distinct.push(value);
+          }
+        }
+        const targetTops: number[] = [];
+        for (const sample of samples) {
+          if (sample.targetTop !== null) {
+            targetTops.push(sample.targetTop);
+          }
+        }
+        const atScrollEdge =
+          endScrollTop <= 1 ||
+          scroller.scrollHeight - endScrollTop - scroller.clientHeight <= 1;
+        return {
+          viewport,
+          startScrollTop,
+          endScrollTop,
+          initialTargetHeight,
+          finalTargetHeight,
+          finalCardCentreDelta,
+          atScrollEdge,
+          motionStartIndex,
+          motion,
+          distinct,
+          targetTops,
+          samples,
+          midGlideTriggeredAtFrame,
+          midGlideTriggeredAtScrollTop,
+          midGlideStep2AtFrame,
+        };
+      };
+
+      window.__glideSampleDone = new Promise<ScrollSampleResult>((resolve) => {
+        const tick = (): void => {
+          frame += 1;
+          const now = performance.now();
+          const scrollTop = scroller.scrollTop;
+          const target = readTarget();
+          if (initialTargetHeight === null && target.height !== null) {
+            initialTargetHeight = target.height;
+          }
+          samples.push({
+            frame,
+            t: now,
+            scrollTop,
+            highlighted: target.highlighted,
+            targetHeight: target.height,
+            targetTop: target.top,
+          });
+          if (Math.abs(scrollTop - prevScrollTop) <= 0.5) {
+            consecutiveMovingFrames = 0;
+            stableSince = stableSince ?? now;
+          } else {
+            consecutiveMovingFrames += 1;
+            stableSince = null;
+          }
+          maybeTriggerMidGlide(scrollTop, now);
+          prevScrollTop = scrollTop;
+
+          const settled =
+            target.highlighted &&
+            stableSince !== null &&
+            now - stableSince >= 600;
+          if (settled || now - startTime >= 6_000) {
+            resolve(buildResult(scrollTop, target.height, target.centreDelta));
+            return;
+          }
+          requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      });
+    },
+    {
+      scrollerSelector: SCROLLER,
+      targetSelector: options.targetSelector,
+      midGlideMode: options.midGlideMode,
+      retargetMessageId: options.retargetMessageId,
+    },
+  );
+}
+
+/**
+ * Waits until `scrollTop` has moved for two consecutive animation frames
+ * (proving the frame-driven glide has started, rather than a single instant
+ * pre-step).
+ */
+async function waitForGlideStarted(page: Page): Promise<void> {
+  await page.evaluate(
+    (selector) =>
+      new Promise<void>((resolve, reject) => {
+        const node = document.querySelector(selector);
+        if (!(node instanceof HTMLElement)) {
+          reject(new Error("no scroller"));
+          return;
+        }
+        const startedAt = performance.now();
+        let prev = node.scrollTop;
+        let consecutive = 0;
+        const tick = (): void => {
+          const cur = node.scrollTop;
+          if (Math.abs(cur - prev) > 0.5) {
+            consecutive += 1;
+            if (consecutive >= 2) {
+              resolve();
+              return;
+            }
+          } else {
+            consecutive = 0;
+          }
+          prev = cur;
+          if (performance.now() - startedAt >= 4_000) {
+            reject(new Error("timed out waiting for glide to start"));
+            return;
+          }
+          requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      }),
+    SCROLLER,
+  );
+}
+
+function assertMonotonicTargetTops(tops: ReadonlyArray<number>): void {
+  expect(tops.length).toBeGreaterThan(0);
+  const finalTargetTop = tops[tops.length - 1];
+  for (let i = 1; i < tops.length; i += 1) {
+    expect(tops[i]).toBeGreaterThanOrEqual(tops[i - 1] - 0.5);
+  }
+  for (const top of tops) {
+    expect(top).toBeLessThanOrEqual(finalTargetTop + 1);
+  }
+}
+
+function countUnmountedMoveFrames(
+  samples: ReadonlyArray<ScrollSample>,
+): number {
+  let count = 0;
+  for (let i = 1; i < samples.length; i += 1) {
+    if (
+      samples[i].targetTop === null &&
+      Math.abs(samples[i].scrollTop - samples[i - 1].scrollTop) > 0.5
+    ) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+async function assertFarOneDestination(
+  page: Page,
+  target: Locator,
+  result: ScrollSampleResult,
+): Promise<void> {
+  assertMonotonicTargetTops(result.targetTops);
+  expect(countUnmountedMoveFrames(result.samples)).toBeLessThanOrEqual(1);
+  expect(
+    result.atScrollEdge ||
+      (result.finalCardCentreDelta !== null &&
+        result.finalCardCentreDelta <= 2),
+  ).toBe(true);
+  await expect(target).toHaveAttribute("data-navigation-highlighted", "true");
+  expect(
+    Math.abs((await scrollTopOf(page)) - result.endScrollTop),
+  ).toBeLessThanOrEqual(1);
+}
+
+async function waitForScrollSettled(
+  page: Page,
+  holdMs: number,
+): Promise<number> {
+  return page.evaluate(
+    ({ selector, hold }) =>
+      new Promise<number>((resolve) => {
+        const node = document.querySelector(selector);
+        if (!(node instanceof HTMLElement)) throw new Error("no scroller");
+        const startedAt = performance.now();
+        let prev = node.scrollTop;
+        let stableSince: number | null = startedAt;
+        const tick = (): void => {
+          const now = performance.now();
+          const cur = node.scrollTop;
+          if (Math.abs(cur - prev) <= 0.5) {
+            stableSince = stableSince ?? now;
+          } else {
+            stableSince = null;
+          }
+          prev = cur;
+          if (
+            (stableSince !== null && now - stableSince >= hold) ||
+            now - startedAt >= 4_000
+          ) {
+            resolve(cur);
+            return;
+          }
+          requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      }),
+    { selector: SCROLLER, hold: holdMs },
+  );
+}
+
+async function finishScrollSampler(
+  page: Page,
+  testInfo: TestInfo,
+  label: string,
+): Promise<ScrollSampleResult> {
+  const result = await page.evaluate(async () => {
+    const pending = window.__glideSampleDone;
+    if (pending === undefined) throw new Error("sampler was not started");
+    return pending;
+  });
+  await testInfo.attach(label, {
+    body: JSON.stringify(result, null, 2),
+    contentType: "application/json",
+  });
+  return result;
+}
+
+interface GlideCaptureOptions {
+  readonly viewport: { readonly width: number; readonly height: number };
+  readonly kind: "near" | "far";
+  readonly stripSnippet: string;
+  readonly touch: boolean;
+}
+
+async function recordGlideVideo(
+  browser: Browser,
+  options: GlideCaptureOptions,
+): Promise<void> {
+  const videoTempDir = path.join(SHOTS_DIR, `.tmp-video-${options.kind}`);
+  await fs.mkdir(videoTempDir, { recursive: true });
+  const size = {
+    width: options.viewport.width,
+    height: options.viewport.height,
+  };
+  const context = await browser.newContext({
+    viewport: size,
+    deviceScaleFactor: 1,
+    recordVideo: { dir: videoTempDir, size },
+  });
+  try {
+    const shotPage = await context.newPage();
+    const video = shotPage.video();
+    await openGlideFixture(shotPage, "");
+    await shotPage.waitForTimeout(300);
+    await stripContaining(shotPage, options.stripSnippet).click();
+    await shotPage.waitForTimeout(1_200);
+    await shotPage.close();
+    if (video !== null) {
+      await video.saveAs(
+        path.join(SHOTS_DIR, `${SHOTS_PREFIX}${options.kind}.webm`),
+      );
+    }
+  } finally {
+    await context.close();
+    await fs.rm(videoTempDir, { recursive: true, force: true });
+  }
+}
+
+async function captureGlideStills(
+  browser: Browser,
+  options: GlideCaptureOptions,
+): Promise<void> {
+  const context = await browser.newContext({
+    viewport: {
+      width: options.viewport.width,
+      height: options.viewport.height,
+    },
+    deviceScaleFactor: 1,
+  });
+  try {
+    const shotPage = await context.newPage();
+    await openGlideFixture(shotPage, "");
+    const strip = stripContaining(shotPage, options.stripSnippet);
+    await shotPage.screenshot({
+      path: path.join(SHOTS_DIR, `${SHOTS_PREFIX}${options.kind}-00.png`),
+    });
+    await strip.click();
+    for (let i = 1; i <= 9; i += 1) {
+      await shotPage.waitForTimeout(50);
+      await shotPage.screenshot({
+        path: path.join(
+          SHOTS_DIR,
+          `${SHOTS_PREFIX}${options.kind}-${String(i).padStart(2, "0")}.png`,
+        ),
+      });
+    }
+  } finally {
+    await context.close();
+  }
+}
+
+/**
+ * Captures a video and a ~50 ms screenshot sequence for visual inspection ONLY
+ * when `QUOTE_GLIDE_SHOTS_DIR` is set in the environment. Each runs in its own
+ * fresh browser context so no saved reading position carries over and neither
+ * distorts the other or the rAF timing assertions.
+ */
+async function captureGlideShotsIfRequested(
+  browser: Browser,
+  options: GlideCaptureOptions,
+): Promise<void> {
+  if (SHOTS_DIR === "" || options.touch) return;
+  await fs.mkdir(SHOTS_DIR, { recursive: true });
+  await recordGlideVideo(browser, options);
+  await captureGlideStills(browser, options);
+}
 
 async function openFixture(page: Page): Promise<void> {
   await page.goto(fixture("courier-quote-jump"));
@@ -412,8 +973,628 @@ for (const layout of LAYOUTS) {
         await nextFrames(page, 10);
       }
     });
+
+    test("pressing a near quote glides smoothly in one direction without overshoot or row height shift", async ({
+      page,
+      browser,
+    }, testInfo) => {
+      await openGlideFixture(page, "");
+      const targetRow = rowOf(page, NEAR_ROW);
+      const strip = stripContaining(page, NEAR_STRIP_SNIPPET);
+
+      await startScrollSampler(page, {
+        targetSelector: `${SCROLLER} [data-message-id="${NEAR_ROW}"]`,
+        midGlideMode: "none",
+        retargetMessageId: null,
+      });
+      await press(page, strip, layout.touch);
+      const result = await finishScrollSampler(
+        page,
+        testInfo,
+        `near-glide-${layout.name}`,
+      );
+
+      // Truly a near jump: moved upward within 3 viewport heights.
+      const travel = result.startScrollTop - result.endScrollTop;
+      expect(travel).toBeGreaterThan(result.viewport * 0.5);
+      expect(travel).toBeLessThanOrEqual(result.viewport * 3);
+      // More than 3 frames of motion (at least 5 distinct scroll positions).
+      expect(result.distinct.length).toBeGreaterThan(4);
+      // Scrolling UP to an older message moves the target DOWN on screen:
+      // monotonic (only increasing) and never overshooting the final top.
+      expect(result.targetTops.length).toBeGreaterThan(0);
+      const finalTargetTop = result.targetTops[result.targetTops.length - 1];
+      for (let i = 1; i < result.targetTops.length; i += 1) {
+        expect(result.targetTops[i]).toBeGreaterThanOrEqual(
+          result.targetTops[i - 1] - 0.5,
+        );
+      }
+      for (const top of result.targetTops) {
+        expect(top).toBeLessThanOrEqual(finalTargetTop + 1);
+      }
+
+      await expect(targetRow).toHaveAttribute(
+        "data-navigation-highlighted",
+        "true",
+      );
+      expect(await inView(page, targetRow)).toBe(true);
+      expect(result.initialTargetHeight).not.toBeNull();
+      expect(result.finalTargetHeight).not.toBeNull();
+      expect(
+        Math.abs(
+          (result.finalTargetHeight ?? 0) - (result.initialTargetHeight ?? 0),
+        ),
+      ).toBeLessThanOrEqual(1);
+
+      await captureGlideShotsIfRequested(browser, {
+        viewport: { width: layout.width, height: layout.height },
+        kind: "near",
+        stripSnippet: NEAR_STRIP_SNIPPET,
+        touch: layout.touch,
+      });
+    });
+
+    for (const entry of [
+      {
+        label: "Question 23",
+        snippet: RETARGET_STRIP_SNIPPET,
+        rowId: RETARGET_ROW,
+      },
+      {
+        label: "Question 26",
+        snippet: NEAR_STRIP_SNIPPET,
+        rowId: NEAR_ROW,
+      },
+    ]) {
+      test(`Enter on a focused unmounted near quote (${entry.label}) lands focus on the answered bubble`, async ({
+        page,
+      }) => {
+        await openGlideFixture(page, "");
+        const targetRow = rowOf(page, entry.rowId);
+        await expect(targetRow).toHaveCount(0);
+        const strip = stripContaining(page, entry.snippet);
+        await strip.focus();
+        await expect(strip).toBeFocused();
+
+        await page.keyboard.press("Enter");
+
+        await expect(targetRow).toHaveAttribute(
+          "data-navigation-highlighted",
+          "true",
+        );
+        await waitForScrollSettled(page, 600);
+        const bubble = targetRow.locator("[data-courier-bubble-box]").first();
+        await expect(bubble).toBeFocused();
+
+        if (layout.touch) {
+          await expectFocusLandedOn(page, targetRow, true);
+          return;
+        }
+        const before = await scrollTopOf(page);
+        await page.keyboard.press("Tab");
+        await nextFrames(page, 10);
+        const stayedInRow = await targetRow.evaluate((row) =>
+          row.contains(document.activeElement),
+        );
+        expect(stayedInRow).toBe(true);
+        expect(
+          Math.abs((await scrollTopOf(page)) - before),
+        ).toBeLessThanOrEqual(4);
+      });
+    }
+
+    test("pressing a warm tall quoted card glides monotonically to its centre and holds", async ({
+      page,
+    }, testInfo) => {
+      await openGlideFixture(page, "&tallCard=75");
+      const targetBlock = blockOf(page, MIDDLE_SEND_ID);
+      const strip = stripContaining(page, FAR_STRIP_SNIPPET);
+
+      // First visit warms row/card measurements.
+      await press(page, strip, layout.touch);
+      await expect(targetBlock).toHaveAttribute(
+        "data-navigation-highlighted",
+        "true",
+      );
+      await waitForScrollSettled(page, 600);
+
+      // Return to the tail before the measured warm press.
+      await page.evaluate(() => {
+        window.__quoteJumpProbe?.jumpToEnd();
+      });
+      await expect.poll(() => distanceFromEnd(page)).toBeLessThanOrEqual(2);
+      await expect(strip).toBeVisible();
+      await nextFrames(page, 4);
+
+      await startScrollSampler(page, {
+        targetSelector: `[data-block-id="${MIDDLE_SEND_ID}"]`,
+        midGlideMode: "none",
+        retargetMessageId: null,
+      });
+      await press(page, strip, layout.touch);
+      const result = await finishScrollSampler(
+        page,
+        testInfo,
+        `far-tall-warm-${layout.name}`,
+      );
+
+      await assertFarOneDestination(page, targetBlock, result);
+    });
+
+    test("a cold far quote with a capped slice lands without a glide", async ({
+      page,
+    }, testInfo) => {
+      const pageErrors: string[] = [];
+      page.on("pageerror", (error) => pageErrors.push(error.message));
+      await openGlideFixture(page, "&heightCap=12500&cold=46");
+      await page.evaluate(() => {
+        window.__quoteJumpProbe?.requestGlideJump({
+          kind: "block",
+          blockId: "send-2-b",
+        });
+      });
+      await expect
+        .poll(async () =>
+          page.evaluate(() =>
+            window.__quoteJumpProbe
+              ?.issuedRequests()
+              .find((request) => request.blockId === "send-2-b"),
+          ),
+        )
+        .toMatchObject({ blockId: "send-2-b" });
+      const request = await page.evaluate(() =>
+        window.__quoteJumpProbe
+          ?.issuedRequests()
+          .find((issued) => issued.blockId === "send-2-b"),
+      );
+      expect(request?.glide).toBeUndefined();
+
+      // The capped cold landing misses on main in this fixture.
+      const frames = await page.evaluate(async (selector) => {
+        const scroller = document.querySelector(selector);
+        if (!(scroller instanceof HTMLElement)) throw new Error("no scroller");
+        const values: number[] = [];
+        for (let frame = 0; frame < 8; frame += 1) {
+          await new Promise<void>((resolve) =>
+            requestAnimationFrame(() => resolve()),
+          );
+          values.push(scroller.scrollTop);
+        }
+        return values;
+      }, SCROLLER);
+      let movingFrames = 0;
+      let longestMovingRun = 0;
+      for (let index = 1; index < frames.length; index += 1) {
+        movingFrames =
+          Math.abs(frames[index] - frames[index - 1]) > 0.5
+            ? movingFrames + 1
+            : 0;
+        longestMovingRun = Math.max(longestMovingRun, movingFrames);
+      }
+      expect(longestMovingRun).toBeLessThan(3);
+      await testInfo.attach(`far-cold-no-glide-${layout.name}`, {
+        body: JSON.stringify({ frames, longestMovingRun }, null, 2),
+        contentType: "application/json",
+      });
+      await expect(page.locator(SCROLLER)).toBeVisible();
+      expect(pageErrors).toEqual([]);
+    });
   });
 }
+
+test.describe("reply quote glide motion", () => {
+  test.use({ viewport: { width: 1280, height: 800 } });
+
+  test("pressing a far quote takes an instant step then glides into the highlighted target", async ({
+    page,
+    browser,
+  }, testInfo) => {
+    await openGlideFixture(page, "");
+    const targetBlock = blockOf(page, MIDDLE_SEND_ID);
+    const strip = stripContaining(page, FAR_STRIP_SNIPPET);
+
+    await startScrollSampler(page, {
+      targetSelector: `[data-block-id="${MIDDLE_SEND_ID}"]`,
+      midGlideMode: "none",
+      retargetMessageId: null,
+    });
+    await strip.click();
+    const result = await finishScrollSampler(page, testInfo, "far-glide");
+
+    const travel = result.startScrollTop - result.endScrollTop;
+    expect(travel).toBeGreaterThan(result.viewport * 3);
+
+    // Find the largest single-frame drop (the instant approach step).
+    let maxDrop = 0;
+    let maxDropIdx = 0;
+    for (let i = 1; i < result.motion.length; i += 1) {
+      const drop = result.motion[i - 1] - result.motion[i];
+      if (drop > maxDrop) {
+        maxDrop = drop;
+        maxDropIdx = i;
+      }
+    }
+    expect(maxDrop).toBeGreaterThan(result.viewport);
+
+    // After the instant step, a few frames of smooth motion in the same
+    // direction (target moves DOWN on screen) with no overshoot, centred on the
+    // card and held after settlement.
+    const tail = result.motion.slice(maxDropIdx);
+    const tailDistinct = dedupeMotion(tail);
+    expect(tailDistinct.length).toBeGreaterThanOrEqual(3);
+    const afterStepTargetTops: number[] = [];
+    for (const sample of result.samples.slice(
+      result.motionStartIndex + maxDropIdx,
+    )) {
+      if (sample.targetTop !== null) {
+        afterStepTargetTops.push(sample.targetTop);
+      }
+    }
+    assertMonotonicTargetTops(afterStepTargetTops);
+    await assertFarOneDestination(page, targetBlock, result);
+    expect(await inView(page, targetBlock)).toBe(true);
+
+    await captureGlideShotsIfRequested(browser, {
+      viewport: { width: 1280, height: 800 },
+      kind: "far",
+      stripSnippet: FAR_STRIP_SNIPPET,
+      touch: false,
+    });
+  });
+
+  test("with reduced motion on, a near quote lands within one or two frames with the highlight", async ({
+    page,
+  }, testInfo) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await openGlideFixture(page, "");
+    const targetRow = rowOf(page, NEAR_ROW);
+    const strip = stripContaining(page, NEAR_STRIP_SNIPPET);
+
+    await startScrollSampler(page, {
+      targetSelector: `${SCROLLER} [data-message-id="${NEAR_ROW}"]`,
+      midGlideMode: "none",
+      retargetMessageId: null,
+    });
+    await strip.click();
+    const result = await finishScrollSampler(
+      page,
+      testInfo,
+      "near-reduced-motion",
+    );
+
+    expect(result.startScrollTop - result.endScrollTop).toBeGreaterThan(
+      result.viewport * 0.5,
+    );
+    expect(result.distinct.length).toBeLessThanOrEqual(3);
+    await expect(targetRow).toHaveAttribute(
+      "data-navigation-highlighted",
+      "true",
+    );
+    expect(await inView(page, targetRow)).toBe(true);
+  });
+
+  test("with Panel animations off, a near quote lands within one or two frames with the highlight", async ({
+    page,
+  }, testInfo) => {
+    await openGlideFixture(page, "&panelAnimations=0");
+    const targetRow = rowOf(page, NEAR_ROW);
+    const strip = stripContaining(page, NEAR_STRIP_SNIPPET);
+
+    await startScrollSampler(page, {
+      targetSelector: `${SCROLLER} [data-message-id="${NEAR_ROW}"]`,
+      midGlideMode: "none",
+      retargetMessageId: null,
+    });
+    await strip.click();
+    const result = await finishScrollSampler(
+      page,
+      testInfo,
+      "near-panel-animations-off",
+    );
+
+    expect(result.startScrollTop - result.endScrollTop).toBeGreaterThan(
+      result.viewport * 0.5,
+    );
+    expect(result.distinct.length).toBeLessThanOrEqual(3);
+    await expect(targetRow).toHaveAttribute(
+      "data-navigation-highlighted",
+      "true",
+    );
+    expect(await inView(page, targetRow)).toBe(true);
+  });
+
+  test("pressing a second quote during a running glide retargets cleanly without snapping back", async ({
+    page,
+  }, testInfo) => {
+    await openGlideFixture(page, "");
+    const firstStrip = stripContaining(page, NEAR_STRIP_SNIPPET);
+    const secondRow = rowOf(page, RETARGET_ROW);
+    const firstRow = rowOf(page, NEAR_ROW);
+
+    await startScrollSampler(page, {
+      targetSelector: `${SCROLLER} [data-message-id="${RETARGET_ROW}"]`,
+      midGlideMode: "retarget",
+      retargetMessageId: RETARGET_ROW,
+    });
+    await firstStrip.click();
+    const result = await finishScrollSampler(
+      page,
+      testInfo,
+      "mid-glide-retarget",
+    );
+
+    expect(result.midGlideTriggeredAtFrame).not.toBeNull();
+    await expect(secondRow).toHaveAttribute(
+      "data-navigation-highlighted",
+      "true",
+    );
+    expect(await inView(page, secondRow)).toBe(true);
+    await expect(firstRow).not.toHaveAttribute(
+      "data-navigation-highlighted",
+      "true",
+    );
+
+    await nextFrames(page, HOLD_FRAMES);
+    expect(await inView(page, secondRow)).toBe(true);
+    expect(
+      Math.abs((await scrollTopOf(page)) - result.endScrollTop),
+    ).toBeLessThanOrEqual(1);
+  });
+
+  test("a new message appended and growing at the bottom mid-glide does not pull the glide off target", async ({
+    page,
+  }, testInfo) => {
+    await openGlideFixture(page, "");
+    const strip = stripContaining(page, NEAR_STRIP_SNIPPET);
+    const targetRow = rowOf(page, NEAR_ROW);
+
+    await startScrollSampler(page, {
+      targetSelector: `${SCROLLER} [data-message-id="${NEAR_ROW}"]`,
+      midGlideMode: "append-and-grow",
+      retargetMessageId: null,
+    });
+    await strip.click();
+    const result = await finishScrollSampler(
+      page,
+      testInfo,
+      "mid-glide-append-grow",
+    );
+
+    expect(result.midGlideTriggeredAtFrame).not.toBeNull();
+    expect(result.midGlideTriggeredAtScrollTop).not.toBeNull();
+    expect(result.midGlideStep2AtFrame).not.toBeNull();
+    // The append must have fired strictly mid-flight (before arrival) and
+    // motion must have continued for at least 3 more distinct positions.
+    const appendTop = result.midGlideTriggeredAtScrollTop ?? 0;
+    expect(appendTop).toBeLessThan(result.startScrollTop - 5);
+    expect(appendTop).toBeGreaterThan(result.endScrollTop + 5);
+    const afterAppendTops = result.samples
+      .slice(result.midGlideTriggeredAtFrame ?? 0)
+      .map((s) => s.scrollTop);
+    expect(dedupeMotion(afterAppendTops).length).toBeGreaterThanOrEqual(3);
+
+    await expect(targetRow).toHaveAttribute(
+      "data-navigation-highlighted",
+      "true",
+    );
+    expect(await inView(page, targetRow)).toBe(true);
+
+    await nextFrames(page, HOLD_FRAMES);
+    expect(await inView(page, targetRow)).toBe(true);
+    expect(
+      Math.abs((await scrollTopOf(page)) - result.endScrollTop),
+    ).toBeLessThanOrEqual(1);
+  });
+
+  test("a small wheel mid-glide stops the glide, clears the highlight, and holds position through an append", async ({
+    page,
+  }) => {
+    await openGlideFixture(page, "");
+    const scrollerCentre = await centreOf(page.locator(SCROLLER));
+    await page.mouse.move(scrollerCentre.x, scrollerCentre.y);
+
+    await stripContaining(page, NEAR_STRIP_SNIPPET).click();
+    await waitForGlideStarted(page);
+
+    await page.mouse.wheel(0, 120);
+    const settledTop = await waitForScrollSettled(page, 600);
+    await expect(
+      page.locator('[data-navigation-highlighted="true"]'),
+    ).toHaveCount(0);
+
+    // No further glide motion after the wheel settles.
+    await page.waitForTimeout(300);
+    expect(
+      Math.abs((await scrollTopOf(page)) - settledTop),
+    ).toBeLessThanOrEqual(1);
+
+    // Appending a new message keeps the reader where they stopped.
+    await page.evaluate(() => {
+      window.__quoteJumpProbe?.appendMessage(
+        "Follow-up message after small wheel interrupt.",
+      );
+    });
+    await nextFrames(page, 15);
+    expect(
+      Math.abs((await scrollTopOf(page)) - settledTop),
+    ).toBeLessThanOrEqual(2);
+    expect(await distanceFromEnd(page)).toBeGreaterThan(20);
+  });
+
+  test("wheeling to the tail mid-glide resumes following on subsequent appends", async ({
+    page,
+  }) => {
+    await openGlideFixture(page, "");
+    const scrollerCentre = await centreOf(page.locator(SCROLLER));
+    await page.mouse.move(scrollerCentre.x, scrollerCentre.y);
+
+    await stripContaining(page, NEAR_STRIP_SNIPPET).click();
+    await waitForGlideStarted(page);
+
+    await page.mouse.wheel(0, 2800);
+    for (let attempt = 1; attempt < 5; attempt += 1) {
+      await page.waitForTimeout(300);
+      if ((await distanceFromEnd(page)) <= 2) break;
+      await page.mouse.wheel(0, 2800);
+    }
+    await waitForScrollSettled(page, 600);
+    expect(await distanceFromEnd(page)).toBeLessThanOrEqual(2);
+
+    for (let n = 1; n <= 2; n += 1) {
+      await page.evaluate((count) => {
+        window.__quoteJumpProbe?.appendMessage(
+          `Appended message ${String(count)} after wheeling back to the tail.`,
+        );
+      }, n);
+      await expect.poll(() => distanceFromEnd(page)).toBeLessThanOrEqual(2);
+    }
+  });
+
+  test("switching from Focus to Detailed mid-glide cancels the quote without gliding Detailed or replaying on return", async ({
+    page,
+  }) => {
+    await openGlideFixture(page, "");
+
+    await stripContaining(page, NEAR_STRIP_SNIPPET).click();
+    await waitForGlideStarted(page);
+
+    await page.evaluate(() => {
+      window.__quoteJumpProbe?.switchView(false);
+    });
+    await expect(page.locator(SCROLLER)).toBeVisible();
+    await nextFrames(page, 4);
+    const detailedInitialTop = await scrollTopOf(page);
+
+    await page.waitForTimeout(1_500);
+    const detailedLaterTop = await scrollTopOf(page);
+    expect(Math.abs(detailedLaterTop - detailedInitialTop)).toBeLessThanOrEqual(
+      4,
+    );
+    const outcomes = await page.evaluate(() =>
+      window.__quoteJumpProbe?.outcomes(),
+    );
+    expect(outcomes?.every((o) => o.outcome !== "landed")).toBe(true);
+
+    // Switching back to Focus must not replay the cancelled glide.
+    await page.evaluate(() => {
+      window.__quoteJumpProbe?.switchView(true);
+    });
+    await expect(page.locator(SCROLLER)).toBeVisible();
+    await nextFrames(page, 10);
+    const focusInitialTop = await scrollTopOf(page);
+
+    await page.waitForTimeout(1_500);
+    expect(
+      Math.abs((await scrollTopOf(page)) - focusInitialTop),
+    ).toBeLessThanOrEqual(4);
+    const finalOutcomes = await page.evaluate(() =>
+      window.__quoteJumpProbe?.outcomes(),
+    );
+    expect(finalOutcomes?.every((o) => o.outcome !== "landed")).toBe(true);
+  });
+
+  test("pressing a cold tall quoted card lands monotonically at its centre and holds", async ({
+    page,
+  }, testInfo) => {
+    await openGlideFixture(page, "&tallCard=75");
+    const targetBlock = blockOf(page, MIDDLE_SEND_ID);
+    const strip = stripContaining(page, FAR_STRIP_SNIPPET);
+
+    await startScrollSampler(page, {
+      targetSelector: `[data-block-id="${MIDDLE_SEND_ID}"]`,
+      midGlideMode: "none",
+      retargetMessageId: null,
+    });
+    await strip.click();
+    const result = await finishScrollSampler(page, testInfo, "far-tall-cold");
+
+    await assertFarOneDestination(page, targetBlock, result);
+  });
+
+  test("a cold near target in the same slice lands at once", async ({
+    page,
+  }, testInfo) => {
+    await openGlideFixture(page, "&cold=48");
+    const targetRow = rowOf(page, RETARGET_ROW);
+
+    await startScrollSampler(page, {
+      targetSelector: `${SCROLLER} [data-message-id="${RETARGET_ROW}"]`,
+      midGlideMode: "none",
+      retargetMessageId: null,
+    });
+    await page.evaluate(() => {
+      window.__quoteJumpProbe?.requestGlideJump({
+        kind: "message",
+        messageId: "message-46",
+      });
+    });
+    await finishScrollSampler(page, testInfo, "cold-near-landed-at-once");
+
+    const requests = await page.evaluate(() =>
+      window.__quoteJumpProbe?.issuedRequests(),
+    );
+    const request = requests?.find(
+      (issued) => issued.messageId === RETARGET_ROW,
+    );
+    expect(request).toBeDefined();
+    expect(request?.glide).toBeUndefined();
+    await expect(targetRow).toHaveAttribute(
+      "data-navigation-highlighted",
+      "true",
+    );
+    const targetTop = await targetRow.evaluate((row, selector) => {
+      const scroller = row.closest(selector);
+      if (!(scroller instanceof HTMLElement)) throw new Error("no scroller");
+      return (
+        row.getBoundingClientRect().top - scroller.getBoundingClientRect().top
+      );
+    }, SCROLLER);
+    expect(Math.abs(targetTop - 48)).toBeLessThanOrEqual(2);
+  });
+
+  test("hiding and quickly re-showing the pane mid-glide stops the glide without replaying it", async ({
+    page,
+  }, testInfo) => {
+    await openGlideFixture(page, "");
+    const targetRow = rowOf(page, NEAR_ROW);
+    const strip = stripContaining(page, NEAR_STRIP_SNIPPET);
+
+    await startScrollSampler(page, {
+      targetSelector: `${SCROLLER} [data-message-id="${NEAR_ROW}"]`,
+      midGlideMode: "hide-and-show",
+      retargetMessageId: null,
+    });
+    await strip.click();
+    const result = await finishScrollSampler(
+      page,
+      testInfo,
+      "hidden-pane-mid-glide",
+    );
+
+    expect(result.midGlideTriggeredAtFrame).not.toBeNull();
+    expect(result.midGlideStep2AtFrame).not.toBeNull();
+    const hiddenFrame = result.midGlideTriggeredAtFrame ?? 0;
+    const shownFrame = result.midGlideStep2AtFrame ?? 0;
+
+    // While hidden, motion stops or lands in one step.
+    const whileHiddenTops = result.samples
+      .slice(hiddenFrame, shownFrame + 1)
+      .map((s) => s.scrollTop);
+    expect(dedupeMotion(whileHiddenTops).length).toBeLessThanOrEqual(2);
+
+    // After showing again within 100 ms, no glide replays (<= 2 distinct positions).
+    const afterShowTops = result.samples
+      .slice(shownFrame)
+      .map((s) => s.scrollTop);
+    expect(dedupeMotion(afterShowTops).length).toBeLessThanOrEqual(2);
+
+    await expect(targetRow).toHaveAttribute(
+      "data-navigation-highlighted",
+      "true",
+    );
+    expect(await inView(page, targetRow)).toBe(true);
+  });
+});
 
 // A bot's record drawn as two rows around work the bots view does not draw
 // (`?split=1`): the first holds the send to the person, the trailing one only
