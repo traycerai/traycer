@@ -19,7 +19,6 @@ import {
   useCourierViewEyeShown,
   useIsUnwrittenBot,
 } from "@/components/courier/use-courier-chat";
-import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
 import { useArrangementValue } from "@/lib/layout-overrides";
 import { cn } from "@/lib/utils";
@@ -132,18 +131,17 @@ export function CourierFloatingEye(props: {
       const observer = new ResizeObserver(reposition);
       observer.observe(pane);
       if (dock !== null) observer.observe(dock);
-      const transcript = pane.querySelector("[data-chat-transcript]");
-      if (transcript !== null) observer.observe(transcript);
       // The find bar is a new element each time it opens: observe that one.
       const bar = findOpen ? findBarOf(pane) : null;
       if (bar !== null) observer.observe(bar);
-      // The minimap is drawn once the conversation has rows, and drawn anew
-      // with it on a switch of view, after the eye: follow it and its rail as
-      // they come and go. The rail is centred in the minimap's box, which the
+      // A switch of view draws the conversation anew, after the eye: follow
+      // the conversation, whose top a line above it moves, and the minimap
+      // and its rail as they come and go. The minimap is drawn once the
+      // conversation has rows; its rail is centred in its box, which the
       // dock's height sets, and grows with the conversation.
       let followed: readonly Element[] = [];
-      const followMinimap = (): void => {
-        const next = [MINIMAP_SELECTOR, RAIL_SELECTOR].flatMap((selector) => {
+      const followRedrawn = (): void => {
+        const next = REDRAWN_SELECTORS.flatMap((selector) => {
           const element = pane.querySelector(selector);
           return element === null ? [] : [element];
         });
@@ -158,9 +156,9 @@ export function CourierFloatingEye(props: {
         followed = next;
         repositionNextFrame();
       };
-      followMinimap();
+      followRedrawn();
       const drawn = new MutationObserver((records) => {
-        if (records.some(touchesMinimap)) followMinimap();
+        if (records.some(touchesRedrawn)) followRedrawn();
       });
       drawn.observe(pane, { childList: true, subtree: true });
       return () => {
@@ -219,17 +217,25 @@ function findBarOf(pane: HTMLElement): Element | null {
 const MINIMAP_SELECTOR = '[data-testid="chat-turn-minimap"]';
 const RAIL_SELECTOR = `${MINIMAP_SELECTOR} [aria-label="Message minimap controls"]`;
 
-/** The minimap or its rail, either of which can be drawn on its own. */
-const MINIMAP_OR_RAIL = `${MINIMAP_SELECTOR}, [aria-label="Message minimap controls"]`;
+/**
+ * What a switch of view draws anew and the eye follows: the conversation, the
+ * minimap, and the minimap's rail, which can be drawn on its own.
+ */
+const TRANSCRIPT_SELECTOR = "[data-chat-transcript]";
+const REDRAWN_SELECTORS = [
+  TRANSCRIPT_SELECTOR,
+  MINIMAP_SELECTOR,
+  RAIL_SELECTOR,
+] as const;
+const ANY_REDRAWN = `${TRANSCRIPT_SELECTOR}, ${MINIMAP_SELECTOR}, [aria-label="Message minimap controls"]`;
 
-/** Whether a change to the pane's tree added or removed the minimap or rail. */
-function touchesMinimap(record: MutationRecord): boolean {
+/** Whether a change to the pane's tree added or removed one of them. */
+function touchesRedrawn(record: MutationRecord): boolean {
   for (const nodes of [record.addedNodes, record.removedNodes]) {
     for (const node of nodes) {
       if (
         node instanceof Element &&
-        (node.matches(MINIMAP_OR_RAIL) ||
-          node.querySelector(MINIMAP_OR_RAIL) !== null)
+        (node.matches(ANY_REDRAWN) || node.querySelector(ANY_REDRAWN) !== null)
       ) {
         return true;
       }
@@ -266,7 +272,7 @@ function floatingEyeSpot(input: {
   const { pane, eye, dock, railOnRight } = input;
   const paneBox = pane.getBoundingClientRect();
   const size = eye.getBoundingClientRect().height;
-  const transcript = pane.querySelector("[data-chat-transcript]");
+  const transcript = pane.querySelector(TRANSCRIPT_SELECTOR);
   const conversationTop =
     transcript === null
       ? 0
@@ -344,6 +350,9 @@ function ViewEye(props: {
   // the person's focus is on a control.
   const button = useRef<HTMLButtonElement>(null);
   const focusUntil = useRef(0);
+  // What pressed the eye: a finger or a pen shows its words on the switch,
+  // on a touch laptop whose main pointer is a mouse too.
+  const pressedBy = useRef("");
   useLayoutEffect(() => {
     const until = focusUntil.current;
     if (until === 0) return;
@@ -373,13 +382,21 @@ function ViewEye(props: {
           aria-label={detailed ? "Leave detailed view" : "Detailed view"}
           aria-pressed={detailed}
           data-testid="courier-detailed-view-toggle"
+          onPointerDown={(event) => {
+            pressedBy.current = event.pointerType;
+          }}
           onClick={(event) => {
             const from = event.currentTarget;
             focusUntil.current =
               from.ownerDocument.activeElement === from
                 ? Date.now() + VIEW_EYE_FOCUS_HOLD_MS
                 : 0;
-            if (isCoarsePointer()) setTaps((n) => n + 1);
+            // A key press has no pointer down of its own: it shows no words.
+            const tapped =
+              event.detail > 0 &&
+              (pressedBy.current === "touch" || pressedBy.current === "pen");
+            pressedBy.current = "";
+            if (tapped) setTaps((n) => n + 1);
             onSwitch(!detailed);
           }}
         >
