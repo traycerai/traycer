@@ -126,12 +126,7 @@ function decide(
   remembered: ReadonlyMap<number, RowSkeletonEntry>,
 ): Decision {
   const { ordinal, rowId, entry } = row;
-  if (
-    entry !== null &&
-    (row.unavailable ||
-      entry.personReaction === true ||
-      view.hidesIndexedRow(entry))
-  )
+  if (entry !== null && (row.unavailable || view.hidesIndexedRow(entry)))
     return "known";
   if (row.loadedUndrawn && rowId !== null && view.hasFreshBody(ordinal, rowId))
     return "loaded";
@@ -190,6 +185,8 @@ class StretchBuilder {
   /** An ordinal the rows skip: the index or a dropped body leaves it out. */
   skipped(ordinal: number): void {
     const entry = this.skeleton[ordinal] ?? null;
+    // A person's reaction the rows leave out is a mark on another message.
+    if (entry?.personReaction === true) return;
     this.settle({
       ordinal,
       rowId: entry?.rowId ?? null,
