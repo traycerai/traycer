@@ -32,7 +32,10 @@ import {
 } from "@/components/courier/courier-chat-scope";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { CourierThreadContext } from "@/components/courier/courier-thread-context";
-import { courierClockLabel } from "@/components/courier/courier-time-label";
+import {
+  courierClockLabel,
+  courierWidestClockLabel,
+} from "@/components/courier/courier-time-label";
 import type { CourierThreadMarks } from "@/components/courier/courier-thread-marks";
 import { resetStatusAnimationClockForTests } from "@/lib/animation/status-animation-clock";
 import { LayoutOverrideContext } from "@/lib/layout-overrides";
@@ -3467,7 +3470,7 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       ).toBe(new Date(SENT_AT).toISOString());
     });
 
-    it("keeps the same <time> in the corner as a send goes from unsent to taken, and never reads a status there", () => {
+    it("keeps the same <time> in the corner as a send goes from unsent to taken, showing Waiting only while the host holds it", () => {
       const sending = {
         ...plainUserMessage("Investigate this failure."),
         statusLabel: "Sending",
@@ -3478,7 +3481,10 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       const stamp = screen.getByTestId("courier-bubble-stamp");
       const time = stamp.querySelector("time");
       expect(time?.textContent).toBe(courierClockLabel(SENT_AT));
-      expect(stamp.textContent).toBe(courierClockLabel(SENT_AT));
+      expect(screen.queryByTestId("courier-waiting")).toBeNull();
+      expect(
+        within(stamp).getByText("Waiting").classList.contains("invisible"),
+      ).toBe(true);
 
       rerender(
         <Stamped
@@ -3488,7 +3494,8 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
         />,
       );
       expect(screen.getByTestId("courier-bubble-stamp")).toBe(stamp);
-      expect(stamp.textContent).toBe(courierClockLabel(SENT_AT));
+      expect(screen.getByTestId("courier-waiting").textContent).toBe("Waiting");
+      expect(stamp.textContent).toBe(`Waiting · ${courierClockLabel(SENT_AT)}`);
 
       rerender(
         <Stamped
@@ -3499,10 +3506,13 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       );
       expect(screen.getByTestId("courier-bubble-stamp")).toBe(stamp);
       expect(stamp.querySelector("time")).toBe(time);
-      expect(stamp.textContent).toBe(courierClockLabel(SENT_AT));
+      expect(screen.queryByTestId("courier-waiting")).toBeNull();
+      expect(
+        within(stamp).getByText("Waiting").classList.contains("invisible"),
+      ).toBe(true);
     });
 
-    it("keeps the room for its corner the same for a status and for any clock", () => {
+    it("keeps the room for its corner the same for any clock, and reserves Waiting room on an in-flight send", () => {
       const roomOf = (message: ChatMessageModel, marks: CourierThreadMarks) => {
         const { container } = render(
           <CourierThreadContext value={marks}>
@@ -3525,7 +3535,8 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       });
       const text = plainUserMessage("Investigate this failure.");
 
-      const status = roomOf({ ...text, statusLabel: "Sending" }, MARKS);
+      const sending = roomOf({ ...text, statusLabel: "Sending" }, MARKS);
+      const waiting = roomOf({ ...text, statusLabel: "Sent" }, MARKS);
       const beforeNoon = roomOf(
         text,
         marksAt(new Date(2026, 5, 10, 11, 59).getTime()),
@@ -3535,12 +3546,15 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
         marksAt(new Date(2026, 5, 10, 12, 0).getTime()),
       );
 
-      expect(status).toBeTruthy();
-      expect(beforeNoon).toBe(status);
-      expect(atNoon).toBe(status);
+      expect(sending).toBe(
+        JSON.stringify(`Waiting · ${courierWidestClockLabel()}`),
+      );
+      expect(waiting).toBe(sending);
+      expect(beforeNoon).toBe(JSON.stringify(courierWidestClockLabel()));
+      expect(atNoon).toBe(beforeNoon);
     });
 
-    it("is hidden by the Layout timestamps setting in every state of a send, with no room kept for it", () => {
+    it("hides the time under the Layout timestamps setting, while keeping Waiting and its room for an in-flight send", () => {
       const text = plainUserMessage("Investigate this failure.");
       const view = render(
         <Stamped
@@ -3549,51 +3563,104 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
           message={{ ...text, statusLabel: "Sending" }}
         />,
       );
-      for (const message of [
-        { ...text, statusLabel: "Sending" },
-        { ...text, statusLabel: "Sent" },
-        text,
-      ]) {
-        view.rerender(<Stamped bubbles hidden message={message} />);
-        expect(screen.queryByTestId("courier-bubble-stamp")).toBeNull();
-        expect(document.querySelector("time")).toBeNull();
-        expect(
-          view.container.querySelector("[data-courier-stamp-frame]"),
-        ).toBeNull();
-        expect(view.container.innerHTML).not.toContain("--courier-stamp");
-      }
+      const expectedRoom = JSON.stringify("Waiting");
+      const frame = (): HTMLElement | null =>
+        view.container.querySelector<HTMLElement>("[data-courier-stamp-frame]");
+
+      expect(document.querySelector("time")).toBeNull();
+      expect(screen.queryByTestId("courier-waiting")).toBeNull();
+      expect(
+        within(screen.getByTestId("courier-bubble-stamp"))
+          .getByText("Waiting")
+          .classList.contains("invisible"),
+      ).toBe(true);
+      expect(frame()?.style.getPropertyValue("--courier-stamp")).toBe(
+        expectedRoom,
+      );
+
+      view.rerender(
+        <Stamped bubbles hidden message={{ ...text, statusLabel: "Sent" }} />,
+      );
+      expect(document.querySelector("time")).toBeNull();
+      expect(screen.getByTestId("courier-waiting").textContent).toBe("Waiting");
+      expect(frame()?.style.getPropertyValue("--courier-stamp")).toBe(
+        expectedRoom,
+      );
+
+      view.rerender(<Stamped bubbles hidden message={text} />);
+      expect(document.querySelector("time")).toBeNull();
+      expect(screen.queryByTestId("courier-waiting")).toBeNull();
+      expect(
+        within(screen.getByTestId("courier-bubble-stamp"))
+          .getByText("Waiting")
+          .classList.contains("invisible"),
+      ).toBe(true);
+      expect(frame()?.style.getPropertyValue("--courier-stamp")).toBe(
+        expectedRoom,
+      );
+
+      view.unmount();
+      const fresh = render(<Stamped bubbles hidden message={text} />);
+      expect(screen.queryByTestId("courier-bubble-stamp")).toBeNull();
+      expect(document.querySelector("time")).toBeNull();
+      expect(
+        fresh.container.querySelector("[data-courier-stamp-frame]"),
+      ).toBeNull();
+      expect(fresh.container.innerHTML).not.toContain("--courier-stamp");
     });
 
-    it("keeps the room for its corner the same while the message is sent, stored and taken: the widest clock's, and at least 5.75em", () => {
-      const roomOf = (message: ChatMessageModel) => {
-        const { container } = render(
-          <Stamped bubbles hidden={false} message={message} />,
-        );
+    it("keeps the room for its corner the same while the message is sent, waiting and taken in one mount, and clock-only when mounted stored: at least 5.75em", () => {
+      const readRoom = (container: HTMLElement) => {
         const frame = container.querySelector<HTMLElement>(
           "[data-courier-stamp-frame]",
         );
-        const room = {
+        return {
           label: frame?.style.getPropertyValue("--courier-stamp"),
           least: frame?.style.getPropertyValue("--courier-stamp-min"),
         };
-        cleanup();
-        return room;
       };
       const text = plainUserMessage("Investigate this failure.");
-      const sending = roomOf({ ...text, statusLabel: "Sending" });
-      const waiting = roomOf({ ...text, statusLabel: "Sent" });
-      const taken = roomOf(text);
+      const view = render(
+        <Stamped
+          bubbles
+          hidden={false}
+          message={{ ...text, statusLabel: "Sending" }}
+        />,
+      );
+      const sending = readRoom(view.container);
 
-      expect(taken.label).toBeTruthy();
-      expect(sending).toEqual(taken);
-      expect(waiting).toEqual(taken);
+      view.rerender(
+        <Stamped
+          bubbles
+          hidden={false}
+          message={{ ...text, statusLabel: "Sent" }}
+        />,
+      );
+      const waiting = readRoom(view.container);
+
+      view.rerender(<Stamped bubbles hidden={false} message={text} />);
+      const taken = readRoom(view.container);
+
+      expect(sending.label).toBe(
+        JSON.stringify(`Waiting · ${courierWidestClockLabel()}`),
+      );
+      expect(waiting).toEqual(sending);
+      expect(taken).toEqual(sending);
       expect(waiting.label).not.toContain("waiting for");
       // A least width in the time's own em, so a typeface swap or a new
       // minute leaves the room as it was.
       expect(taken.least).toBe("5.75em");
+
+      view.unmount();
+      const fresh = render(<Stamped bubbles hidden={false} message={text} />);
+      const freshStored = readRoom(fresh.container);
+      expect(freshStored).toEqual({
+        label: JSON.stringify(courierWidestClockLabel()),
+        least: "5.75em",
+      });
     });
 
-    it("reads a waiting message's time in full strength, and a send not yet acknowledged faded", () => {
+    it("reads a waiting message's Waiting and time in full strength, and a send not yet acknowledged faded", () => {
       const text = plainUserMessage("Investigate this failure.");
       const view = render(
         <Stamped
@@ -3603,7 +3670,8 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
         />,
       );
       const stamp = screen.getByTestId("courier-bubble-stamp");
-      expect(stamp.textContent).toBe(courierClockLabel(SENT_AT));
+      expect(screen.getByTestId("courier-waiting").textContent).toBe("Waiting");
+      expect(stamp.textContent).toBe(`Waiting · ${courierClockLabel(SENT_AT)}`);
       expect(
         view.container.querySelector("[data-courier-stamp-body].opacity-55"),
       ).toBeNull();
@@ -3616,7 +3684,13 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
         />,
       );
       expect(screen.getByTestId("courier-bubble-stamp")).toBe(stamp);
-      expect(stamp.textContent).toBe(courierClockLabel(SENT_AT));
+      expect(screen.queryByTestId("courier-waiting")).toBeNull();
+      expect(stamp.querySelector("time")?.textContent).toBe(
+        courierClockLabel(SENT_AT),
+      );
+      expect(
+        within(stamp).getByText("Waiting").classList.contains("invisible"),
+      ).toBe(true);
       expect(
         view.container.querySelector("[data-courier-stamp-body].opacity-55"),
       ).not.toBeNull();
@@ -3977,7 +4051,7 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     screen.getByRole("button", { name: "Reply" });
   });
 
-  describe("a message on its way: its time and a thin bar, no status", () => {
+  describe("a message on its way: its time, a thin bar, and Waiting while the host holds it", () => {
     const SENT_AT = new Date(2026, 5, 10, 10, 30).getTime();
     const MARKS: CourierThreadMarks = {
       dayBefore: new Map(),
@@ -4087,20 +4161,42 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     });
 
     it.each(STATES)(
-      "$name: the corner shows the time, and no status is text on the bubble",
-      ({ message, actions }) => {
+      "$name: the corner shows the time, and Waiting only while the host holds it",
+      ({ name, message, actions, onItsWay }) => {
         render(row(message, actions, {}));
 
         const stamp = screen.getByTestId("courier-bubble-stamp");
-        expect(stamp.textContent).toBe(courierClockLabel(SENT_AT));
+        expect(stamp.querySelector("time")?.textContent).toBe(
+          courierClockLabel(SENT_AT),
+        );
         expect(stamp.querySelector("time")?.getAttribute("datetime")).toBe(
           new Date(SENT_AT).toISOString(),
         );
         expect(visibleStatusTexts()).toEqual([]);
         const bubble = screen.getByText(TEXT).closest(".rounded-4xl");
-        expect(bubble?.textContent).toBe(
-          `${TEXT}${courierClockLabel(SENT_AT)}`,
-        );
+        if (name === "waiting") {
+          expect(screen.getByTestId("courier-waiting").textContent).toBe(
+            "Waiting",
+          );
+          expect(screen.queryByRole("button", { name: "Waiting" })).toBeNull();
+          expect(stamp.textContent).toBe(
+            `Waiting · ${courierClockLabel(SENT_AT)}`,
+          );
+          expect(bubble?.textContent).toBe(
+            `${TEXT}Waiting · ${courierClockLabel(SENT_AT)}`,
+          );
+        } else if (onItsWay) {
+          expect(screen.queryByTestId("courier-waiting")).toBeNull();
+          expect(
+            within(stamp).getByText("Waiting").classList.contains("invisible"),
+          ).toBe(true);
+        } else {
+          expect(screen.queryByTestId("courier-waiting")).toBeNull();
+          expect(stamp.textContent).toBe(courierClockLabel(SENT_AT));
+          expect(bubble?.textContent).toBe(
+            `${TEXT}${courierClockLabel(SENT_AT)}`,
+          );
+        }
       },
     );
 
@@ -4125,20 +4221,28 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       },
     );
 
-    it("moves from one state to the next in one mounted row: the corner and the bar keep their elements, the bar goes once taken", () => {
+    it("moves from one state to the next in one mounted row: the corner and the bar keep their elements, Waiting shows only while held, and the bar goes once taken", () => {
       const view = render(row(STATES[0].message, null, {}));
       const stamp = screen.getByTestId("courier-bubble-stamp");
       const bar = sendingBar();
       expect(bar).not.toBeNull();
+      expect(screen.queryByTestId("courier-waiting")).toBeNull();
 
       view.rerender(row(STATES[2].message, null, {}));
       expect(screen.getByTestId("courier-bubble-stamp")).toBe(stamp);
       expect(sendingBar()).toBe(bar);
-      expect(stamp.textContent).toBe(courierClockLabel(SENT_AT));
+      expect(screen.getByTestId("courier-waiting").textContent).toBe("Waiting");
+      expect(stamp.textContent).toBe(`Waiting · ${courierClockLabel(SENT_AT)}`);
 
       view.rerender(row(STATES[3].message, null, {}));
       expect(screen.getByTestId("courier-bubble-stamp")).toBe(stamp);
-      expect(stamp.textContent).toBe(courierClockLabel(SENT_AT));
+      expect(screen.queryByTestId("courier-waiting")).toBeNull();
+      expect(stamp.querySelector("time")?.textContent).toBe(
+        courierClockLabel(SENT_AT),
+      );
+      expect(
+        within(stamp).getByText("Waiting").classList.contains("invisible"),
+      ).toBe(true);
       expect(sendingBar()).toBeNull();
     });
 
@@ -4183,18 +4287,39 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     });
 
     it.each(STATES)(
-      "$name: with times hidden the corner draws nothing and keeps no room, and the bar is still drawn while on its way",
-      ({ message, actions, onItsWay }) => {
+      "$name: with times hidden the time is omitted, Waiting and its room stay while on its way, and the bar is drawn while on its way",
+      ({ name, message, actions, onItsWay }) => {
         const view = render(row(message, actions, { hidden: true }));
 
-        expect(screen.queryByTestId("courier-bubble-stamp")).toBeNull();
         expect(view.container.querySelector("time")).toBeNull();
-        expect(
-          view.container.querySelector("[data-courier-stamp-frame]"),
-        ).toBeNull();
-        expect(view.container.innerHTML).not.toContain("--courier-stamp");
         expect(visibleStatusTexts()).toEqual([]);
         expect(sendingBar() !== null).toBe(onItsWay);
+        if (!onItsWay) {
+          expect(screen.queryByTestId("courier-bubble-stamp")).toBeNull();
+          expect(
+            view.container.querySelector("[data-courier-stamp-frame]"),
+          ).toBeNull();
+          expect(view.container.innerHTML).not.toContain("--courier-stamp");
+          return;
+        }
+        const frame = view.container.querySelector<HTMLElement>(
+          "[data-courier-stamp-frame]",
+        );
+        expect(frame?.style.getPropertyValue("--courier-stamp")).toBe(
+          JSON.stringify("Waiting"),
+        );
+        if (name === "waiting") {
+          expect(screen.getByTestId("courier-waiting").textContent).toBe(
+            "Waiting",
+          );
+        } else {
+          expect(screen.queryByTestId("courier-waiting")).toBeNull();
+          expect(
+            within(screen.getByTestId("courier-bubble-stamp"))
+              .getByText("Waiting")
+              .classList.contains("invisible"),
+          ).toBe(true);
+        }
       },
     );
 

@@ -50,7 +50,7 @@ function userMessage(overrides: Partial<ChatMessage>): ChatMessage {
 }
 
 function marksFor(message: ChatMessage): CourierThreadMarks {
-  const at = message.createdAt ?? SENT_AT;
+  const at = message.createdAt;
   return {
     dayBefore: new Map(),
     botBubbleTime: new Map(),
