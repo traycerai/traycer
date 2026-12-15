@@ -572,6 +572,28 @@ describe("chat.subscribe external user message compatibility", () => {
     }
   });
 
+  it("keeps the creator mark on the current carrier and shows older readers nothing of it", () => {
+    const marked = {
+      ...externalPayload("Priya", false, true),
+      fromCreator: true,
+    };
+    const frame = messageAcceptedFrame(marked);
+
+    expect(projectChatServerFrameForVersion(frame, EXTERNAL_AWARE)).toEqual(
+      frame,
+    );
+    expect(chatSubscribeV157.serverFrameSchema.safeParse(frame).success).toBe(
+      true,
+    );
+    for (const { negotiated, contract } of DOWNGRADED_VERSIONS) {
+      const projected = projectChatServerFrameForVersion(frame, negotiated);
+      expect(messageOfFrame(projected)).toEqual(degraded("Priya"));
+      expect(contract.serverFrameSchema.safeParse(projected).success).toBe(
+        true,
+      );
+    }
+  });
+
   it("retains unavailable attachment nodes on current queue and transcript frames", () => {
     const payload = externalPayloadWithUnavailableAttachment();
     const frames = [

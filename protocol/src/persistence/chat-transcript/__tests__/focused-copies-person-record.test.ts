@@ -795,6 +795,7 @@ describe("focused-copies external person records", () => {
         sender: { displayName: "Ana", provider: "linear" },
         replyable: true,
         late: true,
+        fromCreator: true,
         ...(withOccurredAt ? { occurredAt: 1700000000000 } : {}),
       },
     });
@@ -812,6 +813,7 @@ describe("focused-copies external person records", () => {
       occurredAt: 1700000000000,
     });
     expect(JSON.stringify(copy)).not.toContain("PRIVATE-D");
+    expect(JSON.stringify(copy)).not.toContain("fromCreator");
   });
 
   it("leaves occurredAt unset when the original has none", () => {
