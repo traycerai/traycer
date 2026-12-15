@@ -509,12 +509,27 @@ export class HostRequestCoordinator<Registry extends VersionedRpcRegistry> {
       ...job.authority,
       abortSignal: combined.signal,
     };
+    const fail = (error: unknown): void => {
+      for (const waiter of job.waiters) {
+        this.settleWaiterError(waiter, error);
+      }
+    };
+    const finish = (): void => {
+      combined.dispose();
+      job.waiters.clear();
+      if (queue.active === job) {
+        queue.active = null;
+        this.drain(key, queue);
+      }
+    };
     let execution: Promise<unknown>;
     try {
       execution = job.execute(authority);
     } catch (error) {
-      combined.dispose();
-      throw error;
+      // A dispatch guard can throw before there is a promise to observe.
+      fail(error);
+      finish();
+      return;
     }
     void execution
       .then((value) => {
@@ -522,19 +537,8 @@ export class HostRequestCoordinator<Registry extends VersionedRpcRegistry> {
           this.settleWaiterSuccess(waiter, value as never);
         }
       })
-      .catch((error: unknown) => {
-        for (const waiter of job.waiters) {
-          this.settleWaiterError(waiter, error);
-        }
-      })
-      .finally(() => {
-        combined.dispose();
-        job.waiters.clear();
-        if (queue.active === job) {
-          queue.active = null;
-          this.drain(key, queue);
-        }
-      });
+      .catch(fail)
+      .finally(finish);
   }
 
   private settleJobControlFlow(

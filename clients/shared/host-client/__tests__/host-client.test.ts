@@ -14,6 +14,7 @@ import {
   defineRpcContract,
   defineVersionedRpcRegistry,
 } from "@traycer/protocol/framework/index";
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
   createRequestContext,
   identityFromAuthenticatedUser,
@@ -950,6 +951,36 @@ describe("HostClient", () => {
     );
     expect(listenerCounts()).toEqual(baseline);
     await expect(active).rejects.toBeInstanceOf(HostRequestAbortedError);
+  });
+
+  it("cleans up a caller listener when the dispatch guard throws synchronously", async () => {
+    const { client, requester, messenger } = buildHostClientWithMock();
+    client.setRequestContext(makeContext("user-1", "tok-1"));
+    const signal = new AbortController().signal;
+    const baseline = getEventListeners(signal, "abort").length;
+    const guardError = new Error("dispatch guard failed");
+    guardHostDispatch(signal, () => {
+      throw guardError;
+    });
+    const options = {
+      idempotencyKey: null,
+      responseTimeoutMs: null,
+      requiredHostMethodVersion: null,
+      signal,
+      dispatchSignal: signal,
+    };
+
+    await expect(
+      requester.requestWithOptions("host.ping", {}, options),
+    ).rejects.toBe(guardError);
+    expect(getEventListeners(signal, "abort").length).toBe(baseline);
+
+    guardHostDispatch(signal, () => true);
+    await expect(
+      requester.requestWithOptions("host.ping", {}, options),
+    ).resolves.toEqual({ pong: true });
+    expect(messenger.calls).toHaveLength(1);
+    client.dispose();
   });
 
   it("drops a canceled dispatch still waiting for its turn in a FIFO", async () => {
