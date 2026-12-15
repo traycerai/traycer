@@ -7,7 +7,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Hourglass, Square } from "lucide-react";
+import { Hourglass } from "lucide-react";
 import { AgentStopButton } from "@/components/chat/agent-stop-button";
 import {
   ChatDockLineSegment,
@@ -20,10 +20,6 @@ import {
   chatDockPillClass,
 } from "@/components/chat/chat-dock-compact-context";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import {
-  useStopWorkers,
-  useWorkerStopRoots,
-} from "@/components/courier/courier-worker-stop";
 import {
   courierWorkingLineState,
   courierWorkingLineText,
@@ -79,6 +75,8 @@ export function CourierWorkingLine(props: {
   readonly epicId: string;
   /** The bot's or thread's own chat, whose lists these are. */
   readonly chatId: string;
+  /** That chat's own agent, which the working list's Stop all stops. */
+  readonly self: AgentRow;
   readonly workers: CourierWorkerLists;
   /** The chat's own working descendants, each with the host its Stop goes to. */
   readonly stopTargets: ReadonlyArray<AgentRow>;
@@ -148,6 +146,7 @@ export function CourierWorkingLine(props: {
             listId={listId}
             workers={workers[shownList]}
             stopTargets={props.stopTargets}
+            self={props.self}
           />
         </div>
       )}
@@ -276,6 +275,8 @@ export function CourierWorkerList(props: {
   readonly listId: string;
   readonly workers: ReadonlyArray<CourierWorker>;
   readonly stopTargets: ReadonlyArray<AgentRow>;
+  /** The chat's own agent, which Stop all stops together with its workers. */
+  readonly self: AgentRow;
 }) {
   const { epicId, chatId, list, listId } = props;
   const mobileTarget = use(MobileTileOpenTargetContext);
@@ -344,7 +345,7 @@ export function CourierWorkerList(props: {
       )}
     >
       {list === "working" ? (
-        <WorkersStopAll epicId={epicId} chatId={chatId} />
+        <WorkersStopAll epicId={epicId} self={props.self} />
       ) : null}
       {props.workers.map((worker) => (
         <CourierWorkerRow
@@ -368,11 +369,9 @@ export function CourierWorkerList(props: {
 
 /**
  * The working list's Stop all, at the top right of the open list as every
- * open list's actions are. It stops what a stop of the chat with everything
- * under it would, less the chat itself: the person's own agents under it at
- * any depth (`useWorkerStopRoots`), never someone else's in a shared task.
- * The chat goes on working; the composer's Stop is its own. Drawn while
- * there is something of the person's at work to stop.
+ * open list's actions are. It is the Stop all a chat's own agent row has
+ * always had (`ActiveAgentsPanel`): one stop of the chat and everything under
+ * it, which its host walks and holds to its own rules. Its tooltip says so.
  *
  * On touch it has a row of its own, a finger high, and a clear band under
  * that row: a phone moves a tap that lands on nothing onto the nearest
@@ -381,38 +380,30 @@ export function CourierWorkerList(props: {
  */
 function WorkersStopAll(props: {
   readonly epicId: string;
-  readonly chatId: string;
+  readonly self: AgentRow;
 }): ReactNode {
-  const roots = useWorkerStopRoots(props.chatId);
-  const stop = useStopWorkers();
-  if (roots.length === 0) return null;
   return (
     <div
       className="col-span-full flex items-center justify-end pointer-coarse:mb-3 pointer-coarse:min-h-[44px]"
       data-testid="courier-workers-stop-all-row"
     >
-      <Button
-        type="button"
-        variant="ghost"
-        size="xs"
-        className="shrink-0"
-        disabled={stop.isPending}
-        data-testid="courier-workers-stop-all"
-        onClick={() => {
-          stop.mutate({ epicId: props.epicId, roots });
-        }}
+      <TooltipWrapper
+        label="Stop this bot and its workers"
+        side="top"
+        sideOffset={undefined}
+        align="end"
       >
-        {stop.isPending ? (
-          <AgentSpinningDots
-            className="size-3"
-            testId={undefined}
-            variant={undefined}
+        <span className="inline-flex">
+          <AgentStopButton
+            epicId={props.epicId}
+            agentId={props.self.id}
+            hostId={props.self.hostId}
+            label="Stop all"
+            iconOnly={false}
+            testId="courier-workers-stop-all"
           />
-        ) : (
-          <Square aria-hidden className="size-3 fill-current" />
-        )}
-        Stop all
-      </Button>
+        </span>
+      </TooltipWrapper>
     </div>
   );
 }

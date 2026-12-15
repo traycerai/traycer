@@ -1287,7 +1287,7 @@ function useCourierWorkingLine(props: {
   }
   return courierLineParts({
     epicId: props.epicId,
-    chatId: props.selfAgent.id,
+    self: props.selfAgent,
     workers: props.workers,
     stopTargets: props.stopTargets,
     working,
@@ -1300,7 +1300,8 @@ function useCourierWorkingLine(props: {
 /** A bot's working line, built in its parts and as one row. */
 function courierLineParts(input: {
   readonly epicId: string;
-  readonly chatId: string;
+  /** The bot's or thread's own agent, whose lists these are. */
+  readonly self: AgentRow;
   readonly workers: CourierWorkerLists;
   readonly stopTargets: ReadonlyArray<AgentRow>;
   readonly working: boolean;
@@ -1310,7 +1311,8 @@ function courierLineParts(input: {
   readonly open: WorkerList | null;
   readonly listId: string;
 }): CourierLine {
-  const { epicId, chatId, workers, open, listId } = input;
+  const { epicId, self, workers, open, listId } = input;
+  const chatId = self.id;
   const shownList = open !== null && workers[open].length > 0 ? open : null;
   return {
     lead: {
@@ -1336,6 +1338,7 @@ function courierLineParts(input: {
             listId={listId}
             workers={workers[shownList]}
             stopTargets={input.stopTargets}
+            self={self}
           />
         ),
     },
@@ -1343,6 +1346,7 @@ function courierLineParts(input: {
       <CourierWorkingLine
         epicId={epicId}
         chatId={chatId}
+        self={self}
         workers={workers}
         stopTargets={input.stopTargets}
         working={input.working}
