@@ -1391,7 +1391,7 @@ test.describe("minimap rail stays below an open chip list", () => {
   test.use({ viewport: { width: 1000, height: 960 }, deviceScaleFactor: 1 });
 
   for (const side of ["right", "left"] as const) {
-    test(`pane 600x600 (${side} rail): clicks through the rail/dock overlap keep Workers open and message column width fixed`, async ({
+    test(`pane 600x600 (${side} rail): overlap clicks reach the list or bare ground without focusing the rail`, async ({
       page,
     }) => {
       await openFollowOverlay(page, {
@@ -1427,18 +1427,22 @@ test.describe("minimap rail stays below an open chip list", () => {
 
       expect(await readColumnWidth()).toBe(widthBefore);
 
-      const hits = await page.evaluate(() => {
+      const hits = await page.evaluate((railSide) => {
         const rail = document.querySelector<HTMLElement>(
           '[data-testid="chat-turn-minimap-hit-strip"]',
         );
         const dock = document.querySelector<HTMLElement>(
           '[data-testid="chat-lower-dock"]',
         );
-        if (rail === null || dock === null) {
+        const list = document.querySelector<HTMLElement>(
+          '[data-worker-list="working"]',
+        );
+        if (rail === null || dock === null || list === null) {
           return null;
         }
         const railRect = rail.getBoundingClientRect();
         const dockRect = dock.getBoundingClientRect();
+        const listRect = list.getBoundingClientRect();
         const describe = (rect: DOMRect) => ({
           left: rect.left,
           right: rect.right,
@@ -1457,26 +1461,82 @@ test.describe("minimap rail stays below an open chip list", () => {
             samples: [],
           };
         }
-        const clickX = Math.round((left + right) / 2);
-        const intersectionHeight = intersectionBottom - intersectionTop;
-        const ys = [
-          Math.round(intersectionTop + intersectionHeight * 0.35),
-          Math.round(intersectionTop + intersectionHeight * 0.65),
-        ];
+        const listLeft = Math.max(left, listRect.left);
+        const listRight = Math.min(right, listRect.right);
+        const listTop = Math.max(intersectionTop, listRect.top);
+        const listBottom = Math.min(intersectionBottom, listRect.bottom);
+        const candidates: Array<{ x: number; y: number }> = [];
+        const addGrid = (
+          box: { left: number; right: number; top: number; bottom: number },
+          xFactors: number[],
+        ) => {
+          for (const xFactor of xFactors) {
+            for (const yFactor of [0.1, 0.3, 0.5, 0.7, 0.9]) {
+              candidates.push({
+                x: Math.round(box.left + (box.right - box.left) * xFactor),
+                y: Math.round(box.top + (box.bottom - box.top) * yFactor),
+              });
+            }
+          }
+        };
+        if (listRight > listLeft && listBottom > listTop) {
+          addGrid(
+            {
+              left: listLeft,
+              right: listRight,
+              top: listTop,
+              bottom: listBottom,
+            },
+            railSide === "left" ? [0.05, 0.2, 0.5] : [0.5, 0.8, 0.95],
+          );
+        }
+        addGrid(
+          {
+            left,
+            right,
+            top: intersectionTop,
+            bottom: intersectionBottom,
+          },
+          [0.2, 0.5, 0.8],
+        );
+        const samples: Array<{
+          x: number;
+          y: number;
+          kind: "list" | "ground";
+          insideRail: boolean;
+          insideDock: boolean;
+        }> = [];
+        for (const point of candidates) {
+          const hit = document.elementFromPoint(point.x, point.y);
+          if (hit === null || !dock.contains(hit)) continue;
+          const inList =
+            list.contains(hit) &&
+            hit.closest("button, [data-testid='courier-worker-row']") === null;
+          const onGround = hit.closest("[data-chat-dock-ground]") !== null;
+          let kind: "list" | "ground" | null = null;
+          if (inList) kind = "list";
+          else if (onGround) kind = "ground";
+          if (kind === null || samples.some((sample) => sample.kind === kind)) {
+            continue;
+          }
+          samples.push({
+            ...point,
+            kind,
+            insideRail:
+              point.x >= railRect.left &&
+              point.x <= railRect.right &&
+              point.y >= railRect.top &&
+              point.y <= railRect.bottom,
+            insideDock: dock.contains(hit),
+          });
+        }
         return {
           overlap: true,
           railBox: describe(railRect),
           dockBox: describe(dockRect),
-          samples: ys.map((y) => {
-            const hit = document.elementFromPoint(clickX, y);
-            return {
-              x: clickX,
-              y,
-              insideDock: hit !== null && dock.contains(hit),
-            };
-          }),
+          samples,
         };
-      });
+      }, side);
       if (hits === null) {
         throw new Error("missing minimap hit strip or dock surface");
       }
@@ -1485,19 +1545,58 @@ test.describe("minimap rail stays below an open chip list", () => {
           `minimap hit strip and dock do not overlap (${side}): rail=${JSON.stringify(hits.railBox)}, dock=${JSON.stringify(hits.dockBox)}`,
         );
       }
-      expect(hits.samples).toHaveLength(2);
+      if (hits.samples.length === 0) {
+        throw new Error(
+          `no worker-list or bare-ground hit in minimap/dock overlap (${side}): rail=${JSON.stringify(hits.railBox)}, dock=${JSON.stringify(hits.dockBox)}`,
+        );
+      }
       for (const sample of hits.samples) {
+        expect(sample.insideRail).toBe(true);
         expect(sample.insideDock).toBe(true);
+        if (sample.kind === "list") {
+          await page.mouse.click(sample.x, sample.y);
+          await nextFrames(page, 4);
+          await expect(page.locator(WORKER_LIST)).toBeVisible();
+        } else {
+          const counterReady = await page.evaluate(({ x, y }) => {
+            const hit = document.elementFromPoint(x, y);
+            const ground = hit?.closest("[data-chat-dock-ground]");
+            if (!(ground instanceof HTMLElement)) return false;
+            ground.setAttribute("data-minimap-ground-click-count", "0");
+            const controller = new AbortController();
+            ground.addEventListener(
+              "click",
+              () => {
+                const count = Number(
+                  ground.getAttribute("data-minimap-ground-click-count") ?? "0",
+                );
+                ground.setAttribute(
+                  "data-minimap-ground-click-count",
+                  String(count + 1),
+                );
+              },
+              { signal: controller.signal },
+            );
+            Reflect.set(window, "__minimapGroundCounter", controller);
+            return true;
+          }, sample);
+          expect(counterReady).toBe(true);
+          await page.mouse.click(sample.x, sample.y);
+          await nextFrames(page, 4);
+          await expect(page.locator(WORKER_LIST)).toHaveCount(0);
+          await expect(
+            page.locator("[data-minimap-ground-click-count]"),
+          ).toHaveAttribute("data-minimap-ground-click-count", "1");
+          await page.evaluate(() => {
+            const controller = Reflect.get(window, "__minimapGroundCounter");
+            if (controller instanceof AbortController) controller.abort();
+            Reflect.deleteProperty(window, "__minimapGroundCounter");
+          });
+          await page.locator(WORKERS_CHIP).click();
+          await waitForStableHeight(page, page.locator(WORKER_LIST));
+        }
+        await expect(hitStrip).not.toBeFocused();
       }
-
-      const clickPoint = hits.samples.at(0);
-      if (clickPoint === undefined) {
-        throw new Error("missing sampled point in minimap/dock overlap");
-      }
-      await page.mouse.click(clickPoint.x, clickPoint.y);
-      await nextFrames(page, 4);
-      await expect(page.locator(WORKER_LIST)).toBeVisible();
-      await expect(hitStrip).not.toBeFocused();
 
       // Close and verify the rail and scroller are in place on the very next frame.
       await page.locator(WORKERS_CHIP).click();
