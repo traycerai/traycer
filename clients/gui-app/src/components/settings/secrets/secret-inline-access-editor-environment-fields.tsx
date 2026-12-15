@@ -23,7 +23,7 @@ function AllowedDomainsBody(props: {
   if (props.networkPolicy === null) {
     return (
       <p data-testid="secret-allowed-domains-unavailable">
-        This environment&apos;s network policy is unavailable right now.
+        The network policy is unavailable right now.
       </p>
     );
   }
