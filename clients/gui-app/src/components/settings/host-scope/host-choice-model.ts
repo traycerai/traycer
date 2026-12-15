@@ -18,6 +18,8 @@ import {
 import { formatPlatform, type HostScopeOption } from "./host-scope-model";
 import { hostNameFromLabel } from "@/lib/host/host-name";
 
+const WAKE_CUE = "Wake";
+
 export interface HostChoice {
   readonly hostId: string;
   readonly name: string;
@@ -36,6 +38,8 @@ export interface HostChoice {
   readonly compactLabel?: string | null;
   /** Immediate wake terms take precedence over a status or identity cue. */
   readonly wakeLabel?: string | null;
+  /** What the row shows for a wake. The terms stay in `wakeLabel`, for the card and assistive tech. */
+  readonly wakeCue?: string | null;
   /** Reuse the scoped row. Only the inspected choice needs its facts formatted. */
   readonly info?: {
     readonly host: HostScopeOption;
@@ -208,6 +212,10 @@ export function hostChoice(
     showOffline ? dateCue(dateTime, "Last seen", qualifiers.lastSeenAt) : null,
     host.sandbox?.frozen && !inert ? HOST_FROZEN_WORD : null,
   ]);
+  const wakeLabel =
+    immediate && !disabled && consequence !== null
+      ? hostChoiceWakeLabel(host)
+      : null;
   return {
     inTask,
     disabled,
@@ -226,10 +234,8 @@ export function hostChoice(
       status,
       availability.ready ? owner.teamName : null,
     ),
-    wakeLabel:
-      immediate && !disabled && consequence !== null
-        ? hostChoiceWakeLabel(host)
-        : null,
+    wakeLabel,
+    wakeCue: wakeLabel === null ? null : WAKE_CUE,
     detail,
     info: {
       host,
@@ -389,7 +395,7 @@ function qualifyCompactGroup(
 ): void {
   const labels = new Map<HostChoice, string>();
   const byLabel = Map.groupBy(group, (row) =>
-    normalize(row.wakeLabel ?? row.compactLabel ?? ""),
+    normalize(row.wakeCue ?? row.compactLabel ?? ""),
   );
   for (const collision of byLabel.values())
     distinguishCompact(collision, labels);
@@ -405,7 +411,13 @@ function qualifyCompactGroup(
     replacements.set(
       row,
       row.wakeLabel
-        ? { ...row, wakeLabel: label }
+        ? {
+            ...row,
+            wakeLabel: label,
+            wakeCue: label.startsWith(row.wakeLabel)
+              ? `${WAKE_CUE}${label.slice(row.wakeLabel.length)}`
+              : label,
+          }
         : { ...row, compactLabel: label },
     );
   }

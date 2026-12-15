@@ -41,7 +41,7 @@ export function HostChoiceSelect(props: {
         ref={contentRef}
         align="start"
         layout="panel"
-        className="w-[min(90vw,20rem)]"
+        className="w-[min(90vw,24rem)]"
         aria-label={props.ariaLabel}
         {...{ [HOST_SWITCHER_LIST_ATTRIBUTE]: "true" }}
         onInteractOutside={(event) =>

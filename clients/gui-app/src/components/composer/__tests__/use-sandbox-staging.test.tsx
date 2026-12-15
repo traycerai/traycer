@@ -1057,6 +1057,12 @@ describe("useSandboxStaging New rows", () => {
     expect(composer.newRows[1]?.subLine).toContain(
       "$0.14–$1.44 an hour while awake · uses acme's credits",
     );
+    expect(composer.newRows[1]?.terms).toEqual([
+      ["System", "Linux"],
+      ["Size", "2 vCPU · 4 GB, grows to 16 vCPU · 64 GB RAM"],
+      ["While awake", "$0.14–$1.44 / hour"],
+      ["Paid from", "acme's credits"],
+    ]);
     act(() => {
       composer.onPickNew("personal");
     });
