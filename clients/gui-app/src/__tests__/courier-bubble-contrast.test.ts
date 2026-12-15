@@ -74,10 +74,25 @@ const CODE = matchSource(
   /\[data-courier-bubble\] \.md-prose :where\(:not\(pre\) > code\) \{\s*background: color-mix\(in oklch, currentColor (\d+)%, transparent\);/,
   "the bubble's inline-code color-mix background",
 );
-const HIGHLIGHT = matchSource(
-  "components/chat/chat-navigation-highlight.tsx",
-  /COURIER_NAVIGATION_HIGHLIGHT_CLASSNAME\s*=\s*"bg-([a-z-]+)\/(\d+) ring-2 ring-inset ring-([a-z-]+)\/(\d+)/,
-  "the reveal highlight's bg-<token>/<alpha> and ring-<token>/<alpha>",
+const HIGHLIGHT_TINT = matchSource(
+  "index.css",
+  /\.courier-navigation-highlight::before,\s*\[data-courier-row-box\]\s*>\s*\.courier-navigation-highlight:has\(\[data-courier-highlight-surface\]\)\s*\[data-courier-highlight-surface="bot"\]::before\s*\{\s*z-index:\s*-1;\s*background-color:\s*color-mix\(in srgb, var\(--color-([a-z-]+)\) (\d+)%, transparent\);\s*\}/,
+  'the courier navigation highlight ::before tint on unfilled ("bot") surfaces only',
+);
+const HIGHLIGHT_RING = matchSource(
+  "index.css",
+  /\.courier-navigation-highlight::after,\s*\[data-courier-row-box\]\s*>\s*\.courier-navigation-highlight:has\(\[data-courier-highlight-surface\]\)\s*\[data-courier-highlight-surface\]::after\s*\{\s*box-shadow:\s*inset 0 0 0 [\d.]+px\s*color-mix\(in srgb, var\(--color-([a-z-]+)\) (\d+)%, transparent\);\s*\}/,
+  "the courier navigation highlight ::after ring token across both bubble surfaces",
+);
+matchSource(
+  CARDS,
+  /data-courier-highlight-surface="bot"/,
+  'CourierBotBubble marked as data-courier-highlight-surface="bot"',
+);
+matchSource(
+  "components/chat/chat-user-message-content.tsx",
+  /data-courier-highlight-surface="person"/,
+  'UserMessageBubble marked as data-courier-highlight-surface="person"',
 );
 const DIVIDER = matchSource(
   "components/chat/chat-timeline.tsx",
@@ -102,12 +117,12 @@ const QUOTE_TINT: Tint = { token: `--${QUOTE[1]}`, alpha: percent(QUOTE[2]) };
 // `currentColor` inside the bubble is the foreground.
 const CODE_TINT: Tint = { token: "--foreground", alpha: percent(CODE[1]) };
 const REVEAL_TINT: Tint = {
-  token: `--${HIGHLIGHT[1]}`,
-  alpha: percent(HIGHLIGHT[2]),
+  token: `--${HIGHLIGHT_TINT[1]}`,
+  alpha: percent(HIGHLIGHT_TINT[2]),
 };
 const REVEAL_RING: Tint = {
-  token: `--${HIGHLIGHT[3]}`,
-  alpha: percent(HIGHLIGHT[4]),
+  token: `--${HIGHLIGHT_RING[1]}`,
+  alpha: percent(HIGHLIGHT_RING[2]),
 };
 const STAMP_BOT_TOKEN = `--${STAMP[1]}`;
 const STAMP_PERSON_TOKEN = `--${STAMP[2]}`;
@@ -166,7 +181,7 @@ function pairsFor(
     { token: "--foreground", alpha: PERSON_ALPHA[mode] },
     ground,
   );
-  const reveal = over(REVEAL_TINT, ground);
+  const botReveal = over(REVEAL_TINT, ground);
   const text = (name: string, fg: string, bg: string): Pair => ({
     group: "text",
     name,
@@ -176,6 +191,8 @@ function pairsFor(
   });
   return [
     text("foreground on ground", foreground, ground),
+    // Person bubbles omit the `::before` reveal tint (verified by HIGHLIGHT_TINT
+    // above), so their text stands on `person` both at rest and when highlighted.
     text("foreground on person fill", foreground, person),
     text(
       "muted-foreground on ground",
@@ -199,13 +216,20 @@ function pairsFor(
       themeToken(tokens, ACCENT_TEXT_TOKEN),
       ground,
     ),
-    text("foreground on reveal highlight", foreground, reveal),
+    text("foreground on bot reveal highlight", foreground, botReveal),
     {
       group: "indicator",
-      name: "reveal ring on reveal highlight",
+      name: "reveal ring on bot reveal highlight",
       floor: NON_TEXT,
-      fg: over(REVEAL_RING, reveal),
-      bg: reveal,
+      fg: over(REVEAL_RING, botReveal),
+      bg: botReveal,
+    },
+    {
+      group: "indicator",
+      name: "reveal ring on person reveal highlight",
+      floor: NON_TEXT,
+      fg: over(REVEAL_RING, person),
+      bg: person,
     },
     {
       group: "indicator",

@@ -3056,7 +3056,7 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
 
     const highlighted = (): Element | null =>
       hostedRecord(container, CHAT_TRACKED.instanceId).querySelector(
-        '[class*="ring-primary/80"]',
+        '[data-navigation-highlighted="true"]',
       );
     const scrollNode = messagesScroll(container, CHAT_TRACKED.instanceId);
     // Parked while hidden: the list sits at its bootstrap end, nothing has

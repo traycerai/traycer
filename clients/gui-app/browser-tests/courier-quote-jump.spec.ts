@@ -26,9 +26,14 @@ declare global {
       readonly requestJump: (target: {
         readonly kind: string;
         readonly messageId?: string;
+        readonly blockId?: string;
         readonly snippet?: string;
         readonly at?: number;
       }) => void;
+    };
+    __highlightReplayCapture?: {
+      readonly rewindsPerOverlay: ReadonlyArray<ReadonlyArray<number | null>>;
+      readonly playStates: () => ReadonlyArray<AnimationPlayState>;
     };
   }
 }
@@ -48,16 +53,10 @@ const BOT_STRIP_TEXT = "You";
 const PERSON_QUESTION_ROW = "message-6";
 const PERSON_QUESTION_TEXT = /^Question 3:/u;
 /**
- * The flash's classes, as `COURIER_NAVIGATION_HIGHLIGHT_CLASSNAME` spells them
+ * The flash's class, as `COURIER_NAVIGATION_HIGHLIGHT_CLASSNAME` spells it
  * (`chat-navigation-highlight.tsx`, which this project's specs cannot import).
  */
-const FLASH_CLASSES = [
-  "bg-info/6",
-  "ring-2",
-  "ring-inset",
-  "ring-info-foreground/80",
-  "motion-safe:animate-pulse",
-];
+const FLASH_CLASSES = ["courier-navigation-highlight"];
 const SETTLE_FRAMES = 40;
 /** About a second of frames, the reader's wait before judging where they are. */
 const HOLD_FRAMES = 60;
@@ -256,7 +255,48 @@ for (const layout of LAYOUTS) {
       await press(page, stripOf(page, PERSON_STRIP_TEXT), layout.touch);
 
       await expect(page.getByText(MIDDLE_TEXT).first()).toBeVisible();
-      await expectLandedAndHeld(page, blockOf(page, MIDDLE_SEND_ID));
+      const targetBlock = blockOf(page, MIDDLE_SEND_ID);
+      await expect(targetBlock).toHaveAttribute(
+        "data-navigation-highlighted",
+        "true",
+      );
+      const overlayLayers = await targetBlock.evaluate((node) => {
+        const host = getComputedStyle(node);
+        const before = getComputedStyle(node, "::before");
+        const after = getComputedStyle(node, "::after");
+        return {
+          isolation: host.isolation,
+          beforeZIndex: before.zIndex,
+          beforeBg: before.backgroundColor,
+          afterBg: after.backgroundColor,
+          afterShadow: after.boxShadow,
+        };
+      });
+      expect(overlayLayers.isolation).toBe("isolate");
+      expect(overlayLayers.beforeZIndex).toBe("-1");
+      expect(overlayLayers.beforeBg).not.toBe("rgba(0, 0, 0, 0)");
+      expect(overlayLayers.afterBg).toBe("rgba(0, 0, 0, 0)");
+      expect(overlayLayers.afterShadow).not.toBe("none");
+      await expectLandedAndHeld(page, targetBlock);
+      // The highlight hugs the bubble itself rather than stretching into the
+      // empty beside-action strip lane, and keeps the message text at full
+      // opacity instead of dimming it.
+      const [blockBox, bubbleBox] = await Promise.all([
+        targetBlock.boundingBox(),
+        targetBlock.locator("[data-courier-bubble-box]").boundingBox(),
+      ]);
+      if (blockBox === null || bubbleBox === null) {
+        throw new Error(
+          "expected layout boxes for highlighted block and bubble",
+        );
+      }
+      expect(Math.abs(blockBox.width - bubbleBox.width)).toBeLessThanOrEqual(1);
+      expect(
+        Math.abs(blockBox.x + blockBox.width - (bubbleBox.x + bubbleBox.width)),
+      ).toBeLessThanOrEqual(1);
+      expect(
+        await targetBlock.evaluate((node) => getComputedStyle(node).opacity),
+      ).toBe("1");
       // Not the first message of the turn it is in.
       await expect(blockOf(page, FIRST_SEND_ID)).not.toHaveAttribute(
         "data-navigation-highlighted",
@@ -278,7 +318,20 @@ for (const layout of LAYOUTS) {
       await press(page, stripOf(page, BOT_STRIP_TEXT), layout.touch);
 
       await expect(page.getByText(PERSON_QUESTION_TEXT).first()).toBeVisible();
-      await expectLandedAndHeld(page, rowOf(page, PERSON_QUESTION_ROW));
+      const personRow = rowOf(page, PERSON_QUESTION_ROW);
+      await expect(personRow).toHaveAttribute(
+        "data-navigation-highlighted",
+        "true",
+      );
+      const personSurfaceLayers = await personRow
+        .locator('[data-courier-highlight-surface="person"]')
+        .evaluate((node) => ({
+          beforeContent: getComputedStyle(node, "::before").content,
+          afterShadow: getComputedStyle(node, "::after").boxShadow,
+        }));
+      expect(personSurfaceLayers.beforeContent).toBe("none");
+      expect(personSurfaceLayers.afterShadow).not.toBe("none");
+      await expectLandedAndHeld(page, personRow);
       const jumps = await page.evaluate(() => window.__quoteJumpProbe?.jumps());
       expect(jumps).toEqual([
         { kind: "message", messageId: PERSON_QUESTION_ROW },
@@ -498,5 +551,91 @@ test.describe("a reply to a bot message starting with bold markdown", () => {
     expect(
       await page.evaluate(() => window.__quoteJumpProbe?.landings()),
     ).toEqual([BOT_TURN_ROW]);
+  });
+});
+
+test.describe("repeated jumps to an already-highlighted target", () => {
+  test.use({ viewport: { width: 1280, height: 800 } });
+
+  test("replays the highlight overlay animation from the start when jumping to the same send again", async ({
+    page,
+  }) => {
+    await openFixture(page);
+    await stripOf(page, PERSON_STRIP_TEXT).click();
+
+    const targetBlock = blockOf(page, MIDDLE_SEND_ID);
+    await expect(targetBlock).toHaveAttribute(
+      "data-navigation-highlighted",
+      "true",
+    );
+    await expect.poll(() => inView(page, targetBlock)).toBe(true);
+
+    const beforeTimes = await targetBlock.evaluate((node, blockId) => {
+      const overlays = node
+        .getAnimations({ subtree: true })
+        .filter(
+          (animation): animation is CSSAnimation =>
+            "animationName" in animation &&
+            animation.animationName === "navigation-highlight-overlay",
+        );
+      const rewindsPerOverlay: Array<Array<number | null>> = [];
+      for (const animation of overlays) {
+        animation.pause();
+        animation.currentTime = 1_400;
+        const recorded: Array<number | null> = [];
+        rewindsPerOverlay.push(recorded);
+        const originalPlay = animation.play.bind(animation);
+        animation.play = (): void => {
+          const time = animation.currentTime;
+          recorded.push(typeof time === "number" ? time : null);
+          originalPlay();
+        };
+      }
+      const pinned = overlays.map((animation) => {
+        const time = animation.currentTime;
+        return typeof time === "number" ? time : null;
+      });
+      window.__highlightReplayCapture = {
+        rewindsPerOverlay,
+        playStates: () => overlays.map((animation) => animation.playState),
+      };
+      window.__quoteJumpProbe?.requestJump({ kind: "block", blockId });
+      return pinned;
+    }, MIDDLE_SEND_ID);
+    expect(beforeTimes).toEqual([1_400, 1_400]);
+
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const capture = window.__highlightReplayCapture;
+          return (
+            (window.__quoteJumpProbe?.landings().length ?? 0) === 2 &&
+            capture !== undefined &&
+            capture.rewindsPerOverlay.length === 2 &&
+            capture.rewindsPerOverlay.every((rewinds) => rewinds.length >= 1)
+          );
+        }),
+      )
+      .toBe(true);
+
+    const replaySnapshot = await page.evaluate(() => {
+      const capture = window.__highlightReplayCapture;
+      if (capture === undefined) return null;
+      return {
+        rewindsPerOverlay: capture.rewindsPerOverlay,
+        playStates: capture.playStates(),
+      };
+    });
+    if (replaySnapshot === null) {
+      throw new Error("expected highlight replay capture");
+    }
+    expect(replaySnapshot.rewindsPerOverlay).toHaveLength(2);
+    for (const rewinds of replaySnapshot.rewindsPerOverlay) {
+      expect(rewinds.length).toBeGreaterThanOrEqual(1);
+      for (const rewoundTo of rewinds) {
+        expect(rewoundTo).toBe(0);
+      }
+    }
+    expect(replaySnapshot.playStates).toEqual(["running", "running"]);
   });
 });
