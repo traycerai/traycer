@@ -19,6 +19,7 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useLayoutStore } from "@/stores/layout/layout-store";
 import type { ChatMessage, ToolSegment } from "@/stores/composer/chat-store";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
@@ -48,6 +49,25 @@ const INSTANCE_ID = "courier-turn-minimap-instance";
 const VIEWER_ID = "courier-turn-minimap-viewer";
 const BOT_NAME = "Release helper";
 const EXCHANGES = 30;
+const PARAMS = new URLSearchParams(window.location.search);
+/**
+ * `?long=1`: every third question is a multi-line paragraph so the person's
+ * bubbles fill the reading column when the pane is narrow.
+ */
+const LONG_QUESTIONS = PARAMS.get("long") === "1";
+const MINIMAP_SIDE = PARAMS.get("side");
+if (MINIMAP_SIDE === "left" || MINIMAP_SIDE === "right") {
+  useLayoutStore.getState().setArrangement({
+    ...useLayoutStore.getState().arrangement,
+    minimapSide: MINIMAP_SIDE,
+  });
+}
+
+function questionContent(exchange: number): string {
+  const lead = `Question ${String(exchange)}: can you check the notes for the ${String(exchange)}th package?`;
+  if (!LONG_QUESTIONS || exchange % 3 !== 2) return lead;
+  return `${lead} Please compare the migration steps against the previous release, confirm that every changed dependency is listed in the changelog, and flag any breaking default or removed option before we cut the candidate build.`;
+}
 
 function toolSegment(id: string, message: string): ToolSegment {
   return {
@@ -91,7 +111,7 @@ function conversation(): ChatMessage[] {
     const at = 1_000 + exchange * 100;
     rows.push({
       ...makeMessageAt(exchange * 2, "user", at),
-      content: `Question ${String(exchange)}: can you check the notes for the ${String(exchange)}th package?`,
+      content: questionContent(exchange),
     });
     rows.push({
       ...makeMessageAt(exchange * 2 + 1, "assistant", at + 10),

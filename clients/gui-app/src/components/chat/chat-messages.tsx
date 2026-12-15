@@ -128,6 +128,11 @@ import {
 import { registerChatTabViewportCapture } from "@/stores/chats/chat-tab-viewport-handoff";
 import { ChatTurnMinimap } from "@/components/chat/chat-turn-minimap";
 import {
+  CHAT_TRANSCRIPT_RAIL_ROOM_CLASS,
+  CHAT_TRANSCRIPT_RAIL_ROOM_REM,
+} from "@/components/chat/chat-transcript-column";
+import { cn } from "@/lib/utils";
+import {
   CHAT_TURN_MINIMAP_KEYBOARD_OWNER_SELECTOR,
   shouldMountChatTurnMinimap,
 } from "@/components/chat/chat-turn-minimap-logic";
@@ -195,7 +200,11 @@ import {
 import { SubagentChatView } from "@/components/chat/subagent-chat-view";
 import { useLayoutRegion } from "@/components/layout-editor/use-layout-region";
 import { LayoutClusterContextMenu } from "@/components/layout-editor/region-quick-verbs";
-import { useArrangementValue, useRegionShown } from "@/lib/layout-overrides";
+import {
+  useArrangementValue,
+  useReadingWidthStyle,
+  useRegionShown,
+} from "@/lib/layout-overrides";
 import { appLogger } from "@/lib/logger";
 import { isThinkingShown } from "@/stores/layout/layout-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
@@ -280,6 +289,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type CSSProperties,
   type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from "react";
@@ -3229,6 +3239,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // transcript shows): the scroll keys and chat find address it instead of the
   // timeline it covers.
   const subagentViewScrollRef = useRef<HTMLDivElement | null>(null);
+  // Whether the turn minimap's rail draws turns, which it reports itself: the
+  // transcript keeps the rail's room beside its column only then.
+  const [railDrawsTurns, setRailDrawsTurns] = useState(false);
   // Width AND typography invalidate every remembered height at once - see
   // `observeLayoutBasis`. A ResizeObserver on the container rather than React
   // state, for the reason the memory itself is not state: a resize must not
@@ -3242,12 +3255,19 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // row without necessarily changing the container's width, so the
   // ResizeObserver may never fire and this effect re-running is the only thing
   // that reports the new basis.
+  //
+  // The minimap's rail takes room beside the column without resizing the
+  // container (`CHAT_TRANSCRIPT_RAIL_ROOM_CLASS`), so the width reported is
+  // what the rows have left, and the rail coming or going is a new basis.
   useLayoutEffect(() => {
     const container = transcriptContainerRef.current;
     if (container === null) return;
+    const railRoomPx = railDrawsTurns
+      ? CHAT_TRANSCRIPT_RAIL_ROOM_REM * uiFontSize
+      : 0;
     const report = (): void => {
       rowHeightMemory.observeLayoutBasis({
-        width: container.getBoundingClientRect().width,
+        width: container.getBoundingClientRect().width - railRoomPx,
         fontSizePx: uiFontSize,
       });
     };
@@ -3255,7 +3275,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     observer.observe(container);
     report();
     return () => observer.disconnect();
-  }, [rowHeightMemory, uiFontSize]);
+  }, [railDrawsTurns, rowHeightMemory, uiFontSize]);
   const messagesRef = useRef(messages);
   const renderedMessagesRef = useRef(renderedMessages);
   // Whether a closed fold holds the row with this id, held or known only by
@@ -4820,6 +4840,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   }, []);
 
   const minimapSide = useArrangementValue("minimapSide");
+  // The rows' column reads the wide reading width from the transcript, to
+  // know the gutter it leaves (`chat-transcript-column` in `index.css`).
+  const readingWidth = useReadingWidthStyle();
   // This tile's `minimap` region, registered here because this is the
   // component that draws it. Whether the registration actually reaches the
   // editor is `useLayoutRegion`'s own pane-visibility gate to decide and not
@@ -7458,7 +7481,18 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                   subagentDrillIn.openId === null ? "" : undefined
                 }
                 onPointerDown={handleTranscriptPointerDown}
-                className="relative flex-1 overflow-hidden"
+                className={cn(
+                  "relative flex-1 overflow-hidden",
+                  railDrawsTurns &&
+                    CHAT_TRANSCRIPT_RAIL_ROOM_CLASS[minimapSide],
+                )}
+                style={
+                  readingWidth.maxWidth === undefined
+                    ? undefined
+                    : ({
+                        "--chat-column-max": readingWidth.maxWidth,
+                      } as CSSProperties)
+                }
                 data-open-row={
                   subagentDrillIn.openId === null &&
                   !transcriptWindow?.invalidated
@@ -7514,6 +7548,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                         onSelect={onMinimapItemSelect}
                         shown={minimapShown}
                         side={minimapSide}
+                        onRailDrawsChange={setRailDrawsTurns}
                       />
                     </div>
                   ) : null}
