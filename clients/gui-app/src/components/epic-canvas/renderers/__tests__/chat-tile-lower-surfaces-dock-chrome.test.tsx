@@ -759,7 +759,7 @@ describe("useChatDockChrome via ChatDockCompactStrip", () => {
     );
   });
 
-  it("prints the active-agents chip from the same arithmetic ActiveAgentsPanel uses for its own running count", () => {
+  it("counts only the chat's workers on the Workers chip and row header, excluding the chat itself", () => {
     useLayoutStore
       .getState()
       .setRegionValues("runningAgents", { size: "chip" });
@@ -769,11 +769,8 @@ describe("useChatDockChrome via ChatDockCompactStrip", () => {
       agentRow("child-2", "Child two", "background"),
     ];
     setAgentStopControls({ self, descendants });
-    // ActiveAgentsPanel's own header: descendants.length + (self.activity === false ? 0 : 1)
-    const expectedRunningCount =
-      descendants.length + (self.activity === false ? 0 : 1);
 
-    renderSurfaces(
+    const { rerender } = renderSurfaces(
       surfacesProps({
         restoreContext: EMPTY_RESTORE,
         queueItems: [],
@@ -782,14 +779,32 @@ describe("useChatDockChrome via ChatDockCompactStrip", () => {
     );
 
     const chip = screen.getByTestId("chat-dock-chip-activeAgents");
-    expect(chipText("activeAgents")).toBe(`${expectedRunningCount}`);
-    // The panel's row list, folded into the tooltip: who, and in what state.
+    expect(chipText("activeAgents")).toBe("2");
     expect(chip.getAttribute("aria-label")).toBe(
-      `Active agents. ${expectedRunningCount} running. This chat working, Child one working, Child two in background.`,
+      "Workers. 2 working. Child one working, Child two in background.",
     );
+
+    act(() => {
+      useLayoutStore
+        .getState()
+        .setRegionValues("runningAgents", { size: "full" });
+    });
+    rerender(
+      tile(
+        surfacesProps({
+          restoreContext: EMPTY_RESTORE,
+          queueItems: [],
+          backgroundItems: [],
+        }),
+      ),
+    );
+    const panel = screen.getByTestId("active-agents-panel");
+    expect(
+      within(panel).getByRole("button", { name: /Workers.*2 working/i }),
+    ).not.toBeNull();
   });
 
-  it("lights the active-agents icon while any agent is mid-turn, and rests it when every one is background-only", () => {
+  it("lights the Workers icon only while a worker is mid-turn, not when only the chat itself is mid-turn", () => {
     useLayoutStore
       .getState()
       .setRegionValues("runningAgents", { size: "chip" });
@@ -806,24 +821,25 @@ describe("useChatDockChrome via ChatDockCompactStrip", () => {
     renderSurfaces(props);
 
     const chip = screen.getByTestId("chat-dock-chip-activeAgents");
-    // The icon stays `Bot` throughout - only the live treatment comes and
-    // goes. Nothing the chip PRINTS changes with the state: the count is the
-    // whole of its text either way, and the state it is in is the icon's to
-    // say (and the sentence's).
     expect(chipWorking("activeAgents")).toBe(true);
     expect(chip.querySelector("svg.lucide-bot")).not.toBeNull();
-    expect(chipText("activeAgents")).toBe("2");
+    expect(chipText("activeAgents")).toBe("1");
 
+    // Descendants in background only while the chat itself is mid-turn:
+    // counted, but not lit.
     setAgentStopControls({
-      self: agentRow("chat-1", "This chat", "background"),
-      descendants: [agentRow("child-1", "Child one", "background")],
+      self: agentRow("chat-1", "This chat", "turn"),
+      descendants: [
+        agentRow("child-1", "Child one", "background"),
+        agentRow("child-2", "Child two", "background"),
+      ],
     });
 
     expect(chipWorking("activeAgents")).toBe(false);
     expect(chip.querySelector("svg.lucide-bot")).not.toBeNull();
     expect(chipText("activeAgents")).toBe("2");
     expect(chip.getAttribute("aria-label")).toBe(
-      "Active agents. 2 running. This chat in background, Child one in background.",
+      "Workers. 2 working. Child one in background, Child two in background.",
     );
   });
 
@@ -1260,9 +1276,9 @@ describe("useChatDockChrome via ChatDockCompactStrip", () => {
     );
 
     const chip = screen.getByTestId("chat-dock-chip-activeAgents");
-    expect(chipText("activeAgents")).toBe("5");
+    expect(chipText("activeAgents")).toBe("4");
     expect(chip.getAttribute("aria-label")).toBe(
-      "Active agents. 5 running. This chat working, Child one working, Child two in background, and 2 more.",
+      "Workers. 4 working. Child one working, Child two in background, Child three working, and 1 more.",
     );
   });
 
@@ -1530,23 +1546,21 @@ describe("each pill's tooltip", () => {
       }),
     );
 
-    // Plain running count, no "· N" split for received rows any more.
-    expect(chipText("activeAgents")).toBe("2");
+    // Plain working count, no "· N" split for received rows any more.
+    expect(chipText("activeAgents")).toBe("1");
     expect(chipText("activeAgents")).not.toContain("·");
     expect((await tooltipFor("activeAgents")).textContent).toBe(
-      "Active agents2 runningClick to open",
+      "Workers1 workingClick to open",
     );
-    // The ROSTER - who is running, by name - stays on the accessible
-    // sentence. A tooltip that named three agents and "and 2 more" under a
+    // The ROSTER - who is working, by name - stays on the accessible
+    // sentence. A tooltip that named three workers and "and 2 more" under a
     // heading would stop being the small block L-153 asks for, and the panel
     // one click away is the list.
     expect(
       screen
         .getByTestId("chat-dock-chip-activeAgents")
         .getAttribute("aria-label"),
-    ).toBe(
-      "Active agents. 2 running. This chat working, Child one in background.",
-    );
+    ).toBe("Workers. 1 working. Child one in background.");
 
     // The received row still sits in the queue, with no click needed.
     const queueRows = screen.getByTestId("queued-message-rows");
@@ -1786,7 +1800,7 @@ describe("the dock's Sandboxes member over the sandbox list", () => {
   });
 });
 
-describe("a bot's worker line vs Active agents across Focus and Detailed views", () => {
+describe("a bot's worker line vs the dock Workers row across Focus and Detailed views", () => {
   let failureSeq = 0;
 
   function seedChats(chatKind: "bot" | "agent"): void {
@@ -1857,7 +1871,7 @@ describe("a bot's worker line vs Active agents across Focus and Detailed views",
     { skin: false, label: "Detailed view (skin off)" },
     { skin: true, label: "Focus view (skin on)" },
   ])(
-    "renders the bot's working status, Workers and Failed segments, and no Active agents chip or row in $label",
+    "renders the bot's working status, Workers and Failed segments, and no dock Workers chip or row in $label",
     ({ skin }) => {
       seedChats("bot");
       useLayoutStore
@@ -1889,7 +1903,7 @@ describe("a bot's worker line vs Active agents across Focus and Detailed views",
     },
   );
 
-  it("suppresses the full-size Active agents row in a bot's chat even in Detailed view", () => {
+  it("suppresses the full-size Workers row in a bot's chat even in Detailed view", () => {
     seedChats("bot");
     useLayoutStore
       .getState()
@@ -1915,7 +1929,7 @@ describe("a bot's worker line vs Active agents across Focus and Detailed views",
     expect(screen.queryByTestId("chat-dock-chip-activeAgents")).toBeNull();
   });
 
-  it("still renders the Active agents chip and full row in a non-bot chat with the skin off", () => {
+  it("still renders the Workers chip and full row in a non-bot chat with the skin off", () => {
     seedChats("agent");
     useLayoutStore
       .getState()

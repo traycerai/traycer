@@ -313,8 +313,9 @@ describe("CourierWorkingLine", () => {
     });
 
     it.each([
-      [1, "1 working"],
-      [13, "13 working"],
+      [1, "Workers, 1 working"],
+      [2, "Workers, 2 working"],
+      [13, "Workers, 13 working"],
     ])("name %i working workers %s and show the count", (count, name) => {
       render(line({ doing: "thinking", working: true, count, failed: 0 }));
 
@@ -423,7 +424,9 @@ describe("CourierWorkingLine", () => {
 
     it("open one list at a time: the same chip closes it, the other switches", () => {
       render(line({ doing: "thinking", working: true, count: 2, failed: 1 }));
-      const working = screen.getByRole("button", { name: "2 working" });
+      const working = screen.getByRole("button", {
+        name: "Workers, 2 working",
+      });
       const failed = screen.getByRole("button", { name: "1 failed" });
       expect(working.getAttribute("aria-pressed")).toBe("false");
 
@@ -463,7 +466,7 @@ describe("CourierWorkingLine", () => {
 
     it("close on Escape pressed on the chip itself", () => {
       render(line({ doing: "thinking", working: true, count: 2, failed: 0 }));
-      const chip = screen.getByRole("button", { name: "2 working" });
+      const chip = screen.getByRole("button", { name: "Workers, 2 working" });
       chip.focus();
       fireEvent.click(chip);
 

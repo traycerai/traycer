@@ -387,23 +387,15 @@ function WorkersStopAll(props: {
       className="col-span-full flex items-center justify-end pointer-coarse:mb-3 pointer-coarse:min-h-[44px]"
       data-testid="courier-workers-stop-all-row"
     >
-      <TooltipWrapper
-        label="Stop this bot and its workers"
-        side="top"
-        sideOffset={undefined}
-        align="end"
-      >
-        <span className="inline-flex">
-          <AgentStopButton
-            epicId={props.epicId}
-            agentId={props.self.id}
-            hostId={props.self.hostId}
-            label="Stop all"
-            iconOnly={false}
-            testId="courier-workers-stop-all"
-          />
-        </span>
-      </TooltipWrapper>
+      <AgentStopButton
+        epicId={props.epicId}
+        agentId={props.self.id}
+        hostId={props.self.hostId}
+        label="Stop all"
+        iconOnly={false}
+        scope="this bot and its workers"
+        testId="courier-workers-stop-all"
+      />
     </div>
   );
 }
@@ -555,6 +547,7 @@ function CourierWorkerRow(props: {
                 hostId={stopTarget.hostId}
                 label="Stop"
                 iconOnly
+                scope={null}
                 testId={undefined}
               />
             </span>

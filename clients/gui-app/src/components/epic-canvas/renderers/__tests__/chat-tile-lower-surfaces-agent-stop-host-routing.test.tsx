@@ -7,6 +7,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useSyncExternalStore, type ReactElement, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -63,6 +64,7 @@ vi.mock("@/components/chat/agent-stop-button", async (importOriginal) => {
       readonly hostId: string;
       readonly label: string;
       readonly iconOnly: boolean;
+      readonly scope: string | null;
       readonly testId: string | undefined;
     }) =>
       useRealStopButton.current ? (
@@ -569,7 +571,7 @@ function tile(
     <QueryClientProvider client={queryClient}>
       <EpicSessionContext.Provider value={epicHandle}>
         <TabHostProvider hostId={TAB_HOST.hostId}>
-          <TooltipProvider>
+          <TooltipProvider delayDuration={0}>
             <ChatLowerInteractionSurfaces {...props} />
           </TooltipProvider>
         </TabHostProvider>
@@ -1316,7 +1318,7 @@ describe("a bot's working line counts its workers, not its threads", () => {
     working("worker-1");
     renderLine(line);
 
-    const chip = screen.getByRole("button", { name: "1 working" });
+    const chip = screen.getByRole("button", { name: "Workers, 1 working" });
     expect(chip.textContent).toBe("1");
     expect(screen.getByTestId("courier-working-status").textContent).toBe(
       "Waiting on workers",
@@ -1468,7 +1470,7 @@ describe("a bot's working line counts its workers, not its threads", () => {
       </CourierSkinContext>,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "2 working" }));
+    fireEvent.click(screen.getByRole("button", { name: "Workers, 2 working" }));
 
     const rows = screen.getAllByTestId("courier-worker-row");
     expect(rows).toHaveLength(2);
@@ -1487,7 +1489,7 @@ describe("a bot's working line counts its workers, not its threads", () => {
     expect(stopsOf(byName("Direct worker"))).toEqual(["direct@other-host"]);
   });
 
-  it("Workers list Stop all (Detailed and Focus) sends the exact same agent.stop request as the Active agents row's Stop all", async () => {
+  it("Workers list Stop all (Detailed and Focus) sends the exact same agent.stop request as the Workers row's Stop all", async () => {
     useRealStopButton.current = true;
     const recordStopFor = async (input: {
       readonly chatKind: "bot" | "agent";
@@ -1576,6 +1578,99 @@ describe("a bot's working line counts its workers, not its threads", () => {
     expect(detailedBot).toEqual(expected);
     expect(focusBot).toEqual(expected);
     expect(nonBotRow).toEqual(expected);
+  });
+
+  it("names and tooltips the collapsed Workers row's Stop all with this chat and its workers", async () => {
+    useRealStopButton.current = true;
+    const user = userEvent.setup();
+
+    seedTree(
+      [
+        chatProjection(CHAT_ID, {
+          chatKind: "agent",
+          hostId: TAB_HOST.hostId,
+          ownedByViewer: true,
+        }),
+        chatProjection("w1", {
+          chatKind: "agent",
+          parentId: CHAT_ID,
+          hostId: TAB_HOST.hostId,
+          ownedByViewer: true,
+          title: "Worker one",
+        }),
+      ],
+      { [CHAT_ID]: ["w1"] },
+    );
+    agentStopControlsMock = {
+      self: agentRow(CHAT_ID, "This chat"),
+      descendants: [agentRow("w1", "Worker one")],
+    };
+    working("w1");
+    render(
+      <CourierSkinContext value={false}>
+        <CourierWorkingContext value>
+          {tile(
+            surfacesProps(() => null),
+            new QueryClient({
+              defaultOptions: { mutations: { retry: false } },
+            }),
+          )}
+        </CourierWorkingContext>
+      </CourierSkinContext>,
+    );
+
+    const rowStopAll = screen.getByRole("button", {
+      name: "Stop all, this chat and its workers",
+    });
+    await user.hover(rowStopAll);
+    expect((await screen.findByRole("tooltip")).textContent).toBe(
+      "Stop this chat and its workers",
+    );
+  });
+
+  it("names and tooltips a bot's Workers list Stop all with this bot and its workers", async () => {
+    useRealStopButton.current = true;
+    const user = userEvent.setup();
+
+    seedTree(
+      [
+        chatProjection(CHAT_ID, {
+          chatKind: "bot",
+          hostId: TAB_HOST.hostId,
+          ownedByViewer: true,
+        }),
+        chatProjection("w1", {
+          chatKind: "agent",
+          parentId: CHAT_ID,
+          hostId: TAB_HOST.hostId,
+          ownedByViewer: true,
+          title: "Worker one",
+        }),
+      ],
+      { [CHAT_ID]: ["w1"] },
+    );
+    working("w1");
+    render(
+      <CourierSkinContext value={false}>
+        <CourierWorkingContext value>
+          {tile(
+            surfacesProps(() => null),
+            new QueryClient({
+              defaultOptions: { mutations: { retry: false } },
+            }),
+          )}
+        </CourierWorkingContext>
+      </CourierSkinContext>,
+    );
+
+    fireEvent.click(screen.getByTestId("courier-workers-chip"));
+    const botStopAll = screen.getByRole("button", {
+      name: "Stop all, this bot and its workers",
+    });
+    await user.hover(botStopAll);
+    expect((await screen.findByRole("tooltip")).textContent).toBe(
+      "Stop this bot and its workers",
+    );
   });
 
   it("keeps Workers list Stop all disabled until the agent.stop request settles", async () => {

@@ -261,7 +261,7 @@ for (const size of WIDTHS) {
         ).toContainText("2");
       } else {
         await expect(
-          page.getByRole("button", { name: "6 working" }),
+          page.getByRole("button", { name: "Workers, 6 working" }),
         ).toBeVisible();
         await expect(
           page.getByRole("button", { name: "2 failed" }),
@@ -303,7 +303,7 @@ for (const size of WIDTHS) {
         ).toHaveAttribute("aria-selected", "true");
       } else {
         await expect(
-          page.getByRole("button", { name: "6 working" }),
+          page.getByRole("button", { name: "Workers, 6 working" }),
         ).toHaveAttribute("aria-pressed", "true");
       }
       await expectRowIsClean(page, size.width);

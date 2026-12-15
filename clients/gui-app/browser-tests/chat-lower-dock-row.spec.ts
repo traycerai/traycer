@@ -128,7 +128,7 @@ async function open(page: Page, given: Start): Promise<void> {
     ) {
       await expect(page.locator(WORKERS_CHIP)).toHaveAttribute(
         "aria-label",
-        new RegExp(`^${String(start.agents)} working(?:; also .+)?$`),
+        new RegExp(`^Workers, ${String(start.agents)} working(?:; also .+)?$`),
       );
     }
   }

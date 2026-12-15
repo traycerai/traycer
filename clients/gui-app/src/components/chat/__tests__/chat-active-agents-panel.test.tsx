@@ -102,6 +102,9 @@ describe("ActiveAgentsPanel", () => {
 
   it("shows 'Stop all' in the header even while collapsed", () => {
     renderPanel();
+    expect(
+      screen.getByRole("button", { name: "Workers, 2 working" }),
+    ).not.toBeNull();
     const stopAll = screen.getByTestId("agent-stop-all");
     expect(stopAll.getAttribute("data-agent-id")).toBe("self");
     // Header action carries its label, not the icon-only treatment.
@@ -122,7 +125,7 @@ describe("ActiveAgentsPanel", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /active agents/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Workers, 1 working" }));
 
     expect(
       screen.getByTestId("active-agent-background-activity-child"),
@@ -143,9 +146,9 @@ describe("ActiveAgentsPanel", () => {
       );
     }
 
-    it("rings while the root agent is mid-turn", () => {
+    it("holds still when only the root agent is mid-turn", () => {
       const { container } = renderPulse(row({ id: "self" }), []);
-      expect(container.querySelector(".status-ping")).not.toBeNull();
+      expect(container.querySelector(".status-ping")).toBeNull();
     });
 
     it("rings while only a descendant is mid-turn", () => {
@@ -156,19 +159,19 @@ describe("ActiveAgentsPanel", () => {
       expect(container.querySelector(".status-ping")).not.toBeNull();
     });
 
-    it("holds still while background work alone keeps agents alive", () => {
+    it("holds still while background work alone keeps workers alive", () => {
       const { container } = renderPulse(
         row({ id: "self", activity: "background" }),
         [row({ id: "child", activity: "background" })],
       );
-      expect(screen.getByLabelText("Agents running")).not.toBeNull();
+      expect(screen.getByLabelText("Workers working")).not.toBeNull();
       expect(container.querySelector(".status-ping")).toBeNull();
     });
   });
 
   it("moves 'Stop all' onto the current agent's row and reveals descendant stops on hover when expanded", () => {
     renderPanel();
-    fireEvent.click(screen.getByRole("button", { name: /active agents/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Workers, 2 working" }));
 
     // "Stop all" now lives on the current agent's row (compact, icon-only) and
     // stays visible there - the header no longer shows a duplicate, and the
@@ -198,7 +201,7 @@ describe("ActiveAgentsPanel", () => {
 
   it("opens the current agent or a descendant from its row", () => {
     renderPanel();
-    fireEvent.click(screen.getByRole("button", { name: /active agents/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Workers, 2 working" }));
 
     fireEvent.click(screen.getByRole("button", { name: "Open Root chat" }));
     fireEvent.click(screen.getByRole("button", { name: "Open Sub-agent two" }));
@@ -255,7 +258,7 @@ describe("ActiveAgentsPanel", () => {
 
   it("registers every row as a unique, host-bound active-agent drag source", () => {
     renderPanel();
-    fireEvent.click(screen.getByRole("button", { name: /active agents/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Workers, 2 working" }));
 
     expect(dnd.draggables).toHaveLength(3);
     expect(new Set(dnd.draggables.map((draggable) => draggable.id)).size).toBe(

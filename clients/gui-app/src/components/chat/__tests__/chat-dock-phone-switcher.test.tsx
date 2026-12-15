@@ -401,7 +401,7 @@ describe("phone single chip and switcher", () => {
     render(
       <PhoneDockHarness
         view="bots"
-        workingWorkers={3}
+        workingWorkers={2}
         failedWorkers={0}
         sections={["filesChanged", "background"]}
       />,
@@ -416,7 +416,7 @@ describe("phone single chip and switcher", () => {
     ).toBe("working");
     expect(chips[0].querySelector("[data-chip-more]")?.textContent).toBe("+2");
     expect(chips[0].getAttribute("aria-label")).toBe(
-      "3 working; also Files changed, Background",
+      "Workers, 2 working; also Files changed, Background",
     );
     cleanup();
 
@@ -659,5 +659,41 @@ describe("phone single chip and switcher", () => {
         .getByTestId("chat-dock-switcher-background")
         .getAttribute("aria-selected"),
     ).toBe("true");
+  });
+
+  it("names the activeAgents phone switcher tab and attached panel Workers", () => {
+    viewport.mobile = true;
+    render(
+      <PhoneDockHarness
+        view="detailed"
+        workingWorkers={0}
+        failedWorkers={0}
+        sections={["filesChanged", "activeAgents", "todo"]}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("chat-dock-chip-activeAgents"));
+
+    const workersTab = screen.getByRole("tab", { name: /^Workers/u });
+    expect(workersTab.getAttribute("data-testid")).toBe(
+      "chat-dock-switcher-activeAgents",
+    );
+    const tabpanel = screen.getByRole("tabpanel");
+    expect(tabpanel.getAttribute("aria-labelledby")).toBe(workersTab.id);
+    cleanup();
+
+    // On desktop (no switcher), the attached panel's accessible name is Workers.
+    viewport.mobile = false;
+    render(
+      <PhoneDockHarness
+        view="detailed"
+        workingWorkers={0}
+        failedWorkers={0}
+        sections={["filesChanged", "activeAgents", "todo"]}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("chat-dock-chip-activeAgents"));
+    expect(screen.getByRole("region", { name: "Workers" })).not.toBeNull();
   });
 });

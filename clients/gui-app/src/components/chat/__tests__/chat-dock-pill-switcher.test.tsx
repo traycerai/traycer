@@ -75,7 +75,7 @@ vi.mock(
 const CHAT_ID = "chat-1";
 const OTHER_CHAT_ID = "chat-2";
 
-/** Files changed and Background are pills; Active agents stays a full row. */
+/** Files changed and Background are pills; Workers stays a full row. */
 const PILL_SECTIONS: ReadonlyArray<ChatDockSection> = [
   "filesChanged",
   "background",

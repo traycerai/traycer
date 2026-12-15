@@ -60,7 +60,7 @@ describe("lowerScrollRegionMaxHeightClass", () => {
     ).toBe("max-h-[min(18dvh,11rem)]");
   });
 
-  it("counts active agents with background as multiple scroll regions", () => {
+  it("counts workers with background as multiple scroll regions", () => {
     expect(
       lowerScrollRegionMaxHeightClass({
         pinnedStackVisible: false,
@@ -73,7 +73,7 @@ describe("lowerScrollRegionMaxHeightClass", () => {
     ).toBe("max-h-[min(24dvh,14rem)]");
   });
 
-  it("counts queue, background, and active agents as three regions", () => {
+  it("counts queue, background, and workers as three regions", () => {
     expect(
       lowerScrollRegionMaxHeightClass({
         pinnedStackVisible: false,
@@ -274,7 +274,7 @@ describe("lowerSurfaceFrame", () => {
       drawn: "pinnedStackVisible",
     },
     {
-      member: "Active agents",
+      member: "Workers",
       input: { activeAgentsHasContent: true },
       drawn: "dockAgentsVisible",
     },

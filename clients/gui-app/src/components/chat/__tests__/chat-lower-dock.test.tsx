@@ -379,7 +379,7 @@ describe("<ChatLowerDock />", () => {
   });
 
   // A pill can exist while its panel draws nothing: `dockPanelContent`
-  // declines to draw the Active agents panel without a self record even when
+  // declines to draw the Workers panel without a self record even when
   // the chip itself is showing. Clicking that pill used to leave three wrong
   // outputs behind - a pressed pill, an `aria-controls` naming an id no
   // element carries, and the frame's first row drawing a separator under
@@ -389,7 +389,7 @@ describe("<ChatLowerDock />", () => {
   it("claims nothing is open when the open pill's panel renders nothing", () => {
     renderDock({
       ...emptyDock(),
-      // No self record, so `dockPanelContent` draws no Active agents panel.
+      // No self record, so `dockPanelContent` draws no Workers panel.
       selfAgent: null,
       activeAgents: [],
       changes: [fileChange()],
@@ -498,7 +498,7 @@ describe("<ChatLowerDock />", () => {
     expect(screen.queryByTestId("chat-lower-dock")).toBeNull();
   });
 
-  it("mounts the parent Active agents bar when awareness reports an active child", () => {
+  it("mounts the parent Workers bar when awareness reports an active child", () => {
     renderDock({
       folded: undefined,
       queue: queueState([]),
@@ -515,7 +515,7 @@ describe("<ChatLowerDock />", () => {
 
     expect(screen.getByTestId("active-agents-panel")).toBeDefined();
     expect(
-      screen.getByRole("button", { name: /Active agents.*1 running/i }),
+      screen.getByRole("button", { name: /Workers.*1 working/i }),
     ).toBeDefined();
   });
 
@@ -570,7 +570,7 @@ describe("<ChatLowerDock />", () => {
       expect(screen.queryByTestId("chat-lower-dock")).toBeNull();
     });
 
-    it("hides the active agents panel when activeAgents is folded", () => {
+    it("hides the Workers panel when activeAgents is folded", () => {
       renderDock({
         folded: new Set(["activeAgents"]),
         queue: queueState([]),

@@ -2631,10 +2631,8 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     one line (its sender chip and the message as plain text, ellipsized; a
     held reason waits for the unfold) until its text is clicked, and the
     header splits the count: `2 messages · 12 from agents`.
-  - **Received A2A queue rows follow the Running agents mode**, and fold into
-    the same chip with their own count. That is also why the chip exists
-    whenever those rows do, even with no sub-agent running: without it, folding
-    would put them out of reach.
+  - **Received A2A queue rows stay in the message queue**, which is never a
+    chip: the Workers chip counts workers only.
   - **`model.style`** (`text` / `bars` / `bars-text`) shows the thinking effort
     as its name, as a signal-bars glyph (`pickers/reasoning-bars-glyph.tsx`),
     or both. The picker derives the position (`reasoningStep` in

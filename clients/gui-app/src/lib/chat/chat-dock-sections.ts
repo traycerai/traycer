@@ -54,7 +54,7 @@ export function chatDockSection(regionId: DockRegionId): ChatDockSection {
 export const CHAT_DOCK_SECTION_NAME: Readonly<Record<ChatDockSection, string>> =
   {
     filesChanged: "Files changed",
-    activeAgents: "Active agents",
+    activeAgents: "Workers",
     background: "Background",
     sandboxes: "Sandboxes",
     todo: "Todo",

@@ -52,7 +52,7 @@ export function courierWorkerSections(input: {
       working: inTurn,
       lineDeltas: null,
       awake: false,
-      label: `${working} working`,
+      label: `Workers, ${working} working`,
       detail: `${working} working`,
       open: shownList === "working",
       controls: shownList === "working" ? listId : null,
