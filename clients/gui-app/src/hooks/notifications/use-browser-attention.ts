@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import {
-  useMergedNotificationRows,
+  useMergedNotificationSelector,
   useMergedNotificationsActions,
   type MergedNotificationRow,
 } from "@/stores/notifications/merged-notifications";
@@ -29,8 +29,8 @@ export function browserAttentionMatches(
 }
 
 export function useBrowserAttention(target: BrowserAttentionTarget): boolean {
-  return useMergedNotificationRows().some((row) =>
-    browserAttentionMatches(row, target),
+  return useMergedNotificationSelector((rows) =>
+    rows.some((row) => browserAttentionMatches(row, target)),
   );
 }
 
@@ -40,7 +40,9 @@ export function useConsumeBrowserAttention(
   target: BrowserAttentionTarget,
   active: boolean,
 ): void {
-  const rows = useMergedNotificationRows();
+  const rows = useMergedNotificationSelector((rows) =>
+    rows.filter((row) => browserAttentionMatches(row, target)),
+  );
   const { markAsRead } = useMergedNotificationsActions();
   const { epicId, hostId, sessionId, tabId } = target;
   const consumed = useRef(new Set<string>());
@@ -55,14 +57,10 @@ export function useConsumeBrowserAttention(
       if (document.visibilityState !== "visible" || !document.hasFocus())
         return;
       for (const row of rows) {
-        if (
-          browserAttentionMatches(row, { epicId, hostId, sessionId, tabId })
-        ) {
-          const occurrence = `${row.feedId}:${row.createdAt}`;
-          if (consumed.current.has(occurrence)) continue;
-          consumed.current.add(occurrence);
-          markAsRead(row);
-        }
+        const occurrence = `${row.feedId}:${row.createdAt}`;
+        if (consumed.current.has(occurrence)) continue;
+        consumed.current.add(occurrence);
+        markAsRead(row);
       }
     };
     const consumeOnForeground = () => {

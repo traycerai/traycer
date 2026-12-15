@@ -1,4 +1,8 @@
+import { weakMapMemoize } from "reselect";
+import { useShallow } from "zustand/react/shallow";
+import { validatedFeedPayload } from "@/lib/notifications/feed-payload";
 import {
+  useSyncExternalStore,
   useCallback,
   useContext,
   useLayoutEffect,
@@ -56,8 +60,6 @@ import {
 } from "@/lib/notifications/notification-lifecycle";
 import { occurrenceKeyForNotification } from "@/lib/notifications/notification-occurrence";
 import {
-  useAppLocalNotificationById,
-  useAppLocalNotificationIds,
   useAppLocalNotificationsStore,
   type AppLocalNotificationEntry,
 } from "@/stores/notifications/app-local-notifications-store";
@@ -68,7 +70,6 @@ import {
   selectHostNotificationSummary,
   selectHostNotificationUnreadRecentCursor,
   selectHostNotificationUnreadRecentHasLoadedOnce,
-  useHostNotificationIds,
   useHostNotificationsStore,
 } from "@/stores/notifications/host-notifications-store";
 import {
@@ -81,15 +82,13 @@ import {
   useCloudNotificationsStore,
 } from "@/stores/notifications/cloud-notifications-store";
 import {
-  copyRowUnderDelta,
   entriesContribution,
-  hostPlaneReading,
+  getNotificationHostPlane,
+  subscribeNotificationPlanes,
   hostPlaneReadingOf,
   hostRowsInMergedSet,
   mergedCopyDeltaContribution,
   otherOriginReading,
-  useAppliedCopyDeltaJoin,
-  useNotificationHostPlane,
   type NotificationContribution,
   type NotificationHostPlane,
   type OtherOriginPlane,
@@ -107,13 +106,7 @@ import {
   type NotificationFeedMode,
 } from "@/lib/notifications/notification-feed-mode";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
-import {
-  useNotificationEntries,
-  useNotificationEntryById,
-  useNotificationEntryIds,
-  useNotificationUnreadCount,
-  useNotificationsStore,
-} from "@/stores/notifications/notifications-store";
+import { useNotificationsStore } from "@/stores/notifications/notifications-store";
 import { severityForGlobalEvent } from "@/lib/notifications/global-notification-severity";
 import {
   EVERY_SEVERITY_COUNTED,
@@ -122,9 +115,8 @@ import {
 } from "@/lib/notifications/notification-count-gate";
 import { useCountedNotificationSeverities } from "@/stores/notifications/counted-notification-severities-store";
 import {
-  formatHostNotificationPresentation,
-  parseHostNotificationChatSender,
-  parseKnownHostNotificationPayloadForKind,
+  formatKnownHostNotificationPresentation,
+  type HostNotificationsSummaryV110,
   type HostNotificationAgentRequestPayload,
   type HostNotificationChatSender,
   type HostNotificationChatStoppedPayload,
@@ -144,7 +136,7 @@ import { markdownToPlainText } from "@/lib/markdown/markdown-to-plain-text";
 import type { NotificationEntry } from "@traycer/protocol/notifications/notification-entry";
 import { formatNotification } from "@traycer/protocol/notifications/notification-formatter";
 import {
-  secretsNotificationDetail,
+  secretsDetailFromKnown,
   type SecretsNotificationDetail,
 } from "@/lib/notifications/secrets-notification-detail";
 import {
@@ -487,102 +479,110 @@ function compareMergedRows(
   return compareFeedIdAscending(a.feedId, b.feedId);
 }
 
-/** Every merged row, newest-first across the active feed plus renderer-local
- * failures - the shared base the id/Attention/Recent projections all derive
- * from without recomputing their own source subscriptions. */
-export function useMergedNotificationRows(): ReadonlyArray<MergedNotificationRow> {
-  const feedMode = useNotificationFeedMode();
-  // The host that SERVED these rows, not whichever host is app-wide active -
-  // `originHostId` routes activation and names the machine in the row, so the
-  // active host's id here sent a local row's click to a different machine.
-  const notificationHostId = useNotificationResolveHostId();
-  const hostIds = useHostNotificationIds();
-  const appLocalIds = useAppLocalNotificationIds();
-  const globalIds = useNotificationEntryIds();
-  const globalEntries = useNotificationEntries();
-  const hostById = useHostNotificationsStore((state) => state.byId);
-  const appLocalById = useAppLocalNotificationsStore((state) => state.byId);
-  const plane = useNotificationHostPlane();
-  return useMemo(() => {
-    const globalEntriesById = new Map(
-      globalEntries.map((entry) => [entry.id, entry]),
-    );
-    const orderedGlobalEntries = globalIds
-      .map((id) => globalEntriesById.get(id))
-      .filter((entry): entry is NotificationEntry => entry !== undefined);
-    if (feedMode === "cloud") {
-      // One newest-first list across both planes. Every row's `createdAt` is
-      // the origin host's clock - the cloud store keeps it verbatim - so the
-      // planes share a comparable axis; the cloud-arrival and marker-touch
-      // timestamps the cloud row also carries are the ones that must never be
-      // compared, and nothing here reads them. App-local failure rows and
-      // global notices are this machine's client-side state - no host or
-      // cloud feed can reproduce them - so they ride in the local lane beside
-      // the host rows. The copy and the host plane are one row set
-      // (`host-copy-delta.ts`): the copy under the host's delta, plus the
-      // host rows that set takes.
-      const rows: MergedNotificationRow[] = [
-        ...hostIds
-          .filter(
-            (id) =>
-              isShownHostEntry(hostById[id]) &&
-              hostRowsInMergedSet(plane.reading),
-          )
-          .map((id) =>
-            rowFromHostEntryForOrigin(
-              hostById[id],
-              notificationHostId,
-              hostFeedId(id),
-            ),
-          ),
-        ...plane.otherOrigins.flatMap((origin) =>
-          otherOriginListedRows(origin),
-        ),
-        ...appLocalIds.map((id) => rowFromAppLocalEntry(appLocalById[id])),
-        ...orderedGlobalEntries.map((entry) => rowFromGlobalEntry(entry)),
-        ...Object.values(plane.copyRows)
-          .filter(
-            (row): row is HostNotificationsCloudFeedRowV110 =>
-              row !== undefined,
-          )
-          .filter((row) => !isAutomaticAgentRecovery(row.entry))
-          .map(rowFromCloudFeedRow),
-      ];
-      rows.sort(compareMergedRows);
-      return rows;
-    }
-    if (feedMode === "upgrade-required") return [];
-    const rows: MergedNotificationRow[] = [
-      ...hostIds
-        .filter((id) => isShownHostEntry(hostById[id]))
-        .map((id) =>
-          rowFromHostEntryForOrigin(
-            hostById[id],
-            notificationHostId,
-            hostFeedId(id),
-          ),
-        ),
-      ...appLocalIds.map((id) => rowFromAppLocalEntry(appLocalById[id])),
-      ...orderedGlobalEntries.map((entry) => rowFromGlobalEntry(entry)),
-    ];
-    rows.sort(compareFeedCandidates);
-    return rows;
-  }, [
-    feedMode,
-    plane,
-    hostIds,
-    hostById,
-    appLocalIds,
-    appLocalById,
-    globalIds,
-    globalEntries,
-    notificationHostId,
-  ]);
+function subscribeNotifications(notify: () => void): () => void {
+  const planes = subscribeNotificationPlanes(notify);
+  const local = useAppLocalNotificationsStore.subscribe(notify);
+  const room = useNotificationsStore.subscribe(notify);
+  return () => {
+    planes();
+    local();
+    room();
+  };
 }
 
-export function useMergedNotificationIds(): ReadonlyArray<string> {
-  const rows = useMergedNotificationRows();
-  return useMemo(() => rows.map((row) => row.feedId), [rows]);
+// Read all four stores synchronously. subscribe + getSnapshot lets React
+// check for changes during render without publishing a second, lagging feed.
+function useNotificationSnapshot<T>(read: () => T): T {
+  const select = useShallow(read);
+  const snapshot = () => select(undefined);
+  return useSyncExternalStore(subscribeNotifications, snapshot, snapshot);
+}
+
+const EMPTY_ROWS: readonly MergedNotificationRow[] = [];
+
+const clientRows = weakMapMemoize(
+  (
+    appLocalById: Readonly<Record<string, AppLocalNotificationEntry>>,
+    appLocalIds: readonly string[],
+    globalEntries: readonly NotificationEntry[],
+    globalIds: readonly string[],
+  ) => {
+    const rows: MergedNotificationRow[] = [];
+    for (const id of appLocalIds)
+      rows.push(rowFromAppLocalEntry(appLocalById[id]));
+    const globalById = new Map(globalEntries.map((entry) => [entry.id, entry]));
+    for (const id of globalIds) {
+      const entry = globalById.get(id);
+      if (entry !== undefined) rows.push(rowFromGlobalEntry(entry));
+    }
+    return rows;
+  },
+);
+
+const mergedRows = weakMapMemoize(function mergedRows(
+  hostById: NotificationHostPlane["hostById"],
+  localRows: readonly MergedNotificationRow[],
+  plane: NotificationHostPlane | null,
+  notificationHostId: string | null,
+): readonly MergedNotificationRow[] {
+  const rows: MergedNotificationRow[] = [];
+  if (plane === null || hostRowsInMergedSet(plane.reading)) {
+    for (const entry of Object.values(hostById)) {
+      if (isShownHostEntry(entry))
+        rows.push(
+          rowFromHostEntryForOrigin(
+            entry,
+            notificationHostId,
+            hostFeedId(entry.id),
+          ),
+        );
+    }
+  }
+  rows.push(...localRows);
+  if (plane !== null) {
+    for (const origin of plane.otherOrigins)
+      rows.push(...otherOriginListedRows(origin));
+    for (const row of Object.values(plane.copyRows)) {
+      if (row !== undefined && !isAutomaticAgentRecovery(row.entry))
+        rows.push(rowFromCloudFeedRow(row));
+    }
+  }
+  // The origin clock is comparable across planes. Neither the cloud arrival
+  // timestamp nor a marker touch participates in the order.
+  return rows.sort(plane === null ? compareFeedCandidates : compareMergedRows);
+});
+
+export function useMergedNotificationSelector<T>(
+  select: (rows: readonly MergedNotificationRow[]) => T,
+): T {
+  const mode = useNotificationFeedMode();
+  // File the host rows under the host that served them, never the active tab.
+  const hostId = useNotificationResolveHostId();
+  return useNotificationSnapshot(() => {
+    if (mode === "upgrade-required") return select(EMPTY_ROWS);
+    const app = useAppLocalNotificationsStore.getState();
+    const room = useNotificationsStore.getState();
+    return select(
+      mergedRows(
+        useHostNotificationsStore.getState().byId,
+        clientRows(app.byId, app.orderedIds, room.entries, room.entryIds),
+        mode === "cloud" ? getNotificationHostPlane() : null,
+        hostId,
+      ),
+    );
+  });
+}
+
+export function useMergedNotificationRows(): readonly MergedNotificationRow[] {
+  return useMergedNotificationSelector((rows) => rows);
+}
+
+const mergedIds = weakMapMemoize((rows: readonly MergedNotificationRow[]) =>
+  rows.map((row) => row.feedId),
+);
+
+export function useMergedNotificationIds(): readonly string[] {
+  return useMergedNotificationSelector(mergedIds);
 }
 
 export interface MergedNotificationOccurrenceEntry {
@@ -596,16 +596,15 @@ export interface MergedNotificationOccurrenceEntry {
  * it. Recurrence (same `feedId`, new `createdAt`) mints a new key; a
  * content-only retitle at the same `createdAt` keeps the same key. */
 export function useMergedNotificationOccurrenceEntries(): ReadonlyArray<MergedNotificationOccurrenceEntry> {
-  const rows = useMergedNotificationRows();
-  return useMemo(
-    () =>
-      rows.map((row) => ({
-        feedId: row.feedId,
-        occurrenceKey: occurrenceKeyForNotification(row),
-      })),
-    [rows],
-  );
+  return useMergedNotificationSelector(occurrences);
 }
+
+const occurrences = weakMapMemoize((rows: readonly MergedNotificationRow[]) =>
+  rows.map((row) => ({
+    feedId: row.feedId,
+    occurrenceKey: occurrenceKeyForNotification(row),
+  })),
+);
 
 /**
  * How many unread rows are BLOCKING on the user right now.
@@ -617,19 +616,19 @@ export function useMergedNotificationOccurrenceEntries(): ReadonlyArray<MergedNo
  * waiting for you", which a failed task is not.
  */
 export function useBlockingAttentionCount(): number {
-  const rows = useMergedNotificationRows();
-  return useMemo(
-    () =>
-      rows.filter((row) => {
-        const classification = classifyNotificationLifecycle(row);
-        return (
-          classification.section === "attention" &&
-          classification.tier === "blocking"
-        );
-      }).length,
-    [rows],
-  );
+  return useMergedNotificationSelector(blockingCount);
 }
+
+const blockingCount = weakMapMemoize(
+  (rows: readonly MergedNotificationRow[]) =>
+    rows.filter((row) => {
+      const classification = classifyNotificationLifecycle(row);
+      return (
+        classification.section === "attention" &&
+        classification.tier === "blocking"
+      );
+    }).length,
+);
 
 interface AttentionOrderEntry {
   readonly row: MergedNotificationRow;
@@ -640,29 +639,22 @@ interface AttentionOrderEntry {
  * first within each tier.
  * Never filtered - Attention is complete and filter-invariant by design. */
 export function useAttentionNotificationIds(): ReadonlyArray<string> {
-  const rows = useMergedNotificationRows();
-  return useMemo(() => {
-    const attentionRows: AttentionOrderEntry[] = rows
-      .map((row) => ({
-        row,
-        classification: classifyNotificationLifecycle(row),
-      }))
-      .filter(
-        (
-          entry,
-        ): entry is {
-          row: MergedNotificationRow;
-          classification: {
-            section: "attention";
-            tier: NotificationAttentionTier;
-          };
-        } => entry.classification.section === "attention",
-      )
-      .map(({ row, classification }) => ({ row, tier: classification.tier }));
-    attentionRows.sort(comparePartitionedAttentionOrder);
-    return attentionRows.map((entry) => entry.row.feedId);
-  }, [rows]);
+  return useMergedNotificationSelector(attentionIds);
 }
+
+const attentionIds = weakMapMemoize(
+  (rows: readonly MergedNotificationRow[]) => {
+    const attentionRows: AttentionOrderEntry[] = [];
+    for (const row of rows) {
+      const classification = classifyNotificationLifecycle(row);
+      if (classification.section === "attention")
+        attentionRows.push({ row, tier: classification.tier });
+    }
+    return attentionRows
+      .sort(comparePartitionedAttentionOrder)
+      .map((entry) => entry.row.feedId);
+  },
+);
 
 /**
  * Attention keeps its tiers first; inside a tier, rows are newest
@@ -717,22 +709,29 @@ function notificationPlaneOrder(row: MergedNotificationRow): number {
  * Unread-only/category selections. Attention rows are always excluded
  * regardless of filter state. */
 export function useRecentNotificationIds(): ReadonlyArray<string> {
-  const rows = useMergedNotificationRows();
   const unreadOnly = useNotificationsPopoverStore((state) => state.unreadOnly);
   const categories = useNotificationsPopoverStore((state) => state.categories);
-  return useMemo(
-    () =>
-      rows
-        .filter(
-          (row) => classifyNotificationLifecycle(row).section === "recent",
-        )
-        .filter((row) => categories.has(row.category))
-        .filter((row) => !unreadOnly || row.readAt === null)
-        .sort(compareRecentOrder)
-        .map((row) => row.feedId),
-    [rows, unreadOnly, categories],
+  return useMergedNotificationSelector((rows) =>
+    recentIds(rows, categories, unreadOnly),
   );
 }
+
+const recentIds = weakMapMemoize(
+  (
+    rows: readonly MergedNotificationRow[],
+    categories: ReadonlySet<NotificationCategory>,
+    unreadOnly: boolean,
+  ) =>
+    rows
+      .filter(
+        (row) =>
+          classifyNotificationLifecycle(row).section === "recent" &&
+          categories.has(row.category) &&
+          (!unreadOnly || row.readAt === null),
+      )
+      .sort(compareRecentOrder)
+      .map((row) => row.feedId),
+);
 
 function rowFromLocalFeedId(input: {
   readonly parsed: ParsedFeedId;
@@ -883,7 +882,7 @@ function cloudModeContribution(input: {
 /** The notification host's part of {@link cloudModeContribution}, among the
  * kinds `counted` admits. While released, its summary also counts rows past
  * the loaded page. */
-function hostPlaneContribution(
+const hostPlaneContribution = weakMapMemoize(function hostPlaneContribution(
   plane: NotificationHostPlane,
   hostSummary: NotificationContribution | null,
   counted: CountedNotificationSeverities,
@@ -894,7 +893,7 @@ function hostPlaneContribution(
     (entry) => isCountedHostEntry(entry) && hostRowsInMergedSet(plane.reading),
     counted,
   );
-}
+});
 
 function contributionOfSummary(
   summary: {
@@ -908,25 +907,42 @@ function contributionOfSummary(
 }
 
 /** `cloudModeContribution` among the kinds `counted` admits. */
-function useCloudModeContribution(
+function getCloudModeContribution(
   counted: CountedNotificationSeverities,
 ): NotificationContribution {
-  const cloudSummary = useCloudNotificationsStore((state) => state.summary);
-  const cloudRows = useCloudNotificationsStore((state) => state.rows);
-  const plane = useNotificationHostPlane();
-  const hostSummary = useShownHostNotificationSummary(counted);
-  return useMemo(
-    () =>
-      cloudModeContribution({
-        cloudSummary: contributionOfSummary(cloudSummary),
-        cloudRows,
-        plane,
-        hostSummary,
-        counted,
-      }),
-    [cloudSummary, cloudRows, plane, hostSummary, counted],
+  const { summary, rows } = useCloudNotificationsStore.getState();
+  return cloudContribution(
+    getNotificationHostPlane(),
+    counted,
+    cloudCountInputs(rows, summary),
+    getHostSummary(counted),
   );
 }
+
+const cloudCountInputs = weakMapMemoize(
+  (
+    cloudRows: CloudNotificationsState["rows"],
+    summary: CloudNotificationsState["summary"],
+  ) => ({ cloudRows, cloudSummary: contributionOfSummary(summary) }),
+);
+
+const cloudContribution = weakMapMemoize(
+  (
+    plane: NotificationHostPlane,
+    counted: CountedNotificationSeverities,
+    cloud: {
+      readonly cloudRows: CloudNotificationsState["rows"];
+      readonly cloudSummary: NotificationContribution | null;
+    },
+    hostSummary: NotificationContribution | null,
+  ) =>
+    cloudModeContribution({
+      ...cloud,
+      plane,
+      hostSummary,
+      counted,
+    }),
+);
 
 /**
  * The notification host's unread as the cloud-mode count takes it. Mark all
@@ -935,12 +951,13 @@ function useCloudModeContribution(
  * but not listed.
  */
 export function useCloudModeHostUnreadCount(): number {
-  const plane = useNotificationHostPlane();
-  const hostSummary = useShownHostNotificationSummary(EVERY_SEVERITY_COUNTED);
-  return useMemo(
+  return useNotificationSnapshot(
     () =>
-      hostPlaneContribution(plane, hostSummary, EVERY_SEVERITY_COUNTED).unread,
-    [plane, hostSummary],
+      hostPlaneContribution(
+        getNotificationHostPlane(),
+        getHostSummary(EVERY_SEVERITY_COUNTED),
+        EVERY_SEVERITY_COUNTED,
+      ).unread,
   );
 }
 
@@ -960,8 +977,11 @@ export interface ListedNotificationUnreadCounts {
  * unread row.
  */
 export function useListedNotificationUnreadCounts(): ListedNotificationUnreadCounts {
-  const rows = useMergedNotificationRows();
-  return useMemo(() => {
+  return useMergedNotificationSelector(listedCounts);
+}
+
+const listedCounts = weakMapMemoize(
+  (rows: readonly MergedNotificationRow[]) => {
     const counts = { cloud: 0, host: 0, appLocal: 0, global: 0 };
     for (const row of rows) {
       if (row.readAt !== null) continue;
@@ -981,8 +1001,8 @@ export function useListedNotificationUnreadCounts(): ListedNotificationUnreadCou
       }
     }
     return counts;
-  }, [rows]);
-}
+  },
+);
 
 /**
  * What the host summary counts for held rows the bell does not count, among
@@ -1015,11 +1035,11 @@ function narrowsSeverities(counted: CountedNotificationSeverities): boolean {
 /** How many of the Notifications room's unread entries the count gate admits
  * among the kinds `counted` admits. Only an invitation is attention-grade, and
  * the gate never admits one, so the room lights a quiet dot at most. */
-function useCountedRoomUnreadCount(
-  counted: CountedNotificationSeverities,
-): number {
-  const entries = useNotificationEntries();
-  return useMemo(() => {
+const countedRoomUnread = weakMapMemoize(
+  (
+    entries: readonly NotificationEntry[],
+    counted: CountedNotificationSeverities,
+  ): number => {
     let unread = 0;
     for (const entry of entries) {
       if (entry.readAt !== null) continue;
@@ -1034,8 +1054,8 @@ function useCountedRoomUnreadCount(
       unread += 1;
     }
     return unread;
-  }, [entries, counted]);
-}
+  },
+);
 
 /** A successful non-human turn advances terminal glyph chronology but is not
  * itself notification history. The durable row must reach cloud indicator
@@ -1055,111 +1075,75 @@ function isAutomaticAgentRecovery(entry: {
   );
 }
 
+function listedHostEntry(
+  id: string,
+  origin: string | null,
+  feedMode: NotificationFeedMode,
+): HostNotificationFeedEntry | null {
+  if (origin !== null) {
+    const slice = getNotificationHostPlane().otherOrigins.find(
+      (item) => item.hostId === origin,
+    );
+    return slice?.reading === "delta" && Object.hasOwn(slice.byId, id)
+      ? slice.byId[id]
+      : null;
+  }
+  const { byId } = useHostNotificationsStore.getState();
+  if (!Object.hasOwn(byId, id)) return null;
+  if (
+    feedMode === "cloud" &&
+    !hostRowsInMergedSet(getNotificationHostPlane().reading)
+  )
+    return null;
+  return byId[id];
+}
+
 export function useMergedNotificationRow(
   feedId: string,
 ): MergedNotificationRow | null {
   const feedMode = useNotificationFeedMode();
   const notificationHostId = useNotificationResolveHostId();
   const parsed = parseFeedId(feedId);
-  const hostEntry = useListedHostEntry(parsed, feedMode);
-  const appLocalEntry = useAppLocalNotificationById(
-    parsed?.source === "app-local" ? parsed.sourceId : "",
-  );
-  const globalEntry = useNotificationEntryById(
-    parsed?.source === "global" ? parsed.sourceId : "",
-  );
-  const copyRow = useCloudNotificationsStore((state) => state.rows[feedId]);
-  // Under every accepted copy delta: the row as `useMergedNotificationRows`
-  // lists it, hidden or with patched markers.
-  const copyDelta = useAppliedCopyDeltaJoin();
-  const cloudRow = useMemo(
-    () =>
-      copyRow === undefined
-        ? undefined
-        : (copyRowUnderDelta(copyRow, copyDelta) ?? undefined),
-    [copyRow, copyDelta],
-  );
-  if (parsed === null) return null;
-  if (parsed.source === "cloud") {
-    return rowFromCloudFeedId({ feedMode, cloudRow });
-  }
-  return rowFromLocalFeedId({
-    parsed,
-    feedMode,
-    hostEntry,
-    appLocalEntry,
-    globalEntry,
-    hostOriginId: parsed.originHostId ?? notificationHostId,
-  });
-}
-
-/** A `host` row's entry from the slice its feed id names, as the list shows
- * it: the notification host's, or another origin's while its delta is
- * accepted. */
-function useListedHostEntry(
-  parsed: ParsedFeedId | null,
-  feedMode: NotificationFeedMode,
-): HostNotificationFeedEntry | null {
-  const host = parsed !== null && parsed.source === "host" ? parsed : null;
-  const notificationHostEntry = useNotificationHostListedEntry(
-    host !== null && host.originHostId === null ? host.sourceId : "",
-    feedMode === "cloud",
-  );
-  const otherOriginEntry = useOtherOriginListedEntry(
-    host?.originHostId ?? null,
-    host?.sourceId ?? "",
-  );
-  if (host === null) return null;
-  return host.originHostId === null ? notificationHostEntry : otherOriginEntry;
-}
-
-/** The notification host's row. In cloud mode it is `null` while the host
- * plane is `awaiting`, the reading whose rows the list leaves out
- * (`hostRowsInMergedSet`). */
-function useNotificationHostListedEntry(
-  id: string,
-  cloudMode: boolean,
-): HostNotificationFeedEntry | null {
-  const currentCopyVersion = useCloudNotificationsStore(
-    (state) => state.copyVersion,
-  );
-  return useHostNotificationsStore((state) => {
-    if (!Object.hasOwn(state.byId, id)) return null;
-    if (
-      cloudMode &&
-      !hostRowsInMergedSet(
-        hostPlaneReading({
-          copyReport: state.copyReport,
-          copyDelta: state.copyDelta,
-          currentCopyVersion,
-          // It holds `id`.
-          hostRowsEmpty: false,
-        }),
-      )
-    ) {
-      return null;
+  return useNotificationSnapshot(() => {
+    if (parsed === null || feedMode === "upgrade-required") return null;
+    if (parsed.source === "cloud") {
+      return rowFromCloudFeedId({
+        feedMode,
+        cloudRow: getNotificationHostPlane().copyRows[feedId],
+      });
     }
-    return state.byId[id];
+    const id = parsed.sourceId;
+    const origin = parsed.originHostId;
+    const hostEntry =
+      parsed.source === "host" ? listedHostEntry(id, origin, feedMode) : null;
+    return rowFromLocalFeedId({
+      parsed,
+      feedMode,
+      hostEntry,
+      appLocalEntry:
+        parsed.source === "app-local"
+          ? (useAppLocalNotificationsStore.getState().byId[id] ?? null)
+          : null,
+      globalEntry:
+        parsed.source === "global"
+          ? (useNotificationsStore
+              .getState()
+              .entries.find((entry) => entry.id === id) ?? null)
+          : null,
+      hostOriginId: origin ?? notificationHostId,
+    });
   });
 }
 
-/** Another origin's row while its delta is accepted: what the list shows,
- * and `null` otherwise. */
-function useOtherOriginListedEntry(
-  hostId: string | null,
-  id: string,
-): HostNotificationFeedEntry | null {
-  const currentCopyVersion = useCloudNotificationsStore(
-    (state) => state.copyVersion,
+function getHostSummary(
+  counted: CountedNotificationSeverities,
+): NotificationContribution | null {
+  const host = useHostNotificationsStore.getState();
+  return shownHostSummary(
+    host.byId,
+    selectHostNotificationSummary(host),
+    counted,
   );
-  return useHostNotificationsStore((state) => {
-    if (hostId === null || !Object.hasOwn(state.otherOrigins, hostId)) {
-      return null;
-    }
-    const slice = state.otherOrigins[hostId];
-    if (otherOriginReading(slice, currentCopyVersion) !== "delta") return null;
-    return Object.hasOwn(slice.byId, id) ? slice.byId[id] : null;
-  });
 }
 
 /**
@@ -1173,14 +1157,12 @@ function useOtherOriginListedEntry(
  * `counted` admits (`bySeverity`). A host whose summary has no per-kind
  * counts gives its totals, every kind included.
  */
-function useShownHostNotificationSummary(
-  counted: CountedNotificationSeverities,
-): NotificationContribution | null {
-  const rawHostSummary = useHostNotificationsStore(
-    selectHostNotificationSummary,
-  );
-  const hostById = useHostNotificationsStore((state) => state.byId);
-  return useMemo(() => {
+const shownHostSummary = weakMapMemoize(
+  (
+    hostById: NotificationHostPlane["hostById"],
+    rawHostSummary: HostNotificationsSummaryV110 | null,
+    counted: CountedNotificationSeverities,
+  ): NotificationContribution | null => {
     if (rawHostSummary === null) return null;
     const bySeverity = rawHostSummary.bySeverity;
     if (bySeverity === undefined || !narrowsSeverities(counted)) {
@@ -1208,8 +1190,8 @@ function useShownHostNotificationSummary(
       unread: Math.max(0, unread - dropped.unread),
       attention: Math.max(0, attention - dropped.attention),
     };
-  }, [rawHostSummary, hostById, counted]);
-}
+  },
+);
 
 /**
  * The list's unread count, behind Mark all read. App-local rows are listed but
@@ -1219,25 +1201,31 @@ function useShownHostNotificationSummary(
  */
 export function useMergedNotificationUnreadCount(): number {
   const feedMode = useNotificationFeedMode();
-  const hostSummary = useShownHostNotificationSummary(EVERY_SEVERITY_COUNTED);
-  const hostById = useHostNotificationsStore((state) => state.byId);
-  const cloudMode = useCloudModeContribution(EVERY_SEVERITY_COUNTED);
-  const globalUnread = useNotificationUnreadCount();
-  // A disconnect that nulls the host summary leaves its rows listed, so they
-  // are counted from the entries.
-  const listedHostUnread = useMemo(
-    () =>
-      entriesContribution(
-        Object.values(hostById),
-        isCountedHostEntry,
-        EVERY_SEVERITY_COUNTED,
-      ).unread,
-    [hostById],
-  );
-  if (feedMode === "cloud") return cloudMode.unread + globalUnread;
-  if (feedMode === "upgrade-required") return 0;
-  return (hostSummary?.unread ?? listedHostUnread) + globalUnread;
+  return useNotificationSnapshot(() => {
+    if (feedMode === "upgrade-required") return 0;
+    const globalUnread = useNotificationsStore.getState().unreadCount;
+    if (feedMode === "cloud")
+      return (
+        getCloudModeContribution(EVERY_SEVERITY_COUNTED).unread + globalUnread
+      );
+    // A disconnect nulls the summary but leaves the host entries listed.
+    const hostSummary = getHostSummary(EVERY_SEVERITY_COUNTED);
+    return (
+      (hostSummary?.unread ??
+        listedHostUnread(useHostNotificationsStore.getState().byId)) +
+      globalUnread
+    );
+  });
 }
+
+const listedHostUnread = weakMapMemoize(
+  (hostById: NotificationHostPlane["hostById"]) =>
+    entriesContribution(
+      Object.values(hostById),
+      isCountedHostEntry,
+      EVERY_SEVERITY_COUNTED,
+    ).unread,
+);
 
 export type NotificationBellState =
   | { readonly kind: "unknown" }
@@ -1282,28 +1270,28 @@ export type NotificationBellState =
 export function useNotificationBellState(): NotificationBellState {
   const feedMode = useNotificationFeedMode();
   const counted = useCountedNotificationSeverities();
-  // The cloud store's summary already leaves the dropped kinds out.
-  const hostSummary = useShownHostNotificationSummary(counted);
-  const cloudMode = useCloudModeContribution(counted);
-  const roomUnread = useCountedRoomUnreadCount(counted);
-  const cloudSummary = useCloudNotificationsStore((state) => state.summary);
-  if (feedMode === "cloud") {
-    if (cloudSummary === null) return { kind: "unknown" };
-    if (cloudMode.attention > 0) {
-      return { kind: "attention", count: cloudMode.attention };
-    }
-    return cloudMode.unread + roomUnread > 0
+  return useNotificationSnapshot<NotificationBellState>(() => {
+    if (feedMode === "upgrade-required") return { kind: "clear" };
+    if (
+      feedMode === "cloud" &&
+      useCloudNotificationsStore.getState().summary === null
+    )
+      return { kind: "unknown" };
+    const summary =
+      feedMode === "cloud"
+        ? getCloudModeContribution(counted)
+        : getHostSummary(counted);
+    if (summary === null) return { kind: "unknown" };
+    if (summary.attention > 0)
+      return { kind: "attention", count: summary.attention };
+    const roomUnread = countedRoomUnread(
+      useNotificationsStore.getState().entries,
+      counted,
+    );
+    return summary.unread + roomUnread > 0
       ? { kind: "quietDot" }
       : { kind: "clear" };
-  }
-  if (feedMode === "upgrade-required") return { kind: "clear" };
-  if (hostSummary === null) return { kind: "unknown" };
-  if (hostSummary.attention > 0) {
-    return { kind: "attention", count: hostSummary.attention };
-  }
-  return hostSummary.unread + roomUnread > 0
-    ? { kind: "quietDot" }
-    : { kind: "clear" };
+  });
 }
 
 /** Screen-reader label matching the visual bell state exactly - never a bare
@@ -2954,6 +2942,7 @@ export function rowFromHostEntry(
 function formatHostNotificationRowPresentation(
   entry: HostNotificationCloudEntryV210,
   known: HostNotificationKnownPayload | null,
+  sender: HostNotificationChatSender | null,
 ): HostNotificationPresentation {
   if (
     entry.kind !== "agent.stopped" ||
@@ -2961,63 +2950,67 @@ function formatHostNotificationRowPresentation(
     known?.kind !== "chat" ||
     known.personReply === undefined
   ) {
-    return formatHostNotificationPresentation(entry);
+    return formatKnownHostNotificationPresentation(entry, known, sender);
   }
   const rawPreview = known.personReply.preview;
   const plain = markdownToPlainText(rawPreview).replace(/\s+/g, " ").trim();
   const preview =
     plain.length > 0 ? plain : rawPreview.replace(/\s+/g, " ").trim();
   if (preview === rawPreview) {
-    return formatHostNotificationPresentation(entry);
+    return formatKnownHostNotificationPresentation(entry, known, sender);
   }
-  return formatHostNotificationPresentation({
-    ...entry,
-    payload: {
-      ...entry.payload,
-      personReply: {
-        ...known.personReply,
-        preview,
-      },
+  return formatKnownHostNotificationPresentation(
+    entry,
+    {
+      ...known,
+      personReply: { ...known.personReply, preview },
     },
-  });
+    sender,
+  );
 }
 
 /** The v1 host store is scoped to the connected host. Preserve that source
  * identity in interactive row projections so approval/interview routing never
  * guesses across hosts. The legacy public formatter remains host-less for
  * native display callers that pass origin separately in their envelope. */
-function rowFromHostEntryForOrigin(
-  entry: HostNotificationFeedEntry,
-  originHostId: string | null,
-  feedId: string,
-): MergedNotificationRow {
-  const known = knownPayloadOfHostEntry(entry);
-  const presentation = formatHostNotificationRowPresentation(entry, known);
-  return {
-    feedId,
-    source: "host",
-    sourceId: entry.id,
-    createdAt: entry.updatedAt,
-    readAt: entry.readAt,
-    title: presentation.title,
-    body: presentation.body,
-    payload: known === null ? null : navigationPayloadFromKnown(known),
-    agentSurface: agentSurfaceOfKnown(known),
-    secrets: secretsNotificationDetail(entry.kind, entry.payload),
-    requestKind: requestKindOfKnown(known),
-    chatSender: chatSenderOfKnown(known),
-    filedChatTitle: promptChatTitleOfKnown(known),
-    hostKind: entry.kind,
-    appLocalKind: null,
-    globalEntry: null,
-    severity: entry.severity,
-    outcome: entry.outcome,
-    resolvedAt: "resolvedAt" in entry ? (entry.resolvedAt ?? null) : null,
-    sourceRef: entry.sourceRef,
-    originHostId,
-    category: categoryForHostNotification("host", entry.kind),
-  };
-}
+const rowFromHostEntryForOrigin = weakMapMemoize(
+  function rowFromHostEntryForOrigin(
+    entry: HostNotificationFeedEntry,
+    originHostId: string | null,
+    feedId: string,
+  ): MergedNotificationRow {
+    const { known, sender, chatSender } = validatedFeedPayload(entry);
+    const presentation = formatHostNotificationRowPresentation(
+      entry,
+      known,
+      sender,
+    );
+    return {
+      feedId,
+      source: "host",
+      sourceId: entry.id,
+      createdAt: entry.updatedAt,
+      readAt: entry.readAt,
+      title: presentation.title,
+      body: presentation.body,
+      payload: known === null ? null : navigationPayloadFromKnown(known),
+      agentSurface: agentSurfaceOfKnown(known),
+      secrets: secretsDetailFromKnown(known),
+      requestKind: requestKindOfKnown(known),
+      chatSender,
+      filedChatTitle: promptChatTitleOfKnown(known),
+      hostKind: entry.kind,
+      appLocalKind: null,
+      globalEntry: null,
+      severity: entry.severity,
+      outcome: entry.outcome,
+      resolvedAt: "resolvedAt" in entry ? (entry.resolvedAt ?? null) : null,
+      sourceRef: entry.sourceRef,
+      originHostId,
+      category: categoryForHostNotification("host", entry.kind),
+    };
+  },
+);
 
 /**
  * Every app-local row is a failure: they are this renderer's own terminal,
@@ -3027,31 +3020,33 @@ function rowFromHostEntryForOrigin(
 export const APP_LOCAL_NOTIFICATION_SEVERITY =
   "failure" satisfies HostNotificationSeverity;
 
-export function rowFromAppLocalEntry(
-  entry: AppLocalNotificationEntry,
-): MergedNotificationRow {
-  return {
-    feedId: appLocalFeedId(entry.id),
-    source: "app-local",
-    sourceId: entry.id,
-    createdAt: entry.updatedAt,
-    readAt: entry.readAt,
-    title: entry.message,
-    body: entry.detail ?? "Traycer notification",
-    payload: entry.payload,
-    hostKind: null,
-    appLocalKind: entry.kind,
-    globalEntry: null,
-    severity: APP_LOCAL_NOTIFICATION_SEVERITY,
-    outcome: null,
-    resolvedAt: null,
-    sourceRef: null,
-    originHostId: entry.originHostId ?? null,
-    category: categoryForNotificationSource("app-local"),
-  };
-}
+export const rowFromAppLocalEntry = weakMapMemoize(
+  function rowFromAppLocalEntry(
+    entry: AppLocalNotificationEntry,
+  ): MergedNotificationRow {
+    return {
+      feedId: appLocalFeedId(entry.id),
+      source: "app-local",
+      sourceId: entry.id,
+      createdAt: entry.updatedAt,
+      readAt: entry.readAt,
+      title: entry.message,
+      body: entry.detail ?? "Traycer notification",
+      payload: entry.payload,
+      hostKind: null,
+      appLocalKind: entry.kind,
+      globalEntry: null,
+      severity: APP_LOCAL_NOTIFICATION_SEVERITY,
+      outcome: null,
+      resolvedAt: null,
+      sourceRef: null,
+      originHostId: entry.originHostId ?? null,
+      category: categoryForNotificationSource("app-local"),
+    };
+  },
+);
 
-export function rowFromGlobalEntry(
+export const rowFromGlobalEntry = weakMapMemoize(function rowFromGlobalEntry(
   entry: NotificationEntry,
 ): MergedNotificationRow {
   return {
@@ -3073,13 +3068,17 @@ export function rowFromGlobalEntry(
     originHostId: null,
     category: categoryForNotificationSource("global"),
   };
-}
+});
 
-export function rowFromCloudFeedRow(
+export const rowFromCloudFeedRow = weakMapMemoize(function rowFromCloudFeedRow(
   row: HostNotificationsCloudFeedRowV110,
 ): MergedNotificationRow {
-  const known = knownPayloadOfHostEntry(row.entry);
-  const fallback = formatHostNotificationRowPresentation(row.entry, known);
+  const { known, sender, chatSender } = validatedFeedPayload(row.entry);
+  const fallback = formatHostNotificationRowPresentation(
+    row.entry,
+    known,
+    sender,
+  );
   const title =
     nonEmptyCloudPresentationTitle(row.presentation.epicTitle) ??
     nonEmptyCloudPresentationTitle(row.presentation.chatTitle) ??
@@ -3095,9 +3094,9 @@ export function rowFromCloudFeedRow(
     body: fallback.body,
     payload: known === null ? null : navigationPayloadFromKnown(known),
     agentSurface: agentSurfaceOfKnown(known),
-    secrets: secretsNotificationDetail(row.entry.kind, row.entry.payload),
+    secrets: secretsDetailFromKnown(known),
     requestKind: requestKindOfKnown(known),
-    chatSender: chatSenderOfKnown(known),
+    chatSender,
     filedChatTitle:
       nonEmptyCloudPresentationTitle(row.presentation.chatTitle) ??
       promptChatTitleOfKnown(known),
@@ -3112,7 +3111,7 @@ export function rowFromCloudFeedRow(
     originHostId: row.originHostId,
     category: categoryForHostNotification("cloud", row.entry.kind),
   };
-}
+});
 
 function nonEmptyCloudPresentationTitle(title: string | null): string | null {
   return title !== null && title.length > 0 ? title : null;
@@ -3235,35 +3234,10 @@ function isCurrentHostNotificationPageMutation(
   );
 }
 
-/**
- * Second-stage semantic parse, shared by a row's navigation, request kind,
- * surface, sender and filed chat name (the presentation and the secrets
- * detail read the payload on their own): the known payload schemas are the
- * ONLY contract. A payload this build understands, under its matching row
- * kind, maps to a typed navigation target compile-linked to the producer
- * schemas; anything else (a payload from a newer host, a malformed row, or a
- * cross-kind contradiction) renders generically with no deep link, no request
- * kind, no surface and no sender. Degrade, never error.
- */
-function knownPayloadOfHostEntry(
-  entry: HostNotificationFeedEntry,
-): HostNotificationKnownPayload | null {
-  return parseKnownHostNotificationPayloadForKind(entry.kind, entry.payload);
-}
-
 function requestKindOfKnown(
   known: HostNotificationKnownPayload | null,
 ): HostNotificationAgentRequestPayload["requestKind"] | null {
   return known?.kind === "agent_request" ? known.requestKind : null;
-}
-
-/** The row's sender; a terminal agent's row is not a chat's and has none. */
-function chatSenderOfKnown(
-  known: HostNotificationKnownPayload | null,
-): HostNotificationChatSender | null {
-  return known === null || known.kind === "epic"
-    ? null
-    : parseHostNotificationChatSender(known);
 }
 
 /** The chat name a prompt's payload carries, for its Needs you line. */

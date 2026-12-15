@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { replaceEqualDeep } from "@tanstack/react-query";
 import { create, type UseBoundStore, type StoreApi } from "zustand";
 import * as Y from "yjs";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
@@ -132,7 +132,10 @@ function createNotificationsReplica(): NotificationsReplica {
       };
     }
     lastProjectionKey = projectionKey;
-    lastEntries = out;
+    const previousById = new Map(lastEntries.map((entry) => [entry.id, entry]));
+    lastEntries = out.map((entry) =>
+      replaceEqualDeep(previousById.get(entry.id), entry),
+    );
     lastEntryIds = sameIds(entryIds, lastEntryIds) ? lastEntryIds : entryIds;
     lastUnread = unread;
     return {
@@ -387,26 +390,6 @@ export function openNotificationsStream(
 
 export function useNotificationEntries(): ReadonlyArray<NotificationEntry> {
   return useNotificationsStore((state) => state.entries);
-}
-
-export function selectNotificationEntryIds(
-  state: NotificationsState,
-): ReadonlyArray<string> {
-  return state.entryIds;
-}
-
-export function makeSelectNotificationEntryById(id: string) {
-  return (state: NotificationsState): NotificationEntry | null =>
-    state.entries.find((entry) => entry.id === id) ?? null;
-}
-
-export function useNotificationEntryIds(): ReadonlyArray<string> {
-  return useNotificationsStore(selectNotificationEntryIds);
-}
-
-export function useNotificationEntryById(id: string): NotificationEntry | null {
-  const selector = useMemo(() => makeSelectNotificationEntryById(id), [id]);
-  return useNotificationsStore(selector);
 }
 
 export function useNotificationUnreadCount(): number {

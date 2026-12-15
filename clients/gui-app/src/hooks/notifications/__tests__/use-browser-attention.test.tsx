@@ -12,7 +12,9 @@ const actionsState = vi.hoisted<{ current: (row: unknown) => void }>(() => ({
 }));
 
 vi.mock("@/stores/notifications/merged-notifications", () => ({
-  useMergedNotificationRows: () => rowsState.current,
+  useMergedNotificationSelector: (
+    select: (rows: readonly unknown[]) => unknown,
+  ) => select(rowsState.current),
   useMergedNotificationsActions: () => ({ markAsRead: actionsState.current }),
 }));
 

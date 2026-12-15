@@ -1,5 +1,6 @@
+import { replaceEqualDeep } from "@tanstack/react-query";
+import { knownFeedPayload } from "@/lib/notifications/feed-payload";
 import { create } from "zustand";
-import { useShallow } from "zustand/react/shallow";
 import {
   isMethodIncompatibleClose,
   type IStreamSession,
@@ -369,21 +370,40 @@ export function compareHostNotificationEntries(
   return compareFeedIdAscending(a.id, b.id);
 }
 
+function acceptEntry(
+  previous: HostNotificationFeedEntry | undefined,
+  incoming: HostNotificationFeedEntry,
+): HostNotificationFeedEntry {
+  const kept = replaceEqualDeep(previous, incoming);
+  knownFeedPayload(kept);
+  return kept;
+}
+
 function mergeById(
-  current: Readonly<Record<string, HostNotificationFeedEntry>>,
+  previous: Readonly<Record<string, HostNotificationFeedEntry>>,
   entries: ReadonlyArray<HostNotificationFeedEntry>,
+  mode: "replace" | "append",
 ): Readonly<Record<string, HostNotificationFeedEntry>> {
+  const current = mode === "append" ? previous : {};
   if (entries.length === 0) return current;
   const next: Record<string, HostNotificationFeedEntry> = { ...current };
   for (const entry of entries) {
-    const hasCurrent = Object.hasOwn(current, entry.id);
-    if (hasCurrent && current[entry.id].updatedAt > entry.updatedAt) {
+    const old = Object.hasOwn(previous, entry.id)
+      ? previous[entry.id]
+      : undefined;
+    if (
+      mode === "append" &&
+      old !== undefined &&
+      old.updatedAt > entry.updatedAt
+    )
       continue;
-    }
-    next[entry.id] =
-      hasCurrent && current[entry.id].updatedAt === entry.updatedAt
-        ? preserveReadState(current[entry.id], entry)
+    // Only pagination preserves newer local markers. Snapshots replace
+    // everything, but can still share unchanged rows and payloads.
+    const incoming =
+      mode === "append" && old?.updatedAt === entry.updatedAt
+        ? preserveReadState(old, entry)
         : entry;
+    next[entry.id] = acceptEntry(old, incoming);
   }
   return next;
 }
@@ -537,10 +557,11 @@ export const useHostNotificationsStore = create<HostNotificationsState>()(
 
     applySnapshot: (snapshot) => {
       set((state) => ({
-        byId: mergeById({}, [
-          ...snapshot.attention.entries,
-          ...snapshot.recent.entries,
-        ]),
+        byId: mergeById(
+          state.byId,
+          [...snapshot.attention.entries, ...snapshot.recent.entries],
+          "replace",
+        ),
         summary: snapshot.summary,
         attentionCursor: snapshot.attention.nextCursor,
         recentCursor: snapshot.recent.nextCursor,
@@ -560,7 +581,7 @@ export const useHostNotificationsStore = create<HostNotificationsState>()(
     // is complete, so every cursor is exhausted.
     applyCopyDelta: (frame) => {
       set((state) => ({
-        byId: mergeById({}, frame.rows),
+        byId: mergeById(state.byId, frame.rows, "replace"),
         summary: summaryOfEntries(frame.rows),
         attentionCursor: null,
         recentCursor: null,
@@ -580,7 +601,10 @@ export const useHostNotificationsStore = create<HostNotificationsState>()(
         const withoutRemoved = withoutIds(state.byId, removedIds);
         const byId = removedIds.includes(entry.id)
           ? withoutRemoved
-          : { ...withoutRemoved, [entry.id]: entry };
+          : {
+              ...withoutRemoved,
+              [entry.id]: acceptEntry(withoutRemoved[entry.id], entry),
+            };
         return {
           byId,
           summary,
@@ -675,7 +699,7 @@ export const useHostNotificationsStore = create<HostNotificationsState>()(
           !attentionCursorsEqual(state.attentionCursor, expected.cursor);
         if (stale) return { attentionStatus: "idle" };
         return {
-          byId: mergeById(state.byId, entries),
+          byId: mergeById(state.byId, entries, "append"),
           attentionCursor: nextCursor,
           attentionStatus: "idle",
         };
@@ -690,7 +714,7 @@ export const useHostNotificationsStore = create<HostNotificationsState>()(
           !chronologicalCursorsEqual(state.recentCursor, expected.cursor);
         if (stale) return { recentStatus: "idle" };
         return {
-          byId: mergeById(state.byId, entries),
+          byId: mergeById(state.byId, entries, "append"),
           recentCursor: nextCursor,
           recentStatus: "idle",
         };
@@ -705,7 +729,7 @@ export const useHostNotificationsStore = create<HostNotificationsState>()(
           !chronologicalCursorsEqual(state.unreadRecentCursor, expected.cursor);
         if (stale) return { unreadRecentStatus: "idle" };
         return {
-          byId: mergeById(state.byId, entries),
+          byId: mergeById(state.byId, entries, "append"),
           unreadRecentCursor: nextCursor,
           unreadRecentHasLoadedOnce: true,
           unreadRecentStatus: "idle",
@@ -726,7 +750,7 @@ export const useHostNotificationsStore = create<HostNotificationsState>()(
         originEpoch: state.originEpoch + 1,
         otherOrigins: withOriginSlice(state.otherOrigins, hostId, (slice) => ({
           ...slice,
-          byId: mergeById({}, frame.rows),
+          byId: mergeById(slice.byId, frame.rows, "replace"),
           copyDelta: copyDeltaOfWire(frame),
           epoch: state.originEpoch + 1,
         })),
@@ -1520,13 +1544,6 @@ export function selectHostNotificationSummary(
   state: HostNotificationsState,
 ): HostNotificationsSummaryV110 | null {
   return state.summary;
-}
-
-export function useHostNotificationIds(): ReadonlyArray<string> {
-  // `selectHostNotificationIds` always allocates a fresh array; shallow-
-  // compare the contents so subscribers don't re-render in a loop when
-  // `byId` is stable.
-  return useHostNotificationsStore(useShallow(selectHostNotificationIds));
 }
 
 // Bypasses the production `reset()` action deliberately: production reset

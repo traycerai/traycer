@@ -1,3 +1,4 @@
+import { weakMapMemoize } from "reselect";
 import { useMemo } from "react";
 import {
   hostNotificationSenderContext,
@@ -9,7 +10,7 @@ import {
 } from "@/lib/epic-selectors";
 import { notificationChatOf } from "@/components/notifications/notification-chat";
 import {
-  useMergedNotificationRows,
+  useMergedNotificationSelector,
   type MergedNotificationRow,
 } from "@/stores/notifications/merged-notifications";
 
@@ -128,18 +129,26 @@ export function selectNeedsYouItems(
 ): ReadonlyArray<NeedsYouItem> {
   const items: NeedsYouItem[] = [];
   for (const row of rows) {
-    const reason = needsYouReasonOf(row);
-    if (reason === null) continue;
-    items.push({
-      row,
-      reason,
-      ask: ASK_BY_REASON[reason],
-      taskTitle: row.title,
-      agentTitle: agentTitleOf(row),
-      createdAt: row.createdAt,
-    });
+    const item = needsYouItem(row, agentTitleOf);
+    if (item !== null) items.push(item);
   }
   return items;
+}
+
+function needsYouItem(
+  row: MergedNotificationRow,
+  agentTitleOf: (row: MergedNotificationRow) => string | null,
+): NeedsYouItem | null {
+  const reason = needsYouReasonOf(row);
+  if (reason === null) return null;
+  return {
+    row,
+    reason,
+    ask: ASK_BY_REASON[reason],
+    taskTitle: row.title,
+    agentTitle: agentTitleOf(row),
+    createdAt: row.createdAt,
+  };
 }
 
 /**
@@ -194,16 +203,39 @@ function itemChatName(
   return name === taskTitle ? null : name;
 }
 
+const NO_ITEMS: readonly NeedsYouItem[] = [];
+const filedPrompt = weakMapMemoize((row: MergedNotificationRow) =>
+  needsYouItem(row, (item) => item.filedChatTitle ?? null),
+);
+
+const filedPrompts = weakMapMemoize(
+  (rows: readonly MergedNotificationRow[]) => {
+    const items = rows
+      .map((row) => filedPrompt(row))
+      .filter((item) => item !== null);
+    return { items, byEpic: groupNeedsYouByEpic(items) };
+  },
+);
+
+// Bot summaries only need the prompt and its destination. Live titles are
+// subscribed to by the surfaces that actually display them.
+export function useFiledNeedsYouItems(
+  epicId: string | null,
+): readonly NeedsYouItem[] {
+  return useMergedNotificationSelector((rows) => {
+    const filed = filedPrompts(rows);
+    return epicId === null
+      ? filed.items
+      : (filed.byEpic.get(epicId) ?? NO_ITEMS);
+  });
+}
+
 /**
  * Every prompt waiting on the person, newest first (the merged feed's order).
  * One item per chat and kind: the host keys a prompt row per chat.
  */
 export function useNeedsYouItems(): ReadonlyArray<NeedsYouItem> {
-  const rows = useMergedNotificationRows();
-  const filed = useMemo(
-    () => selectNeedsYouItems(rows, (row) => row.filedChatTitle ?? null),
-    [rows],
-  );
+  const filed = useFiledNeedsYouItems(null);
   const refs = useMemo(
     () =>
       filed.map((item) => ({

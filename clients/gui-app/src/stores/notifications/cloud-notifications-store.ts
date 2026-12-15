@@ -1,3 +1,5 @@
+import { replaceEqualDeep } from "@tanstack/react-query";
+import { knownFeedPayload } from "@/lib/notifications/feed-payload";
 import { create } from "zustand";
 import {
   isMethodIncompatibleClose,
@@ -511,10 +513,13 @@ function isDroppedCloudRow(row: HostNotificationsCloudFeedRowV110): boolean {
 /** The rows this client keeps, and the summary less what the dropped ones
  * counted, so the bell never counts a row the center will not show, and less
  * what the kept bot rows counted, which the center lists uncounted. */
-function keptCloudFeed(input: {
-  readonly rows: ReadonlyArray<HostNotificationsCloudFeedRowV110>;
-  readonly summary: HostNotificationsCloudFeedSummary;
-}): {
+function keptCloudFeed(
+  previous: CloudNotificationsState["rows"],
+  input: {
+    readonly rows: ReadonlyArray<HostNotificationsCloudFeedRowV110>;
+    readonly summary: HostNotificationsCloudFeedSummary;
+  },
+): {
   readonly rows: ReadonlyArray<HostNotificationsCloudFeedRowV110>;
   readonly summary: HostNotificationsCloudFeedSummary;
 } {
@@ -522,7 +527,13 @@ function keptCloudFeed(input: {
   let { totalCount, unreadCount, attentionCount } = input.summary;
   for (const row of input.rows) {
     const dropped = isDroppedCloudRow(row);
-    if (!dropped) rows.push(row);
+    if (!dropped) {
+      // A fresh snapshot re-decodes the whole page. Retain equal entries
+      // (including payloads under new read markers) across that boundary.
+      const kept = replaceEqualDeep(previous[rowKey(row)], row);
+      knownFeedPayload(kept.entry);
+      rows.push(kept);
+    }
     if (!dropped && !isBotNotification(row.entry)) continue;
     const counted = notificationSummaryContribution(
       row.entry,
@@ -1318,7 +1329,7 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
       if (currentVersion !== null && input.version < currentVersion)
         return null;
       const arrivals: HostNotificationsCloudFeedRowV110[] = [];
-      const kept = keptCloudFeed(input);
+      const kept = keptCloudFeed(get().rawSnapshot?.rows ?? get().rows, input);
       const now = Date.now();
       set((state) => {
         const activeOverlay = pruneMutationOverlay(
@@ -1342,7 +1353,7 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
           {};
         for (const row of projected.rows) {
           const key = rowKey(row);
-          rows[key] = row;
+          rows[key] = replaceEqualDeep(state.rows[key], row);
           if (
             state.hasSnapshot &&
             (previousRawRows === undefined
@@ -1373,7 +1384,7 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
           (state.accountId !== null && state.accountId !== input.accountId)
         )
           return state;
-        const kept = keptCloudFeed(input);
+        const kept = keptCloudFeed(state.rows, input);
         const rows: Partial<Record<string, HostNotificationsCloudFeedRowV110>> =
           {};
         for (const row of kept.rows) rows[rowKey(row)] = row;

@@ -1,4 +1,6 @@
-import { useMemo, useSyncExternalStore } from "react";
+import { weakMapMemoize } from "reselect";
+import { useShallow } from "zustand/react/shallow";
+import { useSyncExternalStore } from "react";
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import { reconcileStoreSubscriptions } from "@/lib/registries/reconcile-store-subscriptions";
 import type {
@@ -9,7 +11,7 @@ import {
   needsYouItemChatId,
   needsYouItemEpicId,
   needsYouReasonOfRequest,
-  useNeedsYouItems,
+  useFiledNeedsYouItems,
   type NeedsYouItem,
   type NeedsYouReason,
 } from "@/stores/notifications/needs-you-items";
@@ -98,6 +100,10 @@ function liveAnswersSnapshot(): ReadonlyMap<string, LiveSessionAnswer> {
     .sort()
     .join("\u0001");
   if (key === cachedAnswers.key) return cachedAnswers.answers;
+  for (const [id, answer] of answers) {
+    const previous = cachedAnswers.answers.get(id);
+    if (previous?.reason === answer.reason) answers.set(id, previous);
+  }
   cachedAnswers = { key, answers };
   return answers;
 }
@@ -152,20 +158,32 @@ function needsYouPromptsOf(
   return prompts;
 }
 
+const promptsOf = weakMapMemoize(needsYouPromptsOf);
+
 /**
  * Every prompt waiting on the person in a task: the notifications' unresolved
  * prompts, except that a chat with a live session in this window answers for
  * itself. Its session's pending prompts stand in for its rows, so a prompt
  * shows while the notification stream is down, and one answered in another
  * window clears without waiting for it. A secret request rides no session
- * and always comes from its row.
+ * and always comes from its row. Pass the task id when only that task is shown.
  */
-export function useNeedsYouPrompts(): ReadonlyArray<NeedsYouPrompt> {
-  const items = useNeedsYouItems();
+export function useNeedsYouPrompts(
+  epicId: string | null,
+): readonly NeedsYouPrompt[] {
+  const items = useFiledNeedsYouItems(epicId);
+  const select = useShallow(
+    (answers: ReadonlyMap<string, LiveSessionAnswer>) =>
+      epicId === null
+        ? answers
+        : new Map(
+            [...answers].filter(([, answer]) => answer.epicId === epicId),
+          ),
+  );
   const answers = useSyncExternalStore(
     subscribeLiveAnswers,
-    liveAnswersSnapshot,
+    () => select(liveAnswersSnapshot()),
     () => NO_ANSWERS,
   );
-  return useMemo(() => needsYouPromptsOf(items, answers), [items, answers]);
+  return promptsOf(items, answers);
 }

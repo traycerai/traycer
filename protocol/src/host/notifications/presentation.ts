@@ -53,6 +53,17 @@ export function formatHostNotificationPresentation(
     known === null || known.kind === "epic"
       ? null
       : parseHostNotificationChatSender(entry.payload);
+  return formatKnownHostNotificationPresentation(entry, known, sender);
+}
+
+/** For feed readers that already validated this entry's payload against its
+ * kind. Use the same result for display and navigation, including null for
+ * unknown or malformed payloads. */
+export function formatKnownHostNotificationPresentation(
+  entry: HostNotificationCloudEntryV210,
+  known: HostNotificationKnownPayload | null,
+  sender: HostNotificationChatSender | null,
+): HostNotificationPresentation {
   const { agentName, title, agentContext } = knownPresentationContext(
     known,
     sender,

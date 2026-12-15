@@ -102,7 +102,7 @@ function useTaskNeedsYou(
   taskId: string,
   rows: ReadonlyArray<TaskChatRow>,
 ): ReadonlyMap<string, NeedsYouReason> {
-  const prompts = useNeedsYouPrompts();
+  const prompts = useNeedsYouPrompts(taskId);
   return useMemo(() => {
     if (rows.length === 0) return NO_NEEDS_YOU;
     let byTask = needsYouByPrompts.get(prompts);

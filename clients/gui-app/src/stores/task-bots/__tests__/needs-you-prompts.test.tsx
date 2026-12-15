@@ -18,7 +18,7 @@ describe("useNeedsYouPrompts", () => {
     const session = holdSession("chat-1", "host-a", [
       permissionRequest("req-1", {}),
     ]);
-    const { result } = renderHook(() => useNeedsYouPrompts());
+    const { result } = renderHook(() => useNeedsYouPrompts(null));
     expect(result.current).toEqual([
       { epicId: "epic-kids", chatId: "chat-1", reason: "approval" },
     ]);

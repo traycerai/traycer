@@ -1,4 +1,7 @@
-import { parseKnownHostNotificationPayloadForKind } from "@traycer/protocol/host/notifications/payloads";
+import {
+  parseKnownHostNotificationPayloadForKind,
+  type HostNotificationKnownPayload,
+} from "@traycer/protocol/host/notifications/payloads";
 import type { HostNotificationKind } from "@traycer/protocol/host/notifications/host-notifications";
 import {
   SECRET_REQUEST_STATUS_OF_DECISION,
@@ -39,7 +42,14 @@ export function secretsNotificationDetail(
   kind: HostNotificationKind,
   payload: unknown,
 ): SecretsNotificationDetail | null {
-  const known = parseKnownHostNotificationPayloadForKind(kind, payload);
+  return secretsDetailFromKnown(
+    parseKnownHostNotificationPayloadForKind(kind, payload),
+  );
+}
+
+export function secretsDetailFromKnown(
+  known: HostNotificationKnownPayload | null,
+): SecretsNotificationDetail | null {
   if (known === null) return null;
   if (known.kind === "secret_grant_request") {
     return {
