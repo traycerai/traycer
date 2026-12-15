@@ -960,12 +960,57 @@ function emptyProjectedTranscriptRejectReason(
   return null;
 }
 
+function isPaintableOpeningRow(
+  row: TranscriptListRow | undefined,
+  opensOnFold: boolean,
+  projectedOut: boolean,
+): boolean {
+  if (row === undefined) return false;
+  if (row.kind === "hydrated") return true;
+  return opensOnFold && projectedOut && row.kind === "fold";
+}
+
+function resolveProjectedOutFallbackRowKey(
+  opensOnFold: boolean,
+  chatRows: readonly TranscriptListRow[],
+  recovering: boolean,
+  openTail: string | undefined,
+): string | undefined {
+  if (!opensOnFold) return openTail;
+  if (recovering) return undefined;
+  const first = chatRows.at(0);
+  return first?.kind === "fold" ? first.key : undefined;
+}
+
+function resolveOpeningTargetRowKey(args: {
+  readonly hasOpeningRestoreReceipt: boolean;
+  readonly rawSavedTabState: SavedChatTabScrollState | null;
+  readonly restoredAnchorMessageId: string | null;
+  readonly openingOrdinalProjectedOut: boolean;
+  readonly projectedOutFallbackRow: string | undefined;
+  readonly openTail: string | undefined;
+}): string | null | undefined {
+  if (
+    args.hasOpeningRestoreReceipt ||
+    args.rawSavedTabState?.mode !== "free-scrolling"
+  ) {
+    return args.openTail;
+  }
+  if (args.restoredAnchorMessageId !== null) {
+    return args.restoredAnchorMessageId;
+  }
+  return args.openingOrdinalProjectedOut
+    ? args.projectedOutFallbackRow
+    : args.rawSavedTabState.anchorMessageId;
+}
+
 function diagnoseOpeningRowPaint(args: {
   readonly transcript: HTMLElement;
   readonly openRow: string;
   readonly row: TranscriptListRow | undefined;
   readonly follow: boolean;
   readonly hasOpeningRestoreReceipt: boolean;
+  readonly opensOnFold: boolean;
   readonly projectedOut: boolean;
   readonly ordinal: number;
   readonly receiptCurrent: boolean;
@@ -973,7 +1018,7 @@ function diagnoseOpeningRowPaint(args: {
 }): { readonly reason: string; readonly occludedBy: string | null } {
   const { row } = args;
   if (row === undefined) return { reason: "row-missing", occludedBy: null };
-  if (row.kind !== "hydrated")
+  if (!isPaintableOpeningRow(row, args.opensOnFold, args.projectedOut))
     return { reason: "row-not-hydrated", occludedBy: null };
   if (
     !args.follow &&
@@ -1006,6 +1051,7 @@ function diagnoseOpeningPaintVerdict(args: {
   readonly row: TranscriptListRow | undefined;
   readonly follow: boolean;
   readonly hasOpeningRestoreReceipt: boolean;
+  readonly opensOnFold: boolean;
   readonly projectedOut: boolean;
   readonly receiptCurrent: (key: string) => boolean;
   readonly endInset: number;
@@ -1031,6 +1077,7 @@ function diagnoseOpeningPaintVerdict(args: {
     row: args.row,
     follow: args.follow,
     hasOpeningRestoreReceipt: args.hasOpeningRestoreReceipt,
+    opensOnFold: args.opensOnFold,
     projectedOut: args.projectedOut,
     ordinal: args.ordinal,
     receiptCurrent: args.receiptCurrent(args.openRow),
@@ -7903,18 +7950,23 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // A hole in the projected window is not the end. Use the timeline's
   // occurrence key (split turns may have several rows with one message id).
   const tail = chatRows.at(-1);
+  const windowRecovering = isTranscriptWindowRecovering(transcriptWindow);
   const openTail =
-    tail?.kind === "hydrated" && !isTranscriptWindowRecovering(transcriptWindow)
-      ? tail.key
-      : undefined;
-  const openRow =
-    openingRestoreReceipt === null &&
-    rawSavedTabState?.mode === "free-scrolling"
-      ? (restoredTabState.anchorMessageId ??
-        (openingOrdinalProjectedOut
-          ? openTail
-          : rawSavedTabState.anchorMessageId))
-      : openTail;
+    tail?.kind === "hydrated" && !windowRecovering ? tail.key : undefined;
+  const projectedOutFallbackRow = resolveProjectedOutFallbackRowKey(
+    opensOnFold,
+    chatRows,
+    windowRecovering,
+    openTail,
+  );
+  const openRow = resolveOpeningTargetRowKey({
+    hasOpeningRestoreReceipt: openingRestoreReceipt !== null,
+    rawSavedTabState,
+    restoredAnchorMessageId: restoredTabState.anchorMessageId,
+    openingOrdinalProjectedOut,
+    projectedOutFallbackRow,
+    openTail,
+  });
   const emptyProjectedView =
     openingOrdinalProjectedOut && chatRows.length === 0;
   const paintWhen = openingPosition?.onPaintWhen;
@@ -7981,6 +8033,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       row,
       follow: follow === true,
       hasOpeningRestoreReceipt: openingRestoreReceipt !== null,
+      opensOnFold,
       projectedOut,
       receiptCurrent: openingReceiptCurrent,
       endInset,
@@ -7991,6 +8044,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       follow: follow ?? null,
       confirmedOrdinal: ordinal ?? null,
       rowOrdinal: row?.ordinal ?? null,
+      opensOnFold,
       projectedOut,
       emptyProjectedView,
       hasOpenRow: openRow !== undefined && openRow !== null,
@@ -8022,12 +8076,21 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       }
       const index = rowIndexByKeyRef.current.get(openRow);
       const row = index === undefined ? undefined : listRowsRef.current[index];
+      const projectedOut = isOpeningOrdinalProjectedOut(
+        ordinal,
+        chatRowsRef.current,
+        window,
+      );
       const ordinalAllowed =
         follow === true ||
         openingRestoreReceipt !== null ||
         row?.ordinal === ordinal ||
-        isOpeningOrdinalProjectedOut(ordinal, chatRowsRef.current, window);
-      if (row?.kind !== "hydrated" || !ordinalAllowed) return null;
+        projectedOut;
+      if (
+        !isPaintableOpeningRow(row, opensOnFold, projectedOut) ||
+        !ordinalAllowed
+      )
+        return null;
       if (!openingReceiptCurrent(openRow)) return null;
       return visibleOpeningChatRow(transcript, openRow, endInset);
     });
@@ -8037,6 +8100,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     follow,
     openRow,
     openingRestoreReceipt,
+    opensOnFold,
     ordinal,
     paintWhen,
     visible,
