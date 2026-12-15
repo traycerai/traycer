@@ -87,7 +87,8 @@ export function composerDraftReadyToSend(input: {
 function connectsOnItsOwn(host: HostScopeOption): boolean {
   return (
     host.kind !== "sandbox" &&
-    (host.isLocalMachine || host.item?.owner?.kind !== "team")
+    (host.isLocalMachine ||
+      (host.item?.owner?.kind ?? host.entry?.owner?.kind) !== "team")
   );
 }
 
