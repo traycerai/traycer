@@ -19,25 +19,38 @@ import { TRANSCRIPT_WINDOW_MAX_BYTES } from "@/stores/replica-memory/budget-limi
  * undecided the stretch ends, and the list shows its loading there, above or
  * below the rows, never between two messages.
  *
- * One exception, the live edge: undecided rows among the transcript's last
- * {@link EAGER_TAIL_ROW_COUNT}, which the store loads first, do not end the
- * stretch. A new message or a streaming reply below them must not wait for
- * them; one that turns out to draw appears in its place at the bottom.
+ * One exception, the live edge: an undecided row among the transcript's last
+ * {@link EAGER_TAIL_ROW_COUNT} does not end the stretch. A new message or a
+ * streaming reply below it must not wait for it. It is PENDING: asked for
+ * while the reader is near the end, and drawn in its place once it loads.
  *
- * An old chat's classic part (above a fold) keeps its placeholders.
+ * A fold's classic part (the old conversation of an old chat) is drawn like
+ * the full transcript; no stretch reaches past it.
  */
 export interface TranscriptReadyStretch {
   /** What the list draws, in transcript order. */
   readonly rows: readonly TranscriptListRow[];
-  /** The undecided row right above the stretch; `null` at the start. */
+  /** The undecided row right above the stretch; `null` at its floor. */
   readonly loadingAbove: number | null;
   /** The undecided row right below the stretch; `null` when it reaches the end. */
   readonly loadingBelow: number | null;
   /**
-   * Ordinals inside the stretch left out because they draw nothing, ascending.
-   * Undecided rows of the live edge are not among them.
+   * Ordinals inside the stretch left out after their body loaded and drew
+   * nothing, ascending: what reaching past an edge has cost so far. Rows the
+   * index alone hides, or the host cannot serve, are not among them.
    */
-  readonly omittedOrdinals: readonly number[];
+  readonly scannedOrdinals: readonly number[];
+  /** Undecided rows of the live edge inside the stretch, ascending. */
+  readonly pendingOrdinals: readonly number[];
+}
+
+export interface TranscriptReadyRows {
+  /** In transcript order; the last is the end's, even when it draws nothing. */
+  readonly stretches: readonly TranscriptReadyStretch[];
+  /** Every undecided row, those that cut and those pending, ascending. */
+  readonly undecidedOrdinals: readonly number[];
+  /** The first ordinal a stretch reaches: a fold's classic end, else 0. */
+  readonly floorOrdinal: number;
 }
 
 /** What the bots view decides about a row before its body loads. */
@@ -48,9 +61,26 @@ export interface TranscriptReadyView {
   readonly hidesIndexedRow: (entry: RowSkeletonEntry) => boolean;
 }
 
+type PlaceholderRow = Extract<TranscriptListRow, { kind: "placeholder" }>;
+
 /**
- * The transcript's stretches, in order. The last is the one at the end, and is
- * there even when it draws nothing yet.
+ * `undecided`, or why the view leaves the row out: `scanned` when its loaded
+ * body drew nothing, `known` when the current index or host settles it. A
+ * carried entry is display only, so only a loaded body speaks for that row.
+ */
+function decide(
+  row: PlaceholderRow,
+  view: TranscriptReadyView,
+): "undecided" | "scanned" | "known" {
+  if (row.provenance === "index") {
+    if (row.unavailable === true) return "known";
+    if (row.entry !== null && view.hidesIndexedRow(row.entry)) return "known";
+  }
+  return view.withheldRowIds.has(row.key) ? "scanned" : "undecided";
+}
+
+/**
+ * The transcript's stretches.
  *
  * @param rows What `transcriptListRows` built for the chat.
  */
@@ -58,63 +88,82 @@ export function transcriptReadyStretches(input: {
   readonly rows: readonly TranscriptListRow[];
   readonly view: TranscriptReadyView;
   readonly rowCount: number;
-}): readonly TranscriptReadyStretch[] {
+}): TranscriptReadyRows {
   const { rows, view, rowCount } = input;
   const liveEdgeFrom = Math.max(0, rowCount - EAGER_TAIL_ROW_COUNT);
-  const classicEnd = rows[0]?.kind === "fold" ? rows[0].ordinalEnd : 0;
+  const floorOrdinal = rows[0]?.kind === "fold" ? rows[0].ordinalEnd : 0;
   const stretches: TranscriptReadyStretch[] = [];
+  const undecidedOrdinals: number[] = [];
   let drawn: TranscriptListRow[] = [];
-  let omitted: number[] = [];
+  let scanned: number[] = [];
+  let pending: number[] = [];
   let loadingAbove: number | null = null;
   // The lowest ordinal no row has spoken for yet. An ordinal the rows skip
-  // draws nothing: a held body the renderer dropped, or a person's reaction.
-  let next = classicEnd;
+  // draws nothing and was held: a body the renderer dropped, or a reaction.
+  let next = floorOrdinal;
   for (const row of rows) {
-    if (row.ordinal === null || row.ordinal < classicEnd) {
+    if (row.ordinal === null || row.ordinal < floorOrdinal) {
       drawn.push(row);
       continue;
     }
     const { ordinal } = row;
     for (let skipped = next; skipped < ordinal; skipped += 1) {
-      omitted.push(skipped);
+      scanned.push(skipped);
     }
     next = Math.max(next, ordinal + 1);
     if (row.kind !== "placeholder") {
       drawn.push(row);
       continue;
     }
-    if (
-      row.unavailable === true ||
-      view.withheldRowIds.has(row.key) ||
-      (row.entry !== null && view.hidesIndexedRow(row.entry))
-    ) {
-      omitted.push(ordinal);
+    const decision = decide(row, view);
+    if (decision === "scanned") scanned.push(ordinal);
+    if (decision !== "undecided") continue;
+    undecidedOrdinals.push(ordinal);
+    if (ordinal >= liveEdgeFrom) {
+      pending.push(ordinal);
       continue;
     }
-    if (ordinal >= liveEdgeFrom) continue;
-    // A run between two undecided rows that draws nothing is no stretch.
+    // A run between two cuts that draws nothing is no stretch: its buffers
+    // are cleared in place, so a long cold list costs no allocation per row.
     if (drawn.length > 0) {
       stretches.push({
         rows: drawn,
         loadingAbove,
         loadingBelow: ordinal,
-        omittedOrdinals: omitted,
+        scannedOrdinals: scanned,
+        pendingOrdinals: pending,
       });
+      drawn = [];
+      scanned = [];
+      pending = [];
+    } else {
+      scanned.length = 0;
     }
-    drawn = [];
-    omitted = [];
     loadingAbove = ordinal;
   }
   for (let skipped = next; skipped < rowCount; skipped += 1) {
-    omitted.push(skipped);
+    scanned.push(skipped);
   }
   stretches.push({
     rows: drawn,
     loadingAbove,
     loadingBelow: null,
-    omittedOrdinals: omitted,
+    scannedOrdinals: scanned,
+    pendingOrdinals: pending,
   });
-  return stretches;
+  return { stretches, undecidedOrdinals, floorOrdinal };
+}
+
+function includesSorted(sorted: readonly number[], value: number): boolean {
+  let low = 0;
+  let high = sorted.length - 1;
+  while (low <= high) {
+    const middle = (low + high) >> 1;
+    if (sorted[middle] === value) return true;
+    if (sorted[middle] < value) low = middle + 1;
+    else high = middle - 1;
+  }
+  return false;
 }
 
 /** The row the bots view's list is placed by. */
@@ -122,9 +171,9 @@ export interface TranscriptReadyAnchor {
   /** The row the reader is on, or that a jump or a restore lands on. */
   readonly rowId: string;
   /**
-   * While the index names the row and its body has not come, show nothing but
-   * loading rather than another stretch: a restore opens where the reader
-   * left, without passing the end first.
+   * While the row is still undecided, show nothing but loading rather than
+   * another stretch: a restore opens where the reader left, without passing
+   * the end first.
    */
   readonly waitWhileCold: boolean;
 }
@@ -137,17 +186,37 @@ export type TranscriptReadyPick =
       readonly ordinal: number | null;
     };
 
+/** The stretch nearest `ordinal`; on a tie, the earlier one. */
+function nearestStretch(
+  stretches: readonly TranscriptReadyStretch[],
+  ordinal: number,
+): TranscriptReadyStretch {
+  let nearest = stretches[stretches.length - 1];
+  let nearestDistance = Number.POSITIVE_INFINITY;
+  for (const stretch of stretches) {
+    const distance =
+      stretch.loadingAbove !== null && ordinal <= stretch.loadingAbove
+        ? stretch.loadingAbove - ordinal
+        : ordinal - (stretch.loadingBelow ?? ordinal);
+    if (distance < nearestDistance) {
+      nearest = stretch;
+      nearestDistance = distance;
+    }
+  }
+  return nearest;
+}
+
 /**
- * The stretch the list shows: the one holding the anchor, the end's when there
- * is none. A row that draws nothing belongs to the stretch around its ordinal.
- * A row the index names but no stretch holds is still loading: waited for when
- * the anchor asks, else stood in for by the nearest stretch.
+ * The stretch the list shows: the one drawing the anchor, the end's when there
+ * is none. An undecided anchor is waited for when it asks; a row that can
+ * never be drawn (hidden, unavailable) is stood in for by the stretch around
+ * its place or, when none holds it, the nearest one.
  *
  * @param anchor With its place, `null` when the index does not name it, and
  * whether the index names every row yet.
  */
 export function pickTranscriptReadyStretch(
-  stretches: readonly TranscriptReadyStretch[],
+  ready: TranscriptReadyRows,
   anchor:
     | (TranscriptReadyAnchor & {
         readonly ordinal: number | null;
@@ -155,6 +224,7 @@ export function pickTranscriptReadyStretch(
       })
     | null,
 ): TranscriptReadyPick {
+  const { stretches } = ready;
   const last = stretches[stretches.length - 1];
   if (anchor === null) return { kind: "stretch", stretch: last };
   const holder = stretches.find((stretch) =>
@@ -171,61 +241,57 @@ export function pickTranscriptReadyStretch(
       ? { kind: "waiting", ordinal: null }
       : { kind: "stretch", stretch: last };
   }
+  if (anchor.waitWhileCold && includesSorted(ready.undecidedOrdinals, ordinal))
+    return { kind: "waiting", ordinal };
   const around = stretches.find(
     (stretch) =>
       (stretch.loadingAbove === null || ordinal > stretch.loadingAbove) &&
       (stretch.loadingBelow === null || ordinal < stretch.loadingBelow),
   );
-  if (around !== undefined) return { kind: "stretch", stretch: around };
-  if (anchor.waitWhileCold) return { kind: "waiting", ordinal };
-  let nearest = last;
-  let nearestDistance = Number.POSITIVE_INFINITY;
-  for (const stretch of stretches) {
-    const distance =
-      stretch.loadingAbove !== null && ordinal <= stretch.loadingAbove
-        ? stretch.loadingAbove - ordinal
-        : ordinal - (stretch.loadingBelow ?? ordinal);
-    if (distance < nearestDistance) {
-      nearest = stretch;
-      nearestDistance = distance;
-    }
-  }
-  return { kind: "stretch", stretch: nearest };
+  return {
+    kind: "stretch",
+    stretch: around ?? nearestStretch(stretches, ordinal),
+  };
 }
 
 /**
- * How much of an edge's hidden rows loads by itself: after this many bytes of
- * rows that draw nothing, with nothing found to show, the edge waits for the
- * reader to ask for more. One chat's budget, so an edge never holds more than
- * that of hidden work loaded.
+ * How much loading past an edge may cost by itself: after this many bytes of
+ * loaded rows that drew nothing, the edge waits for the reader to ask for
+ * more. One chat's budget, so an edge never holds more than that of hidden
+ * work loaded on its own.
  */
 export const READY_EDGE_HIDDEN_SCAN_BYTES = TRANSCRIPT_WINDOW_MAX_BYTES;
 
 /**
  * A row's expected load size: the index's, or for a row the index has not
- * described yet, a share that lets twenty of them fill one range.
+ * described yet, a twentieth of a range.
  */
 function expectedRowBytes(window: TranscriptWindow, ordinal: number): number {
   return (
     window.skeleton[ordinal]?.byteLength ??
-    Math.ceil(TRANSCRIPT_RANGE_MAX_BYTES / EAGER_TAIL_ROW_COUNT)
+    Math.floor(TRANSCRIPT_RANGE_MAX_BYTES / EAGER_TAIL_ROW_COUNT)
   );
 }
 
 /** One edge of the shown stretch. */
 export interface ReadyStretchEdge {
   /**
-   * `loading`: rows past it load as the reader reaches it. `paused`: it has
-   * loaded {@link READY_EDGE_HIDDEN_SCAN_BYTES} of rows that draw nothing,
-   * beyond the reader's grant, and waits to be asked.
+   * `loading`: undecided rows lie past it and load as the reader reaches it.
+   * `paused`: rows that drew nothing have cost
+   * {@link READY_EDGE_HIDDEN_SCAN_BYTES} beyond the reader's grant, and it
+   * waits to be asked.
    */
   readonly state: "none" | "loading" | "paused";
-  /** The rows past it to load next, while `loading`. */
+  /**
+   * The rows past it to load next while `loading`: from the undecided row
+   * outward, an estimate of one range answer by the index's sizes, at least
+   * that row.
+   */
   readonly page: OrdinalRange | null;
   /**
    * The rows between the edge and the stretch's nearest drawn row, which draw
-   * nothing: kept loaded while the edge is in view, or they would be dropped
-   * and loaded again.
+   * nothing: kept loaded while the reader is at the edge, or dropping them
+   * would undecide them and the edge would load them again.
    */
   readonly hiddenRun: OrdinalRange | null;
   /** The drawn row nearest the edge, which a grant is tied to. */
@@ -233,8 +299,8 @@ export interface ReadyStretchEdge {
 }
 
 /**
- * Bytes of hidden rows the reader let an edge load past the bound, granted
- * while `at` was its `drawnBoundary`: a row drawn nearer the edge ends it.
+ * Bytes the reader let an edge spend past the bound, granted while `at` was
+ * its `drawnBoundary`: a row drawn nearer the edge ends the grant.
  */
 export interface ReadyEdgeGrant {
   readonly at: number | null;
@@ -254,25 +320,73 @@ export const NO_READY_EDGE_ALLOWANCE: ReadyEdgeAllowance = {
 export interface ReadyStretchEdges {
   readonly above: ReadyStretchEdge;
   readonly below: ReadyStretchEdge;
+  /** The live edge's pending rows, to load while the reader is near the end. */
+  readonly pending: OrdinalRange | null;
 }
 
-const NO_EDGE: ReadyStretchEdge = {
-  state: "none",
-  page: null,
-  hiddenRun: null,
-  drawnBoundary: null,
-};
+/** One range answer's worth of rows from `cut` toward `limit`, by the index. */
+function pageFrom(
+  window: TranscriptWindow,
+  cut: number,
+  limit: number,
+): OrdinalRange {
+  const step = limit < cut ? -1 : 1;
+  let from = cut;
+  let to = cut + 1;
+  let bytes = expectedRowBytes(window, cut);
+  for (;;) {
+    const next = step < 0 ? from - 1 : to;
+    if (step < 0 ? next < limit : next >= limit) break;
+    const nextBytes = expectedRowBytes(window, next);
+    if (bytes + nextBytes > TRANSCRIPT_RANGE_MAX_BYTES) break;
+    bytes += nextBytes;
+    if (step < 0) from = next;
+    else to = next + 1;
+  }
+  return { fromOrdinal: from, toOrdinal: to };
+}
+
+function readyEdge(
+  window: TranscriptWindow,
+  stretch: TranscriptReadyStretch,
+  side: {
+    readonly cut: number | null;
+    readonly run: OrdinalRange;
+    readonly drawnBoundary: number | null;
+    readonly granted: ReadyEdgeGrant;
+    /** How far a page may reach: the floor above, the row count below. */
+    readonly limit: number;
+  },
+): ReadyStretchEdge {
+  const { cut, run, drawnBoundary, granted, limit } = side;
+  const hiddenRun = run.toOrdinal > run.fromOrdinal ? run : null;
+  if (cut === null) {
+    return { state: "none", page: null, hiddenRun, drawnBoundary };
+  }
+  let scannedBytes = 0;
+  for (const ordinal of stretch.scannedOrdinals) {
+    if (ordinal >= run.fromOrdinal && ordinal < run.toOrdinal)
+      scannedBytes += expectedRowBytes(window, ordinal);
+  }
+  const extra = granted.at === drawnBoundary ? granted.bytes : 0;
+  if (scannedBytes >= READY_EDGE_HIDDEN_SCAN_BYTES + extra) {
+    return { state: "paused", page: null, hiddenRun, drawnBoundary };
+  }
+  return {
+    state: "loading",
+    page: pageFrom(window, cut, limit),
+    hiddenRun,
+    drawnBoundary,
+  };
+}
 
 /**
- * The shown stretch's edges: what loads past each, and whether its hidden rows
- * have run past the reader's allowance.
- *
- * A page is the undecided rows next to the edge, as many as one range answer
- * holds by the index's sizes, at least one. The host answers a range from its
- * first row on, so a page of one answer arrives whole and joins the stretch.
+ * The shown stretch's edges: what loads past each, what stays loaded while
+ * the reader is there, and whether loading has paused.
  */
 export function readyStretchEdges(
   window: TranscriptWindow,
+  ready: TranscriptReadyRows,
   stretch: TranscriptReadyStretch,
   allowance: ReadyEdgeAllowance,
 ): ReadyStretchEdges {
@@ -283,74 +397,48 @@ export function readyStretchEdges(
     firstDrawn ??= row.ordinal;
     lastDrawn = row.ordinal;
   }
-  const start = stretch.loadingAbove === null ? 0 : stretch.loadingAbove + 1;
+  const start =
+    stretch.loadingAbove === null
+      ? ready.floorOrdinal
+      : stretch.loadingAbove + 1;
   const end = stretch.loadingBelow ?? window.rowCount;
-  const edge = (side: {
-    readonly loading: number | null;
-    readonly hiddenRun: OrdinalRange;
-    readonly drawnBoundary: number | null;
-    readonly granted: ReadyEdgeGrant;
-    readonly step: -1 | 1;
-  }): ReadyStretchEdge => {
-    const { loading, hiddenRun, drawnBoundary, granted, step } = side;
-    if (loading === null) return NO_EDGE;
-    const run = hiddenRun.toOrdinal > hiddenRun.fromOrdinal ? hiddenRun : null;
-    let hiddenBytes = 0;
-    for (const ordinal of stretch.omittedOrdinals) {
-      if (run !== null && ordinal >= run.fromOrdinal && ordinal < run.toOrdinal)
-        hiddenBytes += expectedRowBytes(window, ordinal);
-    }
-    const extra = granted.at === drawnBoundary ? granted.bytes : 0;
-    if (run !== null && hiddenBytes >= READY_EDGE_HIDDEN_SCAN_BYTES + extra) {
-      return { state: "paused", page: null, hiddenRun: run, drawnBoundary };
-    }
-    let from = loading;
-    let to = loading + 1;
-    let bytes = expectedRowBytes(window, loading);
-    for (;;) {
-      const nextOrdinal = step < 0 ? from - 1 : to;
-      if (nextOrdinal < 0 || nextOrdinal >= window.rowCount) break;
-      const nextBytes = expectedRowBytes(window, nextOrdinal);
-      if (bytes + nextBytes > TRANSCRIPT_RANGE_MAX_BYTES) break;
-      bytes += nextBytes;
-      if (step < 0) from = nextOrdinal;
-      else to = nextOrdinal + 1;
-    }
-    return {
-      state: "loading",
-      page: { fromOrdinal: from, toOrdinal: to },
-      hiddenRun: run,
-      drawnBoundary,
-    };
-  };
+  const pending = stretch.pendingOrdinals;
   return {
-    above: edge({
-      loading: stretch.loadingAbove,
-      hiddenRun: { fromOrdinal: start, toOrdinal: firstDrawn ?? end },
+    above: readyEdge(window, stretch, {
+      cut: stretch.loadingAbove,
+      run: { fromOrdinal: start, toOrdinal: firstDrawn ?? end },
       drawnBoundary: firstDrawn,
       granted: allowance.above,
-      step: -1,
+      limit: ready.floorOrdinal,
     }),
-    below: edge({
-      loading: stretch.loadingBelow,
-      hiddenRun: {
+    below: readyEdge(window, stretch, {
+      cut: stretch.loadingBelow,
+      run: {
         fromOrdinal: lastDrawn === null ? start : lastDrawn + 1,
         toOrdinal: end,
       },
       drawnBoundary: lastDrawn,
       granted: allowance.below,
-      step: 1,
+      limit: window.rowCount,
     }),
+    pending:
+      pending.length === 0
+        ? null
+        : {
+            fromOrdinal: pending[0],
+            toOrdinal: pending[pending.length - 1] + 1,
+          },
   };
 }
 
 /**
  * The one range the bots view asks the store to hold loaded: the rows the list
  * shows and, at an edge the reader is at, the hidden rows up to it and the page
- * past it. Every part touches the next.
+ * past it; near the end, the live edge's pending rows. Every part touches the
+ * next or overlaps what is shown.
  *
  * @param visible The ordinals the list's rendered rows cover.
- * @param atTop Whether the rendered rows reach the stretch's first row.
+ * @param atTop Whether the rendered rows reach the stretch's first.
  * @param atBottom Whether they reach its last.
  */
 export function readyStretchDemand(input: {
@@ -367,6 +455,13 @@ export function readyStretchDemand(input: {
   for (const edge of reached) {
     if (edge.hiddenRun !== null) parts.push(edge.hiddenRun);
     if (edge.page !== null) parts.push(edge.page);
+  }
+  const { pending } = edges;
+  if (
+    pending !== null &&
+    (atBottom || (visible !== null && visible.toOrdinal > pending.fromOrdinal))
+  ) {
+    parts.push(pending);
   }
   if (parts.length === 0) return null;
   return {
