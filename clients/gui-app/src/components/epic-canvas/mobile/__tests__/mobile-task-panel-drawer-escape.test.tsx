@@ -50,25 +50,34 @@ vi.mock("@/components/epic-canvas/mobile/use-tab-presented", () => ({
 }));
 
 // The panel's connection status reads host runtimes this test does not mount.
-vi.mock("@/components/epic-canvas/panels/epic-connection-pill", () => ({
-  EpicConnectionStatusDot: () => null,
-  // The menu's first row is always the status line.
-  EpicConnectionStatusLine: () => <div>Connected</div>,
-  EpicConnectionStatusReader: (props: {
-    readonly children: (status: {
-      readonly text: string;
-      readonly sentences: ReadonlyArray<string>;
-      readonly severity: "steady";
-      readonly announcement: null;
-    }) => ReactNode;
-  }) =>
-    props.children({
-      text: "Connected",
-      sentences: [],
-      severity: "steady",
-      announcement: null,
-    }),
-}));
+vi.mock(
+  "@/components/epic-canvas/panels/epic-connection-pill",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/components/epic-canvas/panels/epic-connection-pill")
+      >();
+    return {
+      ...actual,
+      // The menu's first row is always the status line.
+      EpicConnectionStatusLine: () => <div>Connected</div>,
+      EpicConnectionStatusReader: (props: {
+        readonly children: (status: {
+          readonly text: string;
+          readonly sentences: ReadonlyArray<string>;
+          readonly severity: "steady";
+          readonly announcement: null;
+        }) => ReactNode;
+      }) =>
+        props.children({
+          text: "Connected",
+          sentences: [],
+          severity: "steady",
+          announcement: null,
+        }),
+    };
+  },
+);
 
 // The footer asks the task list whether this task is a factory.
 vi.mock("@/components/task-bots/listed-task", () => ({
@@ -310,6 +319,31 @@ describe("the phone's task drawer menu for the chat behind it", () => {
       instanceId: "drawer-escape-tile",
     });
     await expectMenuWithoutDetailedView();
+  });
+
+  it("shows no grey dot and keeps the accessible name More when the task holds failed moves", async () => {
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    act(() => {
+      handle.store.setState({
+        poolReplacementReparentFailures: [
+          {
+            state: "abandoned",
+            commandId: "cmd-reparent-1",
+            intent: {
+              kind: "reparent-artifact",
+              artifactId: "spec-1",
+              parentId: null,
+            },
+          },
+        ],
+      });
+    });
+    renderOpenDrawer(null);
+
+    const more = await screen.findByTestId("task-panel-more");
+    expect(screen.queryByTestId("task-panel-more-status")).toBeNull();
+    expect(more.getAttribute("aria-label")).toBe("More");
   });
 });
 
