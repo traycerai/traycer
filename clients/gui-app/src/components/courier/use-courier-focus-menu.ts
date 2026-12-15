@@ -34,10 +34,11 @@ export interface CourierFocusMenu {
   /** An action was taken: the overlay closes, and the action's result shows. */
   readonly done: () => void;
   /**
-   * Gives the person's focus back to the message, for a card opened from the
-   * overlay that closes after it: the overlay is gone by then.
+   * The message the overlay is open on, where a card opened from it hands
+   * the person's focus back and finds its chat: the overlay is drawn outside
+   * the chat, and is gone by the time the card closes.
    */
-  readonly returnFocus: () => void;
+  readonly bubble: HTMLElement;
 }
 
 export const CourierFocusMenuContext = createContext<CourierFocusMenu | null>(

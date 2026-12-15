@@ -15,7 +15,9 @@ import {
   CourierActionLineContext,
   type CourierActionLine,
 } from "@/components/courier/use-courier-touch-line";
+import { useBlockingLayerClaim } from "@/components/layout/shell/blocking-layer-claim";
 import { TooltipsSuppressedProvider } from "@/components/ui/tooltip-wrapper";
+import { readNativeKeyboardInsetPx } from "@/lib/native-keyboard";
 import { readSafeAreaInsets } from "@/lib/safe-area-insets";
 import { cn } from "@/lib/utils";
 
@@ -107,11 +109,9 @@ export function CourierFocusOverlay(props: {
     setMenu({
       pill,
       rows,
+      bubble,
       done: () => {
         dismissRef.current("action");
-      },
-      returnFocus: () => {
-        bubble.focus({ preventScroll: true });
       },
     });
   }, [bubble]);
@@ -133,6 +133,7 @@ export function CourierFocusOverlay(props: {
     let frame = 0;
     let shape = "";
     const place = (): boolean => {
+      if (!onScreen(bubble)) return false;
       const view = viewBox(scroller);
       const box = bubble.getBoundingClientRect();
       const message = clip(box, view);
@@ -157,11 +158,12 @@ export function CourierFocusOverlay(props: {
       const placed = placeCourierFocus({
         message,
         lower,
-        room: room(width, height),
+        room: room(width),
         pill: hasPill
           ? { width: pill.offsetWidth, height: pill.offsetHeight }
           : null,
-        menu: { width: list.offsetWidth, height: list.offsetHeight },
+        // Its whole height, which a scrolling menu keeps as `scrollHeight`.
+        menu: { width: list.offsetWidth, height: list.scrollHeight },
         align,
       });
       if (placed.pill !== null) {
@@ -169,6 +171,9 @@ export function CourierFocusOverlay(props: {
         pill.style.transformOrigin = origin("above", align);
       }
       setPlace(list, placed.menu.top, placed.menu.left);
+      const maxHeight =
+        placed.menuMaxHeight === null ? "" : `${px(placed.menuMaxHeight)}px`;
+      if (list.style.maxHeight !== maxHeight) list.style.maxHeight = maxHeight;
       list.style.transformOrigin = origin(placed.side, align);
       list.dataset.side = placed.side;
       return true;
@@ -276,6 +281,71 @@ export function CourierFocusOverlay(props: {
     };
   }, [closing]);
 
+  // While it is open it is the app's one layer: the system Back closes it
+  // first (as Escape), and no edge swipe reaches the app under it.
+  useBlockingLayerClaim(true);
+
+  // While it is open: a screen reader reads it alone (the card opened from
+  // it, drawn beside it, stays readable); focus that leaves it for anything
+  // but the message (a link in the message, then Tab) closes it; and when an
+  // action the person's focus is on goes (the host took the message, so its
+  // actions changed), focus moves to the action of the same name, else to
+  // the one in its place, else to the message.
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    if (menu === null || closing || root === null) return;
+    const hidden: Element[] = [];
+    for (const sibling of document.body.children) {
+      if (sibling === root || sibling.matches(POPPER)) continue;
+      if (sibling.getAttribute("aria-hidden") === "true") continue;
+      sibling.setAttribute("aria-hidden", "true");
+      hidden.push(sibling);
+    }
+    const onFocusIn = (event: FocusEvent): void => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      if (root.contains(target) || target.closest(POPPER) !== null) return;
+      if (target === bubble) return;
+      dismissRef.current("outside");
+    };
+    let focused: FocusedAction | null = null;
+    const onRootFocus = (event: FocusEvent): void => {
+      focused = focusedAction(root, event.target);
+    };
+    const actions = new MutationObserver(() => {
+      const active = document.activeElement;
+      if (focused === null) return;
+      if (active !== null && active !== document.body) return;
+      (recoverFocus(root, focused) ?? bubble).focus({ preventScroll: true });
+    });
+    actions.observe(root, { childList: true, subtree: true });
+    document.addEventListener("focusin", onFocusIn);
+    root.addEventListener("focusin", onRootFocus);
+    return () => {
+      for (const sibling of hidden) sibling.removeAttribute("aria-hidden");
+      document.removeEventListener("focusin", onFocusIn);
+      root.removeEventListener("focusin", onRootFocus);
+      actions.disconnect();
+    };
+  }, [bubble, closing, menu]);
+
+  // The message's words changed under it (an edit from elsewhere, under the
+  // same message): its actions were for what it said before, so they go.
+  useLayoutEffect(() => {
+    if (closing) return;
+    const words = new MutationObserver((records) => {
+      if (records.some(changesWords)) dismissRef.current("gone");
+    });
+    words.observe(bubble, {
+      childList: true,
+      characterData: true,
+      subtree: true,
+    });
+    return () => {
+      words.disconnect();
+    };
+  }, [bubble, closing]);
+
   // Escape anywhere while it is open, the phone's back button among them;
   // not one a card opened from it already took. The keys that move in it
   // are its own.
@@ -303,7 +373,6 @@ export function CourierFocusOverlay(props: {
       aria-label="Message actions"
       data-testid="courier-focus"
       data-closing={closing ? "" : undefined}
-      inert={closing}
       className="pointer-events-none fixed inset-0 z-40"
     >
       <svg
@@ -312,16 +381,15 @@ export function CourierFocusOverlay(props: {
         data-testid="courier-focus-dim"
         className="pointer-events-none absolute inset-0 size-full"
       >
+        {/* It takes taps while it fades out too, so a second quick tap
+            never reaches what is under it. */}
         <path
           ref={pathRef}
           fillRule="evenodd"
           onClick={() => {
-            props.onDismiss("outside");
+            if (!closing) props.onDismiss("outside");
           }}
-          className={cn(
-            "fill-black/28 dark:fill-black/55",
-            !closing && "pointer-events-auto",
-          )}
+          className="pointer-events-auto fill-black/28 dark:fill-black/55"
         />
       </svg>
       <div
@@ -329,6 +397,7 @@ export function CourierFocusOverlay(props: {
         role="toolbar"
         aria-label="Reactions"
         data-testid="courier-focus-reactions"
+        inert={closing}
         className={cn(
           "absolute top-0 left-0 flex items-center rounded-full p-1 not-has-[button]:hidden",
           SURFACE,
@@ -340,8 +409,9 @@ export function CourierFocusOverlay(props: {
         role="menu"
         aria-label="Actions"
         data-testid="courier-focus-menu"
+        inert={closing}
         className={cn(
-          "absolute top-0 left-0 flex w-58 max-w-[calc(100%-1rem)] flex-col rounded-4xl p-1.5",
+          "absolute top-0 left-0 flex w-58 max-w-[calc(100%-1rem)] flex-col overflow-y-auto overscroll-contain rounded-4xl p-1.5",
           // The rule over the details shows only with the details under it.
           "[&:has([data-courier-focus-slot=details]>*)_[role=separator]]:block",
           SURFACE,
@@ -352,6 +422,17 @@ export function CourierFocusOverlay(props: {
           <FocusSlot key={slot} slot={slot} />
         ))}
       </div>
+      {/* A screen reader's way out, where there is no Escape to press. */}
+      <button
+        type="button"
+        tabIndex={-1}
+        className="sr-only"
+        onClick={() => {
+          props.onDismiss("escape");
+        }}
+      >
+        Close
+      </button>
       {menu === null ? null : (
         <CourierActionLineContext value={FOCUS_LINE}>
           <TooltipsSuppressedProvider value>
@@ -458,10 +539,7 @@ function px(value: number): string {
  * screen in view above the keyboard.
  */
 function viewBox(scroller: HTMLElement | null): FocusBox {
-  const viewport = window.visualViewport ?? null;
-  const top = viewport?.offsetTop ?? 0;
-  const bottom = viewport === null ? window.innerHeight : top + viewport.height;
-  const screen = { top, bottom, left: 0, right: window.innerWidth };
+  const screen = { ...screenInView(), left: 0, right: window.innerWidth };
   if (scroller === null) return screen;
   const box = scroller.getBoundingClientRect();
   const inset = Number.parseFloat(
@@ -479,17 +557,107 @@ function viewBox(scroller: HTMLElement | null): FocusBox {
 }
 
 /** Where the pill and the menu may stand: the screen in view, less insets and a gutter. */
-function room(width: number, height: number): FocusBox {
+function room(width: number): FocusBox {
   const insets = readSafeAreaInsets();
-  const viewport = window.visualViewport ?? null;
-  const top = viewport?.offsetTop ?? 0;
-  const bottom = viewport === null ? height : top + viewport.height;
+  const { top, bottom } = screenInView();
   return {
     top: top + insets.top + EDGE_GUTTER_PX,
     bottom: bottom - insets.bottom - EDGE_GUTTER_PX,
     left: insets.left + EDGE_GUTTER_PX,
     right: width - insets.right - EDGE_GUTTER_PX,
   };
+}
+
+/**
+ * The screen's band in view: the visual viewport, above the keyboard. Where a
+ * browser or Android shrinks the viewport for the keyboard that is all of it;
+ * the installed iOS app overlays the keyboard on a full-height viewport and
+ * reports its height as `--keyboard-inset` instead. Whichever reading puts
+ * the keyboard's top higher counts, so a keyboard is never taken off twice.
+ */
+function screenInView(): { readonly top: number; readonly bottom: number } {
+  const viewport = window.visualViewport ?? null;
+  const top = viewport?.offsetTop ?? 0;
+  const bottom = viewport === null ? window.innerHeight : top + viewport.height;
+  return {
+    top,
+    bottom: Math.min(bottom, window.innerHeight - readNativeKeyboardInsetPx()),
+  };
+}
+
+/**
+ * Whether the message is on screen at all: still in the page, not in a chat
+ * hidden behind another (kept with its box, but invisible and inert).
+ */
+function onScreen(bubble: HTMLElement): boolean {
+  if (!bubble.isConnected || bubble.closest("[inert]") !== null) return false;
+  // A page that cannot tell (an older engine) is taken at its word.
+  if (typeof bubble.checkVisibility !== "function") return true;
+  return bubble.checkVisibility({
+    visibilityProperty: true,
+    opacityProperty: true,
+  });
+}
+
+/** What a message's words are drawn in. */
+const WORDS = "[data-chat-find-unit]";
+
+/** Whether a change inside the message is a change to its words. */
+function changesWords(record: MutationRecord): boolean {
+  const at =
+    record.target instanceof Element
+      ? record.target
+      : record.target.parentElement;
+  if (at !== null && at.closest(WORDS) !== null) return true;
+  return [...record.addedNodes, ...record.removedNodes].some(
+    (node) =>
+      node instanceof Element &&
+      (node.matches(WORDS) || node.querySelector(WORDS) !== null),
+  );
+}
+
+/** The action the person's focus was on: its group, its name and its place. */
+interface FocusedAction {
+  readonly group: "menu" | "toolbar";
+  readonly name: string;
+  readonly at: number;
+}
+
+function focusedAction(
+  root: HTMLElement,
+  target: EventTarget | null,
+): FocusedAction | null {
+  if (!(target instanceof HTMLElement)) return null;
+  const group = target.closest("[role=menu], [role=toolbar]");
+  if (group === null || !root.contains(group)) return null;
+  const role = group.getAttribute("role") === "menu" ? "menu" : "toolbar";
+  const items = [...group.querySelectorAll<HTMLElement>("button")];
+  return { group: role, name: actionName(target), at: items.indexOf(target) };
+}
+
+/** The action standing for `focused` now, if one is left in its group. */
+function recoverFocus(
+  root: HTMLElement,
+  focused: FocusedAction,
+): HTMLElement | null {
+  const groups = [`[role=${focused.group}]`, "[role=menu]", "[role=toolbar]"];
+  for (const selector of groups) {
+    const items = [
+      ...(root
+        .querySelector(selector)
+        ?.querySelectorAll<HTMLElement>("button") ?? []),
+    ];
+    if (items.length === 0) continue;
+    return (
+      items.find((item) => actionName(item) === focused.name) ??
+      items[Math.min(Math.max(focused.at, 0), items.length - 1)]
+    );
+  }
+  return null;
+}
+
+function actionName(item: HTMLElement): string {
+  return item.getAttribute("aria-label") ?? item.textContent;
 }
 
 function clip(box: DOMRect, view: FocusBox): FocusBox | null {

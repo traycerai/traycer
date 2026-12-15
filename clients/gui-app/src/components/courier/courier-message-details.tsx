@@ -86,25 +86,27 @@ export function CourierMessageDetailsButton(props: {
     bottom: insets.bottom + EDGE_GUTTER_PX,
     left: insets.left + EDGE_GUTTER_PX,
   };
+  // In the focus overlay it is a row of the menu, and the overlay stays
+  // while the card is open; closing the card closes the overlay too.
+  const focusMenu = useCourierFocusMenu();
   const open = props.details.openInDetailedView;
   // The switch unmounts this button, so focus would fall to the page. It goes
   // to the tile's view eye, under the composer: it names the view the person
   // is now in and is the way back. Where the tile draws none, focus is left
-  // alone.
+  // alone. The focus overlay is drawn outside the tile: its message is in it.
   const openInDetailedView =
     open === null
       ? null
       : () => {
           const tile =
-            buttonRef.current?.closest(COURIER_CHAT_TILE_SELECTOR) ?? null;
+            (focusMenu?.bubble ?? buttonRef.current)?.closest(
+              COURIER_CHAT_TILE_SELECTOR,
+            ) ?? null;
           open();
           requestAnimationFrame(() => {
             tile?.querySelector<HTMLElement>(VIEW_SWITCH)?.focus();
           });
         };
-  // In the focus overlay it is a row of the menu, and the overlay stays
-  // while the card is open; closing the card closes the overlay too.
-  const focusMenu = useCourierFocusMenu();
   const card = (
     <Popover
       onOpenChange={(open) => {
@@ -159,7 +161,7 @@ export function CourierMessageDetailsButton(props: {
           // the row that opened the card went with the overlay.
           if (focusMenu !== null) {
             event.preventDefault();
-            focusMenu.returnFocus();
+            focusMenu.bubble.focus({ preventScroll: true });
           } else if (openedByPointer.current && !touch) {
             event.preventDefault();
           }

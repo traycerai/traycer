@@ -18,7 +18,7 @@ export interface FocusPoint {
 
 /**
  * How the menu stands against the message: `below` it, flipped `above` it,
- * or `pinned` to the edges of the room over a message too tall for either.
+ * or `pinned` over it, with the pill, where there is room for neither.
  */
 export type FocusMenuSide = "below" | "above" | "pinned";
 
@@ -26,6 +26,12 @@ export interface FocusPlacement {
   readonly pill: FocusPoint | null;
   readonly menu: FocusPoint;
   readonly side: FocusMenuSide;
+  /**
+   * The menu's height where the room is shorter than the pill and the menu
+   * together: it scrolls inside that, so every row stays reachable. `null`
+   * where it shows whole.
+   */
+  readonly menuMaxHeight: number | null;
 }
 
 /** Between the message and the pill or the menu, and between those two. */
@@ -36,9 +42,10 @@ export const FOCUS_GAP_PX = 8;
  * never moving: the pill 8px above the part of the message in view and the
  * menu 8px below the message and its reactions (`lower`). With no room below,
  * the menu goes above the message and the pill above the menu; with no room
- * above for the pill, both go below, the pill first. A message too tall for
- * either keeps the pill at the top of the room and the menu at its foot, over
- * the message. Both line up with the edge of the message on its sender's
+ * above for the pill, both go below, the pill first. Where none of these
+ * fits, the pill and the menu stay together over the message, as near its
+ * top as the room allows, and where the room is shorter than the two the menu
+ * scrolls inside what is left (`menuMaxHeight`). Both line up with the edge of the message on its sender's
  * side (`align`) and stay inside `room`: the screen in view less its insets
  * and a gutter.
  */
@@ -69,6 +76,7 @@ export function placeCourierFocus(input: {
       pill: at(pill, message.top - pillNeed),
       menu: { top: lower + FOCUS_GAP_PX, left: left(menu.width) },
       side: "below",
+      menuMaxHeight: null,
     };
   }
   if (pillNeed + menuNeed <= above) {
@@ -77,6 +85,7 @@ export function placeCourierFocus(input: {
       pill: at(pill, menuTop - pillNeed),
       menu: { top: menuTop, left: left(menu.width) },
       side: "above",
+      menuMaxHeight: null,
     };
   }
   if (pillNeed + menuNeed <= below) {
@@ -85,16 +94,29 @@ export function placeCourierFocus(input: {
       pill: at(pill, pillTop),
       menu: { top: pillTop + pillNeed, left: left(menu.width) },
       side: "below",
+      menuMaxHeight: null,
     };
   }
-  const pillTop = Math.max(room.top, message.top - pillNeed);
-  const menuTop = Math.max(
-    pill === null ? room.top : pillTop + pillNeed,
-    Math.min(room.bottom - menu.height, lower + FOCUS_GAP_PX),
-  );
+  // Neither fits: the pill and the menu stay together, over the message, as
+  // near its top as the room lets them.
+  const stack = pillNeed + menu.height;
+  if (stack <= room.bottom - room.top) {
+    const top = Math.min(
+      Math.max(message.top - pillNeed, room.top),
+      room.bottom - stack,
+    );
+    return {
+      pill: at(pill, top),
+      menu: { top: top + pillNeed, left: left(menu.width) },
+      side: "pinned",
+      menuMaxHeight: null,
+    };
+  }
+  const menuTop = room.top + pillNeed;
   return {
-    pill: at(pill, pillTop),
+    pill: at(pill, room.top),
     menu: { top: menuTop, left: left(menu.width) },
     side: "pinned",
+    menuMaxHeight: Math.max(0, room.bottom - menuTop),
   };
 }
