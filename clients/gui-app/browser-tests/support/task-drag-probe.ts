@@ -8,6 +8,12 @@ export interface ChipSummary {
   readonly label: string;
 }
 
+export type OtherBotPatch = Partial<{
+  readonly ownedByViewer: boolean;
+  readonly hostId: string | null;
+  readonly chatKind: "bot" | "thread" | "agent" | null;
+}>;
+
 export interface TaskDragProbe {
   readonly ready: true;
   /** The chat ids mentioned in any draft. */
@@ -30,6 +36,8 @@ export interface TaskDragProbe {
   readonly select: (chatId: string) => void;
   /** The canvas's panes, left to right, as the names of their tabs. */
   readonly panes: () => ReadonlyArray<ReadonlyArray<string>>;
+  /** Patches Build runner's chat record in the task store; `reset` restores it. */
+  readonly patchOtherBot: (patch: OtherBotPatch) => void;
   readonly dragging: () => boolean;
   readonly courierSkin: () => boolean;
   readonly reset: () => void;

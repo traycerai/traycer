@@ -10,7 +10,7 @@ import {
 
 import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 import { layoutEditorUse, sharedPage } from "./support/layout-editor/pages.ts";
-import type { ChipSummary } from "./support/task-drag-probe.ts";
+import type { ChipSummary, OtherBotPatch } from "./support/task-drag-probe.ts";
 
 // What the task column and the canvas hand to a bot's message box. A bot's row
 // in the Bots panel, a chat tab of the canvas, an artifact row: dragged with
@@ -56,7 +56,11 @@ function composerField(page: Page): Locator {
 }
 
 function overlay(page: Page): Locator {
-  return page.getByTestId("task-panel-chat-drag-overlay");
+  return page.getByTestId("drag-overlay-marker");
+}
+
+function dropRefusal(page: Page): Locator {
+  return page.getByTestId("composer-drop-refusal");
 }
 
 function mentions(page: Page): Promise<ReadonlyArray<string>> {
@@ -188,7 +192,7 @@ test("a bot row dragged onto another bot's message box mentions it", async () =>
   await picture(page, testInfo, "bot-row-dropped");
 });
 
-test("the bot's own row dropped on its own message box shows no highlight and mentions nothing", async () => {
+test("the bot's own row dropped on its own message box shows a refusal line and mentions nothing", async () => {
   const testInfo = test.info();
   const page = getPage();
   const end = await centreOf(composerField(page));
@@ -197,14 +201,86 @@ test("the bot's own row dropped on its own message box shows no highlight and me
     to: end,
     over: async () => {
       await expect(overlay(page)).toBeVisible();
+      await expect(dropRefusal(page)).toBeVisible();
+      await expect(dropRefusal(page)).toHaveText(
+        `Can't mention ${BOT_NAME} in its own conversation`,
+      );
       await expect(page.getByText("Drop to attach")).toHaveCount(0);
       await picture(page, testInfo, "own-bot-row-over-own-box");
     },
   });
   await nextFrames(page, 2);
+  await expect(dropRefusal(page)).toHaveCount(0);
   expect(await mentions(page)).toEqual([]);
   await picture(page, testInfo, "own-bot-row-dropped");
 });
+
+test("the own-bot refusal line disappears when the pointer moves off the box before release", async () => {
+  const page = getPage();
+  const start = await centreOf(botRow(page, BOT_ID));
+  const box = await composerField(page).boundingBox();
+  if (box === null) throw new Error("the message box has no layout");
+  const end = await centreOf(composerField(page));
+
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(start.x + 16, start.y + 6, { steps: 4 });
+  expect(await dragging(page)).toBe(true);
+
+  await page.mouse.move(end.x, end.y, { steps: 12 });
+  await nextFrames(page, 2);
+  await expect(dropRefusal(page)).toBeVisible();
+  await expect(dropRefusal(page)).toHaveText(
+    `Can't mention ${BOT_NAME} in its own conversation`,
+  );
+
+  await page.mouse.move(box.x + box.width / 2, (await boxTop(page)) - 24, {
+    steps: 8,
+  });
+  await nextFrames(page, 2);
+  expect(await dragging(page)).toBe(true);
+  await expect(dropRefusal(page)).toHaveCount(0);
+
+  await page.mouse.up();
+  await expect.poll(() => dragging(page)).toBe(false);
+  expect(await mentions(page)).toEqual([]);
+});
+
+const FORMER_GATE_CASES: ReadonlyArray<{
+  readonly label: string;
+  readonly patch: OtherBotPatch;
+}> = [
+  { label: "not owned by viewer", patch: { ownedByViewer: false } },
+  {
+    label: "on another computer",
+    patch: { hostId: "another-computer" },
+  },
+  { label: "with hostId: null", patch: { hostId: null } },
+  { label: "with chatKind: null", patch: { chatKind: null } },
+];
+
+for (const gate of FORMER_GATE_CASES) {
+  test(`a bot row ${gate.label} still mentions it when dragged onto another bot's box`, async () => {
+    const page = getPage();
+    await page.evaluate(
+      (patch) => window.__taskDragProbe?.patchOtherBot(patch),
+      gate.patch,
+    );
+    await nextFrames(page, 2);
+    await expect(botRow(page, OTHER_BOT_ID)).toBeVisible();
+
+    const end = await centreOf(composerField(page));
+    await dragTo(page, {
+      from: botRow(page, OTHER_BOT_ID),
+      to: end,
+      over: async () => {
+        await expect(page.getByText("Drop to attach")).toBeVisible();
+      },
+    });
+    await expect.poll(() => mentions(page)).toEqual([OTHER_BOT_ID]);
+    await expect(composerField(page)).toContainText(OTHER_BOT_NAME);
+  });
+}
 
 test("a chat tab dragged onto a message box mentions its chat and stays where it was", async () => {
   const testInfo = test.info();

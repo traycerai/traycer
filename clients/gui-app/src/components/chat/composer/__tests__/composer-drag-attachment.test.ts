@@ -6,43 +6,44 @@ import {
   GIT_DIFF_TILE_DND_TYPE,
   SIDEBAR_NODE_DND_TYPE,
   SIMULATOR_TILE_DND_TYPE,
-  TASK_PANEL_CHAT_DND_TYPE,
   TERMINAL_TILE_DND_TYPE,
   WORKSPACE_FILE_DND_TYPE,
   WORKSPACE_FOLDER_DND_TYPE,
   type EpicCanvasDragSourceData,
-  type EpicCanvasTaskPanelChatDragData,
+  type EpicCanvasSidebarNodeDragData,
 } from "@/components/epic-canvas/dnd/dnd";
 import type {
   ArtifactProjection,
   ChatProjection,
 } from "@/stores/epics/open-epic/types";
+import { mentionAttachmentFromSuggestion } from "@/lib/composer/mentions/attachments";
 import { taskMentionTitleFromRawTitle } from "@/lib/composer/mentions/task-mention-helpers";
 import { epicAgentMentionEntriesFromEpic } from "@/components/chat/composer/picker/use-mention-items";
-import { taskBotMentionEntries } from "@/components/chat/composer/picker/task-bot-mention-entries";
+import {
+  taskBotMentionEntries,
+  taskChatMentionEntry,
+} from "@/components/chat/composer/picker/task-bot-mention-entries";
 import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { makeSimulatorTileRef } from "@/stores/epics/canvas/tile-schema/simulator-tile";
 import {
+  chatMentionRefusal,
   isOwnChatTab,
   mentionAttachmentFromDragSource,
   type ComposerMentionDropBox,
 } from "@/components/chat/composer/composer-drag-attachment";
 
-const { peekOpenEpicMock, epicTreeRecordMock, sessionHostIdMock, canvasMock } =
-  vi.hoisted(() => ({
-    peekOpenEpicMock: vi.fn(),
-    epicTreeRecordMock: vi.fn(),
-    sessionHostIdMock: vi.fn(),
-    canvasMock: vi.fn(),
-  }));
+const { peekOpenEpicMock, epicTreeRecordMock, canvasMock } = vi.hoisted(() => ({
+  peekOpenEpicMock: vi.fn(),
+  epicTreeRecordMock: vi.fn(),
+  canvasMock: vi.fn(),
+}));
 
 vi.mock("@/stores/epics/canvas/store", () => ({
   useEpicCanvasStore: { getState: canvasMock },
 }));
 
 // The drop code now reaches the @-menu's modules, which subscribe to the real
-// registry as they load: the registry stays real, and only `peek` and the
-// session host read are replaced.
+// registry as they load: the registry stays real, and only `peek` is replaced.
 vi.mock("@/lib/registries/epic-session-registry", async (importOriginal) => {
   const original =
     await importOriginal<
@@ -62,7 +63,6 @@ vi.mock("@/lib/registries/epic-session-registry", async (importOriginal) => {
         },
       });
     },
-    getEpicSessionHandleHostId: sessionHostIdMock,
   };
 });
 
@@ -85,11 +85,9 @@ const OTHER_HOST_TARGET: ComposerMentionDropBox = {
 beforeEach(() => {
   peekOpenEpicMock.mockReset();
   epicTreeRecordMock.mockReset();
-  sessionHostIdMock.mockReset();
   canvasMock.mockReset();
   canvasMock.mockReturnValue({ canvasByTabId: {} });
   peekOpenEpicMock.mockReturnValue(null);
-  sessionHostIdMock.mockReturnValue(null);
 });
 
 function chatRecord(overrides: Partial<ChatProjection>): ChatProjection {
@@ -467,85 +465,80 @@ describe("mentionAttachmentFromDragSource", () => {
 });
 
 describe("mentionAttachmentFromDragSource for a task panel row", () => {
-  const PANEL_SOURCE: EpicCanvasTaskPanelChatDragData = {
-    kind: TASK_PANEL_CHAT_DND_TYPE,
+  const PANEL_SOURCE: EpicCanvasSidebarNodeDragData = {
+    kind: SIDEBAR_NODE_DND_TYPE,
     ...SCOPE,
-    chatId: "bot-1",
-    ownerUserId: "user-1",
     hostId: TARGET_HOST_ID,
-    occurrenceId: "row-1",
-    rowKind: "bot",
-    label: "Builder (as dragged)",
+    nodeId: "bot-1",
+    mentionOnly: true,
   };
 
-  it("mentions the chat on its own host, under its current title", () => {
-    holdTask([chatRecord({})]);
-    expect(mentionAttachmentFromDragSource(PANEL_SOURCE, TARGET)).toMatchObject(
-      {
-        contextType: "chat",
-        path: "chat:epic-1/bot-1",
-        chatId: "bot-1",
-        label: "Builder, renamed",
-        description: "Drag attachments",
-      },
+  function menuAttachmentFor(chat: ChatProjection) {
+    const state = taskState([chat], []);
+    const entry = taskChatMentionEntry({
+      state,
+      epicId: SCOPE.epicId,
+      epicTitle: taskMentionTitleFromRawTitle(state.epic.title),
+      chatId: chat.id,
+      currentChatId: null,
+    });
+    if (entry === null) {
+      throw new Error(`Expected @-menu entry for ${chat.id}`);
+    }
+    return mentionAttachmentFromSuggestion(entry);
+  }
+
+  it("mentions the chat under its current title", () => {
+    const chat = chatRecord({});
+    holdTask([chat]);
+    expect(mentionAttachmentFromDragSource(PANEL_SOURCE, TARGET)).toEqual(
+      menuAttachmentFor(chat),
     );
+    expect(chatMentionRefusal(PANEL_SOURCE, TARGET)).toBeNull();
   });
 
-  it("mentions nothing on another host's message box", () => {
-    holdTask([chatRecord({})]);
+  it.each([
+    ["record ownedByViewer: false", { ownedByViewer: false }, TARGET],
+    [
+      "chat on another host than the box",
+      { hostId: "host-2" },
+      OTHER_HOST_TARGET,
+    ],
+    ["record hostId: null", { hostId: null }, TARGET],
+    ["record with no chatKind", { chatKind: undefined }, TARGET],
+  ] as const)(
+    "mentions like the @-menu for %s",
+    (_label, overrides, targetBox) => {
+      const chat = chatRecord(overrides);
+      holdTask([chat]);
+      expect(mentionAttachmentFromDragSource(PANEL_SOURCE, targetBox)).toEqual(
+        menuAttachmentFor(chat),
+      );
+      expect(chatMentionRefusal(PANEL_SOURCE, targetBox)).toBeNull();
+    },
+  );
+
+  it("mentions when dropped on a message box on another host", () => {
+    const chat = chatRecord({});
+    holdTask([chat]);
     expect(
       mentionAttachmentFromDragSource(PANEL_SOURCE, OTHER_HOST_TARGET),
-    ).toBeNull();
+    ).toEqual(menuAttachmentFor(chat));
+    expect(chatMentionRefusal(PANEL_SOURCE, OTHER_HOST_TARGET)).toBeNull();
   });
 
-  it("mentions nothing once the chat is deleted", () => {
+  it("mentions nothing and gives no refusal once the chat is deleted", () => {
     holdTask([]);
     expect(mentionAttachmentFromDragSource(PANEL_SOURCE, TARGET)).toBeNull();
+    expect(chatMentionRefusal(PANEL_SOURCE, TARGET)).toBeNull();
   });
 
   it("still mentions an archived chat", () => {
-    holdTask([chatRecord({ archivedAt: 5 })]);
-    expect(mentionAttachmentFromDragSource(PANEL_SOURCE, TARGET)).toMatchObject(
-      { chatId: "bot-1" },
+    const chat = chatRecord({ archivedAt: 5 });
+    holdTask([chat]);
+    expect(mentionAttachmentFromDragSource(PANEL_SOURCE, TARGET)).toEqual(
+      menuAttachmentFor(chat),
     );
-  });
-
-  it("mentions nothing when the owner or the host changed since the drag started", () => {
-    holdTask([chatRecord({ userId: "user-2" })]);
-    expect(mentionAttachmentFromDragSource(PANEL_SOURCE, TARGET)).toBeNull();
-    holdTask([chatRecord({ hostId: "host-2" })]);
-    expect(mentionAttachmentFromDragSource(PANEL_SOURCE, TARGET)).toBeNull();
-  });
-
-  it("mentions nothing for a row whose owner is not the payload's", () => {
-    holdTask([chatRecord({})]);
-    expect(
-      mentionAttachmentFromDragSource(
-        { ...PANEL_SOURCE, ownerUserId: "user-9" },
-        TARGET,
-      ),
-    ).toBeNull();
-    expect(
-      mentionAttachmentFromDragSource(
-        { ...PANEL_SOURCE, ownerUserId: null },
-        TARGET,
-      ),
-    ).toBeNull();
-  });
-
-  it("mentions nothing for a row that is not the viewer's own", () => {
-    holdTask([chatRecord({ ownedByViewer: false })]);
-    expect(mentionAttachmentFromDragSource(PANEL_SOURCE, TARGET)).toBeNull();
-  });
-
-  it("reads a row that names no host as the session's", () => {
-    holdTask([chatRecord({ hostId: null })]);
-    sessionHostIdMock.mockReturnValue(TARGET_HOST_ID);
-    expect(mentionAttachmentFromDragSource(PANEL_SOURCE, TARGET)).toMatchObject(
-      { chatId: "bot-1" },
-    );
-    sessionHostIdMock.mockReturnValue(null);
-    expect(mentionAttachmentFromDragSource(PANEL_SOURCE, TARGET)).toBeNull();
   });
 });
 
@@ -714,19 +707,13 @@ describe("mentionAttachmentFromDragSource for chats, as the @-menu offers them",
   });
   const ALL = [BOT, THREAD, WORKER];
 
-  function panelRow(
-    chatId: string,
-    rowKind: "bot" | "thread",
-  ): EpicCanvasTaskPanelChatDragData {
+  function panelRow(chatId: string): EpicCanvasSidebarNodeDragData {
     return {
-      kind: TASK_PANEL_CHAT_DND_TYPE,
+      kind: SIDEBAR_NODE_DND_TYPE,
       ...SCOPE,
-      chatId,
-      ownerUserId: "user-1",
       hostId: TARGET_HOST_ID,
-      occurrenceId: `row-${chatId}`,
-      rowKind,
-      label: "as dragged",
+      nodeId: chatId,
+      mentionOnly: true,
     };
   }
 
@@ -758,7 +745,7 @@ describe("mentionAttachmentFromDragSource for chats, as the @-menu offers them",
     const entry = menuEntries().bots.find((row) => row.chatId === "bot-1");
     expect(entry).toBeDefined();
     expect(
-      mentionAttachmentFromDragSource(panelRow("bot-1", "bot"), boxOf(null)),
+      mentionAttachmentFromDragSource(panelRow("bot-1"), boxOf(null)),
     ).toMatchObject({
       chatId: "bot-1",
       label: entry?.label,
@@ -773,10 +760,7 @@ describe("mentionAttachmentFromDragSource for chats, as the @-menu offers them",
     );
     expect(entry).toBeDefined();
     expect(
-      mentionAttachmentFromDragSource(
-        panelRow("thread-1", "thread"),
-        boxOf(null),
-      ),
+      mentionAttachmentFromDragSource(panelRow("thread-1"), boxOf(null)),
     ).toMatchObject({
       chatId: "thread-1",
       label: entry?.label,
@@ -809,41 +793,60 @@ describe("mentionAttachmentFromDragSource for chats, as the @-menu offers them",
     });
   });
 
-  it("refuses a bot dropped on its own box", () => {
+  it("refuses a bot or thread dropped on its own box with the menu's name", () => {
     holdTask(ALL);
     expect(
-      mentionAttachmentFromDragSource(panelRow("bot-1", "bot"), boxOf("bot-1")),
+      mentionAttachmentFromDragSource(panelRow("bot-1"), boxOf("bot-1")),
     ).toBeNull();
+    expect(chatMentionRefusal(panelRow("bot-1"), boxOf("bot-1"))).toBe(
+      "Can't mention Builder in its own conversation",
+    );
+    expect(
+      mentionAttachmentFromDragSource(panelRow("thread-1"), boxOf("thread-1")),
+    ).toBeNull();
+    expect(chatMentionRefusal(panelRow("thread-1"), boxOf("thread-1"))).toBe(
+      "Can't mention Fix login in its own conversation",
+    );
   });
 
   it("refuses a bot dropped on the box of its own thread or of a worker it started", () => {
     holdTask(ALL);
     expect(
-      mentionAttachmentFromDragSource(
-        panelRow("bot-1", "bot"),
-        boxOf("thread-1"),
-      ),
+      mentionAttachmentFromDragSource(panelRow("bot-1"), boxOf("thread-1")),
     ).toBeNull();
+    expect(chatMentionRefusal(panelRow("bot-1"), boxOf("thread-1"))).toBe(
+      "Can't mention Builder in its own conversation",
+    );
     expect(
-      mentionAttachmentFromDragSource(
-        panelRow("bot-1", "bot"),
-        boxOf("worker-1"),
-      ),
+      mentionAttachmentFromDragSource(panelRow("bot-1"), boxOf("worker-1")),
     ).toBeNull();
+    expect(chatMentionRefusal(panelRow("bot-1"), boxOf("worker-1"))).toBe(
+      "Can't mention Builder in its own conversation",
+    );
   });
 
   it("takes a thread dropped on its bot's box, and a bot dropped on another bot's box", () => {
     const other = chatRecord({ id: "bot-2", title: "Planner", createdAt: 4 });
     holdTask([...ALL, other]);
     expect(
-      mentionAttachmentFromDragSource(
-        panelRow("thread-1", "thread"),
+      mentionAttachmentFromDragSource(panelRow("thread-1"), boxOf("bot-1")),
+    ).toMatchObject({ chatId: "thread-1" });
+    expect(chatMentionRefusal(panelRow("thread-1"), boxOf("bot-1"))).toBeNull();
+    expect(
+      mentionAttachmentFromDragSource(panelRow("bot-2"), boxOf("bot-1")),
+    ).toMatchObject({ chatId: "bot-2" });
+    expect(chatMentionRefusal(panelRow("bot-2"), boxOf("bot-1"))).toBeNull();
+  });
+
+  it("gives no refusal for a non-mention-only sidebar node or a canvas tab", () => {
+    holdTask(ALL);
+    expect(
+      chatMentionRefusal(
+        { ...panelRow("bot-1"), mentionOnly: false },
         boxOf("bot-1"),
       ),
-    ).toMatchObject({ chatId: "thread-1" });
-    expect(
-      mentionAttachmentFromDragSource(panelRow("bot-2", "bot"), boxOf("bot-1")),
-    ).toMatchObject({ chatId: "bot-2" });
+    ).toBeNull();
+    expect(chatMentionRefusal(TAB_SOURCE, boxOf("bot-1"))).toBeNull();
   });
 
   it("refuses a chat-tree row of the box's own chat, and takes one of another chat", () => {
@@ -955,14 +958,11 @@ describe("isOwnChatTab", () => {
     expect(
       isOwnChatTab(
         {
-          kind: TASK_PANEL_CHAT_DND_TYPE,
+          kind: SIDEBAR_NODE_DND_TYPE,
           ...SCOPE,
-          chatId: "bot-1",
-          ownerUserId: "user-1",
           hostId: TARGET_HOST_ID,
-          occurrenceId: "row-1",
-          rowKind: "bot",
-          label: "Builder",
+          nodeId: "bot-1",
+          mentionOnly: true,
         },
         { hostId: TARGET_HOST_ID, chatId: "bot-1" },
       ),

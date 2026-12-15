@@ -92,7 +92,10 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
+import type {
+  ArtifactProjection,
+  ChatProjection,
+} from "@/stores/epics/open-epic/types";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
   createFixtureMessengerFactory,
@@ -136,12 +139,20 @@ interface TaskDragProbe {
   readonly select: (chatId: string) => void;
   /** The canvas's panes, left to right, as the names of their tabs. */
   readonly panes: () => ReadonlyArray<ReadonlyArray<string>>;
+  /** Patches Build runner's chat record in the task store; `reset` restores it. */
+  readonly patchOtherBot: (patch: OtherBotPatch) => void;
   /** Whether a drag is in flight in the root provider. */
   readonly dragging: () => boolean;
   /** Whether the composer's chat draws as a bot's conversation. */
   readonly courierSkin: () => boolean;
   readonly reset: () => void;
 }
+
+type OtherBotPatch = Partial<{
+  readonly ownedByViewer: boolean;
+  readonly hostId: string | null;
+  readonly chatKind: "bot" | "thread" | "agent" | null;
+}>;
 
 interface ChipSummary {
   readonly contextType: string;
@@ -380,6 +391,41 @@ function childIdsOf(parentId: string | null): ReadonlyArray<string> {
   );
 }
 
+function seedChats(): void {
+  SESSION.store.setState({
+    chats: {
+      allIds: CHATS.map((chat) => chat.id),
+      byId: Object.fromEntries(CHATS.map((chat) => [chat.id, chat])),
+    },
+  });
+}
+
+function patchOtherBot(patch: OtherBotPatch): void {
+  SESSION.store.setState((state) => {
+    if (!Object.hasOwn(state.chats.byId, OTHER_BOT_ID)) return state;
+    const current = state.chats.byId[OTHER_BOT_ID];
+    const next: ChatProjection = {
+      ...current,
+      ...(patch.ownedByViewer !== undefined
+        ? { ownedByViewer: patch.ownedByViewer }
+        : {}),
+      ...(patch.hostId !== undefined ? { hostId: patch.hostId } : {}),
+      ...(patch.chatKind !== undefined
+        ? { chatKind: patch.chatKind ?? undefined }
+        : {}),
+    };
+    return {
+      chats: {
+        ...state.chats,
+        byId: {
+          ...state.chats.byId,
+          [OTHER_BOT_ID]: next,
+        },
+      },
+    };
+  });
+}
+
 SESSION.store.setState({
   tree: {
     rootIds: childIdsOf(null),
@@ -396,11 +442,8 @@ SESSION.store.setState({
     allIds: ARTIFACTS.map((entry) => entry.id),
     byId: Object.fromEntries(ARTIFACTS.map((entry) => [entry.id, entry])),
   },
-  chats: {
-    allIds: CHATS.map((chat) => chat.id),
-    byId: Object.fromEntries(CHATS.map((chat) => [chat.id, chat])),
-  },
 });
+seedChats();
 
 // One open browser, so the Browsers panel has something to search: the header's
 // search button waits for a row.
@@ -1318,6 +1361,7 @@ export function Column(): ReactNode {
       focusedTile: focusedTileInstanceId,
       select: selectTab,
       panes: paneTabNames,
+      patchOtherBot,
       dragging: () => useEpicDndStore.getState().activeSource !== null,
       courierSkin: () => courierSkinNow,
       reset: () => {
@@ -1326,6 +1370,7 @@ export function Column(): ReactNode {
             .getState()
             .clearDraft({ epicId: EPIC_ID, chatId });
         }
+        seedChats();
         seedCanvas();
         remount();
       },

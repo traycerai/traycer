@@ -82,7 +82,7 @@ function messageBox(page: Page, box: MessageBoxId): Locator {
 }
 
 function overlay(page: Page): Locator {
-  return page.getByTestId("task-panel-chat-drag-overlay");
+  return page.getByTestId("drag-overlay-marker");
 }
 
 function mentions(
