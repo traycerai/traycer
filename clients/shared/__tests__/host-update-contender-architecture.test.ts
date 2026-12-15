@@ -4951,45 +4951,51 @@ const ALLOWED_STORE_RECOVERY_CHANNEL_SITES = new Set([
 ]);
 
 describe("commitExecutorOnlyAttemptMutation - direct store recovery-channel import ownership must be exact", () => {
-  it("has no importer besides contender.ts (and its own definition in store.ts), by module-specifier/local-binding provenance, across shared/cli/desktop/gui-app/scripts", async () => {
-    const [sharedUsers, cliUsers, desktopUsers, guiUsers, scriptsUsers] =
-      await Promise.all([
-        namedExportProvenanceUsers(
-          SHARED_ROOT,
-          "shared",
-          STORE_RECOVERY_CHANNEL_TARGET,
-        ),
-        namedExportProvenanceUsers(
-          join(SHARED_ROOT, "..", "traycer-cli"),
-          "traycer-cli",
-          STORE_RECOVERY_CHANNEL_TARGET,
-        ),
-        namedExportProvenanceUsers(
-          join(SHARED_ROOT, "..", "desktop"),
-          "desktop",
-          STORE_RECOVERY_CHANNEL_TARGET,
-        ),
-        namedExportProvenanceUsers(
-          join(SHARED_ROOT, "..", "gui-app"),
-          "gui-app",
-          STORE_RECOVERY_CHANNEL_TARGET,
-        ),
-        namedExportProvenanceUsers(
-          join(SHARED_ROOT, "..", "scripts"),
-          "scripts",
-          STORE_RECOVERY_CHANNEL_TARGET,
-        ),
-      ]);
-    expect(
-      new Set([
-        ...sharedUsers,
-        ...cliUsers,
-        ...desktopUsers,
-        ...guiUsers,
-        ...scriptsUsers,
-      ]),
-    ).toEqual(ALLOWED_STORE_RECOVERY_CHANNEL_SITES);
-  });
+  it.each([
+    "commitExecutorOnlyAttemptMutation",
+    "discardCorruptAttemptRecord",
+  ] as const)(
+    "%s has no importer besides contender.ts (and its own definition in store.ts), by module-specifier/local-binding provenance, across shared/cli/desktop/gui-app/scripts",
+    async (exportName) => {
+      const target: NamedExportTarget = {
+        ...STORE_RECOVERY_CHANNEL_TARGET,
+        exportName,
+      };
+      const [sharedUsers, cliUsers, desktopUsers, guiUsers, scriptsUsers] =
+        await Promise.all([
+          namedExportProvenanceUsers(SHARED_ROOT, "shared", target),
+          namedExportProvenanceUsers(
+            join(SHARED_ROOT, "..", "traycer-cli"),
+            "traycer-cli",
+            target,
+          ),
+          namedExportProvenanceUsers(
+            join(SHARED_ROOT, "..", "desktop"),
+            "desktop",
+            target,
+          ),
+          namedExportProvenanceUsers(
+            join(SHARED_ROOT, "..", "gui-app"),
+            "gui-app",
+            target,
+          ),
+          namedExportProvenanceUsers(
+            join(SHARED_ROOT, "..", "scripts"),
+            "scripts",
+            target,
+          ),
+        ]);
+      expect(
+        new Set([
+          ...sharedUsers,
+          ...cliUsers,
+          ...desktopUsers,
+          ...guiUsers,
+          ...scriptsUsers,
+        ]),
+      ).toEqual(ALLOWED_STORE_RECOVERY_CHANNEL_SITES);
+    },
+  );
 
   it.each([
     [

@@ -187,6 +187,7 @@ export const NO_UPDATE_EXECUTOR_FAULTS: UpdateExecutorFaults = {
  */
 async function withCliAttemptExecutorCompletion<T>(
   options: WithCliAttemptExecutorOptions,
+  authorizeCorruptAttemptRepair: (() => Promise<void>) | null,
   run: (
     capability: UpdateMutationCapability,
     context: UpdateContenderExecutionContext,
@@ -195,6 +196,7 @@ async function withCliAttemptExecutorCompletion<T>(
 ): Promise<T> {
   const outcome = await withUpdateExecutorCompletionSegment(
     {
+      authorizeCorruptAttemptRepair,
       hostHomeDir: options.hostHomeDir ?? hostHomeDir(options.environment),
       reason: lockReasonOf(options.reason),
       waitMs: options.waitMs,
@@ -562,6 +564,8 @@ export interface RunAttemptExecutorClaimOptions {
    */
   readonly platform: HostInstallPlatform;
   readonly contender: WithCliAttemptExecutorOptions;
+  /** Bound continuations and verification must preserve the record they name. */
+  readonly authorizeCorruptAttemptRepair?: (() => Promise<void>) | null;
   /** Awaited under the lock, with the record this executor just read. */
   readonly request: ExecutorClaimSelector;
   /**
@@ -824,6 +828,7 @@ export async function runAttemptExecutorSegment<T>(
   }
   return withCliAttemptExecutorCompletion(
     options.contender,
+    options.authorizeCorruptAttemptRepair ?? null,
     async (capability, _context, completion) => {
       const claim = await claimUnderExecutorCapability(capability, options);
       if (claim.kind !== "claimed") return claim;
