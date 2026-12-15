@@ -23,7 +23,11 @@ function liveMessageOwnsRow(message: OpenMessage, rowId: string): boolean {
     : message.messageId === rowId;
 }
 
-function currentLiveRow(window: TranscriptWindow, rowId: string): boolean {
+/** Whether the host's live copy of the row is current, not carried over a snapshot. */
+export function currentLiveRow(
+  window: TranscriptWindow,
+  rowId: string,
+): boolean {
   let found = false;
   for (const message of window.liveMessages) {
     if (!liveMessageOwnsRow(message, rowId)) continue;

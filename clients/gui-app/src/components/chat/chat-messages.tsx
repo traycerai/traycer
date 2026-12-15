@@ -9,6 +9,7 @@ import {
   currentFollowOmittedOrdinals,
   currentWindowCanProveRow,
   currentWindowCanProveUnavailable,
+  currentLiveRow,
   freshSpanNamesRow,
   hasCurrentUnavailableDeclaration,
 } from "@/components/chat/chat-follow-window-proof";
@@ -538,7 +539,9 @@ function courierRowView({
     // A body held from before the current index (a stale or carried copy)
     // decides nothing.
     hasFreshBody: (ordinal, rowId) =>
-      transcript !== null && freshSpanNamesRow(transcript, ordinal, rowId),
+      transcript !== null &&
+      (freshSpanNamesRow(transcript, ordinal, rowId) ||
+        currentLiveRow(transcript, rowId)),
     // Only what a row's own body says is remembered. The greeting and the row
     // ending its turn also decide how the rows after them draw, so they load
     // whenever they are needed.
