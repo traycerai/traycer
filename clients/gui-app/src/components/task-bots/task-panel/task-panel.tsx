@@ -14,6 +14,8 @@ import {
   type RefObject,
 } from "react";
 import { Minimize2, MoreHorizontal } from "lucide-react";
+import { useMobileEpicTiles } from "@/components/epic-canvas/mobile/use-mobile-epic-tiles";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   EpicConnectionStatusDot,
   EpicConnectionStatusLine,
@@ -143,6 +145,7 @@ export function TaskPanelBotsList(props: {
   readonly onClose: () => void;
 }): ReactNode {
   const chats = useOpenTaskChatRows();
+  useCloseOnShownTileChange(props.tabId, props.onClose);
   return (
     <TaskChatIndicatorScope epicId={props.epicId} chats={chats}>
       <TaskPanelCanvasScreenProvider>
@@ -152,6 +155,25 @@ export function TaskPanelBotsList(props: {
       </TaskPanelCanvasScreenProvider>
     </TaskChatIndicatorScope>
   );
+}
+
+/**
+ * Closes the sheet once a row put a different tile on screen, in either of the
+ * phone's two slots, as the task's drawer closes on it: the Bots rows open a
+ * chat without a close of their own.
+ */
+function useCloseOnShownTileChange(tabId: string, close: () => void): void {
+  const { currentInstanceId } = useMobileEpicTiles(tabId);
+  const secondId = useEpicCanvasStore(
+    (state) => state.mobileSecondaryTileByTabId[tabId]?.instanceId ?? null,
+  );
+  const shown = `${currentInstanceId ?? ""}|${secondId ?? ""}`;
+  const previous = useRef(shown);
+  useEffect(() => {
+    if (previous.current === shown) return;
+    previous.current = shown;
+    close();
+  }, [close, shown]);
 }
 
 function TaskPanelBotsListBody(props: {
