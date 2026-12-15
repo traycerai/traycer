@@ -41,7 +41,10 @@ export type NotificationsStreamClientFactory = (
 
 interface NotificationsState {
   readonly doc: Y.Doc;
-  readonly snapshotMeta: NotificationsSnapshotMeta | null;
+  readonly snapshotMeta: Pick<
+    NotificationsSnapshotMeta,
+    "schemaVersion"
+  > | null;
   readonly connectionStatus: StreamConnectionStatus;
   readonly entries: ReadonlyArray<NotificationEntry>;
   readonly entryIds: ReadonlyArray<string>;
@@ -58,12 +61,25 @@ interface NotificationsState {
 const LOCAL_ORIGIN = "local";
 const STREAM_ORIGIN = "stream";
 
-/** An empty Y update encodes to exactly 2 bytes; anything longer carries
- * real operations. Same check the epic store's reconcile path uses. */
-const EMPTY_Y_UPDATE_BYTES = 2;
-
-function isNonTrivialYUpdate(updateBytes: Uint8Array): boolean {
-  return updateBytes.length > EMPTY_Y_UPDATE_BYTES;
+/** A diff can start at nonzero clocks. Only a full snapshot can supply
+ * its own vector. Both carry the complete delete set, which Yjs also
+ * includes in the return update even if the host has seen every delete. */
+function missingFromHost(
+  doc: Y.Doc,
+  meta: NotificationsSnapshotMeta,
+  snapshot: Uint8Array,
+): Uint8Array | null {
+  const vector =
+    meta.hostStateVectorBase64 === undefined
+      ? Y.encodeStateVectorFromUpdate(snapshot)
+      : decodeBase64(meta.hostStateVectorBase64);
+  const update = Y.encodeStateAsUpdate(doc, vector);
+  if (update.length === 2) return null;
+  const host = Y.createSnapshot(
+    Y.decodeUpdate(snapshot).ds,
+    Y.decodeStateVector(vector),
+  );
+  return Y.snapshotContainsUpdate(host, update) ? null : update;
 }
 
 function getNotificationsArray(target: Y.Doc): NotificationRoomEntriesArray {
@@ -332,21 +348,21 @@ export function openNotificationsStream(
       },
       onSnapshot: (meta, snapshotBytes) => {
         if (!isCurrent()) return;
-        // `Y.applyUpdate` fires the doc's "update" listener synchronously, so
-        // the entries/unreadCount projection runs without us having to call it
-        // here. Only `snapshotMeta` needs an explicit setState.
+        // A cold replica owes nothing. Avoid decoding its full baseline a
+        // second time, but keep out-of-order updates waiting for a prefix.
+        const { store } = targetDoc;
+        const hadState =
+          store.clients.size !== 0 ||
+          store.pendingStructs !== null ||
+          store.pendingDs !== null;
         Y.applyUpdate(targetDoc, snapshotBytes, STREAM_ORIGIN);
-        useNotificationsStore.setState({ snapshotMeta: meta });
-        // Reconcile offline writes against the host at snapshot time. Only a
-        // full snapshot encodes all of its clocks: deriving a vector from a
-        // diff would send the history omitted by the host back upstream.
-        const hostVector =
-          meta.hostStateVectorBase64 === undefined
-            ? Y.encodeStateVectorFromUpdate(snapshotBytes)
-            : decodeBase64(meta.hostStateVectorBase64);
-        const reconcileUpdate = Y.encodeStateAsUpdate(targetDoc, hostVector);
-        if (isNonTrivialYUpdate(reconcileUpdate)) {
-          client?.applyUpdate(reconcileUpdate);
+        if (!isCurrent()) return;
+        useNotificationsStore.setState({
+          snapshotMeta: { schemaVersion: meta.schemaVersion },
+        });
+        if (hadState && isCurrent()) {
+          const update = missingFromHost(targetDoc, meta, snapshotBytes);
+          if (update !== null) client?.applyUpdate(update);
         }
         // A snapshot — not the raw transport `open` — is the proof the
         // stream is actually usable: the host resolver's async init can
@@ -374,25 +390,36 @@ export function openNotificationsStream(
         }
       },
     });
-    currentClient = client;
+    if (isCurrent()) currentClient = client;
+    else client.close();
   }
-
-  openClient();
 
   const forwardLocal = (update: Uint8Array, origin: unknown): void => {
     if (origin === LOCAL_ORIGIN) {
       currentClient?.applyUpdate(update);
     }
   };
-  targetDoc.on("update", forwardLocal);
-
-  return () => {
+  function dispose(): void {
+    if (disposed) return;
     disposed = true;
     reopenScheduler.dispose();
+    targetDoc.off("destroy", dispose);
     targetDoc.off("update", forwardLocal);
     currentClient?.close();
     currentClient = null;
-  };
+  }
+
+  // A reset destroys this identity's replica. Retire even a reconnecting
+  // subscription with it: Yjs leaves the destroyed doc's clocks readable.
+  targetDoc.on("destroy", dispose);
+  targetDoc.on("update", forwardLocal);
+  try {
+    openClient();
+  } catch (error) {
+    dispose();
+    throw error;
+  }
+  return dispose;
 }
 
 // ---------------------------------------------------------------------------

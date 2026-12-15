@@ -26,6 +26,10 @@
  * - `ping`        - heartbeat. Text-only.
  */
 import { z } from "zod";
+import {
+  BULK_QOS_BODY_THRESHOLD_BYTES,
+  muxMessageBodySize,
+} from "@traycer/protocol/host-transport/chunking";
 import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";
 import { hostBusyBreakdownV1Schema } from "@traycer/protocol/host/status/contracts";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
@@ -280,11 +284,23 @@ export type NotificationsSubscribeServerFrameV11 = z.infer<
   typeof notificationsSubscribeServerFrameSchemaV11
 >;
 
-// Bound both text envelopes. When either vector would exceed this limit,
-// peers use the full snapshot path, which needs no vectors on the wire.
-export const MAX_NOTIFICATIONS_STATE_VECTOR_BYTES = 48 * 1024;
-export const MAX_NOTIFICATIONS_STATE_VECTOR_BASE64_CHARS =
-  4 * Math.ceil(MAX_NOTIFICATIONS_STATE_VECTOR_BYTES / 3);
+// Charge the entire 1.2 SUBSCRIBE body against the interactive budget.
+// A base64 quartet takes four JSON bytes and carries three vector bytes.
+// The host's reply uses the same bound for its vector.
+const notificationsV12Version = { major: 1, minor: 2 } as const;
+const offerOverhead = muxMessageBodySize(
+  {
+    method: "notifications.subscribe",
+    schemaVersion: notificationsV12Version,
+    params: { stateVectorBase64: "" },
+  },
+  null,
+);
+const vectorQuartets = Math.floor(
+  (BULK_QOS_BODY_THRESHOLD_BYTES - offerOverhead) / 4,
+);
+export const MAX_NOTIFICATIONS_STATE_VECTOR_BASE64_CHARS = 4 * vectorQuartets;
+export const MAX_NOTIFICATIONS_STATE_VECTOR_BYTES = 3 * vectorQuartets;
 
 const notificationStateVectorSchema = lazySchema(() =>
   z.base64().min(1).max(MAX_NOTIFICATIONS_STATE_VECTOR_BASE64_CHARS),
@@ -352,7 +368,7 @@ export const notificationsSubscribeV11 = defineStreamRpcContract({
 
 export const notificationsSubscribeV12 = defineStreamRpcContract({
   method: "notifications.subscribe",
-  schemaVersion: { major: 1, minor: 2 } as const,
+  schemaVersion: notificationsV12Version,
   openRequestSchema: notificationsSubscribeOpenRequestSchemaV12,
   serverFrameSchema: notificationsSubscribeServerFrameSchemaV12,
   clientFrameSchema: notificationsSubscribeClientFrameSchema,

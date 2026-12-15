@@ -2,10 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import type { NotificationsStreamCallbacks } from "@traycer-clients/shared/host-transport/notifications-stream-client";
 import type { StreamCloseReason } from "@traycer-clients/shared/host-transport/i-stream-session";
-import { NOTIFICATION_EVENT_TYPES } from "@traycer/protocol/notifications/notification-entry";
 import {
   NOTIFICATIONS_ARRAY_KEY,
-  createNotificationRoomEntryMap,
   type NotificationRoomEntryMap,
 } from "@traycer/protocol/notifications/notification-room";
 import {
@@ -19,6 +17,7 @@ import {
   openNotificationsStream,
   useNotificationsStore,
 } from "@/stores/notifications/notifications-store";
+import { pushInvitedRoomEntry } from "./notification-room-entry-fixture";
 
 interface ControlledClient {
   readonly callbacks: NotificationsStreamCallbacks;
@@ -47,22 +46,7 @@ function emptyServerSnapshot(client: ControlledClient): void {
 }
 
 function appendLocalEntry(id: string): void {
-  const doc = useNotificationsStore.getState().doc;
-  const arr = doc.getArray<NotificationRoomEntryMap>(NOTIFICATIONS_ARRAY_KEY);
-  doc.transact(() => {
-    arr.push([
-      createNotificationRoomEntryMap({
-        id,
-        createdAt: 1,
-        readAt: null,
-        event: {
-          kind: NOTIFICATION_EVENT_TYPES.INVITED,
-          epicId: "epic-1",
-          actorName: "Alice",
-        },
-      }),
-    ]);
-  }, "local");
+  pushInvitedRoomEntry(useNotificationsStore.getState().doc, id, "local");
 }
 
 describe("openNotificationsStream terminal-close reopen", () => {

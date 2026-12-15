@@ -2210,6 +2210,67 @@ describe("<NotificationsSessionProvider />", () => {
     }
   });
 
+  it("carries the one room subscription across a cold-start flip from local to cloud", async () => {
+    // A host row seeded while the local feed is the bootstrap one: the flip to
+    // cloud resets the host projection, which the room must survive untouched.
+    useHostNotificationsStore.getState().applySnapshot({
+      attention: { entries: [], nextCursor: null },
+      recent: {
+        entries: [
+          hostEntry({
+            id: "local-feed-row",
+            epicId: "epic-1",
+            chatId: "chat-1",
+            severity: "done",
+          }),
+        ],
+        nextCursor: null,
+      },
+      summary: { unreadCount: 1, attentionCount: 0 },
+    });
+    expect(
+      useHostNotificationsStore.getState().byId["local-feed-row"],
+    ).toBeDefined();
+
+    const { factory } = await renderRealFeedModeClient({
+      withoutCachedCloudFeed: true,
+    });
+    expectFeedMode("cloud:false");
+
+    // One room subscription on this computer, not one per feed mode.
+    const roomSockets = factory.sockets.filter(
+      (socket) => socketMethod(socket) === "notifications.subscribe",
+    );
+    expect(roomSockets).toHaveLength(1);
+    expect(
+      useHostNotificationsStore.getState().byId["local-feed-row"],
+    ).toBeUndefined();
+
+    // The carried subscription's callbacks still drive the replica.
+    const roomDoc = new Y.Doc();
+    roomDoc
+      .getArray<NotificationRoomEntryMap>(NOTIFICATIONS_ARRAY_KEY)
+      .push([
+        createNotificationRoomEntryMap(
+          invitedEntry("room-after-flip", "epic-1"),
+        ),
+      ]);
+    act(() => {
+      roomSockets[0].fireText({
+        kind: "snapshot",
+        meta: { schemaVersion: "1.0.0" },
+        hasBinaryPayload: true,
+      });
+      roomSockets[0].fireBinary(Y.encodeStateAsUpdate(roomDoc));
+    });
+    await waitFor(() => {
+      expect(useNotificationsStore.getState().entryIds).toEqual([
+        "room-after-flip",
+      ]);
+    });
+    roomDoc.destroy();
+  });
+
   it("does not mark a focused entity read on the host while the session holds no cloud verdict", async () => {
     // The entity RPC has no `home` selector: it marks the host's whole origin
     // store, cloud-home replicas included. An `unverified` session is still

@@ -1,147 +1,50 @@
 /**
  * `notifications.subscribe@1.2` delta reattach, driven through the REAL
- * `NotificationsStreamClient` and notifications store over a fake stream
- * transport. The fake host answers each wire open the way a `@1.2` host does:
- * a full snapshot when no vector is offered, otherwise the diff against the
- * offered vector plus its own state vector in the snapshot meta.
+ * `NotificationsStreamClient`, notifications store and `WsStreamClient` over
+ * hand-driven sockets. The fake host answers each wire open the way a `@1.2`
+ * host does: the full state when no vector is offered, otherwise the diff
+ * against the offered vector with its own vector in the snapshot meta.
  */
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import type {
-  IStreamClient,
-  StreamParamsProvider,
-} from "@traycer-clients/shared/host-transport/i-stream-client";
-import type {
-  IStreamSession,
-  ServerFrameHandler,
-  StatusChangeHandler,
-  StreamFrameEnvelope,
-} from "@traycer-clients/shared/host-transport/i-stream-session";
 import {
   decodeBase64,
   encodeBase64,
 } from "@traycer-clients/shared/cloud-chat/bytes";
-import { NotificationsStreamClient } from "@traycer-clients/shared/host-transport/notifications-stream-client";
-import type { ParamsOf } from "@traycer-clients/shared/host-transport/ws-stream-client";
-import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
-import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
-import { notificationsSubscribeV12 } from "@traycer/protocol/host/notifications/subscribe";
-import { NOTIFICATION_EVENT_TYPES } from "@traycer/protocol/notifications/notification-entry";
-import {
-  NOTIFICATIONS_ARRAY_KEY,
-  createNotificationRoomEntryMap,
-  type NotificationRoomEntryMap,
-} from "@traycer/protocol/notifications/notification-room";
 import {
   createHostReconnectEngine,
   type HostReconnectEngine,
 } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import {
+  completeHandshakeServing,
+  makeStubSocketFactory,
+  makeStubSocketStreamClient,
+  subscribeFrame,
+  subscribeParams,
+  type StubStreamWebSocket,
+} from "@traycer-clients/shared/host-transport/__testing__/stub-stream-socket";
+import { NotificationsStreamClient } from "@traycer-clients/shared/host-transport/notifications-stream-client";
+import type { WsStreamClient } from "@traycer-clients/shared/host-transport/ws-stream-client";
+import {
+  MAX_NOTIFICATIONS_STATE_VECTOR_BYTES,
+  notificationsSubscribeV12,
+} from "@traycer/protocol/host/notifications/subscribe";
+import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import {
+  NOTIFICATIONS_ARRAY_KEY,
+  type NotificationRoomEntryMap,
+} from "@traycer/protocol/notifications/notification-room";
+import {
   __resetNotificationsStoreForTests,
   openNotificationsStream,
   useNotificationsStore,
 } from "@/stores/notifications/notifications-store";
+import { pushInvitedRoomEntry } from "./notification-room-entry-fixture";
 
-const V12: SchemaVersion = { major: 1, minor: 2 };
-const V11: SchemaVersion = { major: 1, minor: 1 };
-const V10: SchemaVersion = { major: 1, minor: 0 };
-const UNKNOWN_MAJOR: SchemaVersion = { major: 2, minor: 0 };
-
-class FakeSession implements IStreamSession {
-  readonly uploads: Uint8Array[] = [];
-  private isOpen = false;
-  private frameHandler: ServerFrameHandler | null = null;
-  private statusHandler: StatusChangeHandler | null = null;
-
-  constructor(
-    private readonly paramsProvider: (
-      onWireVersion: SchemaVersion | null,
-    ) => unknown,
-  ) {}
-
-  /** What the transport would put on the wire for one (re-)subscribe. */
-  wireOpen(version: SchemaVersion | null): unknown {
-    return this.paramsProvider(version);
-  }
-
-  deliver(envelope: StreamFrameEnvelope, binary: Uint8Array): void {
-    this.frameHandler?.(envelope, binary);
-  }
-
-  open(): void {
-    this.isOpen = true;
-    this.statusHandler?.("open", null, null, null);
-  }
-
-  sendClientFrame(
-    envelope: StreamFrameEnvelope,
-    binaryPayload: Uint8Array | null,
-  ): void {
-    // Like the real transport, a frame sent while no socket is open is dropped.
-    if (
-      this.isOpen &&
-      envelope.kind === "applyUpdate" &&
-      binaryPayload !== null
-    ) {
-      this.uploads.push(binaryPayload);
-    }
-  }
-
-  onServerFrame(handler: ServerFrameHandler): void {
-    this.frameHandler = handler;
-  }
-
-  onStatusChange(handler: StatusChangeHandler): void {
-    this.statusHandler = handler;
-  }
-
-  requestReconnect(): void {}
-
-  hasSentOpenRequest(): boolean {
-    return true;
-  }
-
-  getNegotiatedSchemaVersion(): SchemaVersion | null {
-    return null;
-  }
-
-  close(): void {}
-}
-
-class FakeStreamClient implements IStreamClient<HostStreamRpcRegistry> {
-  readonly sessions: FakeSession[] = [];
-
-  /** A static open request, frozen at construction: the pre-@1.2 behaviour. */
-  subscribe<Method extends keyof HostStreamRpcRegistry & string>(
-    method: Method,
-    params: ParamsOf<HostStreamRpcRegistry, Method>,
-  ): IStreamSession {
-    return this.record(method, () => params);
-  }
-
-  subscribeWithParamsProvider<
-    Method extends keyof HostStreamRpcRegistry & string,
-  >(
-    method: Method,
-    paramsProvider: StreamParamsProvider<HostStreamRpcRegistry, Method>,
-  ): IStreamSession {
-    return this.record(method, paramsProvider);
-  }
-
-  private record(
-    method: string,
-    paramsProvider: (onWireVersion: SchemaVersion | null) => unknown,
-  ): IStreamSession {
-    expect(method).toBe("notifications.subscribe");
-    const session = new FakeSession(paramsProvider);
-    this.sessions.push(session);
-    return session;
-  }
-
-  getMethodSchemaVersion(): SchemaVersion | null {
-    return null;
-  }
-}
+const METHOD = "notifications.subscribe";
+const REDIAL_BACKOFF_MS = 10;
+const REDIAL_BACKOFF_MAX_MS = 1_000;
+const SCHEMA_META = { schemaVersion: "1.0.0" };
 
 function entryArray(doc: Y.Doc): Y.Array<NotificationRoomEntryMap> {
   return doc.getArray<NotificationRoomEntryMap>(NOTIFICATIONS_ARRAY_KEY);
@@ -154,78 +57,158 @@ function entryIds(doc: Y.Doc): string[] {
     .sort();
 }
 
-function pushEntry(doc: Y.Doc, id: string, origin: string): void {
-  doc.transact(() => {
-    entryArray(doc).push([
-      createNotificationRoomEntryMap({
-        id,
-        createdAt: 1,
-        readAt: null,
-        event: {
-          kind: NOTIFICATION_EVENT_TYPES.INVITED,
-          epicId: "epic-1",
-          actorName: "Alice",
-        },
-      }),
-    ]);
-  }, origin);
+function clockOf(doc: Y.Doc, client: number): number {
+  return Y.decodeStateVector(Y.encodeStateVector(doc)).get(client) ?? 0;
+}
+
+/** The client's frames that carry a Y update, in send order. */
+function uploadsOn(socket: StubStreamWebSocket): Uint8Array[] {
+  const out: Uint8Array[] = [];
+  socket.wire.forEach((frame, index) => {
+    if (typeof frame !== "string") return;
+    const envelope: unknown = JSON.parse(frame);
+    const payload = socket.wire[index + 1];
+    if (
+      typeof envelope === "object" &&
+      envelope !== null &&
+      "kind" in envelope &&
+      envelope.kind === "applyUpdate" &&
+      payload instanceof Uint8Array
+    ) {
+      out.push(payload);
+    }
+  });
+  return out;
+}
+
+function structsOf(
+  update: Uint8Array,
+): ReadonlyArray<{ readonly client: number; readonly clock: number }> {
+  return Y.decodeUpdate(update).structs.map((struct) => ({
+    client: struct.id.client,
+    clock: struct.id.clock,
+  }));
+}
+
+/** Bytes the state vector's leading client count takes. */
+function vectorHeaderBytes(count: number): number {
+  if (count < 1 << 7) return 1;
+  if (count < 1 << 14) return 2;
+  if (count < 1 << 21) return 3;
+  return 4;
+}
+
+/**
+ * Grows `doc`'s state vector to exactly `target` bytes without a write: each
+ * extra writer is one tiny GC struct under its own five-byte client id, so the
+ * vector gains six bytes (seven where the clock is 128 or more, which tailors
+ * the length). Writer ids skip every client the doc already holds.
+ */
+function growVectorTo(doc: Y.Doc, target: number): void {
+  const vector = Y.encodeStateVector(doc);
+  const held = Y.decodeStateVector(vector);
+  const baseBytes = vector.length - vectorHeaderBytes(held.size);
+  for (let writers = Math.floor(target / 6); writers >= 0; writers--) {
+    const spare =
+      target - vectorHeaderBytes(held.size + writers) - baseBytes - 6 * writers;
+    if (spare < 0 || spare > writers) continue;
+    let next = 300_000_000;
+    for (let added = 0; added < writers; added++) {
+      while (held.has(next)) next++;
+      doc.store.clients.set(next, [
+        new Y.GC(Y.createID(next, 0), added < spare ? 128 : 1),
+      ]);
+      next++;
+    }
+    return;
+  }
+  throw new Error(`no writer count reaches ${target} vector bytes`);
 }
 
 describe("notifications.subscribe@1.2 delta reattach through the store", () => {
   let reconnectEngine: HostReconnectEngine;
-  let transport: FakeStreamClient;
+  let transport: WsStreamClient<HostStreamRpcRegistry>;
+  let sockets: StubStreamWebSocket[];
   let host: Y.Doc;
   let dispose: (() => void) | null;
-  let deliveredSnapshotBytes: number;
 
   function localDoc(): Y.Doc {
     return useNotificationsStore.getState().doc;
   }
 
-  function lastSession(): FakeSession {
-    return transport.sessions[transport.sessions.length - 1];
+  function currentSocket(): StubStreamWebSocket {
+    return sockets[sockets.length - 1];
   }
 
-  /** The host's answer to one wire open, from the params it was offered. */
-  function answerOpen(session: FakeSession, version: SchemaVersion): void {
-    const offered =
-      version.minor >= 2
-        ? notificationsSubscribeV12.openRequestSchema.parse(
-            session.wireOpen(version),
-          ).stateVectorBase64
-        : undefined;
-    const snapshot =
-      offered === undefined
-        ? Y.encodeStateAsUpdate(host)
-        : Y.encodeStateAsUpdate(host, decodeBase64(offered));
-    deliveredSnapshotBytes = snapshot.length;
-    session.deliver(
-      {
-        kind: "snapshot",
-        meta:
-          offered === undefined
-            ? { schemaVersion: "1.0.0" }
-            : {
-                schemaVersion: "1.0.0",
-                hostStateVectorBase64: encodeBase64(Y.encodeStateVector(host)),
-              },
-        hasBinaryPayload: true,
-      },
-      snapshot,
+  function openStore(): void {
+    dispose = openNotificationsStream(
+      reconnectEngine,
+      (callbacks) =>
+        new NotificationsStreamClient({ wsStreamClient: transport, callbacks }),
+      null,
     );
   }
 
-  /** Delivers what the client uploaded to the host, as the host would apply it. */
-  function applyUploads(session: FakeSession): void {
-    for (const upload of session.uploads) {
-      Y.applyUpdate(host, upload);
-    }
+  /** Completes the handshake of the newest socket against a host serving `minor`. */
+  function connect(minor: number): StubStreamWebSocket {
+    const socket = currentSocket();
+    completeHandshakeServing(socket, METHOD, { major: 1, minor });
+    return socket;
   }
 
-  /** Ends the stream and opens a new one over the same retained store. */
-  function reopen(): FakeSession {
-    dispose?.();
-    return openStore();
+  /** Drops the physical socket and lets the transport redial. */
+  function redial(minor: number): StubStreamWebSocket {
+    const dialed = sockets.length;
+    currentSocket().fireClose(1006, "physical connection lost");
+    // Past the transport's whole backoff ladder: a reopen that never got a
+    // snapshot has already escalated it.
+    vi.advanceTimersByTime(REDIAL_BACKOFF_MAX_MS);
+    expect(sockets).toHaveLength(dialed + 1);
+    return connect(minor);
+  }
+
+  /** The open request the socket's subscribe frame carried. */
+  function offerOn(socket: StubStreamWebSocket): string | undefined {
+    return notificationsSubscribeV12.openRequestSchema.parse(
+      subscribeParams(socket),
+    ).stateVectorBase64;
+  }
+
+  /**
+   * Answers the socket's open like the host: the diff against an offered
+   * vector, else the full state. Returns the snapshot bytes sent.
+   */
+  function answer(socket: StubStreamWebSocket): Uint8Array {
+    const offered = offerOn(socket);
+    const bytes =
+      offered === undefined
+        ? Y.encodeStateAsUpdate(host)
+        : Y.encodeStateAsUpdate(host, decodeBase64(offered));
+    socket.fireText({
+      kind: "snapshot",
+      meta:
+        offered === undefined
+          ? SCHEMA_META
+          : {
+              ...SCHEMA_META,
+              hostStateVectorBase64: encodeBase64(Y.encodeStateVector(host)),
+            },
+      hasBinaryPayload: true,
+    });
+    socket.fireBinary(bytes);
+    return bytes;
+  }
+
+  function deliverUpdate(socket: StubStreamWebSocket, bytes: Uint8Array): void {
+    socket.fireText({ kind: "update", hasBinaryPayload: true });
+    socket.fireBinary(bytes);
+  }
+
+  /** What the host does with what the client uploaded on `socket`. */
+  function applyUploads(socket: StubStreamWebSocket): void {
+    for (const upload of uploadsOn(socket)) {
+      Y.applyUpdate(host, upload);
+    }
   }
 
   function expectConverged(): void {
@@ -235,41 +218,24 @@ describe("notifications.subscribe@1.2 delta reattach through the store", () => {
     );
   }
 
-  function openStore(): FakeSession {
-    dispose = openNotificationsStream(
-      reconnectEngine,
-      (callbacks) =>
-        new NotificationsStreamClient({ wsStreamClient: transport, callbacks }),
-      null,
-    );
-    return lastSession();
-  }
-
-  /** Opens the stream and completes a first, cold sync of `ids` from the host. */
-  function syncColdWith(ids: ReadonlyArray<string>): FakeSession {
+  /** Opens the stream cold and syncs the host's `ids` in full. */
+  function syncColdWith(ids: ReadonlyArray<string>): StubStreamWebSocket {
     for (const id of ids) {
-      pushEntry(host, id, "host");
+      pushInvitedRoomEntry(host, id, "host");
     }
-    const first = openStore();
-    first.open();
-    answerOpen(first, V12);
-    return first;
-  }
-
-  function uploadedStructs(
-    session: FakeSession,
-  ): ReadonlyArray<{ readonly client: number; readonly clock: number }> {
-    return session.uploads.flatMap((update) =>
-      Y.decodeUpdate(update).structs.map((struct) => ({
-        client: struct.id.client,
-        clock: struct.id.clock,
-      })),
-    );
+    openStore();
+    const socket = connect(2);
+    expect(subscribeParams(socket)).toStrictEqual({});
+    answer(socket);
+    return socket;
   }
 
   beforeEach(() => {
+    vi.useFakeTimers();
+    const harness = makeStubSocketFactory();
+    sockets = harness.sockets;
+    transport = makeStubSocketStreamClient(harness.factory);
     reconnectEngine = createHostReconnectEngine();
-    transport = new FakeStreamClient();
     host = new Y.Doc();
     dispose = null;
     __resetNotificationsStoreForTests();
@@ -277,75 +243,74 @@ describe("notifications.subscribe@1.2 delta reattach through the store", () => {
 
   afterEach(() => {
     dispose?.();
+    transport.close("test-complete");
     reconnectEngine.dispose();
+    vi.useRealTimers();
     __resetNotificationsStoreForTests();
   });
 
-  it("offers the held vector, read fresh at every wire open", () => {
-    const first = syncColdWith(["a", "b", "c"]);
-    const afterSync = first.wireOpen(V12);
-    expect(afterSync).toStrictEqual({
-      stateVectorBase64: encodeBase64(Y.encodeStateVector(localDoc())),
-    });
-
-    useNotificationsStore.getState().markAsRead("a");
-    const afterLocalWrite = first.wireOpen(V12);
-    expect(afterLocalWrite).toStrictEqual({
-      stateVectorBase64: encodeBase64(Y.encodeStateVector(localDoc())),
-    });
-    expect(afterLocalWrite).not.toStrictEqual(afterSync);
-  });
-
-  it("sends no offer on the very first open, before anything is held", () => {
-    expect(openStore().wireOpen(V12)).toStrictEqual({});
-  });
-
-  it("never offers a vector to an old or unknown negotiated version", () => {
-    const first = syncColdWith(["a"]);
-    for (const version of [null, V10, V11, UNKNOWN_MAJOR]) {
-      expect(first.wireOpen(version)).toStrictEqual({});
-    }
-  });
-
-  it("re-opens with a diff that carries only what the host gained, and uploads nothing", () => {
+  it("opens cold, then offers the vector the replica holds at each physical reopen", () => {
     syncColdWith(["a", "b", "c"]);
-    pushEntry(host, "d", "host");
-
-    const second = reopen();
-    second.open();
-    answerOpen(second, V12);
-
-    expect(deliveredSnapshotBytes).toBeLessThan(
-      Y.encodeStateAsUpdate(host).length,
-    );
-    expect(second.uploads).toHaveLength(0);
-    expectConverged();
-    expect(entryIds(localDoc())).toEqual(["a", "b", "c", "d"]);
-  });
-
-  it("uploads gap writes after a diff snapshot, and only those", () => {
-    const first = syncColdWith(["a", "b", "c"]);
     // A synced local write, so this client's own clock is past zero.
     useNotificationsStore.getState().markAsRead("a");
-    applyUploads(first);
-    const syncedClock =
-      Y.decodeStateVector(Y.encodeStateVector(localDoc())).get(
-        localDoc().clientID,
-      ) ?? 0;
-    expect(syncedClock).toBeGreaterThan(0);
-    // The host's own writer continues past what the client holds, so the diff
-    // starts that writer at a nonzero clock.
-    pushEntry(host, "from-other-device", "host");
-    pushEntry(host, "from-other-device-2", "host");
+    applyUploads(currentSocket());
+    pushInvitedRoomEntry(host, "d", "host");
+    const fullBytes = Y.encodeStateAsUpdate(host).length;
 
-    const second = reopen();
-    pushEntry(localDoc(), "offline", "local");
+    const second = redial(2);
+    const firstOffer = offerOn(second);
+    expect(firstOffer).toBe(encodeBase64(Y.encodeStateVector(localDoc())));
+    expect(clockOf(localDoc(), localDoc().clientID)).toBeGreaterThan(0);
+
+    const diff = answer(second);
+    // Only the host's new entry travels, and the client has nothing to add.
+    expect(diff.length).toBeLessThan(fullBytes);
+    expect(
+      structsOf(diff).every((struct) => struct.client === host.clientID),
+    ).toBe(true);
+    expect(uploadsOn(second)).toHaveLength(0);
+    expect(useNotificationsStore.getState().snapshotMeta).toStrictEqual(
+      SCHEMA_META,
+    );
+    expectConverged();
+
+    // The replica moved while this subscription stayed live: the next reopen
+    // must offer the moved vector, not the one read at the last open.
     useNotificationsStore.getState().markAsRead("b");
-    second.open();
-    answerOpen(second, V12);
+    const third = redial(2);
+    expect(offerOn(third)).toBe(encodeBase64(Y.encodeStateVector(localDoc())));
+    expect(offerOn(third)).not.toBe(firstOffer);
+  });
+
+  it("uploads only the writes made while the socket was down", () => {
+    const first = syncColdWith(["a", "b", "c"]);
+    useNotificationsStore.getState().markAsRead("a");
+    applyUploads(first);
+    const syncedClock = clockOf(localDoc(), localDoc().clientID);
+    expect(syncedClock).toBeGreaterThan(0);
+    // The host's writer continues past what the client holds, so the diff
+    // starts that writer at a nonzero clock.
+    pushInvitedRoomEntry(host, "from-other-device", "host");
+    pushInvitedRoomEntry(host, "from-other-device-2", "host");
+
+    first.fireClose(1006, "physical connection lost");
+    // Written while the transport is reconnecting: it drops them on the floor.
+    pushInvitedRoomEntry(localDoc(), "offline", "local");
+    useNotificationsStore.getState().markAsRead("b");
+    expect(uploadsOn(first)).toHaveLength(1);
+    vi.advanceTimersByTime(REDIAL_BACKOFF_MS);
+    const second = connect(2);
+
+    expect(offerOn(second)).toBe(encodeBase64(Y.encodeStateVector(localDoc())));
+    const diff = answer(second);
+    // A real diff: host structs only, none of the client's gap writes.
+    expect(structsOf(diff).length).toBeGreaterThan(0);
+    expect(
+      structsOf(diff).every((struct) => struct.client === host.clientID),
+    ).toBe(true);
     applyUploads(second);
 
-    const structs = uploadedStructs(second);
+    const structs = uploadsOn(second).flatMap(structsOf);
     expect(structs.length).toBeGreaterThan(0);
     for (const struct of structs) {
       expect(struct.client).toBe(localDoc().clientID);
@@ -367,35 +332,154 @@ describe("notifications.subscribe@1.2 delta reattach through the store", () => {
     expectConverged();
   });
 
-  it("syncs an offline clear that changes no state vector, separately from writes", () => {
-    syncColdWith(["a", "b", "c"]);
-    const second = reopen();
+  it("syncs a clear made while down, which changes no state vector", () => {
+    const first = syncColdWith(["a", "b", "c"]);
+    first.fireClose(1006, "physical connection lost");
     useNotificationsStore.getState().clearAll();
     expect(entryIds(localDoc())).toEqual([]);
-    second.open();
-    // The host holds nothing the client lacks, so its diff is empty.
-    answerOpen(second, V12);
+    vi.advanceTimersByTime(REDIAL_BACKOFF_MS);
+    const second = connect(2);
+
+    const offered = offerOn(second);
+    expect(offered).toBe(encodeBase64(Y.encodeStateVector(host)));
+    const diff = answer(second);
+    // The host holds nothing the client lacks: a diff with no structs at all.
+    expect(structsOf(diff)).toEqual([]);
     applyUploads(second);
 
-    expect(uploadedStructs(second)).toEqual([]);
-    expect(second.uploads.length).toBeGreaterThan(0);
+    // The delete rides the delete set of an update that carries no structs.
+    const uploads = uploadsOn(second);
+    expect(uploads.length).toBeGreaterThan(0);
+    expect(uploads.flatMap(structsOf)).toEqual([]);
     expect(entryIds(host)).toEqual([]);
     expectConverged();
   });
 
-  it("keeps a full snapshot's own reconcile when the host offers no state vector", () => {
+  it("opens an older host without an offer, reconciles its full snapshot, and offers again at @1.2", () => {
     syncColdWith(["a", "b"]);
-    const second = reopen();
-    pushEntry(localDoc(), "offline", "local");
-    second.open();
-    // An older host (negotiated below @1.2) answers the empty open in full.
-    answerOpen(second, V11);
-    applyUploads(second);
+    const afterFirst = currentSocket();
+    afterFirst.fireClose(1006, "physical connection lost");
+    pushInvitedRoomEntry(localDoc(), "offline", "local");
+    vi.advanceTimersByTime(REDIAL_BACKOFF_MS);
+    const older = connect(1);
 
-    for (const struct of uploadedStructs(second)) {
+    expect(subscribeFrame(older).schemaVersion).toEqual({ major: 1, minor: 1 });
+    expect(subscribeParams(older)).toStrictEqual({});
+    answer(older);
+    applyUploads(older);
+    // The full snapshot carries every clock, so only the offline write goes up.
+    for (const struct of uploadsOn(older).flatMap(structsOf)) {
       expect(struct.client).toBe(localDoc().clientID);
     }
     expect(entryIds(host)).toEqual(["a", "b", "offline"]);
     expectConverged();
+
+    const upgraded = redial(2);
+    expect(subscribeFrame(upgraded).schemaVersion).toEqual({
+      major: 1,
+      minor: 2,
+    });
+    expect(offerOn(upgraded)).toBe(
+      encodeBase64(Y.encodeStateVector(localDoc())),
+    );
+  });
+
+  it("never claims clocks it has not integrated", () => {
+    syncColdWith(["a"]);
+    const integrated = clockOf(host, host.clientID);
+    const updates: Uint8Array[] = [];
+    host.on("update", (update: Uint8Array) => {
+      updates.push(update);
+    });
+    pushInvitedRoomEntry(host, "missed", "host");
+    pushInvitedRoomEntry(host, "late", "host");
+
+    // Only the second update arrives: its predecessor is missing, so Yjs holds
+    // it as pending rather than integrating it.
+    deliverUpdate(currentSocket(), updates[1]);
+    expect(entryIds(localDoc())).toEqual(["a"]);
+
+    const second = redial(2);
+    const offered = Y.decodeStateVector(decodeBase64(String(offerOn(second))));
+    expect(offered.get(host.clientID)).toBe(integrated);
+
+    answer(second);
+    expect(entryIds(localDoc())).toEqual(["a", "late", "missed"]);
+    expectConverged();
+  });
+
+  it("offers a vector of exactly the cap and falls back to a full open one writer past it", () => {
+    syncColdWith(["a"]);
+    growVectorTo(localDoc(), MAX_NOTIFICATIONS_STATE_VECTOR_BYTES);
+    expect(Y.encodeStateVector(localDoc()).length).toBe(
+      MAX_NOTIFICATIONS_STATE_VECTOR_BYTES,
+    );
+    expect(offerOn(redial(2))).toBe(
+      encodeBase64(Y.encodeStateVector(localDoc())),
+    );
+
+    // One clock growing from one byte to two takes the vector one byte over.
+    const smallClock = [...localDoc().store.clients.entries()].find(
+      ([client, structs]) =>
+        client >= 300_000_000 &&
+        structs[0] instanceof Y.GC &&
+        structs[0].length === 1,
+    );
+    if (smallClock === undefined) throw new Error("no one-byte clock to grow");
+    localDoc().store.clients.set(smallClock[0], [
+      new Y.GC(Y.createID(smallClock[0], 0), 128),
+    ]);
+    expect(Y.encodeStateVector(localDoc()).length).toBe(
+      MAX_NOTIFICATIONS_STATE_VECTOR_BYTES + 1,
+    );
+    expect(subscribeParams(redial(2))).toStrictEqual({});
+  });
+
+  it("sends no upload when the current replica already holds the host's deletes", () => {
+    syncColdWith(["a", "b", "c"]);
+    const hostUpdates: Uint8Array[] = [];
+    host.on("update", (update: Uint8Array) => {
+      hostUpdates.push(update);
+    });
+    host.transact(() => {
+      entryArray(host).delete(1, 1);
+    }, "host");
+    deliverUpdate(currentSocket(), hostUpdates[0]);
+    expect(entryIds(localDoc())).toEqual(["a", "c"]);
+
+    const second = redial(2);
+    const diff = answer(second);
+
+    // Both sides hold the same delete set: nothing is left to say upstream,
+    // though the client's own encoding of it is not empty.
+    expect(structsOf(diff)).toEqual([]);
+    expect(uploadsOn(second)).toHaveLength(0);
+    expectConverged();
+  });
+
+  it("detaches the old stream when the store is reset, and never rebinds it", () => {
+    const first = syncColdWith(["a", "b"]);
+    const uploadsBefore = uploadsOn(first).length;
+    const dialed = sockets.length;
+
+    useNotificationsStore.getState().reset();
+
+    // The old subscription's frames and local writes touch nothing now.
+    deliverUpdate(first, Y.encodeStateAsUpdate(host));
+    pushInvitedRoomEntry(localDoc(), "after-reset", "local");
+    expect(entryIds(localDoc())).toEqual(["after-reset"]);
+    expect(uploadsOn(first)).toHaveLength(uploadsBefore);
+    expect(useNotificationsStore.getState().snapshotMeta).toBeNull();
+
+    // Losing the old socket does not redial it.
+    first.fireClose(1006, "physical connection lost");
+    vi.advanceTimersByTime(60_000);
+    expect(sockets).toHaveLength(dialed);
+
+    // A stream opened after the reset starts from the new, empty replica.
+    useNotificationsStore.getState().reset();
+    dispose = null;
+    openStore();
+    expect(subscribeParams(connect(2))).toStrictEqual({});
   });
 });
