@@ -354,7 +354,7 @@ function crossWindowSafeStorage(): PersistStorage<PersistedSurfaceSelections> {
   return {
     getItem: (name) => {
       const stored = inner.getItem(name);
-      if (stored instanceof Promise) {
+      if (stored !== null && "then" in stored) {
         throw new Error("surface host selection storage must be synchronous");
       }
       if (stored !== null) base = { ...stored.state.selections };

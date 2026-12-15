@@ -65,20 +65,16 @@ export function CourierReplyBar(props: {
       data-testid="courier-reply-bar"
       className="flex w-full min-w-0 items-center gap-1.5"
     >
-      <span
-        style={{ "--qc": quoteColor } as CSSProperties}
-        className="flex min-w-0 flex-1 flex-col gap-px rounded-md bg-foreground/6 px-2.5 py-1.5 text-ui-sm"
-      >
-        <span className="flex min-w-0 items-center gap-1.5">
-          {reply.quoted.kind === "block" ? (
+      <CourierReplyCard
+        author={reply.author}
+        excerpt={excerpt}
+        quoteColor={quoteColor}
+        mark={
+          reply.quoted.kind === "block" ? (
             <CourierReplyAuthorMark chatId={chatId} />
-          ) : null}
-          <b className="min-w-0 truncate font-semibold text-[var(--qc)]">
-            {reply.author}
-          </b>
-        </span>
-        <span className="truncate text-foreground">{excerpt}</span>
-      </span>
+          ) : null
+        }
+      />
       <Button
         type="button"
         variant="ghost"
@@ -96,10 +92,40 @@ export function CourierReplyBar(props: {
 }
 
 /**
+ * The quoted message as the message box shows a reply: who sent it, on its own
+ * line in the bot's colour (`quoteColor`) after its mark, and one line of it.
+ * Only text: what a person can do with the reply is beside it, not in it.
+ */
+export function CourierReplyCard(props: {
+  readonly author: string;
+  readonly excerpt: string;
+  readonly quoteColor: string;
+  readonly mark: ReactNode;
+}): ReactNode {
+  return (
+    <span
+      data-testid="courier-reply-card"
+      style={{ "--qc": props.quoteColor } as CSSProperties}
+      className="flex min-w-0 flex-1 flex-col gap-px rounded-md bg-foreground/6 px-2.5 py-1.5 text-ui-sm"
+    >
+      <span className="flex min-w-0 items-center gap-1.5">
+        {props.mark}
+        <b className="min-w-0 truncate font-semibold text-[var(--qc)]">
+          {props.author}
+        </b>
+      </span>
+      <span className="truncate text-foreground">{props.excerpt}</span>
+    </span>
+  );
+}
+
+/**
  * Mounted only while replying to a bot message so idle composers subscribe to
  * nothing. Leaves the author unmarked when the thread's bot record is missing.
  */
-function CourierReplyAuthorMark(props: { readonly chatId: string }): ReactNode {
+export function CourierReplyAuthorMark(props: {
+  readonly chatId: string;
+}): ReactNode {
   const botChatId = useMaybeEpicStore((s) => {
     if (!Object.hasOwn(s.chats.byId, props.chatId)) return null;
     const chat = s.chats.byId[props.chatId];

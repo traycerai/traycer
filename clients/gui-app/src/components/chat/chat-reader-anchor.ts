@@ -59,13 +59,25 @@ function remapReadingRow(
 
 export function placeChatReaderAnchor(
   capture: ChatTimelineReaderAnchorCapture,
-  rows: ReadonlyArray<TranscriptListRow>,
+  {
+    rows,
+    listIndex,
+  }: {
+    readonly rows: readonly TranscriptListRow[];
+    readonly listIndex: ReadonlyMap<string, number>;
+  },
   messages: ReadonlyArray<ChatMessageModel>,
   splitLongTurns: boolean,
 ): ReadonlyArray<ReaderAnchorPlacement> {
-  const knownKeys = new Set(rows.map((row) => row.key));
-  const placements = new Map<string, ReaderAnchorPlacement>();
+  const candidates = capture.rows.map(({ rowId, segmentId, screenTop }) => {
+    const savedKey = segmentId === null ? rowId : `${rowId}#${segmentId}`;
+    const turnKey = assistantRowTurnKey(rowId);
+    const firstSlice =
+      turnKey === null ? rowId : assistantSliceRowId(turnKey, 0, true);
+    return { savedKey, choices: [savedKey, rowId, firstSlice], screenTop };
+  });
   const reading = capture.reading;
+  let preferred: { savedKey: string; choices: string[] } | null = null;
   if (reading !== null) {
     const { rowId, segmentId } = reading.row;
     const savedKey = segmentId === null ? rowId : `${rowId}#${segmentId}`;
@@ -78,36 +90,56 @@ export function placeChatReaderAnchor(
     // A named part still describes the captured point when no painted block
     // supplied a better identity. A segment guessed from its key may also
     // map through the unsplit owner, which would move the reader up a part.
-    const preferred = reading.blockId === null ? savedKey : mappedKey;
-    const alternate = reading.blockId === null ? mappedKey : savedKey;
-    const key = [preferred, alternate].find((candidate) =>
-      knownKeys.has(candidate),
-    );
+    preferred = {
+      savedKey,
+      choices:
+        reading.blockId === null
+          ? [savedKey, mappedKey]
+          : [mappedKey, savedKey],
+    };
+  }
+
+  // A preferred key outside the height-capped slice can still trigger a
+  // re-seat. On a miss, check all the capture's alternatives in one pass,
+  // retaining only the few absent keys instead of indexing the whole chat.
+  let absent: Set<string> | undefined;
+  const hasKey = (key: string): boolean => {
+    if (listIndex.has(key)) return true;
+    if (listIndex.size === rows.length) return false;
+    if (absent === undefined) {
+      absent = new Set(preferred?.choices);
+      for (const candidate of candidates) {
+        for (const choice of candidate.choices) absent.add(choice);
+      }
+      for (const row of rows) {
+        absent.delete(row.key);
+        if (absent.size === 0) break;
+      }
+    }
+    return !absent.has(key);
+  };
+
+  const placements = new Map<string, ReaderAnchorPlacement>();
+  if (reading !== null && preferred !== null) {
+    const key = preferred.choices.find(hasKey);
     if (key !== undefined) {
       placements.set(key, {
         key,
-        captureKey: savedKey,
-        offsetInRow: key === savedKey ? reading.offsetInRow : 0,
+        captureKey: preferred.savedKey,
+        offsetInRow: key === preferred.savedKey ? reading.offsetInRow : 0,
         screenOffset: reading.screenOffset,
         reading,
       });
     }
   }
-  for (const row of capture.rows) {
-    const { rowId, segmentId } = row;
-    const savedKey = segmentId === null ? rowId : `${rowId}#${segmentId}`;
-    const turnKey = assistantRowTurnKey(rowId);
-    const firstSlice =
-      turnKey === null ? rowId : assistantSliceRowId(turnKey, 0, true);
-    const key = [savedKey, rowId, firstSlice].find((candidate) =>
-      knownKeys.has(candidate),
-    );
+  for (const { savedKey, choices, screenTop } of candidates) {
+    const key = choices.find(hasKey);
     if (key !== undefined && !placements.has(key)) {
       placements.set(key, {
         key,
         captureKey: savedKey,
         offsetInRow: 0,
-        screenOffset: row.screenTop,
+        screenOffset: screenTop,
         reading: null,
       });
     }

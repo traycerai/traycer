@@ -164,7 +164,7 @@ export function chatMentionRefusal(
   source: EpicCanvasDragSourceData,
   box: ComposerMentionDropBox,
 ): string | null {
-  if (source.kind !== SIDEBAR_NODE_DND_TYPE || !source.mentionOnly) {
+  if (source.kind !== SIDEBAR_NODE_DND_TYPE || !source.chatRow) {
     return null;
   }
   const state = draggedChatState(source);
@@ -192,7 +192,7 @@ function sidebarNodeMention(
   source: SidebarNodeDragData,
   target: ComposerMentionDropBox,
 ): MentionAttachment | null {
-  if (source.mentionOnly) {
+  if (source.chatRow) {
     if (draggedChatState(source) === null) return null;
     return chatMention(source.epicId, source.nodeId, target);
   }

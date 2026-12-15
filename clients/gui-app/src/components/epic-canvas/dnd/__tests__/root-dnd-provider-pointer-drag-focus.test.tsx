@@ -50,6 +50,7 @@ const SOURCE: EpicCanvasSidebarNodeDragData = {
   nodeId: "node-1",
   ownerUserId: null,
   mentionOnly: false,
+  chatRow: false,
 };
 
 function DragButton(): ReactNode {

@@ -3212,6 +3212,9 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
           activeLandingDraftId: null,
         });
         await draftWindowInvoke(RunnerHostInvoke.perWindowStateUpdate, 101, {
+          epicTabs: [
+            { id: "neutral-epic", epicId: "neutral-epic", name: "Neutral" },
+          ],
           activeTabId: null,
           activeRoute: route,
           tabStripLayout: neutralLayout,

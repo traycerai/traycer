@@ -85,7 +85,6 @@ import {
   computeStableTranscriptListRows,
   didTranscriptListKeySequenceChange,
   EMPTY_STABLE_TRANSCRIPT_LIST_ROWS_STATE,
-  transcriptListKeySequence,
   type StableTranscriptListRowsState,
 } from "./chat-stable-rows";
 import { useFullscreenPinnedRowKeys } from "@/lib/sandbox/overlay-owner";
@@ -205,6 +204,8 @@ export interface ChatTimelineProps {
    * loaded. On the legacy line every row is hydrated.
    */
   readonly rows: ReadonlyArray<TranscriptListRow>;
+  /** Navigation positions in this exact slice, when already built by the owner. */
+  readonly rowIndex?: ReadonlyMap<string, number>;
   /**
    * Which ROW indexes the viewport is showing, from LegendList's viewability
    * pass - `[fromIndex, toIndex)` over `rows`, buffered by the list's render
@@ -344,6 +345,7 @@ export interface ChatTimelineProps {
  */
 export const ChatTimeline = memo(function ChatTimeline({
   rows: inputRows,
+  rowIndex,
   onVisibleRowRangeChange,
   taskTitle,
   backgroundToolBlockIds,
@@ -383,12 +385,22 @@ export const ChatTimeline = memo(function ChatTimeline({
   oldHistory,
   ...rest
 }: ChatTimelineProps) {
-  const rows = useStableChatTimelineRows(listRef, inputRows);
+  const [mount] = useState(() => ({}));
+  const rows = useMemo(() => {
+    const previous =
+      stableRows.get(mount) ?? EMPTY_STABLE_TRANSCRIPT_LIST_ROWS_STATE;
+    const next = computeStableTranscriptListRows(
+      rowIndex === undefined ? inputRows : { rows: inputRows, byKey: rowIndex },
+      previous,
+    );
+    stableRows.set(mount, next);
+    return next.result;
+  }, [inputRows, mount, rowIndex]);
   // A bot's conversation adds no footer of its own: what is docked under the
   // transcript stands apart from its last row by itself.
   const courierSkin = useCourierSkin();
 
-  const keySequenceChanged = useCommittedKeySequenceChanged(listRef, rows);
+  const keySequenceChanged = useCommittedKeySequenceChanged(mount, rows);
 
   // Set from a row-shape-changing commit until its layout has settled; see
   // the effect that owns it below.
@@ -1044,121 +1056,26 @@ function chatTimelineRowSizeHintClassName(
   return "[contain-intrinsic-size:auto_14rem]";
 }
 
-/**
- * Module-scope cache (never `useState`/`useRef`-owned - not a hook value the
- * compiler tracks for immutability at all), keyed by each `ChatTimeline`
- * mount's own `listRef` object - a stable identity for the lifetime of that
- * mounted instance (a fresh mount naturally starts a fresh cache entry, and
- * multiple simultaneously-mounted tiles never share one - which now includes
- * the retained-but-deselected chats a pane keeps alive, since pane chat
- * retention changed that). Same shape as
- * `rendered-messages.ts`'s per-context `WeakMap`s.
- *
- * The earlier `useState`-held `Map`
- * mutated mid-render was flagged as a lint loophole, not real purity - a
- * speculative/discarded React render still executes `useMemo`'s callback and
- * could publish a cache write that a LATER, actually-committed render then
- * reads. This shape is safe under that scenario for the same reason
- * `rendered-messages.ts`'s caches are: every read is immediately followed by
- * a fresh, from-scratch correctness check against the CURRENT real input,
- * never a trust-the-cache-blindly hit. Walking the scenario -
- * `computeStableChatTimelineRows(rows, previous)` per row either (a) reuses
- * `previous.byId.get(row.id)` ONLY when `isChatMessageUnchanged` confirms
- * every tracked field matches the CURRENT real `row`, or (b) falls back to
- * `row` itself - the fresh object the CURRENT real props already carry,
- * never a value derived FROM `previous`. So if a discarded speculative
- * render (rows never actually committed) writes a polluted `previous` into
- * the cache, the next REAL render can only ever (a) correctly reuse a
- * reference when its content genuinely, byte-for-byte matches what's
- * already cached - reuse is never wrong merely because of which past render
- * produced the cached value - or (b) miss and fall back to its own real,
- * already-correct `row` - never displaying wrong content. The one possible
- * cost of pollution is a missed reuse opportunity (an extra `ChatMessage`
- * memo-bail re-render), the same failure mode `rendered-messages.ts`'s own
- * cache-key mismatch path has, not a correctness bug.
- */
-const stableChatTimelineRowsCache = new WeakMap<
-  RefObject<LegendListRef | null>,
-  StableTranscriptListRowsState
->();
+// A discarded render can only offer candidates. Each reuse checks the
+// current input and the state holds no reference to earlier generations.
+const stableRows = new WeakMap<object, StableTranscriptListRowsState>();
 
-/**
- * The row shape each mounted timeline last RENDERED, keyed by that
- * mount's `listRef` exactly as `stableChatTimelineRowsCache` is. Written only
- * from a layout effect, so a render React discards never advances it - which
- * is the whole point of keeping it separate from the row-reuse cache above,
- * whose entry is published during render by design.
- */
-const committedChatTimelineKeysCache = new WeakMap<
-  RefObject<LegendListRef | null>,
-  ReadonlyArray<string>
->();
+// Only layout may advance this baseline. An abandoned render can prime
+// row reuse, but its insertions must still anchor the next real commit.
+const committedRows = new WeakMap<object, readonly TranscriptListRow[]>();
 
-/** Returns a structurally-shared copy of `rows`: for each row whose content
- *  hasn't changed since last call, the previous object reference is reused.
- *  `messages` is rebuilt wholesale on every store update (every streaming
- *  token), so this runs on nearly every render - a `use-mounted-pane-tabs.ts`
- *  -style adjust-state-during-render retry would cost a genuine extra render
- *  pass on that hot path, not just a Strict Mode dev artifact. See
- *  `stableChatTimelineRowsCache`'s own doc comment for the cache shape and
- *  why it stays correct under a discarded speculative render.
- *
- *  Row reuse is all this decides. Anything that has to reason about what the
- *  list last RENDERED - the row shape the MVCP data channel rides - reads
- *  `committedChatTimelineKeysCache` instead, precisely because this entry is
- *  published during render and a discarded render can move it. */
-function useStableChatTimelineRows(
-  listRef: RefObject<LegendListRef | null>,
-  rows: ReadonlyArray<TranscriptListRow>,
-): ReadonlyArray<TranscriptListRow> {
-  return useMemo(() => {
-    const previous =
-      stableChatTimelineRowsCache.get(listRef) ??
-      EMPTY_STABLE_TRANSCRIPT_LIST_ROWS_STATE;
-    const next = computeStableTranscriptListRows(rows, previous);
-    stableChatTimelineRowsCache.set(listRef, next);
-    return next.result;
-  }, [rows, listRef]);
-}
-
-/**
- * Whether `rows` changes the row shape - a row's key or its kind, by index -
- * relative to the shape this timeline last actually RENDERED: the signal
- * `maintainVisibleContentPosition` and the structural settle both ride.
- *
- * The baseline is published from a layout effect, never from render, and that
- * is the whole design: React discards renders, and a baseline a discarded one
- * advanced makes the real render that replaces it compare against a sequence
- * nothing ever rendered. Concretely - committed `[A,B]`, a discarded render of
- * `[A,B,C]`, then a real `[A,B,C']` - a render-time baseline would compare
- * three keys against three, call the genuine insertion settled content, and
- * hand it to the library with its anchor off. A discarded render runs no
- * layout effect, so it cannot move this.
- *
- * `listRef` is used only as the per-mount map key, exactly as
- * `stableChatTimelineRowsCache` uses it; its `current` is never read here.
- */
 function useCommittedKeySequenceChanged(
-  listRef: RefObject<LegendListRef | null>,
-  rows: ReadonlyArray<TranscriptListRow>,
+  mount: object,
+  rows: readonly TranscriptListRow[],
 ): boolean {
-  const keySequenceChanged = useMemo(
-    () =>
-      didTranscriptListKeySequenceChange(
-        committedChatTimelineKeysCache.get(listRef),
-        rows,
-      ),
-    [listRef, rows],
+  const changed = useMemo(
+    () => didTranscriptListKeySequenceChange(committedRows.get(mount), rows),
+    [mount, rows],
   );
-
   useLayoutEffect(() => {
-    committedChatTimelineKeysCache.set(
-      listRef,
-      transcriptListKeySequence(rows),
-    );
-  }, [listRef, rows]);
-
-  return keySequenceChanged;
+    committedRows.set(mount, rows);
+  }, [mount, rows]);
+  return changed;
 }
 
 /**

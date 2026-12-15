@@ -479,24 +479,10 @@ test.describe("React on a bot's bubble", () => {
   });
 });
 
-// On a phone the actions are a toolbar its keys move along: every button in it,
-// React too, is reached by the arrow keys and none is a tab stop of its own.
-test.describe("React in a phone's bar of actions", () => {
-  const BAR =
-    '[data-testid="courier-touch-layer"] [data-testid="courier-bubble-line"]';
-
-  /** The tabIndex of each button in the bar, by its name. */
-  function barTabStops(page: Page): Promise<Record<string, number>> {
-    return page.evaluate((selector) => {
-      const stops: Record<string, number> = {};
-      for (const button of document.querySelectorAll<HTMLButtonElement>(
-        `${selector} button`,
-      )) {
-        stops[button.getAttribute("aria-label") ?? ""] = button.tabIndex;
-      }
-      return stops;
-    }, BAR);
-  }
+// On a phone a tap on a bot's message opens the focus overlay with the six
+// reactions in a pill above the bubble; a person's message shows no pill.
+test.describe("React in a phone's focus overlay", () => {
+  const LAST_ROW = '[data-message-id="message-9"]';
 
   for (const phone of [
     { name: "phone 360", width: 360, height: 780 },
@@ -510,78 +496,85 @@ test.describe("React in a phone's bar of actions", () => {
         deviceScaleFactor: 1,
       });
 
-      test("React is no tab stop of its own, when the bar opens and when the host's reactions come back", async ({
+      test("a tap on the bot's message shows the pill with the viewer's current reaction pressed", async ({
         page,
       }) => {
         await openReactingFixture(page);
-        await page.getByText(/^Answer 3:/u).tap();
-        const bar = page.locator(BAR);
-        await expect(bar).toHaveCount(1);
+
+        await page.getByText(LAST_ANSWER).tap();
+
+        const pill = page.getByRole("toolbar", { name: "Reactions" });
+        await expect(pill.getByRole("button")).toHaveCount(6);
         await expect(
-          bar.getByRole("button", { name: "React", exact: true }),
-        ).toBeAttached();
-
-        const opened = await barTabStops(page);
-
-        expect(Object.keys(opened)).toContain("React");
-        expect(Object.values(opened).every((stop) => stop === -1)).toBe(true);
-
-        await page.evaluate(() => window.__reactionsProbe?.setHostMinor(55));
+          pill.getByRole("button", { name: "Heart" }),
+        ).toHaveAttribute("aria-pressed", "true");
         await expect(
-          bar.getByRole("button", { name: "React", exact: true }),
+          pill.getByRole("button", { name: "Thumbs up" }),
+        ).toHaveAttribute("aria-pressed", "false");
+      });
+
+      test("a tap on another emoji sends it, updates the chip under the message, and closes the overlay", async ({
+        page,
+      }) => {
+        await openReactingFixture(page);
+        await page.getByText(LAST_ANSWER).tap();
+        const pill = page.getByRole("toolbar", { name: "Reactions" });
+
+        await pill.getByRole("button", { name: "Eyes" }).tap();
+
+        await expect(
+          page.getByRole("dialog", { name: "Message actions" }),
         ).toHaveCount(0);
-        await page.evaluate(() => window.__reactionsProbe?.setHostMinor(56));
         await expect(
-          bar.getByRole("button", { name: "React", exact: true }),
-        ).toBeAttached();
+          page
+            .locator(LAST_ROW)
+            .getByRole("button", { name: /^You reacted with eyes/u }),
+        ).toBeVisible();
+        expect(
+          await page.evaluate(() => window.__reactionsProbe?.sent()),
+        ).toEqual([
+          { onMessageId: "record-4", onBlockId: "send-4", emoji: "👀" },
+        ]);
+      });
 
-        const restored = await barTabStops(page);
+      test("a tap on the pressed emoji takes the reaction back", async ({
+        page,
+      }) => {
+        await openReactingFixture(page);
+        await page.getByText(LAST_ANSWER).tap();
+        const pill = page.getByRole("toolbar", { name: "Reactions" });
 
-        expect(Object.keys(restored)).toContain("React");
-        expect(Object.values(restored).every((stop) => stop === -1)).toBe(true);
+        await pill.getByRole("button", { name: "Heart" }).tap();
+
+        await expect(
+          page.getByRole("dialog", { name: "Message actions" }),
+        ).toHaveCount(0);
+        await expect(
+          page
+            .locator(LAST_ROW)
+            .getByRole("button", { name: /^You reacted with heart/u }),
+        ).toHaveCount(0);
+        expect(
+          await page.evaluate(() => window.__reactionsProbe?.sent()),
+        ).toEqual([
+          { onMessageId: "record-4", onBlockId: "send-4", emoji: null },
+        ]);
+      });
+
+      test("a person's message shows no pill", async ({ page }) => {
+        await openReactingFixture(page);
+
+        await page.getByText(LAST_QUESTION).tap();
+
+        await expect(
+          page.getByRole("dialog", { name: "Message actions" }),
+        ).toHaveCount(1);
+        await expect(
+          page.getByTestId("courier-focus-reactions").getByRole("button"),
+        ).toHaveCount(0);
       });
     });
   }
-});
-
-test.describe("React on touch keeps the menu", () => {
-  test.setTimeout(10_000);
-  test.use({
-    viewport: { width: 390, height: 844 },
-    isMobile: true,
-    hasTouch: true,
-    deviceScaleFactor: 1,
-  });
-
-  test("opens six named radio rows and Remove reaction for the current choice", async ({
-    page,
-  }) => {
-    await openReactingFixture(page);
-    await page.getByText(LAST_ANSWER).tap();
-    const dock = page.locator('[data-testid="courier-touch-layer"]');
-    const react = dock.getByRole("button", { name: "React", exact: true });
-    await expect(react).toBeVisible();
-    await react.tap();
-
-    await expect(page.getByRole("menuitemradio")).toHaveText(
-      [
-        "👍Thumbs up",
-        "👀Eyes",
-        "✅Check mark",
-        "🎉Party popper",
-        "❤️Heart",
-        "😄Smile",
-      ],
-      { timeout: 1_500 },
-    );
-    await expect(
-      page.getByRole("menuitemradio", { name: /Heart/u }),
-    ).toHaveAttribute("aria-checked", "true");
-    await expect(
-      page.getByRole("menuitem", { name: "Remove reaction" }),
-    ).toBeVisible();
-    await expect(page.getByTestId("courier-reaction-row")).toHaveCount(0);
-  });
 });
 
 test.describe("a React row whose capability goes away", () => {

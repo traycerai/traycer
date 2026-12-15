@@ -30,9 +30,11 @@ export interface RegistryManagedWindow {
   focus(): void;
   getTitle(): string;
   isMaximized(): boolean;
+  isMinimized(): boolean;
   minimize(): void;
   maximize(): void;
   unmaximize(): void;
+  restore(): void;
   isDestroyed(): boolean;
   isFocused(): boolean;
   isVisible(): boolean;
@@ -250,6 +252,8 @@ export class WindowRegistry<
       record.window.show();
       appIconBadgeWindows.shown(windowId);
     }
+    // Neither showing nor focusing a minimised window brings it back.
+    if (record.window.isMinimized()) record.window.restore();
     record.window.focus();
     this.mru.touch(windowId);
     this.emitChange();

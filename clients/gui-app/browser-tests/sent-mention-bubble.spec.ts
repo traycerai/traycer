@@ -10,13 +10,12 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 
 // A mention in a person's message, on the real courier bubble (fixture
 // `src/__tests__/browser/courier-bubble-line-room.tsx` with `?scene=side&mention=1`):
-// a tap on its chip selects no message (on a phone no strip shows in the
-// conversation's touch layer), a key still reaches it with a visible ring, and
-// a key reaching a mention under "Show more" shows the whole message.
+// a tap on its chip selects no message (on a phone no focus overlay opens),
+// a key still reaches it with a visible ring, and a key reaching a mention
+// under "Show more" shows the whole message.
 
 const CHIP = '[data-composer-chip="mention"]';
-const TOUCH_STRIP =
-  '[data-testid="courier-touch-layer"] [data-testid="courier-bubble-line"]';
+const FOCUS_OVERLAY = '[data-testid="courier-focus"]';
 
 async function openSide(page: Page): Promise<void> {
   await page.goto(
@@ -71,8 +70,7 @@ test.describe("phone 390x844", () => {
 
     expect(await isChipFocused(page)).toBe(false);
     expect(await boxOf(bubble)).toEqual(before);
-    await expect(page.locator(TOUCH_STRIP)).toHaveCount(0);
-    await expect(group).not.toHaveAttribute("data-courier-selected", "");
+    await expect(page.locator(FOCUS_OVERLAY)).toHaveCount(0);
 
     await tabToChip(page, bubble);
     expect(await chip.evaluate((el) => el.matches(":focus-visible"))).toBe(

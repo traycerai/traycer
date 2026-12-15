@@ -4,6 +4,7 @@
  *
  *   mounted = {pinned terminal surfaces} ∪ LRU(cap 3, head = active tab)
  *             ∪ retained chats ∪ HTML/canvas LRU(cap 3)
+ *             ∪ tiles whose video floats
  *
  * - The LRU tracks the most recently ACTIVE ordinary tabs, so
  *   switching back to a recently used editor/spec is a visibility toggle
@@ -21,6 +22,9 @@
  *   they be evicted by - the LRU. A PTY's scrollback cannot be rebuilt from
  *   props, so eviction would destroy state (the pre-LRU policy mounted all
  *   terminals for exactly this reason).
+ * - A tile whose video file floats in picture-in-picture is pinned the same
+ *   way, until the video leaves the floating window
+ *   (`stores/epics/canvas/floating-video-tiles-store.ts`).
  * - Chat tabs have their OWN retention, kept separate from the LRU and
  *   derived from the pane's store-resident `activationHistory` rather than
  *   from any recency this hook tracks itself. See
@@ -69,6 +73,7 @@
  */
 import { useMemo, useState } from "react";
 import type { EpicCanvasTileRef, TilePane } from "@/stores/epics/canvas/types";
+import { useFloatingVideoTilesStore } from "@/stores/epics/canvas/floating-video-tiles-store";
 import {
   isRetainablePaneChat,
   RETAINED_PANE_CHAT_CAP,
@@ -238,11 +243,23 @@ export function useMountedPaneTabs(
   });
   if (!lruEquals(nextHtml, retainedHtml)) setRetainedHtml(nextHtml);
 
+  const floatingVideoIds = useFloatingVideoTilesStore((s) => s.instanceIds);
+
   return useMemo(() => {
     const mounted = new Set<string>(committedLru);
     for (const id of retainedHtml) mounted.add(id);
     for (const id of pinnedIds) mounted.add(id);
     for (const id of retainedChatIds) mounted.add(id);
+    for (const id of floatingVideoIds) {
+      if (tileByInstanceId.has(id)) mounted.add(id);
+    }
     return mounted;
-  }, [committedLru, pinnedIds, retainedChatIds, retainedHtml]);
+  }, [
+    committedLru,
+    floatingVideoIds,
+    pinnedIds,
+    retainedChatIds,
+    retainedHtml,
+    tileByInstanceId,
+  ]);
 }

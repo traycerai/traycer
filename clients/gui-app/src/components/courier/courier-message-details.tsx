@@ -2,6 +2,11 @@ import { useRef, type ReactNode } from "react";
 import { Info } from "lucide-react";
 import { AssistantMetaRow } from "@/components/chat/assistant-meta-row";
 import {
+  CourierFocusMenuRow,
+  CourierFocusSlotPortal,
+} from "@/components/courier/courier-focus-menu";
+import { useCourierFocusMenu } from "@/components/courier/use-courier-focus-menu";
+import {
   actionTabIndex,
   ownHitArea,
   useCourierActionLine,
@@ -81,53 +86,68 @@ export function CourierMessageDetailsButton(props: {
     bottom: insets.bottom + EDGE_GUTTER_PX,
     left: insets.left + EDGE_GUTTER_PX,
   };
+  // In the focus overlay it is a row of the menu, and the overlay stays
+  // while the card is open; closing the card closes the overlay too.
+  const focusMenu = useCourierFocusMenu();
   const open = props.details.openInDetailedView;
   // The switch unmounts this button, so focus would fall to the page. It goes
   // to the tile's view eye, under the composer: it names the view the person
   // is now in and is the way back. Where the tile draws none, focus is left
-  // alone.
+  // alone. The focus overlay is drawn outside the tile: its message is in it.
   const openInDetailedView =
     open === null
       ? null
       : () => {
           const tile =
-            buttonRef.current?.closest(COURIER_CHAT_TILE_SELECTOR) ?? null;
+            (focusMenu?.bubble ?? buttonRef.current)?.closest(
+              COURIER_CHAT_TILE_SELECTOR,
+            ) ?? null;
           open();
           requestAnimationFrame(() => {
             tile?.querySelector<HTMLElement>(VIEW_SWITCH)?.focus();
           });
         };
-  return (
-    <Popover>
+  const card = (
+    <Popover
+      onOpenChange={(open) => {
+        if (!open) focusMenu?.done();
+      }}
+    >
       {/* The popover's trigger outside the tooltip's, so the button carries
           the popover's `data-state`: the bubble's line stays open (and on a
           phone keeps its height) while the card is, by that attribute. */}
       <PopoverTrigger asChild>
-        <TooltipWrapper
-          label={LABEL}
-          side="top"
-          sideOffset={undefined}
-          align={undefined}
-          collisionBoundary={tooltipBoundary}
-        >
-          <Button
-            ref={buttonRef}
-            type="button"
-            variant="ghost"
-            size={size}
-            aria-label={LABEL}
-            onPointerDown={() => {
-              openedByPointer.current = true;
-            }}
-            onKeyDown={() => {
-              openedByPointer.current = false;
-            }}
-            data-own-hit-area={ownHitArea(size)}
-            tabIndex={actionTabIndex(size)}
+        {focusMenu !== null ? (
+          <CourierFocusMenuRow ref={buttonRef} label={LABEL}>
+            <Info aria-hidden />
+          </CourierFocusMenuRow>
+        ) : (
+          <TooltipWrapper
+            label={LABEL}
+            side="top"
+            sideOffset={undefined}
+            align={undefined}
+            collisionBoundary={tooltipBoundary}
           >
-            <Info className="size-3.5" aria-hidden />
-          </Button>
-        </TooltipWrapper>
+            <Button
+              ref={buttonRef}
+              type="button"
+              variant="ghost"
+              size={size}
+              aria-label={LABEL}
+              onPointerDown={() => {
+                openedByPointer.current = true;
+              }}
+              onKeyDown={() => {
+                openedByPointer.current = false;
+              }}
+              data-own-hit-area={ownHitArea(size)}
+              tabIndex={actionTabIndex(size)}
+            >
+              <Info className="size-3.5" aria-hidden />
+            </Button>
+          </TooltipWrapper>
+        )}
       </PopoverTrigger>
       <PopoverContent
         appearance="tooltip"
@@ -137,7 +157,14 @@ export function CourierMessageDetailsButton(props: {
         aria-label={LABEL}
         data-testid="courier-message-details"
         onCloseAutoFocus={(event) => {
-          if (openedByPointer.current && !touch) event.preventDefault();
+          // Opened from the focus overlay, focus goes back to the message:
+          // the row that opened the card went with the overlay.
+          if (focusMenu !== null) {
+            event.preventDefault();
+            focusMenu.bubble.focus({ preventScroll: true });
+          } else if (openedByPointer.current && !touch) {
+            event.preventDefault();
+          }
           openedByPointer.current = false;
         }}
       >
@@ -147,6 +174,12 @@ export function CourierMessageDetailsButton(props: {
         />
       </PopoverContent>
     </Popover>
+  );
+  if (focusMenu === null) return card;
+  return (
+    <CourierFocusSlotPortal menu={focusMenu} slot="details">
+      {card}
+    </CourierFocusSlotPortal>
   );
 }
 
