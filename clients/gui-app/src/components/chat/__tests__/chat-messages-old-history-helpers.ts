@@ -292,10 +292,7 @@ export function railEntries(): string[] {
 
 export function newReplyPillShown(): boolean {
   return (
-    screen
-      .queryByTestId("scroll-to-end-pill-arrow")
-      ?.closest("[data-chat-scroll-pill]")
-      ?.getAttribute("data-chat-scroll-pill-state") === "new-reply"
+    screen.queryByRole("button", { name: "New reply, jump to latest" }) !== null
   );
 }
 

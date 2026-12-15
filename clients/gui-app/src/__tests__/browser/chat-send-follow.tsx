@@ -712,7 +712,7 @@ function readProbe(): ScrollProbe {
   const node = scrollNode();
   const bounds =
     node === null ? { top: null, bottom: null } : promptBounds(node);
-  const pill = document.querySelector('[aria-label="Scroll to end"]');
+  const pill = document.querySelector("[data-chat-scroll-pill]");
   const dock = document.querySelector("[data-chat-lower-surfaces-overlay]");
   const rowEls = Array.from(
     node?.querySelectorAll<HTMLElement>("[data-message-id]") ?? [],
