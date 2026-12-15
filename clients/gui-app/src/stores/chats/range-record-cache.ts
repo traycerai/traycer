@@ -10,99 +10,51 @@ import type {
 } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import { recordByteLength } from "@traycer/protocol/persistence/chat-transcript/record-bytes";
 import { assistantTurnKey } from "@traycer/protocol/persistence/chat-transcript/fork-boundary";
-import { MAX_OUTSTANDING_HYDRATION_REQUESTS } from "@/stores/chats/recovery-ledger";
+import { CHAT_TRANSCRIPT_RECORD_HEAP_OVERHEAD_BYTES } from "@/stores/replica-memory/chat-window-budget";
+import type { RecordLedger } from "@/stores/chats/transcript-window";
 import type { RetainedValueSize } from "@/stores/replica-memory/retained-value-size";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 
-/** The single budget for bodies the transcript window does not own. */
+/** The budget for bodies the cache holds that the transcript window does not. */
 export const RANGE_RECORD_CACHE_MAX_BYTES = 16 * 1024 * 1024;
+/** What a read declares when the index does not yet name its rows' turns. */
 export const RANGE_RECORD_FALLBACK_MAX = 256;
 
 type RecordKind = TranscriptHeldRecord["kind"];
 type Body = OpenMessage | OpenChatEvent;
-export type WindowRecordLookup = (
-  kind: RecordKind,
-  id: string,
-) => Body | undefined;
 
-interface EntryFacts {
+interface CopyFacts {
   readonly id: string;
   readonly tag: string;
+  /** The turn whose rows the record belongs to. */
   readonly turn: string | null;
-  readonly order: number;
 }
 
-type CacheEntry =
-  | (EntryFacts & { readonly kind: "message"; readonly record: OpenMessage })
-  | (EntryFacts & { readonly kind: "event"; readonly record: OpenChatEvent });
+type ServedCopy = CopyFacts &
+  (
+    | { readonly kind: "message"; readonly record: OpenMessage }
+    | { readonly kind: "event"; readonly record: OpenChatEvent }
+  );
 
-interface Selection {
-  readonly turns: ReadonlySet<string> | null;
-}
-
-interface Declaration {
-  readonly order: number;
-  /** The tag each record was declared at. The budget never prunes it. */
-  readonly tags: ReadonlyMap<string, string>;
-  readonly copies: Map<string, CacheEntry>;
-}
+/** A body an answer served whole at `tag`, and its size. */
+export type HeldCopy = ServedCopy & { readonly bytes: number };
 
 /**
- * What an answer's omissions came to.
- *
- * `malformed`: no conforming host sends it. It omits a record its request did
- * not declare, omits a record it also serves or tags whole, repeats an id, or
- * places its omissions out of order. Its request stays declared, as for an
- * answer that never arrived.
- *
- * `refused`: every omission was declared, but a declared record is not held
- * at the tag the host named. `range` is the answer as served.
+ * The exact copy of each record a request declared, by {@link heldRecordKey}.
+ * It ends with the request's ledger entry and the budget never drops a copy.
  */
-export type RangeRestore =
-  | {
-      readonly kind: "restored" | "refused";
-      readonly range: OpenChatRangeResponse;
-    }
-  | { readonly kind: "malformed" };
+export interface RangeDeclaration {
+  readonly line: number;
+  readonly copies: ReadonlyMap<string, HeldCopy>;
+}
 
-const NOTHING_DECLARED: ReadonlyMap<string, string> = new Map();
+export function heldRecordKey(kind: RecordKind, id: string): string {
+  return `${kind}:${id}`;
+}
 
-/**
- * Whether a conforming host could have sent `range`'s omissions: each one
- * declared by the request (unless `declared` is `null`), none also served or
- * tagged whole, no id twice, and positions in order within the complete
- * arrays.
- */
-function omissionsAreWellFormed(
-  range: OpenChatRangeResponse,
-  declared: ReadonlyMap<string, string> | null,
-): boolean {
-  const ids = {
-    message: new Set(range.messages.map(({ messageId }) => messageId)),
-    event: new Set(range.events.map(({ eventId }) => eventId)),
-  };
-  const length = { message: range.messages.length, event: range.events.length };
-  if (ids.message.size !== length.message || ids.event.size !== length.event)
-    return false;
-  const tagged = {
-    message: range.recordTags?.messages ?? {},
-    event: range.recordTags?.events ?? {},
-  };
-  const last = { message: -1, event: -1 };
-  for (const { kind, id, index } of range.omitted ?? []) {
-    if (
-      (declared !== null && !declared.has(keyOf(kind, id))) ||
-      Object.hasOwn(tagged[kind], id) ||
-      ids[kind].has(id) ||
-      index <= last[kind] ||
-      index > length[kind]
-    )
-      return false;
-    ids[kind].add(id);
-    last[kind] = index;
-    length[kind] += 1;
-  }
-  return true;
+/** The window's entry for a record: its body and what the window charges. */
+function inWindow(window: RecordLedger, kind: RecordKind, id: string) {
+  return kind === "message" ? window.messages.get(id) : window.events.get(id);
 }
 
 // The window can keep a content-equal copy across a seat.
@@ -111,10 +63,6 @@ function sameBody<T extends Body>(
   served: T,
 ): held is T {
   return held !== undefined && jsonValuesEqual(held, served);
-}
-
-function keyOf(kind: RecordKind, id: string): string {
-  return `${kind}:${id}`;
 }
 
 /**
@@ -135,245 +83,198 @@ function steeredTurns(
   return turns;
 }
 
-/** Only an exact tag named by the host can bring a cached body back into an answer. */
-export function createRangeRecordCache(maxBytes: number) {
-  const entries = new Map<string, CacheEntry>();
-  const pending = new Map<string, Declaration>();
-  // Cold reads still need send order to reject late whole records. They
-  // allocate no copy map and never compete with a declaration for a pin.
-  const undeclared = new Map<string, number>();
-  const sizes = new WeakMap<Body, number>();
-  // A response is restored before seating, but remembered against the resulting window.
-  const orders = new WeakMap<OpenChatRangeResponse, number>();
-  let nextOrder = 0;
+function retainedSize(bytes: number, bodies: number): RetainedValueSize {
+  return {
+    rawBytes: bytes,
+    estimatedHeapBytes:
+      bytes + bodies * CHAT_TRANSCRIPT_RECORD_HEAP_OVERHEAD_BYTES,
+  };
+}
+
+/**
+ * Records `chat.subscribe@1.59` answers served whole at a tag, so a later ask
+ * can declare them. It charges each body it or a live declaration holds that
+ * the window does not, once.
+ */
+export function createRangeRecordCache(
+  maxBytes: number,
+  declarations: () => readonly RangeDeclaration[],
+) {
+  const entries = new Map<string, HeldCopy>();
   let line: number | null = null;
+  let charged: {
+    readonly bytes: number;
+    readonly bodies: number;
+    readonly pins: readonly RangeDeclaration[];
+  } | null = null;
 
-  function release(requestId: string): void {
-    pending.delete(requestId);
-    undeclared.delete(requestId);
-  }
-
-  function releaseAll(): void {
-    pending.clear();
-    undeclared.clear();
-  }
-
-  function selectLine(current: number | null): void {
-    if (current === line) return;
-    entries.clear();
-    releaseAll();
-    line = current;
-  }
-
-  function findHeld(key: string, tag: string): CacheEntry | undefined {
-    const latest = entries.get(key);
-    if (latest?.tag === tag) return latest;
-    for (const { copies } of pending.values()) {
-      const pinned = copies.get(key);
-      if (pinned?.tag === tag) return pinned;
-    }
-    return undefined;
-  }
-
-  function sizeOf(record: Body): number {
-    const known = sizes.get(record);
-    if (known !== undefined) return known;
-    const bytes = recordByteLength(record);
-    sizes.set(record, bytes);
-    return bytes;
-  }
-
-  function settle(windowRecord: WindowRecordLookup): RetainedValueSize {
-    // A superseded body may live only in a request. Count each object once,
-    // giving pins priority if a window eviction transfers ownership here.
+  /**
+   * Charge what is held, and drop the oldest entries past the budget.
+   * Declared copies are counted and never dropped.
+   */
+  function settle(window: RecordLedger): RetainedValueSize {
+    const pins = declarations();
     const retained = new Set<Body>();
     let bytes = 0;
-    function fits(entry: CacheEntry): boolean {
-      const { kind, id, record } = entry;
-      if (retained.has(record) || windowRecord(kind, id) === record)
+    function retain(copy: HeldCopy, droppable: boolean): boolean {
+      const { kind, id, record } = copy;
+      if (retained.has(record) || inWindow(window, kind, id)?.record === record)
         return true;
-      const size = sizeOf(record);
-      if (bytes + size > maxBytes) return false;
+      if (droppable && bytes + copy.bytes > maxBytes) return false;
       retained.add(record);
-      bytes += size;
+      bytes += copy.bytes;
       return true;
     }
-    for (const { copies } of pending.values()) {
-      for (const [key, entry] of copies) {
-        if (!fits(entry)) copies.delete(key);
-      }
-    }
-    for (const entry of [...entries.values()].reverse()) {
-      if (!fits(entry)) entries.delete(keyOf(entry.kind, entry.id));
-    }
-    return { rawBytes: bytes, estimatedHeapBytes: bytes };
+    for (const { copies } of pins)
+      for (const copy of copies.values()) retain(copy, false);
+    for (const entry of [...entries.values()].reverse())
+      if (!retain(entry, true))
+        entries.delete(heldRecordKey(entry.kind, entry.id));
+    charged = { bytes, bodies: retained.size, pins };
+    return retainedSize(bytes, retained.size);
   }
 
+  /**
+   * The charge once the window replaced only the records of `messageIds`
+   * since the last settle; settles when a counted declaration has ended.
+   */
+  function recharge(
+    messageIds: ReadonlySet<string>,
+    before: RecordLedger,
+    after: RecordLedger,
+  ): RetainedValueSize {
+    const pins = declarations();
+    if (charged === null || charged.pins.some((pin) => !pins.includes(pin)))
+      return settle(after);
+    let { bytes, bodies } = charged;
+    for (const id of messageIds) {
+      const was = before.messages.get(id)?.record;
+      const now = after.messages.get(id)?.record;
+      if (was === now) continue;
+      const key = heldRecordKey("message", id);
+      const copies = [
+        entries.get(key),
+        ...pins.map((pin) => pin.copies.get(key)),
+      ];
+      // The body the window let go is charged now; the one it took is free.
+      const unshared = copies.find(
+        (copy) => copy !== undefined && copy.record === was,
+      );
+      const shared = copies.find(
+        (copy) => copy !== undefined && copy.record === now,
+      );
+      bytes += (unshared?.bytes ?? 0) - (shared?.bytes ?? 0);
+      bodies += Number(unshared !== undefined) - Number(shared !== undefined);
+    }
+    if (bytes > maxBytes && bytes > charged.bytes) return settle(after);
+    charged = { bytes, bodies, pins: charged.pins };
+    return retainedSize(bytes, bodies);
+  }
+
+  /** Keep each tagged record of the complete answer `range` as the newest. */
   function remember(
     range: OpenChatRangeResponse,
     current: number | null,
-    windowRecord: WindowRecordLookup,
-  ): void {
-    selectLine(current);
+    window: RecordLedger,
+  ): RetainedValueSize {
+    if (current !== line) {
+      entries.clear();
+      line = current;
+    }
     const tags = range.recordTags;
-    if (current === null || tags === undefined) return;
-    const order = orders.get(range) ?? ++nextOrder;
-    const steered = steeredTurns(range.messages);
-    function put(entry: CacheEntry, held: Body | undefined): void {
-      const { kind, id, record } = entry;
+    if (current === null || tags === undefined) return settle(window);
+    function put(served: ServedCopy): void {
+      const { kind, id, tag, record } = served;
       if (!id.length || id.length > TRANSCRIPT_HELD_RECORD_ID_MAX_CHARS) return;
-      const key = keyOf(kind, id);
+      const key = heldRecordKey(kind, id);
       const previous = entries.get(key);
-      // Tags are opaque. A discarded answer cannot displace the window's
-      // copy, and the send order breaks ties outside the window.
-      if (
-        previous !== undefined &&
-        (previous.order > order ||
-          (previous.record === held && held !== record))
-      )
+      const held = inWindow(window, kind, id);
+      const shared = held?.record === record;
+      // A discarded answer cannot displace a body the window holds.
+      if (!shared && previous !== undefined && previous.record === held?.record)
         return;
       entries.delete(key);
-      if (previous?.tag === entry.tag && held !== record) {
-        entries.set(key, { ...previous, order });
+      if (!shared && previous?.tag === tag) {
+        entries.set(key, previous);
         return;
       }
-      Object.freeze(record);
-      entries.set(key, entry);
+      entries.set(key, {
+        ...served,
+        bytes:
+          held !== undefined && shared ? held.bytes : recordByteLength(record),
+      });
     }
+    const steered = steeredTurns(range.messages);
     for (const message of range.messages) {
       const id = message.messageId;
       if (!Object.hasOwn(tags.messages, id)) continue;
-      const held = windowRecord("message", id);
-      const record = sameBody(held, message) ? held : message;
-      put(
-        {
-          kind: "message",
-          id,
-          record,
-          order,
-          tag: tags.messages[id],
-          turn:
-            message.role === "assistant"
-              ? assistantTurnKey(message)
-              : (steered.get(id) ?? null),
-        },
-        held,
-      );
+      const held = window.messages.get(id)?.record;
+      put({
+        kind: "message",
+        id,
+        tag: tags.messages[id],
+        record: sameBody(held, message) ? held : message,
+        turn:
+          message.role === "assistant"
+            ? assistantTurnKey(message)
+            : (steered.get(id) ?? null),
+      });
     }
     for (const event of range.events) {
       const id = event.eventId;
       if (!Object.hasOwn(tags.events, id)) continue;
-      const held = windowRecord("event", id);
-      const record = sameBody(held, event) ? held : event;
-      put(
-        {
-          kind: "event",
-          id,
-          record,
-          order,
-          tag: tags.events[id],
-          turn: typeof event.turnId === "string" ? event.turnId : null,
-        },
-        held,
-      );
+      const held = window.events.get(id)?.record;
+      put({
+        kind: "event",
+        id,
+        tag: tags.events[id],
+        record: sameBody(held, event) ? held : event,
+        turn: typeof event.turnId === "string" ? event.turnId : null,
+      });
     }
-    settle(windowRecord);
-  }
-
-  function declare(
-    requestId: string,
-    current: number | null,
-    { turns }: Selection,
-  ): readonly TranscriptHeldRecord[] {
-    selectLine(current);
-    if (current === null || pending.size >= MAX_OUTSTANDING_HYDRATION_REQUESTS)
-      return [];
-    const candidates = [...entries.values()];
-    // A declared record saves its body, so the largest go first.
-    const chosen = (
-      turns === null
-        ? candidates
-        : candidates.filter(
-            (entry) => entry.turn !== null && turns.has(entry.turn),
-          )
-    )
-      .sort((a, b) => sizeOf(b.record) - sizeOf(a.record))
-      .slice(
-        0,
-        turns === null
-          ? RANGE_RECORD_FALLBACK_MAX
-          : TRANSCRIPT_RANGE_HELD_RECORDS_MAX,
-      );
-    if (chosen.length === 0) {
-      if (undeclared.size < MAX_OUTSTANDING_HYDRATION_REQUESTS)
-        undeclared.set(requestId, ++nextOrder);
-      return [];
-    }
-    pending.set(requestId, {
-      order: ++nextOrder,
-      tags: new Map(
-        chosen.map((entry) => [keyOf(entry.kind, entry.id), entry.tag]),
-      ),
-      copies: new Map(
-        chosen.map((entry) => [keyOf(entry.kind, entry.id), entry]),
-      ),
-    });
-    return chosen.map(({ kind, id, tag }) => ({ kind, id, tag }));
+    return settle(window);
   }
 
   /**
-   * `declared`: the tags the request named, or `null` once the ledger has let
-   * it go, when any exact holder may restore it.
+   * The records held for `turns` (any, while the index names none), the
+   * largest first past the bound; `null` when there are none.
    */
-  function rebuild(
-    range: OpenChatRangeResponse,
-    declared: ReadonlyMap<string, string> | null,
-  ): RangeRestore {
-    const omitted = range.omitted ?? [];
-    if (omitted.length === 0) return { kind: "restored", range };
-    // Shape before content: a copy the cache cannot supply must not change
-    // how the rest of the answer reads.
-    if (!omissionsAreWellFormed(range, declared)) return { kind: "malformed" };
-    const messages = [...range.messages];
-    const events = [...range.events];
-    for (const { kind, id, tag, index } of omitted) {
-      const key = keyOf(kind, id);
-      const copy =
-        declared === null || declared.get(key) === tag
-          ? findHeld(key, tag)
-          : undefined;
-      if (copy === undefined) return { kind: "refused", range };
-      if (copy.kind === "message") messages.splice(index, 0, copy.record);
-      else events.splice(index, 0, copy.record);
-    }
-    const { omitted: _omitted, ...served } = range;
-    return { kind: "restored", range: { ...served, messages, events } };
-  }
-
-  function restore(range: OpenChatRangeResponse): RangeRestore {
-    const { requestId } = range;
-    const declaration = pending.get(requestId);
-    const declared =
-      declaration?.tags ??
-      (undeclared.has(requestId) ? NOTHING_DECLARED : null);
-    const result = rebuild(range, declared);
-    if (result.kind === "malformed") return result;
-    if (result.kind === "restored")
-      orders.set(
-        result.range,
-        declaration?.order ?? undeclared.get(requestId) ?? 0,
-      );
-    release(requestId);
-    return result;
+  function declare(
+    current: number | null,
+    turns: ReadonlySet<string> | null,
+  ): RangeDeclaration | null {
+    if (current === null || current !== line) return null;
+    const reached: HeldCopy[] = [];
+    for (const entry of entries.values())
+      if (turns === null || (entry.turn !== null && turns.has(entry.turn)))
+        reached.push(entry);
+    if (reached.length === 0) return null;
+    const bound =
+      turns === null
+        ? RANGE_RECORD_FALLBACK_MAX
+        : TRANSCRIPT_RANGE_HELD_RECORDS_MAX;
+    const chosen =
+      reached.length <= bound
+        ? reached
+        : // A declared record saves its body, so the largest go first.
+          reached.sort((a, b) => b.bytes - a.bytes).slice(0, bound);
+    return {
+      line: current,
+      copies: new Map(
+        chosen.map((copy) => [heldRecordKey(copy.kind, copy.id), copy]),
+      ),
+    };
   }
 
   return {
     declare,
     remember,
     settle,
-    restore,
-    release,
-    releaseAll,
-    clear: (): void => selectLine(null),
+    recharge,
+    clear: (): void => {
+      entries.clear();
+      line = null;
+      charged = null;
+    },
   };
 }

@@ -1173,7 +1173,12 @@ describe("passive proof after the final skeleton chunk", () => {
     (initial) => {
       const rebuilding = initial === "known digest" ? start() : cold();
       const ledger = createRecoveryLedger();
-      ledger.openRange({ requestId: "older", epoch: EPOCH, range });
+      ledger.openRange({
+        requestId: "older",
+        epoch: EPOCH,
+        range,
+        declaration: null,
+      });
       const changed = {
         epoch: EPOCH,
         fromOrdinal: 0,
@@ -1212,7 +1217,12 @@ describe("passive proof after the final skeleton chunk", () => {
       ).toBe(true);
 
       const now = { ...after.range(1, 1), requestId: "current" };
-      ledger.openRange({ requestId: now.requestId, epoch: EPOCH, range });
+      ledger.openRange({
+        requestId: now.requestId,
+        epoch: EPOCH,
+        range,
+        declaration: null,
+      });
       expect(
         ledger.rangeAnswerIsStale({
           requestId: now.requestId,

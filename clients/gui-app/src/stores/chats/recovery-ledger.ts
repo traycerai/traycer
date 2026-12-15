@@ -14,6 +14,7 @@ import {
   assistantRowTurnKey,
 } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
+import type { RangeDeclaration } from "@/stores/chats/range-record-cache";
 
 /**
  * # One recovery ledger: what was asked, what is owed, what may be trusted
@@ -72,6 +73,8 @@ export interface RecoveryRangeEntry {
   readonly indexedBodyRevision: number;
   readonly passiveRead?: PassiveRangeRead | undefined;
   readonly interviewProgress: ReadonlyMap<string, RangeInterviewProgress>;
+  /** The records the request declared it holds; ends with the entry. */
+  readonly declaration: RangeDeclaration | null;
   /**
    * Ordinals whose body a later frame invalidated while the request was
    * outstanding, or `"all"`. Clipped to the request's extent by the caller.
@@ -129,6 +132,7 @@ export interface RecoveryLedger {
     readonly interviewProgress?:
       | RecoveryRangeEntry["interviewProgress"]
       | undefined;
+    readonly declaration: RangeDeclaration | null;
   }) => { readonly capEvicted: readonly RecoveryRangeEntry[] };
   /**
    * Mark ordinals invalidated while requests were outstanding - the existing
@@ -164,6 +168,8 @@ export interface RecoveryLedger {
   }) => void;
   /** The outstanding entry, even after the caller releases its wait. */
   readonly range: (requestId: string) => RecoveryRangeEntry | undefined;
+  /** What the outstanding entries declared they hold. */
+  readonly declarations: () => readonly RangeDeclaration[];
   /** Outstanding reads that may still carry evidence for the same proof. */
   readonly passiveInterviewRanges: (
     epoch: number,
@@ -320,6 +326,7 @@ export function createRecoveryLedger(): RecoveryLedger {
         range: input.range,
         passiveRead: input.passiveRead,
         interviewProgress: new Map(input.interviewProgress),
+        declaration: input.declaration,
         indexedBodyRevision,
         superseded: new Set<number>(),
       });
@@ -436,6 +443,10 @@ export function createRecoveryLedger(): RecoveryLedger {
       }
     },
     range: (requestId) => ranges.get(requestId),
+    declarations: () =>
+      [...ranges.values()].flatMap(({ declaration }) =>
+        declaration === null ? [] : [declaration],
+      ),
     passiveInterviewRanges: (epoch, proofId) =>
       [...ranges.values()].filter(
         (entry) =>

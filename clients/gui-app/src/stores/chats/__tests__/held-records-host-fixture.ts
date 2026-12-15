@@ -27,7 +27,12 @@ import {
 import type { ChatEvent } from "@traycer/protocol/persistence/epic/chat-events";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-held-records";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
-import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
+import {
+  createChatSessionStore,
+  type ChatSessionStoreHandle,
+} from "@/stores/chats/chat-session-store";
+import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
+import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import type { OrdinalRange } from "@/stores/chats/transcript-window";
 
 export const EPIC_ID = "epic-viewport";
@@ -319,6 +324,18 @@ export function hostTranscript(
   edit: TurnEdit,
   headBytes: number,
 ): HostTranscript {
+  return hostTranscriptWithEvents(edit, headBytes, 0);
+}
+
+/**
+ * As {@link hostTranscript}, with `eventCount` events decorating the settled
+ * turn: served with its rows, drawn as none of their own.
+ */
+export function hostTranscriptWithEvents(
+  edit: TurnEdit,
+  headBytes: number,
+  eventCount: number,
+): HostTranscript {
   const messages: Message[] = [];
   for (let ordinal = 0; ordinal < 10; ordinal += 1)
     messages.push(userMessage(`u-${ordinal}`, ordinal));
@@ -371,7 +388,21 @@ export function hostTranscript(
       ],
     }),
   );
-  const events: ChatEvent[] = [];
+  const events: ChatEvent[] = Array.from({ length: eventCount }, (_, at) => ({
+    eventId: `old-event-${at}`,
+    type: "checkpoint.captured",
+    timestamp: 17,
+    clientActionId: null,
+    actor: null,
+    message: null,
+    turnId: OLD_TURN,
+    messageId: null,
+    queueItemId: null,
+    approvalId: null,
+    blockId: null,
+    severity: "info",
+    metadata: null,
+  }));
   // Index digests encode each record, key order included, and a client parses
   // a frame's records into the schema's key order. Records here are in that
   // order, so the digests the index carries match the client's copies.
@@ -757,4 +788,83 @@ export function oldTurnOf(host: HostTranscript): Message {
   const record = host.lookup.messagesById.get("old-turn");
   if (record === undefined) throw new Error("Expected the old turn");
   return record;
+}
+
+export interface ViewportHarness extends HeldRecordsPort {
+  readonly rangeRequests: ChatLoadRangeRequest[];
+  /** How many `resnapshot` requests the client has sent. */
+  resnapshotCount(): number;
+  callbacks(): ChatStreamCallbacks;
+  /**
+   * The id of the request a `range` frame would be answering right now.
+   *
+   * Throws when nothing is outstanding, and that is the point rather than
+   * defensive noise: the host sends a `range` for exactly one reason - to
+   * answer a `loadRange` - so a test injecting one without having asked is
+   * modelling a frame the wire cannot produce. The store discards such a
+   * response (see `rangeResponseIsStale`), so a harness that let it through
+   * would be asserting against a code path no host can reach.
+   */
+  lastRangeRequestId(): string;
+}
+
+export function createViewportHarness(): ViewportHarness {
+  return createViewportHarnessOn(null);
+}
+
+/** A harness whose stream negotiated `line` for held records (`null`: below 1.59). */
+export function createViewportHarnessOn(line: number | null): ViewportHarness {
+  const rangeRequests: ChatLoadRangeRequest[] = [];
+  let resnapshots = 0;
+  let callbacks: ChatStreamCallbacks | null = null;
+  const handle = createChatSessionStore({
+    environment: CHAT_STORE_TEST_ENVIRONMENT,
+    hostId: "host-viewport",
+    epicId: EPIC_ID,
+    chatId: CHAT_ID,
+    userId: OWNER_ID,
+    onAuthError: null,
+    onProviderAuthError: null,
+    wakeTransport: null,
+    streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
+    streamClientFactory: (_epicId, _chatId, nextCallbacks) => {
+      callbacks = nextCallbacks;
+      return {
+        sendAction: () => undefined,
+        sameTurnSteeringProtocolSupported: () => true,
+        draftBlobBridgeSupported: () => true,
+        requestTranscriptRange: (request) => {
+          rangeRequests.push(request);
+        },
+        requestResnapshot: () => {
+          resnapshots += 1;
+        },
+        heldRecordsLine: () => line,
+        close: () => undefined,
+      };
+    },
+  });
+  const live = (): ChatStreamCallbacks => {
+    if (callbacks === null) throw new Error("Expected callbacks");
+    return callbacks;
+  };
+  return {
+    handle,
+    rangeRequests,
+    requests: () => rangeRequests,
+    deliverSnapshot: (frame) => live().onWindowedSnapshot(frame),
+    deliverSkeleton: (frame) => live().onSkeletonChunk(frame),
+    deliverIndexChanged: (frame) => live().onIndexChanged(frame),
+    deliverRange: (frame) => live().onRange(frame),
+    resnapshotCount: () => resnapshots,
+    callbacks: () => {
+      if (callbacks === null) throw new Error("Expected callbacks");
+      return callbacks;
+    },
+    lastRangeRequestId: () => {
+      const last = rangeRequests.at(-1);
+      if (last === undefined) throw new Error("Expected an outstanding range");
+      return last.requestId;
+    },
+  };
 }

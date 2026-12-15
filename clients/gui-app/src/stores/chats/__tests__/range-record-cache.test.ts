@@ -1,48 +1,31 @@
-import { describe, expect, it, vi } from "vitest";
-import { assistantRow } from "@traycer/protocol/host/agent/gui/__tests__/chat-subscribe-frame-fixtures";
-import {
-  openAssistantMessageSchema,
-  type OpenChatEvent,
-  type OpenMessage,
+import { describe, expect, it } from "vitest";
+import type {
+  OpenChatEvent,
+  OpenMessage,
 } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import {
   TRANSCRIPT_RANGE_HELD_RECORDS_MAX,
   type OpenChatRangeResponse,
-  type TranscriptHeldRecord,
-  type TranscriptOmittedRecord,
 } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
-import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-held-records";
-import { MAX_OUTSTANDING_HYDRATION_REQUESTS } from "@/stores/chats/recovery-ledger";
 import { recordByteLength } from "@traycer/protocol/persistence/chat-transcript/record-bytes";
+import { CHAT_TRANSCRIPT_RECORD_HEAP_OVERHEAD_BYTES } from "@/stores/replica-memory/chat-window-budget";
+import { validateRangeAnswer } from "@/stores/chats/range-answer-validation";
 import {
   RANGE_RECORD_CACHE_MAX_BYTES,
   RANGE_RECORD_FALLBACK_MAX,
   createRangeRecordCache,
-  type RangeRestore,
-  type WindowRecordLookup,
+  type RangeDeclaration,
 } from "@/stores/chats/range-record-cache";
-
-const LINE = CHAT_SUBSCRIBE_HELD_RECORDS_MINOR;
-
-const assistant = openAssistantMessageSchema.parse(assistantRow([]));
-
-function turnMessage(turnId: string, text: string): OpenMessage {
-  return {
-    ...assistant,
-    messageId: turnId,
-    turnId,
-    blocks: [
-      {
-        type: "text",
-        blockId: `${turnId}-text`,
-        status: "completed",
-        timestamp: 2,
-        text,
-        providerNotice: null,
-      },
-    ],
-  };
-}
+import {
+  LINE,
+  NOTHING_HELD,
+  countingLedger,
+  heldCopy,
+  servedWhole,
+  turnEvent,
+  turnMessage,
+  windowHolding,
+} from "./range-record-fixtures";
 
 function steeredTurn(turnId: string, steeredId: string): OpenMessage {
   const turn = turnMessage(turnId, "text");
@@ -84,657 +67,369 @@ function steeredUser(messageId: string): OpenMessage {
   };
 }
 
-function turnEvent(eventId: string, turnId: string): OpenChatEvent {
-  return {
-    eventId,
-    type: "queue.cancelled",
-    timestamp: 3,
-    clientActionId: null,
-    actor: null,
-    message: null,
-    turnId,
-    messageId: null,
-    queueItemId: null,
-    approvalId: null,
-    blockId: null,
-    severity: "info",
-    metadata: {},
-  };
+/** A cache whose live declarations are whatever the test puts in `live`. */
+function cacheWith(maxBytes: number) {
+  const live: RangeDeclaration[] = [];
+  return { cache: createRangeRecordCache(maxBytes, () => [...live]), live };
 }
 
-/** A 1.59 answer serving `messages` and `events` whole, each at its tag. */
-function servedWhole(input: {
-  readonly requestId: string;
-  readonly messages: readonly OpenMessage[];
-  readonly events: readonly OpenChatEvent[];
-  readonly tag: string;
-}): OpenChatRangeResponse {
-  return {
-    requestId: input.requestId,
-    epoch: 1,
-    fromOrdinal: 0,
-    rowIds: input.messages.map(({ messageId }) => `row-${messageId}`),
-    messages: [...input.messages],
-    events: [...input.events],
-    rowContext: {},
-    reachedStart: false,
-    reachedEnd: false,
-    recordTags: {
-      messages: Object.fromEntries(
-        input.messages.map(({ messageId }) => [messageId, input.tag]),
-      ),
-      events: Object.fromEntries(
-        input.events.map(({ eventId }) => [eventId, input.tag]),
-      ),
-    },
-  };
+function declaredIds(declaration: RangeDeclaration | null): readonly string[] {
+  return [...(declaration?.copies.values() ?? [])].map(({ id }) => id).sort();
 }
 
-/** A 1.59 answer to `requestId` serving `messages` whole and naming `omitted`. */
-function withOmissions(
-  requestId: string,
+function whole(
   messages: readonly OpenMessage[],
-  omitted: readonly TranscriptOmittedRecord[],
+  events: readonly OpenChatEvent[],
+  tag: string,
 ): OpenChatRangeResponse {
-  return {
-    ...servedWhole({ requestId, messages, events: [], tag: "fresh" }),
-    omitted: [...omitted],
-  };
+  return servedWhole({ requestId: "read", messages, events, tag });
 }
 
-const nothingHeld: WindowRecordLookup = () => undefined;
-
-const UNNAMED = { turns: null };
-
-const heldTurn = { kind: "message", id: "t", tag: "v1" } as const;
-
-function warmTurn() {
-  const cache = createRangeRecordCache(RANGE_RECORD_CACHE_MAX_BYTES);
-  const message = turnMessage("t", "one");
-  const selection = { turns: new Set(["t"]) };
-  cache.remember(
-    servedWhole({
-      requestId: "first",
-      messages: [message],
-      events: [],
-      tag: "v1",
-    }),
-    LINE,
-    () => message,
+/** What the cache must charge for `bodies` held outside the window. */
+function chargeOf(bodies: readonly (OpenMessage | OpenChatEvent)[]) {
+  const rawBytes = bodies.reduce(
+    (sum, body) => sum + recordByteLength(body),
+    0,
   );
-  return { cache, message, selection };
-}
-
-function omittedTurn(requestId: string): OpenChatRangeResponse {
-  return withOmissions(requestId, [], [{ ...heldTurn, index: 0 }]);
-}
-
-/** Declared records in id order; the held list's own order carries nothing. */
-function byId(
-  held: readonly TranscriptHeldRecord[],
-): readonly TranscriptHeldRecord[] {
-  return [...held].sort((a, b) => a.id.localeCompare(b.id));
-}
-
-function restoredRange(result: RangeRestore): OpenChatRangeResponse {
-  if (result.kind !== "restored")
-    throw new Error(`Expected a restore, not ${result.kind}`);
-  return result.range;
+  return {
+    rawBytes,
+    estimatedHeapBytes:
+      rawBytes + bodies.length * CHAT_TRANSCRIPT_RECORD_HEAP_OVERHEAD_BYTES,
+  };
 }
 
 describe("range record cache", () => {
-  it("puts omissions back in the host's order, sharing the declared objects", () => {
-    const cache = createRangeRecordCache(RANGE_RECORD_CACHE_MAX_BYTES);
-    const head = turnMessage("t-1", "head");
-    const tail = turnMessage("t-2", "tail");
-    const event = turnEvent("e-1", "t-1");
+  it("declares a turn's records, its steered users and events with it, and no other turn's", () => {
+    const { cache } = cacheWith(RANGE_RECORD_CACHE_MAX_BYTES);
     cache.remember(
-      servedWhole({
-        requestId: "first",
-        messages: [head, tail],
-        events: [event],
-        tag: "v1",
-      }),
-      LINE,
-      nothingHeld,
-    );
-    expect(
-      byId(
-        cache.declare("again", LINE, {
-          turns: new Set(["t-1", "t-2"]),
-        }),
+      whole(
+        [steeredTurn("t", "s"), steeredUser("s"), turnMessage("other", "x")],
+        [turnEvent("e", "t")],
+        "v1",
       ),
-    ).toEqual([
-      { kind: "event", id: "e-1", tag: "v1" },
-      { kind: "message", id: "t-1", tag: "v1" },
-      { kind: "message", id: "t-2", tag: "v1" },
-    ]);
-
-    const between = turnMessage("t-3", "between");
-    const restored = restoredRange(
-      cache.restore(
-        withOmissions(
-          "again",
-          [between],
-          [
-            { kind: "message", id: "t-1", tag: "v1", index: 0 },
-            { kind: "message", id: "t-2", tag: "v1", index: 2 },
-            { kind: "event", id: "e-1", tag: "v1", index: 0 },
-          ],
-        ),
-      ),
-    );
-
-    expect(restored.messages).toEqual([head, between, tail]);
-    expect(restored.messages[0]).toBe(head);
-    expect(Object.isFrozen(head)).toBe(true);
-    expect(restored.events[0]).toBe(event);
-    expect(restored).not.toHaveProperty("omitted");
-  });
-
-  it.each([
-    {
-      label: "a tag other than the declared copy's",
-      kind: "refused",
-      omitted: [{ kind: "message", id: "t-1", tag: "v2", index: 0 }],
-    },
-    {
-      label: "a record it never declared",
-      kind: "malformed",
-      omitted: [{ kind: "message", id: "t-9", tag: "v1", index: 0 }],
-    },
-    {
-      label: "the same omission twice",
-      kind: "malformed",
-      omitted: [
-        { kind: "message", id: "t-1", tag: "v1", index: 0 },
-        { kind: "message", id: "t-1", tag: "v1", index: 1 },
-      ],
-    },
-    {
-      label: "positions out of order",
-      kind: "malformed",
-      omitted: [
-        { kind: "message", id: "t-2", tag: "v1", index: 1 },
-        { kind: "message", id: "t-1", tag: "v1", index: 0 },
-      ],
-    },
-    {
-      label: "a position past the complete array",
-      kind: "malformed",
-      omitted: [{ kind: "message", id: "t-1", tag: "v1", index: 2 }],
-    },
-  ] as const)("finds an answer naming $label $kind", ({ kind, omitted }) => {
-    const cache = createRangeRecordCache(RANGE_RECORD_CACHE_MAX_BYTES);
-    cache.remember(
-      servedWhole({
-        requestId: "first",
-        messages: [turnMessage("t-1", "one"), turnMessage("t-2", "two")],
-        events: [],
-        tag: "v1",
-      }),
       LINE,
-      nothingHeld,
+      NOTHING_HELD,
     );
-    cache.declare("again", LINE, {
-      turns: new Set(["t-1", "t-2"]),
-    });
-    const messages = [turnMessage("t-3", "between")];
-    expect(cache.restore(withOmissions("again", messages, omitted))).toEqual(
-      kind === "malformed"
-        ? { kind }
-        : { kind, range: withOmissions("again", messages, omitted) },
-    );
-  });
-
-  it("finds an omission its read declared, and also tags whole at another version, malformed", () => {
-    const { cache, selection } = warmTurn();
-    cache.declare("again", LINE, selection);
-    expect(
-      cache.restore({
-        ...omittedTurn("again"),
-        recordTags: { messages: { t: "v2" }, events: {} },
-      }),
-    ).toEqual({ kind: "malformed" });
-  });
-
-  it("finds an omission malformed when its read declared nothing, until the ledger lets that read go", () => {
-    const { cache, message, selection } = warmTurn();
-    expect(cache.declare("cold", LINE, { turns: new Set() })).toEqual([]);
-    expect(cache.restore(omittedTurn("cold"))).toEqual({ kind: "malformed" });
-    expect(cache.restore(omittedTurn("cold"))).toEqual({ kind: "malformed" });
-    cache.release("cold");
-    expect(restoredRange(cache.restore(omittedTurn("cold"))).messages).toEqual([
-      message,
+    expect(declaredIds(cache.declare(LINE, new Set(["t"])))).toEqual([
+      "e",
+      "s",
+      "t",
     ]);
-    expect(cache.declare("next", LINE, selection)).toEqual([heldTurn]);
+    expect(cache.declare(LINE, new Set(["none"]))).toBeNull();
   });
 
-  it("declares nothing below 1.59, and drops what it holds when the line changes", () => {
-    const cache = createRangeRecordCache(RANGE_RECORD_CACHE_MAX_BYTES);
-    const answer = servedWhole({
-      requestId: "first",
-      messages: [turnMessage("t-1", "one")],
-      events: [],
-      tag: "v1",
-    });
-    cache.remember(answer, null, nothingHeld);
-    expect(cache.declare("a", LINE, { turns: new Set(["t-1"]) })).toEqual([]);
-
-    cache.remember(answer, LINE, nothingHeld);
-    expect(cache.declare("b", null, { turns: new Set(["t-1"]) })).toEqual([]);
-    expect(
-      cache.declare("c", LINE + 1, {
-        turns: new Set(["t-1"]),
-      }),
-    ).toEqual([]);
+  it("declares nothing below 1.59, or on a line it holds nothing for", () => {
+    const { cache } = cacheWith(RANGE_RECORD_CACHE_MAX_BYTES);
+    const turns = new Set(["t-1", "t-2"]);
+    cache.remember(
+      whole([turnMessage("t-1", "one")], [], "v1"),
+      null,
+      NOTHING_HELD,
+    );
+    expect(cache.declare(LINE, turns)).toBeNull();
 
     cache.remember(
-      servedWhole({
-        requestId: "next",
-        messages: [turnMessage("t-2", "two")],
-        events: [],
-        tag: "v1",
-      }),
+      whole([turnMessage("t-1", "one")], [], "v1"),
+      LINE,
+      NOTHING_HELD,
+    );
+    expect(cache.declare(null, turns)).toBeNull();
+    expect(cache.declare(LINE + 1, turns)).toBeNull();
+
+    cache.remember(
+      whole([turnMessage("t-2", "two")], [], "v1"),
       LINE + 1,
-      nothingHeld,
+      NOTHING_HELD,
     );
-    expect(
-      cache.declare("d", LINE + 1, {
-        turns: new Set(["t-1", "t-2"]),
-      }),
-    ).toEqual([{ kind: "message", id: "t-2", tag: "v1" }]);
-  });
-
-  it("keeps steered users and events with their turn and excludes other turns", () => {
-    const cache = createRangeRecordCache(RANGE_RECORD_CACHE_MAX_BYTES);
-    cache.remember(
-      servedWhole({
-        requestId: "first",
-        messages: [
-          steeredTurn("t", "s"),
-          steeredUser("s"),
-          turnMessage("other", "text"),
-        ],
-        events: [turnEvent("e", "t")],
-        tag: "v1",
-      }),
-      LINE,
-      nothingHeld,
-    );
-    expect(
-      byId(cache.declare("named", LINE, { turns: new Set(["t"]) })).map(
-        ({ id }) => id,
-      ),
-    ).toEqual(["e", "s", "t"]);
-  });
-
-  it("indexes a changed steer under the assistant restored into the answer", () => {
-    const cache = createRangeRecordCache(RANGE_RECORD_CACHE_MAX_BYTES);
-    const selection = { turns: new Set(["t"]) };
-    const steer = steeredUser("s");
-    cache.remember(
-      servedWhole({
-        requestId: "first",
-        messages: [steeredTurn("t", "s"), steer],
-        events: [],
-        tag: "v1",
-      }),
-      LINE,
-      nothingHeld,
-    );
-    cache.declare("stale", LINE, selection);
-    cache.declare("update", LINE, selection);
-    const incoming = withOmissions(
-      "update",
-      [{ ...steer, timestamp: 4 }],
-      [{ ...heldTurn, index: 0 }],
-    );
-    cache.remember(restoredRange(cache.restore(incoming)), LINE, nothingHeld);
-    const stale = restoredRange(
-      cache.restore({
-        ...incoming,
-        requestId: "stale",
-        messages: [steer],
-        recordTags: { messages: { s: "v1" }, events: {} },
-      }),
-    );
-    cache.remember(stale, LINE, nothingHeld);
-    expect(byId(cache.declare("next", LINE, selection))).toEqual([
-      { kind: "message", id: "s", tag: "fresh" },
-      heldTurn,
-    ]);
+    expect(declaredIds(cache.declare(LINE + 1, turns))).toEqual(["t-2"]);
   });
 
   it("declares a turn's largest records when it holds more than a held list carries", () => {
-    const cache = createRangeRecordCache(RANGE_RECORD_CACHE_MAX_BYTES);
+    const { cache } = cacheWith(RANGE_RECORD_CACHE_MAX_BYTES);
     const large = (eventId: string): OpenChatEvent => ({
       ...turnEvent(eventId, "t"),
       metadata: { output: "x".repeat(4096) },
     });
-    const events = [
-      large("large-first"),
-      ...Array.from(
-        { length: TRANSCRIPT_RANGE_HELD_RECORDS_MAX + 50 },
-        (_, i) => turnEvent(`small-${i}`, "t"),
-      ),
-      large("large-last"),
-    ];
     cache.remember(
-      servedWhole({ requestId: "first", messages: [], events, tag: "v1" }),
+      whole(
+        [],
+        [
+          large("large-first"),
+          ...Array.from(
+            { length: TRANSCRIPT_RANGE_HELD_RECORDS_MAX + 50 },
+            (_, i) => turnEvent(`small-${i}`, "t"),
+          ),
+          large("large-last"),
+        ],
+        "v1",
+      ),
       LINE,
-      nothingHeld,
+      NOTHING_HELD,
     );
-    const held = cache.declare("again", LINE, { turns: new Set(["t"]) });
-    expect(held).toHaveLength(TRANSCRIPT_RANGE_HELD_RECORDS_MAX);
-    expect(held.slice(0, 2).map(({ id }) => id)).toEqual(
-      expect.arrayContaining(["large-first", "large-last"]),
-    );
+    const ids = declaredIds(cache.declare(LINE, new Set(["t"])));
+    expect(ids).toHaveLength(TRANSCRIPT_RANGE_HELD_RECORDS_MAX);
+    expect(ids).toEqual(expect.arrayContaining(["large-first", "large-last"]));
   });
 
-  it("takes the largest 256 declarable records for unnamed rows", () => {
-    const cache = createRangeRecordCache(RANGE_RECORD_CACHE_MAX_BYTES);
+  it("declares the largest 256 records it holds for rows the index does not name", () => {
+    const { cache } = cacheWith(RANGE_RECORD_CACHE_MAX_BYTES);
     const messages = Array.from(
       { length: RANGE_RECORD_FALLBACK_MAX + 1 },
       (_, i) => turnMessage(String(i).padStart(3, "0"), "x".repeat(i)),
     );
-    cache.remember(
-      servedWhole({
-        requestId: "first",
-        messages: [...messages, turnMessage("x".repeat(257), "x".repeat(4096))],
-        events: [turnEvent("", "t")],
-        tag: "v1",
-      }),
-      LINE,
-      nothingHeld,
-    );
-    expect(
-      cache.declare("fallback", LINE, UNNAMED).map(({ id }) => id),
-    ).toEqual(
-      messages
-        .slice(1)
-        .reverse()
-        .map((message) => message.messageId),
+    cache.remember(whole(messages, [], "v1"), LINE, NOTHING_HELD);
+    expect(declaredIds(cache.declare(LINE, null))).toEqual(
+      messages.slice(1).map(({ messageId }) => messageId),
     );
   });
 
-  it("accepts boundary ids and excludes invalid ids from named turns", () => {
-    const cache = createRangeRecordCache(RANGE_RECORD_CACHE_MAX_BYTES);
-    const longest = "e".repeat(256);
+  it("ranks a body the window holds by the window's charge, without measuring it", () => {
+    const { cache } = cacheWith(RANGE_RECORD_CACHE_MAX_BYTES);
+    const shared = turnEvent("shared", "t");
+    const window = {
+      ...NOTHING_HELD,
+      events: new Map([
+        [
+          "shared",
+          {
+            record: shared,
+            bytes: Number.MAX_SAFE_INTEGER,
+            servedAt: 0,
+            touchedAt: 0,
+          },
+        ],
+      ]),
+    };
     cache.remember(
-      servedWhole({
-        requestId: "first",
-        messages: [turnMessage("t", "yes"), turnMessage("x".repeat(257), "no")],
-        events: [turnEvent("", "t"), turnEvent(longest, "t")],
-        tag: "v1",
-      }),
-      LINE,
-      nothingHeld,
-    );
-    expect(
-      byId(
-        cache.declare("named", LINE, {
-          turns: new Set(["t", "x".repeat(257)]),
-        }),
-      ).map(({ id }) => id),
-    ).toEqual([longest, "t"]);
-  });
-
-  it.each(["window", "cache"] as const)(
-    "leaves v2 in the %s when a late whole v1 is discarded",
-    (owner) => {
-      const cache = createRangeRecordCache(RANGE_RECORD_CACHE_MAX_BYTES);
-      const current = turnMessage("t", "new");
-      const window: WindowRecordLookup = () =>
-        owner === "window" ? current : undefined;
-      cache.declare("late", LINE, UNNAMED);
-      cache.declare("newer", LINE, UNNAMED);
-      const newer = servedWhole({
-        requestId: "newer",
-        messages: [current],
-        events: [],
-        tag: "v2",
-      });
-      cache.restore(newer);
-      cache.remember(newer, LINE, window);
-      const late = servedWhole({
-        requestId: "late",
-        messages: [turnMessage("t", "old")],
-        events: [],
-        tag: "v1",
-      });
-      cache.restore(late);
-      cache.remember(late, LINE, window);
-      expect(cache.declare("next", LINE, UNNAMED)).toEqual([
-        { kind: "message", id: "t", tag: "v2" },
-      ]);
-      expect(cache.settle(window).rawBytes).toBe(
-        owner === "window" ? 0 : recordByteLength(current),
-      );
-    },
-  );
-
-  it("charges a shared body when the window replaces it", () => {
-    const { cache, message } = warmTurn();
-    const replacement = { ...message, timestamp: 7 };
-    expect(cache.settle(() => message).rawBytes).toBe(0);
-    expect(cache.settle(() => replacement).rawBytes).toBe(
-      recordByteLength(message),
-    );
-  });
-
-  it("never exceeds the budget when a pinned body leaves the window", () => {
-    const cache = createRangeRecordCache(1);
-    const message = turnMessage("t", "big");
-    const window: WindowRecordLookup = () => message;
-    cache.remember(
-      servedWhole({
-        requestId: "first",
-        messages: [{ ...message }],
-        events: [],
-        tag: "v1",
-      }),
+      whole(
+        [],
+        [
+          ...Array.from(
+            { length: TRANSCRIPT_RANGE_HELD_RECORDS_MAX },
+            (_, i) => ({
+              ...turnEvent(`other-${i}`, "t"),
+              metadata: { output: "x".repeat(64) },
+            }),
+          ),
+          shared,
+        ],
+        "v1",
+      ),
       LINE,
       window,
     );
-    expect(cache.settle(window).rawBytes).toBe(0);
-    expect(cache.declare("pin", LINE, UNNAMED)).toEqual([
-      { kind: "message", id: "t", tag: "v1" },
-    ]);
-    expect(cache.settle(nothingHeld).rawBytes).toBe(0);
-    expect(cache.restore(omittedTurn("pin")).kind).toBe("refused");
-    expect(cache.declare("next", LINE, UNNAMED)).toEqual([]);
+    expect(declaredIds(cache.declare(LINE, new Set(["t"])))).toContain(
+      "shared",
+    );
   });
 
-  it("keeps all earlier pins when a ninth concurrent read goes out undeclared", () => {
-    const { cache, message, selection } = warmTurn();
-    cache.declare("miss", LINE, { turns: new Set(["other"]) });
-    const declarations = Array.from(
-      { length: MAX_OUTSTANDING_HYDRATION_REQUESTS },
-      (_, index) => cache.declare(String(index), LINE, selection),
-    );
-    const overflow = cache.declare("overflow", LINE, selection);
-    expect(overflow).toEqual([]);
-    expect(declarations.at(-1)).toEqual([heldTurn]);
-    // Only the oldest pin holds v1 now.
+  it("keeps only ids a declaration may carry", () => {
+    const { cache } = cacheWith(RANGE_RECORD_CACHE_MAX_BYTES);
+    const longest = "e".repeat(256);
     cache.remember(
-      servedWhole({
-        requestId: "changed",
-        messages: [turnMessage("t", "changed")],
-        events: [],
-        tag: "v2",
-      }),
-      LINE,
-      nothingHeld,
-    );
-    for (let index = 1; index < MAX_OUTSTANDING_HYDRATION_REQUESTS; index += 1)
-      cache.release(String(index));
-    expect(restoredRange(cache.restore(omittedTurn("0"))).messages[0]).toBe(
-      message,
-    );
-  });
-
-  it("keeps a shared record after one of its declarations gets a malformed answer", () => {
-    const { cache, message, selection } = warmTurn();
-    cache.declare("bad", LINE, selection);
-    cache.declare("good", LINE, selection);
-    expect(
-      cache.restore(
-        withOmissions("bad", [message], [{ ...heldTurn, index: 0 }]),
+      whole(
+        [turnMessage("t", "yes"), turnMessage("x".repeat(257), "no")],
+        [turnEvent("", "t"), turnEvent(longest, "t")],
+        "v1",
       ),
-    ).toEqual({ kind: "malformed" });
-    expect(restoredRange(cache.restore(omittedTurn("good"))).messages[0]).toBe(
-      message,
+      LINE,
+      NOTHING_HELD,
     );
-    expect(cache.declare("next", LINE, selection)).toEqual([heldTurn]);
+    expect(
+      declaredIds(cache.declare(LINE, new Set(["t", "x".repeat(257)]))),
+    ).toEqual([longest, "t"]);
   });
 
-  it("restores the exact declared tag if the window reacquires it after budget eviction", () => {
-    const cache = createRangeRecordCache(1);
-    const answer = servedWhole({
-      requestId: "first",
-      messages: [turnMessage("t", "one")],
-      events: [],
-      tag: "v1",
-    });
-    cache.remember(answer, LINE, () => answer.messages[0]);
-    cache.declare("pin", LINE, UNNAMED);
-    cache.settle(nothingHeld);
-    expect(cache.declare("miss", LINE, UNNAMED)).toEqual([]);
-    const reacquired = turnMessage("t", "one");
+  it("keeps the window's body when a discarded answer serves another", () => {
+    const { cache } = cacheWith(RANGE_RECORD_CACHE_MAX_BYTES);
+    const current = turnMessage("t", "new");
+    const window = windowHolding([current]);
+    cache.remember(whole([current], [], "v2"), LINE, window);
+    cache.remember(whole([turnMessage("t", "old")], [], "v1"), LINE, window);
+    expect([
+      ...(cache.declare(LINE, new Set(["t"]))?.copies.values() ?? []),
+    ]).toEqual([expect.objectContaining({ tag: "v2", record: current })]);
+  });
+
+  it("charges each body it holds that the window does not, once, with the window's per-record overhead", () => {
+    const { cache, live } = cacheWith(RANGE_RECORD_CACHE_MAX_BYTES);
+    const shared = turnMessage("a", "in the window");
+    const alone = turnMessage("b", "only here");
+    const event = turnEvent("e", "a");
+    const superseded = turnMessage("c", "first version");
     cache.remember(
-      { ...answer, requestId: "miss", messages: [reacquired] },
+      whole([shared, alone, superseded], [event], "v1"),
       LINE,
-      () => reacquired,
+      NOTHING_HELD,
     );
-    expect(restoredRange(cache.restore(omittedTurn("pin"))).messages[0]).toBe(
-      reacquired,
+    const declared = cache.declare(LINE, new Set(["a", "b", "c"]));
+    if (declared === null) throw new Error("Expected a declaration");
+    live.push(declared, declared);
+    cache.remember(
+      whole([turnMessage("c", "second version")], [], "v2"),
+      LINE,
+      NOTHING_HELD,
+    );
+    const window = windowHolding([shared]);
+    expect(cache.settle(window)).toEqual(
+      chargeOf([alone, event, superseded, turnMessage("c", "second version")]),
+    );
+    live.length = 0;
+    expect(cache.settle(window)).toEqual(
+      chargeOf([alone, event, turnMessage("c", "second version")]),
     );
   });
 
-  it.each(["the original read", "another read"] as const)(
-    "restores a late omission of a superseded version pinned by %s",
-    (holder) => {
-      const { cache, message, selection } = warmTurn();
-      vi.useFakeTimers();
-      try {
-        cache.declare("late", LINE, selection);
-        if (holder === "another read") {
-          cache.declare("other", LINE, selection);
-          cache.release("late");
-        }
-        cache.remember(
-          servedWhole({
-            requestId: "changed",
-            messages: [turnMessage("t", "changed")],
-            events: [],
-            tag: "v2",
-          }),
-          LINE,
-          nothingHeld,
-        );
-        vi.advanceTimersByTime(31_000);
-        cache.settle(nothingHeld);
-        expect(
-          restoredRange(cache.restore(omittedTurn("late"))).messages[0],
-        ).toBe(message);
-        expect(cache.declare("next", LINE, selection)).toEqual([
-          { kind: "message", id: "t", tag: "v2" },
-        ]);
-      } finally {
-        vi.useRealTimers();
-      }
-    },
-  );
-
-  it.each(["message", "event"] as const)(
-    "finds a duplicate %s id malformed",
-    (kind) => {
-      const cache = createRangeRecordCache(RANGE_RECORD_CACHE_MAX_BYTES);
-      const answer = servedWhole({
-        requestId: "first",
-        messages: [turnMessage("t", "one")],
-        events: [turnEvent("e", "t")],
-        tag: "v1",
-      });
-      cache.remember(answer, LINE, nothingHeld);
-      cache.declare("again", LINE, UNNAMED);
-      expect(
-        cache.restore({
-          ...answer,
-          requestId: "again",
-          omitted: [
-            { kind, id: kind === "message" ? "t" : "e", tag: "v1", index: 0 },
-          ],
-        }),
-      ).toEqual({ kind: "malformed" });
-    },
-  );
-
-  it.each(["answer", "ledger eviction", "authority boundary"] as const)(
-    "charges a superseded copy shared by two pins once and releases it on %s",
-    (reason) => {
-      const cache = createRangeRecordCache(RANGE_RECORD_CACHE_MAX_BYTES);
-      const old = turnMessage("t", "old");
-      const current = turnMessage("t", "new");
-      const window: WindowRecordLookup = () => current;
-      cache.remember(
-        servedWhole({
-          requestId: "first",
-          messages: [old],
-          events: [],
-          tag: "v1",
-        }),
-        LINE,
-        nothingHeld,
-      );
-      cache.declare("one", LINE, UNNAMED);
-      cache.declare("pin", LINE, UNNAMED);
-      cache.remember(
-        servedWhole({
-          requestId: "newer",
-          messages: [current],
-          events: [],
-          tag: "v2",
-        }),
-        LINE,
-        window,
-      );
-      expect(cache.settle(window).rawBytes).toBe(recordByteLength(old));
-      cache.restore(withOmissions("one", [], []));
-      expect(cache.settle(window).rawBytes).toBe(recordByteLength(old));
-      if (reason === "authority boundary") cache.releaseAll();
-      if (reason === "ledger eviction") cache.release("pin");
-      if (reason === "answer") cache.restore(withOmissions("pin", [], []));
-      expect(cache.settle(window).rawBytes).toBe(0);
-      expect(cache.restore(omittedTurn("pin")).kind).toBe("refused");
-      expect(cache.declare("next", LINE, UNNAMED)).toEqual([
-        { kind: "message", id: "t", tag: "v2" },
-      ]);
-    },
-  );
-
-  it("bounds whole answers before the next declaration and charges only the newest fitting bodies", () => {
-    const earlier = turnMessage("a", "one");
-    const recent = turnMessage("b", "two");
-    const bytes = recordByteLength(recent);
-    const cache = createRangeRecordCache(bytes);
-    cache.remember(
-      servedWhole({
-        requestId: "first",
-        messages: [earlier, recent],
-        events: [],
-        tag: "v1",
-      }),
-      LINE,
-      nothingHeld,
+  it("keeps every declared copy past the budget and drops the oldest entries instead", () => {
+    const pinned = turnMessage("pinned", "declared");
+    const older = turnMessage("older", "x".repeat(64));
+    const newer = turnMessage("newer", "x".repeat(64));
+    const { cache, live } = cacheWith(
+      recordByteLength(pinned) + recordByteLength(newer),
     );
-    expect(cache.declare("again", LINE, UNNAMED)).toEqual([
-      { kind: "message", id: "b", tag: "v1" },
+    cache.remember(whole([pinned], [], "v1"), LINE, windowHolding([pinned]));
+    const declared = cache.declare(LINE, new Set(["pinned"]));
+    if (declared === null) throw new Error("Expected a declaration");
+    live.push(declared);
+    cache.remember(whole([older, newer], [], "v1"), LINE, NOTHING_HELD);
+
+    expect(cache.settle(NOTHING_HELD)).toEqual(chargeOf([pinned, newer]));
+    expect(
+      declaredIds(cache.declare(LINE, new Set(["pinned", "older", "newer"]))),
+    ).toEqual(["newer", "pinned"]);
+    expect(declared.copies.get("message:pinned")?.record).toBe(pinned);
+  });
+
+  it("keeps a restored record as the newest, so the budget drops older entries first", () => {
+    const first = turnMessage("t-1", "x".repeat(64));
+    const second = turnMessage("t-2", "x".repeat(64));
+    const third = turnMessage("t-3", "x".repeat(64));
+    const { cache } = cacheWith(
+      recordByteLength(first) + recordByteLength(third),
+    );
+    cache.remember(whole([first, second], [], "v1"), LINE, NOTHING_HELD);
+    const declared = cache.declare(LINE, new Set(["t-1"]));
+    if (declared === null) throw new Error("Expected a declaration");
+    const complete = validateRangeAnswer(
+      {
+        ...whole([], [], "v1"),
+        omitted: [{ kind: "message", id: "t-1", tag: "v1", index: 0 }],
+      },
+      declared,
+      LINE,
+    );
+    if (complete === null) throw new Error("Expected a complete answer");
+    cache.remember(complete, LINE, NOTHING_HELD);
+    cache.remember(whole([third], [], "v1"), LINE, NOTHING_HELD);
+    expect(
+      declaredIds(cache.declare(LINE, new Set(["t-1", "t-2", "t-3"]))),
+    ).toEqual(["t-1", "t-3"]);
+  });
+
+  it("restores a late omission of a superseded version from its request's own declaration", () => {
+    const { cache, live } = cacheWith(RANGE_RECORD_CACHE_MAX_BYTES);
+    const original = turnMessage("t", "one");
+    cache.remember(whole([original], [], "v1"), LINE, NOTHING_HELD);
+    const late = cache.declare(LINE, new Set(["t"]));
+    if (late === null) throw new Error("Expected a declaration");
+    live.push(late);
+    cache.remember(
+      whole([turnMessage("t", "changed")], [], "v2"),
+      LINE,
+      NOTHING_HELD,
+    );
+    cache.settle(NOTHING_HELD);
+
+    const complete = validateRangeAnswer(
+      {
+        ...whole([], [], "v1"),
+        omitted: [{ kind: "message", id: "t", tag: "v1", index: 0 }],
+      },
+      late,
+      LINE,
+    );
+    expect(complete?.messages[0]).toBe(original);
+    expect([
+      ...(cache.declare(LINE, new Set(["t"]))?.copies.values() ?? []),
+    ]).toEqual([expect.objectContaining({ tag: "v2" })]);
+  });
+
+  it("indexes a steer served whole next to a restored turn under that turn", () => {
+    const { cache } = cacheWith(RANGE_RECORD_CACHE_MAX_BYTES);
+    const turn = steeredTurn("t", "s");
+    cache.remember(
+      whole([turn, steeredUser("s")], [], "v1"),
+      LINE,
+      NOTHING_HELD,
+    );
+    const declared = cache.declare(LINE, new Set(["t"]));
+    if (declared === null) throw new Error("Expected a declaration");
+    const complete = validateRangeAnswer(
+      {
+        ...whole([{ ...steeredUser("s"), timestamp: 4 }], [], "fresh"),
+        omitted: [{ kind: "message", id: "t", tag: "v1", index: 0 }],
+      },
+      { ...declared, copies: new Map([["message:t", heldCopy(turn, "v1")]]) },
+      LINE,
+    );
+    if (complete === null) throw new Error("Expected a complete answer");
+    cache.remember(complete, LINE, NOTHING_HELD);
+    expect(
+      [...(cache.declare(LINE, new Set(["t"]))?.copies.values() ?? [])]
+        .map(({ id, tag }) => ({ id, tag }))
+        .sort((a, b) => a.id.localeCompare(b.id)),
+    ).toEqual([
+      { id: "s", tag: "fresh" },
+      { id: "t", tag: "v1" },
     ]);
-    expect(cache.settle(nothingHeld)).toEqual({
-      rawBytes: bytes,
-      estimatedHeapBytes: bytes,
-    });
+  });
+
+  it("re-charges an in-place rewrite from the rewritten record's copies alone", () => {
+    const { cache } = cacheWith(RANGE_RECORD_CACHE_MAX_BYTES);
+    const events = Array.from({ length: 3000 }, (_, i) =>
+      turnEvent(`e-${i}`, "t"),
+    );
+    const before = turnMessage("t", "before");
+    const after = turnMessage("t", "after");
+    cache.remember(
+      whole([before], events, "v1"),
+      LINE,
+      windowHolding([before, ...events]),
+    );
+    let visits = 0;
+    const count = (): void => {
+      visits += 1;
+    };
+
+    const recharged = cache.recharge(
+      new Set(["t"]),
+      countingLedger(windowHolding([before, ...events]), count),
+      countingLedger(windowHolding([after, ...events]), count),
+    );
+
+    expect(visits).toBe(2);
+    expect(recharged).toEqual(chargeOf([before]));
+    expect(cache.settle(windowHolding([after, ...events]))).toEqual(recharged);
+  });
+
+  it("settles in full once a declaration it counted has ended", () => {
+    const { cache, live } = cacheWith(RANGE_RECORD_CACHE_MAX_BYTES);
+    const original = turnMessage("t", "one");
+    cache.remember(whole([original], [], "v1"), LINE, NOTHING_HELD);
+    const declared = cache.declare(LINE, new Set(["t"]));
+    if (declared === null) throw new Error("Expected a declaration");
+    live.push(declared);
+    cache.remember(
+      whole([turnMessage("t", "two")], [], "v2"),
+      LINE,
+      NOTHING_HELD,
+    );
+    expect(cache.settle(NOTHING_HELD)).toEqual(
+      chargeOf([original, turnMessage("t", "two")]),
+    );
+    live.length = 0;
+    expect(cache.recharge(new Set(), NOTHING_HELD, NOTHING_HELD)).toEqual(
+      chargeOf([turnMessage("t", "two")]),
+    );
   });
 });

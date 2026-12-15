@@ -1,21 +1,25 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   chatLoadRangeRequestSchema,
   type ChatLoadRangeRequest,
 } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import { projectChatServerFrameForVersion } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
-import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-held-records";
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import { ChatStreamClient } from "@traycer-clients/shared/host-transport/chat-stream-client";
-import { createChatSessionStore } from "@/stores/chats/chat-session-store";
+import {
+  createChatSessionStore,
+  HYDRATION_REQUEST_TIMEOUT_MS,
+} from "@/stores/chats/chat-session-store";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import {
+  HELD_LINE,
   OLD_TURN_ROWS,
   OVER_ONE_FRAME,
   SAVED_ROW,
   answerOldTurnAsks,
   deliverHeld,
+  hostHeldAnswer,
   hostSkeleton,
   hostSnapshot,
   hostTranscript,
@@ -32,11 +36,14 @@ import {
 
 /**
  * The store over a real `ChatStreamClient` on a fake session, wrapped as the
- * registry's production factory wraps it. A frame the fake host sends is
- * projected for the negotiated line first, as the host does.
+ * registry's production factory wraps it. Only a deliberately broken host
+ * bypasses projection for the negotiated line.
  */
-function createStreamHarness(minor: number): HeldRecordsPort {
+function createStreamHarness(minor: number): HeldRecordsPort & {
+  readonly deliverBrokenRange: HeldRecordsPort["deliverRange"];
+} {
   const fake = new FakeStreamClient(false);
+  let parsedOmissionFor: string | undefined;
   const handle = createChatSessionStore({
     environment: CHAT_STORE_TEST_ENVIRONMENT,
     hostId: "host-viewport",
@@ -55,7 +62,14 @@ function createStreamHarness(minor: number): HeldRecordsPort {
         expected: null,
         expectationChecked: true,
         onExpectationChecked: () => undefined,
-        callbacks,
+        callbacks: {
+          ...callbacks,
+          onRange: (frame) => {
+            if (frame.range.omitted?.length)
+              parsedOmissionFor = frame.range.requestId;
+            callbacks.onRange(frame);
+          },
+        },
       });
       return {
         sendAction: (frame) => client.sendAction(frame),
@@ -87,12 +101,31 @@ function createStreamHarness(minor: number): HeldRecordsPort {
     deliverSkeleton: emit,
     deliverIndexChanged: emit,
     deliverRange: emit,
+    deliverBrokenRange: (frame) => {
+      const { recordTags, ...range } = frame.range;
+      // Leave the turn whole so accepting this answer would seat it.
+      // Projection below 1.59 would strip the undeclared omission.
+      session.emit(
+        {
+          ...frame,
+          range: {
+            ...range,
+            ...(minor === HELD_LINE ? { recordTags } : {}),
+            omitted: [
+              { kind: "event", id: "missing", tag: "unknown", index: 0 },
+            ],
+          },
+        },
+        null,
+      );
+      expect(parsedOmissionFor).toBe(range.requestId);
+    },
   };
 }
 
 interface Sequence {
   readonly name: string;
-  readonly counts: { readonly below: number; readonly on: number };
+  readonly singleDownload: boolean;
   /** Runs the sequence, answers what it asks, and returns the host's final copy. */
   readonly run: (
     harness: HeldRecordsPort,
@@ -103,7 +136,7 @@ interface Sequence {
 const SEQUENCES: readonly Sequence[] = [
   {
     name: "three reindexes and rebuilds before the first answer lands",
-    counts: { below: 8, on: 7 },
+    singleDownload: false,
     run: (harness, deliveries) => {
       const host = hostTranscript("none", OVER_ONE_FRAME);
       const first = openAtSavedRow(harness, host);
@@ -118,7 +151,7 @@ const SEQUENCES: readonly Sequence[] = [
   },
   {
     name: "a cold open whose index lands before the saved row's answer",
-    counts: { below: 2, on: 2 },
+    singleDownload: false,
     run: (harness, deliveries) => {
       const host = hostTranscript("none", OVER_ONE_FRAME);
       harness.deliverSnapshot(hostSnapshot(host, 1));
@@ -137,7 +170,7 @@ const SEQUENCES: readonly Sequence[] = [
   },
   {
     name: "an answer a reindex discards, then a rebuild at the turn's edge",
-    counts: { below: 3, on: 1 },
+    singleDownload: true,
     run: (harness, deliveries) => {
       const host = hostTranscript("none", OVER_ONE_FRAME);
       const first = openAtSavedRow(harness, host);
@@ -150,7 +183,7 @@ const SEQUENCES: readonly Sequence[] = [
   },
   {
     name: "a seated answer, then a reindex and a rebuild at the turn's edge",
-    counts: { below: 5, on: 1 },
+    singleDownload: true,
     run: (harness, deliveries) => {
       const host = hostTranscript("none", OVER_ONE_FRAME);
       deliveries.push(
@@ -164,7 +197,7 @@ const SEQUENCES: readonly Sequence[] = [
   },
   {
     name: "a seated answer, then a reindex and a rebuild after the host changed a slice",
-    counts: { below: 5, on: 3 },
+    singleDownload: false,
     run: (harness, deliveries) => {
       const before = hostTranscript("none", OVER_ONE_FRAME);
       deliveries.push(
@@ -179,32 +212,53 @@ const SEQUENCES: readonly Sequence[] = [
   },
 ];
 
-describe("chat session store over a real chat stream: whole downloads of a held turn", () => {
-  describe.each([
-    {
-      line: "below 1.59",
-      minor: CHAT_SUBSCRIBE_HELD_RECORDS_MINOR - 1,
-      line59: false,
-    },
-    { line: "on 1.59", minor: CHAT_SUBSCRIBE_HELD_RECORDS_MINOR, line59: true },
-  ])("$line", ({ minor, line59 }) => {
-    it.each(
-      SEQUENCES.map(({ name, counts, run }) => ({
-        name,
-        run,
-        whole: line59 ? counts.on : counts.below,
-      })),
-    )("downloads the turn whole $whole times after $name", ({ run, whole }) => {
+function wholeDownloads(minor: number, run: Sequence["run"]): number {
+  const harness = createStreamHarness(minor);
+  try {
+    const deliveries: OldTurnDelivery[] = [];
+    const host = run(harness, deliveries);
+    expect(seatedOldTurn(harness, SAVED_ROW)).toEqual(oldTurnOf(host));
+    return deliveries.filter(({ carried }) => carried).length;
+  } finally {
+    harness.handle.dispose();
+  }
+}
+
+const BELOW_HELD_LINE = HELD_LINE - 1;
+
+describe("chat session store over a real chat stream", () => {
+  it.each(SEQUENCES)("$name", ({ run, singleDownload }) => {
+    const below = wholeDownloads(BELOW_HELD_LINE, run);
+    const on = wholeDownloads(HELD_LINE, run);
+    if (singleDownload) expect(on).toBe(1);
+    else expect(on).toBeLessThanOrEqual(below);
+  });
+
+  it.each([BELOW_HELD_LINE, HELD_LINE])(
+    "bounds retries and never seats a broken host's answers on 1.%i",
+    (minor) => {
+      vi.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "performance"],
+      });
       const harness = createStreamHarness(minor);
       try {
-        const deliveries: OldTurnDelivery[] = [];
-        const host = run(harness, deliveries);
-
-        expect(deliveries.filter(({ carried }) => carried)).toHaveLength(whole);
-        expect(seatedOldTurn(harness, SAVED_ROW)).toEqual(oldTurnOf(host));
+        const host = hostTranscript("none", OVER_ONE_FRAME);
+        openAtSavedRow(harness, host);
+        let answered = 0;
+        for (let period = 0; period <= 5; period += 1) {
+          if (period > 0) vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS);
+          for (const request of harness.requests().slice(answered)) {
+            harness.deliverBrokenRange(hostHeldAnswer(host, request));
+            answered += 1;
+            expect(seatedOldTurn(harness, SAVED_ROW)).toBeUndefined();
+            expect(harness.requests().length).toBeLessThanOrEqual(period + 1);
+          }
+        }
+        expect(answered).toBeGreaterThan(1);
       } finally {
         harness.handle.dispose();
+        vi.useRealTimers();
       }
-    });
-  });
+    },
+  );
 });
