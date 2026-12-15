@@ -4336,7 +4336,7 @@ export class DesktopStateService {
 
   admitDraftAuthorEdit(
     edit: AuthoredDraftEdit,
-    input: "first" | "fork" | "edit",
+    input: "snapshot" | "edit",
   ): DraftTakeSlot | null {
     if (edit.clearRevision !== this.clearRevision) return null;
     const { address } = edit;
@@ -4357,29 +4357,21 @@ export class DesktopStateService {
       this.landingStagingRetirements?.retiredState(edit.draftId) === "retired"
     )
       return null;
-    // A detach used to arrive as a preference write before authorship.
-    // Like that write it cannot replace a slot main has already admitted:
-    // another window can still send its observed version of that ID.
-    const mayReplace =
-      input !== "edit" &&
+    // A composer snapshot used to write its ID before authorship.
+    // Like admitMirroredDraftEdits, let it replace an ordinary row,
+    // including a replica this window hasn't seen. Never displace an
+    // admitted slot or a live empty successor reserved by a Send.
+    const replace =
+      input === "snapshot" &&
+      address.kind === "chat-composer" &&
       taken === undefined &&
-      !this.draftTakeSlots.has(draftTakeSlotKey(address));
-    // A first edit used to write its allocated ID before authorship.
-    // An ordinary row (including a replica unseen in this window) cannot
-    // claim that ID's rights. Preserve an empty successor only when the
-    // ledger knows it is live. In-memory admissions above always win.
-    const useAllocation =
-      mayReplace &&
-      input === "first" &&
       current !== null &&
+      current.draftId !== edit.draftId &&
+      !this.draftTakeSlots.has(draftTakeSlotKey(address)) &&
       (current.row !== null ||
         this.landingStagingRetirements?.retiredState(current.draftId) !==
           "live");
-    const slot = admitAuthoredDraftEdit(
-      edit,
-      useAllocation ? null : current,
-      mayReplace && input === "fork",
-    );
+    const slot = admitAuthoredDraftEdit(edit, replace ? null : current);
     if (slot === null) return null;
     if (slot.draftId !== edit.draftId)
       this.takenDraftAddresses.set(edit.draftId, address);

@@ -75,25 +75,15 @@ export function prepareDraftTake(
 export function admitAuthoredDraftEdit(
   edit: AuthoredDraftEdit,
   current: DraftTakeSlot | null,
-  fork: boolean,
 ): DraftTakeSlot | null {
   const row = parseMirroredDraftRow(edit.row);
   if (row === null) return null;
-  // Detaching a foreign row and editing it now share a turn. Honor the
-  // fork only while the address still holds that ancestor. A sibling's
-  // take always wins, including its empty replacement slot.
-  const detach =
-    fork &&
-    edit.address.kind === "chat-composer" &&
-    current !== null &&
-    current.row !== null &&
-    row.supersedes === current.draftId;
-  const draftId = detach ? edit.draftId : (current?.draftId ?? edit.draftId);
+  const draftId = current?.draftId ?? edit.draftId;
   return {
     draftId,
     editId: authoredDraftEditId(edit),
     used: true,
-    leased: !detach && current?.leased === true,
+    leased: current?.leased === true,
     row:
       draftId === edit.draftId
         ? row.draftId === draftId

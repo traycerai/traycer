@@ -117,16 +117,11 @@ export function authorComposerSnapshot(
   address: DraftTakeAddress,
   draftId: string | null,
   row: Readonly<Record<string, unknown>>,
-  fork: boolean,
 ) {
   if (!desktopLandingSends()) return null;
   const accountId = useAuthStore.getState().profile?.userId ?? null;
   const input = createEdit(address, row);
-  const answer = authorDesktopComposerDraft(
-    { ...input, draftId },
-    accountId,
-    fork,
-  );
+  const answer = authorDesktopComposerDraft({ ...input, draftId }, accountId);
   // Without an account the old path only allocated and checked the ID.
   // No edit may be remembered for a later sign-in.
   if (accountId === null)

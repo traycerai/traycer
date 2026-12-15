@@ -196,7 +196,7 @@ type StoreStatus =
 export interface LandingSendsLedger {
   admitDraftAuthorEdit?(
     edit: AuthoredDraftEdit,
-    input: "first" | "fork" | "edit",
+    input: "snapshot" | "edit",
   ): { readonly draftId: string } | null;
   occupyDraftSlot?(address: DraftTakeAddress, clearRevision: number): void;
   releaseDraftSlot?(
@@ -1034,11 +1034,7 @@ export class LandingSendStore {
           ? null
           : this.options.ledger.admitDraftAuthorEdit?.(
               edit,
-              request.edit.draftId === null
-                ? "first"
-                : request.kind === "author-composer-draft" && request.fork
-                  ? "fork"
-                  : "edit",
+              request.kind === "author-composer-draft" ? "snapshot" : "edit",
             );
       let changed = false;
       if (authored != null && accountId !== null) {
