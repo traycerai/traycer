@@ -12,11 +12,18 @@ import {
 import { Hourglass } from "lucide-react";
 import { AgentStopButton } from "@/components/chat/agent-stop-button";
 import {
+  CHAT_DOCK_LIST_MAX_HEIGHT_CLASS,
+  CHAT_DOCK_LIST_MAX_HEIGHT_CSS,
+  CHAT_DOCK_OVERLAY_LIST_ATTRIBUTE,
+  useChatDockListFit,
+} from "@/components/chat/chat-dock-overlay-list";
+import {
   ChatDockLineSegment,
   ChatDockPhoneChip,
   ChatDockPhoneRowLine,
   ChatDockPhoneSwitcher,
 } from "@/components/chat/chat-dock-compact-strip";
+import { useOutsidePressCloses } from "@/components/chat/chat-dock-outside-press";
 import {
   ChatDockPhoneLineContext,
   chatDockPillClass,
@@ -102,11 +109,20 @@ export function CourierWorkingLine(props: {
     shownList,
     listId,
   });
+  // On a desktop, a press outside the row closes its open list, as it does
+  // the dock's; the phone's row, drawn while typing, keeps it open.
+  const [rowElement, setRowElement] = useState<HTMLDivElement | null>(null);
+  useOutsidePressCloses(
+    phone ? null : rowElement,
+    sections.find((section) => section.open) ?? null,
+    false,
+  );
   const row = (
     // `contents`, so the line, the pill and the list lay out in the row that
     // holds them: the line takes the slack on the left, the pill stands at
     // the right end, and the list takes a line of its own under them.
     <div
+      ref={setRowElement}
       className="contents"
       data-testid="courier-working-line"
       // On touch each worker's Stop, 20-24px tall, gets a finger-sized hit
@@ -139,21 +155,27 @@ export function CourierWorkingLine(props: {
       )}
       {shownList === null ? null : (
         // A card of its own, with the phone's switcher over the two lists at
-        // its top, no taller than the room its pane has left.
+        // its top, no taller than the room its pane has left. It lies over
+        // the conversation, the gap above it included.
         <div
-          ref={setCard}
-          className="order-last flex max-h-(--row-card-room) basis-full flex-col overflow-hidden rounded-2xl border border-input bg-card"
+          {...{ [CHAT_DOCK_OVERLAY_LIST_ATTRIBUTE]: "" }}
+          className="order-last basis-full pt-2"
         >
-          <ChatDockPhoneSwitcher />
-          <CourierWorkerList
-            epicId={epicId}
-            chatId={chatId}
-            list={shownList}
-            listId={listId}
-            workers={workers[shownList]}
-            stopTargets={props.stopTargets}
-            self={props.self}
-          />
+          <div
+            ref={setCard}
+            className="flex max-h-(--row-card-room) flex-col overflow-hidden rounded-2xl border border-input bg-card"
+          >
+            <ChatDockPhoneSwitcher />
+            <CourierWorkerList
+              epicId={epicId}
+              chatId={chatId}
+              list={shownList}
+              listId={listId}
+              workers={workers[shownList]}
+              stopTargets={props.stopTargets}
+              self={props.self}
+            />
+          </div>
         </div>
       )}
     </div>
@@ -292,6 +314,9 @@ export function CourierWorkerList(props: {
   const tab = phoneLine === null ? null : phoneLine.tab;
   const { doing } = useEpicAgentActivity(epicId);
   const listRef = useRef<HTMLDivElement | null>(null);
+  // In the dock, never taller than the room above the message box, so its
+  // chip stays in the pane; the card drawn where the dock is not fits itself.
+  useChatDockListFit(listRef, CHAT_DOCK_LIST_MAX_HEIGHT_CSS);
   useEffect(() => {
     const listNode = listRef.current;
     if (listNode === null) return undefined;
@@ -335,16 +360,17 @@ export function CourierWorkerList(props: {
       // area.
       data-mobile-shell-touch-scope=""
       // Capped, so a long list leaves the conversation and the message box
-      // in view and scrolls on its own. One grid whose columns every row
-      // shares (each row is a subgrid of it): the harness icon; the title,
-      // taking what is left; the state, as wide as the widest state up to
+      // in view and scrolls on its own, and never taller than half the pane.
+      // One grid whose columns every row shares (each row is a subgrid of
+      // it): the harness icon; the title, taking what is left; the state, as wide as the widest state up to
       // 40% of the row, so every state starts at one x; and, in the working
       // list, Stop, whose column is there on every row so the states do not
       // move when it shows. The outer columns are sized by their content:
       // a row's own padding counts as a margin on its first and last cells,
       // and a fixed column would let it run into the gap.
       className={cn(
-        "pointer-events-auto grid max-h-[40vh] content-start gap-x-2.5 overflow-y-auto p-1.25",
+        "pointer-events-auto grid content-start gap-x-2.5 overflow-y-auto p-1.25",
+        CHAT_DOCK_LIST_MAX_HEIGHT_CLASS,
         list === "working"
           ? "grid-cols-[auto_minmax(0,1fr)_fit-content(40%)_auto]"
           : "grid-cols-[auto_minmax(0,1fr)_fit-content(40%)]",

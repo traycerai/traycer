@@ -1,4 +1,8 @@
 import { useLayoutEffect, type RefObject } from "react";
+import {
+  useMeasuredElementHeightBy,
+  type UseMeasuredElementHeightResult,
+} from "@/hooks/ui/use-measured-element-height";
 
 /**
  * The most a list opened from a chip on the dock's line may take: 40% of the
@@ -67,4 +71,52 @@ export function useChatDockListFit(
       observer.disconnect();
     };
   }, [listRef, cap]);
+}
+
+/**
+ * A list a chip opens above the message box lies OVER the conversation: the
+ * conversation's bottom inset is the lower surfaces' height without it, so no
+ * message moves when the list opens, eases or closes. Rows that expand in
+ * place inside the dock are not marked and still make room.
+ */
+export const CHAT_DOCK_OVERLAY_LIST_ATTRIBUTE = "data-chat-dock-overlay-list";
+
+/**
+ * The strip a phone on its side scrolls the dock in. While it has a box of
+ * its own, an open list makes room inside it on purpose, so the list counts.
+ */
+export const CHAT_DOCK_ROOM_STRIP_ATTRIBUTE = "data-chat-dock-room-strip";
+
+const OVERLAY_LIST = `[${CHAT_DOCK_OVERLAY_LIST_ATTRIBUTE}]`;
+const ROOM_STRIP = `[${CHAT_DOCK_ROOM_STRIP_ATTRIBUTE}]`;
+
+/**
+ * The lower surfaces' drawn height less every open list in them, read in one
+ * pass so the two never come from different frames. Rounded to a thousandth
+ * of a pixel, so the sum of a list's fractional height and the rest cannot
+ * round up to one pixel more than the surfaces had without it.
+ */
+function lowerSurfacesHeightUnderOpenLists(element: Element): number {
+  let height = element.getBoundingClientRect().height;
+  for (const list of element.querySelectorAll(OVERLAY_LIST)) {
+    // A list inside another (the phone's switcher in a worker card) is
+    // already counted with it.
+    const outer = list.parentElement?.closest(OVERLAY_LIST) ?? null;
+    if (outer !== null && element.contains(outer)) continue;
+    const strip = list.closest(ROOM_STRIP);
+    if (strip !== null && strip.getClientRects().length > 0) continue;
+    height -= list.getBoundingClientRect().height;
+  }
+  return Math.round(height * 1000) / 1000;
+}
+
+/**
+ * The lower surfaces' height as the conversation's bottom inset takes it: the
+ * measured overlay less any open list, held while the tile is concealed
+ * (`useMeasuredElementHeightBy`).
+ */
+export function useLowerSurfacesInsetHeight(
+  held: boolean,
+): UseMeasuredElementHeightResult {
+  return useMeasuredElementHeightBy(held, lowerSurfacesHeightUnderOpenLists);
 }

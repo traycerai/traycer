@@ -21,6 +21,10 @@ import {
   cancelActiveDockPanelResize,
   registerDockPanelResize,
 } from "@/components/chat/chat-dock-panel-resize";
+import {
+  CHAT_DOCK_OVERLAY_LIST_ATTRIBUTE,
+  useChatDockListFit,
+} from "@/components/chat/chat-dock-overlay-list";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 import {
   CHAT_DOCK_SECTION_NAME,
@@ -213,6 +217,9 @@ const PANEL_CONTENT_EXIT_INSTANT = {
   transition: INSTANT_TRANSITION,
 } as const;
 
+/** The body's own cap: the share of the pane the slot's handle sets. */
+const PANEL_BODY_CAP = "var(--chat-dock-panel-height)";
+
 /** The marker a panel body carries, so the slot can find the one being DRAWN. */
 const PANEL_BODY_ATTRIBUTE = "data-dock-panel-body";
 /** The marker on the wrapper of a copy that is fading out. */
@@ -356,6 +363,10 @@ export function ChatDockAttachedPanelBody(props: {
   // reason to learn about ghosts.
   const leaving = useContext(ChatDockPanelLeavingContext);
   const suffix = leaving ? "-leaving" : "";
+  // Never taller than the room above the message box either, so the chip
+  // that opened it stays in the pane however much the dock holds below it.
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  useChatDockListFit(bodyRef, PANEL_BODY_CAP);
   return (
     <div
       data-testid={`chat-dock-attached-panel${suffix}`}
@@ -363,6 +374,7 @@ export function ChatDockAttachedPanelBody(props: {
       className="@container flex min-w-0 flex-col"
     >
       <div
+        ref={bodyRef}
         data-testid={`${props.testId}${suffix}`}
         {...{ [PANEL_BODY_ATTRIBUTE]: "" }}
         data-native-scrollbar="true"
@@ -732,6 +744,9 @@ export function ChatDockAttachedPanelSlot(props: {
       id={props.panelId}
       {...panelNaming(tab, sectionName)}
       data-testid="chat-dock-attached-panel-slot"
+      // It lies over the conversation: the conversation's inset leaves it
+      // out, through its ease and its collapse alike.
+      {...{ [CHAT_DOCK_OVERLAY_LIST_ATTRIBUTE]: "" }}
       data-panel-leaving={present ? undefined : "true"}
       // A panel collapsing away is out of reach as a whole, its resize handle
       // included: what is closing is neither a stop nor a region.
