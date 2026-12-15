@@ -26,6 +26,12 @@ import {
 
 const FILTER_LABEL = "Filter bots";
 
+/**
+ * A row a finger can take: 44px on a coarse pointer, whatever the root font
+ * size, where the menu's own rem floor comes out shorter.
+ */
+const TOUCH_ROW_CLASS = "pointer-coarse:min-h-[44px]";
+
 /** Keeps the menu open, so the person can set more than one option. */
 function keepMenuOpen(event: Event): void {
   event.preventDefault();
@@ -66,15 +72,24 @@ function BotsFilterMenu(props: {
             }
           }}
         >
-          <DropdownMenuRadioItem value="mine" onSelect={keepMenuOpen}>
+          <DropdownMenuRadioItem
+            value="mine"
+            onSelect={keepMenuOpen}
+            className={TOUCH_ROW_CLASS}
+          >
             My threads
           </DropdownMenuRadioItem>
-          <DropdownMenuRadioItem value="all" onSelect={keepMenuOpen}>
+          <DropdownMenuRadioItem
+            value="all"
+            onSelect={keepMenuOpen}
+            className={TOUCH_ROW_CLASS}
+          >
             All threads
           </DropdownMenuRadioItem>
         </DropdownMenuRadioGroup>
         <DropdownMenuSeparator />
         <DropdownMenuCheckboxItem
+          className={TOUCH_ROW_CLASS}
           checked={showArchived}
           onSelect={keepMenuOpen}
           onCheckedChange={(checked) => {

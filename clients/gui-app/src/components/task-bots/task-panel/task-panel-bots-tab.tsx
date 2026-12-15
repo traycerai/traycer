@@ -124,7 +124,11 @@ import { stopRowDrag, useTaskPanelChatDrag } from "./use-task-panel-chat-drag";
 import { BotStateMarks } from "./bot-state-marks";
 import { TeammateBotRow } from "./task-panel-teammate-rows";
 import { BotsListFilter } from "./task-panel-bots-filter";
-import { useArchivedTaskBots, useInFrontOnCanvas } from "./use-task-bots";
+import { useArchivedTaskBots, useChatInFrontOnCanvas } from "./use-task-bots";
+import {
+  taskChatIdentity,
+  type ChatIdentity,
+} from "@/components/task-bots/chat-authority";
 import { TaskBotsSearchingContext } from "./task-rail-context";
 import { TeammateTaskBotsContext } from "./use-teammate-task-bots";
 import { ManagedThreadRow } from "./thread-row-manage";
@@ -519,7 +523,9 @@ function liveBotSection(
             ? bot.threads
             : bot.threads.filter((thread) => inMyThreads(thread, viewerId)),
         );
-        const ids = new Set(threads.map((thread) => thread.chat.id));
+        const shown = threads.map((thread) =>
+          taskChatIdentity(thread.chat, input.sessionHostId),
+        );
         const hasArchived = showArchived && bot.archivedThreadIds.length > 0;
         section.rows.push({
           key: `bot:${bot.chat.id}`,
@@ -531,7 +537,7 @@ function liveBotSection(
               tabId={input.tabId}
               sessionHostId={input.sessionHostId}
               bot={bot}
-              threads={ids}
+              threads={shown}
               thread={null}
               first={false}
               last={threads.length === 0}
@@ -551,7 +557,7 @@ function liveBotSection(
                 tabId={input.tabId}
                 sessionHostId={input.sessionHostId}
                 bot={bot}
-                threads={ids}
+                threads={shown}
                 thread={thread}
                 first={index === 0}
                 last={index === threads.length - 1}
@@ -904,7 +910,8 @@ function TaskBotFlatRow(props: {
   readonly tabId: string;
   readonly sessionHostId: string;
   readonly bot: TaskBotSummary;
-  readonly threads: ReadonlySet<string>;
+  /** The threads listed under the bot, as their rows stand for them. */
+  readonly threads: ReadonlyArray<ChatIdentity>;
   readonly thread: TaskThreadSummary | null;
   readonly first: boolean;
   readonly last: boolean;
@@ -916,9 +923,9 @@ function TaskBotFlatRow(props: {
     (state) =>
       thread !== null && threadUnread({ byChatId: state.byChatId }, thread),
   );
-  const threadInFront = useInFrontOnCanvas(props.threads);
+  const threadInFront = useChatInFrontOnCanvas(props.threads);
   const revealed = useTaskPanelDrawerClose() !== null;
-  const grouped = props.threads.size > 0 && (front || threadInFront);
+  const grouped = props.threads.length > 0 && (front || threadInFront);
   const filled: boolean = front && !grouped;
   if (thread === null) {
     return (
@@ -1229,7 +1236,9 @@ function TaskThreadRow(props: {
     bot: props.bot,
     sessionHostId: props.sessionHostId,
   });
-  const inFront = useInFrontOnCanvas([thread.chat.id]);
+  const inFront = useChatInFrontOnCanvas([
+    taskChatIdentity(thread.chat, props.sessionHostId),
+  ]);
   const powers = useChatRowPowers(thread.chat.id, thread.chat.hostId);
   const inDrawer = useTaskPanelDrawerClose() !== null;
   const external = useEpicStore((state) =>
@@ -1345,7 +1354,13 @@ function TeammateBotThreadRow(props: {
   const { chat } = props;
   const title = chat.title ?? "";
   const line = useTeammateChatLine(props.epicId, chat);
-  const inFront = useInFrontOnCanvas([chat.identity.chatId]);
+  const inFront = useChatInFrontOnCanvas([
+    {
+      id: chat.identity.chatId,
+      hostId: chat.ownerHostId,
+      userId: chat.identity.ownerUserId,
+    },
+  ]);
   const inDrawer = useTaskPanelDrawerClose() !== null;
   return (
     <button
@@ -1499,7 +1514,7 @@ const THREAD_FIRST_CLASS = "before:-top-0.75 before:h-[calc(50%+0.1875rem)]";
 
 /** A thread row's box. */
 const THREAD_ROW_BODY_CLASS =
-  "flex min-h-7 min-w-0 flex-1 pointer-coarse:min-h-11 items-center gap-2 rounded-md px-2 py-0.5 text-start text-ui-xs outline-none";
+  "flex min-h-7 min-w-0 flex-1 pointer-coarse:min-h-[44px] items-center gap-2 rounded-md px-2 py-0.5 text-start text-ui-xs outline-none";
 
 /** Room at the row's end for its "…", while the "…" shows. */
 const THREAD_ROW_MENU_ROOM_CLASS =
