@@ -53,13 +53,20 @@ export function ChatDockChipArrival(props: {
 }
 
 /**
- * The rings a dock's chips have already rung, by token: a failure rings once,
- * not again when the chip that shows it changes section or is drawn anew
- * after the layout switches between the phone's and the desktop's.
+ * The failures a dock's chips have already shown, by token: a failure rings
+ * once, not again when the chip that shows it changes section or is drawn
+ * anew after the layout switches between the phone's and the desktop's.
+ * Ordinary arrivals are not kept: a second batch of agents after a quiet
+ * spell rings again, as it always has.
  */
 interface ChipPulseMemory {
   readonly rang: (token: string) => boolean;
   readonly remember: (token: string) => void;
+}
+
+/** Whether a pulse token is a failure's. */
+function isFailureToken(token: string): boolean {
+  return token.startsWith(CHAT_DOCK_FAILURE_PULSE_PREFIX);
 }
 
 /** Outside a dock (the layout editor's pictures) every arrival is news. */
@@ -357,7 +364,7 @@ export function ChatDockCompactChip(props: ChatDockCompactChipProps) {
   const memory = useContext(ChipPulseMemoryContext);
   const tooltipLines = props.tooltipLines;
   const fresh = (token: string | null): boolean =>
-    token !== null && !memory.rang(token);
+    token !== null && !(isFailureToken(token) && memory.rang(token));
   const [pulse, setPulse] = useState<PulseState>(() => ({
     token: props.pulseToken,
     pulsing: !arrivalSuppressed && fresh(props.pulseToken),
@@ -368,11 +375,12 @@ export function ChatDockCompactChip(props: ChatDockCompactChipProps) {
   if (pulse.token !== props.pulseToken) {
     setPulse({ token: props.pulseToken, pulsing: fresh(props.pulseToken) });
   }
-  // Whatever this chip has shown, rung or held back as what the chat opened
+  // A failure this chip has shown, rung or held back as what the chat opened
   // with, has had its turn.
   const shownToken = props.pulseToken;
   useEffect(() => {
-    if (shownToken !== null) memory.remember(shownToken);
+    if (shownToken !== null && isFailureToken(shownToken))
+      memory.remember(shownToken);
   }, [memory, shownToken]);
   const failurePulse =
     pulse.token !== null &&
