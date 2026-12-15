@@ -239,6 +239,7 @@ interface NativeTouchTileOptions {
   readonly owned?: boolean;
   readonly reportViewport?: BrowserSessionsState["reportViewport"];
   readonly setViewport?: BrowserSessionsState["setViewport"];
+  readonly applied?: { readonly width: number; readonly height: number };
 }
 
 function appliedTouchSessions(
@@ -249,8 +250,12 @@ function appliedTouchSessions(
     sessionId: PEEK_NODE.sessionId,
     tabId: PEEK_NODE.tabId,
     intent: { mode: "fit" },
-    applied: { width: 800, height: 600, dpr: 1 },
-    revision: 1,
+    applied: {
+      width: options?.applied?.width ?? 800,
+      height: options?.applied?.height ?? 600,
+      dpr: 1,
+    },
+    revision: options?.applied === undefined ? 1 : 2,
     source: "user",
     fitOwnerId: options?.owned === false ? null : viewerId,
     touch: true,
@@ -671,6 +676,97 @@ describe("BrowserPeekTile touch translation", () => {
     expect(keyboardFrames(stream)).toEqual([]);
   });
 
+  it("paints the next layout at its own size after a watcher's pinch, as if no pinch had happened", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
+    const nextLayout = { width: 500, height: 700 };
+    const paintedFrame = (): HTMLDivElement => {
+      const gate = document.querySelector('div[aria-hidden="true"].touch-none');
+      const frame = gate?.parentElement;
+      if (!(frame instanceof HTMLDivElement))
+        throw new Error("expected the painted native preview frame");
+      return frame;
+    };
+    const tile = (options: NativeTouchTileOptions) => (
+      <BrowserSessionsContext.Provider value={appliedTouchSessions(options)}>
+        <BrowserPeekTile
+          scope={{ kind: "epic", epicId: "epic-1" }}
+          visible={hookState.visible}
+          onConvertToPip={() => {}}
+          onRequestNewTab={null}
+          onRequestCloseTab={null}
+          node={PEEK_NODE}
+          completeMeans="ended"
+        />
+      </BrowserSessionsContext.Provider>
+    );
+
+    hookState.streamClient = new ScreencastLineStreamClient(
+      true,
+      CURRENT_SCREENCAST_LINE,
+    );
+    const fresh = renderPeekTile(tile({ owned: false, applied: nextLayout }));
+    presentLiveFrame(liveStream());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(350);
+    });
+    const expected = {
+      width: paintedFrame().style.width,
+      height: paintedFrame().style.height,
+    };
+    fresh.unmount();
+    cleanup();
+
+    hookState.streamClient = new ScreencastLineStreamClient(
+      true,
+      CURRENT_SCREENCAST_LINE,
+    );
+    const mounted = renderPeekTile(tile({ owned: false }));
+    presentLiveFrame(liveStream());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(350);
+    });
+    const gate = document.querySelector('div[aria-hidden="true"].touch-none');
+    if (!(gate instanceof HTMLDivElement))
+      throw new Error("expected the watch-only viewport gate");
+    for (const [pointerId, clientX] of [
+      [10, 100],
+      [11, 200],
+    ] as const) {
+      fireEvent.pointerDown(gate, {
+        ...touchInit({ clientX, clientY: 100, buttons: 1 }),
+        pointerId,
+        isPrimary: pointerId === 10,
+      });
+    }
+    fireEvent.pointerMove(gate, {
+      ...touchInit({ clientX: 300, clientY: 100, buttons: 1 }),
+      pointerId: 11,
+      isPrimary: false,
+    });
+    for (const [pointerId, clientX] of [
+      [10, 100],
+      [11, 300],
+    ] as const) {
+      fireEvent.pointerUp(gate, {
+        ...touchInit({ clientX, clientY: 100, buttons: 0 }),
+        pointerId,
+        isPrimary: pointerId === 10,
+      });
+    }
+
+    mounted.rerender(tile({ owned: false, applied: nextLayout }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(350);
+    });
+
+    expect({
+      width: paintedFrame().style.width,
+      height: paintedFrame().style.height,
+    }).toEqual(expected);
+  });
+
   it.each([
     { label: "no field rect", rect: null, expectedPan: 116 },
     {
@@ -746,55 +842,19 @@ describe("BrowserPeekTile touch translation", () => {
   );
 
   it.each([
-    {
-      mode: "native touch",
-      release: "stationary",
-      line: CURRENT_SCREENCAST_LINE,
-      releaseX: 400,
-      releaseY: 300,
-      expectedTypes: ["touchStart", "touchCancel"],
-    },
-    {
-      mode: "native touch",
-      release: "displaced",
-      line: CURRENT_SCREENCAST_LINE,
-      releaseX: 450,
-      releaseY: 325,
-      expectedTypes: ["touchStart", "touchCancel"],
-    },
-    {
-      mode: "older fallback",
-      release: "stationary",
-      line: {
-        major: CURRENT_SCREENCAST_LINE.major,
-        minor: Math.max(0, CURRENT_SCREENCAST_LINE.minor - 1),
-      },
-      releaseX: 400,
-      releaseY: 300,
-      expectedTypes: [],
-    },
-    {
-      mode: "older fallback",
-      release: "displaced",
-      line: {
-        major: CURRENT_SCREENCAST_LINE.major,
-        minor: Math.max(0, CURRENT_SCREENCAST_LINE.minor - 1),
-      },
-      releaseX: 450,
-      releaseY: 325,
-      expectedTypes: [],
-    },
-  ])(
-    "sends the full pinch lifecycle for $mode with a $release primary release",
-    ({ line, releaseX, releaseY, expectedTypes }) => {
-      const stream = renderNativeTouchTile(line, {});
+    "after the first finger is down",
+    "after both fingers lift",
+  ] as const)(
+    "sends both fingers to the page for a native pinch and lifts each finger by itself when control is granted %s",
+    (grant) => {
+      const stream = renderNativeTouchTile(CURRENT_SCREENCAST_LINE, {});
       const overlay = overlayButton();
       fireEvent.pointerDown(overlay, {
         ...touchInit({ clientX: 400, clientY: 300, buttons: 1 }),
         pointerId: 10,
         isPrimary: true,
       });
-      emitArmed(stream);
+      if (grant === "after the first finger is down") emitArmed(stream);
       fireEvent.pointerDown(overlay, {
         ...touchInit({ clientX: 500, clientY: 300, buttons: 1 }),
         pointerId: 11,
@@ -806,7 +866,7 @@ describe("BrowserPeekTile touch translation", () => {
         isPrimary: false,
       });
       fireEvent.pointerUp(overlay, {
-        ...touchInit({ clientX: releaseX, clientY: releaseY, buttons: 0 }),
+        ...touchInit({ clientX: 450, clientY: 325, buttons: 0 }),
         pointerId: 10,
         isPrimary: true,
       });
@@ -815,82 +875,132 @@ describe("BrowserPeekTile touch translation", () => {
         pointerId: 11,
         isPrimary: false,
       });
+      if (grant === "after both fingers lift") emitArmed(stream);
 
-      expect(
-        stream.sentFrames
-          .filter((frame) => frame.kind === "pointer")
-          .map((frame) => frame.type),
-      ).toEqual(expectedTypes);
+      const frames = stream.sentFrames.filter(
+        (frame) => frame.kind === "pointer",
+      );
+      expect(frames.map((frame) => frame.type)).toEqual([
+        "touchStart",
+        "touchStart",
+        "touchMove",
+        "touchMove",
+        "touchEnd",
+        "touchEnd",
+      ]);
+      const [first, second] = frames.map((frame) => frame.touchId);
+      expect(first).not.toBe(second);
+      expect(frames.map((frame) => frame.touchId)).toEqual([
+        first,
+        second,
+        second,
+        first,
+        first,
+        second,
+      ]);
+      expect(pointerFrames(stream, "wheel")).toEqual([]);
     },
   );
 
-  it.each([
-    ["negotiated native touch", CURRENT_SCREENCAST_LINE],
-    [
-      "older screencast fallback",
+  it("keeps the older fallback pinch from sending any input", () => {
+    const stream = renderNativeTouchTile(
       {
         major: CURRENT_SCREENCAST_LINE.major,
         minor: Math.max(0, CURRENT_SCREENCAST_LINE.minor - 1),
       },
-    ],
-  ] as const)(
-    "retires the pre-arm pinch without replaying its input under %s",
-    (_label, line) => {
-      const stream = renderNativeTouchTile(line, {});
-      const overlay = overlayButton();
-      fireEvent.pointerDown(overlay, {
-        ...touchInit({ clientX: 400, clientY: 300, buttons: 1 }),
-        pointerId: 10,
-        isPrimary: true,
-      });
-      fireEvent.pointerMove(overlay, {
-        ...touchInit({ clientX: 400, clientY: 260, buttons: 1 }),
-        pointerId: 10,
-        isPrimary: true,
-      });
-      fireEvent.wheel(overlay, {
-        deltaX: 0,
-        deltaY: 77,
-        deltaMode: 0,
-        clientX: 400,
-        clientY: 300,
-        ctrlKey: false,
-        metaKey: false,
-        shiftKey: false,
-        altKey: false,
-      });
-      fireEvent.pointerDown(overlay, {
-        ...touchInit({ clientX: 500, clientY: 300, buttons: 1 }),
-        pointerId: 11,
-        isPrimary: false,
-      });
-      fireEvent.pointerMove(overlay, {
-        ...touchInit({ clientX: 600, clientY: 300, buttons: 1 }),
-        pointerId: 11,
-        isPrimary: false,
-      });
-      fireEvent.pointerUp(overlay, {
-        ...touchInit({ clientX: 400, clientY: 260, buttons: 0 }),
-        pointerId: 10,
-        isPrimary: true,
-      });
-      fireEvent.pointerUp(overlay, {
-        ...touchInit({ clientX: 600, clientY: 300, buttons: 0 }),
-        pointerId: 11,
-        isPrimary: false,
-      });
+      {},
+    );
+    const overlay = overlayButton();
+    fireEvent.pointerDown(overlay, {
+      ...touchInit({ clientX: 400, clientY: 300, buttons: 1 }),
+      pointerId: 10,
+      isPrimary: true,
+    });
+    emitArmed(stream);
+    fireEvent.pointerDown(overlay, {
+      ...touchInit({ clientX: 500, clientY: 300, buttons: 1 }),
+      pointerId: 11,
+      isPrimary: false,
+    });
+    fireEvent.pointerMove(overlay, {
+      ...touchInit({ clientX: 600, clientY: 300, buttons: 1 }),
+      pointerId: 11,
+      isPrimary: false,
+    });
+    fireEvent.pointerUp(overlay, {
+      ...touchInit({ clientX: 450, clientY: 325, buttons: 0 }),
+      pointerId: 10,
+      isPrimary: true,
+    });
+    fireEvent.pointerUp(overlay, {
+      ...touchInit({ clientX: 600, clientY: 300, buttons: 0 }),
+      pointerId: 11,
+      isPrimary: false,
+    });
 
-      emitArmed(stream);
+    expect(
+      stream.sentFrames.filter((frame) => frame.kind === "pointer"),
+    ).toEqual([]);
+  });
 
-      const orderedPointerFrames = stream.sentFrames.filter(
-        (frame) => frame.kind === "pointer",
-      );
-      expect(orderedPointerFrames.map((frame) => frame.type)).toEqual([
-        "wheel",
-      ]);
-      expect(orderedPointerFrames[0]).toMatchObject({ deltaX: 0, deltaY: 77 });
-    },
-  );
+  it("retires the pre-arm pinch without replaying its input under the older screencast fallback", () => {
+    const line = {
+      major: CURRENT_SCREENCAST_LINE.major,
+      minor: Math.max(0, CURRENT_SCREENCAST_LINE.minor - 1),
+    };
+
+    const stream = renderNativeTouchTile(line, {});
+    const overlay = overlayButton();
+    fireEvent.pointerDown(overlay, {
+      ...touchInit({ clientX: 400, clientY: 300, buttons: 1 }),
+      pointerId: 10,
+      isPrimary: true,
+    });
+    fireEvent.pointerMove(overlay, {
+      ...touchInit({ clientX: 400, clientY: 260, buttons: 1 }),
+      pointerId: 10,
+      isPrimary: true,
+    });
+    fireEvent.wheel(overlay, {
+      deltaX: 0,
+      deltaY: 77,
+      deltaMode: 0,
+      clientX: 400,
+      clientY: 300,
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: false,
+      altKey: false,
+    });
+    fireEvent.pointerDown(overlay, {
+      ...touchInit({ clientX: 500, clientY: 300, buttons: 1 }),
+      pointerId: 11,
+      isPrimary: false,
+    });
+    fireEvent.pointerMove(overlay, {
+      ...touchInit({ clientX: 600, clientY: 300, buttons: 1 }),
+      pointerId: 11,
+      isPrimary: false,
+    });
+    fireEvent.pointerUp(overlay, {
+      ...touchInit({ clientX: 400, clientY: 260, buttons: 0 }),
+      pointerId: 10,
+      isPrimary: true,
+    });
+    fireEvent.pointerUp(overlay, {
+      ...touchInit({ clientX: 600, clientY: 300, buttons: 0 }),
+      pointerId: 11,
+      isPrimary: false,
+    });
+
+    emitArmed(stream);
+
+    const orderedPointerFrames = stream.sentFrames.filter(
+      (frame) => frame.kind === "pointer",
+    );
+    expect(orderedPointerFrames.map((frame) => frame.type)).toEqual(["wheel"]);
+    expect(orderedPointerFrames[0]).toMatchObject({ deltaX: 0, deltaY: 77 });
+  });
 
   it("keeps the wheel fallback when native touch was not negotiated", () => {
     const stream = renderNativeTouchTile(

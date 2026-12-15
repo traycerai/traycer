@@ -183,9 +183,6 @@ export function useBrowserViewport(input: {
   );
   const paneFocused = usePaneFocused();
   const [opened, setOpened] = useState(false);
-  const [previewScaleSetting, setPreviewScale] = useState<number | null>(null);
-  const [previewOrigin, setPreviewOrigin] =
-    useState<BrowserViewportOrigin | null>(null);
   const [ratio, setRatio] = useState<number | null>(null);
   const [area, setArea] = useState({ width: 0, height: 0 });
   const [failure, setFailure] = useState<ViewportFailure | null>(null);
@@ -210,20 +207,15 @@ export function useBrowserViewport(input: {
   const lifecycle = sessions?.lifecycle;
   const canChange = !input.disabled && lifecycle === "live";
   const coarsePointer = useCoarsePointer();
-  const { expanded, nativePending, resetPreferences, clearAgentOrigin } =
-    viewportControlState(state, nativeViewport, {
-      opened,
-      scale: previewScaleSetting,
-      origin: previewOrigin,
-      retainPreview: nativeShape,
-    });
-
-  // Preview preferences belong to the responsive controls' lifetime, including
-  // when another viewer or agent exits that mode. Reset before children paint.
-  if (resetPreferences) {
-    setPreviewScale(null);
-    setPreviewOrigin(null);
-  }
+  const {
+    expanded,
+    nativePending,
+    clearAgentOrigin,
+    previewOrigin,
+    setPreviewOrigin,
+    previewScaleSetting,
+    setPreviewScale,
+  } = useViewportPreview(state, nativeViewport, { opened, watchOnly, area });
 
   useEffect(() => {
     geometryRef.current = null;
@@ -726,10 +718,7 @@ export function useBrowserViewport(input: {
       dismissError: () => setFailure(null),
       previewScale: scale,
       previewScaleSetting,
-      setPreviewScale: (nextScale) => {
-        if (nextScale === null) setPreviewOrigin(null);
-        setPreviewScale(nextScale);
-      },
+      setPreviewScale,
       previewOrigin,
       ratioLocked: ratio !== null,
       ratio,
@@ -838,33 +827,60 @@ function viewportOwnership(
   };
 }
 
-function viewportControlState(
+function previewLayout(
+  watchOnly: boolean,
+  state: BrowserViewportState | null,
+  area: { readonly width: number; readonly height: number },
+): string | null {
+  // Only watchers can magnify the picture with the controls closed.
+  // Their magnification ends as soon as the pane or page changes size.
+  return watchOnly && state !== null
+    ? `${area.width}x${area.height}/${state.applied?.width}x${state.applied?.height}/${state.intent.mode}`
+    : null;
+}
+
+function useViewportPreview(
   state: BrowserViewportState | null,
   nativeViewport: BrowserGuestViewportPresentation | null,
-  preferences: {
+  {
+    opened,
+    watchOnly,
+    area,
+  }: {
     readonly opened: boolean;
-    readonly scale: number | null;
-    readonly origin: BrowserViewportOrigin | null;
-    readonly retainPreview: boolean;
+    readonly watchOnly: boolean;
+    readonly area: { readonly width: number; readonly height: number };
   },
-): {
-  readonly expanded: boolean;
-  readonly nativePending: boolean;
-  readonly resetPreferences: boolean;
-  readonly clearAgentOrigin: boolean;
-} {
+) {
+  const [preview, setPreview] = useState<{
+    readonly scale: number;
+    readonly layout: string | null;
+  } | null>(null);
+  const [previewOrigin, setPreviewOrigin] =
+    useState<BrowserViewportOrigin | null>(null);
   const expanded =
-    preferences.opened ||
+    opened ||
     state?.intent.mode === "fixed" ||
     nativeViewport?.intent.mode === "fixed";
+  const layout = previewLayout(watchOnly, state, area);
+  if (
+    preview !== null &&
+    (preview.layout !== layout || (!watchOnly && !expanded))
+  ) {
+    setPreview(null);
+  }
+  if (!expanded && previewOrigin !== null) setPreviewOrigin(null);
   return {
     expanded,
     nativePending: nativeViewport?.confirmed === false,
-    resetPreferences:
-      !expanded &&
-      !preferences.retainPreview &&
-      (preferences.scale !== null || preferences.origin !== null),
-    clearAgentOrigin: state?.source === "agent" && preferences.origin !== null,
+    clearAgentOrigin: state?.source === "agent" && previewOrigin !== null,
+    previewOrigin,
+    setPreviewOrigin,
+    previewScaleSetting: preview?.scale ?? null,
+    setPreviewScale: (scale: number | null) => {
+      if (scale === null) setPreviewOrigin(null);
+      setPreview(scale === null ? null : { scale, layout });
+    },
   };
 }
 

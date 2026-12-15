@@ -881,7 +881,7 @@ describe("screencast input transport", () => {
     },
   );
 
-  it("keeps a release-only sub-slop native touch displacement a tap after the viewport shifts", () => {
+  it("sends a release-only sub-8px native displacement as a move before the end, though the viewport shifts", () => {
     const mounted = mountController({
       readHostIsMac: () => null,
       readNativeTouch: () => true,
@@ -911,11 +911,16 @@ describe("screencast input transport", () => {
     );
     expect(kinds(pointerFrames)).toEqual([
       "pointer:touchStart",
+      "pointer:touchMove",
       "pointer:touchEnd",
     ]);
-    expect(pointerFrames.map(frameSeq)).toEqual([0, 1]);
+    expect(pointerFrames.map(frameSeq)).toEqual([0, 1, 2]);
     expect(pointerFrames[1]).toMatchObject({
-      kind: "pointer",
+      type: "touchMove",
+      normalizedX: 0.2275,
+      normalizedY: 0.5,
+    });
+    expect(pointerFrames[2]).toMatchObject({
       type: "touchEnd",
       normalizedX: 0.2275,
       normalizedY: 0.5,
@@ -923,7 +928,7 @@ describe("screencast input transport", () => {
     expect(channels.sends).toEqual([]);
   });
 
-  it("does not send a touch move for a sub-slop native move while the viewport shifts", () => {
+  it("sends a small native move and adds no move at release when the finger did not travel after it", () => {
     const mounted = mountController({
       readHostIsMac: () => null,
       readNativeTouch: () => true,
@@ -958,10 +963,137 @@ describe("screencast input transport", () => {
     );
     expect(kinds(pointerFrames)).toEqual([
       "pointer:touchStart",
+      "pointer:touchMove",
       "pointer:touchEnd",
     ]);
-    expect(pointerFrames.map(frameSeq)).toEqual([0, 1]);
-    expect(channels.sends).toEqual([]);
+    expect(pointerFrames.map(frameSeq)).toEqual([0, 1, 2]);
+    expect(pointerFrames[1]).toMatchObject({ normalizedX: 0.2525 });
+  });
+
+  it("makes no move out of a viewport shift alone", () => {
+    const mounted = mountController({
+      readHostIsMac: () => null,
+      readNativeTouch: () => true,
+    });
+    let videoLeft = 0;
+    mounted.video.getBoundingClientRect = () =>
+      new DOMRect(videoLeft, 0, 800, 600);
+    paintVideo(mounted, 4);
+    mounted.controller.setInputTransport(channelRecorder().transport);
+    armViaGesture(mounted, 1);
+
+    touchAt(mounted.overlay, "pointerDown", {
+      clientX: 200,
+      clientY: 300,
+      buttons: 1,
+    });
+    videoLeft = 20;
+    touchAt(mounted.overlay, "pointerUp", {
+      clientX: 200,
+      clientY: 300,
+      buttons: 0,
+    });
+
+    expect(
+      kinds(mounted.sent.filter((frame) => frame.kind === "pointer")),
+    ).toEqual(["pointer:touchStart", "pointer:touchEnd"]);
+  });
+
+  it("sends every move of a flick made before the host armed, in order, once it does", () => {
+    const mounted = mountController({
+      readHostIsMac: () => null,
+      readNativeTouch: () => true,
+    });
+    paintVideo(mounted, 4);
+    mounted.controller.setInputTransport(channelRecorder().transport);
+
+    touchAt(mounted.overlay, "pointerDown", {
+      clientX: 200,
+      clientY: 300,
+      buttons: 1,
+    });
+    for (const clientY of [304, 310, 330, 380]) {
+      touchAt(mounted.overlay, "pointerMove", {
+        clientX: 200,
+        clientY,
+        buttons: 1,
+      });
+    }
+    touchAt(mounted.overlay, "pointerUp", {
+      clientX: 200,
+      clientY: 380,
+      buttons: 0,
+    });
+    mounted.controller.noteArmed(1);
+
+    const pointerFrames = mounted.sent.filter(
+      (frame) => frame.kind === "pointer",
+    );
+    expect(kinds(pointerFrames)).toEqual([
+      "pointer:touchStart",
+      "pointer:touchMove",
+      "pointer:touchMove",
+      "pointer:touchMove",
+      "pointer:touchMove",
+      "pointer:touchEnd",
+    ]);
+    expect(
+      pointerFrames.flatMap((frame) =>
+        frame.type === "touchMove" ? [Math.round(frame.normalizedY * 600)] : [],
+      ),
+    ).toEqual([304, 310, 330, 380]);
+  });
+
+  it("sends two native fingers as two contacts with their own ids and releases each by itself", () => {
+    const mounted = mountController({
+      readHostIsMac: () => null,
+      readNativeTouch: () => true,
+    });
+    paintVideo(mounted, 4);
+    mounted.controller.setInputTransport(channelRecorder().transport);
+    armViaGesture(mounted, 1);
+    const finger = (
+      type: "pointerDown" | "pointerMove" | "pointerUp",
+      pointerId: number,
+      clientX: number,
+    ): void => {
+      fireEvent[type](mounted.overlay, {
+        pointerId,
+        pointerType: "touch",
+        isPrimary: pointerId === 10,
+        clientX,
+        clientY: 300,
+        button: 0,
+        buttons: type === "pointerUp" ? 0 : 1,
+        detail: 0,
+      });
+    };
+
+    finger("pointerDown", 10, 200);
+    finger("pointerDown", 11, 600);
+    finger("pointerMove", 11, 640);
+    finger("pointerMove", 10, 160);
+    finger("pointerUp", 10, 160);
+    finger("pointerMove", 11, 680);
+    finger("pointerUp", 11, 680);
+
+    const pointerFrames = mounted.sent.filter(
+      (frame) => frame.kind === "pointer",
+    );
+    expect(kinds(pointerFrames)).toEqual([
+      "pointer:touchStart",
+      "pointer:touchStart",
+      "pointer:touchMove",
+      "pointer:touchMove",
+      "pointer:touchEnd",
+      "pointer:touchMove",
+      "pointer:touchEnd",
+    ]);
+    const ids = pointerFrames.map((frame) => frame.touchId);
+    const [first, second] = ids;
+    expect(first).not.toBe(second);
+    expect(ids).toEqual([first, second, second, first, first, second, second]);
+    expect(pointerFrames.map(frameSeq)).toEqual([0, 1, 2, 3, 4, 5, 6]);
   });
 
   it("sends a final changed touch location after an already-dragged native gesture", () => {
@@ -1003,12 +1135,22 @@ describe("screencast input transport", () => {
     expect(kinds(pointerFrames)).toEqual([
       "pointer:touchStart",
       "pointer:touchMove",
+      "pointer:touchMove",
       "pointer:touchEnd",
     ]);
-    expect(pointerFrames.map(frameSeq)).toEqual([0, 1, 2]);
+    expect(pointerFrames.map(frameSeq)).toEqual([0, 1, 2, 3]);
     expect(pointerFrames[1]).toMatchObject({
-      kind: "pointer",
       type: "touchMove",
+      normalizedX: 0.25,
+      normalizedY: 340 / 600,
+    });
+    expect(pointerFrames[2]).toMatchObject({
+      type: "touchMove",
+      normalizedX: 0.2275,
+      normalizedY: 0.6,
+    });
+    expect(pointerFrames[3]).toMatchObject({
+      type: "touchEnd",
       normalizedX: 0.2275,
       normalizedY: 0.6,
     });
