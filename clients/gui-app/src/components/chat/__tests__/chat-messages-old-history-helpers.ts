@@ -290,8 +290,9 @@ export function railEntries(): string[] {
 }
 
 export function newReplyPillShown(): boolean {
-  const pill = screen.queryByRole("button", { name: "Scroll to end" });
-  return pill !== null && /new reply/i.test(pill.textContent);
+  return (
+    screen.queryByRole("button", { name: "New reply, jump to latest" }) !== null
+  );
 }
 
 /** Before each case: the list's test clock and viewport, the stores a list reads, and the host's thread creation. */

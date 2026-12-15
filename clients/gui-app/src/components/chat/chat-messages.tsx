@@ -8641,6 +8641,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                       state={scrollToEndPillState}
                       onClick={() => scrollToEnd(true, "pill", undefined)}
                       bottomOffsetPx={endInset + 4}
+                      // A bot's conversation says what the bot is doing in
+                      // its working line; its button is only an arrow.
+                      variant={courierSkin ? "arrow" : "words"}
                     />
                   ) : null}
                 </div>
