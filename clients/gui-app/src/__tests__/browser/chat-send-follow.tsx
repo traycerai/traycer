@@ -66,6 +66,8 @@ import {
 } from "@/components/chat/chat-queue-utils";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { SteerSettingsConflictDialog } from "@/components/chat/segments/steer-settings-conflict-dialog";
+import { WaitingSendContext } from "@/components/chat/waiting-send-context";
 import {
   ChatSessionMessagesSurface,
   type ChatSessionMessagesSurfaceProps,
@@ -1039,6 +1041,39 @@ if (KEYBOARD_INSET !== null) {
 }
 
 /**
+ * `?waiting`: "Waiting" on a person's message held for the next turn asks, in
+ * the steer dialog, whether to end the turn, and so does a queue row's Steer
+ * in the Detailed view, both for the settings switch this fixture plays (the
+ * running turn on another model). `?waiting=send-now` asks instead what a
+ * message under the turn's own settings asks: whether to try sending it now.
+ * `window.__waitingDialog` records what each answer sent.
+ */
+const WAITING_PARAM = new URLSearchParams(window.location.search).get(
+  "waiting",
+);
+const WAITING = WAITING_PARAM !== null;
+const WAITING_SEND_NOW = WAITING_PARAM === "send-now";
+const WAITING_REASONS: ReadonlyArray<"settings"> = WAITING_SEND_NOW
+  ? []
+  : ["settings"];
+const WAITING_CHANGED: ReadonlyArray<string> = WAITING_SEND_NOW
+  ? []
+  : ["model"];
+
+interface WaitingDialogProbe {
+  /** Queue item ids "End turn and send" sent. */
+  readonly steered: string[];
+}
+
+declare global {
+  interface Window {
+    __waitingDialog?: WaitingDialogProbe;
+  }
+}
+const waitingDialogProbe: WaitingDialogProbe = { steered: [] };
+window.__waitingDialog = waitingDialogProbe;
+
+/**
  * What the tile's `dispatchUserSend` does once the composer has built its
  * submit input: put it in the store as the person's own send.
  */
@@ -1140,6 +1175,7 @@ const EMPTY_SET: ReadonlySet<string> = new Set();
 
 export function Fixture(): ReactElement {
   const state = useStore(handle.store);
+  const [askedQueueItemId, setAskedQueueItemId] = useState<string | null>(null);
   const parked = useSyncExternalStore(subscribeParked, () => parkedSends);
   // As the tile hands them on: the session's own, then the parked ones.
   const pendingUserMessages = useMemo(
@@ -1241,50 +1277,75 @@ export function Fixture(): ReactElement {
             {composerStatus ?? "none"}
           </div>
           <div className="flex min-h-0 flex-1 flex-col">
-            <ChatSessionMessagesSurface
-              oldHistory={null}
-              snapshotLoaded={state.snapshotLoaded}
-              layoutHandleRef={null}
-              messageInput
-              thinkingTokensSource={handle.store}
-              connectionStatus="open"
-              fatalClose={null}
-              preSnapshotRetries={null}
-              onRetry={sampleNoop}
-              preContent={null}
-              restoreContext={RESTORE}
-              node={{ id: CHAT_ID, instanceId: "probe-instance", name: "Chat" }}
-              taskTitle="Chat"
-              epicId={EPIC_ID}
-              viewTabId="view-tab"
-              tabHostId={HOST_ID}
-              workspaceRoots={[]}
-              messages={rendered}
-              activeTurnId={state.activeTurn?.turnId ?? null}
-              transcriptWindow={null}
-              onVisibleOrdinalRangeChange={sampleNoop}
-              onFindReadOrdinalChange={sampleNoop}
-              baselineEpoch={state.transcriptBaselineEpoch}
-              hydrationSequence={state.transcriptHydrationSequence}
-              coldRewrittenMessageIds={EMPTY_SET}
-              backgroundItems={state.backgroundItems}
-              scrollRequest={scroll}
-              onScrollRequestSettled={sampleNoop}
-              surfaceVisible
-              systemOverlayActive={false}
-              getMessageActions={() => null}
-              nextStepActions={{ canSend: false, onSend: () => false }}
-              planActions={{
-                epicId: EPIC_ID,
-                chatId: CHAT_ID,
-                canSend: false,
-                pending: false,
-                onImplement: () => false,
-              }}
-              composerOverlayHeight={dockElement === null ? 0 : dockHeight}
-              subagentDrillIn={drillIn}
-            />
+            <WaitingSendContext value={WAITING ? setAskedQueueItemId : null}>
+              <ChatSessionMessagesSurface
+                oldHistory={null}
+                snapshotLoaded={state.snapshotLoaded}
+                layoutHandleRef={null}
+                messageInput
+                thinkingTokensSource={handle.store}
+                connectionStatus="open"
+                fatalClose={null}
+                preSnapshotRetries={null}
+                onRetry={sampleNoop}
+                preContent={null}
+                restoreContext={RESTORE}
+                node={{
+                  id: CHAT_ID,
+                  instanceId: "probe-instance",
+                  name: "Chat",
+                }}
+                taskTitle="Chat"
+                epicId={EPIC_ID}
+                viewTabId="view-tab"
+                tabHostId={HOST_ID}
+                workspaceRoots={[]}
+                messages={rendered}
+                activeTurnId={state.activeTurn?.turnId ?? null}
+                transcriptWindow={null}
+                onVisibleOrdinalRangeChange={sampleNoop}
+                onFindReadOrdinalChange={sampleNoop}
+                baselineEpoch={state.transcriptBaselineEpoch}
+                hydrationSequence={state.transcriptHydrationSequence}
+                coldRewrittenMessageIds={EMPTY_SET}
+                backgroundItems={state.backgroundItems}
+                scrollRequest={scroll}
+                onScrollRequestSettled={sampleNoop}
+                surfaceVisible
+                systemOverlayActive={false}
+                getMessageActions={() => null}
+                nextStepActions={{ canSend: false, onSend: () => false }}
+                planActions={{
+                  epicId: EPIC_ID,
+                  chatId: CHAT_ID,
+                  canSend: false,
+                  pending: false,
+                  onImplement: () => false,
+                }}
+                composerOverlayHeight={dockElement === null ? 0 : dockHeight}
+                subagentDrillIn={drillIn}
+              />
+            </WaitingSendContext>
           </div>
+          <SteerSettingsConflictDialog
+            open={askedQueueItemId !== null}
+            onOpenChange={(open) => {
+              if (!open) setAskedQueueItemId(null);
+            }}
+            onRestart={() => {
+              if (askedQueueItemId !== null) {
+                waitingDialogProbe.steered.push(askedQueueItemId);
+              }
+              setAskedQueueItemId(null);
+            }}
+            reasons={WAITING_REASONS}
+            changed={WAITING_CHANGED}
+            waiting={
+              WAITING_SEND_NOW
+                ? { kind: "send_now", heldReason: null, mayEndTurn: false }
+                : null
+            }
+          />
           <div
             ref={setDockElement}
             className="pointer-events-none absolute inset-x-0 bottom-0 z-10"
@@ -1329,7 +1390,13 @@ export function Fixture(): ReactElement {
                     onQueueCancel={sampleNoop}
                     onQueueAbortSteer={sampleNoop}
                     onQueueReorder={sampleNoop}
-                    onQueueSteerNow={sampleNoop}
+                    onQueueSteerNow={
+                      WAITING
+                        ? (item) => {
+                            setAskedQueueItemId(item.queueItemId);
+                          }
+                        : sampleNoop
+                    }
                     onBackgroundItemClick={sampleNoop}
                     onBackgroundItemStop={sampleNoopAction}
                     onBackgroundItemsStopAll={sampleNoopAction}

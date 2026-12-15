@@ -779,7 +779,12 @@ function CourierTextItem({
               besideActions={besideActions}
               ref={setBubble}
             >
-              <CourierStampedBubble side="bot" time={time} faded={false}>
+              <CourierStampedBubble
+                side="bot"
+                time={time}
+                faded={false}
+                waiting={null}
+              >
                 {quote === null ? null : <CourierBubbleQuote quote={quote} />}
                 <TextSegment
                   findUnitId={chatFindSegmentUnitId(id)}

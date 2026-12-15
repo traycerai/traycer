@@ -195,6 +195,7 @@ import { ContextUsageChip } from "@/components/chat/context-usage-chip";
 import { ChatRestoreProvider } from "@/components/chat/chat-restore-context";
 import { RevertOnEditDialog } from "@/components/chat/segments/revert-on-edit-dialog";
 import { SteerSettingsConflictDialog } from "@/components/chat/segments/steer-settings-conflict-dialog";
+import { WaitingSendContext } from "@/components/chat/waiting-send-context";
 import {
   hostAccumulatedChangeRows,
   accumulatedSummarySetComplete,
@@ -3196,61 +3197,67 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                             value={view.lower.access.sandboxesReadOnly}
                           >
                             <ChatQuoteJumpContext value={quoteJump}>
-                              <ChatSessionMessagesSurface
-                                oldHistory={oldHistory}
-                                snapshotLoaded={view.transcriptLoaded}
-                                messageInput={view.lower.access.messageInput}
-                                thinkingTokensSource={view.handle.store}
-                                connectionStatus={view.connectionStatus}
-                                fatalClose={view.fatalClose}
-                                preSnapshotRetries={view.preSnapshotRetries}
-                                onRetry={view.onChatRetryFromUser}
-                                preContent={view.preContent}
-                                restoreContext={view.restoreContext}
-                                node={view.node}
-                                taskTitle={view.taskTitle}
-                                epicId={view.currentEpicId}
-                                viewTabId={view.viewTabId}
-                                tabHostId={view.tabHostId}
-                                workspaceRoots={view.linkResolutionRoots}
-                                messages={view.messages}
-                                activeTurnId={view.activeTurnId}
-                                transcriptWindow={view.transcriptWindow}
-                                holdTranscriptOrdinal={holdTranscriptOrdinal}
-                                transcriptJumpPending={
-                                  transcriptJump !== undefined
-                                }
-                                onVisibleOrdinalRangeChange={
-                                  onVisibleOrdinalRangeChange
-                                }
-                                onFindReadOrdinalChange={
-                                  onFindReadOrdinalChange
-                                }
-                                baselineEpoch={view.transcriptBaselineEpoch}
-                                layoutHandleRef={view.transcriptLayoutHandleRef}
-                                hydrationSequence={
-                                  view.transcriptHydrationSequence
-                                }
-                                coldRewrittenMessageIds={
-                                  view.coldRewrittenMessageIds
-                                }
-                                backgroundItems={view.lower.backgroundItems}
-                                scrollRequest={backgroundScrollRequest}
-                                onScrollRequestSettled={
-                                  onSurfaceScrollRequestSettled
-                                }
-                                surfaceVisible={view.surfaceVisible}
-                                systemOverlayActive={systemOverlayActive}
-                                getMessageActions={view.getMessageActions}
-                                nextStepActions={view.nextStepActions}
-                                planActions={view.planActions}
-                                composerOverlayHeight={
-                                  lowerSurfacesElement === null
-                                    ? 0
-                                    : lowerSurfacesHeight
-                                }
-                                subagentDrillIn={subagentDrillIn}
-                              />
+                              <WaitingSendContext
+                                value={view.explainWaitingSend}
+                              >
+                                <ChatSessionMessagesSurface
+                                  oldHistory={oldHistory}
+                                  snapshotLoaded={view.transcriptLoaded}
+                                  messageInput={view.lower.access.messageInput}
+                                  thinkingTokensSource={view.handle.store}
+                                  connectionStatus={view.connectionStatus}
+                                  fatalClose={view.fatalClose}
+                                  preSnapshotRetries={view.preSnapshotRetries}
+                                  onRetry={view.onChatRetryFromUser}
+                                  preContent={view.preContent}
+                                  restoreContext={view.restoreContext}
+                                  node={view.node}
+                                  taskTitle={view.taskTitle}
+                                  epicId={view.currentEpicId}
+                                  viewTabId={view.viewTabId}
+                                  tabHostId={view.tabHostId}
+                                  workspaceRoots={view.linkResolutionRoots}
+                                  messages={view.messages}
+                                  activeTurnId={view.activeTurnId}
+                                  transcriptWindow={view.transcriptWindow}
+                                  holdTranscriptOrdinal={holdTranscriptOrdinal}
+                                  transcriptJumpPending={
+                                    transcriptJump !== undefined
+                                  }
+                                  onVisibleOrdinalRangeChange={
+                                    onVisibleOrdinalRangeChange
+                                  }
+                                  onFindReadOrdinalChange={
+                                    onFindReadOrdinalChange
+                                  }
+                                  baselineEpoch={view.transcriptBaselineEpoch}
+                                  layoutHandleRef={
+                                    view.transcriptLayoutHandleRef
+                                  }
+                                  hydrationSequence={
+                                    view.transcriptHydrationSequence
+                                  }
+                                  coldRewrittenMessageIds={
+                                    view.coldRewrittenMessageIds
+                                  }
+                                  backgroundItems={view.lower.backgroundItems}
+                                  scrollRequest={backgroundScrollRequest}
+                                  onScrollRequestSettled={
+                                    onSurfaceScrollRequestSettled
+                                  }
+                                  surfaceVisible={view.surfaceVisible}
+                                  systemOverlayActive={systemOverlayActive}
+                                  getMessageActions={view.getMessageActions}
+                                  nextStepActions={view.nextStepActions}
+                                  planActions={view.planActions}
+                                  composerOverlayHeight={
+                                    lowerSurfacesElement === null
+                                      ? 0
+                                      : lowerSurfacesHeight
+                                  }
+                                  subagentDrillIn={subagentDrillIn}
+                                />
+                              </WaitingSendContext>
                             </ChatQuoteJumpContext>
                           </ChatViewerContext>
                         </CourierWorkingContext>
@@ -3374,11 +3381,13 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                 queuedCount={view.revertOnEdit.queuedCount}
               />
               <SteerSettingsConflictDialog
+                key={view.steerRestart.identity}
                 open={view.steerRestart.open}
                 onOpenChange={view.steerRestart.onOpenChange}
                 onRestart={view.steerRestart.onRestart}
                 reasons={view.steerRestart.reasons}
                 changed={view.steerRestart.changed}
+                waiting={view.steerRestart.waiting}
               />
               <TeardownCommitDialog
                 open={view.teardownCommit.open}
@@ -6133,6 +6142,7 @@ function useChatTileSessionViewModel(
     cancelQueueEditMode,
     reorderQueuedItem,
     steerQueuedItemNow,
+    explainWaitingSend,
     handleComposerSettingsChange,
     steerRestart,
   } = useChatQueueActions({
@@ -6698,6 +6708,7 @@ function useChatTileSessionViewModel(
     todo: pinnedTodo,
     revertOnEdit,
     steerRestart,
+    explainWaitingSend,
     teardownCommit: {
       open: teardownDialog !== null,
       choice: teardownDialog?.choice ?? "submit",
