@@ -81,6 +81,7 @@ import type { ChatProviderFallbackState } from "@/components/chat/fallback/fallb
 import { ChatLowerDock } from "@/components/chat/chat-lower-dock";
 import {
   ChatDockRowLeadContext,
+  type ChatDockRequestsLine,
   type ChatDockRowLead,
 } from "@/components/chat/chat-dock-compact-context";
 import { QueueMessageInputContext } from "@/components/chat/queue-message-input-context";
@@ -146,11 +147,16 @@ import { UnanswerableInterviewNotice } from "@/components/chat/segments/pending-
 import { ComposerSlotApprovalQueue } from "@/components/chat/segments/composer-slot-approval-queue";
 import { useApprovalSettingsReach } from "@/components/chat/segments/use-approval-settings-reach";
 import {
-  ChildRequestSessions,
-  OpenRequestsAnnouncer,
-  OpenRequestsBar,
+  ChildRequestStack,
+  OpenRequestsSheetChip,
 } from "@/components/chat/open-requests-bar";
-import { useOpenRequests } from "@/components/chat/use-open-requests";
+import { OpenRequestsReader } from "@/components/chat/open-requests-reader";
+import {
+  OpenRequestsShownContext,
+  useOpenRequestsShown,
+  useOpenRequestsShownSlot,
+  type OpenRequestsShown,
+} from "@/components/chat/open-requests-shown";
 import type { AutoModeRuleDraftWorkspace } from "@/lib/auto-mode/auto-mode-rule-copy";
 import type { TabHostSettingsOpts } from "@/stores/tabs/system-overlay-types";
 import { ComposerSlotFileEditApprovalQueue } from "@/components/chat/segments/composer-slot-file-edit-approval-queue";
@@ -518,13 +524,16 @@ export const ChatLowerInteractionSurfaces = memo(
     // A bot's chat has its line above the message box in either view.
     const inheritedLine = useCourierLine();
     const courierChat = useIsCourierChat(props.chatId);
+    const requestsSlot = useOpenRequestsShownSlot(props.epicId, props.chatId);
     // The provider re-renders on its own reads (the workers' failures, each
     // under its host); the body below is memoized on these same props, so
     // only a change in the lists it provides reaches it.
     return (
       <CourierLineContext value={inheritedLine || courierChat}>
         <CourierWorkersProvider epicId={props.epicId} chatId={props.chatId}>
-          <ChatLowerInteractionSurfacesBody {...props} />
+          <OpenRequestsShownContext value={requestsSlot}>
+            <ChatLowerInteractionSurfacesBody {...props} />
+          </OpenRequestsShownContext>
         </CourierWorkersProvider>
       </CourierLineContext>
     );
@@ -744,6 +753,8 @@ const ChatLowerInteractionSurfacesBody = memo(
       approvals: props.approvals,
       interview: props.interview,
     });
+    // What the open requests' reader, where they are answered, hands the line.
+    const requestsShown = useOpenRequestsShown();
     const courierWorkingAnnouncer = useCourierWorkingAnnouncer({
       snapshotLoaded: props.runtime.snapshotLoaded,
       selfAgent: stopControls.self,
@@ -805,6 +816,7 @@ const ChatLowerInteractionSurfacesBody = memo(
       belowDock: lowerSurfaceTopSpacing,
       chips: chrome.strip.chips.length,
       courier: courierWorkingLine,
+      requests: requestsShown === null ? null : requestsShown.line,
     });
     const approvalVisible = approvalSurfaceVisible(
       props.runtime.snapshotLoaded,
@@ -883,12 +895,17 @@ const ChatLowerInteractionSurfacesBody = memo(
 
     return (
       <ChatComposerBannerPortalProvider hidden={keyboardFocusLayout}>
-        <div ref={setLowerSurfaces} className="contents">
+        <div
+          ref={setLowerSurfaces}
+          className="contents"
+          data-chat-lower-surfaces=""
+        >
           <ChatDockCompactStripProvider value={chrome.strip}>
             <RuntimeGatedApprovalSurface
               model={composerModel}
               layout={approvalLayout}
             />
+            <ChildRequestStackSlot shown={requestsShown} />
             {/* Hidden, never unmounted, under a subagent's conversation (see
             `subagentView`) and on the focus layout: the dock holds state a remount would lose - which
             panel is open, where it is scrolled, the Background rows' own
@@ -967,15 +984,14 @@ const ChatLowerInteractionSurfacesBody = memo(
               </QueueMessageInputContext.Provider>
             </div>
             {/* Where the dock is not drawn (the keyboard's one-row layout, a
-                subagent's conversation), the working line keeps a row of its
-                own above the box. */}
-            {!dockShown && courierWorkingLine !== null ? (
-              <ComposerSlotShell topSpacing="normal" bottomSpacing="none">
-                <div className="flex flex-wrap items-center gap-x-1.5 gap-y-2 pb-2">
-                  {courierWorkingLine.row}
-                </div>
-              </ComposerSlotShell>
-            ) : null}
+                subagent's conversation), its line keeps a row of its own
+                above the box. */}
+            {dockShown ? null : (
+              <DocklessLine
+                courier={courierWorkingLine}
+                requests={requestsShown}
+              />
+            )}
             {courierWorkingAnnouncer}
             <ComposerFocusLayoutContext value={focusLayout}>
               <ComposerTopJoinContext value={dockLine.composerTopJoin}>
@@ -1112,6 +1128,8 @@ function drawnDockLine(input: {
   /** How many dock sections stand as segments of the pill. */
   readonly chips: number;
   readonly courier: CourierLine | null;
+  /** The open requests' segment and list, or `null` with none shown. */
+  readonly requests: ChatDockRequestsLine | null;
 }): DrawnDockLine {
   if (!input.dockShown) {
     return {
@@ -1122,9 +1140,13 @@ function drawnDockLine(input: {
   }
   const lead = input.courier === null ? null : input.courier.lead;
   const pill =
-    input.chips > 0 || (lead !== null && lead.workerSections.length > 0);
+    input.chips > 0 ||
+    input.requests !== null ||
+    (lead !== null && lead.workerSections.length > 0);
   const frameFilled =
-    input.belowDock === "connected" || (lead !== null && lead.list !== null);
+    input.belowDock === "connected" ||
+    (lead !== null && lead.list !== null) ||
+    (input.requests !== null && input.requests.list !== null);
   const drawn = pill || lead !== null;
   return {
     lead,
@@ -1590,10 +1612,16 @@ function ComposerSurface(props: {
   }
   // A bot's simple question stands above the message box, as its approvals
   // do, so the person can write to the bot instead of picking.
+  // The open requests stay on the dock's line beside a question card: the
+  // card answers its own question, and the line still counts the rest.
+  const requestsReader = model.access.messageInput ? (
+    <OpenRequestsReader />
+  ) : null;
   if (courierQuestion !== null) {
     return (
       <>
         {escapeHatch}
+        {requestsReader}
         <ComposerSlotShell topSpacing={belowSpacing} bottomSpacing="normal">
           {courierQuestion}
         </ComposerSlotShell>
@@ -1619,6 +1647,7 @@ function ComposerSurface(props: {
     return (
       <>
         {escapeHatch}
+        {requestsReader}
         {explained ? (
           <AgentChatNotice
             topSpacing={belowSpacing}
@@ -1684,39 +1713,55 @@ function ComposerSurface(props: {
   return (
     <>
       {escapeHatch}
-      <ComposerWithOpenRequestsBar
-        topSpacing={belowSpacing}
-        renderComposer={renderComposer}
-      />
+      <OpenRequestsReader />
+      {renderComposer(belowSpacing, true)}
     </>
   );
 }
 
 /**
- * The composer, under the open-requests bar while the chat or one of its
- * child agents has any.
+ * The child agents' open permission cards, in a slot of their own above the
+ * dock's line; none on a phone, where their rows in the line's list open
+ * them.
  */
-function ComposerWithOpenRequestsBar(props: {
-  readonly topSpacing: ChatLowerSurfaceTopSpacing;
-  readonly renderComposer: (
-    topSpacing: ChatLowerSurfaceTopSpacing,
-    underDock: boolean,
-  ) => ReactNode;
+function ChildRequestStackSlot(props: {
+  readonly shown: OpenRequestsShown | null;
 }): ReactNode {
-  const { asking, requests, childRequests } = useOpenRequests();
-  const count = requests.length + childRequests.length;
-  const shown = count > 0;
+  const phone = useIsMobileViewport();
+  const { shown } = props;
+  if (phone || shown === null) return null;
+  if (!shown.entries.some((entry) => entry.child !== null)) return null;
   return (
-    <>
-      <ChildRequestSessions chats={asking} />
-      <OpenRequestsAnnouncer count={count} />
-      {shown ? (
-        <ComposerSlotShell topSpacing={props.topSpacing} bottomSpacing="none">
-          <OpenRequestsBar requests={requests} childRequests={childRequests} />
-        </ComposerSlotShell>
-      ) : null}
-      {props.renderComposer(shown ? "connected" : props.topSpacing, !shown)}
-    </>
+    <ComposerSlotShell topSpacing="normal" bottomSpacing="none">
+      <ChildRequestStack entries={shown.entries} />
+    </ComposerSlotShell>
+  );
+}
+
+/**
+ * The dock's line where the dock is not drawn: a bot's working line, and the
+ * open requests' chip at its end, which lists them in a sheet. Nothing when
+ * it has neither.
+ */
+function DocklessLine(props: {
+  readonly courier: CourierLine | null;
+  readonly requests: OpenRequestsShown | null;
+}): ReactNode {
+  const { courier, requests } = props;
+  if (courier === null && requests === null) return null;
+  return (
+    <ComposerSlotShell topSpacing="normal" bottomSpacing="none">
+      <div className="flex flex-wrap items-center justify-end gap-x-1.5 gap-y-2 pb-2">
+        {courier === null ? null : (
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-2">
+            {courier.row}
+          </div>
+        )}
+        {requests === null ? null : (
+          <OpenRequestsSheetChip entries={requests.entries} />
+        )}
+      </div>
+    </ComposerSlotShell>
   );
 }
 

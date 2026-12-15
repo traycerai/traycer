@@ -128,7 +128,11 @@ export function CourierWorkingLine(props: {
             <ChatDockPhoneChip sections={sections} />
           ) : (
             sections.map((section) => (
-              <ChatDockLineSegment key={section.key} section={section} />
+              <ChatDockLineSegment
+                key={section.key}
+                section={section}
+                wordsShown={false}
+              />
             ))
           )}
         </span>

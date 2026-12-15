@@ -345,12 +345,14 @@ function ChatDockCompactPillItem(props: {
 }
 
 /**
- * One section of the line drawn as a segment of the pill: a bot's chat's
- * worker lists here, and the same where the dock is not drawn, in a pill of
- * their own beside the working line.
+ * One section of the line drawn as a segment of the pill: the open requests
+ * and a bot's chat's worker lists here, and the same where the dock is not
+ * drawn, in a pill of their own beside the working line. It prints its words
+ * in place of its count while `wordsShown`.
  */
 export function ChatDockLineSegment(props: {
   readonly section: ChatDockLineSection;
+  readonly wordsShown: boolean;
 }): ReactNode {
   const { section } = props;
   const ref = useRef<HTMLSpanElement | null>(null);
@@ -364,6 +366,7 @@ export function ChatDockLineSegment(props: {
     >
       {lineSectionChip(section, {
         label: section.label,
+        words: props.wordsShown ? section.words : null,
         expanded: section.open,
         controls: section.controls,
         more: 0,
@@ -378,6 +381,8 @@ function lineSectionChip(
   section: ChatDockLineSection,
   state: {
     readonly label: string;
+    /** Printed in place of the count, or `null` for the count. */
+    readonly words: ReactNode;
     readonly expanded: boolean;
     readonly controls: string | null;
     readonly more: number;
@@ -387,8 +392,17 @@ function lineSectionChip(
   return (
     <ChatDockCompactChip
       variant="segment"
-      icon={section.icon}
-      text={section.text}
+      icon={
+        state.words === null ? (
+          section.icon
+        ) : (
+          <>
+            {section.icon}
+            {state.words}
+          </>
+        )
+      }
+      text={state.words === null ? section.text : ""}
       working={section.working}
       tone={section.tone}
       lineDeltas={section.lineDeltas}
@@ -406,11 +420,12 @@ function lineSectionChip(
 }
 
 /**
- * Most urgent first, for the phone's one chip and its switcher: failed
- * workers, then working ones (or a chat's own agents), then changed files,
- * background work, sandboxes and the todo.
+ * Most urgent first, for the phone's one chip and its switcher: the requests
+ * that wait on the person, failed workers, then working ones (or a chat's own
+ * agents), then changed files, background work, sandboxes and the todo.
  */
 const PHONE_SECTION_ORDER: ReadonlyArray<string> = [
+  "requests",
   "failed",
   "working",
   "activeAgents",
@@ -438,6 +453,7 @@ function chipLineSection(
     icon: <ChipGlyph glyph={chip.glyph} working={chip.working} />,
     name: CHAT_DOCK_SECTION_NAME[chip.section],
     text: chip.text,
+    words: null,
     tone: "default",
     working: chip.working,
     lineDeltas: chip.lineDeltas,
@@ -461,8 +477,8 @@ function byUrgency(
 }
 
 /**
- * Every section the line holds, most urgent first: a bot's chat's worker
- * lists and the folded dock members.
+ * Every section the line holds, most urgent first: the open requests, a bot's
+ * chat's worker lists and the folded dock members.
  */
 function phoneLineSections(
   workerSections: ReadonlyArray<ChatDockLineSection>,
@@ -517,6 +533,7 @@ export function ChatDockPhoneChip(props: {
     >
       {lineSectionChip(top, {
         label: phoneChipLabel(top, others),
+        words: null,
         expanded: open !== null,
         controls: open === null ? null : open.controls,
         more: others.length,
@@ -763,9 +780,12 @@ function useOutsideTapCloses(
   }, [dock, open]);
 }
 
-/** The open list's scrolling box: a dock panel's body, or a worker list. */
+/**
+ * The open list's scrolling box: a dock panel's body, a worker list or the
+ * open requests.
+ */
 const OPEN_LIST_SCROLLER =
-  '[data-testid="chat-dock-attached-panel"] > [data-dock-panel-body], [data-worker-list]';
+  '[data-testid="chat-dock-attached-panel"] > [data-dock-panel-body], [data-worker-list], [data-requests-list]';
 
 /** The section whose list is open below the line, in either layout. */
 function openListKey(
@@ -1010,6 +1030,7 @@ export function ChatDockPhoneSwitcher(): ReactNode {
                 className={cn(
                   "font-mono text-code-xs tabular-nums",
                   section.tone === "failure" && "text-destructive",
+                  section.tone === "attention" && "text-warning-foreground",
                 )}
               >
                 {section.text}
@@ -1023,10 +1044,82 @@ export function ChatDockPhoneSwitcher(): ReactNode {
 }
 
 /**
+ * The room the line leaves the pill: its width less the status text's own
+ * minimum and the gap between them, read off the page.
+ */
+function pillRoom(line: HTMLElement): number {
+  const status = line.querySelector<HTMLElement>(
+    '[data-testid="chat-dock-line-status"]',
+  );
+  if (status === null) return line.clientWidth;
+  const view = line.ownerDocument.defaultView;
+  if (view === null) return line.clientWidth;
+  const px = (value: string): number => {
+    const parsed = Number.parseFloat(value);
+    return Number.isFinite(parsed) ? parsed : 0;
+  };
+  return (
+    line.clientWidth -
+    px(view.getComputedStyle(status).minWidth) -
+    px(view.getComputedStyle(line).columnGap)
+  );
+}
+
+/**
+ * Whether the pill prints its sections' words in place of their counts: while
+ * it fits on the line with them, measured. They are the first thing to go
+ * when it would otherwise scroll its segments or push the status text below
+ * its minimum, and they come back once the room they took is there again.
+ * The room they take is learnt from the pill's width with and without them,
+ * so nothing here knows a font or a breakpoint, and a pill that has just
+ * dropped them does not take them straight back.
+ *
+ * "Measured against the line" is the one fact a render cannot compute, which
+ * is why this sets state from a layout effect (see the latch below).
+ */
+function useWordsFit(pill: HTMLDivElement | null, hasWords: boolean): boolean {
+  const [shown, setShown] = useState(true);
+  // The pill's content width with the words, taken as they are dropped, and
+  // what they add, learnt on the next measure without them. The effect runs
+  // after every commit, so it always reads the `shown` that was drawn.
+  const withWords = useRef<number | null>(null);
+  const extra = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const line = pill?.parentElement ?? null;
+    if (pill === null || line === null || !hasWords) return undefined;
+    const measure = (): void => {
+      const content = pill.scrollWidth;
+      if (shown) {
+        if (content > pill.clientWidth) {
+          withWords.current = content;
+          setShown(false);
+        }
+        return;
+      }
+      if (withWords.current !== null) {
+        extra.current = withWords.current - content;
+        withWords.current = null;
+      }
+      if (extra.current !== null && content + extra.current <= pillRoom(line)) {
+        setShown(true);
+      }
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(line);
+    observer.observe(pill);
+    return () => {
+      observer.disconnect();
+    };
+  });
+  return shown;
+}
+
+/**
  * The dock's ONE pill, at the right end of the line above the composer, with
  * every count the dock has standing as one of its segments (A12, L-97): the
- * bot's worker counts first (`workerSections`), then each folded dock
- * row in dock order. A segment with nothing to show is absent, and a dock with
+ * open requests and the bot's worker counts first (`workerSections`), then
+ * each folded dock row in dock order. A segment with nothing to show is absent, and a dock with
  * no segment draws no pill.
  *
  * It never wraps: the status text beside it shortens to a readable minimum,
@@ -1045,7 +1138,10 @@ export function ChatDockPhoneSwitcher(): ReactNode {
  * gesture used a handful of times a session.
  */
 export function ChatDockCompactStrip(props: {
-  /** A bot's chat's worker lists as sections; empty elsewhere. */
+  /**
+   * The sections ahead of the dock's own: the open requests and a bot's
+   * chat's worker lists; empty when there are none.
+   */
   readonly workerSections: ReadonlyArray<ChatDockLineSection>;
   readonly join: ChatDockPillJoin;
   /**
@@ -1103,6 +1199,12 @@ export function ChatDockCompactStrip(props: {
     setSettled(true);
     onSettled();
   }, [snapshotLoaded, hasChips, onSettled]);
+  const [pill, setPill] = useState<HTMLDivElement | null>(null);
+  const wordsShown = useWordsFit(
+    pill,
+    phoneLine === null &&
+      props.workerSections.some((section) => section.words !== null),
+  );
   const empty =
     phoneLine === null
       ? props.workerSections.length === 0 && !hasChips
@@ -1111,7 +1213,9 @@ export function ChatDockCompactStrip(props: {
   return (
     <LayoutClusterContextMenu>
       <div
+        ref={setPill}
         data-testid="chat-dock-compact-strip"
+        data-words-shown={wordsShown ? "" : undefined}
         data-dock-pill={props.join}
         {...{ [LAYOUT_CLUSTER_ATTRIBUTE]: "" }}
         // The pill takes the pointer, hairlines included, in the bots view
@@ -1129,7 +1233,11 @@ export function ChatDockCompactStrip(props: {
         ) : (
           <>
             {props.workerSections.map((section) => (
-              <ChatDockLineSegment key={section.key} section={section} />
+              <ChatDockLineSegment
+                key={section.key}
+                section={section}
+                wordsShown={wordsShown}
+              />
             ))}
             {value === null ? null : (
               <ChatDockChipArrival suppressed={!settled}>
