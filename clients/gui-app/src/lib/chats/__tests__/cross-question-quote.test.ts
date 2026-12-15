@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
+import type {
+  InterviewAnswer,
+  InterviewQuestion,
+} from "@traycer/protocol/persistence/epic/schemas";
 import { crossQuestionQuoteText } from "@/lib/chats/cross-question-quote";
 
-const question = (overrides: Record<string, unknown>) => ({
+const question = (
+  overrides: Partial<InterviewQuestion>,
+): InterviewQuestion => ({
   questionId: "q1",
   question: "Choose a route",
   header: "Routing",
@@ -10,11 +16,12 @@ const question = (overrides: Record<string, unknown>) => ({
   allowsCustomAnswer: null,
   ...overrides,
 });
-const answer = (overrides: Record<string, unknown>) => ({
+const answer = (overrides: Partial<InterviewAnswer>): InterviewAnswer => ({
   questionId: "q1",
   question: "Choose a route",
   values: ["Fast"],
   notes: "Preferably",
+  selection: null,
   ...overrides,
 });
 

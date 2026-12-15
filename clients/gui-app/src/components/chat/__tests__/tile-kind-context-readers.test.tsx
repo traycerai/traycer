@@ -146,11 +146,14 @@ describe("<InterviewForkActions />", () => {
   it.each([
     ["bot", "bot"],
     ["thread", "thread"],
-  ] as const)("asks about a question in a %s tile's thread", async (kind) => {
-    const text = await tooltip(kind);
-    expect(text).toContain("Ask about this question in a thread");
-    expect(text).not.toContain("Fork on this");
-  });
+  ] as const)(
+    "asks about a question in a %s tile's thread",
+    async (kind, _noun) => {
+      const text = await tooltip(kind);
+      expect(text).toContain("Ask about this question in a thread");
+      expect(text).not.toContain("Fork on this");
+    },
+  );
 
   it("says agent outside any chat tile", async () => {
     const text = await tooltip(null);

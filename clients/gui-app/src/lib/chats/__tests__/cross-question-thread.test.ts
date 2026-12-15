@@ -15,6 +15,7 @@ vi.mock("@/lib/bots-in-tasks/start-thread", () => ({
 vi.mock("sonner", () => ({ toast: { error: mocks.error } }));
 import { crossQuestionInThread } from "@/lib/chats/cross-question-thread";
 
+// The exercised code reads only role, blocks, and the interview block fields.
 const interview = {
   role: "assistant",
   messageId: "m1",
@@ -37,7 +38,7 @@ const interview = {
       answers: [],
     },
   ],
-} as OpenMessage;
+} as unknown as OpenMessage;
 const input = {
   taskId: "task",
   chatId: "bot",
