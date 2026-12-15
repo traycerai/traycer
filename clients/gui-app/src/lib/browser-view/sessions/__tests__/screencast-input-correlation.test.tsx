@@ -540,20 +540,20 @@ describe("screencast input correlation", () => {
     expect(pointerFrames(sent)).toHaveLength(2);
   });
 
-  it("names no surface in video mode until the video plane paints", () => {
-    // The host's switch to video comes before the first decoded frame, and
-    // the viewer is still looking at the last JPEG then. The epoch names the
-    // video the host now casts, not that picture, so a click there names
-    // nothing the viewer saw.
+  it("keeps a click on the JPEG cover aimed at the epoch it saw before the grant", () => {
     const { controller, sent, overlay } = mountController(undefined);
     controller.notePresentedFrame(presentedAt(7));
     controller.setCaptureMode("video");
     controller.noteViewportEpoch(4);
 
     clickUnarmed(overlay);
+    controller.noteViewportEpoch(5);
     controller.noteArmed(1);
 
-    expect(aimedAt(sent)).toEqual(UNAIMED_CLICK);
+    expect(aimedAt(sent)).toEqual([
+      ["down", null, 4],
+      ["up", null, 4],
+    ]);
   });
 
   it("names no surface while no epoch is confirmed in video mode", () => {

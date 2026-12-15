@@ -2115,7 +2115,7 @@ describe("BrowserPeekTile input capture", () => {
     expect(framesOfKind(stream, "pointer")).toEqual(PRESSED_ON_FRAME_7);
   });
 
-  it("blocks pointer input during video fallback before a new JPEG paints", () => {
+  it("never targets the retired JPEG sequence after a fallback without a viewport epoch", () => {
     const stream = renderInputTile();
     presentLiveFrame(stream, 7, JPEG_SEQ_7, { ...JPEG_METADATA, timestamp: 7 });
     armPeekTile(stream);
@@ -2504,43 +2504,6 @@ describe("BrowserPeekTile input capture", () => {
       }),
     ]);
   });
-  it("blocks pointer input at the JPEG kept up while video negotiates", () => {
-    // The host stopped the cast to attempt video, and the last JPEG stays on
-    // screen until a decoded video frame replaces it. The epoch names the
-    // video, not that picture, so a click on it would land somewhere the
-    // viewer never saw: it names no surface. Epoch correlation itself is pinned in
-    // `screencast-input-correlation.test.tsx`.
-    renderPeekTile(
-      <BrowserPeekTile
-        scope={{ kind: "epic", epicId: "epic-1" }}
-        visible={hookState.visible}
-        onConvertToPip={() => {}}
-        onRequestNewTab={null}
-        onRequestCloseTab={null}
-        node={inputCaptureNode}
-        completeMeans="ended"
-      />,
-    );
-    const stream = liveStream();
-    const image = presentLiveFrame(stream, 7, JPEG_SEQ_7, JPEG_METADATA);
-    armPeekTile(stream);
-    act(() => {
-      stream.emit(
-        { kind: "captureMode", hasBinaryPayload: false, mode: "video" },
-        null,
-      );
-      stream.emit(
-        { kind: "viewportEpoch", hasBinaryPayload: false, epoch: 9 },
-        null,
-      );
-    });
-
-    expect(image.isConnected).toBe(true);
-    expect(image.hidden).toBe(false);
-    sendPointerClick(overlayButton(), 400, 300);
-    expect(framesOfKind(stream, "pointer")).toEqual([]);
-  });
-
   it("drops the video plane when the transport dies", () => {
     // The epoch and the mode were both established by a transport that is
     // gone; the next one starts on JPEG until the host says otherwise.

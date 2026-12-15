@@ -341,19 +341,23 @@ describe("BrowserPeekTile Fit claim from a press on the page", () => {
     vi.useRealTimers();
   });
 
-  it("clears the reconnect marker on fresh pixels while held, then claims after continuation", () => {
+  it("keeps the reconnect marker through fresh pixels while held, then claims after continuation", () => {
     const { stream, reports } = renderTile(false);
     const button = armWithTap(stream, reports);
     const oldImage =
       screen.getByAltText<HTMLImageElement>("Browser screencast");
     const oldSource = oldImage.getAttribute("src");
 
+    act(() => {
+      vi.advanceTimersByTime(5_000);
+    });
+    expect(screen.queryByText("Reconnecting")).toBeNull();
     act(() => stream.emitContinuityStatus("reconnecting", "held"));
     expect(screen.getByText("Reconnecting")).toBeTruthy();
 
     const freshImage = presentJpegFrame(stream, 8);
     expect(freshImage.getAttribute("src")).not.toBe(oldSource);
-    expect(screen.queryByText("Reconnecting")).toBeNull();
+    expect(screen.getByText("Reconnecting")).toBeTruthy();
 
     fireEvent.keyDown(
       screen.getByRole("textbox", { name: "Browser IME input" }),
@@ -364,6 +368,7 @@ describe("BrowserPeekTile Fit claim from a press on the page", () => {
     expect(claims(reports)).toEqual([]);
 
     act(() => stream.emitContinuityStatus("open", "continued"));
+    expect(screen.queryByText("Reconnecting")).toBeNull();
     fireEvent.pointerDown(button, pressInit("mouse", 1));
     fireEvent.pointerUp(button, pressInit("mouse", 0));
     const up = lastPointerFrame(stream, "up");
@@ -395,48 +400,31 @@ describe("BrowserPeekTile Fit claim from a press on the page", () => {
     expect(claims(reports)).toEqual([]);
   });
 
-  it.each([
-    {
-      cause: "host-probe silence",
-      beforePressMs: 14_999,
-      deadlineMs: 1,
-      sendProbe: true,
-    },
-    {
-      cause: "input-ack timeout",
-      beforePressMs: 0,
-      deadlineMs: 2_000,
-      sendProbe: false,
-    },
-  ] as const)(
-    "does not claim when $cause expires with its covering ack in the same act",
-    async ({ beforePressMs, deadlineMs, sendProbe }) => {
-      const { stream, reports } = renderTile(false);
-      const button = armWithTap(stream, reports);
-      if (sendProbe) emitRttProbe(stream, 1);
-      if (beforePressMs > 0)
-        await act(() => vi.advanceTimersByTimeAsync(beforePressMs));
+  it("does not claim when host-probe silence expires with its covering ack in the same act", async () => {
+    const { stream, reports } = renderTile(false);
+    const button = armWithTap(stream, reports);
+    emitRttProbe(stream, 1);
+    await act(() => vi.advanceTimersByTimeAsync(14_999));
 
-      fireEvent.pointerDown(button, pressInit("mouse", 1));
-      fireEvent.pointerUp(button, pressInit("mouse", 0));
-      const up = lastPointerFrame(stream, "up");
-      expect(claims(reports)).toEqual([]);
+    fireEvent.pointerDown(button, pressInit("mouse", 1));
+    fireEvent.pointerUp(button, pressInit("mouse", 0));
+    const up = lastPointerFrame(stream, "up");
+    expect(claims(reports)).toEqual([]);
 
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(deadlineMs);
-        stream.emit(
-          {
-            kind: "inputAck",
-            hasBinaryPayload: false,
-            armEpoch: 1,
-            lastSeq: up.seq,
-          },
-          null,
-        );
-      });
-      expect(claims(reports)).toEqual([]);
-    },
-  );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+      stream.emit(
+        {
+          kind: "inputAck",
+          hasBinaryPayload: false,
+          armEpoch: 1,
+          lastSeq: up.seq,
+        },
+        null,
+      );
+    });
+    expect(claims(reports)).toEqual([]);
+  });
 
   it("does not claim a pending press when ordinary reconnect loses the stream", () => {
     const { stream, reports } = renderTile(false);
