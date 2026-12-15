@@ -7,7 +7,7 @@ test("a missing legacy whole-row anchor falls back to the latest, not row zero",
 }) => {
   await page.setViewportSize({ width: 900, height: 700 });
   await page.goto(
-    `${fixture("chat-scroll-model")}?line=windowed&mountLater=1&turns=120&tailBytes=512`,
+    `${fixture("chat-scroll-model")}?line=windowed&mountLater=1&turns=120&tailBytes=512&proofSession=1`,
   );
   await page.waitForFunction(
     () =>

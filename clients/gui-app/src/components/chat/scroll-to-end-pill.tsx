@@ -47,6 +47,7 @@ export function ScrollToEndPill({
     <button
       type="button"
       aria-hidden={visible ? undefined : true}
+      data-chat-scroll-pill=""
       aria-label="Scroll to end"
       onClick={visible ? handleClick : undefined}
       tabIndex={visible ? 0 : -1}

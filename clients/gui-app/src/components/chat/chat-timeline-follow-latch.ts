@@ -3235,6 +3235,8 @@ export function useChatTimelineFollowLatch(
   const publishUnannouncedDeparture = useCallback(
     (geometry: ChatTimelineScrollGeometry, movedAway: boolean): boolean => {
       if (
+        // A retained hidden pane can report layout movement, but no reader pan.
+        concealedRef.current ||
         !movedAway ||
         !permissionRef.current ||
         armedReaderDepartureRef.current !== null ||
@@ -5306,10 +5308,33 @@ export function useChatTimelineFollowLatch(
       SANDBOX_SCROLL_GESTURE_EVENT,
       handleFrameScrollGesture,
     );
-    node.addEventListener("touchstart", handleTouchStart, { passive: true });
-    node.addEventListener("touchmove", handleTouchMove, { passive: true });
-    node.addEventListener("touchend", clearTouch, { passive: true });
-    node.addEventListener("touchcancel", clearTouch, { passive: true });
+    // A pan can start on the floating pill and move the transcript beneath it.
+    // The browser keeps delivering the contact to the pill, a sibling of the list.
+    const touchRoot =
+      node.closest<HTMLElement>("[data-chat-transcript]") ?? node;
+    const onTranscriptTouch = (event: TouchEvent): void => {
+      const target = event.target;
+      if (
+        !(target instanceof Element) ||
+        (!node.contains(target) && !target.closest("[data-chat-scroll-pill]"))
+      )
+        return;
+      if (event.type === "touchstart") handleTouchStart(event);
+      else if (event.type === "touchmove") handleTouchMove(event);
+      else clearTouch(event);
+    };
+    touchRoot.addEventListener("touchstart", onTranscriptTouch, {
+      passive: true,
+    });
+    touchRoot.addEventListener("touchmove", onTranscriptTouch, {
+      passive: true,
+    });
+    touchRoot.addEventListener("touchend", onTranscriptTouch, {
+      passive: true,
+    });
+    touchRoot.addEventListener("touchcancel", onTranscriptTouch, {
+      passive: true,
+    });
     node.addEventListener("pointerup", completePointerPreflight, {
       passive: true,
     });
@@ -5404,10 +5429,10 @@ export function useChatTimelineFollowLatch(
         SANDBOX_SCROLL_GESTURE_EVENT,
         handleFrameScrollGesture,
       );
-      node.removeEventListener("touchstart", handleTouchStart);
-      node.removeEventListener("touchmove", handleTouchMove);
-      node.removeEventListener("touchend", clearTouch);
-      node.removeEventListener("touchcancel", clearTouch);
+      touchRoot.removeEventListener("touchstart", onTranscriptTouch);
+      touchRoot.removeEventListener("touchmove", onTranscriptTouch);
+      touchRoot.removeEventListener("touchend", onTranscriptTouch);
+      touchRoot.removeEventListener("touchcancel", onTranscriptTouch);
       node.removeEventListener("pointerup", completePointerPreflight);
       node.removeEventListener("pointercancel", completePointerPreflight);
       window.removeEventListener("pointerup", clearPressIsDown, {
