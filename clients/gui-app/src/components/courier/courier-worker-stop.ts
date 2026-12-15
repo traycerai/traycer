@@ -14,7 +14,9 @@ import {
 } from "@/hooks/host/use-host-query";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useEpicAgentActivityTiers } from "@/lib/epic-selectors";
-import { useHostDirectory } from "@/lib/host";
+import { useHostDirectory, type HostRpcRegistry } from "@/lib/host";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { isUnknownHost } from "@/lib/host/constants";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { agentMutationKeys, hostQueryKeys } from "@/lib/query-keys";
@@ -97,6 +99,24 @@ export function useWorkerStopRoots(
   );
 }
 
+/**
+ * The client a stop for an agent on `hostId` goes out on: the tab's own for
+ * the tab's host, one dialed to the agent's host otherwise; `null` when there
+ * is none to send it on.
+ */
+function clientForHost(
+  hostId: string,
+  tabHostId: string,
+  tabClient: HostClient<HostRpcRegistry> | null,
+  findEntry: (hostId: string) => HostDirectoryEntry | null,
+): HostClient<HostRpcRegistry> | null {
+  if (tabClient === null) return null;
+  if (hostId === tabHostId) return tabClient;
+  const entry = findEntry(hostId);
+  if (entry === null) return null;
+  return buildDialableHostClient(tabClient, entry);
+}
+
 interface StopWorkersInput {
   readonly epicId: string;
   readonly roots: ReadonlyArray<WorkerStopRoot>;
@@ -129,14 +149,9 @@ export function useStopWorkers(): UseMutationResult<
                 root.hostId === null || isUnknownHost(root.hostId)
                   ? tabHostId
                   : root.hostId;
-              const entry =
-                hostId === tabHostId ? null : directory.findById(hostId);
-              const client =
-                hostId === tabHostId
-                  ? tabClient
-                  : entry === null
-                    ? null
-                    : buildDialableHostClient(tabClient, entry);
+              const client = clientForHost(hostId, tabHostId, tabClient, (id) =>
+                directory.findById(id),
+              );
               if (client === null) {
                 return Promise.reject(hostClientUnavailableError("agent.stop"));
               }
