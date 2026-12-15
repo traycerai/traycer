@@ -14,22 +14,6 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 // - keeps the same button element focused across a keyboard switch;
 // - on a phone, a tap reveals the new view's words and hides them after 2 s.
 
-declare global {
-  interface Window {
-    __eyeProbe?: {
-      readonly ready: boolean;
-      readonly hostRecordsSend: (text: string) => void;
-      readonly chooseView: (detailed: boolean) => void;
-      readonly beginLayoutSession: () => void;
-      readonly endLayoutSession: () => void;
-      readonly setTileHidden: (hidden: boolean) => void;
-      readonly openFind: () => void;
-      readonly closeFind: () => void;
-      readonly setMinimapSide: (side: "left" | "right") => void;
-    };
-  }
-}
-
 const FLOATING = '[data-testid="courier-floating-eye"]';
 const EYE = '[data-testid="courier-detailed-view-toggle"]';
 const WORDS = '[data-testid="courier-detailed-view-words"]';

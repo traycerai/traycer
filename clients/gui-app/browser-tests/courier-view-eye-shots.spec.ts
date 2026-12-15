@@ -10,21 +10,6 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 // - New task at rest (desktop 1280 and phone 390)
 // The images are the run's output; nothing here asserts pixels.
 
-declare global {
-  interface Window {
-    __eyeProbe?: {
-      readonly ready: boolean;
-      readonly hostRecordsSend: (text: string) => void;
-      readonly chooseView: (detailed: boolean) => void;
-      readonly beginLayoutSession: () => void;
-      readonly endLayoutSession: () => void;
-      readonly setTileHidden: (hidden: boolean) => void;
-      readonly openFind: () => void;
-      readonly closeFind: () => void;
-    };
-  }
-}
-
 const EYE = '[data-testid="courier-detailed-view-toggle"]';
 const WORDS = '[data-testid="courier-detailed-view-words"]';
 const CHAT_TILE = '[data-testid="chat-tile"]';

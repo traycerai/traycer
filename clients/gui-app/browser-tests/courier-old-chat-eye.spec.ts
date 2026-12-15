@@ -9,21 +9,6 @@ import { fixture } from "./support/fixtures.ts";
 // view, so the chat offers no switch; her first message folds it and the eye
 // comes. Each step keeps a full screenshot in the test's output.
 
-declare global {
-  interface Window {
-    __eyeProbe?: {
-      readonly ready: boolean;
-      readonly hostRecordsSend: (text: string) => void;
-      readonly chooseView: (detailed: boolean) => void;
-      readonly beginLayoutSession: () => void;
-      readonly endLayoutSession: () => void;
-      readonly setTileHidden: (hidden: boolean) => void;
-      readonly openFind: () => void;
-      readonly closeFind: () => void;
-    };
-  }
-}
-
 test.use({
   colorScheme: "light",
   deviceScaleFactor: 1,
