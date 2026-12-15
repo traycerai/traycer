@@ -1281,6 +1281,15 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       // Selecting a model keeps the picker open; it only closes on an outside
       // click / escape (handled by Popover's onOpenChange -> closeOnly).
       const state = store.getState();
+      // A cached model on another provider does not choose between accounts.
+      if (
+        row.harnessId !== state.selection.harnessId &&
+        railEntryBrowseOnly({
+          profiles: profilesByHarnessId.get(row.harnessId) ?? [],
+          ambientSignedOut: degradedHarnessIds.has(row.harnessId),
+        })
+      )
+        return;
       const profileId = profileForModelCommit(
         state,
         row.harnessId,
@@ -1289,7 +1298,14 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       if (profileId !== undefined && profileId !== activePanelProfileId) return;
       commitSelection(store, row.harnessId, row.value, profileId);
     },
-    [activePanelProfileId, closeOnly, disabled, store],
+    [
+      activePanelProfileId,
+      closeOnly,
+      degradedHarnessIds,
+      disabled,
+      profilesByHarnessId,
+      store,
+    ],
   );
   const handleRailEntryChange = useCallback(
     (providerId: ProviderId) => {
