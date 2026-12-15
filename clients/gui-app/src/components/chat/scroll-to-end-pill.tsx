@@ -63,6 +63,7 @@ export function ScrollToEndPill({
   // Held here so a label open when the arrow hides (the reader reached the
   // end under a resting pointer) closes with it.
   const [tooltipOpen, setTooltipOpen] = useState(false);
+  const tooltipShown = visible && tooltipOpen;
   const handleClick = (event: MouseEvent<HTMLButtonElement>): void => {
     event.currentTarget.blur();
     onClick();
@@ -135,7 +136,7 @@ export function ScrollToEndPill({
       side="top"
       sideOffset={6}
       align={undefined}
-      open={visible && tooltipOpen}
+      open={tooltipShown}
       onOpenChange={setTooltipOpen}
     >
       {button}
