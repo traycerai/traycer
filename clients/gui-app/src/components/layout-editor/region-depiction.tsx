@@ -717,7 +717,7 @@ function depictRunningAgents(values: SizedValues): ReactNode {
         working={false}
         lineDeltas={null}
         awake={false}
-        label="Active agents"
+        label="Workers"
         tooltipLines={null}
         pulseToken={null}
         expanded={false}
@@ -729,7 +729,7 @@ function depictRunningAgents(values: SizedValues): ReactNode {
   }
   return (
     <Collapsible open={false} variant="panel">
-      <ActiveAgentsHeader open={false} runningCount={1} midTurn={false} />
+      <ActiveAgentsHeader open={false} workingCount={1} midTurn={false} />
     </Collapsible>
   );
 }

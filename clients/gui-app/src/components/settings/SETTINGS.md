@@ -2631,7 +2631,7 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     one line (its sender chip and the message as plain text, ellipsized; a
     held reason waits for the unfold) until its text is clicked, and the
     header splits the count: `2 messages · 12 from agents`.
-  - **Received A2A queue rows follow the Running agents mode**, and fold into
+  - **Received A2A queue rows follow the Workers mode**, and fold into
     the same chip with their own count. That is also why the chip exists
     whenever those rows do, even with no sub-agent running: without it, folding
     would put them out of reach.

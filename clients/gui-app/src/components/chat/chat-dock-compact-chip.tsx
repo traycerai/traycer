@@ -221,10 +221,10 @@ interface ChatDockCompactChipProps {
   readonly awake: boolean;
   /**
    * The whole sentence the short form stands for - what the row is, and what
-   * its number means ("Active agents. 3 running."). It is the chip's accessible
+   * its number means ("Workers. 3 working."). It is the chip's accessible
    * name.
    *
-   * Deliberately NOT "…Show the active agents.": this is a toggle, `expanded`
+   * Deliberately NOT "…Show the workers.": this is a toggle, `expanded`
    * puts the state on `aria-pressed`, and a verb baked into the name would be
    * announced as "show" at the exact moment the next click hides. Name the
    * thing; let the button role and the pressed state carry the action.
