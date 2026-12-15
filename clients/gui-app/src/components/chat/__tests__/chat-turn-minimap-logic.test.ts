@@ -829,4 +829,144 @@ describe("chatTurnMinimapItems incremental rebuilds", () => {
     expect(senderAfter[2]).toBe(senderBefore[2]);
     expect(previewAfter).toBe(previewBefore);
   });
+
+  it("skips scanning placed human rows on a same-window streaming token", () => {
+    function countingEntry(
+      base: RowSkeletonEntry,
+      onRead: () => void,
+    ): RowSkeletonEntry {
+      const entry: RowSkeletonEntry = { ...base };
+      const { preview, role } = base;
+      Object.defineProperty(entry, "role", {
+        enumerable: true,
+        get: () => {
+          onRead();
+          return role;
+        },
+      });
+      Object.defineProperty(entry, "preview", {
+        enumerable: true,
+        get: () => {
+          onRead();
+          return preview;
+        },
+      });
+      return entry;
+    }
+
+    let reads = 0;
+    const placedRows: ReadonlyArray<TranscriptListRow> = [
+      {
+        kind: "placeholder",
+        key: "u-0",
+        ordinal: 0,
+        entry: countingEntry(
+          skeletonEntry("u-0", "user", "first question"),
+          () => {
+            reads += 1;
+          },
+        ),
+        provenance: "index",
+      },
+      placeholderRow("a-0", 1, "assistant", null),
+      {
+        kind: "placeholder",
+        key: "u-1",
+        ordinal: 2,
+        entry: countingEntry(
+          skeletonEntry("u-1", "user", "second question"),
+          () => {
+            reads += 1;
+          },
+        ),
+        provenance: "index",
+      },
+    ];
+    const streamingRow = (content: string): TranscriptListRow => ({
+      kind: "hydrated",
+      key: "a-live",
+      ordinal: null,
+      model: assistantModel("a-live", content),
+      part: null,
+    });
+
+    const cache = createChatTurnMinimapItemsCache();
+    const window = windowWith([]);
+    const first = chatTurnMinimapItems({
+      rows: [...placedRows, streamingRow("partial reply")],
+      window,
+      senderFirst: false,
+      cache,
+    });
+    expect(reads).toBeGreaterThan(0);
+
+    reads = 0;
+    const second = chatTurnMinimapItems({
+      rows: [...placedRows, streamingRow("partial reply with next token")],
+      window,
+      senderFirst: false,
+      cache,
+    });
+
+    expect(reads).toBe(0);
+    expect(second).toBe(first);
+  });
+
+  it("keeps the same array when a new window only changes whitespace in a turn", () => {
+    const cache = createChatTurnMinimapItemsCache();
+    const first = chatTurnMinimapItems({
+      rows: [
+        placeholderRow("u-0", 0, "user", "first   question\n\n"),
+        placeholderRow("a-0", 1, "assistant", null),
+      ],
+      window: windowWith([]),
+      senderFirst: false,
+      cache,
+    });
+    const second = chatTurnMinimapItems({
+      rows: [
+        placeholderRow("u-0", 0, "user", "first question"),
+        placeholderRow("a-0", 1, "assistant", null),
+      ],
+      window: windowWith([]),
+      senderFirst: false,
+      cache,
+    });
+
+    expect(second).toBe(first);
+  });
+
+  it("keeps the same array when a cold row hydrates with a body whose compacted label matches its preview", () => {
+    const fullBody = `${"word ".repeat(50)}trailing body past the skeleton cap`;
+    const skeletonPreview = fullBody.slice(0, ROW_SKELETON_PREVIEW_MAX_CHARS);
+    const cache = createChatTurnMinimapItemsCache();
+
+    const cold = chatTurnMinimapItems({
+      rows: [
+        placeholderRow("u-0", 0, "user", skeletonPreview),
+        placeholderRow("a-0", 1, "assistant", null),
+      ],
+      window: windowWith([]),
+      senderFirst: false,
+      cache,
+    });
+    const hydratedRows: ReadonlyArray<TranscriptListRow> = [
+      {
+        kind: "hydrated",
+        key: "u-0",
+        ordinal: 0,
+        model: userModel("u-0", fullBody),
+        part: null,
+      },
+      placeholderRow("a-0", 1, "assistant", null),
+    ];
+    const loaded = chatTurnMinimapItems({
+      rows: hydratedRows,
+      window: windowWith([]),
+      senderFirst: false,
+      cache,
+    });
+
+    expect(loaded).toBe(cold);
+  });
 });
