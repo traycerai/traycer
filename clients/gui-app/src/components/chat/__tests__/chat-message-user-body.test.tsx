@@ -3351,7 +3351,7 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     return screen.queryByTestId("courier-sending-bar");
   }
 
-  it("offers Reply, Copy text, then Edit, and no Delete, on a message that can be changed", () => {
+  it("offers Reply, then Edit, then Copy text, and no Delete, on a message that can be changed", () => {
     render(
       <Conversation bubbles>
         <UserMessageBody
@@ -3368,12 +3368,12 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       screen.queryByRole("button", { name: "Message actions" }),
     ).toBeNull();
     const reply = screen.getByRole("button", { name: "Reply" });
-    const copy = screen.getByRole("button", { name: "Copy text" });
     const edit = screen.getByRole("button", { name: "Edit" });
-    expect(reply.compareDocumentPosition(copy)).toBe(
+    const copy = screen.getByRole("button", { name: "Copy text" });
+    expect(reply.compareDocumentPosition(edit)).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
     );
-    expect(copy.compareDocumentPosition(edit)).toBe(
+    expect(edit.compareDocumentPosition(copy)).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
     );
     expect(screen.queryByRole("button", { name: "More" })).toBeNull();

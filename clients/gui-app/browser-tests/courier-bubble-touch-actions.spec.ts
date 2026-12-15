@@ -528,6 +528,37 @@ for (const phone of PHONES) {
       await focused("Reply");
     });
 
+    test("an editable own message keeps Edit last in the touch toolbar", async ({
+      page,
+    }) => {
+      await page.goto(`${fixture("courier-bubble-line-room")}?scene=capsule`);
+      await page.waitForFunction(
+        () => window.__courierBubbleLineRoom?.ready === true,
+      );
+      await expect(page.locator("[data-courier-bubble]").first()).toBeVisible();
+      await page.evaluate(() =>
+        window.__courierBubbleLineRoom?.setEditable(true),
+      );
+      const subject = await subjectOf(page, "Please check the export again");
+      await subject.bubble.focus();
+      await page.keyboard.press("Enter");
+      const toolbar = page.getByRole("toolbar", { name: "Message actions" });
+      await expect(toolbar).toHaveCount(1);
+      await expect(
+        toolbar.getByRole("button", { name: "Reply" }),
+      ).toBeFocused();
+      await page.keyboard.press("ArrowRight");
+      await expect(
+        toolbar.getByRole("button", { name: "Create thread" }),
+      ).toBeFocused();
+      await page.keyboard.press("End");
+      await expect(toolbar.getByRole("button", { name: "Edit" })).toBeFocused();
+      await page.keyboard.press("Home");
+      await expect(
+        toolbar.getByRole("button", { name: "Reply" }),
+      ).toBeFocused();
+    });
+
     test("Tab on a message does not open its actions", async ({ page }) => {
       await openTouch(page);
       const subject = await subjectOf(page, "Bot one:");
