@@ -111,8 +111,8 @@ export function SkillsSettingsPage(props: {
         <TabsContent value="deleted">
           <DeletedSkillsTab
             environmentId={props.environmentId}
+            list={list}
             deleted={deleted}
-            skills={list.data?.skills}
           />
         </TabsContent>
       </Tabs>

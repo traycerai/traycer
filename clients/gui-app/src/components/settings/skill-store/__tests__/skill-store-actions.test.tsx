@@ -46,14 +46,18 @@ function shownAttribution(list: HTMLElement, author: string): string {
   );
 }
 
-/** One row in Deleted: the direct child of the list that names `name`. */
+/** One row in Deleted: the sole direct child of the list that names `name`. */
 function deletedRow(list: HTMLElement, name: string): HTMLElement {
-  const row = Array.from(list.children).find(
+  const rows = Array.from(list.children).filter(
     (entry): entry is HTMLElement =>
       entry instanceof HTMLElement && within(entry).queryByText(name) !== null,
   );
-  if (row === undefined) throw new Error(`no deleted row for ${name}`);
-  return row;
+  if (rows.length !== 1) {
+    throw new Error(
+      `expected 1 deleted row for ${name}, found ${String(rows.length)}`,
+    );
+  }
+  return rows[0];
 }
 
 function notes(fields: Partial<ListedSkill>): ListedSkill {
@@ -355,11 +359,9 @@ describe("removing and restoring", () => {
     expect(
       within(list).getAllByRole("button", { name: "Restore" }),
     ).toHaveLength(1);
-    expect(
-      within(deletedRow(list, "can-restore")).getByRole("button", {
-        name: "Restore",
-      }),
-    ).toBeTruthy();
+    within(deletedRow(list, "can-restore")).getByRole("button", {
+      name: "Restore",
+    });
     expect(
       within(deletedRow(list, "cannot-restore")).queryByRole("button", {
         name: "Restore",
