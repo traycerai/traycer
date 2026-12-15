@@ -1,3 +1,4 @@
+import { MESSAGE_IMAGE_GALLERY } from "@/components/chat/message-image-layout";
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
@@ -22,6 +23,7 @@ export interface AttachmentStripProps {
   content: JsonContent;
   onRemoveImage: ((id: string) => void) | null;
   readonly uploading?: ReadonlySet<string>;
+  readonly gallery?: boolean;
   /**
    * Byte source for hash-only chips (epic doc for chat, IndexedDB for landing),
    * bundled with the subject its bytes are authorized against - the blob cache
@@ -56,13 +58,20 @@ export function AttachmentStrip(props: AttachmentStripProps) {
       <div
         ref={stripRef}
         data-composer-attachment-strip=""
-        className="min-w-0 flex-1 overflow-x-auto overscroll-x-contain"
+        className={
+          props.gallery
+            ? "contents"
+            : "min-w-0 flex-1 overflow-x-auto overscroll-x-contain"
+        }
       >
-        <div className="flex w-max gap-2">
+        <div
+          className={props.gallery ? MESSAGE_IMAGE_GALLERY : "flex w-max gap-2"}
+        >
           {props.leadingAttachments}
           {atoms.map((atom, index) => (
             <ImageAttachmentChip
               key={atom.id}
+              gallery={props.gallery === true}
               atom={atom}
               displayLabel={labelsByImageId.get(atom.id)}
               onRemove={onRemoveImage}

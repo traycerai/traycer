@@ -1,4 +1,8 @@
 import { useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  MESSAGE_IMAGE_FRAME,
+  MESSAGE_IMAGE_GALLERY,
+} from "./message-image-layout";
 import { ImageOff } from "lucide-react";
 
 import { Dialog } from "@/components/ui/dialog";
@@ -83,7 +87,7 @@ export function UserMessageAttachmentGallery({
       <div
         ref={galleryRef}
         className={cn(
-          "mb-2 flex w-full flex-wrap gap-1.5",
+          MESSAGE_IMAGE_GALLERY,
           align === "start" ? "justify-start" : "justify-end",
         )}
       >
@@ -229,7 +233,10 @@ function ImageAttachmentThumb({
         onMouseDown={(event) => event.preventDefault()}
         onClick={onOpen}
         // muted-fill-ok: thumb trigger sits on the chat canvas backdrop / user bubble, not a raised surface
-        className="group relative size-12 overflow-hidden rounded-md border border-border/70 bg-muted/40 outline-none transition-colors hover:border-foreground/40 focus-visible:ring-2 focus-visible:ring-ring"
+        className={cn(
+          MESSAGE_IMAGE_FRAME,
+          "outline-none transition-colors hover:border-foreground/40 focus-visible:ring-2 focus-visible:ring-ring",
+        )}
       >
         <span
           className="pointer-events-none absolute left-0.5 top-0.5 z-10 flex h-4 min-w-4 items-center justify-center rounded-sm border border-border/70 bg-background/90 px-1 text-[0.625rem] font-semibold leading-none text-foreground shadow-sm"

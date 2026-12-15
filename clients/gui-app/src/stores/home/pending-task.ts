@@ -7,13 +7,14 @@ import { sameDraftHostContent } from "./landing-draft-content";
 import type { TaskFollowUp } from "@/stores/epics/initial-chat-handoff-store";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
 import { v4 as uuidv4 } from "uuid";
-import { createStore } from "zustand/vanilla";
+import { createStore, type StoreApi } from "zustand/vanilla";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import type { DraftSubmissionAttempt } from "./draft-runtime-registry";
 
 interface OpeningToolbar {
+  readonly detailed: boolean;
   readonly model: string;
   readonly host: string;
   readonly folder: string | undefined;
@@ -21,6 +22,7 @@ interface OpeningToolbar {
 
 export interface PendingTaskView {
   readonly toolbar: OpeningToolbar;
+  readonly expansion: StoreApi<boolean>;
   readonly sentAt: number;
   readonly content: JsonContent;
   readonly hostId: string;
@@ -105,6 +107,7 @@ export class PendingTask {
       {
         content,
         toolbar,
+        expansion: previous?.expansion ?? createStore<boolean>(() => false),
         sentAt: previous?.sentAt ?? Date.now(),
         hostId,
         failed: false,

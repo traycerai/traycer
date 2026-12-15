@@ -231,10 +231,21 @@ declare global {
       readonly listBot: () => void;
       /** The text of every `send` frame the chat stream was given, in order. */
       readonly sent: () => readonly string[];
+      /** The host starts the opening: its delivery moves to `started`. */
+      readonly startDelivery: () => void;
     };
   }
 }
 const sentTexts: string[] = [];
+// `?delivery=preparing`: the first transcript arrives while the host is still
+// preparing the opening, as it does while a worktree is provisioned.
+const preparingDelivery =
+  new URLSearchParams(window.location.search).get("delivery") === "preparing";
+// `?queue=paused`: a stopped opener the host still holds as a paused queued
+// prompt, with no timeline row and no turn.
+const pausedQueue =
+  new URLSearchParams(window.location.search).get("queue") === "paused";
+let startDelivery: (() => void) | null = null;
 if (pendingMode) {
   window.__instantTaskSend = {
     create: () => created.resolve(),
@@ -243,6 +254,7 @@ if (pendingMode) {
     showMessage: () => transcript.resolve(),
     listBot: () => listed.resolve(),
     sent: () => sentTexts,
+    startDelivery: () => startDelivery?.(),
     uploads: () => uploadCount,
     released: () => uploadReleased,
     release: () => {
@@ -362,6 +374,23 @@ const handlers: MockHandlerMap<HostRpcRegistry> = {
         throw new Error("Unexpected subscription");
       callbacks.onConnectionStatus("open", null, null, null);
       subscribed = true;
+      startDelivery = () =>
+        callbacks.onMessageDeliveryChanged({
+          kind: "messageDeliveryChanged",
+          hasBinaryPayload: false,
+          epicId,
+          chatId,
+          delivery: {
+            messageId: initial.messageId,
+            revision: 2,
+            state: {
+              phase: "started",
+              turnId: "turn-1",
+              assistantMessageId: "assistant-1",
+            },
+            worktreeIntent: null,
+          },
+        });
       void transcript.promise.then(() => {
         callbacks.onSnapshot({
           kind: "snapshot",
@@ -384,25 +413,63 @@ const handlers: MockHandlerMap<HostRpcRegistry> = {
               events: [],
               archivedAt: null,
               pinnedUserProviderHandle: null,
-              messages: [
-                {
-                  role: "user",
-                  messageId: initial.messageId,
-                  sender: { type: "user", userId },
-                  timestamp: at,
-                  sessionAnchor: null,
-                  message: {
-                    kind: "user",
-                    content: initial.content,
-                    browserAnnotations: [],
-                  },
-                },
-              ],
+              messages: pausedQueue
+                ? []
+                : [
+                    {
+                      role: "user",
+                      messageId: initial.messageId,
+                      sender: { type: "user", userId },
+                      timestamp: at,
+                      sessionAnchor: null,
+                      message: {
+                        kind: "user",
+                        content: initial.content,
+                        browserAnnotations: [],
+                      },
+                    },
+                  ],
             },
             access: { role: "owner", ownerUserId: userId, canAct: true },
-            queue: { status: "idle", items: [] },
-            runStatus: "running",
-            turnInProgress: true,
+            messageDelivery: preparingDelivery
+              ? {
+                  messageId: initial.messageId,
+                  revision: 1,
+                  state: { phase: "preparing" },
+                  worktreeIntent: null,
+                }
+              : null,
+            queue: pausedQueue
+              ? {
+                  status: "paused",
+                  pausedReason: "stopped",
+                  items: [
+                    {
+                      kind: "prompt",
+                      queueItemId: "queue-opening",
+                      messageId: initial.messageId,
+                      message: {
+                        kind: "user",
+                        content: initial.content,
+                        browserAnnotations: [],
+                      },
+                      sender: { type: "user", userId },
+                      settings: initial.settings,
+                      accountContext: initial.accountContext,
+                      sentFromHostId: initial.sentFromHostId,
+                      delivery: "next_turn",
+                      status: "paused",
+                      targetTurnId: null,
+                      steerRequest: null,
+                      fallbackReason: null,
+                      createdAt: at,
+                      updatedAt: at,
+                    },
+                  ],
+                }
+              : { status: "idle", items: [] },
+            runStatus: pausedQueue ? "idle" : "running",
+            turnInProgress: !pausedQueue,
             sendWouldQueue: false,
             activeTurn: null,
             pendingRequests: [],

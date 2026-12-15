@@ -248,7 +248,10 @@ import {
 } from "@/lib/host-error-toast";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import { useTabsStore } from "@/stores/tabs/store";
-import { selectHostFocusedRef } from "@/stores/tabs/selectors";
+import {
+  selectHostActiveSurfaceRefs,
+  selectHostFocusedRef,
+} from "@/stores/tabs/selectors";
 import { getSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { toast } from "sonner";
 import { returnedSandboxMessageLine } from "@/lib/sandboxes/sandbox-strings";
@@ -1227,7 +1230,9 @@ export function useLandingComposerActions(
               opening !== null &&
               asSent &&
               userId !== null &&
-              draftOwnsFocusedRoute(attempt.draftId)
+              selectHostActiveSurfaceRefs(useTabsStore.getState()).some(
+                (ref) => ref.kind === "draft" && ref.id === attempt.draftId,
+              )
             ) {
               new OpeningConversation(
                 {

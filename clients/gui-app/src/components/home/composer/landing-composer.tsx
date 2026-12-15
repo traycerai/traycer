@@ -1,3 +1,4 @@
+import { readNewBotsDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { PROFILE_DISABLED_HINT } from "@/components/providers/provider-profile-model";
@@ -2561,6 +2562,7 @@ function ComputerLandingComposer(
           resolvedHostId,
           useAccountContextStore.getState().accountContext,
           {
+            detailed: readNewBotsDetailedView(),
             model: chipModelName(toolbarStore.getState()),
             host: hostLabelFromDirectory(resolvedHostId),
             folder: resolvedWorkspace.folders[0]?.name,

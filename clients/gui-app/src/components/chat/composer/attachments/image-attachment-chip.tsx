@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { MESSAGE_IMAGE_FRAME } from "@/components/chat/message-image-layout";
 import { X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -26,6 +27,7 @@ export interface ImageAttachmentChipProps extends ComposerImageSource {
   displayLabel: ImageAttachmentDisplayLabel | undefined;
   onRemove: ((id: string) => void) | null;
   readonly uploading?: boolean;
+  readonly gallery: boolean;
   /** Opens the strip's viewer at this image. */
   onOpen: () => void;
 }
@@ -71,7 +73,13 @@ export function ImageAttachmentChip(props: ImageAttachmentChipProps) {
     });
   const image = useComposerImage(props);
   return (
-    <div className="group relative size-14 shrink-0 overflow-hidden rounded-md border border-border/70 bg-foreground/5">
+    <div
+      className={
+        props.gallery
+          ? MESSAGE_IMAGE_FRAME
+          : "group relative size-14 shrink-0 overflow-hidden rounded-md border border-border/70 bg-foreground/5"
+      }
+    >
       <span
         className="pointer-events-none absolute left-0.5 top-0.5 z-10 flex h-4 min-w-4 items-center justify-center rounded-sm border border-border/70 bg-background/90 px-1 text-[0.625rem] font-semibold leading-none text-foreground shadow-sm"
         data-composer-image-strip-badge={label.badgeLabel}

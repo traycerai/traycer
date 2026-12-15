@@ -1,3 +1,5 @@
+import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
+import { openingConversations } from "@/stores/home/opening-registry";
 import {
   ArrowUp,
   Check,
@@ -846,6 +848,14 @@ function UserMessageDisplayView({
   message: ChatMessageModel;
   actions: ChatMessageUserActions | null;
 }): ReactNode {
+  const tabId = useEpicViewTabId();
+  const [expansion] = useState(() => {
+    if (tabId === null) return undefined;
+    const opening = openingConversations.getState().get(tabId);
+    return opening?.destination.messageId === message.id
+      ? opening.view.getState()?.expansion
+      : undefined;
+  });
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [bubble, setBubble] = useState<HTMLDivElement | null>(null);
   const [column, setColumn] = useState<HTMLDivElement | null>(null);
@@ -947,6 +957,7 @@ function UserMessageDisplayView({
             />
             <UserMessageReplyQuote quote={replyQuote} message={message} />
             <ClampedUserPrompt
+              expansion={expansion}
               contentRef={contentRef}
               findUnitId={findUnitId}
               plainText={displayContent === null}
@@ -1424,11 +1435,6 @@ function UserMessageTombstonedProfileFooter({
   );
 }
 
-/**
- * Bottom-anchored disclosure toggle for an overflowing user prompt. Only
- * mounts when the bubble was clamped, so the label flips between expanding the
- * full prompt and collapsing it back to the masked preview height.
- */
 function UserMessageSteerBadge({
   badge,
 }: {

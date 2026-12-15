@@ -480,7 +480,10 @@ import {
   epicCollaboratorsQueryScope,
 } from "@/hooks/epics/epic-collaborators-query-key";
 import { useGuiHarnessCatalogForClient } from "@/hooks/harnesses/use-gui-harness-catalog";
-import { useInitialChatHandoffDriver } from "@/hooks/chats/use-initial-chat-handoff-driver";
+import {
+  useInitialChatHandoffDriver,
+  useRowsWithOpeningFollowUps,
+} from "@/hooks/chats/use-initial-chat-handoff-driver";
 import { useChatActions } from "@/hooks/chats/use-chat-actions";
 import { useChatSetupFailureRestoreDriver } from "@/hooks/chats/use-chat-setup-failure-restore-driver";
 import { useChatMessageDeliveryRestoreDriver } from "@/hooks/chats/use-chat-message-delivery-restore-driver";
@@ -2303,18 +2306,36 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     composerHighlightBlockId,
     composerHighlightGeneration,
   );
+  // An interview can replace the editor and a paused prompt can live only
+  // in the queue. Waiting for both an editor and a row hides their controls.
   useLayoutEffect(() => {
+    if (!view.snapshotLoaded) return;
+    const opening = openingFor(
+      view.viewTabId,
+      view.currentEpicId,
+      view.node.id,
+    );
+    if (!opening) return;
     if (
-      view.snapshotLoaded &&
-      !view.lower.access.messageInput &&
-      view.lower.readOnlyReason !== "unknown" &&
-      view.lower.readOnlyReason !== "unknown-elsewhere"
+      view.lower.interview.pending !== null ||
+      view.lower.fallback.pending !== undefined ||
+      (!view.lower.access.messageInput &&
+        view.lower.readOnlyReason !== "unknown" &&
+        view.lower.readOnlyReason !== "unknown-elsewhere") ||
+      view.lower.queue.value.items.some(
+        (item) =>
+          item.kind === "prompt" &&
+          item.messageId === opening.destination.messageId,
+      )
     )
-      openingFor(view.viewTabId, view.currentEpicId, view.node.id)?.finish();
+      opening.finish();
   }, [
     view.snapshotLoaded,
+    view.lower.interview.pending,
+    view.lower.fallback.pending,
     view.lower.access.messageInput,
     view.lower.readOnlyReason,
+    view.lower.queue.value,
     view.viewTabId,
     view.currentEpicId,
     view.node.id,
@@ -4070,9 +4091,6 @@ function useChatTileSessionViewModel(
     }),
     [activeHostId, currentEpicId, profile?.userId],
   );
-  // The handoff state is owned by `useInitialChatHandoffDriver` below;
-  // this component does not subscribe to the handoff store to avoid
-  // re-rendering the entire tile whenever the handoff transitions.
   const surfaceView = useSurfaceViewStore(
     handle.store,
     surfaceVisible,
@@ -4499,14 +4517,19 @@ function useChatTileSessionViewModel(
   // A parked message reads as any send on its way. Handing it to the session
   // swaps this row for the store's own in one commit.
   const parkedEvictedSends = props.evictedSend?.parked;
+  const pendingWithFollowUps = useRowsWithOpeningFollowUps(
+    handoffScope,
+    node.id,
+    state.pendingUserMessages,
+  );
   const pendingUserMessages = useMemo(
     () =>
       pendingRowsWithParked(
-        state.pendingUserMessages,
+        pendingWithFollowUps,
         parkedEvictedSends,
         profile?.userId,
       ),
-    [parkedEvictedSends, profile?.userId, state.pendingUserMessages],
+    [parkedEvictedSends, profile?.userId, pendingWithFollowUps],
   );
   const setupCardWindows = useMemo(
     () =>

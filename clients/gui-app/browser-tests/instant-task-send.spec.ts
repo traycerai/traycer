@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { fixture } from "./support/fixtures.ts";
 
 declare global {
@@ -13,6 +13,7 @@ declare global {
       readonly showMessage: () => void;
       readonly listBot: () => void;
       readonly sent: () => readonly string[];
+      readonly startDelivery: () => void;
     };
     __instantTaskTiming?: { started: number | null; ready: number | null };
   }
@@ -108,6 +109,15 @@ test("a sent task shows four pasted images and accepts a follow-up while upload 
   await expect(task.getByText("Please inspect these images")).toBeVisible();
   const previews = task.locator('button[aria-label^="Open "] img');
   await expect(previews).toHaveCount(4);
+  // Each image is one thumbnail and one inline reference, in the same order.
+  for (const number of [1, 2, 3, 4]) {
+    await expect(
+      task.getByLabel(new RegExp(`^Open Image#${String(number)}\\b`)),
+    ).toHaveCount(1);
+    await expect(
+      task.getByLabel(new RegExp(`^Attached Image#${String(number)}\\b`)),
+    ).toHaveCount(1);
+  }
   for (let index = 0; index < 4; index += 1) {
     await expect(previews.nth(index)).toBeVisible();
     await expect
@@ -192,7 +202,9 @@ test("a follow-up queued once the first row is mounted stays in the opening and 
   await page.keyboard.press("Enter");
   await expect(followUp).toBeFocused();
   await expect(followUp).toHaveValue("");
-  await expect(page.getByText(queued)).toHaveCount(1);
+  await expect(
+    page.getByRole("region", { name: "Task conversation" }).getByText(queued),
+  ).toHaveCount(1);
   expect(await page.evaluate(() => window.__instantTaskSend?.sent())).toEqual(
     [],
   );
@@ -267,6 +279,113 @@ function sampleOpening() {
   };
 }
 
+const LONG_PROMPT = [
+  "Check the reports on both projects and find the cause of every failure. ".repeat(
+    3,
+  ),
+  "https://example.invalid/" + "reports/".repeat(30) + "failure",
+  "Summarize each one and suggest a change that prevents it happening again. ".repeat(
+    3,
+  ),
+  "Then list who owns each fix.",
+];
+
+async function sendLongPrompt(page: Page, phone: boolean): Promise<void> {
+  await page.goto(fixture("new-draft-shortcut") + "?pending=1&opening=1");
+  const editor = page.locator(
+    '[data-visible="true"] [data-testid="composer-editor"]',
+  );
+  await editor.click();
+  for (const [index, text] of LONG_PROMPT.entries()) {
+    if (index > 0) {
+      await page.keyboard.press("Shift+Enter");
+      await page.keyboard.press("Shift+Enter");
+    }
+    await page.keyboard.insertText(text);
+  }
+  if (phone)
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+  else await page.keyboard.press("Enter");
+}
+
+test("a queued follow-up stays visible while the host prepares the opening and is sent once it starts", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(
+    fixture("new-draft-shortcut") + "?pending=1&opening=1&delivery=preparing",
+  );
+  const prompt = "Summarize the failing reports";
+  const queued = "Also list the owners";
+  const editor = page.locator(
+    '[data-visible="true"] [data-testid="composer-editor"]',
+  );
+  await editor.click();
+  await page.keyboard.insertText(prompt);
+  await page.keyboard.press("Enter");
+  const followUp = page.getByRole("textbox", { name: "Write a follow-up" });
+  await expect(followUp).toBeFocused();
+  await page.keyboard.insertText(queued);
+  await page.keyboard.press("Enter");
+  await expect(
+    page.getByRole("region", { name: "Task conversation" }).getByText(queued),
+  ).toHaveCount(1);
+  await page.evaluate(() => window.__instantTaskSend?.create());
+  await expect
+    .poll(() => page.evaluate(() => window.__instantTaskSend?.subscribed()))
+    .toBe(true);
+  await page.evaluate(() => window.__instantTaskSend?.showMessage());
+  await expect(
+    page.locator("[data-row-key][data-message-id]").filter({ hasText: prompt }),
+  ).toHaveCount(1);
+  await page.evaluate(() => window.__instantTaskSend?.showTask());
+  await expect(followUp).toHaveCount(0);
+  await expect(page.getByText(queued).first()).toBeVisible();
+  // A preparing opening is not started: nothing is dispatched yet.
+  await page.evaluate(() => window.__instantTaskSend?.listBot());
+  await expect(page.getByText("Release bot").first()).toBeVisible();
+  expect(await page.evaluate(() => window.__instantTaskSend?.sent())).toEqual(
+    [],
+  );
+
+  await page.evaluate(() => window.__instantTaskSend?.startDelivery());
+  await expect
+    .poll(() => page.evaluate(() => window.__instantTaskSend?.sent()))
+    .toEqual([queued]);
+  // A later render of the same started task must not send it again.
+  await page.evaluate(() => window.__instantTaskSend?.startDelivery());
+  await expect(page.getByText(queued).first()).toBeVisible();
+  expect(await page.evaluate(() => window.__instantTaskSend?.sent())).toEqual([
+    queued,
+  ]);
+});
+
+test("a stopped opener held as a paused queued prompt offers Resume once its task shows", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(
+    fixture("new-draft-shortcut") + "?pending=1&opening=1&queue=paused",
+  );
+  const editor = page.locator(
+    '[data-visible="true"] [data-testid="composer-editor"]',
+  );
+  await editor.click();
+  await page.keyboard.insertText("Summarize the failing reports");
+  await page.keyboard.press("Enter");
+  await expect(
+    page.getByRole("textbox", { name: "Write a follow-up" }),
+  ).toBeFocused();
+  await page.evaluate(() => window.__instantTaskSend?.create());
+  await expect
+    .poll(() => page.evaluate(() => window.__instantTaskSend?.subscribed()))
+    .toBe(true);
+  await page.evaluate(() => window.__instantTaskSend?.showTask());
+  await page.evaluate(() => window.__instantTaskSend?.showMessage());
+  await expect(page.getByRole("button", { name: /Resume/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Resume/ })).toBeEnabled();
+});
+
 for (const phone of [false, true]) {
   test.describe(phone ? "phone" : "desktop", () => {
     test.use({
@@ -335,31 +454,7 @@ for (const phone of [false, true]) {
     test("a long multi-paragraph prompt keeps its clamped height and wrapping from opening to chat row", async ({
       page,
     }) => {
-      await page.goto(fixture("new-draft-shortcut") + "?pending=1&opening=1");
-      const paragraphs = [
-        "Check the reports on both projects and find the cause of every failure. ".repeat(
-          3,
-        ),
-        "https://example.invalid/" + "reports/".repeat(30) + "failure",
-        "Summarize each one and suggest a change that prevents it happening again. ".repeat(
-          3,
-        ),
-        "Then list who owns each fix.",
-      ];
-      const editor = page.locator(
-        '[data-visible="true"] [data-testid="composer-editor"]',
-      );
-      await editor.click();
-      for (const [index, text] of paragraphs.entries()) {
-        if (index > 0) {
-          await page.keyboard.press("Shift+Enter");
-          await page.keyboard.press("Shift+Enter");
-        }
-        await page.keyboard.insertText(text);
-      }
-      if (phone)
-        await page.getByRole("button", { name: "Send", exact: true }).click();
-      else await page.keyboard.press("Enter");
+      await sendLongPrompt(page, phone);
       const showMore = page.getByRole("button", { name: "Show more" });
       await expect(showMore).toHaveCount(1);
       await expect(showMore).toHaveAttribute("aria-expanded", "false");
@@ -387,6 +482,42 @@ for (const phone of [false, true]) {
             f.count !== 1 ||
             !f.clamped ||
             f.overflow ||
+            f.box.length !== 8 ||
+            f.box.some((n, i) => Math.abs(n - first.box[i]) > 1),
+        ),
+      ).toEqual([]);
+    });
+
+    test("a prompt expanded during the opening stays expanded in the live row", async ({
+      page,
+    }) => {
+      await sendLongPrompt(page, phone);
+      await page.getByRole("button", { name: "Show more" }).click();
+      const toggle = page.getByRole("button", { name: "Show less" });
+      await expect(toggle).toHaveAttribute("aria-expanded", "true");
+      const stop = await page.evaluateHandle(sampleOpening);
+      await page.evaluate(() => window.__instantTaskSend?.create());
+      await expect
+        .poll(() => page.evaluate(() => window.__instantTaskSend?.subscribed()))
+        .toBe(true);
+      await page.evaluate(() => window.__instantTaskSend?.showMessage());
+      await expect(page.locator("[data-row-key][data-message-id]")).toHaveCount(
+        1,
+      );
+      await page.evaluate(() => window.__instantTaskSend?.showTask());
+      await expect(
+        page.getByRole("textbox", { name: "Write a follow-up" }),
+      ).toHaveCount(0);
+      await expect(toggle).toHaveCount(1);
+      await expect(toggle).toHaveAttribute("aria-expanded", "true");
+      const frames = await stop.evaluate((end) => end());
+      const first = frames[0];
+      expect(first.box).toHaveLength(8);
+      expect(
+        frames.filter(
+          (f) =>
+            f.count !== 1 ||
+            f.clamped ||
             f.box.length !== 8 ||
             f.box.some((n, i) => Math.abs(n - first.box[i]) > 1),
         ),

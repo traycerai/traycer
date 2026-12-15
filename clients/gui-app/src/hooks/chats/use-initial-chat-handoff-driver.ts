@@ -10,6 +10,7 @@ import { useShallow } from "zustand/react/shallow";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   ChatSessionState,
+  PendingUserMessage,
   ChatSessionStoreHandle,
   FailedSendRestorationState,
 } from "@/stores/chats/chat-session-store";
@@ -89,6 +90,43 @@ export interface InitialChatHandoffDriverOptions {
    * edit opened in another pane changes nothing this hook subscribes to.
    */
   readonly isQueueEditOpen: () => boolean;
+}
+
+// A preparing turn can keep the saved queue after the real editor opens.
+// Project it as pending rows only. The handoff driver is the sole sender.
+export function useRowsWithOpeningFollowUps(
+  scope: InitialChatHandoffScope,
+  chatId: string,
+  pending: readonly PendingUserMessage[],
+): readonly PendingUserMessage[] {
+  const opening = useInitialChatHandoffStore((state) => {
+    const row = selectInitialChatHandoff(state, scope);
+    return row?.chatId === chatId && row.followUps?.length ? row : null;
+  });
+  return useMemo(() => {
+    if (!opening?.followUps || !opening.accountContext || !opening.userId)
+      return pending;
+    const { accountContext, userId } = opening;
+    const rows: PendingUserMessage[] = [];
+    for (const item of opening.followUps) {
+      if (pending.some((row) => row.messageId === item.messageId)) continue;
+      rows.push({
+        messageId: item.messageId,
+        clientActionId: item.clientActionId,
+        content: { type: "doc", content: plainTextParagraphs(item.text) },
+        sender: { type: "user", userId },
+        timestamp: opening.updatedAt + rows.length + 1,
+        settings: opening.settings,
+        attachments: [],
+        restore: null,
+        accountContext,
+        deliveryPolicy: "after_turn",
+        restoreWorktreeIntent: null,
+        hostAcknowledged: false,
+      });
+    }
+    return [...pending, ...rows];
+  }, [pending, opening]);
 }
 
 const noEditSubscription = () => () => undefined;

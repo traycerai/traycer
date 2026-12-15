@@ -11,7 +11,10 @@ import {
 } from "@/stores/epics/left-panel-store";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { cn } from "@/lib/utils";
-import { CourierSkinContext } from "@/components/courier/courier-skin-context";
+import {
+  CourierSkinContext,
+  useCourierSkin,
+} from "@/components/courier/courier-skin-context";
 import { CourierStampedBubble } from "@/components/courier/courier-bubble-stamp";
 import {
   courierClockLabel,
@@ -102,46 +105,17 @@ function PendingConversation({
     view.hostId,
   );
   const contentRef = useRef<HTMLDivElement>(null);
-  const mobile = useIsMobileViewport();
   const side = useArrangementValue("sidebarSide");
-  const collapsed = useArrangementValue("sidebarStartCollapsed");
-  const width = Math.max(useSidebarWidthPx(), useMinSidebarWidthPx());
   const reading = useReadingWidthStyle();
-  const sidebar = mobile ? null : (
-    <aside
-      aria-hidden
-      className={cn(
-        "shrink-0 overflow-hidden bg-background text-ui-sm",
-        collapsed ? "w-12" : "max-w-[50vw]",
-      )}
-      style={collapsed ? undefined : { width }}
-    >
-      {collapsed ? (
-        <Bot className="mx-auto mt-3 size-4" />
-      ) : (
-        <>
-          <div className="flex h-10 items-center px-4 font-medium">
-            Untitled task
-          </div>
-          <div className="flex h-10 items-center border-b px-4">
-            <Bot className="size-4" />
-          </div>
-          <div className="px-4 py-2 text-ui-xs text-muted-foreground">BOTS</div>
-          <div className="mx-2 flex items-center gap-2 rounded-lg bg-foreground/5 px-3 py-3">
-            <Bot className="size-4" />
-            New bot
-          </div>
-        </>
-      )}
-    </aside>
-  );
+  const sidebar = <OpeningSidebar />;
+  const expanded = useStore(view.expansion);
   const last = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    if (focused && view.queued.length > 0)
+    if (focused && (expanded || view.queued.length > 0))
       last.current?.scrollIntoView({ block: "nearest" });
-  }, [focused, view.queued]);
+  }, [focused, expanded, view.queued]);
   return (
-    <CourierSkinContext value>
+    <CourierSkinContext value={!view.toolbar.detailed}>
       <div className="task-ground-scope canvas-token-scope flex min-h-0 w-full flex-1 bg-canvas text-canvas-foreground">
         {side === "left" ? sidebar : null}
         <section
@@ -171,9 +145,11 @@ function PendingConversation({
                   onRemoveImage={null}
                   fetcher={fetcher}
                   sessionObjectUrl={sessionObjectUrl}
+                  gallery
                   uploading={view.uploading}
                 />
                 <ClampedUserPrompt
+                  expansion={view.expansion}
                   contentRef={contentRef}
                   findUnitId={undefined}
                   plainText={false}
@@ -181,7 +157,9 @@ function PendingConversation({
                   <ComposerContentRenderer
                     content={view.content}
                     variant={undefined}
-                    className="gap-2 leading-normal"
+                    className={
+                      view.toolbar.detailed ? undefined : "gap-2 leading-normal"
+                    }
                     testId={undefined}
                   />
                 </ClampedUserPrompt>
@@ -221,7 +199,7 @@ function PendingConversation({
                   <span className="sr-only">Queued</span>
                 </OpeningBubble>
               ))}
-              <div ref={last} />
+              <div ref={last} className="h-3" />
             </div>
           </div>
           <div className="overflow-hidden px-4 pb-safe-bottom-gutter [scrollbar-gutter:stable]">
@@ -252,6 +230,40 @@ function PendingConversation({
   );
 }
 
+function OpeningSidebar(): ReactNode {
+  const mobile = useIsMobileViewport();
+  const collapsed = useArrangementValue("sidebarStartCollapsed");
+  const width = Math.max(useSidebarWidthPx(), useMinSidebarWidthPx());
+  return mobile ? null : (
+    <aside
+      aria-hidden
+      className={cn(
+        "shrink-0 overflow-hidden bg-background text-ui-sm",
+        collapsed ? "w-12" : "max-w-[50vw]",
+      )}
+      style={collapsed ? undefined : { width }}
+    >
+      {collapsed ? (
+        <Bot className="mx-auto mt-3 size-4" />
+      ) : (
+        <>
+          <div className="flex h-10 items-center px-4 font-medium">
+            Untitled task
+          </div>
+          <div className="flex h-10 items-center border-b px-4">
+            <Bot className="size-4" />
+          </div>
+          <div className="px-4 py-2 text-ui-xs text-muted-foreground">BOTS</div>
+          <div className="mx-2 flex items-center gap-2 rounded-lg bg-foreground/5 px-3 py-3">
+            <Bot className="size-4" />
+            New bot
+          </div>
+        </>
+      )}
+    </aside>
+  );
+}
+
 function OpeningBubble({
   sentAt,
   failed,
@@ -262,24 +274,30 @@ function OpeningBubble({
   readonly children: ReactNode;
 }) {
   const touch = useCourierTouchLine();
+  const courier = useCourierSkin();
   return (
     <div
       className={cn(
         "relative min-w-0 self-end",
-        touch ? "max-w-[86%]" : COURIER_PERSON_BUBBLE_WIDTH,
+        !courier && "max-w-full",
+        courier && (touch ? "max-w-[86%]" : COURIER_PERSON_BUBBLE_WIDTH),
       )}
       style={{ "--courier-strip-room": COURIER_STRIP_ROOM } as CSSProperties}
       data-courier-bubble-box=""
     >
       <UserMessageBubble onItsWay={!failed}>
-        <CourierStampedBubble
-          side="person"
-          time={{ at: sentAt, label: courierClockLabel(sentAt) }}
-          faded={!failed}
-          waiting={null}
-        >
-          {children}
-        </CourierStampedBubble>
+        {courier ? (
+          <CourierStampedBubble
+            side="person"
+            time={{ at: sentAt, label: courierClockLabel(sentAt) }}
+            faded={!failed}
+            waiting={null}
+          >
+            {children}
+          </CourierStampedBubble>
+        ) : (
+          children
+        )}
       </UserMessageBubble>
     </div>
   );

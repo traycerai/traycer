@@ -1,3 +1,4 @@
+import type { StoreApi } from "zustand";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import {
   useCallback,
@@ -18,15 +19,22 @@ export function ClampedUserPrompt({
   contentRef,
   findUnitId,
   plainText,
+  expansion,
   children,
 }: {
   readonly contentRef: RefObject<HTMLDivElement | null>;
   readonly findUnitId: string | undefined;
   readonly plainText: boolean;
+  readonly expansion: StoreApi<boolean> | undefined;
   readonly children: ReactNode;
 }): ReactNode {
   const [isOverflowing, setIsOverflowing] = useState(false);
-  const [expanded, setExpanded] = useState(false);
+  // The first message mounts behind its opening copy. Keep the same
+  // disclosure choice when the live row becomes the only copy.
+  const [expanded, setExpanded] = useState(
+    () => expansion?.getState() ?? false,
+  );
+  useLayoutEffect(() => expansion?.subscribe(setExpanded), [expansion]);
   // The room a bot's conversation keeps for the corner is part of the text's
   // height, and its coming or going changes no box the observer sees once the
   // text is clamped: measured again whenever it can change, with the setting.
@@ -44,9 +52,13 @@ export function ClampedUserPrompt({
     return () => observer.disconnect();
   }, [timesShown, contentRef]);
 
-  const toggleExpanded = useCallback(() => {
-    setExpanded((prev) => !prev);
-  }, []);
+  const showExpanded = useCallback(
+    (value: boolean) => {
+      if (expansion) expansion.setState(value);
+      else setExpanded(value);
+    },
+    [expansion],
+  );
 
   // Only clamp while collapsed; expanding drops both the height cap and the
   // bottom fade so the full prompt is readable in place. The overflow probe
@@ -68,7 +80,7 @@ export function ClampedUserPrompt({
             ? (event) => {
                 if (!event.target.matches(":focus-visible")) return;
                 event.currentTarget.scrollTop = 0;
-                setExpanded(true);
+                showExpanded(true);
               }
             : undefined
         }
@@ -83,7 +95,10 @@ export function ClampedUserPrompt({
         {children}
       </div>
       {isOverflowing ? (
-        <ShowMoreToggle expanded={expanded} onToggle={toggleExpanded} />
+        <ShowMoreToggle
+          expanded={expanded}
+          onToggle={() => showExpanded(!expanded)}
+        />
       ) : null}
     </>
   );
