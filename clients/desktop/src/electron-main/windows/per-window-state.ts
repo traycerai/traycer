@@ -20,6 +20,7 @@ import type {
   LandingSendStore,
   StagedLandingRetirement,
 } from "../desktop-state/landing-send-store";
+import { reconcileTaskTabLayout } from "./task-tab-layout";
 import { movedTabLayout } from "./moved-tab-layout";
 import { EventEmitter } from "node:events";
 import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
@@ -1077,12 +1078,10 @@ export class PerWindowState {
               patch.organizationLayoutRevision ?? 0,
             );
     }
+    const { epicTabs, openTabIds } = acceptTaskTabs(current.epicTabs, patch);
     const proposed: PerWindowSnapshot = {
       ...(current.revision === undefined ? {} : { revision: current.revision }),
-      epicTabs:
-        "epicTabs" in patch
-          ? uniquePerWindowTabs(patch.epicTabs ?? [])
-          : uniquePerWindowTabs(current.epicTabs),
+      epicTabs,
       activeTabId:
         "activeTabId" in patch
           ? (patch.activeTabId ?? null)
@@ -1128,9 +1127,13 @@ export class PerWindowState {
     };
     const admitted =
       this.store?.withoutRetiredOrganizations(proposed) ?? proposed;
-    const candidate = clearClosedLandingSelection(
+    const selected = clearClosedLandingSelection(
       this.reconcileLandingSnapshot(admitted, "store"),
     );
+    const candidate =
+      openTabIds === null
+        ? selected
+        : reconcileTaskTabLayout(selected, openTabIds);
     const changed = lineageChanged || !isDeepStrictEqual(candidate, stored);
     const next = changed
       ? {
@@ -2999,15 +3002,37 @@ export class PerWindowState {
   }
 }
 
-function uniquePerWindowTabs(
-  tabs: PerWindowSnapshot["epicTabs"],
-): PerWindowSnapshot["epicTabs"] {
-  const seen = new Set<string>();
-  return tabs.flatMap((tab) => {
-    if (seen.has(tab.id)) return [];
-    seen.add(tab.id);
-    return [tab];
+function acceptTaskTabs(
+  current: PerWindowSnapshot["epicTabs"],
+  patch: PerWindowStatePatch,
+): {
+  readonly epicTabs: PerWindowSnapshot["epicTabs"];
+  readonly openTabIds: ReadonlySet<string> | null;
+} {
+  const tabs = "epicTabs" in patch ? (patch.epicTabs ?? []) : current;
+  // Canvas changes also project the full tab list. Matching the already
+  // unique ids proves uniqueness without rebuilding the set or the strip.
+  if (
+    !("tabStripLayout" in patch) &&
+    (tabs === current ||
+      (tabs.length === current.length &&
+        tabs.every((tab, i) => tab.id === current[i].id)))
+  )
+    return { epicTabs: tabs, openTabIds: null };
+
+  const openTabIds = new Set<string>();
+  const epicTabs = tabs.filter(({ id }) => {
+    if (openTabIds.has(id)) return false;
+    openTabIds.add(id);
+    return true;
   });
+  const changed =
+    epicTabs.length !== current.length ||
+    current.some(({ id }) => !openTabIds.has(id));
+  return {
+    epicTabs,
+    openTabIds: "tabStripLayout" in patch || changed ? openTabIds : null,
+  };
 }
 
 function uniqueLandingDrafts(

@@ -1,4 +1,5 @@
 import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
+import { reconcileTaskTabLayout } from "./task-tab-layout";
 import { savedJsonEquals } from "../app/json-file-store";
 import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 import { isRecord } from "../browser-view/guards";
@@ -3816,16 +3817,19 @@ function repairDuplicateTabsAcrossWindows(
         );
         return [
           windowId,
-          {
-            ...snapshot,
-            epicTabs,
-            activeTabId:
-              snapshot.activeTabId !== null &&
-              openTabIds.has(snapshot.activeTabId)
-                ? snapshot.activeTabId
-                : null,
-            canvasByTabId,
-          },
+          reconcileTaskTabLayout(
+            {
+              ...snapshot,
+              epicTabs,
+              activeTabId:
+                snapshot.activeTabId !== null &&
+                openTabIds.has(snapshot.activeTabId)
+                  ? snapshot.activeTabId
+                  : null,
+              canvasByTabId,
+            },
+            openTabIds,
+          ),
         ];
       }),
   );
