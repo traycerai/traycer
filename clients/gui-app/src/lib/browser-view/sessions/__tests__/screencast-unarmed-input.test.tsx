@@ -1507,3 +1507,61 @@ describe("ordered input before the grant", () => {
     ]);
   });
 });
+
+/**
+ * A printable key whose input event has not come yet is undecided: its down
+ * is held until the event says what it typed.
+ */
+describe("an undecided key across the edge of navigation-only access", () => {
+  function armedDesktop(): MountedController {
+    const mounted = unarmedTile();
+    mounted.imeInput.focus();
+    armViaGesture(mounted, 1);
+    return mounted;
+  }
+
+  function told(conflicts: readonly boolean[]): number {
+    return conflicts.filter((shown, index) => shown && !conflicts[index - 1])
+      .length;
+  }
+
+  function keyFrames(sent: readonly BrowserScreencastClientFrame[]): string[] {
+    const marks: string[] = [];
+    for (const frame of sent) {
+      if (frame.kind === "keyboard") marks.push(`${frame.type} ${frame.code}`);
+    }
+    return marks;
+  }
+
+  it.each(["under navigation", "after access returns"] as const)(
+    "sends nothing for the key and tells once when its keyup comes %s",
+    (when) => {
+      const mounted = armedDesktop();
+      const { controller, imeInput, sent, fieldConflicts } = mounted;
+
+      fireEvent.keyDown(imeInput, { key: "k", code: "KeyK" });
+      controller.setInputAccess("navigation");
+      if (when === "after access returns") controller.setInputAccess("all");
+      fireEvent.keyUp(imeInput, { key: "k", code: "KeyK" });
+      controller.setInputAccess("all");
+
+      expect(keyFrames(sent)).toEqual([]);
+      expect(told(fieldConflicts)).toBe(1);
+    },
+  );
+
+  it("still releases a key whose down was sent before the edge", () => {
+    const mounted = armedDesktop();
+    const { controller, imeInput, sent, fieldConflicts } = mounted;
+    fireEvent.keyDown(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
+
+    controller.setInputAccess("navigation");
+    fireEvent.keyUp(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
+
+    expect(keyFrames(sent)).toEqual([
+      "rawKeyDown ArrowLeft",
+      "keyUp ArrowLeft",
+    ]);
+    expect(told(fieldConflicts)).toBe(0);
+  });
+});

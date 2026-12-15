@@ -90,9 +90,9 @@ export interface FieldReconciliation {
   readonly displacedMark: boolean;
   /**
    * Where the chain was cut, numbered as before renumbering: the first
-   * operation that no longer fits, or the first after sent work the page
-   * does not show. Typing made from there on goes too. `null` when nothing
-   * was cut.
+   * operation that no longer fits, or the first after sent work whose
+   * predicted effect the page does not show. Typing made from there on goes
+   * too. `null` while the chain stands.
    */
   readonly cutSeq: number | null;
 }
@@ -117,16 +117,33 @@ function splitsSurrogatePair(text: string, offset: number): boolean {
   return left >= 0xd800 && left <= 0xdbff && right >= 0xdc00 && right <= 0xdfff;
 }
 
+/**
+ * Whether the page shows `state` as far as both samples see the field. The
+ * sampled window follows the caret, so two samples of the same text can start
+ * at different offsets; then the text they share must match.
+ */
 function sameState(state: FieldState, snapshot: TextFieldSnapshot): boolean {
+  const { value, windowStart } = state;
+  if (
+    windowStart + value.selectionStart !== snapshot.selectionStart ||
+    windowStart + value.selectionEnd !== snapshot.selectionEnd ||
+    absoluteOffset(state, value.composingStart) !== snapshot.composingStart ||
+    absoluteOffset(state, value.composingEnd) !== snapshot.composingEnd
+  )
+    return false;
+  if (windowStart === snapshot.windowStart) return value.text === snapshot.text;
+  const from = Math.max(windowStart, snapshot.windowStart);
+  const to = Math.min(
+    windowStart + value.text.length,
+    snapshot.windowStart + snapshot.text.length,
+  );
   return (
-    state.windowStart === snapshot.windowStart &&
-    state.value.text === snapshot.text &&
-    state.windowStart + state.value.selectionStart ===
-      snapshot.selectionStart &&
-    state.windowStart + state.value.selectionEnd === snapshot.selectionEnd &&
-    absoluteOffset(state, state.value.composingStart) ===
-      snapshot.composingStart &&
-    absoluteOffset(state, state.value.composingEnd) === snapshot.composingEnd
+    from < to &&
+    value.text.slice(from - windowStart, to - windowStart) ===
+      snapshot.text.slice(
+        from - snapshot.windowStart,
+        to - snapshot.windowStart,
+      )
   );
 }
 
@@ -530,11 +547,27 @@ export class TextFieldMirror {
   }
 
   /**
+   * The premise of everything typed after the first `count` pending
+   * operations: when any of them changed the text (an edit, or a physical
+   * key whose effect was only predicted), the page shows the state they were
+   * predicted to leave.
+   */
+  private premiseHolds(count: number, snapshot: TextFieldSnapshot): boolean {
+    if (
+      !this.pending
+        .slice(0, count)
+        .some((operation) => this.changesText(operation))
+    )
+      return true;
+    const after = this.states.at(count - 1);
+    return after !== undefined && sameState(after, snapshot);
+  }
+
+  /**
    * Work sent before a reconnect and still unconfirmed may or may not have
    * landed: equal text and caret cannot tell a delivery that the page undid
    * from one that never arrived. It is never sent again. Answers how much of
-   * the pending queue it is, and whether the snapshot fails to show a sent
-   * edit's effect.
+   * the pending queue it is, and whether the snapshot fails its premise.
    */
   private unconfirmedSent(snapshot: TextFieldSnapshot): {
     readonly count: number;
@@ -543,13 +576,33 @@ export class TextFieldMirror {
     const count = this.pending.filter(
       (operation) => operation.editSeq <= this.sentBeforeReconnect,
     ).length;
-    const after = count === 0 ? this.base : this.states[count - 1];
-    const lost =
-      this.pending
-        .slice(0, count)
-        .some((operation) => operation.kind === "textEdit") &&
-      (after === null || !sameState(after, snapshot));
-    return { count, lost };
+    return { count, lost: !this.premiseHolds(count, snapshot) };
+  }
+
+  /**
+   * A sample of the same target confirms what it applied. When the page does
+   * not show what that work was predicted to leave, nothing typed after it
+   * is released: what was never sent is dropped, and the cut starts after
+   * the last sent operation.
+   */
+  private acknowledge(
+    snapshot: TextFieldSnapshot,
+    lastSentSequence: number,
+  ): FieldCut {
+    const confirmed = this.pending.filter(
+      (edit) => edit.editSeq <= snapshot.appliedSeq,
+    ).length;
+    const holds = this.premiseHolds(confirmed, snapshot);
+    this.pending = this.pending.slice(confirmed);
+    for (const seq of this.predictions.keys()) {
+      if (seq <= snapshot.appliedSeq) this.predictions.delete(seq);
+    }
+    this.nextSequence = Math.max(this.nextSequence, snapshot.appliedSeq + 1);
+    if (holds) return { cutSeq: null, lost: false };
+    return {
+      cutSeq: lastSentSequence + 1,
+      lost: this.dropUnsent(lastSentSequence),
+    };
   }
 
   private rebuildTail(
@@ -678,6 +731,7 @@ export class TextFieldMirror {
       );
       return lost ? { ...reconciliation, editConflict: true } : reconciliation;
     }
+    let cut: FieldCut = { cutSeq: null, lost: false };
     if (changed) {
       this.pending = [];
       this.predictions.clear();
@@ -686,13 +740,7 @@ export class TextFieldMirror {
         snapshot.appliedSeq + 1,
       );
     } else {
-      this.pending = this.pending.filter(
-        (edit) => edit.editSeq > snapshot.appliedSeq,
-      );
-      for (const seq of this.predictions.keys()) {
-        if (seq <= snapshot.appliedSeq) this.predictions.delete(seq);
-      }
-      this.nextSequence = Math.max(this.nextSequence, snapshot.appliedSeq + 1);
+      cut = this.acknowledge(snapshot, lastSentSequence);
     }
     this.base = { windowStart: snapshot.windowStart, value: initial };
     this.states = [];
@@ -726,9 +774,9 @@ export class TextFieldMirror {
       value,
       renumbered: null,
       matchedTail: true,
-      editConflict: lost,
+      editConflict: lost || cut.lost,
       displacedMark: false,
-      cutSeq: null,
+      cutSeq: cut.cutSeq,
     };
   }
 

@@ -1197,3 +1197,69 @@ describe("a press ends the keyboard's composition", () => {
     ).toHaveLength(1);
   });
 });
+
+describe("a desktop word when the picture is retired", () => {
+  function wordSentAs(text: string) {
+    const mounted = mountController(undefined);
+    const { controller, imeInput } = mounted;
+    armViaGesture(mounted, 1);
+    imeInput.focus();
+    advertiseCompositionTarget(controller);
+    compose(imeInput, text);
+    return mounted;
+  }
+
+  function told(conflicts: readonly boolean[]): number {
+    return conflicts.filter((shown, index) => shown && !conflicts[index - 1])
+      .length;
+  }
+
+  function commits(sent: readonly BrowserScreencastClientFrame[]) {
+    return sent.flatMap((frame) =>
+      frame.kind === "composition" && frame.operation.kind === "commit"
+        ? [frame]
+        : [],
+    );
+  }
+
+  it("holds the commit under navigation-only access and sends it once when access returns", () => {
+    const { controller, imeInput, sent, fieldConflicts } = wordSentAs("cat");
+    const update = sent.flatMap((frame) =>
+      frame.kind === "composition" && frame.operation.kind === "update"
+        ? [frame]
+        : [],
+    );
+
+    controller.setCaptureMode("jpeg");
+    controller.setInputAccess("navigation");
+    fireEvent.compositionEnd(imeInput, { data: "cat" });
+    expect(commits(sent)).toEqual([]);
+
+    controller.setInputAccess("all");
+
+    expect(update).toHaveLength(1);
+    expect(commits(sent)).toMatchObject([
+      {
+        compositionId: update[0]?.compositionId,
+        targetToken: "editable-original",
+        operation: { kind: "commit", text: "cat" },
+      },
+    ]);
+    expect(told(fieldConflicts)).toBe(0);
+  });
+
+  it("never sends the commit when the stream is lost first, and tells once", () => {
+    const { controller, imeInput, sent, fieldConflicts } = wordSentAs("cat");
+
+    controller.setCaptureMode("jpeg");
+    controller.setInputAccess("navigation");
+    controller.noteStreamLost(true);
+    fireEvent.compositionEnd(imeInput, { data: "cat" });
+    controller.noteStreamOpened(true);
+    controller.noteArmed(2);
+    controller.setInputAccess("all");
+
+    expect(commits(sent)).toEqual([]);
+    expect(told(fieldConflicts)).toBe(1);
+  });
+});

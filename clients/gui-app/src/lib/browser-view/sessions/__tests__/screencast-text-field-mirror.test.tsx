@@ -3735,4 +3735,212 @@ describe("remote text field mirror", () => {
       ]);
     });
   });
+
+  describe("a physical Backspace pressed after a prevented key", () => {
+    function pressXThenBackspace() {
+      const mounted = readyMirroredField();
+      const { controller, imeInput } = mounted;
+      controller.notePresentedFrame(presentedAt(1));
+      controller.noteTextField(
+        field({ text: "ab", selectionStart: 1, selectionEnd: 1, sampleSeq: 1 }),
+      );
+      fireEvent.keyDown(imeInput, { key: "x", code: "KeyX" });
+      const beforeInput = new InputEvent("beforeinput", {
+        bubbles: true,
+        cancelable: true,
+        inputType: "insertText",
+        data: "x",
+      });
+      fireEvent(imeInput, beforeInput);
+      controller.handleBeforeInput(beforeInput);
+      imeInput.value = "axb";
+      imeInput.setSelectionRange(2, 2);
+      fireEvent(imeInput, insert("x", "insertText"));
+      fireEvent.keyUp(imeInput, { key: "x", code: "KeyX" });
+      fireEvent.keyDown(imeInput, { key: "Backspace", code: "Backspace" });
+      fireEvent.keyUp(imeInput, { key: "Backspace", code: "Backspace" });
+      return mounted;
+    }
+
+    function keyFrames(sent: MountedController["sent"]): string[] {
+      const marks: string[] = [];
+      for (const frame of sent) {
+        if (frame.kind === "keyboard")
+          marks.push(`${frame.type} ${frame.code}`);
+      }
+      return marks;
+    }
+
+    it("sends no Backspace and tells once when the page prevented the key", () => {
+      const mounted = pressXThenBackspace();
+      const { controller, sent, fieldConflicts } = mounted;
+
+      controller.noteTextField(
+        field({
+          text: "ab",
+          selectionStart: 1,
+          selectionEnd: 1,
+          appliedSeq: 1,
+          sampleSeq: 2,
+        }),
+      );
+
+      expect(keyFrames(sent)).toEqual([
+        "rawKeyDown KeyX",
+        "char KeyX",
+        "keyUp KeyX",
+      ]);
+      expect(sent.filter((frame) => frame.kind === "textRead")).toHaveLength(1);
+      expect(timesTold(fieldConflicts)).toBe(1);
+    });
+
+    it("sends the Backspace after the sample, without a notice, when the key landed", () => {
+      const mounted = pressXThenBackspace();
+      const { controller, sent, fieldConflicts } = mounted;
+      expect(keyFrames(sent)).not.toContain("rawKeyDown Backspace");
+
+      controller.noteTextField(
+        field({
+          text: "axb",
+          selectionStart: 2,
+          selectionEnd: 2,
+          appliedSeq: 1,
+          sampleSeq: 2,
+        }),
+      );
+
+      expect(keyFrames(sent)).toEqual([
+        "rawKeyDown KeyX",
+        "char KeyX",
+        "keyUp KeyX",
+        "rawKeyDown Backspace",
+        "keyUp Backspace",
+      ]);
+      expect(timesTold(fieldConflicts)).toBe(0);
+    });
+
+    it("sends no Backspace and does not resend the key when a same-field resume shows it prevented", () => {
+      const mounted = pressXThenBackspace();
+      const { sent, fieldConflicts } = mounted;
+
+      const paintResume = reconnectWithField(mounted, "field-1", "ab", 1);
+      paintResume();
+
+      expect(
+        sent.filter(
+          (frame) => frame.kind === "keyboard" && frame.armEpoch === 2,
+        ),
+      ).toEqual([]);
+      expect(sent.filter((frame) => frame.kind === "textRead")).toHaveLength(1);
+      expect(timesTold(fieldConflicts)).toBe(1);
+    });
+
+    it("sends the Backspace on arm 2 when a same-field resume shows the key landed", () => {
+      const mounted = pressXThenBackspace();
+      const { sent, fieldConflicts } = mounted;
+
+      const paintResume = reconnectWithField(mounted, "field-1", "axb", 2);
+      paintResume();
+
+      expect(
+        sent.flatMap((frame) =>
+          frame.kind === "keyboard" && frame.armEpoch === 2
+            ? [`${frame.type} ${frame.code}`]
+            : [],
+        ),
+      ).toEqual(["rawKeyDown Backspace", "keyUp Backspace"]);
+      expect(timesTold(fieldConflicts)).toBe(0);
+    });
+  });
+
+  describe("a held deletion under navigation-only access", () => {
+    it("shows the pending status without a draft and sends the Backspace when access returns", () => {
+      const { controller, imeInput, sent, fieldInputs } = readyMirroredField();
+      controller.notePresentedFrame(presentedAt(1));
+      controller.noteTextField(
+        field({ text: "ab", selectionStart: 2, selectionEnd: 2, sampleSeq: 1 }),
+      );
+      controller.setInputAccess("navigation");
+
+      fireEvent.keyDown(imeInput, { key: "Backspace", code: "Backspace" });
+      fireEvent.keyUp(imeInput, { key: "Backspace", code: "Backspace" });
+
+      expect(fieldInputs.at(-1)).toMatchObject({ draft: "" });
+      expect(sent.filter((frame) => frame.kind === "keyboard")).toEqual([]);
+
+      controller.setInputAccess("all");
+
+      expect(
+        sent.flatMap((frame) =>
+          frame.kind === "keyboard" ? [`${frame.type} ${frame.code}`] : [],
+        ),
+      ).toEqual(["rawKeyDown Backspace", "keyUp Backspace"]);
+      expect(fieldInputs.at(-1)).toMatchObject({ draft: null });
+    });
+  });
+
+  describe("a second physical key in a field longer than the sample window", () => {
+    it("sends the second key after the sample that moved the window, without a notice", () => {
+      const full = Array.from({ length: 3000 }, (_, i) =>
+        String.fromCharCode(97 + (i % 26)),
+      ).join("");
+      const mounted = readyMirroredField();
+      const { controller, imeInput, sent, fieldConflicts } = mounted;
+      controller.notePresentedFrame(presentedAt(1));
+      controller.noteTextField(
+        field({
+          text: full.slice(500, 2500),
+          windowStart: 500,
+          selectionStart: 1500,
+          selectionEnd: 1500,
+          sampleSeq: 1,
+        }),
+      );
+      const pressPhysical = (character: string, code: string, at: number) => {
+        fireEvent.keyDown(imeInput, { key: character, code });
+        const beforeInput = new InputEvent("beforeinput", {
+          bubbles: true,
+          cancelable: true,
+          inputType: "insertText",
+          data: character,
+        });
+        fireEvent(imeInput, beforeInput);
+        controller.handleBeforeInput(beforeInput);
+        imeInput.value =
+          imeInput.value.slice(0, at) + character + imeInput.value.slice(at);
+        imeInput.setSelectionRange(at + 1, at + 1);
+        fireEvent(imeInput, insert(character, "insertText"));
+        fireEvent.keyUp(imeInput, { key: character, code });
+      };
+
+      pressPhysical("X", "KeyX", 1000);
+      pressPhysical("Y", "KeyY", 1001);
+      expect(
+        sent.flatMap((frame) =>
+          frame.kind === "keyboard" && frame.key === "Y" ? [frame.type] : [],
+        ),
+      ).toEqual([]);
+
+      const landed = `${full.slice(0, 1500)}X${full.slice(1500)}`;
+      controller.noteTextField(
+        field({
+          text: landed.slice(501, 2501),
+          windowStart: 501,
+          selectionStart: 1501,
+          selectionEnd: 1501,
+          appliedSeq: 1,
+          sampleSeq: 2,
+        }),
+      );
+
+      expect(
+        sent.flatMap((frame) =>
+          frame.kind === "keyboard" && frame.key === "Y"
+            ? [`${frame.type} ${frame.code}`]
+            : [],
+        ),
+      ).toEqual(["rawKeyDown KeyY", "char KeyY", "keyUp KeyY"]);
+      expect(timesTold(fieldConflicts)).toBe(0);
+    });
+  });
 });
