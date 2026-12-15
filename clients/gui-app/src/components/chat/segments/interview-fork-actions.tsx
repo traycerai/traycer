@@ -11,14 +11,23 @@ interface InterviewForkActionsProps {
   readonly display: "icons" | "labels";
 }
 
-/** Fork actions shared by pending questions and resolved Q&A rows. */
+/**
+ * Cross Question and A/B Fork, shared by pending questions and resolved Q&A
+ * rows. Cross Question forks, or in a bot's or a thread's chat asks in a
+ * thread of the bot.
+ */
 export function InterviewForkActions(props: InterviewForkActionsProps) {
   const iconOnly = props.display === "icons";
-  const noun = chatNoun(useTileChatTitleKind());
+  const kind = useTileChatTitleKind();
+  // A bot's or a thread's Cross Question asks in a thread of the bot.
+  const crossQuestionLabel =
+    kind === "bot" || kind === "thread"
+      ? "Ask about this question in a thread"
+      : `Fork on this ${chatNoun(kind)}'s folder from this Q&A checkpoint`;
   return (
     <div className="flex shrink-0 items-center gap-1">
       <TooltipWrapper
-        label={`Fork on this ${noun}'s folder from this Q&A checkpoint`}
+        label={crossQuestionLabel}
         side="top"
         sideOffset={undefined}
         align={undefined}

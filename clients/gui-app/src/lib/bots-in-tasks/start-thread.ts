@@ -5,6 +5,7 @@ import type {
   CreateChatThread,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { WorktreeBindingWorkspaceMode } from "@traycer/protocol/host/worktree-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
@@ -13,6 +14,7 @@ import {
   type HostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { invalidateEpicChatRecords } from "@/hooks/chats/use-epic-chat-records";
+import { appendQuoteToDraft } from "@/components/chat/quote/append-quote-to-draft";
 import { withoutMarkdownMarks } from "@/lib/composer/mentions/mention-names-in-text";
 import { displayTitle } from "@/lib/display-title";
 import {
@@ -217,6 +219,10 @@ function creationKey(
  * which no reply changes. A fresh thread, or one whose message has no text, is
  * created untitled, and its host names it by its first message.
  *
+ * `draft` goes into the message box of a thread this call CREATES, as a quote
+ * the person can edit or clear before sending (Cross Question's question);
+ * a thread that already exists opens with its box as it is.
+ *
  * Not a hook: it runs from a click on a bubble or a bot's row, and reads the
  * app-wide binding and query client the providers hand the rest of the app.
  * Does nothing when the task has no live session, the chat is not in it or
@@ -227,6 +233,7 @@ export function createBotThread(
   taskId: string,
   botChatId: string,
   anchor: BotThreadAnchor | null,
+  draft: JsonContent | null = null,
 ): void {
   const handle = getOpenEpicRegistry().peek(taskId);
   if (handle === null) return;
@@ -286,6 +293,7 @@ export function createBotThread(
     failure: "Couldn't create the thread.",
     failed: () => undefined,
     created: (ownerUserId) => {
+      if (draft !== null) appendQuoteToDraft({ epicId: taskId, chatId }, draft);
       openCreatedThread({
         taskId,
         chatId,

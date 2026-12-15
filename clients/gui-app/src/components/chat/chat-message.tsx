@@ -52,7 +52,10 @@ interface ChatMessageProps {
  *  - `cross-question` - a fork FROM a pending question: same working copy (its
  *    binding verbatim: local stays local, an existing worktree is adopted) to
  *    interrogate the assistant, with the question carried as inline reference
- *    and the composer immediately free. Titled "Cross Question".
+ *    and the composer immediately free. Titled "Cross Question". In a bot's or
+ *    a thread's chat it is a thread of the bot instead, with the question
+ *    quoted in its message box (`crossQuestionInThread`); it forks only where
+ *    `/side` would.
  *  - `ab-worktree` - a fork FROM a pending question into NEW worktrees off each
  *    folder's current branch carrying uncommitted + staged changes, to proceed
  *    down an alternate path in parallel, with the question re-opened as an
