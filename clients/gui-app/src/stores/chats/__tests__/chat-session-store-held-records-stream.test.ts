@@ -3,13 +3,19 @@ import {
   chatLoadRangeRequestSchema,
   type ChatLoadRangeRequest,
 } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
-import { projectChatServerFrameForVersion } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
+import { recordByteLength } from "@traycer/protocol/persistence/chat-transcript/record-bytes";
+import { utf8ByteLength } from "@traycer/protocol/utils/text/utf8";
+import {
+  projectChatServerFrameForVersion,
+  type ProjectedChatSubscribeServerFrame,
+} from "@traycer/protocol/host/agent/gui/chat-frame-compat";
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import { ChatStreamClient } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import {
   createChatSessionStore,
   HYDRATION_REQUEST_TIMEOUT_MS,
 } from "@/stores/chats/chat-session-store";
+import { TRANSCRIPT_WINDOW_MAX_BYTES } from "@/stores/chats/transcript-window";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import {
@@ -23,6 +29,7 @@ import {
   hostSkeleton,
   hostSnapshot,
   hostTranscript,
+  hostTranscriptWithEvents,
   oldTurnOf,
   oldTurnRequests,
   openAtSavedRow,
@@ -34,14 +41,19 @@ import {
   type OldTurnDelivery,
 } from "./held-records-host-fixture";
 
+interface StreamHarness extends HeldRecordsPort {
+  deliverRange(
+    frame: Parameters<HeldRecordsPort["deliverRange"]>[0],
+  ): ProjectedChatSubscribeServerFrame;
+  readonly deliverBrokenRange: HeldRecordsPort["deliverRange"];
+}
+
 /**
  * The store over a real `ChatStreamClient` on a fake session, wrapped as the
  * registry's production factory wraps it. Only a deliberately broken host
  * bypasses projection for the negotiated line.
  */
-function createStreamHarness(minor: number): HeldRecordsPort & {
-  readonly deliverBrokenRange: HeldRecordsPort["deliverRange"];
-} {
+function createStreamHarness(minor: number): StreamHarness {
   const fake = new FakeStreamClient(false);
   let parsedOmissionFor: string | undefined;
   const handle = createChatSessionStore({
@@ -88,9 +100,11 @@ function createStreamHarness(minor: number): HeldRecordsPort & {
   session.negotiatedSchemaVersion = { major: 1, minor };
   session.emitStatus("open");
   const negotiated = { major: 1, minor };
-  const emit = (
-    frame: Parameters<typeof projectChatServerFrameForVersion>[0],
-  ) => session.emit(projectChatServerFrameForVersion(frame, negotiated), null);
+  const emit = (frame: ProjectedChatSubscribeServerFrame) => {
+    const projected = projectChatServerFrameForVersion(frame, negotiated);
+    session.emit(projected, null);
+    return projected;
+  };
   return {
     handle,
     requests: (): readonly ChatLoadRangeRequest[] =>
@@ -125,7 +139,7 @@ function createStreamHarness(minor: number): HeldRecordsPort & {
 
 interface Sequence {
   readonly name: string;
-  readonly singleDownload: boolean;
+  readonly counts: { readonly below: number; readonly on: number };
   /** Runs the sequence, answers what it asks, and returns the host's final copy. */
   readonly run: (
     harness: HeldRecordsPort,
@@ -136,7 +150,7 @@ interface Sequence {
 const SEQUENCES: readonly Sequence[] = [
   {
     name: "three reindexes and rebuilds before the first answer lands",
-    singleDownload: false,
+    counts: { below: 8, on: 7 },
     run: (harness, deliveries) => {
       const host = hostTranscript("none", OVER_ONE_FRAME);
       const first = openAtSavedRow(harness, host);
@@ -151,7 +165,7 @@ const SEQUENCES: readonly Sequence[] = [
   },
   {
     name: "a cold open whose index lands before the saved row's answer",
-    singleDownload: false,
+    counts: { below: 2, on: 2 },
     run: (harness, deliveries) => {
       const host = hostTranscript("none", OVER_ONE_FRAME);
       harness.deliverSnapshot(hostSnapshot(host, 1));
@@ -170,7 +184,7 @@ const SEQUENCES: readonly Sequence[] = [
   },
   {
     name: "an answer a reindex discards, then a rebuild at the turn's edge",
-    singleDownload: true,
+    counts: { below: 3, on: 1 },
     run: (harness, deliveries) => {
       const host = hostTranscript("none", OVER_ONE_FRAME);
       const first = openAtSavedRow(harness, host);
@@ -183,7 +197,7 @@ const SEQUENCES: readonly Sequence[] = [
   },
   {
     name: "a seated answer, then a reindex and a rebuild at the turn's edge",
-    singleDownload: true,
+    counts: { below: 5, on: 1 },
     run: (harness, deliveries) => {
       const host = hostTranscript("none", OVER_ONE_FRAME);
       deliveries.push(
@@ -197,7 +211,7 @@ const SEQUENCES: readonly Sequence[] = [
   },
   {
     name: "a seated answer, then a reindex and a rebuild after the host changed a slice",
-    singleDownload: false,
+    counts: { below: 5, on: 3 },
     run: (harness, deliveries) => {
       const before = hostTranscript("none", OVER_ONE_FRAME);
       deliveries.push(
@@ -224,14 +238,109 @@ function wholeDownloads(minor: number, run: Sequence["run"]): number {
   }
 }
 
+function readRow(
+  harness: StreamHarness,
+  host: HostTranscript,
+  ordinal: number,
+) {
+  const before = harness.requests().length;
+  harness.handle.store.getState().reportVisibleTranscriptRange({
+    fromOrdinal: ordinal,
+    toOrdinal: ordinal + 1,
+  });
+  const requests = harness.requests().slice(before);
+  expect(requests).toHaveLength(1);
+  const [request] = requests;
+  const answer = hostHeldAnswer(host, request);
+  const projected = harness.deliverRange(answer);
+  return {
+    range: answer.range,
+    up:
+      request.held === undefined
+        ? 0
+        : utf8ByteLength(JSON.stringify(request.held)),
+    down: utf8ByteLength(JSON.stringify(projected)),
+  };
+}
+
+const DECORATING_EVENTS = 512;
+
+function revisitAfterEviction(host: HostTranscript, minor: number) {
+  const harness = createStreamHarness(minor);
+  try {
+    harness.deliverSnapshot(hostSnapshot(host, 1));
+    harness.deliverSkeleton(
+      hostSkeleton(host, 1, { fromOrdinal: 0, toOrdinal: host.rows.length }),
+    );
+    const { messages, events } = readRow(harness, host, SAVED_ROW).range;
+    expect(events).toHaveLength(DECORATING_EVENTS);
+    expect(seatedOldTurn(harness, SAVED_ROW)).toEqual(oldTurnOf(host));
+    // Only the visible span protects this oversized turn. Seating row zero
+    // after scrolling away puts the window back under budget.
+    readRow(harness, host, 0);
+    const { records } = harness.handle.store.getState().transcriptWindow;
+    expect(
+      messages.some(({ messageId }) => records.messages.has(messageId)),
+    ).toBe(false);
+    expect(events.some(({ eventId }) => records.events.has(eventId))).toBe(
+      false,
+    );
+
+    const again = readRow(harness, host, SAVED_ROW);
+    expect(seatedOldTurn(harness, SAVED_ROW)).toEqual(oldTurnOf(host));
+    const seated = harness.handle.store.getState().transcriptWindow.records;
+    expect(
+      messages.map(({ messageId }) => seated.messages.get(messageId)?.record),
+    ).toEqual(messages);
+    expect(
+      events.map(({ eventId }) => seated.events.get(eventId)?.record),
+    ).toEqual(events);
+    expect(oldTurnRequests(harness)).toHaveLength(2);
+    return again;
+  } finally {
+    harness.handle.dispose();
+  }
+}
+
 const BELOW_HELD_LINE = HELD_LINE - 1;
 
 describe("chat session store over a real chat stream", () => {
-  it.each(SEQUENCES)("$name", ({ run, singleDownload }) => {
-    const below = wholeDownloads(BELOW_HELD_LINE, run);
-    const on = wholeDownloads(HELD_LINE, run);
-    if (singleDownload) expect(on).toBe(1);
-    else expect(on).toBeLessThanOrEqual(below);
+  it.each(SEQUENCES)("$name", ({ run, counts }) => {
+    expect({
+      below: wholeDownloads(BELOW_HELD_LINE, run),
+      on: wholeDownloads(HELD_LINE, run),
+    }).toEqual(counts);
+  });
+
+  it("restores a many-record turn from the cache alone after scrolling evicts it", () => {
+    const host = hostTranscriptWithEvents(
+      "none",
+      TRANSCRIPT_WINDOW_MAX_BYTES,
+      DECORATING_EVENTS,
+    );
+    const below = revisitAfterEviction(host, BELOW_HELD_LINE);
+    const on = revisitAfterEviction(host, HELD_LINE);
+    const { messages, events } = below.range;
+    expect(on.up).toBeGreaterThan(0);
+    expect(on.range.messages).toEqual([]);
+    expect(on.range.events).toEqual([]);
+    expect(on.range.omitted).toHaveLength(messages.length + events.length);
+
+    const saved = below.down - on.down;
+    const messageBytes = messages.reduce(
+      (sum, message) => sum + recordByteLength(message),
+      0,
+    );
+    expect(saved).toBeGreaterThanOrEqual(messageBytes);
+    // The omission list itself occupies part of the space freed by the events.
+    const eventBytes = events.reduce(
+      (sum, event) => sum + recordByteLength(event),
+      0,
+    );
+    const omissionBytes = utf8ByteLength(JSON.stringify(on.range.omitted));
+    expect(saved + omissionBytes).toBeGreaterThanOrEqual(
+      messageBytes + eventBytes,
+    );
   });
 
   it.each([BELOW_HELD_LINE, HELD_LINE])(

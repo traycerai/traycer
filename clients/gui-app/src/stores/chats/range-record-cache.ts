@@ -41,7 +41,9 @@ export type HeldCopy = ServedCopy & { readonly bytes: number };
 
 /**
  * The exact copy of each record a request declared, by {@link heldRecordKey}.
- * It ends with the request's ledger entry and the budget never drops a copy.
+ * It ends with the request's ledger entry and the budget never drops a copy,
+ * so what is held past the budget is at most the ledger's eight requests'
+ * declarations of at most 2,048 copies each, released as each entry ends.
  */
 export interface RangeDeclaration {
   readonly line: number;

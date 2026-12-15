@@ -1250,8 +1250,9 @@ export type ChatIndexChange = z.infer<typeof chatIndexChangeSchemaV153>;
  *    client restores the arrays in the host's order. A record several rows
  *    share is named once, as it appears once in the arrays.
  * 6. The client restores an omission only from the exact copy it declared
- *    under that tag, never from a newer copy of the same id. If that copy is
- *    gone, it does not seat the answer and asks again without declaring it.
+ *    under that tag, never from a newer copy of the same id. The client keeps
+ *    that copy for as long as it tracks the request; an answer it cannot
+ *    rebuild exactly is treated as never received.
  * 7. Compatibility: below `1.59` the host sends no tags and leaves nothing
  *    out, and a client sends the list only when `1.59` or later was
  *    negotiated. An old client on a new host sees no change, and an old host
@@ -1264,7 +1265,11 @@ export type ChatIndexChange = z.infer<typeof chatIndexChangeSchemaV153>;
  * dropped between asks.
  *
  * The bound holds a whole turn: stored turns over 1 MiB have been seen with up
- * to 1,140 message records, and nearly half of them with more than 64.
+ * to 1,140 message records, and nearly half of them with more than 64. With ids
+ * of ASCII characters JSON does not escape, a full list at the contract's
+ * maxima (2,048 entries, 256-character ids, 64-character tags) is at most
+ * 729,089 bytes of JSON, under the 1 MiB interactive body threshold; an entry
+ * with a UUID id and a 22-character tag is about 94 bytes.
  */
 export const TRANSCRIPT_RANGE_HELD_RECORDS_MAX = 2048;
 

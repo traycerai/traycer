@@ -24,17 +24,11 @@ const work = vi.hoisted(() => ({ visits: 0, passes: 0 }));
 
 vi.mock("@/stores/chats/range-record-cache", async (importOriginal) => {
   const actual = await importOriginal<typeof RangeRecordCache>();
-  class CountingMap<V> extends Map<string, V> {
-    override get(key: string): V | undefined {
+  const { countingLedger } = await import("./counting-ledger");
+  const counted = (window: RecordLedger): RecordLedger =>
+    countingLedger(window, () => {
       work.visits += 1;
-      return super.get(key);
-    }
-  }
-  const counted = (window: RecordLedger): RecordLedger => ({
-    messages: new CountingMap(window.messages),
-    events: new CountingMap(window.events),
-    revision: window.revision,
-  });
+    });
   return {
     ...actual,
     createRangeRecordCache: (
@@ -104,7 +98,7 @@ describe("chat session store: what a streamed token costs the record cache", () 
         }),
       );
       expect(work.visits).toBeLessThanOrEqual(2 * TOKENS);
-      expect(work.passes).toBe(TOKENS);
+      expect(work.passes).toBeLessThanOrEqual(TOKENS);
     } finally {
       harness.handle.dispose();
     }

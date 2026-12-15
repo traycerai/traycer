@@ -3,6 +3,7 @@ import { createImageResolutionUpdatedFrame } from "@traycer/protocol/host/agent/
 import { BUDGET_PLANE_IDS } from "@traycer-clients/shared/replica-runtime";
 import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
+import { recordByteLength } from "@traycer/protocol/persistence/chat-transcript/record-bytes";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import {
@@ -2694,6 +2695,115 @@ describe("chat session viewport hydration: a read made while the client holds an
       }
     },
   );
+
+  it("declares again after a reconnect that lost the connection, never after a resume that held it", () => {
+    const host = hostTranscript("none", OVER_ONE_FRAME);
+    const harness = createViewportHarnessOn(HELD_LINE);
+    const declaringAsks = (epoch: number): readonly boolean[] => {
+      const asked = harness.requests().length;
+      reindexTo(harness, host, epoch);
+      rebuildAt(harness, host, epoch, OLD_TURN_ROWS.fromOrdinal);
+      return harness
+        .requests()
+        .slice(asked)
+        .map(({ held }) => (held ?? []).some(({ id }) => id === "old-turn"));
+    };
+    try {
+      deliverHeld(harness, host, openAtSavedRow(harness, host));
+      expect(declaringAsks(2)).toContain(true);
+      const read = harness.requests().at(-1);
+      if (read === undefined) throw new Error("Expected a declared read");
+      harness.deliverRange(
+        retaggedOmission(hostHeldAnswer(host, read), "unknown"),
+      );
+
+      const status = harness.callbacks().onConnectionStatus;
+      status("reconnecting", null, null, "held");
+      status("open", null, null, "held");
+      const resumed = declaringAsks(3);
+      expect(resumed.length).toBeGreaterThan(0);
+      expect(resumed).not.toContain(true);
+
+      status("reconnecting", null, null, null);
+      status("open", null, null, null);
+      expect(declaringAsks(4)).toContain(true);
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
+  it("stops charging a copy only an evicted request declared, at the eviction, on an idle store", () => {
+    const before = hostTranscript("none", OVER_ONE_FRAME);
+    const after = hostTranscript("slice", OVER_ONE_FRAME);
+    const harness = createViewportHarnessOn(HELD_LINE);
+    const { chatWindows } = getProcessMemoryRuntime();
+    try {
+      const deliveries = [
+        deliverHeld(harness, before, openAtSavedRow(harness, before)),
+      ];
+      reindexTo(harness, before, 2);
+      rebuildAt(harness, before, 2, OLD_TURN_ROWS.fromOrdinal);
+      const [kept] = oldTurnRequests(harness).slice(1);
+      const oldTag = hostTag(oldTurnOf(before));
+      expect(kept.held).toContainEqual({
+        kind: "message",
+        id: "old-turn",
+        tag: oldTag,
+      });
+      // `kept` stays unanswered: `answerOldTurnAsks` skips what this names.
+      deliveries.push({
+        requestId: kept.requestId,
+        declaredTag: oldTag,
+        carried: false,
+        omitted: false,
+      });
+      harness.deliverIndexChanged(
+        indexChanged({
+          epoch: 2,
+          rowCount: after.rows.length,
+          indexRevision: 3,
+          changes: [
+            {
+              type: "updated",
+              entries: after.entries
+                .slice(OLD_TURN_ROWS.fromOrdinal, OLD_TURN_ROWS.toOrdinal)
+                .map((entry, at) => ({
+                  ordinal: OLD_TURN_ROWS.fromOrdinal + at,
+                  entry,
+                })),
+            },
+          ],
+        }),
+      );
+      const unpinned = chatWindows.rawOwnedStateBytes();
+      answerOldTurnAsks(harness, after, deliveries);
+      expect(seatedOldTurn(harness, SAVED_ROW)).toEqual(oldTurnOf(after));
+      expect(chatWindows.rawOwnedStateBytes() - unpinned).toBe(
+        recordByteLength(oldTurnOf(before)),
+      );
+
+      // Reads nobody answers, until the ledger's cap evicts `kept`.
+      for (
+        let ordinal = 0;
+        ordinal < MAX_OUTSTANDING_HYDRATION_REQUESTS;
+        ordinal += 1
+      )
+        harness.handle.store.getState().reportVisibleTranscriptRange({
+          fromOrdinal: ordinal,
+          toOrdinal: ordinal + 1,
+        });
+      const wider = harness.requests().at(-1);
+      expect(wider?.fromOrdinal).toBeLessThanOrEqual(SAVED_ROW);
+      expect(wider?.held).toContainEqual({
+        kind: "message",
+        id: "old-turn",
+        tag: hostTag(oldTurnOf(after)),
+      });
+      expect(chatWindows.rawOwnedStateBytes()).toBe(unpinned);
+    } finally {
+      harness.handle.dispose();
+    }
+  });
 
   it("downloads the turn whole once while more asks than the ledger holds each declare it", () => {
     vi.useFakeTimers({

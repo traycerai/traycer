@@ -16,10 +16,10 @@ import {
   createRangeRecordCache,
   type RangeDeclaration,
 } from "@/stores/chats/range-record-cache";
+import { countingLedger } from "./counting-ledger";
 import {
   LINE,
   NOTHING_HELD,
-  countingLedger,
   heldCopy,
   servedWhole,
   turnEvent,
@@ -298,6 +298,20 @@ describe("range record cache", () => {
       declaredIds(cache.declare(LINE, new Set(["pinned", "older", "newer"]))),
     ).toEqual(["newer", "pinned"]);
     expect(declared.copies.get("message:pinned")?.record).toBe(pinned);
+  });
+
+  it("holds a declared copy larger than the whole budget until its declaration ends, then drops it", () => {
+    const pinned = turnMessage("pinned", "x".repeat(256));
+    const { cache, live } = cacheWith(recordByteLength(pinned) - 1);
+    cache.remember(whole([pinned], [], "v1"), LINE, windowHolding([pinned]));
+    const declared = cache.declare(LINE, new Set(["pinned"]));
+    if (declared === null) throw new Error("Expected a declaration");
+    live.push(declared);
+
+    expect(cache.settle(NOTHING_HELD)).toEqual(chargeOf([pinned]));
+    live.length = 0;
+    expect(cache.settle(NOTHING_HELD)).toEqual(chargeOf([]));
+    expect(cache.declare(LINE, new Set(["pinned"]))).toBeNull();
   });
 
   it("keeps a restored record as the newest, so the budget drops older entries first", () => {

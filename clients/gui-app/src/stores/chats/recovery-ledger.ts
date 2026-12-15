@@ -275,12 +275,26 @@ function rangeMayCarryInterview(
   return false;
 }
 
-export function createRecoveryLedger(): RecoveryLedger {
+/** `declarationsEnded` runs once each time entries carrying a declaration go. */
+export function createRecoveryLedger(
+  declarationsEnded: () => void,
+): RecoveryLedger {
   const ranges = new Map<string, OpenRangeEntry>();
   const indexedBodyRevisions = new Map<string, number>();
   let indexedBodyRevision = 0;
   const recoveries: (ResnapshotEntry | SkeletonCompletionEntry)[] = [];
   let summaryAssembly: SummaryAssemblyEntry | null = null;
+
+  const endDeclarations = (removed: readonly RecoveryRangeEntry[]): void => {
+    if (removed.some(({ declaration }) => declaration !== null))
+      declarationsEnded();
+  };
+  const clearRanges = (): void => {
+    const removed = [...ranges.values()];
+    ranges.clear();
+    indexedBodyRevisions.clear();
+    endDeclarations(removed);
+  };
 
   const openRecovery = <Scope extends "resnapshot" | "skeleton-completion">(
     scope: Scope,
@@ -346,6 +360,7 @@ export function createRecoveryLedger(): RecoveryLedger {
         }
       }
       retireIndexedBodyRevisions();
+      endDeclarations(capEvicted);
       return { capEvicted };
     },
     markRangesSuperseded: (input) => {
@@ -458,12 +473,12 @@ export function createRecoveryLedger(): RecoveryLedger {
       const entry = ranges.get(requestId);
       ranges.delete(requestId);
       retireIndexedBodyRevisions();
+      if (entry !== undefined) endDeclarations([entry]);
       return entry;
     },
     hasOpenRanges: () => ranges.size > 0,
     authorityBoundary: (input) => {
-      ranges.clear();
-      indexedBodyRevisions.clear();
+      clearRanges();
       // The boundary is what the resnapshot asked for - its entries close,
       // whichever epoch asked (an epoch change replaces old-epoch entries by
       // definition, and a same-epoch rebuild answers the same obligation).
@@ -556,8 +571,7 @@ export function createRecoveryLedger(): RecoveryLedger {
       }
     },
     dropAll: () => {
-      ranges.clear();
-      indexedBodyRevisions.clear();
+      clearRanges();
       recoveries.length = 0;
       summaryAssembly = null;
     },
