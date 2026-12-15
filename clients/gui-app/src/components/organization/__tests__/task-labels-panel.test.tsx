@@ -1299,6 +1299,47 @@ describe("the Labels sheet on a phone", () => {
     expect(onClose).toHaveBeenCalledOnce();
   });
 
+  it("gives focus back to the row whose menu opened it, once the menu item that asked has gone", async () => {
+    function Harness() {
+      const [dialog, setDialog] = useState<OrganizationDialog | null>(null);
+      const [menuOpen, setMenuOpen] = useState(true);
+      const [row, setRow] = useState<HTMLElement | null>(null);
+      return (
+        <>
+          <button type="button" ref={setRow}>
+            Task row
+          </button>
+          {menuOpen ? (
+            <button
+              type="button"
+              onClick={() => {
+                setMenuOpen(false);
+                setDialog(sheet);
+              }}
+            >
+              Labels item
+            </button>
+          ) : null}
+          <OrganizationDialogHost
+            dialog={dialog}
+            returnFocusTo={row}
+            onClose={() => setDialog(null)}
+          />
+        </>
+      );
+    }
+    const user = userEvent.setup();
+    render(<Harness />);
+    await user.click(screen.getByRole("button", { name: "Labels item" }));
+
+    await user.click(screen.getByRole("button", { name: "Done" }));
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Task row" }),
+    );
+  });
+
   it("turns the sheet into the copy window when another person's label is copied", async () => {
     seedLabels([BUG, ROADMAP], [ROADMAP]);
     function Harness() {
