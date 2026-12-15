@@ -223,9 +223,10 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 import { isEpicCanvasTileInstanceLive } from "@/stores/epics/canvas/tile-instance-liveness";
 import { resolveHostedTileOwnership } from "@/components/epic-canvas/surface-host/hosted-tile-resolver";
 import { ConcealmentKeepsBoxContext } from "@/components/epic-canvas/surface-host/concealment-keeps-box-context";
-import type {
-  ChatMessage as ChatMessageModel,
-  MessageSegment,
+import {
+  type ChatMessage as ChatMessageModel,
+  isUnstoredLocalSend,
+  type MessageSegment,
 } from "@/stores/composer/chat-store";
 import {
   createFallbackAnnouncementObserver,
@@ -1138,6 +1139,23 @@ function currentRestoreOwner(
     return false;
   return window.spans.some(
     (span) => span.rowIds[ordinal - span.fromOrdinal] === row.key,
+  );
+}
+
+/**
+ * No proof makes the tail a destination while a closed fold, an index with no
+ * rows, or a send the host has not stored yet ends the list.
+ */
+function restoreDestinationCanBeProven(
+  window: TranscriptWindow,
+  rows: readonly TranscriptListRow[],
+): boolean {
+  const displayed = rows.at(-1);
+  return (
+    window.rowCount > 0 &&
+    displayed !== undefined &&
+    displayed.kind !== "fold" &&
+    !(displayed.kind === "hydrated" && isUnstoredLocalSend(displayed.model))
   );
 }
 
@@ -3582,6 +3600,18 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       baselineEpoch,
     };
   }, [readerSession, baselineEpoch]);
+  // A held stream resumes with the same window and rows. This is what re-runs
+  // a restore that waited on the baseline when its connection opens again.
+  const subscribeToReaderSession = useCallback(
+    (onChange: () => void): (() => void) =>
+      readerSession?.store.subscribe(onChange) ?? (() => undefined),
+    [readerSession],
+  );
+  const readerBaselineIsCurrent = useSyncExternalStore(
+    subscribeToReaderSession,
+    () =>
+      hasCurrentFollowBaseline(readerSession?.store.getState(), baselineEpoch),
+  );
   useEffect(() => {
     const proof = parkedProofRef.current;
     if (proof !== null && proof.owner !== readerSession?.store) {
@@ -7626,7 +7656,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         rowKeys,
       );
       if (!neighbor?.anchorMessageId) {
-        retireGoneAnchor(false, undefined);
+        settleNeverNamedRestore();
         return;
       }
       const key = neighbor.anchorMessageId;
@@ -7790,6 +7820,46 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       );
     },
   );
+  // The finished index names every row and none is the saved one. A restore
+  // parked at the tail, or waiting for a missing part of a turn, takes the
+  // end itself once the tail is proven current: the tail hydrating below the
+  // parked view moves the end away from it, and a passive replay waits for a
+  // view at the strict bottom. Any other restore, or a tail no proof can make
+  // current, retires at once and leaves the follow to the latch.
+  const settleNeverNamedRestore = useEffectEvent((): void => {
+    const store = readerSession?.store;
+    const window = transcriptWindowRef.current;
+    if (
+      !(initialParkAtEnd || isSavedTurnPart) ||
+      store === undefined ||
+      window === null ||
+      !restoreDestinationCanBeProven(window, chatRowsRef.current)
+    ) {
+      retireGoneAnchor(false, undefined);
+      return;
+    }
+    const authorityIsCurrent = (): boolean => {
+      const state = store.getState();
+      return (
+        restoreAuthorityRef.current.store === store &&
+        restoreAuthorityRef.current.baselineEpoch === baselineEpoch &&
+        transcriptWindowRef.current === window &&
+        state.transcriptWindow === window &&
+        hasCurrentFollowBaseline(state, baselineEpoch)
+      );
+    };
+    if (!authorityIsCurrent()) return;
+    if (!currentRestoreDestination(window, chatRowsRef.current)) {
+      requestRestoreProof(window.rowCount - 1);
+      return;
+    }
+    retireGoneAnchor(
+      true,
+      () =>
+        authorityIsCurrent() &&
+        currentRestoreDestination(window, chatRowsRef.current),
+    );
+  });
   const finishUnavailableRestore = useEffectEvent(
     (
       row: Extract<TranscriptListRow, { readonly kind: "placeholder" }>,
@@ -7990,6 +8060,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     isSavedTurnPart,
     phoneRestore,
     readerSession,
+    readerBaselineIsCurrent,
     holdTranscriptOrdinal,
     releaseParkedRow,
     transcriptWindow,
