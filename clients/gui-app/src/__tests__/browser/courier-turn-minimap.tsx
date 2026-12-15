@@ -19,6 +19,7 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useLayoutStore } from "@/stores/layout/layout-store";
 import type { ChatMessage, ToolSegment } from "@/stores/composer/chat-store";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
@@ -54,6 +55,13 @@ const PARAMS = new URLSearchParams(window.location.search);
  * bubbles fill the reading column when the pane is narrow.
  */
 const LONG_QUESTIONS = PARAMS.get("long") === "1";
+const MINIMAP_SIDE = PARAMS.get("side");
+if (MINIMAP_SIDE === "left" || MINIMAP_SIDE === "right") {
+  useLayoutStore.getState().setArrangement({
+    ...useLayoutStore.getState().arrangement,
+    minimapSide: MINIMAP_SIDE,
+  });
+}
 
 function questionContent(exchange: number): string {
   const lead = `Question ${String(exchange)}: can you check the notes for the ${String(exchange)}th package?`;

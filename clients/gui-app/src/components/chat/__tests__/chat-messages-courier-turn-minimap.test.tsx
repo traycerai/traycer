@@ -8,7 +8,9 @@ import {
 } from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 import { unacceptedLocalSend } from "@/stores/chats/__tests__/unaccepted-local-send";
+import * as rowHeightMemoryModule from "@/components/chat/chat-transcript-row-height-memory";
 import { useLayoutStore } from "@/stores/layout/layout-store";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import {
   CUT_AT,
@@ -152,6 +154,67 @@ describe("the turn rail in a bot's bubble view", () => {
     await settle();
 
     expect(screen.queryByTestId("chat-turn-minimap")).toBeNull();
+  });
+
+  it("reserves the rail's room on the transcript only once a person's message arrives", async () => {
+    const intro = bubbleRow(0, "Hello from the bot", 100, false);
+    const view = mount(scene(null, [intro]));
+    await settle();
+
+    const transcript = document.querySelector("[data-chat-transcript]");
+    expect(transcript).not.toBeNull();
+    expect(transcript?.className).not.toContain(
+      "md:pointer-fine:[--chat-rail-room-right:2.25rem]",
+    );
+
+    view.update({
+      messages: [intro, userRow(1, "First question", 110)],
+    });
+    await settle();
+
+    expect(transcript?.className).toContain(
+      "md:pointer-fine:[--chat-rail-room-right:2.25rem]",
+    );
+  });
+
+  it("reports a narrower layout basis to row-height memory when the rail gains turns", async () => {
+    const realCreate =
+      rowHeightMemoryModule.createChatTranscriptRowHeightMemory;
+    const observeLayoutBasis =
+      vi.fn<(basis: rowHeightMemoryModule.RowHeightLayoutBasis) => void>();
+    const spy = vi
+      .spyOn(rowHeightMemoryModule, "createChatTranscriptRowHeightMemory")
+      .mockImplementation(() => {
+        const memory = realCreate();
+        return {
+          ...memory,
+          observeLayoutBasis: (basis) => {
+            observeLayoutBasis(basis);
+            memory.observeLayoutBasis(basis);
+          },
+        };
+      });
+
+    try {
+      const intro = bubbleRow(0, "Hello from the bot", 100, false);
+      const view = mount(scene(null, [intro]));
+      await settle();
+
+      const before = observeLayoutBasis.mock.calls.at(-1)?.[0];
+      expect(before).toBeDefined();
+
+      view.update({
+        messages: [intro, userRow(1, "First question", 110)],
+      });
+      await settle();
+
+      const after = observeLayoutBasis.mock.calls.at(-1)?.[0];
+      const uiFontSize = useSettingsStore.getState().uiFontSize;
+      expect(after?.fontSizePx).toBe(uiFontSize);
+      expect(after?.width).toBe((before?.width ?? 0) - 2.25 * uiFontSize);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 

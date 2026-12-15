@@ -299,6 +299,7 @@ test.describe("beside a person's bubble actions, 1280", () => {
 const BUBBLES =
   "[data-courier-bubble], [data-user-message-display] > [data-courier-bubble-box]";
 const NARROW_PANE_WIDTHS = [520, 640, 760] as const;
+const LEFT_RAIL_CLASSIC_WIDTHS = [790, 800, 820, 830] as const;
 const SWEEP_START = 900;
 const SWEEP_END = 480;
 const SWEEP_STEP = 6;
@@ -360,8 +361,9 @@ async function openNarrowPane(
   page: Page,
   paneWidth: number,
   overlay: boolean,
+  query: string,
 ): Promise<void> {
-  await openFixture(page, "?long=1");
+  await openFixture(page, query);
   await page.addStyleTag({
     content: [
       `#root{width:${String(paneWidth)}px !important}`,
@@ -437,7 +439,7 @@ test.describe("narrowed desktop pane, 1280", () => {
       test(`${mode.name}, pane ${String(paneWidth)}px: rail stays drawn and clear of bubbles`, async ({
         page,
       }) => {
-        await openNarrowPane(page, paneWidth, mode.overlay);
+        await openNarrowPane(page, paneWidth, mode.overlay, "?long=1");
         await expect(page.locator(RAIL)).toBeVisible();
         await expect(page.locator(TICK).first()).toBeVisible();
 
@@ -456,7 +458,7 @@ test.describe("narrowed desktop pane, 1280", () => {
     test(`${mode.name}: resize sweep from ${String(SWEEP_START)}px to ${String(SWEEP_END)}px stays clear of bubbles`, async ({
       page,
     }) => {
-      await openNarrowPane(page, SWEEP_START, mode.overlay);
+      await openNarrowPane(page, SWEEP_START, mode.overlay, "?long=1");
       await expect(page.locator(RAIL)).toBeVisible();
 
       for (
@@ -482,7 +484,7 @@ test.describe("narrowed desktop pane, 1280", () => {
   test("overlay scrollbar: reserves the rail's room on the rail's side only, and centres wide panes", async ({
     page,
   }) => {
-    await openNarrowPane(page, 640, true);
+    await openNarrowPane(page, 640, true, "?long=1");
     await expect(page.locator(RAIL)).toBeVisible();
 
     const narrow = await readRowGutters(page);
@@ -498,5 +500,42 @@ test.describe("narrowed desktop pane, 1280", () => {
 
     const wide = await readRowGutters(page);
     expect(Math.abs(wide.left - wide.right)).toBeLessThanOrEqual(1);
+  });
+
+  test("classic scrollbar, rail on the left: panes 790..830 keep strip and ticks clear of bubbles", async ({
+    page,
+  }) => {
+    await openNarrowPane(
+      page,
+      LEFT_RAIL_CLASSIC_WIDTHS[0],
+      false,
+      "?long=1&side=left",
+    );
+    await expect(page.locator(RAIL)).toBeVisible();
+    await expect(page.locator(TICK).first()).toBeVisible();
+
+    const heightOverlap = (a: Box, b: Box): boolean =>
+      a.top < b.bottom && b.top < a.bottom;
+
+    for (const paneWidth of LEFT_RAIL_CLASSIC_WIDTHS) {
+      await setRootWidth(page, paneWidth);
+      await nextFrames(page, 4);
+
+      const geometry = await readNarrowPaneGeometry(page);
+      expect(geometry.paneWidth).toBe(paneWidth);
+      expect(geometry.scrollbarWidth).toBeGreaterThan(0);
+      const strip = geometry.strip;
+      expect(strip).not.toBeNull();
+      if (strip !== null) {
+        expect(strip.left).toBeLessThan(paneWidth / 2);
+        expect(
+          geometry.bubbles.some((bubble) => heightOverlap(strip, bubble)),
+        ).toBe(true);
+      }
+      assertRailClearOfBubbles(
+        geometry,
+        `left rail classic at ${String(paneWidth)}px`,
+      );
+    }
   });
 });
