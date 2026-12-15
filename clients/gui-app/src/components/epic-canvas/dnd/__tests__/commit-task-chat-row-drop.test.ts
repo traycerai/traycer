@@ -364,6 +364,10 @@ describe("committing a task chat row onto the canvas", () => {
 
     useEpicCanvasStore.getState().closeTab(result.tabId);
     expect(firstChatRef(tabId).instanceId).toBe("source-chat-instance");
+    const membershipAfterClose = collectCanvasWideRetainedChatMembership(
+      useEpicCanvasStore.getState().canvasByTabId,
+    );
+    expect(membershipAfterClose.get("source-chat-instance")).toBe(tabId);
     const otherCanvasesWithSourceInstance = Object.entries(
       useEpicCanvasStore.getState().canvasByTabId,
     ).flatMap(([canvasTabId, canvas]) =>
