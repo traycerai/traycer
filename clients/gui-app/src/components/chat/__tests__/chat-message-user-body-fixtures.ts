@@ -114,11 +114,13 @@ export const COURIER_SCOPE: CourierChatScope = {
 };
 
 function TestProviders({ children }: { readonly children: ReactNode }) {
-  return createElement(
-    ChatExpansionTestProviders,
-    { tileInstanceId: "user-body-test-tile" },
-    createElement(TabHostProvider, { hostId: TAB_HOST_ID }, children),
-  );
+  return createElement(ChatExpansionTestProviders, {
+    tileInstanceId: "user-body-test-tile",
+    children: createElement(TabHostProvider, {
+      hostId: TAB_HOST_ID,
+      children,
+    }),
+  });
 }
 
 export function render(ui: ReactNode) {
