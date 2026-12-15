@@ -347,8 +347,6 @@ it.each(["unstack Artifacts", "add a divider"])(
           : insertRailDivider(before, before.rail.length);
 
       a.useLayoutStore.getState().setArrangement(arrangement);
-      await main.flush();
-
       b.useLayoutStore
         .getState()
         .setRegionValues("railSharing", { shown: "hidden" });
