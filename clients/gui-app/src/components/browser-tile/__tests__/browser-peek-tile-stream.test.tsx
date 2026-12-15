@@ -7,6 +7,7 @@ import {
   screen,
 } from "@testing-library/react";
 import { BROWSER_DIALOG_MESSAGE_MAX_CHARS } from "@traycer/protocol/host/browser/contracts";
+import { RESUME_MASK_MS } from "@traycer/protocol/host-transport/remote/config";
 import type { BrowserViewportState } from "@traycer/protocol/host/browser/viewport";
 import { useEffect, useState, type ReactElement } from "react";
 import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek-tile-render";
@@ -566,18 +567,18 @@ function compositionBeforeInput(): InputEvent {
   });
 }
 
-function dispatchReloadChord(target: HTMLElement): void {
+function dispatchReloadChord(target: HTMLElement): KeyboardEvent {
   const mac = isMac();
-  target.dispatchEvent(
-    new KeyboardEvent("keydown", {
-      bubbles: true,
-      cancelable: true,
-      key: "r",
-      code: "KeyR",
-      metaKey: mac,
-      ctrlKey: !mac,
-    }),
-  );
+  const chord = new KeyboardEvent("keydown", {
+    bubbles: true,
+    cancelable: true,
+    key: "r",
+    code: "KeyR",
+    metaKey: mac,
+    ctrlKey: !mac,
+  });
+  target.dispatchEvent(chord);
+  return chord;
 }
 
 /** A host `navState` frame, the same route the socket delivers. */
@@ -3226,10 +3227,6 @@ describe("BrowserPeekTile quiet stream status", () => {
     const stream = liveStream();
     act(() => stream.emitContinuityStatus("reconnecting", "held"));
     expect(screen.getByAltText("Browser screencast")).toBe(image);
-    expect(screen.queryByText("Reconnecting")).toBeNull();
-    advance(4_999);
-    expect(screen.queryByText("Reconnecting")).toBeNull();
-    advance(1);
     expect(screen.getByText("Reconnecting")).toBeTruthy();
     act(() => stream.emitContinuityStatus("open", "continued"));
     expect(screen.getByAltText("Browser screencast")).toBe(image);
@@ -3280,13 +3277,11 @@ describe("BrowserPeekTile quiet stream status", () => {
     return image;
   }
 
-  it("keeps one five-second deadline through a held connection and a full redial", () => {
+  it("counts five seconds from the start of an ordinary reconnect", () => {
     const image = showPaintedPicture();
     const stream = liveStream();
-    act(() => stream.emitContinuityStatus("reconnecting", "held"));
-    advance(3_000);
     act(() => stream.emitStatus("reconnecting"));
-    advance(1_999);
+    advance(4_999);
     expect(screen.queryByText("Reconnecting")).toBeNull();
     expect(screen.getByAltText("Browser screencast")).toBe(image);
     advance(1);
@@ -3296,6 +3291,29 @@ describe("BrowserPeekTile quiet stream status", () => {
     fireEvent.load(screen.getByAltText("Browser screencast"));
     expect(screen.getByText("Reconnecting")).toBeTruthy();
 
+    act(() => stream.emitStatus("open"));
+    expect(screen.queryByText("Reconnecting")).toBeNull();
+  });
+
+  it("shows one marker five seconds from detach and keeps it through a full redial", () => {
+    const image = showPaintedPicture();
+    const stream = liveStream();
+    emitProbe(1);
+    // The fake relay detaches just after a probe. The stream reports the
+    // loss only at the end of the remote session's mask.
+    window.setTimeout(
+      () => stream.emitContinuityStatus("reconnecting", "held"),
+      RESUME_MASK_MS,
+    );
+    advance(4_999);
+    expect(screen.queryByText("Reconnecting")).toBeNull();
+    expect(screen.getByAltText("Browser screencast")).toBe(image);
+    advance(1);
+    expect(screen.getAllByText("Reconnecting")).toHaveLength(1);
+
+    advance(3_000);
+    act(() => stream.emitStatus("reconnecting"));
+    expect(screen.getAllByText("Reconnecting")).toHaveLength(1);
     act(() => stream.emitStatus("open"));
     expect(screen.queryByText("Reconnecting")).toBeNull();
   });
@@ -3316,7 +3334,7 @@ describe("BrowserPeekTile quiet stream status", () => {
     expect(screen.getByAltText("Browser screencast")).toBe(image);
   });
 
-  function armWithHistory(): FakeStreamSession {
+  function pageWithHistory(): FakeStreamSession {
     const stream = liveStream();
     act(() =>
       stream.emit(
@@ -3331,13 +3349,13 @@ describe("BrowserPeekTile quiet stream status", () => {
         null,
       ),
     );
-    armPeekTile(stream);
     return stream;
   }
 
   it("keeps the page, address bar and Back usable while an input acknowledgement never arrives", () => {
     const image = showPaintedPicture();
-    const stream = armWithHistory();
+    const stream = pageWithHistory();
+    armPeekTile(stream);
     fireEvent.keyDown(imeInput(), { key: "Enter", code: "Enter" });
     expect(framesOfKind(stream, "keyboard")).toMatchObject([
       { type: "rawKeyDown", code: "Enter" },
@@ -3368,7 +3386,8 @@ describe("BrowserPeekTile quiet stream status", () => {
 
   it("keeps input and the toolbar usable while a video switch waits for its first image", () => {
     showPaintedPicture();
-    const stream = armWithHistory();
+    const stream = pageWithHistory();
+    armPeekTile(stream);
     act(() =>
       stream.emit(
         { kind: "captureMode", hasBinaryPayload: false, mode: "video" },
@@ -3393,8 +3412,8 @@ describe("BrowserPeekTile quiet stream status", () => {
     showPaintedPicture();
     const stream = liveStream();
     armPeekTile(stream);
-    act(() => stream.emitContinuityStatus("reconnecting", "held"));
     advance(5_000);
+    act(() => stream.emitContinuityStatus("reconnecting", "held"));
     act(() => emitJpeg(8));
     fireEvent.load(screen.getByAltText("Browser screencast"));
     expect(screen.getByText("Reconnecting")).toBeTruthy();
@@ -3411,6 +3430,80 @@ describe("BrowserPeekTile quiet stream status", () => {
       { type: "rawKeyDown", code: "ArrowLeft" },
       { type: "keyUp", code: "ArrowLeft" },
     ]);
+  });
+
+  it.each([
+    { when: "during the hold", grantDuringHold: true },
+    { when: "after continuation", grantDuringHold: false },
+  ])(
+    "delivers one pending Back when the grant arrives $when, and sends nothing while parked",
+    ({ grantDuringHold }) => {
+      showPaintedPicture();
+      const stream = pageWithHistory();
+      fireEvent.click(screen.getByRole("button", { name: "Back" }));
+      expect(framesOfKind(stream, "arm")).toMatchObject([{ kind: "arm" }]);
+      expect(framesOfKind(stream, "goBack")).toEqual([]);
+
+      act(() => stream.emitContinuityStatus("reconnecting", "held"));
+      if (grantDuringHold) {
+        emitArmed(stream, 1);
+        expect(framesOfKind(stream, "goBack")).toEqual([]);
+        act(() => stream.emitContinuityStatus("open", "continued"));
+      } else {
+        act(() => stream.emitContinuityStatus("open", "continued"));
+        expect(framesOfKind(stream, "goBack")).toEqual([]);
+        emitArmed(stream, 1);
+      }
+
+      expect(framesOfKind(stream, "goBack")).toMatchObject([
+        { kind: "goBack" },
+      ]);
+    },
+  );
+
+  it("makes the page, keyboard and toolbar unavailable during an ordinary reconnect without consuming keys, then recovers without replay", () => {
+    showPaintedPicture();
+    const stream = pageWithHistory();
+    armPeekTile(stream);
+    const ime = imeInput();
+    const surface = screen.getByRole("button", {
+      name: "Browser screencast controls",
+    });
+    ime.focus();
+    expect(document.activeElement).toBe(ime);
+
+    act(() => stream.emitStatus("reconnecting"));
+    advance(4_000);
+
+    expect(surface.getAttribute("aria-disabled")).toBe("true");
+    expect(ime.getAttribute("aria-disabled")).toBe("true");
+    expect(screen.getByRole("button", { name: "Back" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(screen.getByRole("button", { name: "Forward" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(
+      screen.getByRole("textbox", { name: "Browser address" }),
+    ).toHaveProperty("disabled", true);
+    expect(document.activeElement).toBe(ime);
+    expect(dispatchReloadChord(ime).defaultPrevented).toBe(false);
+    expect(
+      fireEvent.keyDown(ime, { key: "ArrowLeft", code: "ArrowLeft" }),
+    ).toBe(true);
+    fireEvent.keyUp(ime, { key: "ArrowLeft", code: "ArrowLeft" });
+    expect(screen.queryByText("Reconnecting")).toBeNull();
+
+    act(() => stream.emitStatus("open"));
+    expect(framesOfKind(stream, "arm").at(-1)).toMatchObject({ armEpoch: 2 });
+    emitArmed(stream, 2);
+    expect(surface.getAttribute("aria-disabled")).not.toBe("true");
+    expect(ime.getAttribute("aria-disabled")).not.toBe("true");
+    expect(document.activeElement).toBe(ime);
+    expect(framesOfKind(stream, "reload")).toEqual([]);
+    expect(framesOfKind(stream, "keyboard")).toEqual([]);
   });
 
   it("uses the host logical viewport as the picture geometry", () => {
@@ -3506,6 +3599,7 @@ describe("BrowserPeekTile quiet stream status", () => {
       expect.objectContaining({ kind: "keyboard", type: "keyUp" }),
     ]);
 
+    expect(dispatchReloadChord(ime).defaultPrevented).toBe(false);
     const framesBeforeBlockedInput = stream.sentFrames.length;
     fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
     fireEvent.keyUp(ime, { key: "a", code: "KeyA" });
@@ -3581,6 +3675,30 @@ describe("BrowserPeekTile quiet stream status", () => {
     rendered.rerender(tile(true, 1));
     advance(2_000);
     expect(liveStream()).not.toBe(failed);
+  });
+
+  it("keeps a hidden owner document parked through a runtime revision change until it is visible", () => {
+    const visibility = vi.spyOn(document, "visibilityState", "get");
+    try {
+      const rendered = renderPeekTile(tile(true, 1));
+      const failed = liveStream();
+      receivePaintedJpeg(failed, 7);
+      failCapture(TRANSIENT_FAILURES[0]);
+      advance(1_000);
+      visibility.mockReturnValue("hidden");
+      fireEvent(document, new Event("visibilitychange"));
+      rendered.rerender(tile(true, 2));
+
+      advance(60_000);
+      expect(liveStream()).toBe(failed);
+
+      visibility.mockReturnValue("visible");
+      fireEvent(document, new Event("visibilitychange"));
+      advance(2_000);
+      expect(liveStream()).not.toBe(failed);
+    } finally {
+      visibility.mockRestore();
+    }
   });
 
   it.each(["failed frame", "disconnected stream"] as const)(

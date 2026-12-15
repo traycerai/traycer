@@ -335,17 +335,31 @@ function swipeTile(button: HTMLElement): void {
   fireEvent.pointerUp(button, { ...finger, clientY: 200, buttons: 0 });
 }
 
-function openInputChannels(index: number): void {
+interface FakeChannel extends MediaDataChannel {
+  readonly sends: string[];
+}
+
+function fakeChannel(label: string): FakeChannel {
+  const sends: string[] = [];
+  return {
+    label,
+    sends,
+    isOpen: () => true,
+    send: (payload) => sends.push(payload),
+    close: () => {},
+    onStateChange: null,
+  };
+}
+
+/** Opens both input channels; the reliable one records what rides it. */
+function openInputChannels(index: number): FakeChannel {
   const { handlers } = peers[index];
-  for (const label of ["input-reliable", "input-lossy"] as const) {
-    handlers.onDataChannel({
-      label,
-      isOpen: () => true,
-      send: () => {},
-      close: () => {},
-      onStateChange: null,
-    });
-  }
+  const reliable = fakeChannel("input-reliable");
+  act(() => {
+    handlers.onDataChannel(fakeChannel("input-lossy"));
+    handlers.onDataChannel(reliable);
+  });
+  return reliable;
 }
 
 function pointerFrames(): Array<Record<string, unknown>> {
@@ -682,7 +696,8 @@ describe("BrowserPeekTile video plane", () => {
     expect(paintedPictureVisible()).toBe(false);
   });
 
-  it("keeps the painted JPEG visible and still delivers input before video paints", async () => {
+  it("aims a click and a wheel at the incoming video epoch using the visible JPEG's geometry during a plane switch", async () => {
+    vi.useFakeTimers();
     renderTile();
     paintJpeg(7, [1, 2, 3]);
     const initialImage = screencastImage();
@@ -694,21 +709,104 @@ describe("BrowserPeekTile video plane", () => {
     if (image === null) throw new Error("expected the JPEG cover");
     expect(image.hidden).toBe(false);
     expect(loaderShown()).toBe(false);
-
-    emitCaptureMode("video");
     const button = armTile();
     giveSurfaceABox(button);
     giveSurfaceABox(image);
 
-    const frameCountAtHold = pointerFrames().length;
     clickTile(button);
-    expect(
-      pointerFrames()
-        .slice(frameCountAtHold)
-        .map((frame) => frame.type),
-    ).toEqual(["down", "up"]);
+    wheelTile(button);
+    act(() => {
+      vi.advanceTimersToNextFrame();
+    });
+
+    const centered = { castSequence: null, normalizedX: 0.5, normalizedY: 0.5 };
+    expect(pointerFrames()).toMatchObject([
+      { type: "down", viewportEpoch: 9, ...centered },
+      { type: "up", viewportEpoch: 9, ...centered },
+      { type: "wheel", viewportEpoch: 9, ...centered },
+    ]);
     expect(paintedPictureVisible()).toBe(true);
     expect(screen.queryByText("Reconnecting")).toBeNull();
+  });
+
+  it("keeps page and toolbar actions ordered through a held mux with open input channels", async () => {
+    renderTile();
+    await offer(1, "video");
+    const video = attachTrack(0);
+    giveSurfaceABox(video);
+    markDecodedSize(video, 800, 600);
+    act(() => {
+      fireEvent.loadedMetadata(video);
+    });
+    decodeFrame(video);
+    const reliable = openInputChannels(0);
+    const stream = liveStream();
+    act(() => {
+      stream.emit(
+        {
+          kind: "navState",
+          hasBinaryPayload: false,
+          url: "http://localhost:3000/b",
+          canGoBack: true,
+          canGoForward: true,
+          loading: false,
+        },
+        null,
+      );
+    });
+    const button = armTile();
+    giveSurfaceABox(button);
+    const back = screen.getByRole("button", { name: "Back" });
+    const ime = screen.getByRole("textbox", { name: "Browser IME input" });
+
+    act(() => {
+      stream.emitContinuityStatus("reconnecting", "held");
+    });
+    expect(button.getAttribute("aria-disabled")).not.toBe("true");
+    expect(ime.getAttribute("aria-disabled")).not.toBe("true");
+    expect(back).toHaveProperty("disabled", false);
+
+    clickTile(button);
+    fireEvent.keyDown(ime, { key: "ArrowLeft", code: "ArrowLeft" });
+    fireEvent.keyUp(ime, { key: "ArrowLeft", code: "ArrowLeft" });
+    fireEvent.click(back);
+    fireEvent.click(screen.getByRole("button", { name: "Forward" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+    const address = screen.getByRole<HTMLInputElement>("textbox", {
+      name: "Browser address",
+    });
+    expect(address.disabled).toBe(false);
+    const url = "https://example.com/next";
+    fireEvent.focus(address);
+    fireEvent.change(address, { target: { value: url } });
+    if (address.form === null) throw new Error("expected the address form");
+    fireEvent.submit(address.form);
+
+    const ordered = (): Array<Record<string, unknown>> =>
+      stream.sentFrames.filter((frame) => typeof frame.seq === "number");
+    const expectedOrder = [
+      { kind: "pointer", type: "down", seq: 0 },
+      { kind: "pointer", type: "up", seq: 1 },
+      { kind: "keyboard", type: "rawKeyDown", code: "ArrowLeft", seq: 2 },
+      { kind: "keyboard", type: "keyUp", code: "ArrowLeft", seq: 3 },
+      { kind: "goBack", seq: 4 },
+      { kind: "goForward", seq: 5 },
+      { kind: "reload", seq: 6 },
+      { kind: "navigate", seq: 7, url },
+    ];
+    expect(ordered()).toMatchObject(expectedOrder);
+    // Both paths share the same sequence space. Reliable input is mirrored
+    // for acknowledgement and navigation stays on the ordered mux.
+    expect(reliable.sends).toEqual(
+      ordered()
+        .slice(0, 4)
+        .map((frame) => JSON.stringify(frame)),
+    );
+    expect(screen.queryByText("Reconnecting")).toBeNull();
+    act(() => {
+      stream.emitContinuityStatus("open", "continued");
+    });
+    expect(ordered()).toMatchObject(expectedOrder);
   });
 
   it("sends a queued video tap on its press epoch when the painted plane's epoch changes", async () => {
@@ -1687,18 +1785,16 @@ describe("BrowserPeekTile video plane", () => {
     presentQueuedVideoCallback(video, firstFrame, 50);
     expect(paintedPictureVisible()).toBe(true);
 
+    // The transport's own five-second mask passes silently before it reports
+    // a held connection, so the marker is due the moment it does.
+    act(() => {
+      vi.advanceTimersByTime(5_000);
+    });
+    expect(screen.queryByText("Reconnecting")).toBeNull();
     act(() => {
       stream.emitContinuityStatus("reconnecting", "held");
     });
     expect(screen.queryByText("Stale")).toBeNull();
-    expect(screen.queryByText("Reconnecting")).toBeNull();
-    act(() => {
-      vi.advanceTimersByTime(4_999);
-    });
-    expect(screen.queryByText("Reconnecting")).toBeNull();
-    act(() => {
-      vi.advanceTimersByTime(1);
-    });
     expect(screen.getByText("Reconnecting")).toBeTruthy();
 
     const nextFrame = callbacks.findLast((queued) => queued.source === source);
@@ -1736,13 +1832,13 @@ describe("BrowserPeekTile video plane", () => {
     fireEvent.load(initialImage);
 
     act(() => {
+      vi.advanceTimersByTime(5_000);
+    });
+    expect(screen.queryByText("Reconnecting")).toBeNull();
+    act(() => {
       stream.emitContinuityStatus("reconnecting", "held");
     });
     expect(screen.queryByText("Stale")).toBeNull();
-    expect(screen.queryByText("Reconnecting")).toBeNull();
-    act(() => {
-      vi.advanceTimersByTime(5_000);
-    });
     expect(screen.getByText("Reconnecting")).toBeTruthy();
 
     paintJpeg(2, [4, 5, 6]);
@@ -2234,22 +2330,6 @@ describe("BrowserPeekTile input ack", () => {
       }),
     );
     fireEvent.keyUp(ime, { key, code });
-  }
-
-  interface FakeChannel extends MediaDataChannel {
-    readonly sends: string[];
-  }
-
-  function fakeChannel(label: string): FakeChannel {
-    const sends: string[] = [];
-    return {
-      label,
-      sends,
-      isOpen: () => true,
-      send: (payload) => sends.push(payload),
-      close: () => {},
-      onStateChange: null,
-    };
   }
 
   beforeEach(() => {

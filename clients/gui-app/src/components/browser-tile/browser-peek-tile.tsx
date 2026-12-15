@@ -221,7 +221,7 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
     setViewer({
       generation: viewer.generation + 1,
       openedAtRevision: revision,
-      end: null,
+      end: viewer.end === "stopped" ? null : "retrying",
       attempt: 0,
     });
   }
@@ -395,7 +395,10 @@ function useBrowserPeekRecovery(
     if (owner === undefined || !visible || delay === null) return;
     return scheduleBrowserPeekRetry(owner, delay, () => retryIfSelected());
   }, [delay, tileRef, visible]);
-  return useReconnectingMarker(visible && session.presentation === "held");
+  return useReconnectingMarker(
+    visible && session.presentation === "held",
+    session.lifecycle === "stale",
+  );
 }
 
 function viewportSnapshotKey(viewport: BrowserViewportPresentation): string {
@@ -446,7 +449,6 @@ function useHeldViewport(
       ...last.viewport,
       takeoverRequired: false,
       claimRequired: false,
-      inputDisabled: true,
     },
     holding: true,
   };
@@ -1020,14 +1022,17 @@ function peekedTabState(
   };
 }
 
-function useReconnectingMarker(held: boolean): boolean {
+function useReconnectingMarker(held: boolean, maskElapsed: boolean): boolean {
   const [elapsed, setElapsed] = useState(false);
+  // A resumable stream announces its hold only after the transport has
+  // already masked five seconds. Keep that time if a full redial follows.
   if (!held && elapsed) setElapsed(false);
+  if (held && maskElapsed && !elapsed) setElapsed(true);
   useEffect(() => {
-    if (!held) return;
+    if (!held || elapsed) return;
     const timer = window.setTimeout(() => setElapsed(true), 5_000);
     return () => window.clearTimeout(timer);
-  }, [held]);
+  }, [held, elapsed]);
   return held && elapsed;
 }
 
@@ -1190,6 +1195,7 @@ function ScreencastPeekSurface(props: ScreencastPeekSurfaceProps) {
     // focus to the app's next field instead of sending Enter to the page.
     enterKeyHint: "enter" as const,
     disabled: props.showStartPage || controlsDisabled,
+    "aria-disabled": session.inputHeld || undefined,
     className: "pointer-events-none absolute left-0 top-0 size-px opacity-0",
     ...session.imeHandlers,
   };
@@ -1200,7 +1206,8 @@ function ScreencastPeekSurface(props: ScreencastPeekSurfaceProps) {
         type="button"
         hidden={props.showStartPage}
         disabled={controlsDisabled}
-        tabIndex={controlsDisabled ? -1 : undefined}
+        aria-disabled={session.inputHeld || undefined}
+        tabIndex={controlsDisabled || session.inputHeld ? -1 : undefined}
         className={SCREENCAST_SURFACE_CLASS}
         aria-label="Browser screencast controls"
         data-history-gesture-owner=""

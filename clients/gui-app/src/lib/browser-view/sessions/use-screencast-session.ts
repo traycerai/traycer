@@ -48,6 +48,7 @@ import {
   type ScreencastController,
   type ScreencastDialog,
   type ScreencastImeHandlers,
+  type ScreencastInputTransport,
   type ScreencastOverlayHandlers,
   type ScreencastPresentedFrame,
   type ScreencastSessionRefs,
@@ -493,8 +494,9 @@ export function useScreencastSession(
   const [composing, setComposing] = useState(false);
   const [agentCursorState, setAgentCursorState] =
     useState<ClientScoped<AgentCursorPosition> | null>(null);
-  const [videoViewState, setVideoView] =
-    useState<VideoPlaneView>(NO_VIDEO_VIEW);
+  const [videoViewState, setVideoView] = useState<
+    VideoPlaneView & { readonly transport?: ScreencastInputTransport }
+  >(NO_VIDEO_VIEW);
   const [videoStats, setVideoStats] = useState<WebrtcVideoStatsSample | null>(
     null,
   );
@@ -759,7 +761,13 @@ export function useScreencastSession(
         videoDecodedRef.current = next.active;
         if (next.active && controller.captureMode() === "video")
           setHasPainted(true);
-        setVideoView(next);
+        // The registry publishes channel changes even on a static picture.
+        const transport: ScreencastInputTransport | null =
+          media.entry.getSnapshot().inputReady
+            ? (label, payload) => media.entry.sendInput(label, payload)
+            : null;
+        controller.setInputTransport(transport);
+        setVideoView(transport === null ? next : { ...next, transport });
       },
       onVideoStats: setVideoStats,
       readControlPlaneRttMs,
@@ -769,22 +777,6 @@ export function useScreencastSession(
       patchStreamState({ hostSilent: silent });
     });
     hostSilenceRef.current = hostSilence;
-
-    // Human input rides the round's DataChannels while both are
-    // open, and reverts to the mux the moment they are not. Two independent
-    // reverts, deliberately - the entry publishes `inputReady: false` on
-    // channel close / round supersede / peer failure, and the controller's
-    // own `captureMode !== "video"` gate covers a plane fallback whose
-    // channels have not closed yet.
-    const syncInputTransport = (): void => {
-      controller.setInputTransport(
-        media.entry.getSnapshot().inputReady
-          ? (label, payload) => media.entry.sendInput(label, payload)
-          : null,
-      );
-    };
-    const unsubscribeInputTransport = media.entry.subscribe(syncInputTransport);
-    syncInputTransport();
 
     let agentCursorSerial = 0;
     let attemptedVideo = false;
@@ -1089,7 +1081,6 @@ export function useScreencastSession(
       controller.retirePresentedFrame();
       controller.noteViewportEpoch(null);
       controller.setCaptureMode("jpeg");
-      unsubscribeInputTransport();
       controller.setInputTransport(null);
       videoPlane.close();
       if (videoPlaneRef.current === videoPlane) videoPlaneRef.current = null;
@@ -1381,12 +1372,17 @@ export function useScreencastSession(
     };
   }, [notePresented]);
 
-  const presentation = screencastPresentation(
+  const presentation = screencastPresentation({
     options,
-    planeView.lifecycle,
+    lifecycle: planeView.lifecycle,
     hasPainted,
-    subscribed && streamState.client === client && streamState.hostSilent,
-  );
+    probeSilent:
+      subscribed && streamState.client === client && streamState.hostSilent,
+    videoTransport:
+      videoView.active && armedEpoch !== null
+        ? videoViewState.transport
+        : undefined,
+  });
   const { inputHeld } = presentation;
   useLayoutEffect(() => {
     inputHeldRef.current = inputHeld;
@@ -1429,35 +1425,32 @@ export function useScreencastSession(
   };
 }
 
-function screencastPresentation(
-  options: ScreencastSessionOptions,
-  lifecycle: ScreencastLifecycle,
-  hasPainted: boolean,
-  probeSilent: boolean,
-): Pick<ScreencastSession, "presentation" | "inputHeld"> &
-  Partial<Pick<ScreencastSession, "lifecycle" | "details">> {
+function screencastPresentation(input: {
+  readonly options: ScreencastSessionOptions;
+  readonly lifecycle: ScreencastLifecycle;
+  readonly hasPainted: boolean;
+  readonly probeSilent: boolean;
+  readonly videoTransport: ScreencastInputTransport | undefined;
+}): Pick<ScreencastSession, "presentation" | "inputHeld"> {
+  const { options, lifecycle, hasPainted, probeSilent, videoTransport } = input;
   if (lifecycle === "failed" || lifecycle === "disconnected")
     return { presentation: "unavailable", inputHeld: true };
   if (lifecycle === "complete")
     return { presentation: hasPainted ? "live" : "opening", inputHeld: true };
-  const hostSilent = options.hostUnreachable === true || probeSilent;
-  // Before the first picture the controller can collect a gesture for the
-  // first grant. Once painted, a lost route must not replay a new action.
+  // A held mux preserves ordered sends. An armed peer can still act over
+  // its channels while mux-only actions queue behind earlier sequences.
   const inputHeld =
     !options.visible ||
     options.suppressSubscription === true ||
-    hostSilent ||
-    (hasPainted && (lifecycle === "connecting" || lifecycle === "stale"));
+    (hasPainted && lifecycle === "connecting") ||
+    (videoTransport === undefined &&
+      (options.hostUnreachable === true ||
+        probeSilent ||
+        (hasPainted && lifecycle === "stale")));
   let presentation: ScreencastSession["presentation"] = "live";
   if (!hasPainted) presentation = "opening";
   else if (inputHeld) presentation = "held";
-  return {
-    presentation,
-    inputHeld,
-    ...(hostSilent
-      ? { lifecycle: "stale", details: RECONNECTING_DETAILS }
-      : {}),
-  };
+  return { presentation, inputHeld };
 }
 
 function videoFrameGeometry(
@@ -1657,15 +1650,8 @@ function handleStreamStatus(
     patch({ lifecycle: "waiting", details: null });
     return;
   }
-  if (status === "connecting") {
+  if (status === "connecting" || status === "reconnecting") {
     patch({ lifecycle: "connecting", details: null });
-    return;
-  }
-  if (status === "reconnecting") {
-    patch({
-      lifecycle: "stale",
-      details: RECONNECTING_DETAILS,
-    });
     return;
   }
   if (reason?.kind === "fatalError") {

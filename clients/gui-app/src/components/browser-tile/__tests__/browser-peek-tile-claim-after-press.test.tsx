@@ -343,11 +343,11 @@ describe("BrowserPeekTile Fit claim from a press on the page", () => {
       screen.getByAltText<HTMLImageElement>("Browser screencast");
     const oldSource = oldImage.getAttribute("src");
 
-    act(() => stream.emitContinuityStatus("reconnecting", "held"));
-    expect(screen.queryByText("Reconnecting")).toBeNull();
     act(() => {
       vi.advanceTimersByTime(5_000);
     });
+    expect(screen.queryByText("Reconnecting")).toBeNull();
+    act(() => stream.emitContinuityStatus("reconnecting", "held"));
     expect(screen.getByText("Reconnecting")).toBeTruthy();
 
     const freshImage = presentJpegFrame(stream, 8);

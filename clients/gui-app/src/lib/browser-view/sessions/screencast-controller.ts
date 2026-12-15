@@ -972,10 +972,13 @@ export function createScreencastController(options: {
     abandonedKey = null;
   };
 
-  /** An epoch can only address the decoded video that the viewer sees. */
+  // The JPEG cover and the incoming video share the host viewport. Once
+  // JPEG capture stops, the host maps that visible layout by epoch.
   const correlationToken = (): number | null => {
     if (captureMode === "video") {
-      return readVideoPainting() ? viewportEpoch : null;
+      return readVideoPainting() || presentedFrame !== null
+        ? viewportEpoch
+        : null;
     }
     return presentedCastSequence();
   };
@@ -1674,7 +1677,7 @@ export function createScreencastController(options: {
     if (input !== null && isCoarsePointer())
       applyFieldSnapshot(input, frame, reconciliation.value, changed);
     flushFieldEdits();
-    if (activeArmEpoch !== null) flushPendingInput();
+    flushPendingInput();
   };
 
   const retireFieldMirror = (): void => {
@@ -2214,9 +2217,15 @@ export function createScreencastController(options: {
    * may be all there is to take it. For what it names see `mapReplayWheel`.
    */
   const flushPendingInput = (): void => {
+    if (
+      inputHeld ||
+      activeArmEpoch === null ||
+      pendingInput.length === 0 ||
+      (isMirroring() && !mirrorReadyToSend)
+    )
+      return;
     const queued = pendingInput;
     pendingInput = [];
-    if (activeArmEpoch === null || queued.length === 0) return;
     const downAtGrant = [...pointerDowns.values()];
     pointerDowns.clear();
     let discardedOnReplay = false;
@@ -2249,7 +2258,7 @@ export function createScreencastController(options: {
     activeArmEpoch = armEpoch;
     if (gestureArmed) listeners.onControlEngaged(armEpoch);
     flushFieldEdits();
-    if (!isMirroring() || mirrorReadyToSend) flushPendingInput();
+    flushPendingInput();
     settlePressWaiters();
   };
 
@@ -2350,6 +2359,7 @@ export function createScreencastController(options: {
       sendInput({ kind: "insertText", text, ...stamp });
       return;
     }
+    if (inputHeld) return;
     if (activeArmEpoch !== null) {
       if (!textTargetLost) sendInput({ kind: "insertText", text, ...stamp });
       return;
@@ -4380,9 +4390,9 @@ export function createScreencastController(options: {
     setCaptureMode: (mode) => {
       if (mode === captureMode) return;
       captureMode = mode;
-      // The frame painted before the switch belongs to a cast that stopped or
-      // has not restarted.
-      retirePresentation();
+      // Keep the painted cover while video decodes. A fallback starts a
+      // different JPEG cast and cannot reuse the old sequence.
+      if (mode === "jpeg") retirePresentation();
       // A press made on the other plane is no longer aimed
       // (`pressStillAimed`), and still goes, naming the old plane's token: the
       // host refuses a JPEG frame once its cast stopped, and maps a video
@@ -4485,7 +4495,7 @@ export function createScreencastController(options: {
     noteStreamResumed: () => {
       inputHeld = false;
       flushFieldEdits();
-      if (activeArmEpoch !== null) flushPendingInput();
+      flushPendingInput();
     },
     noteStreamLost: (redials) => {
       const wasStreamOpen = streamOpen;
@@ -4585,7 +4595,7 @@ export function createScreencastController(options: {
       // Editing conventions win over physical browser chords. The IME input
       // forwards the event to the page; an address field keeps its own undo.
       if (isTextHistoryShortcut(event, isMac())) return;
-      if (isScreencastModChord(event, "l")) {
+      if (!inputHeld && isScreencastModChord(event, "l")) {
         event.preventDefault();
         event.stopPropagation();
         claimedLocalCodes.add(event.code);
@@ -4595,7 +4605,7 @@ export function createScreencastController(options: {
         focusScreencastAddressBar(tile);
         return;
       }
-      if (isScreencastModChord(event, "r")) {
+      if (!inputHeld && isScreencastModChord(event, "r")) {
         event.preventDefault();
         event.stopPropagation();
         claimedLocalCodes.add(event.code);
@@ -4724,7 +4734,7 @@ export function createScreencastController(options: {
     },
     overlayHandlers: {
       onFocus: (event) => {
-        if (!inputEnabled) return;
+        if (!inputEnabled || inputHeld) return;
         if (followsPageTextFocus() || isWindowFocusRestore(event.target))
           return;
         keyInput()?.focus();
@@ -4892,7 +4902,7 @@ export function createScreencastController(options: {
       },
       onKeyUp: onImeKeyUp,
       onPaste: (event) => {
-        if (!inputEnabled) return;
+        if (!inputEnabled || (inputHeld && !isMirroring())) return;
         setPendingKey(null);
         if (!visible) return;
         const text = event.clipboardData.getData("text/plain");
@@ -4907,7 +4917,7 @@ export function createScreencastController(options: {
         commitText(text, typedStamp());
       },
       onCompositionStart: (event) => {
-        if (!inputEnabled) return;
+        if (!inputEnabled || (inputHeld && !isMirroring())) return;
         if (isMirroring()) {
           setPendingKey(null);
           pasteEditRevision += 1;
