@@ -4697,10 +4697,8 @@ function useChatTileSessionViewModel(
     () => refusingPersonWrites(sessionChatActions, inputClosedNow),
     [sessionChatActions, inputClosedNow],
   );
-  // The queued-drain missing-hash arm. Mounted here because this is where the
-  // three things it needs already meet: the chat's durable `events`, its
-  // `queue`, and `resumeQueue`. Scoped to the TAB's host - the chat is bound to
-  // it for life, and the blob tier the re-upload has to land in is that host's.
+  // Restore bytes on the chat's own host. Only that host can tell whether
+  // the original hold still belongs to the repaired message.
   const repairHostId = useTabHostId();
   const repairHostClient = useTabHostClient();
   // Live, hidden or not: a hidden chat's queue waits on this repair.
@@ -4713,11 +4711,7 @@ function useChatTileSessionViewModel(
     client: repairHostClient,
     events: sendFailedEvents,
     queue: state.queue,
-    // The tile's own eligibility. Repairing is an OWNER action - it uploads
-    // into the author's staging tier and resumes the queue - so a read-only
-    // collaborator viewing this chat must not start one.
     canAct,
-    resumeQueue: chatActions.resumeQueue,
   });
   const restoreActionPending = useMemo(
     () =>
