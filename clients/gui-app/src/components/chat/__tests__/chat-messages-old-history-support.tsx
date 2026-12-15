@@ -17,6 +17,7 @@ import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import type {
   OrdinalRange,
   TranscriptWindow,
@@ -55,6 +56,8 @@ export interface SceneProps {
     | null;
   /** The viewport report the list makes, as the tile hands it to the session store. */
   readonly onVisibleOrdinalRangeChange: (range: OrdinalRange | null) => void;
+  /** The real session store handle, when a test drives the store directly. */
+  readonly readerSession: ChatSessionStoreHandle | null;
 }
 
 function noMessageActions(): null {
@@ -95,6 +98,7 @@ function Scene(props: SceneProps): ReactElement {
                 payerHostId={windowed ? null : props.hostId}
                 messages={props.messages}
                 transcriptWindow={props.transcriptWindow}
+                readerSession={props.readerSession}
                 onVisibleOrdinalRangeChange={props.onVisibleOrdinalRangeChange}
                 onFindReadOrdinalChange={() => undefined}
                 baselineEpoch={0}

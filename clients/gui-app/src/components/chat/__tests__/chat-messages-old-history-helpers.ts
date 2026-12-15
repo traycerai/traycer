@@ -245,6 +245,7 @@ export function scene(
     visible: true,
     getMessageActions: null,
     onVisibleOrdinalRangeChange: noViewportReport,
+    readerSession: null,
   };
 }
 

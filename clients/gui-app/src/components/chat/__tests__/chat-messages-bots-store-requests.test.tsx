@@ -1,4 +1,10 @@
-import { act, cleanup, renderHook, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  renderHook,
+  screen,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   COURIER_PERSON_RECIPIENT,
@@ -26,6 +32,7 @@ import {
 } from "@/stores/chats/rendered-messages";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
+import { saveChatTabState } from "@/stores/chats/chat-tab-state-cache";
 import { hydratedRecords } from "@/stores/chats/transcript-window";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import {
@@ -35,6 +42,8 @@ import {
   installOldHistoryEnvironment,
   mount,
   scene,
+  sceneIdentity,
+  scrollAwayFromEnd,
   settle,
 } from "./chat-messages-old-history-helpers";
 
@@ -404,6 +413,7 @@ function mountOverStore(opened: Opened): () => Promise<void> {
   const view = mount({
     ...scene(null, rendered()),
     transcriptWindow: store.getState().transcriptWindow,
+    readerSession: opened.handle,
     onVisibleOrdinalRangeChange: (range) =>
       store.getState().reportVisibleTranscriptRange(range),
   });
@@ -1394,6 +1404,436 @@ describe("evictor and index-hidden probes over the real store", () => {
       expect(
         opened.requests.filter((request) => request.fromOrdinal <= 20),
       ).toEqual([]);
+    } finally {
+      opened.handle.dispose();
+    }
+  });
+});
+
+function alternatingRows(count: number): {
+  readonly records: readonly Message[];
+  readonly rowIds: readonly string[];
+  readonly skeleton: readonly RowSkeletonEntry[];
+} {
+  const records: Message[] = [];
+  const rowIds: string[] = [];
+  const skeleton: RowSkeletonEntry[] = [];
+  for (let ordinal = 0; ordinal < count; ordinal += 1) {
+    if (ordinal % 2 === 0) {
+      const id = `p-${String(ordinal)}`;
+      records.push(person(id, ordinal + 1));
+      rowIds.push(id);
+      skeleton.push(personEntry(id, ordinal + 1, {}));
+    } else {
+      const turnId = `turn-${String(ordinal)}`;
+      records.push(silentTurn(turnId, ordinal + 1));
+      rowIds.push(`assistant:${turnId}`);
+      skeleton.push(turnEntry(turnId, ordinal + 1, `d-${turnId}`));
+    }
+  }
+  return { records, rowIds, skeleton };
+}
+
+function serveRequest(
+  opened: Opened,
+  request: ChatLoadRangeRequest,
+  rowIds: readonly string[],
+  records: readonly Message[],
+): void {
+  const from = request.fromOrdinal;
+  const to = Math.min(rowIds.length - 1, request.toOrdinal);
+  answer(
+    opened,
+    request,
+    rowIds.slice(from, to + 1),
+    records.slice(from, to + 1),
+  );
+}
+
+describe("confirming held fenced bodies from the bots view's edge", () => {
+  it("confirms fenced inline bodies on a null-revision cold open so the oldest person row becomes reachable", async () => {
+    const rowCount = 60;
+    const { records, rowIds, skeleton } = alternatingRows(rowCount);
+    const opened = openStore();
+    const callbacks = opened.callbacks();
+    try {
+      callbacks.onConnectionStatus("open", null, null, null);
+      callbacks.onWindowedSnapshot(
+        snapshot({
+          rowCount,
+          tailFromOrdinal: 4,
+          tail: records.slice(4),
+        }),
+      );
+      callbacks.onSkeletonChunk(skeletonChunk(skeleton));
+      const refresh = mountOverStore(opened);
+      await refresh();
+
+      const servedIds = new Set<string>();
+      const servePending = async (): Promise<
+        readonly ChatLoadRangeRequest[]
+      > => {
+        const newlyServed: ChatLoadRangeRequest[] = [];
+        for (const request of opened.requests) {
+          if (servedIds.has(request.requestId)) continue;
+          servedIds.add(request.requestId);
+          newlyServed.push(request);
+          serveRequest(opened, request, rowIds, records);
+          await refresh();
+        }
+        return newlyServed;
+      };
+
+      // Scroll to the top of the end stretch so the top edge is reached and
+      // the store requests the cold prefix [0, 4).
+      await scrollAwayFromEnd();
+      await refresh();
+
+      // Answer the ordinary request for the cold prefix [0, 4).
+      await servePending();
+
+      // The store now holds [0, 60) with fenced inline bodies; the cut row
+      // outside the live edge (ordinal 39) must be confirmed via a range read.
+      expect(
+        opened.requests.some(
+          (request) => request.fromOrdinal <= 39 && request.toOrdinal >= 39,
+        ),
+      ).toBe(true);
+
+      // Serve confirmation reads while scrolling to the top until row 0 draws.
+      for (let round = 0; round < 10; round += 1) {
+        const served = await servePending();
+        await scrollAwayFromEnd();
+        await refresh();
+        if (document.querySelector('[data-message-id="p-0"]') !== null) break;
+        if (served.length === 0) break;
+      }
+
+      expect(document.querySelector('[data-message-id="p-0"]')).not.toBeNull();
+    } finally {
+      opened.handle.dispose();
+    }
+  });
+
+  it("confirms a two-row all-silent inline snapshot and clears the loading line once served", async () => {
+    const records: readonly Message[] = [
+      silentTurn("turn-0", 1),
+      silentTurn("turn-1", 2),
+    ];
+    const rowIds = ["assistant:turn-0", "assistant:turn-1"];
+    const skeleton: readonly RowSkeletonEntry[] = [
+      turnEntry("turn-0", 1, "d-turn-0"),
+      turnEntry("turn-1", 2, "d-turn-1"),
+    ];
+    const opened = openStore();
+    const callbacks = opened.callbacks();
+    try {
+      callbacks.onConnectionStatus("open", null, null, null);
+      callbacks.onWindowedSnapshot(
+        snapshot({
+          rowCount: 2,
+          tailFromOrdinal: 0,
+          tail: records,
+        }),
+      );
+      callbacks.onSkeletonChunk(skeletonChunk(skeleton));
+      const refresh = mountOverStore(opened);
+      await refresh();
+
+      expect(opened.requests.length).toBeGreaterThan(0);
+
+      const servedIds = new Set<string>();
+      for (let round = 0; round < 5; round += 1) {
+        const pending = opened.requests.filter(
+          (request) => !servedIds.has(request.requestId),
+        );
+        if (pending.length === 0) break;
+        for (const request of pending) {
+          servedIds.add(request.requestId);
+          serveRequest(opened, request, rowIds, records);
+          await refresh();
+        }
+      }
+
+      expect(
+        document.querySelector(
+          '[data-testid="chat-transcript-edge-above"][data-state="loading"]',
+        ),
+      ).toBeNull();
+    } finally {
+      opened.handle.dispose();
+    }
+  });
+
+  it("confirms a fenced saved restore target and lands the restore once served", async () => {
+    const rowCount = 60;
+    const { records, rowIds, skeleton } = alternatingRows(rowCount);
+    saveChatTabState({
+      identity: sceneIdentity(null),
+      mode: "free-scrolling",
+      anchorMessageId: "assistant:turn-11",
+      anchorIndex: 11,
+      offset: 0,
+      readerAnchorFallbacks: [{ key: "p-10", offset: 0 }],
+    });
+    const opened = openStore();
+    const callbacks = opened.callbacks();
+    try {
+      callbacks.onConnectionStatus("open", null, null, null);
+      callbacks.onWindowedSnapshot(
+        snapshot({
+          rowCount,
+          tailFromOrdinal: 4,
+          tail: records.slice(4),
+        }),
+      );
+      callbacks.onSkeletonChunk(skeletonChunk(skeleton));
+      const refresh = mountOverStore(opened);
+      await refresh();
+
+      const confirmRequest = opened.requests.find(
+        (request) => request.fromOrdinal <= 11 && request.toOrdinal >= 11,
+      );
+      expect(confirmRequest).toBeDefined();
+      if (confirmRequest === undefined) return;
+
+      serveRequest(opened, confirmRequest, rowIds, records);
+      await refresh();
+
+      expect(document.querySelector('[data-message-id="p-10"]')).not.toBeNull();
+      expect(
+        screen.getByTestId("chat-messages-scroll").dataset.scrollMode,
+      ).toBe("free-scrolling");
+    } finally {
+      opened.handle.dispose();
+    }
+  });
+
+  it("shows failed with Retry when a confirm read settles without confirming the fenced cut, and Retry asks again", async () => {
+    const rowCount = 25;
+    const { records, skeleton } = alternatingRows(rowCount);
+    const opened = openStore();
+    const callbacks = opened.callbacks();
+    try {
+      callbacks.onConnectionStatus("open", null, null, null);
+      callbacks.onWindowedSnapshot(
+        snapshot({
+          rowCount,
+          tailFromOrdinal: 0,
+          tail: records,
+        }),
+      );
+      callbacks.onSkeletonChunk(skeletonChunk(skeleton));
+      const refresh = mountOverStore(opened);
+      await refresh();
+      await scrollAwayFromEnd();
+      await refresh();
+
+      const confirmRequest = opened.requests.find(
+        (request) => request.fromOrdinal <= 3 && request.toOrdinal >= 3,
+      );
+      expect(confirmRequest).toBeDefined();
+      if (confirmRequest === undefined) return;
+
+      // Answer without confirming ordinal 3: the passive read settles while
+      // the fence stays up, so the proof closes.
+      answer(opened, confirmRequest, [], []);
+      await refresh();
+
+      expect(
+        screen
+          .getByTestId("chat-transcript-edge-above")
+          .getAttribute("data-state"),
+      ).toBe("failed");
+
+      const retryButton = screen.getByRole("button", { name: /retry/i });
+      const beforeRetry = opened.requests.length;
+      fireEvent.click(retryButton);
+      await refresh();
+
+      expect(asksFor(opened, beforeRetry, 3)).toBe(true);
+    } finally {
+      opened.handle.dispose();
+    }
+  });
+
+  it("retires the ready-edge demand after each confirmed target and leaves it closed at the top", async () => {
+    const rowCount = 60;
+    const { records, rowIds, skeleton } = alternatingRows(rowCount);
+    const opened = openStore();
+    const callbacks = opened.callbacks();
+    const store = opened.handle.store;
+    const readerId = "instance-fold:ready-edge";
+    const events: ("confirm" | "complete")[] = [];
+    const origConfirm = store.getState().confirmTranscriptBodies;
+    const origComplete = store.getState().completePassiveFollowBodyProof;
+    store.setState({
+      confirmTranscriptBodies: (range, id) => {
+        if (id === readerId) events.push("confirm");
+        origConfirm(range, id);
+      },
+      completePassiveFollowBodyProof: (id) => {
+        if (id === readerId) events.push("complete");
+        origComplete(id);
+      },
+    });
+    try {
+      callbacks.onConnectionStatus("open", null, null, null);
+      callbacks.onWindowedSnapshot(
+        snapshot({
+          rowCount,
+          tailFromOrdinal: 4,
+          tail: records.slice(4),
+        }),
+      );
+      callbacks.onSkeletonChunk(skeletonChunk(skeleton));
+      const refresh = mountOverStore(opened);
+      await refresh();
+
+      const servedIds = new Set<string>();
+      for (let round = 0; round < 10; round += 1) {
+        await scrollAwayFromEnd();
+        await refresh();
+        const pending = opened.requests.filter(
+          (request) => !servedIds.has(request.requestId),
+        );
+        for (const request of pending) {
+          servedIds.add(request.requestId);
+          serveRequest(opened, request, rowIds, records);
+          await refresh();
+        }
+        if (document.querySelector('[data-message-id="p-0"]') !== null) break;
+      }
+
+      await scrollAwayFromEnd();
+      await refresh();
+
+      expect(document.querySelector('[data-message-id="p-0"]')).not.toBeNull();
+      expect(store.getState().isPassiveFollowBodyProofOpen(readerId)).toBe(
+        false,
+      );
+      // Every confirmed target retires its demand before the next confirm asks,
+      // and the final target retires once confirmed.
+      const confirms = events.filter((event) => event === "confirm").length;
+      expect(confirms).toBeGreaterThanOrEqual(2);
+      expect(events).toEqual(
+        Array.from({ length: confirms }, () => ["confirm", "complete"]).flat(),
+      );
+    } finally {
+      opened.handle.dispose();
+    }
+  });
+
+  it("does not flash failed when a demand report runs after the confirming answer hits the store but before React commits", async () => {
+    const rowCount = 25;
+    const { records, rowIds, skeleton } = alternatingRows(rowCount);
+    const opened = openStore();
+    const callbacks = opened.callbacks();
+    try {
+      callbacks.onConnectionStatus("open", null, null, null);
+      callbacks.onWindowedSnapshot(
+        snapshot({
+          rowCount,
+          tailFromOrdinal: 0,
+          tail: records,
+        }),
+      );
+      callbacks.onSkeletonChunk(skeletonChunk(skeleton));
+      const refresh = mountOverStore(opened);
+      await refresh();
+      await scrollAwayFromEnd();
+      await refresh();
+
+      const confirmRequest = opened.requests.find(
+        (request) => request.fromOrdinal <= 3 && request.toOrdinal >= 3,
+      );
+      expect(confirmRequest).toBeDefined();
+      if (confirmRequest === undefined) return;
+
+      // Apply the confirming answer to the store WITHOUT calling refresh(), so
+      // ChatMessages still holds the pre-commit transcriptWindow prop while the
+      // store has already closed the proof and lifted the fence.
+      serveRequest(opened, confirmRequest, rowIds, records);
+
+      // Trigger a demand report synchronously before React commits the new window.
+      await scrollAwayFromEnd();
+
+      expect(
+        document.querySelector(
+          '[data-testid^="chat-transcript-edge-"][data-state="failed"]',
+        ),
+      ).toBeNull();
+
+      await refresh();
+
+      expect(
+        document.querySelector(
+          '[data-testid^="chat-transcript-edge-"][data-state="failed"]',
+        ),
+      ).toBeNull();
+      expect(document.querySelector('[data-message-id="p-0"]')).not.toBeNull();
+    } finally {
+      opened.handle.dispose();
+    }
+  });
+
+  it("extends a below-edge confirm read away from the drawn stretch across a run of fenced rows", async () => {
+    const rowCount = 60;
+    const { records, rowIds, skeleton } = alternatingRows(rowCount);
+    // Replace ordinals 10..13 with four consecutive silent turns so the cut
+    // below stretch [0, 10) begins a run of >= 3 fenced rows.
+    const customRecords = [...records];
+    const customRowIds = [...rowIds];
+    const customSkeleton = [...skeleton];
+    for (let ordinal = 10; ordinal <= 13; ordinal += 1) {
+      const turnId = `silent-run-${String(ordinal)}`;
+      customRecords[ordinal] = silentTurn(turnId, ordinal + 1);
+      customRowIds[ordinal] = `assistant:${turnId}`;
+      customSkeleton[ordinal] = turnEntry(turnId, ordinal + 1, `d-${turnId}`);
+    }
+
+    saveChatTabState({
+      identity: sceneIdentity(null),
+      mode: "free-scrolling",
+      anchorMessageId: "p-0",
+      anchorIndex: 0,
+      offset: 0,
+      readerAnchorFallbacks: [],
+    });
+
+    const opened = openStore();
+    const callbacks = opened.callbacks();
+    try {
+      callbacks.onConnectionStatus("open", null, null, null);
+      callbacks.onWindowedSnapshot(
+        snapshot({
+          rowCount,
+          tailFromOrdinal: 10,
+          tail: customRecords.slice(10),
+        }),
+      );
+      callbacks.onSkeletonChunk(skeletonChunk(customSkeleton));
+      const refresh = mountOverStore(opened);
+      await refresh();
+
+      // Serve the ordinary read for [0, 10) so stretch 0 [0..9] is fresh and
+      // drawn, with loadingBelow at ordinal 10 (the start of the fenced run).
+      const servedIds = new Set<string>();
+      for (const request of opened.requests) {
+        if (servedIds.has(request.requestId)) continue;
+        if (request.fromOrdinal < 10) {
+          servedIds.add(request.requestId);
+          serveRequest(opened, request, customRowIds, customRecords);
+          await refresh();
+        }
+      }
+
+      const belowConfirm = opened.requests.find(
+        (request) =>
+          !servedIds.has(request.requestId) && request.fromOrdinal === 10,
+      );
+      expect(belowConfirm).toBeDefined();
+      expect(belowConfirm?.toOrdinal).toBeGreaterThanOrEqual(13);
     } finally {
       opened.handle.dispose();
     }
