@@ -4509,15 +4509,15 @@ export function createChatSessionStoreWithNotificationDependencies(
    * drawn except where an answer names its exact tag as current.
    */
   const rangeRecordCache = createRangeRecordCache(RANGE_RECORD_CACHE_MAX_BYTES);
+  /** The window record ledger the cache was last charged against. */
+  let chargedRecords: TranscriptWindow["records"] | null = null;
   /**
    * Charge what the cache holds that `window` does not; whether the charge
    * moved on a ready store.
    */
   const chargeRangeRecordCache = (window: TranscriptWindow): boolean => {
-    const size = rangeRecordCache.settle(
-      windowRecordLookup(window),
-      performance.now(),
-    );
+    chargedRecords = window.records;
+    const size = rangeRecordCache.settle(windowRecordLookup(window));
     if (
       disposed ||
       !ownedStateAccount.updateRangeRecordCacheSize(size) ||
@@ -4535,6 +4535,17 @@ export function createChatSessionStoreWithNotificationDependencies(
   const settleRangeRecordCache = (): void => {
     if (storeReady && chargeRangeRecordCache(store.getState().transcriptWindow))
       settleOwnedStateBudget();
+  };
+  /**
+   * After an in-place rewrite: a replaced record the cache shares is then the
+   * cache's alone, so charge it.
+   */
+  const settleRangeRecordCacheAfterRewrite = (): void => {
+    if (
+      storeReady &&
+      store.getState().transcriptWindow.records !== chargedRecords
+    )
+      settleRangeRecordCache();
   };
   /**
    * The ONLY writer of {@link connectionEpoch}.
@@ -4562,10 +4573,7 @@ export function createChatSessionStoreWithNotificationDependencies(
   const bumpConnectionEpoch = (): void => {
     connectionEpoch += 1;
     captureOwnerRefusalAtRead();
-    // No answer to a declaration made on the lost connection will come.
-    rangeRecordCache.releaseAll();
     if (!storeReady) return;
-    settleRangeRecordCache();
     store.setState({ connectionEpoch, poolSnapshotSubscriptionId: null });
   };
   const surfaceVisibility = new Map<string, boolean>();
@@ -5622,6 +5630,7 @@ export function createChatSessionStoreWithNotificationDependencies(
      */
     function evictWindowAfterInPlaceGrowth(): void {
       if (disposed) return;
+      settleRangeRecordCacheAfterRewrite();
       const state = get();
       if (!isWindowedTranscript(state)) return;
       if (state.transcriptWindow.hydratedBytes <= TRANSCRIPT_WINDOW_MAX_BYTES) {
@@ -6921,6 +6930,8 @@ export function createChatSessionStoreWithNotificationDependencies(
       writtenTurns: Set<string> | null;
       partialRewrites: Set<number> | null;
       wait: HydrationRequest | null;
+      /** The request declared held records, so an omission may come back. */
+      declared: boolean;
     }
     const hydrationRequestMarks = new Map<string, HydrationRequestMark>();
 
@@ -8098,32 +8109,34 @@ export function createChatSessionStoreWithNotificationDependencies(
     };
 
     /**
-     * Keep what an answer served whole, against the window it left, unless
-     * its restore was refused; then charge the cache.
+     * Keep the records of a restored answer, against the window it left; then
+     * charge the cache.
      */
     const keepServedRecords = (
-      range: OpenChatRangeResponse,
       restored: OpenChatRangeResponse | null,
     ): void => {
       if (restored !== null)
         rangeRecordCache.remember(
-          range,
+          restored,
           streamClient?.heldRecordsLine() ?? null,
           windowRecordLookup(get().transcriptWindow),
         );
       settleRangeRecordCache();
     };
 
+    /** Send `request`; whether it declared held records. */
     const sendLoadRange = (
       client: ChatStreamClientHandle,
       request: HydrationRequest,
-    ): void => {
+      undeclared: boolean,
+    ): boolean => {
       const held = rangeRecordCache.declare(
         request.requestId,
         client.heldRecordsLine(),
         {
-          turns: turnsReachedBy(get().transcriptWindow, request.range),
-          deadline: request.deadline,
+          turns: undeclared
+            ? new Set()
+            : turnsReachedBy(get().transcriptWindow, request.range),
         },
       );
       client.requestTranscriptRange({
@@ -8147,12 +8160,15 @@ export function createChatSessionStoreWithNotificationDependencies(
         maxBytes: TRANSCRIPT_RANGE_MAX_BYTES,
         ...(held.length > 0 ? { held: [...held] } : {}),
       });
+      return held.length > 0;
     };
 
+    /** `undeclared`: the ask declares no held record. */
     const sendHydrationRequest = (
       client: ChatStreamClientHandle,
       request: HydrationRequest,
       passive: PlannedPassiveRead | null,
+      undeclared: boolean,
     ): void => {
       const passiveRead = passive?.read;
       const { requestId, epoch, range: next } = request;
@@ -8163,6 +8179,8 @@ export function createChatSessionStoreWithNotificationDependencies(
         passiveRead,
         interviewProgress: passive?.interviewProgress,
       });
+      // A declaration lives as long as the ledger accepts its answer.
+      for (const entry of capEvicted) rangeRecordCache.release(entry.requestId);
       // The repair budget is charged HERE, at the mint, and not at the demotion
       // that asks for one. A demotion is a request to re-plan, not a request on
       // the wire: when an outstanding request already covers the same rows the
@@ -8191,10 +8209,12 @@ export function createChatSessionStoreWithNotificationDependencies(
         writtenTurns: null,
         partialRewrites: null,
       };
-      hydrationRequestMarks.set(requestId, {
+      const mark: HydrationRequestMark = {
         ...requestMark,
         wait: writingTurnId() === null ? request : null,
-      });
+        declared: false,
+      };
+      hydrationRequestMarks.set(requestId, mark);
       if (repairs) {
         pendingCatchUp = null;
         if (catchUpBudget !== null) {
@@ -8204,7 +8224,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           };
         }
       }
-      sendLoadRange(client, request);
+      mark.declared = sendLoadRange(client, request, undeclared);
       // The cap binding is a SUPERSEDE-AND-REPLAN, never silent trust: the
       // evicted oldest entries are replaced by one NEW wider request covering
       // their rows, whose own entry carries the obligation. A response to an
@@ -8234,24 +8254,32 @@ export function createChatSessionStoreWithNotificationDependencies(
           ...capEvicted.map((entry) => entry.range.toOrdinal),
         );
         const widerRequestId = uuidv4();
-        recovery.openRange({
+        const wider = recovery.openRange({
           requestId: widerRequestId,
           epoch,
           range: { fromOrdinal: evictedFrom, toOrdinal: evictedTo },
         });
+        for (const entry of wider.capEvicted)
+          rangeRecordCache.release(entry.requestId);
         // Dated like any other request. It replaces the evicted entries'
         // obligations, and it inherits nothing from them: it is sent NOW, so
         // what it can contain is what the current mark says.
-        hydrationRequestMarks.set(widerRequestId, {
+        const widerMark: HydrationRequestMark = {
           ...requestMark,
           wait: null,
-        });
-        sendLoadRange(client, {
-          requestId: widerRequestId,
-          epoch,
-          range: { fromOrdinal: evictedFrom, toOrdinal: evictedTo },
-          deadline: performance.now() + HYDRATION_REQUEST_TIMEOUT_MS,
-        });
+          declared: false,
+        };
+        hydrationRequestMarks.set(widerRequestId, widerMark);
+        widerMark.declared = sendLoadRange(
+          client,
+          {
+            requestId: widerRequestId,
+            epoch,
+            range: { fromOrdinal: evictedFrom, toOrdinal: evictedTo },
+            deadline: performance.now() + HYDRATION_REQUEST_TIMEOUT_MS,
+          },
+          false,
+        );
       }
     };
 
@@ -8294,6 +8322,82 @@ export function createChatSessionStoreWithNotificationDependencies(
       }
     };
 
+    /**
+     * Ask for `entry`'s rows again, declaring nothing, after the cache could
+     * not restore its answer; `false` when its rows are no longer this
+     * index's. A passive read moves to the new request with its attempt count
+     * unchanged: the host did not lose or overtake it.
+     */
+    const rereadUndeclared = (entry: RecoveryRangeEntry): boolean => {
+      const client = streamClient;
+      const window = get().transcriptWindow;
+      if (client === null || window.invalidated || entry.epoch !== window.epoch)
+        return false;
+      const request: HydrationRequest = {
+        requestId: uuidv4(),
+        epoch: entry.epoch,
+        range: entry.range,
+        deadline: performance.now() + HYDRATION_REQUEST_TIMEOUT_MS,
+      };
+      const passive = carryPassiveRead(entry, request);
+      if (entry.range.toOrdinal === window.rowCount) pendingTail = request;
+      awaitHydration(request);
+      sendHydrationRequest(client, request, passive, true);
+      return true;
+    };
+
+    /**
+     * Ask again for a discarded answer's rows. A refused restore of declared
+     * records ends in a whole-body read of the same rows, which declares
+     * nothing and so cannot be refused; anything else goes to the planner.
+     */
+    const replanDiscardedAnswer = (
+      answered: RecoveryRangeEntry | undefined,
+      restored: OpenChatRangeResponse | null,
+      sentUnderMark: HydrationRequestMark | undefined,
+    ): void => {
+      if (
+        answered !== undefined &&
+        restored === null &&
+        sentUnderMark?.declared === true &&
+        rereadUndeclared(answered)
+      )
+        return;
+      reconsiderPassiveRead(answered);
+      requestPlannedHydration();
+    };
+
+    /** Move `entry`'s passive attempts to `request`, uncharged. */
+    const carryPassiveRead = (
+      entry: RecoveryRangeEntry,
+      request: HydrationRequest,
+    ): PlannedPassiveRead | null => {
+      const read = entry.passiveRead;
+      if (read === undefined) return null;
+      const demand = passiveFollowDemands.get(read.readerId);
+      if (demand?.proofId !== read.proofId) return null;
+      const { fromOrdinal, toOrdinal } = entry.range;
+      for (let ordinal = fromOrdinal; ordinal < toOrdinal; ordinal += 1) {
+        const attempt = demand.reads.get(ordinal);
+        if (attempt?.request.requestId === entry.requestId)
+          demand.reads.set(ordinal, {
+            ...attempt,
+            request,
+            status: "awaiting",
+          });
+      }
+      const previous = demand.reads.get(fromOrdinal);
+      if (previous?.request === request && previous.attempts === 1)
+        armPassiveRetry(request);
+      return {
+        demand,
+        read,
+        range: entry.range,
+        previous,
+        interviewProgress: entry.interviewProgress,
+      };
+    };
+
     const requestPlannedHydration = (): void => {
       const client = streamClient;
       if (client === null) return;
@@ -8328,7 +8432,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         pendingTail = request;
       }
       awaitHydration(request);
-      sendHydrationRequest(client, request, passive);
+      sendHydrationRequest(client, request, passive, false);
     };
 
     /**
@@ -11816,6 +11920,8 @@ export function createChatSessionStoreWithNotificationDependencies(
             epoch: window.epoch,
             announcesRebuild: frame.snapshot.indexRevision === null,
           });
+          // The ledger accepts no answer sent before the boundary.
+          rangeRecordCache.releaseAll();
           // The boundary subsumes the repair obligation, budget included. An
           // authoritative snapshot re-seats the turn's body from the host,
           // which IS the repair the catch-up was asking for - carrying the
@@ -12102,8 +12208,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         // Retire the mark even when the answer is stale or refused by the fold.
         const retired = retireRangeAnswerMark(frame.range);
         const { sentUnderMark } = retired;
-        // A refused restore is asked for again; the cache dropped the copies
-        // that request declared, so the next ask does not declare them.
+        // A refused restore is not seated.
         const stale = retired.stale || restored === null;
         // This request is answered: it can neither be superseded nor seat
         // anything again, whichever way the staleness check just went.
@@ -12129,7 +12234,6 @@ export function createChatSessionStoreWithNotificationDependencies(
             answered,
             sentUnderMark,
           );
-          reconsiderPassiveRead(answered);
           retireObservedTurnWrites();
           appLogger.warn("[transcript] discarded a range answer as stale", {
             ...rangeAnswerLogFields(frame.range),
@@ -12139,12 +12243,12 @@ export function createChatSessionStoreWithNotificationDependencies(
             // was the one being waited for.
             awaited: tracked !== null,
           });
-          keepServedRecords(incoming.range, restored);
-          // Seat nothing. The ordinals stay unhydrated, so the re-plan below
-          // asks for them again - which is the whole point: a discarded
-          // response costs a round trip, a seated stale one costs a row that
-          // never corrects itself.
-          requestPlannedHydration();
+          keepServedRecords(restored);
+          // Seat nothing. The ordinals stay unhydrated, so they are asked for
+          // again - which is the whole point: a discarded response costs a
+          // round trip, a seated stale one costs a row that never corrects
+          // itself.
+          replanDiscardedAnswer(answered, restored, sentUnderMark);
           return;
         }
         const beforeClock = get().transcriptWindow.clock;
@@ -12208,7 +12312,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           if (deferredWindowedSnapshot === null) flushBlockDeltas();
           commitChatWindowBudget(window);
         }
-        keepServedRecords(incoming.range, restored);
+        keepServedRecords(restored);
         requestPlannedHydration();
       },
       readSkeletonResume: () =>

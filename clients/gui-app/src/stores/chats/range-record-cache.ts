@@ -38,7 +38,6 @@ type CacheEntry =
 
 interface Selection {
   readonly turns: ReadonlySet<string> | null;
-  readonly deadline?: number;
 }
 
 interface Declaration {
@@ -124,10 +123,7 @@ export function createRangeRecordCache(maxBytes: number) {
     return bytes;
   }
 
-  function settle(
-    windowRecord: WindowRecordLookup,
-    _now: number,
-  ): RetainedValueSize {
+  function settle(windowRecord: WindowRecordLookup): RetainedValueSize {
     // A superseded body may live only in a request. Count each object once,
     // giving pins priority if a window eviction transfers ownership here.
     const retained = new Set<Body>();
@@ -221,7 +217,7 @@ export function createRangeRecordCache(maxBytes: number) {
         held,
       );
     }
-    settle(windowRecord, performance.now());
+    settle(windowRecord);
   }
 
   function declare(

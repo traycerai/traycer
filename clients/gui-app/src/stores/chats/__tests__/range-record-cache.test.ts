@@ -432,7 +432,7 @@ describe("range record cache", () => {
       expect(cache.declare("next", LINE, UNNAMED)).toEqual([
         { kind: "message", id: "t", tag: "v2" },
       ]);
-      expect(cache.settle(window, performance.now()).rawBytes).toBe(
+      expect(cache.settle(window).rawBytes).toBe(
         owner === "window" ? 0 : recordByteLength(current),
       );
     },
@@ -441,8 +441,8 @@ describe("range record cache", () => {
   it("charges a shared body when the window replaces it", () => {
     const { cache, message } = warmTurn();
     const replacement = { ...message, timestamp: 7 };
-    expect(cache.settle(() => message, performance.now()).rawBytes).toBe(0);
-    expect(cache.settle(() => replacement, performance.now()).rawBytes).toBe(
+    expect(cache.settle(() => message).rawBytes).toBe(0);
+    expect(cache.settle(() => replacement).rawBytes).toBe(
       recordByteLength(message),
     );
   });
@@ -461,11 +461,11 @@ describe("range record cache", () => {
       LINE,
       window,
     );
-    expect(cache.settle(window, performance.now()).rawBytes).toBe(0);
+    expect(cache.settle(window).rawBytes).toBe(0);
     expect(cache.declare("pin", LINE, UNNAMED)).toEqual([
       { kind: "message", id: "t", tag: "v1" },
     ]);
-    expect(cache.settle(nothingHeld, performance.now()).rawBytes).toBe(0);
+    expect(cache.settle(nothingHeld).rawBytes).toBe(0);
     expect(
       cache.restore(
         withOmissions(
@@ -515,7 +515,7 @@ describe("range record cache", () => {
     });
     cache.remember(answer, LINE, () => answer.messages[0]);
     cache.declare("pin", LINE, UNNAMED);
-    cache.settle(nothingHeld, performance.now());
+    cache.settle(nothingHeld);
     expect(cache.declare("miss", LINE, UNNAMED)).toEqual([]);
     const reacquired = turnMessage("t", "one");
     cache.remember(
@@ -548,7 +548,7 @@ describe("range record cache", () => {
           nothingHeld,
         );
         vi.advanceTimersByTime(31_000);
-        cache.settle(nothingHeld, performance.now());
+        cache.settle(nothingHeld);
         expect(cache.restore(omittedTurn("late"))?.messages[0]).toBe(message);
         expect(cache.declare("next", LINE, selection)).toEqual([
           { kind: "message", id: "t", tag: "v2" },
@@ -612,17 +612,13 @@ describe("range record cache", () => {
         LINE,
         window,
       );
-      expect(cache.settle(window, performance.now()).rawBytes).toBe(
-        recordByteLength(old),
-      );
+      expect(cache.settle(window).rawBytes).toBe(recordByteLength(old));
       cache.restore(withOmissions("one", [], []));
-      expect(cache.settle(window, performance.now()).rawBytes).toBe(
-        recordByteLength(old),
-      );
+      expect(cache.settle(window).rawBytes).toBe(recordByteLength(old));
       if (reason === "authority boundary") cache.releaseAll();
       if (reason === "ledger eviction") cache.release("pin");
       if (reason === "answer") cache.restore(withOmissions("pin", [], []));
-      expect(cache.settle(window, performance.now()).rawBytes).toBe(0);
+      expect(cache.settle(window).rawBytes).toBe(0);
       expect(
         cache.restore(
           withOmissions(
@@ -656,7 +652,7 @@ describe("range record cache", () => {
     expect(cache.declare("again", LINE, UNNAMED)).toEqual([
       { kind: "message", id: "b", tag: "v1" },
     ]);
-    expect(cache.settle(nothingHeld, performance.now())).toEqual({
+    expect(cache.settle(nothingHeld)).toEqual({
       rawBytes: bytes,
       estimatedHeapBytes: bytes,
     });
