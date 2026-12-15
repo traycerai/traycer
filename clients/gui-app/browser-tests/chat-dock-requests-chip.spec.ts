@@ -435,7 +435,7 @@ test.describe("review regressions: B1, B2, B3, B9, LATER", () => {
   test.describe("B1: 1px pane sweep across the words/count threshold never crashes or flaps", () => {
     test.use({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
 
-    test("B1: 582->581 and 700->400->700 sweep produce zero errors and at most one flip each way", async ({
+    test("B1: 582->581, and 700->400->700 stepping one pixel across the threshold, produce zero errors and at most one flip each way", async ({
       page,
     }) => {
       const pageErrors: string[] = [];
@@ -471,8 +471,16 @@ test.describe("review regressions: B1, B2, B3, B9, LATER", () => {
       await nextFrames(page, 4);
       await expect(page.locator(PILL)).toBeVisible();
 
-      // Full 1px sweep 700 -> 400 -> 700.
+      // 700 -> 400 -> 700: one pixel at a time across the threshold (about
+      // 582 here), in both directions, where a flap would show; coarse steps
+      // for the rest of the way.
       const sweep = await page.evaluate(async (pillSelector) => {
+        const coarseDown = [700, 670, 640, 616];
+        const coarseLow = [520, 480, 440, 400];
+        const fineDown: number[] = [];
+        for (let width = 615; width >= 550; width -= 1) fineDown.push(width);
+        const downWidths = [...coarseDown, ...fineDown, ...coarseLow];
+        const upWidths = [...downWidths].reverse();
         const raf = (): Promise<void> =>
           new Promise((resolve) => {
             requestAnimationFrame(() => resolve());
@@ -493,7 +501,7 @@ test.describe("review regressions: B1, B2, B3, B9, LATER", () => {
           present: boolean;
           words: boolean;
         }> = [];
-        for (let width = 700; width >= 400; width -= 1) {
+        for (const width of downWidths) {
           down.push(await sample(width));
         }
         const up: Array<{
@@ -501,7 +509,7 @@ test.describe("review regressions: B1, B2, B3, B9, LATER", () => {
           present: boolean;
           words: boolean;
         }> = [];
-        for (let width = 400; width <= 700; width += 1) {
+        for (const width of upWidths) {
           up.push(await sample(width));
         }
         return { down, up };
@@ -527,6 +535,25 @@ test.describe("review regressions: B1, B2, B3, B9, LATER", () => {
       expect(sweep.up.at(-1)?.words).toBe(true);
       expect(countFlips(sweep.down)).toBeLessThanOrEqual(1);
       expect(countFlips(sweep.up)).toBeLessThanOrEqual(1);
+      // The switch happens inside the one-pixel window, so the window is
+      // where a flap would have been seen.
+      const flipWidth = (
+        samples: ReadonlyArray<{
+          readonly width: number;
+          readonly words: boolean;
+        }>,
+      ): number | null => {
+        for (let i = 1; i < samples.length; i += 1) {
+          if (samples[i].words !== samples[i - 1].words)
+            return samples[i].width;
+        }
+        return null;
+      };
+      for (const width of [flipWidth(sweep.down), flipWidth(sweep.up)]) {
+        expect(width).not.toBeNull();
+        expect(width).toBeGreaterThanOrEqual(550);
+        expect(width).toBeLessThanOrEqual(615);
+      }
     });
   });
 
