@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_ARRANGEMENT } from "@/lib/layout/layout-arrangement";
+import { readRailEntries } from "@/lib/layout/arrangement-persist";
 import { layoutChanges, resetWouldChange } from "@/lib/layout/layout-diff";
 import { DEFAULT_RAIL, normalizeRail, type RailEntry } from "@/lib/layout/rail";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
@@ -176,7 +177,7 @@ describe("version 12 rail migration", () => {
     ];
 
     expect(migrate(arranged, 10).arrangement.rail).toEqual(
-      normalizeRail(arranged),
+      normalizeRail(readRailEntries(arranged)),
     );
   });
 
