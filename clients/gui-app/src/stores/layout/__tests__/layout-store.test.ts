@@ -31,7 +31,7 @@ const LAYOUT_KEY = persistKey(STORE_KEYS.layout);
 const SETTINGS_KEY = persistKey(STORE_KEYS.settings);
 const LEFT_PANEL_KEY = persistKey(STORE_KEYS.leftPanel);
 /** The version this build writes (`LAYOUT_PERSIST_VERSION` in `layout-store.ts`). */
-const LAYOUT_VERSION = 11;
+const LAYOUT_VERSION = 12;
 
 /**
  * What an install from before File Tree went off by default carries: the panel
@@ -1150,7 +1150,7 @@ describe("migrating a version-1 launch (the shipped desktop-v1.4.0-rc.1 record)"
 
     const first = await relaunchStore();
     expectFullyCarried(first.state());
-    expect(storedLayoutVersion()).toBe(11);
+    expect(storedLayoutVersion()).toBe(12);
 
     // Simulate the settings store's own module load rewriting its record
     // through today's `partialize`, which no longer carries these fields
@@ -1162,7 +1162,7 @@ describe("migrating a version-1 launch (the shipped desktop-v1.4.0-rc.1 record)"
     // `migrate` entirely and the legacy records are never consulted again -
     // proving the carry is one-shot and its result is what persists.
     expect(second.state()).toEqual(first.state());
-    expect(storedLayoutVersion()).toBe(11);
+    expect(storedLayoutVersion()).toBe(12);
   });
 
   it("takes both Shown switches from the strip's own slice when the readings lived in the strip", async () => {
@@ -1459,7 +1459,7 @@ describe("migrating an unrecognized version resets to the defaults", () => {
       await rehydrateFromVersion(state, version);
 
       expect(getLayoutSnapshot()).toEqual(DEFAULT_LAYOUT_SNAPSHOT);
-      expect(storedLayoutVersion()).toBe(11);
+      expect(storedLayoutVersion()).toBe(12);
     },
   );
 });
@@ -1659,7 +1659,7 @@ describe("the defaults that changed for a new install only", () => {
 
     expect(first.arrangement.rail).not.toEqual(ARRANGED_V10_RAIL);
     expect(second).toEqual(first);
-    expect(storedLayoutVersion()).toBe(11);
+    expect(storedLayoutVersion()).toBe(12);
   });
 
   /**
@@ -1877,11 +1877,11 @@ describe("the defaults that changed for a new install only", () => {
     });
     expect(railStacks(state().arrangement.rail)).toEqual([
       { kind: "stack", id: "stack:railBots+railArtifacts" },
-      { kind: "stack", id: "stack:railTerminals+railBrowsers+railSimulators" },
+      { kind: "stack", id: "stack:railBrowsers+railSimulators" },
       { kind: "stack", id: "stack:railGitDiff+railPullRequests" },
     ]);
     expect(fileTreeShown(state())).toBe("hidden");
-    expect(storedLayoutVersion()).toBe(11);
+    expect(storedLayoutVersion()).toBe(12);
   });
 
   it("keeps the right-hand panel a version-9 record holds, whether picked or written while it was the default", async () => {
@@ -1923,7 +1923,7 @@ describe("the defaults that changed for a new install only", () => {
       const { state } = await relaunchStore();
 
       expectEarlierInstall(state());
-      expect(storedLayoutVersion()).toBe(11);
+      expect(storedLayoutVersion()).toBe(12);
     },
   );
 
@@ -2003,7 +2003,7 @@ describe("the defaults that changed for a new install only", () => {
       ...EARLIER_INSTALL_FIELDS,
       minimapSide: "left",
     });
-    expect(storedLayoutVersion()).toBe(11);
+    expect(storedLayoutVersion()).toBe(12);
   });
 
   it("keeps a version-8 record's own arrangement and gives it File Tree shown", async () => {
@@ -2028,7 +2028,7 @@ describe("the defaults that changed for a new install only", () => {
     });
     expect(state().arrangement.rail).toEqual(DEFAULT_RAIL);
     expect(state().overrides).toEqual(FILE_TREE_SHOWN);
-    expect(storedLayoutVersion()).toBe(11);
+    expect(storedLayoutVersion()).toBe(12);
   });
 
   it.each([7, 8])(
@@ -2122,7 +2122,7 @@ describe("the defaults that changed for a new install only", () => {
     );
     expect(upgraded.state().arrangement.sidebarSide).toBe("left");
     expect(fileTreeShown(upgraded.state())).toBe("hidden");
-    expect(storedLayoutVersion()).toBe(11);
+    expect(storedLayoutVersion()).toBe(12);
 
     // Earlier shorter prefix without antigravity/kimi also migrates to canonical order.
     reset();

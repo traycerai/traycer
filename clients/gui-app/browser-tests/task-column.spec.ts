@@ -293,11 +293,12 @@ test.describe("collapsed", () => {
     });
   }
 
-  test("shows the Terminals, Browsers and Simulators stack as one icon named for Terminals", async ({
+  test("shows Terminals as its own icon, and Browsers with Simulators as one icon named for Browsers", async ({
     page,
   }) => {
     await page.evaluate(() => {
       window.__taskColumnProbe?.showSimulators();
+      window.__taskColumnProbe?.setActivePanel("browsers");
     });
     await nextFrames(page, 2);
 
@@ -306,11 +307,15 @@ test.describe("collapsed", () => {
       1,
     );
     await expect(strip.getByRole("button", { name: /^Browsers/ })).toHaveCount(
-      0,
+      1,
     );
     await expect(
       strip.getByRole("button", { name: /^Mobile simulators/ }),
     ).toHaveCount(0);
+    await expect(page.getByTestId("epic-sidebar-column")).toHaveAttribute(
+      "data-left-panel-id",
+      "browsers",
+    );
   });
 });
 

@@ -108,10 +108,7 @@ function unstackShippedPair(): void {
   useLayoutStore
     .getState()
     .setArrangement(
-      unstackRail(
-        withoutBotsStack,
-        "stack:railTerminals+railBrowsers+railSimulators",
-      ),
+      unstackRail(withoutBotsStack, "stack:railBrowsers+railSimulators"),
     );
 }
 
@@ -120,10 +117,7 @@ function hidePanel(railRegion: "railBrowsers"): void {
   useLayoutStore
     .getState()
     .setArrangement(
-      unstackRail(
-        arrangement,
-        "stack:railTerminals+railBrowsers+railSimulators",
-      ),
+      unstackRail(arrangement, "stack:railBrowsers+railSimulators"),
     );
   useLayoutStore.setState({
     overrides: {

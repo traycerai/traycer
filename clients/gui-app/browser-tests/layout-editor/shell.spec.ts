@@ -2203,9 +2203,8 @@ async function assertGroupIconAndKeys(page: Page): Promise<void> {
   await waitForFiniteAnimations(page);
   const violations = violationLog();
   const rail = await page.evaluate<RailGroupRead | null>(RAIL_GROUP_PROBE);
-  // The shipped rail stacks Bots with Artifacts, and Terminals with Browsers
-  // (and Simulators where a task has one): the case is about the group that
-  // holds Artifacts, whichever others the rail draws.
+  // The shipped rail stacks Bots with Artifacts and Browsers with Simulators.
+  // This case is about the group that holds Artifacts.
   checkArtifactsGroupCount(violations, rail);
 
   // Opening a row's disclosure selects its region (`toggleRow`), and the

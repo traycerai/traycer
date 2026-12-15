@@ -388,12 +388,12 @@ describe("<EpicLeftPanelRail />", () => {
       />,
     );
 
-    // Bots and Artifacts draw as one group icon, as do Terminals, Browsers
-    // and Simulators; their buttons use the top member's panel id.
+    // Bots and Artifacts, and Browsers and Simulators, draw as group icons.
+    // Terminals has its own button.
     expect(screen.getByTestId("epic-rail-bots")).not.toBeNull();
     expect(screen.queryByTestId("epic-rail-artifacts")).toBeNull();
     expect(screen.getByTestId("epic-rail-terminals")).not.toBeNull();
-    expect(screen.queryByTestId("epic-rail-browsers")).toBeNull();
+    expect(screen.getByTestId("epic-rail-browsers")).not.toBeNull();
     expect(screen.queryByTestId("epic-rail-threads")).toBeNull();
     expect(screen.getByTestId("epic-rail-git-diff")).not.toBeNull();
     expect(screen.getByTestId("epic-rail-pull-requests")).not.toBeNull();
@@ -458,7 +458,7 @@ describe("<EpicLeftPanelRail />", () => {
         .map((capsule) => capsule.getAttribute("data-rail-stack")),
     ).toEqual([
       "stack:railBots+railArtifacts",
-      "stack:railTerminals+railBrowsers+railSimulators",
+      "stack:railBrowsers+railSimulators",
       "stack:railGitDiff+railPullRequests",
     ]);
     const stack = screen.getAllByTestId("epic-rail-stack")[0];
@@ -475,14 +475,13 @@ describe("<EpicLeftPanelRail />", () => {
     ).toBe("Bots · Artifacts");
   });
 
-  it("labels and lights the visible members of a 3-member stack (L-181)", () => {
+  it("labels and lights the visible members of the Browsers stack (L-181)", () => {
     // Mobile simulators draws only where a machine runs one or the task holds
-    // one, and this suite has neither, so pin it shown to put all three
-    // members on the rail.
+    // one, and this suite has neither, so pin it shown on the rail.
     useLayoutStore.getState().setRegionValues("railSimulators", {
       shown: "shown",
     });
-    useLeftPanelStore.getState().setActivePanelId(TAB_ID, "terminals");
+    useLeftPanelStore.getState().setActivePanelId(TAB_ID, "browsers");
     useLayoutEditorStore.getState().beginSession({
       entry: "pointer",
       source: "direct_ui",
@@ -504,28 +503,27 @@ describe("<EpicLeftPanelRail />", () => {
       .find(
         (candidate) =>
           candidate.getAttribute("data-rail-stack") ===
-          "stack:railTerminals+railBrowsers+railSimulators",
+          "stack:railBrowsers+railSimulators",
       );
-    if (stack === undefined) throw new Error("terminal stack not rendered");
+    if (stack === undefined) throw new Error("Browsers stack not rendered");
     expect(stack.getAttribute("data-rail-stack")).toBe(
-      "stack:railTerminals+railBrowsers+railSimulators",
+      "stack:railBrowsers+railSimulators",
     );
     expect(
       Array.from(stack.querySelectorAll("button")).map((button) =>
         button.getAttribute("data-testid"),
       ),
-    ).toEqual(["epic-rail-terminals"]);
+    ).toEqual(["epic-rail-browsers"]);
     expect(
-      screen.getByTestId("epic-rail-terminals").getAttribute("aria-label"),
-    ).toBe("Terminals · Browsers · Mobile simulators");
-    // Lit for Terminals - a non-top member - being the displayed panel.
+      screen.getByTestId("epic-rail-browsers").getAttribute("aria-label"),
+    ).toBe("Browsers · Mobile simulators");
     expect(
-      screen.getByTestId("epic-rail-terminals").getAttribute("aria-current"),
+      screen.getByTestId("epic-rail-browsers").getAttribute("aria-current"),
     ).toBe("true");
     // The count badge draws only while the editor is customizing this rail.
     expect(
       stack.querySelector('[data-testid="epic-rail-stack-count"]')?.textContent,
-    ).toBe("3");
+    ).toBe("2");
 
     useLayoutEditorStore.getState().endSession();
   });
@@ -2035,7 +2033,7 @@ describe("Browsers panel registration", () => {
       applyRail(
         unstackRail(
           currentLayoutArrangement(),
-          "stack:railTerminals+railBrowsers+railSimulators",
+          "stack:railBrowsers+railSimulators",
         ).rail,
       );
     });
