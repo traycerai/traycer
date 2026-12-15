@@ -598,6 +598,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
           admissionId,
           id,
           source,
+          "settled-file",
         );
       if (lane === "committed") expect(await retire()).toBe(false);
       signal.throwIfAborted();
@@ -771,6 +772,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
           cold.accounts.current().admissionId,
           pendingId,
           { draftId: draft.id, windowId, ownershipEpoch, clearRevision: 0 },
+          "settled-file",
         );
       expect(cold.sends.retiredState(draft.id)).toBe("retired");
       expect(check(owner, epoch)).toBe(epoch === null);
@@ -883,6 +885,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
           state.accounts.current().admissionId,
           pendingId,
           source,
+          "settled-file",
         ),
     };
   }
