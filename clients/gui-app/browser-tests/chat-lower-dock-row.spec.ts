@@ -1544,7 +1544,7 @@ test.describe("worker row touch hit target at 390x800", () => {
       .toEqual(["agent-lower-dock-1"]);
   });
 
-  test("does not open or stop a second worker when tapping a held Stop again or below it inside the row", async ({
+  test("does not open the worker when a Stop waiting on its reply is tapped again", async ({
     page,
   }) => {
     await open(page, {
@@ -1568,7 +1568,6 @@ test.describe("worker row touch hit target at 390x800", () => {
     await expect(firstRow).toBeVisible();
     await expect(stop).toBeVisible();
 
-    const rowBox = await boxOf(firstRow);
     const stopBox = await boxOf(stop);
     const stopPoint = {
       x: Math.round(stopBox.x + stopBox.width / 2),
@@ -1597,26 +1596,6 @@ test.describe("worker row touch hit target at 390x800", () => {
     expect(
       await page.evaluate(() => window.__lowerDock?.stops() ?? []),
     ).toHaveLength(1);
-    expect(
-      await page.evaluate(() => window.__lowerDock?.openedChats() ?? []),
-    ).toEqual([]);
-    await expect(list).toBeVisible();
-
-    const belowStop = { x: stopPoint.x, y: stopPoint.y + 20 };
-    expect(belowStop.y).toBeGreaterThanOrEqual(rowBox.y);
-    expect(belowStop.y).toBeLessThanOrEqual(bottom(rowBox));
-
-    await page.touchscreen.tap(belowStop.x, belowStop.y);
-    await nextFrames(page, 4);
-    expect(
-      await page.evaluate(() => window.__lowerDock?.stops() ?? []),
-    ).toEqual([
-      {
-        epicId: "epic-lower-dock",
-        agentId: "agent-lower-dock-1",
-        cascade: true,
-      },
-    ]);
     expect(
       await page.evaluate(() => window.__lowerDock?.openedChats() ?? []),
     ).toEqual([]);

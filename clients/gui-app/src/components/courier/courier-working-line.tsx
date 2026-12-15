@@ -572,8 +572,7 @@ function CourierWorkerRow(props: {
  * could not always stop it. Stop's cell is Stop's, at its full height, also
  * while Stop is disabled waiting on its reply (a disabled button takes no
  * pointer, so a second press would land here): a press in it never opens the
- * worker. Answering a click itself makes it a target a phone keeps a tap on,
- * rather than moving the tap onto the next row's Stop.
+ * worker.
  */
 function WorkerStopCell(props: {
   readonly epicId: string;
@@ -582,12 +581,7 @@ function WorkerStopCell(props: {
   const { stopTarget } = props;
   if (stopTarget === null) return <span className={ROW_CELL} />;
   return (
-    <span
-      className={ROW_CELL}
-      role="presentation"
-      data-row-control=""
-      onClick={keepPressOnStop}
-    >
+    <span className={ROW_CELL} data-row-control="">
       <span className="flex opacity-0 transition-opacity group-hover/agent-row:opacity-100 group-focus-within/agent-row:opacity-100 pointer-coarse:opacity-100">
         <AgentStopButton
           epicId={props.epicId}
@@ -639,9 +633,6 @@ const ROW_CONTROL_SELECTOR =
  * click a row.
  */
 const ROW_PRESS_SLOP_PX = 4;
-
-/** Stop's cell answers a click with nothing: Stop's own click does the work. */
-function keepPressOnStop(): void {}
 
 /**
  * Whether a pointer event on a worker's row is on the row's open area: inside
