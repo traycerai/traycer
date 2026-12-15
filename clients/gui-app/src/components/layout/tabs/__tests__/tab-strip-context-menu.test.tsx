@@ -327,6 +327,39 @@ describe("TabContextMenuContent preserved-orphan pin guard", () => {
     ).not.toBeNull();
   });
 
+  it("hides Duplicate Tab's chord in a browser tab when rebound to a browser-reserved chord", async () => {
+    setMobileApp(false);
+    useKeybindingStore
+      .getState()
+      .setBinding("epic.duplicate-tab", "mod+shift+n");
+    renderWithQueryClient(
+      <ContextMenu open>
+        <ContextMenuTrigger>Open menu</ContextMenuTrigger>
+        <TabContextMenuContent
+          tab={DUPLICATABLE_TAB}
+          canClose
+          canCloseOtherTabs
+          canOpenInNewWindow={false}
+          canEditTitle={false}
+          taskPinnedState={null}
+          isTaskPinPending={false}
+          onClose={() => undefined}
+          onCloseOtherTabs={() => undefined}
+          onDuplicateTab={() => undefined}
+          onOpenInNewWindow={() => undefined}
+          onSplitCommand={() => undefined}
+          onEditTitle={() => undefined}
+          onSetTaskPinned={() => undefined}
+        />
+      </ContextMenu>,
+    );
+
+    const duplicate = await screen.findByRole("menuitem", {
+      name: /^Duplicate Tab/,
+    });
+    expect(duplicate.textContent).toBe("Duplicate Tab");
+  });
+
   it("updates a duplicate hint when rebound, then hides it when cleared while keeping the action", () => {
     const onDuplicateTab = vi.fn<(tab: HeaderTab) => void>();
     const view = renderWithQueryClient(

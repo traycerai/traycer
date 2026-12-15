@@ -533,16 +533,30 @@ describe("KeybindingsSettingsPanel - browser-reserved chords", () => {
       within(newTaskRow).getByText(formatChordForDisplay("mod+n")),
     ).not.toBeNull();
     expect(within(newTaskRow).getByText(BROWSER_KEPT_NOTE)).not.toBeNull();
+    const newTaskRebindButton = screen.getByRole("button", {
+      name: "Rebind epic.new",
+    });
+    const noteId = newTaskRebindButton.getAttribute("aria-describedby");
+    expect(noteId).not.toBeNull();
+    expect(
+      noteId === null ? null : document.getElementById(noteId)?.textContent,
+    ).toBe(BROWSER_KEPT_NOTE);
 
     const historyRow = screen.getByText("Open history").closest("li");
     if (historyRow === null) throw new Error("expected Open history row");
     expect(within(historyRow).queryByText(BROWSER_KEPT_NOTE)).toBeNull();
+    expect(
+      screen
+        .getByRole("button", { name: "Rebind app.history.open" })
+        .getAttribute("aria-describedby"),
+    ).toBeNull();
 
     act(() => {
       useKeybindingStore.getState().setBinding("epic.new", "mod+shift+e");
     });
 
     expect(within(newTaskRow).queryByText(BROWSER_KEPT_NOTE)).toBeNull();
+    expect(newTaskRebindButton.getAttribute("aria-describedby")).toBeNull();
   });
 
   it("shows no browser-reserved note anywhere on desktop", () => {

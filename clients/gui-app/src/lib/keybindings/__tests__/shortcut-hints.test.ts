@@ -58,4 +58,38 @@ describe("browserKeepsChord and advertisedChord", () => {
     expect(browserKeepsChord("ctrl+n")).toBe(true);
     expect(advertisedChord("ctrl+n")).toBeNull();
   });
+
+  it("keeps reserved chords in an installed app window (display-mode: standalone) and hides them in a browser tab", () => {
+    const originalMatchMedia = window.matchMedia;
+    let activeDisplayMode: "standalone" | "browser" = "standalone";
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: (query: string) => ({
+        matches: query === `(display-mode: ${activeDisplayMode})`,
+        media: query,
+        onchange: null,
+        addListener: () => undefined,
+        removeListener: () => undefined,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+        dispatchEvent: () => false,
+      }),
+    });
+
+    try {
+      expect(browserKeepsChord("mod+n")).toBe(false);
+      expect(advertisedChord("mod+n")).toBe("mod+n");
+
+      activeDisplayMode = "browser";
+      expect(browserKeepsChord("mod+n")).toBe(true);
+      expect(advertisedChord("mod+n")).toBeNull();
+    } finally {
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: originalMatchMedia,
+      });
+    }
+  });
 });
