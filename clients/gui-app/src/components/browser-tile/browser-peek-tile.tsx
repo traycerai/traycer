@@ -924,11 +924,11 @@ function useReconnectingMarker(
   const lossStarted = useRef<number | null>(null);
   if (!held && elapsed) setElapsed(false);
   useLayoutEffect(() => {
-    if (route !== "peer") return;
+    if (held || route !== "peer") return;
     return () => {
       lastPeerEnd.current = performance.now();
     };
-  }, [route]);
+  }, [held, route]);
   useLayoutEffect(() => {
     if (!held) {
       lossStarted.current = null;
@@ -936,7 +936,7 @@ function useReconnectingMarker(
     }
     const now = performance.now();
     // A remote hold is reported after the mask. Count only the portion
-    // during which a working peer could not carry the person's actions.
+    // during which the peer could not deliver input to the displayed page.
     const start = masked
       ? Math.max(now - RESUME_MASK_MS, lastPeerEnd.current)
       : now;

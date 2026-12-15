@@ -2338,7 +2338,6 @@ describe("BrowserPeekTile video plane", () => {
         decodeCurrentVideo();
         return { castSequence: null, viewportEpoch: 10 };
       }
-      paintJpeg(8, [4, 5, 6]);
       const image = screencastImage();
       if (image === null) throw new Error("expected the fallback JPEG");
       giveSurfaceABox(image);
@@ -2362,9 +2361,36 @@ describe("BrowserPeekTile video plane", () => {
       return liveStream().sentFrames.filter((frame) => frame.kind === "goBack");
     }
 
+    function checkMarkerTiming({
+      mux,
+      picture,
+      outcome,
+    }: (typeof ROWS)[number]): void {
+      // Neither a fresh probe nor an acknowledged JPEG restores a click
+      // target until the replacement image is displayed.
+      const marker = (): HTMLElement | null =>
+        screen.queryByText("Reconnecting");
+      advance(2_000);
+      if (mux === "open") emitRttProbe(1);
+      if (picture === "fallback before JPEG paint") {
+        act(() => jpegFrame(8, [4, 5, 6]));
+        expect(liveStream().sentFrames).toContainEqual(
+          expect.objectContaining({ kind: "ack", sequence: 8 }),
+        );
+      }
+      advance(2_999);
+      if (outcome !== "none") expect(marker()).toBeNull();
+      advance(1);
+      expect(marker() !== null).toBe(outcome !== "all");
+      advance(5_000);
+      if (mux === "open") emitRttProbe(2);
+      expect(marker() !== null).toBe(outcome !== "all");
+    }
+
     it.each(ROWS)(
       "$picture, grant $grant, mux $mux, channels $channels: $outcome",
-      async ({ picture, grant, mux, channels, outcome }) => {
+      async (row) => {
+        const { picture, grant, mux, channels, outcome } = row;
         vi.useFakeTimers();
         const page = outcome === "all";
         const nav = outcome !== "none";
@@ -2376,7 +2402,12 @@ describe("BrowserPeekTile video plane", () => {
           grantClaim("preArm");
         }
         if (grant === "engaged") armTile();
-        if (mux === "held") holdMux();
+        if (mux === "held") {
+          holdMux();
+          // Time already spent on a held mux with a working peer is not loss
+          // of the page, so it never counts toward the marker.
+          advance(3_000);
+        }
         disturb(picture);
         const asksForGrant = (): boolean =>
           liveStream().sentFrames.some((frame) => frame.kind === "arm");
@@ -2416,10 +2447,7 @@ describe("BrowserPeekTile video plane", () => {
             : [],
         );
 
-        // A working route never reads as loss, however long the page stays
-        // unchanged.
-        advance(5_000);
-        if (nav) expect(screen.queryByText("Reconnecting")).toBeNull();
+        checkMarkerTiming(row);
 
         // A mux-only action ends the channels' lead until the mux catches up,
         // so on a held mux it comes last.
@@ -2434,6 +2462,7 @@ describe("BrowserPeekTile video plane", () => {
         if (!page && nav) {
           const presented = presentNewPicture(picture);
           expect(button.getAttribute("aria-disabled")).not.toBe("true");
+          expect(screen.queryByText("Reconnecting")).toBeNull();
           clickTile(button);
           answerAsk();
           expect(pointerFrames()).toMatchObject([

@@ -3153,7 +3153,7 @@ describe("BrowserPeekTile quiet stream status", () => {
     expect(screen.queryByText("Reconnecting")).toBeNull();
   });
 
-  it("keeps a painted picture through a plane switch without a reconnect marker", () => {
+  it("keeps a painted picture through a short plane switch without a reconnect marker", () => {
     renderPeekTile(tile(true, 1));
     receiveJpeg();
     const image = screen.getByAltText("Browser screencast");
@@ -3169,8 +3169,12 @@ describe("BrowserPeekTile quiet stream status", () => {
         null,
       );
     });
-    advance(5_000);
+    advance(4_999);
     expect(screen.getByAltText("Browser screencast")).toBe(image);
+    expect(screen.queryByText("Reconnecting")).toBeNull();
+    act(() => emitJpeg(8));
+    fireEvent.load(screen.getByAltText("Browser screencast"));
+    advance(1);
     expect(screen.queryByText("Reconnecting")).toBeNull();
     expect(screen.queryByTestId("screencast-connecting")).toBeNull();
   });
@@ -3235,6 +3239,49 @@ describe("BrowserPeekTile quiet stream status", () => {
     act(() => stream.emitStatus("reconnecting"));
     expect(screen.getAllByText("Reconnecting")).toHaveLength(1);
     act(() => stream.emitStatus("open"));
+    pageWithHistory();
+    emitProbe(2);
+    expect(screen.getAllByText("Reconnecting")).toHaveLength(1);
+    const surface = screen.getByRole("button", {
+      name: "Browser screencast controls",
+    });
+    expect(surface.getAttribute("aria-disabled")).toBe("true");
+    for (const name of ["Back", "Forward", "Reload"]) {
+      expect(screen.getByRole("button", { name })).toHaveProperty(
+        "disabled",
+        false,
+      );
+    }
+    expect(
+      screen.getByRole("textbox", { name: "Browser address" }),
+    ).toHaveProperty("disabled", false);
+
+    act(() => emitJpeg(8));
+    for (const probe of [3, 4, 5]) {
+      advance(10_000);
+      emitProbe(probe);
+    }
+    expect(screen.getAllByText("Reconnecting")).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    fireEvent.load(screen.getByAltText("Browser screencast"));
+    expect(screen.queryByText("Reconnecting")).toBeNull();
+    expect(surface.getAttribute("aria-disabled")).not.toBe("true");
+  });
+
+  it("counts through a navigation-only reopen and replaces the marker with Retry on terminal close", () => {
+    showPaintedPicture();
+    const stream = liveStream();
+    act(() => stream.emitStatus("reconnecting"));
+    advance(3_000);
+    act(() => stream.emitStatus("open"));
+    advance(1_999);
+    expect(screen.queryByText("Reconnecting")).toBeNull();
+    advance(1);
+    expect(screen.getAllByText("Reconnecting")).toHaveLength(1);
+
+    act(() => stream.emitStatus("closed"));
+    expect(screen.getByText("Couldn't show this tab.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(screen.queryByText("Reconnecting")).toBeNull();
   });
 
@@ -3263,7 +3310,7 @@ describe("BrowserPeekTile quiet stream status", () => {
           hasBinaryPayload: false,
           url: "http://localhost:3000/b",
           canGoBack: true,
-          canGoForward: false,
+          canGoForward: true,
           loading: false,
         },
         null,

@@ -1498,7 +1498,7 @@ function screencastPresentation(
   if (lifecycle === "failed" || lifecycle === "disconnected")
     presentation = "unavailable";
   else if (picture === "opening") presentation = "opening";
-  else if (inputRoute === null && lifecycle !== "complete")
+  else if (inputAccess !== "all" && lifecycle !== "complete")
     presentation = "held";
   return { presentation, inputAccess, inputRoute };
 }
