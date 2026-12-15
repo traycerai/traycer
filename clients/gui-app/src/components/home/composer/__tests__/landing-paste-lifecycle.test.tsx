@@ -87,7 +87,7 @@ function OpenDraftsHarness(): ReactElement {
 }
 
 describe("landing paste lifecycle (real draft-runtime registry + keyed LandingComposer)", () => {
-  it("replaces the ordinary composer on the pool and restores its persisted draft when a computer is ready", async () => {
+  it("keeps the editor on the pool and restores its persisted draft when a computer is ready", async () => {
     const authority = mountTestSelectionAuthority({
       hosts: [
         {
@@ -97,7 +97,6 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
           route: "relay" as const,
         },
       ],
-      savedPick: "host-test",
       readyComputers: ["host-test"],
     });
     const draftId = useLandingDraftStore.getState().createDraft(null);
@@ -140,13 +139,11 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
       authority.goCold("host-test");
     });
     expect(
-      screen.getByRole("button", { name: "Connect a computer" }),
-    ).toBeTruthy();
-    expect(
-      screen.queryByRole("textbox", {
+      screen.getByRole("textbox", {
         name: "Ask Traycer anything. @ mention for context",
       }),
-    ).toBeNull();
+    ).toBe(editor);
+    expect(editor.textContent).toContain("fake landing draft");
 
     view.unmount();
     draftRuntimeRegistry.resetForTesting();

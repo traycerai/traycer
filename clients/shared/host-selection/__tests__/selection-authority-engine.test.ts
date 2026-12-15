@@ -13,6 +13,8 @@ import {
   type SelectionEvidenceReport,
   type SelectionIncompatibility,
   type ServingPeer,
+  parseSelectionAttachResult,
+  parseSelectionChange,
   parseSelectionEvidenceReport,
 } from "../selection-authority-contract";
 import {
@@ -32,14 +34,11 @@ import {
   createIncrementingIncarnationIds,
   isUsableForSelection,
   silentAuthorityLog,
-  type PreferredHostSaveResult,
-  type PreferredHostStore,
 } from "../selection-authority-engine";
 import { SelectionEvidenceKernel } from "../selection-evidence-kernel";
 import {
   InMemoryAuthorityIdentitySource,
   InMemoryHostFleetSource,
-  InMemoryPreferredHostStore,
   createInProcessSelectionAuthorityClient,
   inertLocalHostOutageSignal,
   unavailableLocalHostEnsurePort,
@@ -210,19 +209,8 @@ const EMPTY_FLEET_SEED = {
 };
 
 /**
- * A local `ensure` port that answers "ready" immediately.
- *
- * The suite's default is {@link unavailableLocalHostEnsurePort}, which models a
- * machine whose host CANNOT be provisioned - and since the F3(b)/(c) rulings
- * such a host honestly reads `dead` as soon as the engine's ensure comes back
- * unavailable (registry §5's ∅ definition, made real; the perpetual
- * `connecting` it replaced was the lie that blocked ∅ on exactly the platforms
- * that needed it).
- *
- * So every scenario whose SUBJECT is the local host serving - as a fallback, as
- * a precedence loser that is nonetheless usable, as the host a deliberate
- * restart cycles - has to say that the host is provisionable. Leaving the
- * unavailable port in place would make those tests assert the old lie.
+ * The default ensure port fails. A test with a provisionable local host
+ * needs a successful ensure to keep its lease usable after startup.
  */
 function readyLocalHostEnsurePort(): LocalHostEnsurePort {
   return { ensureReady: () => Promise.resolve({ ok: true }) };
@@ -354,14 +342,14 @@ describe("SelectionAuthorityEngineImpl - attach fence", () => {
     const seq2 = engine.allocateAttachSeq("R1");
     const mismatch = engine.attach("R1", {
       attachSeq: seq2,
-      callerContractVersion: 99,
+      callerContractVersion: 1,
       liveSessions: [],
     });
     expect(mismatch).toEqual({
       ok: false,
       kind: "version-mismatch",
       authorityVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
-      callerVersion: 99,
+      callerVersion: 1,
     });
     // The previous attachment (seq1's live session) is retired atomically.
     expect(findLease(engine.snapshot().leases, "H")?.status).not.toBe("ready");
@@ -1830,7 +1818,6 @@ describe("SelectionAuthorityEngineImpl - local outage signal", () => {
       localOutage: outage,
       clock,
       newIncarnationId: createIncrementingIncarnationIds(),
-      preferredStore: new InMemoryPreferredHostStore(),
       log: silentAuthorityLog,
       poolConfigured: false,
     });
@@ -1894,7 +1881,6 @@ describe("SelectionAuthorityEngineImpl - local outage signal", () => {
       localOutage: outage,
       clock,
       newIncarnationId: createIncrementingIncarnationIds(),
-      preferredStore: new InMemoryPreferredHostStore(),
       log: silentAuthorityLog,
       poolConfigured: false,
     });
@@ -2085,37 +2071,20 @@ describe("isUsableForSelection", () => {
 });
 
 describe("SelectionAuthorityEngineImpl - identity transitions", () => {
-  it("SEAM: account A to sign-out to account B wipes evidence, voids every incarnation, orders reattachRequired after the commit, and rejects a late same-generation fleet completion", async () => {
+  it("an account change clears evidence and old incarnations, adopts the matching fleet before reattaching and rejects late results", () => {
     const clock = createFakeAuthorityClock(0);
-    const fleet = new InMemoryHostFleetSource({
-      revision: 0,
-      identityGeneration: 0,
-      localHostId: null,
-      hosts: [fleetHost("H", "remote"), fleetHost("H2", "remote")],
-    });
-    let identityState = { identityKey: "acct-A", generation: 0 };
-    const identityListeners = new Set<
-      (identity: { identityKey: string | null; generation: number }) => void
-    >();
-    const identity: AuthorityIdentitySource = {
-      current: () => identityState,
-      onChanged: (listener) => {
-        identityListeners.add(listener);
-        return { dispose: () => identityListeners.delete(listener) };
+    const remotes = [fleetHost("H", "remote"), fleetHost("H2", "remote")];
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: null,
+        hosts: remotes,
       },
-    };
-    const engine = new SelectionAuthorityEngineImpl({
-      fleet,
-      identity,
-      localHostEnsure: unavailableLocalHostEnsurePort,
-      localOutage: inertLocalHostOutageSignal,
+      initialIdentityKey: "acct-A",
+      localHostEnsure: neverResolvingLocalHostEnsurePort(),
       clock,
-      newIncarnationId: createIncrementingIncarnationIds(),
-      preferredStore: new InMemoryPreferredHostStore(),
-      log: silentAuthorityLog,
-      poolConfigured: false,
     });
-    const { events } = recordEngineEvents(engine);
+    const { engine, events, fleet, identity } = authority;
 
     const seqA = engine.allocateAttachSeq("A");
     const attachA = engine.attach(
@@ -2139,56 +2108,48 @@ describe("SelectionAuthorityEngineImpl - identity transitions", () => {
       restartIntent("H2", "tomb-x", null, 0),
     );
 
-    // The new-generation fleet is already available by the time the identity
-    // transition runs, so it is adopted as part of the SAME transaction.
-    fleet.publish(1, null, [
-      fleetHost("H", "remote"),
-      fleetHost("H2", "remote"),
-    ]);
+    fleet.publish(1, "L-B", [...remotes, fleetHost("L-B", "local")]);
+    expect(engine.snapshot().targetHostId).toBeNull();
 
     const eventsBeforeTransition = events.length;
-    identityState = { identityKey: "acct-B", generation: 1 };
-    for (const listener of Array.from(identityListeners))
-      listener(identityState);
+    identity.set("acct-B");
 
     const transitionEvents = events.slice(eventsBeforeTransition);
-    expect(transitionEvents.length).toBeGreaterThan(0);
+    expect(transitionEvents).toMatchObject([
+      {
+        kind: "selection",
+        change: {
+          cause: "fleet-shift",
+          targetHostId: "L-B",
+          effectiveHostId: "L-B",
+          previousEffectiveHostId: null,
+        },
+      },
+      { kind: "leases" },
+      { kind: "reattach" },
+    ]);
     const reattachEvent = transitionEvents[transitionEvents.length - 1];
-    expect(reattachEvent.kind).toBe("reattach");
     for (const event of transitionEvents.slice(0, -1)) {
       expect(event.revision).toBeLessThan(reattachEvent.revision);
     }
 
-    // (a) evidence is gone: H2, which was dead, comes back as ordinary connecting.
-    expect(findLease(engine.snapshot().leases, "H2")?.status).toBe(
-      "connecting",
-    );
-
-    // (c) every incarnation is void.
+    // A stale session must not turn an incoming account's lease ready.
     engine.ingestEvidence(
       "A",
       oldIncarnation,
-      dialRefusal("H", "post-transition", 0),
+      sessionEvidence("H", "stale", "established", clock.now()),
     );
-    expect(findLease(engine.snapshot().leases, "H")?.status).not.toBe("dead");
-    expect(await engine.activate("A", oldIncarnation, "H")).toEqual({
-      ok: false,
-      reason: "not-attached",
-    });
-
-    // (d) a late fleet completion stamped with the OLD generation is rejected.
-    const revisionBeforeLateFleet = engine.snapshot().revision;
-    fleet.publish(0, null, [
-      fleetHost("H", "remote"),
-      fleetHost("H2", "remote"),
+    expect(engine.snapshot().leases).toEqual([
+      { hostId: "H", status: "connecting", dead: null },
+      { hostId: "H2", status: "connecting", dead: null },
+      { hostId: "L-B", status: "connecting", dead: null },
     ]);
-    expect(engine.snapshot().revision).toBe(revisionBeforeLateFleet);
 
-    // (e) the generation-1 snapshot published before the transition is in effect.
-    expect(findLease(engine.snapshot().leases, "H")).toBeDefined();
-    expect(findLease(engine.snapshot().leases, "H2")).toBeDefined();
+    const beforeLateFleet = engine.snapshot();
+    fleet.publish(0, null, [fleetHost("old", "remote")]);
+    expect(engine.snapshot()).toEqual(beforeLateFleet);
 
-    engine.dispose();
+    authority.dispose();
   });
 
   it("identity callbacks are accepted monotonically: a callback whose generation is not greater than current is ignored", () => {
@@ -2217,7 +2178,6 @@ describe("SelectionAuthorityEngineImpl - identity transitions", () => {
       localOutage: inertLocalHostOutageSignal,
       clock,
       newIncarnationId: createIncrementingIncarnationIds(),
-      preferredStore: new InMemoryPreferredHostStore(),
       log: silentAuthorityLog,
       poolConfigured: false,
     });
@@ -2380,109 +2340,69 @@ describe("SelectionAuthorityEngineImpl - reporter detach", () => {
   });
 });
 
-describe("SelectionAuthorityEngineImpl - activate (P1.2)", () => {
-  it("refuses a stale incarnation and an unknown host, and accepts a fleet host by writing preferred + emitting cause activate", async () => {
-    const clock = createFakeAuthorityClock(0);
-    const authority = createTestAuthority({
-      initialFleet: {
-        identityGeneration: 0,
-        localHostId: null,
-        hosts: [fleetHost("H", "remote")],
-      },
-      initialIdentityKey: "acct-1",
-      clock,
-    });
-    const { engine, events, preferredStore } = authority;
-    const seqA = engine.allocateAttachSeq("A");
-    const attachA = engine.attach("A", attachRequest(seqA, []));
-    if (!attachA.ok) throw new Error("expected attach to succeed");
-
-    expect(await engine.activate("A", "some-other-incarnation", "H")).toEqual({
-      ok: false,
-      reason: "not-attached",
-    });
-    // F14: a directory-validated write refuses an id the fleet does not hold,
-    // so no path can re-assert a deregistered host.
-    expect(await engine.activate("A", attachA.incarnationId, "ghost")).toEqual({
-      ok: false,
-      reason: "unknown-host",
-    });
-
-    expect(await engine.activate("A", attachA.incarnationId, "H")).toEqual({
-      ok: true,
-    });
-    expect(engine.snapshot().preferredHostId).toBe("H");
-    // Persisted under the signed-in identity, and re-derivation has already
-    // been emitted by the time `ok: true` resolves.
-    expect(preferredStore.load("acct-1")).toBe("H");
-    const selectionEvents = events.filter(
-      (event) => event.kind === "selection",
-    );
-    const last = selectionEvents[selectionEvents.length - 1];
-    if (last === undefined || last.kind !== "selection") {
-      throw new Error("expected a selection event");
-    }
-    expect(last.change.cause).toBe("activate");
-    expect(last.change.preferredHostId).toBe("H");
-    expect(last.change.effectiveHostId).toBe("H");
-
-    authority.dispose();
-  });
-
-  it("refuses a host whose current compat verdict is incompatible (D13)", async () => {
-    const clock = createFakeAuthorityClock(0);
-    const authority = createTestAuthority({
-      initialFleet: {
-        identityGeneration: 0,
-        localHostId: null,
-        hosts: [fleetHost("H", "remote")],
-      },
-      initialIdentityKey: "acct-1",
-      clock,
-    });
-    const { engine } = authority;
-    const seqA = engine.allocateAttachSeq("A");
-    const attachA = engine.attach("A", attachRequest(seqA, []));
-    if (!attachA.ok) throw new Error("expected attach to succeed");
-    engine.ingestEvidence(
-      "A",
-      attachA.incarnationId,
-      compatIncompatible("H", null, INCOMPAT_DETAIL),
-    );
-
-    expect(await engine.activate("A", attachA.incarnationId, "H")).toEqual({
-      ok: false,
-      reason: "incompatible",
-    });
-    expect(engine.snapshot().preferredHostId).toBeNull();
-
-    authority.dispose();
-  });
-});
-
 describe("SelectionAuthorityEngineImpl - fleet shift", () => {
-  it("a fleet snapshot whose localHostId appears emits selectionChanged with cause fleet-shift, targeting the local host", () => {
+  it("emits one fleet shift when a listed computer becomes local while A keeps serving", () => {
+    const authority = createTestAuthority({
+      initialFleet: EMPTY_FLEET_SEED,
+      initialIdentityKey: "account",
+      localHostEnsure: neverResolvingLocalHostEnsurePort(),
+      clock: createFakeAuthorityClock(0),
+      poolConfigured: true,
+    });
+    const { engine, fleet, events } = authority;
+    const a = fleetHost("A", "remote");
+    const members = ["A", "B"];
+    fleet.publishRegistry(0, null, [a, fleetHost("B", "remote")], members);
+    const window = attachReporter(engine, "window");
+    establish(authority, window, "A", "a-session");
+    expect(engine.snapshot()).toMatchObject({
+      targetHostId: null,
+      effectiveHostId: "A",
+      servingPeer: { kind: "computer", hostId: "A" },
+    });
+    const from = events.length;
+
+    fleet.publishRegistry(0, "B", [a, fleetHost("B", "local")], members);
+
+    expect(events.slice(from)).toMatchObject([
+      {
+        kind: "selection",
+        change: {
+          cause: "fleet-shift",
+          targetHostId: "B",
+          previousEffectiveHostId: "A",
+          effectiveHostId: "A",
+          servingPeer: { kind: "computer", hostId: "A" },
+        },
+      },
+    ]);
+    authority.dispose();
+  });
+
+  it("the wire readers carry a new local identity from an empty attach through a fleet shift", () => {
     const clock = createFakeAuthorityClock(0);
     const authority = createTestAuthority({
       initialFleet: EMPTY_FLEET_SEED,
       initialIdentityKey: "acct-1",
       clock,
     });
-    const { events, fleet } = authority;
+    const { engine, events, fleet } = authority;
+    const attach = engine.attach(
+      "A",
+      attachRequest(engine.allocateAttachSeq("A"), []),
+    );
+    expect(parseSelectionAttachResult(attach)).toMatchObject({
+      ok: true,
+      snapshot: { targetHostId: null, effectiveHostId: null },
+    });
 
     fleet.publish(0, "L", [fleetHost("L", "local")]);
-
-    const selectionEvents = events.filter(
-      (event) => event.kind === "selection",
-    );
-    const last = selectionEvents[selectionEvents.length - 1];
-    if (last.kind !== "selection")
-      throw new Error("expected a selection event");
-    expect(last.change.cause).toBe("fleet-shift");
-    expect(last.change.targetHostId).toBe("L");
-    // Derivation is real from P1.2: with no preference, the usable local host
-    // is both the target (M5) and the effective host.
-    expect(last.change.effectiveHostId).toBe("L");
+    expect(parseSelectionChange(lastSelectionChange(events))).toMatchObject({
+      cause: "fleet-shift",
+      targetHostId: "L",
+      effectiveHostId: "L",
+      previousEffectiveHostId: null,
+    });
 
     authority.dispose();
   });
@@ -2508,7 +2428,6 @@ describe("SelectionAuthorityEngineImpl - listener isolation", () => {
       localOutage: inertLocalHostOutageSignal,
       clock,
       newIncarnationId: createIncrementingIncarnationIds(),
-      preferredStore: new InMemoryPreferredHostStore(),
       log: silentAuthorityLog,
       poolConfigured: false,
     });
@@ -2718,7 +2637,6 @@ describe("SelectionAuthorityEngineImpl - A4: identity transition keeps an active
       localOutage: outage,
       clock,
       newIncarnationId: createIncrementingIncarnationIds(),
-      preferredStore: new InMemoryPreferredHostStore(),
       log: silentAuthorityLog,
       poolConfigured: false,
     });
@@ -3130,146 +3048,37 @@ describe("SelectionAuthorityEngineImpl - hasFleetAnswer distinguishes an answere
   });
 });
 
-// ------------------------------------------------------- P1.2 owed pins
-// (host-lifecycle redesign, ticket P1.2 test brief - each pins a real engine
-// behavior that had no test that would catch a regression).
-
-describe("SelectionAuthorityEngineImpl - derivation precedence (P1.2)", () => {
-  it("a usable preferred host outranks a usable local host: effective is the preferred host", async () => {
+describe("SelectionAuthorityEngineImpl - derivation precedence", () => {
+  it("a usable local host outranks a usable remote host that precedes it in fleet order", () => {
     const clock = createFakeAuthorityClock(0);
     const authority = createTestAuthority({
       initialFleet: {
         identityGeneration: 0,
         localHostId: "L",
-        hosts: [fleetHost("L", "local"), fleetHost("P", "remote")],
+        hosts: [fleetHost("R", "remote"), fleetHost("L", "local")],
       },
       initialIdentityKey: "acct-1",
       clock,
-      // A PROVISIONABLE local host, which is what makes this a precedence test
-      // at all. The suite default cannot start L, so L reaches `dead` the
-      // moment the construction-time ensure answers (registry §5) - and a test
-      // whose whole point is "both candidates are usable, the preferred one
-      // wins" would then be proving only that the loser was unusable.
       localHostEnsure: readyLocalHostEnsurePort(),
     });
     const { engine } = authority;
-    const seqA = engine.allocateAttachSeq("A");
-    const attachA = engine.attach("A", attachRequest(seqA, []));
-    if (!attachA.ok) throw new Error("expected attach to succeed");
-
-    // L is usable by `isUsableForSelection` (only `dead` and
-    // `restarting-expected` are excluded). Both P and L are therefore usable
-    // at the moment of activation, which is what makes this a precedence test
-    // rather than a "no other candidate" test.
-    const localLease = findLease(engine.snapshot().leases, "L");
-    if (localLease === undefined) throw new Error("expected a lease for L");
-    expect(isUsableForSelection(localLease)).toBe(true);
-
-    expect(await engine.activate("A", attachA.incarnationId, "P")).toEqual({
-      ok: true,
-    });
-
-    expect(engine.snapshot().preferredHostId).toBe("P");
-    expect(engine.snapshot().targetHostId).toBe("P");
-    expect(engine.snapshot().effectiveHostId).toBe("P");
-
-    // Still true after the activation - L was never made unusable, so this
-    // pins ORDER (the preferred arm runs before the local arm), not merely
-    // "local was unusable so preferred won by default".
-    const localLeaseAfter = findLease(engine.snapshot().leases, "L");
-    if (localLeaseAfter === undefined)
-      throw new Error("expected a lease for L");
-    expect(isUsableForSelection(localLeaseAfter)).toBe(true);
-
-    authority.dispose();
-  });
-});
-
-describe("SelectionAuthorityEngineImpl - F14 deregister-clear (P1.2)", () => {
-  it("a non-empty fleet that omits the preferred host clears preferred and emits cause deregister-clear; an empty fleet does not clear", async () => {
-    const clock = createFakeAuthorityClock(0);
-    const authority = createTestAuthority({
-      initialFleet: {
-        identityGeneration: 0,
-        localHostId: null,
-        hosts: [fleetHost("H", "remote")],
-      },
-      initialIdentityKey: "acct-1",
-      clock,
-    });
-    const { engine, events, fleet, preferredStore } = authority;
-    const seqA = engine.allocateAttachSeq("A");
-    const attachA = engine.attach("A", attachRequest(seqA, []));
-    if (!attachA.ok) throw new Error("expected attach to succeed");
-
-    expect(await engine.activate("A", attachA.incarnationId, "H")).toEqual({
-      ok: true,
-    });
-    expect(engine.snapshot().preferredHostId).toBe("H");
-
-    // An EMPTY fleet must NOT clear the preference (module header: "no hosts"
-    // is what this port publishes before its first genuine registry answer,
-    // and while an identity transition is in flight).
-    fleet.publish(0, null, []);
-    expect(engine.snapshot().preferredHostId).toBe("H");
-    expect(preferredStore.load("acct-1")).toBe("H");
-    const selectionEvents = events.filter(
-      (event) => event.kind === "selection",
+    const attach = engine.attach(
+      "window",
+      attachRequest(engine.allocateAttachSeq("window"), [
+        liveSession("R", "r"),
+        { hostId: "L", sessionId: "l", transportKind: "local-ws" },
+      ]),
     );
-    const afterEmptyFleet = selectionEvents[selectionEvents.length - 1];
-    if (afterEmptyFleet === undefined || afterEmptyFleet.kind !== "selection") {
-      throw new Error("expected a selection event");
-    }
-    expect(afterEmptyFleet.change.cause).not.toBe("deregister-clear");
-
-    // A NON-EMPTY fleet that omits the preferred host clears it and stamps
-    // the cause deregister-clear.
-    fleet.publish(0, null, [fleetHost("OTHER", "remote")]);
-    expect(engine.snapshot().preferredHostId).toBeNull();
-    expect(preferredStore.load("acct-1")).toBeNull();
-    const afterDeregister = events
-      .filter((event) => event.kind === "selection")
-      .at(-1);
-    if (afterDeregister === undefined || afterDeregister.kind !== "selection") {
-      throw new Error("expected a selection event");
-    }
-    expect(afterDeregister.change.cause).toBe("deregister-clear");
-
-    authority.dispose();
-  });
-});
-
-describe("SelectionAuthorityEngineImpl - identity wipe (P1.2, G1)", () => {
-  it("activating under identity A then transitioning to B empties A's preferred bucket and B inherits nothing", async () => {
-    const clock = createFakeAuthorityClock(0);
-    const authority = createTestAuthority({
-      initialFleet: {
-        identityGeneration: 0,
-        localHostId: null,
-        hosts: [fleetHost("H", "remote")],
-      },
-      initialIdentityKey: "acct-A",
-      clock,
+    if (!attach.ok) throw new Error("expected attach to succeed");
+    expect(attach.snapshot).toMatchObject({
+      targetHostId: "L",
+      effectiveHostId: "L",
+      servingPeer: { kind: "computer", hostId: "L" },
+      leases: [
+        { hostId: "R", status: "ready" },
+        { hostId: "L", status: "ready" },
+      ],
     });
-    const { engine, identity, preferredStore } = authority;
-    const seqA = engine.allocateAttachSeq("A");
-    const attachA = engine.attach("A", attachRequest(seqA, []));
-    if (!attachA.ok) throw new Error("expected attach to succeed");
-
-    expect(await engine.activate("A", attachA.incarnationId, "H")).toEqual({
-      ok: true,
-    });
-    expect(preferredStore.load("acct-A")).toBe("H");
-
-    identity.set("acct-B");
-
-    // A's bucket is wiped, not merely left behind - a shared machine must not
-    // be able to read A's choice back out of the store later.
-    expect(preferredStore.load("acct-A")).toBeNull();
-    // B inherits nothing: no bucket was ever written for acct-B, and the
-    // engine's own preferred is null immediately after the transition.
-    expect(preferredStore.load("acct-B")).toBeNull();
-    expect(engine.snapshot().preferredHostId).toBeNull();
 
     authority.dispose();
   });
@@ -3325,37 +3134,34 @@ interface DeferredEnsure {
 
 function createDeferredEnsure(): DeferredEnsure {
   const calls = { count: 0 };
-  const pending: Array<
-    (
-      value: { ok: true } | { ok: false; reason: string; deferred: boolean },
-    ) => void
-  > = [];
+  type Outcome =
+    | { ok: true }
+    | { ok: false; reason: string; deferred: boolean };
+  const pending: PromiseWithResolvers<Outcome>[] = [];
+  async function complete(outcome: Outcome): Promise<void> {
+    const request = pending.shift();
+    if (request === undefined) throw new Error("no pending ensure");
+    request.resolve(outcome);
+    await request.promise;
+  }
   return {
     port: {
       ensureReady: () => {
         calls.count += 1;
-        return new Promise((resolve) => {
-          pending.push(resolve);
-        });
+        const request = Promise.withResolvers<Outcome>();
+        pending.push(request);
+        return request.promise;
       },
     },
     calls,
-    resolve: async (ok: boolean) => {
-      const resolve = pending.shift();
-      if (resolve === undefined) throw new Error("no pending ensure");
-      resolve(
+    resolve: (ok: boolean) =>
+      complete(
         ok
           ? { ok: true }
           : { ok: false, reason: "ensure-failed", deferred: false },
-      );
-      await Promise.resolve();
-    },
-    resolveDeferred: async () => {
-      const resolve = pending.shift();
-      if (resolve === undefined) throw new Error("no pending ensure");
-      resolve({ ok: false, reason: "lifecycle-lane-busy", deferred: true });
-      await Promise.resolve();
-    },
+      ),
+    resolveDeferred: () =>
+      complete({ ok: false, reason: "lifecycle-lane-busy", deferred: true }),
   };
 }
 
@@ -3368,104 +3174,75 @@ function assertEmptyIff(input: {
   const isEmpty = input.effectiveHostId === null;
   const shouldBeEmpty = !anyUsable && input.ensureUnavailableOrFailed;
   expect(isEmpty).toBe(shouldBeEmpty);
-  expect(shouldBeEmpty).toBe(isEmpty);
-}
-
-class ScriptedPreferredHostStore implements PreferredHostStore {
-  private readonly byIdentity = new Map<string, string>();
-  private failNextWrite = false;
-  writeCount = 0;
-
-  failNext(): void {
-    this.failNextWrite = true;
-  }
-
-  load(identityKey: string | null): string | null {
-    if (identityKey === null) return null;
-    return this.byIdentity.get(identityKey) ?? null;
-  }
-
-  save(
-    identityKey: string | null,
-    hostId: string | null,
-  ): PreferredHostSaveResult {
-    this.writeCount += 1;
-    if (this.failNextWrite) {
-      this.failNextWrite = false;
-      return { ok: false, reason: "disk-full" };
-    }
-    if (identityKey === null) return { ok: true };
-    if (hostId === null) {
-      this.byIdentity.delete(identityKey);
-      return { ok: true };
-    }
-    this.byIdentity.set(identityKey, hostId);
-    return { ok: true };
-  }
 }
 
 describe("SelectionAuthorityEngineImpl - P1.3 failover scenarios", () => {
-  it("A1: preferred remote dies → fallback immediately, no stability window", async () => {
+  it("fails over immediately when the local host dies", async () => {
     const clock = createFakeAuthorityClock(0);
+    const ensure = createDeferredEnsure();
     const authority = createTestAuthority({
       initialFleet: {
         identityGeneration: 0,
         localHostId: "L",
-        hosts: [fleetHost("L", "local"), fleetHost("P", "remote")],
+        hosts: [fleetHost("L", "local"), fleetHost("R", "remote")],
       },
       initialIdentityKey: "acct-1",
       clock,
-      // L IS THE FALLBACK, so this machine's host has to be startable. With
-      // the suite's unavailable port L reads `dead` once the engine's ensure
-      // answers, and the assertion below would be measuring ∅ - a real and
-      // correct outcome (registry §5), but a different scenario.
-      localHostEnsure: readyLocalHostEnsurePort(),
+      localHostEnsure: ensure.port,
     });
     const { engine } = authority;
     const incarnation = attachReporter(engine, "A");
-    expect(await engine.activate("A", incarnation, "P")).toEqual({ ok: true });
-    expect(engine.snapshot().effectiveHostId).toBe("P");
-
-    killHostWithRefusals(engine, "A", incarnation, "P");
-    clock.advance(0);
-    expect(findLease(engine.snapshot().leases, "P")?.status).toBe("dead");
+    engine.ingestEvidence("A", incarnation, {
+      ...sessionEvidence("L", "s1", "established", clock.now()),
+      transportKind: "local-ws",
+    });
+    await ensure.resolve(true);
     expect(engine.snapshot().effectiveHostId).toBe("L");
+
+    engine.ingestEvidence("A", incarnation, {
+      ...sessionEvidence("L", "s1", "lost", clock.now()),
+      transportKind: "local-ws",
+    });
+    killHostWithRefusals(engine, "A", incarnation, "L");
+    await ensure.resolve(false);
+    expect(findLease(engine.snapshot().leases, "L")?.status).toBe("dead");
+    expect(engine.snapshot().effectiveHostId).toBe("R");
     expect(lastSelectionChange(authority.events).cause).toBe("failover");
 
     authority.dispose();
   });
 
-  it("A2: preferred returns → home only after the 20s stability window, cause recovery", async () => {
+  it("reports recovery when the local host completes its 20 s stability window", async () => {
     const clock = createFakeAuthorityClock(0);
+    const ensure = createDeferredEnsure();
     const authority = createTestAuthority({
       initialFleet: {
         identityGeneration: 0,
         localHostId: "L",
-        hosts: [fleetHost("L", "local"), fleetHost("P", "remote")],
+        hosts: [fleetHost("L", "local"), fleetHost("R", "remote")],
       },
       initialIdentityKey: "acct-1",
       clock,
-      // L is the fallback the window serves from until P earns its way back.
-      localHostEnsure: readyLocalHostEnsurePort(),
+      localHostEnsure: ensure.port,
     });
     const { engine } = authority;
     const incarnation = attachReporter(engine, "A");
-    expect(await engine.activate("A", incarnation, "P")).toEqual({ ok: true });
-    killHostWithRefusals(engine, "A", incarnation, "P");
-    expect(engine.snapshot().effectiveHostId).toBe("L");
+    await ensure.resolve(false);
+    expect(findLease(engine.snapshot().leases, "L")?.status).toBe("dead");
+    expect(engine.snapshot().effectiveHostId).toBe("R");
 
     engine.ingestEvidence(
       "A",
       incarnation,
-      dialOutcome("P", "revive", "success", clock.now()),
+      dialOutcome("L", "revive", "success", clock.now()),
     );
-    expect(engine.snapshot().effectiveHostId).toBe("L");
+    expect(engine.snapshot().effectiveHostId).toBe("R");
 
     clock.advance(RETURN_TO_TARGET_STABILITY_MS - 1);
-    expect(engine.snapshot().effectiveHostId).toBe("L");
+    expect(engine.snapshot().effectiveHostId).toBe("R");
 
     clock.advance(1);
-    expect(engine.snapshot().effectiveHostId).toBe("P");
+    expect(engine.snapshot().effectiveHostId).toBe("L");
     expect(lastSelectionChange(authority.events).cause).toBe("recovery");
 
     authority.dispose();
@@ -3473,46 +3250,44 @@ describe("SelectionAuthorityEngineImpl - P1.3 failover scenarios", () => {
 
   it("A3: fallback restart while FailedOver → no third-host hop (M6)", async () => {
     const clock = createFakeAuthorityClock(0);
+    const ensure = createDeferredEnsure();
     const authority = createTestAuthority({
       initialFleet: {
         identityGeneration: 0,
         localHostId: "L",
         hosts: [
           fleetHost("L", "local"),
-          fleetHost("P", "remote"),
-          fleetHost("C", "remote"),
+          fleetHost("R1", "remote"),
+          fleetHost("R2", "remote"),
         ],
       },
       initialIdentityKey: "acct-1",
       clock,
-      // L is the fallback the failover lands on; C is the third host M6 must
-      // keep the window from hopping to. Both need L to be startable, or the
-      // failover would land on C in the first place and there would be no
-      // second hop to forbid.
-      localHostEnsure: readyLocalHostEnsurePort(),
+      localHostEnsure: ensure.port,
     });
     const { engine } = authority;
     const incarnation = attachReporter(engine, "A");
-    expect(await engine.activate("A", incarnation, "P")).toEqual({ ok: true });
-    killHostWithRefusals(engine, "A", incarnation, "P");
-    expect(engine.snapshot().effectiveHostId).toBe("L");
-    expect(findLease(engine.snapshot().leases, "C")?.status).toBe("connecting");
+    await ensure.resolve(false);
+    expect(engine.snapshot().effectiveHostId).toBe("R1");
+    expect(findLease(engine.snapshot().leases, "R2")?.status).toBe(
+      "connecting",
+    );
+    engine.ingestEvidence(
+      "A",
+      incarnation,
+      dialOutcome("R1", "r1-ok", "success", clock.now()),
+    );
 
     engine.ingestEvidence(
       "A",
       incarnation,
-      restartIntent("L", "tomb-fallback", null, clock.now()),
+      restartIntent("R1", "tomb-fallback", null, clock.now()),
     );
-    expect(findLease(engine.snapshot().leases, "L")?.status).toBe(
+    expect(findLease(engine.snapshot().leases, "R1")?.status).toBe(
       "restarting-expected",
     );
-    expect(engine.snapshot().effectiveHostId).toBe("L");
+    expect(engine.snapshot().effectiveHostId).toBe("R1");
 
-    // Advance past BOTH stability windows (failover-candidate and
-    // return-to-target) while the restart episode (60s) is still open. Once
-    // damping alone would admit a hop, the HOLD rule is the only thing that
-    // can still keep the window on L instead of jumping to the third usable
-    // host C.
     expect(
       Math.max(FAILOVER_CANDIDATE_STABILITY_MS, RETURN_TO_TARGET_STABILITY_MS) +
         5_000,
@@ -3521,124 +3296,53 @@ describe("SelectionAuthorityEngineImpl - P1.3 failover scenarios", () => {
       Math.max(FAILOVER_CANDIDATE_STABILITY_MS, RETURN_TO_TARGET_STABILITY_MS) +
         5_000,
     );
-    expect(engine.snapshot().effectiveHostId).toBe("L");
+    expect(engine.snapshot().effectiveHostId).toBe("R1");
 
     const afterRestart = authority.events.filter(
       (event) => event.kind === "selection",
     );
     for (const event of afterRestart) {
       if (event.kind !== "selection") continue;
-      expect(event.change.effectiveHostId).not.toBe("C");
+      expect(event.change.effectiveHostId).not.toBe("R2");
     }
-    expect(engine.snapshot().effectiveHostId).toBe("L");
+    expect(engine.snapshot().effectiveHostId).toBe("R1");
 
     authority.dispose();
   });
 
-  it("A4: Activate mid-FailedOver → immediately OnTarget, cause activate, damping bypassed", async () => {
-    const clock = createFakeAuthorityClock(0);
-    const authority = createTestAuthority({
-      initialFleet: {
-        identityGeneration: 0,
-        localHostId: "L",
-        hosts: [
-          fleetHost("L", "local"),
-          fleetHost("P", "remote"),
-          fleetHost("C", "remote"),
-        ],
-      },
-      initialIdentityKey: "acct-1",
-      clock,
-      // L is the fallback the window is sitting on when the Activate lands -
-      // the FailedOver phase this bypasses damping from.
-      localHostEnsure: readyLocalHostEnsurePort(),
-    });
-    const { engine } = authority;
-    const incarnation = attachReporter(engine, "A");
-    expect(await engine.activate("A", incarnation, "P")).toEqual({ ok: true });
-    killHostWithRefusals(engine, "A", incarnation, "P");
-    expect(engine.snapshot().effectiveHostId).toBe("L");
-
-    expect(await engine.activate("A", incarnation, "C")).toEqual({ ok: true });
-    clock.advance(0);
-    expect(engine.snapshot().preferredHostId).toBe("C");
-    expect(engine.snapshot().targetHostId).toBe("C");
-    expect(engine.snapshot().effectiveHostId).toBe("C");
-    expect(lastSelectionChange(authority.events).cause).toBe("activate");
-
-    authority.dispose();
-  });
-
-  it("A5: deregister preferred → preferred null, target local, cause deregister-clear", async () => {
-    const clock = createFakeAuthorityClock(0);
-    const authority = createTestAuthority({
-      initialFleet: {
-        identityGeneration: 0,
-        localHostId: "L",
-        hosts: [fleetHost("L", "local"), fleetHost("P", "remote")],
-      },
-      initialIdentityKey: "acct-1",
-      clock,
-    });
-    const { engine, fleet } = authority;
-    const incarnation = attachReporter(engine, "A");
-    expect(await engine.activate("A", incarnation, "P")).toEqual({ ok: true });
-
-    fleet.publish(0, "L", [fleetHost("L", "local")]);
-    expect(engine.snapshot().preferredHostId).toBeNull();
-    expect(engine.snapshot().targetHostId).toBe("L");
-    expect(lastSelectionChange(authority.events).cause).toBe(
-      "deregister-clear",
-    );
-
-    authority.dispose();
-  });
-
-  it("A6: a healthy remote preferred still ensures a DOWN local host (target-independent lifecycle), and stays on the remote while it boots", async () => {
-    // Decision 2026-08-19: the local host's lifecycle does not depend on which
-    // host a window is pointed at. This test used to pin the opposite ("does
-    // not ensure local; killing the remote requests ensure once").
+  it("retries local provisioning after cooldown and keeps serving from the remote during startup", async () => {
     const clock = createFakeAuthorityClock(0);
     const ensure = createDeferredEnsure();
     const authority = createTestAuthority({
       initialFleet: {
         identityGeneration: 0,
         localHostId: "L",
-        hosts: [fleetHost("L", "local"), fleetHost("P", "remote")],
+        hosts: [fleetHost("L", "local"), fleetHost("R", "remote")],
       },
       initialIdentityKey: "acct-1",
       clock,
       localHostEnsure: ensure.port,
-      seedPreferred: "P",
     });
     const { engine } = authority;
     const incarnation = attachReporter(engine, "A");
-    expect(engine.snapshot().preferredHostId).toBe("P");
-    expect(engine.snapshot().effectiveHostId).toBe("P");
-
-    // Cold boot: L is never-dialed, so the ensure fires at once - exactly as
-    // it would with L preferred - and the window keeps serving P meanwhile.
-    expect(ensure.calls.count).toBe(1);
-    expect(findLease(engine.snapshot().leases, "L")?.status).toBe("connecting");
-    expect(engine.snapshot().effectiveHostId).toBe("P");
-
-    // The converge answers: proof of life for L. Nothing moves - P is the
-    // preferred host and it is serving.
-    await ensure.resolve(true);
-    expect(engine.snapshot().effectiveHostId).toBe("P");
     expect(ensure.calls.count).toBe(1);
 
-    // L dies later (something pinned to it dialed it and was refused). The
-    // engine brings it back although P is healthy and effective: down means
-    // ensure, whichever host is the target.
-    killHostWithRefusals(engine, "A", incarnation, "L");
+    await ensure.resolve(false);
+    expect(findLease(engine.snapshot().leases, "L")?.status).toBe("dead");
+    expect(engine.snapshot().effectiveHostId).toBe("R");
+
+    // Cooldown lapses while R is serving: L automatically requests ensure #2,
+    // and R keeps serving while L's ensure is in flight.
+    clock.advance(LOCAL_ENSURE_RETRY_COOLDOWN_MS);
     expect(ensure.calls.count).toBe(2);
     expect(findLease(engine.snapshot().leases, "L")?.status).toBe("connecting");
-    expect(engine.snapshot().effectiveHostId).toBe("P");
+    expect(engine.snapshot().effectiveHostId).toBe("R");
+    clock.advance(RETURN_TO_TARGET_STABILITY_MS);
+    expect(engine.snapshot().effectiveHostId).toBe("R");
 
-    // And when P dies too, L - already booting - is the fallback, with no
-    // second request stacked on the one in flight.
-    killHostWithRefusals(engine, "A", incarnation, "P");
+    // When R dies while L is already booting, L becomes effective immediately
+    // with no third ensure stacked on the one in flight.
+    killHostWithRefusals(engine, "A", incarnation, "R");
     expect(ensure.calls.count).toBe(2);
     expect(engine.snapshot().effectiveHostId).toBe("L");
 
@@ -3647,78 +3351,12 @@ describe("SelectionAuthorityEngineImpl - P1.3 failover scenarios", () => {
 
   it("does not hold a return-to-target behind an incumbent that has itself died", async () => {
     const clock = createFakeAuthorityClock(0);
-    const authority = createTestAuthority({
-      initialFleet: {
-        identityGeneration: 0,
-        localHostId: "L",
-        hosts: [fleetHost("L", "local"), fleetHost("P", "remote")],
-      },
-      initialIdentityKey: "acct-1",
-      clock,
-      // L is the fallback the return-to-target hold sits on; it has to be
-      // startable, or the failover in step 2 lands on ∅ instead of L and
-      // there is no incumbent for step 4 to kill.
-      localHostEnsure: readyLocalHostEnsurePort(),
-    });
-    const { engine } = authority;
-    const incarnation = attachReporter(engine, "A");
-
-    // 1. Activate P -> effective P, target P.
-    expect(await engine.activate("A", incarnation, "P")).toEqual({ ok: true });
-    expect(engine.snapshot().effectiveHostId).toBe("P");
-
-    // 2. Kill P -> failover to L. Target stays P (A2's shape): this is the
-    // premise for a return-to-target hold to have anything to hold later.
-    killHostWithRefusals(engine, "A", incarnation, "P");
-    expect(engine.snapshot().targetHostId).toBe("P");
-    expect(engine.snapshot().effectiveHostId).toBe("L");
-
-    // 3. P proves alive -> the return-to-target window opens and the engine
-    // keeps serving L. Premise that the hold is REAL: a few seconds into the
-    // window, still L - without this check the arm under test could pass
-    // vacuously because the hold never engaged in the first place.
-    engine.ingestEvidence(
-      "A",
-      incarnation,
-      dialOutcome("P", "revive", "success", clock.now()),
-    );
-    expect(engine.snapshot().effectiveHostId).toBe("L");
-    clock.advance(3_000);
-    expect(engine.snapshot().effectiveHostId).toBe("L");
-
-    // 4. Now L - the INCUMBENT the hold is protecting - dies too, the same
-    // three-refusal recipe used against P in step 2. The engine's ensure fires
-    // in that same pass (down means bring it back, whichever host is the
-    // target), so the PUBLISHED lease is the in-flight arm's `connecting`,
-    // not `dead` - L is being started, not written off.
-    killHostWithRefusals(engine, "A", incarnation, "L");
-    expect(findLease(engine.snapshot().leases, "L")?.status).toBe("connecting");
-
-    // 5. The engine must not keep serving a host it has itself called dead
-    // (and is now merely booting) for the remaining ~17s of the 20s window
-    // (clock is at 3_000ms, well inside RETURN_TO_TARGET_STABILITY_MS). Under
-    // the old code - the bypass arm asks only about the destination, never
-    // the origin - this read L until t=20_000; and an incumbent held usable
-    // only by the engine's own in-flight ensure is no more able to serve than
-    // a dead one, so that hold does not keep the window either.
-    expect(engine.snapshot().effectiveHostId).toBe("P");
-    expect(lastSelectionChange(authority.events).cause).toBe("recovery");
-
-    authority.dispose();
-  });
-
-  it("returns to a revived target at once when the incumbent is a local host held usable only by the engine's own in-flight ensure", async () => {
-    // The consequence of the incumbent rule stated for the decided lifecycle:
-    // a booting local host is a CANDIDATE (∅ never shows for it) but not
-    // something to keep serving a window from once the target can. Before,
-    // the return window would sit on it for up to 20s.
-    const clock = createFakeAuthorityClock(0);
     const ensure = createDeferredEnsure();
     const authority = createTestAuthority({
       initialFleet: {
         identityGeneration: 0,
         localHostId: "L",
-        hosts: [fleetHost("L", "local"), fleetHost("P", "remote")],
+        hosts: [fleetHost("L", "local"), fleetHost("R", "remote")],
       },
       initialIdentityKey: "acct-1",
       clock,
@@ -3726,76 +3364,61 @@ describe("SelectionAuthorityEngineImpl - P1.3 failover scenarios", () => {
     });
     const { engine } = authority;
     const incarnation = attachReporter(engine, "A");
-    // The cold-boot ensure for the never-dialed L is in flight from attach.
-    expect(ensure.calls.count).toBe(1);
+    await ensure.resolve(false);
+    expect(engine.snapshot().targetHostId).toBe("L");
+    expect(engine.snapshot().effectiveHostId).toBe("R");
 
-    // 1. Activate P -> effective P.
-    expect(await engine.activate("A", incarnation, "P")).toEqual({ ok: true });
-    expect(engine.snapshot().effectiveHostId).toBe("P");
-
-    // 2. Kill P -> failover to L, whose only claim to usability is the ensure
-    // still in flight (no dial, no session).
-    killHostWithRefusals(engine, "A", incarnation, "P");
-    expect(engine.snapshot().effectiveHostId).toBe("L");
-    expect(findLease(engine.snapshot().leases, "L")?.status).toBe("connecting");
-
-    // 3. P proves alive. No 20s hold on a host that is not serving anyone:
-    // the window goes home now.
     engine.ingestEvidence(
       "A",
       incarnation,
-      dialOutcome("P", "revive", "success", clock.now()),
+      dialOutcome("L", "revive", "success", clock.now()),
     );
-    expect(engine.snapshot().effectiveHostId).toBe("P");
+    expect(engine.snapshot().effectiveHostId).toBe("R");
+    clock.advance(3_000);
+    expect(engine.snapshot().effectiveHostId).toBe("R");
+
+    killHostWithRefusals(engine, "A", incarnation, "R");
+    expect(findLease(engine.snapshot().leases, "R")?.status).toBe("dead");
+    expect(engine.snapshot().effectiveHostId).toBe("L");
     expect(lastSelectionChange(authority.events).cause).toBe("recovery");
 
-    // 4. And a live session on L is what WOULD have kept the window - the
-    // in-flight arm reads `ready` for it, which is service. Prove the guard
-    // is about service, not about the token: with a session, the same revive
-    // is damped for the full window.
-    //
-    // The first authority is disposed HERE, not at the end: the control below
-    // shares this `clock`, so an engine left armed would also take timer
-    // callbacks from the `advance` that drives the control's return window.
-    // Nothing above is asserted again, so those callbacks could not change a
-    // verdict - but a second engine reacting to the first one's deadlines is
-    // not a fixture anyone should have to reason about.
     authority.dispose();
-    const authority2 = createTestAuthority({
-      initialFleet: {
-        identityGeneration: 0,
-        localHostId: "L",
-        hosts: [fleetHost("L", "local"), fleetHost("P", "remote")],
-      },
-      initialIdentityKey: "acct-1",
-      clock,
-      localHostEnsure: createDeferredEnsure().port,
-    });
-    const incarnation2 = attachReporter(authority2.engine, "A");
-    expect(await authority2.engine.activate("A", incarnation2, "P")).toEqual({
-      ok: true,
-    });
-    killHostWithRefusals(authority2.engine, "A", incarnation2, "P");
-    expect(authority2.engine.snapshot().effectiveHostId).toBe("L");
-    authority2.engine.ingestEvidence(
-      "A",
-      incarnation2,
-      sessionEvidence("L", "s-local", "established", clock.now()),
-    );
-    expect(findLease(authority2.engine.snapshot().leases, "L")?.status).toBe(
-      "ready",
-    );
-    authority2.engine.ingestEvidence(
-      "A",
-      incarnation2,
-      dialOutcome("P", "revive", "success", clock.now()),
-    );
-    expect(authority2.engine.snapshot().effectiveHostId).toBe("L");
-    clock.advance(RETURN_TO_TARGET_STABILITY_MS);
-    expect(authority2.engine.snapshot().effectiveHostId).toBe("P");
-
-    authority2.dispose();
   });
+
+  it.each([false, true])(
+    "a local identity swap waits for the new target only when the booting incumbent has a live session (live = %s)",
+    (live) => {
+      const clock = createFakeAuthorityClock(0);
+      const ensure = createDeferredEnsure();
+      const authority = createTestAuthority({
+        initialFleet: {
+          identityGeneration: 0,
+          localHostId: "L1",
+          hosts: [fleetHost("L1", "local")],
+        },
+        initialIdentityKey: "acct-1",
+        clock,
+        localHostEnsure: ensure.port,
+      });
+      const { engine, fleet } = authority;
+      const window = attachReporter(engine, "window");
+      if (live) establish(authority, window, "L1", "s-local");
+      expect(ensure.calls.count).toBe(1);
+      expect(engine.snapshot().effectiveHostId).toBe("L1");
+
+      fleet.publish(0, "L2", [
+        fleetHost("L1", "remote"),
+        fleetHost("L2", "local"),
+      ]);
+      if (live) {
+        clock.advance(RETURN_TO_TARGET_STABILITY_MS - 1);
+        expect(engine.snapshot().effectiveHostId).toBe("L1");
+        clock.advance(1);
+      }
+      expect(engine.snapshot().effectiveHostId).toBe("L2");
+      authority.dispose();
+    },
+  );
 });
 
 describe("SelectionAuthorityEngineImpl - P1.3 empty-set unification", () => {
@@ -3952,227 +3575,9 @@ describe("SelectionAuthorityEngineImpl - P1.3 empty-set unification", () => {
   });
 });
 
-describe("SelectionAuthorityEngineImpl - P1.3 same-effective Activate (C1 engine)", () => {
-  it("Activate a third dead host while FailedOver emits selectionChanged with unchanged effective", async () => {
-    const clock = createFakeAuthorityClock(0);
-    const authority = createTestAuthority({
-      initialFleet: {
-        identityGeneration: 0,
-        localHostId: null,
-        hosts: [
-          fleetHost("A", "remote"),
-          fleetHost("B", "remote"),
-          fleetHost("C", "remote"),
-        ],
-      },
-      initialIdentityKey: "acct-1",
-      clock,
-    });
-    const { engine, events } = authority;
-    const incarnation = attachReporter(engine, "W");
-    expect(await engine.activate("W", incarnation, "A")).toEqual({ ok: true });
-    killHostWithRefusals(engine, "W", incarnation, "C");
-    killHostWithRefusals(engine, "W", incarnation, "A");
-    expect(engine.snapshot().effectiveHostId).toBe("B");
-    expect(engine.snapshot().targetHostId).toBe("A");
-
-    const previousEffective = engine.snapshot().effectiveHostId;
-    const before = events.filter((event) => event.kind === "selection").length;
-    expect(await engine.activate("W", incarnation, "C")).toEqual({ ok: true });
-    const after = events.filter((event) => event.kind === "selection");
-    expect(after.length).toBe(before + 1);
-    const change = lastSelectionChange(after);
-    expect(change.preferredHostId).toBe("C");
-    expect(change.targetHostId).toBe("C");
-    expect(change.effectiveHostId).toBe(previousEffective);
-    expect(change.previousEffectiveHostId).toBe(previousEffective);
-    expect(change.cause).toBe("activate");
-
-    authority.dispose();
-  });
-});
-
-describe("SelectionAuthorityEngineImpl - P1.3 persist-failed activate (E1/E2 engine)", () => {
-  it("E1: failed write → persist-failed, nothing committed or emitted", async () => {
-    const clock = createFakeAuthorityClock(0);
-    const store = new ScriptedPreferredHostStore();
-    store.failNext();
-    const authority = createTestAuthority({
-      initialFleet: {
-        identityGeneration: 0,
-        localHostId: null,
-        hosts: [fleetHost("H", "remote")],
-      },
-      initialIdentityKey: "acct-1",
-      clock,
-      preferredStore: store,
-    });
-    const incarnation = attachReporter(authority.engine, "A");
-    const before = authority.events.filter(
-      (event) => event.kind === "selection",
-    ).length;
-
-    expect(await authority.engine.activate("A", incarnation, "H")).toEqual({
-      ok: false,
-      reason: "persist-failed",
-    });
-    expect(authority.engine.snapshot().preferredHostId).toBeNull();
-    expect(store.load("acct-1")).toBeNull();
-    expect(
-      authority.events.filter((event) => event.kind === "selection").length,
-    ).toBe(before);
-
-    authority.dispose();
-  });
-
-  it("E2: failed write then retry with a succeeding write is durable", async () => {
-    const clock = createFakeAuthorityClock(0);
-    const store = new ScriptedPreferredHostStore();
-    store.failNext();
-    const authority = createTestAuthority({
-      initialFleet: {
-        identityGeneration: 0,
-        localHostId: null,
-        hosts: [fleetHost("H", "remote")],
-      },
-      initialIdentityKey: "acct-1",
-      clock,
-      preferredStore: store,
-    });
-    const incarnation = attachReporter(authority.engine, "A");
-    expect(await authority.engine.activate("A", incarnation, "H")).toEqual({
-      ok: false,
-      reason: "persist-failed",
-    });
-    expect(authority.engine.snapshot().preferredHostId).toBeNull();
-
-    expect(await authority.engine.activate("A", incarnation, "H")).toEqual({
-      ok: true,
-    });
-    expect(authority.engine.snapshot().preferredHostId).toBe("H");
-    expect(store.load("acct-1")).toBe("H");
-    expect(lastSelectionChange(authority.events).cause).toBe("activate");
-
-    authority.dispose();
-  });
-});
-
-describe("SelectionAuthorityEngineImpl - P1.3 F14 clear on identity adopt (H)", () => {
-  function buildTransitionPorts(input: {
-    readonly bPreference: string;
-    readonly bFleet: {
-      readonly localHostId: string | null;
-      readonly hosts: readonly HostFleetEntry[];
-    };
-  }): {
-    engine: SelectionAuthorityEngineImpl;
-    events: readonly RecordedEngineEvent[];
-    transition: () => void;
-  } {
-    const store = new InMemoryPreferredHostStore();
-    store.save("acct-B", input.bPreference);
-    const fleet = new InMemoryHostFleetSource({
-      revision: 0,
-      identityGeneration: 0,
-      localHostId: "L-A",
-      hosts: [fleetHost("L-A", "local")],
-    });
-    let identityState = { identityKey: "acct-A", generation: 0 };
-    const identityListeners = new Set<
-      (identity: { identityKey: string | null; generation: number }) => void
-    >();
-    const identity: AuthorityIdentitySource = {
-      current: () => identityState,
-      onChanged: (listener) => {
-        identityListeners.add(listener);
-        return { dispose: () => identityListeners.delete(listener) };
-      },
-    };
-    const engine = new SelectionAuthorityEngineImpl({
-      fleet,
-      identity,
-      localHostEnsure: unavailableLocalHostEnsurePort,
-      localOutage: inertLocalHostOutageSignal,
-      clock: createFakeAuthorityClock(0),
-      newIncarnationId: createIncrementingIncarnationIds(),
-      preferredStore: store,
-      log: silentAuthorityLog,
-      poolConfigured: false,
-    });
-    const { events } = recordEngineEvents(engine);
-    fleet.publish(1, input.bFleet.localHostId, input.bFleet.hosts);
-    return {
-      engine,
-      events,
-      transition: () => {
-        identityState = { identityKey: "acct-B", generation: 1 };
-        for (const listener of Array.from(identityListeners)) {
-          listener(identityState);
-        }
-      },
-    };
-  }
-
-  it("H1: already-available B fleet that omits B's persisted preference clears it as deregister-clear", () => {
-    const ports = buildTransitionPorts({
-      bPreference: "GONE",
-      bFleet: {
-        localHostId: "L-B",
-        hosts: [fleetHost("L-B", "local"), fleetHost("OTHER", "remote")],
-      },
-    });
-    ports.transition();
-    expect(ports.engine.snapshot().preferredHostId).toBeNull();
-    expect(ports.engine.snapshot().targetHostId).toBe("L-B");
-    expect(lastSelectionChange(ports.events).cause).toBe("deregister-clear");
-    ports.engine.dispose();
-  });
-
-  it("H2: already-available B fleet that still holds B's preference keeps it, cause fleet-shift", () => {
-    const ports = buildTransitionPorts({
-      bPreference: "L-B",
-      bFleet: {
-        localHostId: "L-B",
-        hosts: [fleetHost("L-B", "local"), fleetHost("OTHER", "remote")],
-      },
-    });
-    ports.transition();
-    expect(ports.engine.snapshot().preferredHostId).toBe("L-B");
-    expect(ports.engine.snapshot().targetHostId).toBe("L-B");
-    expect(lastSelectionChange(ports.events).cause).toBe("fleet-shift");
-    ports.engine.dispose();
-  });
-
-  it("H3: an empty already-available fleet never clears the persisted preference", () => {
-    const ports = buildTransitionPorts({
-      bPreference: "GONE",
-      bFleet: { localHostId: null, hosts: [] },
-    });
-    ports.transition();
-    expect(ports.engine.snapshot().preferredHostId).toBe("GONE");
-    expect(lastSelectionChange(ports.events).cause).not.toBe(
-      "deregister-clear",
-    );
-    ports.engine.dispose();
-  });
-});
-
 // --------------------------------------------- P3.2: D13 at the derivation
-// (host-lifecycle redesign, ticket P3.2 acceptance).
-//
-// The production guard is `isUsableForSelection`, which excludes every `dead`
-// reason and therefore excluded `incompatible` from the day the arm landed.
-// What did NOT exist was a scenario exercising it: the predicate had a unit
-// test and Activate had a refusal test, but no FAILOVER ever ran with an
-// incompatible host in the candidate set. These are that scenario - a green
-// run here is not evidence of new production behavior, it is evidence the
-// behavior was never asked.
 describe("SelectionAuthorityEngineImpl - P3.2 D13: incompatible is never a candidate", () => {
-  it("failover skips an incompatible remote and takes the healthy host BEHIND it in fleet order", async () => {
-    // No local host, so the choice is made purely among remotes by the third
-    // derivation arm - MRU first, then fleet order. X is seeded BEFORE Y, so an
-    // engine that forgot D13 would take X: the assertion discriminates rather
-    // than merely agreeing with the current implementation.
+  it("failover skips an incompatible remote and takes the healthy host BEHIND it in fleet order", () => {
     const clock = createFakeAuthorityClock(0);
     const authority = createTestAuthority({
       initialFleet: {
@@ -4189,7 +3594,7 @@ describe("SelectionAuthorityEngineImpl - P3.2 D13: incompatible is never a candi
     });
     const { engine } = authority;
     const incarnation = attachReporter(engine, "A");
-    expect(await engine.activate("A", incarnation, "P")).toEqual({ ok: true });
+    expect(engine.snapshot().effectiveHostId).toBe("P");
     engine.ingestEvidence(
       "A",
       incarnation,
@@ -4208,10 +3613,7 @@ describe("SelectionAuthorityEngineImpl - P3.2 D13: incompatible is never a candi
     authority.dispose();
   });
 
-  it("a PREFERRED host that goes incompatible after an app update falls over, with the switch cause the toast reads", async () => {
-    // C4 hole 2, arm one. The app updates, the running host is suddenly a
-    // version behind, and its verdict arrives while it is the preferred and
-    // effective host. Track the cause as well as the new destination.
+  it("fails over when an update makes the effective host incompatible", () => {
     const clock = createFakeAuthorityClock(0);
     const authority = createTestAuthority({
       initialFleet: {
@@ -4224,7 +3626,6 @@ describe("SelectionAuthorityEngineImpl - P3.2 D13: incompatible is never a candi
     });
     const { engine } = authority;
     const incarnation = attachReporter(engine, "A");
-    expect(await engine.activate("A", incarnation, "P")).toEqual({ ok: true });
     expect(engine.snapshot().effectiveHostId).toBe("P");
 
     engine.ingestEvidence(
@@ -4243,38 +3644,33 @@ describe("SelectionAuthorityEngineImpl - P3.2 D13: incompatible is never a candi
     authority.dispose();
   });
 
-  it("with no candidates behind it, the same host reaches ∅ carrying the detail the update-host modal names it by", async () => {
-    // C4 hole 2, arm two - and the exact tuple the window narrator consumes.
-    // `deriveNoHostVariant(leases, targetHostId)` names the TARGET first, so
-    // ∅ alone is not enough: the target must still be P, and P's lease must
-    // still carry the structured incompatibility, or the modal falls through
-    // to the generic offline variant and the user is told to wait for a host
-    // that is never coming back on its own.
+  it("with no candidates behind it, the local target reaches ∅ carrying the detail the update-host modal names it by", () => {
     const clock = createFakeAuthorityClock(0);
     const authority = createTestAuthority({
       initialFleet: {
         identityGeneration: 0,
-        localHostId: null,
-        hosts: [fleetHost("P", "remote")],
+        localHostId: "L",
+        hosts: [fleetHost("L", "local")],
       },
       initialIdentityKey: "acct-1",
       clock,
+      localHostEnsure: readyLocalHostEnsurePort(),
     });
     const { engine } = authority;
     const incarnation = attachReporter(engine, "A");
-    expect(await engine.activate("A", incarnation, "P")).toEqual({ ok: true });
+    expect(engine.snapshot().effectiveHostId).toBe("L");
 
     engine.ingestEvidence(
       "A",
       incarnation,
-      compatIncompatible("P", null, INCOMPAT_DETAIL),
+      compatIncompatible("L", null, INCOMPAT_DETAIL),
     );
     clock.advance(0);
 
     const snapshot = engine.snapshot();
     expect(snapshot.effectiveHostId).toBeNull();
-    expect(snapshot.targetHostId).toBe("P");
-    const lease = findLease(snapshot.leases, "P");
+    expect(snapshot.targetHostId).toBe("L");
+    const lease = findLease(snapshot.leases, "L");
     expect(lease?.dead?.reason).toBe("incompatible");
     expect(
       lease?.dead?.reason === "incompatible" ? lease.dead.detail : null,
@@ -4670,7 +4066,7 @@ describe("SelectionAuthorityEngineImpl - compat eligibility (B3)", () => {
 });
 
 describe("SelectionAuthorityEngineImpl - pool serving election", () => {
-  it("waits for discovery before serving the open pool, then yields a remote launch to its first ready proof", () => {
+  it("waits for discovery before serving the open pool", () => {
     const clock = createFakeAuthorityClock(0);
     const empty = createTestAuthority({
       initialFleet: EMPTY_FLEET_SEED,
@@ -4688,7 +4084,9 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
     empty.fleet.publish(0, null, []);
     expect(empty.engine.snapshot().servingPeer).toEqual({ kind: "pool" });
     empty.dispose();
+  });
 
+  it("shows a late window the pool serving while the effective remote connects, then switches on readiness", () => {
     const remote = createTestAuthority({
       initialFleet: {
         identityGeneration: 0,
@@ -4706,6 +4104,21 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
       sessionEvidence("pool", "pool-remote", "established", 0),
     );
     expect(remote.engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+    const revision = remote.events.at(-1)?.revision;
+    const late = remote.engine.attach(
+      "late-window",
+      attachRequest(remote.engine.allocateAttachSeq("late-window"), []),
+    );
+    expect(parseSelectionAttachResult(late)).toMatchObject({
+      ok: true,
+      snapshot: {
+        revision,
+        effectiveHostId: "remote-1",
+        servingPeer: { kind: "pool" },
+        noPeerPresentation: null,
+        leases: [{ hostId: "remote-1", status: "connecting" }],
+      },
+    });
     remote.engine.ingestEvidence(
       "remote-window",
       incarnation,
@@ -4718,202 +4131,7 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
     remote.dispose();
   });
 
-  it("leaves an activated sandbox connecting under the pool until its first ready proof", async () => {
-    const clock = createFakeAuthorityClock(0);
-    const authority = createTestAuthority({
-      initialFleet: { identityGeneration: 0, localHostId: null, hosts: [] },
-      initialIdentityKey: "acct-pool",
-      clock,
-      poolConfigured: true,
-    });
-    const { engine, fleet } = authority;
-    const incarnation = attachReporter(engine, "window");
-    engine.ingestEvidence(
-      "window",
-      incarnation,
-      sessionEvidence("pool", "pool", "established", 0),
-    );
-    fleet.publish(0, null, []);
-    expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
-    fleet.publish(0, null, [
-      {
-        hostId: "sandbox-1",
-        kind: "sandbox",
-        teamOwned: false,
-        route: "relay",
-      },
-    ]);
-    const eventStart = authority.events.length;
-    expect(await engine.activate("window", incarnation, "sandbox-1")).toEqual({
-      ok: true,
-    });
-    const activated = engine.snapshot();
-    expect(activated.effectiveHostId).toBe("sandbox-1");
-    expect(findLease(activated.leases, "sandbox-1")?.status).toBe("connecting");
-    expect(activated.servingPeer).toEqual({ kind: "pool" });
-    const activationEvent = authority.events
-      .slice(eventStart)
-      .find((event) => event.kind === "selection");
-    if (activationEvent?.kind !== "selection") {
-      throw new Error("expected activation to emit a selection event");
-    }
-    expect(activationEvent.revision).toBe(activated.revision);
-    expect(activationEvent.change).toMatchObject({
-      preferredHostId: "sandbox-1",
-      targetHostId: "sandbox-1",
-      effectiveHostId: "sandbox-1",
-      previousEffectiveHostId: null,
-      cause: "activate",
-      servingPeer: { kind: "pool" },
-      noPeerPresentation: null,
-    });
-
-    const snapshotAttachSeq = engine.allocateAttachSeq("snapshot-window");
-    const snapshotAttach = engine.attach(
-      "snapshot-window",
-      attachRequest(snapshotAttachSeq, []),
-    );
-    if (snapshotAttach.ok !== true) {
-      throw new Error("expected the snapshot window to attach");
-    }
-    expect(snapshotAttach.incarnationId).toBeTypeOf("string");
-    expect(snapshotAttach.snapshot.contractVersion).toBe(1);
-    expect(snapshotAttach.snapshot.revision).toBe(activationEvent.revision);
-    expect(snapshotAttach.snapshot.preferredHostId).toBe("sandbox-1");
-    expect(snapshotAttach.snapshot.targetHostId).toBe("sandbox-1");
-    expect(snapshotAttach.snapshot.effectiveHostId).toBe("sandbox-1");
-    expect(snapshotAttach.snapshot.leases).toEqual([
-      { hostId: "sandbox-1", status: "connecting", dead: null },
-    ]);
-    expect(snapshotAttach.snapshot.servingPeer).toEqual({ kind: "pool" });
-    expect(snapshotAttach.snapshot.noPeerPresentation).toBeNull();
-
-    engine.ingestEvidence(
-      "window",
-      incarnation,
-      sessionEvidence("sandbox-1", "sandbox", "established", 0),
-    );
-    expect(engine.snapshot().servingPeer).toEqual({
-      kind: "computer",
-      hostId: "sandbox-1",
-    });
-    authority.dispose();
-  });
-
-  it("holds a returning activated sandbox through its wake timeout and interrupted ready spell", async () => {
-    for (const poolConfigured of [true, false]) {
-      const clock = createFakeAuthorityClock(0);
-      const authority = createTestAuthority({
-        initialFleet: {
-          identityGeneration: 0,
-          localHostId: null,
-          hosts: [
-            fleetHost("remote-1", "remote"),
-            {
-              hostId: "sandbox-1",
-              kind: "sandbox",
-              teamOwned: false,
-              route: "relay",
-            },
-          ],
-        },
-        initialIdentityKey: "acct-pool",
-        clock,
-        poolConfigured,
-      });
-      const { engine } = authority;
-      const incarnation = attachReporter(engine, "window");
-      if (poolConfigured) {
-        engine.ingestEvidence(
-          "window",
-          incarnation,
-          sessionEvidence("pool", "pool", "established", clock.now()),
-        );
-      }
-      engine.ingestEvidence(
-        "window",
-        incarnation,
-        sessionEvidence("remote-1", "remote-first", "established", clock.now()),
-      );
-      engine.ingestEvidence(
-        "window",
-        incarnation,
-        sessionEvidence("remote-1", "remote-first", "lost", clock.now()),
-      );
-      killHostWithRefusals(engine, "window", incarnation, "remote-1");
-      expect(engine.snapshot().servingPeer).toEqual(
-        poolConfigured ? { kind: "pool" } : null,
-      );
-
-      expect(await engine.activate("window", incarnation, "sandbox-1")).toEqual(
-        {
-          ok: true,
-        },
-      );
-      expect(findLease(engine.snapshot().leases, "sandbox-1")?.status).toBe(
-        "connecting",
-      );
-      expect(engine.snapshot().servingPeer).toEqual(
-        poolConfigured
-          ? { kind: "pool" }
-          : { kind: "computer", hostId: "sandbox-1" },
-      );
-      if (!poolConfigured) {
-        expect(engine.snapshot().servingPeer).toEqual({
-          kind: "computer",
-          hostId: engine.snapshot().effectiveHostId,
-        });
-        authority.dispose();
-        continue;
-      }
-
-      // The wake window expires without a ready proof; pool service remains.
-      clock.advance(HOST_STARTING_BUDGET_MS);
-      expect(findLease(engine.snapshot().leases, "sandbox-1")?.status).toBe(
-        "connecting",
-      );
-      expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
-
-      engine.ingestEvidence(
-        "window",
-        incarnation,
-        sessionEvidence(
-          "sandbox-1",
-          "sandbox-first",
-          "established",
-          clock.now(),
-        ),
-      );
-      clock.advance(2_000);
-      engine.ingestEvidence(
-        "window",
-        incarnation,
-        sessionEvidence("sandbox-1", "sandbox-first", "lost", clock.now()),
-      );
-      expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
-
-      engine.ingestEvidence(
-        "window",
-        incarnation,
-        sessionEvidence(
-          "sandbox-1",
-          "sandbox-second",
-          "established",
-          clock.now(),
-        ),
-      );
-      clock.advance(FAILOVER_CANDIDATE_STABILITY_MS - 1);
-      expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
-      clock.advance(1);
-      expect(engine.snapshot().servingPeer).toEqual({
-        kind: "computer",
-        hostId: "sandbox-1",
-      });
-      authority.dispose();
-    }
-  });
-
-  it("keeps the next usable computer in today's order when the serving computer is lost", () => {
+  it("falls back to the next ready computer with or without a pool", () => {
     for (const poolConfigured of [true, false]) {
       const clock = createFakeAuthorityClock(0);
       const authority = createTestAuthority({
@@ -4965,12 +4183,6 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
         kind: "computer",
         hostId: "computer-b",
       });
-      if (!poolConfigured) {
-        expect(engine.snapshot().servingPeer).toEqual({
-          kind: "computer",
-          hostId: engine.snapshot().effectiveHostId,
-        });
-      }
       authority.dispose();
     }
   });
@@ -5101,7 +4313,7 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
     }
   });
 
-  it("uses the original remote order when ready reports arrive in either order", () => {
+  it("returns from the pool to effective computer A after the serving fallback drops, regardless of readiness order", () => {
     for (const readyOrder of [
       ["computer-a", "computer-b"],
       ["computer-b", "computer-a"],
@@ -5112,13 +4324,12 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
           identityGeneration: 0,
           localHostId: null,
           hosts: [
+            fleetHost("incumbent", "remote"),
             fleetHost("computer-a", "remote"),
             fleetHost("computer-b", "remote"),
-            fleetHost("incumbent", "remote"),
           ],
         },
         initialIdentityKey: "acct-pool",
-        seedPreferred: "incumbent",
         clock,
         poolConfigured: true,
       });
@@ -5139,6 +4350,10 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
 
         report("pool", "pool-session", "established");
         report("incumbent", "incumbent-session", "established");
+        expect(engine.snapshot()).toMatchObject({
+          effectiveHostId: "computer-a",
+          servingPeer: { kind: "computer", hostId: "incumbent" },
+        });
         report("incumbent", "incumbent-session", "lost");
         clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS);
         expect(findLease(engine.snapshot().leases, "incumbent")?.status).toBe(
@@ -5169,7 +4384,7 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
     }
   });
 
-  it("holds a returned remote while the implicit local target is connecting", async () => {
+  it("holds a returned remote while the local target is connecting", async () => {
     const clock = createFakeAuthorityClock(0);
     const hosts = [fleetHost("a", "remote"), fleetHost("b", "remote")];
     const authority = createTestAuthority({
@@ -5460,138 +4675,51 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
       }
     });
 
-    describe("a preferred host and who owns it", () => {
-      const owned = (hostId: string, teamOwned: boolean): HostFleetEntry => ({
-        hostId,
-        kind: "remote",
-        teamOwned,
-        route: "relay",
-      });
-
-      /**
-       * The pool serves while every listed computer is refused as absent, and
-       * the registry (complete) lists them all, whoever owns them.
-       */
-      function poolServingWithDeadHosts(
-        hosts: readonly HostFleetEntry[],
-        preferred: string,
-      ) {
-        const clock = createFakeAuthorityClock(0);
-        const fleet = new InMemoryHostFleetSource({
-          revision: 0,
+    it("watches eligible remotes until a computer serves, dropping a host that becomes team-owned", () => {
+      const clock = createFakeAuthorityClock(0);
+      const first = fleetHost("P", "remote");
+      const second = fleetHost("Q", "remote");
+      const team = { ...fleetHost("T", "remote"), teamOwned: true };
+      const authority = createTestAuthority({
+        initialFleet: {
           identityGeneration: 0,
           localHostId: null,
-          hosts,
-          registryComplete: true,
-          registryHostIds: hosts.map((host) => host.hostId),
-        });
-        const preferredStore = new InMemoryPreferredHostStore();
-        preferredStore.save("account", preferred);
-        const engine = new SelectionAuthorityEngineImpl({
-          fleet,
-          identity: new InMemoryAuthorityIdentitySource("account"),
-          localHostEnsure: unavailableLocalHostEnsurePort,
-          localOutage: inertLocalHostOutageSignal,
-          clock,
-          newIncarnationId: createIncrementingIncarnationIds(),
-          preferredStore,
-          log: silentAuthorityLog,
-          poolConfigured: true,
-        });
+          hosts: [first, second, team],
+        },
+        initialIdentityKey: "account",
+        clock,
+        poolConfigured: true,
+      });
+      try {
+        const { engine, fleet } = authority;
         const window = attachReporter(engine, "window");
-        engine.ingestEvidence(
-          "window",
-          window,
-          sessionEvidence("pool", "pool", "established", clock.now()),
-        );
-        for (const { hostId } of hosts) {
-          for (let i = 0; i < CONFIRMED_DEATH_REFUSAL_STREAK; i += 1) {
-            engine.ingestEvidence(
-              "window",
-              window,
-              hostAbsentRefusal(hostId, `absent-${hostId}-${i}`, "park", 0),
-            );
-          }
+        poolOpen(authority, window);
+        for (const { hostId } of [first, second, team]) {
+          killHostWithRefusals(engine, "window", window, hostId);
         }
-        return {
-          authority: { dispose: () => engine.dispose() },
-          engine,
-          fleet,
-        };
-      }
+        expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+        expect(engine.snapshot().returnWatchHostIds).toEqual(["P", "Q"]);
 
-      it("watches a personal preferred host for its return", () => {
-        const { authority, engine } = poolServingWithDeadHosts(
-          [owned("P", false), owned("Q", false)],
-          "P",
+        fleet.publishRegistry(
+          0,
+          null,
+          [{ ...first, teamOwned: true }, second, team],
+          ["P", "Q", "T"],
         );
-        try {
-          expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
-          expect(engine.snapshot().returnWatchHostIds).toEqual(["P", "Q"]);
-        } finally {
-          authority.dispose();
-        }
-      });
+        expect(engine.snapshot().returnWatchHostIds).toEqual(["Q"]);
 
-      it("never watches a retained team-owned preferred host, only the computers that can be served", () => {
-        const { authority, engine } = poolServingWithDeadHosts(
-          [owned("P", true), owned("Q", false)],
-          "P",
-        );
-        try {
-          expect(engine.snapshot().preferredHostId).toBe("P");
-          expect(engine.snapshot().returnWatchHostIds).toEqual(["Q"]);
-        } finally {
-          authority.dispose();
-        }
-      });
-
-      it("stops watching a preferred host once a live change gives it to a team, and keeps the choice", () => {
-        const { authority, engine, fleet } = poolServingWithDeadHosts(
-          [owned("P", false), owned("Q", false)],
-          "P",
-        );
-        try {
-          expect(engine.snapshot().returnWatchHostIds).toEqual(["P", "Q"]);
-
-          // Still in the registry, now a team's.
-          fleet.publishRegistry(
-            0,
-            null,
-            [owned("P", true), owned("Q", false)],
-            ["P", "Q"],
-          );
-
-          expect(engine.snapshot().preferredHostId).toBe("P");
-          expect(engine.snapshot().returnWatchHostIds).toEqual(["Q"]);
-        } finally {
-          authority.dispose();
-        }
-      });
-
-      it("still serves this machine's own team-owned host when it is the preferred one", () => {
-        const clock = createFakeAuthorityClock(0);
-        const authority = createTestAuthority({
-          initialFleet: {
-            identityGeneration: 0,
-            localHostId: "L",
-            hosts: [
-              { hostId: "L", kind: "local", teamOwned: true, route: "direct" },
-              owned("Q", false),
-            ],
-          },
-          initialIdentityKey: "account",
-          clock,
-          seedPreferred: "L",
+        const local = { ...fleetHost("L", "local"), teamOwned: true };
+        fleet.publish(0, "L", [local, second, team]);
+        expect(engine.snapshot().returnWatchHostIds).toEqual(["Q"]);
+        establish(authority, window, "L", "local-session");
+        expect(engine.snapshot().servingPeer).toEqual({
+          kind: "computer",
+          hostId: "L",
         });
-        try {
-          attachReporter(authority.engine, "window");
-          expect(authority.engine.snapshot().preferredHostId).toBe("L");
-          expect(authority.engine.snapshot().effectiveHostId).toBe("L");
-        } finally {
-          authority.dispose();
-        }
-      });
+        expect(engine.snapshot().returnWatchHostIds).toBeUndefined();
+      } finally {
+        authority.dispose();
+      }
     });
 
     it("drops a computer once it is incompatible", () => {
@@ -5760,26 +4888,28 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
     }
   });
 
-  it("prefers a ready local computer over ready remotes after the incumbent is given up", () => {
+  it("prefers a ready local computer over ready remotes after the incumbent is given up", async () => {
     const clock = createFakeAuthorityClock(0);
+    const ensure = createDeferredEnsure();
     const authority = createTestAuthority({
       initialFleet: {
         identityGeneration: 0,
         localHostId: "local-1",
         hosts: [
           fleetHost("incumbent", "remote"),
-          fleetHost("local-1", "local"),
           fleetHost("remote-1", "remote"),
+          fleetHost("local-1", "local"),
         ],
       },
       initialIdentityKey: "acct-pool",
-      seedPreferred: "incumbent",
       clock,
+      localHostEnsure: ensure.port,
       poolConfigured: true,
     });
 
     try {
       const { engine } = authority;
+      await ensure.resolve(false);
       const incarnation = attachReporter(engine, "window");
       const report = (hostId: string, sessionId: string) =>
         engine.ingestEvidence(
@@ -5791,7 +4921,6 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
       report("pool", "pool-session");
       report("incumbent", "incumbent-session");
       report("remote-1", "remote-session");
-      report("local-1", "local-session");
       expect(engine.snapshot().servingPeer).toEqual({
         kind: "computer",
         hostId: "incumbent",
@@ -5802,7 +4931,14 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
         incarnation,
         sessionEvidence("incumbent", "incumbent-session", "lost", clock.now()),
       );
-      clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS);
+      clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS - 5_000);
+      report("local-1", "local-session");
+      expect(engine.snapshot().servingPeer).toEqual({
+        kind: "computer",
+        hostId: "incumbent",
+      });
+
+      clock.advance(5_000);
       expect(findLease(engine.snapshot().leases, "incumbent")?.status).toBe(
         "dead",
       );
@@ -5811,99 +4947,12 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
         kind: "computer",
         hostId: "local-1",
       });
-
-      engine.ingestEvidence("window", incarnation, {
-        ...sessionEvidence(
-          "incumbent",
-          "incumbent-return",
-          "established",
-          clock.now(),
-        ),
-        hostInstanceId: null,
-      });
-      expect(engine.snapshot().servingPeer).toEqual({
-        kind: "computer",
-        hostId: "local-1",
-      });
-      clock.advance(RETURN_TO_TARGET_STABILITY_MS);
-      expect(engine.snapshot().servingPeer).toEqual({
-        kind: "computer",
-        hostId: "incumbent",
-      });
     } finally {
       authority.dispose();
     }
   });
 
-  it("lets explicit reselection re-arm a silence-dead host while the pool serves until proof", async () => {
-    const clock = createFakeAuthorityClock(0);
-    const authority = createTestAuthority({
-      initialFleet: {
-        identityGeneration: 0,
-        localHostId: null,
-        hosts: [fleetHost("incumbent", "remote")],
-      },
-      initialIdentityKey: "acct-pool",
-      seedPreferred: "incumbent",
-      clock,
-      poolConfigured: true,
-    });
-
-    try {
-      const { engine } = authority;
-      const incarnation = attachReporter(engine, "window");
-      const report = (transition: "established" | "lost") =>
-        engine.ingestEvidence(
-          "window",
-          incarnation,
-          sessionEvidence(
-            "incumbent",
-            "incumbent-session",
-            transition,
-            clock.now(),
-          ),
-        );
-
-      engine.ingestEvidence(
-        "window",
-        incarnation,
-        sessionEvidence("pool", "pool-session", "established", clock.now()),
-      );
-      report("established");
-      report("lost");
-      clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS);
-      expect(findLease(engine.snapshot().leases, "incumbent")?.status).toBe(
-        "dead",
-      );
-      expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
-
-      expect(await engine.activate("window", incarnation, "incumbent")).toEqual(
-        { ok: true },
-      );
-      expect(findLease(engine.snapshot().leases, "incumbent")?.status).toBe(
-        "connecting",
-      );
-      expect(engine.snapshot().effectiveHostId).toBe("incumbent");
-      expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
-
-      report("established");
-      expect(findLease(engine.snapshot().leases, "incumbent")?.status).toBe(
-        "ready",
-      );
-      expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
-      clock.advance(FAILOVER_CANDIDATE_STABILITY_MS - 1);
-      expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
-      clock.advance(1);
-      expect(engine.snapshot().servingPeer).toEqual({
-        kind: "computer",
-        hostId: "incumbent",
-      });
-    } finally {
-      authority.dispose();
-    }
-  });
-
-  it("observes silence on the serving fallback when discovery points at another connecting host", async () => {
+  it("observes silence on the serving fallback when discovery points at another connecting host", () => {
     const clock = createFakeAuthorityClock(0);
     const authority = createTestAuthority({
       initialFleet: {
@@ -5912,11 +4961,9 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
         hosts: [
           fleetHost("computer-a", "remote"),
           fleetHost("computer-b", "remote"),
-          fleetHost("incumbent", "remote"),
         ],
       },
       initialIdentityKey: "acct-pool",
-      seedPreferred: "incumbent",
       clock,
       poolConfigured: true,
     });
@@ -5936,25 +4983,15 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
         );
 
       report("pool", "pool-session", "established");
-      report("incumbent", "incumbent-session", "established");
-      report("incumbent", "incumbent-session", "lost");
-      clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS);
+      expect(engine.snapshot().effectiveHostId).toBe("computer-a");
       expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
 
-      expect(
-        await engine.activate("window", incarnation, "computer-a"),
-      ).toEqual({ ok: true });
-      expect(engine.snapshot().effectiveHostId).toBe("computer-a");
-      expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
       report("computer-b", "computer-b-session", "established");
       expect(engine.snapshot().effectiveHostId).toBe("computer-a");
-      expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
-      clock.advance(FAILOVER_CANDIDATE_STABILITY_MS);
       expect(engine.snapshot().servingPeer).toEqual({
         kind: "computer",
         hostId: "computer-b",
       });
-      expect(engine.snapshot().effectiveHostId).toBe("computer-a");
 
       report("computer-b", "computer-b-session", "lost");
       expect(engine.snapshot().servingPeer).toEqual({
@@ -5981,20 +5018,11 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
       );
       expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
 
-      expect(
-        await engine.activate("window", incarnation, "computer-b"),
-      ).toEqual({ ok: true });
-      expect(engine.snapshot().effectiveHostId).toBe("computer-b");
-      expect(findLease(engine.snapshot().leases, "computer-b")?.status).toBe(
-        "connecting",
-      );
-      expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
-
       report("computer-b", "computer-b-return", "established");
       expect(findLease(engine.snapshot().leases, "computer-b")?.status).toBe(
         "ready",
       );
-      clock.advance(FAILOVER_CANDIDATE_STABILITY_MS);
+      clock.advance(RETURN_TO_TARGET_STABILITY_MS);
       expect(engine.snapshot().servingPeer).toEqual({
         kind: "computer",
         hostId: "computer-b",
@@ -6165,72 +5193,6 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
     authority.dispose();
   });
 
-  it("keeps an explicitly preferred remote ahead of a returning local", async () => {
-    const clock = createFakeAuthorityClock(0);
-    const authority = createTestAuthority({
-      initialFleet: {
-        identityGeneration: 0,
-        localHostId: "local",
-        hosts: [fleetHost("remote", "remote"), fleetHost("local", "local")],
-      },
-      initialIdentityKey: "acct-pool",
-      seedPreferred: "remote",
-      clock,
-      localHostEnsure: readyLocalHostEnsurePort(),
-      poolConfigured: true,
-    });
-    try {
-      const { engine } = authority;
-      await Promise.resolve();
-      const incarnation = attachReporter(engine, "window");
-      const ready = (hostId: string, sessionId: string) =>
-        engine.ingestEvidence("window", incarnation, {
-          ...sessionEvidence(hostId, sessionId, "established", clock.now()),
-          hostInstanceId: sessionId,
-        });
-      const lost = (hostId: string, sessionId: string) =>
-        engine.ingestEvidence(
-          "window",
-          incarnation,
-          sessionEvidence(hostId, sessionId, "lost", clock.now()),
-        );
-
-      ready("pool", "pool-session");
-      ready("remote", "remote-first");
-      ready("local", "local-first");
-      expect(engine.snapshot().servingPeer).toEqual({
-        kind: "computer",
-        hostId: "remote",
-      });
-      lost("remote", "remote-first");
-      clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS);
-      killHostWithRefusals(engine, "window", incarnation, "remote");
-      expect(engine.snapshot().servingPeer).toEqual({
-        kind: "computer",
-        hostId: "local",
-      });
-      lost("local", "local-first");
-      clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS);
-      killHostWithRefusals(engine, "window", incarnation, "local");
-      expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
-
-      ready("remote", "remote-return");
-      ready("local", "local-return");
-      clock.advance(RETURN_TO_TARGET_STABILITY_MS);
-      expect(engine.snapshot()).toMatchObject({
-        effectiveHostId: "remote",
-        servingPeer: { kind: "computer", hostId: "remote" },
-      });
-      clock.advance(RETURN_TO_TARGET_STABILITY_MS);
-      expect(engine.snapshot()).toMatchObject({
-        effectiveHostId: "remote",
-        servingPeer: { kind: "computer", hostId: "remote" },
-      });
-    } finally {
-      authority.dispose();
-    }
-  });
-
   it("holds pool when remote earns return before a ready local has 20 seconds", async () => {
     const clock = createFakeAuthorityClock(0);
     const authority = createTestAuthority({
@@ -6292,7 +5254,6 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
       report("local", "local-return", "established");
       clock.advance(RETURN_TO_TARGET_STABILITY_MS - 1_000);
       expect(engine.snapshot()).toMatchObject({
-        preferredHostId: null,
         servingPeer: { kind: "pool" },
       });
       clock.advance(1_000);
@@ -6359,7 +5320,7 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
     authority.dispose();
   });
 
-  it("preserves an unproven restarting remote incumbent ahead of the pool", async () => {
+  it("preserves an unproven restarting remote incumbent ahead of the pool", () => {
     const clock = createFakeAuthorityClock(0);
     const authority = createTestAuthority({
       initialFleet: {
@@ -6378,9 +5339,6 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
       incarnation,
       sessionEvidence("pool", "pool", "established", clock.now()),
     );
-    expect(await engine.activate("window", incarnation, "remote-1")).toEqual({
-      ok: true,
-    });
     expect(engine.snapshot().effectiveHostId).toBe("remote-1");
     expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
 
@@ -6473,7 +5431,7 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
     authority.dispose();
   });
 
-  it("discards the pool return credit when a different computer becomes the candidate", async () => {
+  it("discards the pool return credit when a different computer becomes the candidate", () => {
     const clock = createFakeAuthorityClock(0);
     const authority = createTestAuthority({
       initialFleet: {
@@ -6507,19 +5465,17 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
     fleet.publish(0, null, [
       fleetHost("remote-1", "remote"),
       fleetHost("remote-2", "remote"),
+      fleetHost("remote-3", "remote"),
     ]);
 
     engine.ingestEvidence(
       "window",
       incarnation,
-      sessionEvidence("remote-1", "remote-return", "established", clock.now()),
+      sessionEvidence("remote-3", "remote-three", "established", clock.now()),
     );
     clock.advance(FAILOVER_CANDIDATE_STABILITY_MS - 2_000);
     expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
 
-    expect(await engine.activate("window", incarnation, "remote-2")).toEqual({
-      ok: true,
-    });
     engine.ingestEvidence(
       "window",
       incarnation,
@@ -6712,39 +5668,19 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
 });
 
 describe("SelectionAuthorityEngineImpl - a dead host reaches `dead` (B1/C6)", () => {
-  /**
-   * B1's corpse path. The measured half was "48 s, zero updates"; the
-   * *unboundedness* was PLAUSIBLE - derived from the absent producer, never
-   * observed to a bound. This observes it.
-   *
-   * A host that stops answering loses its session, and then nothing dials it
-   * again, because nothing is trying to use a host the app already believes
-   * it is connected to. `refusalStreak` therefore never advances, the death
-   * predicate never fires, and the lease falls through to `connecting` -
-   * which is usable. No failover, no empty state, no error.
-   */
-  it("a host whose session dies with no further dial evidence still leaves `connecting`", async () => {
+  it("a host whose session dies with no further dial evidence still leaves `connecting`", () => {
     const clock = createFakeAuthorityClock(0);
     const authority = createTestAuthority({
       initialFleet: {
         identityGeneration: 0,
-        localHostId: "L",
-        hosts: [fleetHost("L", "local"), fleetHost("P", "remote")],
+        localHostId: null,
+        hosts: [fleetHost("P", "remote"), fleetHost("Q", "remote")],
       },
       initialIdentityKey: "acct-1",
       clock,
-      localHostEnsure: readyLocalHostEnsurePort(),
-      seedPreferred: "P",
     });
     const { engine } = authority;
     const incarnation = attachReporter(engine, "A");
-    // The cold-boot ensure for L fires at attach whichever host is preferred
-    // (target-independent lifecycle). Let the ready port answer it: this test
-    // jumps the clock 30 minutes below, past the in-flight ceiling, and an
-    // ensure that was never given its microtask would lapse into the failed
-    // cooldown and read L dead at exactly the moment the fallback needs it.
-    await Promise.resolve();
-    await Promise.resolve();
 
     engine.ingestEvidence(
       "A",
@@ -6753,7 +5689,6 @@ describe("SelectionAuthorityEngineImpl - a dead host reaches `dead` (B1/C6)", ()
     );
     expect(engine.snapshot().effectiveHostId).toBe("P");
 
-    // The machine stops answering: the socket drops. Nothing dials it again.
     engine.ingestEvidence(
       "A",
       incarnation,
@@ -6769,21 +5704,11 @@ describe("SelectionAuthorityEngineImpl - a dead host reaches `dead` (B1/C6)", ()
     const after = findLease(engine.snapshot().leases, "P");
     if (after === undefined) throw new Error("expected a lease for P");
     expect(isUsableForSelection(after)).toBe(false);
-    expect(engine.snapshot().effectiveHostId).toBe("L");
+    expect(engine.snapshot().effectiveHostId).toBe("Q");
 
     authority.dispose();
   });
 
-  /**
-   * The false-death guard, and the reason the ceiling is scoped to the
-   * effective host at all.
-   *
-   * An idle host nobody is talking to produces no evidence EITHER, so a
-   * ceiling armed on every session loss would call it dead from silence -
-   * manufacturing the false-Offline verdict C4 exists to prevent, from a
-   * second direction. `connecting` ("no evidence yet", neither usable-by-proof
-   * nor dead) is the honest answer for a host the app is not pointed at.
-   */
   it("does not call a host the app is NOT pointed at dead just because its session ended", () => {
     const clock = createFakeAuthorityClock(0);
     const authority = createTestAuthority({
@@ -6799,8 +5724,6 @@ describe("SelectionAuthorityEngineImpl - a dead host reaches `dead` (B1/C6)", ()
     const { engine } = authority;
     const incarnation = attachReporter(engine, "A");
 
-    // L is effective (no preference seeded); P is a bystander the user once
-    // had open and has since navigated away from.
     engine.ingestEvidence(
       "A",
       incarnation,
@@ -6823,29 +5746,16 @@ describe("SelectionAuthorityEngineImpl - a dead host reaches `dead` (B1/C6)", ()
     authority.dispose();
   });
 
-  /**
-   * The arm-time half of that guard, which the bystander case above does NOT
-   * prove: removing the effectiveness check at ARM time leaves this suite
-   * green, because the derive-time check still catches the bystander.
-   *
-   * What it does not catch is a STALE ceiling. Arm on every session loss and
-   * a host that lost its session long ago carries an already-expired deadline
-   * into the moment it is selected - so it would be declared dead on arrival,
-   * before anything had the chance to dial it even once. Both checks are
-   * load-bearing, for different cases, and the mutation that survives the
-   * other test reddens here.
-   */
-  it("does not kill a host on arrival because its session ended long before it was selected", async () => {
+  it("does not kill a host on arrival because its session ended long before it was selected", () => {
     const clock = createFakeAuthorityClock(0);
     const authority = createTestAuthority({
       initialFleet: {
         identityGeneration: 0,
-        localHostId: "L",
-        hosts: [fleetHost("L", "local"), fleetHost("P", "remote")],
+        localHostId: null,
+        hosts: [fleetHost("A", "remote"), fleetHost("P", "remote")],
       },
       initialIdentityKey: "acct-1",
       clock,
-      localHostEnsure: readyLocalHostEnsurePort(),
     });
     const { engine } = authority;
     const incarnation = attachReporter(engine, "A");
@@ -6855,19 +5765,16 @@ describe("SelectionAuthorityEngineImpl - a dead host reaches `dead` (B1/C6)", ()
       incarnation,
       sessionEvidence("P", "s1", "established", 0),
     );
-    expect(engine.snapshot().effectiveHostId).toBe("L");
+    expect(engine.snapshot().effectiveHostId).toBe("A");
     engine.ingestEvidence(
       "A",
       incarnation,
       sessionEvidence("P", "s1", "lost", 0),
     );
 
-    // Long past the ceiling, with P still a bystander.
     clock.advance(30 * 60_000);
 
-    // The user now picks P in Settings. It has not been dialed yet, so the
-    // only honest verdict is `connecting` - nothing has asked it anything.
-    expect(await engine.activate("A", incarnation, "P")).toEqual({ ok: true });
+    killHostWithRefusals(engine, "A", incarnation, "A");
     expect(engine.snapshot().effectiveHostId).toBe("P");
 
     const onArrival = findLease(engine.snapshot().leases, "P");
@@ -6878,31 +5785,20 @@ describe("SelectionAuthorityEngineImpl - a dead host reaches `dead` (B1/C6)", ()
     authority.dispose();
   });
 
-  /**
-   * The derive-time half, which neither arm above proves: with the arm-time
-   * check in place, a ceiling can still be armed and then OUTLIVE the app's
-   * interest in that host, when something moves the selection off it before
-   * the ceiling lapses.
-   *
-   * Once the app is no longer pointed at it, the ceiling stops being a
-   * statement anyone needs and "dead" goes back to being a claim about a host
-   * nothing has asked anything - which is the bystander objection again,
-   * reached from the other direction.
-   */
   it("stops applying the ceiling once the app has moved off that host", async () => {
     const clock = createFakeAuthorityClock(0);
+    const ensure = createDeferredEnsure();
     const authority = createTestAuthority({
       initialFleet: {
         identityGeneration: 0,
-        localHostId: "L",
-        hosts: [fleetHost("L", "local"), fleetHost("P", "remote")],
+        localHostId: null,
+        hosts: [fleetHost("P", "remote")],
       },
       initialIdentityKey: "acct-1",
       clock,
-      localHostEnsure: readyLocalHostEnsurePort(),
-      seedPreferred: "P",
+      localHostEnsure: ensure.port,
     });
-    const { engine } = authority;
+    const { engine, fleet } = authority;
     const incarnation = attachReporter(engine, "A");
 
     engine.ingestEvidence(
@@ -6911,15 +5807,15 @@ describe("SelectionAuthorityEngineImpl - a dead host reaches `dead` (B1/C6)", ()
       sessionEvidence("P", "s1", "established", 0),
     );
     expect(engine.snapshot().effectiveHostId).toBe("P");
-    // Armed: the app IS pointed at P when its last session ends.
     engine.ingestEvidence(
       "A",
       incarnation,
       sessionEvidence("P", "s1", "lost", 0),
     );
 
-    // The user moves to L before the ceiling lapses.
-    expect(await engine.activate("A", incarnation, "L")).toEqual({ ok: true });
+    fleet.publish(0, "L", [fleetHost("L", "local"), fleetHost("P", "remote")]);
+    await ensure.resolve(true);
+    clock.advance(RETURN_TO_TARGET_STABILITY_MS);
     expect(engine.snapshot().effectiveHostId).toBe("L");
 
     clock.advance(30 * 60_000);
@@ -6932,30 +5828,20 @@ describe("SelectionAuthorityEngineImpl - a dead host reaches `dead` (B1/C6)", ()
     authority.dispose();
   });
 
-  /**
-   * The RESELECTION half (Codex #1243): the derive-time check above stops a
-   * lapsed ceiling from killing P while the app is elsewhere - but P is then
-   * carrying an already-expired deadline. Select P AGAIN and the arm reads
-   * `connecting` in the pass that selects it (effective is still L while the
-   * leases derive), `nextDeadline` never wakes the engine for an instant in
-   * the past, and no report is coming: nothing dials a host the app believes
-   * it is connected to. Without a restart the app sits on P forever - the
-   * unbounded exit the ceiling exists to close, reached one selection later.
-   */
   it("bounds a host that is selected AGAIN after its ceiling lapsed elsewhere - a fresh window, then dead", async () => {
     const clock = createFakeAuthorityClock(0);
+    const ensure = createDeferredEnsure();
     const authority = createTestAuthority({
       initialFleet: {
         identityGeneration: 0,
-        localHostId: "L",
-        hosts: [fleetHost("L", "local"), fleetHost("P", "remote")],
+        localHostId: null,
+        hosts: [fleetHost("P", "remote"), fleetHost("Q", "remote")],
       },
       initialIdentityKey: "acct-1",
       clock,
-      localHostEnsure: readyLocalHostEnsurePort(),
-      seedPreferred: "P",
+      localHostEnsure: ensure.port,
     });
-    const { engine } = authority;
+    const { engine, fleet } = authority;
     const incarnation = attachReporter(engine, "A");
 
     engine.ingestEvidence(
@@ -6964,35 +5850,41 @@ describe("SelectionAuthorityEngineImpl - a dead host reaches `dead` (B1/C6)", ()
       sessionEvidence("P", "s1", "established", 0),
     );
     expect(engine.snapshot().effectiveHostId).toBe("P");
-    // Armed: pointed at P when its last session ends.
     engine.ingestEvidence(
       "A",
       incarnation,
       sessionEvidence("P", "s1", "lost", 0),
     );
-    // Moved off P before the ceiling lapses; then the ceiling lapses unseen.
-    expect(await engine.activate("A", incarnation, "L")).toEqual({ ok: true });
+
+    fleet.publish(0, "L", [
+      fleetHost("L", "local"),
+      fleetHost("P", "remote"),
+      fleetHost("Q", "remote"),
+    ]);
+    await ensure.resolve(true);
+    clock.advance(RETURN_TO_TARGET_STABILITY_MS);
+    expect(engine.snapshot().effectiveHostId).toBe("L");
     clock.advance(30 * 60_000);
 
-    // Selected AGAIN. Not dead on arrival (nothing has dialed it) - and not
-    // usable forever either.
-    expect(await engine.activate("A", incarnation, "P")).toEqual({ ok: true });
+    // L leaves the fleet; P (most recently effective remote) is selected again.
+    fleet.publish(0, null, [
+      fleetHost("P", "remote"),
+      fleetHost("Q", "remote"),
+    ]);
     expect(engine.snapshot().effectiveHostId).toBe("P");
     const onArrival = findLease(engine.snapshot().leases, "P");
     if (onArrival === undefined) throw new Error("expected a lease for P");
     expect(onArrival.status).toBe("connecting");
 
-    // Inside the fresh window: still the honest non-committal answer.
     clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS - 1);
     expect(findLease(engine.snapshot().leases, "P")?.status).toBe("connecting");
     expect(engine.snapshot().effectiveHostId).toBe("P");
 
-    // The window lapses with no dial and no session: the authority's own exit.
     clock.advance(1);
     const after = findLease(engine.snapshot().leases, "P");
     if (after === undefined) throw new Error("expected a lease for P");
     expect(isUsableForSelection(after)).toBe(false);
-    expect(engine.snapshot().effectiveHostId).toBe("L");
+    expect(engine.snapshot().effectiveHostId).toBe("Q");
 
     authority.dispose();
   });
@@ -7638,7 +6530,6 @@ describe("SelectionAuthorityEngineImpl - cold-start hold: a restarting LOCAL tar
       localOutage: outage,
       clock,
       newIncarnationId: createIncrementingIncarnationIds(),
-      preferredStore: new InMemoryPreferredHostStore(),
       log: silentAuthorityLog,
       poolConfigured,
     });
@@ -8221,8 +7112,9 @@ describe("SelectionAuthorityEngineImpl - cold-start hold: a restarting LOCAL tar
 });
 
 describe("SelectionAuthorityEngineImpl - cold-start hold does not apply once the process has served", () => {
-  it("NOT A COLD START: serving remote R once, a later-cycling local L stays on R (the ordinary D8/M6 arms decide, unaffected by the hold)", async () => {
+  it("keeps the serving remote when the local target starts restarting after failover", async () => {
     const clock = createFakeAuthorityClock(0);
+    const ensure = createDeferredEnsure();
     const authority = createTestAuthority({
       initialFleet: {
         identityGeneration: 0,
@@ -8231,87 +7123,17 @@ describe("SelectionAuthorityEngineImpl - cold-start hold does not apply once the
       },
       initialIdentityKey: "acct-1",
       clock,
-      seedPreferred: "R",
-    });
-    const { engine } = authority;
-    const incarnation = attachReporter(engine, "A");
-    // R is preferred and serves directly at cold boot (never-dialed defaults
-    // to `connecting`, which is usable) - this process's FIRST non-null
-    // effective, which is what empties `mruEffectiveHostIds`' claim of "never
-    // served" for the rest of this identity epoch. L is never even the
-    // target here - the LOCAL-target-only half of the gate is pinned
-    // separately below.
-    expect(engine.snapshot().effectiveHostId).toBe("R");
-
-    // The construction-time launch ensure for the never-dialed local L (D14
-    // fires it whichever host is the target) is still in flight, and its
-    // in-flight arm outranks the expected-outage arm - so the tombstone
-    // below needs it settled first, or L would read `connecting` no matter
-    // what the tombstone says.
-    await Promise.resolve();
-    await Promise.resolve();
-
-    // L now starts a deliberate restart while R - not L - is the current
-    // effective host. Under the per-host proof-of-life gate the hold's two
-    // arms only ever consider the CURRENT effective host (the incumbent arm)
-    // or the local TARGET (the second arm, gated on
-    // `targetHostId === localHostId`, false here since R is preferred and L
-    // is never the target). L is neither, so this is exactly the shape a
-    // regression in that per-host scoping would show up in first - a
-    // process serving one host entirely unaffected by an UNRELATED host
-    // cycling.
-    engine.ingestEvidence(
-      "A",
-      incarnation,
-      restartIntent("L", "tomb-cycle", null, clock.now()),
-    );
-    expect(findLease(engine.snapshot().leases, "L")?.status).toBe(
-      "restarting-expected",
-    );
-    expect(engine.snapshot().effectiveHostId).toBe("R");
-
-    authority.dispose();
-  });
-
-  it("P1 FIX - A SERVING FALLBACK IS NEVER DROPPED: with the local host as the TARGET, a later restart intent for it leaves the failed-over R serving instead of holding ∅", async () => {
-    const clock = createFakeAuthorityClock(0);
-    const authority = createTestAuthority({
-      initialFleet: {
-        identityGeneration: 0,
-        localHostId: "L",
-        hosts: [fleetHost("L", "local"), fleetHost("R", "remote")],
-      },
-      initialIdentityKey: "acct-1",
-      clock,
+      localHostEnsure: ensure.port,
     });
     const { engine } = authority;
     const incarnation = attachReporter(engine, "A");
 
-    // NO PREFERENCE, so the target IS the local host (M5). That is the whole
-    // difference from the case above - there R was preferred and L was never
-    // the target, so `targetHostId === localHostId` was false and the
-    // target-side arm could not fire whatever it did. Here it is true, which
-    // is the population this pin is about.
     expect(engine.snapshot().targetHostId).toBe("L");
 
-    // L is unprovisionable (the harness default port answers "unavailable")
-    // and then refuses its dials outright, so the app fails over to R exactly
-    // as D8 says. Settle the construction-time ensure first: its in-flight arm
-    // outranks the expected-outage arm, so a restart intent landing while it
-    // is outstanding would read `connecting` and prove nothing.
-    await Promise.resolve();
-    await Promise.resolve();
+    await ensure.resolve(false);
     killHostWithRefusals(engine, "A", incarnation, "L");
     expect(engine.snapshot().effectiveHostId).toBe("R");
 
-    // THE REGRESSION. A restart intent for L - the user relaunching their own
-    // machine's host, or the launch lane reconciling - flips its lease from
-    // `dead` to `restarting-expected`. `restartingIncumbentHostId` is null (R
-    // is the incumbent and R is not restarting), so before the ∅ gate the
-    // target-side arm fired and answered null: a cold-start optimization
-    // taking a WORKING remote away from a user who was mid-sentence on it, for
-    // the whole ceiling. The hold exists to prevent a hop, not to cause an
-    // outage.
     engine.ingestEvidence(
       "A",
       incarnation,
@@ -8322,8 +7144,6 @@ describe("SelectionAuthorityEngineImpl - cold-start hold does not apply once the
     );
     expect(engine.snapshot().effectiveHostId).toBe("R");
 
-    // And it stays R across the span the hold would have covered - the hold
-    // was never armed, rather than armed and immediately lapsed.
     clock.advance(COLD_START_LOCAL_RESTART_HOLD_CEILING_MS / 2);
     expect(engine.snapshot().effectiveHostId).toBe("R");
     clock.advance(COLD_START_LOCAL_RESTART_HOLD_CEILING_MS);
@@ -8334,7 +7154,7 @@ describe("SelectionAuthorityEngineImpl - cold-start hold does not apply once the
 });
 
 describe("SelectionAuthorityEngineImpl - cold-start hold is LOCAL-target-only", () => {
-  it("REMOTE TARGET UNAFFECTED: a cold start with a restarting PREFERRED REMOTE still falls through to a usable remote instead of holding ∅", () => {
+  it("skips a restarting remote at cold start when there is no local host", () => {
     const clock = createFakeAuthorityClock(0);
     const authority = createTestAuthority({
       initialFleet: {
@@ -8344,36 +7164,24 @@ describe("SelectionAuthorityEngineImpl - cold-start hold is LOCAL-target-only", 
       },
       initialIdentityKey: "acct-1",
       clock,
-      seedPreferred: "P",
     });
     const { engine, fleet } = authority;
     const incarnation = attachReporter(engine, "A");
 
-    // Speculative evidence fed before the fleet has ever answered
-    // (`hasFleetAnswer` is still false, the empty-seed fleet has zero hosts)
-    // is accepted rather than dropped - the same loophole
-    // `clearPreferredOutsideFleet`'s doc describes for an unanswered port.
     engine.ingestEvidence(
       "A",
       incarnation,
       restartIntent("P", "tomb-remote", null, clock.now()),
     );
 
-    // First real look at the fleet: P (preferred, remote) is mid-restart, R
-    // is a fine remote, and there is no local host at all.
     fleet.publish(0, null, [
       fleetHost("P", "remote"),
       fleetHost("R", "remote"),
     ]);
-    expect(engine.snapshot().targetHostId).toBe("P");
+    expect(engine.snapshot().targetHostId).toBeNull();
     expect(findLease(engine.snapshot().leases, "P")?.status).toBe(
       "restarting-expected",
     );
-    // The hold's `targetHostId === localHostId` conjunct is false here (no
-    // local host exists at all), so derivation falls straight through to a
-    // usable remote instead of holding ∅ for the whole tombstone episode -
-    // the grace card the hold protects exists only where a LOCAL host is
-    // expected.
     expect(engine.snapshot().effectiveHostId).toBe("R");
 
     authority.dispose();
@@ -8381,8 +7189,6 @@ describe("SelectionAuthorityEngineImpl - cold-start hold is LOCAL-target-only", 
 });
 
 describe("SelectionAuthorityEngineImpl - sandboxes are fleet members the engine never chooses", () => {
-  // `fleetHost` is typed to the two kinds the harness predates; a sandbox
-  // entry is built from the contract's own type.
   const sandboxHost = (hostId: string): HostFleetEntry => ({
     hostId,
     kind: "sandbox",
@@ -8390,7 +7196,7 @@ describe("SelectionAuthorityEngineImpl - sandboxes are fleet members the engine 
     route: "relay",
   });
 
-  it("failover skips a sandbox that precedes a healthy remote in fleet order", async () => {
+  it("failover skips a sandbox that precedes a healthy remote in fleet order", () => {
     const clock = createFakeAuthorityClock(0);
     const authority = createTestAuthority({
       initialFleet: {
@@ -8407,7 +7213,7 @@ describe("SelectionAuthorityEngineImpl - sandboxes are fleet members the engine 
     });
     const { engine } = authority;
     const incarnation = attachReporter(engine, "A");
-    expect(await engine.activate("A", incarnation, "P")).toEqual({ ok: true });
+    expect(engine.snapshot().effectiveHostId).toBe("P");
 
     killHostWithRefusals(engine, "A", incarnation, "P");
     clock.advance(0);
@@ -8416,7 +7222,7 @@ describe("SelectionAuthorityEngineImpl - sandboxes are fleet members the engine 
     authority.dispose();
   });
 
-  it("lands on nothing, rather than a metered sandbox, when a sandbox is the only host left", async () => {
+  it("leaves the effective host empty when only a metered sandbox remains", () => {
     const clock = createFakeAuthorityClock(0);
     const authority = createTestAuthority({
       initialFleet: {
@@ -8429,61 +7235,12 @@ describe("SelectionAuthorityEngineImpl - sandboxes are fleet members the engine 
     });
     const { engine } = authority;
     const incarnation = attachReporter(engine, "A");
-    expect(await engine.activate("A", incarnation, "P")).toEqual({ ok: true });
-
-    killHostWithRefusals(engine, "A", incarnation, "P");
-    clock.advance(0);
-
-    expect(findLease(engine.snapshot().leases, "S")).toBeDefined();
-    expect(engine.snapshot().effectiveHostId).toBeNull();
-    authority.dispose();
-  });
-
-  it("keeps a sandbox that the user chose as the preferred host, with a lease of its own", async () => {
-    const clock = createFakeAuthorityClock(0);
-    const authority = createTestAuthority({
-      initialFleet: {
-        identityGeneration: 0,
-        localHostId: null,
-        hosts: [fleetHost("P", "remote"), sandboxHost("S")],
-      },
-      initialIdentityKey: "acct-1",
-      clock,
-    });
-    const { engine } = authority;
-    const incarnation = attachReporter(engine, "A");
-
-    expect(await engine.activate("A", incarnation, "S")).toEqual({ ok: true });
-    expect(engine.snapshot().preferredHostId).toBe("S");
-    expect(engine.snapshot().effectiveHostId).toBe("S");
-    authority.dispose();
-  });
-
-  it("does not fall back to a sandbox the user once used when the host they moved to dies", async () => {
-    const clock = createFakeAuthorityClock(0);
-    const authority = createTestAuthority({
-      initialFleet: {
-        identityGeneration: 0,
-        localHostId: null,
-        hosts: [fleetHost("P", "remote"), sandboxHost("S")],
-      },
-      initialIdentityKey: "acct-1",
-      clock,
-    });
-    const { engine } = authority;
-    const incarnation = attachReporter(engine, "A");
-    // S enters the recently-used list by being the user's own choice...
-    expect(await engine.activate("A", incarnation, "S")).toEqual({ ok: true });
-    expect(await engine.activate("A", incarnation, "P")).toEqual({ ok: true });
     expect(engine.snapshot().effectiveHostId).toBe("P");
 
-    // ...but when P dies the engine's own choice is not a metered machine,
-    // even a live, recently used one.
     killHostWithRefusals(engine, "A", incarnation, "P");
     clock.advance(0);
-    const sandboxLease = findLease(engine.snapshot().leases, "S");
-    if (sandboxLease === undefined) throw new Error("expected a lease for S");
-    expect(sandboxLease.status).not.toBe("dead");
+
+    expect(findLease(engine.snapshot().leases, "S")?.status).toBe("connecting");
     expect(engine.snapshot().effectiveHostId).toBeNull();
     authority.dispose();
   });
@@ -8497,104 +7254,55 @@ describe("SelectionAuthorityEngineImpl - team hosts", () => {
     route: "relay",
   });
 
-  it("refuses to make a team-owned host the app-wide host and persists nothing", async () => {
+  it("never selects a remote team-owned host at boot or on failover", () => {
     const clock = createFakeAuthorityClock(0);
     const authority = createTestAuthority({
       initialFleet: {
         identityGeneration: 0,
-        localHostId: "L",
-        hosts: [fleetHost("L", "local"), remoteHost("T", true)],
+        localHostId: null,
+        hosts: [
+          remoteHost("A", true),
+          remoteHost("P", false),
+          remoteHost("T2", true),
+        ],
       },
       initialIdentityKey: "acct-1",
       clock,
     });
-    const { engine, preferredStore } = authority;
+    const { engine } = authority;
     const incarnation = attachReporter(engine, "A");
+    expect(engine.snapshot().effectiveHostId).toBe("P");
 
-    expect(await engine.activate("A", incarnation, "T")).toEqual({
-      ok: false,
-      reason: "team-host",
-    });
+    killHostWithRefusals(engine, "A", incarnation, "P");
 
-    expect(engine.snapshot().preferredHostId).toBeNull();
-    expect(engine.snapshot().targetHostId).toBe("L");
-    expect(preferredStore.load("acct-1")).toBeNull();
-    expect(
-      authority.events.some(
-        (event) =>
-          event.kind === "selection" && event.change.cause === "activate",
-      ),
-    ).toBe(false);
-
-    authority.dispose();
-  });
-
-  it("a personal remote host is still activated", async () => {
-    const clock = createFakeAuthorityClock(0);
-    const authority = createTestAuthority({
-      initialFleet: {
-        identityGeneration: 0,
-        localHostId: "L",
-        hosts: [fleetHost("L", "local"), remoteHost("P", false)],
-      },
-      initialIdentityKey: "acct-1",
-      clock,
-    });
-    const { engine, preferredStore } = authority;
-    const incarnation = attachReporter(engine, "A");
-
-    expect(await engine.activate("A", incarnation, "P")).toEqual({ ok: true });
-
-    expect(engine.snapshot().preferredHostId).toBe("P");
-    expect(preferredStore.load("acct-1")).toBe("P");
-
-    authority.dispose();
-  });
-
-  it("clears a stored preference for a team-owned host at construction and falls back to the local host", () => {
-    const clock = createFakeAuthorityClock(0);
-    const authority = createTestAuthority({
-      initialFleet: {
-        identityGeneration: 0,
-        localHostId: "L",
-        hosts: [fleetHost("L", "local"), remoteHost("T", true)],
-      },
-      initialIdentityKey: "acct-1",
-      clock,
-      seedPreferred: "T",
-    });
-
-    expect(authority.engine.snapshot().preferredHostId).toBeNull();
-    expect(authority.engine.snapshot().targetHostId).toBe("L");
-    expect(authority.preferredStore.load("acct-1")).toBeNull();
-
-    authority.dispose();
-  });
-
-  it("clears the preference when the preferred host turns out to be team-owned in a later fleet snapshot", async () => {
-    const clock = createFakeAuthorityClock(0);
-    const authority = createTestAuthority({
-      initialFleet: {
-        identityGeneration: 0,
-        localHostId: "L",
-        hosts: [fleetHost("L", "local"), remoteHost("P", false)],
-      },
-      initialIdentityKey: "acct-1",
-      clock,
-    });
-    const { engine, fleet, preferredStore } = authority;
-    const incarnation = attachReporter(engine, "A");
-    expect(await engine.activate("A", incarnation, "P")).toEqual({ ok: true });
-    expect(engine.snapshot().preferredHostId).toBe("P");
-
-    fleet.publish(0, "L", [fleetHost("L", "local"), remoteHost("P", true)]);
-
-    expect(engine.snapshot().preferredHostId).toBeNull();
-    expect(engine.snapshot().targetHostId).toBe("L");
-    expect(preferredStore.load("acct-1")).toBeNull();
-    expect(lastSelectionChange(authority.events).cause).toBe(
-      "deregister-clear",
+    expect(engine.snapshot().effectiveHostId).toBeNull();
+    expect(findLease(engine.snapshot().leases, "A")?.status).toBe("connecting");
+    expect(findLease(engine.snapshot().leases, "T2")?.status).toBe(
+      "connecting",
     );
+
+    authority.dispose();
+  });
+
+  it("moves off a remote computer when a later fleet snapshot marks it team-owned", () => {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: null,
+        hosts: [remoteHost("P", false), remoteHost("Q", false)],
+      },
+      initialIdentityKey: "acct-1",
+      clock,
+    });
+    const { engine, fleet } = authority;
+    attachReporter(engine, "A");
+    expect(engine.snapshot().effectiveHostId).toBe("P");
+
+    fleet.publish(0, null, [remoteHost("P", true), remoteHost("Q", false)]);
+
+    expect(engine.snapshot().effectiveHostId).toBe("Q");
+    expect(lastSelectionChange(authority.events).cause).toBe("fleet-shift");
 
     authority.dispose();
   });
@@ -8630,7 +7338,7 @@ describe("SelectionAuthorityEngineImpl - a host the relay says is absent leaves 
   }
 
   /**
-   * A cold start (no local host, no preference) over `hosts`, with a window
+   * A cold start over a remote-only fleet, with a window
    * that follows the engine. Each host the engine makes effective is dialled
    * once, and the dial's answer arrives `latencyOf(hostId)` later. An offline
    * host's answer is the relay's "no leg attached" on a parked connection:
@@ -8872,16 +7580,12 @@ describe("SelectionAuthorityEngineImpl - a host the relay says is absent leaves 
   });
 
   /** A cold start over `hosts` with a reporter attached; the engine reads no local host. */
-  function coldStart(
-    hosts: readonly HostFleetEntry[],
-    seedPreferred: string | null,
-  ) {
+  function coldStart(hosts: readonly HostFleetEntry[]) {
     const clock = createFakeAuthorityClock(0);
     const authority = createTestAuthority({
       initialFleet: { identityGeneration: 0, localHostId: null, hosts },
       initialIdentityKey: "acct-1",
       clock,
-      seedPreferred,
     });
     const incarnation = attachReporter(authority.engine, "window");
     const ingest = (report: SelectionEvidenceReport): void => {
@@ -8895,10 +7599,10 @@ describe("SelectionAuthorityEngineImpl - a host the relay says is absent leaves 
   }
 
   it("keeps a proved host effective when the park that kept an earlier-ranked host out ends after one refusal", () => {
-    const { authority, clock, ingest, effective, leaseStatus } = coldStart(
-      [routedHost("A", "relay"), routedHost("B", "relay")],
-      null,
-    );
+    const { authority, clock, ingest, effective, leaseStatus } = coldStart([
+      routedHost("A", "relay"),
+      routedHost("B", "relay"),
+    ]);
     expect(effective()).toBe("A");
     ingest(hostAbsentRefusal("A", "n1", "park-A", clock.now()));
     expect(effective()).toBe("B");
@@ -8921,10 +7625,10 @@ describe("SelectionAuthorityEngineImpl - a host the relay says is absent leaves 
   });
 
   it("keeps an incumbent that has served until its lease dies at the third host-absent refusal", () => {
-    const { authority, clock, ingest, effective, leaseStatus } = coldStart(
-      [fleetHost("A", "remote"), fleetHost("B", "remote")],
-      null,
-    );
+    const { authority, clock, ingest, effective, leaseStatus } = coldStart([
+      fleetHost("A", "remote"),
+      fleetHost("B", "remote"),
+    ]);
     expect(effective()).toBe("A");
     ingest(dialOutcome("A", "ok", "success", clock.now()));
     ingest(sessionEvidence("A", "s1", "established", clock.now()));
@@ -8942,28 +7646,6 @@ describe("SelectionAuthorityEngineImpl - a host the relay says is absent leaves 
     authority.dispose();
   });
 
-  it("keeps a preferred remote that has never served effective, and its lease connecting, until the third host-absent refusal", () => {
-    const { authority, clock, ingest, effective, leaseStatus } = coldStart(
-      [fleetHost("P", "remote"), fleetHost("Q", "remote")],
-      "P",
-    );
-    expect(effective()).toBe("P");
-
-    ingest(hostAbsentRefusal("P", "n1", "park-1", clock.now()));
-    expect(effective()).toBe("P");
-    expect(leaseStatus("P")).toBe("connecting");
-
-    ingest(hostAbsentRefusal("P", "n2", "park-1", clock.now()));
-    expect(effective()).toBe("P");
-    expect(leaseStatus("P")).toBe("connecting");
-
-    ingest(hostAbsentRefusal("P", "n3", "park-1", clock.now()));
-    expect(leaseStatus("P")).toBe("dead");
-    expect(effective()).toBe("Q");
-
-    authority.dispose();
-  });
-
   it.each([
     [
       "a dial success",
@@ -8977,10 +7659,10 @@ describe("SelectionAuthorityEngineImpl - a host the relay says is absent leaves 
   ])(
     "makes a host the relay reported absent a candidate again once %s proves it alive",
     (_name, proof) => {
-      const { authority, clock, ingest, effective } = coldStart(
-        [fleetHost("A", "remote"), fleetHost("B", "remote")],
-        null,
-      );
+      const { authority, clock, ingest, effective } = coldStart([
+        fleetHost("A", "remote"),
+        fleetHost("B", "remote"),
+      ]);
       expect(effective()).toBe("A");
       ingest(hostAbsentRefusal("A", "n1", "park-1", clock.now()));
       expect(effective()).toBe("B");
@@ -8994,10 +7676,10 @@ describe("SelectionAuthorityEngineImpl - a host the relay says is absent leaves 
   );
 
   it("does not take a never-proved host out of the automatic pick for a plain refusal", () => {
-    const { authority, clock, ingest, effective, leaseStatus } = coldStart(
-      [fleetHost("A", "remote"), fleetHost("B", "remote")],
-      null,
-    );
+    const { authority, clock, ingest, effective, leaseStatus } = coldStart([
+      fleetHost("A", "remote"),
+      fleetHost("B", "remote"),
+    ]);
     expect(effective()).toBe("A");
 
     ingest(dialRefusal("A", "r1", clock.now()));
@@ -9010,10 +7692,10 @@ describe("SelectionAuthorityEngineImpl - a host the relay says is absent leaves 
   });
 
   it("selects no host at once when every candidate has been reported absent, while their leases still read connecting", () => {
-    const { authority, clock, ingest, effective, leaseStatus } = coldStart(
-      [fleetHost("A", "remote"), fleetHost("B", "remote")],
-      null,
-    );
+    const { authority, clock, ingest, effective, leaseStatus } = coldStart([
+      fleetHost("A", "remote"),
+      fleetHost("B", "remote"),
+    ]);
 
     ingest(hostAbsentRefusal("A", "n1", "park-1", clock.now()));
     expect(effective()).toBe("B");
@@ -9026,10 +7708,10 @@ describe("SelectionAuthorityEngineImpl - a host the relay says is absent leaves 
   });
 
   it("ranks a relay-refused host last without excluding it, and a connectable one ahead of an unconfirmed one", () => {
-    const refusedLast = coldStart(
-      [routedHost("A", "relay-refused"), routedHost("B", "relay")],
-      null,
-    );
+    const refusedLast = coldStart([
+      routedHost("A", "relay-refused"),
+      routedHost("B", "relay"),
+    ]);
     expect(refusedLast.effective()).toBe("B");
     refusedLast.ingest(
       hostAbsentRefusal("B", "n1", "park-1", refusedLast.clock.now()),
@@ -9037,19 +7719,19 @@ describe("SelectionAuthorityEngineImpl - a host the relay says is absent leaves 
     expect(refusedLast.effective()).toBe("A");
     refusedLast.authority.dispose();
 
-    const unconfirmed = coldStart(
-      [routedHost("A", "relay-unconfirmed"), routedHost("B", "relay")],
-      null,
-    );
+    const unconfirmed = coldStart([
+      routedHost("A", "relay-unconfirmed"),
+      routedHost("B", "relay"),
+    ]);
     expect(unconfirmed.effective()).toBe("B");
     unconfirmed.authority.dispose();
   });
 
   it("moves off an incumbent that has never proved alive at once when a newer snapshot ranks another host first, and keeps one that has", () => {
-    const unproved = coldStart(
-      [routedHost("A", "relay-unconfirmed"), routedHost("B", "relay")],
-      null,
-    );
+    const unproved = coldStart([
+      routedHost("A", "relay-unconfirmed"),
+      routedHost("B", "relay"),
+    ]);
     expect(unproved.effective()).toBe("B");
     unproved.authority.fleet.publish(0, null, [
       routedHost("A", "relay"),
@@ -9058,10 +7740,10 @@ describe("SelectionAuthorityEngineImpl - a host the relay says is absent leaves 
     expect(unproved.effective()).toBe("A");
     unproved.authority.dispose();
 
-    const proved = coldStart(
-      [routedHost("A", "relay-unconfirmed"), routedHost("B", "relay")],
-      null,
-    );
+    const proved = coldStart([
+      routedHost("A", "relay-unconfirmed"),
+      routedHost("B", "relay"),
+    ]);
     expect(proved.effective()).toBe("B");
     proved.ingest(
       sessionEvidence("B", "s1", "established", proved.clock.now()),
@@ -9076,7 +7758,7 @@ describe("SelectionAuthorityEngineImpl - a host the relay says is absent leaves 
   });
 
   describe("the absent mark belongs to the window that saw the relay's answer", () => {
-    /** One remote A, no preference, cold; reporter `r1` has reported it absent. */
+    /** Reporter `r1` has reported the only remote computer absent at startup. */
     function absentOnReporterOne() {
       const clock = createFakeAuthorityClock(0);
       const authority = createTestAuthority({
@@ -9576,7 +8258,7 @@ describe("SelectionAuthorityEngineImpl - a ready computer serves", () => {
     route: "relay",
   });
 
-  it("moves from the own computer straight to a pick that turns ready, never through the cloud", async () => {
+  it("moves from a ready remote computer straight to the local computer once stable, never through the cloud", () => {
     const clock = createFakeAuthorityClock(0);
     const authority = createTestAuthority({
       initialFleet: {
@@ -9586,34 +8268,31 @@ describe("SelectionAuthorityEngineImpl - a ready computer serves", () => {
       },
       initialIdentityKey: "account",
       clock,
+      localHostEnsure: readyLocalHostEnsurePort(),
       poolConfigured: true,
     });
     const { engine } = authority;
     const window = attachReporter(engine, "window");
     poolOpen(authority, window);
-    establish(authority, window, "L", "l-1");
-    expect(engine.snapshot().servingPeer).toEqual({
-      kind: "computer",
-      hostId: "L",
-    });
-    const from = authority.events.length;
-
-    expect(await engine.activate("window", window, "Q")).toEqual({ ok: true });
-    expect(engine.snapshot().servingPeer).toEqual({
-      kind: "computer",
-      hostId: "L",
-    });
     establish(authority, window, "Q", "q-1");
-
     expect(engine.snapshot().servingPeer).toEqual({
       kind: "computer",
       hostId: "Q",
     });
-    expect(servingTrace(authority.events, from)).toEqual(["L", "Q"]);
+    const from = authority.events.length;
+
+    establish(authority, window, "L", "l-1");
+    clock.advance(FAILOVER_CANDIDATE_STABILITY_MS);
+
+    expect(engine.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: "L",
+    });
+    expect(servingTrace(authority.events, from)).toEqual(["L"]);
     authority.dispose();
   });
 
-  it("serves the own computer while a remote pick has no evidence and the cloud is open", () => {
+  it("serves a ready remote computer while the local computer has no evidence and the cloud is open", () => {
     const clock = createFakeAuthorityClock(0);
     const authority = createTestAuthority({
       initialFleet: {
@@ -9623,22 +8302,22 @@ describe("SelectionAuthorityEngineImpl - a ready computer serves", () => {
       },
       initialIdentityKey: "account",
       clock,
-      seedPreferred: "remote",
+      localHostEnsure: readyLocalHostEnsurePort(),
       poolConfigured: true,
     });
     const { engine } = authority;
     const window = attachReporter(engine, "window");
     poolOpen(authority, window);
-    establish(authority, window, "L", "l-1");
+    establish(authority, window, "remote", "r-1");
 
     expect(engine.snapshot()).toMatchObject({
-      preferredHostId: "remote",
-      servingPeer: { kind: "computer", hostId: "L" },
+      effectiveHostId: "L",
+      servingPeer: { kind: "computer", hostId: "remote" },
     });
     authority.dispose();
   });
 
-  it("serves a second ready computer while the off pick comes back, then moves to the pick after 5 s of ready", () => {
+  it("serves a second ready computer while the first computer comes up, then moves to the first after 5 s of ready", () => {
     const clock = createFakeAuthorityClock(0);
     const authority = createTestAuthority({
       initialFleet: {
@@ -9648,7 +8327,6 @@ describe("SelectionAuthorityEngineImpl - a ready computer serves", () => {
       },
       initialIdentityKey: "account",
       clock,
-      seedPreferred: "P",
       poolConfigured: true,
     });
     const { engine } = authority;
@@ -9677,7 +8355,7 @@ describe("SelectionAuthorityEngineImpl - a ready computer serves", () => {
     authority.dispose();
   });
 
-  it("restarts the pick's 5 s clock when its session breaks before the window ends", () => {
+  it("restarts the candidate's 5 s clock when its session breaks before the window ends", () => {
     const clock = createFakeAuthorityClock(0);
     const authority = createTestAuthority({
       initialFleet: {
@@ -9687,7 +8365,6 @@ describe("SelectionAuthorityEngineImpl - a ready computer serves", () => {
       },
       initialIdentityKey: "account",
       clock,
-      seedPreferred: "P",
       poolConfigured: true,
     });
     const { engine } = authority;
@@ -9718,7 +8395,7 @@ describe("SelectionAuthorityEngineImpl - a ready computer serves", () => {
     authority.dispose();
   });
 
-  it("serves the own computer after an account switch to an account whose pick is off", async () => {
+  it("serves a ready remote computer after an account switch while the local computer is still connecting", () => {
     const clock = createFakeAuthorityClock(0);
     const authority = createTestAuthority({
       initialFleet: {
@@ -9728,143 +8405,91 @@ describe("SelectionAuthorityEngineImpl - a ready computer serves", () => {
       },
       initialIdentityKey: "acct-1",
       clock,
+      localHostEnsure: readyLocalHostEnsurePort(),
       poolConfigured: true,
     });
     const { engine, identity } = authority;
     let window = attachReporter(engine, "window");
     establish(authority, window, "L", "l-1");
-    expect(await engine.activate("window", window, "P")).toEqual({ ok: true });
-    establish(authority, window, "P", "p-1");
-    engine.ingestEvidence(
-      "window",
-      window,
-      sessionEvidence("P", "p-1", "lost", clock.now()),
-    );
     killHostWithRefusals(engine, "window", window, "P");
-    clock.advance(0);
     expect(engine.snapshot().servingPeer).toEqual({
       kind: "computer",
       hostId: "L",
     });
 
     const hosts = [fleetHost("L", "local"), fleetHost("P", "remote")];
-    authority.preferredStore.save("acct-2", "P");
     identity.set("acct-2");
     authority.fleet.publish(1, "L", hosts);
     window = attachReporter(engine, "window");
     poolOpen(authority, window);
-    establish(authority, window, "L", "l-2");
+    establish(authority, window, "P", "p-2");
 
     expect(engine.snapshot()).toMatchObject({
-      preferredHostId: "P",
-      servingPeer: { kind: "computer", hostId: "L" },
+      effectiveHostId: "L",
+      servingPeer: { kind: "computer", hostId: "P" },
     });
     authority.dispose();
   });
 
-  it("serves the own computer, then the remote pick once ready, when the full fleet lands after a local-only start", () => {
+  it("keeps serving from a remote while the newly discovered local host stabilizes", async () => {
     const clock = createFakeAuthorityClock(0);
-    // The desktop publishes the local host alone while the registry read is
-    // still staged: the remembered pick is not yet outside the fleet.
-    const fleet = new InMemoryHostFleetSource({
-      revision: 0,
-      identityGeneration: 0,
-      localHostId: "L",
-      hosts: [fleetHost("L", "local")],
-      registryComplete: false,
-    });
-    const preferredStore = new InMemoryPreferredHostStore();
-    preferredStore.save("account", "P");
-    const engine = new SelectionAuthorityEngineImpl({
-      fleet,
-      identity: new InMemoryAuthorityIdentitySource("account"),
-      localHostEnsure: unavailableLocalHostEnsurePort,
-      localOutage: inertLocalHostOutageSignal,
+    const ensure = createDeferredEnsure();
+    const authority = createTestAuthority({
+      initialFleet: EMPTY_FLEET_SEED,
+      initialIdentityKey: "account",
       clock,
-      newIncarnationId: createIncrementingIncarnationIds(),
-      preferredStore,
-      log: silentAuthorityLog,
+      localHostEnsure: ensure.port,
       poolConfigured: true,
     });
-    const { events } = recordEngineEvents(engine);
-    const authority = {
-      engine,
-      events,
-      clock,
-      dispose: () => engine.dispose(),
-    };
+    const { engine, fleet } = authority;
+    const remote = fleetHost("P", "remote");
+    fleet.publishRegistry(0, null, [remote], null);
     const window = attachReporter(engine, "window");
     poolOpen(authority, window);
-    establish(authority, window, "L", "l-1");
+    establish(authority, window, "P", "p-1");
     const from = authority.events.length;
 
-    fleet.publish(0, "L", [fleetHost("L", "local"), fleetHost("P", "remote")]);
+    fleet.publishRegistry(
+      0,
+      "L",
+      [fleetHost("L", "local"), remote],
+      ["L", "P"],
+    );
+    await ensure.resolve(true);
     expect(engine.snapshot().servingPeer).toEqual({
       kind: "computer",
-      hostId: "L",
+      hostId: "P",
     });
-    establish(authority, window, "P", "p-1");
-    clock.advance(FAILOVER_CANDIDATE_STABILITY_MS - 1);
+    establish(authority, window, "L", "l-1");
     expect(engine.snapshot().servingPeer).toEqual({
       kind: "computer",
-      hostId: "L",
+      hostId: "P",
+    });
+    clock.advance(RETURN_TO_TARGET_STABILITY_MS - 1);
+    expect(engine.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: "P",
     });
     clock.advance(1);
 
     expect(engine.snapshot().servingPeer).toEqual({
       kind: "computer",
-      hostId: "P",
+      hostId: "L",
     });
-    expect(servingTrace(authority.events, from)).toEqual(["L", "P"]);
+    expect(servingTrace(authority.events, from)).toEqual(["P", "L"]);
     authority.dispose();
   });
 
-  it("keeps a preferred host that became a team's but never makes it the app-wide host", () => {
-    const clock = createFakeAuthorityClock(0);
-    const fleet = new InMemoryHostFleetSource({
-      revision: 0,
-      identityGeneration: 0,
-      localHostId: "L",
-      hosts: [
-        fleetHost("L", "local"),
-        { hostId: "P", kind: "remote", teamOwned: true, route: "relay" },
-        fleetHost("Q", "remote"),
-      ],
-      registryComplete: true,
-      registryHostIds: ["L", "P", "Q"],
-    });
-    const preferredStore = new InMemoryPreferredHostStore();
-    preferredStore.save("account", "P");
-    const engine = new SelectionAuthorityEngineImpl({
-      fleet,
-      identity: new InMemoryAuthorityIdentitySource("account"),
-      localHostEnsure: unavailableLocalHostEnsurePort,
-      localOutage: inertLocalHostOutageSignal,
-      clock,
-      newIncarnationId: createIncrementingIncarnationIds(),
-      preferredStore,
-      log: silentAuthorityLog,
-      poolConfigured: false,
-    });
-    attachReporter(engine, "window");
-
-    // The registry still lists it, so the choice is kept for if it returns.
-    expect(preferredStore.load("account")).toBe("P");
-    expect(engine.snapshot().effectiveHostId).not.toBe("P");
-    engine.dispose();
-  });
-
-  it("stops using a ready preferred computer when it becomes team-owned", () => {
+  it("stops using a ready computer when it becomes team-owned", () => {
     const clock = createFakeAuthorityClock(0);
     const authority = createTestAuthority({
       initialFleet: {
         identityGeneration: 0,
-        localHostId: "L",
-        hosts: [fleetHost("L", "local"), fleetHost("P", "remote")],
+        localHostId: null,
+        hosts: [fleetHost("P", "remote"), fleetHost("Q", "remote")],
       },
       initialIdentityKey: "account",
       clock,
-      seedPreferred: "P",
       poolConfigured: false,
     });
     const window = attachReporter(authority.engine, "window");
@@ -9877,19 +8502,18 @@ describe("SelectionAuthorityEngineImpl - a ready computer serves", () => {
 
     authority.fleet.publishRegistry(
       0,
-      "L",
+      null,
       [
-        fleetHost("L", "local"),
         { hostId: "P", kind: "remote", teamOwned: true, route: "relay" },
+        fleetHost("Q", "remote"),
       ],
-      ["L", "P"],
+      ["P", "Q"],
     );
 
-    expect(authority.preferredStore.load("account")).toBe("P");
-    expect(authority.engine.snapshot().effectiveHostId).not.toBe("P");
-    expect(authority.engine.snapshot().servingPeer).not.toEqual({
+    expect(authority.engine.snapshot().effectiveHostId).toBe("Q");
+    expect(authority.engine.snapshot().servingPeer).toEqual({
       kind: "computer",
-      hostId: "P",
+      hostId: "Q",
     });
     authority.dispose();
   });
@@ -9904,7 +8528,6 @@ describe("SelectionAuthorityEngineImpl - a ready computer serves", () => {
       },
       initialIdentityKey: "account",
       clock,
-      seedPreferred: "P",
       poolConfigured: true,
     });
     const window = attachReporter(authority.engine, "window");
@@ -9956,46 +8579,7 @@ describe("SelectionAuthorityEngineImpl - a ready computer serves", () => {
     authority.dispose();
   });
 
-  it("serves the own computer while a resting sandbox pick has no evidence, then the sandbox after 5 s of ready", () => {
-    const clock = createFakeAuthorityClock(0);
-    const authority = createTestAuthority({
-      initialFleet: {
-        identityGeneration: 0,
-        localHostId: "L",
-        hosts: [fleetHost("L", "local"), sandboxHost("S")],
-      },
-      initialIdentityKey: "account",
-      clock,
-      seedPreferred: "S",
-      poolConfigured: true,
-    });
-    const { engine } = authority;
-    const window = attachReporter(engine, "window");
-    poolOpen(authority, window);
-    const from = authority.events.length;
-    establish(authority, window, "L", "l-1");
-
-    expect(engine.snapshot()).toMatchObject({
-      preferredHostId: "S",
-      servingPeer: { kind: "computer", hostId: "L" },
-    });
-    establish(authority, window, "S", "s-1");
-    clock.advance(FAILOVER_CANDIDATE_STABILITY_MS - 1);
-    expect(engine.snapshot().servingPeer).toEqual({
-      kind: "computer",
-      hostId: "L",
-    });
-    clock.advance(1);
-
-    expect(engine.snapshot()).toMatchObject({
-      preferredHostId: "S",
-      servingPeer: { kind: "computer", hostId: "S" },
-    });
-    expect(servingTrace(authority.events, from)).not.toContain("pool");
-    authority.dispose();
-  });
-
-  it("serves the cloud, not an awake sandbox, when the pick is off and no computer is ready", () => {
+  it("keeps serving from the pool when only a sandbox is ready", () => {
     const clock = createFakeAuthorityClock(0);
     const authority = createTestAuthority({
       initialFleet: {
@@ -10005,7 +8589,6 @@ describe("SelectionAuthorityEngineImpl - a ready computer serves", () => {
       },
       initialIdentityKey: "account",
       clock,
-      seedPreferred: "P",
       poolConfigured: true,
     });
     const window = attachReporter(authority.engine, "window");
@@ -10016,295 +8599,43 @@ describe("SelectionAuthorityEngineImpl - a ready computer serves", () => {
     authority.dispose();
   });
 
-  it("serves a dead pick that came back the moment derivation returns to it, counting its ready time from its attach", async () => {
+  it("counts local readiness from attach so the target serves as soon as it becomes effective again", async () => {
     const clock = createFakeAuthorityClock(0);
+    const ensure = createDeferredEnsure();
     const authority = createTestAuthority({
       initialFleet: {
         identityGeneration: 0,
-        localHostId: null,
-        hosts: [fleetHost("P", "remote"), fleetHost("Q", "remote")],
+        localHostId: "L",
+        hosts: [fleetHost("L", "local"), fleetHost("Q", "remote")],
       },
       initialIdentityKey: "account",
       clock,
+      localHostEnsure: ensure.port,
       poolConfigured: true,
     });
     const { engine } = authority;
+    await ensure.resolve(false);
     const window = attachReporter(engine, "window");
     poolOpen(authority, window);
-    expect(await engine.activate("window", window, "P")).toEqual({ ok: true });
-    killHostWithRefusals(engine, "window", window, "P");
+    expect(findLease(engine.snapshot().leases, "L")?.status).toBe("dead");
     establish(authority, window, "Q", "q-1");
     expect(engine.snapshot()).toMatchObject({
       effectiveHostId: "Q",
       servingPeer: { kind: "computer", hostId: "Q" },
     });
 
-    establish(authority, window, "P", "p-1");
+    establish(authority, window, "L", "l-1");
     clock.advance(RETURN_TO_TARGET_STABILITY_MS);
 
     expect(engine.snapshot()).toMatchObject({
-      effectiveHostId: "P",
-      servingPeer: { kind: "computer", hostId: "P" },
+      effectiveHostId: "L",
+      servingPeer: { kind: "computer", hostId: "L" },
     });
-    authority.dispose();
-  });
-
-  it("stops serving a sandbox the person picked away from once the new pick is dead, and the cloud serves", async () => {
-    const clock = createFakeAuthorityClock(0);
-    const authority = createTestAuthority({
-      initialFleet: {
-        identityGeneration: 0,
-        localHostId: null,
-        hosts: [sandboxHost("S"), fleetHost("P", "remote")],
-      },
-      initialIdentityKey: "account",
-      clock,
-      seedPreferred: "S",
-      poolConfigured: true,
-    });
-    const { engine } = authority;
-    const window = attachReporter(engine, "window");
-    poolOpen(authority, window);
-    establish(authority, window, "S", "s-1");
-    expect(engine.snapshot().servingPeer).toEqual({
-      kind: "computer",
-      hostId: "S",
-    });
-    const from = authority.events.length;
-
-    expect(await engine.activate("window", window, "P")).toEqual({ ok: true });
-    killHostWithRefusals(engine, "window", window, "P");
-
-    expect(engine.snapshot()).toMatchObject({
-      preferredHostId: "P",
-      servingPeer: { kind: "pool" },
-    });
-    expect(servingTrace(authority.events, from).at(-1)).toBe("pool");
-    authority.dispose();
-  });
-
-  it("serves a ready own computer, not the sandbox the person picked away from, while the new pick connects", async () => {
-    const clock = createFakeAuthorityClock(0);
-    const authority = createTestAuthority({
-      initialFleet: {
-        identityGeneration: 0,
-        localHostId: "L",
-        hosts: [
-          fleetHost("L", "local"),
-          sandboxHost("S"),
-          fleetHost("P", "remote"),
-        ],
-      },
-      initialIdentityKey: "account",
-      clock,
-      seedPreferred: "S",
-      poolConfigured: true,
-    });
-    const { engine } = authority;
-    const window = attachReporter(engine, "window");
-    poolOpen(authority, window);
-    establish(authority, window, "S", "s-1");
-    establish(authority, window, "L", "l-1");
-    expect(engine.snapshot().servingPeer).toEqual({
-      kind: "computer",
-      hostId: "S",
-    });
-    const from = authority.events.length;
-
-    expect(await engine.activate("window", window, "P")).toEqual({ ok: true });
-    expect(engine.snapshot().servingPeer).toEqual({
-      kind: "computer",
-      hostId: "L",
-    });
-    establish(authority, window, "P", "p-1");
-
-    expect(engine.snapshot().servingPeer).toEqual({
-      kind: "computer",
-      hostId: "P",
-    });
-    expect(servingTrace(authority.events, from)).toEqual(["L", "P"]);
-    authority.dispose();
-  });
-
-  it.each(["timeout", "indeterminate"] as const)(
-    "ends a picked-away sandbox's window at the new pick's first failed dial (%s), though the pick still reads connecting",
-    async (outcome) => {
-      const clock = createFakeAuthorityClock(0);
-      const authority = createTestAuthority({
-        initialFleet: {
-          identityGeneration: 0,
-          localHostId: null,
-          hosts: [sandboxHost("S"), fleetHost("P", "remote")],
-        },
-        initialIdentityKey: "account",
-        clock,
-        seedPreferred: "S",
-        poolConfigured: true,
-      });
-      const { engine } = authority;
-      const window = attachReporter(engine, "window");
-      poolOpen(authority, window);
-      establish(authority, window, "S", "s-1");
-      expect(await engine.activate("window", window, "P")).toEqual({
-        ok: true,
-      });
-      expect(engine.snapshot().servingPeer).toEqual({
-        kind: "computer",
-        hostId: "S",
-      });
-
-      engine.ingestEvidence(
-        "window",
-        window,
-        dialOutcome("P", "p-dial-1", outcome, clock.now()),
-      );
-
-      expect(findLease(engine.snapshot().leases, "P")?.status).toBe(
-        "connecting",
-      );
-      expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
-      authority.dispose();
-    },
-  );
-
-  /** S, the picked sandbox, serves; the person then activates P, still off. */
-  async function sandboxPickedAwayFrom(
-    localHostId: string | null,
-  ): Promise<{ authority: TestAuthority; window: string }> {
-    const clock = createFakeAuthorityClock(0);
-    const hosts = [sandboxHost("S"), fleetHost("P", "remote")];
-    const authority = createTestAuthority({
-      initialFleet: {
-        identityGeneration: 0,
-        localHostId,
-        hosts:
-          localHostId === null
-            ? hosts
-            : [fleetHost(localHostId, "local"), ...hosts],
-      },
-      initialIdentityKey: "account",
-      clock,
-      seedPreferred: "S",
-      poolConfigured: true,
-    });
-    const { engine } = authority;
-    const window = attachReporter(engine, "window");
-    poolOpen(authority, window);
-    establish(authority, window, "S", "s-1");
-    expect(await engine.activate("window", window, "P")).toEqual({ ok: true });
-    expect(engine.snapshot().servingPeer).toEqual({
-      kind: "computer",
-      hostId: "S",
-    });
-    return { authority, window };
-  }
-
-  it("does not hold a picked-away sandbox whose session dropped in place of an own computer that turns ready", async () => {
-    const { authority, window } = await sandboxPickedAwayFrom("L");
-    const { engine, clock } = authority;
-    engine.ingestEvidence(
-      "window",
-      window,
-      sessionEvidence("S", "s-1", "lost", clock.now()),
-    );
-    expect(engine.snapshot().servingPeer).toEqual({
-      kind: "computer",
-      hostId: "S",
-    });
-
-    establish(authority, window, "L", "l-1");
-
-    expect(engine.snapshot().servingPeer).toEqual({
-      kind: "computer",
-      hostId: "L",
-    });
-    authority.dispose();
-  });
-
-  it("holds a picked-away sandbox whose session dropped only while the window lasts, then the cloud serves", async () => {
-    const { authority, window } = await sandboxPickedAwayFrom(null);
-    const { engine, clock } = authority;
-    engine.ingestEvidence(
-      "window",
-      window,
-      sessionEvidence("S", "s-1", "lost", clock.now()),
-    );
-    expect(engine.snapshot().servingPeer).toEqual({
-      kind: "computer",
-      hostId: "S",
-    });
-
-    engine.ingestEvidence(
-      "window",
-      window,
-      hostAbsentRefusal("P", "p-dial-1", "park-1", clock.now()),
-    );
-
-    expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
-    authority.dispose();
-  });
-
-  it("ends a picked-away sandbox's window at the relay's first host-absent answer for the pick, not its third", async () => {
-    const { authority, window } = await sandboxPickedAwayFrom(null);
-    const { engine, clock } = authority;
-
-    engine.ingestEvidence(
-      "window",
-      window,
-      hostAbsentRefusal("P", "p-dial-1", "park-1", clock.now()),
-    );
-
-    expect(findLease(engine.snapshot().leases, "P")?.status).not.toBe("dead");
-    expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
-    authority.dispose();
-  });
-
-  it("ends a picked-away sandbox's window when the pick leaves the fleet", async () => {
-    const { authority } = await sandboxPickedAwayFrom(null);
-
-    authority.fleet.publish(0, null, [sandboxHost("S")]);
-
-    expect(authority.engine.snapshot().preferredHostId).toBeNull();
-    expect(authority.engine.snapshot().servingPeer).toEqual({ kind: "pool" });
-    authority.dispose();
-  });
-
-  it("keeps a sandbox the person picked away from serving while the new pick connects and no other computer is ready, then moves once", async () => {
-    const clock = createFakeAuthorityClock(0);
-    const authority = createTestAuthority({
-      initialFleet: {
-        identityGeneration: 0,
-        localHostId: null,
-        hosts: [sandboxHost("S"), fleetHost("P", "remote")],
-      },
-      initialIdentityKey: "account",
-      clock,
-      seedPreferred: "S",
-      poolConfigured: true,
-    });
-    const { engine } = authority;
-    const window = attachReporter(engine, "window");
-    poolOpen(authority, window);
-    establish(authority, window, "S", "s-1");
-    const from = authority.events.length;
-
-    expect(await engine.activate("window", window, "P")).toEqual({ ok: true });
-    expect(engine.snapshot().servingPeer).toEqual({
-      kind: "computer",
-      hostId: "S",
-    });
-    establish(authority, window, "P", "p-1");
-
-    expect(engine.snapshot().servingPeer).toEqual({
-      kind: "computer",
-      hostId: "P",
-    });
-    expect(servingTrace(authority.events, from)).toEqual(["S", "P"]);
     authority.dispose();
   });
 });
 
-describe("SelectionAuthorityEngineImpl - Traycer cloud at once while the own computer starts or restarts", () => {
+describe("SelectionAuthorityEngineImpl - Traycer cloud at once while the local computer starts or restarts", () => {
   function controllableOutage(): {
     readonly signal: LocalHostOutageSignal;
     set(inExpectedOutage: boolean): void;
@@ -10383,7 +8714,7 @@ describe("SelectionAuthorityEngineImpl - Traycer cloud at once while the own com
     authority.dispose();
   });
 
-  it("serves the other ready computer, never the cloud, while the own computer restarts, and returns after 5 s of ready", async () => {
+  it("serves the other ready computer, never the cloud, while the local computer restarts, and returns after 5 s of ready", async () => {
     const { authority, clock, outage, window } = await ownComputerAuthority({
       poolConfigured: true,
       remotes: ["Q"],
@@ -10416,7 +8747,7 @@ describe("SelectionAuthorityEngineImpl - Traycer cloud at once while the own com
     { remotes: ["Q"], away: { kind: "computer", hostId: "Q" } as const },
     { remotes: [], away: { kind: "pool" } as const },
   ])(
-    "keeps serving $away.kind when the own computer's session is back before its lane ends, and returns 5 s after the lane",
+    "keeps serving $away.kind when the local computer's session is back before its lane ends, and returns 5 s after the lane",
     async ({ remotes, away }) => {
       const { authority, clock, outage, window } = await ownComputerAuthority({
         poolConfigured: true,
@@ -10457,7 +8788,7 @@ describe("SelectionAuthorityEngineImpl - Traycer cloud at once while the own com
     },
   );
 
-  it("returns to the own computer only after 5 s of ready without a break, and a reconnect still holds it", async () => {
+  it("returns to the local computer only after 5 s of ready without a break, and a reconnect still holds it", async () => {
     const { authority, clock, outage, window } = await ownComputerAuthority({
       poolConfigured: true,
       remotes: [],
@@ -10509,7 +8840,7 @@ describe("SelectionAuthorityEngineImpl - Traycer cloud at once while the own com
     authority.dispose();
   });
 
-  it("keeps the own computer serving while a lane job runs with its session up, and serves the cloud once the session drops", async () => {
+  it("keeps the local computer serving while a lane job runs with its session up, and serves the cloud once the session drops", async () => {
     const { authority, clock, outage, window } = await ownComputerAuthority({
       poolConfigured: true,
       remotes: [],
@@ -10559,7 +8890,7 @@ describe("SelectionAuthorityEngineImpl - Traycer cloud at once while the own com
     authority.dispose();
   });
 
-  it("keeps the own computer held through its restart while the pool session is not open", async () => {
+  it("keeps the local computer held through its restart while the pool session is not open", async () => {
     const { authority, clock, outage, window } = await ownComputerAuthority({
       poolConfigured: true,
       remotes: [],
@@ -10575,7 +8906,7 @@ describe("SelectionAuthorityEngineImpl - Traycer cloud at once while the own com
     authority.dispose();
   });
 
-  it("with no pool configured, holds the own computer through its launch and its restart", async () => {
+  it("with no pool configured, holds the local computer through its launch and its restart", async () => {
     const launch = createDeferredEnsure();
     const { authority, clock, outage, window } = await ownComputerAuthority({
       poolConfigured: false,

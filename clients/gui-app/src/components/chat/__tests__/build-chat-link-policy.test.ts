@@ -311,9 +311,7 @@ describe("buildChatLinkPolicy", () => {
         hostId: CHAT_HOST_ID,
         workspacePath: "/repo",
         filePath: "src/app.ts",
-        // Bound to the CHAT TAB's own host, not the app-wide default client -
-        // a tab pinned to a different host than the active one must probe ITS
-        // OWN filesystem, not whatever host `client` happens to be connected to.
+        // The workspace client probes the filesystem on the tab's own host.
         client: WORKSPACE_CLIENT,
       }),
     );
@@ -328,9 +326,7 @@ describe("buildChatLinkPolicy", () => {
   });
 
   it("probes the tab-scoped workspace client even when it differs from the app-wide default host client", async () => {
-    // A chat tab bound to a DIFFERENT host than the app's active one: the
-    // existence probe must still go through `workspaceClient`, never `client`
-    // (which is bound to `activeHostId`, a different physical host here).
+    // The tab and the serving computer have separate filesystems.
     const run = buildChatLinkPolicy(
       makeDeps({ hostId: CHAT_HOST_ID, activeHostId: ACTIVE_HOST_ID }),
     );
@@ -698,7 +694,7 @@ describe("buildChatLinkPolicy", () => {
     expect(openTile).not.toHaveBeenCalled();
   });
 
-  it("treats an artifact path as a plain file when there is no active host", async () => {
+  it("treats an artifact path as a plain file when the tab has no host", async () => {
     const run = buildChatLinkPolicy(makeDeps({ activeHostId: null }));
     expect(run(fileLink({ path: SAME_EPIC_ARTIFACT_PATH }), lifecycle)).toBe(
       true,

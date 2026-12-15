@@ -1213,9 +1213,8 @@ vi.mock("@/hooks/rate-limits/use-provider-rate-limit-refresh", () => ({
     isRefreshing: false,
   }),
 }));
-// Host picker plumbing: a single active host and no transient client means
-// the panel renders inline (no runtime-context re-provide), and `useHostBinding`
-// returns null without a `<HostRuntimeProvider>`.
+// With one serving computer and no scoped client, the panel renders inline.
+// Without a HostRuntimeProvider, useHostBinding returns null.
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => "local",
 }));

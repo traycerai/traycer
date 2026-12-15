@@ -302,7 +302,7 @@ describe("WorktreesSettingsPanel host-scoped states", () => {
     // had just been deregistered out from under the user, and which offered
     // nothing to act on. `HostScopeGate` owns those states now: it names the
     // host, distinguishes deregistered from unroutable, and carries the way
-    // back to the active host.
+    // back to the Settings default.
     expect(
       screen.queryByText("Select a host to manage its worktrees."),
     ).toBeNull();

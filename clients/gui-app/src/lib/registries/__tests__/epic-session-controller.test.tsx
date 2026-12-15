@@ -5203,7 +5203,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       hosts: [
         { hostId, kind: "remote", teamOwned: false, route: "relay" as const },
       ],
-      savedPick: hostId,
       readyComputers: [hostId],
     });
     const controller = getEpicSessionController();
@@ -8431,7 +8430,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           route: "relay" as const,
         },
       ],
-      savedPick: "host-a",
       readyComputers: ["host-a", "host-b"],
     });
     openTestEpicTab(TAB_ID, EPIC_ID, "Pinned task");
@@ -8477,8 +8475,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     controller.openOnOriginalHost(EPIC_ID);
     authority.goCold("host-a");
     expect(authority.finishReturnDamping()).toMatchObject({
-      preferredHostId: "host-a",
-      targetHostId: "host-a",
+      targetHostId: null,
       servingPeer: { kind: "computer", hostId: "host-b" },
     });
 

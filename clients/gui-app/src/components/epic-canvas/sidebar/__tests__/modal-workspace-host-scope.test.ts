@@ -6,7 +6,7 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { modalWorkspaceHostScope } from "../new-conversation-modal-host-scope";
 
 describe("modalWorkspaceHostScope", () => {
-  it("uses the active scope only when no host is pinned", () => {
+  it("keeps the task's first pick local before any host resolves", () => {
     const onSelect = (): void => undefined;
     expect(
       modalWorkspaceHostScope({
@@ -16,7 +16,12 @@ describe("modalWorkspaceHostScope", () => {
         onSelect,
         refusalByHostId: NO_HOST_OPTION_REFUSALS,
       }),
-    ).toEqual({ kind: "active" });
+    ).toMatchObject({
+      kind: "selected",
+      hostId: null,
+      hostClient: null,
+      onSelect,
+    });
   });
 
   it("keeps a caller-named host fixed while its client is still resolving", () => {

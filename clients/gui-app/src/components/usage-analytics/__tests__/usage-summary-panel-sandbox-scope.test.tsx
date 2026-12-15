@@ -928,7 +928,7 @@ describe("account sandbox usage scope", () => {
     expect(screen.queryByText("$99.00")).toBeNull();
   });
 
-  it("redials the requester's active host on transport refusal before retrying sandbox reporting", async () => {
+  it("redials the requester's host after transport refusal before retrying sandbox reporting", async () => {
     fixtureCurrentHostId = "different-ui-host";
     const user = userEvent.setup();
     const { queryClient, sandboxRequests, setSandboxReply } = renderPanel(null);

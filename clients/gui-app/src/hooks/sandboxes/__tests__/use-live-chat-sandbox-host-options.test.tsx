@@ -124,7 +124,6 @@ function ChatHostStatus(): ReactNode {
       <HostSwitcher
         hosts={options.hosts}
         selected={options.hosts.find((host) => host.hostId === HOST) ?? null}
-        activeHostId={HOST}
         onSelect={() => undefined}
         action={null}
         surface="inline"

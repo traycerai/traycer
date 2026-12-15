@@ -473,7 +473,7 @@ describe("<CurrentTasksSection />", () => {
     useHistorySearchStore.setState({ search: DEFAULT_HISTORY_SEARCH });
   });
 
-  it("routes a local-home pool-listed Current Tasks pin to the serving computer", async () => {
+  it("routes a local-home pool-listed Current Tasks pin to the serving computer", () => {
     const selection = mountTestSelectionAuthority({
       hosts: [
         {
@@ -486,9 +486,6 @@ describe("<CurrentTasksSection />", () => {
       localHostId: mockLocalHostEntry.hostId,
       readyComputers: [mockLocalHostEntry.hostId],
       pool: "ready",
-    });
-    expect(await selection.activate(mockLocalHostEntry.hostId)).toEqual({
-      ok: true,
     });
     expect(selection.snapshot().servingPeer).toEqual({
       kind: "computer",

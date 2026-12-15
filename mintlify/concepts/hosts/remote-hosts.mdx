@@ -1,11 +1,11 @@
 ---
 title: "Remote hosts"
-description: "Add a host on another machine and make it your active host."
+description: "Add another computer to run agents and work with files on it."
 ---
 
 import { FeatureVideo } from "/snippets/feature-video.jsx";
 
-<FeatureVideo src="https://assets.traycer.ai/docs/videos/remote-host-add.mp4" label="Connect and activate a remote host" />
+<FeatureVideo src="https://assets.traycer.ai/docs/videos/remote-host-add.mp4" label="Connect a remote host" />
 
 A computer you connect to Traycer runs agents and works with files on that computer. To add one, open **Settings**, open the computer picker, and choose **Add host…**.
 
@@ -50,13 +50,7 @@ The dialog notices the host when it joins your account:
 
 On Linux, the host runs as a systemd user service. If `traycer host ensure` can't register it, run `traycer host doctor` on that machine, or see [Doctor](/reference/troubleshooting#doctor).
 
-## Make It The Active Host
-
-On the host's **Overview**, click **Activate**. The button becomes an **Active** tag, and new work starts on that host by default in every window.
-
-Tabs that are already open stay on the host where they started. To continue an agent on another host, clone it; terminals can't move. See [Tabs and their host](/concepts/hosts#tabs-and-their-host).
-
-The host's health shows in its Overview header and in the host picker. See [Overview](/settings/host).
+To run an agent on the other computer, choose it in the host picker when you [start a Task](/guides/work-across-machines).
 
 ## Remove A Host
 

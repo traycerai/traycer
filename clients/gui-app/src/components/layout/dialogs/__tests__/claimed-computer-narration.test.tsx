@@ -195,7 +195,6 @@ function replaceDoorState(state: HostDoorState): void {
 function attachWindow(hostId: string): void {
   const snapshot: SelectionKernelSnapshot = {
     attached: true,
-    preferredHostId: null,
     targetHostId: hostId,
     effectiveHostId: hostId,
     servingPeer: { kind: "computer", hostId },

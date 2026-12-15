@@ -8,7 +8,6 @@ import {
   awakeSandboxCount,
   groupComposerHostOptions,
   isHostOptionSelectable,
-  hostOptionCanActivate,
   hostOptionPickerGroup,
 } from "@/components/settings/host-scope/host-option-model";
 import { buildHostScopeOptions } from "@/components/settings/host-scope/host-scope-model";
@@ -103,15 +102,6 @@ describe("hostOptionPickerGroup in the composer mode", () => {
       summary: { burst: true, createdBy: ME },
     });
     expect(hostOptionPickerGroup(row, false, VIEWER)).toBe("hidden");
-  });
-
-  it("leaves hostOptionCanActivate to who the sandbox belongs to, not who started it", () => {
-    const strangers = sandboxRow("team-a", {
-      teamOwned: true,
-      summary: { createdBy: ADA },
-    });
-    expect(hostOptionPickerGroup(strangers, false, VIEWER)).toBe("hidden");
-    expect(hostOptionCanActivate(strangers)).toBe(true);
   });
 });
 

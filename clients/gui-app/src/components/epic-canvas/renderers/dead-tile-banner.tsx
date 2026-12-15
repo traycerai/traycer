@@ -530,8 +530,8 @@ export interface ChatDeadTileBannerProps {
    */
   readonly ownerName: string | null;
   /**
-   * The host a Clone lands on, by name, or `null` when it has none ("the
-   * active host"). Only the foreign-owner sentence reads it.
+   * The clone destination, by name, or `null` when unnamed. Only the
+   * foreign-owner sentence reads it.
    */
   readonly cloneTargetLabel: string | null;
   /**
@@ -627,7 +627,7 @@ const CHAT_DEAD_TILE_BANNER_COPY: Record<
     message: (host, _target, noun) => (
       <>
         This {noun}&apos;s history isn&apos;t available on {host}. Continuing
-        here creates a new bot on the active host; this one stays bound to{" "}
+        here creates a new bot on the connected computer. This one stays on{" "}
         {host}.
       </>
     ),
@@ -762,7 +762,7 @@ function copyClauses(input: {
   const copyClause = input.showsPublishedCopy
     ? " Showing the last published copy."
     : "";
-  const cloneClause = ` Cloning creates your own bot on ${input.cloneTargetLabel ?? "the active host"}.`;
+  const cloneClause = ` Cloning creates your own bot on ${input.cloneTargetLabel ?? "the connected computer"}.`;
   return `${copyClause}${cloneClause}`;
 }
 

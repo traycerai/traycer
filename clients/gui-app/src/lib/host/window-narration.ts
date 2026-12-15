@@ -281,7 +281,7 @@ export interface WindowNarrationInput {
    */
   readonly attached: boolean;
   readonly effectiveHostId: string | null;
-  /** Preferred, or the local host when preferred is null (M5), or null. */
+  /** This machine's host ID as known to the authority. */
   readonly targetHostId: string | null;
   readonly leases: readonly HostLeaseSnapshot[];
   /**
@@ -728,17 +728,8 @@ export function deriveWindowNarration(
     // wrong out there belongs to the surface chip or the tile, not to the
     // window's launch story.
     //
-    // ⚠ THE TARGET MUST BE THIS MACHINE, and `localHostExpected` cannot
-    // establish that - it says the SHELL can boot some local host, which stays
-    // true on a desktop whose target is a remote. Without the identity check,
-    // a preferred REMOTE cycling while the rest of the fleet is offline read
-    // as a launch: the authority skips its (local-only) hold and derives a
-    // real ∅, while this arm relabelled that verdict `cold-start` and put the
-    // local provisioning card - Retry, install progress, the bootstrap log -
-    // in front of a machine this app cannot start, withholding the offline
-    // recovery until the remote's restart episode expired. The narrator's
-    // grace and the authority's hold have to be gated on the SAME premise, or
-    // one of them is narrating a state the other never entered.
+    // Apply the launch grace only when the authority and the directory
+    // agree on this machine's host. Their IDs can differ during re-enrollment.
     //
     // ⚠ ONLY WHERE THE SCAN WOULD HAVE SAID `offline` ANYWAY, and that gate is
     // the difference between softening a verdict and SUPPRESSING one. This arm
@@ -788,17 +779,8 @@ export function deriveWindowNarration(
   if (isServingLease(findLease(input.leases, input.effectiveHostId))) {
     return { kind: "silent" };
   }
-  // COLD START IS ALWAYS THE `offline` VARIANT, never the fleet scan.
-  //
-  // The scan answers "why can nothing serve this window", which is a question
-  // only ∅ is asking. Here a host CAN serve it - it just has not finished
-  // coming up - so running the precedence would let an unrelated fleet member
-  // hijack the story: an account with one incompatible machine would greet
-  // every first launch with "Host update needed" while its local host was
-  // installing perfectly normally, and a dead PREFERRED host would do the same
-  // while derivation was already bringing up local instead. Whatever else is
-  // wrong out there is the surface chip's or the tile's to say; the window's
-  // story at cold start is the host that is starting.
+  // A different computer's failure must not replace the startup message
+  // while the selected host connects.
   return {
     kind: "narrating",
     cause: "cold-start",

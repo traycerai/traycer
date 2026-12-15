@@ -167,8 +167,6 @@ export function hostScopeFixture(overrides: Partial<HostScope>): HostScope {
     // the plain-RPC branches production takes on a current host.
     localMaintenanceFallback: false,
     setHostId: () => undefined,
-    makeActive: () => Promise.resolve(false),
-    isActivating: false,
     isLoading: false,
     listsFailed: false,
     retryLists: () => undefined,
@@ -223,7 +221,6 @@ export function hostOptionsFixture(
   return {
     hosts,
     readHosts: () => hosts,
-    activeHostId: hosts[0]?.hostId ?? null,
     isLoading: false,
     directoryResolved: true,
     directoryFailed: false,

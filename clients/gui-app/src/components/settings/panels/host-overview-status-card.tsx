@@ -9,7 +9,6 @@ import {
   Undo2,
 } from "lucide-react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -23,7 +22,6 @@ import {
   describeOverviewDegrade,
   type OverviewDegradeReason,
 } from "@/components/settings/panels/host-overview-model";
-import { TEAM_HOST_ACTIVATE_REASON } from "@/components/settings/host-scope/host-option-model";
 
 /**
  * The Overview status card's moving parts — the pieces that differ between a
@@ -329,95 +327,9 @@ function HostOverviewMenuAction(props: {
   );
 }
 
-/**
- * The primary activation action, while this window starts new work elsewhere.
- */
-function HostOverviewInlineActivate(props: {
-  /** Activate can be offered now; `reason` says why when it cannot. */
-  readonly available: boolean;
-  readonly activateBusy: boolean;
-  readonly reason: string;
-  /** `null`: the row is not offered as the window's host (`hostOptionCanActivate`). */
-  readonly onMakeActive: (() => void) | null;
-}): ReactNode {
-  // A management-only row is never offered as the window's host.
-  const onMakeActive = props.onMakeActive;
-  if (onMakeActive === null) return null;
-  // The asymmetry has to be said out loud somewhere, and the row that used to
-  // say it is gone. A person who expects this to move their work would
-  // otherwise watch nothing happen and conclude it is broken — so the sentence
-  // rides the control it describes, where it is read at the moment of deciding
-  // rather than skimmed past on load.
-  return (
-    <TooltipWrapper
-      // The reason rides the disabled state, same as every other unavailable
-      // control on this card: a greyed Activate with the switching-scope
-      // sentence explains a DIFFERENT decision than the one the user is
-      // blocked on.
-      label={props.reason}
-      side="top"
-      sideOffset={undefined}
-      align={undefined}
-    >
-      <span className="inline-flex">
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={!props.available || props.activateBusy}
-          onClick={onMakeActive}
-          data-testid="host-make-active"
-        >
-          Activate
-        </Button>
-      </span>
-    </TooltipWrapper>
-  );
-}
-
-/** The sentence Activate carries: why it is disabled, or what it changes. */
-function hostOverviewActivateReason(
-  hostName: string,
-  connectable: boolean,
-  teamOwned: boolean,
-): string {
-  if (teamOwned) return TEAM_HOST_ACTIVATE_REASON;
-  if (!connectable) {
-    return `${hostName} has no dialable route from this window, so it can't become this window's host.`;
-  }
-  // Not "tabs stay on the host they started on" - the active-host switch
-  // still reloads open tabs today, so that promise would be
-  // false. This only says what IS true.
-  return "Switching changes where new work starts.";
-}
-
-/**
- * The card header's right-hand cluster: the window binding, and everything
- * else behind a `⋯`.
- *
- * This replaces a full-width footer strip. That strip existed because an
- * earlier pass put three WORDED buttons opposite the name and they wrapped into
- * a ragged two-column block at narrow settings widths — so the fix here is not
- * to move the same cluster back, it is to make it narrow enough to belong
- * there: one control plus an icon trigger.
- *
- * The window binding is the one thing that stays inline, and it occupies a
- * SINGLE slot in both states: `Make active in this window` becomes `Active in
- * this window`. Two things make that legible, and both were missing before.
- * The slot — previously the state was a tag beside the name and the verb was a
- * button in the footer, so nothing connected them. And the WORD: the verb used
- * to be "Use in this window" while the state said "Active", which named one
- * binding twice and left it to the reader to guess they were the same thing.
- * One root word, one place. The bound state is a badge in that slot.
- * Selection does not go through host RPC — it is an
- * account-side selection this shell makes — which is why it sits apart from
- * the capability-gated verbs in the menu and carries only a reachability gate.
- */
 export function HostOverviewHeaderActions(props: {
   readonly hostName: string;
   /**
-   * A caller-owned control rendered BEFORE the window binding, or `null`.
-   *
    * The one action the two callers do not share. The recovery console can be
    * looking at a machine with no host installed at all, where the only useful
    * verb is Install — a state the Overview cannot reach, since it only renders
@@ -431,15 +343,6 @@ export function HostOverviewHeaderActions(props: {
   readonly restartPending: boolean;
   /** Another Overview mutation holds the page. */
   readonly anyPending: boolean;
-  /** This window already starts new work here, so there is nothing to bind. */
-  readonly isActive: boolean;
-  /** A host with no dialable route cannot become this window's host. */
-  readonly connectable: boolean;
-  /**
-   * A team owns this host and it is never this window's host: a team's
-   * sandbox, or a team's computer other than the one this app runs on.
-   */
-  readonly teamOwned: boolean;
   /**
    * Clearing a custom name is the same write as saving one, with `null`. It
    * lives here rather than beside the inline editor because the editor is now
@@ -450,34 +353,12 @@ export function HostOverviewHeaderActions(props: {
   readonly resetNameDegrade: OverviewDegradeReason | null;
   readonly onRestart: () => void;
   readonly onOpenDoctor: () => void;
-  /** `null`: the row is not offered as the window's host (`hostOptionCanActivate`). */
-  readonly onMakeActive: (() => void) | null;
-  /** An Activate is already in flight - see `HostScope.isActivating`. */
-  readonly activateBusy: boolean;
   readonly onCopyHostId: () => void;
 }): ReactNode {
   const { hostName } = props;
-  const activateAvailable = props.connectable && !props.teamOwned;
-  const activateReason = hostOverviewActivateReason(
-    hostName,
-    props.connectable,
-    props.teamOwned,
-  );
   return (
     <div className="flex max-w-full shrink-0 flex-wrap items-center gap-1.5">
       {props.primaryAction}
-      {props.isActive ? (
-        <Badge variant="accent" data-testid="host-active-in-window">
-          Active
-        </Badge>
-      ) : (
-        <HostOverviewInlineActivate
-          available={activateAvailable}
-          activateBusy={props.activateBusy}
-          reason={activateReason}
-          onMakeActive={props.onMakeActive}
-        />
-      )}
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button

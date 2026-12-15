@@ -1,3 +1,6 @@
+import { usePoolSandboxDefault } from "@/components/composer/use-pool-sandbox-default";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { usePoolComputerUnavailable } from "@/hooks/host/use-pool-computer-unavailable";
 import { useSandboxesPageStore } from "@/stores/sandboxes/sandboxes-page-store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useEffect, useState, type ReactElement, type ReactNode } from "react";
@@ -327,7 +330,6 @@ function sandboxHost(
     hostId,
     name: hostId,
     isLocalMachine: false,
-    isActive: false,
     connectable: sandbox.state === "awake",
     kind: "sandbox",
     item,
@@ -400,7 +402,7 @@ function StagingPickerHarness(props: {
     surface: {
       surfaceKey: SURFACE,
       task: null,
-      openTerminalInstead: null,
+      openTerminalInstead: () => undefined,
     },
     memoryHostId: MEMORY_HOST,
     hosts: props.hosts,
@@ -417,7 +419,6 @@ function StagingPickerHarness(props: {
         inertExceptHostId={null}
         hosts={props.hosts}
         selected={LAPTOP}
-        activeHostId={LAPTOP.hostId}
         onSelect={() => undefined}
         action={null}
         surface="field"
@@ -517,6 +518,223 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
+});
+
+function PoolPicker(props: { readonly hasDraft: boolean }) {
+  const unavailable = usePoolComputerUnavailable(null);
+  usePoolSandboxDefault({
+    hosts: [LAPTOP],
+    surfaceKey: SURFACE,
+    landingDraftId: null,
+    active: true,
+    pinnedHostId: null,
+    unavailable,
+    hasDraft: props.hasDraft,
+  });
+  return <StagingPickerHarness hosts={[]} />;
+}
+
+const returningLaptop = {
+  hostId: MEMORY_HOST,
+  kind: "local",
+  teamOwned: false,
+  route: "relay",
+} as const;
+
+describe("a pool composer", () => {
+  it("waits for the current account's complete fleet even while Cloud serves and respects a subsequent clear", () => {
+    const authority = mountTestSelectionAuthority({
+      hosts: [],
+      accountId: "u1",
+    });
+    expect(authority.snapshot().servingPeer?.kind).toBe("pool");
+    authority.publishRegistry(null);
+    const view = render(<PoolPicker hasDraft={false} />);
+    expect(readStagedSandbox(SURFACE)).toBeNull();
+    act(() => {
+      useAuthStore.setState({
+        contextMetadata: { userId: "other", username: "Other" },
+      });
+      authority.publishRegistry([]);
+    });
+    expect(readStagedSandbox(SURFACE)).toBeNull();
+    act(() =>
+      useAuthStore.setState({
+        contextMetadata: { userId: "u1", username: "ada" },
+      }),
+    );
+    expect(staging().composer.stagedConfigurationKey).toBe("personal");
+    act(() => {
+      void staging().composer.onPickHost(LAPTOP);
+    });
+    mocks.defaults.personal = TEAM_DEFAULTS;
+    view.rerender(<PoolPicker hasDraft />);
+    expect(readStagedSandbox(SURFACE)).toBeNull();
+  });
+
+  it("quotes the personal defaults and keeps Connect a computer reachable before a send", () => {
+    mountTestSelectionAuthority({ hosts: [], accountId: "u1" }).publishRegistry(
+      [],
+    );
+    mocks.defaults.personal = TEAM_DEFAULTS;
+    render(<PoolPicker hasDraft />);
+    expect(readStagedSandbox(SURFACE)).toMatchObject({
+      phase: "staged",
+      clientRequestId: null,
+      target: {
+        kind: "new",
+        configuration: { kind: "personal" },
+        shape: { cpus: 4, memoryMb: 8192 },
+      },
+    });
+    renderStagedConsequences();
+    expect(screen.getByText(/from \$0.12 an hour while awake/)).toBeDefined();
+    fireEvent.click(screen.getByTestId("settings-host-switcher"));
+    expect(
+      screen.getByRole("button", { name: "Connect a computer" }),
+    ).toBeDefined();
+    expect(
+      screen
+        .getByTestId("host-switcher-new-sandbox-personal")
+        .getAttribute("aria-current"),
+    ).toBe("true");
+  });
+
+  it("leaves a typed draft on the returning computer when discovery completes with a ready lease", () => {
+    const authority = mountTestSelectionAuthority({
+      hosts: [
+        {
+          hostId: "previous",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay",
+        },
+      ],
+      readyComputers: ["previous"],
+      accountId: "u1",
+    });
+    authority.goCold("previous");
+    expect(authority.snapshot().servingPeer?.kind).toBe("pool");
+    authority.publishRegistry(null);
+    render(<PoolPicker hasDraft />);
+    expect(readStagedSandbox(SURFACE)).toBeNull();
+    act(() => {
+      authority.publishFleet([returningLaptop], MEMORY_HOST);
+      authority.connectComputer(MEMORY_HOST);
+      authority.publishRegistry([MEMORY_HOST]);
+    });
+    expect(authority.snapshot().servingPeer?.kind).toBe("pool");
+    expect(authority.snapshot().leases).toContainEqual(
+      expect.objectContaining({ hostId: MEMORY_HOST, status: "ready" }),
+    );
+    expect(readStagedSandbox(SURFACE)).toBeNull();
+    act(() => {
+      authority.finishReturnDamping();
+    });
+    expect(authority.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: MEMORY_HOST,
+    });
+    expect(readStagedSandbox(SURFACE)).toBeNull();
+  });
+
+  it.each(["empty", "typed", "confirmed"] as const)(
+    "handles a late computer arrival with the draft %s",
+    (kind) => {
+      const authority = mountTestSelectionAuthority({
+        hosts: [],
+        accountId: "u1",
+      });
+      authority.publishRegistry([]);
+      const view = render(<PoolPicker hasDraft={false} />);
+      const original = readStagedSandbox(SURFACE);
+      expect(original?.target.kind).toBe("new");
+      if (kind === "typed") view.rerender(<PoolPicker hasDraft />);
+      if (kind === "confirmed")
+        act(() => {
+          staging().composer.onPickNew("personal");
+        });
+      act(() => {
+        authority.publishFleet([returningLaptop], MEMORY_HOST);
+        authority.connectComputer(MEMORY_HOST);
+        authority.succeedDial(MEMORY_HOST);
+        authority.finishReturnDamping();
+      });
+      expect(authority.snapshot().servingPeer?.kind).toBe("computer");
+      expect(readStagedSandbox(SURFACE)).toBe(
+        kind === "empty" ? null : original,
+      );
+    },
+  );
+
+  it("checks only the sandbox returned by this create and leaves a subsequent manual pick alone", () => {
+    const view = render(<StagingPickerHarness hosts={[LAPTOP, SUSPENDED]} />);
+    act(() => {
+      staging().composer.onPickNew("personal");
+    });
+    const sandboxId = "sbx-box-awake";
+    const store = useStagedSandboxStore.getState();
+    act(() => {
+      store.begin(SURFACE, false, Date.now(), false);
+      store.report(SURFACE, {
+        createdHostId: AWAKE.hostId,
+        createdSandboxId: sandboxId,
+      });
+    });
+    const original = readStagedSandbox(SURFACE);
+    const sameHost = sandboxHost(
+      AWAKE.hostId,
+      {
+        state: "awake",
+        summary: sandboxSummaryFixture({
+          hostId: AWAKE.hostId,
+          id: "different",
+        }),
+      },
+      null,
+    );
+    const sameId = sandboxHost(
+      "elsewhere",
+      {
+        state: "awake",
+        summary: sandboxSummaryFixture({ hostId: "elsewhere", id: sandboxId }),
+      },
+      null,
+    );
+    view.rerender(
+      <StagingPickerHarness
+        hosts={[
+          LAPTOP,
+          SUSPENDED,
+          sameHost,
+          { ...sameId, name: original?.target.name ?? "" },
+        ]}
+      />,
+    );
+    expect(staging().composer.stagedConfigurationKey).toBe("personal");
+    const hosts = [LAPTOP, SUSPENDED, AWAKE];
+    view.rerender(<StagingPickerHarness hosts={hosts} />);
+    expect(readStagedSandbox(SURFACE)).toBe(original);
+    const trigger = screen.getByTestId("settings-host-switcher");
+    expect(trigger.textContent).toContain(AWAKE.name);
+    fireEvent.click(trigger);
+    expect(
+      screen
+        .getByTestId("settings-host-switcher-option-box-awake")
+        .getAttribute("aria-current"),
+    ).toBe("true");
+    expect(
+      screen
+        .getByTestId("host-switcher-new-sandbox-personal")
+        .getAttribute("aria-current"),
+    ).toBeNull();
+    act(() => {
+      void staging().composer.onPickHost(SUSPENDED);
+    });
+    view.rerender(<StagingPickerHarness hosts={[LAPTOP, SUSPENDED]} />);
+    view.rerender(<StagingPickerHarness hosts={hosts} />);
+    expect(staging().composer.stagedHostId).toBe(SUSPENDED.hostId);
+  });
 });
 
 describe("a staged name at create", () => {

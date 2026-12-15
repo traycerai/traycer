@@ -2,8 +2,8 @@
  * Selection-authority contract (host-lifecycle redesign, D16). Revision 9,
  * after the P1.0 design review rounds 1-8.
  *
- * One per-app authority owns host selection: it holds `preferredHostId`,
- * aggregates connection evidence reported by every window, runs the failover
+ * One per-app authority owns host selection: it aggregates connection evidence
+ * reported by every window, runs the automatic routing and failover
  * engine, and broadcasts the derived selection plus per-host lease
  * snapshots. Windows never derive their own effective host; they report what
  * their transports observed and render what the authority decided.
@@ -94,7 +94,7 @@
  *
  * `incarnationId` is authority-generated per accepted attach and scoped to
  * the CLIENT INSTANCE that performed it: the instance stamps it on every
- * report/write it forwards. A renderer generation replaced by reload or HMR
+ * report it forwards. A renderer generation replaced by reload or HMR
  * holds a stale client instance with a stale incarnation (and a stale
  * attachSeq), so its late callbacks are dropped no matter when they fire.
  * Reporter identity itself still comes from the binding (IPC sender), never
@@ -151,7 +151,7 @@ import {
 export type { ClientCompatibilityRequirement };
 
 /** Major version of this contract. Additive-only within a major. */
-export const SELECTION_AUTHORITY_CONTRACT_VERSION = 1;
+export const SELECTION_AUTHORITY_CONTRACT_VERSION = 2;
 
 /**
  * The epoch-rejection detail, or `null` when it is absent or malformed.
@@ -767,27 +767,20 @@ export function parseLeaseSnapshot(raw: unknown): HostLeaseSnapshot | null {
 }
 
 /**
- * Why the selection moved. `activate`/`deregister-clear` are the two
- * preferred-writers (invariant 1); `failover`/`recovery` are engine
- * re-derivations; `fleet-shift` covers target/effective movement caused by
- * fleet or local-identity change with no preference write and no
- * engine-confirmed death (e.g. the local host id appearing at startup).
- * Toast rule: `failover`/`recovery` with an actual effective change show the
- * one-line toast; everything else is silent. Unknown members map to
- * `failover` (over-narrating beats hiding a move).
+ * Why the selection moved. `failover`/`recovery` are engine re-derivations;
+ * `fleet-shift` covers target/effective movement caused by fleet or
+ * local-identity change with no engine-confirmed death (e.g. the local host id
+ * appearing at startup). Toast rule: `failover`/`recovery` with an actual
+ * effective change show the one-line toast; everything else is silent. Unknown
+ * members map to `failover` (over-narrating beats hiding a move).
  */
-export type SelectionChangeCause =
-  | "activate"
-  | "deregister-clear"
-  | "failover"
-  | "recovery"
-  | "fleet-shift";
+export type SelectionChangeCause = "failover" | "recovery" | "fleet-shift";
 
 /**
  * The peer that serves the app's account-wide work: the effective computer, or
  * the server pool when the build has a pool address and no computer can serve.
  * `effectiveHostId` keeps meaning a computer, so the pool never reaches a
- * picker, a pin, composer placement or Activate.
+ * picker, a pin, or composer placement.
  */
 export type ServingPeer =
   | { readonly kind: "computer"; readonly hostId: string }
@@ -850,24 +843,6 @@ export function normalizeSelectionServing(
   };
 }
 
-/**
- * THE selection event (authority → windows): one composite, revisioned,
- * self-contained snapshot of the whole selection tuple. One event kind
- * means one high-water mark orders everything - no sibling event at the
- * same revision can be dropped - and a target or preferred change that
- * leaves `effective` untouched still reaches every live window (Activate
- * of an offline host while a fallback serves; deregister-clear; local
- * identity appearing).
- *
- * Derived phase predicates (the contract's definitions - consumers must not
- * invent their own): NoHost := `effectiveHostId === null`. FailedOver :=
- * `effectiveHostId !== null && effectiveHostId !== targetHostId`. OnTarget
- * := `effectiveHostId !== null && effectiveHostId === targetHostId`.
- *
- * Window-global consumers re-point when `effectiveHostId` differs from the
- * value they last applied (invariant 4); they never watch lease snapshots
- * to infer a switch.
- */
 export interface SelectionFleetMembership {
   readonly accountId?: string | null;
   readonly complete: boolean;
@@ -936,23 +911,37 @@ function readReturnWatches(value: unknown): {
   return returnWatchHostIds === null ? {} : { returnWatchHostIds };
 }
 
+/**
+ * THE selection event (authority → windows): one composite, revisioned,
+ * self-contained snapshot of the whole selection tuple. One event kind
+ * means one high-water mark orders everything - no sibling event at the
+ * same revision can be dropped - and a target change that leaves
+ * `effective` untouched still reaches every live window (such as the local
+ * identity appearing while a fallback serves).
+ *
+ * Derived phase predicates (the contract's definitions - consumers must not
+ * invent their own): NoHost := `effectiveHostId === null`. FailedOver :=
+ * `effectiveHostId !== null && effectiveHostId !== targetHostId`. OnTarget
+ * := `effectiveHostId !== null && effectiveHostId === targetHostId`.
+ *
+ * Window-global consumers re-point when `effectiveHostId` differs from the
+ * value they last applied (invariant 4); they never watch lease snapshots
+ * to infer a switch.
+ */
 export interface SelectionChange {
   returnedToDepartedHost?: true;
   departedHostIds?: readonly string[];
   /**
-   * The computers a window keeps one connection open to, so that one coming
-   * back is heard: the target while something else serves, and while Traycer
-   * cloud or nothing serves, every computer the engine may fall back to that
-   * is not ready. Absent when there is none.
+   * While the pool or no peer serves, windows keep a connection open to
+   * each eligible remote computer still waiting for a ready lease. The
+   * local computer has its own transport. Absent when there is none.
    */
   returnWatchHostIds?: readonly string[];
   fleetMembership?: SelectionFleetMembership;
-  preferredHostId: string | null;
   /**
-   * The engine's current target: preferred, or the local host when
-   * preferred is null (M5), or null when neither exists. Carried because
-   * windows cannot derive it (deriving needs the local host's identity,
-   * which is fleet knowledge).
+   * The engine's automatic target: the local host when registered (M5), or
+   * null when none exists. Carried because windows cannot derive it (the
+   * local host id is fleet knowledge).
    */
   targetHostId: string | null;
   effectiveHostId: string | null;
@@ -977,12 +966,10 @@ export function parseSelectionChange(raw: unknown): SelectionChange | null {
     if (value === null || typeof value === "string") return value;
     return undefined;
   };
-  const preferredHostId = readId("preferredHostId");
   const targetHostId = readId("targetHostId");
   const effectiveHostId = readId("effectiveHostId");
   const previousEffectiveHostId = readId("previousEffectiveHostId");
   if (
-    preferredHostId === undefined ||
     targetHostId === undefined ||
     effectiveHostId === undefined ||
     previousEffectiveHostId === undefined
@@ -991,12 +978,7 @@ export function parseSelectionChange(raw: unknown): SelectionChange | null {
   }
   const cause = record["cause"];
   const safeCause: SelectionChangeCause =
-    cause === "activate" ||
-    cause === "deregister-clear" ||
-    cause === "recovery" ||
-    cause === "fleet-shift"
-      ? cause
-      : "failover";
+    cause === "recovery" || cause === "fleet-shift" ? cause : "failover";
   return {
     ...(record.returnedToDepartedHost === true
       ? { returnedToDepartedHost: true }
@@ -1004,7 +986,6 @@ export function parseSelectionChange(raw: unknown): SelectionChange | null {
     ...readDepartures(record.departedHostIds),
     ...readReturnWatches(record.returnWatchHostIds),
     ...readFleetMembership(record.fleetMembership),
-    preferredHostId,
     targetHostId,
     effectiveHostId,
     previousEffectiveHostId,
@@ -1022,57 +1003,6 @@ export function parseSelectionChange(raw: unknown): SelectionChange | null {
 }
 
 /**
- * Directory-validation refusal arm for Activate (F14).
- *
- * `unknown-host`: not in the fleet (stale UI or removed). `incompatible`:
- * the CURRENT compat verdict blocks this host (D13) - Settings offers Update
- * instead; unknown compatibility (never probed) is activatable; a host that
- * becomes incompatible AFTER being preferred keeps the preference and fails
- * over until updated. `not-attached`: the caller's incarnation is stale or
- * version-refused. `persist-failed`: the preference could not be made
- * DURABLE (write/rename failure) - the host is fine, no state moved, no
- * event fired, and the SAME Activate may be retried (the store re-attempts
- * the write). `team-host`: a remote team host cannot serve this app-wide
- * selection. The physical team host on this computer is allowed.
- * `unrecognized` is the parser's mapping for future members.
- * Deliberately NOT refused: a registered host that is currently offline -
- * preferred is intent, not liveness (D1/D5).
- */
-export type ActivateRefusalReason =
-  | "unknown-host"
-  | "incompatible"
-  | "team-host"
-  | "not-attached"
-  | "persist-failed"
-  | "unrecognized";
-
-/** Result of an Activate request. */
-export type ActivateResult =
-  | { ok: true }
-  | { ok: false; reason: ActivateRefusalReason };
-
-/** Raw-boundary parser for {@link ActivateResult}; malformed → refusal. */
-export function parseActivateResult(raw: unknown): ActivateResult {
-  if (isRecord(raw)) {
-    const record = raw;
-    if (record["ok"] === true) return { ok: true };
-    const reason = record["reason"];
-    return {
-      ok: false,
-      reason:
-        reason === "unknown-host" ||
-        reason === "incompatible" ||
-        reason === "team-host" ||
-        reason === "not-attached" ||
-        reason === "persist-failed"
-          ? reason
-          : "unrecognized",
-    };
-  }
-  return { ok: false, reason: "unrecognized" };
-}
-
-/**
  * Full authority state at one revision. `attach` returns this; the same
  * tuple appears in every {@link SelectionChange} thereafter, so a client's
  * state is always reconstructible from (snapshot, later events).
@@ -1083,7 +1013,6 @@ export interface SelectionAuthoritySnapshot {
   fleetMembership?: SelectionFleetMembership;
   contractVersion: number;
   revision: number;
-  preferredHostId: string | null;
   targetHostId: string | null;
   effectiveHostId: string | null;
   servingPeer: ServingPeer | null;
@@ -1174,14 +1103,9 @@ export function parseSelectionAttachResult(
       if (value === null || typeof value === "string") return value;
       return undefined;
     };
-    const preferredHostId = readId(snapshot["preferredHostId"]);
     const targetHostId = readId(snapshot["targetHostId"]);
     const effectiveHostId = readId(snapshot["effectiveHostId"]);
-    if (
-      preferredHostId === undefined ||
-      targetHostId === undefined ||
-      effectiveHostId === undefined
-    ) {
+    if (targetHostId === undefined || effectiveHostId === undefined) {
       return null;
     }
     const rawLeases = snapshot["leases"];
@@ -1200,7 +1124,6 @@ export function parseSelectionAttachResult(
         ...readFleetMembership(snapshot.fleetMembership),
         contractVersion: snapshot["contractVersion"],
         revision: snapshot["revision"],
-        preferredHostId,
         targetHostId,
         effectiveHostId,
         ...normalizeSelectionServing(
@@ -1374,9 +1297,7 @@ export interface SelectionSubscription {
  * header; `callerContractVersion` is the RENDERER bundle's compiled
  * constant. `reportEvidence` resolves when the authority accepted (or
  * knowingly dropped) the report; the binding contains rejections (catch +
- * log). `activate` is the Activate write (Settings only - D12's lint layer
- * enforces the call site); `ok: true` resolves only after validate,
- * persist, and re-derivation, so the selection event has been emitted.
+ * log).
  */
 export interface SelectionAuthorityClient {
   /**
@@ -1390,7 +1311,6 @@ export interface SelectionAuthorityClient {
     liveSessions: readonly LiveSessionAnnouncement[],
   ): Promise<SelectionAttachResult>;
   reportEvidence(report: SelectionEvidenceReport): Promise<void>;
-  activate(hostId: string): Promise<ActivateResult>;
   onSelectionChanged(
     listener: (event: SelectionRevisioned<SelectionChange>) => void,
   ): SelectionSubscription;
@@ -1434,8 +1354,7 @@ export interface HostFleetEntry {
    * How this client would reach the host, as the fetch this snapshot came
    * from saw it. It only ORDERS the engine's own automatic pick: it never
    * makes a host usable, dead or ineligible - leases come from transport
-   * evidence alone (invariant 5) - and a preference, a pin or a tab reaches a
-   * host whatever this says.
+   * evidence alone (invariant 5). Pins and tabs keep their named host.
    */
   route: HostFleetRoute;
 }
@@ -1485,12 +1404,10 @@ export interface HostFleetSnapshot {
 }
 
 /**
- * The authority's fleet/identity input port - the directory truth `activate`
- * validation (F14), derivation, candidate enumeration, deregister-clear
- * observation, and `targetHostId` all read. Transport-agnostic: on desktop
- * P1.1 composes it main-side from the sources main already owns (registry
- * list fetch + pid.json identity); browser/dev injects the renderer
- * directory service.
+ * The authority reads fleet membership and local identity from a single
+ * source for candidate selection and evidence pruning. Desktop uses the
+ * registry and pid.json in main. Browser and development builds use the
+ * renderer directory service.
  *
  * Race rules: `{localHostId, hosts}` is ONE atomic tuple per snapshot
  * (never composed from two reads at different times). Consumers subscribe
@@ -1506,19 +1423,12 @@ export interface HostFleetSource {
 }
 
 /**
- * The engine's identity input (sign-out, account replacement). `generation`
- * increments on every identity change; `identityKey` is the scoping key the
- * persisted preference uses (null when signed out). Race rules match
- * {@link HostFleetSource}: consumers subscribe BEFORE reading, and
- * `onChanged` delivers the new identity itself, and the engine ignores a
- * callback whose `generation` is not greater than its current one
- * (monotonic acceptance - delayed old callbacks cannot roll identity
- * back). The engine's
- * identity-transition transaction (module header) runs on `onChanged`, and
- * every {@link HostFleetSnapshot} is stamped with the generation it was
- * fetched under so late cross-identity completions are rejected. Desktop
- * composition: the auth-session state main already owns; browser/dev: the
- * renderer auth service.
+ * Sign-out and account changes advance the identity generation. The
+ * identity key is null while signed out. Subscribe before reading and ignore
+ * callbacks at or below the current generation. Each fleet snapshot carries
+ * the generation that requested it, so a delayed result cannot change accounts.
+ * Desktop uses the auth session in main. Browser and development builds use
+ * the renderer auth service.
  */
 export interface AuthorityIdentitySource {
   current(): { identityKey: string | null; generation: number };
@@ -1531,11 +1441,8 @@ export interface AuthorityIdentitySource {
 }
 
 /**
- * The engine's one sanctioned process action (C5/D14): request local-host
- * provisioning whenever the local host is down - whichever host a window is
- * pointed at (the local lifecycle is target-independent by decision,
- * 2026-08-19). Progress surfaces as the local lease's status; this port
- * carries no state.
+ * The engine requests local host provisioning even while another computer
+ * serves the app. Progress surfaces through the local lease.
  *
  * `deferred` distinguishes "the lifecycle lane was busy, nothing ran" (a CLI
  * lock another actor held, a drained queue slot) from a provisioning attempt
@@ -1585,7 +1492,7 @@ export interface LocalHostOutageSignal {
  * An accepted attach atomically retires the previous attachment and
  * installs `liveSessions` as the reporter's session inventory (rule 5); a
  * version-mismatch retires without installing (rule 6).
- * `ingestEvidence`/`activate` drop/refuse when `incarnationId` is not the
+ * `ingestEvidence` drops reports when `incarnationId` is not the
  * reporter's current one. `reporterDetached` is the binding's obligation on
  * hard teardown (webContents destroyed, render-process-gone); soft
  * replacement is covered by attach rotation, and identity transitions void
@@ -1629,11 +1536,6 @@ export interface SelectionAuthorityEngine {
     report: SelectionEvidenceReport,
   ): void;
   reporterDetached(reporterId: string): void;
-  activate(
-    reporterId: string,
-    incarnationId: string,
-    hostId: string,
-  ): Promise<ActivateResult>;
   onSelectionChanged(
     listener: (event: SelectionRevisioned<SelectionChange>) => void,
   ): SelectionSubscription;

@@ -64,8 +64,8 @@ export function createRegisteredHostsPublisher(
  * hidden, so an app with every window hidden used to issue no fetches at all
  * and now issues one a minute. That trade is deliberate, and the reason is not
  * load arithmetic: this fleet feeds the selection AUTHORITY, not just window
- * chrome. Membership decides failover candidates, deregister-driven preferred
- * clearing, and the lease set every surface resolves against, and none of that
+ * chrome. Membership decides failover candidates, removal of deregistered
+ * hosts, and the lease set every surface resolves against, and none of that
  * may have its freshness coupled to whether a window happens to be visible - a
  * hidden app whose effective host died should be CORRECT when the user comes
  * back, not stale and then scrambling. Gating on visibility would also buy a

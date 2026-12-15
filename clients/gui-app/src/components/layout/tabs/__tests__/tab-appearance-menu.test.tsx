@@ -793,7 +793,7 @@ describe("tab appearance and grouping controls", () => {
       expect(labelsCanEdit()).toBe(false);
     });
 
-    it("stands in with nothing while the client has no active host", () => {
+    it("keeps the account menu and disables label edits when the client has no host", () => {
       activeHostId.mockReturnValue(null);
       queryClient.setQueryData(
         stripBatchKey("user-1"),

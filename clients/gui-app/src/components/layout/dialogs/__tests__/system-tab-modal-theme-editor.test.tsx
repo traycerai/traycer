@@ -123,8 +123,6 @@ vi.mock("@/components/settings/host-scope/use-host-scope", () => {
     client: null,
     localMaintenanceFallback: false,
     setHostId: () => {},
-    makeActive: () => {},
-    isActivating: false,
     isLoading: false,
     listsFailed: false,
     retryLists: () => {},

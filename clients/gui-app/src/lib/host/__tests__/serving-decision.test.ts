@@ -199,7 +199,6 @@ describe("app serving decision uses the cached team binding", () => {
     const directory = new Map([[computer.hostId, computer]]);
     useSelectionAuthorityStore.getState().applyKernelSnapshot({
       attached: true,
-      preferredHostId: computer.hostId,
       targetHostId: computer.hostId,
       effectiveHostId: computer.hostId,
       servingPeer: { kind: "computer", hostId: computer.hostId },

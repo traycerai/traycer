@@ -41,6 +41,7 @@ import {
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import {
   CONFIRMED_DEATH_REFUSAL_STREAK,
+  EFFECTIVE_HOST_POST_SESSION_CEILING_MS,
   FAILOVER_CANDIDATE_STABILITY_MS,
   RETURN_TO_TARGET_STABILITY_MS,
   SelectionAuthorityEngineImpl,
@@ -51,12 +52,12 @@ import { SelectionEvidenceKernel } from "@traycer-clients/shared/host-selection/
 import {
   InMemoryAuthorityIdentitySource,
   InMemoryHostFleetSource,
-  InMemoryPreferredHostStore,
   createInProcessSelectionAuthorityClient,
   inertLocalHostOutageSignal,
 } from "@traycer-clients/shared/host-selection/in-process-selection-authority";
 import {
   createFakeAuthorityClock,
+  fleetHost,
   type FakeAuthorityClock,
 } from "@traycer-clients/shared/host-selection/__tests__/selection-authority-harness";
 import { isMobileApp, setMobileApp } from "@/lib/mobile-app";
@@ -98,7 +99,6 @@ interface TestAuthority {
   readonly engine: SelectionAuthorityEngineImpl;
   readonly fleet: InMemoryHostFleetSource;
   readonly identity: InMemoryAuthorityIdentitySource;
-  readonly preferredStore: InMemoryPreferredHostStore;
   readonly client: SelectionAuthorityClient;
   readonly clock: FakeAuthorityClock;
   dispose(): void;
@@ -108,14 +108,8 @@ function buildAuthority(input: {
   readonly localHostId: string | null;
   readonly hosts: readonly HostFleetEntry[];
   readonly identityKey: string;
-  /** Pre-seed the preferred store BEFORE the engine reads it at construction. */
-  readonly seedPreferred?: string | null;
   readonly poolConfigured?: boolean;
 }): TestAuthority {
-  const preferredStore = new InMemoryPreferredHostStore();
-  if (input.seedPreferred !== undefined) {
-    preferredStore.save(input.identityKey, input.seedPreferred);
-  }
   const fleet = new InMemoryHostFleetSource({
     revision: 0,
     identityGeneration: 0,
@@ -137,7 +131,6 @@ function buildAuthority(input: {
     // measuring the local host's provisionability instead of the seam.
     localHostEnsure: { ensureReady: () => Promise.resolve({ ok: true }) },
     localOutage: inertLocalHostOutageSignal,
-    preferredStore,
     clock,
     newIncarnationId: createIncrementingIncarnationIds(),
     log: silentAuthorityLog,
@@ -151,7 +144,6 @@ function buildAuthority(input: {
     engine,
     fleet,
     identity,
-    preferredStore,
     client,
     clock,
     dispose: () => {
@@ -193,29 +185,6 @@ function killHost(engine: SelectionAuthorityEngineImpl, hostId: string): void {
       at: i,
     });
   }
-}
-
-/** Proves a dead host alive again from the same synthetic second window. */
-function reviveHost(
-  engine: SelectionAuthorityEngineImpl,
-  hostId: string,
-): void {
-  const seq = engine.allocateAttachSeq("other-window");
-  const attach = engine.attach("other-window", {
-    attachSeq: seq,
-    callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
-    liveSessions: [],
-  });
-  if (!attach.ok) throw new Error("expected the synthetic window to re-attach");
-  engine.ingestEvidence("other-window", attach.incarnationId, {
-    kind: "dial",
-    hostId,
-    attemptId: "revive",
-    outcome: "success",
-    absentParkId: null,
-    transportKind: "remote-relay",
-    at: 0,
-  });
 }
 
 const relayRegistry = defineVersionedRpcRegistry({});
@@ -276,7 +245,7 @@ afterEach(() => {
 });
 
 describe("mountSelectionAuthorityBridge", () => {
-  it("keeps a desktop-v1.5.4 attach and event usable by the serving decision", async () => {
+  it("uses the effective computer when legacy attach and fleet events omit serving fields", async () => {
     const selectionListeners: Array<
       (event: SelectionRevisioned<SelectionChange>) => void
     > = [];
@@ -286,7 +255,6 @@ describe("mountSelectionAuthorityBridge", () => {
       snapshot: {
         contractVersion: 1,
         revision: 4,
-        preferredHostId: "host-legacy",
         targetHostId: "host-legacy",
         effectiveHostId: "host-legacy",
         leases: [],
@@ -295,9 +263,6 @@ describe("mountSelectionAuthorityBridge", () => {
     const client = {
       attach: vi.fn().mockResolvedValue(legacyAttach),
       reportEvidence: vi.fn().mockResolvedValue(undefined),
-      activate: vi
-        .fn()
-        .mockResolvedValue({ ok: false, reason: "unrecognized" }),
       onSelectionChanged: vi.fn(
         (listener: (event: SelectionRevisioned<SelectionChange>) => void) => {
           selectionListeners.push(listener);
@@ -316,7 +281,10 @@ describe("mountSelectionAuthorityBridge", () => {
     const bridge = mountSelectionAuthorityBridge({ client, kernel });
     const host = remoteEntry("host-legacy", null);
 
-    expect(client.attach).toHaveBeenCalledWith(1, []);
+    expect(client.attach).toHaveBeenCalledWith(
+      SELECTION_AUTHORITY_CONTRACT_VERSION,
+      [],
+    );
     expect(useSelectionAuthorityStore.getState().servingPeer).toEqual({
       kind: "computer",
       hostId: "host-legacy",
@@ -328,18 +296,17 @@ describe("mountSelectionAuthorityBridge", () => {
       ).servingPeer,
     ).toBe(host);
 
-    const legacyEvent = {
+    const fleetEvent = {
       revision: 5,
       change: {
-        preferredHostId: null,
-        targetHostId: "host-legacy",
+        targetHostId: null,
         effectiveHostId: null,
         previousEffectiveHostId: "host-legacy",
-        cause: "deregister-clear",
+        cause: "fleet-shift",
       },
     };
     for (const listener of selectionListeners) {
-      Reflect.apply(listener, undefined, [legacyEvent]);
+      Reflect.apply(listener, undefined, [fleetEvent]);
     }
     expect(
       readHostServingDecision((hostId) =>
@@ -351,6 +318,26 @@ describe("mountSelectionAuthorityBridge", () => {
       servingPeer: null,
       noPeerPresentation: null,
     });
+
+    const nextHost = remoteEntry("host-next", null);
+    const nextFleetEvent = {
+      revision: 6,
+      change: {
+        targetHostId: null,
+        effectiveHostId: nextHost.hostId,
+        previousEffectiveHostId: null,
+        cause: "fleet-shift",
+      },
+    };
+    for (const listener of selectionListeners) {
+      Reflect.apply(listener, undefined, [nextFleetEvent]);
+    }
+    expect(
+      readHostServingDecision((hostId) =>
+        hostId === nextHost.hostId ? nextHost : null,
+      ).servingPeer,
+    ).toBe(nextHost);
+    expect(kernel.snapshot().noPeerPresentation).toBeNull();
 
     bridge.dispose();
     kernel.dispose();
@@ -392,240 +379,73 @@ describe("mountSelectionAuthorityBridge", () => {
     authority.dispose();
   });
 
-  it("(b) the attach's OWN snapshot carries an already-settled preference - no subsequent change event is needed", async () => {
-    // The preference is seeded into the store BEFORE the engine is
-    // constructed, the way a restart finds it already on disk (G1). Nothing
-    // in this test ever calls `activate` or otherwise emits a NEW
-    // selectionChanged event - the only thing that can move the store is
-    // the bridge's own initial `apply(kernel.snapshot())` /
-    // `kernel.start()` installing the attach's snapshot.
+  it("publishes failover and recovery before notifying following surfaces and ignores an unrelated fleet change", async () => {
+    const hosts = [fleetHost("L", "local"), fleetHost("R", "remote")];
     const authority = buildAuthority({
       localHostId: "L",
-      hosts: [
-        {
-          hostId: "L",
-          kind: "local",
-          teamOwned: false,
-          route: "direct",
-        },
-        {
-          hostId: "P",
-          kind: "remote",
-          teamOwned: false,
-          route: "relay",
-        },
-      ],
+      hosts,
       identityKey: "acct-1",
-      seedPreferred: "P",
     });
-    expect(authority.engine.snapshot().preferredHostId).toBe("P");
     const kernel = await startKernel(authority.client);
-    expect(kernel.snapshot().effectiveHostId).toBe("P");
-    const pushes = subscribeEffectiveHostIdPushes();
     const bridge = mountSelectionAuthorityBridge({
       client: authority.client,
       kernel,
-    });
-
-    expect(pushes.calls.length).toBe(1);
-    expect(pushes.calls.at(-1)).toBe("P");
-    expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe("P");
-    await flushMicrotasks();
-    expect(pushes.calls.length).toBe(1);
-
-    pushes.unsubscribe();
-    bridge.dispose();
-    kernel.dispose();
-    authority.dispose();
-  });
-
-  it("(c) fires HostFailover on a failover cause, HostRecovered on a recovery cause, and neither on activate/fleet-shift - the G4 hook fires on every effective change", async () => {
-    const authority = buildAuthority({
-      localHostId: "L",
-      hosts: [
-        {
-          hostId: "L",
-          kind: "local",
-          teamOwned: false,
-          route: "direct",
-        },
-        {
-          hostId: "P",
-          kind: "remote",
-          teamOwned: false,
-          route: "relay",
-        },
-      ],
-      identityKey: "acct-1",
     });
     const trackSpy = vi.spyOn(Analytics.getInstance(), "track");
-    const g4Events: Array<{
+    const observed: Array<{
       previousEffectiveHostId: string | null;
       nextEffectiveHostId: string | null;
+      atNotification: string | null;
     }> = [];
-    const g4Listener: FollowingSurfaceResetListener = (event) => {
-      g4Events.push(event);
-    };
-    const unsubscribeG4 = subscribeFollowingSurfaceReset(g4Listener);
-    const kernel = await startKernel(authority.client);
-    const bridge = mountSelectionAuthorityBridge({
-      client: authority.client,
-      kernel,
-    });
-    await flushMicrotasks();
-    // Settled on L (M5, no preference yet).
-    expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe("L");
-
-    // cause: activate - moves effective from L to P. Neither analytics event
-    // fires for it, but the G4 hook does (it fires on ANY effective change).
-    const seqA = authority.engine.allocateAttachSeq("this-window-probe");
-    // Use the bridge's OWN attached window to activate rather than a second
-    // one, matching how Settings ▸ Activate really calls it: through the
-    // SAME client this bridge wraps.
-    void seqA; // not used directly; activate goes through the client below.
-    expect(await authority.client.activate("P")).toEqual({ ok: true });
-    await flushMicrotasks();
-    expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe("P");
-    expect(g4Events.at(-1)).toEqual({
-      previousEffectiveHostId: "L",
-      nextEffectiveHostId: "P",
-    });
-    expect(trackSpy).not.toHaveBeenCalledWith(
-      AnalyticsEvent.HostFailover,
-      null,
-    );
-    expect(trackSpy).not.toHaveBeenCalledWith(
-      AnalyticsEvent.HostRecovered,
-      null,
-    );
-
-    // cause: failover - P (preferred, target) dies; effective moves off it
-    // to L, which is NOT the target, so the engine's own resolveCause names
-    // this "failover".
-    killHost(authority.engine, "P");
-    await flushMicrotasks();
-    expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe("L");
-    expect(g4Events.at(-1)).toEqual({
-      previousEffectiveHostId: "P",
-      nextEffectiveHostId: "L",
-    });
-    expect(trackSpy).toHaveBeenCalledWith(AnalyticsEvent.HostFailover, null);
-    expect(trackSpy).not.toHaveBeenCalledWith(
-      AnalyticsEvent.HostRecovered,
-      null,
-    );
-
-    // cause: recovery - P (still the target/preferred) proves alive again;
-    // effective lands back ON the target, which the engine names "recovery".
-    trackSpy.mockClear();
-    reviveHost(authority.engine, "P");
-    authority.clock.advance(RETURN_TO_TARGET_STABILITY_MS);
-    await flushMicrotasks();
-    expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe("P");
-    expect(g4Events.at(-1)).toEqual({
-      previousEffectiveHostId: "L",
-      nextEffectiveHostId: "P",
-    });
-    expect(trackSpy).toHaveBeenCalledWith(AnalyticsEvent.HostRecovered, null);
-    expect(trackSpy).not.toHaveBeenCalledWith(
-      AnalyticsEvent.HostFailover,
-      null,
-    );
-
-    // cause: fleet-shift - a new, unrelated host joins the fleet. Effective
-    // stays P throughout, so NEITHER analytics event fires and the G4 hook
-    // gets no new entry.
-    trackSpy.mockClear();
-    const g4CountBeforeFleetShift = g4Events.length;
-    authority.fleet.publish(0, "L", [
-      { hostId: "L", kind: "local", teamOwned: false, route: "direct" },
-      {
-        hostId: "P",
-        kind: "remote",
-        teamOwned: false,
-        route: "relay",
-      },
-      {
-        hostId: "C",
-        kind: "remote",
-        teamOwned: false,
-        route: "relay",
-      },
-    ]);
-    await flushMicrotasks();
-    expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe("P");
-    expect(g4Events.length).toBe(g4CountBeforeFleetShift);
-    expect(trackSpy).not.toHaveBeenCalled();
-
-    unsubscribeG4();
-    bridge.dispose();
-    kernel.dispose();
-    authority.dispose();
-  });
-
-  it("applies the host change before notifying following surfaces", async () => {
-    const authority = buildAuthority({
-      localHostId: "L",
-      hosts: [
-        {
-          hostId: "L",
-          kind: "local",
-          teamOwned: false,
-          route: "direct",
-        },
-        {
-          hostId: "P",
-          kind: "remote",
-          teamOwned: false,
-          route: "relay",
-        },
-      ],
-      identityKey: "acct-1",
-    });
-    const kernel = await startKernel(authority.client);
-    const bridge = mountSelectionAuthorityBridge({
-      client: authority.client,
-      kernel,
-    });
-    await flushMicrotasks();
-    expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe("L");
-
-    // Land on P first (M5: no preference yet means target=local), the same
-    // way test (c) does, so P is actually the target/preferred and killing
-    // it is a real failover rather than a no-op on an unselected host.
-    expect(await authority.client.activate("P")).toEqual({ ok: true });
-    await flushMicrotasks();
-    expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe("P");
-
-    let g4FireCount = 0;
-    const observedAtNotification: Array<{
-      storeEffectiveHostId: string | null;
-    }> = [];
-    const unsubscribeG4 = subscribeFollowingSurfaceReset(() => {
-      g4FireCount += 1;
-      // Read the seam from INSIDE the notification, the way a real G4
-      // subscriber (following-surface reset) would - it must see the new
-      // host, not a store that is still one tick behind.
-      observedAtNotification.push({
-        storeEffectiveHostId:
-          useSelectionAuthorityStore.getState().effectiveHostId,
+    const unsubscribe = subscribeFollowingSurfaceReset((event) => {
+      observed.push({
+        ...event,
+        atNotification: useSelectionAuthorityStore.getState().effectiveHostId,
       });
     });
-
-    // cause: failover - P (preferred, target) dies; effective moves back to L.
-    killHost(authority.engine, "P");
-    await flushMicrotasks();
-
-    expect(g4FireCount).toBeGreaterThanOrEqual(1);
+    onTestFinished(() => {
+      unsubscribe();
+      bridge.dispose();
+      kernel.dispose();
+      authority.dispose();
+    });
     expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe("L");
-    for (const observed of observedAtNotification) {
-      expect(observed.storeEffectiveHostId).toBe("L");
-    }
+    kernel.sessionEstablished("R", "remote-ready", "remote-relay", null);
+    kernel.sessionEstablished("L", "local-first", "local-ws", null);
+    kernel.sessionLost("L", "local-first", "local-ws");
+    authority.clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS);
+    expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe("R");
+    expect(observed).toEqual([
+      {
+        previousEffectiveHostId: "L",
+        nextEffectiveHostId: "R",
+        atNotification: "R",
+      },
+    ]);
+    expect(trackSpy).toHaveBeenCalledExactlyOnceWith(
+      AnalyticsEvent.HostFailover,
+      null,
+    );
 
-    unsubscribeG4();
-    bridge.dispose();
-    kernel.dispose();
-    authority.dispose();
+    trackSpy.mockClear();
+    kernel.sessionEstablished("L", "local-ready", "local-ws", null);
+    authority.clock.advance(RETURN_TO_TARGET_STABILITY_MS);
+    expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe("L");
+    expect(observed.at(-1)).toEqual({
+      previousEffectiveHostId: "R",
+      nextEffectiveHostId: "L",
+      atNotification: "L",
+    });
+    expect(trackSpy).toHaveBeenCalledExactlyOnceWith(
+      AnalyticsEvent.HostRecovered,
+      null,
+    );
+
+    trackSpy.mockClear();
+    authority.fleet.publish(0, "L", [...hosts, fleetHost("C", "remote")]);
+    expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe("L");
+    expect(observed).toHaveLength(2);
+    expect(trackSpy).not.toHaveBeenCalled();
   });
 
   it("(d) an event whose effectiveHostId equals its previousEffectiveHostId narrates nothing, even when its cause is failover/recovery", async () => {
@@ -651,7 +471,6 @@ describe("mountSelectionAuthorityBridge", () => {
           snapshot: {
             contractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
             revision: 0,
-            preferredHostId: null,
             targetHostId: null,
             effectiveHostId: null,
             servingPeer: null,
@@ -660,7 +479,6 @@ describe("mountSelectionAuthorityBridge", () => {
           },
         }),
       reportEvidence: () => Promise.resolve(),
-      activate: () => Promise.resolve({ ok: false, reason: "not-attached" }),
       onSelectionChanged: (listener) => {
         selectionListeners.push(listener);
         return NO_SUB;
@@ -683,12 +501,11 @@ describe("mountSelectionAuthorityBridge", () => {
       for (const listener of selectionListeners) listener(event);
     };
 
-    // cause: failover, effective unchanged at null->null (targetHostId moved
-    // to a preferred host that is itself unusable - ∅ throughout).
+    // The local target changed while no computer was available. This does
+    // not change effective service or narrate a failover.
     emit({
       revision: 5,
       change: {
-        preferredHostId: "H",
         targetHostId: "H",
         effectiveHostId: null,
         servingPeer: null,
@@ -706,14 +523,13 @@ describe("mountSelectionAuthorityBridge", () => {
     emit({
       revision: 6,
       change: {
-        preferredHostId: "H",
         targetHostId: "H",
         effectiveHostId: "H",
         servingPeer: { kind: "computer", hostId: "H" },
         previousServingPeer: null,
         noPeerPresentation: null,
         previousEffectiveHostId: null,
-        cause: "activate",
+        cause: "fleet-shift",
       },
     });
     expect(g4Events).toEqual([
@@ -723,7 +539,6 @@ describe("mountSelectionAuthorityBridge", () => {
     emit({
       revision: 7,
       change: {
-        preferredHostId: "H",
         targetHostId: "H",
         effectiveHostId: "H",
         servingPeer: { kind: "computer", hostId: "H" },
@@ -751,7 +566,6 @@ describe("mountSelectionAuthorityBridge", () => {
     ) => ({
       contractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
       revision: attachCount,
-      preferredHostId: "B",
       targetHostId: "B",
       effectiveHostId: "B",
       servingPeer,
@@ -772,7 +586,6 @@ describe("mountSelectionAuthorityBridge", () => {
         });
       },
       reportEvidence: () => Promise.resolve(),
-      activate: () => Promise.resolve({ ok: false, reason: "not-attached" }),
       onSelectionChanged: () => noSub,
       onLeasesChanged: () => noSub,
       onReattachRequired: (listener) => {
@@ -816,7 +629,6 @@ describe("mountSelectionAuthorityBridge", () => {
           snapshot: {
             contractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
             revision: 4,
-            preferredHostId: "B",
             targetHostId: "B",
             effectiveHostId: "B",
             servingPeer: { kind: "computer", hostId: "B" },
@@ -825,7 +637,6 @@ describe("mountSelectionAuthorityBridge", () => {
           },
         }),
       reportEvidence: () => Promise.resolve(),
-      activate: () => Promise.resolve({ ok: false, reason: "not-attached" }),
       onSelectionChanged: (listener) => {
         listeners.push(listener);
         return noSub;
@@ -848,7 +659,6 @@ describe("mountSelectionAuthorityBridge", () => {
     emit({
       revision: 5,
       change: {
-        preferredHostId: "C",
         targetHostId: "C",
         previousEffectiveHostId: "B",
         effectiveHostId: "B",
@@ -864,7 +674,6 @@ describe("mountSelectionAuthorityBridge", () => {
     emit({
       revision: 6,
       change: {
-        preferredHostId: "C",
         targetHostId: "C",
         previousEffectiveHostId: "B",
         effectiveHostId: "C",
@@ -896,7 +705,6 @@ describe("mountSelectionAuthorityBridge", () => {
           snapshot: {
             contractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
             revision: 0,
-            preferredHostId: null,
             targetHostId: null,
             effectiveHostId: null,
             servingPeer: null,
@@ -905,7 +713,6 @@ describe("mountSelectionAuthorityBridge", () => {
           },
         }),
       reportEvidence: () => Promise.resolve(),
-      activate: () => Promise.resolve({ ok: false, reason: "not-attached" }),
       onSelectionChanged: (listener) => {
         selectionListeners.push(listener);
         return NO_SUB;
@@ -925,7 +732,6 @@ describe("mountSelectionAuthorityBridge", () => {
     });
     expect(selectionListeners.length).toBe(2);
     const change: SelectionChange = {
-      preferredHostId: "H",
       targetHostId: "H",
       effectiveHostId: "H",
       servingPeer: { kind: "computer", hostId: "H" },
@@ -967,21 +773,21 @@ describe("mountSelectionAuthorityBridge", () => {
       setMobileApp(mobile);
       onTestFinished(() => setMobileApp(original));
       const authority = buildAuthority({
-        localHostId: null,
         hosts: [
-          {
-            hostId: "candidate",
-            kind: "remote",
-            teamOwned: false,
-            route: "relay" as const,
-          },
           {
             hostId: "target",
             kind: "remote",
             teamOwned: false,
             route: "relay" as const,
           },
+          {
+            hostId: "z-candidate",
+            kind: "remote",
+            teamOwned: false,
+            route: "relay" as const,
+          },
         ],
+        localHostId: null,
         identityKey: "acct-pool-tracking",
         poolConfigured,
       });
@@ -1016,8 +822,6 @@ describe("mountSelectionAuthorityBridge", () => {
           at: 0,
         });
       }
-
-      expect(await authority.client.activate("target")).toEqual({ ok: true });
       expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe(
         "target",
       );
@@ -1036,14 +840,14 @@ describe("mountSelectionAuthorityBridge", () => {
       );
       expect(failoverEvent?.change).toMatchObject({
         previousEffectiveHostId: "target",
-        effectiveHostId: "candidate",
+        effectiveHostId: "z-candidate",
         cause: "failover",
         servingPeer: poolConfigured
           ? { kind: "pool" }
-          : { kind: "computer", hostId: "candidate" },
+          : { kind: "computer", hostId: "z-candidate" },
       });
       expect(authority.engine.snapshot().leases).toContainEqual({
-        hostId: "candidate",
+        hostId: "z-candidate",
         status: "connecting",
         dead: null,
       });
@@ -1054,7 +858,7 @@ describe("mountSelectionAuthorityBridge", () => {
       } else {
         expect(onReset).toHaveBeenCalledExactlyOnceWith({
           previousEffectiveHostId: "target",
-          nextEffectiveHostId: "candidate",
+          nextEffectiveHostId: "z-candidate",
         });
       }
     },
@@ -1064,27 +868,14 @@ describe("mountSelectionAuthorityBridge", () => {
     ["desktop", false],
     ["mobile", true],
   ] as const)(
-    "recovers to a ready computer silently on %s",
+    "recovers to the local target silently on %s",
     async (_shell, mobile) => {
       const original = isMobileApp();
       setMobileApp(mobile);
       onTestFinished(() => setMobileApp(original));
       const authority = buildAuthority({
-        localHostId: null,
-        hosts: [
-          {
-            hostId: "candidate",
-            kind: "remote",
-            teamOwned: false,
-            route: "relay" as const,
-          },
-          {
-            hostId: "target",
-            kind: "remote",
-            teamOwned: false,
-            route: "relay" as const,
-          },
-        ],
+        hosts: [fleetHost("target", "local"), fleetHost("candidate", "remote")],
+        localHostId: "target",
         identityKey: "acct-pool-recovery",
         poolConfigured: true,
       });
@@ -1113,8 +904,9 @@ describe("mountSelectionAuthorityBridge", () => {
         transportKind: "pool-direct",
         at: 0,
       });
-      expect(await authority.client.activate("target")).toEqual({ ok: true });
-      killHost(authority.engine, "target");
+      kernel.sessionEstablished("target", "local-first", "local-ws", null);
+      kernel.sessionLost("target", "local-first", "local-ws");
+      authority.clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS);
       expect(authority.engine.snapshot().servingPeer).toEqual({ kind: "pool" });
 
       await authority.client.reportEvidence({
@@ -1122,15 +914,17 @@ describe("mountSelectionAuthorityBridge", () => {
         hostId: "target",
         sessionId: "target-recovered",
         transition: "established",
-        transportKind: "remote-relay",
+        transportKind: "local-ws",
         at: 0,
       });
       authority.clock.advance(RETURN_TO_TARGET_STABILITY_MS);
 
-      const recoveryEvent = selectionEvents.find(
-        (event) => event.change.cause === "recovery",
+      const returnEvent = selectionEvents.find(
+        (event) =>
+          event.change.previousEffectiveHostId === "candidate" &&
+          event.change.effectiveHostId === "target",
       );
-      expect(recoveryEvent?.change).toMatchObject({
+      expect(returnEvent?.change).toMatchObject({
         previousEffectiveHostId: "candidate",
         effectiveHostId: "target",
         cause: "recovery",
@@ -1334,7 +1128,7 @@ describe("mountSelectionAuthorityBridge", () => {
     },
   );
 
-  it("does not return to a departed computer after activating an offline computer", async () => {
+  it("returns to a registered computer after another computer serves", async () => {
     const authority = buildAuthority({
       localHostId: null,
       hosts: [
@@ -1342,7 +1136,7 @@ describe("mountSelectionAuthorityBridge", () => {
         { hostId: "host-b", kind: "remote", teamOwned: false, route: "relay" },
         { hostId: "host-c", kind: "remote", teamOwned: false, route: "relay" },
       ],
-      identityKey: "offline-activate-after-departure",
+      identityKey: "offline-fallback-after-departure",
       poolConfigured: true,
     });
     const kernel = await startKernel(authority.client);
@@ -1392,162 +1186,17 @@ describe("mountSelectionAuthorityBridge", () => {
           .snapshot()
           .leases.find((lease) => lease.hostId === "host-1")?.status,
       ).toBe("ready");
-      authority.clock.advance(1_000);
       toastSpy.mockClear();
-      expect(await authority.client.activate("host-c")).toEqual({ ok: true });
       expect(authority.engine.snapshot()).toMatchObject({
-        preferredHostId: "host-c",
         servingPeer: { kind: "computer", hostId: "host-b" },
       });
-      authority.clock.advance(RETURN_TO_TARGET_STABILITY_MS);
-      expect(authority.engine.snapshot()).toMatchObject({
-        preferredHostId: "host-c",
-        servingPeer: { kind: "computer", hostId: "host-b" },
-      });
-      expect(toastSpy).not.toHaveBeenCalled();
-    } finally {
-      session.close();
-      bridge.dispose();
-      kernel.dispose();
-      authority.dispose();
-    }
-  });
-
-  it("matches main serving and notice after activating a connecting computer", async () => {
-    const authority = buildAuthority({
-      localHostId: null,
-      hosts: [
-        { hostId: "host-1", kind: "remote", teamOwned: false, route: "relay" },
-        { hostId: "host-b", kind: "remote", teamOwned: false, route: "relay" },
-        { hostId: "host-c", kind: "remote", teamOwned: false, route: "relay" },
-      ],
-      identityKey: "connecting-activate-after-departure",
-      poolConfigured: true,
-    });
-    const kernel = await startKernel(authority.client);
-    const bridge = mountSelectionAuthorityBridge({
-      client: authority.client,
-      kernel,
-    });
-    const toastSpy = vi.spyOn(toast, "info");
-    const { relay, session } = makeReturnRelay(kernel);
-    relay.openAckHostInstanceId = "instance-a";
-    try {
-      kernel.sessionEstablished(POOL_HOST_ID, "pool", "pool-direct", undefined);
-      await new Promise<void>((resolve) => {
-        const off = session.subscribeAvailabilityRecovered(() => {
-          off();
-          resolve();
-        });
-        session.start();
-      });
-      kernel.sessionEstablished("host-c", "c-ready", "remote-relay", null);
+      authority.clock.advance(RETURN_TO_TARGET_STABILITY_MS - 1);
       expect(authority.engine.snapshot().servingPeer).toEqual({
         kind: "computer",
-        hostId: "host-1",
+        hostId: "host-b",
       });
-      relay.sendHostAttachment("host_detached");
-      authority.clock.advance(90_000);
-      expect(authority.engine.snapshot().servingPeer).toEqual({
-        kind: "computer",
-        hostId: "host-c",
-      });
-      expect(kernel.snapshot().departedHostIds).toContain("host-1");
-      expect(await authority.client.activate("host-b")).toEqual({ ok: true });
-      expect(authority.engine.snapshot()).toMatchObject({
-        preferredHostId: "host-b",
-        servingPeer: { kind: "computer", hostId: "host-c" },
-      });
-      toastSpy.mockClear();
-      await new Promise<void>((resolve) => {
-        const off = session.subscribeAvailabilityRecovered(() => {
-          off();
-          resolve();
-        });
-        relay.sendHostAttachment("host_attached");
-      });
-      expect(
-        authority.engine
-          .snapshot()
-          .leases.find((lease) => lease.hostId === "host-1")?.status,
-      ).toBe("ready");
-      // The ready computer serving keeps serving while the pick connects, so
-      // the departed computer's return does not move the app on its way to B.
-      authority.clock.advance(RETURN_TO_TARGET_STABILITY_MS);
-      expect(authority.engine.snapshot()).toMatchObject({
-        preferredHostId: "host-b",
-        effectiveHostId: "host-b",
-        servingPeer: { kind: "computer", hostId: "host-c" },
-      });
-      expect(toastSpy).not.toHaveBeenCalled();
-      kernel.sessionEstablished("host-b", "b-ready", "remote-relay", null);
-      authority.clock.advance(FAILOVER_CANDIDATE_STABILITY_MS);
-      expect(authority.engine.snapshot()).toMatchObject({
-        preferredHostId: "host-b",
-        effectiveHostId: "host-b",
-        servingPeer: { kind: "computer", hostId: "host-b" },
-      });
-      expect(toastSpy).not.toHaveBeenCalled();
-    } finally {
-      session.close();
-      bridge.dispose();
-      kernel.dispose();
-      authority.dispose();
-    }
-  });
-
-  it("keeps a ready Activate choice during a pending relay return", async () => {
-    const authority = buildAuthority({
-      localHostId: null,
-      hosts: [
-        { hostId: "host-1", kind: "remote", teamOwned: false, route: "relay" },
-      ],
-      identityKey: "acct-real-relay-activate",
-      poolConfigured: true,
-    });
-    const kernel = await startKernel(authority.client);
-    const bridge = mountSelectionAuthorityBridge({
-      client: authority.client,
-      kernel,
-    });
-    const toastSpy = vi.spyOn(toast, "info");
-    const { relay, session } = makeReturnRelay(kernel);
-    try {
-      kernel.sessionEstablished(POOL_HOST_ID, "pool", "pool-direct", undefined);
-      const initialRecovery = new Promise<void>((resolve) => {
-        const off = session.subscribeAvailabilityRecovered(() => {
-          off();
-          resolve();
-        });
-        session.start();
-      });
-      await initialRecovery;
-      relay.sendHostAttachment("host_detached");
-      authority.clock.advance(90_000);
-      expect(authority.engine.snapshot().servingPeer).toEqual({ kind: "pool" });
-
-      toastSpy.mockClear();
-      const returned = new Promise<void>((resolve) => {
-        const off = session.subscribeAvailabilityRecovered(() => {
-          off();
-          resolve();
-        });
-        relay.sendHostAttachment("host_attached");
-      });
-      await returned;
-      expect(await authority.client.activate("host-1")).toEqual({ ok: true });
-      expect(authority.engine.snapshot()).toMatchObject({
-        preferredHostId: "host-1",
-        effectiveHostId: "host-1",
-        servingPeer: { kind: "pool" },
-      });
-      expect(toastSpy).not.toHaveBeenCalled();
-      authority.clock.advance(FAILOVER_CANDIDATE_STABILITY_MS - 1);
-      expect(authority.engine.snapshot().servingPeer).toEqual({ kind: "pool" });
       authority.clock.advance(1);
       expect(authority.engine.snapshot()).toMatchObject({
-        preferredHostId: "host-1",
-        effectiveHostId: "host-1",
         servingPeer: { kind: "computer", hostId: "host-1" },
       });
       expect(toastSpy).not.toHaveBeenCalled();
@@ -1602,7 +1251,6 @@ describe("mountSelectionAuthorityBridge", () => {
       );
       authority.clock.advance(5_000);
       expect(useSelectionAuthorityStore.getState()).toMatchObject({
-        preferredHostId: null,
         effectiveHostId: "local-1",
         servingPeer: { kind: "computer", hostId: "local-1" },
       });
@@ -1616,7 +1264,6 @@ describe("mountSelectionAuthorityBridge", () => {
       });
       authority.clock.advance(RETURN_TO_TARGET_STABILITY_MS);
       expect(useSelectionAuthorityStore.getState()).toMatchObject({
-        preferredHostId: null,
         effectiveHostId: "local-1",
         servingPeer: { kind: "computer", hostId: "local-1" },
       });
@@ -1647,8 +1294,6 @@ describe("mountSelectionAuthorityBridge", () => {
           engine.ingestEvidence(id, incarnation, report);
           return Promise.resolve();
         },
-        activate: (incarnation, hostId) =>
-          engine.activate(id, incarnation, hostId),
         onSelectionChanged: (listener) => engine.onSelectionChanged(listener),
         onLeasesChanged: (listener) => engine.onLeasesChanged(listener),
         onReattachRequired: (listener) => engine.onReattachRequired(listener),
@@ -2049,7 +1694,7 @@ describe("mountSelectionAuthorityBridge", () => {
       expect(toastSpy).not.toHaveBeenCalled();
     });
 
-    it("narrates nothing when the computer that served before the pool serves again", async () => {
+    it("returns to the first eligible computer after a temporary outage", async () => {
       const { authority, kernel, selectionEvents } = await mountServingWindow(
         "pool-to-a-again",
         ["host-a", "host-b"],
@@ -2063,14 +1708,9 @@ describe("mountSelectionAuthorityBridge", () => {
       });
 
       kernel.sessionLost("host-a", "a-ready", "remote-relay");
-      // Preferring A makes it the effective computer; with no session of its
-      // own, the pool serves, and A has not departed.
-      await authority.client.activate("host-b");
-      authority.clock.advance(5_000);
-      await authority.client.activate("host-a");
-      authority.clock.advance(30_000);
+      killHost(authority.engine, "host-a");
       expect(authority.engine.snapshot()).toMatchObject({
-        effectiveHostId: "host-a",
+        effectiveHostId: "host-b",
         servingPeer: { kind: "pool" },
       });
       selectionEvents.length = 0;
@@ -2089,7 +1729,7 @@ describe("mountSelectionAuthorityBridge", () => {
       );
       expect(
         selectionEvents.some((event) => event.change.returnedToDepartedHost),
-      ).toBe(false);
+      ).toBe(true);
       expect(toastSpy).not.toHaveBeenCalled();
     });
 
@@ -2181,7 +1821,6 @@ describe("mountSelectionAuthorityBridge", () => {
           snapshot: {
             contractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
             revision: 4,
-            preferredHostId: "host-b",
             targetHostId: "host-b",
             effectiveHostId: "host-b",
             servingPeer: { kind: "pool" },
@@ -2190,9 +1829,6 @@ describe("mountSelectionAuthorityBridge", () => {
           },
         }),
         reportEvidence: vi.fn().mockResolvedValue(undefined),
-        activate: vi
-          .fn()
-          .mockResolvedValue({ ok: false, reason: "not-attached" }),
         onSelectionChanged: vi.fn(
           (listener: (event: SelectionRevisioned<SelectionChange>) => void) => {
             selectionListeners.push(listener);
@@ -2217,7 +1853,6 @@ describe("mountSelectionAuthorityBridge", () => {
       const olderMainEvent = {
         revision: 5,
         change: {
-          preferredHostId: "host-b",
           targetHostId: "host-b",
           effectiveHostId: "host-b",
           previousEffectiveHostId: "host-b",
@@ -2245,7 +1880,6 @@ describe("mountSelectionAuthorityBridge", () => {
       const poolResumed = {
         revision: 6,
         change: {
-          preferredHostId: "host-b",
           targetHostId: "host-b",
           effectiveHostId: "host-b",
           previousEffectiveHostId: "host-b",
@@ -2262,7 +1896,6 @@ describe("mountSelectionAuthorityBridge", () => {
       const poolPickChange = {
         revision: 7,
         change: {
-          preferredHostId: "host-c",
           targetHostId: "host-c",
           effectiveHostId: "host-c",
           previousEffectiveHostId: "host-b",

@@ -1456,7 +1456,7 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
       expect(scenario.probe().getAttribute("data-has-been-ready")).toBe("true");
     });
     // Every pool-served commit before removalChecked settles must already have
-    // startPageAwaitingHost === true (zero un-armed frame that could flash PoolComposerActions).
+    // startPageAwaitingHost === true.
     expect(commits.length).toBeGreaterThan(0);
     expect(commits.every((entry) => entry.awaitingHost)).toBe(true);
     expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("true");
@@ -1581,7 +1581,7 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
     expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("false");
   });
 
-  it("real LandingComposer under Timing B mounts the editor on frame 1 with zero PoolComposerActions flash and keeps typing until local serve", async () => {
+  it("real LandingComposer under Timing B mounts the editor on frame 1 and keeps typing until local serve", async () => {
     let sawConnectComputerWhileAwaiting = false;
     const scenario = await mountPoolScenario({
       initialStartPageShown: false,
@@ -1638,21 +1638,12 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
     expect(sawConnectComputerWhileAwaiting).toBe(false);
   });
 
-  it("real LandingComposer under Timing B settles onto PoolComposerActions if removal answers true while on pool", async () => {
-    let sawConnectComputerBeforeRemovalTrue = false;
-    let removalSettled = false;
+  it("keeps the same draft when removal settles on the pool before the local host answers", async () => {
     const scenario = await mountPoolScenario({
       initialStartPageShown: false,
       deferRemoval: true,
       withLandingComposer: true,
-      onCommit: () => {
-        if (
-          !removalSettled &&
-          screen.queryByRole("button", { name: "Connect a computer" }) !== null
-        ) {
-          sawConnectComputerBeforeRemovalTrue = true;
-        }
-      },
+      onCommit: () => undefined,
     });
 
     await waitFor(() => {
@@ -1661,26 +1652,22 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
     act(() => {
       scenario.connectPool();
     });
-
-    await screen.findByRole("textbox", {
+    const editor = await screen.findByRole("textbox", {
       name: "Ask Traycer anything. @ mention for context",
     });
-    expect(sawConnectComputerBeforeRemovalTrue).toBe(false);
-
-    removalSettled = true;
+    await userEvent.type(editor, "keep this draft");
     act(() => {
       scenario.controllable.resolveRemoval(true);
     });
-
+    await waitFor(() => {
+      expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("false");
+    });
     expect(
-      await screen.findByRole("button", { name: "Connect a computer" }),
-    ).toBeTruthy();
-    expect(
-      screen.queryByRole("textbox", {
+      screen.getByRole("textbox", {
         name: "Ask Traycer anything. @ mention for context",
       }),
-    ).toBeNull();
-    expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("false");
+    ).toBe(editor);
+    expect(editor.textContent).toContain("keep this draft");
   });
 
   it("clears and latches startPageAwaitingHost when the local host fails while the pool serves, and never re-arms", async () => {

@@ -72,10 +72,25 @@ import {
   buildOverviewManagement,
   selectHostOverviewTab,
 } from "@/components/settings/panels/__tests__/host-overview-test-support";
+import { TEAM_MEMBERSHIP_REQUIRED_MESSAGE } from "@traycer-clients/shared/host-transport/local-open-auth";
+import { DOOR_STATE_TITLES } from "@/lib/host/door-state-titles";
+import { noteHostTokenRefusal } from "@/lib/host/host-door-observer";
+import { clearHostDoorState } from "@/stores/host/host-door-state-store";
+import { useSignOutConfirmStore } from "@/stores/auth/sign-out-confirm-store";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+
+const retryEntry = vi.fn();
+const initialAuthStatus = useAuthStore.getState().status;
 
 afterEach(() => {
   cleanup();
+  retryEntry.mockClear();
+  clearHostDoorState("host-local-down");
+  useSignOutConfirmStore.getState().setOpen(false);
+  useAuthStore.setState({ status: initialAuthStatus });
+  useSelectionAuthorityStore.getState().reset();
   resetNegotiatedManifests();
   scopeOverrides.current = {};
   hostBindingMock.current = null;
@@ -119,6 +134,7 @@ function renderLocalDown(options: {
     status: "unreachable",
     client: null,
     shownFromRow: options.shownFromRow,
+    retryEntryStatus: options.shownFromRow ? retryEntry : null,
   };
   hostBindingMock.current = null;
 
@@ -148,6 +164,63 @@ function renderLocalDown(options: {
 }
 
 describe("Overview — this machine's own host, down (LocalHostDownActions)", () => {
+  it("offers Switch account for this computer's membership refusal while another computer serves", async () => {
+    mountTestSelectionAuthority({
+      hosts: [
+        {
+          hostId: "other-computer",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay",
+        },
+      ],
+      readyComputers: ["other-computer"],
+      pool: "disabled",
+    });
+    noteHostTokenRefusal("host-local-down", "not-a-member");
+    renderLocalDown({
+      settingUp: false,
+      management: buildOverviewManagement({}),
+      name: "This Mac",
+      shownFromRow: true,
+      updateRequired: false,
+    });
+
+    expect(
+      await screen.findByText(TEAM_MEMBERSHIP_REQUIRED_MESSAGE),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Can't reach/)).toBeNull();
+    expect(screen.queryByTestId("host-overview-offline-retry")).toBeNull();
+    const action = screen.getByRole("button", { name: "Switch account" });
+    fireEvent.click(action);
+    expect(useSignOutConfirmStore.getState().open).toBe(true);
+
+    act(() => {
+      useSignOutConfirmStore.getState().setOpen(false);
+      useAuthStore.setState({ status: "signing-in" });
+      fireEvent.click(action);
+    });
+    expect(useSignOutConfirmStore.getState().open).toBe(false);
+    expect(screen.queryByRole("button", { name: "Switch account" })).toBeNull();
+  });
+
+  it("keeps Try again and identifies a local token failure without offering to switch accounts", async () => {
+    noteHostTokenRefusal("host-local-down", "token-unavailable");
+    renderLocalDown({
+      settingUp: false,
+      management: buildOverviewManagement({}),
+      name: "This Mac",
+      shownFromRow: true,
+      updateRequired: false,
+    });
+    expect(
+      await screen.findByText(DOOR_STATE_TITLES["token-unavailable"]),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Switch account" })).toBeNull();
+    fireEvent.click(screen.getByTestId("host-overview-offline-retry"));
+    expect(retryEntry).toHaveBeenCalledOnce();
+  });
+
   it("this computer shown from its account row offers no doctor or reinstall", async () => {
     const management = buildOverviewManagement({
       getRemovalState: vi.fn(() => Promise.resolve({ removedByUser: true })),

@@ -25,7 +25,10 @@ import {
 } from "@/hooks/sandboxes/use-sandbox-configurations";
 import { useSandboxCost } from "@/hooks/sandboxes/use-sandbox-cost-query";
 import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
-import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
+import {
+  sandboxListReadSequence,
+  useSandboxList,
+} from "@/hooks/sandboxes/use-sandbox-list-query";
 import {
   SandboxOperationError,
   sandboxFailureMessageFor,
@@ -84,8 +87,17 @@ export function SandboxDetailsDrawerHost(): ReactNode {
 
 function SandboxDetailsBody(props: { readonly sandboxId: string }): ReactNode {
   const list = useSandboxList();
+  const created = useSandboxDetailsStore((s) => s.created);
+  // A cached list or a request already in flight at creation cannot prove
+  // that the newly accepted sandbox has disappeared.
+  const pending =
+    created !== null &&
+    created.summary.id === props.sandboxId &&
+    (!list.data ||
+      (sandboxListReadSequence(list.data) ?? 0) <= created.listBoundary);
   const summary =
-    list.data?.sandboxes.find((row) => row.id === props.sandboxId) ?? null;
+    list.data?.sandboxes.find((row) => row.id === props.sandboxId) ??
+    (pending ? created.summary : null);
   if (summary === null) {
     // A failed read leaves no data either; it says so and offers Retry
     // rather than loading for ever.

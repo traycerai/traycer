@@ -62,8 +62,6 @@ import type {
 import type { SandboxCreateFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { TeamEnvironmentFetchResult } from "@traycer-clients/shared/host-client/sandbox-secrets";
 import type { AttributableDurableStreamTransport } from "@/lib/host/durable-stream-transport";
-import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
-import type { ActivationOutcome } from "@/components/settings/host-scope/use-host-scope";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
 import { stubImmediateImage } from "@/__tests__/immediate-avatar-image";
 import {
@@ -234,14 +232,6 @@ const poolComposerActionsTestState = vi.hoisted(() => {
       listSandboxes: vi.fn<AuthService["listSandboxes"]>(),
       runSandboxVerb: vi.fn<AuthService["runSandboxVerb"]>(),
     },
-    activate:
-      vi.fn<
-        (
-          option: HostScopeOption,
-          report: (show: () => void) => void,
-          current: () => boolean,
-        ) => Promise<ActivationOutcome>
-      >(),
     openTransport:
       vi.fn<(hostId: string) => AttributableDurableStreamTransport>(),
   };
@@ -877,17 +867,6 @@ vi.mock("@/lib/host", () => ({
   useHostRuntimeClient: () => MOCK_HOST_CLIENT,
 }));
 
-vi.mock(
-  "@/components/settings/host-scope/use-host-scope",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@/components/settings/host-scope/use-host-scope")
-    >()),
-    useMakeActiveHost: () => ({
-      makeActiveWithWakeNotice: poolComposerActionsTestState.activate,
-    }),
-  }),
-);
 vi.mock("@/lib/host/use-durable-stream-transport", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/lib/host/use-durable-stream-transport")
@@ -1082,9 +1061,7 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => "host-test",
 }));
 
-// The Epic session resolves its host through the selection authority's derived
-// pointer, not the active-host projection above - seed the
-// decider at its own name (the convention in epic-shell-usage-entry-point).
+// The epic session reads the authority's effective host directly.
 vi.mock("@/hooks/host/use-effective-host-id", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/hooks/host/use-effective-host-id")>();
@@ -1591,7 +1568,6 @@ function mountColdNamedChatOwner(
       fleetHost(appComputer, "remote"),
       ...(ownerListed ? [fleetHost(ownerHostId, "remote")] : []),
     ],
-    savedPick: appComputer,
     readyComputers: [appComputer],
     pool: poolChatRoutingTestState.enabled ? "ready" : "disabled",
   });
@@ -1617,13 +1593,11 @@ function startChatTileLossAuthority(
 ): SelectionAuthorityFixture {
   const authority = mountTestSelectionAuthority({
     hosts: [fleetHost(ownerHostId, "remote")],
-    savedPick: ownerHostId,
     readyComputers: [ownerHostId],
   });
   poolChatRoutingTestState.authority = authority;
   const snapshot = authority.snapshot();
-  expect(snapshot.preferredHostId).toBe(ownerHostId);
-  expect(snapshot.targetHostId).toBe(ownerHostId);
+  expect(snapshot.targetHostId).toBeNull();
   expect(snapshot.effectiveHostId).toBe(ownerHostId);
   expect(snapshot.servingPeer).toEqual({
     kind: "computer",
@@ -1638,7 +1612,6 @@ function startChatTileLossAuthority(
 function mountReadyNamedChatOwnerWithPool(): SelectionAuthorityFixture {
   const authority = mountTestSelectionAuthority({
     hosts: [fleetHost(HOST_ID, "remote")],
-    savedPick: HOST_ID,
     readyComputers: [HOST_ID],
     pool: "ready",
   });
@@ -1669,11 +1642,10 @@ function loseComputerAndMoveTaskToPool(
   act(() => {
     authority.loseSession(HOST_ID);
     const snapshot = authority.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS);
-    expect(snapshot.preferredHostId).toBe(HOST_ID);
-    expect(snapshot.targetHostId).toBe(HOST_ID);
     expect(
       snapshot.leases.find((lease) => lease.hostId === HOST_ID)?.status,
     ).toBe("dead");
+    expect(snapshot.targetHostId).toBeNull();
     expect(snapshot.servingPeer).toEqual({ kind: "pool" });
     chatHarness.callbacksAt(0).onConnectionStatus("closed", null, null, null);
   });
@@ -3563,6 +3535,7 @@ function offerPersonalSandbox(
       ],
       null,
     );
+    authority.connectComputer(sandboxHostId);
     publishPoolDirectoryChange();
     return Promise.resolve({
       kind: "ok",
@@ -3578,18 +3551,6 @@ function offerPersonalSandbox(
       },
     });
   });
-  poolComposerActionsTestState.activate.mockImplementation(
-    (option, _report, current) => {
-      expect(option.hostId).toBe(sandboxHostId);
-      if (!current()) return Promise.resolve("declined");
-      authority.connectComputer(sandboxHostId);
-      const activated = authority.activate(sandboxHostId);
-      authority.finishReturnDamping();
-      return activated.then((result): ActivationOutcome =>
-        result.ok ? "saved" : "declined",
-      );
-    },
-  );
 }
 
 async function completePoolTask(
@@ -4145,8 +4106,6 @@ describe("<ChatTile />", () => {
     poolComposerActionsTestState.auth.getTeamEnvironment.mockResolvedValue({
       kind: "not-a-member",
     });
-    poolComposerActionsTestState.activate.mockReset();
-    poolComposerActionsTestState.activate.mockResolvedValue("declined");
     poolComposerActionsTestState.openTransport.mockReset();
     resetFakeDurableStreamTransports();
     poolComposerActionsTestState.openTransport.mockImplementation(
@@ -5033,8 +4992,8 @@ describe("<ChatTile />", () => {
       expect(authority.snapshot().servingPeer).toEqual(
         routeBeforeServingRetry.servingPeer,
       );
-      expect(authority.snapshot().preferredHostId).toBe(
-        routeBeforeServingRetry.preferredHostId,
+      expect(authority.snapshot().targetHostId).toBe(
+        routeBeforeServingRetry.targetHostId,
       );
       act(() => {
         chatHarness.callbacks().onConnectionStatus("open", null, null, null);
@@ -5792,8 +5751,8 @@ describe("<ChatTile />", () => {
     expect(authority.snapshot().servingPeer).toEqual(
       routeBeforeOwnerReturn.servingPeer,
     );
-    expect(authority.snapshot().preferredHostId).toBe(
-      routeBeforeOwnerReturn.preferredHostId,
+    expect(authority.snapshot().targetHostId).toBe(
+      routeBeforeOwnerReturn.targetHostId,
     );
 
     rendered.rerender(tree(false));
@@ -5811,8 +5770,8 @@ describe("<ChatTile />", () => {
     expect(authority.snapshot().servingPeer).toEqual(
       routeBeforeOwnerReturn.servingPeer,
     );
-    expect(authority.snapshot().preferredHostId).toBe(
-      routeBeforeOwnerReturn.preferredHostId,
+    expect(authority.snapshot().targetHostId).toBe(
+      routeBeforeOwnerReturn.targetHostId,
     );
   });
 
@@ -6329,6 +6288,12 @@ describe("<ChatTile />", () => {
     chatHarness.installDeferred();
     const { authority, taskTransport } = mountColdPoolTask();
     offerPersonalSandbox(authority, sandboxHostId, "pool-started-sandbox");
+    useEpicCanvasStore
+      .getState()
+      .openEpicTabWithId("tab-test", EPIC_ID, "Task");
+    onTestFinished(() => {
+      useEpicCanvasStore.getState().discardTabState("tab-test");
+    });
     const draftBefore =
       useComposerDraftStore.getState().drafts[CHAT_ARTIFACT.id]?.content;
 
@@ -6375,7 +6340,11 @@ describe("<ChatTile />", () => {
       ).toHaveBeenCalledOnce(),
     );
     await waitFor(() =>
-      expect(poolComposerActionsTestState.activate).toHaveBeenCalledOnce(),
+      expect(
+        useSurfaceHostSelectionStore.getState().selections[
+          newConversationSurfaceKey(EPIC_ID)
+        ],
+      ).toBe(sandboxHostId),
     );
     expect(
       poolComposerActionsTestState.auth.createSandbox.mock.calls[0]?.[0],
@@ -6384,14 +6353,13 @@ describe("<ChatTile />", () => {
       environmentId: null,
     });
     expect(useSelectionAuthorityStore.getState().servingPeer).toEqual({
-      kind: "computer",
-      hostId: sandboxHostId,
+      kind: "pool",
     });
-    expectPoolActionsAbsent();
-    expect(screen.getByTestId("chat-tile").textContent).toContain(
-      "This agent lives on Test host, which is offline — showing the last published copy.",
-    );
-    expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Start a sandbox" }),
+    ).toBeTruthy();
+    expect(screen.getByText("Windowed pool message")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Clone" })).toBeNull();
     expect(
       __getChatSessionRegistryForTests()
         .listHandles()
@@ -6405,10 +6373,8 @@ describe("<ChatTile />", () => {
       authority.connectComputer(HOST_ID);
     });
     expect(authority.snapshot()).toMatchObject({
-      preferredHostId: sandboxHostId,
-      targetHostId: sandboxHostId,
-      effectiveHostId: sandboxHostId,
-      servingPeer: { kind: "computer", hostId: sandboxHostId },
+      targetHostId: null,
+      servingPeer: { kind: "pool" },
     });
     await advanceLegendListTime(0);
     const ownerHandle = __getChatSessionRegistryForTests()
@@ -6667,7 +6633,6 @@ describe("<ChatTile />", () => {
         ([hostId]) => hostId === teamHostId,
       ),
     ).toHaveLength(1);
-    expect(poolComposerActionsTestState.activate).not.toHaveBeenCalled();
 
     act(() => {
       authority.connectComputer(teamHostId);
@@ -6723,7 +6688,6 @@ describe("<ChatTile />", () => {
     expect(
       poolComposerActionsTestState.auth.createSandbox,
     ).toHaveBeenCalledOnce();
-    expect(poolComposerActionsTestState.activate).not.toHaveBeenCalled();
   });
 
   it("restores the owner's chat and draft while the pool still serves the task", async () => {
@@ -14876,10 +14840,17 @@ describe("<ChatTile />", () => {
       expect(
         poolComposerActionsTestState.auth.createSandbox,
       ).toHaveBeenCalledOnce();
-      expect(authority.snapshot().servingPeer).toEqual({
-        kind: "computer",
-        hostId: sandboxHostId,
-      });
+      expect(authority.snapshot().servingPeer).toEqual({ kind: "pool" });
+    });
+    const fallback = fleetHost("fallback-computer", "remote");
+    act(() => {
+      authority.publishFleet([...authority.fleetComputers(), fallback], null);
+      authority.connectComputer(fallback.hostId);
+      authority.finishReturnDamping();
+    });
+    expect(authority.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: fallback.hostId,
     });
     expect(
       screen
@@ -15225,7 +15196,6 @@ describe("<ChatTile />", () => {
   it("keeps a real disabled Send inert after the chat stream closes without a pool address", async () => {
     const authority = mountTestSelectionAuthority({
       hosts: [fleetHost(HOST_ID, "remote")],
-      savedPick: HOST_ID,
       readyComputers: [HOST_ID],
       pool: "disabled",
     });

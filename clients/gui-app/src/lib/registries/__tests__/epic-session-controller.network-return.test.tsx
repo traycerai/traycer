@@ -18,7 +18,10 @@ import {
   type WaitRig,
   type WaitRigComputer,
 } from "@/lib/registries/test-support/epic-session-wait-rig";
-import { HOST_STARTING_BUDGET_MS } from "@traycer-clients/shared/host-selection/selection-authority-engine";
+import {
+  EFFECTIVE_HOST_POST_SESSION_CEILING_MS,
+  HOST_STARTING_BUDGET_MS,
+} from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { setEpicSurfaceVisibility } from "@/lib/browser-view/tiles/surface-host-opened-tab";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
@@ -374,44 +377,45 @@ describe("a window on a computer that loses its serving peer", () => {
   });
 });
 
-describe("a task moves once when the person picks another computer", () => {
+describe("a task fails over to another ready computer", () => {
   useWaitRigHooks();
 
-  it("goes from the own computer to the pick, with no session on the pool in between", async () => {
-    const epicId = "pick-while-serving";
-    const tabId = "pick-while-serving-tab";
+  it("goes from the local computer to a ready remote, with no session on the pool in between", async () => {
+    const epicId = "failover-while-serving";
+    const tabId = "failover-while-serving-tab";
     const own = "host-l";
-    const pick = "host-q";
+    const remote = "host-q";
     const controller = getEpicSessionController();
     const registry = __getOpenEpicRegistryForTests();
     const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
     const authority = mountTestSelectionAuthority({
       hosts: [
         { hostId: own, kind: "local", teamOwned: false, route: "direct" },
-        { hostId: pick, kind: "remote", teamOwned: false, route: "relay" },
+        { hostId: remote, kind: "remote", teamOwned: false, route: "relay" },
       ],
       localHostId: own,
       readyComputers: [own],
       authenticatedSessions: true,
     });
-    openTestEpicTab(tabId, epicId, "Pick task");
+    openTestEpicTab(tabId, epicId, "Failover task");
     controller.attachSurface(epicId, tabId);
     setEpicSurfaceVisibility(epicId, tabId, true);
     await waitFor(() => expect(spy.sessions).toHaveLength(1));
     expect(registry.peek(epicId)?.hostId).toBe(own);
 
-    await authority.activate(pick);
+    authority.connectComputer(remote);
     expect(
       authority.snapshot().servingPeer,
-      "the own computer serves while the pick connects",
+      "the local computer keeps serving while the remote is ready",
     ).toEqual({ kind: "computer", hostId: own });
     expect(spy.sessions).toHaveLength(1);
-    authority.connectComputer(pick);
+    authority.loseSession(own);
+    authority.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS);
     await waitFor(() => expect(spy.sessions).toHaveLength(2));
 
     expect(authority.snapshot().servingPeer).toEqual({
       kind: "computer",
-      hostId: pick,
+      hostId: remote,
     });
     expect(spy.sessions, "one move, and none through the pool").toHaveLength(2);
     setEpicSurfaceVisibility(epicId, tabId, false);

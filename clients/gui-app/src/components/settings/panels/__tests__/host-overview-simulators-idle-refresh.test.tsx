@@ -36,7 +36,7 @@ import { createAppQueryClient } from "@/lib/query-client";
  *
  * The client is the shape Settings hands down for THIS machine's host: an
  * id-pinned requester (`createRequesterForHostId`, what `useHostClient()`
- * resolves while the page follows the active host) under the
+ * resolves while the page follows the serving computer) under the
  * local-maintenance fallback decorator, which `use-host-scope.ts` wraps every
  * local-host scope client in. Both are Proxies that re-point some members, so
  * the host id the invalidation is keyed by travels through two of them.

@@ -903,8 +903,7 @@ Live facts, native MCP lists and file previews use `useTeamViewingHost()`: an
 explicit reachable host registered to that team, or no host. The window's own
 host (`useEffectiveHostId()`) counts as reachable whenever the team's list
 holds it, since the cloud's flag lapses for a desktop host that is not
-relay-attached. Picking it does
-not activate or wake it. The guide reads the team's room through its serving
+relay-attached. Viewing a sandbox leaves it asleep. The guide reads the team's room through its serving
 tier without requiring a viewing host. Writes capture the team id and check the
 required method capability at dispatch. Host-local writes refuse a host that
 no longer serves that team. The page refreshes the host list without reading
@@ -1361,9 +1360,8 @@ window. A default, a recovery fallback and a cancelled choice contribute
 nothing to history. The tour keeps its history for the current visit and
 shows the selected host's name alone when it is the sole known choice.
 
-The account menu's Host list scrolls within the available menu height,
-keeping account actions visible. Its row tooltip explains the activation
-consequence and reveals a truncated name.
+Where Settings is available, **Manage hosts…** in the account menu opens
+Host Overview on Updates. Opening the menu requests no host lists.
 
 Environment picker names wrap in full. An outdated computer's row reads
 “Update to view these settings.” Its disabled state and Move sheet are unchanged.
@@ -1433,21 +1431,10 @@ are deleted; `useHostScope` is the only host scope in Settings.
 The composer uses the shared `HostSwitcher`; it does not keep a parallel
 Settings label formatter.
 
-**Two host relationships, kept apart by grammar.** Merging them is the defect
-the whole surface guards against:
-
-- **Viewing** (`stores/settings/settings-host-scope-store.ts`) - which host
-  Settings is administering. Free, reversible, no effect outside Settings.
-  Renders as neutral chrome; never accent-coloured.
-- **Active for this window** (`HostDirectoryService.selectById`, read through
-  `useAddressableHostId`) - which host this window talks to for ambient
-  work, including notification indicators and the bell. Usage and Resources
-  follow that host until a host is chosen to monitor. Changed ONLY by a labelled verb that
-  states its consequence ("Use in this window", in the Overview card's action
-  bar, with the tabs-stay-put asymmetry on its tooltip), never as a dropdown
-  side effect. Always wears the accent - on the Overview that is the `Active`
-  tag beside the host name, which replaced a full-width row asserting the same
-  boolean.
+**Viewing a host** scopes inspection, repair and configuration to the
+chosen computer. The selection authority independently determines which
+computer serves the app. The list puts this computer first, then sorts by
+name so failover leaves the order unchanged.
 
 Settings keeps one host view selection per environment pick, in the window's
 non-persisted `settings-host-scope-store`. `useHostScope()` filters the global
@@ -1468,7 +1455,7 @@ selection the account's host lists no longer name is dropped on every
 configuration.
 Named entry points share `carryViewedHostIntoSettingsScope`: hold the target
 pending, resolve its Local row or confirm Personal/team membership, then set
-the environment pick and its host selection. This never activates a host.
+the environment pick and its host selection.
 Membership, discovery and Personal's computer lists use the unscoped
 `useHostScopeFor(WINDOW_HOST_SELECTION)` beneath that selection.
 
@@ -1568,13 +1555,13 @@ buttons, "Start a sandbox" and "Connect a computer"
   listed;
 - the tour's "Choose your agents" shows them in place of its status line.
 
-Here "Start a sandbox" has no chevron: it starts a Personal sandbox and makes
-it the active computer (owner: "Personal only in Settings"). A team's sandbox
-is started only from a message box, the one surface it can be placed on.
-"Back to {name}" is drawn only while there is an active computer. With none,
+Here "Start a sandbox" starts a Personal sandbox and opens its Details
+drawer when ready. In a message box, a Personal or team sandbox is placed
+on the requesting surface instead.
+"Back to {name}" is drawn only while a computer serves the app. With none,
 `returnToActive` lands on the first listed computer, which is the card
 already shown. The status bar's, the usage popover's and the resource
-monitor's "Show the active host" follow the same rule.
+monitor's "Show the connected computer" follow the same rule.
 
 **Permissions is the one host page with an application-scoped region.** Three
 of its five tabs are per machine - the judge is stored on the host, the
@@ -6747,8 +6734,7 @@ set-state-in-effect` forbids the effect form, and an effect would also
   show Not billing.
   Installation omits the other rate during transitions.
 
-  The header offers Update now when due and Active or Activate where the host
-  can be selected. A sandbox also offers its lifecycle action: Suspend while
+  The header offers Update now when due. A sandbox also offers Suspend while
   awake, Resume while suspended, Start while stopped, or Repair setup when
   settings did not apply. Other lifecycle and maintenance actions are in More.
   CLI-floor remedies stay on Updates.
@@ -6821,10 +6807,9 @@ set-state-in-effect` forbids the effect form, and an effect would also
     what it can show (the per-region `usable` gates it carried before the
     split). While the host connects, Updates shows the version list's loading
     shape (`HostScopeConnecting`) with no answer card above it: the answer
-    needs the host, and a retained update is the strip's to describe. The
-    header's own states
-    are unchanged: this computer's host down gets Run doctor (and Reinstall
-    Traycer after a removal), an unreachable host gets no Activate or `⋯`.
+    needs the host, and a retained update is the strip's to describe. When
+    this computer's host is down, the header offers Run doctor and, after
+    removal, Reinstall Traycer. An unreachable host has no `⋯` menu.
     The two page states with NO header and no tabs are unchanged too - a host
     removed from the account while you look at it, and an account with no
     host but Traycer installed (`LocalRecoveryDangerZone`).
@@ -6875,8 +6860,13 @@ set-state-in-effect` forbids the effect form, and an effect would also
        nothing when the account has no stamp). The auto-update half drops
        for a host the account does not know: the tail is then "Everything
        here needs a connection." It is the strip's ONLY unreachable wording,
-       so the update card is withheld under it. While Settings shows the host
-       from its account row after its read was refused or failed
+       so the update card is withheld under it. A team membership refusal
+       on this computer shows the reason and **Switch account** even when
+       the computer is online. The action requires the same
+       signed-in account's refusal to still be present. Token errors show
+       their specific access message and keep retry available.
+       While Settings shows the host from its account row after another read
+       refusal or failure
        (`useHostScope`'s `shownFromRow`), a "Try again" button sits beside it
        and re-reads that host's `environment.status` (`offlineRetry`); a
        successful read lets the entry place the host as usual. While that
@@ -7240,13 +7230,6 @@ set-state-in-effect` forbids the effect form, and an effect would also
       is correspondingly stricter - `endpointText` is no longer a named
       exception, so the two variants now differ on the "This computer" tag and
       the danger zone's removal plane and nothing else.
-    - **"Active for this window" is no longer a row.** A full-width bar with its
-      own background asserted one boolean about the WINDOW on the page about a
-      HOST. The binding is an `Active` tag beside the name; when this window is
-      pointed elsewhere, `Use in this window` joins the verb bar and carries the
-      asymmetry sentence ("Tabs you already have open stay on the host they
-      started on") as its tooltip, where it is read at the moment of deciding.
-      `ThisWindowCard` survives for the recovery console, which has no verb bar.
   - **Name precedence, in two layers.** Reachable → `host.identity.get`'s
     `effectiveName`; unreachable → the registry `displayName` the scope row
     already carries (`resolveHostName`, whose local-machine special case was

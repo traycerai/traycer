@@ -172,7 +172,6 @@ const PICKED_HOST_ID = "host-picked";
 const harness = vi.hoisted(() => ({
   hosts: [] as HostScopeOption[],
   pageDefault: null as string | null,
-  activeHostId: null as string | null,
   ambientClient: null as HostClient<HostRpcRegistry> | null,
   overrideClient: null as HostClient<HostRpcRegistry> | null,
   realSelection: false,
@@ -183,26 +182,13 @@ const harness = vi.hoisted(() => ({
 
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHostOrNull: () => null,
-  useRunnerHost: () => ({
-    selectionAuthority: {
-      activate: () => Promise.resolve({ ok: true as const }),
-    },
-    hostManagement: null,
-  }),
+  useRunnerHost: () => ({ hostManagement: null }),
 }));
 
 vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   const { hostOptionsFixture } = await import("../host-scope-fixture");
   return {
-    useHostOptions: () => {
-      const effective = useSelectionAuthorityStore(
-        (state) => state.effectiveHostId,
-      );
-      return hostOptionsFixture({
-        hosts: harness.hosts,
-        activeHostId: harness.realSelection ? effective : harness.activeHostId,
-      });
-    },
+    useHostOptions: () => hostOptionsFixture({ hosts: harness.hosts }),
   };
 });
 
@@ -228,11 +214,6 @@ vi.mock("@/hooks/host/use-host-client-for", () => ({
     if (!harness.realSelection) return harness.overrideClient;
     return entry ? (harness.clients[entry.hostId] ?? null) : null;
   },
-}));
-
-vi.mock("@/lib/analytics", () => ({
-  Analytics: { getInstance: () => ({ track: () => undefined }) },
-  AnalyticsEvent: { HostSelected: "HostSelected" },
 }));
 
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
@@ -262,7 +243,6 @@ import {
 import {
   InMemoryAuthorityIdentitySource,
   InMemoryHostFleetSource,
-  InMemoryPreferredHostStore,
   createInProcessSelectionAuthorityClient,
   inertLocalHostOutageSignal,
 } from "@traycer-clients/shared/host-selection/in-process-selection-authority";
@@ -351,7 +331,6 @@ function installTwoHosts(): void {
     hostRow(WINDOW_HOST_ID, true),
     hostRow(PICKED_HOST_ID, false),
   ];
-  harness.activeHostId = WINDOW_HOST_ID;
   serveComputer(WINDOW_HOST_ID);
   harness.ambientClient = makeClient(WINDOW_HOST_ID);
   harness.overrideClient = makeClient(PICKED_HOST_ID);
@@ -384,7 +363,6 @@ afterEach(() => {
   harness.clients = {};
   harness.requests = [];
   harness.hosts = [];
-  harness.activeHostId = null;
   harness.ambientClient = null;
   harness.overrideClient = null;
 });
@@ -408,7 +386,6 @@ describe("usePersonalHostScope", () => {
         entry: olderRemote,
       }),
     ];
-    harness.activeHostId = WINDOW_HOST_ID;
     harness.ambientClient = makeClient(WINDOW_HOST_ID);
     harness.overrideClient = makeClient(WINDOW_HOST_ID);
 
@@ -479,7 +456,6 @@ describe("usePersonalHostScope", () => {
       expect(result.current.personal.hostId).toBe(WINDOW_HOST_ID);
 
       harness.hosts = [hostRow(PICKED_HOST_ID, false)];
-      harness.activeHostId = activeHostId;
       if (activeHostId !== null) serveComputer(activeHostId);
       rerender();
       const during = {
@@ -505,7 +481,6 @@ describe("usePersonalHostScope", () => {
       hostRow(WINDOW_HOST_ID, false),
       hostRow(PICKED_HOST_ID, true),
     ];
-    harness.activeHostId = PICKED_HOST_ID;
     serveComputer(PICKED_HOST_ID);
     harness.ambientClient = makeClient(PICKED_HOST_ID);
     rerender();
@@ -579,23 +554,30 @@ describe("usePersonalComputerScope on Traycer cloud", () => {
   });
 });
 
-describe("a scope naming the authority's pick while another computer serves", () => {
-  it("is not following, and its client addresses the pick, never the computer that serves", () => {
+describe("a scope naming the authority's target while another computer serves", () => {
+  it("is not following, and its client addresses the target, never the computer that serves", () => {
     harness.hosts = [
       hostRow(WINDOW_HOST_ID, true),
       hostRow(PICKED_HOST_ID, false),
     ];
-    harness.activeHostId = WINDOW_HOST_ID;
-    // The pick is still connecting while its ready neighbour serves.
+    // This machine's host is still connecting while its ready neighbour serves.
     mountTestSelectionAuthority({
-      hosts: [WINDOW_HOST_ID, PICKED_HOST_ID].map((hostId) => ({
-        hostId,
-        kind: "remote" as const,
-        teamOwned: false,
-        route: "relay" as const,
-      })),
+      hosts: [
+        {
+          hostId: WINDOW_HOST_ID,
+          kind: "local" as const,
+          teamOwned: false,
+          route: "relay" as const,
+        },
+        {
+          hostId: PICKED_HOST_ID,
+          kind: "remote" as const,
+          teamOwned: false,
+          route: "relay" as const,
+        },
+      ],
+      localHostId: WINDOW_HOST_ID,
       readyComputers: [PICKED_HOST_ID],
-      savedPick: WINDOW_HOST_ID,
     });
     expect(useSelectionAuthorityStore.getState()).toMatchObject({
       effectiveHostId: WINDOW_HOST_ID,
@@ -691,28 +673,26 @@ describe("usePersonalHostScope under the Environment dropdown's pick", () => {
 });
 
 describe("Settings page across a real relay return", () => {
-  it("follows the serving computer through a fallback, a relay return and a new pick", async () => {
+  it("follows the serving computer through a fallback, a relay return and a subsequent failover", async () => {
     const a = "host-a";
     const b = "host-b";
     const c = "host-c";
     const clock = createFakeAuthorityClock(0);
     const hosts = [a, b, c].map((hostId) => ({
       hostId,
-      kind: "remote" as const,
+      kind: hostId === a ? ("local" as const) : ("remote" as const),
       teamOwned: false,
       route: "relay" as const,
     }));
-    const preferredStore = new InMemoryPreferredHostStore();
     const fleet = new InMemoryHostFleetSource({
       revision: 0,
       identityGeneration: 0,
-      localHostId: null,
+      localHostId: a,
       hosts,
     });
     const engine = new SelectionAuthorityEngineImpl({
       fleet,
       identity: new InMemoryAuthorityIdentitySource("settings-test"),
-      preferredStore,
       localHostEnsure: { ensureReady: () => Promise.resolve({ ok: true }) },
       localOutage: inertLocalHostOutageSignal,
       clock,
@@ -768,7 +748,7 @@ describe("Settings page across a real relay return", () => {
         session.start();
       });
       kernel.sessionEstablished(b, "b-ready", "remote-relay", undefined);
-      await client.activate(a);
+      expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe(a);
       relay.sendHostAttachment("host_detached");
       clock.advance(90_000);
       expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe(b);
@@ -841,8 +821,9 @@ describe("Settings page across a real relay return", () => {
         fireEvent.click(screen.getByTestId("page-requester"));
         await waitFor(() => expect(harness.requests.slice(count)).toEqual([a]));
       }
-      await act(async () => {
-        await client.activate(c);
+      act(() => {
+        relay.sendHostAttachment("host_detached");
+        clock.advance(90_000);
       });
       expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe(c);
       expect(
@@ -866,18 +847,19 @@ describe("Settings page across a real relay return", () => {
 });
 
 describe("Settings open while the app moves to another computer", () => {
-  const fleet = ["host-a", "host-b", "host-c"].map((hostId) => ({
-    hostId,
-    kind: "remote" as const,
-    teamOwned: false,
-    route: "relay" as const,
-  }));
-
-  function serveFromA() {
+  function serveFromA(fallback: "host-b" | "host-c") {
+    const fleet = ["host-a", "host-b", "host-c"].map((hostId) => ({
+      hostId,
+      kind: "remote" as const,
+      teamOwned: false,
+      route:
+        hostId === "host-a" || hostId === fallback
+          ? ("direct" as const)
+          : ("relay" as const),
+    }));
     const authority = mountTestSelectionAuthority({
       hosts: fleet,
-      readyComputers: fleet.map((host) => host.hostId),
-      savedPick: "host-a",
+      readyComputers: fleet.map((entry) => entry.hostId),
     });
     harness.realSelection = true;
     harness.hosts = fleet.map((host) =>
@@ -905,7 +887,7 @@ describe("Settings open while the app moves to another computer", () => {
   }
 
   it("keeps the page and reads the computer that serves now", async () => {
-    const authority = serveFromA();
+    const authority = serveFromA("host-b");
     expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe(
       "host-a",
     );
@@ -913,8 +895,8 @@ describe("Settings open while the app moves to another computer", () => {
       screen.getByTestId("environment-picker-trigger").textContent,
     ).toContain("host-a");
 
-    await act(async () => {
-      await authority.activate("host-b");
+    act(() => {
+      authority.goCold("host-a");
     });
 
     expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe(
@@ -935,11 +917,11 @@ describe("Settings open while the app moves to another computer", () => {
     useSettingsEnvironmentPickStore.setState({
       pick: { kind: "local", hostId: "host-b", hostName: "host-b" },
     });
-    const authority = serveFromA();
+    const authority = serveFromA("host-c");
     expect(screen.getByTestId("page-requester").textContent).toBe("host-b");
 
-    await act(async () => {
-      await authority.activate("host-c");
+    act(() => {
+      authority.goCold("host-a");
     });
 
     expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe(
@@ -954,7 +936,7 @@ describe("Settings open while the app moves to another computer", () => {
   });
 });
 
-describe("Settings with nothing picked while Traycer cloud serves, and the pick is a computer the app cannot reach", () => {
+describe("Settings with nothing picked while Traycer cloud serves, and the effective host is unreachable", () => {
   function HostPage(): ReactNode {
     const scope = useHostScope();
     return (
@@ -981,7 +963,6 @@ describe("Settings with nothing picked while Traycer cloud serves, and the pick 
         },
       ],
       readyComputers: [],
-      savedPick: WINDOW_HOST_ID,
       pool: "ready",
     }).openPool();
     expect(useSelectionAuthorityStore.getState()).toMatchObject({
@@ -1014,7 +995,7 @@ describe("Settings with nothing picked while Traycer cloud serves, and the pick 
     );
   }
 
-  it("names no active computer, and offers no way back to the pick it cannot reach", () => {
+  it("names no serving computer and offers no way back to the unreachable one", () => {
     openOnCloudWithPickA();
 
     expect(screen.getByTestId("scope-active").textContent).toBe("none");

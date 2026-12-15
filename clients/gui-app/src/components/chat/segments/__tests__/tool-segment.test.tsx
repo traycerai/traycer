@@ -536,7 +536,7 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
     expect(screen.queryByText("stray image")).toBeNull();
   });
 
-  it("opens optimistic chat receivers with the active host fallback", () => {
+  it("opens optimistic chat receivers using the fallback host", () => {
     render(
       <ToolSegment
         headerFindUnitId={null}
