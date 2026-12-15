@@ -26,9 +26,14 @@ export interface TaskPanelChatDrag {
 }
 
 /**
- * A task panel bot or thread row as a sidebar row drag whose only drop is a
- * message box (`mentionOnly`), where it becomes the chip the box's @-menu
- * gives for the chat, and is refused where that menu does not offer it.
+ * A task panel bot or thread row as a sidebar row drag (`chatRow`). On a
+ * message box it becomes the chip the box's @-menu gives for the chat, and is
+ * refused where that menu does not offer it. On the canvas it lands as an
+ * artifact row does, opening the tile a click on the row opens: split beside
+ * a pane, a tab in a pane or its tab strip, or a new header tab, and an
+ * already open tab moves there. A row whose click opens nothing (`opens`
+ * false: set aside, or a bot being moved) drags to a message box only
+ * (`mentionOnly`).
  *
  * Pointer only: the row takes the pointer sensor's press and never the
  * keyboard sensor's, so Enter and Space reach the row's own buttons as they
@@ -43,8 +48,10 @@ export function useTaskPanelChatDrag(input: {
   readonly sessionHostId: string;
   readonly chat: TaskChatRow;
   readonly rowKind: "bot" | "thread";
+  /** Whether a click on the row opens its chat. */
+  readonly opens: boolean;
 }): TaskPanelChatDrag {
-  const { epicId, viewTabId, sessionHostId, chat, rowKind } = input;
+  const { epicId, viewTabId, sessionHostId, chat, rowKind, opens } = input;
   const occurrenceId = useId();
   const dragDisabled = useDragSourceDisabled();
   const data = useMemo<EpicCanvasSidebarNodeDragData>(
@@ -55,9 +62,10 @@ export function useTaskPanelChatDrag(input: {
       hostId: chat.hostId ?? sessionHostId,
       nodeId: chat.id,
       ownerUserId: chat.userId,
-      mentionOnly: true,
+      chatRow: true,
+      mentionOnly: !opens,
     }),
-    [chat.hostId, chat.id, chat.userId, epicId, sessionHostId, viewTabId],
+    [chat.hostId, chat.id, chat.userId, epicId, opens, sessionHostId, viewTabId],
   );
   const { listeners, setNodeRef, isDragging } = useDraggable({
     id: getPaneScopedDndId(viewTabId, getTaskPanelChatDragId(occurrenceId)),

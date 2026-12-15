@@ -1590,6 +1590,7 @@ function ArtifactRowButton(props: ArtifactRowButtonProps) {
             hostId: activeHostId,
             nodeId,
             ownerUserId: null,
+            chatRow: false,
             mentionOnly: false,
           },
     [activeHostId, epicId, nodeId, viewTabId],

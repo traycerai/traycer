@@ -46,12 +46,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { findPaneById } from "@/stores/epics/canvas/tile-tree";
 import {
   makeOpenableNodeRef,
-  type BrowserSessionTileRef,
   type EpicCanvasTileRef,
-  type EpicNodeRef,
-  type GitDiffTileRef,
-  type ManagedCommandOutputTileRef,
-  type SimulatorTileRef,
 } from "@/stores/epics/canvas/types";
 import {
   expandJoinedPanelSections,
@@ -76,6 +71,7 @@ import { appLogger } from "@/lib/logger";
 import { noticeWriteEndedWithReplacedSession } from "@/lib/registries/notice-write-ended-with-replaced-session";
 import { EpicSessionEndedError } from "@/stores/epics/open-epic/store";
 import { epicNodeRefForNodeId } from "@/lib/epic-selectors";
+import { draggedTaskChatTileRef } from "@/components/task-bots/task-panel/task-panel-open";
 import { copyEpicSidebarTabState } from "@/lib/epics/copy-epic-sidebar-tab-state";
 import { useEpicSidebarExpansionStore } from "@/stores/epics/epic-sidebar-expansion-store";
 import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
@@ -141,13 +137,13 @@ export function canDropOnHeaderStrip(
  */
 export function sourceToTileRef(
   source: EpicCanvasDragSourceData,
-):
-  | EpicNodeRef
-  | GitDiffTileRef
-  | ManagedCommandOutputTileRef
-  | BrowserSessionTileRef
-  | SimulatorTileRef
-  | null {
+): EpicCanvasTileRef | null {
+  if (source.kind === SIDEBAR_NODE_DND_TYPE && source.chatRow) {
+    // A task panel bot or thread row opens the tile a click on it opens: the
+    // tab already open for its chat (which the drop then moves), or its
+    // published copy when its computer refuses the task's store.
+    return draggedTaskChatTileRef(source);
+  }
   if (source.kind === SIDEBAR_NODE_DND_TYPE) {
     const handle = getOpenEpicRegistry().peek(source.epicId);
     if (handle === null) return null;
@@ -466,12 +462,7 @@ function commitArtifactTabDrop(
 function placeResolvedCanvasTile(
   resolved: {
     readonly epicId: string;
-    readonly tile:
-      | EpicNodeRef
-      | GitDiffTileRef
-      | ManagedCommandOutputTileRef
-      | BrowserSessionTileRef
-      | SimulatorTileRef;
+    readonly tile: EpicCanvasTileRef;
     readonly target: EpicCanvasDropTargetData;
     readonly preview: NonNullable<EpicCanvasDropPreview>;
   },

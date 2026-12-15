@@ -1,6 +1,13 @@
 import { v4 as uuidv4 } from "uuid";
 import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
-import { chatRow } from "@/components/task-bots/chat-rows";
+import {
+  sameChatIdentity,
+  taskChatIdentity,
+} from "@/components/task-bots/chat-authority";
+import {
+  chatRow,
+  taskPanelChatList,
+} from "@/components/task-bots/chat-rows";
 import {
   classifiableChat,
   openInSidePane,
@@ -19,7 +26,10 @@ import {
 import type { MobileTileOpenTarget } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import { readNestedFocusNavigation } from "@/lib/nested-focus-navigation-ref";
 import { readMobileTwoTilesFit } from "@/hooks/ui/use-mobile-layout-form";
-import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import {
+  getEpicSessionHandleHostId,
+  getOpenEpicRegistry,
+} from "@/lib/registries/epic-session-registry";
 import {
   isMobileViewport,
   useIsMobileViewport,
@@ -76,6 +86,48 @@ export function openBotTab(
     sessionHostId,
   });
   openInBotsPane(taskId, node);
+}
+
+/**
+ * The tile a drop of a task panel bot or thread row opens: the one a click on
+ * that row opens ({@link openBotTab}, `openThread`), so a chat already open in
+ * the task is found and moved rather than opened twice, and a chat whose
+ * computer refuses the task's store opens as its published copy.
+ *
+ * `null` when the task is closed, the chat is gone, another chat now holds
+ * its id (`sameChatIdentity`, as a drop on a message box asks). A row whose
+ * click opens nothing drags as mention-only and never reaches the canvas, so
+ * its ref only draws the drag chip.
+ */
+export function draggedTaskChatTileRef(dragged: {
+  readonly epicId: string;
+  readonly nodeId: string;
+  readonly hostId: string;
+  readonly ownerUserId: string | null;
+}): EpicCanvasTileRef | null {
+  const handle = getOpenEpicRegistry().peek(dragged.epicId);
+  if (handle === null) return null;
+  const state = handle.store.getState();
+  const chats = state.chats.byId;
+  if (!Object.hasOwn(chats, dragged.nodeId)) return null;
+  const chat = chats[dragged.nodeId];
+  const live = taskChatIdentity(chat, getEpicSessionHandleHostId(handle));
+  const row = {
+    id: dragged.nodeId,
+    hostId: dragged.hostId,
+    userId: dragged.ownerUserId,
+  };
+  if (!sameChatIdentity(row, live)) return null;
+  const kind =
+    taskPanelChatList(state, chat.id) === "threads" ? "thread" : "bot";
+  return taskChatTileRef({
+    taskId: dragged.epicId,
+    chatId: chat.id,
+    name: displayTitle(chat.title, kind),
+    ownerHostId: chat.hostId,
+    ownerUserId: chat.userId,
+    sessionHostId: handle.hostId,
+  });
 }
 
 /**
