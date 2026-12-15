@@ -243,8 +243,8 @@ function useThreadStartReasks(input: {
   });
   useEffect(() => {
     if (!active || !attended || fetching || refused) return;
+    if (asked >= REASK_DELAYS_MS.length) return;
     const delay = REASK_DELAYS_MS[asked];
-    if (delay === undefined) return;
     const timer = setTimeout(() => {
       setEpisode({ entry, asked: asked + 1 });
       reask();
