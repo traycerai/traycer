@@ -150,7 +150,7 @@ import {
   type ChatTranscriptLayoutHandle,
 } from "@/components/chat/chat-messages";
 import {
-  queuedPromptMessageIds,
+  localSendHiddenPromptIds,
   queueWithoutPersistedPrompts,
   splitWaitingPersonSends,
 } from "@/components/chat/chat-queue-utils";
@@ -4075,18 +4075,14 @@ function useChatTileSessionViewModel(
     () => splitWaitingPersonSends(projectedQueue, steerByDefault),
     [projectedQueue, steerByDefault],
   );
-  // The raw queue, including a row a pending cancel has hidden from the panel,
-  // and the copy of a prompt the host has taken out to start: the optimistic
-  // chat row yields to any host queue item for the same prompt, and keeps
-  // yielding while that item drains, or both are drawn.
+  // The optimistic chat row yields to any host queue item for the same
+  // prompt, and to its copy while it drains.
   const queuedPromptIds = useMemo(
     () =>
-      queuedPromptMessageIds(
-        queueWithDrainingPrompts({
-          queue: state.queue,
-          drainingQueueItems: state.drainingQueueItems,
-        }).items,
-      ),
+      localSendHiddenPromptIds({
+        queue: state.queue,
+        drainingQueueItems: state.drainingQueueItems,
+      }),
     [state.queue, state.drainingQueueItems],
   );
   const unansweredSendIds = useMemo(
