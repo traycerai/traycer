@@ -3296,8 +3296,9 @@ describe("<NotificationsSessionProvider />", () => {
       maxBackoffMs: 1_000,
     });
     const subscribeSpy = vi.spyOn(streamClient, "subscribe");
-    // The notification host's feed reads its open request at every
-    // subscribe, so it opens through the params provider.
+    // The notification room offers its held state vector and the host's feed
+    // reads its open request, each at every subscribe, so both open through
+    // the params provider.
     const providerSubscribeSpy = vi.spyOn(
       streamClient,
       "subscribeWithParamsProvider",
@@ -3334,10 +3335,9 @@ describe("<NotificationsSessionProvider />", () => {
     await waitFor(() => {
       expect(subscribeSpy.mock.calls.map(([method]) => method)).toEqual([
         "agent.activity.subscribe",
-        "notifications.subscribe",
       ]);
       expect(providerSubscribeSpy.mock.calls.map(([method]) => method)).toEqual(
-        ["host.notifications.feed.subscribe"],
+        ["notifications.subscribe", "host.notifications.feed.subscribe"],
       );
     });
     expect(

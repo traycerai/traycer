@@ -1,16 +1,16 @@
 /**
- * `notifications.subscribe@1.0` / `@1.1` - versioned streaming-RPC contract for
+ * `notifications.subscribe@1.0` / `@1.1` / `@1.2` - versioned streaming-RPC contract for
  * the per-user notifications Y.Doc subscription.
  *
- * `userId` is inferred from the host authentication context, so the open
- * request carries no parameters.
+ * `userId` is inferred from the host authentication context, and never
+ * sent in the open request. At `@1.2` a reconnect can offer its state vector.
  *
  * Server frames:
  *
  * - `snapshot`  - initial state for the user's notifications doc. Text
- *                 envelope carries just the notifications-doc schema version
- *                 as a semver string; the Y.Doc snapshot rides the paired
- *                 binary payload.
+ *                 envelope carries the document schema version. When it also
+ *                 carries the host vector, the paired binary is a Yjs diff
+ *                 against the offer. Otherwise it is a full snapshot.
  * - `update`    - an incremental Y.Doc update. Binary-only payload.
  * - `pong`      - heartbeat response to a client `ping`. Text-only.
  * - `awareness` - (`@1.1`) awareness update for the per-user notification
@@ -249,7 +249,7 @@ export type NotificationsSubscribeServerFrameV10 = z.infer<
 // frozen at their constants above.
 //
 // Server-only: the GUI reads activity and never publishes it, so the client
-// frame union is unchanged and shared by both minors.
+// frame union is unchanged across all three minors.
 //
 // Eligibility MUST be gated on the NEGOTIATED minor by the emitting resolver:
 // a @1.0 client must never be sent this frame. Nothing in this contract
@@ -280,11 +280,43 @@ export type NotificationsSubscribeServerFrameV11 = z.infer<
   typeof notificationsSubscribeServerFrameSchemaV11
 >;
 
+// Bound both text envelopes. When either vector would exceed this limit,
+// peers use the full snapshot path, which needs no vectors on the wire.
+export const MAX_NOTIFICATIONS_STATE_VECTOR_BYTES = 48 * 1024;
+export const MAX_NOTIFICATIONS_STATE_VECTOR_BASE64_CHARS =
+  4 * Math.ceil(MAX_NOTIFICATIONS_STATE_VECTOR_BYTES / 3);
+
+const notificationStateVectorSchema = lazySchema(() =>
+  z.base64().min(1).max(MAX_NOTIFICATIONS_STATE_VECTOR_BASE64_CHARS),
+);
+
+export const notificationsSubscribeOpenRequestSchemaV12 = lazySchema(() =>
+  z.object({ stateVectorBase64: notificationStateVectorSchema.optional() }),
+);
+
+export const notificationsSubscribeServerFrameSchemaV12 = lazySchema(() => {
+  const [snapshot, update, pong, awareness] =
+    notificationsSubscribeServerFrameSchemaV11.options;
+  return z.discriminatedUnion("kind", [
+    snapshot.extend({
+      meta: notificationsSnapshotMetaSchema.extend({
+        hostStateVectorBase64: notificationStateVectorSchema.optional(),
+      }),
+    }),
+    update,
+    pong,
+    awareness,
+  ]);
+});
+export type NotificationsSubscribeServerFrameV12 = z.infer<
+  typeof notificationsSubscribeServerFrameSchemaV12
+>;
+
 /** The latest installed shape. Host code builds frames against this. */
 export const notificationsSubscribeServerFrameSchema =
-  notificationsSubscribeServerFrameSchemaV11;
+  notificationsSubscribeServerFrameSchemaV12;
 export type NotificationsSubscribeServerFrame =
-  NotificationsSubscribeServerFrameV11;
+  NotificationsSubscribeServerFrameV12;
 
 export const notificationsSubscribeClientFrameSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
@@ -315,5 +347,13 @@ export const notificationsSubscribeV11 = defineStreamRpcContract({
   schemaVersion: { major: 1, minor: 1 } as const,
   openRequestSchema: notificationsSubscribeOpenRequestSchema,
   serverFrameSchema: notificationsSubscribeServerFrameSchemaV11,
+  clientFrameSchema: notificationsSubscribeClientFrameSchema,
+});
+
+export const notificationsSubscribeV12 = defineStreamRpcContract({
+  method: "notifications.subscribe",
+  schemaVersion: { major: 1, minor: 2 } as const,
+  openRequestSchema: notificationsSubscribeOpenRequestSchemaV12,
+  serverFrameSchema: notificationsSubscribeServerFrameSchemaV12,
   clientFrameSchema: notificationsSubscribeClientFrameSchema,
 });

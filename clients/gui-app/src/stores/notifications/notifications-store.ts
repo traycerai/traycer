@@ -1,6 +1,11 @@
 import { useMemo } from "react";
 import { create, type UseBoundStore, type StoreApi } from "zustand";
 import * as Y from "yjs";
+import { MAX_NOTIFICATIONS_STATE_VECTOR_BYTES } from "@traycer/protocol/host/notifications/subscribe";
+import {
+  decodeBase64,
+  encodeBase64,
+} from "@traycer-clients/shared/cloud-chat/bytes";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type {
   NotificationsSnapshotMeta,
@@ -313,6 +318,18 @@ export function openNotificationsStream(
     // depends on assignment ordering around `factory`.
     let client: NotificationsStreamClientHandle | null = null;
     client = factory({
+      readStateVectorBase64: () => {
+        if (!isCurrent()) return undefined;
+        const vector = Y.encodeStateVector(targetDoc);
+        // The empty vector is a single zero byte. Skip both cold and oversized offers.
+        if (
+          vector.length === 1 ||
+          vector.length > MAX_NOTIFICATIONS_STATE_VECTOR_BYTES
+        ) {
+          return undefined;
+        }
+        return encodeBase64(vector);
+      },
       onSnapshot: (meta, snapshotBytes) => {
         if (!isCurrent()) return;
         // `Y.applyUpdate` fires the doc's "update" listener synchronously, so
@@ -320,17 +337,14 @@ export function openNotificationsStream(
         // here. Only `snapshotMeta` needs an explicit setState.
         Y.applyUpdate(targetDoc, snapshotBytes, STREAM_ORIGIN);
         useNotificationsStore.setState({ snapshotMeta: meta });
-        // Reconcile: local transactions made while no usable session existed
-        // (terminal gap, mid-reconnect, pre-snapshot) were dropped by the
-        // fire-and-forget send and would otherwise stay local-only forever.
-        // The snapshot bytes encode exactly what the host had at snapshot
-        // time, so the delta against their state vector is everything the
-        // host is missing. The notifications room is the user's own — no
-        // viewer-role gate applies (unlike the epic reconcile path).
-        const reconcileUpdate = Y.encodeStateAsUpdate(
-          targetDoc,
-          Y.encodeStateVectorFromUpdate(snapshotBytes),
-        );
+        // Reconcile offline writes against the host at snapshot time. Only a
+        // full snapshot encodes all of its clocks: deriving a vector from a
+        // diff would send the history omitted by the host back upstream.
+        const hostVector =
+          meta.hostStateVectorBase64 === undefined
+            ? Y.encodeStateVectorFromUpdate(snapshotBytes)
+            : decodeBase64(meta.hostStateVectorBase64);
+        const reconcileUpdate = Y.encodeStateAsUpdate(targetDoc, hostVector);
         if (isNonTrivialYUpdate(reconcileUpdate)) {
           client?.applyUpdate(reconcileUpdate);
         }

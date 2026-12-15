@@ -4,12 +4,14 @@ import {
   AGENT_ACTIVITY_AWARENESS_FIELD,
   AGENT_ACTIVITY_HOST_ID_AWARENESS_FIELD,
   HOST_RUNTIME_STATUS_AWARENESS_FIELD,
+  MAX_NOTIFICATIONS_STATE_VECTOR_BASE64_CHARS,
   notificationsSubscribeClientFrameSchema,
   notificationsSubscribeServerFrameSchema,
   notificationsSubscribeServerFrameSchemaV10,
   notificationsSubscribeServerFrameSchemaV11,
   notificationsSubscribeV10,
   notificationsSubscribeV11,
+  notificationsSubscribeV12,
   readHostRuntimeStatusAwareness,
 } from "@traycer/protocol/host/notifications/subscribe";
 
@@ -166,12 +168,6 @@ describe("notifications.subscribe@1.1 awareness frame", () => {
         hasBinaryPayload: false,
       }).kind,
     ).toBe("pong");
-  });
-
-  it("exposes @1.1 as the latest installed server-frame shape", () => {
-    expect(notificationsSubscribeServerFrameSchema).toBe(
-      notificationsSubscribeServerFrameSchemaV11,
-    );
   });
 
   it("adds no client frame - the GUI only reads activity", () => {
@@ -348,20 +344,88 @@ describe("readHostRuntimeStatusAwareness", () => {
   });
 });
 
+describe("notifications.subscribe@1.2 delta reattach", () => {
+  const vector = "AQEB";
+  const diffSnapshot = {
+    kind: "snapshot",
+    meta: { schemaVersion: "1.0.0", hostStateVectorBase64: vector },
+    hasBinaryPayload: true,
+  };
+
+  it("round-trips the offered vector on the open request, which may also be absent", () => {
+    expect(
+      notificationsSubscribeV12.openRequestSchema.parse({
+        stateVectorBase64: vector,
+      }),
+    ).toEqual({ stateVectorBase64: vector });
+    expect(notificationsSubscribeV12.openRequestSchema.parse({})).toEqual({});
+  });
+
+  it("bounds the offered vector at the shared cap", () => {
+    const atCap = "A".repeat(MAX_NOTIFICATIONS_STATE_VECTOR_BASE64_CHARS);
+    expect(
+      notificationsSubscribeV12.openRequestSchema.safeParse({
+        stateVectorBase64: atCap,
+      }).success,
+    ).toBe(true);
+    expect(
+      notificationsSubscribeV12.openRequestSchema.safeParse({
+        stateVectorBase64: `${atCap}AAAA`,
+      }).success,
+    ).toBe(false);
+  });
+
+  it("strips the offer under the frozen @1.0 and @1.1 open requests", () => {
+    for (const contract of [
+      notificationsSubscribeV10,
+      notificationsSubscribeV11,
+    ]) {
+      expect(
+        contract.openRequestSchema.parse({ stateVectorBase64: vector }),
+      ).toStrictEqual({});
+    }
+  });
+
+  it("keeps the host vector on a latest-shape diff snapshot and omits it on a full one", () => {
+    const diff = notificationsSubscribeServerFrameSchema.parse(diffSnapshot);
+    expect(diff.kind === "snapshot" && diff.meta).toEqual({
+      schemaVersion: "1.0.0",
+      hostStateVectorBase64: vector,
+    });
+    const full = notificationsSubscribeServerFrameSchema.parse({
+      kind: "snapshot",
+      meta: { schemaVersion: "1.0.0" },
+      hasBinaryPayload: true,
+    });
+    expect(full.kind === "snapshot" && full.meta).toStrictEqual({
+      schemaVersion: "1.0.0",
+    });
+  });
+
+  it("strips the host vector under the frozen @1.0 and @1.1 frame unions", () => {
+    for (const schema of [
+      notificationsSubscribeServerFrameSchemaV10,
+      notificationsSubscribeServerFrameSchemaV11,
+    ]) {
+      const parsed = schema.parse(diffSnapshot);
+      expect(parsed.kind === "snapshot" && parsed.meta).toStrictEqual({
+        schemaVersion: "1.0.0",
+      });
+    }
+  });
+});
+
 describe("notifications.subscribe registry membership", () => {
-  it("installs @1.0 and @1.1 on the stream registry at major 1", () => {
+  it("installs @1.0, @1.1 and @1.2 on the stream registry at major 1", () => {
     const entry = hostStreamRpcRegistry["notifications.subscribe"];
     expect(entry).toBeDefined();
-    expect(entry[1].latestMinor).toBe(1);
+    expect(entry[1].latestMinor).toBe(2);
     expect(entry[1].versions[0].contract).toBe(notificationsSubscribeV10);
     expect(entry[1].versions[1].contract).toBe(notificationsSubscribeV11);
-    expect(notificationsSubscribeV10.schemaVersion).toEqual({
+    expect(entry[1].versions[2].contract).toBe(notificationsSubscribeV12);
+    expect(notificationsSubscribeV12.schemaVersion).toEqual({
       major: 1,
-      minor: 0,
-    });
-    expect(notificationsSubscribeV11.schemaVersion).toEqual({
-      major: 1,
-      minor: 1,
+      minor: 2,
     });
   });
 });
