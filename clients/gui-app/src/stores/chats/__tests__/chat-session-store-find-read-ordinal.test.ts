@@ -71,6 +71,7 @@ function createHarness(): Harness {
           rangeRequests.push(request);
         },
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
     },

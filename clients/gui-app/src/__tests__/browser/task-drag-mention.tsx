@@ -860,6 +860,7 @@ function makeChatSession(chatId: string, title: string): ChatSession {
         draftBlobBridgeSupported: () => false,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
     },

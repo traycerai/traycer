@@ -177,6 +177,7 @@ export function createWaitingSendHarness(): WaitingSendHarness {
         draftBlobBridgeSupported: () => false,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
     },

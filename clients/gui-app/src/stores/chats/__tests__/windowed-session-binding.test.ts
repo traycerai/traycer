@@ -410,6 +410,7 @@ function createHarnessWith(
         requestResnapshot: () => {
           resnapshots += 1;
         },
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
     },
@@ -4164,12 +4165,9 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
         })),
       },
     });
-    // The newly indexed body supersedes the pre-index request. A settled
-    // turn's records still come with its answer, so nothing is asked again
-    // while that answer is coming; a running turn's come back untagged, and
-    // its replacement goes at once. Either way the read out has a bounded
-    // wait, and one more goes once it passes with no answer.
-    expect(harness.rangeRequests).toHaveLength(running ? 2 : 1);
+    // The newly indexed body supersedes the pre-index request. Its replacement
+    // still has a bounded wait and must retry once if no answer arrives.
+    expect(harness.rangeRequests).toHaveLength(2);
     const beforeTimeout = harness.rangeRequests.length;
     vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS + 1);
     expect(harness.rangeRequests).toHaveLength(beforeTimeout + 1);

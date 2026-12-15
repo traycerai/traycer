@@ -1905,6 +1905,7 @@ function createChatHarness(): ChatHarness {
         requestResnapshot: () => {
           resnapshotRequests += 1;
         },
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
       return client;
@@ -4839,6 +4840,7 @@ describe("<ChatTile />", () => {
         draftBlobBridgeSupported: () => true,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
       return client;

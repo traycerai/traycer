@@ -2577,6 +2577,7 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
             draftBlobBridgeSupported: () => true,
             requestTranscriptRange: () => undefined,
             requestResnapshot: () => undefined,
+            heldRecordsLine: () => null,
           }),
           streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
           onAuthError: null,
@@ -2876,6 +2877,7 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
         draftBlobBridgeSupported: () => false,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
     };

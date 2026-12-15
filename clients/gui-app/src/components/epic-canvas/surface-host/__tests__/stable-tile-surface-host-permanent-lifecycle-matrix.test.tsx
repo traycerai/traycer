@@ -635,6 +635,7 @@ function installChatStreamFactory(
       draftBlobBridgeSupported: () => true,
       requestTranscriptRange: () => undefined,
       requestResnapshot: () => undefined,
+      heldRecordsLine: () => null,
       close: () => {
         if (callbacksByChatId.get(chatId) === callbacks) {
           callbacksByChatId.delete(chatId);
@@ -3254,6 +3255,7 @@ function installTurnStreamFactory(
       draftBlobBridgeSupported: () => true,
       requestTranscriptRange: () => undefined,
       requestResnapshot: () => undefined,
+      heldRecordsLine: () => null,
       close: () => undefined,
     };
   });

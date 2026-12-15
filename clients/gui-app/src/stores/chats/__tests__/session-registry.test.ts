@@ -52,6 +52,7 @@ function createHandle(epicId: string, chatId: string) {
         draftBlobBridgeSupported: () => true,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => {
           closeCount += 1;
         },
@@ -607,6 +608,7 @@ describe("ChatSessionRegistry", () => {
             draftBlobBridgeSupported: () => false,
             requestTranscriptRange: () => undefined,
             requestResnapshot: () => undefined,
+            heldRecordsLine: () => null,
             close: () => undefined,
           };
         },

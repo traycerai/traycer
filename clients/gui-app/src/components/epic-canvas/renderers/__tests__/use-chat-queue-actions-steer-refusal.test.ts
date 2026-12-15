@@ -60,6 +60,7 @@ function createHandle(): ChatSessionStoreHandle {
       draftBlobBridgeSupported: () => true,
       requestTranscriptRange: () => undefined,
       requestResnapshot: () => undefined,
+      heldRecordsLine: () => null,
       close: () => undefined,
     }),
   });
@@ -336,6 +337,7 @@ function openRunningChatOn(
           restartConfirmationSupported,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
     },

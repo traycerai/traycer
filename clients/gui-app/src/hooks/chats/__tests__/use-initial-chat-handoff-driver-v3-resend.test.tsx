@@ -129,6 +129,7 @@ function noopChatStreamClientFactory(bridgeSupported: boolean) {
     draftBlobBridgeSupported: () => bridgeSupported,
     requestTranscriptRange: () => undefined,
     requestResnapshot: () => undefined,
+    heldRecordsLine: () => null,
     close: () => undefined,
   });
 }

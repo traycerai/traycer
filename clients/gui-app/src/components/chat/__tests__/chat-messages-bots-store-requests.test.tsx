@@ -261,6 +261,7 @@ function openStore(): Opened {
           requests.push(request);
         },
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
     },

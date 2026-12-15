@@ -11,7 +11,6 @@ import type {
 import { recordByteLength } from "@traycer/protocol/persistence/chat-transcript/record-bytes";
 import { assistantTurnKey } from "@traycer/protocol/persistence/chat-transcript/fork-boundary";
 import { MAX_OUTSTANDING_HYDRATION_REQUESTS } from "@/stores/chats/recovery-ledger";
-import type { OrdinalRange } from "@/stores/chats/transcript-window";
 import type { RetainedValueSize } from "@/stores/replica-memory/retained-value-size";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 
@@ -291,47 +290,11 @@ export function createRangeRecordCache(maxBytes: number) {
   }
 
   return {
-    declare: (
-      id: string,
-      minor: number | null,
-      selection: Selection | DeclarationReach,
-    ) =>
-      declare(
-        id,
-        minor,
-        "deadline" in selection
-          ? selection
-          : {
-              turns: selection.kind === "turns" ? selection.turns : null,
-              deadline: Number.POSITIVE_INFINITY,
-            },
-      ),
-    remember: (
-      range: OpenChatRangeResponse,
-      minor: number | null,
-      lookup: WindowRecordLookup | OrdinalRange | null,
-    ) =>
-      remember(
-        range,
-        minor,
-        typeof lookup === "function" ? lookup : () => undefined,
-      ),
-    settle: (lookup: WindowRecordLookup, now: number | RequiredRecords) =>
-      settle(lookup, typeof now === "number" ? now : performance.now()),
-    release: (id: string): void => {
-      pending.delete(id);
-    },
+    declare,
+    remember,
+    settle,
     restore,
     releaseAll: (): void => pending.clear(),
     clear: (): void => selectLine(null),
   };
-}
-
-export const RANGE_RECORD_CACHE_MIN_BYTES = RANGE_RECORD_CACHE_MAX_BYTES;
-type DeclarationReach =
-  | { readonly kind: "turns"; readonly turns: ReadonlySet<string> }
-  | { readonly kind: "ordinals"; readonly range: OrdinalRange };
-interface RequiredRecords {
-  readonly turns: ReadonlySet<string>;
-  readonly ordinals: ReadonlySet<number>;
 }
