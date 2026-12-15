@@ -1557,7 +1557,7 @@ describe("a bot's working line counts its workers, not its threads", () => {
         method: call.method,
         epicId: request.epicId,
         agentId: request.agentId,
-        cascade: request.cascade === true,
+        cascade: request.cascade,
         hostId: call.authority.endpoint.hostId,
       };
     };
