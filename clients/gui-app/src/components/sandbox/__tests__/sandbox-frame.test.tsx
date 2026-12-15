@@ -1,6 +1,9 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { SandboxFrame } from "@/components/sandbox/sandbox-frame";
+import {
+  SandboxFrame,
+  type SandboxFrameProps,
+} from "@/components/sandbox/sandbox-frame";
 import type { SandboxStatus } from "@/lib/sandbox/bridge-host";
 
 const { openLink } = vi.hoisted(() => ({ openLink: vi.fn() }));
@@ -133,5 +136,46 @@ describe("<SandboxFrame /> unexpected disposal", () => {
 
     unmount();
     expect(statuses).not.toContain("crashed");
+  });
+});
+
+describe("<SandboxFrame /> allow attribute", () => {
+  function frame(
+    kind: "page" | "app",
+    permissions: SandboxFrameProps["permissions"],
+  ) {
+    return (
+      <SandboxFrame
+        source={{ kind: "html", html: "<p>page</p>" }}
+        kind={kind}
+        title="Page"
+        appName={null}
+        networkPolicy="open"
+        appCsp={null}
+        permissions={permissions}
+        appRequests={null}
+        className=""
+        height={null}
+        onSize={() => undefined}
+        onStatus={() => undefined}
+        onRequestTeardown={() => undefined}
+        displayMode="inline"
+        pageNavigation={null}
+        onBridge={null}
+        ref={null}
+      />
+    );
+  }
+
+  it("delegates an MCP App exactly its declared permissions", () => {
+    render(frame("app", ["camera", "clipboard-write"]));
+    expect(screen.getByTitle("Page").getAttribute("allow")).toBe(
+      "camera *; clipboard-write *",
+    );
+  });
+
+  it("delegates nothing to a loader page", () => {
+    render(frame("page", []));
+    expect(screen.getByTitle("Page").getAttribute("allow")).toBe("");
   });
 });
