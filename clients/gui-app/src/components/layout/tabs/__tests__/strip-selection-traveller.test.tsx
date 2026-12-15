@@ -106,7 +106,7 @@ function Strip(props: {
   const setScrollExtras = useCallback((node: HTMLDivElement | null) => {
     scrollerRef.current = node;
   }, []);
-  const setScrollerRef = useStripScroller({
+  const { setScrollerNode: setScrollerRef } = useStripScroller({
     axis: HORIZONTAL_STRIP_AXIS,
     activeItemId: props.activeItemId,
     itemCount: props.items.length,

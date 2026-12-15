@@ -22,15 +22,18 @@ import {
 /**
  * The DOM mechanics every tab strip's scroller shares, along the strip's own
  * axis: the commit re-base over every strip item, keeping the active member
- * in view (L-146), and the trailing drop slot. Returns the callback ref for
- * the scrolling element; `extraRef` also receives it.
+ * in view (L-146), and the trailing drop slot. The callback ref shares the
+ * scrolling element with `extraRef`.
  */
 export function useStripScroller(input: {
   readonly axis: StripAxis;
   readonly activeItemId: string | null;
   readonly itemCount: number;
   readonly extraRef: ((node: HTMLDivElement | null) => void) | null;
-}): (node: HTMLDivElement | null) => void {
+}): {
+  readonly setScrollerNode: (node: HTMLDivElement | null) => void;
+  readonly flushPendingReveal: () => void;
+} {
   const { axis, activeItemId, itemCount, extraRef } = input;
   // Parent layout effects run AFTER every child's, so by here every strip item
   // has registered and published its current target. Driving the re-base from
@@ -65,36 +68,46 @@ export function useStripScroller(input: {
     const scroller = scrollerRef.current;
     if (scroller !== null) revealSelectedMember(scroller, axis);
   }, [axis]);
-  const previousCount = useRef(itemCount);
-  const requestSideReveal = useRef<(() => void) | null>(null);
+  const pendingReveal = useRef<(() => void) | null>(null);
+  const flushPendingReveal = useCallback(() => {
+    const reveal = pendingReveal.current;
+    pendingReveal.current = null;
+    reveal?.();
+  }, []);
   useLayoutEffect(() => {
-    if (axis.id === "x") return;
-    const observer = new ResizeObserver(revealActiveMember);
-    requestSideReveal.current = () => {
-      const scroller = scrollerRef.current;
-      if (scroller === null) return;
-      observer.unobserve(scroller);
-      observer.observe(scroller);
-    };
-    return () => {
-      observer.disconnect();
-      requestSideReveal.current = null;
-    };
-  }, [axis.id, revealActiveMember]);
-  useLayoutEffect(() => {
-    const removed = itemCount < previousCount.current;
-    previousCount.current = itemCount;
     // The top strip plans its selection slide later in this layout pass.
-    // On removal the side strip also needs to scroll first, so the focus
-    // recovery microtask gets the final say on which control stays in view.
-    if (axis.id === "x" || removed) {
+    // It needs the scroll settled before checking whether both tabs fit.
+    if (axis.id === "x") {
       revealActiveMember();
       return;
     }
-    // For a side-strip activation or insertion, ask the existing observer
-    // for a fresh delivery after layout, even when the box stays the same.
-    requestSideReveal.current?.();
-  }, [axis.id, activeItemId, itemCount, revealActiveMember]);
+    const scroller = scrollerRef.current;
+    if (scroller === null) return;
+    // Re-observe on a side-strip activation or membership change. The
+    // initial delivery reveals after layout and before paint, unless focus
+    // recovery needed that reveal first. Later resizes always reveal.
+    pendingReveal.current = revealActiveMember;
+    let initial = true;
+    const observer = new ResizeObserver(() => {
+      if (initial) {
+        initial = false;
+        flushPendingReveal();
+      } else {
+        revealActiveMember();
+      }
+    });
+    observer.observe(scroller);
+    return () => {
+      observer.disconnect();
+      pendingReveal.current = null;
+    };
+  }, [
+    axis.id,
+    activeItemId,
+    itemCount,
+    revealActiveMember,
+    flushPendingReveal,
+  ]);
   useEffect(() => {
     // Keep the top strip's resize subscription stable across closes. A new
     // observer would reveal against temporary exit spacers after the close
@@ -121,7 +134,7 @@ export function useStripScroller(input: {
   // every render detaches and re-attaches the node on every owner every
   // commit - which for dnd-kit means the drop slot is momentarily
   // unregistered mid-drag.
-  return useCallback(
+  const setScrollerNode = useCallback(
     (node: HTMLDivElement | null): void => {
       trailingSlotRef(node);
       scrollerRef.current = node;
@@ -129,6 +142,7 @@ export function useStripScroller(input: {
     },
     [trailingSlotRef, extraRef],
   );
+  return { setScrollerNode, flushPendingReveal };
 }
 
 function observeStripSize(scroller: HTMLElement | null, reveal: () => void) {

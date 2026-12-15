@@ -4876,6 +4876,96 @@ describe("<SideTabStrip />", () => {
         listedCloudTask("e-beta", OTHER, OTHER),
       ];
 
+      it.each([
+        {
+          sections: "one section",
+          multiple: false,
+          recoverySelector:
+            '[data-section-new], [data-testid="task-list-environment-switcher"]',
+        },
+        {
+          sections: "multiple sections",
+          multiple: true,
+          recoverySelector: '[data-section-fold="personal"]',
+        },
+      ])(
+        "recovers a focused panel toggle in $sections after a same-count selection switch",
+        async ({ multiple, recoverySelector }) => {
+          if (multiple) {
+            useHostLocalTasksStore
+              .getState()
+              .reportLocalGroupHosts(EMPTY_COMPUTER_LIST, ["host-empty"]);
+          }
+          listing.viewerId = VIEWER;
+          listing.tasks = multiple
+            ? betaShared
+            : [
+                listedCloudTask("e-alpha", VIEWER, null),
+                listedCloudTask("e-beta", VIEWER, null),
+              ];
+          const selected = openEpicTabs(["Alpha", "Beta"])[1];
+
+          let member = { top: 0, bottom: 32 };
+          const geometry = installRevealGeometry(() => member);
+          DeliverableResizeObserver.instances.clear();
+          vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
+          let recoveryScrollTop: number | null = null;
+          let recoveryControl: HTMLElement | null = null;
+          const onFocus = (event: FocusEvent): void => {
+            if (
+              event.target instanceof HTMLElement &&
+              event.target.matches(recoverySelector)
+            ) {
+              recoveryControl = event.target;
+              recoveryScrollTop = geometry.scrolled();
+            }
+          };
+          document.addEventListener("focusin", onFocus);
+          try {
+            await renderStrip("/elsewhere", LEFT_STRIP);
+            act(() => DeliverableResizeObserver.deliver());
+            expect(geometry.scrolled()).toBe(0);
+
+            expect(
+              document.querySelectorAll("[data-task-list-section]"),
+            ).toHaveLength(multiple ? 3 : 1);
+            const focusedToggle = screen.getByTestId("task-row-panel-toggle");
+            act(() => focusedToggle.focus());
+            expect(document.activeElement).toBe(focusedToggle);
+            member = { top: 368, bottom: 400 };
+            geometry.resetReads();
+
+            act(() => {
+              useTabsStore.getState().focusRef(selected);
+            });
+            expect(useTabsStore.getState().items).toHaveLength(2);
+            expect(useTabsStore.getState().activeItemId).toBe(
+              tabItemId(selected),
+            );
+            await waitFor(() => {
+              expect(recoveryControl).not.toBeNull();
+            });
+
+            expect(document.activeElement).toBe(recoveryControl);
+            expect(recoveryScrollTop).toBe(100);
+            expect(geometry.reads()).toBeGreaterThan(0);
+            expect(geometry.scrolled()).toBe(100);
+
+            geometry.resetReads();
+            act(() => DeliverableResizeObserver.deliver());
+
+            expect(geometry.reads()).toBe(0);
+            expect(geometry.scrolled()).toBe(100);
+            expect(document.activeElement).toBe(recoveryControl);
+          } finally {
+            document.removeEventListener("focusin", onFocus);
+            geometry.restore();
+            DeliverableResizeObserver.instances.clear();
+            vi.unstubAllGlobals();
+          }
+        },
+      );
+
       it("builds fixtures the protocol accepts", () => {
         expect(
           listTaskLightSchema.safeParse(listedCloudTask("e-a", VIEWER, null))

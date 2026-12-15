@@ -138,7 +138,7 @@ function TabStripBody() {
       revealSelectedMember(scroller, HORIZONTAL_STRIP_AXIS);
   }, []);
   useOpenStripEntrances(revealSelection);
-  const setScrollerNode = useStripScroller({
+  const { setScrollerNode } = useStripScroller({
     axis: HORIZONTAL_STRIP_AXIS,
     activeItemId,
     itemCount: headerItemIds.length,
