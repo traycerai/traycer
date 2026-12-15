@@ -1,5 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
 import { SERVICE_REGISTRATION_DISABLED_CODE } from "../host-controller-types";
+import { setAppliedLocalHostCapability } from "../local-host-capability";
 import {
   chmodSync,
   existsSync,
@@ -9,6 +10,7 @@ import {
   renameSync,
   rmSync,
   symlinkSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -41,6 +43,29 @@ import { exitedChildPid } from "./child-pid-test-support";
 // derivation and the desktop lock are genuinely exercised, not simulated.
 
 const compatibilityFloor = vi.hoisted(() => ({ useReleaseFloor: false }));
+
+const stagedReadEio = vi.hoisted(
+  (): { path: string | null; remaining: number } => ({
+    path: null,
+    remaining: 0,
+  }),
+);
+
+const installReadEio = vi.hoisted(
+  (): { path: string | null; remaining: number } => ({
+    path: null,
+    remaining: 0,
+  }),
+);
+
+const attemptRecordUnreadable = vi.hoisted(() => ({ remaining: 0 }));
+
+const parkLatchReadEio = vi.hoisted(
+  (): { path: string | null; remaining: number } => ({
+    path: null,
+    remaining: 0,
+  }),
+);
 
 vi.mock(
   "@traycer/protocol/host/minimum-host-version",
@@ -261,6 +286,36 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
+    readFile: async (...args: Parameters<typeof actual.readFile>) => {
+      if (
+        String(args[0]) === stagedReadEio.path &&
+        stagedReadEio.remaining > 0
+      ) {
+        stagedReadEio.remaining -= 1;
+        throw Object.assign(new Error("transient staged.json read failure"), {
+          code: "EIO",
+        });
+      }
+      if (
+        String(args[0]) === installReadEio.path &&
+        installReadEio.remaining > 0
+      ) {
+        installReadEio.remaining -= 1;
+        throw Object.assign(new Error("transient install.json read failure"), {
+          code: "EIO",
+        });
+      }
+      if (
+        String(args[0]) === parkLatchReadEio.path &&
+        parkLatchReadEio.remaining > 0
+      ) {
+        parkLatchReadEio.remaining -= 1;
+        throw Object.assign(new Error("transient park latch read failure"), {
+          code: "EIO",
+        });
+      }
+      return actual.readFile(...args);
+    },
     readdir: async (...args: Parameters<typeof actual.readdir>) => {
       const race = supervisorListingRace;
       if (String(args[0]) !== race.path) return actual.readdir(...args);
@@ -328,6 +383,10 @@ vi.mock("@traycer-clients/shared/host-update", async () => {
     readUpdateAttemptRecord: async (
       ...args: Parameters<typeof actual.readUpdateAttemptRecord>
     ) => {
+      if (attemptRecordUnreadable.remaining > 0) {
+        attemptRecordUnreadable.remaining -= 1;
+        return { kind: "unreadable", cause: "EIO" };
+      }
       const snapshot = await actual.readUpdateAttemptRecord(...args);
       const afterRead = attemptReadHook.afterRead;
       if (afterRead !== null) {
@@ -335,6 +394,13 @@ vi.mock("@traycer-clients/shared/host-update", async () => {
         await afterRead(args[0]);
       }
       return snapshot;
+    },
+    readUpdateAttemptRecordProvingAbsence: async (hostHomeDir: string) => {
+      if (attemptRecordUnreadable.remaining > 0) {
+        attemptRecordUnreadable.remaining -= 1;
+        return { kind: "unreadable", cause: "EIO" };
+      }
+      return actual.readUpdateAttemptRecordProvingAbsence(hostHomeDir);
     },
     writeAdoptionProof: writeAdoptionProofMock.write,
     probeAttemptHolder: probeAttemptHolderMock.probe,
@@ -386,6 +452,27 @@ vi.mock("@traycer-clients/shared/host-update/lock", async (importOriginal) => {
   };
 });
 
+// The broadcaster's change check asks the endpoint a real HEAD. Under fake
+// timers its absolute deadline can pass before that I/O settles, so a case that
+// needs a quiet check answers it here instead (the loopback HEAD is measured in
+// `local-host-endpoint.test.ts` and the broadcaster suite). While `enabled` it
+// answers every such HEAD; the real WebSocket upgrade probe is never touched.
+const headStub = vi.hoisted(() => ({ enabled: false }));
+
+vi.mock("../local-host-endpoint", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../local-host-endpoint")>();
+  return {
+    ...actual,
+    probeLocalHostEndpoint: (
+      ...args: Parameters<typeof actual.probeLocalHostEndpoint>
+    ) =>
+      headStub.enabled && args[1].kind === "answer"
+        ? Promise.resolve(true)
+        : actual.probeLocalHostEndpoint(...args),
+  };
+});
+
 vi.mock("../host-state", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../host-state")>();
   return {
@@ -401,6 +488,12 @@ vi.mock("../host-state", async (importOriginal) => {
     ) => {
       await statusReadGate.hold?.("running-version");
       return actual.readRunningRuntimeVersion(...args);
+    },
+    readRunningHostEvidence: async (
+      ...args: Parameters<typeof actual.readRunningHostEvidence>
+    ) => {
+      await statusReadGate.hold?.("running-version");
+      return actual.readRunningHostEvidence(...args);
     },
   };
 });
@@ -469,6 +562,12 @@ import {
   setLocalHostStillUnresponsiveCheck,
 } from "../local-host-unresponsive";
 import { unresponsiveHostRestartIntent } from "../../ipc/host-ipc";
+import { HOST_ENDPOINT_CHECK_TIMEOUT_MS } from "../host-endpoint-check-timeout";
+import {
+  onHostControllerStatusBroadcast,
+  registerHostControllerStatusBroadcast,
+  type HostControllerStatusBroadcastBridge,
+} from "../../ipc/host-controller-status-broadcast";
 import {
   deriveHostUpdateMenuVersion,
   runLaunchHostConvergeReconcile,
@@ -485,7 +584,9 @@ import {
 import {
   createPendingActivationIdleMonitor,
   IDLE_ACTIVATION_ARMED,
+  type BoundIdlePark,
   type BoundIdleTarget,
+  type PendingActivationIdleMonitor,
 } from "../pending-activation-idle-monitor";
 import {
   HOST_NOT_SERVICE_RUN_MESSAGE,
@@ -500,6 +601,7 @@ import {
   SERVICE_TASK_LEFT_IN_PLACE_MESSAGE,
   SERVICE_TASK_NOT_OWNED_CODE,
   SERVICE_TASK_NOT_OWNED_MESSAGE,
+  type HostControllerStatus,
   type LifecycleAdmissionBlock,
   type LocalAttemptFacts,
   type LocalHostMutationIntent,
@@ -520,6 +622,7 @@ import {
 } from "@traycer-clients/shared/host-start-adoption";
 import {
   HOST_UPDATE_PARK_LATCH_TTL_MS,
+  hostUpdateParkLatchPath,
   readHostUpdateParkLatch,
   writeHostUpdateParkLatch,
   type HostUpdateParkLatch,
@@ -537,6 +640,7 @@ import { acquireDesktopCliLock } from "../desktop-cli-lock";
 import { __setBusyWaitObserverForTest } from "@traycer-clients/shared/host-lock/cross-process-lock";
 import {
   __resetHostRemovalStateForTest,
+  clearHostRemovedByUser,
   hostRemovalStatePath,
   isHostRemovedByUser,
   markHostRemovedByUser,
@@ -574,6 +678,8 @@ import {
   readHostDownloadFailure,
   readHostUpdateLastAttempt,
   writeHostUpdateLastAttempt,
+  RECOMMENDED_ATTEMPT_STALENESS_MS,
+  TERMINAL_ATTEMPT_RETENTION_MS,
 } from "@traycer-clients/shared/host-update";
 
 const ORIGINAL_HOME = process.env.HOME;
@@ -597,6 +703,13 @@ const SUPERVISOR_RUN_PORT = {
 beforeEach(() => {
   compatibilityFloor.useReleaseFloor = false;
   statusReadGate.hold = null;
+  stagedReadEio.path = null;
+  stagedReadEio.remaining = 0;
+  installReadEio.path = null;
+  installReadEio.remaining = 0;
+  attemptRecordUnreadable.remaining = 0;
+  parkLatchReadEio.path = null;
+  parkLatchReadEio.remaining = 0;
   updateLockAsk.onAsk = null;
   attemptReadHook.afterRead = null;
   attemptOpenGap.path = null;
@@ -3004,6 +3117,7 @@ describe("canonical status: activation-state derivation", () => {
 describe("canonical status: localAttempt retention (Ticket 07 §5.2.7)", () => {
   function writeTerminalAttemptRecord(overrides: {
     readonly updatedAt: string;
+    readonly completedAt: string | null;
   }): void {
     const layout = getHostFsLayout("production");
     mkdirSync(layout.rootDir, { recursive: true });
@@ -3022,7 +3136,7 @@ describe("canonical status: localAttempt retention (Ticket 07 §5.2.7)", () => {
         progress: null,
         startedAt: "2026-01-01T00:00:00.000Z",
         updatedAt: overrides.updatedAt,
-        completedAt: null,
+        completedAt: overrides.completedAt,
         error: null,
       }),
     );
@@ -3037,7 +3151,10 @@ describe("canonical status: localAttempt retention (Ticket 07 §5.2.7)", () => {
     const eightDaysAgo = new Date(
       Date.now() - 8 * 24 * 60 * 60 * 1000,
     ).toISOString();
-    writeTerminalAttemptRecord({ updatedAt: eightDaysAgo });
+    writeTerminalAttemptRecord({
+      updatedAt: eightDaysAgo,
+      completedAt: null,
+    });
 
     const status = await newController("production").getStatus();
 
@@ -3051,7 +3168,7 @@ describe("canonical status: localAttempt retention (Ticket 07 §5.2.7)", () => {
     });
     removePidMetadata("production");
     const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
-    writeTerminalAttemptRecord({ updatedAt: oneHourAgo });
+    writeTerminalAttemptRecord({ updatedAt: oneHourAgo, completedAt: null });
 
     const status = await newController("production").getStatus();
 
@@ -3073,6 +3190,241 @@ describe("canonical status: localAttempt retention (Ticket 07 §5.2.7)", () => {
       livenessObservedAtMs: null,
     });
   });
+
+  const HOUR_MS = 60 * 60 * 1000;
+
+  function isoAgo(ageMs: number): string {
+    return new Date(Date.now() - ageMs).toISOString();
+  }
+
+  /** An installed 1.7.0 with a 1.8.0 stage whose apply is latched parked. */
+  async function writeParkedStage(latchedAtMs: number): Promise<void> {
+    writeStagedRecord("production", "1.8.0", "1.8.0");
+    await writeHostUpdateParkLatch(getHostFsLayout("production"), {
+      stageFingerprint: encodeStageFingerprint("stage-1.8.0"),
+      reason: "disabled",
+      latchedAtMs,
+    });
+  }
+
+  it.each([
+    { stamp: "completedAt", completedAgeMs: 2 * HOUR_MS },
+    { stamp: "updatedAt when it never completed", completedAgeMs: null },
+  ])(
+    "names the first instant past a terminal record's retention, counted from $stamp",
+    async ({ completedAgeMs }) => {
+      const updatedAt = isoAgo(HOUR_MS);
+      const completedAt =
+        completedAgeMs === null ? null : isoAgo(completedAgeMs);
+      writeTerminalAttemptRecord({ updatedAt, completedAt });
+
+      const read = await newController("production").readTimedStatus();
+
+      const countedFrom = Date.parse(completedAt ?? updatedAt);
+      expect(read.expiresAtMs).toBe(
+        countedFrom + TERMINAL_ATTEMPT_RETENTION_MS + 1,
+      );
+    },
+  );
+
+  it("names no instant for a terminal record already past its retention", async () => {
+    writeTerminalAttemptRecord({
+      updatedAt: isoAgo(TERMINAL_ATTEMPT_RETENTION_MS + HOUR_MS),
+      completedAt: null,
+    });
+
+    const read = await newController("production").readTimedStatus();
+
+    expect(read.expiresAtMs).toBeNull();
+  });
+
+  // The endpoint the status broadcaster probes for a host Desktop does not
+  // track: the one this read did not refute, answered or not.
+  describe("the endpoint a read leaves for the broadcaster's liveness check", () => {
+    const PID_ENDPOINT = "ws://127.0.0.1:55555/rpc";
+
+    // The `none` policy is the one that verifies a silent endpoint's identity.
+    beforeEach(() => {
+      setAppliedLocalHostCapability("none");
+    });
+
+    afterEach(() => {
+      setAppliedLocalHostCapability("managed");
+    });
+
+    function writeRunningHost(): void {
+      writeInstallRecord("production", {
+        version: "1.7.0",
+        runtimeVersion: "1.7.0",
+      });
+      writePidMetadata("production", {
+        version: "1.7.0",
+        pid: process.pid,
+        websocketUrl: PID_ENDPOINT,
+      });
+    }
+
+    it("names pid.json's endpoint for an answering host", async () => {
+      writeRunningHost();
+
+      const read = await newControllerWithReachability(
+        "production",
+        async () => true,
+      ).readTimedStatus();
+
+      expect(read.status.reachable).toBe(true);
+      expect(read.hostEndpoint).toBe(PID_ENDPOINT);
+    });
+
+    it("still names it for a host that does not answer, so its return is noticed", async () => {
+      writeRunningHost();
+
+      const read = await newControllerWithReachability(
+        "production",
+        async () => false,
+      ).readTimedStatus();
+
+      expect(read.status.reachable).toBe(false);
+      expect(read.hostEndpoint).toBe(PID_ENDPOINT);
+    });
+
+    it("names none for a silent host under the managed policy, which verifies nothing", async () => {
+      setAppliedLocalHostCapability("managed");
+      writeRunningHost();
+
+      const read = await newControllerWithReachability(
+        "production",
+        async () => false,
+      ).readTimedStatus();
+
+      expect(read.status.reachable).toBe(false);
+      expect(read.hostEndpoint).toBeNull();
+    });
+
+    it("names none when pid.json is absent", async () => {
+      writeInstallRecord("production", {
+        version: "1.7.0",
+        runtimeVersion: "1.7.0",
+      });
+
+      const read = await newControllerWithReachability(
+        "production",
+        async () => true,
+      ).readTimedStatus();
+
+      expect(read.hostEndpoint).toBeNull();
+    });
+
+    it("names none for an answer from a recycled pid", async () => {
+      const restore = __setAsyncProcessStartIdentityReaderForTest(
+        async () => "linux:boot-a 1",
+      );
+      try {
+        writeInstallRecord("production", {
+          version: "1.7.0",
+          runtimeVersion: "1.7.0",
+        });
+        writePidMetadata("production", {
+          version: "1.7.0",
+          pid: process.pid,
+          websocketUrl: PID_ENDPOINT,
+          processStartIdentity: "linux:boot-a 2",
+        });
+
+        const read = await newControllerWithReachability(
+          "production",
+          async () => true,
+        ).readTimedStatus();
+
+        expect(read.status.reachable).toBe(false);
+        expect(read.hostEndpoint).toBeNull();
+      } finally {
+        __setAsyncProcessStartIdentityReaderForTest(restore);
+      }
+    });
+  });
+
+  it("names the park latch's TTL end for a parked stage", async () => {
+    writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    const latchedAtMs = Date.now() - HOUR_MS;
+    await writeParkedStage(latchedAtMs);
+
+    const read = await newController("production").readTimedStatus();
+
+    expect(read.status.updateDeferral).not.toBeNull();
+    expect(read.expiresAtMs).toBe(latchedAtMs + HOST_UPDATE_PARK_LATCH_TTL_MS);
+  });
+
+  it("names a matching future park latch start, then its expiry as the clock advances", async () => {
+    writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    const beforeStartMs = Date.now();
+    const latchedAtMs = beforeStartMs + 60_000;
+    await writeParkedStage(latchedAtMs);
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(beforeStartMs);
+
+      const controller = newController("production");
+      const beforeStart = await controller.readTimedStatus();
+      expect(beforeStart.status.updateDeferral).toBeNull();
+      expect(beforeStart.expiresAtMs).toBe(latchedAtMs);
+
+      vi.setSystemTime(latchedAtMs);
+      const whileStanding = await controller.readTimedStatus();
+      expect(whileStanding.status.updateDeferral).not.toBeNull();
+      expect(whileStanding.expiresAtMs).toBe(
+        latchedAtMs + HOST_UPDATE_PARK_LATCH_TTL_MS,
+      );
+
+      vi.setSystemTime(latchedAtMs + HOST_UPDATE_PARK_LATCH_TTL_MS);
+      const afterExpiry = await controller.readTimedStatus();
+      expect(afterExpiry.status.updateDeferral).toBeNull();
+      expect(afterExpiry.expiresAtMs).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    {
+      first: "the terminal record",
+      recordLeftMs: 2 * HOUR_MS,
+      latchLeftMs: 3 * HOUR_MS,
+    },
+    {
+      first: "the park latch",
+      recordLeftMs: 3 * HOUR_MS,
+      latchLeftMs: 2 * HOUR_MS,
+    },
+  ])(
+    "names the earlier of two deadlines when $first runs out first",
+    async ({ recordLeftMs, latchLeftMs }) => {
+      writeInstallRecord("production", {
+        version: "1.7.0",
+        runtimeVersion: "1.7.0",
+      });
+      const updatedAt = isoAgo(TERMINAL_ATTEMPT_RETENTION_MS - recordLeftMs);
+      writeTerminalAttemptRecord({ updatedAt, completedAt: null });
+      const latchedAtMs =
+        Date.now() - (HOST_UPDATE_PARK_LATCH_TTL_MS - latchLeftMs);
+      await writeParkedStage(latchedAtMs);
+
+      const read = await newController("production").readTimedStatus();
+
+      expect(read.expiresAtMs).toBe(
+        Math.min(
+          Date.parse(updatedAt) + TERMINAL_ATTEMPT_RETENTION_MS + 1,
+          latchedAtMs + HOST_UPDATE_PARK_LATCH_TTL_MS,
+        ),
+      );
+    },
+  );
 });
 
 // Ticket 05 (D13): `readLocalAttemptFacts` probes the attempt lock for an
@@ -3390,6 +3742,1397 @@ describe("readLocalAttemptFacts: probed liveness (D13, Ticket 05)", () => {
     expect(probeAttemptHolderMock.probe).not.toHaveBeenCalled();
     expect(localAttempt?.liveness).toBe("unknown");
     expect(localAttempt?.livenessObservedAtMs).toBeNull();
+  });
+
+  // The deadline `readTimedStatus` names: only a holder-free record inside its
+  // staleness grace changes by the clock alone.
+  it("names the end of the staleness grace for a recent unheld record", async () => {
+    const updatedAt = new Date(Date.now() - 30_000).toISOString();
+    writeActiveAttemptRecord({
+      attemptId: ATTEMPT_ID,
+      generation: 1,
+      sequence: 1,
+      updatedAt,
+    });
+    probeAttemptHolderMock.probe.mockResolvedValueOnce(noHolder());
+
+    const read = await newController("production").readTimedStatus();
+
+    expect(read.expiresAtMs).toBe(
+      Date.parse(updatedAt) + RECOMMENDED_ATTEMPT_STALENESS_MS,
+    );
+  });
+
+  it.each([
+    {
+      record: "an unheld record already past its grace",
+      ageMs: 130_000,
+      holder: noHolder(),
+    },
+    { record: "a held record", ageMs: 30_000, holder: holderLive() },
+  ])("names no instant for $record", async ({ ageMs, holder }) => {
+    writeActiveAttemptRecord({
+      attemptId: ATTEMPT_ID,
+      generation: 1,
+      sequence: 1,
+      updatedAt: new Date(Date.now() - ageMs).toISOString(),
+    });
+    probeAttemptHolderMock.probe.mockResolvedValueOnce(holder);
+
+    const read = await newController("production").readTimedStatus();
+
+    expect(read.expiresAtMs).toBeNull();
+  });
+
+  it("names no instant for a parked record", async () => {
+    writeParkedAttemptRecord();
+
+    const read = await newController("production").readTimedStatus();
+
+    expect(read.expiresAtMs).toBeNull();
+  });
+});
+
+// The status broadcast `stat`s these files and listens to these notifications
+// instead of polling `getStatus`.
+describe("status change signals", () => {
+  function countStatusInputChanges(controller: HostController): {
+    count(): number;
+    unsubscribe(): void;
+  } {
+    let changes = 0;
+    const unsubscribe = controller.onStatusInputsChanged(() => {
+      changes += 1;
+    });
+    return { count: () => changes, unsubscribe };
+  }
+
+  it("lists every file the status is read from, and the attempt lock", () => {
+    const layout = getHostFsLayout("production");
+
+    expect(newController("production").statusInputFiles()).toEqual([
+      layout.installRecordFile,
+      layout.stagedRecordFile,
+      updateAttemptRecordPath(layout.rootDir),
+      updateAttemptLockPath(layout.rootDir),
+      join(layout.rootDir, "desktop-update-park-latch.json"),
+      layout.pidMetadataFile,
+    ]);
+  });
+
+  it("notifies when the registry's latest version changes, not when it repeats", async () => {
+    const controller = newController("production");
+    // Newer than every listed version, so nothing is ever downloaded.
+    writeInstallRecord("production", {
+      version: "1.9.0",
+      runtimeVersion: "1.9.0",
+    });
+    let latest = "1.8.0";
+    vi.mocked(runBundledTraycerCliJson).mockImplementation(async (args) =>
+      args.includes("available")
+        ? availableSnapshotFixture(latest, [latest])
+        : {},
+    );
+    const changes = countStatusInputChanges(controller);
+
+    await controller.stageLatest();
+    expect(changes.count()).toBe(1);
+    await controller.stageLatest();
+    expect(changes.count()).toBe(1);
+
+    latest = "1.8.5";
+    await controller.stageLatest();
+    expect(changes.count()).toBe(2);
+  });
+
+  it("notifies when a background download starts and again when it settles", async () => {
+    const controller = newController("production");
+    writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    vi.mocked(runBundledTraycerCliJson).mockImplementation(async (args) =>
+      args.includes("available")
+        ? availableSnapshotFixture("1.8.0", ["1.8.0"])
+        : {},
+    );
+    const started = deferred<void>();
+    const download = deferred<{ data: unknown }>();
+    vi.mocked(streamBundledTraycerCliJson).mockImplementation(async (opts) => {
+      if (!opts.args.includes("download")) return { data: {} };
+      started.resolve();
+      return download.promise;
+    });
+    const changes = countStatusInputChanges(controller);
+
+    const staging = controller.stageLatest();
+    await started.promise;
+    // The new latest version, then the download starting.
+    expect(changes.count()).toBe(2);
+
+    download.resolve({ data: {} });
+    await staging;
+    expect(changes.count()).toBe(3);
+  });
+
+  it("notifies once when a reachable read clears a recorded ensure failure", async () => {
+    const controller = newController("production");
+    writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    vi.mocked(streamBundledTraycerCliJson).mockRejectedValueOnce(
+      new Error("ECONNRESET"),
+    );
+    await controller.convergeReady(
+      false,
+      { kind: "background" },
+      "keep-installed",
+    );
+    writePidMetadata("production", { version: "1.7.0", pid: process.pid });
+    const changes = countStatusInputChanges(controller);
+
+    expect((await controller.getStatus()).lastEnsureFailure).toBeNull();
+    expect(changes.count()).toBe(1);
+    // Nothing left to clear.
+    await controller.getStatus();
+    expect(changes.count()).toBe(1);
+  });
+
+  it("notifies when the removed-by-user mark really changes, until unsubscribed", async () => {
+    const controller = newController("production");
+    // Loads the sentinel, as the app's first status read does.
+    await controller.getStatus();
+    const changes = countStatusInputChanges(controller);
+
+    await clearHostRemovedByUser();
+    expect(changes.count()).toBe(0);
+    await markHostRemovedByUser();
+    await markHostRemovedByUser();
+    expect(changes.count()).toBe(1);
+    await clearHostRemovedByUser();
+    expect(changes.count()).toBe(2);
+
+    changes.unsubscribe();
+    await markHostRemovedByUser();
+    expect(changes.count()).toBe(2);
+  });
+});
+
+describe("controller status broadcast recovery", () => {
+  it("recovers a ready staged update after a transient staged.json EIO with no changed input", async () => {
+    writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    writeStagedRecord("production", "1.8.0", "1.8.0");
+    const controller = newController("production");
+    const stagedPath = controller
+      .statusInputFiles()
+      .find((path) => path.endsWith("staged.json"));
+    if (stagedPath === undefined)
+      throw new Error("staged.json path is missing");
+    expect(statSync(stagedPath).isFile()).toBe(true);
+    stagedReadEio.path = stagedPath;
+    stagedReadEio.remaining = 1;
+
+    const host = {
+      getSnapshot: () => null,
+      on: vi.fn(),
+      off: vi.fn(),
+      onLifecycleRecordsChanged: () => () => undefined,
+    };
+    const readGeneration = vi.fn(() => null);
+    const publications: unknown[] = [];
+    const bridge: HostControllerStatusBroadcastBridge = {
+      options: { hostController: controller, host },
+      readActivationPollGeneration: readGeneration,
+      disposeFns: [],
+      fanOut: (_channel, payload) => publications.push(payload),
+    };
+    vi.useFakeTimers();
+    registerHostControllerStatusBroadcast(bridge);
+    try {
+      await vi.advanceTimersByTimeAsync(4_000);
+      // Advancing the clock starts the check. Its real file I/O settles later.
+      await vi.waitFor(() => expect(publications).toHaveLength(1));
+      expect(stagedReadEio.remaining).toBe(0);
+      expect(publications[0]).toMatchObject({
+        stagedVersion: null,
+        updateReady: false,
+      });
+
+      // No watcher edge, controller signal or file fingerprint change follows
+      // the one-shot read error. The next bounded change check must retry it.
+      await vi.advanceTimersByTimeAsync(4_000);
+      await vi.waitFor(() => expect(publications).toHaveLength(2));
+      expect(publications[1]).toMatchObject({
+        stagedVersion: "1.8.0",
+        updateReady: true,
+      });
+
+      // Wait for the next unchanged check to reach its generation comparison.
+      readGeneration.mockClear();
+      await vi.advanceTimersByTimeAsync(4_000);
+      await vi.waitFor(() => expect(readGeneration).toHaveBeenCalled());
+      expect(publications).toHaveLength(2);
+    } finally {
+      for (const dispose of bridge.disposeFns) dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("notifies the broadcaster after a partial direct getStatus so a stale second-window cache recovers without an input change", async () => {
+    writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    writeStagedRecord("production", "1.8.0", "1.8.0");
+    const controller = newController("production");
+    const stagedPath = controller
+      .statusInputFiles()
+      .find((path) => path.endsWith("staged.json"));
+    if (stagedPath === undefined)
+      throw new Error("staged.json path is missing");
+
+    const host = {
+      getSnapshot: () => null,
+      on: vi.fn(),
+      off: vi.fn(),
+      onLifecycleRecordsChanged: () => () => undefined,
+    };
+    const readGeneration = vi.fn(() => null);
+    const publications: unknown[] = [];
+    const bridge: HostControllerStatusBroadcastBridge = {
+      options: { hostController: controller, host },
+      readActivationPollGeneration: readGeneration,
+      disposeFns: [],
+      fanOut: (_channel, payload) => publications.push(payload),
+    };
+    vi.useFakeTimers();
+    registerHostControllerStatusBroadcast(bridge);
+    try {
+      await vi.advanceTimersByTimeAsync(4_000);
+      await vi.waitFor(() => expect(publications).toHaveLength(1));
+      expect(publications[0]).toMatchObject({
+        stagedVersion: "1.8.0",
+        updateReady: true,
+      });
+
+      stagedReadEio.path = stagedPath;
+      stagedReadEio.remaining = 1;
+      const direct = await controller.getStatus();
+      expect(direct.updateReady).toBe(false);
+      stagedReadEio.path = null;
+
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.waitFor(() =>
+        expect(publications.length).toBeGreaterThanOrEqual(2),
+      );
+      expect(publications.at(-1)).toMatchObject({
+        stagedVersion: "1.8.0",
+        updateReady: true,
+      });
+
+      readGeneration.mockClear();
+      await vi.advanceTimersByTimeAsync(4_000);
+      await vi.waitFor(() => expect(readGeneration).toHaveBeenCalled());
+      expect(publications).toHaveLength(2);
+    } finally {
+      for (const dispose of bridge.disposeFns) dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("delivers a persistent indeterminate direct getStatus once over an existing complete publication, then rests", async () => {
+    writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    writeStagedRecord("production", "1.8.0", "1.8.0");
+    const controller = newController("production");
+    const stagedPath = controller
+      .statusInputFiles()
+      .find((path) => path.endsWith("staged.json"));
+    if (stagedPath === undefined)
+      throw new Error("staged.json path is missing");
+
+    const host = {
+      getSnapshot: () => null,
+      on: vi.fn(),
+      off: vi.fn(),
+      onLifecycleRecordsChanged: () => () => undefined,
+    };
+    const publications: unknown[] = [];
+    const bridge: HostControllerStatusBroadcastBridge = {
+      options: { hostController: controller, host },
+      readActivationPollGeneration: () => null,
+      disposeFns: [],
+      fanOut: (_channel, payload) => publications.push(payload),
+    };
+    vi.useFakeTimers();
+    registerHostControllerStatusBroadcast(bridge);
+    try {
+      await vi.advanceTimersByTimeAsync(4_000);
+      await vi.waitFor(() => expect(publications).toHaveLength(1));
+
+      stagedReadEio.path = stagedPath;
+      stagedReadEio.remaining = 99;
+      await controller.getStatus();
+      await vi.advanceTimersByTimeAsync(0);
+      // The direct caller holds a partial answer, so the retained publication
+      // is delivered to it once, even though it equals the last one...
+      await vi.waitFor(() => expect(publications).toHaveLength(2));
+      expect(publications[1]).toMatchObject({
+        stagedVersion: "1.8.0",
+        updateReady: true,
+      });
+      // ...and the unchanged retries that follow stay quiet.
+      await vi.advanceTimersByTimeAsync(4 * 4_000);
+      expect(publications).toHaveLength(2);
+    } finally {
+      stagedReadEio.path = null;
+      stagedReadEio.remaining = 0;
+      for (const dispose of bridge.disposeFns) dispose();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("controller status broadcast recovery: alternating partial reads", () => {
+  const ACTIVE_POLL_MS = 750;
+  const CHANGE_CHECK_MS = 3_250;
+
+  it("re-publishes a live restart on the next change check after unrelated install read failures", async () => {
+    writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    removePidMetadata("production");
+    const layout = getHostFsLayout("production");
+    mkdirSync(layout.rootDir, { recursive: true });
+    writeFileSync(
+      updateAttemptRecordPath(layout.rootDir),
+      JSON.stringify({
+        schemaVersion: 2,
+        attemptId: "recovery-alternating-io",
+        generation: 1,
+        sequence: 1,
+        trigger: "manual",
+        targetVersion: "1.8.0",
+        phase: "restarting",
+        execution: "active",
+        continuation: null,
+        progress: null,
+        startedAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: new Date().toISOString(),
+        completedAt: null,
+        error: null,
+      }),
+    );
+    probeAttemptHolderMock.probe.mockResolvedValue({
+      kind: "holder-live",
+      holder: {
+        pid: 4242,
+        reason: "update",
+        startedAt: "2026-01-01T00:00:00.000Z",
+        hostname: "test-host",
+        token: "tok-1",
+        processStartedAtMs: null,
+        processStartIdentity: null,
+      },
+    });
+
+    const controller = newController("production");
+    const installPath = controller
+      .statusInputFiles()
+      .find((path) => path.endsWith("install.json"));
+    if (installPath === undefined)
+      throw new Error("install.json path is missing");
+
+    const host = {
+      getSnapshot: () => null,
+      on: vi.fn(),
+      off: vi.fn(),
+      onLifecycleRecordsChanged: () => () => undefined,
+    };
+    const publications: HostControllerStatus[] = [];
+    const bridge: HostControllerStatusBroadcastBridge = {
+      options: { hostController: controller, host },
+      readActivationPollGeneration: () => null,
+      disposeFns: [],
+      fanOut: (_channel, payload) =>
+        publications.push(payload as HostControllerStatus),
+    };
+
+    vi.useFakeTimers();
+    registerHostControllerStatusBroadcast(bridge);
+    try {
+      await vi.advanceTimersByTimeAsync(CHANGE_CHECK_MS + 500);
+      await vi.waitFor(() =>
+        expect(publications.length).toBeGreaterThanOrEqual(1),
+      );
+      expect(publications.at(-1)?.localAttempt?.liveness).toBe("live");
+
+      installReadEio.path = installPath;
+      installReadEio.remaining = 4;
+      const pubsBeforeInstallFault = publications.length;
+      for (let tick = 0; tick < 4; tick += 1) {
+        const prev = installReadEio.remaining;
+        await vi.advanceTimersByTimeAsync(ACTIVE_POLL_MS);
+        await vi.waitFor(() =>
+          expect(installReadEio.remaining).toBeLessThan(prev),
+        );
+      }
+      await vi.waitFor(() =>
+        expect(publications.length).toBeGreaterThan(pubsBeforeInstallFault),
+      );
+      for (const pub of publications.slice(pubsBeforeInstallFault)) {
+        expect(pub).toMatchObject({
+          installedVersion: "1.7.0",
+          localAttempt: expect.objectContaining({ liveness: "live" }),
+        });
+      }
+      installReadEio.path = null;
+      installReadEio.remaining = 0;
+
+      const pubsBeforeAttemptFault = publications.length;
+      attemptRecordUnreadable.remaining = 1;
+      await vi.advanceTimersByTimeAsync(ACTIVE_POLL_MS + 50);
+      await vi.waitFor(() => expect(attemptRecordUnreadable.remaining).toBe(0));
+      expect(publications).toHaveLength(pubsBeforeAttemptFault);
+
+      await vi.advanceTimersByTimeAsync(CHANGE_CHECK_MS + 500);
+      await vi.waitFor(() =>
+        expect(publications.length).toBeGreaterThan(pubsBeforeAttemptFault),
+      );
+      expect(publications.at(-1)?.localAttempt?.liveness).toBe("live");
+
+      const afterRecovery = publications.length;
+      await vi.advanceTimersByTimeAsync(ACTIVE_POLL_MS + 50);
+      await vi.waitFor(() =>
+        expect(publications.length).toBeGreaterThan(afterRecovery),
+      );
+    } finally {
+      for (const dispose of bridge.disposeFns) dispose();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("host controller status: consumer-boundary gaps", () => {
+  const CHANGE_CHECK_MS = 3_250;
+
+  interface ConsumerHarness {
+    readonly bridge: HostControllerStatusBroadcastBridge;
+    readonly consumerDeliveries: HostControllerStatus[];
+    readonly publications: HostControllerStatus[];
+    readonly nextPublishAttempt: () => Promise<HostControllerStatus>;
+    readonly nextConsumerDelivery: () => Promise<HostControllerStatus>;
+    readonly dispose: () => void;
+  }
+
+  interface MacosParkedAttemptSession {
+    readonly target: BoundIdleTarget;
+    readonly controller: HostController;
+    readonly monitor: PendingActivationIdleMonitor;
+    readonly consumerDeliveries: HostControllerStatus[];
+    readonly publications: HostControllerStatus[];
+    readonly nextPublishAttempt: () => Promise<HostControllerStatus>;
+    readonly nextConsumerDelivery: () => Promise<HostControllerStatus>;
+    readonly initialDelivery: HostControllerStatus;
+    readonly cleanup: () => Promise<void>;
+  }
+
+  function captureNextIdleParkPromise(controller: HostController): {
+    readonly waitForRealPromise: () => Promise<BoundIdlePark>;
+  } {
+    const entered = Promise.withResolvers<void>();
+    let realParkPromise: Promise<BoundIdlePark> | null = null;
+    const spy = vi.spyOn(controller, "readIdleActivationPark");
+    spy.mockImplementationOnce((target) => {
+      spy.mockRestore();
+      realParkPromise = controller.readIdleActivationPark(target);
+      entered.resolve();
+      return realParkPromise;
+    });
+    return {
+      waitForRealPromise: async () => {
+        await entered.promise;
+        if (realParkPromise === null) {
+          throw new Error("expected real idle-park promise");
+        }
+        return realParkPromise;
+      },
+    };
+  }
+
+  function consumerHarnessWithPollGeneration(
+    controller: HostController,
+    websocketUrl: string | null,
+    readActivationPollGeneration: (
+      status: HostControllerStatus,
+    ) => number | null,
+  ): ConsumerHarness {
+    const host = {
+      getSnapshot: () =>
+        websocketUrl === null
+          ? null
+          : {
+              hostId: "host-1",
+              websocketUrl,
+              version: "1.7.0",
+              pid: process.pid,
+              systemHostName: "fake-host",
+              displayName: "Fake Host",
+              availability: "available" as const,
+            },
+      on: vi.fn(),
+      off: vi.fn(),
+      onLifecycleRecordsChanged: () => () => undefined,
+    };
+    const publications: HostControllerStatus[] = [];
+    const seenPublishSources = new WeakSet<HostControllerStatus>();
+    let pendingPublish = Promise.withResolvers<HostControllerStatus>();
+    const bridge: HostControllerStatusBroadcastBridge = {
+      options: { hostController: controller, host },
+      readActivationPollGeneration: (status) => {
+        const generation = readActivationPollGeneration(status);
+        // `checkForChanges()` passes the already-seen `lastPublished.source`;
+        // only `publish()` passes a newly assembled `source` object after the
+        // read completes (even when delivery is suppressed by `unchangedIndeterminate`).
+        if (!seenPublishSources.has(status)) {
+          seenPublishSources.add(status);
+          const current = pendingPublish;
+          pendingPublish = Promise.withResolvers<HostControllerStatus>();
+          current.resolve(status);
+        }
+        return generation;
+      },
+      disposeFns: [],
+      fanOut: (_channel, payload) =>
+        publications.push(payload as HostControllerStatus),
+    };
+    const consumerDeliveries: HostControllerStatus[] = [];
+    let pendingDelivery = Promise.withResolvers<HostControllerStatus>();
+    const stopListening = onHostControllerStatusBroadcast(bridge, (status) => {
+      consumerDeliveries.push(status);
+      const current = pendingDelivery;
+      pendingDelivery = Promise.withResolvers<HostControllerStatus>();
+      current.resolve(status);
+    });
+    return {
+      bridge,
+      consumerDeliveries,
+      publications,
+      nextPublishAttempt: () => pendingPublish.promise,
+      nextConsumerDelivery: () => pendingDelivery.promise,
+      dispose: () => {
+        stopListening();
+        for (const dispose of bridge.disposeFns) dispose();
+      },
+    };
+  }
+
+  /** A bridge double whose host publishes `websocketUrl`, plus one consumer. */
+  function consumerHarness(
+    controller: HostController,
+    websocketUrl: string | null,
+  ): ConsumerHarness {
+    return consumerHarnessWithPollGeneration(
+      controller,
+      websocketUrl,
+      () => null,
+    );
+  }
+
+  async function startMacosParkedAttemptSession(
+    attemptId: string,
+  ): Promise<MacosParkedAttemptSession> {
+    const originalPlatform = Object.getOwnPropertyDescriptor(
+      process,
+      "platform",
+    );
+    let monitor: PendingActivationIdleMonitor | null = null;
+    let disposeHarness: (() => void) | null = null;
+    let usingFakeTimers = false;
+    const cleanup = async (): Promise<void> => {
+      attemptRecordUnreadable.remaining = 0;
+      if (monitor !== null) monitor.dispose();
+      if (disposeHarness !== null) disposeHarness();
+      if (usingFakeTimers) {
+        vi.useRealTimers();
+      }
+      if (originalPlatform !== undefined) {
+        Object.defineProperty(process, "platform", originalPlatform);
+      }
+      headStub.enabled = false;
+    };
+    try {
+      Object.defineProperty(process, "platform", {
+        configurable: true,
+        value: "darwin",
+      });
+      // The host's HEAD answers deterministically: see `headStub`.
+      headStub.enabled = true;
+      const websocketUrl = "ws://127.0.0.1:4000/rpc";
+
+      const target: BoundIdleTarget = {
+        kind: "host",
+        attemptId,
+        generation: 1,
+        sequence: 1,
+        installGeneration: activationInstallGeneration,
+      };
+      writeInstallRecord("production", {
+        installId: "install-1",
+        version: "1.7.0",
+        runtimeVersion: "1.7.0",
+      });
+      writePidMetadata("production", {
+        version: "1.6.0",
+        pid: process.pid,
+        websocketUrl,
+      });
+      writeActivationPark({
+        attemptId: target.attemptId,
+        generation: target.generation,
+        sequence: target.sequence,
+        installedVersion: "1.7.0",
+        installGeneration: activationInstallGeneration,
+      });
+
+      const controller = newController("production");
+      const activeMonitor = createPendingActivationIdleMonitor({
+        hostController: controller,
+        probeHostBusy: async () => "busy",
+        intervalMs: 30_000,
+      });
+      monitor = activeMonitor;
+      const {
+        bridge,
+        consumerDeliveries,
+        publications,
+        nextPublishAttempt,
+        nextConsumerDelivery,
+        dispose,
+      } = consumerHarnessWithPollGeneration(
+        controller,
+        websocketUrl,
+        (status) =>
+          process.platform === "darwin"
+            ? activeMonitor.armedGenerationForStatus(status)
+            : null,
+      );
+      disposeHarness = dispose;
+
+      vi.useFakeTimers();
+      usingFakeTimers = true;
+      const initialPublishAttempt = nextPublishAttempt();
+      await expect(activeMonitor.armExisting(target)).resolves.toBe(
+        IDLE_ACTIVATION_ARMED,
+      );
+      registerHostControllerStatusBroadcast(bridge);
+      await vi.advanceTimersByTimeAsync(CHANGE_CHECK_MS);
+      await initialPublishAttempt;
+      expect(consumerDeliveries).toHaveLength(1);
+      const initialDelivery = consumerDeliveries[0];
+      if (initialDelivery === undefined) {
+        throw new Error("expected initial consumer delivery");
+      }
+      expect(initialDelivery).toMatchObject({
+        installedVersion: "1.7.0",
+        activation: "pendingActivation",
+        activationPollGeneration: 1,
+        localAttempt: {
+          attemptId: target.attemptId,
+          phase: "waiting-to-activate",
+          activationInstallGeneration,
+        },
+      });
+      expect(activeMonitor.armedGenerationForStatus(initialDelivery)).toBe(1);
+      return {
+        target,
+        controller,
+        monitor: activeMonitor,
+        consumerDeliveries,
+        publications,
+        nextPublishAttempt,
+        nextConsumerDelivery,
+        initialDelivery,
+        cleanup,
+      };
+    } catch (err) {
+      await cleanup();
+      throw err;
+    }
+  }
+
+  function expectRetainedAttemptUnbound(
+    status: HostControllerStatus | undefined,
+    expectedInstalledVersion: string | null,
+    attemptId: string,
+  ): void {
+    if (status === undefined) {
+      throw new Error("expected status delivery");
+    }
+    expect(status.installedVersion).toBe(expectedInstalledVersion);
+    expect(status.activationPollGeneration).toBeUndefined();
+    if (status.localAttempt === null) {
+      throw new Error(
+        "expected waiting-to-activate attempt to stay retained rather than vanish",
+      );
+    }
+    expect(status.localAttempt.attemptId).toBe(attemptId);
+    expect(status.localAttempt.phase).toBe("waiting-to-activate");
+    expect(status.localAttempt.activationInstallGeneration).toBeUndefined();
+  }
+
+  it("pushes a reconciled pending-activation status to a late consumer after a one-shot upgrade probe failure", async () => {
+    // The host's HEAD liveness endpoint keeps answering, so the change check
+    // agrees with the healthy publication and never re-reads on its own. Only
+    // the controller's WebSocket upgrade probe fails, once, for a direct read.
+    writeInstallRecord("production", {
+      version: "1.8.0",
+      runtimeVersion: "1.8.0",
+    });
+    writePidMetadata("production", { version: "1.7.0", pid: process.pid });
+
+    let failNextProbe = false;
+    const controller = newControllerWithReachability("production", async () => {
+      if (!failNextProbe) return true;
+      failNextProbe = false;
+      return false;
+    });
+    const { bridge, consumerDeliveries, dispose } = consumerHarness(
+      controller,
+      "ws://127.0.0.1:4000/rpc",
+    );
+
+    vi.useFakeTimers();
+    registerHostControllerStatusBroadcast(bridge);
+    try {
+      headStub.enabled = true;
+      await vi.advanceTimersByTimeAsync(CHANGE_CHECK_MS + 500);
+      await vi.waitFor(() => expect(consumerDeliveries).toHaveLength(1));
+      expect(consumerDeliveries[0]).toMatchObject({
+        reachable: true,
+        activation: "pendingActivation",
+        installedVersion: "1.8.0",
+        runningRuntimeVersion: "1.7.0",
+      });
+      // Precondition: with nothing wrong, later checks stay quiet.
+      await vi.advanceTimersByTimeAsync(CHANGE_CHECK_MS * 2);
+      expect(consumerDeliveries).toHaveLength(1);
+
+      failNextProbe = true;
+      const deliveriesBeforeDirect = consumerDeliveries.length;
+      const direct = await controller.getStatus();
+      expect(direct.reachable).toBe(false);
+      expect(failNextProbe).toBe(false);
+
+      // A new delivery, not the earlier publication, must carry the healthy
+      // status so a consumer that cached the direct answer is corrected.
+      await vi.waitFor(() =>
+        expect(
+          consumerDeliveries
+            .slice(deliveriesBeforeDirect)
+            .some(
+              (status) =>
+                status.reachable &&
+                status.activation === "pendingActivation" &&
+                status.installedVersion === "1.8.0" &&
+                status.runningRuntimeVersion === "1.7.0",
+            ),
+        ).toBe(true),
+      );
+    } finally {
+      dispose();
+      vi.useRealTimers();
+      headStub.enabled = false;
+    }
+  });
+
+  it("pushes a recovered staged updateReady to consumers after a partial direct read while attempt facts stay unreadable", async () => {
+    writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    writeStagedRecord("production", "1.8.0", "1.8.0");
+    const controller = newController("production");
+    const stagedPath = controller
+      .statusInputFiles()
+      .find((path) => path.endsWith("staged.json"));
+    if (stagedPath === undefined)
+      throw new Error("staged.json path is missing");
+    const { bridge, consumerDeliveries, dispose } = consumerHarness(
+      controller,
+      null,
+    );
+
+    vi.useFakeTimers();
+    registerHostControllerStatusBroadcast(bridge);
+    try {
+      await vi.advanceTimersByTimeAsync(CHANGE_CHECK_MS + 500);
+      await vi.waitFor(() => expect(consumerDeliveries).toHaveLength(1));
+      expect(consumerDeliveries[0]).toMatchObject({
+        stagedVersion: "1.8.0",
+        updateReady: true,
+        localAttempt: null,
+      });
+
+      stagedReadEio.path = stagedPath;
+      stagedReadEio.remaining = 1;
+      attemptRecordUnreadable.remaining = 99;
+
+      const deliveriesBeforePartial = consumerDeliveries.length;
+      const partial = await controller.getStatus();
+      expect(partial.updateReady).toBe(false);
+
+      await vi.waitFor(() =>
+        expect(
+          consumerDeliveries
+            .slice(deliveriesBeforePartial)
+            .some(
+              (status) =>
+                status.updateReady && status.stagedVersion === "1.8.0",
+            ),
+        ).toBe(true),
+      );
+    } finally {
+      stagedReadEio.path = null;
+      stagedReadEio.remaining = 0;
+      attemptRecordUnreadable.remaining = 0;
+      dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not attach a prior stage deferral to a new ready stage when the latch read is indeterminate", async () => {
+    writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    writePidMetadata("production", { version: "1.7.0", pid: process.pid });
+    writeStagedRecord("production", "1.8.0", "1.8.0");
+    await writeHostUpdateParkLatch(getHostFsLayout("production"), {
+      stageFingerprint: encodeStageFingerprint("stage-1.8.0"),
+      reason: "disabled",
+      latchedAtMs: Date.now() - 60_000,
+    });
+
+    const controller = newController("production");
+    const latchPath = hostUpdateParkLatchPath(getHostFsLayout("production"));
+    const { bridge, consumerDeliveries, dispose } = consumerHarness(
+      controller,
+      null,
+    );
+
+    vi.useFakeTimers();
+    registerHostControllerStatusBroadcast(bridge);
+    try {
+      // Stage A publishes with its proven deferral.
+      await vi.advanceTimersByTimeAsync(CHANGE_CHECK_MS + 500);
+      await vi.waitFor(() => expect(consumerDeliveries).toHaveLength(1));
+      expect(consumerDeliveries[0]).toMatchObject({
+        stagedVersion: "1.8.0",
+        updateReady: true,
+        updateDeferral: { code: SERVICE_REGISTRATION_DISABLED_CODE },
+      });
+
+      // Stage B replaces A (a longer record, so the stat identity moves) while
+      // the latch can no longer be read to prove who it belongs to.
+      parkLatchReadEio.path = latchPath;
+      parkLatchReadEio.remaining = 99;
+      const deliveriesBeforeB = consumerDeliveries.length;
+      writeStagedRecord("production", "1.10.0", "1.10.0");
+      await vi.advanceTimersByTimeAsync(CHANGE_CHECK_MS + 500);
+
+      await vi.waitFor(() =>
+        expect(
+          consumerDeliveries
+            .slice(deliveriesBeforeB)
+            .some((status) => status.stagedVersion === "1.10.0"),
+        ).toBe(true),
+      );
+      const forB = consumerDeliveries
+        .slice(deliveriesBeforeB)
+        .filter((status) => status.stagedVersion === "1.10.0");
+      expect(forB.every((status) => status.updateReady)).toBe(true);
+      expect(forB.map((status) => status.updateDeferral)).toEqual(
+        forB.map(() => null),
+      );
+    } finally {
+      parkLatchReadEio.path = null;
+      parkLatchReadEio.remaining = 0;
+      dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  describe.each([
+    { readable: false, label: "unreadable reads" },
+    { readable: true, label: "control: readable reads" },
+  ])("retained record deadlines with $label", ({ readable }) => {
+    it("drops an expired terminal attempt from consumer delivery at the deadline", async () => {
+      writeInstallRecord("production", {
+        version: "1.7.0",
+        runtimeVersion: "1.7.0",
+      });
+      removePidMetadata("production");
+      const layout = getHostFsLayout("production");
+      const updatedAt = new Date(
+        Date.now() - TERMINAL_ATTEMPT_RETENTION_MS + 5_000,
+      ).toISOString();
+      mkdirSync(layout.rootDir, { recursive: true });
+      writeFileSync(
+        updateAttemptRecordPath(layout.rootDir),
+        JSON.stringify({
+          schemaVersion: 2,
+          attemptId: "local-attempt-expiry-consumer",
+          generation: 1,
+          sequence: 1,
+          trigger: "manual",
+          targetVersion: "2.0.0",
+          phase: "failed",
+          execution: "terminal",
+          continuation: null,
+          progress: null,
+          startedAt: "2026-01-01T00:00:00.000Z",
+          updatedAt,
+          completedAt: null,
+          error: { code: "EIO", phase: "failed", message: "stale failure" },
+        }),
+      );
+
+      const controller = newController("production");
+      const { bridge, consumerDeliveries, dispose } = consumerHarness(
+        controller,
+        null,
+      );
+
+      vi.useFakeTimers();
+      registerHostControllerStatusBroadcast(bridge);
+      try {
+        const initial = await controller.readTimedStatus();
+        expect(initial.status.localAttempt).not.toBeNull();
+        expect(initial.expiresAtMs).not.toBeNull();
+
+        await vi.advanceTimersByTimeAsync(CHANGE_CHECK_MS + 500);
+        await vi.waitFor(() => expect(consumerDeliveries).toHaveLength(1));
+        expect(consumerDeliveries[0]?.localAttempt).not.toBeNull();
+
+        if (!readable) attemptRecordUnreadable.remaining = 99;
+        const untilExpiry = (initial.expiresAtMs ?? 0) - Date.now() + 1;
+        await vi.advanceTimersByTimeAsync(untilExpiry);
+        await vi.waitFor(() =>
+          expect(consumerDeliveries.at(-1)?.localAttempt).toBeNull(),
+        );
+      } finally {
+        attemptRecordUnreadable.remaining = 0;
+        dispose();
+        vi.useRealTimers();
+      }
+    });
+
+    it("drops an expired park-latch deferral from consumer delivery at the deadline", async () => {
+      writeInstallRecord("production", {
+        version: "1.7.0",
+        runtimeVersion: "1.7.0",
+      });
+      writePidMetadata("production", { version: "1.7.0", pid: process.pid });
+      writeStagedRecord("production", "1.8.0", "1.8.0");
+      await writeHostUpdateParkLatch(getHostFsLayout("production"), {
+        stageFingerprint: encodeStageFingerprint("stage-1.8.0"),
+        reason: "disabled",
+        latchedAtMs: Date.now() - HOST_UPDATE_PARK_LATCH_TTL_MS + 5_000,
+      });
+
+      const controller = newController("production");
+      const latchPath = hostUpdateParkLatchPath(getHostFsLayout("production"));
+      const { bridge, consumerDeliveries, dispose } = consumerHarness(
+        controller,
+        null,
+      );
+
+      vi.useFakeTimers();
+      registerHostControllerStatusBroadcast(bridge);
+      try {
+        const initial = await controller.readTimedStatus();
+        expect(initial.status.updateDeferral).not.toBeNull();
+        expect(initial.expiresAtMs).not.toBeNull();
+
+        await vi.advanceTimersByTimeAsync(CHANGE_CHECK_MS + 500);
+        await vi.waitFor(() => expect(consumerDeliveries).toHaveLength(1));
+        expect(consumerDeliveries[0]?.updateDeferral).not.toBeNull();
+
+        if (!readable) {
+          parkLatchReadEio.path = latchPath;
+          parkLatchReadEio.remaining = 99;
+        }
+        const untilExpiry = (initial.expiresAtMs ?? 0) - Date.now() + 1;
+        await vi.advanceTimersByTimeAsync(untilExpiry);
+        await vi.waitFor(() =>
+          expect(consumerDeliveries.at(-1)?.updateDeferral).toBeNull(),
+        );
+      } finally {
+        parkLatchReadEio.path = null;
+        parkLatchReadEio.remaining = 0;
+        dispose();
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  it("keeps a proven deferral notice for an unchanged stage while install.json is unreadable", async () => {
+    writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    writePidMetadata("production", { version: "1.7.0", pid: process.pid });
+    writeStagedRecord("production", "1.8.0", "1.8.0");
+    await writeHostUpdateParkLatch(getHostFsLayout("production"), {
+      stageFingerprint: encodeStageFingerprint("stage-1.8.0"),
+      reason: "disabled",
+      latchedAtMs: Date.now() - 60_000,
+    });
+
+    const controller = newController("production");
+    const installPath = getHostFsLayout("production").installRecordFile;
+    const { bridge, consumerDeliveries, dispose } = consumerHarness(
+      controller,
+      null,
+    );
+
+    vi.useFakeTimers();
+    registerHostControllerStatusBroadcast(bridge);
+    try {
+      await vi.advanceTimersByTimeAsync(CHANGE_CHECK_MS + 500);
+      await vi.waitFor(() => expect(consumerDeliveries).toHaveLength(1));
+      expect(consumerDeliveries[0]).toMatchObject({
+        installedVersion: "1.7.0",
+        stagedVersion: "1.8.0",
+        updateReady: true,
+        updateDeferral: { code: SERVICE_REGISTRATION_DISABLED_CODE },
+      });
+
+      // The stage and its latch are unchanged and still readable; only the
+      // install record fails. The stage the notice belongs to is proven, so
+      // the notice must survive every read that follows.
+      installReadEio.path = installPath;
+      installReadEio.remaining = 99;
+      const deliveriesBeforeFault = consumerDeliveries.length;
+      await vi.advanceTimersByTimeAsync(CHANGE_CHECK_MS * 2);
+
+      // Force an independent, observable status transition during the fault:
+      // marking the host removed signals the controller's status inputs, so
+      // the broadcaster reads again (through the install fault) and the
+      // changed field guarantees a consumer delivery to inspect.
+      await markHostRemovedByUser();
+      await vi.waitFor(() =>
+        expect(
+          consumerDeliveries
+            .slice(deliveriesBeforeFault)
+            .some((status) => status.removedByUser),
+        ).toBe(true),
+      );
+      // The delivery above was produced by a read that met the fault.
+      expect(installReadEio.remaining).toBeLessThan(99);
+
+      // Every publication since the fault began, including the one for the
+      // transition, must still carry the same stage and its valid notice.
+      const afterFault = consumerDeliveries.slice(deliveriesBeforeFault);
+      expect(afterFault.length).toBeGreaterThan(0);
+      expect(
+        afterFault.filter(
+          (status) =>
+            status.stagedVersion !== "1.8.0" ||
+            !status.updateReady ||
+            status.updateDeferral?.code !== SERVICE_REGISTRATION_DISABLED_CODE,
+        ),
+      ).toEqual([]);
+    } finally {
+      installReadEio.path = null;
+      installReadEio.remaining = 0;
+      await clearHostRemovedByUser();
+      dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("pushes recovered reachability after a one-shot upgrade failure when an unrelated attempt read fails only on the repair read", async () => {
+    writeInstallRecord("production", {
+      version: "1.8.0",
+      runtimeVersion: "1.8.0",
+    });
+    writePidMetadata("production", { version: "1.7.0", pid: process.pid });
+
+    let failNextProbe = false;
+    const controller = newControllerWithReachability("production", async () => {
+      if (!failNextProbe) return true;
+      failNextProbe = false;
+      return false;
+    });
+    const { bridge, consumerDeliveries, dispose } = consumerHarness(
+      controller,
+      "ws://127.0.0.1:4000/rpc",
+    );
+
+    vi.useFakeTimers();
+    registerHostControllerStatusBroadcast(bridge);
+    try {
+      headStub.enabled = true;
+      await vi.advanceTimersByTimeAsync(CHANGE_CHECK_MS + 500);
+      await vi.waitFor(() => expect(consumerDeliveries).toHaveLength(1));
+      expect(consumerDeliveries[0]).toMatchObject({
+        reachable: true,
+        activation: "pendingActivation",
+        localAttempt: null,
+      });
+      await vi.advanceTimersByTimeAsync(CHANGE_CHECK_MS * 2);
+      expect(consumerDeliveries).toHaveLength(1);
+
+      failNextProbe = true;
+      const deliveriesBeforeDirect = consumerDeliveries.length;
+      const direct = await controller.getStatus();
+      expect(direct.reachable).toBe(false);
+      expect(failNextProbe).toBe(false);
+      // The direct read's own attempt read has finished. Only reads made after
+      // this point, the repair read, meet the unrelated attempt-record fault.
+      attemptRecordUnreadable.remaining = 99;
+
+      await vi.waitFor(() =>
+        expect(
+          consumerDeliveries
+            .slice(deliveriesBeforeDirect)
+            .some(
+              (status) =>
+                status.reachable &&
+                status.activation === "pendingActivation" &&
+                status.installedVersion === "1.8.0" &&
+                status.runningRuntimeVersion === "1.7.0",
+            ),
+        ).toBe(true),
+      );
+      expect(attemptRecordUnreadable.remaining).toBeLessThan(99);
+    } finally {
+      attemptRecordUnreadable.remaining = 0;
+      dispose();
+      vi.useRealTimers();
+      headStub.enabled = false;
+    }
+  });
+
+  it.each([
+    {
+      label: "newer version replacement install",
+      checkValidControl: true,
+      expectedVersion: "1.8.0" as string | null,
+      applyInstallChange: () =>
+        writeInstallRecord("production", {
+          installId: "install-b-replacement",
+          version: "1.8.0",
+          runtimeVersion: "1.8.0",
+        }),
+    },
+    {
+      label: "same-version different-generation replacement install",
+      checkValidControl: false,
+      expectedVersion: "1.7.0" as string | null,
+      applyInstallChange: () =>
+        writeInstallRecord("production", {
+          installId: "install-b-same-version-replacement",
+          version: "1.7.0",
+          runtimeVersion: "1.7.0",
+        }),
+    },
+    {
+      label: "readable absent install",
+      checkValidControl: false,
+      expectedVersion: null as string | null,
+      applyInstallChange: () =>
+        rmSync(getHostFsLayout("production").installRecordFile, {
+          force: true,
+        }),
+    },
+  ])(
+    "drops bound macOS waiting-to-activate identity for $label under attempt EIO",
+    async ({ checkValidControl, expectedVersion, applyInstallChange }) => {
+      const session = await startMacosParkedAttemptSession(
+        "attempt-macos-park-supersede",
+      );
+      try {
+        if (checkValidControl) {
+          attemptRecordUnreadable.remaining = 1_000;
+          const controlDelivered = session.nextConsumerDelivery();
+          const deliveriesBeforeControl = session.consumerDeliveries.length;
+          await session.controller.getStatus();
+          const controlDelivery = await controlDelivered;
+
+          expect(attemptRecordUnreadable.remaining).toBeLessThan(1_000);
+          expect(session.consumerDeliveries.length).toBeGreaterThan(
+            deliveriesBeforeControl,
+          );
+          expect(session.publications).toHaveLength(
+            session.consumerDeliveries.length,
+          );
+          expect(controlDelivery).toMatchObject({
+            installedVersion: "1.7.0",
+            activationPollGeneration: 1,
+            localAttempt: {
+              attemptId: session.target.attemptId,
+              phase: "waiting-to-activate",
+              activationInstallGeneration,
+            },
+          });
+          expect(session.publications.at(-1)).toMatchObject({
+            installedVersion: "1.7.0",
+            activationPollGeneration: 1,
+            localAttempt: {
+              attemptId: session.target.attemptId,
+              phase: "waiting-to-activate",
+              activationInstallGeneration,
+            },
+          });
+          expect(
+            session.monitor.armedGenerationForStatus(controlDelivery),
+          ).toBe(1);
+        }
+
+        attemptRecordUnreadable.remaining = 1_000;
+        const changePublishAttempt = session.nextPublishAttempt();
+        const deliveriesBeforeChange = session.consumerDeliveries.length;
+        applyInstallChange();
+        await vi.advanceTimersByTimeAsync(CHANGE_CHECK_MS);
+        await changePublishAttempt;
+
+        expect(attemptRecordUnreadable.remaining).toBeLessThan(1_000);
+        expect(session.consumerDeliveries.length).toBeGreaterThan(
+          deliveriesBeforeChange,
+        );
+        expect(session.publications).toHaveLength(
+          session.consumerDeliveries.length,
+        );
+        expectRetainedAttemptUnbound(
+          session.publications.at(-1),
+          expectedVersion,
+          session.target.attemptId,
+        );
+        const latestDelivery = session.consumerDeliveries.at(-1);
+        expectRetainedAttemptUnbound(
+          latestDelivery,
+          expectedVersion,
+          session.target.attemptId,
+        );
+        if (latestDelivery === undefined) {
+          throw new Error("expected consumer delivery");
+        }
+        expect(
+          session.monitor.armedGenerationForStatus(latestDelivery),
+        ).toBeNull();
+
+        const parkAfter = captureNextIdleParkPromise(session.controller);
+        await vi.advanceTimersByTimeAsync(30_000);
+        await expect(parkAfter.waitForRealPromise()).resolves.toEqual({
+          kind: "wait",
+        });
+        expect(
+          session.monitor.armedGenerationForStatus(session.initialDelivery),
+        ).toBe(1);
+      } finally {
+        await session.cleanup();
+      }
+    },
+  );
+
+  it("drops retained park-latch deferral when wall clock rolls back earlier than latch under latch EIO", async () => {
+    const latchedAtMs = Date.now();
+    writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    writePidMetadata("production", { version: "1.7.0", pid: process.pid });
+    writeStagedRecord("production", "1.8.0", "1.8.0");
+    await writeHostUpdateParkLatch(getHostFsLayout("production"), {
+      stageFingerprint: encodeStageFingerprint("stage-1.8.0"),
+      reason: "disabled",
+      latchedAtMs,
+    });
+
+    const controller = newController("production");
+    const latchPath = hostUpdateParkLatchPath(getHostFsLayout("production"));
+    const {
+      bridge,
+      consumerDeliveries,
+      publications,
+      nextPublishAttempt,
+      dispose,
+    } = consumerHarness(controller, null);
+
+    vi.useFakeTimers();
+    vi.setSystemTime(latchedAtMs + 1_000);
+    const initialAttempt = nextPublishAttempt();
+    registerHostControllerStatusBroadcast(bridge);
+    try {
+      await vi.advanceTimersByTimeAsync(CHANGE_CHECK_MS);
+      await initialAttempt;
+      expect(consumerDeliveries).toHaveLength(1);
+      expect(publications).toHaveLength(1);
+      expect(consumerDeliveries[0]).toMatchObject({
+        stagedVersion: "1.8.0",
+        updateReady: true,
+        updateDeferral: { code: SERVICE_REGISTRATION_DISABLED_CODE },
+      });
+
+      // Valid-clock control inside [latchedAtMs, expiresAtMs) under latch EIO.
+      parkLatchReadEio.path = latchPath;
+      parkLatchReadEio.remaining = 1_000;
+      vi.setSystemTime(latchedAtMs + 60_000);
+      const controlAttempt = nextPublishAttempt();
+      const deliveriesBeforeControl = consumerDeliveries.length;
+      await controller.getStatus();
+      await controlAttempt;
+
+      expect(parkLatchReadEio.remaining).toBeLessThan(1_000);
+      expect(consumerDeliveries.length).toBeGreaterThan(
+        deliveriesBeforeControl,
+      );
+      expect(publications).toHaveLength(consumerDeliveries.length);
+      expect(consumerDeliveries.at(-1)).toMatchObject({
+        stagedVersion: "1.8.0",
+        updateReady: true,
+        updateDeferral: { code: SERVICE_REGISTRATION_DISABLED_CODE },
+      });
+
+      // Earlier-than-latch clock rollback under latch EIO drops deferral.
+      parkLatchReadEio.remaining = 1_000;
+      const rollbackAttempt = nextPublishAttempt();
+      const deliveriesBeforeRollback = consumerDeliveries.length;
+      vi.setSystemTime(latchedAtMs - 60 * 60 * 1000);
+      await vi.advanceTimersByTimeAsync(CHANGE_CHECK_MS);
+      await rollbackAttempt;
+
+      expect(parkLatchReadEio.remaining).toBeLessThan(1_000);
+      expect(consumerDeliveries.length).toBeGreaterThan(
+        deliveriesBeforeRollback,
+      );
+      expect(publications).toHaveLength(consumerDeliveries.length);
+      expect(publications.at(-1)).toMatchObject({
+        stagedVersion: "1.8.0",
+        updateReady: true,
+        updateDeferral: null,
+      });
+      expect(consumerDeliveries.at(-1)).toMatchObject({
+        stagedVersion: "1.8.0",
+        updateReady: true,
+        updateDeferral: null,
+      });
+    } finally {
+      parkLatchReadEio.path = null;
+      parkLatchReadEio.remaining = 0;
+      dispose();
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -19054,7 +20797,7 @@ describe("service-registration states: disabled task and another user's task", (
   }
 
   async function latchOnDisk(): Promise<HostUpdateParkLatch | null> {
-    return readHostUpdateParkLatch(getHostFsLayout("production"));
+    return readHostUpdateParkLatch(getHostFsLayout("production"), null);
   }
 
   describe("14: the launch apply refused over a disabled task is a deferral", () => {

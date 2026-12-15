@@ -20,6 +20,7 @@ import type { HostFsLayout } from "./host-paths";
 import { readPidMetadataState } from "./host-lifecycle";
 import {
   isPublishedHostEndpointReachable,
+  readPublishedHostPresence,
   type HostEndpointReachabilityProbe,
 } from "./host-endpoint-reachability";
 
@@ -82,11 +83,15 @@ export function readHostActivationTarget(
   };
 }
 
-async function readJsonFile(path: string): Promise<unknown | null> {
+async function readJsonFile(
+  path: string,
+  onReadError: ((error: unknown) => void) | null,
+): Promise<unknown | null> {
   let raw: string;
   try {
     raw = await readFile(path, "utf8");
-  } catch {
+  } catch (error) {
+    onReadError?.(error);
     return null;
   }
   try {
@@ -104,8 +109,9 @@ async function readJsonFile(path: string): Promise<unknown | null> {
  */
 export async function readDesktopHostInstallRecord(
   layout: HostFsLayout,
+  onReadError: ((error: unknown) => void) | null,
 ): Promise<DesktopHostInstallRecord | null> {
-  const parsed = await readJsonFile(layout.installRecordFile);
+  const parsed = await readJsonFile(layout.installRecordFile, onReadError);
   if (!isPlainObject(parsed)) return null;
   if (typeof parsed.version !== "string") return null;
   if (typeof parsed.installedAt !== "string") return null;
@@ -130,8 +136,9 @@ export async function readDesktopHostInstallRecord(
 /** Reads `staged.json` directly. Tolerant, same rationale as above. */
 export async function readDesktopHostStagedRecord(
   layout: HostFsLayout,
+  onReadError: ((error: unknown) => void) | null,
 ): Promise<DesktopHostStagedRecord | null> {
-  const parsed = await readJsonFile(layout.stagedRecordFile);
+  const parsed = await readJsonFile(layout.stagedRecordFile, onReadError);
   if (!isPlainObject(parsed)) return null;
   if (typeof parsed.version !== "string") return null;
   return {
@@ -246,7 +253,7 @@ function isLayer0UnavailableCause(
 export async function readHostLayer0Record(
   layout: HostFsLayout,
 ): Promise<DesktopHostLayer0Record | null> {
-  const parsed = await readJsonFile(layout.pidMetadataFile);
+  const parsed = await readJsonFile(layout.pidMetadataFile, null);
   if (!isPlainObject(parsed)) return null;
   return decodeHostLayer0Record(parsed.layer0);
 }
@@ -274,10 +281,16 @@ export async function readHostLayer0Record(
 export async function readRunningRuntimeVersion(
   layout: HostFsLayout,
   reachabilityProbe: HostEndpointReachabilityProbe,
+  onIndeterminate: (() => void) | null,
 ): Promise<string | null> {
   return (
-    (await readReachableHostIdentity(layout, reachabilityProbe))?.version ??
-    null
+    (
+      await readReachableHostIdentity(
+        layout,
+        reachabilityProbe,
+        onIndeterminate,
+      )
+    )?.version ?? null
   );
 }
 
@@ -299,18 +312,71 @@ export async function readRunningRuntimeVersion(
 export async function readReachableHostIdentity(
   layout: HostFsLayout,
   reachabilityProbe: HostEndpointReachabilityProbe,
+  onIndeterminate: (() => void) | null,
 ): Promise<{ readonly pid: number; readonly version: string | null } | null> {
+  return (
+    await readRunningHostEvidence(
+      layout,
+      reachabilityProbe,
+      onIndeterminate,
+      false,
+    )
+  ).reachable;
+}
+
+/** What one read of `pid.json` proves about the host it names. */
+export interface RunningHostEvidence {
+  /** The reachable host, as {@link readReachableHostIdentity} answers. */
+  readonly reachable: {
+    readonly pid: number;
+    readonly version: string | null;
+  } | null;
+  /**
+   * The committed local endpoint of a process no identity evidence refutes:
+   * one that answered, or, when the read was asked to verify silence, one
+   * whose publisher is not dead or recycled. `null` for anything else.
+   */
+  readonly endpoint: string | null;
+}
+
+/**
+ * {@link readReachableHostIdentity}'s read, keeping the endpoint it validated.
+ * `verifySilent` also reads the identity of an endpoint that did not answer
+ * (a child process), a cost only a caller with no other evidence of where the
+ * host is should pay.
+ */
+export async function readRunningHostEvidence(
+  layout: HostFsLayout,
+  reachabilityProbe: HostEndpointReachabilityProbe,
+  onIndeterminate: (() => void) | null,
+  verifySilent: boolean,
+): Promise<RunningHostEvidence> {
   const state = await readPidMetadataState(layout.pidMetadataFile);
-  if (state.kind !== "parsed") return null;
+  if (state.kind === "indeterminate") onIndeterminate?.();
+  if (state.kind !== "parsed") return { reachable: null, endpoint: null };
   const { snapshot, startIdentity } = state;
-  return (await isPublishedHostEndpointReachable(
+  const reachable = { pid: snapshot.pid, version: snapshot.version };
+  if (!verifySilent) {
+    return (await isPublishedHostEndpointReachable(
+      snapshot.websocketUrl,
+      snapshot.pid,
+      startIdentity,
+      reachabilityProbe,
+    ))
+      ? { reachable, endpoint: snapshot.websocketUrl }
+      : { reachable: null, endpoint: null };
+  }
+  const presence = await readPublishedHostPresence(
     snapshot.websocketUrl,
     snapshot.pid,
     startIdentity,
     reachabilityProbe,
-  ))
-    ? { pid: snapshot.pid, version: snapshot.version }
-    : null;
+    undefined,
+  );
+  return {
+    reachable: presence === "available" ? reachable : null,
+    endpoint: presence === "absent" ? null : snapshot.websocketUrl,
+  };
 }
 
 /**
@@ -409,7 +475,7 @@ export interface RunningHostIdentity {
 export async function readRunningHostIdentity(
   layout: HostFsLayout,
 ): Promise<RunningHostIdentity | null> {
-  const parsed = await readJsonFile(layout.pidMetadataFile);
+  const parsed = await readJsonFile(layout.pidMetadataFile, null);
   if (!isPlainObject(parsed)) return null;
   if (
     typeof parsed.pid !== "number" ||
@@ -529,7 +595,7 @@ export async function probeLocalHostActivity(
 }
 
 async function readWebsocketUrl(layout: HostFsLayout): Promise<string | null> {
-  const parsed = await readJsonFile(layout.pidMetadataFile);
+  const parsed = await readJsonFile(layout.pidMetadataFile, null);
   if (!isPlainObject(parsed)) return null;
   return typeof parsed.websocketUrl === "string" ? parsed.websocketUrl : null;
 }

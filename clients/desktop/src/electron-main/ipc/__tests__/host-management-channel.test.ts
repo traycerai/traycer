@@ -39,6 +39,7 @@ import type {
   RemoveTraycerOk,
   ServiceDefinitionRefreshOk,
   ServiceRegistrationOk,
+  TimedHostControllerStatus,
   UninstallOk,
 } from "../../host/host-controller-types";
 import { HOST_UNINSTALL_HOST_BUSY_MESSAGE } from "../../host/host-controller-types";
@@ -403,6 +404,15 @@ class FakeHostController implements IpcHostController {
       throw this.getStatusError;
     }
     return this.getStatusResult;
+  }
+  async readTimedStatus(): Promise<TimedHostControllerStatus> {
+    return { status: await this.getStatus(), expiresAtMs: null };
+  }
+  statusInputFiles(): readonly string[] {
+    return [];
+  }
+  onStatusInputsChanged(): () => void {
+    return () => undefined;
   }
   async convergeReady(
     force: boolean,

@@ -176,6 +176,9 @@ class FakeHostLifecycle extends EventEmitter implements IpcHostLifecycle {
   notifyRespawning(): void {}
   noteEndpointAnswered(): void {}
   ensureWatcherInstalled(): void {}
+  onLifecycleRecordsChanged(): () => void {
+    return () => undefined;
+  }
   async reloadSnapshotFromDisk(): Promise<DesktopPublishedHostSnapshot | null> {
     return null;
   }

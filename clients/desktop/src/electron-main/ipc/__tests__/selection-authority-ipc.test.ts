@@ -56,6 +56,7 @@ import type {
   RemoveTraycerOk,
   ServiceDefinitionRefreshOk,
   ServiceRegistrationOk,
+  TimedHostControllerStatus,
   UninstallOk,
 } from "../../host/host-controller-types";
 import {
@@ -317,6 +318,9 @@ class FakeHost {
     return this.snapshot;
   }
   ensureWatcherInstalled(): void {}
+  onLifecycleRecordsChanged(): () => void {
+    return () => undefined;
+  }
   async getRecentLogTail(_maxLines: number): Promise<string | null> {
     return null;
   }
@@ -346,6 +350,15 @@ class FakeHostController implements IpcHostController {
   readonly lifecycleAdmissionBlock: LifecycleAdmissionBlock | null = null;
   async getStatus(): Promise<HostControllerStatus> {
     return buildControllerStatus();
+  }
+  async readTimedStatus(): Promise<TimedHostControllerStatus> {
+    return { status: await this.getStatus(), expiresAtMs: null };
+  }
+  statusInputFiles(): readonly string[] {
+    return [];
+  }
+  onStatusInputsChanged(): () => void {
+    return () => undefined;
   }
   async convergeReady(
     _force: boolean,

@@ -163,6 +163,52 @@ export interface HostControllerStatus {
   readonly updateDeferral: HostUpdateDeferral | null;
 }
 
+/**
+ * A status read, and the earliest instant at which the clock alone would make
+ * the same files read differently: a terminal attempt's retention running out,
+ * a holder-less active attempt's staleness grace ending, or a park latch
+ * starting or expiring.
+ * `null` when nothing in the read has such an instant.
+ */
+export interface IndeterminateHostStatusFiles {
+  readonly install: boolean;
+  readonly staged: boolean;
+  readonly updateDeferral: boolean;
+  readonly reachability: boolean;
+}
+
+export interface TimedHostControllerStatus {
+  readonly status: HostControllerStatus;
+  readonly expiresAtMs: number | null;
+  /** Which status-file inputs failed with an indeterminate read error. */
+  readonly indeterminateStatusFiles?: IndeterminateHostStatusFiles;
+  /** A status-file input was unreadable even though its stat identity may be unchanged. */
+  readonly retryStatusFilesOnChangeCheck?: boolean;
+  /** The attempt record was unreadable even though its lock stat may be unchanged. */
+  readonly retryAttemptFactsOnChangeCheck?: boolean;
+  /** The attempt facts' own deadline, kept separate so a failed read cannot erase it. */
+  readonly localAttemptExpiresAtMs?: number | null;
+  /** The install record's attested generation when read; `null` when absent or unreadable. */
+  readonly installedGeneration?: string | null;
+  /** The staged record's id when this read saw one; `null` when absent or unreadable. */
+  readonly stagedStageId?: string | null;
+  /** The standing deferral this read found, with the stage it stands for and its expiry. */
+  readonly updateDeferralBasis?: UpdateDeferralBasis | null;
+  /** Direct reads that asked for a repair (partial, or a changed reachability) before this read began. */
+  readonly directRepairs?: number;
+  /**
+   * The local endpoint this read validated (`RunningHostEvidence.endpoint`);
+   * absent or `null` when there was none. Main-process only: never part of
+   * the published status.
+   */
+  readonly hostEndpoint?: string | null;
+}
+
+export interface UpdateDeferralBasis {
+  readonly stageId: string;
+  readonly expiresAtMs: number;
+}
+
 /** Mirror of `@traycer-clients/shared`'s `HostEnsureFailure` - see there. */
 export interface HostEnsureFailure {
   readonly message: string;
