@@ -305,8 +305,10 @@ function drawnSectionsFor<Row extends TaskListGroupInput>(
  * permission goes to the team whose owner id is that organization. A new
  * task stays in the environment it was sent to during its first sync.
  * Other local homes go to the computer's group, and a direct permission for the
- * viewer, or no permission on a task the viewer created, goes to Personal.
- * Anything else is under "Shared", after every environment.
+ * viewer on a task they created (or one no read says who created), or no
+ * permission on a task the viewer created, goes to Personal. Anything else,
+ * a task someone invited the viewer to among them, is under "Shared", after
+ * every environment.
  *
  * An owner id that is not in the directory falls through, so the row is not
  * dropped on a directory the client has not read yet.
@@ -524,10 +526,15 @@ function placementOf(
       shared: false,
     };
   }
+  // An invitation is a direct grant too: only one on a task the viewer
+  // created, or one no read says who created, is their own.
+  const createdByViewer = row.creatorId === viewerId;
   if (
     viewerId !== null &&
-    ((row.accessType === "direct" && row.permissionUserId === viewerId) ||
-      (row.accessType === undefined && row.creatorId === viewerId))
+    ((row.accessType === "direct" &&
+      row.permissionUserId === viewerId &&
+      (createdByViewer || row.creatorId === null)) ||
+      (row.accessType === undefined && createdByViewer))
   ) {
     return { environmentId: TASK_LIST_PERSONAL_ID, shared: false };
   }

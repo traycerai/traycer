@@ -25,11 +25,13 @@ import {
   inTeam,
   mine,
   mineFactory,
+  openItems,
   openTabs,
   resetWorld,
   rowsOf,
   sectionKeys,
   sharedWithMe,
+  splitOf,
   toggleOf,
   world,
 } from "./task-list-sections-world";
@@ -284,6 +286,27 @@ describe("the new-task draft", () => {
       "tab-draft-d",
       "tab-epic-a",
     ]);
+  });
+});
+
+describe("a split pair of a draft and a task", () => {
+  it("counts as the task and sits under the task's heading, not in the draft's run, with Environment offered beside a Personal task", async () => {
+    groupBy("environment");
+    const pair = splitOf(draftTab("d"), epicTab("t1"));
+    openItems(
+      [pair, { kind: "tab", id: "item-a", tab: epicTab("a") }],
+      [inTeam("t1"), mine("a")],
+      "item-a",
+    );
+    await renderList();
+
+    expect(sectionKeys()).toEqual(["personal", TEAM.environmentId]);
+    expect(screen.getByTestId("task-list-count").textContent).toBe("2");
+    expect(
+      within(screen.getByRole("button", { name: "acme, 1 open" })).getByText(
+        "1",
+      ),
+    ).toBeTruthy();
   });
 });
 

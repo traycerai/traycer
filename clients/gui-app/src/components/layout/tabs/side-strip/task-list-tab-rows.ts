@@ -482,9 +482,12 @@ export function taskListTabRows(input: {
     if (item === undefined) continue;
     const memberTabs = tabsOf(item);
     const inFront = stripRow.itemId === input.activeItemId;
-    // A pair is placed, titled and named by its first listed member: a task
-    // split beside History is that task's row.
-    const tab = memberTabs.find((member) => listsTab(member, inFront));
+    // A pair is placed, titled and named by its first listed member that is
+    // not a draft, else by its draft: a task split beside History, or beside
+    // a draft not sent yet, is that task's row.
+    const listed = memberTabs.filter((member) => listsTab(member, inFront));
+    const tab =
+      listed.find((member) => member.kind !== "draft") ?? listed.at(0);
     if (tab === undefined) continue;
     const placed = factsOf(tab, {
       facts: input.facts,

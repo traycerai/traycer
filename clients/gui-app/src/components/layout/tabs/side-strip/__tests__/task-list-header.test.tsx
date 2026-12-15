@@ -23,6 +23,7 @@ import {
   draftTab,
   epicTab,
   grantedToMe,
+  inPersonalByOther,
   inTeam,
   mine,
   openMenu,
@@ -185,7 +186,7 @@ describe("the view options", () => {
     },
     {
       name: "the tasks have two owners",
-      listed: [mine("a"), grantedToMe("b")],
+      listed: [mine("a"), inPersonalByOther("b")],
       choices: ["None", "Ownership"],
     },
     {
@@ -263,8 +264,8 @@ describe("the people icon", () => {
   const OPEN = [epicTab("a"), epicTab("t1"), epicTab("s")];
   const LISTED = [mine("a"), inTeam("t1"), sharedWithMe("s")];
 
-  function rowsWithPeopleIcon(): readonly string[] {
-    return ["a", "t1", "s"].filter(
+  function rowsWithPeopleIcon(ids: readonly string[]): readonly string[] {
+    return ids.filter(
       (id) =>
         within(screen.getByTestId(`tab-epic-${id}`)).queryByTestId(
           "task-list-row-people",
@@ -283,7 +284,27 @@ describe("the people icon", () => {
       openTabs(OPEN, LISTED, "a");
       await renderList();
 
-      expect(rowsWithPeopleIcon()).toEqual(marked);
+      expect(rowsWithPeopleIcon(["a", "t1", "s"])).toEqual(marked);
+    },
+  );
+
+  it.each([
+    { grouping: "none", marked: ["g"], keys: ["all"] },
+    { grouping: "ownership", marked: ["g"], keys: ["mine", "others"] },
+    { grouping: "environment", marked: [], keys: ["personal", "shared"] },
+  ] as const)(
+    "marks a task someone invited the viewer to, never one they created, when grouped by $grouping",
+    async ({ grouping, marked, keys }) => {
+      useSideTabStripStore.setState({ groupBy: grouping });
+      openTabs(
+        [epicTab("a"), epicTab("g")],
+        [mine("a"), grantedToMe("g")],
+        "a",
+      );
+      await renderList();
+
+      expect(sectionKeys()).toEqual(keys);
+      expect(rowsWithPeopleIcon(["a", "g"])).toEqual(marked);
     },
   );
 });

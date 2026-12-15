@@ -4848,6 +4848,78 @@ describe("<SideTabStrip />", () => {
         ).toEqual([TASK_LIST_SECTION_ROWS_CLASS, TASK_LIST_SECTION_ROWS_CLASS]);
       });
 
+      it("numbers the Alt-digit badges in the order Environment draws the rows, and the digit, next and previous land on them", async () => {
+        // Strip order is Alpha, Beta, Gamma; Environment draws Beta under
+        // Personal, then Alpha and Gamma under Shared.
+        openEpicTabs(["Alpha", "Beta", "Gamma"]);
+        listing.viewerId = LISTING_VIEWER;
+        listing.tasks = [
+          listedCloudTask("e-alpha", LISTING_OTHER, LISTING_OTHER),
+          listedCloudTask("e-beta", LISTING_VIEWER, null),
+          listedCloudTask("e-gamma", LISTING_OTHER, LISTING_OTHER),
+        ];
+        useSideTabStripStore.setState({ groupBy: "environment" });
+        useKeybindingStore.setState({
+          bindings: {
+            ...getDefaultBindings(),
+            "epic.next": "alt+j",
+            "epic.prev": "alt+k",
+          },
+        });
+        try {
+          const router = buildRouter("/elsewhere", LEFT_STRIP, undefined);
+          render(
+            <KeybindingProvider router={router}>
+              <RouterProvider router={router} />
+            </KeybindingProvider>,
+          );
+          await screen.findByRole("button", { name: "Shared, 2 open" });
+
+          vi.useFakeTimers();
+          try {
+            fireEvent.keyDown(window, {
+              code: "MetaLeft",
+              key: "Meta",
+              metaKey: true,
+            });
+            act(() => {
+              vi.advanceTimersByTime(300);
+            });
+            for (const [epic, digit] of [
+              ["e-beta", "1"],
+              ["e-alpha", "2"],
+              ["e-gamma", "3"],
+            ]) {
+              expect(
+                within(screen.getByTestId(`tab-epic-${epic}`)).getByTestId(
+                  `tab-digit-${digit}`,
+                ),
+              ).toBeDefined();
+            }
+          } finally {
+            vi.useRealTimers();
+          }
+          fireEvent.keyUp(window, { code: "MetaLeft", key: "Meta" });
+
+          // The first digit is the first row drawn, where the strip's first is Alpha.
+          fireEvent.keyDown(window, { code: "Digit1", key: "1", altKey: true });
+          await flushNav();
+          expect(router.state.location.pathname).toContain("e-beta");
+
+          // The row drawn below Beta, where the strip's next is Gamma.
+          fireEvent.keyDown(window, { code: "KeyJ", key: "j", altKey: true });
+          await flushNav();
+          expect(router.state.location.pathname).toContain("e-alpha");
+
+          // The row drawn above Alpha is Beta again, where the strip has none before it.
+          fireEvent.keyDown(window, { code: "KeyK", key: "k", altKey: true });
+          await flushNav();
+          expect(router.state.location.pathname).toContain("e-beta");
+        } finally {
+          useKeybindingStore.setState({ bindings: getDefaultBindings() });
+        }
+      });
+
       // A second group coming or going changes what the list draws, never the
       // rows under the first: the same node keeps its focus and its rename.
       describe.each([

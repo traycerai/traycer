@@ -5,7 +5,14 @@ import {
   type TaskListGroupInput,
   type TaskListSection,
 } from "../task-list-grouping";
-import { ALL, HOST_A, OTHER, TEAM, VIEWER } from "./task-list-sections-world";
+import {
+  ALL,
+  HOST_A,
+  OTHER,
+  PERSONAL,
+  TEAM,
+  VIEWER,
+} from "./task-list-sections-world";
 
 /** What the list's grouping rules say about rows; the drawing is the list's own tests. */
 
@@ -43,6 +50,9 @@ const inTeam = (id: string, creatorId: string): TaskListGroupInput =>
 /** A task someone else created and kept for themselves: under Shared. */
 const shared = (id: string): TaskListGroupInput =>
   row(id, { permissionUserId: OTHER, creatorId: OTHER });
+/** A task someone else created and invited the viewer to: a direct grant for the viewer. */
+const invited = (id: string): TaskListGroupInput =>
+  row(id, { creatorId: OTHER });
 const onComputer = (id: string): TaskListGroupInput =>
   row(id, {
     accessType: undefined,
@@ -160,6 +170,40 @@ describe("ownership", () => {
   });
 });
 
+describe("a direct grant for the viewer", () => {
+  it("files a task someone invited the viewer to under Shared, whose grant is the viewer's too", () => {
+    const model = group([own("a"), invited("i")], "environment");
+
+    expect(layout(model.sections)).toEqual([
+      ["personal", "Personal", ["a"]],
+      ["shared", "Shared", ["i"]],
+    ]);
+  });
+
+  it("puts that task under By others in Ownership", () => {
+    const model = group([own("a"), invited("i")], "ownership");
+
+    expect(layout(model.sections)).toEqual([
+      ["mine", "Mine", ["a"]],
+      ["others", "By others", ["i"]],
+    ]);
+  });
+
+  it.each([
+    { name: "created by the viewer", task: own("a") },
+    {
+      name: "whose creator no read names",
+      task: row("a", { creatorId: null }),
+    },
+  ])("keeps a task $name in Personal", ({ task }) => {
+    const model = group([task], "none");
+
+    expect(layout(model.environmentSections)).toEqual([
+      ["personal", "Personal", ["a"]],
+    ]);
+  });
+});
+
 describe("the groupings offered", () => {
   it.each([
     {
@@ -174,7 +218,13 @@ describe("the groupings offered", () => {
     },
     {
       name: "one environment, some by others",
-      rows: [own("a"), row("b", { creatorId: OTHER })],
+      rows: [
+        own("a"),
+        row("b", {
+          ownerEnvironmentId: PERSONAL.environmentId,
+          creatorId: OTHER,
+        }),
+      ],
       offered: ["none", "ownership"],
     },
     {
