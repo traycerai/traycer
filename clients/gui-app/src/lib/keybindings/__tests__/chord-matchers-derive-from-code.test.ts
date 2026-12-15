@@ -149,6 +149,11 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/command-palette/use-browser-host-command-guard.ts": 4,
   "gui-app/src/components/composer/drafts/composer-drafts-control.tsx": 5,
   "gui-app/src/components/comments/comment-composer.tsx": 2,
+  // A tapped message's overlay on a touch screen: Escape closes it, a held
+  // Enter or Space acts once, and inside it the arrows, Home and End move
+  // along the menu or the reactions while Tab moves between the two. Named
+  // keys with no modifier, not registered chords.
+  "gui-app/src/components/courier/courier-focus-overlay.tsx": 5,
   // The open row of reactions: Tab leaves it and the arrow keys, Home and End
   // move along it. Named keys, not registered chords.
   "gui-app/src/components/courier/courier-reaction-marks.tsx": 2,
