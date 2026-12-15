@@ -4515,6 +4515,14 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     },
     [],
   );
+  /** Tells the tile a request this list never took as its pending landing
+   *  is cancelled. */
+  const reportScrollRequestCancelled = useCallback(
+    (requestId: number): void => {
+      onScrollRequestSettledRef.current?.(requestId, "cancelled");
+    },
+    [],
+  );
   // An unissued cross-tile scroll request (held back by a pinned row or still
   // waiting for its row to enter the slice) has no settle loop of its own yet,
   // so generation bumps cannot abort it. Callers where the reader takes over
@@ -8221,7 +8229,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       // Another view of the chat, mounted by a switch while it was on its
       // way, keeps its own place and retires it: it was never this list's
       // pending landing, so the tile is told directly.
-      onScrollRequestSettledRef.current?.(request.requestId, "cancelled");
+      reportScrollRequestCancelled(request.requestId);
       scrollRequestRef.current = null;
       return;
     }
@@ -8292,6 +8300,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     clearNavigationHighlight,
     courierSkin,
     releaseForExplicitNavigation,
+    reportScrollRequestCancelled,
     scrollRequest?.requestId,
     scrollToEnd,
     setScrolledActiveUserMessageIdIfChanged,
