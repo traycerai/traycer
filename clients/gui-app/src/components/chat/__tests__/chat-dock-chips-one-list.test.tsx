@@ -94,6 +94,10 @@ vi.mock("@/components/chat/agent-stop-button", () => ({
     <button type="button">{props.label}</button>
   ),
 }));
+vi.mock("@/components/courier/courier-worker-stop", () => ({
+  useWorkerStopRoots: () => [],
+  useStopWorkers: () => ({ mutate: vi.fn(), isPending: false }),
+}));
 
 vi.mock(
   "@/hooks/managed-command/use-managed-command-lifecycle-mutations",

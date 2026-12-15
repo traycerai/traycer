@@ -28,6 +28,10 @@ import {
 vi.mock("@/components/chat/agent-stop-button", () => ({
   AgentStopButton: () => null,
 }));
+vi.mock("@/components/courier/courier-worker-stop", () => ({
+  useWorkerStopRoots: () => [],
+  useStopWorkers: () => ({ mutate: vi.fn(), isPending: false }),
+}));
 
 /**
  * A press on an agent's name in a bot's "Working with N agents" list opens
@@ -121,6 +125,7 @@ describe("a press on an agent in the working list", () => {
               epicId={EPIC_ID}
               chatId={BOT_ID}
               working
+              stepShown
               stopTargets={[]}
               workers={{
                 working: [

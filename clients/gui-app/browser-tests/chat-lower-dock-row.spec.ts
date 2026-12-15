@@ -1346,3 +1346,81 @@ test.describe("Stop all in the open working workers list", () => {
     });
   }
 });
+
+for (const preset of ["compact", "default"] as const) {
+  test.describe(`Stop all touch hit target at 390x800 (${preset} preset)`, () => {
+    test.use({
+      viewport: { width: 390, height: 800 },
+      deviceScaleFactor: 1,
+      isMobile: true,
+      hasTouch: true,
+    });
+
+    test("keeps Stop all clear of the first worker row so tapping just below the boundary never stops workers, while tapping Stop all does", async ({
+      page,
+    }) => {
+      await open(page, {
+        working: "agents",
+        agents: 3,
+        failed: 0,
+        chips: "many",
+        list: "working",
+        view: "detailed",
+        preset,
+      });
+
+      expect(
+        await page.evaluate(() => matchMedia("(pointer: coarse)").matches),
+        "coarse pointer premise must hold",
+      ).toBe(true);
+
+      const stopAllRow = page.getByTestId("courier-workers-stop-all-row");
+      const stopAll = page.getByTestId("courier-workers-stop-all");
+      const firstRow = page
+        .locator(
+          '[data-worker-list="working"] [data-testid="courier-worker-row"]',
+        )
+        .first();
+      await expect(stopAllRow).toBeVisible();
+      await expect(stopAll).toBeVisible();
+      await expect(firstRow).toBeVisible();
+
+      const stopAllRowBox = await boxOf(stopAllRow);
+      const stopAllBox = await boxOf(stopAll);
+      const firstRowBox = await boxOf(firstRow);
+
+      expect(
+        bottom(stopAllRowBox),
+        `Stop all row bottom ${String(bottom(stopAllRowBox))} overlaps first row top ${String(firstRowBox.y)}`,
+      ).toBeLessThanOrEqual(firstRowBox.y + 0.5);
+
+      await page.evaluate(() => {
+        window.__lowerDock?.clearStops();
+      });
+
+      // Tap inside the first worker row, 2 px below the boundary, directly
+      // underneath the Stop all button's horizontal centre.
+      const tapX = stopAllBox.x + stopAllBox.width / 2;
+      await page.touchscreen.tap(tapX, firstRowBox.y + 2);
+      await nextFrames(page, 6);
+      const stopsAfterRowTap = await page.evaluate(
+        () => window.__lowerDock?.stops() ?? [],
+      );
+      expect(stopsAfterRowTap).toEqual([]);
+
+      // Tapping the centre of Stop all itself dispatches the stop requests.
+      await page.touchscreen.tap(tapX, stopAllBox.y + stopAllBox.height / 2);
+      await expect
+        .poll(() =>
+          page.evaluate(() =>
+            (window.__lowerDock?.stops() ?? []).map((s) => s.agentId).sort(),
+          ),
+        )
+        .toEqual([
+          "agent-lower-dock-1",
+          "agent-lower-dock-2",
+          "agent-lower-dock-3",
+        ]);
+    });
+  });
+}

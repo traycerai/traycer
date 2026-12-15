@@ -13,6 +13,7 @@ import type {
   CourierWorkerLists,
 } from "@/components/courier/courier-worker-lists";
 import type { AgentRow } from "@/hooks/agent/use-agent-stop-controls";
+import type { WorkerStopRoot } from "@/components/courier/courier-worker-stop";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { setWorkerListOpen } from "@/stores/task-bots/working-agents-open-store";
@@ -24,9 +25,13 @@ vi.mock("@/components/task-bots/task-panel/task-panel-open", () => ({
   openTaskChat,
 }));
 
-const stopAgentMutate = vi.hoisted(() => vi.fn());
-vi.mock("@/hooks/home-focus/use-focus-stop-agent-mutation", () => ({
-  useFocusStopAgent: () => ({ mutate: stopAgentMutate, isPending: false }),
+const stopWorkerState = vi.hoisted(() => ({
+  roots: [] as ReadonlyArray<WorkerStopRoot>,
+  mutate: vi.fn(),
+}));
+vi.mock("@/components/courier/courier-worker-stop", () => ({
+  useWorkerStopRoots: () => stopWorkerState.roots,
+  useStopWorkers: () => ({ mutate: stopWorkerState.mutate, isPending: false }),
 }));
 
 // Stopping is the host's call; the rows only say where it would go.
@@ -67,6 +72,10 @@ function showWithTargets(
   workers: CourierWorkerLists,
   stopTargets: ReadonlyArray<AgentRow>,
 ): void {
+  stopWorkerState.roots = stopTargets.map((target) => ({
+    agentId: target.id,
+    hostId: target.hostId,
+  }));
   render(
     <TabHostProvider hostId="host-1">
       <TooltipProvider>
@@ -76,6 +85,7 @@ function showWithTargets(
           workers={workers}
           stopTargets={stopTargets}
           working
+          stepShown
         />
       </TooltipProvider>
     </TabHostProvider>,
@@ -88,7 +98,8 @@ function rows(): ReadonlyArray<HTMLElement> {
 
 beforeEach(() => {
   openTaskChat.mockClear();
-  stopAgentMutate.mockClear();
+  stopWorkerState.roots = [];
+  stopWorkerState.mutate.mockClear();
 });
 
 afterEach(() => {

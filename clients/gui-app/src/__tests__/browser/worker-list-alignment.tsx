@@ -256,6 +256,7 @@ export function WorkerListAlignmentFixture(): ReactNode {
                     epicId={EPIC_ID}
                     chatId={BOT_ID}
                     working={BOT_WORKS}
+                    stepShown
                     stopTargets={STOPPABLE.map((id) => ({
                       id,
                       title: id,

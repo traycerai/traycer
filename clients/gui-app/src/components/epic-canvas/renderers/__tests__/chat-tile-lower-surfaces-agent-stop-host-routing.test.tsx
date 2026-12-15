@@ -159,6 +159,15 @@ const globalClientRef = vi.hoisted(() => ({
 const messengerRef = vi.hoisted(() => ({
   value: null as MockHostMessenger<HostRpcRegistry> | null,
 }));
+const stopHandlerRef = vi.hoisted(() => ({
+  override: null as
+    | ((request: {
+        readonly agentId: string;
+      }) =>
+        | { readonly stoppedAgentIds: string[] }
+        | Promise<{ readonly stoppedAgentIds: string[] }>)
+    | null,
+}));
 // Unscoped binding (`hostId: null`); a named resolution off it still reaches
 // any host. Stabilized to one object per test, matching a real binding's
 // reference stability across renders.
@@ -255,8 +264,8 @@ import {
 import { __setAgentActivityStateForTests } from "@/stores/agent-activity-store";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { WORKSPACE_COMPOSER_READY } from "@/lib/composer/workspace-composer-availability";
-import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
 import { ChatDockCompactStrip } from "@/components/chat/chat-dock-compact-strip";
 import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
@@ -348,7 +357,10 @@ function buildGlobalClient(): HostClient<HostRpcRegistry> {
     registry: hostRpcRegistry,
     requestId: () => "agent-stop-request",
     handlers: {
-      "agent.stop": (request) => ({ stoppedAgentIds: [request.agentId] }),
+      "agent.stop": (request) =>
+        stopHandlerRef.override !== null
+          ? stopHandlerRef.override(request)
+          : { stoppedAgentIds: [request.agentId] },
     },
   });
   messengerRef.value = messenger;
@@ -556,6 +568,7 @@ afterEach(() => {
   viewportMock.phone = false;
   globalClientRef.value = null;
   messengerRef.value = null;
+  stopHandlerRef.override = null;
   bindingRef.value = null;
   directoryRef.findById = null;
   approvalPlacement.current = { kind: "pending" };
@@ -1220,7 +1233,10 @@ describe("a bot's working line counts its workers, not its threads", () => {
   afterEach(() => {
     act(() => {
       __setAgentActivityStateForTests({}, "local", "connected");
-      useAppLocalNotificationsStore.getState().markAsRead("worker-failure", 99);
+      useAppLocalNotificationsStore.setState(
+        useAppLocalNotificationsStore.getInitialState(),
+        true,
+      );
     });
   });
 
@@ -1298,13 +1314,102 @@ describe("a bot's working line counts its workers, not its threads", () => {
     expect(screen.queryByTestId("courier-workers-chip")).toBeNull();
   });
 
-  it("draws no line, and no chips, while an approval waits on the person", () => {
+  it("hides the status text while keeping the workers chip when an approval waits on the person, and draws no line with no workers", () => {
     working("worker-1");
+    renderLine({ ...line, turn: true, approvals: true });
+
+    expect(screen.queryByTestId("courier-working-status")).toBeNull();
+    expect(screen.getByTestId("courier-workers-chip").textContent).toBe("1");
+    cleanup();
+
+    working();
     renderLine({ ...line, turn: true, approvals: true });
 
     expect(screen.queryByTestId("courier-working-status")).toBeNull();
     expect(screen.queryByTestId("courier-workers-chip")).toBeNull();
   });
+
+  function seedTree(
+    chats: ReadonlyArray<ChatProjection>,
+    childrenByParent: Readonly<Record<string, readonly string[]>>,
+  ): void {
+    epicHandle.store.setState({
+      chats: {
+        allIds: chats.map((chat) => chat.id),
+        byId: Object.fromEntries(chats.map((chat) => [chat.id, chat])),
+      },
+      tree: {
+        rootIds: [CHAT_ID],
+        childrenByParent: { ...childrenByParent },
+        nodeById: Object.fromEntries(
+          chats.map((chat) => [
+            chat.id,
+            {
+              id: chat.id,
+              parentId: chat.parentId,
+              title: chat.title,
+              type: "chat" as const,
+              status: null,
+              createdAt: chat.createdAt,
+              updatedAt: chat.updatedAt,
+            },
+          ]),
+        ),
+      },
+    });
+  }
+
+  function seedMixedOwnershipTree(): void {
+    seedTree(
+      [
+        chatProjection(CHAT_ID, {
+          chatKind: "bot",
+          hostId: TAB_HOST.hostId,
+          ownedByViewer: true,
+        }),
+        chatProjection("w1", {
+          chatKind: "agent",
+          parentId: CHAT_ID,
+          hostId: TAB_HOST.hostId,
+          ownedByViewer: true,
+          title: "Owned direct",
+        }),
+        chatProjection("c", {
+          chatKind: "agent",
+          parentId: "w1",
+          hostId: TAB_HOST.hostId,
+          ownedByViewer: true,
+          title: "Owned child",
+        }),
+        chatProjection("w2", {
+          chatKind: "agent",
+          parentId: CHAT_ID,
+          hostId: REMOTE_HOST.hostId,
+          ownedByViewer: false,
+          title: "Collaborator direct",
+        }),
+        chatProjection("g", {
+          chatKind: "agent",
+          parentId: "w2",
+          hostId: REMOTE_HOST.hostId,
+          ownedByViewer: true,
+          title: "Owned grandchild",
+        }),
+        chatProjection("w3", {
+          chatKind: "agent",
+          parentId: CHAT_ID,
+          hostId: TAB_HOST.hostId,
+          ownedByViewer: true,
+          title: "Owned idle",
+        }),
+      ],
+      {
+        [CHAT_ID]: ["w1", "w2", "w3"],
+        w1: ["c"],
+        w2: ["g"],
+      },
+    );
+  }
 
   it("gives a viewer no Stop on a worker counted only through a thread, and keeps the Stop a direct worker always had, on its record's host", () => {
     const chats = [
@@ -1329,11 +1434,9 @@ describe("a bot's working line counts its workers, not its threads", () => {
         title: "Direct worker",
       }),
     ];
-    epicHandle.store.setState({
-      chats: {
-        allIds: chats.map((chat) => chat.id),
-        byId: Object.fromEntries(chats.map((chat) => [chat.id, chat])),
-      },
+    seedTree(chats, {
+      [CHAT_ID]: ["direct"],
+      "thread-only": ["via-thread"],
     });
     // The chat's own working descendants, by parent: the thread's worker is
     // not one.
@@ -1378,61 +1481,108 @@ describe("a bot's working line counts its workers, not its threads", () => {
     expect(stopsOf(byName("Direct worker"))).toEqual(["direct@other-host"]);
   });
 
-  it("Stop all in the working list sends agent.stop with cascade once per stoppable listed worker on its own host, never for the bot itself", async () => {
-    const chats = [
-      chatProjection(CHAT_ID, { chatKind: "bot", hostId: TAB_HOST.hostId }),
-      chatProjection("thread-only", {
-        chatKind: "thread",
-        threadOf: CHAT_ID,
-        parentId: null,
-        hostId: TAB_HOST.hostId,
-      }),
-      chatProjection("via-thread", {
-        chatKind: "agent",
-        parentId: "thread-only",
-        hostId: REMOTE_HOST.hostId,
-        title: "Through the thread",
-      }),
-      chatProjection("worker-tab", {
-        chatKind: "agent",
-        parentId: CHAT_ID,
-        hostId: TAB_HOST.hostId,
-        title: "Tab worker",
-      }),
-      chatProjection("worker-remote", {
-        chatKind: "agent",
-        parentId: CHAT_ID,
-        hostId: REMOTE_HOST.hostId,
-        title: "Remote worker",
-      }),
-      chatProjection("worker-unknown", {
-        chatKind: "agent",
-        parentId: CHAT_ID,
-        hostId: UNKNOWN_HOST_PLACEHOLDER,
-        title: "Unknown host worker",
-      }),
-    ];
-    epicHandle.store.setState({
-      chats: {
-        allIds: chats.map((chat) => chat.id),
-        byId: Object.fromEntries(chats.map((chat) => [chat.id, chat])),
-      },
+  it("Stop all sends cascading stops only for the viewer's nearest active roots on each root's own host", async () => {
+    seedMixedOwnershipTree();
+    working("w1", "c", "w2", "g");
+    const queryClient = new QueryClient({
+      defaultOptions: { mutations: { retry: false } },
     });
+    render(
+      <CourierSkinContext value={false}>
+        <CourierWorkingContext value>
+          {tile(
+            surfacesProps(() => null),
+            queryClient,
+          )}
+        </CourierWorkingContext>
+      </CourierSkinContext>,
+    );
+
+    fireEvent.click(screen.getByTestId("courier-workers-chip"));
+    fireEvent.click(screen.getByTestId("courier-workers-stop-all"));
+
+    await waitFor(() => {
+      expect(messengerRef.value?.calls).toHaveLength(2);
+    });
+    const dispatched = (messengerRef.value?.calls ?? []).map((call) => {
+      expect(call.method).toBe("agent.stop");
+      const request = stopAgentRequestSchema.parse(call.params);
+      expect(request.epicId).toBe(EPIC_ID);
+      expect(request.cascade).toBe(true);
+      return {
+        agentId: request.agentId,
+        hostId: call.authority.endpoint.hostId,
+      };
+    });
+    expect(
+      [...dispatched].sort((a, b) => a.agentId.localeCompare(b.agentId)),
+    ).toEqual([
+      { agentId: "g", hostId: REMOTE_HOST.hostId },
+      { agentId: "w1", hostId: TAB_HOST.hostId },
+    ]);
+  });
+
+  it("omits Stop all when the only active agents under the bot belong to a collaborator", () => {
+    seedTree(
+      [
+        chatProjection(CHAT_ID, {
+          chatKind: "bot",
+          hostId: TAB_HOST.hostId,
+          ownedByViewer: true,
+        }),
+        chatProjection("w-collab", {
+          chatKind: "agent",
+          parentId: CHAT_ID,
+          hostId: REMOTE_HOST.hostId,
+          ownedByViewer: false,
+          title: "Collaborator worker",
+        }),
+      ],
+      { [CHAT_ID]: ["w-collab"] },
+    );
+    working("w-collab");
     agentStopControlsMock = {
       self: agentRow(CHAT_ID, "This bot"),
       descendants: [
-        { ...agentRow("worker-tab", "Tab worker"), hostId: TAB_HOST.hostId },
         {
-          ...agentRow("worker-remote", "Remote worker"),
+          ...agentRow("w-collab", "Collaborator worker"),
           hostId: REMOTE_HOST.hostId,
-        },
-        {
-          ...agentRow("worker-unknown", "Unknown host worker"),
-          hostId: UNKNOWN_HOST_PLACEHOLDER,
         },
       ],
     };
-    working("via-thread", "worker-tab", "worker-remote", "worker-unknown");
+    render(
+      <CourierSkinContext value={false}>
+        <CourierWorkingContext value>
+          {tile(
+            surfacesProps(() => null),
+            new QueryClient({
+              defaultOptions: { mutations: { retry: false } },
+            }),
+          )}
+        </CourierWorkingContext>
+      </CourierSkinContext>,
+    );
+
+    fireEvent.click(screen.getByTestId("courier-workers-chip"));
+
+    expect(screen.getAllByTestId("courier-worker-row")).toHaveLength(1);
+    expect(screen.queryByTestId("courier-workers-stop-all")).toBeNull();
+  });
+
+  it("keeps Stop all disabled after the first host answers until every host settles", async () => {
+    seedMixedOwnershipTree();
+    working("w1", "c", "w2", "g");
+    let resolveRemote: (() => void) | null = null;
+    stopHandlerRef.override = (request) => {
+      if (request.agentId === "g") {
+        return new Promise((resolve) => {
+          resolveRemote = () => {
+            resolve({ stoppedAgentIds: ["g"] });
+          };
+        });
+      }
+      return { stoppedAgentIds: [request.agentId] };
+    };
     const queryClient = new QueryClient({
       defaultOptions: { mutations: { retry: false } },
     });
@@ -1452,28 +1602,151 @@ describe("a bot's working line counts its workers, not its threads", () => {
     fireEvent.click(stopAll);
 
     await waitFor(() => {
-      expect(messengerRef.value?.calls).toHaveLength(3);
+      expect(messengerRef.value?.calls).toHaveLength(2);
     });
-    const dispatched = (messengerRef.value?.calls ?? []).map((call) => {
-      expect(call.method).toBe("agent.stop");
-      const request = stopAgentRequestSchema.parse(call.params);
-      expect(request.epicId).toBe(EPIC_ID);
-      expect(request.cascade).toBe(true);
-      return {
-        agentId: request.agentId,
-        hostId: call.authority.endpoint.hostId,
-      };
+    // Flush microtasks so the tab host's immediate answer has already settled.
+    await act(async () => {
+      await Promise.resolve();
     });
-    expect(
-      [...dispatched].sort((a, b) => a.agentId.localeCompare(b.agentId)),
-    ).toEqual([
-      { agentId: "worker-remote", hostId: REMOTE_HOST.hostId },
-      { agentId: "worker-tab", hostId: TAB_HOST.hostId },
-      { agentId: "worker-unknown", hostId: TAB_HOST.hostId },
-    ]);
-    expect(dispatched.some((call) => call.agentId === CHAT_ID)).toBe(false);
-    expect(dispatched.some((call) => call.agentId === "via-thread")).toBe(
-      false,
-    );
+    expect((stopAll as HTMLButtonElement).disabled).toBe(true);
+
+    act(() => {
+      resolveRemote?.();
+    });
+    await waitFor(() => {
+      expect((stopAll as HTMLButtonElement).disabled).toBe(false);
+    });
   });
+
+  it.each([
+    { skin: false, label: "Detailed view" },
+    { skin: true, label: "Focus view" },
+  ])(
+    "keeps Workers, Failed and Stop all while dropping status text during a pending interview in $label",
+    ({ skin }) => {
+      seedTree(
+        [
+          chatProjection(CHAT_ID, {
+            chatKind: "bot",
+            hostId: TAB_HOST.hostId,
+            ownedByViewer: true,
+          }),
+          chatProjection("w1", {
+            chatKind: "agent",
+            parentId: CHAT_ID,
+            hostId: TAB_HOST.hostId,
+            ownedByViewer: true,
+            title: "Worker 1",
+          }),
+          chatProjection("w2", {
+            chatKind: "agent",
+            parentId: CHAT_ID,
+            hostId: TAB_HOST.hostId,
+            ownedByViewer: true,
+            title: "Worker 2",
+          }),
+          chatProjection("w3", {
+            chatKind: "agent",
+            parentId: CHAT_ID,
+            hostId: TAB_HOST.hostId,
+            ownedByViewer: true,
+            title: "Worker 3",
+          }),
+          chatProjection("w-fail", {
+            chatKind: "agent",
+            parentId: CHAT_ID,
+            hostId: TAB_HOST.hostId,
+            ownedByViewer: true,
+            title: "Failed worker",
+          }),
+        ],
+        { [CHAT_ID]: ["w1", "w2", "w3", "w-fail"] },
+      );
+      working("w1", "w2", "w3");
+      act(() => {
+        const local = useAppLocalNotificationsStore.getState();
+        local.activateIdentity("viewer");
+        local.upsert({
+          id: "worker-failure",
+          originHostId: TAB_HOST.hostId,
+          updatedAt: 10,
+          readAt: null,
+          kind: "stream.transport.error",
+          sourceRef: null,
+          payload: { kind: "chat", epicId: EPIC_ID, chatId: "w-fail" },
+          message: "The connection to the chat dropped",
+          detail: null,
+        });
+      });
+      const base = surfacesProps(() => null);
+      const pendingInterview = {
+        blockId: "interview-1",
+        questions: [
+          {
+            questionId: "q-1",
+            question: "Which next?",
+            header: "Next",
+            allowsCustomAnswer: true,
+            multiSelect: false,
+            options: [
+              { label: "A", preview: null, description: "Option A" },
+              { label: "B", preview: null, description: "Option B" },
+            ],
+          },
+        ],
+        assistantMessageId: null,
+      };
+      render(
+        <CourierSkinContext value={skin}>
+          <CourierWorkingContext value>
+            {tile(
+              {
+                ...base,
+                interview: { ...base.interview, pending: pendingInterview },
+              },
+              new QueryClient({
+                defaultOptions: { mutations: { retry: false } },
+              }),
+            )}
+          </CourierWorkingContext>
+        </CourierSkinContext>,
+      );
+
+      expect(screen.queryByTestId("courier-working-status")).toBeNull();
+      expect(screen.getByTestId("courier-workers-chip").textContent).toBe("3");
+      expect(
+        screen.getByTestId("courier-failed-workers-chip").textContent,
+      ).toBe("1");
+      fireEvent.click(screen.getByTestId("courier-workers-chip"));
+      expect(screen.getByTestId("courier-workers-stop-all")).not.toBeNull();
+      cleanup();
+
+      // With no workers and the interview pending, no line is drawn.
+      working();
+      act(() => {
+        useAppLocalNotificationsStore.setState(
+          useAppLocalNotificationsStore.getInitialState(),
+          true,
+        );
+      });
+      render(
+        <CourierSkinContext value={skin}>
+          <CourierWorkingContext value>
+            {tile(
+              {
+                ...base,
+                interview: { ...base.interview, pending: pendingInterview },
+              },
+              new QueryClient({
+                defaultOptions: { mutations: { retry: false } },
+              }),
+            )}
+          </CourierWorkingContext>
+        </CourierSkinContext>,
+      );
+      expect(screen.queryByTestId("courier-working-status")).toBeNull();
+      expect(screen.queryByTestId("courier-workers-chip")).toBeNull();
+      expect(screen.queryByTestId("courier-failed-workers-chip")).toBeNull();
+    },
+  );
 });

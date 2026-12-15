@@ -229,6 +229,7 @@ export function WorkingLineOpenFixture(): ReactNode {
                 epicId={EPIC_ID}
                 chatId={BOT_ID}
                 working
+                stepShown
                 stopTargets={[
                   {
                     id: AGENT_ID,

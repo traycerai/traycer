@@ -18,6 +18,10 @@ import { courierWorkerLists } from "./courier-workers-fixture";
 vi.mock("@/components/chat/agent-stop-button", () => ({
   AgentStopButton: () => null,
 }));
+vi.mock("@/components/courier/courier-worker-stop", () => ({
+  useWorkerStopRoots: () => [],
+  useStopWorkers: () => ({ mutate: vi.fn(), isPending: false }),
+}));
 
 const EPIC_ID = "epic-working-line";
 const CHAT_ID = "chat-working-line";
@@ -52,6 +56,7 @@ function line(input: {
           })}
           stopTargets={[]}
           working={input.working}
+          stepShown
         />
       </CourierBotDoingContext>
     </TooltipProvider>

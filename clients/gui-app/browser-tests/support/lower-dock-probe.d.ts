@@ -23,6 +23,12 @@ export interface DockState {
   readonly tintTranscript: boolean;
 }
 
+export interface RecordedStop {
+  readonly epicId: string;
+  readonly agentId: string;
+  readonly cascade: boolean;
+}
+
 export interface LowerDockProbe {
   readonly ready: boolean;
   readonly set: (patch: Partial<DockState>) => void;
@@ -30,6 +36,8 @@ export interface LowerDockProbe {
   readonly scrollTo: (end: "top" | "bottom") => void;
   readonly dismissKeyboard: () => void;
   readonly enterKeyboard: () => void;
+  readonly stops: () => ReadonlyArray<RecordedStop>;
+  readonly clearStops: () => void;
 }
 
 declare global {

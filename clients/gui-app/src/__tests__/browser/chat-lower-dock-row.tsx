@@ -96,6 +96,7 @@ import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import "@/lib/theme-applier";
 import "@/index.css";
+import "@/components/layout/shell/mobile-shell-touch-targets.css";
 
 /**
  * THE ROW ABOVE THE MESSAGE BOX, as a bot's tile draws it.
@@ -204,6 +205,12 @@ interface DockState {
   readonly tintTranscript: boolean;
 }
 
+interface RecordedStop {
+  readonly epicId: string;
+  readonly agentId: string;
+  readonly cascade: boolean;
+}
+
 interface LowerDockProbe {
   ready: boolean;
   readonly set: (patch: Partial<DockState>) => void;
@@ -212,6 +219,8 @@ interface LowerDockProbe {
   readonly scrollTo: (end: "top" | "bottom") => void;
   readonly dismissKeyboard: () => void;
   readonly enterKeyboard: () => void;
+  readonly stops: () => ReadonlyArray<RecordedStop>;
+  readonly clearStops: () => void;
 }
 
 interface ProbeWindow extends Window {
@@ -689,11 +698,16 @@ export function LowerDockRowFixture(): ReactElement {
         document.documentElement.style.setProperty("--keyboard-inset", "208px");
         setKeyboardRow(true);
       },
+      stops: () => [...recordedStops],
+      clearStops: () => {
+        recordedStops.length = 0;
+      },
     };
   }, [keyboardRow, state]);
   return (
     <div
       data-testid="lower-dock-tile"
+      data-mobile-shell-touch-scope=""
       className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-canvas text-foreground"
     >
       {keyboardRow ? null : (
@@ -822,10 +836,19 @@ const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
 });
 
+const recordedStops: RecordedStop[] = [];
 const runnerHost = new MockRunnerHost({
   signInUrl: "http://127.0.0.1:9/sign-in",
   authnBaseUrl: "http://127.0.0.1:9",
-  localHost: null,
+  localHost: {
+    hostId: HOST_ID,
+    websocketUrl: "ws://127.0.0.1:9/lower-dock",
+    version: "2.0.0",
+    pid: 1,
+    systemHostName: "lower-dock-fixture",
+    displayName: "lower-dock-fixture",
+    availability: "available",
+  },
   hosts: [],
   workspaceFolderPickerPaths: undefined,
   hasLocalHost: undefined,
@@ -836,7 +859,16 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
   new MockHostMessenger<HostRpcRegistry>({
     registry,
     requestId: () => `chat-lower-dock-row-${String(++requestCounter)}`,
-    handlers: {},
+    handlers: {
+      "agent.stop": (request) => {
+        recordedStops.push({
+          epicId: request.epicId,
+          agentId: request.agentId,
+          cascade: request.cascade === true,
+        });
+        return { stoppedAgentIds: [request.agentId] };
+      },
+    },
   });
 
 const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
