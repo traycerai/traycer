@@ -52,6 +52,9 @@ export function CourierFocusMenuRow(
       {...rest}
       type="button"
       role="menuitem"
+      // Named by its action alone: an icon given to it may carry words of its
+      // own for another line (the folded capsule's Reply), hidden here.
+      aria-label={label}
       tabIndex={-1}
       data-courier-focus-item=""
       className={cn(ROW, className)}
