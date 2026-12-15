@@ -88,11 +88,18 @@ export function reconcileTaskTabLayout(
     });
   }
 
+  // A null selection restores Home. Only an originally selected task
+  // that disappeared needs the renderer's surviving-item fallback.
   if (
-    activeItemId?.startsWith("tab:epic:") &&
-    !openTabIds.has(activeItemId.slice("tab:epic:".length))
-  )
-    activeItemId = null;
+    typeof layout.activeItemId === "string" &&
+    (activeItemId === null ||
+      (activeItemId.startsWith("tab:epic:") &&
+        !openTabIds.has(activeItemId.slice("tab:epic:".length))))
+  ) {
+    const first = items[0];
+    activeItemId =
+      isRecord(first) && typeof first.id === "string" ? first.id : null;
+  }
 
   return {
     ...snapshot,

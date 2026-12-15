@@ -1822,6 +1822,66 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
     await expectDurable(["tab-left", "tab-third"], afterClose, null);
   });
 
+  it("keeps the remaining flat tab selected after a late layout for a closed tab", async () => {
+    const filePath = join(tempDir, "flat-tab-close.json");
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    const perWindowState = new PerWindowState(store);
+    const tabA = { kind: "epic", id: "a" };
+    const tabB = { kind: "epic", id: "b" };
+    const itemA = { kind: "tab", id: "tab:epic:a", ref: tabA };
+    const itemB = { kind: "tab", id: "tab:epic:b", ref: tabB };
+    const originalLayout = {
+      version: 2,
+      items: [itemA, itemB],
+      activeItemId: "tab:epic:b",
+      systemTabs: { history: null, settings: null },
+      activationHistory: [tabB, tabA],
+    };
+    const layoutWithASelected = {
+      ...originalLayout,
+      items: [itemA],
+      activeItemId: "tab:epic:a",
+      activationHistory: [tabA],
+    };
+    const staleRoute = "/epics/epic-b/b?view=activity";
+    const expectActiveA = async () => {
+      expect(perWindowState.get("window-a")).toMatchObject({
+        epicTabs: [{ id: "a" }],
+        tabStripLayout: layoutWithASelected,
+        activeRoute: null,
+      });
+      const reloaded = new DesktopStateStore({ filePath, logger });
+      await reloaded.load();
+      expect(reloaded.getWindowSnapshots()["window-a"]).toMatchObject({
+        epicTabs: [{ id: "a" }],
+        tabStripLayout: layoutWithASelected,
+        activeRoute: null,
+      });
+    };
+
+    await perWindowState.update("window-a", {
+      epicTabs: [
+        { id: "a", epicId: "epic-a", name: "A" },
+        { id: "b", epicId: "epic-b", name: "B" },
+      ],
+      activeTabId: "b",
+      activeRoute: staleRoute,
+      tabStripLayout: originalLayout,
+    });
+    await perWindowState.update("window-a", {
+      epicTabs: [{ id: "a", epicId: "epic-a", name: "A" }],
+      activeTabId: "a",
+    });
+    await expectActiveA();
+
+    await perWindowState.update("window-a", {
+      tabStripLayout: originalLayout,
+      activeRoute: staleRoute,
+    });
+    await expectActiveA();
+  });
+
   it("propagates one failed durable update and recovers the following revision", async () => {
     const filePath = join(tempDir, "durable-retry.json");
     const store = new DesktopStateStore({ filePath, logger });
