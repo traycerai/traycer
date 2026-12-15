@@ -10,8 +10,10 @@ import {
   type EvaluatedSecretDomainPatternList,
   type SecretDomainPatternValidation,
 } from "@/lib/sandboxes/secret-domain-patterns";
-import { environmentNetworkPolicyAllowListNote } from "@/lib/sandboxes/secret-request-environment-reach";
-import { environmentDraftReachSummary } from "@/components/settings/secrets/secret-inline-access-editor-environment.model";
+import {
+  describePreviewSecretDomainReach,
+  environmentNetworkPolicyAllowListNote,
+} from "@/lib/sandboxes/secret-domain-reach";
 import {
   type SecretInlineEditorEnvironmentCreateContext,
   type SecretInlineEnvironmentPatternRow,
@@ -198,7 +200,7 @@ export function SecretInlineEditorEnvironmentCreateSection(props: {
   const audienceReach =
     props.environment.networkPolicy === null && draftPatterns.length === 0
       ? null
-      : environmentDraftReachSummary({
+      : describePreviewSecretDomainReach({
           patterns: draftPatterns,
           environmentLabel: props.environment.environmentLabel,
           networkPolicy: props.environment.networkPolicy,

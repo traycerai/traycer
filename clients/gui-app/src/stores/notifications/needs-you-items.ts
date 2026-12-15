@@ -12,18 +12,6 @@ import {
   useMergedNotificationRows,
   type MergedNotificationRow,
 } from "@/stores/notifications/merged-notifications";
-import { sameSecretGrantRequest } from "@/lib/notifications/secrets-notification-detail";
-import {
-  buildProjectedActionsByKey,
-  secretGrantRowWarrantsInboxAttention,
-  type SecretGrantInboxGatingContext,
-} from "@/lib/notifications/secret-grant-inbox-attention";
-import { isProjectedSecretRequestFeedId } from "@/stores/notifications/projected-secret-grant-rows";
-import {
-  useProjectedSecretGrantRequests,
-  useSecretGrantRequestsStore,
-  type ProjectedSecretGrantRequest,
-} from "@/stores/notifications/secret-grant-requests-store";
 
 /** What an agent is waiting on the person for. */
 export type NeedsYouReason = "approval" | "reply" | "secret";
@@ -64,7 +52,7 @@ export function needsYouReasonOfRequest(
 
 /**
  * The rows that light `pendingApproval` / `pendingInterview`: an agent
- * approval, interview or secret grant request whose prompt is not yet
+ * approval, interview or request whose prompt is not yet
  * resolved, read or not - the host's indicator SQL and
  * `indicatorContribution` key on resolution alone. Browser prompts belong to
  * their browser tab and are not agent asks.
@@ -74,20 +62,10 @@ export function needsYouReasonOfRequest(
  */
 export function needsYouReasonOf(
   row: MergedNotificationRow,
-  gating: SecretGrantInboxGatingContext | undefined,
 ): NeedsYouReason | null {
   if (row.resolvedAt !== null) return null;
   if (row.hostKind === "approval.requested") return "approval";
   if (row.hostKind === "interview.requested") return "reply";
-  if (row.hostKind === "secret.grant.requested") {
-    if (
-      gating !== undefined &&
-      !secretGrantRowWarrantsInboxAttention(row, gating)
-    ) {
-      return null;
-    }
-    return "secret";
-  }
   if (row.hostKind === "request.opened") {
     return needsYouReasonOfRequest(row.requestKind ?? null);
   }
@@ -97,7 +75,7 @@ export function needsYouReasonOf(
 /**
  * The task a prompt belongs to: the epic its notification payload names, or
  * `null` when the payload names none (an approval may carry no epic). A
- * secret grant request's payload is the asking agent's chat.
+ * request's payload is the asking agent's chat.
  */
 export function needsYouItemEpicId(item: NeedsYouItem): string | null {
   const payload = item.row.payload;
@@ -108,7 +86,7 @@ export function needsYouItemEpicId(item: NeedsYouItem): string | null {
   ) {
     return payload.epicId ?? null;
   }
-  return item.row.secrets?.epicId ?? null;
+  return null;
 }
 
 /** The chat a prompt belongs to, or `null` when its payload names none. */
@@ -121,7 +99,7 @@ export function needsYouItemChatId(item: NeedsYouItem): string | null {
   ) {
     return payload.chatId ?? null;
   }
-  return item.row.secrets?.chatId ?? null;
+  return null;
 }
 
 /**
@@ -146,11 +124,10 @@ export function groupNeedsYouByEpic(
 export function selectNeedsYouItems(
   rows: ReadonlyArray<MergedNotificationRow>,
   agentTitleOf: (row: MergedNotificationRow) => string | null,
-  gating: SecretGrantInboxGatingContext | undefined,
 ): ReadonlyArray<NeedsYouItem> {
   const items: NeedsYouItem[] = [];
   for (const row of rows) {
-    const reason = needsYouReasonOf(row, gating);
+    const reason = needsYouReasonOf(row);
     if (reason === null) continue;
     items.push({
       row,
@@ -222,29 +199,9 @@ function itemChatName(
  */
 export function useNeedsYouItems(): ReadonlyArray<NeedsYouItem> {
   const rows = useMergedNotificationRows();
-  const projectedPending = useProjectedSecretGrantRequests();
-  const environmentAccessById = useSecretGrantRequestsStore(
-    (state) => state.environmentAccessById,
-  );
-  const inboxGating = useMemo(
-    (): SecretGrantInboxGatingContext => ({
-      environmentAccessById,
-      projectedActionsByKey: buildProjectedActionsByKey(projectedPending),
-    }),
-    [environmentAccessById, projectedPending],
-  );
-  // The merged rows hold one canonical row per grant request: its host or
-  // cloud row where one exists, else the projection's own row. Reading only
-  // them gives Needs you the feed ids Attention and Recent leave out, so a
-  // request never shows twice.
   const filed = useMemo(
-    () =>
-      selectNeedsYouItems(
-        rows,
-        (row) => row.filedChatTitle ?? null,
-        inboxGating,
-      ),
-    [rows, inboxGating],
+    () => selectNeedsYouItems(rows, (row) => row.filedChatTitle ?? null),
+    [rows],
   );
   const refs = useMemo(
     () =>
@@ -261,132 +218,12 @@ export function useNeedsYouItems(): ReadonlyArray<NeedsYouItem> {
   return useMemo(
     () =>
       filed.map((item, index) =>
-        isProjectedSecretRequestFeedId(item.row.feedId)
-          ? withProjectedOriginTitles(item)
-          : withLiveTitles(
-              item,
-              liveTasks[index] ?? null,
-              liveAgents[index] ?? null,
-            ),
+        withLiveTitles(
+          item,
+          liveTasks[index] ?? null,
+          liveAgents[index] ?? null,
+        ),
       ),
     [filed, liveTasks, liveAgents],
-  );
-}
-
-/**
- * A projection-only request named by the origin its environment reported,
- * since no notification row was filed for it in this window.
- */
-function withProjectedOriginTitles(item: NeedsYouItem): NeedsYouItem {
-  const detail = item.row.secrets ?? null;
-  const origin = secretGrantRequestOriginTitles({
-    row: item.row,
-    resolvedTaskTitle: detail?.taskTitle ?? null,
-    resolvedAgentTitle: detail?.agentTitle ?? null,
-  });
-  return {
-    ...item,
-    taskTitle: origin.taskTitle ?? item.row.title,
-    agentTitle: origin.agentTitle,
-  };
-}
-
-const GENERIC_SECRET_REQUEST_TITLE = "Secret requested";
-
-/** Whether a title names something, not the generic ask or the chat itself. */
-function namesSecretRequestTask(
-  title: string,
-  row: MergedNotificationRow,
-): boolean {
-  return (
-    title !== GENERIC_SECRET_REQUEST_TITLE &&
-    title !== (row.filedChatTitle ?? null)
-  );
-}
-
-function secretGrantRequestTaskTitle(
-  row: MergedNotificationRow,
-  resolvedTaskTitle: string | null,
-): string | null {
-  if (
-    resolvedTaskTitle !== null &&
-    namesSecretRequestTask(resolvedTaskTitle, row)
-  ) {
-    return resolvedTaskTitle;
-  }
-  const filedTaskTitle = row.secrets?.taskTitle ?? null;
-  if (filedTaskTitle !== null) return filedTaskTitle;
-  return row.source === "cloud" && namesSecretRequestTask(row.title, row)
-    ? row.title
-    : null;
-}
-
-/**
- * Resolves verified task and agent titles for a `secret.grant.requested` row
- * without mistaking the generic presentation title ("Secret requested") for a
- * task name or fabricating an agent name when none is known.
- */
-export function secretGrantRequestOriginTitles(input: {
-  readonly row: MergedNotificationRow;
-  readonly resolvedTaskTitle: string | null;
-  readonly resolvedAgentTitle: string | null;
-}): {
-  readonly taskTitle: string | null;
-  readonly agentTitle: string | null;
-} {
-  const taskTitle = secretGrantRequestTaskTitle(
-    input.row,
-    input.resolvedTaskTitle,
-  );
-  const agentTitle =
-    input.resolvedAgentTitle ??
-    input.row.filedChatTitle ??
-    input.row.secrets?.agentTitle ??
-    null;
-  return {
-    taskTitle,
-    agentTitle: agentTitle === taskTitle ? null : agentTitle,
-  };
-}
-
-/** Whether a host or cloud notification row stands for the request. */
-function hasNotificationSecretRow(
-  rows: ReadonlyArray<MergedNotificationRow>,
-  environmentId: string | null,
-  requestId: string,
-): boolean {
-  return rows.some((row) => {
-    if (isProjectedSecretRequestFeedId(row.feedId)) return false;
-    if (row.hostKind !== "secret.grant.requested") return false;
-    const detail = row.secrets ?? null;
-    if (detail === null) return false;
-    return sameSecretGrantRequest(
-      detail.environmentId,
-      detail.requestId,
-      environmentId,
-      requestId,
-    );
-  });
-}
-
-/**
- * Pending secret grant requests from the environment projection that have no
- * host or cloud notification row standing for them (e.g. team pod requests).
- * The merged rows carry each one as its own projected row, which is not one.
- */
-export function useUnrepresentedPendingSecretGrantRequests(): readonly ProjectedSecretGrantRequest[] {
-  const rows = useMergedNotificationRows();
-  const projected = useProjectedSecretGrantRequests();
-  return useMemo(
-    () =>
-      projected.filter(
-        (item) =>
-          !hasNotificationSecretRow(
-            rows,
-            item.environmentId,
-            item.detail.requestId,
-          ),
-      ),
-    [projected, rows],
   );
 }

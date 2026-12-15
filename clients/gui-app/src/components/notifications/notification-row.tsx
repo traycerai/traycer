@@ -7,7 +7,6 @@ import {
   Check,
   CheckCircle2,
   FolderX,
-  KeyRound,
   MessageCircle,
   MessageSquarePlus,
   MessageSquareX,
@@ -29,15 +28,15 @@ import {
   NotificationMarkBadge,
 } from "@/components/notifications/notification-chat-mark";
 import { notificationChatOf } from "@/components/notifications/notification-chat";
-import { SecretGrantRequestNotificationControls } from "@/components/notifications/secret-grant-request-notification-controls";
-import type { HostUnavailability } from "@traycer-clients/shared/host-client/remote-fetcher";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  hostUnavailability,
+  isConfirmedTransportRefusal,
+  type HostUnavailability,
+} from "@traycer-clients/shared/host-client/remote-fetcher";
 import { useRemoteSessionPollReadiness } from "@/hooks/agent/use-host-reachability";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
-import { useSecretGrantRequestCardOrigin } from "@/hooks/notifications/use-secret-grant-request-card-origin";
-import {
-  secretGrantOriginRefusal,
-  secretGrantRequestDetailOf,
-} from "@/lib/notifications/secret-grant-origin-refusal";
+import { notificationPayloadRequiresOriginHost } from "@/hooks/notifications/use-notification-activation";
 import { useIsTextTruncated } from "@/hooks/ui/use-is-text-truncated";
 import { useRelativeTimestamp } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
@@ -49,11 +48,6 @@ import {
   type NotificationEvent,
   NOTIFICATION_EVENT_TYPES,
 } from "@traycer/protocol/notifications/notification-entry";
-
-type GrantRequestSecretsDetail = Extract<
-  NonNullable<MergedNotificationRow["secrets"]>,
-  { kind: "grant-request" }
->;
 
 interface NotificationRowVirtualPlacement {
   readonly index: number;
@@ -79,6 +73,58 @@ interface NotificationRowProps {
 }
 
 /**
+ * Whether an origin-host-bound row must stop offering its action.
+ *
+ * DERIVATION, not the coarse bit, and the difference is the whole point of this
+ * function existing. It used to disable the row for anything the directory did
+ * not call `available`, which folded a failed liveness read in with a host that
+ * is genuinely gone: an approval prompt on a perfectly healthy machine went
+ * grey and un-actionable because one Redis read on the cloud side came back
+ * blind. `indeterminate` therefore does NOT disable — the activation path dials
+ * and fails on its own evidence, which is recoverable, where a disabled row is
+ * a dead end the user cannot argue with.
+ *
+ * A CONFIRMED refusal still disables, because for it the action really has
+ * nowhere to go: `offline` (the host is detached).
+ *
+ * "Confirmed" is asked through `isConfirmedTransportRefusal` - the SAME
+ * ready-session-aware gate the activation path itself dials through
+ * (`ensureOriginHostSelected` -> `dialableHostEndpoint`) - not by re-reading
+ * the raw verdict here. The two must agree, and a hand-rolled second gate is
+ * how they stop agreeing: reading `hostUnavailability` directly greyed out a
+ * cloud-`offline` origin this client held a READY live session to (firsthand
+ * proof the route works, which every other gate lets outrank the registry),
+ * and refused the fuse-window recovery dial the transport would have
+ * attempted. `hostUnavailability` now supplies only the per-reason copy once
+ * the refusal is confirmed.
+ *
+ * `hasReadySession` is the component's REACTIVE answer to
+ * `hasReadyRemoteSession` (via `useRemoteSessionPollReadiness`), not read
+ * here: the session cache is pull-only and a readiness flip changes neither
+ * the notification row nor any directory value, so a direct read froze the
+ * refusal at whatever the cache said when something else happened to
+ * re-render the row - the same staleness the host picker's refusal predicate
+ * had.
+ */
+function originRefusal(input: {
+  readonly row: MergedNotificationRow;
+  readonly originEntry: HostDirectoryEntry | null;
+  readonly hasReadySession: boolean;
+}): HostUnavailability | null {
+  const requiresOriginHost =
+    input.row.payload !== null &&
+    notificationPayloadRequiresOriginHost(input.row.payload);
+  if (!requiresOriginHost) return null;
+  if (input.row.originHostId === null) return "offline";
+  if (input.originEntry === null) return "offline";
+  if (!isConfirmedTransportRefusal(input.originEntry, input.hasReadySession)) {
+    return null;
+  }
+  // A confirmed refusal is exactly `offline`.
+  return hostUnavailability(input.originEntry);
+}
+
+/**
  * The motion props the row's `layout` animation needs, or their inert forms.
  *
  * Extracted rather than inlined as four ternaries because this row now carries
@@ -87,16 +133,14 @@ interface NotificationRowProps {
  * ceiling. The reduced-motion answer is one decision, so it reads better as
  * one function than as the same conditional spelled four times.
  */
-type NotificationRowMotionProps = {
-  readonly layout: "position" | false;
-  readonly layoutId: string | undefined;
-  readonly exit: { readonly opacity: number } | undefined;
-};
-
 function rowMotionProps(options: {
   readonly feedId: string;
   readonly shouldReduceMotion: boolean;
-}): NotificationRowMotionProps {
+}): {
+  readonly layout: "position" | false;
+  readonly layoutId: string | undefined;
+  readonly exit: { readonly opacity: number } | undefined;
+} {
   if (options.shouldReduceMotion) {
     return { layout: false, layoutId: undefined, exit: undefined };
   }
@@ -124,29 +168,6 @@ function rowMotionProps(options: {
  * `pr-4` reproduce the section inset plus the rail gutter purely as content
  * padding.
  */
-
-function SecretGrantRequestRowCard(props: {
-  readonly row: MergedNotificationRow;
-  readonly grantDetail: GrantRequestSecretsDetail;
-  readonly originUnavailability: HostUnavailability | null;
-  readonly onActivate: (row: MergedNotificationRow) => void;
-}): ReactNode {
-  const origin = useSecretGrantRequestCardOrigin({
-    row: props.row,
-    grantDetail: props.grantDetail,
-    originUnavailability: props.originUnavailability,
-    onActivate: props.onActivate,
-  });
-  return (
-    <SecretGrantRequestNotificationControls
-      detail={props.grantDetail}
-      resolved={props.row.resolvedAt !== null}
-      createdAt={props.row.createdAt}
-      origin={origin}
-    />
-  );
-}
-
 export function NotificationRow(props: NotificationRowProps): ReactNode {
   const row = useMergedNotificationRow(props.feedId);
   // Hooks must remain unconditional while an exact-removal frame makes this
@@ -162,74 +183,41 @@ export function NotificationRow(props: NotificationRowProps): ReactNode {
   const originHasReadySession = useRemoteSessionPollReadiness(originHostId);
   if (row === null) return null;
 
-  const grantDetail = secretGrantRequestDetailOf(row);
-  const isSecretGrantCardRow = grantDetail !== null;
-  const isNavigable = row.payload !== null && !isSecretGrantCardRow;
+  const isNavigable = row.payload !== null;
   const isRead = row.readAt !== null;
-  const originUnavailability = secretGrantOriginRefusal({
+  const originUnavailability = originRefusal({
     row,
     originEntry: originHost,
     hasReadySession: originHasReadySession,
   });
   const originUnavailable = originUnavailability !== null;
+  const glyph = notificationRowGlyph(row);
+  const Icon = glyph.icon;
+
   const motionProps = rowMotionProps({
     feedId: row.feedId,
     shouldReduceMotion,
   });
+
+  // Same condition the navigable body button renders under, so keyboard
+  // activation of a focused row and a click on that button are the same act.
   const canActivate = isNavigable && originUnavailability === null;
-
-  return (
-    <NotificationRowListItem
-      row={row}
-      grantDetail={grantDetail}
-      isSecretGrantCardRow={isSecretGrantCardRow}
-      isNavigable={isNavigable}
-      isRead={isRead}
-      originUnavailability={originUnavailability}
-      originUnavailable={originUnavailable}
-      canActivate={canActivate}
-      motionProps={motionProps}
-      shouldReduceMotion={shouldReduceMotion}
-      highlightRelocation={props.highlightRelocation}
-      virtual={props.virtual}
-      onActivate={props.onActivate}
-      onAcknowledge={props.onAcknowledge}
-    />
-  );
-}
-
-function NotificationRowListItem(props: {
-  readonly row: MergedNotificationRow;
-  readonly grantDetail: GrantRequestSecretsDetail | null;
-  readonly isSecretGrantCardRow: boolean;
-  readonly isNavigable: boolean;
-  readonly isRead: boolean;
-  readonly originUnavailability: HostUnavailability | null;
-  readonly originUnavailable: boolean;
-  readonly canActivate: boolean;
-  readonly motionProps: NotificationRowMotionProps;
-  readonly shouldReduceMotion: boolean;
-  readonly highlightRelocation: boolean;
-  readonly virtual: NotificationRowVirtualPlacement | undefined;
-  readonly onActivate: (row: MergedNotificationRow) => void;
-  readonly onAcknowledge: (row: MergedNotificationRow) => void;
-}): ReactNode {
-  const { row } = props;
-  const glyph = notificationRowGlyph(row);
-  const Icon = glyph.icon;
+  // Only the row's OWN key events - a keydown bubbling up from one of its
+  // controls has already been handled by that control (Enter on the trailing
+  // tick acknowledges; it must not also activate the row).
   const onRowKeyDown = (event: KeyboardEvent<HTMLLIElement>): void => {
     if (event.target !== event.currentTarget) return;
     if (event.key !== "Enter" && event.key !== " ") return;
-    if (!props.canActivate) return;
+    if (!canActivate) return;
     event.preventDefault();
     props.onActivate(row);
   };
 
   return (
     <m.li
-      layout={props.motionProps.layout}
-      layoutId={props.motionProps.layoutId}
-      exit={props.motionProps.exit}
+      layout={motionProps.layout}
+      layoutId={motionProps.layoutId}
+      exit={motionProps.exit}
       transition={{
         layout: { duration: 0.24, ease: "easeOut" },
         opacity: { duration: 0.12, ease: "easeOut" },
@@ -255,13 +243,13 @@ function NotificationRowListItem(props: {
       className="relative flex items-start gap-2.5 border-b border-border/60 py-2.5 pr-4 pl-6 outline-none last:border-b-0 hover:bg-foreground/6 focus-visible:bg-foreground/6 focus-visible:ring-1 focus-visible:ring-ring/50 focus-visible:ring-inset has-[:focus-visible]:bg-foreground/6 active:press-scrim pointer-coarse:touch-chrome"
       data-testid="notification-entry"
       data-notification-id={row.feedId}
-      data-notification-read={props.isRead ? "true" : "false"}
+      data-notification-read={isRead ? "true" : "false"}
       data-notification-severity={row.severity}
       data-notification-origin-state={
-        props.originUnavailable ? "unavailable" : "available"
+        originUnavailable ? "unavailable" : "available"
       }
     >
-      {props.highlightRelocation && !props.shouldReduceMotion ? (
+      {props.highlightRelocation && !shouldReduceMotion ? (
         <m.span
           aria-hidden
           data-testid="notification-relocation-highlight"
@@ -271,86 +259,55 @@ function NotificationRowListItem(props: {
           transition={{ duration: 0.9, ease: "easeOut" }}
         />
       ) : null}
-      {!props.isRead ? (
+      {!isRead ? (
         <span
           aria-hidden
           data-testid="notification-unread-rail"
           className="absolute inset-y-0 left-0 w-0.5 bg-primary"
         />
       ) : null}
-      {props.isSecretGrantCardRow && props.grantDetail !== null ? (
-        <div className="min-w-0 flex-1">
-          <SecretGrantRequestRowCard
-            row={row}
-            grantDetail={props.grantDetail}
-            originUnavailability={props.originUnavailability}
-            onActivate={props.onActivate}
-          />
-        </div>
-      ) : (
-        <>
-          <span
-            aria-hidden
-            className="flex size-6 shrink-0 items-center justify-center"
-          >
-            <NotificationChatMark
-              chat={notificationChatOf(row.payload, row.chatSender ?? null)}
-              className="size-4"
-              badge={
-                <NotificationMarkBadge>
-                  <Icon className={cn("size-2.5", glyph.colorClassName)} />
-                </NotificationMarkBadge>
-              }
-              fallback={<Icon className={cn("size-4", glyph.colorClassName)} />}
-            />
-          </span>
-          <NotificationRowWithInlineControls
-            row={row}
-            originUnavailable={props.originUnavailable}
-          >
-            <NotificationRowMain
-              row={row}
-              isRead={props.isRead}
-              isNavigable={props.isNavigable}
-              originUnavailability={props.originUnavailability}
-              onActivate={props.onActivate}
-            />
-          </NotificationRowWithInlineControls>
-        </>
-      )}
-      <NotificationRowTrailingColumn
-        isSecretGrantCardRow={props.isSecretGrantCardRow}
+      <span
+        aria-hidden
+        className="flex size-6 shrink-0 items-center justify-center"
+      >
+        <NotificationChatMark
+          chat={notificationChatOf(row.payload, row.chatSender ?? null)}
+          className="size-4"
+          badge={
+            <NotificationMarkBadge>
+              <Icon className={cn("size-2.5", glyph.colorClassName)} />
+            </NotificationMarkBadge>
+          }
+          fallback={<Icon className={cn("size-4", glyph.colorClassName)} />}
+        />
+      </span>
+      <NotificationRowWithInlineControls
         row={row}
-        isRead={props.isRead}
-        onAcknowledge={props.onAcknowledge}
-      />
+        originUnavailable={originUnavailable}
+      >
+        <NotificationRowMain
+          row={row}
+          isRead={isRead}
+          isNavigable={isNavigable}
+          originUnavailability={originUnavailability}
+          onActivate={props.onActivate}
+        />
+      </NotificationRowWithInlineControls>
+      <div className="flex shrink-0 flex-col items-end gap-1 pt-0.5">
+        <NotificationTimestamp createdAt={row.createdAt} />
+        <NotificationRowTrailingControl
+          row={row}
+          isNavigable={isNavigable}
+          isRead={isRead}
+          onAcknowledge={props.onAcknowledge}
+        />
+      </div>
     </m.li>
   );
 }
 
-function NotificationRowTrailingColumn(props: {
-  readonly isSecretGrantCardRow: boolean;
-  readonly row: MergedNotificationRow;
-  readonly isRead: boolean;
-  readonly onAcknowledge: (row: MergedNotificationRow) => void;
-}): ReactNode {
-  return (
-    <div className="flex shrink-0 flex-col items-end gap-1 pt-0.5">
-      {props.isSecretGrantCardRow ? null : (
-        <NotificationTimestamp createdAt={props.row.createdAt} />
-      )}
-      <NotificationRowTrailingControl
-        row={props.row}
-        isNavigable={props.row.payload !== null}
-        isRead={props.isRead}
-        onAcknowledge={props.onAcknowledge}
-      />
-    </div>
-  );
-}
-
 /**
- * A row's own controls (a grant request's card, a feedback draft's Send) sit
+ * A row's own controls (a feedback draft's Send) sit
  * UNDER the row's main area and never inside it, because that area is one
  * button when the row is navigable and the controls are buttons of their own.
  *
@@ -378,9 +335,6 @@ function notificationRowInlineControls(
   row: MergedNotificationRow,
   originUnavailable: boolean,
 ): ReactNode {
-  if (secretGrantRequestDetailOf(row) !== null) {
-    return null;
-  }
   if (
     row.payload === null ||
     row.payload.kind !== "feedbackDraft" ||
@@ -621,10 +575,6 @@ const FAILED_CHAT: RowGlyph = {
   icon: MessageSquareX,
   colorClassName: FAILURE_COLOR,
 };
-const SECRET_GLYPH: RowGlyph = {
-  icon: KeyRound,
-  colorClassName: NEUTRAL_COLOR,
-};
 
 /**
  * The fallback glyph of every host kind. A record, so a new kind cannot
@@ -650,8 +600,6 @@ const HOST_KIND_GLYPHS: Record<
     icon: NOTIFICATION_STATUS_TONES.browser.Icon,
     colorClassName: NOTIFICATION_STATUS_TONES.browser.className,
   },
-  // A secret is the subject of this row, whatever the request's state.
-  "secret.grant.requested": SECRET_GLYPH,
   // The reader's own role is the subject, so the row carries the same shield as
   // the task-sharing role change it mirrors.
   "team.role.changed": { icon: Shield, colorClassName: INVITE_COLOR },
@@ -676,6 +624,7 @@ const HOST_KIND_GLYPHS: Record<
     colorClassName: FAILURE_COLOR,
   },
   // Never rendered: the merged rows drop the kind.
+  "secret.grant.requested": NEUTRAL_BELL,
   "secret.export.minted": NEUTRAL_BELL,
   "secret.rotated": NEUTRAL_BELL,
   "secret.removed": NEUTRAL_BELL,

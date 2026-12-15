@@ -263,12 +263,6 @@ function capabilitiesViewOf(
   };
 }
 
-export function secretsCapabilitiesViewOf(
-  caps: SandboxSecretsCapabilitiesResponse,
-): SecretsCapabilitiesView {
-  return capabilitiesViewOf(caps);
-}
-
 function holdersOf(
   heldBy: SandboxSecretScopedRow["heldBy"],
 ): readonly SecretScopedHolder[] {

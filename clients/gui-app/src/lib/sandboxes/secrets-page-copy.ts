@@ -155,7 +155,6 @@ export const SECRET_RECOVERY_FALLBACK =
   "If Traycer can't be reached, finish or stop running agent turns and shells before stopping the sandbox to end its sessions.";
 
 export const SECRETS_INLINE_ADD_LABEL = "Add secret";
-export const SECRETS_INLINE_EMPTY_TEXT = "No secrets yet.";
 export const SECRET_SAVED_UNBOUND_NOTICE =
   "Saved. Set up access to use this secret.";
 export const SECRET_SCOPED_ACCESS_UNSUPPORTED_LINE =
@@ -200,37 +199,6 @@ export function secretSavedEnvironmentNotice(input: {
   return `${input.name} saved. Available to every sandbox in ${input.configurationName}.`;
 }
 
-export function secretAccessOutcomeNotice(input: {
-  readonly name: string;
-  readonly sandboxLabel: string | null;
-  readonly status: SecretScopedStatusWord;
-}): string {
-  switch (input.status) {
-    case "active":
-      return input.sandboxLabel !== null
-        ? `${input.name} is ready in ${input.sandboxLabel}.`
-        : `${input.name} access updated.`;
-    case "applying":
-      return input.sandboxLabel !== null
-        ? `Applying ${input.name} access in ${input.sandboxLabel}.`
-        : `Applying access for ${input.name}.`;
-    case "removing":
-      return `Removing sandbox access for ${input.name}.`;
-    case "saved_only":
-      return `${input.name} saved privately.`;
-    case "failed":
-      return `Couldn't finish applying access for ${input.name}. Check access and try again.`;
-  }
-}
-
-export function secretReplacedNotice(name: string): string {
-  return `${name} updated. Access is unchanged.`;
-}
-
-export function secretRemovedNotice(name: string): string {
-  return `${name} removed. Access revoked.`;
-}
-
 /** A create whose answer never arrived may still have been saved. */
 export function secretCreateUnconfirmedMessage(name: string): string {
   return `Couldn't confirm ${name} was saved. Try again.`;
@@ -258,7 +226,7 @@ export function secretReplaceImpactLine(input: {
   return "The old value will stop working.";
 }
 
-export function joinSandboxLabels(labels: readonly string[]): string | null {
+function joinSandboxLabels(labels: readonly string[]): string | null {
   if (labels.length === 0) return null;
   if (labels.length === 1) return labels[0] ?? null;
   if (labels.length === 2) {
@@ -330,6 +298,13 @@ function secretInlineScopedUsageLine(input: {
   }
 }
 
+/** Remove's impact while the sandboxes holding a secret are still unread. */
+export const SECRET_REMOVE_IMPACT_CHECKING =
+  "Checking which sandboxes use this secret.";
+
+export const SECRET_REMOVE_IMPACT_UNKNOWN =
+  "Couldn't check which sandboxes use this secret.";
+
 export function secretInlineRemoveImpact(input: {
   readonly accessMode: SecretInlineAccessMode;
   readonly holderLabels: readonly string[];
@@ -363,22 +338,6 @@ export function secretInlineRemoveImpact(input: {
   return { summary: "No sandbox uses this secret.", detailLabels: [] };
 }
 
-export function secretInlineRemoveImpactLine(input: {
-  readonly accessMode: SecretInlineAccessMode;
-  readonly sandboxLabel: string | null;
-  readonly holderLabels?: readonly string[];
-  readonly fixedDestinations: readonly string[];
-}): string {
-  const holderLabels =
-    input.holderLabels ??
-    (input.sandboxLabel !== null ? [input.sandboxLabel] : []);
-  return secretInlineRemoveImpact({
-    accessMode: input.accessMode,
-    holderLabels,
-    fixedDestinations: input.fixedDestinations,
-  }).summary;
-}
-
 export function secretInlineUsageLine(input: {
   readonly accessMode: SecretInlineAccessMode;
   readonly status: SecretScopedStatusWord | null;
@@ -406,12 +365,6 @@ export function secretInlineUsageLine(input: {
     sandboxLabel: input.sandboxLabel,
     patterns: input.patterns,
   });
-}
-
-export function secretEnvironmentAudienceLine(
-  configurationName: string,
-): string {
-  return `Every sandbox in ${configurationName} can use this secret.`;
 }
 
 function secretEnvironmentDomainLimitPhrase(pattern: string): string {

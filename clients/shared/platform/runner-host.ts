@@ -87,14 +87,7 @@ import type {
   EnvironmentProvidersFetchResult,
   SandboxGrantsFetchResult,
   TeamEnvironmentFetchResult,
-  SecretRequestDecideFetchResult,
-  GrantRequestDetailResult,
-  GrantRequestResolveResult,
-  SecretRequestOriginLookupResult,
-  PendingGrantRequestsResult,
 } from "../host-client/sandbox-secrets";
-import type { SecretRequestDecision } from "@traycer/protocol/host/sandbox-secrets";
-import type { SandboxGrantRequestResolveRequest } from "@traycer/protocol/host/sandbox-secrets-human-routes";
 import type {
   SandboxAutomationOpenTarget,
   SandboxCreateRequest,
@@ -717,25 +710,13 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
   ): Promise<SandboxAutomationOpenFetchResult>;
   /**
    * The secrets broker (authn), with the user's bearer: the grants one
-   * sandbox host holds, and the answer to an agent's grant request. See
-   * `host-client/sandbox-secrets.ts`.
+   * sandbox host holds. See `host-client/sandbox-secrets.ts`.
    */
   getSandboxGrants(
     bearerToken: string,
     environmentId: string | null,
     hostId: string,
   ): Promise<SandboxGrantsFetchResult>;
-  fetchGrantRequestDetail(
-    bearerToken: string,
-    environmentId: string | null,
-    requestId: string,
-  ): Promise<GrantRequestDetailResult>;
-  resolveGrantRequest(
-    bearerToken: string,
-    environmentId: string | null,
-    requestId: string,
-    request: SandboxGrantRequestResolveRequest,
-  ): Promise<GrantRequestResolveResult>;
   /**
    * A team's environment id and an environment's provider counts, both from
    * authn with the user's bearer. See `host-client/sandbox-secrets.ts`.
@@ -752,22 +733,6 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
     bearerToken: string,
     environmentId: string,
   ): Promise<EnvironmentProvidersFetchResult>;
-
-  lookupSecretRequestOrigin(
-    bearerToken: string,
-    requestId: string,
-    hostId: string | null,
-  ): Promise<SecretRequestOriginLookupResult>;
-  listPendingGrantRequests(
-    bearerToken: string,
-    environmentId: string | null,
-  ): Promise<PendingGrantRequestsResult>;
-  decideSecretRequest(
-    bearerToken: string,
-    environmentId: string | null,
-    requestId: string,
-    decision: SecretRequestDecision,
-  ): Promise<SecretRequestDecideFetchResult>;
   openExternalLink(url: string): Promise<void>;
 
   /**

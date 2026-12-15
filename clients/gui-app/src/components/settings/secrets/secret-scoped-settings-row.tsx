@@ -50,6 +50,8 @@ import { useSecretMcpServerNames } from "@/hooks/environment/team/use-mcp-server
 import type { HostRpcRegistry } from "@/lib/host";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import {
+  SECRET_REMOVE_IMPACT_CHECKING,
+  SECRET_REMOVE_IMPACT_UNKNOWN,
   SECRET_REPLACE_UNCONFIRMED,
   SECRET_REVOKED_LABEL,
   formatSecretUpdatedDate,
@@ -139,21 +141,82 @@ function makeOperationId(): string {
     : `op-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
+/**
+ * The scoped list's row, or a stand-in while it is missing. When that list is
+ * expected, a missing row leaves the secret's access unknown, never saved-only:
+ * a failed or pending read must not tell Remove that no sandbox uses it.
+ */
 function metadataOf(
   secret: EnvironmentSecret,
   scoped: SecretScopedRowMetadata | undefined,
+  scopedMetadataExpected: boolean,
 ): SecretScopedRowMetadata {
   if (scoped !== undefined) return scoped;
+  const fixed = secret.destinations.length > 0;
   return {
     secretId: secret.secretId,
-    accessMode: secret.destinations.length > 0 ? "fixed" : "deferred",
+    accessMode: fixed ? "fixed" : "deferred",
     accessRevision: 0,
     destinationPatterns: [],
     heldBy: [],
     hostId: null,
     hostName: null,
-    status: secret.destinations.length > 0 ? null : "saved_only",
+    status: fixed || scopedMetadataExpected ? null : "saved_only",
   };
+}
+
+/** The row's list-side state, and whether it waits for the scoped list. */
+function scopedRowListState(input: {
+  readonly secret: EnvironmentSecret;
+  readonly scoped: SecretScopedRowMetadata | undefined;
+  readonly scopedMetadataExpected: boolean;
+}): {
+  readonly metadata: SecretScopedRowMetadata;
+  readonly awaitingScopedList: boolean;
+  readonly statusUnknownOnList: boolean;
+} {
+  const metadata = metadataOf(
+    input.secret,
+    input.scoped,
+    input.scopedMetadataExpected,
+  );
+  // A stand-in waits for the scoped list rather than reading /access per row.
+  const awaitingScopedList =
+    input.scoped === undefined &&
+    input.scopedMetadataExpected &&
+    input.secret.destinations.length === 0;
+  return {
+    metadata,
+    awaitingScopedList,
+    statusUnknownOnList: metadata.status === null && !awaitingScopedList,
+  };
+}
+
+/**
+ * The /access read while it is at least as new as the canonical list. A closed
+ * panel leaves its read cached, and another editor's change reaches the polled
+ * list first, so an older version or access revision is discarded.
+ */
+function currentAccessView(input: {
+  readonly accessView: SecretAccessView | undefined;
+  readonly secret: EnvironmentSecret;
+  readonly scopedMetadata: SecretScopedRowMetadata | undefined;
+}): SecretAccessView | undefined {
+  const view = input.accessView;
+  if (view === undefined) return undefined;
+  if (
+    input.secret.currentVersionId !== null &&
+    view.versionId !== input.secret.currentVersionId
+  ) {
+    return undefined;
+  }
+  if (
+    input.scopedMetadata !== undefined &&
+    view.accessRevision < input.scopedMetadata.accessRevision
+  ) {
+    return undefined;
+  }
+  return view;
 }
 
 function scopedRowVerifyLine(input: {
@@ -314,10 +377,34 @@ function scopedSecretRowLiClass(panel: RowPanel): string {
   return "flex flex-col gap-2 border-b border-border/60 py-2 last:border-b-0";
 }
 
+function scopedRowRemoveImpact(input: {
+  readonly accessKnown: boolean;
+  readonly accessCheckFailed: boolean;
+  readonly accessMode: SecretScopedRowMetadata["accessMode"];
+  readonly holderLabels: readonly string[];
+  readonly fixedDestinations: readonly string[];
+}): { readonly summary: string; readonly detailLabels: readonly string[] } {
+  if (input.accessKnown) {
+    return secretInlineRemoveImpact({
+      accessMode: input.accessMode,
+      holderLabels: input.holderLabels,
+      fixedDestinations: input.fixedDestinations,
+    });
+  }
+  return {
+    summary: input.accessCheckFailed
+      ? SECRET_REMOVE_IMPACT_UNKNOWN
+      : SECRET_REMOVE_IMPACT_CHECKING,
+    detailLabels: [],
+  };
+}
+
 function ScopedSecretRowDeleteContent(props: {
   readonly secret: EnvironmentSecret;
   readonly accessMode: SecretScopedRowMetadata["accessMode"];
   readonly holderLabels: readonly string[];
+  readonly accessKnown: boolean;
+  readonly accessCheckFailed: boolean;
   readonly usedBy: {
     readonly before: string;
     readonly link: string;
@@ -330,7 +417,9 @@ function ScopedSecretRowDeleteContent(props: {
   readonly onCancel: () => void;
   readonly onConfirm: () => void;
 }): ReactNode {
-  const removeImpact = secretInlineRemoveImpact({
+  const removeImpact = scopedRowRemoveImpact({
+    accessKnown: props.accessKnown,
+    accessCheckFailed: props.accessCheckFailed,
     accessMode: props.accessMode,
     holderLabels: props.holderLabels,
     fixedDestinations: props.secret.destinations,
@@ -981,6 +1070,8 @@ export function SecretScopedSettingsRow(props: {
   readonly onChanged: () => void;
   readonly capabilities: SecretsCapabilitiesView;
   readonly scopedMetadata: SecretScopedRowMetadata | undefined;
+  /** Whether the page reads the scoped list, so a missing row is unknown. */
+  readonly scopedMetadataExpected: boolean;
   readonly existingSecrets: readonly ExistingSecretLookupEntry[];
   readonly configurationName: string;
   readonly approvedRules: SecretsCapabilitiesView["approvedRules"];
@@ -1003,7 +1094,12 @@ export function SecretScopedSettingsRow(props: {
   const [replaceProblem, setReplaceProblem] =
     useState<SecretEditorProblem | null>(null);
   const environmentId = useDetailsEnvironmentId();
-  const metadata = metadataOf(secret, props.scopedMetadata);
+  const { metadata, awaitingScopedList, statusUnknownOnList } =
+    scopedRowListState({
+      secret,
+      scoped: props.scopedMetadata,
+      scopedMetadataExpected: props.scopedMetadataExpected,
+    });
   const actions = useSecretRowActions({
     ...props,
     removing: secret.revoked || panel === "delete",
@@ -1017,7 +1113,6 @@ export function SecretScopedSettingsRow(props: {
     protocol: secret.protocol ?? "",
   });
 
-  const statusUnknownOnList = metadata.status === null;
   const shouldPollAccess =
     metadata.status === "applying" || metadata.status === "removing";
   const accessQuery = useEnvironmentSecretAccessQuery({
@@ -1043,7 +1138,11 @@ export function SecretScopedSettingsRow(props: {
     panel === "access" || panel === "delete" || statusUnknownOnList,
   );
 
-  const accessView = accessQuery.data;
+  const accessView = currentAccessView({
+    accessView: accessQuery.data,
+    secret,
+    scopedMetadata: props.scopedMetadata,
+  });
   const rowContext = deriveScopedRowContext({
     accessView,
     metadata,
@@ -1173,6 +1272,8 @@ export function SecretScopedSettingsRow(props: {
           secret={secret}
           accessMode={rowContext.accessMode}
           holderLabels={rowContext.holderLabels}
+          accessKnown={accessView !== undefined || !awaitingScopedList}
+          accessCheckFailed={accessQuery.isError}
           usedBy={usedBy}
           removeBlocked={removeBlocked}
           removeError={removeError}

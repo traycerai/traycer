@@ -32,13 +32,6 @@ const textFrameFields = {
 } as const;
 
 /**
- * The tool an agent calls to ask the user for a grant. A refusal that a grant
- * would fix carries it as `howToRequest`, on the event here and in the
- * gateway's refusal body alike.
- */
-export const SANDBOX_SECRET_REQUEST_TOOL = "traycer_secret_request";
-
-/**
  * The refusal codes the secrets track's clients have copy for. `code` on the
  * wire is an open string - a worker class may raise one of its own
  * (`ssh_flow_unknown`, `mail_delivery_ambiguous`) and a newer host may raise
@@ -109,8 +102,8 @@ const eventBaseFields = {
  * route at all (the missing-grant case); `host` and `protocol` are what the
  * client dialled, so a reader can tell a missing grant from an unsupported
  * mode. `secret` is the bound secret's NAME where the emitter knows it, never
- * a value. `howToRequest` is set when asking the user for a grant is the
- * remedy.
+ * a value. `howToRequest` is the emitter's recovery guidance when it has
+ * some, else null.
  */
 const egressRefusedEventSchema = lazySchema(() =>
   z.object({

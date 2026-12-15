@@ -136,7 +136,7 @@ export const sandboxQueryKeys = {
   ],
   // The broker's grants summary for one sandbox host. Not under
   // `registeredHostsAll`: it is a read of authn's grant set, refreshed on
-  // focus and after a grant decision, never on the directory's liveness tick.
+  // focus, never on the directory's liveness tick.
   grants: (
     authService: object,
     userId: string | null,
@@ -150,7 +150,6 @@ export const sandboxQueryKeys = {
     environmentId,
     hostId,
   ],
-  grantsAll: (): readonly unknown[] => ["auth", "sandbox-grants"],
   // A team's environment id: fixed once created, so read once per team per
   // session, and only for a team the person picked.
   teamEnvironment: (
@@ -173,47 +172,6 @@ export const sandboxQueryKeys = {
   grantsMissing: (): readonly unknown[] => [
     "auth",
     "sandbox-grants",
-    "missing",
-  ],
-  secretRequestDetail: (
-    authService: object,
-    userId: string | null,
-    target: {
-      readonly environmentId: string | null;
-      readonly requestId: string;
-      readonly hostId: string | null;
-    },
-  ): readonly unknown[] => [
-    "auth",
-    "sandbox-secret-request",
-    authService,
-    userId,
-    target.environmentId,
-    target.requestId,
-    target.hostId,
-  ],
-  secretRequestOriginLookup: (
-    authService: object,
-    userId: string | null,
-    target: {
-      readonly requestId: string;
-      readonly hostId: string | null;
-    },
-  ): readonly unknown[] => [
-    "auth",
-    "sandbox-secret-request-origin",
-    authService,
-    userId,
-    target.requestId,
-    target.hostId,
-  ],
-  secretRequestsAll: (): readonly unknown[] => [
-    "auth",
-    "sandbox-secret-request",
-  ],
-  secretRequestMissing: (): readonly unknown[] => [
-    "auth",
-    "sandbox-secret-request",
     "missing",
   ],
 };
@@ -263,18 +221,6 @@ export const sandboxMutationKeys = {
       userId,
       environmentId,
       sandboxId,
-    ] as const,
-  // Per request, so two approval cards never share a pending state.
-  decideSecretRequest: (requestId: string) =>
-    ["auth", "sandbox", "secret-request", "decide", requestId] as const,
-  resolveSecretRequest: (userId: string | null, requestId: string) =>
-    [
-      "auth",
-      "sandbox",
-      "secret-request",
-      "resolve",
-      userId,
-      requestId,
     ] as const,
   // A host RPC, not a control-plane call: the sandbox host repairs itself.
   repairGuestConfiguration: () =>

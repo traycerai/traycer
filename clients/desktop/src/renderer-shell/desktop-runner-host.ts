@@ -217,15 +217,7 @@ import type {
   EnvironmentProvidersFetchResult,
   SandboxGrantsFetchResult,
   TeamEnvironmentFetchResult,
-  SecretRequestDecideFetchResult,
-  GrantRequestDetailResult,
-  GrantRequestResolveResult,
-  SecretRequestOriginLookupResult,
-  PendingGrantRequestsResult,
 } from "@traycer-clients/shared/host-client/sandbox-secrets";
-
-import type { SecretRequestDecision } from "@traycer/protocol/host/sandbox-secrets";
-import type { SandboxGrantRequestResolveRequest } from "@traycer/protocol/host/sandbox-secrets-human-routes";
 import type {
   SandboxAutomationOpenTarget,
   SandboxCreateRequest,
@@ -426,32 +418,6 @@ export interface DesktopPreloadBridge {
     bearerToken: string,
     environmentId: string,
   ): Promise<EnvironmentProvidersFetchResult>;
-  fetchGrantRequestDetail(
-    bearerToken: string,
-    environmentId: string | null,
-    requestId: string,
-  ): Promise<GrantRequestDetailResult>;
-  resolveGrantRequest(
-    bearerToken: string,
-    environmentId: string | null,
-    requestId: string,
-    request: SandboxGrantRequestResolveRequest,
-  ): Promise<GrantRequestResolveResult>;
-  lookupSecretRequestOrigin(
-    bearerToken: string,
-    requestId: string,
-    hostId: string | null,
-  ): Promise<SecretRequestOriginLookupResult>;
-  listPendingGrantRequests(
-    bearerToken: string,
-    environmentId: string | null,
-  ): Promise<PendingGrantRequestsResult>;
-  decideSecretRequest(
-    bearerToken: string,
-    environmentId: string | null,
-    requestId: string,
-    decision: SecretRequestDecision,
-  ): Promise<SecretRequestDecideFetchResult>;
   // Credentials-file token store (tech plan §3): an IPC client of the main
   // `FileTokenStore`. Replaces the renderer-local encrypt-storage token slots.
   tokenStore: ITokenStore;
@@ -1714,65 +1680,6 @@ export class DesktopRunnerHost implements IRunnerHost {
     environmentId: string,
   ): Promise<EnvironmentProvidersFetchResult> {
     return this.bridge.getEnvironmentProviders(bearerToken, environmentId);
-  }
-
-  fetchGrantRequestDetail(
-    bearerToken: string,
-    environmentId: string | null,
-    requestId: string,
-  ): Promise<GrantRequestDetailResult> {
-    return this.bridge.fetchGrantRequestDetail(
-      bearerToken,
-      environmentId,
-      requestId,
-    );
-  }
-
-  resolveGrantRequest(
-    bearerToken: string,
-    environmentId: string | null,
-    requestId: string,
-    request: SandboxGrantRequestResolveRequest,
-  ): Promise<GrantRequestResolveResult> {
-    return this.bridge.resolveGrantRequest(
-      bearerToken,
-      environmentId,
-      requestId,
-      request,
-    );
-  }
-
-  lookupSecretRequestOrigin(
-    bearerToken: string,
-    requestId: string,
-    hostId: string | null,
-  ): Promise<SecretRequestOriginLookupResult> {
-    return this.bridge.lookupSecretRequestOrigin(
-      bearerToken,
-      requestId,
-      hostId,
-    );
-  }
-
-  listPendingGrantRequests(
-    bearerToken: string,
-    environmentId: string | null,
-  ): Promise<PendingGrantRequestsResult> {
-    return this.bridge.listPendingGrantRequests(bearerToken, environmentId);
-  }
-
-  decideSecretRequest(
-    bearerToken: string,
-    environmentId: string | null,
-    requestId: string,
-    decision: SecretRequestDecision,
-  ): Promise<SecretRequestDecideFetchResult> {
-    return this.bridge.decideSecretRequest(
-      bearerToken,
-      environmentId,
-      requestId,
-      decision,
-    );
   }
 
   beginAuthAttempt(): void {

@@ -1,10 +1,10 @@
 import { useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import {
-  environmentDraftReachSummary,
   environmentRestrictionHint,
   type SecretInlineAccessEnvironmentContext,
 } from "@/components/settings/secrets/secret-inline-access-editor-environment.model";
+import { describePreviewSecretDomainReach } from "@/lib/sandboxes/secret-domain-reach";
 import { secretEnvironmentWidenDisclosureLine } from "@/lib/sandboxes/secrets-page-copy";
 
 function AllowedDomainsBody(props: {
@@ -70,7 +70,7 @@ export function EnvironmentAccessPolicyFields(props: {
   readonly disabled: boolean;
 }): ReactNode {
   const [showAllowed, setShowAllowed] = useState(false);
-  const reachSummary = environmentDraftReachSummary({
+  const reachSummary = describePreviewSecretDomainReach({
     patterns: props.draftPatterns,
     environmentLabel: props.environment.environmentLabel,
     networkPolicy: props.environment.networkPolicy,

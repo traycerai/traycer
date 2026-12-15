@@ -601,6 +601,7 @@ function SecretsSavedListSection(props: {
   readonly scopedMetadata:
     | ReadonlyMap<string, SecretScopedRowMetadata>
     | undefined;
+  readonly scopedMetadataExpected: boolean;
   readonly existingSecrets: readonly ExistingSecretLookupEntry[];
   readonly configurationName: string;
   readonly noticeSecretId: string | null;
@@ -638,6 +639,7 @@ function SecretsSavedListSection(props: {
                   ? undefined
                   : props.scopedMetadata.get(secret.secretId)
               }
+              scopedMetadataExpected={props.scopedMetadataExpected}
               existingSecrets={props.existingSecrets}
               configurationName={props.configurationName}
               approvedRules={props.capabilitiesView.approvedRules}
@@ -1152,6 +1154,7 @@ export function SecretsPage(props: {
             onChanged={reread}
             capabilitiesView={capabilitiesView}
             scopedMetadata={scopedMetadata}
+            scopedMetadataExpected={scopedMetadataEnabled}
             existingSecrets={existingSecrets}
             configurationName={configurationName}
             noticeSecretId={noticeSecretId}

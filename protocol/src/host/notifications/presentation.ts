@@ -132,12 +132,11 @@ export function formatHostNotificationPresentation(
       };
     // Host-composed titles. The subject is the secret's NAME (or, for a
     // request that names only a destination, the destination); the agent's
-    // reason stays in the payload for the approval card and is not put into
-    // copy that also reaches email and hooks.
+    // reason is never put into copy.
     case "secret.grant.requested":
       return {
         title: "Secret requested",
-        body: `${secretGrantRequestSubject(known) ?? "A sandbox agent"} • ${resolvableRequestStatus(entry.resolvedAt, "Waiting for your decision", secretGrantDecidedBy(known) ?? "Decided")}`,
+        body: `${secretGrantRequestSubject(known) ?? "A secret"} • Requested by a sandbox agent`,
       };
     case "secret.export.minted":
       return {
@@ -756,23 +755,6 @@ function secretGrantRequestSubject(
 ): string | null {
   if (known?.kind !== "secret_grant_request") return null;
   return known.secretName ?? known.destination;
-}
-
-/**
- * "Approved by Ana" or "Declined by Ana" for a resolved request whose payload
- * names who answered (a team's other admins read it), else `null`.
- */
-function secretGrantDecidedBy(
-  known: HostNotificationKnownPayload | null,
-): string | null {
-  if (known?.kind !== "secret_grant_request") return null;
-  const decidedBy = known.decidedBy ?? null;
-  if (decidedBy === null) return null;
-  if (known.decision === "approved" || known.decision === "approved_default") {
-    return `Approved by ${decidedBy}`;
-  }
-  if (known.decision === "declined") return `Declined by ${decidedBy}`;
-  return null;
 }
 
 function secretExportMintedSubject(

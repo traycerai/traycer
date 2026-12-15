@@ -178,9 +178,7 @@ function isRejectedPublicOrSharedSuffix(
   return false;
 }
 
-export function secretDomainPatternPreview(
-  parsed: ParsedSecretDomainPattern,
-): string {
+function secretDomainPatternPreview(parsed: ParsedSecretDomainPattern): string {
   return parsed.includeSubdomains
     ? `Matches ${parsed.baseDomain} and all its subdomains.`
     : `Matches only ${parsed.baseDomain}.`;
@@ -326,26 +324,6 @@ export function toggleSecretDomainPatternSubdomains(
   const withoutPrefix = trimmed.startsWith("*.") ? trimmed.slice(2) : trimmed;
   if (withoutPrefix.length === 0) return "";
   return includeSubdomains ? `*.${withoutPrefix}` : withoutPrefix;
-}
-
-/**
- * Whole-label DNS match matching server and forwarder semantics:
- * - `api.example.com` matches only `api.example.com`
- * - `*.example.com` matches `example.com` and any `<sub...>.example.com`
- */
-export function matchesSecretDomainPattern(
-  pattern: string,
-  candidateHost: string,
-): boolean {
-  const validated = validateSingleSecretDomainPattern(pattern);
-  if (validated.kind !== "valid") return false;
-  const host = stripSingleTrailingDot(candidateHost.trim().toLowerCase());
-  if (!isValidDnsHostname(host)) return false;
-  const { baseDomain, includeSubdomains } = validated.parsed;
-  if (!includeSubdomains) {
-    return host === baseDomain;
-  }
-  return host === baseDomain || host.endsWith(`.${baseDomain}`);
 }
 
 /**

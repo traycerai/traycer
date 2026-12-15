@@ -98,6 +98,8 @@ import {
   SECRET_PASTE_SINGLE_LINE_MESSAGE,
 } from "@/lib/sandboxes/secret-value-editor-model";
 import {
+  SECRET_REMOVE_IMPACT_CHECKING,
+  SECRET_REMOVE_IMPACT_UNKNOWN,
   SECRETS_EMPTY_TEXT,
   SECRET_FIXED_ACCESS_READONLY_LINE,
   SECRET_REPLACE_STALE,
@@ -174,8 +176,6 @@ function defaultEnvironmentCapabilities(
     values: true,
     scopedAccess: true,
     domainPatterns: true,
-    requestResolve: true,
-    githubConfigured: false,
     environmentSecrets: true,
     networkPolicy: {
       mode: "enforce",
@@ -533,8 +533,6 @@ function defaultCapabilities(
     values: true,
     scopedAccess: true,
     domainPatterns: true,
-    requestResolve: true,
-    githubConfigured: false,
     rules: [],
   };
   if (overrides === undefined) {
@@ -877,6 +875,41 @@ function mountScopedSecretsPage(options: {
   }
 
   return mounted;
+}
+
+function environmentSecretsPath(environmentId: string): string {
+  return `/api/v3/environments/${encodeURIComponent(environmentId)}/secrets`;
+}
+
+function requestedUrls(harness: TeamPageHarness, fragment: string): string[] {
+  return harness.cloudRequests
+    .map((request) => request.url)
+    .filter((url) => url.includes(fragment));
+}
+
+/** Answers the scoped-metadata list read with a failure; the bare list stays. */
+function withholdScopedMetadata(
+  harness: TeamPageHarness,
+  environmentId: string,
+): void {
+  const listPath = `GET ${environmentSecretsPath(environmentId)}`;
+  const bareList = harness.cloudResponses.get(listPath);
+  if (bareList === undefined) {
+    throw new Error("Expected the secrets list handler");
+  }
+  harness.cloudResponses.set(listPath, (request) =>
+    new URL(request.url).searchParams.get("include") === "scoped_metadata"
+      ? authnAnswer(500, { code: "unavailable", error: "Unavailable" })
+      : bareList(request),
+  );
+}
+
+function expectRowDoesNotClaimSavedOnly(row: HTMLElement): void {
+  expect(within(row).queryByTestId("secret-row-setup-access")).toBeNull();
+  expect(within(row).getByTestId("secret-row-usage").textContent).not.toContain(
+    "No sandbox access yet",
+  );
+  expect(row.textContent).not.toContain("Set up access");
 }
 
 async function openRowMenuAction(
@@ -2758,5 +2791,193 @@ describe("Environment secrets revision", () => {
     expect(
       within(deletePanel).getByTestId("secret-remove-impact").textContent,
     ).toBe("Every sandbox in this environment will lose access.");
+  });
+
+  it("shows the fresher list limits and pins the fresher version after Domain limits was opened and closed", async () => {
+    const user = userEvent.setup();
+    const { state, harness } = mountEnvironmentSecretsPage({
+      source: personalPoolSource(),
+      secrets: [
+        makeEnvironmentRecord({
+          secretId: SECRET_1_ID,
+          name: "API_KEY",
+          versionId: VERSION_1_ID,
+          patterns: ["api.old.example"],
+        }),
+      ],
+    });
+
+    const row = await screen.findByTestId("secret-scoped-row");
+    await openRowMenuAction(user, row, "secret-row-domain-limits");
+    const accessPanel = await within(row).findByTestId(
+      "secret-row-access-panel",
+    );
+    await user.click(within(accessPanel).getByTestId("secret-access-cancel"));
+    await waitFor(() => {
+      expect(within(row).queryByTestId("secret-row-access-panel")).toBeNull();
+    });
+
+    state.secrets = state.secrets.map((entry) =>
+      makeEnvironmentRecord({
+        ...entry,
+        versionId: VERSION_2_ID,
+        accessRevision: entry.accessRevision + 1,
+        patterns: ["api.new.example"],
+      }),
+    );
+    await harness.queryClient.invalidateQueries();
+
+    await user.click(within(row).getByTestId("secret-row-name"));
+    await waitFor(() => {
+      expect(
+        within(row).getByTestId("secret-row-domain-summary").textContent,
+      ).toBe("api.new.example");
+    });
+
+    await openRowMenuAction(user, row, "secret-row-replace");
+    const replacePanel = await within(row).findByTestId(
+      "secret-row-replace-panel",
+    );
+    await user.type(
+      asInput(within(replacePanel).getByTestId("secret-editor-value")),
+      TYPED_SECRET,
+    );
+    await user.click(within(replacePanel).getByTestId("secret-editor-submit"));
+    await waitFor(() => {
+      expect(state.replaceBodies).toHaveLength(1);
+    });
+    expect(state.replaceBodies[0]?.body.expectedVersionId).toBe(VERSION_2_ID);
+  });
+
+  it("opens Domain limits with the fresher saved limits after the list changed while it was closed", async () => {
+    const user = userEvent.setup();
+    const { state, harness } = mountEnvironmentSecretsPage({
+      source: personalPoolSource(),
+      secrets: [
+        makeEnvironmentRecord({
+          secretId: SECRET_1_ID,
+          name: "API_KEY",
+          patterns: ["api.old.example"],
+        }),
+      ],
+    });
+
+    const row = await screen.findByTestId("secret-scoped-row");
+    await openRowMenuAction(user, row, "secret-row-domain-limits");
+    await user.click(
+      within(
+        await within(row).findByTestId("secret-row-access-panel"),
+      ).getByTestId("secret-access-cancel"),
+    );
+    await waitFor(() => {
+      expect(within(row).queryByTestId("secret-row-access-panel")).toBeNull();
+    });
+
+    state.secrets = state.secrets.map((entry) =>
+      makeEnvironmentRecord({
+        ...entry,
+        accessRevision: entry.accessRevision + 1,
+        patterns: ["api.new.example"],
+      }),
+    );
+    await harness.queryClient.invalidateQueries();
+
+    await openRowMenuAction(user, row, "secret-row-domain-limits");
+    const reopened = await within(row).findByTestId("secret-row-access-panel");
+    await waitFor(() => {
+      expect(
+        within(reopened)
+          .getAllByTestId("secret-access-pattern-input")
+          .map((input) => asInput(input).value),
+      ).toEqual(["api.new.example"]);
+    });
+  });
+
+  it("keeps the row unverified without reading /access, then reports the check pending on Remove", async () => {
+    const user = userEvent.setup();
+    const { state, harness } = mountEnvironmentSecretsPage({
+      source: personalPoolSource(),
+      secrets: [
+        makeEnvironmentRecord({ secretId: SECRET_1_ID, name: "API_KEY" }),
+      ],
+    });
+    withholdScopedMetadata(harness, state.environmentId);
+    let releaseAccess: () => void = () => undefined;
+    const accessHeld = new Promise<void>((resolve) => {
+      releaseAccess = resolve;
+    });
+    harness.cloudResponses.set(
+      `GET ${environmentSecretsPath(state.environmentId)}/${SECRET_1_ID}/access`,
+      async () => {
+        await accessHeld;
+        return authnAnswer(500, { code: "unavailable", error: "Unavailable" });
+      },
+    );
+
+    const row = await screen.findByTestId("secret-scoped-row");
+    await waitFor(() => {
+      expect(
+        requestedUrls(harness, "include=scoped_metadata").length,
+      ).toBeGreaterThan(0);
+    });
+    expect(requestedUrls(harness, "/access")).toHaveLength(0);
+    await user.click(within(row).getByTestId("secret-row-name"));
+    expect(within(row).getByTestId("secret-row-usage").textContent).toBe(
+      "Checking sandbox access.",
+    );
+    expectRowDoesNotClaimSavedOnly(row);
+
+    await openRowMenuAction(user, row, "secret-row-remove");
+    const deletePanel = await within(row).findByTestId(
+      "secret-inline-delete-panel",
+    );
+    await waitFor(() => {
+      expect(requestedUrls(harness, "/access")).toHaveLength(1);
+    });
+    expect(
+      within(deletePanel).getByTestId("secret-remove-impact").textContent,
+    ).toBe(SECRET_REMOVE_IMPACT_CHECKING);
+    releaseAccess();
+  });
+
+  it("tells Remove the sandboxes could not be checked when /access fails and list metadata is missing", async () => {
+    const user = userEvent.setup();
+    const { state, harness } = mountEnvironmentSecretsPage({
+      source: personalPoolSource(),
+      secrets: [
+        makeEnvironmentRecord({ secretId: SECRET_1_ID, name: "API_KEY" }),
+      ],
+    });
+    withholdScopedMetadata(harness, state.environmentId);
+    harness.cloudResponses.set(
+      `GET ${environmentSecretsPath(state.environmentId)}/${SECRET_1_ID}/access`,
+      () => authnAnswer(500, { code: "unavailable", error: "Unavailable" }),
+    );
+
+    const row = await screen.findByTestId("secret-scoped-row");
+    await waitFor(() => {
+      expect(
+        requestedUrls(harness, "include=scoped_metadata").length,
+      ).toBeGreaterThan(0);
+    });
+    expect(requestedUrls(harness, "/access")).toHaveLength(0);
+    await user.click(within(row).getByTestId("secret-row-name"));
+    expectRowDoesNotClaimSavedOnly(row);
+
+    await openRowMenuAction(user, row, "secret-row-remove");
+    const deletePanel = await within(row).findByTestId(
+      "secret-inline-delete-panel",
+    );
+    await waitFor(
+      () => {
+        expect(
+          within(deletePanel).getByTestId("secret-remove-impact").textContent,
+        ).toBe(SECRET_REMOVE_IMPACT_UNKNOWN);
+      },
+      { timeout: 5000 },
+    );
+    expect(
+      within(deletePanel).getByTestId("secret-remove-impact").textContent,
+    ).not.toContain("No sandbox uses this secret");
   });
 });

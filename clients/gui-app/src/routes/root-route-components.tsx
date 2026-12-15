@@ -27,7 +27,6 @@ import { NotificationEmissionController } from "@/components/layout/bridges/noti
 import { NotificationFocusBridge } from "@/components/layout/bridges/notification-focus-bridge";
 import { useAppIconBadge } from "@/hooks/notifications/use-app-icon-badge";
 import { useSkillReviewReader } from "@/hooks/skill-store/use-skill-review-reader";
-import { useSecretGrantRequestsReader } from "@/hooks/notifications/use-secret-grant-requests-reader";
 import { useDeliveredNotificationsFeedTrigger } from "@/hooks/notifications/use-delivered-notifications-feed-trigger";
 import { SystemTabModalHost } from "@/components/layout/dialogs/system-tab-modal-host";
 import { SweepReviewDialogHost } from "@/components/epics/sweep-review-dialog-host";
@@ -131,7 +130,6 @@ export function RootComponent() {
       {/* The bell's skill reads, once per window and with no computer: a
           person reviews their teams' skills whether or not one runs. */}
       <SkillReviewReader />
-      <SecretGrantRequestsReader />
       <VisibleScreenPublisher
         standalone={standaloneScreenOf(
           showOnboarding || isOnboardingRoute,
@@ -234,12 +232,6 @@ function AppIconBadgePublisher(): null {
 
 function SkillReviewReader(): null {
   useSkillReviewReader();
-  return null;
-}
-
-/** Window-wide pending grant projections for team badges and Needs you. */
-function SecretGrantRequestsReader(): null {
-  useSecretGrantRequestsReader();
   return null;
 }
 

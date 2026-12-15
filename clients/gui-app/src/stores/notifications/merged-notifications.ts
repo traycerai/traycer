@@ -19,10 +19,7 @@ import {
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import {
   authorizesCloudCapability,
-  signedInUserId,
   useAuthStore,
-  type AuthStatus,
-  type SignedOutCause,
 } from "@/stores/auth/auth-store";
 import {
   Analytics,
@@ -144,37 +141,6 @@ import {
 import type { NotificationEntry } from "@traycer/protocol/notifications/notification-entry";
 import { formatNotification } from "@traycer/protocol/notifications/notification-formatter";
 import {
-  gateSecretGrantRequestDetail,
-  isTerminalSecretRequestDecision,
-  sameSecretGrantRequest,
-  secretsNotificationDetail,
-  type SecretsNotificationDetail,
-} from "@/lib/notifications/secrets-notification-detail";
-import {
-  buildProjectedActionsByKey,
-  secretGrantRowWarrantsInboxAttention,
-  type SecretGrantInboxGatingContext,
-} from "@/lib/notifications/secret-grant-inbox-attention";
-import {
-  findSettledSecretGrantRequest,
-  resolveSecretDetailAccess,
-  useSecretGrantRequestsStore,
-  type ProjectedSecretGrantRequest,
-  type SecretEnvironmentAccessVerdict,
-  type SettledSecretGrantRequest,
-} from "@/stores/notifications/secret-grant-requests-store";
-import {
-  buildAttentionProjectedSecretGrantRows,
-  buildRecentProjectedSecretGrantRows,
-  isProjectedSecretRequestFeedId,
-  mergedRowFromProjectedSecretGrantRequest,
-  mergedRowFromSettledProjectedSecretGrantRequest,
-} from "@/stores/notifications/projected-secret-grant-rows";
-import {
-  useProjectedSecretGrantRequests,
-  useSettledProjectedSecretGrantRequests,
-} from "@/stores/notifications/secret-grant-requests-store";
-import {
   isBotNotification,
   isDroppedNotification,
 } from "@/lib/notifications/dropped-notification-kinds";
@@ -199,10 +165,6 @@ export interface MergedNotificationRow {
    * the normalized navigation payload, where GUI chats and TUI agents both
    * intentionally route through a chat-shaped target. */
   readonly agentSurface?: "gui" | "tui" | null;
-  /** A secrets row's own facts (the grant request to decide, the export's
-   * expiry), read from its typed payload. Absent or `null` on every other
-   * row, and on a secrets row whose payload this build cannot read. */
-  readonly secrets?: SecretsNotificationDetail | null;
   /** What an agent's request asks for, from a `request.opened` row's typed
    * payload. Absent or `null` on every other row, and on a request row whose
    * payload this build cannot read. */
@@ -514,327 +476,6 @@ function compareMergedRows(
   return compareFeedIdAscending(a.feedId, b.feedId);
 }
 
-function appendProjectedSecretGrantRows(
-  rows: ReadonlyArray<MergedNotificationRow>,
-  pending: readonly ProjectedSecretGrantRequest[],
-  settled: readonly SettledSecretGrantRequest[],
-): ReadonlyArray<MergedNotificationRow> {
-  const hasHostOrCloudRow = (
-    environmentId: string | null,
-    requestId: string,
-  ): boolean =>
-    rows.some((row) => {
-      if (isProjectedSecretRequestFeedId(row.feedId)) return false;
-      if (row.hostKind !== "secret.grant.requested") return false;
-      const detail = row.secrets ?? null;
-      if (detail === null) return false;
-      return sameSecretGrantRequest(
-        detail.environmentId,
-        detail.requestId,
-        environmentId,
-        requestId,
-      );
-    });
-  const pendingRows = buildAttentionProjectedSecretGrantRows(
-    pending.filter(
-      (item) => !hasHostOrCloudRow(item.environmentId, item.detail.requestId),
-    ),
-  );
-  const settledRows = buildRecentProjectedSecretGrantRows(
-    settled.filter((entry) => {
-      const env = entry.environmentId ?? entry.projected?.environmentId ?? null;
-      return !hasHostOrCloudRow(env, entry.requestId);
-    }),
-  );
-  if (pendingRows.length === 0 && settledRows.length === 0) return rows;
-  return [...rows, ...pendingRows, ...settledRows];
-}
-const NO_SETTLED_SECRET_REQUESTS: readonly SettledSecretGrantRequest[] = [];
-
-interface SecretGrantRowReconcileContext {
-  readonly authStatus: AuthStatus;
-  readonly signedOutCause: SignedOutCause | null;
-  readonly userId: string | null;
-  readonly environmentAccessById: Readonly<
-    Record<string, SecretEnvironmentAccessVerdict>
-  >;
-  readonly settledList: readonly SettledSecretGrantRequest[];
-  readonly inboxGating: SecretGrantInboxGatingContext;
-}
-
-/** What this window knows of a request's terminal outcome from one source. */
-interface SecretGrantTerminalFacts {
-  readonly environmentId: string | null;
-  readonly status: string | null;
-  readonly decidedBy: string | null;
-  readonly resolutionKind: string | null;
-  readonly secretName: string | null;
-  readonly settledAt: number;
-}
-
-interface ObservedSecretTerminal extends SecretGrantTerminalFacts {
-  readonly requestId: string;
-}
-
-/** A grant request row with the detail it is keyed by. */
-interface SecretGrantRowWithDetail {
-  readonly row: MergedNotificationRow;
-  readonly detail: SecretsNotificationDetail;
-}
-
-function secretGrantRowWithDetail(
-  row: MergedNotificationRow,
-): SecretGrantRowWithDetail | null {
-  const detail = row.secrets ?? null;
-  if (row.hostKind !== "secret.grant.requested" || detail === null) {
-    return null;
-  }
-  return { row, detail };
-}
-
-/** The sources that know a request's outcome, the settled ledger first. */
-function terminalSourcesOf(
-  settled: SecretGrantTerminalFacts | null,
-  peer: SecretGrantTerminalFacts | null,
-): readonly SecretGrantTerminalFacts[] {
-  const sources: SecretGrantTerminalFacts[] = [];
-  if (settled !== null) sources.push(settled);
-  if (peer !== null) sources.push(peer);
-  return sources;
-}
-
-/** The first fact a source knows, the settled ledger before a peer row. */
-function firstKnownFact<T>(
-  sources: readonly SecretGrantTerminalFacts[],
-  pick: (facts: SecretGrantTerminalFacts) => T | null,
-): T | null {
-  for (const facts of sources) {
-    const value = pick(facts);
-    if (value !== null) return value;
-  }
-  return null;
-}
-
-/** A known resolution kind, keeping the key off a detail no source fills. */
-function reconciledResolutionKind(
-  detail: SecretsNotificationDetail,
-  settled: SecretGrantTerminalFacts | null,
-  peer: SecretGrantTerminalFacts | null,
-): Pick<SecretsNotificationDetail, "resolutionKind"> {
-  if (
-    detail.resolutionKind === undefined &&
-    settled?.resolutionKind === null &&
-    peer?.resolutionKind === null
-  ) {
-    return {};
-  }
-  return {
-    resolutionKind:
-      detail.resolutionKind ??
-      settled?.resolutionKind ??
-      peer?.resolutionKind ??
-      null,
-  };
-}
-
-function withTerminalFacts(
-  detail: SecretsNotificationDetail,
-  terminalStatus: string | null,
-  settled: SecretGrantTerminalFacts | null,
-  peer: SecretGrantTerminalFacts | null,
-): SecretsNotificationDetail {
-  const sources = terminalSourcesOf(settled, peer);
-  return {
-    ...detail,
-    environmentId:
-      detail.environmentId ??
-      firstKnownFact(sources, (facts) => facts.environmentId),
-    secretName:
-      detail.secretName ?? firstKnownFact(sources, (facts) => facts.secretName),
-    decision: terminalStatus ?? detail.decision,
-    decidedBy:
-      detail.decidedBy ?? firstKnownFact(sources, (facts) => facts.decidedBy),
-    ...reconciledResolutionKind(detail, settled, peer),
-  };
-}
-
-/** A pending row that no longer warrants attention reads as information. */
-function reconciledSeverity(
-  next: MergedNotificationRow,
-  inboxGating: SecretGrantInboxGatingContext,
-): MergedNotificationRow["severity"] {
-  if (next.severity !== "needs_action" || next.resolvedAt !== null) {
-    return next.severity;
-  }
-  return secretGrantRowWarrantsInboxAttention(next, inboxGating)
-    ? next.severity
-    : "info";
-}
-
-function applySecretGrantRowReconciliation(
-  row: MergedNotificationRow,
-  observedTerminals: readonly ObservedSecretTerminal[],
-  context: SecretGrantRowReconcileContext,
-): MergedNotificationRow {
-  const grant = secretGrantRowWithDetail(row);
-  if (grant === null) return row;
-  const { detail } = grant;
-  const settled: SecretGrantTerminalFacts | null =
-    findSettledSecretGrantRequest({
-      userId: context.userId,
-      settledList: context.settledList,
-      environmentId: detail.environmentId,
-      requestId: detail.requestId,
-    });
-  const peer: SecretGrantTerminalFacts | null =
-    observedTerminals.find((candidate) =>
-      sameSecretGrantRequest(
-        candidate.environmentId,
-        candidate.requestId,
-        detail.environmentId,
-        detail.requestId,
-      ),
-    ) ?? null;
-  const sources = terminalSourcesOf(settled, peer);
-  const terminalStatus =
-    (isTerminalSecretRequestDecision(detail.decision)
-      ? detail.decision
-      : null) ?? firstKnownFact(sources, (facts) => facts.status);
-  const resolvedAt =
-    row.resolvedAt ??
-    firstKnownFact(sources, (facts) => facts.settledAt) ??
-    (terminalStatus === null ? null : row.createdAt);
-  const mergedDetail = withTerminalFacts(detail, terminalStatus, settled, peer);
-
-  const access = resolveSecretDetailAccess({
-    detail: mergedDetail,
-    authStatus: context.authStatus,
-    signedOutCause: context.signedOutCause,
-    userId: context.userId,
-    environmentAccessById: context.environmentAccessById,
-    enforceSignIn: false,
-  });
-  const gated: MergedNotificationRow = {
-    ...row,
-    // Preserve `readAt` independently from `resolvedAt` and keep `(feedId, createdAt, sourceRef)` intact.
-    resolvedAt,
-    secrets: gateSecretGrantRequestDetail(mergedDetail, access),
-    filedChatTitle: access.canReadOrigin ? (row.filedChatTitle ?? null) : null,
-  };
-  return {
-    ...gated,
-    severity: reconciledSeverity(gated, context.inboxGating),
-  };
-}
-
-function observedSecretTerminalOf(
-  row: MergedNotificationRow,
-): ObservedSecretTerminal | null {
-  const grant = secretGrantRowWithDetail(row);
-  if (grant === null) return null;
-  const { detail } = grant;
-  const decided = isTerminalSecretRequestDecision(detail.decision);
-  if (row.resolvedAt === null && !decided) return null;
-  return {
-    environmentId: detail.environmentId,
-    requestId: detail.requestId,
-    status: decided ? detail.decision : null,
-    decidedBy: detail.decidedBy,
-    resolutionKind: detail.resolutionKind ?? null,
-    secretName: detail.secretName,
-    settledAt: row.resolvedAt ?? row.createdAt,
-  };
-}
-
-function mergeSameSecretGrantDetails(
-  primary: SecretsNotificationDetail,
-  secondary: SecretsNotificationDetail,
-): SecretsNotificationDetail {
-  return {
-    ...primary,
-    hostId: primary.hostId ?? secondary.hostId ?? null,
-    environmentId: primary.environmentId ?? secondary.environmentId,
-    teamName: primary.teamName ?? secondary.teamName,
-    sandboxName: primary.sandboxName ?? secondary.sandboxName,
-    secretName: primary.secretName ?? secondary.secretName,
-    decision: primary.decision ?? secondary.decision,
-    decidedBy: primary.decidedBy ?? secondary.decidedBy,
-  };
-}
-
-/**
- * Cross-plane or duplicate rows for one request as one canonical row, a
- * resolved row first, without losing a non-null `environmentId`,
- * `resolvedAt`, or `readAt`.
- */
-function mergeSameSecretGrantRows(
-  kept: SecretGrantRowWithDetail,
-  incoming: SecretGrantRowWithDetail,
-): SecretGrantRowWithDetail {
-  const preferIncoming =
-    kept.row.resolvedAt === null && incoming.row.resolvedAt !== null;
-  const primary = preferIncoming ? incoming : kept;
-  const secondary = preferIncoming ? kept : incoming;
-  const detail = mergeSameSecretGrantDetails(primary.detail, secondary.detail);
-  return {
-    row: {
-      ...primary.row,
-      readAt: primary.row.readAt ?? secondary.row.readAt,
-      resolvedAt: primary.row.resolvedAt ?? secondary.row.resolvedAt,
-      payload: primary.row.payload ?? secondary.row.payload,
-      filedChatTitle:
-        primary.row.filedChatTitle ?? secondary.row.filedChatTitle,
-      secrets: detail,
-    },
-    detail,
-  };
-}
-
-function reconcileSecretGrantRows(
-  rows: ReadonlyArray<MergedNotificationRow>,
-  context: SecretGrantRowReconcileContext,
-): ReadonlyArray<MergedNotificationRow> {
-  if (!rows.some((row) => row.hostKind === "secret.grant.requested")) {
-    return rows;
-  }
-  const observedTerminals = rows.flatMap((row) => {
-    const terminal = observedSecretTerminalOf(row);
-    return terminal === null ? [] : [terminal];
-  });
-  const reconciled: MergedNotificationRow[] = [];
-  const grants = new Map<number, SecretGrantRowWithDetail>();
-  for (const rawRow of rows) {
-    const nextRow = applySecretGrantRowReconciliation(
-      rawRow,
-      observedTerminals,
-      context,
-    );
-    const grant = secretGrantRowWithDetail(nextRow);
-    if (grant === null) {
-      reconciled.push(nextRow);
-      continue;
-    }
-    const existing = [...grants].find(([, kept]) =>
-      sameSecretGrantRequest(
-        kept.detail.environmentId,
-        kept.detail.requestId,
-        grant.detail.environmentId,
-        grant.detail.requestId,
-      ),
-    );
-    if (existing === undefined) {
-      grants.set(reconciled.length, grant);
-      reconciled.push(nextRow);
-      continue;
-    }
-    const [index, kept] = existing;
-    const merged = mergeSameSecretGrantRows(kept, grant);
-    grants.set(index, merged);
-    reconciled[index] = merged.row;
-  }
-  return reconciled;
-}
-
 /** Every merged row, newest-first across the active feed plus renderer-local
  * failures - the shared base the id/Attention/Recent projections all derive
  * from without recomputing their own source subscriptions. */
@@ -851,31 +492,7 @@ export function useMergedNotificationRows(): ReadonlyArray<MergedNotificationRow
   const hostById = useHostNotificationsStore((state) => state.byId);
   const appLocalById = useAppLocalNotificationsStore((state) => state.byId);
   const plane = useNotificationHostPlane();
-  const authStatus = useAuthStore((state) => state.status);
-  const signedOutCause = useAuthStore((state) => state.signedOutCause);
-  const userId = useAuthStore(signedInUserId);
-  const environmentAccessById = useSecretGrantRequestsStore(
-    (state) => state.environmentAccessById,
-  );
-  const settledList = useSecretGrantRequestsStore((state) =>
-    userId !== null
-      ? (state.settledByUserId[userId] ?? NO_SETTLED_SECRET_REQUESTS)
-      : NO_SETTLED_SECRET_REQUESTS,
-  );
-  const projectedPending = useProjectedSecretGrantRequests();
-  const projectedSettled = useSettledProjectedSecretGrantRequests();
   return useMemo(() => {
-    const secretContext: SecretGrantRowReconcileContext = {
-      authStatus,
-      signedOutCause,
-      userId,
-      environmentAccessById,
-      settledList,
-      inboxGating: {
-        environmentAccessById,
-        projectedActionsByKey: buildProjectedActionsByKey(projectedPending),
-      },
-    };
     const globalEntriesById = new Map(
       globalEntries.map((entry) => [entry.id, entry]),
     );
@@ -921,15 +538,7 @@ export function useMergedNotificationRows(): ReadonlyArray<MergedNotificationRow
           .map(rowFromCloudFeedRow),
       ];
       rows.sort(compareMergedRows);
-      const reconciled = reconcileSecretGrantRows(rows, secretContext);
-      const withProjected = appendProjectedSecretGrantRows(
-        reconciled,
-        projectedPending,
-        projectedSettled,
-      );
-      return withProjected === reconciled
-        ? reconciled
-        : [...withProjected].sort(compareMergedRows);
+      return rows;
     }
     if (feedMode === "upgrade-required") return [];
     const rows: MergedNotificationRow[] = [
@@ -946,15 +555,7 @@ export function useMergedNotificationRows(): ReadonlyArray<MergedNotificationRow
       ...orderedGlobalEntries.map((entry) => rowFromGlobalEntry(entry)),
     ];
     rows.sort(compareFeedCandidates);
-    const reconciled = reconcileSecretGrantRows(rows, secretContext);
-    const withProjected = appendProjectedSecretGrantRows(
-      reconciled,
-      projectedPending,
-      projectedSettled,
-    );
-    return withProjected === reconciled
-      ? reconciled
-      : [...withProjected].sort(compareFeedCandidates);
+    return rows;
   }, [
     feedMode,
     plane,
@@ -965,13 +566,6 @@ export function useMergedNotificationRows(): ReadonlyArray<MergedNotificationRow
     globalIds,
     globalEntries,
     notificationHostId,
-    authStatus,
-    signedOutCause,
-    userId,
-    environmentAccessById,
-    settledList,
-    projectedPending,
-    projectedSettled,
   ]);
 }
 
@@ -1474,96 +1068,17 @@ export function useMergedNotificationRow(
         : (copyRowUnderDelta(copyRow, copyDelta) ?? undefined),
     [copyRow, copyDelta],
   );
-  const authStatus = useAuthStore((state) => state.status);
-  const signedOutCause = useAuthStore((state) => state.signedOutCause);
-  const userId = useAuthStore(signedInUserId);
-  const environmentAccessById = useSecretGrantRequestsStore(
-    (state) => state.environmentAccessById,
-  );
-  const settledList = useSecretGrantRequestsStore((state) =>
-    userId !== null
-      ? (state.settledByUserId[userId] ?? NO_SETTLED_SECRET_REQUESTS)
-      : NO_SETTLED_SECRET_REQUESTS,
-  );
-  const projectedPending = useProjectedSecretGrantRequests();
-  const projectedSettled = useSettledProjectedSecretGrantRequests();
-  const baseRow = isProjectedSecretRequestFeedId(feedId)
-    ? projectedSecretGrantRowOf(feedId, projectedPending, projectedSettled)
-    : rowFromParsedFeedId({
-        parsed,
-        feedMode,
-        cloudRow,
-        hostEntry,
-        appLocalEntry,
-        globalEntry,
-        notificationHostId,
-      });
-  return useMemo(() => {
-    if (baseRow === null) return null;
-    return applySecretGrantRowReconciliation(baseRow, [], {
-      authStatus,
-      signedOutCause,
-      userId,
-      environmentAccessById,
-      settledList,
-      inboxGating: {
-        environmentAccessById,
-        projectedActionsByKey: buildProjectedActionsByKey(projectedPending),
-      },
-    });
-  }, [
-    baseRow,
-    authStatus,
-    signedOutCause,
-    userId,
-    environmentAccessById,
-    settledList,
-    projectedPending,
-  ]);
-}
-
-/** A projected request's row by its feed id: still open, else settled this session. */
-function projectedSecretGrantRowOf(
-  feedId: string,
-  pending: readonly ProjectedSecretGrantRequest[],
-  settled: readonly SettledSecretGrantRequest[],
-): MergedNotificationRow | null {
-  const open = pending.find((item) => item.feedId === feedId);
-  if (open !== undefined) {
-    return mergedRowFromProjectedSecretGrantRequest(open, {
-      readAt: null,
-      resolvedAt: null,
-    });
-  }
-  for (const entry of settled) {
-    const settledRow = mergedRowFromSettledProjectedSecretGrantRequest(entry);
-    if (settledRow !== null && settledRow.feedId === feedId) return settledRow;
-  }
-  return null;
-}
-
-/** A cloud, host, app-local or global row by its parsed feed id. */
-function rowFromParsedFeedId(input: {
-  readonly parsed: ParsedFeedId | null;
-  readonly feedMode: NotificationFeedMode;
-  readonly cloudRow: HostNotificationsCloudFeedRowV110 | undefined;
-  readonly hostEntry: HostNotificationFeedEntry | null;
-  readonly appLocalEntry: AppLocalNotificationEntry | null;
-  readonly globalEntry: NotificationEntry | null;
-  readonly notificationHostId: string | null;
-}): MergedNotificationRow | null {
-  const { parsed, feedMode } = input;
   if (parsed === null) return null;
   if (parsed.source === "cloud") {
-    return rowFromCloudFeedId({ feedMode, cloudRow: input.cloudRow });
+    return rowFromCloudFeedId({ feedMode, cloudRow });
   }
   return rowFromLocalFeedId({
     parsed,
     feedMode,
-    hostEntry: input.hostEntry,
-    appLocalEntry: input.appLocalEntry,
-    globalEntry: input.globalEntry,
-    hostOriginId: parsed.originHostId ?? input.notificationHostId,
+    hostEntry,
+    appLocalEntry,
+    globalEntry,
+    hostOriginId: parsed.originHostId ?? notificationHostId,
   });
 }
 
@@ -3442,7 +2957,6 @@ function rowFromHostEntryForOrigin(
     body: presentation.body,
     payload: known === null ? null : navigationPayloadFromKnown(known),
     agentSurface: agentSurfaceOfKnown(known),
-    secrets: secretsNotificationDetail(entry.kind, entry.payload),
     requestKind: requestKindOfKnown(known),
     chatSender: chatSenderOfKnown(known),
     filedChatTitle: promptChatTitleOfKnown(known),
@@ -3534,7 +3048,6 @@ export function rowFromCloudFeedRow(
     body: fallback.body,
     payload: known === null ? null : navigationPayloadFromKnown(known),
     agentSurface: agentSurfaceOfKnown(known),
-    secrets: secretsNotificationDetail(row.entry.kind, row.entry.payload),
     requestKind: requestKindOfKnown(known),
     chatSender: chatSenderOfKnown(known),
     filedChatTitle:
@@ -3676,8 +3189,8 @@ function isCurrentHostNotificationPageMutation(
 
 /**
  * Second-stage semantic parse, shared by a row's navigation, request kind,
- * surface, sender and filed chat name (the presentation and the secrets
- * detail read the payload on their own): the known payload schemas are the
+ * surface, sender and filed chat name (the presentation reads the payload on
+ * its own): the known payload schemas are the
  * ONLY contract. A payload this build understands, under its matching row
  * kind, maps to a typed navigation target compile-linked to the producer
  * schemas; anything else (a payload from a newer host, a malformed row, or a
@@ -3709,23 +3222,15 @@ function chatSenderOfKnown(
 function promptChatTitleOfKnown(
   known: HostNotificationKnownPayload | null,
 ): string | null {
-  if (known === null) return null;
   if (
-    known.kind === "approval" ||
-    known.kind === "interview" ||
-    known.kind === "agent_request"
+    known === null ||
+    (known.kind !== "approval" &&
+      known.kind !== "interview" &&
+      known.kind !== "agent_request")
   ) {
-    return known.chatTitle.length > 0 ? known.chatTitle : null;
+    return null;
   }
-  if (
-    known.kind === "secret_grant_request" &&
-    Object.hasOwn(known, "chatTitle") &&
-    typeof known.chatTitle === "string" &&
-    known.chatTitle.length > 0
-  ) {
-    return known.chatTitle;
-  }
-  return null;
+  return known.chatTitle.length > 0 ? known.chatTitle : null;
 }
 
 function agentSurfaceOfKnown(
@@ -3789,6 +3294,7 @@ const UNSHOWN_PAYLOAD_KINDS = [
   "worktree_deletion",
   "worktree_auto_cleanup",
   "secret_export_minted",
+  "secret_grant_request",
 ] as const;
 
 type UnshownPayload = Extract<
@@ -3863,11 +3369,6 @@ function navigationPayloadFromKnown(
     // the detached folder is a fact about the task's workspace.
     case "workspace_recovery":
       return navigationPayloadForWorkspaceRecovery(known.epicId, known.chatId);
-    // A grant request is about a sandbox agent's chat when the host could name
-    // one, and about nothing navigable otherwise: the decision is complete on
-    // the row itself.
-    case "secret_grant_request":
-      return navigationPayloadForSecretsRow(known.epicId, known.chatId);
   }
 }
 
@@ -3924,14 +3425,6 @@ function navigationPayloadForCollabRow(
         threadId: known.threadId,
       };
   }
-}
-
-function navigationPayloadForSecretsRow(
-  epicId: string | undefined,
-  chatId: string | undefined,
-): NotificationPayload | null {
-  if (epicId === undefined || chatId === undefined) return null;
-  return { kind: "chat", epicId, chatId };
 }
 
 function navigationPayloadForChatStopped(

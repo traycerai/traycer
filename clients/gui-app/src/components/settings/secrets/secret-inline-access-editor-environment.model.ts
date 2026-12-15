@@ -1,5 +1,4 @@
 import type { EnvironmentSecretsNetworkPolicyView } from "@/hooks/environment/team/use-secret-scoped-access";
-import { describePreviewSecretDomainReach } from "@/lib/sandboxes/secret-request-environment-reach";
 
 export interface DraftPatternRow {
   readonly id: number;
@@ -60,24 +59,6 @@ export function resolveEnvironmentAccessContext(input: {
 
 export function environmentRestrictionHint(environmentLabel: string): string {
   return `These limits apply to every sandbox in ${environmentLabel}.`;
-}
-
-export function environmentDraftReachSummary(input: {
-  readonly patterns: readonly string[];
-  readonly environmentLabel: string;
-  readonly networkPolicy: EnvironmentSecretsNetworkPolicyView | null;
-  readonly capabilitiesLoaded: boolean;
-}): string {
-  // Warn mode can permit destinations off the published list even when that
-  // list is empty, which the shared preview copy reads as enforce-only.
-  if (
-    input.patterns.length === 0 &&
-    input.capabilitiesLoaded &&
-    input.networkPolicy?.mode === "warn"
-  ) {
-    return `Without a domain limit, ${input.environmentLabel} may permit destinations beyond the published list.`;
-  }
-  return describePreviewSecretDomainReach(input);
 }
 
 export function environmentWidenPending(input: {

@@ -264,16 +264,6 @@ function createBaseRunnerHost(): IRunnerHost {
       Promise.resolve({ kind: "unauthorized" as const }),
     replaceEnvironmentApiKey: () =>
       Promise.resolve({ kind: "failed" as const }),
-    decideSecretRequest: () =>
-      Promise.resolve({ kind: "unauthorized" as const }),
-    fetchGrantRequestDetail: () =>
-      Promise.resolve({ kind: "unauthorized" as const }),
-    resolveGrantRequest: () =>
-      Promise.resolve({ kind: "unauthorized" as const }),
-    lookupSecretRequestOrigin: () =>
-      Promise.resolve({ kind: "unauthorized" as const }),
-    listPendingGrantRequests: () =>
-      Promise.resolve({ kind: "unauthorized" as const }),
     listUserSessions: () => Promise.resolve({ kind: "network-error" as const }),
     revokeUserSession: () =>
       Promise.resolve({ kind: "network-error" as const }),

@@ -134,13 +134,13 @@ const REASON_CASES: ReadonlyArray<
 
 describe("needsYouReasonOf", () => {
   it.each(REASON_CASES)("reads %s as %s", (_name, overrides, expected) => {
-    expect(needsYouReasonOf(buildRow(overrides), undefined)).toBe(expected);
+    expect(needsYouReasonOf(buildRow(overrides))).toBe(expected);
   });
 });
 
 describe("selectNeedsYouItems", () => {
   it("assigns 'Approval requested' / 'Question waiting' asks per reason", () => {
-    const approval = selectNeedsYouItems([buildRow({})], () => null, undefined);
+    const approval = selectNeedsYouItems([buildRow({})], () => null);
     expect(approval[0]?.ask).toBe("Approval requested");
 
     const interview = selectNeedsYouItems(
@@ -151,7 +151,6 @@ describe("selectNeedsYouItems", () => {
         }),
       ],
       () => null,
-      undefined,
     );
     expect(interview[0]?.ask).toBe("Question waiting");
   });
@@ -160,7 +159,6 @@ describe("selectNeedsYouItems", () => {
     const items = selectNeedsYouItems(
       [buildRow({ title: "Ship the release" })],
       () => null,
-      undefined,
     );
     expect(items[0]?.taskTitle).toBe("Ship the release");
   });
@@ -169,7 +167,6 @@ describe("selectNeedsYouItems", () => {
     const items = selectNeedsYouItems(
       [buildRow({ feedId: "host:x", sourceId: "x" })],
       (row) => (row.feedId === "host:x" ? "Deploy agent" : null),
-      undefined,
     );
     expect(items[0]?.agentTitle).toBe("Deploy agent");
   });
@@ -211,7 +208,6 @@ describe("groupNeedsYouByEpic", () => {
         }),
       ],
       () => null,
-      undefined,
     );
 
     const groups = groupNeedsYouByEpic(items);
@@ -299,11 +295,7 @@ describe("useNeedsYouItems (cloud store wiring)", () => {
 
 describe("withLiveTitles", () => {
   // Filed as "Untitled agent" under task "Deploy checkout fix" (`buildRow`).
-  const filed = selectNeedsYouItems(
-    [buildRow({})],
-    () => "Untitled agent",
-    undefined,
-  )[0];
+  const filed = selectNeedsYouItems([buildRow({})], () => "Untitled agent")[0];
 
   it.each([
     [
@@ -355,7 +347,6 @@ describe("withLiveTitles", () => {
       selectNeedsYouItems(
         [buildRow({ chatSender })],
         () => "Untitled agent",
-        undefined,
       )[0];
 
     it.each([
@@ -394,7 +385,6 @@ describe("withLiveTitles", () => {
         selectNeedsYouItems(
           [buildRow({ chatSender: threadOnHostB })],
           () => "Release notes",
-          undefined,
         )[0];
 
       it("names the chat by its filed name, not the other host's title", () => {
@@ -437,7 +427,7 @@ describe("withLiveTitles", () => {
           sender: { chatKind: "thread", hostId: "host-b", bot: docsBot },
         },
       });
-      const [item] = selectNeedsYouItems([row], () => "Deploy fix", undefined);
+      const [item] = selectNeedsYouItems([row], () => "Deploy fix");
 
       expect(item).toBeDefined();
       expect(withLiveTitles(item, null, null).agentTitle).toBe("Deploy fix");

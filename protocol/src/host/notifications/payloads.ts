@@ -810,29 +810,8 @@ export type HostNotificationBrowserHumanNeededPayload = z.infer<
 >;
 
 /**
- * `secret.grant.requested` payload: what an agent on a sandbox asked for.
- *
- * `requestId` is the broker's id for the request and the only thing a decision
- * is posted against; `hostId` is the sandbox the grant would be for, which is
- * not necessarily the host that relays the row. The request names a secret, a
- * destination, or both, so each is nullable on its own and the card shows what
- * it has. `secretName` is the secret's NAME - no value is ever in a
- * notification. `reason` is model-authored prose: rendered as body text, never
- * as a title or an identifier.
- *
- * `epicId`/`chatId` address the asking agent's chat when it has one, for the
- * deep link; an agent outside a chat leaves them out. `chatTitle`/`taskTitle`
- * carry known authorized display titles when available and never fabricate an
- * agent name from `reason` or a missing source.
- *
- * `environmentId` is the verified environment the request is decided in. When
- * null or left out by a host that predates it, readers must resolve the origin
- * through an authorized request and host membership lookup and never fall back
- * to Personal. `teamName` names a team environment's team (null or absent for
- * Personal). Once the row resolves, `decision` carries the request's final
- * status (known: approved, approved_default, declined, expired) and
- * `resolutionKind` distinguishes how it settled (e.g. granted,
- * default_granted, already_covered, declined, expired, removed).
+ * `secret.grant.requested`: The server no longer writes this kind; readers drop
+ * it.
  */
 export const hostNotificationSecretGrantRequestPayloadSchema = lazySchema(() =>
   z
@@ -851,11 +830,8 @@ export const hostNotificationSecretGrantRequestPayloadSchema = lazySchema(() =>
       teamName: z.string().nullable().optional(),
       decision: z.string().min(1).nullable().optional(),
       decidedBy: z.string().min(1).nullable().optional(),
-      resolutionKind: z.string().min(1).nullable().optional(),
       epicId: idSchema.optional(),
       chatId: idSchema.optional(),
-      chatTitle: z.string().nullable().optional(),
-      taskTitle: z.string().nullable().optional(),
       /** {@link parseHostNotificationChatSender} reads it. */
       sender: z.unknown().optional(),
     })

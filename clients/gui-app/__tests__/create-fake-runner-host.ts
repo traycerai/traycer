@@ -383,16 +383,6 @@ export function createFakeRunnerHost(
       Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
     replaceEnvironmentApiKey: () =>
       Promise.resolve({ kind: "failed" as const }),
-    decideSecretRequest: () =>
-      Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
-    fetchGrantRequestDetail: () =>
-      Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
-    resolveGrantRequest: () =>
-      Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
-    lookupSecretRequestOrigin: () =>
-      Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
-    listPendingGrantRequests: () =>
-      Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
     openExternalLink: () => Promise.resolve(),
     getRegisteredUrlSchemes: () => Promise.resolve([]),
     requestMicrophoneAccess: () => Promise.resolve("granted" as const),
