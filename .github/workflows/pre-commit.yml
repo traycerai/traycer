@@ -97,7 +97,7 @@ jobs:
       # This job has no bun and no node_modules; the ratchet runs in `format`.
       - name: Install pre-commit when the hook archive is unavailable
         if: steps.ci_tool_1.outputs.hooks == 'fallback'
-        run: pip install pre-commit==4.7.0
+        run: "python -m pip install --require-hashes --only-binary=:all: -r .github/pre-commit-requirements.txt"
       - name: Run pinned pre-commit hooks
         id: ci_acquisition_1
         env:

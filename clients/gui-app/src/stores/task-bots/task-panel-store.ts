@@ -91,7 +91,7 @@ export function useTaskThreadFilter(tabId: string): TaskThreadFilter {
 
 /**
  * The rail panels that show a panel view on desktop, in order of preference:
- * Changes is Git Diff's stack, and Open is Terminals'.
+ * Changes is Git Diff's stack, and Open starts at Terminals.
  */
 const RAIL_PANELS_FOR_VIEW: Readonly<
   Record<TaskPanelView, readonly [RailPanelId, ...RailPanelId[]]>
