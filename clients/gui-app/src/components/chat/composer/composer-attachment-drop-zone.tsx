@@ -1,8 +1,9 @@
 import { useDroppable } from "@dnd-kit/core";
-import { Paperclip } from "lucide-react";
+import { Ban, Paperclip } from "lucide-react";
 import { useId, useMemo, type ReactNode, type RefObject } from "react";
 
 import {
+  chatMentionRefusal,
   isOwnChatTab,
   mentionAttachmentFromDragSource,
 } from "@/components/chat/composer/composer-drag-attachment";
@@ -39,7 +40,8 @@ export function ComposerAttachmentDropZone(props: {
         props.editorRef.current?.isReady() === true &&
         mentionAttachmentFromDragSource(source, box) !== null,
       swallows: (source) =>
-        source.viewTabId === viewTabId && isOwnChatTab(source, box),
+        source.viewTabId === viewTabId &&
+        (isOwnChatTab(source, box) || chatMentionRefusal(source, box) !== null),
       attach: (source) => {
         if (source.viewTabId !== viewTabId) return;
         const mention = mentionAttachmentFromDragSource(source, box);
@@ -60,13 +62,18 @@ export function ComposerAttachmentDropZone(props: {
     data: target ?? undefined,
     disabled: target === null,
   });
-  // Over a drop it swallows, the box shows nothing: it does not take it.
+  // Over a drop it swallows, the box shows nothing it would insert: it does
+  // not take it. Over a chat its @-menu does not offer, it says why.
   const activeSource = useEpicDndStore((state) => state.activeSource);
-  const accepting =
-    isOver &&
-    target !== null &&
-    activeSource !== null &&
-    target.accepts(activeSource);
+  const over = isOver && target !== null && activeSource !== null;
+  const accepting = over && target.accepts(activeSource);
+  const refusal =
+    over && activeSource.viewTabId === target.viewTabId
+      ? chatMentionRefusal(activeSource, {
+          hostId: props.hostId,
+          chatId: props.chatId,
+        })
+      : null;
 
   return (
     <div ref={setNodeRef} className="relative">
@@ -78,6 +85,27 @@ export function ComposerAttachmentDropZone(props: {
           subtitle="Adds this item as message context"
         />
       ) : null}
+      {refusal === null ? null : <ComposerDropRefusal reason={refusal} />}
+    </div>
+  );
+}
+
+/**
+ * A dragged chat the box will not mention, over the box: one line naming it.
+ * It takes the pointer for the drag's not-allowed cursor, and goes with the
+ * drag's leaving the box or ending.
+ */
+function ComposerDropRefusal(props: { readonly reason: string }) {
+  return (
+    <div
+      role="status"
+      data-testid="composer-drop-refusal"
+      className="absolute inset-0 z-20 flex cursor-not-allowed items-center justify-center gap-2 rounded-lg border-2 border-dashed border-muted-foreground/50 bg-card/90 px-4"
+    >
+      <Ban className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+      <p className="min-w-0 truncate text-ui-sm text-foreground">
+        {props.reason}
+      </p>
     </div>
   );
 }

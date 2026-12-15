@@ -6,13 +6,13 @@ import {
   type PointerEventHandler,
 } from "react";
 import {
-  TASK_PANEL_CHAT_DND_TYPE,
+  SIDEBAR_NODE_DND_TYPE,
+  getPaneScopedDndId,
   getTaskPanelChatDragId,
-  type EpicCanvasTaskPanelChatDragData,
+  type EpicCanvasSidebarNodeDragData,
 } from "@/components/epic-canvas/dnd/dnd";
 import { useVirtualRowPin } from "@/components/task-bots/task-panel/task-panel-virtual-row-pins";
 import { useDragSourceDisabled } from "@/components/epic-canvas/dnd/use-drag-source-disabled";
-import { useChatPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import type { TaskChatRow } from "./task-bots-model";
 
 /** What a draggable panel row puts on its element. */
@@ -26,16 +26,16 @@ export interface TaskPanelChatDrag {
 }
 
 /**
- * A task panel bot or thread row as a drag source whose only drop is a
- * message box, where it becomes an @mention of the chat.
+ * A task panel bot or thread row as a sidebar row drag whose only drop is a
+ * message box (`mentionOnly`), where it becomes the chip the box's @-menu
+ * gives for the chat, and is refused where that menu does not offer it.
  *
  * Pointer only: the row takes the pointer sensor's press and never the
  * keyboard sensor's, so Enter and Space reach the row's own buttons as they
  * always have. A coarse pointer gets no drag at all (`useDragSourceDisabled`).
  * A control inside the row that must keep its press stops it from reaching
- * the row ({@link stopRowDrag}). A chat read-only or set aside while the
- * task's chats are updated is no drag source: a mention offers it work it
- * cannot take.
+ * the row ({@link stopRowDrag}). The drag id is the mounted row's own: the
+ * same chat can have a row in the Bots and in the Threads list at once.
  */
 export function useTaskPanelChatDrag(input: {
   readonly epicId: string;
@@ -43,39 +43,23 @@ export function useTaskPanelChatDrag(input: {
   readonly sessionHostId: string;
   readonly chat: TaskChatRow;
   readonly rowKind: "bot" | "thread";
-  readonly label: string;
 }): TaskPanelChatDrag {
-  const { epicId, viewTabId, sessionHostId, chat, rowKind, label } = input;
+  const { epicId, viewTabId, sessionHostId, chat, rowKind } = input;
   const occurrenceId = useId();
-  const deviceHasNoDrag = useDragSourceDisabled();
-  const powers = useChatPowers(chat.id, chat.hostId);
-  const dragDisabled = deviceHasNoDrag || powers !== "full";
-  const data = useMemo<EpicCanvasTaskPanelChatDragData>(
+  const dragDisabled = useDragSourceDisabled();
+  const data = useMemo<EpicCanvasSidebarNodeDragData>(
     () => ({
-      kind: TASK_PANEL_CHAT_DND_TYPE,
+      kind: SIDEBAR_NODE_DND_TYPE,
       epicId,
       viewTabId,
-      chatId: chat.id,
-      ownerUserId: chat.userId,
       hostId: chat.hostId ?? sessionHostId,
-      occurrenceId,
-      rowKind,
-      label,
+      nodeId: chat.id,
+      mentionOnly: true,
     }),
-    [
-      chat.hostId,
-      chat.id,
-      chat.userId,
-      epicId,
-      label,
-      occurrenceId,
-      rowKind,
-      sessionHostId,
-      viewTabId,
-    ],
+    [chat.hostId, chat.id, epicId, sessionHostId, viewTabId],
   );
   const { listeners, setNodeRef, isDragging } = useDraggable({
-    id: getTaskPanelChatDragId(occurrenceId),
+    id: getPaneScopedDndId(viewTabId, getTaskPanelChatDragId(occurrenceId)),
     disabled: dragDisabled,
     data,
   });

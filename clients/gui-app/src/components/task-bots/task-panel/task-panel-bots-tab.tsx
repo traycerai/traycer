@@ -1049,7 +1049,6 @@ function TaskBotRow(props: {
     sessionHostId: props.sessionHostId,
     chat: bot.chat,
     rowKind: "bot",
-    label: title,
   });
   return (
     <SidebarRowMenuHost
@@ -1269,7 +1268,6 @@ function TaskThreadRow(props: {
     sessionHostId: props.sessionHostId,
     chat: thread.chat,
     rowKind: "thread",
-    label: title,
   });
   // Set aside: it does not open, and Report is all it offers.
   if (powers === "set-aside") {
