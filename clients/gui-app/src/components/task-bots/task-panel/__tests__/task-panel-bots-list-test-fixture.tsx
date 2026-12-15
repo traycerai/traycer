@@ -51,7 +51,6 @@ import { TaskPanelBotsTab } from "../task-panel-bots-tab";
 import { BotSettingsDialogMount } from "../../bot-settings-dialog";
 import { closeBotSettings } from "../../bot-settings-dialog-store";
 import { TaskPanelDrawerContext } from "../task-panel-drawer-context";
-import { TaskPanelThreadsTab } from "../task-panel-threads-tab";
 import { TeammateTaskBotsContext } from "../use-teammate-task-bots";
 import type { TeammateTaskBot } from "../teammate-task-chats";
 import { useOpenTaskBots } from "../use-task-bots";
@@ -101,7 +100,6 @@ export interface BotsListState {
   inDrawer: boolean;
   unreadFailures: ReadonlySet<string>;
   closeDrawer: () => void;
-  panelTab: "bots" | "threads";
   teammates: ReadonlyArray<TeammateTaskBot>;
   /** What the task's records say about who started a chat, by chat id. */
   starters: Readonly<Record<string, string>>;
@@ -112,7 +110,6 @@ export const botsListState: BotsListState = {
   inDrawer: false,
   unreadFailures: new Set(),
   closeDrawer: vi.fn<() => void>(),
-  panelTab: "bots",
   teammates: [],
   starters: {},
 };
@@ -137,15 +134,6 @@ function indicators() {
 
 function Panel(): ReactNode {
   const bots = useOpenTaskBots(EPIC_ID);
-  if (botsListState.panelTab === "threads") {
-    return (
-      <TaskPanelThreadsTab
-        epicId={EPIC_ID}
-        tabId={botsListState.tabId}
-        bots={bots}
-      />
-    );
-  }
   return (
     <TeammateTaskBotsContext value={botsListState.teammates}>
       <TaskPanelDrawerContext
@@ -315,7 +303,6 @@ export function resetBotsListBeforeEach(): void {
   botsListState.inDrawer = false;
   botsListState.unreadFailures = new Set();
   botsListState.closeDrawer = vi.fn<() => void>();
-  botsListState.panelTab = "bots";
   botsListState.teammates = [];
 }
 

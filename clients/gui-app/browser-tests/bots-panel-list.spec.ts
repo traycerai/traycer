@@ -281,12 +281,12 @@ for (const form of [
 test.describe("a reveal in the phone drawer, 390", () => {
   test.use({ viewport: { width: 390, height: 844 }, colorScheme: "dark" });
 
-  test("highlights the bot in Bots on the first try, from the Threads panel", async ({
+  test("highlights the bot in Bots on the first try, from the Artifacts panel", async ({
     page,
   }) => {
     await open(page, "?drawer=1");
-    await page.getByRole("tab", { name: /Threads/ }).click();
-    await expect(page.getByTestId("task-panel-view-threads")).toBeVisible();
+    await page.getByRole("tab", { name: /Artifacts/ }).click();
+    await expect(page.getByTestId("task-panel-view-artifacts")).toBeVisible();
 
     await page.evaluate(() => window.__botsPanelProbe?.reveal("wp-docs-bot"));
 
@@ -498,6 +498,55 @@ test.describe("windowed Bots reveals", () => {
     } finally {
       await timer.evaluate((clock) => clock.restore());
       await timer.dispose();
+    }
+  });
+});
+
+test.describe("coarse pointer touch targets", () => {
+  test.use({
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+    colorScheme: "dark",
+  });
+
+  test("keeps each Bots filter option and thread row at least 44px tall at the app's default root font", async ({
+    page,
+  }) => {
+    await open(page, "?drawer=1");
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = "15px";
+    });
+    await nextFrames(page, 2);
+
+    expect(
+      await page.evaluate(() => matchMedia("(pointer: coarse)").matches),
+      "coarse pointer premise must hold",
+    ).toBe(true);
+
+    const threadBox = await boxOf(
+      page.getByTestId("task-panel-thread-row").first(),
+    );
+    expect(threadBox.height).toBeGreaterThanOrEqual(44);
+
+    await page.getByTestId("task-panel-bots-filter").first().click();
+    const menu = page.getByRole("menu");
+    await expect(menu).toBeVisible();
+    await menu.evaluate((el) =>
+      Promise.all(
+        el
+          .getAnimations({ subtree: true })
+          .map((animation) => animation.finished),
+      ),
+    );
+
+    for (const option of [
+      page.getByRole("menuitemradio", { name: "My threads" }),
+      page.getByRole("menuitemradio", { name: "All threads" }),
+      page.getByRole("menuitemcheckbox", { name: "Show archived" }),
+    ]) {
+      const optionBox = await boxOf(option);
+      expect(optionBox.height).toBeGreaterThanOrEqual(44);
     }
   });
 });

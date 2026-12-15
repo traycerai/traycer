@@ -1,5 +1,13 @@
 import { useSandboxDetailsStore } from "@/stores/sandboxes/sandbox-details-store";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   act,
   cleanup,
@@ -63,6 +71,8 @@ import type {
 import type { SandboxSetupData } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
 import type { SandboxAutomationOpened } from "@/hooks/sandboxes/use-sandbox-automation-open-mutation";
 import type { SandboxSessionReport } from "@/lib/sandboxes/sandbox-row-lines";
+import { toast } from "sonner";
+import { toastFromAuthError } from "@/lib/auth-error-toast";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
@@ -1664,6 +1674,8 @@ describe("<SandboxesSettingsPanel />", () => {
   describe("Destroy all idle through the Settings list query", () => {
     function mount(rows: readonly SandboxSummary[]) {
       const binding = createFakeSandboxBinding();
+      // The Destroy dialog's focus and notification hooks read the local entry.
+      Object.assign(binding.directory, { getLocalEntry: () => null });
       mocks.binding = binding;
       mocks.realActions = true;
       useAuthStore.setState({
@@ -1991,6 +2003,49 @@ describe("<SandboxesSettingsPanel />", () => {
         ).toBeNull();
       },
     );
+
+    it("shows a refused Destroy (HTTP 400) on an awake row and keeps the row", async () => {
+      const awake = row("awake-a", { state: "awake", burst: false });
+      const { binding } = mount([awake]);
+      binding.auth.destroySandbox.mockResolvedValueOnce(
+        refusal(400, "FST_ERR_CTP_EMPTY_JSON_BODY"),
+      );
+      const { toastFromAuthError: shown } = await vi.importActual<
+        typeof import("@/lib/auth-error-toast")
+      >("@/lib/auth-error-toast");
+      vi.mocked(toastFromAuthError).mockImplementationOnce(shown);
+      const error = vi.spyOn(toast, "error");
+      onTestFinished(() => error.mockRestore());
+      await screen.findByText("awake-a");
+      await userEvent.click(
+        within(rowOf(awake.id)).getByRole("button", {
+          name: "More actions for awake-a",
+        }),
+      );
+      await userEvent.click(
+        await screen.findByTestId("sandbox-row-menu-destroy"),
+      );
+      const dialog = await screen.findByRole("dialog", {
+        name: "Destroy awake-a?",
+      });
+      await userEvent.type(
+        within(dialog).getByTestId("sandbox-confirm-destroy-typed"),
+        "awake-a",
+      );
+      await userEvent.click(
+        within(dialog).getByRole("button", { name: "Destroy" }),
+      );
+
+      await waitFor(() =>
+        expect(error).toHaveBeenCalledWith(
+          "Couldn't destroy the sandbox.",
+          expect.objectContaining({
+            description: "Traycer refused that request.",
+          }),
+        ),
+      );
+      expect(names()).toEqual(["awake-a"]);
+    });
 
     it("rechecks a row Retry from a failed batch instead of destroying a target that woke", async () => {
       const { binding } = mount([first]);

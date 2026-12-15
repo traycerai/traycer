@@ -44,6 +44,7 @@ import {
 } from "@/components/ui/dialog";
 import { PaletteItemRow } from "@/components/command-palette/palette-item-row";
 import { PinToggle } from "@/components/command-palette/pin-toggle";
+import { useBrowserHostCommandGuard } from "./use-browser-host-command-guard";
 import { SubpageView } from "@/components/command-palette/palette-cmdk";
 import { ResolvedTaskChatMarkIcon } from "@/components/task-bots/task-chat-mark-icon";
 import {
@@ -108,6 +109,7 @@ export interface CommandPaletteShellProps {
 
 export function CommandPaletteShell(props: CommandPaletteShellProps) {
   const { ctx, RootList } = props;
+  const browserHostGuard = useBrowserHostCommandGuard("palette");
 
   const open = useCommandPaletteStore((state) => state.open);
   const query = useCommandPaletteStore((state) => state.query);
@@ -198,6 +200,7 @@ export function CommandPaletteShell(props: CommandPaletteShellProps) {
           <DialogDescription>Search for a command to run.</DialogDescription>
         </DialogHeader>
         <Command
+          {...browserHostGuard.handlers}
           className="min-h-0"
           filter={paletteFilter}
           label="Search commands"

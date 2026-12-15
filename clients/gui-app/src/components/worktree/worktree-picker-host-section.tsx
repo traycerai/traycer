@@ -5,6 +5,7 @@ import { useHostOptions } from "@/components/settings/host-scope/use-host-option
 import { NO_HOST_OPTION_REFUSALS } from "@/components/settings/host-scope/host-option-model";
 import { useRefreshHostDirectoryOnOpen } from "@/hooks/host/use-refresh-host-directory-on-open";
 import { useSurfaceHostPinWithDefault } from "@/hooks/host/use-surface-host-pin";
+import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
 import { useHostBinding } from "@/lib/host";
 
 /**
@@ -45,7 +46,17 @@ export function WorktreePickerHostSection(
         heading="Host"
         hosts={options.hosts}
         activeHostId={pin.resolvedHostId}
-        onSelect={pin.setSelection}
+        historyKey={props.surfaceKey}
+        readHosts={options.readHosts}
+        onSelect={(hostId) => {
+          pin.setSelection(hostId);
+          if (
+            useSurfaceHostSelectionStore.getState().selections[
+              props.surfaceKey
+            ] === hostId
+          )
+            return true;
+        }}
         refusalByHostId={NO_HOST_OPTION_REFUSALS}
         inertExceptHostId={null}
         disabled={false}

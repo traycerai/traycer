@@ -304,7 +304,7 @@ describe("a fallback hop labels each attempt with the account that produced it",
     // Not null: the row states it ran on the host sign-in. Reading `null`
     // through `??` as "nothing recorded" is exactly the collapse the outer
     // optional exists to prevent, and this arm is what catches it.
-    expect(labels).toEqual(["Terminal account", "Claude Work"]);
+    expect(labels).toEqual(["Local sign-in", "Claude Work"]);
   });
 });
 

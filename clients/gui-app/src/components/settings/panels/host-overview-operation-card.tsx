@@ -29,8 +29,8 @@ import type { HostUpdateCompletion } from "@/hooks/host/use-host-update-completi
  *
  * It disables nothing outside itself. No prop reaches it that could, and it
  * renders no overlay. A busy, parked, failed or stale attempt changes what this
- * card SAYS and whether it offers **Force restart…**; Restart, Diagnostics,
- * Activate and the overflow menu are untouched and stay operable throughout.
+ * card SAYS and whether it offers **Force restart…**; Restart, Diagnostics
+ * and the overflow menu stay operable throughout.
  * The overflow Restart remains the secondary path to the same place, so a
  * person is never required to engage with this card to recover their host.
  *

@@ -200,7 +200,7 @@ While an agent works, panels stack above the composer:
 | Panel             | What it shows                                                                                                                                                                                   |
 | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Files changed** | Every file the agent changed, with **Review all** and **Undo all**. See [Undo a turn](/panels/agents/undo-a-turn#undo-all-of-an-agents-changes).                                              |
-| **Active agents** | The workers this agent started that are still running, with **Stop all**.                                                                                                                      |
+| **Workers**       | The workers this agent started that are still running, with **Stop all**.                                                                                                                      |
 | **Background**    | Work running in the background: sub-agents, commands, monitors, wakes, workflows, MCP tools, and waits. **Stop all** stops them. A scheduled wake reads "Waiting until 14:30" and has **Cancel wake**. |
 
 Stopping an agent that has workers running asks **Also stop N sub-agents?**. Choose **Only this agent**, or **Stop all** to stop everything it delegated to.
@@ -231,7 +231,7 @@ When an agent starts another agent in its own Task, the new agent is a worker: t
 
 - **Stop** an agent from its row in the working chip's list, from the Detailed view's list of running agents, or from its own message box.
 - **Archive** or **Delete** a bot from **Bot settings**: its threads and agents go with it.
-- A thread has its own menu: right-click its row in **Bots** or **Threads**, or click its **…** (long-press it on touch). It offers **Rename**, **Archive** (**Unarchive** for an archived thread), **Share with task** or **Make private**, and **Delete**. Turn on **Show archived** in the **Bots** filter to list each archived thread under its bot.
+- A thread has its own menu: right-click its row in **Bots**, or click its **…** (long-press it on touch). It offers **Rename**, **Archive** (**Unarchive** for an archived thread), **Share with task** or **Make private**, and **Delete**. Under each bot, **Bots** lists the threads you started; choose **All threads** in the **Bots** filter to list everyone's, your teammates' included. Turn on **Show archived** there to list each archived thread under its bot.
 - One agent alone can't be archived or deleted.
 
 ## Claude Scheduled Jobs

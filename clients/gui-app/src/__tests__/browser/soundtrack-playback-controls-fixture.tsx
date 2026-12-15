@@ -57,10 +57,7 @@ function TitleStrip(props: {
           contentClassName="h-40 w-(--strip-width)"
           dataAttributes={{}}
           headerActions={controls}
-          promoteAriaLabel="Open Settings as a tab"
-          promoteTestId="promote"
           closeTestId="close"
-          onPromote={() => undefined}
           onClose={() => undefined}
           onEscapeKeyDown={() => undefined}
           focusOnOpen

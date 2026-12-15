@@ -10,7 +10,7 @@ import {
   type CourierThreadMarks,
   type CourierMarksContext,
 } from "@/components/courier/courier-thread-marks";
-import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import { requestAnswerMessageId } from "@/components/chat/segments/use-request-session";
 import {
   settlement,
@@ -402,8 +402,7 @@ describe("courierThreadMarks, a group chat", () => {
       VIEWER_CONTEXT,
     );
 
-    expect([...marks.runEnd]).toEqual([
-      "message-0",
+    expect([...marks.afterRunEnd]).toEqual([
       "message-1",
       "message-2",
       "message-3",
@@ -471,7 +470,7 @@ describe("courierThreadMarks, a group chat", () => {
     expect(marks.group).toBe(false);
     expect(marks.authorStart.size).toBe(0);
     expect(marks.otherPersonRows.size).toBe(0);
-    expect([...marks.runEnd]).toEqual(["message-1", "message-2"]);
+    expect([...marks.afterRunEnd]).toEqual(["message-2"]);
   });
 });
 

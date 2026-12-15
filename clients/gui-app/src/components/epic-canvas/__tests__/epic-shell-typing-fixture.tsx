@@ -623,7 +623,6 @@ export async function exerciseMountedMove(
       commentThreadUpserts: [],
       commentThreadRemovals: [],
       epicMeta: null,
-      roleClaims: null,
     });
     if (deleted.kind !== "delta")
       throw new Error("Expected deletion transition");
@@ -648,7 +647,6 @@ const OPEN_TAB_ID = "tab-slow-open";
  */
 function mountScriptedTab(options: {
   readonly hosts: readonly string[];
-  readonly savedPick: string | null;
   readonly pool: "ready" | "offline" | "disabled";
 }) {
   installShellFakeTimers();
@@ -672,7 +670,6 @@ function mountScriptedTab(options: {
       teamOwned: false,
       route: "relay",
     })),
-    savedPick: options.savedPick,
     readyComputers: options.hosts,
     pool: options.pool,
   });
@@ -707,7 +704,6 @@ function mountScriptedTab(options: {
 export async function exerciseFirstOpenAnswersLate(): Promise<void> {
   const { controller, registry, spy, render, advance } = mountScriptedTab({
     hosts: [],
-    savedPick: null,
     pool: "ready",
   });
   const result = render();
@@ -754,7 +750,7 @@ async function mountDocumentOnComputerA(
   hosts: readonly string[],
   pool: "ready" | "offline" | "disabled",
 ) {
-  const tab = mountScriptedTab({ hosts, savedPick: "host-a", pool });
+  const tab = mountScriptedTab({ hosts, pool });
   const { spy, registry, authority, advance } = tab;
   const artifactId = "spec-slow-move";
   const documentTile = {
@@ -818,8 +814,8 @@ async function mountDocumentOnComputerA(
 }
 
 /**
- * The window shows computer A with one document open, A's runtime dies and
- * the selection moves to computer B, which answers at 20 s. The person types
+ * The window shows computer A with one document open, A goes offline and
+ * computer B answers at 20 s. The person types
  * at 16 s, while A is dead and B has not answered. The wait rig only models
  * one computer, so the two computers are scripted here: each has its own copy
  * of the document and its own body lane.
@@ -838,8 +834,9 @@ export async function exerciseMoveToSlowComputer(): Promise<void> {
     outgoing,
   } = await mountDocumentOnComputerA(["host-a", "host-b"], "disabled");
 
-  await act(async () => {
-    await authority.activate("host-b");
+  act(() => {
+    authority.goCold("host-a");
+    authority.finishReturnDamping();
   });
   await waitFor(() => expect(spy.sessions).toHaveLength(2));
   const sessionB = spy.sessions.at(1);
@@ -918,14 +915,15 @@ export async function exerciseMoveToSlowComputer(): Promise<void> {
 }
 
 /**
- * The window shows computer A and moves to computer B, whose session then
- * fails. The card says what the person named the computer, never its id.
+ * The window shows computer A, which goes offline. Computer B becomes the
+ * serving peer and its session fails. The card says the computer's name.
  */
 export async function exerciseMoveToFailedComputerNamesIt(): Promise<void> {
   const { controller, spy, fatals, authority, advance, result } =
     await mountDocumentOnComputerA(["host-a", "host-b"], "disabled");
-  await act(async () => {
-    await authority.activate("host-b");
+  act(() => {
+    authority.goCold("host-a");
+    authority.finishReturnDamping();
   });
   await waitFor(() => expect(spy.sessions).toHaveLength(2));
   act(() => fatals.at(0)?.());

@@ -2,6 +2,7 @@ import type {
   BackgroundEventEnding,
   ChatMessage,
 } from "@/stores/composer/chat-store";
+import { buildRowKeyToIndex } from "./chat-messages-scroll-helpers";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 
 /**
@@ -175,6 +176,8 @@ const CHAT_MESSAGE_FIELD_UNCHANGED: {
   runState: (a, b) => a.runState === b.runState,
   sessionAnchor: (a, b) => a.sessionAnchor === b.sessionAnchor,
   steerBadge: (a, b) => a.steerBadge === b.steerBadge,
+  waitingForTurn: (a, b) =>
+    a.waitingForTurn?.queueItemId === b.waitingForTurn?.queueItemId,
 };
 
 const CHAT_MESSAGE_FIELD_CHECKS = Object.values(CHAT_MESSAGE_FIELD_UNCHANGED);
@@ -238,8 +241,25 @@ function isChatMessageUnchanged(a: ChatMessage, b: ChatMessage): boolean {
 // are comparable in the first place.
 // ---------------------------------------------------------------------------
 
+export interface IndexedTranscriptRows {
+  readonly rows: readonly TranscriptListRow[];
+  readonly byKey: ReadonlyMap<string, number>;
+}
+
+/** Hydration changes a row's kind without moving its navigation target. */
+export function indexTranscriptRows(
+  rows: readonly TranscriptListRow[],
+  previous: IndexedTranscriptRows | undefined,
+): IndexedTranscriptRows {
+  const sameKeys =
+    previous !== undefined &&
+    previous.rows.length === rows.length &&
+    rows.every((row, i) => row.key === previous.rows[i].key);
+  return { rows, byKey: sameKeys ? previous.byKey : buildRowKeyToIndex(rows) };
+}
+
 export interface StableTranscriptListRowsState {
-  readonly byKey: ReadonlyMap<string, TranscriptListRow>;
+  readonly byKey: ReadonlyMap<string, number>;
   readonly result: ReadonlyArray<TranscriptListRow>;
 }
 
@@ -249,33 +269,18 @@ export const EMPTY_STABLE_TRANSCRIPT_LIST_ROWS_STATE: StableTranscriptListRowsSt
     result: [],
   };
 
-/**
- * The row shape in order, as the list will see it: each row's key AND kind.
- * A placeholder is keyed by the row id it stands for, so its hydrated
- * replacement keeps the key and changes only the kind - a size change of up to
- * the placeholder's cap in one commit, which a key-only sequence would call
- * settled content.
- */
-export function transcriptListKeySequence(
-  rows: ReadonlyArray<TranscriptListRow>,
-): ReadonlyArray<string> {
-  return rows.map(transcriptListRowShape);
-}
-
-function transcriptListRowShape(row: TranscriptListRow): string {
-  return `${row.key}:${row.kind}`;
-}
-
-/** {@link didChatTimelineKeySequenceChange} for the windowed row union,
- *  compared on {@link transcriptListKeySequence}'s key-and-kind shape. */
+/** A placeholder can hydrate under the same key. That size change also
+ * needs the list's structural anchor, even when no key moved. */
 export function didTranscriptListKeySequenceChange(
-  committed: ReadonlyArray<string> | undefined,
-  rows: ReadonlyArray<TranscriptListRow>,
+  committed: readonly TranscriptListRow[] | undefined,
+  rows: readonly TranscriptListRow[],
 ): boolean {
-  if (committed === undefined || committed.length === 0) return false;
+  if (committed === undefined || committed.length === 0 || committed === rows)
+    return false;
   if (committed.length !== rows.length) return true;
   return rows.some(
-    (row, index) => committed[index] !== transcriptListRowShape(row),
+    (row, index) =>
+      committed[index].key !== row.key || committed[index].kind !== row.kind,
   );
 }
 
@@ -289,7 +294,7 @@ export function didTranscriptListKeySequenceChange(
  * legitimately call unchanged, and LegendList would keep rendering the empty
  * one.
  */
-function isTranscriptListRowUnchanged(
+export function isTranscriptListRowUnchanged(
   a: TranscriptListRow,
   b: TranscriptListRow,
 ): boolean {
@@ -322,7 +327,11 @@ function isTranscriptListRowUnchanged(
   // the very entry objects the index held, so the same entry can come back as
   // a carried row: reusing the indexed row would publish a carried one as
   // authoritative.
-  return a.entry === b.entry && a.provenance === b.provenance;
+  return (
+    a.entry === b.entry &&
+    a.provenance === b.provenance &&
+    a.unavailable === b.unavailable
+  );
 }
 
 /** Whether two rows are the same old-history fold, drawn the same. */
@@ -340,26 +349,37 @@ function isFoldRowUnchanged(
 
 /** {@link computeStableChatTimelineRows} for the windowed row union. */
 export function computeStableTranscriptListRows(
-  rows: ReadonlyArray<TranscriptListRow>,
+  input: readonly TranscriptListRow[] | IndexedTranscriptRows,
   previous: StableTranscriptListRowsState,
 ): StableTranscriptListRowsState {
-  const next = new Map<string, TranscriptListRow>();
-  let anyChanged = rows.length !== previous.byKey.size;
+  const prior = previous.result;
+  const { rows, byKey } =
+    "byKey" in input
+      ? input
+      : indexTranscriptRows(input, { rows: prior, byKey: previous.byKey });
+  // The index holds the last occurrence of each key. Only a unique sequence
+  // can take the positional shortcut without changing which row is reused.
+  const unique = prior.length === previous.byKey.size;
+  let result: TranscriptListRow[] | null =
+    rows.length === prior.length && unique
+      ? null
+      : new Array<TranscriptListRow>(rows.length);
 
-  const result = rows.map((row, index) => {
-    const prevRow = previous.byKey.get(row.key);
-    const nextRow =
-      prevRow !== undefined && isTranscriptListRowUnchanged(prevRow, row)
-        ? prevRow
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
+    const sameKey = prior[i]?.key === row.key;
+    const position = sameKey && unique ? i : previous.byKey.get(row.key);
+    const candidate = position === undefined ? undefined : prior[position];
+    const next =
+      candidate !== undefined && isTranscriptListRowUnchanged(candidate, row)
+        ? candidate
         : row;
-    next.set(row.key, nextRow);
-    if (!anyChanged && previous.result[index] !== nextRow) {
-      anyChanged = true;
-    }
-    return nextRow;
-  });
+    if (result === null && prior[i] !== next) result = prior.slice();
+    if (result !== null) result[i] = next;
+  }
 
-  return anyChanged ? { byKey: next, result } : previous;
+  if (result !== null) return { result, byKey };
+  return previous.byKey === byKey ? previous : { result: prior, byKey };
 }
 
 /** Whether two rows' send-record maps hold the same entries. */

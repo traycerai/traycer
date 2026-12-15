@@ -24,6 +24,11 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
+import { anyAbortSignal } from "@traycer-clients/shared/auth/request-abort";
+import {
+  guardHostDispatch,
+  hostDispatchIsCurrent,
+} from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   callEnvironmentIdOf,
@@ -86,8 +91,8 @@ type ConditionHostRpcMethod = {
     : never;
 }[keyof typeof HOST_METHOD_POLL_TABLE];
 
-type BaseHostQueryTanstackOptions<TData> = Omit<
-  UseQueryOptions<TData, HostRpcError, TData>,
+type BaseHostQueryTanstackOptions<TData, TSelected> = Omit<
+  UseQueryOptions<TData, HostRpcError, TSelected>,
   "queryKey" | "queryFn" | "refetchInterval"
 > & {
   /**
@@ -100,9 +105,10 @@ type BaseHostQueryTanstackOptions<TData> = Omit<
 export type HostQueryTanstackOptions<
   Method extends keyof HostRpcRegistry & string,
   TData,
+  TSelected = TData,
 > = Method extends ConditionHostRpcMethod
-  ? Omit<BaseHostQueryTanstackOptions<TData>, "retry">
-  : BaseHostQueryTanstackOptions<TData>;
+  ? Omit<BaseHostQueryTanstackOptions<TData, TSelected>, "retry">
+  : BaseHostQueryTanstackOptions<TData, TSelected>;
 
 /**
  * Everything that decides WHICH cache entry a host query reads: the client
@@ -131,6 +137,7 @@ export interface UseHostQueryWithResponseMapOptions<
   Method extends keyof Registry & keyof HostRpcRegistry & string,
   TData,
   TRequestContext = undefined,
+  TSelected = TData,
 > extends HostQueryEntryArgs<Registry, Method> {
   /** The drafts directory rechecks the viewer's recorded scope at dispatch. */
   readonly poolDraftsScopeId?: () => string | null;
@@ -181,7 +188,7 @@ export interface UseHostQueryWithResponseMapOptions<
    * Pass-through TanStack options (`enabled`, `staleTime`, etc.). Query key
    * and queryFn are owned by this hook so the invalidation contract holds.
    */
-  readonly options: HostQueryTanstackOptions<Method, TData> | null;
+  readonly options: HostQueryTanstackOptions<Method, TData, TSelected> | null;
   /** Captures ordering state at dispatch. The signal is shared by the fetch's retries. */
   readonly captureRequestContext?: (signal: AbortSignal) => TRequestContext;
   /**
@@ -227,11 +234,14 @@ export interface UseHostQueryWithResponseMapOptions<
 export type UseHostQueryOptions<
   Registry extends HostRpcRegistry,
   Method extends keyof Registry & keyof HostRpcRegistry & string,
+  TSelected = ResponseOfMethod<Registry, Method>,
 > = Omit<
   UseHostQueryWithResponseMapOptions<
     Registry,
     Method,
-    ResponseOfMethod<Registry, Method>
+    ResponseOfMethod<Registry, Method>,
+    undefined,
+    TSelected
   >,
   "mapResponse" | "poolDraftsScopeId"
 >;
@@ -464,13 +474,18 @@ function withQueryEntryHash<TResult extends object>(
 export function useHostQuery<
   Registry extends HostRpcRegistry,
   Method extends keyof Registry & keyof HostRpcRegistry & string,
+  // Inferred from a `select` alone (`NoInfer` on the result): a caller that
+  // returns the result as a `UseQueryResult` must not choose it by context.
+  TSelected = ResponseOfMethod<Registry, Method>,
 >(
-  args: UseHostQueryOptions<Registry, Method>,
-): SingleHostQueryResult<ResponseOfMethod<Registry, Method>> {
+  args: UseHostQueryOptions<Registry, Method, TSelected>,
+): SingleHostQueryResult<NoInfer<TSelected>> {
   return useHostQueryWithResponseMap<
     Registry,
     Method,
-    ResponseOfMethod<Registry, Method>
+    ResponseOfMethod<Registry, Method>,
+    undefined,
+    TSelected
   >({
     ...args,
     mapResponse: (mapArgs) => mapArgs.response,
@@ -488,14 +503,16 @@ export function useHostQueryWithResponseMap<
   Method extends keyof Registry & keyof HostRpcRegistry & string,
   TData,
   TRequestContext = undefined,
+  TSelected = TData,
 >(
   args: UseHostQueryWithResponseMapOptions<
     Registry,
     Method,
     TData,
-    TRequestContext
+    TRequestContext,
+    TSelected
   >,
-): SingleHostQueryResult<TData> {
+): SingleHostQueryResult<NoInfer<TSelected>> {
   const { client, method, params, mapResponse } = args;
   const queryClient = useQueryClient();
   const conditionPollCoordinator =
@@ -622,11 +639,14 @@ export function useHostQueryWithResponseMap<
       }
     });
 
-  const finalOptions = queryOptions<TData, HostRpcError, TData>({
+  const finalOptions = queryOptions<TData, HostRpcError, TSelected>({
     ...queryOptionsWithoutReservedFields,
     ...tablePollingOptions,
     // The refusal is lasting until a computer serves, which moves the key.
     ...(computerNeeded ? { retry: false } : {}),
+    // With a `select`, TanStack shares the selected value through this
+    // function too. A part of the answer never carries the recorded
+    // capability, so it is shared as plain data.
     ...(method === "host.status" ? { structuralSharing: shareHostStatus } : {}),
     ...(method === "epic.getTaskContexts"
       ? {
@@ -671,7 +691,7 @@ export function useHostQueryWithResponseMap<
         : (callerEnabled ?? true);
     },
   });
-  const result = useQuery<TData, HostRpcError, TData>(finalOptions);
+  const result = useQuery<TData, HostRpcError, TSelected>(finalOptions);
   return withQueryEntryHash(
     result,
     computerNeeded,
@@ -820,7 +840,18 @@ export interface UseHostMutationOptions<
   readonly dispatchSignalFor?:
     | ((variables: TVariables) => AbortSignal | undefined)
     | null;
+  /** A verified authority held until the request leaves the queue and settles. */
+  readonly admitDispatch?: HostDispatchAdmissionFor<TVariables> | undefined;
 }
+
+export interface HostDispatchAdmission {
+  readonly signal: AbortSignal;
+  readonly release: () => void;
+}
+
+export type HostDispatchAdmissionFor<TVariables> = (
+  variables: TVariables,
+) => Promise<HostDispatchAdmission>;
 
 type FollowSettingsSave<
   Registry extends VersionedRpcRegistry,
@@ -984,9 +1015,19 @@ function dispatchOnPress<
     const requirement = args.requiredHostMethodVersion?.(variables) ?? null;
     const idempotencyKey = args.idempotencyKey?.(variables) ?? null;
     // A keyed dispatch carries both retry identity and version floor.
-    const dispatch = (): Promise<ResponseOfMethod<Registry, Method>> => {
+    const dispatchWithAdmission = (
+      admission: AbortSignal | undefined,
+    ): Promise<ResponseOfMethod<Registry, Method>> => {
       const signal = args.signalFor?.(variables) ?? undefined;
-      const dispatchSignal = args.dispatchSignalFor?.(variables) ?? undefined;
+      const queued = args.dispatchSignalFor?.(variables) ?? undefined;
+      let dispatchSignal = queued ?? admission;
+      if (queued !== undefined && admission !== undefined) {
+        dispatchSignal = guardHostDispatch(
+          anyAbortSignal([queued, admission]),
+          () =>
+            hostDispatchIsCurrent(queued) && hostDispatchIsCurrent(admission),
+        );
+      }
       signal?.throwIfAborted();
       if (idempotencyKey !== null || dispatchSignal !== undefined) {
         return client.requestWithOptions(args.method, params, {
@@ -1012,6 +1053,21 @@ function dispatchOnPress<
         ? client.request(args.method, params)
         : client.requestWithSignal(args.method, params, signal);
     };
+    const admitDispatch = args.admitDispatch;
+    const dispatch =
+      admitDispatch === undefined
+        ? () => dispatchWithAdmission(undefined)
+        : async () => {
+            const admission = await admitDispatch(variables);
+            try {
+              admission.signal.throwIfAborted();
+              const response = await dispatchWithAdmission(admission.signal);
+              admission.signal.throwIfAborted();
+              return response;
+            } finally {
+              admission.release();
+            }
+          };
     const mapDispatchError = args.mapDispatchError;
     // `.catch` directly on the dispatch, never chained after a `.then`: a
     // catch downstream of a success arm also catches what that arm throws,

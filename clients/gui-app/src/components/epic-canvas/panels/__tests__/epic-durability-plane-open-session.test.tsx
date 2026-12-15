@@ -369,7 +369,6 @@ function stateSnapshot(
           ],
     deletedArtifacts: [],
     commentThreads: [],
-    roleClaims: { revision: 1, claims: [] },
     epicMeta: {
       revision: 1,
       meta: { title: INITIAL_TITLE, updatedAt: 1000 },
@@ -416,7 +415,6 @@ function titleDelta(
     commentThreadUpserts: [],
     commentThreadRemovals: [],
     epicMeta: { revision: 2, meta: { title, updatedAt: 2000 } },
-    roleClaims: null,
   });
   if (parsed.kind !== "delta") {
     throw new Error("expected an epic title delta");
@@ -1683,7 +1681,6 @@ describe("open-session durability status in the connection pill", () => {
     const rig = await openStatusRig(POOL_HOST_ID, POOL_SNAPSHOT, null, null);
     const authority = mountTestSelectionAuthority({
       hosts: [fleetHost(COMPUTER_HOST_ID, "remote")],
-      savedPick: COMPUTER_HOST_ID,
       readyComputers: [COMPUTER_HOST_ID],
     });
     expect(authority.snapshot().servingPeer).toEqual({
@@ -1726,7 +1723,6 @@ describe("open-session durability status in the connection pill", () => {
       );
       const authority = mountTestSelectionAuthority({
         hosts: [fleetHost(COMPUTER_HOST_ID, "remote")],
-        savedPick: COMPUTER_HOST_ID,
         readyComputers: [COMPUTER_HOST_ID],
       });
       expect(authority.snapshot().servingPeer).toEqual({
@@ -1795,7 +1791,6 @@ describe("open-session durability status in the connection pill", () => {
     const authority = mountTestSelectionAuthority({
       hosts: [fleetHost(COMPUTER_HOST_ID, "remote")],
       authenticatedSessions: true,
-      savedPick: COMPUTER_HOST_ID,
       readyComputers: [COMPUTER_HOST_ID],
     });
     expect(authority.snapshot().servingPeer).toEqual({

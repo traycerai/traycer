@@ -452,12 +452,14 @@ interface StandInClient {
 export const pickerHostMocks = {
   clientForHostId: (): {
     useHostClientForHostId: (hostId: string | null) => StandInClient;
+    useHostDirectoryEntryForHostId: (hostId: string | null) => null;
   } => ({
     useHostClientForHostId: (hostId: string | null): StandInClient => ({
       id: hostId ?? "default",
       getActiveHostId: () => hostId ?? "default",
       getActiveHost: () => ({ websocketUrl: "ws://127.0.0.1:59998/stream" }),
     }),
+    useHostDirectoryEntryForHostId: (_hostId: string | null): null => null,
   }),
   reactiveHostReadiness: (): {
     useReactiveHostReadiness: (client: StandInClient | null) => {

@@ -12,6 +12,17 @@ import type { ChatMessageActions } from "@/components/chat/chat-message";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
+import {
+  courierSendKey,
+  NO_COURIER_REACTIONS,
+  VIEWER_REACTION_KEY,
+  type CourierReactions,
+} from "@/components/courier/courier-reaction-pairing";
+import type { CourierReactionEmoji } from "@/components/courier/courier-reactions";
+import {
+  CourierReactionsContext,
+  type CourierReactionsValue,
+} from "@/components/courier/courier-reactions-context";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import {
   SandboxSetupTranscriptContext,
@@ -34,6 +45,7 @@ import { readCourierReply } from "@/stores/courier/courier-reply-store";
 import { encodeBase64 } from "@/stores/epics/open-epic/runtime/dirty-watermark";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { WAITING_STATUS_LABEL } from "@/stores/composer/chat-store";
 import type {
   ApprovalSegment,
@@ -41,6 +53,7 @@ import type {
   InterviewSegment,
   ToolSegment,
 } from "@/stores/composer/chat-store";
+import { Toaster } from "@/components/ui/sonner";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
   createFixtureMessengerFactory,
@@ -54,7 +67,7 @@ import "@/index.css";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
 
 /**
- * A BUBBLE'S ACTIONS FLOAT ON ITS EDGE WITHOUT COVERING ANYTHING, in real Chrome.
+ * A BUBBLE'S ACTIONS AS A CORNER CAPSULE WITHOUT COVERING ANYTHING, in real Chrome.
  *
  * The real `ChatMessages` list under the bubble view's skin, in a bot's
  * conversation, over bubbles that end in each kind of content (one line, a
@@ -74,21 +87,34 @@ declare global {
     __courierBubbleLineRoom?: {
       readonly ready: true;
       readonly setTheme: (mode: "light" | "dark") => void;
+      readonly reactions: () => ReadonlyArray<{
+        onMessageId: string;
+        onBlockId: string;
+        emoji: string | null;
+      }>;
       /** Adds a send to the running turn, as the agent's next message would. */
       readonly appendSend: () => void;
+      /** Replaces the running turn's latest send while its row stays mounted. */
+      readonly setRunningText: (text: string) => void;
+      /** Appends a bot row while the test keeps focus on a prior action. */
+      readonly appendBotMessage: () => void;
       /** The text of the reply the message box holds, or `null`. */
       readonly replyText: () => string | null;
       /** Whether a person's messages offer Edit, as one the host may change does. */
       readonly setEditable: (editable: boolean) => void;
       /** Binds the bot's chat (`?scope=late` starts without it), which mounts the actions of every message drawn. */
       readonly bindScope: () => void;
+      /** Removes the chat scope while leaving the transcript mounted. */
+      readonly unbindScope: () => void;
       /**
        * What the person's twelve-line message ("Own twelve") offers: only to
        * copy (the host has not stored it), the four actions, or those and Edit.
        */
       readonly setOwnActions: (mode: OwnActions) => void;
+      readonly setOwnText: (text: string) => void;
       /** The height the message box takes over the list's foot (`--transcript-end-inset`). */
       readonly setComposerInset: (px: number) => void;
+      readonly hasThreadTab: () => boolean;
     };
   }
 }
@@ -118,8 +144,19 @@ const GROUP = new URLSearchParams(window.location.search).get("group") === "1";
  */
 const MENTION =
   new URLSearchParams(window.location.search).get("mention") === "1";
-const SIDE_SCENE =
-  new URLSearchParams(window.location.search).get("scene") === "side";
+const SCENE = new URLSearchParams(window.location.search).get("scene");
+const SIDE_SCENE = SCENE === "side";
+/**
+ * `?scene=capsule`: screenshot scene for the corner capsule design, with a
+ * long bot reply, a reacted bot reply right under it, a short bot reply, an
+ * own message and a bot follow-up.
+ */
+const CAPSULE_SCENE = SCENE === "capsule";
+const CAPSULE_CURRENT_REACTION: CourierReactionEmoji =
+  new URLSearchParams(window.location.search).get("current") === "party"
+    ? "🎉"
+    : "👍";
+const HAS_PANE_CHROME = SIDE_SCENE || CAPSULE_SCENE;
 /** `?extra=1`: a one-word bot bubble and a bot bubble with a link after the first bot bubble, and a long bot bubble last. */
 const EXTRA_ROWS =
   new URLSearchParams(window.location.search).get("extra") === "1";
@@ -152,6 +189,31 @@ const NO_SCOPE =
  */
 const TOOL_SWITCH =
   new URLSearchParams(window.location.search).get("toolswitch") === "1";
+/** `?react=1`: the person may react to the bot's messages, as on a host that takes reactions. */
+const REACT = new URLSearchParams(window.location.search).get("react") === "1";
+const CAPSULE_REACTIONS: CourierReactions = {
+  ...NO_COURIER_REACTIONS,
+  personReactionsBySend: new Map([
+    [
+      courierSendKey("record-1", "capsule-reacted"),
+      new Map([[VIEWER_REACTION_KEY, CAPSULE_CURRENT_REACTION]]),
+    ],
+  ]),
+};
+const reactionCalls: Array<{
+  onMessageId: string;
+  onBlockId: string;
+  emoji: string | null;
+}> = [];
+const REACTIONS_VALUE: CourierReactionsValue = {
+  reactions: CAPSULE_SCENE ? CAPSULE_REACTIONS : NO_COURIER_REACTIONS,
+  viewerUserId: VIEWER_ID,
+  react: REACT
+    ? (call) => {
+        reactionCalls.push(call);
+      }
+    : null,
+};
 const TEAMMATE_ID = "courier-bubble-line-room-teammate";
 const TEAMMATE_NAME = "Dana Okafor";
 const MINUTE_MS = 60_000;
@@ -336,9 +398,22 @@ function runningRow(at: number, sends: number): ChatMessage {
     completedAt: null,
     runState: "running",
     persistentMessageId: `record-${String(RUNNING_ROW_INDEX)}`,
-    segments: RUNNING_SENDS.slice(0, sends).map((send) =>
-      bubble(`running-${send.name}`, at, send.text),
-    ),
+    segments: [
+      ...RUNNING_SENDS.slice(0, sends).map((send) =>
+        bubble(`running-${send.name}`, at, send.text),
+      ),
+      ...Array.from(
+        { length: Math.max(0, sends - RUNNING_SENDS.length) },
+        (_, index) => {
+          const growthIndex = RUNNING_SENDS.length + index + 1;
+          return bubble(
+            `running-growth-${String(growthIndex)}`,
+            at,
+            `Growth ${String(growthIndex)}`,
+          );
+        },
+      ),
+    ],
   };
 }
 
@@ -355,6 +430,16 @@ const SVG =
   btoa(
     '<svg xmlns="http://www.w3.org/2000/svg" width="240" height="90"><rect width="240" height="90" fill="#88a"/></svg>',
   );
+const IMAGE_ATTACHMENT = {
+  kind: "image",
+  hash: null,
+  mediaType: "image/svg+xml",
+  dataUrl: SVG,
+  name: "chart",
+  size: 100,
+} as const;
+const INTERACTIVE_IMAGE =
+  new URLSearchParams(window.location.search).get("interactive-image") === "1";
 const LONG = Array.from(
   { length: 30 },
   (_, i) => `Line ${String(i)} of a long message the person pasted in.`,
@@ -439,6 +524,12 @@ function sideConversation(): ChatMessage[] {
               "Linkline: see [the page](https://example.com/page)",
             ),
           ]),
+          botRow(26, at(1), [
+            bubble("side-image", at(1), `Image: the chart\n\n![chart](${SVG})`),
+          ]),
+          botRow(27, at(1), [
+            quoted("side-quote", at(1), "Quote: yes, that one is checked."),
+          ]),
         ]
       : []),
     {
@@ -459,6 +550,7 @@ function sideConversation(): ChatMessage[] {
           // Plain text above the last bubble, so no control sits next to it.
           botRow(11, at(9), [bubble("plain", at(9), lines("Plain", 3))]),
           botRow(10, at(9), [bubble("tail", at(9), long("Tail"))]),
+          runningRow(at(10), 3),
         ]
       : []),
     ...(GROUP ? groupRows(at(8)) : []),
@@ -468,8 +560,39 @@ function sideConversation(): ChatMessage[] {
   ];
 }
 
+/** The bubbles of `?scene=capsule`, in the order the list draws them. */
+function capsuleConversation(): ChatMessage[] {
+  const at = (minutes: number): number => START + minutes * MINUTE_MS;
+  return [
+    botRow(0, at(0), [
+      bubble(
+        "capsule-long",
+        at(0),
+        "I traced the missing rows to the nightly export. It skips a report when the person who created it has left the team. I changed the query to keep those reports and show \u201cFormer member\u201d in the owner column. The new test passes, and the totals now match the dashboard. I checked the CSV against last Friday\u2019s report too.",
+      ),
+    ]),
+    botRow(1, at(1), [
+      bubble(
+        "capsule-reacted",
+        at(1),
+        "The export now includes reports from former teammates. I checked the weekly file too, and the totals match.",
+      ),
+    ]),
+    botRow(2, at(2), [bubble("capsule-short", at(2), "All green.")]),
+    personRow(3, at(3), "Please check the export again before we ship."),
+    botRow(4, at(4), [
+      bubble(
+        "capsule-followup",
+        at(4),
+        "I\u2019ll check the weekly report too.",
+      ),
+    ]),
+  ];
+}
+
 function conversation(): ChatMessage[] {
   if (SIDE_SCENE) return sideConversation();
+  if (CAPSULE_SCENE) return capsuleConversation();
   const at = (minutes: number): number => START + minutes * MINUTE_MS;
   const later = START + 2 * DAY_MS;
   return [
@@ -560,6 +683,14 @@ function conversation(): ChatMessage[] {
       statusLabel: WAITING_STATUS_LABEL,
     },
     ...(GROUP ? groupRows(later + 6 * MINUTE_MS) : []),
+    ...(INTERACTIVE_IMAGE
+      ? [
+          {
+            ...personRow(29, later + 7 * MINUTE_MS, "Interactive image: chart"),
+            attachments: [IMAGE_ATTACHMENT],
+          },
+        ]
+      : []),
   ];
 }
 
@@ -656,8 +787,21 @@ function bindChats(): void {
 }
 if (!LATE_SCOPE) bindChats();
 
-// The side scene's bot offers Create thread once its computer takes thread creation.
 if (SIDE_SCENE) {
+  const tabId = useEpicCanvasStore
+    .getState()
+    .resolveTargetTabForEpic(EPIC_ID, "Release task");
+  useEpicCanvasStore.getState().openBotsPaneTileInTab(tabId, {
+    id: CHAT_ID,
+    instanceId: INSTANCE_ID,
+    type: "chat",
+    name: BOT_NAME,
+    hostId: HOST_ID,
+  });
+}
+
+// The side and capsule scenes' bot offers Create thread once its computer takes thread creation.
+if (HAS_PANE_CHROME) {
   recordNegotiatedHostManifest(HOST_ID, {
     "epic.createChat": { major: 1, minor: 6 },
   });
@@ -684,6 +828,7 @@ function Conversation(): ReactNode {
   useLayoutEffect(() => {
     window.__courierBubbleLineRoom = {
       ready: true,
+      reactions: () => [...reactionCalls],
       setTheme: (mode) => {
         useSettingsStore.getState().setTheme(mode);
       },
@@ -691,6 +836,9 @@ function Conversation(): ReactNode {
         readCourierReply({ hostId: HOST_ID, chatId: CHAT_ID })?.text ?? null,
       setEditable,
       bindScope: bindChats,
+      unbindScope: () => {
+        SESSION.store.setState({ chats: { allIds: [], byId: {} } });
+      },
       setOwnActions: (mode) => {
         setOwnActions(mode);
         setMessages((before) =>
@@ -704,7 +852,38 @@ function Conversation(): ReactNode {
           ),
         );
       },
+      setOwnText: (text) => {
+        setMessages((before) =>
+          before.map((message) =>
+            message.persistentMessageId === OWN_TWELVE_RECORD
+              ? {
+                  ...message,
+                  content: text,
+                }
+              : message,
+          ),
+        );
+      },
       setComposerInset: setInset,
+      appendBotMessage: () => {
+        const at = START + 20 * MINUTE_MS;
+        setMessages((before) => [
+          ...before,
+          botRow(20, at, [
+            bubble("appended-focus", at, "Appended after focus."),
+          ]),
+        ]);
+      },
+      hasThreadTab: () => {
+        const store = useEpicCanvasStore.getState();
+        return Object.values(store.canvasByTabId).some(
+          (canvas) =>
+            canvas !== undefined &&
+            Object.values(canvas.tilesByInstanceId).some(
+              (tile) => tile?.type === "chat" && tile.id === THREAD_CHAT_ID,
+            ),
+        );
+      },
       appendSend: () => {
         setMessages((before) =>
           before.map((message) =>
@@ -712,6 +891,29 @@ function Conversation(): ReactNode {
               ? message
               : runningRow(message.createdAt, message.segments.length + 1),
           ),
+        );
+      },
+      setRunningText: (text) => {
+        setMessages((before) =>
+          before.map((message) => {
+            if (message.runState === null) return message;
+            const last = message.segments.at(-1);
+            if (
+              last === undefined ||
+              last.kind !== "tool" ||
+              last.agentMessageSend === null
+            ) {
+              return message;
+            }
+            const updated: ToolSegment = {
+              ...last,
+              agentMessageSend: { ...last.agentMessageSend, message: text },
+            };
+            return {
+              ...message,
+              segments: [...message.segments.slice(0, -1), updated],
+            };
+          }),
         );
       },
     };
@@ -772,7 +974,7 @@ function Conversation(): ReactNode {
   ) : (
     list
   );
-  return (
+  const skinned = (
     <CourierSkinContext value>
       <div
         className="flex min-h-0 flex-1 flex-col"
@@ -799,6 +1001,13 @@ function Conversation(): ReactNode {
       </div>
     </CourierSkinContext>
   );
+  return REACT || CAPSULE_SCENE ? (
+    <CourierReactionsContext value={REACTIONS_VALUE}>
+      {skinned}
+    </CourierReactionsContext>
+  ) : (
+    skinned
+  );
 }
 
 useAuthStore.setState({
@@ -822,7 +1031,7 @@ export function CourierBubbleLineRoomFixture(): ReactNode {
           <TabHostContext value={HOST_ID}>
             <TombstonedProfileContext value={resolveRemovedProfile}>
               <div
-                data-testid={SIDE_SCENE ? "chat-tile" : undefined}
+                data-testid={HAS_PANE_CHROME ? "chat-tile" : undefined}
                 style={
                   Number.isFinite(PANE_WIDTH)
                     ? { width: PANE_WIDTH }
@@ -830,7 +1039,7 @@ export function CourierBubbleLineRoomFixture(): ReactNode {
                 }
                 className="flex h-safe-dvh w-full flex-col bg-canvas text-canvas-foreground"
               >
-                {SIDE_SCENE ? (
+                {HAS_PANE_CHROME ? (
                   <div className="flex h-10 shrink-0 items-center border-b px-3">
                     <button type="button" data-testid="fixture-header-control">
                       Header
@@ -838,7 +1047,7 @@ export function CourierBubbleLineRoomFixture(): ReactNode {
                   </div>
                 ) : null}
                 <Conversation />
-                {SIDE_SCENE ? (
+                {HAS_PANE_CHROME ? (
                   <div className="shrink-0 border-t p-2">
                     <textarea
                       data-testid="fixture-composer"
@@ -849,6 +1058,7 @@ export function CourierBubbleLineRoomFixture(): ReactNode {
                   </div>
                 ) : null}
               </div>
+              <Toaster />
             </TombstonedProfileContext>
           </TabHostContext>
         </EpicViewTabContext>

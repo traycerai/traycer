@@ -33,7 +33,7 @@ The search box looks through Tasks and the messages inside them. Three tabs choo
 |---|---|
 | **All** | Matching Tasks, then matching messages. |
 | **Tasks** | Only Tasks. The box reads "Search by title, repo, branch, or PR". |
-| **Messages** | Only agents with matching messages. The box names the host it searches. |
+| **Messages** | Only agents with matching messages. |
 
 Task search matches:
 
@@ -41,9 +41,9 @@ Task search matches:
 - The branch of any of its worktrees, and its pull request number (`84`, `#84`, or `PR #84`).
 - A worktree's folder name, or its full path when the query contains `/`.
 
-Branch, pull request, and worktree matches come only from worktrees on the active host.
+History checks branches, pull requests, and worktree paths only on the computer shown under **Messages**.
 
-Message search looks through agent messages stored on the active host, across all your Tasks, and needs at least 2 characters. Click a result to open the agent at that message. History's filters don't apply to messages; when a filter is on, the Messages section says "Filters apply to tasks only." Use **Refine in messages search** to continue in [Search agents](/concepts/search-and-navigation).
+Message search needs a connected computer. Type at least 2 characters to search messages stored on that computer across all your Tasks. Click a result to open the agent at that message. History's filters don't apply to messages. When a filter is on, the Messages section says "Filters apply to tasks only." Use **Refine in messages search** to continue in [Search agents](/concepts/search-and-navigation#search-agents).
 
 Press **Esc** to clear the search. The arrow keys move from the search box into the results and back.
 
@@ -112,7 +112,9 @@ Renaming, deleting, and pinning need a confirmed sign-in.
 
 ### Delete Tasks
 
-Deleting asks for confirmation and can't be undone. If the Tasks you're deleting have worktrees on the active host that no other Task uses, the confirmation adds **Remove local worktrees too?**, listing each worktree with anything that would be lost, such as uncommitted changes or commits not on the default branch. Worktrees proven safe to remove are checked for you; check or uncheck the rest.
+Deleting asks for confirmation and can't be undone. Traycer looks for worktrees on the host it's connected to. **Remove local worktrees too?** lists only idle worktrees that belong exclusively to the Tasks you're deleting.
+
+Review what you'd lose, such as uncommitted changes or commits missing from the default branch. Traycer preselects worktrees it can safely remove. You can change the selection before confirming.
 
 Checked worktrees are removed the same way [Sweep](/concepts/sweep) removes them, including their teardown script. Unchecked worktrees stay on disk; find them later in [Settings › Worktrees](/settings/worktrees).
 

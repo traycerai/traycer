@@ -24,7 +24,6 @@ import type {
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TaskPanelBotsTab } from "@/components/task-bots/task-panel/task-panel-bots-tab";
-import { TaskPanelThreadsTab } from "@/components/task-bots/task-panel/task-panel-threads-tab";
 import {
   EpicSessionContext,
   handleHostIds,
@@ -61,7 +60,7 @@ import "@/index.css";
  * The real `TaskPanelBotsTab` in a phone-width column over five bots, one
  * idle, one working with three agents, one whose last turn failed, and two
  * the task's chat migration names, one still working that could not be checked
- * and one set aside, with the Threads tab over them below, on a host that
+ * and one set aside, on a host that
  * negotiated
  * `epic.createChat` at the version that shows each row's New thread. The
  * stores a click lands in are the product's own: the task's canvas (a bot
@@ -314,7 +313,7 @@ document.addEventListener(
   "click",
   (event) => {
     if (!(event.target instanceof Element)) return;
-    const control = event.target.closest("button");
+    const control = event.target.closest('button, [role="menuitem"]');
     if (control === null) return;
     clickedControls.push(
       control.getAttribute("aria-label") ?? control.textContent,
@@ -572,8 +571,8 @@ if (SURFACE !== null) {
 useDesktopDialogStore.setState({ reportIssueAvailable: true });
 
 /**
- * `?settings-dialog` also mounts the bot settings dialog the gear opens, on a
- * host that supports the writes it makes.
+ * `?settings-dialog` also mounts the bot settings dialog the menu's Edit bot
+ * opens, on a host that supports the writes it makes.
  */
 const WITH_SETTINGS_DIALOG = new URLSearchParams(window.location.search).has(
   "settings-dialog",
@@ -715,9 +714,10 @@ if (WITH_SETTINGS_DIALOG) {
   }));
 }
 
-/** The bot's fresh-thread plus shows from `epic.createChat` 1.6 on. */
+/** The menu's New thread shows from `epic.createChat` 1.6 on, Archive from `epic.setChatArchived`. */
 recordNegotiatedHostManifest(HOST_ID, {
   "epic.createChat": { major: 1, minor: 6 },
+  "epic.setChatArchived": { major: 1, minor: 1 },
   ...(WITH_SETTINGS_DIALOG
     ? {
         "epic.setChatAppearance": { major: 1, minor: 0 },
@@ -757,7 +757,7 @@ function openedChatIds(): ReadonlyArray<string> {
   return ids;
 }
 
-/** A thread the plus opens is a chat tile too, so only the bots' ids count. */
+/** A thread New thread opens is a chat tile too, so only the bots' ids count. */
 function openedBotIds(): ReadonlyArray<string> {
   return openedChatIds().filter((id) => BOT_IDS.has(id));
 }
@@ -842,20 +842,15 @@ function SurfaceBody(): ReactNode {
     );
   }
   return (
-    <>
-      <div data-testid="panel-column" style={{ width: COLUMN_WIDTH }}>
-        <TaskPanelBotsTab
-          epicId={EPIC_ID}
-          tabId={VIEW_TAB_ID}
-          sessionHostId={HOST_ID}
-          bots={BOTS}
-          frontBotId={null}
-        />
-      </div>
-      <div className="mt-4" style={{ width: COLUMN_WIDTH }}>
-        <TaskPanelThreadsTab epicId={EPIC_ID} tabId={VIEW_TAB_ID} bots={BOTS} />
-      </div>
-    </>
+    <div data-testid="panel-column" style={{ width: COLUMN_WIDTH }}>
+      <TaskPanelBotsTab
+        epicId={EPIC_ID}
+        tabId={VIEW_TAB_ID}
+        sessionHostId={HOST_ID}
+        bots={BOTS}
+        frontBotId={null}
+      />
+    </div>
   );
 }
 

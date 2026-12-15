@@ -331,9 +331,6 @@ vi.mock("@/hooks/environment/use-environment-list-query", async () => {
     },
   };
 });
-vi.mock("@/hooks/environment/use-reread-environment-list-on-focus", () => ({
-  useRereadEnvironmentListOnFocus: () => undefined,
-}));
 
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -426,7 +423,7 @@ function TaskListGroups(props: {
   });
   return (
     <>
-      <TaskListEnvironmentSwitcher rowRef={ROW_REF} />
+      <TaskListEnvironmentSwitcher rowRef={ROW_REF} form="boxed" />
       <output
         data-testid="new-task-target"
         data-host-id={newTask.environment.hostId ?? ""}
@@ -736,7 +733,7 @@ describe("a new task syncing to its environment", () => {
     render(
       <QueryClientProvider client={queryClient}>
         <NewTaskActionHost />
-        <TaskListEnvironmentSwitcher rowRef={ROW_REF} />
+        <TaskListEnvironmentSwitcher rowRef={ROW_REF} form="boxed" />
       </QueryClientProvider>,
     );
     openSwitcher();

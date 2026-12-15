@@ -85,20 +85,19 @@ vi.mock("@/hooks/worktree/use-worktree-list-bindings-for-epic-query", () => ({
   },
 }));
 
-// Sandbox staging has its own suites (`composer/__tests__`): here the picker
-// stages nothing and the send is never intercepted.
+// Keep task discovery inert while exercising the real stage store and picker.
 vi.mock(
   "@/components/composer/use-sandbox-staging",
   async (importOriginal) => ({
     ...(await importOriginal<
       typeof import("@/components/composer/use-sandbox-staging")
     >()),
-    useSandboxStagingTask: () => ({
+    useSandboxStagingTask: (epicId: string) => ({
+      epicId,
       hosts: null,
       groups: [],
       collaborators: null,
     }),
-    useSandboxStaging: () => null,
   }),
 );
 vi.mock(
@@ -159,7 +158,6 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
         hosts: hostOptionsInputs.hosts ?? [
           hostScopeOptionFixture({ hostId: "host-1", name: "MacBook" }),
         ],
-        activeHostId: "host-1",
       }),
   };
 });
@@ -191,6 +189,7 @@ vi.mock("@/lib/host", async () => ({
     directory: {
       refresh: () => Promise.resolve([]),
       selectById: () => undefined,
+      findById: () => null,
       onChange: () => ({ dispose() {} }),
       getLocalHostId: () => null,
     },
@@ -683,7 +682,7 @@ describe("<MobileNewTerminalDialog />", () => {
     expect(screen.queryByTestId("mobile-epic-new-terminal-dialog")).toBeNull();
   });
 
-  it("opens New terminal, wakes an offered stopped sandbox, and launches after it is ready", () => {
+  it("stages an offered stopped sandbox without waking it, then launches on that destination", () => {
     hostOptionsInputs.bindToAuthority = true;
     const authority = mountTestSelectionAuthority({
       hosts: [
@@ -717,16 +716,18 @@ describe("<MobileNewTerminalDialog />", () => {
     expect(screen.getByTestId("mobile-epic-new-terminal-dialog")).toBeTruthy();
 
     fireEvent.click(screen.getByTestId("settings-host-switcher"));
+    fireEvent.click(screen.getByRole("button", { name: "Browse all hosts" }));
     fireEvent.click(screen.getByRole("option", { name: /Stopped sandbox/ }));
 
-    expect(sandboxWake.pick).toHaveBeenCalledWith(stopped, null);
+    expect(sandboxWake.pick).not.toHaveBeenCalled();
     const surfaceKey = tabSurfaceKey("new-terminal", tabId);
+    expect(readStagedSandbox(surfaceKey)).toMatchObject({
+      phase: "staged",
+      target: { kind: "existing", hostId: sandboxHost.id },
+    });
     expect(useSurfaceHostSelectionStore.getState().selections[surfaceKey]).toBe(
       sandboxHost.id,
     );
-    const wakingLaunch = screen.getByRole("button", { name: "Launch" });
-    expect(wakingLaunch.matches(":disabled")).toBe(true);
-    fireEvent.click(wakingLaunch);
     expect(
       tabTiles(tabId).filter((tile) => tile.type === "terminal"),
     ).toHaveLength(0);
@@ -734,7 +735,7 @@ describe("<MobileNewTerminalDialog />", () => {
     act(() => {
       authority.connectComputer(sandboxHost.id);
     });
-    fireEvent.click(screen.getByRole("button", { name: "Launch" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open terminal" }));
 
     const launched = tabTiles(tabId).filter((tile) => tile.type === "terminal");
     expect(launched).toHaveLength(1);
@@ -742,6 +743,7 @@ describe("<MobileNewTerminalDialog />", () => {
     expect(terminal.hostId).toBe(sandboxHost.id);
     expect(launchedTerminalCwd(terminal)).toBe("/home/sandbox");
     expect(onClose).toHaveBeenCalledOnce();
+    expect(sandboxWake.pick).not.toHaveBeenCalled();
   });
 
   it("marks the store pending identity and accepts a durable create job for a folderless launch", () => {

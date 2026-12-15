@@ -1,4 +1,3 @@
-import { readChatPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
 import { artifactMentionContextType } from "@traycer/protocol/common/composer-mention-attrs";
@@ -13,14 +12,15 @@ import {
   MANAGED_COMMAND_OUTPUT_DND_TYPE,
   SIDEBAR_NODE_DND_TYPE,
   SIMULATOR_TILE_DND_TYPE,
-  TASK_PANEL_CHAT_DND_TYPE,
   TERMINAL_TILE_DND_TYPE,
   WORKSPACE_FILE_DND_TYPE,
   WORKSPACE_FOLDER_DND_TYPE,
   type EpicCanvasDragSourceData,
-  type EpicCanvasTaskPanelChatDragData,
 } from "@/components/epic-canvas/dnd/dnd";
-import { taskChatMentionEntry } from "@/components/chat/composer/picker/task-bot-mention-entries";
+import {
+  chatMentionableInBox,
+  taskChatMentionEntry,
+} from "@/components/chat/composer/picker/task-bot-mention-entries";
 import { currentEpicArtifactMentionEntry } from "@/components/chat/composer/picker/use-mention-items";
 import { mentionAttachmentFromSuggestion } from "@/lib/composer/mentions/attachments";
 import { taskMentionTitleFromRawTitle } from "@/lib/composer/mentions/task-mention-helpers";
@@ -35,6 +35,11 @@ import {
   getEpicSessionHandleHostId,
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import {
+  sameChatIdentity,
+  taskChatIdentity,
+} from "@/components/task-bots/chat-authority";
 import { getBasename } from "@/lib/path/cross-platform-path";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
@@ -120,22 +125,83 @@ function chatMention(
   return entry === null ? null : mentionAttachmentFromSuggestion(entry);
 }
 
+type SidebarNodeDragData = Extract<
+  EpicCanvasDragSourceData,
+  { readonly kind: typeof SIDEBAR_NODE_DND_TYPE }
+>;
+
+/**
+ * The open task while the chat a task panel row was dragged for is still the
+ * one the task holds under its id: no known host or owner differs
+ * (`sameChatIdentity`; a fork keeps its source's id). `null` when the task is
+ * closed, the chat is gone, or another chat now holds its id.
+ */
+function draggedChatState(source: SidebarNodeDragData): OpenEpicState | null {
+  const handle = getOpenEpicRegistry().peek(source.epicId);
+  if (handle === null) return null;
+  const state = handle.store.getState();
+  const chats = state.chats.byId;
+  if (!Object.hasOwn(chats, source.nodeId)) return null;
+  const live = taskChatIdentity(
+    chats[source.nodeId],
+    getEpicSessionHandleHostId(handle),
+  );
+  const dragged = {
+    id: source.nodeId,
+    hostId: source.hostId,
+    userId: source.ownerUserId,
+  };
+  return sameChatIdentity(dragged, live) ? state : null;
+}
+
+/**
+ * The one line a box shows while a dragged task panel row is over it that the
+ * box's @-menu does not offer (`chatMentionableInBox`: the box's own chat, or
+ * its own bot), naming the chat as that menu names it; `null` for every other
+ * drop, and for a chat that is gone or no longer the one dragged.
+ */
+export function chatMentionRefusal(
+  source: EpicCanvasDragSourceData,
+  box: ComposerMentionDropBox,
+): string | null {
+  if (source.kind !== SIDEBAR_NODE_DND_TYPE || !source.mentionOnly) {
+    return null;
+  }
+  const state = draggedChatState(source);
+  if (state === null) return null;
+  if (chatMentionableInBox(state, source.nodeId, box.chatId)) return null;
+  const entry = taskChatMentionEntry({
+    state,
+    epicId: source.epicId,
+    epicTitle: taskMentionTitleFromRawTitle(state.epic.title),
+    chatId: source.nodeId,
+    currentChatId: null,
+  });
+  return entry === null
+    ? null
+    : `Can't mention ${entry.label} in its own conversation`;
+}
+
+/**
+ * A chat dragged from a task panel row: exactly what the box's @-menu
+ * inserts for it, and nothing where that menu does not offer it or the chat
+ * is no longer the one dragged. An artifact row: its artifact, on the box's
+ * host only.
+ */
 function sidebarNodeMention(
-  source: Extract<
-    EpicCanvasDragSourceData,
-    { readonly kind: typeof SIDEBAR_NODE_DND_TYPE }
-  >,
+  source: SidebarNodeDragData,
   target: ComposerMentionDropBox,
 ): MentionAttachment | null {
+  if (source.mentionOnly) {
+    if (draggedChatState(source) === null) return null;
+    return chatMention(source.epicId, source.nodeId, target);
+  }
   if (source.hostId !== target.hostId) return null;
   const handle = getOpenEpicRegistry().peek(source.epicId);
   if (handle === null) return null;
   const state = handle.store.getState();
   const record = epicTreeRecordForNodeId(state, source.nodeId, source.hostId);
   if (record === null || record.hostId !== source.hostId) return null;
-  if (record.type === "chat") {
-    return chatMention(source.epicId, record.id, target);
-  }
   if (!isEpicArtifactKind(record.type)) return null;
   return artifactMention(source.epicId, {
     id: record.id,
@@ -280,40 +346,6 @@ function canvasTabMention(
   }
 }
 
-/**
- * A task panel's bot or thread row, resolved again at the drop: the record as
- * the store holds it now, mentioned only while it is still the viewer's own
- * chat, of the owner and on the host the row named at drag start, and on the
- * composer's host. A chat deleted since is gone from the store, so no
- * mention; an archived one is still the same chat, so it is mentioned. A
- * chat read-only or set aside while the task's chats are updated is not
- * mentioned either, though it was writable when the drag started. It is
- * named as the box's @-menu names it now, and refused where that menu does
- * not offer it.
- */
-function taskPanelChatMention(
-  source: EpicCanvasTaskPanelChatDragData,
-  target: ComposerMentionDropBox,
-): MentionAttachment | null {
-  const handle = getOpenEpicRegistry().peek(source.epicId);
-  if (handle === null) return null;
-  const chats = handle.store.getState().chats.byId;
-  if (!Object.hasOwn(chats, source.chatId)) return null;
-  const record = chats[source.chatId];
-  if (!record.ownedByViewer || record.userId !== source.ownerUserId) {
-    return null;
-  }
-  // A row that names no host is the session's, as the panel drew it.
-  const recordHostId = record.hostId ?? getEpicSessionHandleHostId(handle);
-  if (recordHostId !== source.hostId || recordHostId !== target.hostId) {
-    return null;
-  }
-  if (readChatPowers(handle, source.chatId, record.hostId) !== "full") {
-    return null;
-  }
-  return chatMention(source.epicId, record.id, target);
-}
-
 function unreachableDragSource(source: never): null {
   void source;
   return null;
@@ -354,8 +386,6 @@ export function mentionAttachmentFromDragSource(
       return chatArtifactMention(source, targetHostId);
     case ACTIVE_AGENT_DND_TYPE:
       return activeAgentMention(source, target);
-    case TASK_PANEL_CHAT_DND_TYPE:
-      return taskPanelChatMention(source, target);
     case ARTIFACT_TAB_DND_TYPE:
       return canvasTabMention(source, target);
     case BROWSER_TILE_DND_TYPE:

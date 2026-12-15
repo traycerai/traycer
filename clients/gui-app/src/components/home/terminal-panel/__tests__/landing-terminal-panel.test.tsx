@@ -496,6 +496,9 @@ import { LandingTerminalGestureProvider } from "@/components/home/terminal-panel
 import { useLandingPaneAnchorStore } from "@/components/home/terminal-panel/landing-pane-anchor-store";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
+import { formatChordForDisplay } from "@/lib/keybindings/chord";
+import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import { requestLandingTerminalClose } from "@/lib/terminals/landing-terminal-close-coordinator";
 import {
   readStagedSandbox,
@@ -685,7 +688,6 @@ const openOverlayApi: SystemTabModalApi = {
   openHistory: () => undefined,
   close: () => undefined,
   setSection: () => undefined,
-  promoteToTab: () => undefined,
   isOverlayActive: () => true,
 };
 
@@ -2271,7 +2273,6 @@ describe("<LandingTerminalPanel />", () => {
           route: "relay" as const,
         },
       ],
-      savedPick: "placement-computer",
       readyComputers: ["unrelated-team-computer"],
     });
     authority.goCold("placement-computer");
@@ -3281,9 +3282,7 @@ describe("<LandingTerminalPanel />", () => {
     expect(mocks.browserStreamHostIds).toContain("host-f");
   });
 
-  // The other half of the LRU: an activation past the bound brings its device
-  // in and must make room by evicting the least recently activated one that
-  // is not pinned - never the target, never the newly active host.
+  // Eviction protects both the target and the host of the selected browser tab.
   it("activating a row of an unwatched host mounts it and evicts the least recently activated non-pinned host", async () => {
     mocks.activeHostId = "host-a";
     mocks.clientActiveHostId = "host-a";
@@ -3324,7 +3323,7 @@ describe("<LandingTerminalPanel />", () => {
       LANDING_BROWSER_WATCHED_HOST_CAP,
     );
     expect(mocks.browserStreamHostIds).not.toContain("host-b");
-    // The target and the newly active host both survive the eviction.
+    // The target and the selected browser tab's host both survive eviction.
     expect(mocks.browserStreamHostIds).toContain("host-a");
   });
 
@@ -7684,6 +7683,47 @@ describe("<LandingTerminalPanel />", () => {
       await waitFor(() => {
         expect(testLayout().panelOpen).toBe(true);
       });
+    });
+
+    it("hides the reserved tab.new chord on the ready + tooltip in a browser tab, shows a free rebind, and shows the default chord on desktop", async () => {
+      try {
+        mocks.activeHostId = "host-a";
+        mocks.clientActiveHostId = "host-a";
+        mocks.primaryWorkspacePath = "/workspace/project";
+        mocks.probeData = emptyList("/Users/dev");
+        mocks.freshProbeData = mocks.probeData;
+        useLandingPanelStore
+          .getState()
+          .setPanelOpen(TEST_LANDING_PAGE_ID, true);
+        const view = render(panelUi());
+
+        const plus = await screen.findByTestId("landing-terminal-new-tab");
+        expect(tooltipTextNear(plus)).toBe("New tab");
+
+        act(() => {
+          useKeybindingStore.getState().setBinding("tab.new", "mod+shift+e");
+        });
+        expect(tooltipTextNear(plus)).toBe(
+          `New tab (${formatChordForDisplay("mod+shift+e")})`,
+        );
+
+        view.unmount();
+        act(() => {
+          useKeybindingStore.getState().resetAll();
+        });
+
+        (window as { runnerHost?: unknown }).runnerHost = {};
+        render(panelUi());
+        const desktopPlus = await screen.findByTestId(
+          "landing-terminal-new-tab",
+        );
+        expect(tooltipTextNear(desktopPlus)).toBe(
+          `New tab (${formatChordForDisplay("mod+t")})`,
+        );
+      } finally {
+        delete (window as { runnerHost?: unknown }).runnerHost;
+        useKeybindingStore.getState().resetAll();
+      }
     });
   });
 });

@@ -534,7 +534,7 @@ describe("the invited rows of the Environment dropdown", () => {
     await assertExplicitHttpInvitationFlow(harness);
   });
 
-  it("lists and accepts over authenticated HTTP without an active host", async () => {
+  it("lists and accepts invitations over authenticated HTTP when no computer serves the app", async () => {
     resetNegotiatedManifests();
     const harness = mountTeamPage(poolSource("editor"), {
       "environment.list": () => NO_ENVIRONMENTS,
@@ -588,9 +588,13 @@ describe("the invited rows of the Environment dropdown", () => {
   });
 
   it("re-reads a refused invitation list under the refreshed bearer", async () => {
-    const harness = mountVerifiedTeamProvidersPage(poolSource("editor"), {
-      "environment.list": () => NO_ENVIRONMENTS,
-    });
+    const harness = mountVerifiedTeamProvidersPage(
+      poolSource("editor"),
+      {
+        "environment.list": () => NO_ENVIRONMENTS,
+      },
+      null,
+    );
     await waitFor(() =>
       expect(harness.auth.currentAuthEra().identity).toBe("team-test-user"),
     );

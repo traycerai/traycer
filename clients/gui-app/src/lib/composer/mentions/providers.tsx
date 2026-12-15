@@ -285,7 +285,7 @@ export interface ComposerMentionProviderContext {
    */
   readonly botEntries: ReadonlyArray<EpicChatMentionEntry>;
   /**
-   * The open Task's threads as its Threads tab lists them, less the composer's
+   * The open Task's threads as its Bots tab lists them, less the composer's
    * own chat. Each is one of `agentEntries` under its thread name.
    */
   readonly threadEntries: ReadonlyArray<EpicChatMentionEntry>;
@@ -902,7 +902,7 @@ class TaskBotMentionProvider extends ComposerMentionProvider {
 
 /**
  * The **Threads** category: the open Task's threads, grouped under their bot
- * and newest first as its Threads tab lists them, the composer's own chat
+ * and newest first as its Bots tab lists them, the composer's own chat
  * left out. A thread is a chat of the Task, so a row inserts the same chat
  * mention an Agents row does.
  */
@@ -974,7 +974,7 @@ class AgentMentionProvider extends ComposerMentionProvider {
     // A bot or thread the Bots and Threads categories already offer is found
     // there by the root search, under its own name; listing it again here
     // would put the same mention in the results twice. The Agents step itself
-    // still lists every chat.
+    // still lists every chat the box may mention (`chatMentionableInBox`).
     const offeredElsewhere = new Set(
       [...context.botEntries, ...context.threadEntries].map(
         (entry) => entry.chatId,

@@ -60,7 +60,7 @@ import { useOptionalHostClient, type HostRpcRegistry } from "@/lib/host";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { useChatSearchStore } from "@/stores/chat-search/chat-search-store";
 import { useEpicDeleteInFlightReader } from "@/hooks/epic/use-epic-batch-delete-mutation";
-import { useBindingForAction } from "@/stores/settings/keybinding-store";
+import { useShownChord } from "@/stores/settings/keybinding-store";
 import {
   useSystemOverlayActive,
   useSystemTabModalActions,
@@ -160,7 +160,7 @@ function HistoryMessageHitsSection(
   // overlay it was summoned from; in the tab form there is nothing to dismiss.
   const historyOverlayActive = useSystemOverlayActive("history");
   const { close } = useSystemTabModalActions();
-  const chord = useBindingForAction("app.chat-search.open");
+  const chord = useShownChord("app.chat-search.open");
   const isEpicDeleteInFlight = useEpicDeleteInFlightReader();
 
   const openTarget = useCallback(

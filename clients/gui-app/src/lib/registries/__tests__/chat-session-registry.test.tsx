@@ -243,6 +243,7 @@ import {
   disposeAllChatSessions,
   getChatSessionRegistry,
   useChatSessionHandle,
+  useChatHasOpenTile,
   useExistingChatSessionClosure,
   useTileSessionAddress,
 } from "@/lib/registries/chat-session-registry";
@@ -508,7 +509,6 @@ function localEntry(
 function publishLease(lease: HostLeaseSnapshot): void {
   useSelectionAuthorityStore.getState().applyKernelSnapshot({
     attached: true,
-    preferredHostId: lease.hostId,
     targetHostId: lease.hostId,
     effectiveHostId: lease.hostId,
     servingPeer: { kind: "computer", hostId: lease.hostId },
@@ -2488,6 +2488,37 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
     });
   }
 
+  function holdWarmSharedSession(): void {
+    getChatSessionRegistry().acquire(
+      {
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        hostId: OWNER_HOST_ID,
+        scopeKey: "warm-shared-chat",
+      },
+      (epicId, chatId) =>
+        createChatSessionStore({
+          environment: CHAT_STORE_TEST_ENVIRONMENT,
+          hostId: OWNER_HOST_ID,
+          epicId,
+          chatId,
+          userId: null,
+          streamClientFactory: () => ({
+            sendAction: () => undefined,
+            close: () => undefined,
+            sameTurnSteeringProtocolSupported: () => true,
+            draftBlobBridgeSupported: () => true,
+            requestTranscriptRange: () => undefined,
+            requestResnapshot: () => undefined,
+          }),
+          streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
+          onAuthError: null,
+          onProviderAuthError: null,
+          wakeTransport: null,
+        }),
+    );
+  }
+
   /** The key a tab opened now would read for `instanceId`, with no binding mounted. */
   function addressRead(instanceId: string) {
     return renderHook(() => useTileSessionAddress(instanceId), {
@@ -2600,6 +2631,49 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
 
     expect(result.current.address).toEqual(OWN);
     expect(result.current.otherInstance).toBeNull();
+  });
+
+  it("tracks only a chat tile that remains on a canvas", async () => {
+    const opened = servePoolAndOwner();
+    const ownTile = renderHook(() => useChatHasOpenTile(EPIC_ID, CHAT_ID), {
+      wrapper,
+    });
+    const otherChat = renderHook(
+      () => useChatHasOpenTile(EPIC_ID, "another-chat"),
+      { wrapper },
+    );
+    const otherEpic = renderHook(
+      () => useChatHasOpenTile("another-epic", CHAT_ID),
+      { wrapper },
+    );
+    expect(ownTile.result.current).toBe(false);
+    expect(otherChat.result.current).toBe(false);
+    expect(otherEpic.result.current).toBe(false);
+
+    holdWarmSharedSession();
+    openTile(INSTANCE);
+    const tile = mountTile(INSTANCE, OWNER_USER_ID, "offline");
+    await waitFor(() => {
+      expect(on(opened, POOL_HOST_ID)).toBeDefined();
+      expect(tile.result.current.address).toEqual(OWN);
+      expect(ownTile.result.current).toBe(true);
+      expect(otherChat.result.current).toBe(false);
+      expect(otherEpic.result.current).toBe(false);
+    });
+
+    tile.unmount();
+    expect(ownTile.result.current).toBe(true);
+    closeTile(INSTANCE);
+    await waitFor(() => expect(ownTile.result.current).toBe(false));
+    expect(
+      getChatSessionRegistry().peek(EPIC_ID, CHAT_ID, OWNER_HOST_ID),
+    ).not.toBeNull();
+    expect(otherChat.result.current).toBe(false);
+    expect(otherEpic.result.current).toBe(false);
+
+    ownTile.unmount();
+    otherChat.unmount();
+    otherEpic.unmount();
   });
 
   it("keeps the pool address when the returning owner refuses the store before proving its transcript", async () => {

@@ -12,6 +12,7 @@ import {
   handleSetTitleBarOverlay,
 } from "../app/window-effects";
 import {
+  handleGetAppMetrics,
   handleGetMetrics,
   handleMeasureJsHeaps,
   handleTakeHeapSnapshot,
@@ -98,10 +99,8 @@ import {
 } from "../app/desktop-log-level";
 import {
   readAgentFeedbackConfigSync,
-  readFeatureSettings,
   readLogLevels,
   setAgentFeedbackEnabled,
-  setAgentRolesEnabled,
   setLogLevel,
 } from "@traycer/protocol/config/store";
 import { isLogLevel, type LogLevel } from "@traycer/protocol/config/log-level";
@@ -330,6 +329,10 @@ export function registerPlatformIpc(
 
   bridge.handleInvoke(RunnerHostInvoke.diagnosticsGetMetrics, () => {
     return handleGetMetrics();
+  });
+
+  bridge.handleInvoke(RunnerHostInvoke.diagnosticsGetAppMetrics, () => {
+    return handleGetAppMetrics();
   });
 
   bridge.handleInvoke(RunnerHostInvoke.diagnosticsTakeHeapSnapshot, (event) => {
@@ -562,17 +565,6 @@ export function registerPlatformIpc(
   );
 
   bridge.handleInvoke(
-    RunnerHostInvoke.agentRolesEnabledSet,
-    async (_event, enabled: unknown): Promise<FeatureSettingsSnapshot> => {
-      if (typeof enabled !== "boolean") {
-        throw new Error("featureSettings:agentRoles:set requires a boolean");
-      }
-      await setAgentRolesEnabled(enabled);
-      return readFeatureSettingsSnapshot();
-    },
-  );
-
-  bridge.handleInvoke(
     RunnerHostInvoke.agentFeedbackEnabledSet,
     async (_event, enabled: unknown): Promise<FeatureSettingsSnapshot> => {
       if (typeof enabled !== "boolean") {
@@ -589,9 +581,7 @@ export function registerPlatformIpc(
 }
 
 async function readFeatureSettingsSnapshot(): Promise<FeatureSettingsSnapshot> {
-  const features = await readFeatureSettings();
   return {
-    agentRoles: features.agentRoles,
     agentFeedback: readAgentFeedbackConfigSync().enabled,
   };
 }

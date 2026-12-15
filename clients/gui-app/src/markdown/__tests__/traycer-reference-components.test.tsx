@@ -192,7 +192,6 @@ import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 function setEffectiveHostId(hostId: string | null): void {
   useSelectionAuthorityStore.getState().applyKernelSnapshot({
     attached: true,
-    preferredHostId: hostId,
     targetHostId: hostId,
     effectiveHostId: hostId,
     servingPeer: hostId === null ? null : { kind: "computer", hostId },

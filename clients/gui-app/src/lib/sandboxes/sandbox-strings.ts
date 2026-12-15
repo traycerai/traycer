@@ -235,6 +235,8 @@ export function costLine(
   return `${awakePriceDollars(priceMcPerHour, offer)} an hour while awake · ${usesCreditsClause(configuration)}`;
 }
 
+export const UNPRICED_AWAKE_RATE = "Billed by the hour while awake";
+
 /**
  * The cost line where this server prices no shape: what it costs is said
  * on the created sandbox's own row.
@@ -242,7 +244,7 @@ export function costLine(
 export function unpricedCostLine(
   configuration: SandboxConfigurationCopy,
 ): string {
-  return `Billed by the hour while awake · ${usesCreditsClause(configuration)}`;
+  return `${UNPRICED_AWAKE_RATE} · ${usesCreditsClause(configuration)}`;
 }
 
 /** Under this, a rate or a cost reads `under $0.01`, never a rounded zero. */
@@ -505,9 +507,6 @@ export const SANDBOXES_CANT_BE_CREATED =
 
 /** The sandbox catalogue read failed: the New rows and the Start a sandbox press. */
 export const SANDBOX_SIZES_NOT_LOADED = "Sizes and regions couldn't be loaded.";
-
-/** The workspace slot of a sandbox that starts empty. */
-export const EMPTY_SANDBOX = "Empty sandbox";
 
 // ── Shape sheet ───────────────────────────────────────────────────────────
 

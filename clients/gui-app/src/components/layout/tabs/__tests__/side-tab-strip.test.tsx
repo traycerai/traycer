@@ -1345,6 +1345,109 @@ describe("<SideTabStrip />", () => {
     ).toBe(screen.getByTestId("split-quick-actions-split-a"));
   });
 
+  describe("Home's fixed row over the task list (Home on)", () => {
+    const follows = (earlier: HTMLElement, later: HTMLElement): boolean =>
+      (earlier.compareDocumentPosition(later) &
+        Node.DOCUMENT_POSITION_FOLLOWING) !==
+      0;
+
+    beforeEach(() => {
+      setHomeTabEnabled(true);
+    });
+
+    it("draws one row in the top block, under the controls and above the list, selected only while no task is in front", async () => {
+      await renderStrip("/", LEFT_STRIP);
+
+      const home = screen.getByTestId("tab-home");
+      expect(screen.getAllByTestId("tab-home")).toHaveLength(1);
+      expect(home.getAttribute("role")).toBe("tab");
+      expect(home.getAttribute("aria-label")).toBe("Home");
+      expect(screen.getByTestId("side-strip-top-block").contains(home)).toBe(
+        true,
+      );
+      expect(
+        follows(screen.getByTestId("side-strip-list-controls"), home),
+      ).toBe(true);
+      expect(follows(home, screen.getByTestId("header-tab-strip-scroll"))).toBe(
+        true,
+      );
+      expect(home.getAttribute("aria-selected")).toBe("true");
+      cleanup();
+
+      openEpicTabs(["Alpha"]);
+      await renderStrip("/elsewhere", LEFT_STRIP);
+      expect(screen.getByTestId("tab-home").getAttribute("aria-selected")).toBe(
+        "false",
+      );
+    });
+
+    it.each([
+      { how: "a click", act: (home: HTMLElement) => fireEvent.click(home) },
+      {
+        how: "Enter",
+        act: (home: HTMLElement) =>
+          fireEvent.keyDown(home, { key: "Enter", code: "Enter" }),
+      },
+    ])("opens Home on $how", async ({ act }) => {
+      openEpicTabs(["Alpha"]);
+      const router = buildRouter("/elsewhere", LEFT_STRIP, undefined);
+      render(<RouterProvider router={router} />);
+      const home = await screen.findByTestId("tab-home");
+      expect(router.state.location.pathname).toBe("/elsewhere");
+
+      act(home);
+      await flushNav();
+
+      expect(router.state.location.pathname).toBe("/home");
+    });
+
+    it("keeps the row out of the macOS title row and after it", async () => {
+      await renderStrip("/", { ...LEFT_STRIP, ownsTitleBar: true });
+
+      const home = screen.getByTestId("tab-home");
+      const titleRow = screen.getByTestId("side-strip-title-row");
+      expect(titleRow.contains(home)).toBe(false);
+      expect(follows(titleRow, home)).toBe(true);
+    });
+
+    it("draws the rail's divider and then Home's tile, above the rail's list", async () => {
+      useSideTabStripStore.setState({ collapsed: true });
+      openEpicTabs(["Alpha"]);
+      await renderStrip("/", LEFT_STRIP);
+
+      const toggle = screen.getByTestId("side-tab-strip-collapse");
+      const divider = screen.getByTestId("side-strip-rail-divider");
+      const home = screen.getByTestId("tab-home");
+      expect(follows(toggle, divider)).toBe(true);
+      expect(follows(divider, home)).toBe(true);
+      expect(follows(home, screen.getByTestId("header-tab-strip-scroll"))).toBe(
+        true,
+      );
+    });
+
+    it("draws neither the rail's divider nor Home's tile on the desktop with Home off", async () => {
+      setHomeTabEnabled(false);
+      useSideTabStripStore.setState({ collapsed: true });
+      await renderStrip("/", LEFT_STRIP);
+
+      expect(screen.queryByTestId("tab-home")).toBeNull();
+      expect(screen.queryByTestId("side-strip-rail-divider")).toBeNull();
+    });
+
+    it.each([
+      { label: "expanded", strip: PHONE_EXPANDED_STRIP, collapsed: false },
+      { label: "rail", strip: PHONE_RAIL_STRIP, collapsed: true },
+    ])(
+      "draws Home once in the phone's $label strip",
+      async ({ strip, collapsed }) => {
+        useSideTabStripStore.setState({ collapsed });
+        await renderStrip("/", strip);
+
+        expect(screen.getAllByTestId("tab-home")).toHaveLength(1);
+      },
+    );
+  });
+
   it("leaves Enter and Space on a row's close button to the button, never activating the row", async () => {
     openEpicTabs(["Alpha", "Beta"]);
     await renderStrip("/elsewhere", LEFT_STRIP);
@@ -2086,23 +2189,33 @@ describe("<SideTabStrip />", () => {
   });
 
   it("keeps the expanded strip wide enough for the title row only when it owns the title bar", async () => {
-    const titleRowFloor =
-      "wco:min-w-[calc(var(--window-leading-inset)_+_max(186px,_10.125rem_+_24px))]";
+    // The traffic lights' inset while the window shows them, the row's own
+    // 0.5rem in full screen.
+    const titleRowFloors = [
+      "min-w-[calc(0.5rem_+_max(232px,_12.875rem_+_26px))]",
+      "wco:min-w-[calc(var(--window-leading-inset)_+_max(232px,_12.875rem_+_26px))]",
+    ];
     const owning = await renderStrip("/", {
       ...LEFT_STRIP,
       ownsTitleBar: true,
     });
-    expect(owning.className).toContain(titleRowFloor);
+    for (const floor of titleRowFloors) {
+      expect(owning.className).toContain(floor);
+    }
     expect(owning.className).toContain("max-w-[40vw]");
     cleanup();
 
     const notOwning = await renderStrip("/", LEFT_STRIP);
-    expect(notOwning.className).not.toContain(titleRowFloor);
+    for (const floor of titleRowFloors) {
+      expect(notOwning.className).not.toContain(floor);
+    }
     cleanup();
 
     useSideTabStripStore.setState({ collapsed: true });
     const rail = await renderStrip("/", { ...LEFT_STRIP, ownsTitleBar: true });
-    expect(rail.className).not.toContain(titleRowFloor);
+    for (const floor of titleRowFloors) {
+      expect(rail.className).not.toContain(floor);
+    }
     expect(rail.className).not.toContain("max-w-[40vw]");
   });
 

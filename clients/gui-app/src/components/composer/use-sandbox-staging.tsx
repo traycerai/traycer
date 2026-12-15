@@ -1,5 +1,18 @@
 import { useCallback, useMemo, type ReactNode } from "react";
 import { create } from "zustand";
+import { confirmSandboxPick } from "@/components/composer/use-pool-sandbox-default";
+import { usePoolComputerUnavailable } from "@/hooks/host/use-pool-computer-unavailable";
+import { useQueryClient } from "@tanstack/react-query";
+import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { HostRpcRegistry } from "@traycer/protocol/host/index";
+import { hostQueryEntryKey } from "@/hooks/host/use-host-query";
+import { readEffectiveHostIdSnapshot } from "@/stores/host/selection-authority-store";
+import { readAppServingDecision } from "@/lib/host/app-serving-decision";
+import { cloudChatListCacheKeyIdentity } from "@/lib/chats/cloud-chat-list-cache";
+import {
+  authorizesCloudCapability,
+  useAuthStore,
+} from "@/stores/auth/auth-store";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type { EnvironmentStatusResponseV12 } from "@traycer/protocol/host/environment-schemas";
 import type {
@@ -7,6 +20,7 @@ import type {
   UserSandboxCost,
 } from "@traycer/protocol/host/sandbox-control";
 import type {
+  ListTaskHostsResponse,
   TaskHostPrincipal,
   TaskHostRow,
 } from "@traycer/protocol/host/task-host-summary";
@@ -18,12 +32,17 @@ import { isEnvironmentComputer } from "@/components/settings/environment/environ
 import { localRowCohort } from "@/components/settings/environment/local-row-cohort";
 import {
   hostOptionPickerGroup,
+  isSleepingSandboxPick,
   hostOptionTeamOwner,
 } from "@/components/settings/host-scope/host-option-model";
 import type {
   HostScopeOption,
   HostScopeSandbox,
 } from "@/components/settings/host-scope/host-scope-model";
+import {
+  hostChoiceOwner,
+  hostChoiceWakeCost,
+} from "@/components/settings/host-scope/host-choice-consequence";
 import type { HostSwitcherComposerMode } from "@/components/settings/host-scope/host-switcher";
 import {
   newRowFacts,
@@ -59,6 +78,7 @@ import {
   SANDBOX_DEFAULT_IDLE_MINUTES,
   sandboxAwakeTodayMs,
   sandboxShapeAndCostLine,
+  sandboxShapeLine,
   sandboxTodayCost,
 } from "@/lib/sandboxes/sandbox-row-lines";
 import {
@@ -119,10 +139,12 @@ export interface SandboxStagingTask {
   readonly epicId: string;
   readonly hosts: readonly TaskHostRow[] | null;
   readonly groups: readonly TaskHostGroup[];
+  readonly hasHostAtDispatch?: (hostId: string) => boolean;
   readonly collaborators: EpicCollaboratorsView | null;
 }
 
 export function useSandboxStagingTask(epicId: string): SandboxStagingTask {
+  const queryClient = useQueryClient();
   const view = useTaskHostsView(epicId);
   const hosts = view.kind === "hosts" ? view.hosts : null;
   const groups = useTaskHostGroups(epicId, hosts);
@@ -135,8 +157,40 @@ export function useSandboxStagingTask(epicId: string): SandboxStagingTask {
     staleTime: undefined,
   }).data;
   return useMemo(
-    () => ({ epicId, hosts, groups, collaborators: collaborators ?? null }),
-    [collaborators, epicId, groups, hosts],
+    () => ({
+      epicId,
+      hosts,
+      groups,
+      collaborators: collaborators ?? null,
+      hasHostAtDispatch: (hostId: string) => {
+        const auth = useAuthStore.getState();
+        const viewer = auth.contextMetadata?.userId;
+        if (!viewer || !authorizesCloudCapability(auth.status)) return false;
+        const serving = readAppServingDecision();
+        const requester = client?.getActiveHostId() ?? null;
+        const key = hostQueryEntryKey<HostRpcRegistry, "epic.listTaskHosts">({
+          hostId: requester,
+          effectiveHostId: readEffectiveHostIdSnapshot(),
+          serving,
+          method: "epic.listTaskHosts",
+          params: { taskId: epicId },
+          cacheKeyIdentity: cloudChatListCacheKeyIdentity(viewer),
+        });
+        const state = queryClient.getQueryState<
+          ListTaskHostsResponse,
+          HostRpcError
+        >(key);
+        if (
+          state?.error?.code === "FORBIDDEN" ||
+          state?.error?.code === "UNAUTHORIZED"
+        )
+          return false;
+        return (
+          state?.data?.hosts.some((host) => host.hostId === hostId) === true
+        );
+      },
+    }),
+    [client, collaborators, epicId, groups, hosts, queryClient],
   );
 }
 
@@ -174,9 +228,20 @@ export interface SandboxStagingSurface {
   /**
    * The staged block's `Open terminal instead`, beside Send: a terminal on
    * the same staged sandbox, with the same credit checks and no agent
-   * sign-in. `null` where the surface's own action is the terminal.
+   * sign-in. Terminal and fork surfaces have no such alternative.
    */
   readonly openTerminalInstead: (() => void) | null;
+  readonly stageAction?: "terminal" | "fork";
+}
+
+function stageWakeHint(surface: SandboxStagingSurface | null): string | null {
+  if (surface?.stageAction === "fork")
+    return "Choosing Fork wakes this sandbox.";
+  if (surface?.stageAction === "terminal")
+    return "Opening the terminal wakes this sandbox.";
+  if (surface?.openTerminalInstead)
+    return "Sending the draft wakes this sandbox.";
+  return null;
 }
 
 /**
@@ -250,6 +315,7 @@ export function useSandboxStaging(input: {
   const { forkOnNew } = input;
   const { memoryHostId } = input;
   const chooseAnotherHostLabel = useStageFallbackHostLine(memoryHostId);
+  const poolUnavailable = usePoolComputerUnavailable(memoryHostId);
   const { surface } = input;
   const surfaceKey = surface === null ? "" : surface.surfaceKey;
   const task = surface === null ? null : surface.task;
@@ -377,6 +443,9 @@ export function useSandboxStaging(input: {
     [forkOnNew, surfaceKey],
   );
 
+  const composerViewerId = viewerUserId.length === 0 ? null : viewerUserId;
+  const created = listedCreatedSandbox(stage, input.hosts, composerViewerId);
+
   const stageNew = useCallback(
     (facts: NewRowFacts): boolean => {
       if (facts.shape === null || catalogue === null) {
@@ -390,10 +459,13 @@ export function useSandboxStaging(input: {
       if (
         forkOnNew === null &&
         current?.target.kind === "new" &&
+        created === null &&
         stageConfigurationKey(current.target.configuration) ===
           stageConfigurationKey(facts.configuration)
-      )
+      ) {
+        confirmSandboxPick(current.target);
         return true;
+      }
       const provider = stageProviderForShape(catalogue, facts.shape);
       placeNew({
         kind: "new",
@@ -414,6 +486,7 @@ export function useSandboxStaging(input: {
     [
       catalogue,
       catalogueState,
+      created,
       forkOnNew,
       memoryHostId,
       placeNew,
@@ -427,25 +500,31 @@ export function useSandboxStaging(input: {
   // so one an agent created and has not used yet is the row's own fact.
   // Automations is never offered, and a sandbox whose row has not answered
   // is not either (it fails closed).
-  const inThisTask = useMemo(
-    () =>
-      task === null
-        ? null
-        : input.hosts.filter((host) => {
-            const summary = host.sandbox === null ? null : host.sandbox.summary;
-            const used =
-              (task.hosts ?? []).some((row) => row.hostId === host.hostId) ||
-              (summary !== null &&
-                summary.createdByAgentId !== null &&
-                summary.createdByTaskId === task.epicId);
-            return (
-              used &&
-              hostOptionPickerGroup(host, true, null) !== "hidden" &&
-              (host.sandbox === null || summary !== null)
-            );
-          }),
-    [input.hosts, task],
-  );
+  const inThisTask = useMemo(() => {
+    if (task === null) return null;
+    const order = new Map(
+      (task.hosts ?? []).map((host, index) => [host.hostId, index]),
+    );
+    return input.hosts
+      .filter((host) => {
+        const summary = host.sandbox?.summary;
+        const createdHere =
+          summary?.createdByTaskId === task.epicId &&
+          summary.createdByAgentId !== null;
+        return (
+          (order.has(host.hostId) || createdHere) &&
+          hostOptionPickerGroup(host, true, null) !== "hidden" &&
+          summary !== null
+        );
+      })
+      .sort(
+        (a, b) =>
+          (order.get(a.hostId) ?? Number.MAX_SAFE_INTEGER) -
+            (order.get(b.hostId) ?? Number.MAX_SAFE_INTEGER) ||
+          a.name.localeCompare(b.name) ||
+          a.hostId.localeCompare(b.hostId),
+      );
+  }, [input.hosts, task]);
   const epicId = task === null ? null : task.epicId;
   const creatorIds = useMemo(
     () => agentSandboxCreatorIds(inThisTask ?? [], epicId),
@@ -460,11 +539,8 @@ export function useSandboxStaging(input: {
   const costs = useSandboxCosts().data ?? null;
   const now = useSampledNow();
 
+  const wakeHint = stageWakeHint(surface);
   const composer = useMemo<HostSwitcherComposerMode>(() => {
-    // The picker's own rule: an agent's burst sandbox and Automations are
-    // offered only under In this task, and a teammate's team sandbox stays on
-    // the team's page.
-    const composerViewerId = viewerUserId.length === 0 ? null : viewerUserId;
     const titles = creatorTitles.split("\n");
     const creatorName = (agentId: string): string | null => {
       const title = titles[creatorIds.indexOf(agentId)] ?? "";
@@ -472,7 +548,26 @@ export function useSandboxStaging(input: {
     };
     return {
       viewerUserId: composerViewerId,
+      showConnectComputer:
+        poolUnavailable &&
+        surface !== null &&
+        surface.openTerminalInstead !== null,
       inThisTask,
+      refusalFor: restingStageRefusal,
+      isInTaskAtDispatch: (host) => {
+        if (task === null) return false;
+        const summary = host.sandbox?.summary;
+        if (
+          summary?.createdByTaskId === task.epicId &&
+          summary.createdByAgentId !== null
+        )
+          return true;
+        return (
+          task.hasHostAtDispatch?.(host.hostId) ??
+          task.hosts?.some((member) => member.hostId === host.hostId) ??
+          false
+        );
+      },
       subLinesFor: (hostId) => {
         const host = input.hosts.find((option) => option.hostId === hostId);
         if (host === undefined) return [];
@@ -481,7 +576,7 @@ export function useSandboxStaging(input: {
           now,
           epicId,
           creatorName,
-          viewerUserId: composerViewerId,
+          wakesOnPick: forkOnNew !== null,
         });
         const localLine = computerSettingsLine(
           host,
@@ -515,16 +610,14 @@ export function useSandboxStaging(input: {
         memoryHostId === null
           ? null
           : (lastConfigurationByHost[memoryHostId] ?? null),
-      stagedConfigurationKey:
-        stage === null || stage.target.kind !== "new"
-          ? null
-          : stageConfigurationKey(stage.target.configuration),
-      stagedLabel:
-        stage === null ? null : stagedLabel(stage, stagedFacts, input.hosts),
+      ...stagedPickerSelection(stage, created, stagedFacts, input.hosts),
+      pickMode: forkOnNew === null ? "stage" : "fork",
+      stageWakeHint: wakeHint,
       // Running, not settled: a refusal or a failure ends the wait.
       stagedBusy:
         stage !== null && stage.phase !== "staged" && stage.failure === null,
       onPickHost: (host) => {
+        if (restingStageRefusal(host) !== null) return false;
         // A chat's pick is its fork onto that host, made by the chip itself;
         // a sleeping sandbox wakes for it, as any pin's pick does.
         if (forkOnNew !== null) {
@@ -533,9 +626,17 @@ export function useSandboxStaging(input: {
         }
         // The person's pick: a message's returned sandbox no longer applies.
         supersedeReturnedSandbox(surfaceKey);
+        const target = restingTargetFor(host);
         void useStagedSandboxStore
           .getState()
-          .pick(surfaceKey, restingTargetFor(host), host.hostId);
+          .pick(surfaceKey, target, host.hostId);
+        const staged = readStagedSandbox(surfaceKey)?.target;
+        if (
+          target !== null &&
+          staged?.kind === "existing" &&
+          staged.hostId === host.hostId
+        )
+          return true;
       },
       onPickNew: (configurationKey) => {
         const facts = rows.find(
@@ -564,6 +665,8 @@ export function useSandboxStaging(input: {
     costs,
     creatorIds,
     creatorTitles,
+    composerViewerId,
+    created,
     epicId,
     forkOnNew,
     inThisTask,
@@ -572,6 +675,8 @@ export function useSandboxStaging(input: {
     memoryHostId,
     now,
     openSettings,
+    poolUnavailable,
+    surface,
     reachFor,
     rows,
     setSheetKey,
@@ -581,6 +686,7 @@ export function useSandboxStaging(input: {
     surfaceKey,
     task,
     viewerUserId,
+    wakeHint,
   ]);
 
   const sheetFacts = newRowOf(rows, sheetKey);
@@ -651,6 +757,19 @@ export function useSandboxStaging(input: {
   };
 }
 
+/** A resting row needs an identifiable payer before staging or opening a fork. */
+function restingStageRefusal(host: HostScopeOption): string | null {
+  const sandbox = host.sandbox;
+  if (
+    !sandbox ||
+    !sandbox.summary ||
+    sandbox.frozen ||
+    restingVerb(sandbox.state) === null
+  )
+    return null;
+  return restingTargetFor(host) === null ? "Sandbox payer unavailable" : null;
+}
+
 function computerSettingsLine(
   host: HostScopeOption,
   status: EnvironmentStatusResponseV12 | null,
@@ -686,6 +805,52 @@ function stagedNewFacts(
       stageBalanceMc(user, target.configuration, teamBalanceMc),
       price,
     ),
+  };
+}
+
+// The create can be listed before handoff. Match only a row the picker
+// offers. Selecting it through onPickHost would retire the pending send.
+export function listedCreatedSandbox(
+  stage: StagedSandbox | null,
+  hosts: readonly HostScopeOption[],
+  userId: string | null,
+): HostScopeOption | null {
+  if (
+    stage?.target.kind !== "new" ||
+    stage.createdHostId === null ||
+    stage.createdSandboxId === null
+  )
+    return null;
+  return (
+    hosts.find(
+      (host) =>
+        host.hostId === stage.createdHostId &&
+        host.sandbox?.summary?.id === stage.createdSandboxId &&
+        hostOptionPickerGroup(host, false, { userId }) === "sandbox",
+    ) ?? null
+  );
+}
+
+function stagedPickerSelection(
+  stage: StagedSandbox | null,
+  created: HostScopeOption | null,
+  facts: NewRowFacts | null,
+  hosts: readonly HostScopeOption[],
+) {
+  if (created !== null)
+    return {
+      stagedConfigurationKey: null,
+      stagedHostId: created.hostId,
+      stagedLabel: created.name,
+    };
+  return {
+    stagedConfigurationKey:
+      stage?.target.kind === "new"
+        ? stageConfigurationKey(stage.target.configuration)
+        : null,
+    stagedHostId:
+      stage?.target.kind === "existing" ? stage.target.hostId : null,
+    stagedLabel: stage === null ? null : stagedLabel(stage, facts, hosts),
   };
 }
 
@@ -806,8 +971,9 @@ function taskTeamTitle(task: SandboxStagingTask): string | null {
 
 /** `Personal`, or the team that owns the sandbox. */
 function hostConfigurationLabel(host: HostScopeOption): string {
-  const owner = hostOptionTeamOwner(host);
-  return owner === null ? "Personal" : owner.teamName;
+  const owner = hostChoiceOwner(host);
+  if (owner.kind === "team") return owner.name ?? "Team";
+  return owner.kind === "user" ? "Personal" : "Owner unknown";
 }
 
 /** The agents in this task that created an in-task agent sandbox. */
@@ -832,6 +998,30 @@ function agentTitleIn(state: OpenEpicState, agentId: string): string {
   return "";
 }
 
+/** The fork already discloses the immediate wake rate and payer beside the row. */
+function teamSandboxTerms(
+  host: HostScopeOption,
+  wakesOnPick: boolean,
+): string | null {
+  const owner = hostChoiceOwner(host);
+  const sandbox = host.sandbox;
+  if (owner.kind !== "team" || !sandbox || !sandbox.summary) return null;
+  const { summary } = sandbox;
+  if (wakesOnPick && isSleepingSandboxPick(host)) {
+    return summary.burst ? null : sandboxShapeLine(summary);
+  }
+  const name = owner.name ?? "your team";
+  if (!summary.burst && owner.id !== null && summary.priceMcPerHour !== null) {
+    return sandboxShapeAndCostLine(summary, {
+      kind: "team",
+      teamId: owner.id,
+      teamName: name,
+      environmentId: summary.environmentId,
+    });
+  }
+  return hostChoiceWakeCost(host, sandbox);
+}
+
 /**
  * A sandbox row's own line: an agent sandbox says who created it and, while
  * its idle clock runs, when it goes (`Agent sandbox · created by Planner ·
@@ -846,11 +1036,12 @@ function sandboxRowLines(
     readonly now: number;
     readonly epicId: string | null;
     readonly creatorName: (agentId: string) => string | null;
-    readonly viewerUserId: string | null;
+    readonly wakesOnPick: boolean;
   },
 ): readonly string[] {
   const summary = host.sandbox === null ? null : host.sandbox.summary;
   if (summary === null) return [];
+  const terms = teamSandboxTerms(host, context.wakesOnPick);
   if (summary.burst) {
     const creator =
       summary.createdByAgentId === null ||
@@ -859,11 +1050,10 @@ function sandboxRowLines(
         : context.creatorName(summary.createdByAgentId);
     const made =
       creator === null ? AGENT_SANDBOX : agentSandboxCreatedByLine(creator);
-    return [
-      sandboxIdleClockRuns(summary)
-        ? `${made} · ${burstIdleShortLine(summary.idleMinutes ?? SANDBOX_DEFAULT_IDLE_MINUTES)}`
-        : made,
-    ];
+    const description = sandboxIdleClockRuns(summary)
+      ? `${made} · ${burstIdleShortLine(summary.idleMinutes ?? SANDBOX_DEFAULT_IDLE_MINUTES)}`
+      : made;
+    return terms === null ? [description] : [description, terms];
   }
   const cost =
     context.costs?.sandboxes.find((row) => row.sandboxId === summary.id) ??
@@ -874,20 +1064,9 @@ function sandboxRowLines(
     sandboxAwakeTodayMs(summary, context.now),
   );
   const configuration = hostConfigurationLabel(host);
-  const team = hostOptionTeamOwner(host);
-  const lines = [
-    today === null ? configuration : `${configuration} · ${today}`,
-  ];
-  if (team !== null)
-    lines.unshift(
-      sandboxShapeAndCostLine(summary, {
-        kind: "team",
-        teamId: team.teamId,
-        teamName: team.teamName,
-        environmentId: summary.environmentId,
-      }),
-    );
-  return lines;
+  const todayLine =
+    today === null ? configuration : `${configuration} · ${today}`;
+  return terms === null ? [todayLine] : [terms, todayLine];
 }
 
 /**

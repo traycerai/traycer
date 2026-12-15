@@ -1,4 +1,5 @@
-import { useState, type ReactNode } from "react";
+import { localSignInOnComputer } from "@traycer/protocol/host/agent/gui/profile-label";
+import { useEffect, useState, type ReactNode } from "react";
 
 import { AlertTriangle, Eye, EyeOff, LogIn, Plus } from "lucide-react";
 import {
@@ -10,7 +11,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { createReportIssueContext } from "@/lib/report-issue-context";
-import { redactEmail } from "@/lib/providers/redact-email";
+import { redactEmail } from "@traycer/protocol/utils/text/redact-email";
 import {
   ProfileDropdown,
   type ProfileDropdownShortcutHint,
@@ -78,6 +79,7 @@ interface ProviderProfileScopedSectionProps {
   readonly canAddProfile: boolean;
   readonly onOpenCliSettings: () => void;
   readonly startInReauth: boolean;
+  readonly onInitialSignInOpened?: () => void;
   readonly failedAttempt: FailedProviderProfileAttempt | null;
   readonly onAddProfile: () => void;
   readonly onDismissFailedAttempt: () => void;
@@ -88,21 +90,13 @@ interface ProviderProfileScopedSectionProps {
   readonly selectedProfileId: string | null;
   readonly onSelectedProfileIdChange: (profileId: string | null) => void;
   readonly profileEnablementAvailable: boolean;
+  /** Includes profiles shown in Local sign-ins so focus can still resolve them. */
+  readonly profileInventory?: readonly ProviderProfile[];
   readonly profileEnablementPending: (profileId: string | null) => boolean;
   readonly onSetProfileEnabled: (
     profileId: string | null,
     enabled: boolean,
   ) => void;
-}
-
-/**
- * The terminal login's row label: the tool's own sign-in on the host this
- * page reads, which Traycer neither made nor carries anywhere else.
- */
-function ownLoginLabel(providerLabel: string, hostName: string | null): string {
-  return hostName === null
-    ? `${providerLabel}'s own login`
-    : `${providerLabel}'s own login on ${hostName}`;
 }
 
 /**
@@ -137,6 +131,37 @@ interface ProfileEditSession {
   readonly opened: ProviderProfile;
 }
 
+function useProfileEditSession(input: {
+  readonly startInReauth: boolean;
+  readonly profiles: readonly ProviderProfile[];
+  readonly removedProfiles: readonly RemovedProviderProfile[];
+  readonly selectedProfileId: string | null;
+  readonly onInitialSignInOpened: (() => void) | undefined;
+}) {
+  const {
+    startInReauth,
+    profiles,
+    removedProfiles,
+    selectedProfileId,
+    onInitialSignInOpened,
+  } = input;
+  const [edit, setEdit] = useState<ProfileEditSession | null>(null);
+  if (startInReauth && edit === null) {
+    const { pin } = settingsProfileSelection(
+      profiles,
+      removedProfiles,
+      selectedProfileId,
+    );
+    if (pin.kind === "row")
+      setEdit({ id: 0, intent: "sign-in", open: true, opened: pin.profile });
+  }
+  const openedFromFocus = edit?.id === 0;
+  useEffect(() => {
+    if (openedFromFocus) onInitialSignInOpened?.();
+  }, [openedFromFocus, onInitialSignInOpened]);
+  return { edit, setEdit };
+}
+
 /**
  * The account an edit addresses: its own row or the one row that lists its id
  * as an alias, else the row as it was opened, never another row.
@@ -154,13 +179,13 @@ function editedProfile(
   return pin.kind === "row" ? pin.profile : opened;
 }
 
-/** The Terminal login's row is drawn under its own-login name, so a pin on it carries that name. */
+/** The pin uses the same name for the local sign-in as the row. */
 function labelledPin(
   pin: ProfilePinResolution,
-  ownLogin: string,
+  localSignIn: string,
 ): ProfilePinResolution {
   if (pin.kind !== "row" || pin.profile.kind !== "ambient") return pin;
-  return { kind: "row", profile: { ...pin.profile, label: ownLogin } };
+  return { kind: "row", profile: { ...pin.profile, label: localSignIn } };
 }
 
 /** Display the first row for an unresolved Settings focus without selecting it. */
@@ -280,6 +305,7 @@ export function ProviderProfileScopedSection(
     canAddProfile,
     onOpenCliSettings,
     startInReauth,
+    onInitialSignInOpened,
     failedAttempt,
     onAddProfile,
     onDismissFailedAttempt,
@@ -298,21 +324,18 @@ export function ProviderProfileScopedSection(
     subscribed: true,
   }).data;
   const profiles = state.profiles;
+  const profileInventory = props.profileInventory ?? profiles;
   const profileRecordsEnvironmentId = props.profileRecordsEnvironmentId;
   const removedProfiles = removedProfilesForProvider(
     providersList,
     state.providerId,
   );
-  const [edit, setEdit] = useState<ProfileEditSession | null>(() => {
-    if (!startInReauth) return null;
-    const { pin } = settingsProfileSelection(
-      profiles,
-      removedProfiles,
-      selectedProfileId,
-    );
-    return pin.kind === "row"
-      ? { id: 0, intent: "sign-in", open: true, opened: pin.profile }
-      : null;
+  const { edit, setEdit } = useProfileEditSession({
+    startInReauth,
+    profiles: profileInventory,
+    removedProfiles,
+    selectedProfileId,
+    onInitialSignInOpened,
   });
   const offersSignIns = listOffersSignIns(providersList);
 
@@ -337,10 +360,10 @@ export function ProviderProfileScopedSection(
     ? signInUnavailableHint
     : null;
   const duplicateLabel = duplicateProfileLabel(selectedProfile, profiles);
-  const ownLogin = ownLoginLabel(providerLabel, hostName);
+  const localSignIn = localSignInOnComputer(hostName);
   // The dropdown names the terminal login the way its row does.
   const labelledProfiles = profiles.map((profile) =>
-    profile.kind === "ambient" ? { ...profile, label: ownLogin } : profile,
+    profile.kind === "ambient" ? { ...profile, label: localSignIn } : profile,
   );
 
   const openEdit = (intent: ProfileEditSession["intent"]): void => {
@@ -359,7 +382,11 @@ export function ProviderProfileScopedSection(
       ? null
       : {
           session: edit,
-          profile: editedProfile(profiles, removedProfiles, edit.opened),
+          profile: editedProfile(
+            profileInventory,
+            removedProfiles,
+            edit.opened,
+          ),
         };
 
   return (
@@ -406,7 +433,7 @@ export function ProviderProfileScopedSection(
             )}
             providerLabel={providerLabel}
             profiles={labelledProfiles}
-            pin={labelledPin(selection.pin, ownLogin)}
+            pin={labelledPin(selection.pin, localSignIn)}
             onSelectProfile={onSelectedProfileIdChange}
             onCreateProfile={onAddProfile}
             createProfileDisabled={addProfileDisabled}
@@ -426,7 +453,7 @@ export function ProviderProfileScopedSection(
                         state.enabled,
                         providerLabel,
                         profile,
-                        profiles,
+                        profileInventory,
                       ),
                     onSetEnabled: onSetProfileEnabled,
                   }

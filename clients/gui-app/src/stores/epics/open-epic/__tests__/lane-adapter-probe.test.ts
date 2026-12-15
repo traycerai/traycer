@@ -1014,7 +1014,6 @@ function stateSnapshotFrameAt(
     artifactRecords: [],
     deletedArtifacts: [],
     commentThreads: [],
-    roleClaims: { revision: 1, claims: [] },
     epicMeta: {
       revision: 1,
       meta: { title: "Coalescing epic", updatedAt: 1000 },

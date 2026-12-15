@@ -128,6 +128,7 @@ import type {
   HostUpdateCheckResponseV11,
 } from "../ipc-contracts/host-management-types";
 import type {
+  AppMetricsSnapshot,
   AccessibilityThemeSnapshot,
   BackgroundMaterial,
   CertificateTrustScope,
@@ -731,6 +732,7 @@ export interface DesktopPlatformBridge {
   };
   diagnostics: {
     getMetrics(): Promise<ProcessMetricsSnapshot>;
+    getAppMetrics(): Promise<AppMetricsSnapshot>;
     takeHeapSnapshot(): Promise<string | null>;
     measureJsHeaps(): Promise<RendererJsHeapBreakdown | null>;
     traceStart(): Promise<boolean>;

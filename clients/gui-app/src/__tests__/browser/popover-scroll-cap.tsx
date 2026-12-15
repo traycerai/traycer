@@ -287,10 +287,7 @@ function VersionMenuSurface(): ReactNode {
           contentClassName="h-[80vh] w-[80vw] max-w-[min(95vw,80rem)]"
           dataAttributes={{}}
           headerActions={null}
-          promoteAriaLabel="Open Settings as a tab"
-          promoteTestId="fixture-settings-promote"
           closeTestId="fixture-settings-close"
-          onPromote={() => undefined}
           onClose={() => undefined}
           onEscapeKeyDown={() => undefined}
           focusOnOpen={false}

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useMutation, type UseMutationResult } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -13,6 +13,7 @@ import {
 } from "@/lib/keybindings/actions";
 import { formatModifierChordForDisplay } from "@/lib/keybindings/chord";
 import { findConflict } from "@/lib/keybindings/conflicts";
+import { browserKeepsChord } from "@/lib/keybindings/shortcut-hints";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import { useRegionShown } from "@/lib/layout-overrides";
 import { useSideStripCollapseOffered } from "@/components/layout/tabs/mobile-strip-form-context";
@@ -149,19 +150,36 @@ interface KeybindingListProps {
 
 function KeybindingList(props: KeybindingListProps) {
   const { actionIds, bindings, setBinding, clearBinding } = props;
+  const listId = useId();
   return (
     <div className="overflow-hidden rounded-xl border border-border/60 bg-card/40">
       <ul className="divide-y divide-border/40">
         {actionIds.map((id) => {
           const meta = ACTION_META[id];
           const chord = bindings[id];
+          // The row keeps the chord, since this is where it is changed, but
+          // says why no other surface shows it in a browser tab.
+          const keptByBrowser =
+            meta.kind === "chord" && chord !== null && browserKeepsChord(chord);
+          const noteId = keptByBrowser ? `${listId}-${id}-browser-note` : null;
           return (
             <li
               key={id}
               className="flex items-center justify-between gap-6 px-5 py-3"
             >
-              <span className="truncate text-ui-sm text-foreground">
-                {meta.label}
+              <span className="flex min-w-0 flex-col">
+                <span className="truncate text-ui-sm text-foreground">
+                  {meta.label}
+                </span>
+                {noteId === null ? null : (
+                  <span
+                    id={noteId}
+                    className="text-ui-xs text-muted-foreground"
+                  >
+                    The browser uses this key in a tab; choose another to use it
+                    here.
+                  </span>
+                )}
               </span>
               {meta.kind === "digit" ? (
                 <DigitBindingDisplay actionId={id} chord={chord} />
@@ -171,6 +189,7 @@ function KeybindingList(props: KeybindingListProps) {
                   value={chord}
                   onChange={(next) => setBinding(id, next)}
                   onClear={() => clearBinding(id)}
+                  describedBy={noteId}
                 />
               )}
             </li>
@@ -376,6 +395,7 @@ function SummonHotkeyRow(props: SummonHotkeyRowProps) {
             disabled={mutation.isPending}
             clearResolvesTo={GLOBAL_SHORTCUT_DEFAULT_CHORDS.summon}
             label="the summon shortcut"
+            describedBy={null}
             onCapture={(chord) => {
               setEnableConflictMessage(null);
               mutation.mutate({ enabled: status.intent.enabled, chord });

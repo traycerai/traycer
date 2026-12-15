@@ -25,7 +25,7 @@ import { useProvidersEnsurePack } from "@/hooks/providers/use-providers-ensure-p
 import { useProvidersSubmitLoginCode } from "@/hooks/providers/use-providers-submit-login-code-mutation";
 import { useProvidersTouchLogin } from "@/hooks/providers/use-providers-touch-login-mutation";
 import { useOpenLink } from "@/lib/links/open-link";
-import { redactEmail } from "@/lib/providers/redact-email";
+import { redactEmail } from "@traycer/protocol/utils/text/redact-email";
 import {
   ProviderLoginRefusalAction,
   ProviderLoginRefusalMessage,
@@ -57,6 +57,7 @@ import {
 import { profileSignInReconnects } from "@/components/providers/provider-profile-model";
 import type { CachedProviderProfilesReader } from "@/hooks/providers/use-cached-providers-list";
 import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
+import type { HostDispatchAdmission } from "@/hooks/host/use-host-query";
 import { readHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import {
@@ -72,6 +73,7 @@ interface ProviderProfileReauthPanelProps {
   readonly state: ProviderCliState;
   readonly profile: ProviderProfile;
   readonly recordEnvironmentId?: string | null;
+  readonly admitDispatch?: (() => Promise<HostDispatchAdmission>) | undefined;
   readonly isLocalHost: boolean;
   /** Settles a reconnect of the SAME account without the acknowledgment card.
    *  The profile is already authenticated and persisted by the time the flow
@@ -106,6 +108,7 @@ export function ProviderProfileReauthPanel({
   state,
   profile,
   recordEnvironmentId,
+  admitDispatch,
   isLocalHost,
   onSameAccountReconnected,
   onCancel,
@@ -114,8 +117,8 @@ export function ProviderProfileReauthPanel({
 }: ProviderProfileReauthPanelProps): ReactNode {
   const openLink = useOpenLink();
   const signInHostId = useAddressableHostId();
-  const startLogin = useProvidersStartLogin();
-  const awaitLogin = useHostScopedProvidersAwaitLogin();
+  const startLogin = useProvidersStartLogin(admitDispatch);
+  const awaitLogin = useHostScopedProvidersAwaitLogin(admitDispatch);
   const cancelLogin = useProvidersCancelLogin();
   const submittedLoginCode = useSubmittedSecretInput<string>(
     "Provider login code input is unavailable.",
@@ -123,9 +126,10 @@ export function ProviderProfileReauthPanel({
   const submitLoginCode = useProvidersSubmitLoginCode(
     submittedLoginCode.read,
     submittedLoginCode.clear,
+    admitDispatch,
   );
-  const touchLogin = useProvidersTouchLogin();
-  const ensurePack = useProvidersEnsurePack();
+  const touchLogin = useProvidersTouchLogin(admitDispatch);
+  const ensurePack = useProvidersEnsurePack(admitDispatch);
   // The `profile` prop is LIVE, and it turns over mid-flow:
   // `providers.awaitLogin`'s hook-level `onSuccess` commits the fresh row into
   // the `providers.list` cache, and query-core awaits that before the flow's

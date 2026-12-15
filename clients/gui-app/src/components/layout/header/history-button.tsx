@@ -10,13 +10,11 @@ import {
   useSystemTabModalActions,
 } from "@/stores/tabs/use-system-tab-modal";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
-import { useBindingForAction } from "@/stores/settings/keybinding-store";
+import { useShownChord } from "@/stores/settings/keybinding-store";
 
 /**
- * Header trigger that opens (or focuses) the History tab. Click =
- * `ensureHistoryTab` (singleton in the tabs store) + `navigate` to the
- * remembered or default path. Active styling matches the History tab
- * descriptor's `matchesPath`.
+ * Header trigger that opens History (`openHistory`): the modal on a wide
+ * window, the `/epics` page on a phone. Lit while either shows.
  */
 export function HistoryButton() {
   const placement = useColumnOverlayPlacement("foot");
@@ -25,7 +23,7 @@ export function HistoryButton() {
   const historyOverlayActive = useSystemOverlayActive("history");
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const isActive = isHistoryPath(pathname) || historyOverlayActive;
-  const chord = useBindingForAction("app.history.open");
+  const chord = useShownChord("app.history.open");
   const tooltip =
     chord === null ? "History" : `History (${formatChordForDisplay(chord)})`;
   const onClick = () => {

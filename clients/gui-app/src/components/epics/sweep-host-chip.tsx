@@ -1,3 +1,4 @@
+import { HOST_PICKER_STATUS_LINE } from "@/components/settings/host-scope/host-picker-action-row";
 import { useState, type ReactNode } from "react";
 import { ChevronDown, Monitor } from "lucide-react";
 import {
@@ -6,228 +7,198 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { Button } from "@/components/ui/button";
+import type { HostChoice } from "@/components/settings/host-scope/host-choice-model";
+import { isSleepingSandboxPick } from "@/components/settings/host-scope/host-option-model";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import { SweepHostList } from "@/components/epics/sweep-host-list";
 import {
   buildSweepHostPickerRows,
+  sweepHostChoice,
   type SweepHostPickerRow,
 } from "@/components/epics/sweep-host-model";
+import type { HostRpcRegistry } from "@/lib/host";
+import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
+import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
+import { getHostBindingSnapshot, useHostBinding } from "@/lib/host/runtime";
+import { wakeSandboxOnPick } from "@/lib/sandboxes/sandbox-wake";
 import { cn } from "@/lib/utils";
 
-/**
- * What the chip says when nobody has named a host yet.
- *
- * A question rather than a guess. The dialog behind it runs no census in this
- * state, so a chip that named a machine would be claiming to show that
- * machine's worktrees while showing nothing.
- */
 export const SWEEP_HOST_UNCHOSEN_LABEL = "Choose a host";
 
-/**
- * The host decision, as the confirmation dialog receives it. `null` means this
- * account has one usable host, so there is no decision and no chip - the
- * dialog renders exactly what it rendered before multi-host Sweep existed.
- */
+/** The flow latches its host at open. Only an accepted switch moves its census. */
 export interface SweepHostChoice {
-  /**
-   * The host this dialog is pointed at, LATCHED by the flow at open and moved
-   * only by `onSwitch`. Never derived from anything the fleet plane can move
-   * underneath an open confirmation — and, `null` or not, never filled in from
-   * a fallback here: the whole point of the latch is that this is the one
-   * answer.
-   *
-   * `null` means nobody has chosen yet. The dialog is open and asking; no
-   * census runs until it is answered.
-   */
   readonly hostId: string | null;
-  /** A host that was picked and whose client then would not build. */
   readonly unavailableHostId: string | null;
   readonly onSwitch: (hostId: string) => void;
 }
 
-/**
- * Everything the dialog's own chrome needs to know about the host decision,
- * with every name already resolved.
- *
- * The chip arrives as an ELEMENT rather than as data because only this scope
- * holds the fleet list it is drawn from, and threading `hosts` through the
- * dialog would put a second reader on it. What the dialog does need in its own
- * words - the host's name for Review's read-only line - is a plain value.
- */
 export interface SweepHostChoiceView {
-  /** The chip, or `null` when the host cannot be named yet. */
   readonly chip: ReactNode;
-  /** Human name of the host being censused, or `null` if unresolved. */
   readonly hostName: string | null;
-  /**
-   * THE way to change host - the popover row.
-   *
-   * `null` while switching is unavailable (a refresh in flight, a sweep of
-   * these rows already streaming). A nullable callback rather than a callback
-   * plus a `disabled` flag, because the two shapes are not equally safe: with
-   * a flag, a new switch surface reads as complete while quietly skipping the
-   * check. Here a caller that wants to switch has to confront the `null`, and
-   * a caller that renders a control has the same value to disable it with.
-   *
-   * It is also the only place the "changing hosts clears this selection"
-   * confirmation is raised, so no entry point can forget to ask.
-   */
-  readonly requestSwitch: ((hostId: string) => void) | null;
 }
 
-/**
- * Mounts the fleet list ONCE for an open Sweep and hands its consumers a
- * fully-resolved view.
- *
- * A render prop rather than a wrapper with children, because the dialog's body
- * needs the view and the view needs a hook: this is the seam that keeps
- * `useHostOptions` from being mounted at all on a single-host install, where
- * the dialog renders no host control of any kind.
- */
+/** Only a multi-host Sweep mounts the host inventory. Review shares its name. */
 export function SweepHostChoiceScope(props: {
-  /** `null` ⇒ unchosen: the chip asks instead of naming. */
   readonly hostId: string | null;
-  /** The Task(s) whose worktrees the popover's rows count. */
   readonly selectedEpicIds: ReadonlySet<string>;
-  /** The censused host's own count from the dialog's proof; `null` unsettled. */
   readonly currentHostCount: number | null;
   readonly unavailableHostId: string | null;
-  /** A census already on screen is being re-proved. Not a first load. */
   readonly disabled: boolean;
-  /** Switching would discard checks the person made by hand. */
   readonly hasSelectionOverrides: boolean;
   readonly onSwitch: (hostId: string) => void;
   readonly render: (view: SweepHostChoiceView) => ReactNode;
 }): ReactNode {
-  const { hosts, isLoading, listsFailed, retryLists } = useHostOptions();
-  // The host somebody has asked for while a hand-made selection is still on
-  // screen. Held rather than applied, because the retarget it triggers clears
-  // that selection and there is no undo for a list you spent a minute on.
-  const [pendingHostId, setPendingHostId] = useState<string | null>(null);
-  const rows = buildSweepHostPickerRows({
+  const {
     hosts,
-    defaultHostId: props.hostId,
-  });
-  const hostName = hostNameOf(hosts, props.hostId);
-  const unavailableName = hostNameOf(hosts, props.unavailableHostId);
-  // THE policy value. Both the gesture that RAISES a switch and the one that
-  // COMMITS a held question derive from it, so a switch cannot be admitted by
-  // a check that ran at a moment which has since passed. The confirmation is
-  // the only gesture with a gap between those two moments, and the gap is real
-  // time: another surface can start sweeping one of these rows, or a refresh
-  // can begin, while the question sits on screen.
-  const switchNow = props.disabled
-    ? null
-    : (hostId: string): void => {
-        setPendingHostId(null);
-        props.onSwitch(hostId);
-      };
-  const requestSwitch =
-    switchNow === null
-      ? null
-      : (hostId: string): void => {
-          // Picking the host you are already on is not a host change, and
-          // warning that it would clear your list is a lie.
-          if (hostId === props.hostId) return;
-          if (props.hasSelectionOverrides) {
-            setPendingHostId(hostId);
-            return;
-          }
-          switchNow(hostId);
-        };
-  const chipLabel = sweepChipLabel(props.hostId, hostName);
-  const view: SweepHostChoiceView = {
-    chip:
-      chipLabel === null ? null : (
-        <SweepHostChip
-          label={chipLabel}
-          hostName={hostName}
-          unavailableHostName={unavailableName}
-          rows={rows}
-          selectedEpicIds={props.selectedEpicIds}
-          currentHostCount={props.currentHostCount}
-          isLoading={isLoading}
-          listsFailed={listsFailed}
-          onRetryLists={retryLists}
-          onPick={requestSwitch}
-          pendingHost={
-            rows.find((row) => row.host.hostId === pendingHostId)?.host ?? null
-          }
-          onCancelPending={() => {
-            setPendingHostId(null);
-          }}
-          onConfirmPending={switchNow}
-        />
-      ),
+    readHosts,
+    isLoading,
+    listsResolved,
+    listsFailed,
+    retryLists,
+  } = useHostOptions();
+  const rows = buildSweepHostPickerRows({ hosts, defaultHostId: props.hostId });
+  const hostName = rows.find((row) => row.isDefault)?.host.name ?? null;
+  const awaitingHostName =
+    props.hostId !== null && rows.length === 0 && !listsResolved;
+  return props.render({
     hostName,
-    requestSwitch,
-  };
-  return props.render(view);
+    chip: awaitingHostName ? null : (
+      <SweepHostChip
+        label={hostName === null ? SWEEP_HOST_UNCHOSEN_LABEL : `on ${hostName}`}
+        hostId={props.hostId}
+        hostName={hostName}
+        unavailableHostName={
+          rows.find((row) => row.host.hostId === props.unavailableHostId)?.host
+            .name ?? null
+        }
+        rows={rows}
+        readHosts={readHosts}
+        selectedEpicIds={props.selectedEpicIds}
+        currentHostCount={props.currentHostCount}
+        isLoading={isLoading}
+        listsFailed={listsFailed}
+        onRetryLists={retryLists}
+        disabled={props.disabled}
+        hasSelectionOverrides={props.hasSelectionOverrides}
+        onSwitch={props.onSwitch}
+      />
+    ),
+  });
 }
 
-/**
- * `on {host} ▾` — the host as a CONTROL, in the header of the dialog that can
- * actually answer "did I choose right".
- *
- * Disabled rather than hidden while the census is unsettled (a refresh in
- * flight, a sweep of these rows already streaming): the sentence it renders is
- * still true, and a control that vanished mid-refresh would read as the host
- * having been decided for you.
- */
+type SweepHostMenu =
+  | "closed"
+  | "list"
+  | "changed"
+  | {
+      readonly fromHostId: string | null;
+      readonly choice: HostChoice;
+    };
+
+/** A held question authorizes exactly the destination and terms originally shown. */
+function resolveSwitch(
+  expected: HostChoice,
+  rows: readonly SweepHostPickerRow[],
+  binding: HostRuntimeBinding<HostRpcRegistry> | null,
+): HostScopeOption | null {
+  const row = rows.find(
+    (candidate) => candidate.host.hostId === expected.hostId,
+  );
+  if (
+    row === undefined ||
+    resolveNamedHostClient(binding, expected.hostId)?.getActiveHostId() !==
+      expected.hostId
+  )
+    return null;
+  const current = sweepHostChoice(row, false);
+  if (
+    current.disabled ||
+    current.name !== expected.name ||
+    current.kind !== expected.kind ||
+    current.offline !== expected.offline ||
+    current.ready !== expected.ready ||
+    current.ownerKey !== expected.ownerKey ||
+    current.immediate !== expected.immediate ||
+    current.wakeTermsKey !== expected.wakeTermsKey ||
+    current.consequence !== expected.consequence
+  )
+    return null;
+  return row.host;
+}
+
+function focusKeepSelection(button: HTMLButtonElement | null): void {
+  button?.focus();
+}
+
 function SweepHostChip(props: {
-  /** `on {host}`, or the unchosen question. */
   readonly label: string;
-  /** `null` while unchosen — there is no host to still be showing. */
+  readonly hostId: string | null;
   readonly hostName: string | null;
   readonly unavailableHostName: string | null;
   readonly rows: readonly SweepHostPickerRow[];
+  readonly readHosts: () => readonly HostScopeOption[];
   readonly selectedEpicIds: ReadonlySet<string>;
   readonly currentHostCount: number | null;
   readonly isLoading: boolean;
   readonly listsFailed: boolean;
   readonly onRetryLists: () => void;
-  /** The gated seam; `null` while switching is unavailable. */
-  readonly onPick: ((hostId: string) => void) | null;
-  /** A switch waiting on the person's answer. */
-  readonly pendingHost: HostScopeOption | null;
-  readonly onCancelPending: () => void;
-  /**
-   * Commits the held question — the same nullable policy value `onPick` comes
-   * from, re-read at CONFIRM time. A question raised while switching was
-   * allowed can sit on screen through a refresh starting or another surface
-   * beginning to sweep these rows; `null` then makes the answer itself
-   * unavailable rather than letting a stale admission through.
-   */
-  readonly onConfirmPending: ((hostId: string) => void) | null;
+  readonly disabled: boolean;
+  readonly hasSelectionOverrides: boolean;
+  readonly onSwitch: (hostId: string) => void;
 }): ReactNode {
-  const [open, setOpen] = useState(false);
-  const pendingHost = props.pendingHost;
-  const confirmPending = props.onConfirmPending;
-  // Forced open while a switch is waiting on an answer, so the confirmation
-  // appears where the host decision lives.
-  const popoverOpen = open || pendingHost !== null;
+  const [menu, setMenu] = useState<SweepHostMenu>("closed");
+  const binding = useHostBinding();
+  const pending = typeof menu === "object" ? menu : null;
+  if (
+    pending !== null &&
+    (pending.fromHostId !== props.hostId ||
+      resolveSwitch(pending.choice, props.rows, binding) === null)
+  ) {
+    setMenu("changed");
+  }
+
+  const acceptSwitch = (expected: HostChoice, confirmed: boolean): void => {
+    if (props.disabled) return;
+    if (expected.hostId === props.hostId) {
+      setMenu("closed");
+      return;
+    }
+    // Rebuild the scoped inventory at both gestures. A requester alone cannot
+    // say whether a sandbox is still offered under the terms the person saw.
+    const rows = buildSweepHostPickerRows({
+      hosts: props.readHosts(),
+      defaultHostId: props.hostId,
+    });
+    const host = resolveSwitch(expected, rows, getHostBindingSnapshot());
+    if (host === null) {
+      setMenu("changed");
+      return;
+    }
+    if (props.hasSelectionOverrides && !confirmed) {
+      setMenu({ fromHostId: props.hostId, choice: expected });
+      return;
+    }
+    setMenu("closed");
+    if (isSleepingSandboxPick(host)) wakeSandboxOnPick(host, null);
+    props.onSwitch(host.hostId);
+  };
   return (
     <div className="flex min-w-0 flex-col items-start gap-1">
       <Popover
-        open={popoverOpen}
-        onOpenChange={(nextOpen) => {
-          setOpen(nextOpen);
-          // Dismissing the popover abandons the pending switch rather than
-          // applying it: closing a question is not answering it.
-          if (!nextOpen) props.onCancelPending();
-        }}
+        open={menu !== "closed"}
+        onOpenChange={(open) => setMenu(open ? "list" : "closed")}
       >
         <PopoverTrigger asChild>
           <button
             type="button"
-            disabled={props.onPick === null}
+            disabled={props.disabled}
             aria-haspopup="dialog"
             data-testid="sweep-host-chip"
             className={cn(
               "inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-md border border-border/60 px-2 py-1",
               "text-ui-xs text-muted-foreground transition-colors",
-              props.onPick === null
+              props.disabled
                 ? "cursor-not-allowed opacity-60"
                 : "hover:bg-foreground/5 hover:text-foreground",
               "focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
@@ -241,67 +212,44 @@ function SweepHostChip(props: {
         <PopoverContent
           align="start"
           side="bottom"
-          className="w-[min(88vw,24rem)] max-h-[min(var(--radix-popover-content-available-height),24rem)] overflow-y-auto"
+          className="w-[min(88vw,24rem)] max-h-[min(var(--radix-popover-content-available-height),24rem)]"
+          aria-label="Sweep worktrees on"
           data-testid="sweep-host-popover"
         >
-          {pendingHost === null ? (
+          {menu === "changed" ? (
+            <div className="px-1">
+              <p role="status" className={HOST_PICKER_STATUS_LINE}>
+                The host details changed. Choose again.
+              </p>
+            </div>
+          ) : null}
+          {props.hostId !== null && props.hostName === null ? (
+            <div className="px-1">
+              <p role="status" className={HOST_PICKER_STATUS_LINE}>
+                The selected host is missing from this list.
+              </p>
+            </div>
+          ) : null}
+          {pending === null && menu !== "closed" ? (
             <SweepHostList
               rows={props.rows}
               selectedEpicIds={props.selectedEpicIds}
               currentHostCount={props.currentHostCount}
+              disabled={props.disabled}
               isLoading={props.isLoading}
               listsFailed={props.listsFailed}
               onRetryLists={props.onRetryLists}
-              onPick={(hostId) => {
-                // Closed unconditionally: a pick that raises a confirmation
-                // re-opens through `popoverOpen`, and one that does not has
-                // nothing left to show.
-                setOpen(false);
-                props.onPick?.(hostId);
-              }}
+              onPick={(choice) => acceptSwitch(choice, false)}
+              onDismiss={() => setMenu("closed")}
             />
-          ) : (
-            <div
-              className="flex min-w-0 flex-col gap-2"
-              data-testid="sweep-host-switch-confirm"
-            >
-              <p className="text-ui-sm wrap-anywhere text-foreground">
-                Changing hosts clears this selection.
-              </p>
-              <p className="text-ui-xs wrap-anywhere text-muted-foreground">
-                {props.onConfirmPending === null
-                  ? `Not while this host is busy — wait for the refresh or sweep to finish, or keep what you have.`
-                  : `Sweep will check ${pendingHost.name} from scratch.`}
-              </p>
-              <div className="flex flex-wrap justify-end gap-2">
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="ghost"
-                  onClick={props.onCancelPending}
-                  data-testid="sweep-host-switch-keep"
-                >
-                  Keep this selection
-                </Button>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="default"
-                  disabled={confirmPending === null}
-                  onClick={
-                    confirmPending === null
-                      ? undefined
-                      : () => {
-                          setOpen(false);
-                          confirmPending(pendingHost.hostId);
-                        }
-                  }
-                  data-testid="sweep-host-switch-confirm-action"
-                >
-                  Change host
-                </Button>
-              </div>
-            </div>
+          ) : null}
+          {pending === null ? null : (
+            <SweepHostSwitchConfirmation
+              choice={pending.choice}
+              disabled={props.disabled}
+              onCancel={() => setMenu("closed")}
+              onConfirm={() => acceptSwitch(pending.choice, true)}
+            />
           )}
         </PopoverContent>
       </Popover>
@@ -319,27 +267,55 @@ function SweepHostChip(props: {
   );
 }
 
-/**
- * What the chip reads, or `null` for no chip at all.
- *
- * Three states, and the third is the one worth spelling out. Unchosen ASKS;
- * a chosen host STATES what is being shown; and a chosen host whose NAME has
- * not arrived yet is neither, so it renders nothing rather than a chip saying
- * `on host-7f3a` for the one render it takes the fleet list to load.
- */
-function sweepChipLabel(
-  hostId: string | null,
-  hostName: string | null,
-): string | null {
-  if (hostId === null) return SWEEP_HOST_UNCHOSEN_LABEL;
-  if (hostName === null) return null;
-  return `on ${hostName}`;
-}
-
-function hostNameOf(
-  hosts: readonly HostScopeOption[],
-  hostId: string | null,
-): string | null {
-  if (hostId === null) return null;
-  return hosts.find((host) => host.hostId === hostId)?.name ?? null;
+function SweepHostSwitchConfirmation(props: {
+  readonly choice: HostChoice;
+  readonly disabled: boolean;
+  readonly onCancel: () => void;
+  readonly onConfirm: () => void;
+}): ReactNode {
+  return (
+    <div
+      className="flex min-w-0 flex-col gap-2"
+      data-testid="sweep-host-switch-confirm"
+    >
+      <p className="text-ui-sm font-medium wrap-anywhere">
+        Switch to {props.choice.name}?
+      </p>
+      <p className="text-ui-sm wrap-anywhere text-foreground">
+        Changing hosts clears this selection.
+      </p>
+      {props.choice.consequence === null ? null : (
+        <p className="text-ui-xs wrap-anywhere text-muted-foreground">
+          {props.choice.consequence}
+        </p>
+      )}
+      {props.disabled ? (
+        <p className="text-ui-xs text-muted-foreground">
+          Wait for the refresh to finish.
+        </p>
+      ) : null}
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button
+          type="button"
+          size="xs"
+          variant="ghost"
+          ref={focusKeepSelection}
+          onClick={props.onCancel}
+          data-testid="sweep-host-switch-keep"
+        >
+          Keep this selection
+        </Button>
+        <Button
+          type="button"
+          size="xs"
+          variant="default"
+          disabled={props.disabled}
+          onClick={props.onConfirm}
+          data-testid="sweep-host-switch-confirm-action"
+        >
+          Change host
+        </Button>
+      </div>
+    </div>
+  );
 }

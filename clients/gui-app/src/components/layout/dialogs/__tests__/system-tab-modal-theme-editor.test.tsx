@@ -26,7 +26,6 @@ import { ThemeEditorHost } from "@/components/settings/themes/theme-editor-host"
 import { ThemeProvider } from "@/providers/theme-provider";
 import {
   useSystemTabModalController,
-  resetSystemTabModalColdLoadForTests,
   type SystemTabModalApi,
 } from "@/stores/tabs/use-system-tab-modal";
 import { systemTabOverlaySearchSchema } from "@/lib/system-tab-overlay-search";
@@ -124,8 +123,6 @@ vi.mock("@/components/settings/host-scope/use-host-scope", () => {
     client: null,
     localMaintenanceFallback: false,
     setHostId: () => {},
-    makeActive: () => {},
-    isActivating: false,
     isLoading: false,
     listsFailed: false,
     retryLists: () => {},
@@ -250,14 +247,12 @@ function renderSystemTabModalHost(): void {
 describe("SystemTabModalHost theme editor integration", () => {
   beforeEach(() => {
     __resetTabNavigationControllerForTesting();
-    resetSystemTabModalColdLoadForTests();
     resetStores();
   });
 
   afterEach(() => {
     cleanup();
     __resetTabNavigationControllerForTesting();
-    resetSystemTabModalColdLoadForTests();
     document.body.style.pointerEvents = "";
     resetStores();
   });

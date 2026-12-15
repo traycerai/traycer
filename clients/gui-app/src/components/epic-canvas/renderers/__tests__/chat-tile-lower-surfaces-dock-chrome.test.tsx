@@ -58,12 +58,22 @@ vi.mock(
   }),
 );
 
+vi.mock("@/components/chat/agent-stop-button", () => ({
+  AgentStopButton: (props: { readonly label: string }) => (
+    <button type="button">{props.label}</button>
+  ),
+}));
+
 vi.mock("@/components/chat/chat-stop-children-dialog", () => ({
   StopChildrenDialog: () => null,
 }));
 
 vi.mock("@/hooks/agent/use-stop-agent-mutation", () => ({
   useAgentStop: () => ({ mutate: () => undefined }),
+}));
+
+vi.mock("@/hooks/notifications/use-fleet-notification-indicators", () => ({
+  useFleetNotificationIndicators: () => [],
 }));
 
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
@@ -230,6 +240,13 @@ import {
 } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  CourierSkinContext,
+  CourierWorkingContext,
+} from "@/components/courier/courier-skin-context";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { __setAgentActivityStateForTests } from "@/stores/agent-activity-store";
+import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 
 const EPIC_ID = "epic-1";
 const TAB_ID = "tab-1";
@@ -742,7 +759,7 @@ describe("useChatDockChrome via ChatDockCompactStrip", () => {
     );
   });
 
-  it("prints the active-agents chip from the same arithmetic ActiveAgentsPanel uses for its own running count", () => {
+  it("counts only the chat's workers on the Workers chip and row header, excluding the chat itself", () => {
     useLayoutStore
       .getState()
       .setRegionValues("runningAgents", { size: "chip" });
@@ -752,11 +769,8 @@ describe("useChatDockChrome via ChatDockCompactStrip", () => {
       agentRow("child-2", "Child two", "background"),
     ];
     setAgentStopControls({ self, descendants });
-    // ActiveAgentsPanel's own header: descendants.length + (self.activity === false ? 0 : 1)
-    const expectedRunningCount =
-      descendants.length + (self.activity === false ? 0 : 1);
 
-    renderSurfaces(
+    const { rerender } = renderSurfaces(
       surfacesProps({
         restoreContext: EMPTY_RESTORE,
         queueItems: [],
@@ -765,14 +779,32 @@ describe("useChatDockChrome via ChatDockCompactStrip", () => {
     );
 
     const chip = screen.getByTestId("chat-dock-chip-activeAgents");
-    expect(chipText("activeAgents")).toBe(`${expectedRunningCount}`);
-    // The panel's row list, folded into the tooltip: who, and in what state.
+    expect(chipText("activeAgents")).toBe("2");
     expect(chip.getAttribute("aria-label")).toBe(
-      `Active agents. ${expectedRunningCount} running. This chat working, Child one working, Child two in background.`,
+      "Workers. 2 working. Child one working, Child two in background.",
     );
+
+    act(() => {
+      useLayoutStore
+        .getState()
+        .setRegionValues("runningAgents", { size: "full" });
+    });
+    rerender(
+      tile(
+        surfacesProps({
+          restoreContext: EMPTY_RESTORE,
+          queueItems: [],
+          backgroundItems: [],
+        }),
+      ),
+    );
+    const panel = screen.getByTestId("active-agents-panel");
+    expect(
+      within(panel).getByRole("button", { name: /Workers.*2 working/i }),
+    ).not.toBeNull();
   });
 
-  it("lights the active-agents icon while any agent is mid-turn, and rests it when every one is background-only", () => {
+  it("lights the Workers icon only while a worker is mid-turn, not when only the chat itself is mid-turn", () => {
     useLayoutStore
       .getState()
       .setRegionValues("runningAgents", { size: "chip" });
@@ -789,24 +821,25 @@ describe("useChatDockChrome via ChatDockCompactStrip", () => {
     renderSurfaces(props);
 
     const chip = screen.getByTestId("chat-dock-chip-activeAgents");
-    // The icon stays `Bot` throughout - only the live treatment comes and
-    // goes. Nothing the chip PRINTS changes with the state: the count is the
-    // whole of its text either way, and the state it is in is the icon's to
-    // say (and the sentence's).
     expect(chipWorking("activeAgents")).toBe(true);
     expect(chip.querySelector("svg.lucide-bot")).not.toBeNull();
-    expect(chipText("activeAgents")).toBe("2");
+    expect(chipText("activeAgents")).toBe("1");
 
+    // Descendants in background only while the chat itself is mid-turn:
+    // counted, but not lit.
     setAgentStopControls({
-      self: agentRow("chat-1", "This chat", "background"),
-      descendants: [agentRow("child-1", "Child one", "background")],
+      self: agentRow("chat-1", "This chat", "turn"),
+      descendants: [
+        agentRow("child-1", "Child one", "background"),
+        agentRow("child-2", "Child two", "background"),
+      ],
     });
 
     expect(chipWorking("activeAgents")).toBe(false);
     expect(chip.querySelector("svg.lucide-bot")).not.toBeNull();
     expect(chipText("activeAgents")).toBe("2");
     expect(chip.getAttribute("aria-label")).toBe(
-      "Active agents. 2 running. This chat in background, Child one in background.",
+      "Workers. 2 working. Child one in background, Child two in background.",
     );
   });
 
@@ -1243,9 +1276,9 @@ describe("useChatDockChrome via ChatDockCompactStrip", () => {
     );
 
     const chip = screen.getByTestId("chat-dock-chip-activeAgents");
-    expect(chipText("activeAgents")).toBe("5");
+    expect(chipText("activeAgents")).toBe("4");
     expect(chip.getAttribute("aria-label")).toBe(
-      "Active agents. 5 running. This chat working, Child one working, Child two in background, and 2 more.",
+      "Workers. 4 working. Child one working, Child two in background, Child three working, and 1 more.",
     );
   });
 
@@ -1513,23 +1546,21 @@ describe("each pill's tooltip", () => {
       }),
     );
 
-    // Plain running count, no "· N" split for received rows any more.
-    expect(chipText("activeAgents")).toBe("2");
+    // Plain working count, no "· N" split for received rows any more.
+    expect(chipText("activeAgents")).toBe("1");
     expect(chipText("activeAgents")).not.toContain("·");
     expect((await tooltipFor("activeAgents")).textContent).toBe(
-      "Active agents2 runningClick to open",
+      "Workers1 workingClick to open",
     );
-    // The ROSTER - who is running, by name - stays on the accessible
-    // sentence. A tooltip that named three agents and "and 2 more" under a
+    // The ROSTER - who is working, by name - stays on the accessible
+    // sentence. A tooltip that named three workers and "and 2 more" under a
     // heading would stop being the small block L-153 asks for, and the panel
     // one click away is the list.
     expect(
       screen
         .getByTestId("chat-dock-chip-activeAgents")
         .getAttribute("aria-label"),
-    ).toBe(
-      "Active agents. 2 running. This chat working, Child one in background.",
-    );
+    ).toBe("Workers. 1 working. Child one in background.");
 
     // The received row still sits in the queue, with no click needed.
     const queueRows = screen.getByTestId("queued-message-rows");
@@ -1766,5 +1797,184 @@ describe("the dock's Sandboxes member over the sandbox list", () => {
       expect(screen.queryByTestId("sandboxes-panel")).toBeNull(),
     );
     expect(composerSpacing()).toBe("normal");
+  });
+});
+
+describe("a bot's worker line vs the dock Workers row across Focus and Detailed views", () => {
+  let failureSeq = 0;
+
+  function seedChats(chatKind: "bot" | "agent"): void {
+    const chats = [
+      chatProjection(CHAT_ID, { chatKind, hostId: HOST_ID }),
+      chatProjection("worker-working", {
+        chatKind: "agent",
+        parentId: CHAT_ID,
+        hostId: HOST_ID,
+        title: "Working child",
+      }),
+      chatProjection("worker-failed", {
+        chatKind: "agent",
+        parentId: CHAT_ID,
+        hostId: HOST_ID,
+        title: "Failed child",
+      }),
+    ];
+    epicHandle.store.setState({
+      chats: {
+        allIds: chats.map((chat) => chat.id),
+        byId: Object.fromEntries(chats.map((chat) => [chat.id, chat])),
+      },
+    });
+    const failureId = `dock-chrome-worker-failure-${String(++failureSeq)}`;
+    act(() => {
+      __setAgentActivityStateForTests(
+        {
+          [EPIC_ID]: {
+            working: ["worker-working"],
+            turn: ["worker-working"],
+          },
+        },
+        "local",
+        "connected",
+      );
+      const local = useAppLocalNotificationsStore.getState();
+      local.activateIdentity("viewer");
+      local.upsert({
+        id: failureId,
+        originHostId: HOST_ID,
+        updatedAt: 10 + failureSeq,
+        readAt: null,
+        kind: "stream.transport.error",
+        sourceRef: null,
+        payload: { kind: "chat", epicId: EPIC_ID, chatId: "worker-failed" },
+        message: "The connection to the chat dropped",
+        detail: null,
+      });
+    });
+    setAgentStopControls({
+      self: agentRow(CHAT_ID, "This chat", "turn"),
+      descendants: [agentRow("worker-working", "Working child", "turn")],
+    });
+  }
+
+  afterEach(() => {
+    act(() => {
+      __setAgentActivityStateForTests({}, "local", "connected");
+      useAppLocalNotificationsStore.setState(
+        useAppLocalNotificationsStore.getInitialState(),
+        true,
+      );
+    });
+  });
+
+  it.each([
+    { skin: false, label: "Detailed view (skin off)" },
+    { skin: true, label: "Focus view (skin on)" },
+  ])(
+    "renders the bot's working status, Workers and Failed segments, and no dock Workers chip or row in $label",
+    ({ skin }) => {
+      seedChats("bot");
+      useLayoutStore
+        .getState()
+        .setRegionValues("runningAgents", { size: "chip" });
+
+      render(
+        <CourierSkinContext value={skin}>
+          <CourierWorkingContext value>
+            {tile(
+              surfacesProps({
+                restoreContext: EMPTY_RESTORE,
+                queueItems: [],
+                backgroundItems: [],
+              }),
+            )}
+          </CourierWorkingContext>
+        </CourierSkinContext>,
+        { wrapper: WithTestQueryClient },
+      );
+
+      expect(screen.getByTestId("courier-working-status")).not.toBeNull();
+      expect(screen.getByTestId("courier-workers-chip").textContent).toBe("1");
+      expect(
+        screen.getByTestId("courier-failed-workers-chip").textContent,
+      ).toBe("1");
+      expect(screen.queryByTestId("chat-dock-chip-activeAgents")).toBeNull();
+      expect(screen.queryByTestId("active-agents-panel")).toBeNull();
+    },
+  );
+
+  it("suppresses the full-size Workers row in a bot's chat even in Detailed view", () => {
+    seedChats("bot");
+    useLayoutStore
+      .getState()
+      .setRegionValues("runningAgents", { size: "full" });
+
+    render(
+      <CourierSkinContext value={false}>
+        <CourierWorkingContext value>
+          {tile(
+            surfacesProps({
+              restoreContext: EMPTY_RESTORE,
+              queueItems: [],
+              backgroundItems: [],
+            }),
+          )}
+        </CourierWorkingContext>
+      </CourierSkinContext>,
+      { wrapper: WithTestQueryClient },
+    );
+
+    expect(screen.getByTestId("courier-workers-chip")).not.toBeNull();
+    expect(screen.queryByTestId("active-agents-panel")).toBeNull();
+    expect(screen.queryByTestId("chat-dock-chip-activeAgents")).toBeNull();
+  });
+
+  it("still renders the Workers chip and full row in a non-bot chat with the skin off", () => {
+    seedChats("agent");
+    useLayoutStore
+      .getState()
+      .setRegionValues("runningAgents", { size: "chip" });
+
+    const { rerender } = render(
+      <CourierSkinContext value={false}>
+        <CourierWorkingContext value>
+          {tile(
+            surfacesProps({
+              restoreContext: EMPTY_RESTORE,
+              queueItems: [],
+              backgroundItems: [],
+            }),
+          )}
+        </CourierWorkingContext>
+      </CourierSkinContext>,
+      { wrapper: WithTestQueryClient },
+    );
+
+    expect(screen.getByTestId("chat-dock-chip-activeAgents")).not.toBeNull();
+    expect(screen.queryByTestId("courier-workers-chip")).toBeNull();
+    expect(screen.queryByTestId("courier-failed-workers-chip")).toBeNull();
+    expect(screen.queryByTestId("courier-working-status")).toBeNull();
+
+    act(() => {
+      useLayoutStore
+        .getState()
+        .setRegionValues("runningAgents", { size: "full" });
+    });
+    rerender(
+      <CourierSkinContext value={false}>
+        <CourierWorkingContext value>
+          {tile(
+            surfacesProps({
+              restoreContext: EMPTY_RESTORE,
+              queueItems: [],
+              backgroundItems: [],
+            }),
+          )}
+        </CourierWorkingContext>
+      </CourierSkinContext>,
+    );
+
+    expect(screen.getByTestId("active-agents-panel")).not.toBeNull();
+    expect(screen.queryByTestId("courier-workers-chip")).toBeNull();
   });
 });

@@ -1331,7 +1331,6 @@ export function createEpicReplicaRuntime(
         artifacts: projection.artifacts.allIds.length,
         chats: projection.chats.allIds.length,
         deletedArtifacts: projection.deletedArtifacts.allIds.length,
-        roleClaims: Object.keys(projection.agentRoles.byAgentId).length,
         treeNodes: Object.keys(projection.tree.nodeById).length,
       };
     },

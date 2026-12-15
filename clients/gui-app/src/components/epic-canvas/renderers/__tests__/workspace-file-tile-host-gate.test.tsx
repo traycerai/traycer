@@ -154,7 +154,7 @@ describe("<WorkspaceFileTile /> host-binding gate", () => {
     expect(screen.getByText("src/index.ts")).toBeTruthy();
   });
 
-  it("keeps the tile bound when there is no app-wide active host", () => {
+  it("keeps the tile bound when no computer serves the app", () => {
     state.activeHostId = null;
     renderTile("host-A", NODE);
     expect(screen.queryByText(/Switch your active host/)).toBeNull();

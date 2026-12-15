@@ -832,7 +832,6 @@ describe("Settings - Layout", () => {
       openHistory: vi.fn(),
       close: vi.fn(),
       setSection: vi.fn(),
-      promoteToTab: vi.fn(),
       isOverlayActive: () => true,
     });
     renderPanel();
@@ -870,7 +869,6 @@ describe("Settings - Layout", () => {
       openHistory: vi.fn(),
       close: vi.fn(),
       setSection: vi.fn(),
-      promoteToTab: vi.fn(),
       isOverlayActive: () => true,
     });
     renderPanel();
@@ -904,7 +902,6 @@ describe("Settings - Layout", () => {
       openHistory: vi.fn(),
       close: vi.fn(),
       setSection: vi.fn(),
-      promoteToTab: vi.fn(),
       isOverlayActive: () => true,
     });
     renderPanel();
@@ -965,7 +962,6 @@ describe("Settings - Layout", () => {
       openHistory: vi.fn(),
       close: vi.fn(),
       setSection: vi.fn(),
-      promoteToTab: vi.fn(),
       isOverlayActive: () => true,
     });
     renderPanel();
@@ -1678,7 +1674,6 @@ describe("Settings - Layout", () => {
         openHistory: vi.fn(),
         close: vi.fn(),
         setSection: vi.fn(),
-        promoteToTab: vi.fn(),
         isOverlayActive: () => true,
       });
       renderPanel();

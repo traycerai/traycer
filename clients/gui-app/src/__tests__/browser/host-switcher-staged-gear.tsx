@@ -48,7 +48,6 @@ export function Fixture(): ReactElement {
           inertExceptHostId={null}
           hosts={[LAPTOP]}
           selected={LAPTOP}
-          activeHostId={LAPTOP.hostId}
           onSelect={() => undefined}
           action={null}
           surface="inline"
@@ -71,10 +70,15 @@ export function Fixture(): ReactElement {
                 configurationKey: "personal",
                 label: "New Personal sandbox",
                 subLine: "2 vCPU · 4 GB · $0.12/h · uses your credits",
+                terms: [
+                  ["Size", "2 vCPU · 4 GB RAM"],
+                  ["Paid from", "Your credits"],
+                ],
                 configuration: { kind: "personal" },
                 disabled: false,
               },
             ],
+            showConnectComputer: false,
             rememberedConfigurationKey: null,
             stagedConfigurationKey: "personal",
             stagedLabel: STAGED_LABEL,

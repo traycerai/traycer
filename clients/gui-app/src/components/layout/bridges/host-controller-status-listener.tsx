@@ -24,11 +24,15 @@ export function HostControllerStatusListener(): null {
     if (bridge === null) return;
     const key = runnerQueryKeys.hostControllerStatus(management);
     const subscription = bridge.onChange((status) => {
-      // The main process re-sends the status every few seconds whether or not
-      // it changed, stamped with a fresh `checkedAt` that nothing here reads.
-      // Storing it would hand every reader a new object each time and
-      // re-render them all, the host gate included, for nothing.
-      const previous = queryClient.getQueryData<HostControllerStatus>(key);
+      // A window's priming IPC read may finish after this push. Cancel
+      // that query before storing the push, even for an otherwise equal
+      // status. An idle host may send no further updates.
+      const current = queryClient.getQueryState<HostControllerStatus>(key);
+      if (current !== undefined && current.fetchStatus !== "idle") {
+        void queryClient.cancelQueries({ queryKey: key, exact: true });
+      }
+      // A fresh timestamp alone should not re-render the status readers.
+      const previous = current?.data;
       if (
         previous !== undefined &&
         replaceEqualDeep(previous, {

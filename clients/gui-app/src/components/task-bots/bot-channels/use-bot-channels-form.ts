@@ -23,6 +23,7 @@ import {
   useBotConnectorViewer,
   type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
+import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import {
   liveSignIn,
   type BotConnectorSettingsClient,
@@ -43,7 +44,10 @@ import {
   useSlackChannelOptionsQuery,
   type SlackChannelOptions,
 } from "@/hooks/bot-connectors/use-slack-channel-options-query";
-import { botConnectorQueryKeys } from "@/lib/query-keys";
+import {
+  botConnectorMutationKeys,
+  botConnectorQueryKeys,
+} from "@/lib/query-keys";
 import {
   DEFAULT_SLACK_CHANNEL_SELECTION,
   handleOfInput,
@@ -98,6 +102,11 @@ interface TouchedPicks {
   readonly emoji: TouchedPick<boolean> | null;
   readonly emojiName: TouchedPick<string> | null;
 }
+type HandleEdit = {
+  readonly installKey: string | null;
+  readonly text: string;
+};
+
 type ChannelEdit = TouchedPicks | "removed";
 type ChannelEdits = Readonly<Record<string, ChannelEdit>>;
 
@@ -109,7 +118,8 @@ type ChannelEdits = Readonly<Record<string, ChannelEdit>>;
 interface Draft {
   readonly stamp: string;
   readonly client: BotConnectorSettingsClient;
-  readonly handleEdit: string | null;
+  readonly handleEdit: HandleEdit | null;
+  readonly handleUnsavedNotice: string | null;
   readonly renameRefusal: {
     readonly installKey: string;
     readonly handle: string;
@@ -124,8 +134,6 @@ export interface BotChannelsForm {
   readonly bot: ConnectorBotKey;
   readonly canEdit: boolean;
   readonly channels: UseQueryResult<ReadonlyArray<BotChannel>>;
-  /** The connected Slack install, when the server reported one. */
-  readonly slack: SlackConnectedChannel | null;
   /**
    * Telegram's Connect was pressed in this window for this bot and sign-in:
    * the channels read is sent again every few seconds until Telegram reads
@@ -136,8 +144,9 @@ export interface BotChannelsForm {
   /** The handle field's text: the person's edit, else Slack's, else the prefill. */
   readonly handleText: string;
   readonly setHandleText: (text: string) => void;
-  /** Whether Slack refused the handle the field shows as taken. */
-  readonly handleTaken: boolean;
+  /** The refusal that still applies to the displayed Slack handle. */
+  readonly slackRefusal: SlackChannelRefusal | null;
+  readonly handleUnsavedNotice: string | null;
   readonly channelList: ReadStatus;
   /** A read of the bound channels is in flight, a retry's included. */
   readonly channelListFetching: boolean;
@@ -176,7 +185,7 @@ export interface BotChannelsForm {
   readonly connectPicture: (() => Promise<boolean>) | null;
 }
 
-const HANDLE_FIELD = "Handle";
+export const HANDLE_FIELD = "Handle";
 const CHANNELS_FIELD = "Channels";
 const AUDIENCE_FIELD = "Who can message";
 
@@ -185,11 +194,38 @@ function emptyDraft(stamp: string, client: BotConnectorSettingsClient): Draft {
     stamp,
     client,
     handleEdit: null,
+    handleUnsavedNotice: null,
     renameRefusal: null,
     edits: {},
     added: [],
     audienceEdit: null,
   };
+}
+function channelsFormSave(args: {
+  readonly canEdit: boolean;
+  readonly channelsErrored: boolean;
+  readonly context: WriteContext;
+  readonly slack: SlackConnectedChannel | null;
+  readonly rename: string | null;
+  readonly channelList: ReadStatus;
+  readonly bindings: ReadonlyArray<ConnectorBindingRead> | undefined;
+  readonly draft: Draft;
+  readonly audience: ConnectorBotAudienceResponse | undefined;
+  readonly channelUpdatePending: boolean;
+}): BotSettingsFieldWrite[] {
+  const renameForWrites = args.channelUpdatePending ? null : args.rename;
+  const writes =
+    args.canEdit && !args.channelsErrored
+      ? sectionWrites({
+          context: args.context,
+          slack: args.slack,
+          rename: renameForWrites,
+          stored: args.channelList === "ready" ? (args.bindings ?? []) : null,
+          draft: args.draft,
+          audience: args.audience,
+        })
+      : [];
+  return writes;
 }
 
 /**
@@ -251,24 +287,17 @@ export function useBotChannelsForm(args: {
     channelList === "ready"
       ? channelRows(bindings.data ?? [], draft.edits, draft.added)
       : [];
-  const handle = handleDraft(slack, draft.handleEdit, args.botName);
+  const handle = handleDraft(slack, draft, args.botName);
   const context: WriteContext = {
     viewer,
     queryClient,
     bot,
     update: updateLater,
   };
-  const writes =
-    canEdit && !channels.isError
-      ? sectionWrites({
-          context,
-          slack,
-          rename: handle.rename,
-          stored: channelList === "ready" ? (bindings.data ?? []) : null,
-          draft,
-          audience: audience.data,
-        })
-      : [];
+  const channelUpdatePending =
+    useIsMutatingOf({
+      mutationKey: botConnectorMutationKeys.updateChannel(viewer, bot),
+    }) > 0;
   const unread = editsAwaitingReads({
     context,
     slack,
@@ -280,21 +309,37 @@ export function useBotChannelsForm(args: {
     draft,
   });
 
+  const writes = channelsFormSave({
+    canEdit,
+    channelsErrored: channels.isError,
+    context,
+    slack,
+    rename: handle.rename,
+    channelList,
+    bindings: bindings.data,
+    draft,
+    audience: audience.data,
+    channelUpdatePending,
+  });
+  const saveBlocked =
+    unread || hasInvalidPick(handle.rename, rows) || channelUpdatePending;
+
   return {
     bot,
     canEdit,
     channels,
-    slack: slackWithRenameRefusal(slack, draft.renameRefusal, handle.text),
     pressTelegram: () => setTelegramPressed(stamp),
     options,
     handleText: handle.text,
     setHandleText: (text) =>
       update((current) => ({
         ...current,
-        handleEdit: text,
+        handleEdit: { installKey, text },
+        handleUnsavedNotice: null,
         renameRefusal: null,
       })),
-    handleTaken: isHandleTaken(slack, draft, handle.text),
+    slackRefusal: handle.refusal,
+    handleUnsavedNotice: draft.handleUnsavedNotice,
     channelList,
     channelListFetching: bindings.isFetching,
     retryChannelList: () => void bindings.refetch(),
@@ -336,7 +381,7 @@ export function useBotChannelsForm(args: {
     setAudience: (audienceEdit) =>
       update((current) => ({ ...current, audienceEdit })),
     writes,
-    saveBlocked: unread || hasInvalidPick(handle.rename, rows),
+    saveBlocked,
     ...pictures,
   };
 }
@@ -564,57 +609,39 @@ function readStatusOf(read: UseQueryResult): ReadStatus {
 }
 
 /**
- * The handle field's text (the person's edit, else Slack's, else the
- * prefill) and, while the handle is live, the rename it asks for.
+ * Editing clears a stored taken mark on this install even before Connect.
+ * Only a live handle can be renamed by Save.
  */
 function handleDraft(
   slack: SlackConnectedChannel | null,
-  edit: string | null,
-  botName: string,
-): { readonly text: string; readonly rename: string | null } {
-  const text = edit ?? slack?.handle ?? prefillHandle(botName);
-  if (slack === null || !slack.enabled || edit === null) {
-    return { text, rename: null };
-  }
-  const handle = handleOfInput(text);
-  return { text, rename: handle === slack.handle ? null : handle };
-}
-
-/** Keeps a rename refusal with its install and attempted handle across reads. */
-function slackWithRenameRefusal(
-  slack: SlackConnectedChannel | null,
-  refusal: Draft["renameRefusal"],
-  text: string,
-): SlackConnectedChannel | null {
-  if (
-    slack === null ||
-    refusal === null ||
-    slack.installKey !== refusal.installKey ||
-    handleOfInput(text) !== refusal.handle
-  )
-    return slack;
-  return { ...slack, refusal: refusal.code };
-}
-
-/**
- * A taken mark belongs to the handle it was given for: a refused rename while
- * the field still shows it, or the server's stored refusal until the person
- * edits the field.
- */
-function isHandleTaken(
-  slack: SlackConnectedChannel | null,
   draft: Draft,
-  text: string,
-): boolean {
-  const refusal = draft.renameRefusal;
-  if (
-    refusal !== null &&
-    refusal.code === "handle_taken" &&
-    slack?.installKey === refusal.installKey &&
-    handleOfInput(text) === refusal.handle
-  )
-    return true;
-  return slack?.refusal === "handle_taken" && draft.handleEdit === null;
+  botName: string,
+): {
+  readonly text: string;
+  readonly rename: string | null;
+  readonly refusal: SlackChannelRefusal | null;
+} {
+  const edit = draft.handleEdit;
+  if (slack === null || edit?.installKey !== slack.installKey) {
+    return {
+      text: slack?.handle ?? prefillHandle(botName),
+      rename: null,
+      refusal: slack?.refusal ?? null,
+    };
+  }
+  const handle = handleOfInput(edit.text);
+  const refused = draft.renameRefusal;
+  let refusal = slack.refusal;
+  if (refused?.installKey === slack.installKey && refused.handle === handle) {
+    refusal = refused.code;
+  } else if (refusal === "handle_taken") {
+    refusal = null;
+  }
+  return {
+    text: edit.text,
+    rename: slack.enabled && handle !== slack.handle ? handle : null,
+    refusal,
+  };
 }
 
 function editOf(edits: ChannelEdits, id: string): ChannelEdit | null {
@@ -718,12 +745,129 @@ function handleWrites(
   ];
 }
 
+function pendingChannelUpdates(
+  queryClient: WriteContext["queryClient"],
+  mutationKey: readonly unknown[],
+): number {
+  return queryClient
+    .getMutationCache()
+    .findAll({ mutationKey, status: "pending" }).length;
+}
+
+function handleRenameMatchesRead(
+  queryClient: QueryClient,
+  key: readonly unknown[],
+  installKey: string,
+  handle: string,
+): boolean {
+  const readback = connectedSlackRead(queryClient, key);
+  if (readback === undefined || readback === null || !readback.enabled) {
+    return false;
+  }
+  return readback.installKey === installKey && readback.handle === handle;
+}
+
+async function slackLiveForHandleWrite(
+  context: WriteContext,
+  mutationKey: readonly unknown[],
+): Promise<SlackConnectedChannel | null | "blocked"> {
+  const key = channelsKey(context);
+  const live = connectedSlackRead(context.queryClient, key);
+  if (live !== undefined) {
+    return live;
+  }
+  await refreshRead(context, key);
+  if (pendingChannelUpdates(context.queryClient, mutationKey) > 0) {
+    return "blocked";
+  }
+  return connectedSlackRead(context.queryClient, key) ?? null;
+}
+
+function markSlackWorkspaceChanged(context: WriteContext): void {
+  context.update((current) => ({
+    ...current,
+    handleEdit: null,
+    handleUnsavedNotice:
+      "The Slack workspace changed. Check the handle before saving.",
+    renameRefusal: null,
+  }));
+}
+
+async function settleHandleRenameReadback(args: {
+  readonly context: WriteContext;
+  readonly mutationKey: readonly unknown[];
+  readonly installKey: string;
+  readonly handle: string;
+}): Promise<boolean> {
+  const { context, mutationKey, installKey, handle } = args;
+  const key = channelsKey(context);
+  const { queryClient } = context;
+  await refreshRead(context, key);
+  const readback = connectedSlackRead(queryClient, key);
+  if (handleRenameMatchesRead(queryClient, key, installKey, handle)) {
+    context.update((current) => ({
+      ...current,
+      handleEdit: null,
+      handleUnsavedNotice: null,
+      renameRefusal: null,
+    }));
+    return true;
+  }
+  if (
+    readback !== undefined &&
+    readback !== null &&
+    readback.installKey !== installKey
+  ) {
+    markSlackWorkspaceChanged(context);
+  } else if (pendingChannelUpdates(queryClient, mutationKey) === 0) {
+    await refreshEveryRead(context);
+  }
+  return false;
+}
+
+async function handleChannelUpdateRefusal(
+  context: WriteContext,
+  installKey: string,
+  handle: string,
+  error: unknown,
+): Promise<boolean> {
+  const refusal =
+    error instanceof BotConnectorSettingsError &&
+    error.failure.kind === "channel_refused"
+      ? error.failure.code
+      : null;
+  if (refusal === null) {
+    await refreshEveryRead(context);
+    return false;
+  }
+  context.update((current) => ({
+    ...current,
+    renameRefusal: { installKey, handle, code: refusal },
+  }));
+  return false;
+}
+
 async function writeHandle(
   context: WriteContext,
   installKey: string,
   handle: string,
 ): Promise<boolean> {
   const { viewer, queryClient, bot } = context;
+  const mutationKey = botConnectorMutationKeys.updateChannel(viewer, bot);
+  if (pendingChannelUpdates(queryClient, mutationKey) > 0) {
+    return false;
+  }
+  const live = await slackLiveForHandleWrite(context, mutationKey);
+  if (live === "blocked" || live === null) {
+    return false;
+  }
+  if (live.installKey !== installKey) {
+    markSlackWorkspaceChanged(context);
+    return false;
+  }
+  if (!live.enabled || pendingChannelUpdates(queryClient, mutationKey) > 0) {
+    return false;
+  }
   const origin = liveSignIn(viewer.client, viewer.signIn);
   if (origin === null) return false;
   try {
@@ -735,32 +879,22 @@ async function writeHandle(
       },
       origin,
     );
-    queryClient.setQueryData<ReadonlyArray<BotChannel>>(
-      channelsKey(context),
-      (current) => withChannel(current, answer.channel),
-    );
-    context.update((current) => ({
-      ...current,
-      handleEdit: null,
-      renameRefusal: null,
-    }));
-    await refreshRead(context, channelsKey(context));
-    return true;
-  } catch (error: unknown) {
-    const refusal =
-      error instanceof BotConnectorSettingsError &&
-      error.failure.kind === "channel_refused"
-        ? error.failure.code
-        : null;
-    if (refusal === null) {
+    if (
+      !holdChannelsAnswer(context, (current) =>
+        withChannel(current, answer.channel),
+      )
+    ) {
       await refreshEveryRead(context);
       return false;
     }
-    context.update((current) => ({
-      ...current,
-      renameRefusal: { installKey, handle, code: refusal },
-    }));
-    return false;
+    return await settleHandleRenameReadback({
+      context,
+      mutationKey,
+      installKey,
+      handle,
+    });
+  } catch (error: unknown) {
+    return handleChannelUpdateRefusal(context, installKey, handle, error);
   }
 }
 
@@ -879,6 +1013,36 @@ async function landed(
   } catch {
     return false;
   }
+}
+
+function connectedSlackRead(
+  queryClient: QueryClient,
+  key: readonly unknown[],
+): SlackConnectedChannel | null | undefined {
+  const state = queryClient.getQueryState(key);
+  if (
+    state?.status !== "success" ||
+    state.isInvalidated ||
+    state.fetchStatus !== "idle"
+  ) {
+    return undefined;
+  }
+  return connectedSlack(
+    queryClient.getQueryData<ReadonlyArray<BotChannel>>(key),
+  );
+}
+
+function holdChannelsAnswer(
+  context: WriteContext,
+  change: (list: ReadonlyArray<BotChannel>) => ReadonlyArray<BotChannel>,
+): boolean {
+  const key = channelsKey(context);
+  const state = context.queryClient.getQueryState(key);
+  if (state?.status !== "success" || state.isInvalidated) return false;
+  context.queryClient.setQueryData<ReadonlyArray<BotChannel>>(key, (current) =>
+    current === undefined ? current : change(current),
+  );
+  return true;
 }
 
 /** Patching a failed or invalidated list would let Triggers write against it. */

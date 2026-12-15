@@ -8940,7 +8940,7 @@ export class RemoteSession<
     if (subscribeStreamId !== null) {
       const stream = this.subscriptions.get(subscribeStreamId);
       if (stream !== undefined) {
-        stream.noteOpenRequestSent();
+        stream.noteOpenRequestSent(connection.socket);
         if (this.dial.kind === "local")
           this.localWriteGuards
             .get(connection)

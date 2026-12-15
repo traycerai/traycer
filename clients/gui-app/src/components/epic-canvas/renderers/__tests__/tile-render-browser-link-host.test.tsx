@@ -72,6 +72,7 @@ const pickerHarness = vi.hoisted(() => ({
     {
       hostId: "host-local",
       name: "Local host",
+      platform: null,
       connectable: true,
       sandbox: null,
       entry: null,
@@ -81,6 +82,7 @@ const pickerHarness = vi.hoisted(() => ({
     {
       hostId: "host-tile",
       name: "Tile host",
+      platform: null,
       connectable: true,
       sandbox: null,
       entry: null,
@@ -90,6 +92,7 @@ const pickerHarness = vi.hoisted(() => ({
     {
       hostId: "host-pinned",
       name: "Pinned host",
+      platform: null,
       connectable: true,
       sandbox: null,
       entry: null,
@@ -179,7 +182,6 @@ vi.mock("@/components/settings/host-scope/use-host-options", () => ({
   useHostOptions: () => ({
     hosts: pickerHarness.hosts,
     readHosts: () => pickerHarness.hosts,
-    activeHostId: sessionsHarness.canvasHostId,
     isLoading: false,
     directoryResolved: true,
     directoryFailed: false,
@@ -398,7 +400,7 @@ describe("renderTile browser sessions host boundary", () => {
     render(<BrowsersPanelActions epicId={EPIC_ID} tabId={VIEW_TAB_ID} />);
     await user.click(screen.getByRole("button", { name: "Filter browsers" }));
     await user.click(screen.getByRole("menuitem", { name: "Open links on" }));
-    fireEvent.click(screen.getByRole("menuitemradio", { name: "Pinned host" }));
+    fireEvent.click(screen.getByRole("option", { name: /Pinned host/ }));
     expect(
       Object.values(useSurfaceHostSelectionStore.getState().selections),
     ).toContain(PINNED_HOST_ID);

@@ -215,7 +215,12 @@ function MobileHeaderTitleSlot(props: MobileHeaderTitleSlotProps): ReactNode {
         className="flex h-full min-w-0 flex-1 items-center"
         data-testid="mobile-header-title"
       >
-        <MobileEpicHeaderTitle epicId={epicId} title={title} />
+        <MobileEpicHeaderTitle
+          // Per task: a draft must never commit to the task presented next.
+          key={epicId}
+          epicId={epicId}
+          title={title}
+        />
       </span>
     );
   }

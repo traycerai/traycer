@@ -286,9 +286,7 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => "host-test",
 }));
 
-// The Epic session resolves its host through the selection authority's derived
-// pointer, not the active-host projection above - seed the
-// decider at its own name (the convention in epic-shell-usage-entry-point).
+// The epic session reads the authority's effective host directly.
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => "host-test",
   useDerivedEffectiveHostId: () => "host-test",
@@ -577,7 +575,6 @@ function emitChatSnapshot(
         updatedAt: 0,
         archivedAt: null,
         pinnedUserProviderHandle: null,
-        lastDeliveredRolesDigest: null,
         isTitleEditedByUser: false,
         settings: CHAT_RUN_SETTINGS,
         activeSessionChain: null,
@@ -3057,7 +3054,7 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
 
     const highlighted = (): Element | null =>
       hostedRecord(container, CHAT_TRACKED.instanceId).querySelector(
-        '[class*="ring-primary/80"]',
+        '[data-navigation-highlighted="true"]',
       );
     const scrollNode = messagesScroll(container, CHAT_TRACKED.instanceId);
     // Parked while hidden: the list sits at its bootstrap end, nothing has

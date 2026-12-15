@@ -102,14 +102,59 @@ export function deriveHostUpdateMenuVersion(
   return null;
 }
 
+interface HostUpdateMenuOrder {
+  nextRevision: number;
+  appliedRevision: number;
+}
+
+// Per-menu write ordering, keyed by surface so state collects with its menu.
+// Broadcast publications advance `appliedRevision` immediately; a direct
+// `getStatus()` caller claims a `readRevision` before starting the read and
+// drops its write if a later publication or read applied while its probe was
+// in flight.
+const hostUpdateMenuOrders = new WeakMap<
+  HostUpdateMenuSurface,
+  HostUpdateMenuOrder
+>();
+
+function menuOrderFor(menu: HostUpdateMenuSurface): HostUpdateMenuOrder {
+  let order = hostUpdateMenuOrders.get(menu);
+  if (order === undefined) {
+    order = { nextRevision: 0, appliedRevision: 0 };
+    hostUpdateMenuOrders.set(menu, order);
+  }
+  return order;
+}
+
 // Reflects the host update/activation-debt availability into the app menu's
-// "Update to X" affordance. Shared by the launch probe, the periodic/resume
-// refreshes, and the launch converge reconcile below so all of them keep the
-// menu in lockstep with the canonical two-lane controller status.
+// "Update to X" affordance. Shared by the status broadcast subscriber and the
+// guarded direct refreshes below so all of them keep the menu in lockstep with
+// the canonical two-lane controller status.
 export function applyHostUpdateMenuState(
   menu: HostUpdateMenuSurface,
   status: HostControllerStatus,
 ): void {
+  const order = menuOrderFor(menu);
+  order.nextRevision += 1;
+  order.appliedRevision = order.nextRevision;
+  menu.setHostUpdateAvailableVersion(deriveHostUpdateMenuVersion(status));
+}
+
+// Reads a fresh `HostControllerStatus` and applies it to `menu` only if no
+// status broadcast publication (or newer direct read) applied to `menu` while
+// `getStatus()` was in flight.
+export async function refreshHostUpdateMenuState(
+  hostController: Pick<IpcHostController, "getStatus">,
+  menu: HostUpdateMenuSurface,
+): Promise<void> {
+  const order = menuOrderFor(menu);
+  order.nextRevision += 1;
+  const readRevision = order.nextRevision;
+  const status = await hostController.getStatus();
+  if (readRevision <= order.appliedRevision) {
+    return;
+  }
+  order.appliedRevision = readRevision;
   menu.setHostUpdateAvailableVersion(deriveHostUpdateMenuVersion(status));
 }
 
@@ -128,8 +173,7 @@ export async function refreshHostRegistryIfNotRemoved(
 ): Promise<void> {
   if (await isHostRemovedByUser()) return;
   await refreshRegistryUpdateState(hostController, opts);
-  const status = await hostController.getStatus();
-  applyHostUpdateMenuState(menu, status);
+  await refreshHostUpdateMenuState(hostController, menu);
 }
 
 /**

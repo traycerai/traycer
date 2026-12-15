@@ -1692,6 +1692,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
         // A plain send runs after the turn; a queued message's edit saved
         // with a steer is its Steer now, which still ends the turn.
         runsNext={editingQueueItemId === null}
+        waiting={null}
       />
     </>
   );

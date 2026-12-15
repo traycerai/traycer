@@ -68,6 +68,7 @@ function BubbleOfBot(props: {
       details={null}
       more={[]}
       react={props.react}
+      edit={null}
     />
   );
 }
@@ -182,6 +183,7 @@ function BubbleOf(props: {
       details={null}
       more={[]}
       react={null}
+      edit={null}
     />
   );
 }

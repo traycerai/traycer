@@ -309,6 +309,9 @@ class FakeHost {
     return this.snapshot;
   }
   ensureWatcherInstalled(): void {}
+  onLifecycleRecordsChanged(): () => void {
+    return () => undefined;
+  }
   async getRecentLogTail(_maxLines: number): Promise<string | null> {
     return null;
   }
@@ -3209,6 +3212,9 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
           activeLandingDraftId: null,
         });
         await draftWindowInvoke(RunnerHostInvoke.perWindowStateUpdate, 101, {
+          epicTabs: [
+            { id: "neutral-epic", epicId: "neutral-epic", name: "Neutral" },
+          ],
           activeTabId: null,
           activeRoute: route,
           tabStripLayout: neutralLayout,

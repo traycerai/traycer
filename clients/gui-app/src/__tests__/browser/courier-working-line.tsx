@@ -46,7 +46,14 @@ export function WorkingLineFixture(): ReactNode {
             <CourierWorkingLine
               epicId={EPIC_ID}
               chatId={BOT_ID}
+              self={{
+                id: BOT_ID,
+                title: "Bot",
+                activity: "turn",
+                hostId: HOST_ID,
+              }}
               working
+              stepShown
               stopTargets={[
                 {
                   id: AGENT_ID,

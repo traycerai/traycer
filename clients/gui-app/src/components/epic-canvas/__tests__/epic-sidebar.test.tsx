@@ -217,7 +217,6 @@ const hostOptionsState = vi.hoisted(() => ({ retryLists: vi.fn() }));
 vi.mock("@/components/settings/host-scope/use-host-options", () => ({
   useHostOptions: () => ({
     hosts: [],
-    activeHostId: null,
     isLoading: false,
     directoryResolved: true,
     directoryFailed: false,
@@ -395,7 +394,7 @@ describe("<EpicLeftPanelRail />", () => {
     expect(screen.queryByTestId("epic-rail-artifacts")).toBeNull();
     expect(screen.getByTestId("epic-rail-terminals")).not.toBeNull();
     expect(screen.queryByTestId("epic-rail-browsers")).toBeNull();
-    expect(screen.getByTestId("epic-rail-threads")).not.toBeNull();
+    expect(screen.queryByTestId("epic-rail-threads")).toBeNull();
     expect(screen.getByTestId("epic-rail-git-diff")).not.toBeNull();
     expect(screen.getByTestId("epic-rail-pull-requests")).not.toBeNull();
     expect(screen.getByTestId("epic-rail-file-tree")).not.toBeNull();
@@ -439,7 +438,6 @@ describe("<EpicLeftPanelRail />", () => {
       ),
     ).toEqual([
       "epic-rail-stack",
-      "epic-rail-threads",
       "epic-rail-stack",
       "epic-rail-stack",
       "epic-rail-sharing",
@@ -624,9 +622,9 @@ describe("<EpicLeftPanelRail />", () => {
     // to compare against THAT and not against `activePanelId`. It used to take
     // the "switch panels" branch here, so the first click did nothing visible
     // and only the second collapsed the column.
-    useLeftPanelStore.getState().setActivePanelId(TAB_ID, "threads");
+    useLeftPanelStore.getState().setActivePanelId(TAB_ID, "sharing");
     act(() => {
-      setRailVisibilityOverride("threads", false);
+      setRailVisibilityOverride("sharing", false);
     });
     render(
       <EpicLeftPanelRail
@@ -636,8 +634,8 @@ describe("<EpicLeftPanelRail />", () => {
       />,
     );
 
-    // Threads is hidden, so the body and rail fall back to the Bots stack.
-    expect(screen.queryByTestId("epic-rail-threads")).toBeNull();
+    // Sharing is hidden, so the body and rail fall back to the Bots stack.
+    expect(screen.queryByTestId("epic-rail-sharing")).toBeNull();
     expect(
       screen.getByTestId("epic-rail-bots").getAttribute("aria-current"),
     ).toBe("true");
@@ -740,7 +738,6 @@ describe("<EpicLeftPanelRail />", () => {
       ),
     ).toEqual([
       "epic-rail-stack",
-      "epic-rail-threads",
       "epic-rail-stack",
       "epic-rail-panel-drop-line",
       "epic-rail-git-diff",
@@ -1073,7 +1070,7 @@ describe("<EpicLeftPanelRail />", () => {
       expect(screen.queryByTestId("epic-rail-pull-requests")).toBeNull();
     });
 
-    it("scopes presence to the active host", () => {
+    it("scopes pull request presence to the canvas host", () => {
       // A baseline recorded under a different host must not reveal the panel
       // here - PR discovery is per (hostId, epicId).
       usePrPresenceStore.setState({
@@ -1293,7 +1290,6 @@ describe("<EpicLeftPanelRail />", () => {
       expect(menuPanelNames()).toEqual([
         "Bots",
         "Artifacts",
-        "Threads",
         "Terminals",
         "Browsers",
         "Mobile simulators",
@@ -1461,9 +1457,9 @@ describe("<EpicLeftPanelRail />", () => {
     it("omits Unstack for a rail icon that is not in a stack", () => {
       renderRail();
 
-      fireEvent.contextMenu(screen.getByTestId("epic-rail-threads"));
+      fireEvent.contextMenu(screen.getByTestId("epic-rail-sharing"));
 
-      expect(screen.queryByTestId("epic-rail-unstack-threads")).toBeNull();
+      expect(screen.queryByTestId("epic-rail-unstack-sharing")).toBeNull();
     });
 
     it("refuses to hide Bots, and says why, even when a stored layout hides every other panel and Bots too", () => {
@@ -1472,7 +1468,6 @@ describe("<EpicLeftPanelRail />", () => {
         "terminals",
         "browsers",
         "artifacts",
-        "threads",
         "git-diff",
         "pull-requests",
         "file-tree",
@@ -1517,7 +1512,6 @@ describe("<EpicLeftPanelRail />", () => {
         "terminals",
         "browsers",
         "artifacts",
-        "threads",
         "git-diff",
         "file-tree",
         "sharing",
@@ -2075,7 +2069,7 @@ describe("Browsers panel registration", () => {
       child.getAttribute("data-testid"),
     );
     expect(railIds.indexOf("epic-rail-stack")).toBe(0);
-    expect(railIds.indexOf("epic-rail-threads")).toBeLessThan(
+    expect(railIds.indexOf("epic-rail-stack")).toBeLessThan(
       railIds.indexOf("epic-rail-terminals"),
     );
     expect(railIds.indexOf("epic-rail-terminals")).toBeLessThan(

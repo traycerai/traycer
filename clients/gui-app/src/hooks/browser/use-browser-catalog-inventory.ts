@@ -15,15 +15,19 @@ import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { useNotificationsStore } from "@/stores/notifications/notifications-store";
 import { withoutClosedBrowserCatalogTabs } from "./browser-catalog-closed-tabs";
 
+type BrowserCatalogScope = "cloud" | "local-only" | "inaccessible";
+
 export interface BrowserCatalogQueryData {
-  readonly scope: "cloud" | "local-only" | "inaccessible";
+  readonly scope: BrowserCatalogScope | null;
   readonly records: readonly BrowserCatalogRecord[];
   readonly unavailable: boolean;
 }
 
 export interface BrowserCatalogModel {
   readonly status: "loading" | "error" | "ready";
-  readonly scope: BrowserCatalogQueryData["scope"];
+  readonly scope: BrowserCatalogScope;
+  /** The last scope confirmed by this task's current catalog reader. */
+  readonly readCreationScope?: () => BrowserCatalogScope | null;
   readonly records: readonly BrowserCatalogRecord[];
   readonly refetch: () => void;
 }
@@ -74,7 +78,7 @@ export function useBrowserCatalogInventory(args: {
           const previous =
             cache.getQueryData<BrowserCatalogQueryData>(queryKey);
           return {
-            scope: previous?.scope ?? "cloud",
+            scope: previous?.scope ?? null,
             records: previous?.records ?? EMPTY_RECORDS,
             unavailable: true,
           };
@@ -125,6 +129,19 @@ export function useBrowserCatalogInventory(args: {
   return {
     status,
     scope: query.data?.scope ?? "cloud",
+    readCreationScope: () => {
+      if (
+        userId === null ||
+        readerClient?.getRequestContextUserId() !== userId ||
+        readerClient.getActiveHostId() !== readiness.hostId
+      )
+        return null;
+      return (
+        queryClient.getQueryData<BrowserCatalogQueryData>(
+          hostQueryKeys.browserCatalog(readiness.hostId, epicId, userId),
+        )?.scope ?? null
+      );
+    },
     records: query.data?.records ?? EMPTY_RECORDS,
     refetch,
   };

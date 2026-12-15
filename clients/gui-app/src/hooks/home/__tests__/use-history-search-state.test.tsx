@@ -26,6 +26,11 @@ import {
   type HistorySearchPatch,
 } from "@/lib/history-search";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
+import {
+  PHONE_WIDTH,
+  restoreWindowWidth,
+  setWindowWidth,
+} from "@/__tests__/window-width";
 
 const PRIOR_ROUTE = "/epics/prior-epic/tab-1";
 const TARGET_ROUTE = "/epics/target-epic/tab-2";
@@ -210,11 +215,15 @@ describe("history search state hooks", () => {
   });
 
   describe("route surfaces over persistent history", () => {
+    // The History page is the phone's: on a wide window with the app up the
+    // route only passes on its way to the modal and does not mirror.
     beforeEach(() => {
+      setWindowWidth(PHONE_WIDTH);
       vi.useFakeTimers();
     });
     afterEach(() => {
       vi.useRealTimers();
+      restoreWindowWidth();
     });
 
     it("debounces typing into one replace navigation and one loader run", async () => {

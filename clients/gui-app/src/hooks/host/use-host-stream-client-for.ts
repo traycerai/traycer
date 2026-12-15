@@ -866,11 +866,9 @@ export async function settleSharedSessionAttempt(
  * hook needs is the transport identity (request context, user id, bearer
  * rotation), which every requester binds to the same underlying client - and
  * `useHostClient()` returns a requester re-minted whenever the effective host
- * moves. With that object in the build effect's dependencies, each Activate or
- * failover tore down and re-dialed every stream client this hook owns,
- * including ones bound to hosts the move never touched; the notifications
- * provider read the local host's fresh instance as a respawn and wiped its
- * replica. Same source the app-wide `HostStreamProvider` uses for its bearer.
+ * moves. Including it in the build effect would re-dial every stream client
+ * on failover, even for unrelated hosts. The notifications provider would
+ * treat the local host's new instance as a respawn and wipe its replica.
  * Returns `null` when there is no target, no authenticated request context, or
  * no bound user - including transiently on first mount and right after a
  * dependency change, until the acquire effect below commits (see that

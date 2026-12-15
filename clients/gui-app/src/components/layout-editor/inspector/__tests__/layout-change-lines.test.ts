@@ -98,7 +98,7 @@ describe("a dock member's Chip+Hidden is one setting, not two", () => {
 
     const result = lines(snapshot);
     expect(result).toHaveLength(1);
-    expect(result[0].label).toBe("Running agents");
+    expect(result[0].label).toBe("Workers");
     expect(result[0].current).toBe("Hidden");
     expect(result[0].changes.map(changeKey).sort()).toEqual(["shown", "size"]);
   });
@@ -306,7 +306,7 @@ describe("sessionChangeLines", () => {
 
       expect(lines.styles).toHaveLength(1);
       expect(lines.styles[0].key).toBe("runningAgents.display");
-      expect(lines.styles[0].label).toBe("Running agents");
+      expect(lines.styles[0].label).toBe("Workers");
     });
   });
 

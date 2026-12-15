@@ -73,7 +73,7 @@ import {
   useHostClient,
   type HostRpcRegistry,
 } from "@/lib/host";
-import { redactEmail } from "@/lib/providers/redact-email";
+import { redactEmail } from "@traycer/protocol/utils/text/redact-email";
 import {
   ProviderProfileReauthPanel,
   type ReauthSignInOutcomes,
@@ -926,8 +926,9 @@ function ProfileEditDialogContent(props: ProfileEditDialogProps): ReactNode {
   const [committedLabelOverride, setCommittedLabel] = useState<string | null>(
     null,
   );
-  const label = labelOverride ?? props.profile.label;
-  const committedLabel = committedLabelOverride ?? props.profile.label;
+  const displayLabel = profileDisplayLabel(props.profile);
+  const label = labelOverride ?? displayLabel;
+  const committedLabel = committedLabelOverride ?? displayLabel;
   const [accentColorOverride, setAccentColor] = useState<
     ProviderProfileAccentColor | null | undefined
   >(undefined);
@@ -942,7 +943,11 @@ function ProfileEditDialogContent(props: ProfileEditDialogProps): ReactNode {
     committedAccentColorOverride === undefined
       ? props.profile.accentColor
       : committedAccentColorOverride;
-  const trimmedLabel = label.trim();
+  const enteredLabel = label.trim();
+  const trimmedLabel = profileDisplayLabel({
+    kind: props.profile.kind,
+    label: enteredLabel,
+  });
   const savePending = renameProfile.isPending || recolorProfile.isPending;
   const changed =
     trimmedLabel !== committedLabel || accentColor !== committedAccentColor;
@@ -999,6 +1004,8 @@ function ProfileEditDialogContent(props: ProfileEditDialogProps): ReactNode {
     if (trimmedLabel !== committedLabel) {
       renameProfile.rename(providerId, trimmedLabel, (renamed) => {
         setCommittedLabel(renamed);
+        if (enteredLabel !== trimmedLabel)
+          setLabel((current) => (current === label ? renamed : current));
         recolorIfNeeded();
       });
       return;

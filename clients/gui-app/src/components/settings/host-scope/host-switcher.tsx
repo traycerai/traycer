@@ -5,26 +5,21 @@ import {
   HOST_FROZEN_WORD,
   HOST_KIND_WORDS,
 } from "@traycer/protocol/host/host-status";
+import { ChevronDown, Plus, Settings, type LucideIcon } from "lucide-react";
+import type { HostChoice } from "./host-choice-model";
+import { HostChoiceList } from "./host-choice-list";
 import {
-  ChevronDown,
-  ChevronRight,
-  Plus,
-  Settings,
-  type LucideIcon,
-} from "lucide-react";
+  hostSwitcherChoices,
+  liveSwitcherHost,
+  selectedDestinationId,
+} from "./host-switcher-choices";
+import { HostSwitcherNewSandbox } from "./host-switcher-new-sandbox";
+import { ConnectComputerAction } from "@/components/host/connect-computer-action";
 import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@/components/ui/collapsible";
-import {
-  Command,
-  CommandEmpty,
-  CommandGroup,
-  CommandInput,
-  CommandItem,
-  CommandList,
-} from "@/components/ui/command";
+  HOST_PICKER_ACTION_ICON,
+  HOST_PICKER_ACTION_ROW,
+  HOST_PICKER_STATUS_LINE,
+} from "./host-picker-action-row";
 import {
   PickerPopover,
   PickerPopoverContent,
@@ -37,21 +32,12 @@ import { HostGlyph } from "@/components/settings/host-scope/host-glyph";
 import { HostOptionRow } from "@/components/settings/host-scope/host-option-row";
 import {
   AVAILABLE_HOST_ROW_SURFACE_STATE,
-  awakeSandboxCount,
-  composerComputerSubLine,
-  groupComposerHostOptions,
-  groupHostOptions,
-  hostRowSurfaceState,
   hostOptionStatusWord,
-  isHostOptionSelectable,
+  hostOptionUpdateBadge,
   type HostPickIntent,
 } from "@/components/settings/host-scope/host-option-model";
 import { HOST_SWITCHER_LIST_ATTRIBUTE } from "@/components/settings/host-scope/host-switcher-portal";
-import {
-  formatHostVersion,
-  formatPlatform,
-  type HostScopeOption,
-} from "@/components/settings/host-scope/host-scope-model";
+import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { useRefreshHostDirectoryOnOpen } from "@/hooks/host/use-refresh-host-directory-on-open";
 import { useCoarsePointerOpenAutoFocus } from "@/hooks/ui/use-coarse-pointer-open-autofocus";
 import { preserveWhenNestedOverlay } from "@/components/home/host-workspace-selector/preserve-when-nested-overlay";
@@ -60,32 +46,12 @@ import type { FleetUpdateView } from "@/lib/host/fleet-update/fleet-update-view"
 import { cn } from "@/lib/utils";
 import { CONFIGURATION_HOSTS_HIDDEN_LINE } from "@/components/settings/host-scope/configuration-hosts-hidden-copy";
 import { wakeSandboxOnPick } from "@/lib/sandboxes/sandbox-wake";
+import type { HostSwitcherNewRow } from "./host-switcher-new-rows";
+import { MANAGE_SANDBOXES_IN_SETTINGS } from "@/lib/sandboxes/sandbox-strings";
 import {
-  splitNewRows,
-  type HostSwitcherNewRow,
-} from "@/components/settings/host-scope/host-switcher-new-rows";
-import {
-  IN_THIS_TASK_LABEL,
-  MANAGE_SANDBOXES_IN_SETTINGS,
-  NO_MATCH_ELSEWHERE_LINE,
-  SANDBOXES_YOU_STARTED_LABEL,
-  SEARCH_HOSTS_PLACEHOLDER,
-  YOURS_GROUP_LABEL,
-  collapsedConfigurationsLabel,
-  configurationLabel,
-  noHostMatchesLine,
-  sandboxDefiningLine,
-  sandboxesYouStartedCount,
-} from "@/lib/sandboxes/sandbox-strings";
-
-/**
- * Search stops being decoration and starts being necessary somewhere around a
- * screenful of rows. Below this, a filter box is one more thing to skip past
- * on the way to a list you can already see whole. The composer and in-task
- * pickers carry it at any length: the person is mid-draft there, and the
- * keys they type on opening belong to the picker, not the draft.
- */
-const SEARCH_THRESHOLD = 6;
+  captureAccountWriteLifetime,
+  accountWriteLifetimeCurrent,
+} from "@/lib/persist/preference-storage";
 
 /**
  * The trigger's accessible name. A `view` surface keeps the wording it has had
@@ -123,37 +89,25 @@ export interface HostSwitcherAction {
 interface HostSwitcherActionPresentation {
   readonly label: string;
   readonly icon: LucideIcon;
-  /** cmdk needs a stable value that cannot collide with a `hostId`. */
-  readonly commandValue: string;
-  readonly keywords: readonly string[];
   readonly testId: string;
   /** The same action as the zero-host branch's button, which is not a row. */
   readonly emptyTestId: string;
 }
 
-/**
- * The composer and new-terminal pickers' mode (the sandboxes redesign): the
- * person's computers under `Yours`, the sandboxes they started or kept in one
- * collapsed group, a New sandbox row per configuration with a gear, and
- * `Manage sandboxes in Settings` at the foot. A pick here only STAGES: no
- * sandbox is woken or created until the first action (the send, or the
- * terminal open), so this mode never calls `wakeSandboxOnPick`. A chat's
- * host chip uses the same mode, where its `onPickHost` and `onPickNew` fork
- * the chat instead.
- */
+/** Staging and fork actions owned by the composer or new-terminal surface. */
 export interface HostSwitcherComposerMode {
   readonly viewerUserId: string | null;
-  /**
-   * In-task pickers: the hosts the task already uses, listed first under
-   * `In this task`; `null` on the landing composer.
-   */
+  readonly showConnectComputer: boolean;
+  /** Already-permitted task hosts in task order. Null for a landing draft. */
   readonly inThisTask: readonly HostScopeOption[] | null;
-  /** Lines under a host row (shape, rate, payer, the reach sentence). */
+  readonly refusalFor?: (host: HostScopeOption) => string | null;
+  readonly isInTaskAtDispatch?: (host: HostScopeOption) => boolean;
+  /** Supplementary host details such as shape, rate, payer and reachability. */
   readonly subLinesFor: (hostId: string) => readonly string[];
-  /** The configuration mark below an agent sandbox's name, else `null`. */
+  /** The configuration for an agent sandbox, if known. */
   readonly tagFor: (hostId: string) => string | null;
   readonly newRows: readonly HostSwitcherNewRow[];
-  /** The configuration that heads the New group past two configurations. */
+  /** The last New configuration, used until the person previews another. */
   readonly rememberedConfigurationKey: string | null;
   /** The New row that is staged, marked picked. */
   readonly stagedConfigurationKey: string | null;
@@ -161,8 +115,13 @@ export interface HostSwitcherComposerMode {
   readonly stagedLabel: string | null;
   /** The staged create is running: the trigger carries a spinner. */
   readonly stagedBusy: boolean;
-  /** Called with a host row's pick, before `onSelect`. */
-  readonly onPickHost: (host: HostScopeOption) => void;
+  /** The host named by an existing stage, even if its registration disappears. */
+  readonly stagedHostId?: string | null;
+  /** A chat opens a fork on every host pick, including an awake computer. */
+  readonly pickMode?: "stage" | "fork";
+  readonly stageWakeHint?: string | null;
+  /** A refused pick keeps the menu open. True confirms an existing-host stage. */
+  readonly onPickHost: (host: HostScopeOption) => boolean | void;
   /** `false` keeps the chooser open when the pick could not be staged. */
   readonly onPickNew: (configurationKey: string) => void | boolean;
   /** A New row's gear, or the staged chip's gear: the shape sheet. */
@@ -261,16 +220,12 @@ const HOST_SWITCHER_ACTIONS: Record<
   "add-host": {
     label: "Add host…",
     icon: Plus,
-    commandValue: "action:add-host",
-    keywords: ["add", "new", "install", "connect", "host"],
     testId: "settings-host-switcher-add",
     emptyTestId: "settings-host-switcher-empty-add",
   },
   "manage-hosts": {
     label: "Manage hosts…",
     icon: Settings,
-    commandValue: "action:manage-hosts",
-    keywords: ["manage", "settings", "add", "install", "host", "hosts"],
     testId: "settings-host-switcher-manage",
     emptyTestId: "settings-host-switcher-empty-manage",
   },
@@ -289,11 +244,15 @@ const HOST_SWITCHER_ACTIONS: Record<
  * The caller's `intent` owns the consequence of choosing; it never changes the
  * picker anatomy or invents a second status vocabulary.
  */
-export function HostSwitcher(props: {
+interface HostSwitcherProps {
   readonly hosts: readonly HostScopeOption[];
   readonly selected: HostScopeOption | null;
-  readonly activeHostId: string | null;
-  readonly onSelect: (hostId: string) => void;
+  readonly onSelect: (hostId: string) => boolean | void;
+  readonly recentIds?: readonly string[];
+  /** Read the current option from the caller's scope before applying an explicit choice. */
+  readonly readHostAtDispatch?: (hostId: string) => HostScopeOption | null;
+  /** Record only a choice the staging or pin owner explicitly accepted. */
+  readonly onAccepted?: (hostId: string) => void;
   /**
    * How this list ends — see `HostSwitcherAction`.
    *
@@ -371,29 +330,16 @@ export function HostSwitcher(props: {
    * `updateViewForHost`, for the same reason - a resolver, never a flag.
    */
   readonly environmentLabelForHost: ((hostId: string) => string | null) | null;
-}): ReactNode {
-  const [open, setOpenState] = useState(false);
-  const [search, setSearch] = useState("");
-  // The search lives outside the popover's content, so it outlives a close:
-  // cleared on every close (dismiss, pick or action), or reopening would
-  // restore the old filter and greet the user with "No hosts match".
-  const setOpen = (next: boolean): void => {
-    setOpenState(next);
-    if (!next) setSearch("");
-  };
+}
+
+export function HostSwitcher(props: HostSwitcherProps): ReactNode {
+  const [open, setOpen] = useState(false);
   const { contentRef, onOpenAutoFocus: coarseOpenAutoFocus } =
     useCoarsePointerOpenAutoFocus();
   const binding = useHostBinding();
   useRefreshHostDirectoryOnOpen(open, binding?.directory ?? null);
   const { hosts, selected } = props;
-  // Resolved once, as one value, so the two render sites below narrow on a
-  // local rather than on a prop a closure cannot keep narrowed.
-  const trailingAction = hostSwitcherTrailingAction(
-    props.action,
-    props.composer,
-  );
   const surface = HOST_SWITCHER_SURFACES[props.surface];
-  const showSearch = hostSwitcherShowsSearch(hosts, props.composer);
 
   // The empty state keys on the LIST, not on the selection.
   //
@@ -403,14 +349,21 @@ export function HostSwitcher(props: {
   // div — removing the only way back to a working host, and taking Settings'
   // `Add host…` with it, since that footer is its sole opener. So the one moment
   // a person most needs the picker was the one moment it disappeared.
-  if (hosts.length === 0 && props.composer === null) {
+  if (
+    hosts.length === 0 &&
+    props.composer === null &&
+    selected?.health.state !== "removed"
+  ) {
     return (
       <HostSwitcherEmptyList
         listsFailed={props.listsFailed}
         isLoading={props.isLoading}
         accountHasHost={props.accountHasHost}
         onRetryLists={props.onRetryLists}
-        trailingAction={trailingAction}
+        trailingAction={hostSwitcherTrailingAction(
+          props.action,
+          props.composer,
+        )}
       />
     );
   }
@@ -437,19 +390,20 @@ export function HostSwitcher(props: {
             // own width under a wider trigger reads as an unrelated panel that
             // happened to land there — the connection between "this row" and "these
             // choices" is carried by the shared left edge AND the shared width. The
-            // 20rem is a FLOOR for the narrow case (the rail, whose trigger is far
-            // too narrow to read host names in), not a size.
+            // 24rem is a FLOOR for the narrow case (the rail, whose trigger is far
+            // too narrow to read host names in), not a size: it is what the five
+            // type filters need to share one line.
             className={cn(
-              "w-[min(90vw,20rem)] min-w-[var(--radix-popover-trigger-width)] max-w-[var(--radix-popover-content-available-width)]",
+              "w-[min(90vw,24rem)] min-w-[var(--radix-popover-trigger-width)] max-w-[var(--radix-popover-content-available-width)]",
               surface.list,
             )}
             data-testid="settings-host-switcher-list"
             {...{ [HOST_SWITCHER_LIST_ATTRIBUTE]: "true" }}
             ref={contentRef}
-            // Only the search input is worth declining for; below the threshold
-            // there is no input and Radix's default lands on a host row, which
-            // summons nothing.
-            onOpenAutoFocus={showSearch ? coarseOpenAutoFocus : undefined}
+            onOpenAutoFocus={(event) => {
+              if (contentRef.current?.querySelector("input"))
+                coarseOpenAutoFocus(event);
+            }}
             onInteractOutside={(event) =>
               preserveWhenNestedOverlay(event, contentRef.current)
             }
@@ -459,124 +413,7 @@ export function HostSwitcher(props: {
             // also send the draft).
             onKeyDown={(event) => event.stopPropagation()}
           >
-            <Command
-              filter={
-                props.composer === null ? undefined : composerSearchFilter
-              }
-            >
-              {props.consequence === null ? null : (
-                <div className="min-w-0 border-b px-3 py-2">
-                  <p className="min-w-0 text-ui-sm font-semibold wrap-break-word">
-                    {props.consequence.heading}
-                  </p>
-                  <p className="min-w-0 text-ui-xs text-muted-foreground wrap-break-word">
-                    {props.consequence.hint}
-                  </p>
-                </div>
-              )}
-              {showSearch ? (
-                <CommandInput
-                  placeholder={SEARCH_HOSTS_PLACEHOLDER}
-                  value={search}
-                  onValueChange={setSearch}
-                />
-              ) : null}
-              <CommandList>
-                {/* The composer's New rows never filter out, so its no-match
-                    line is drawn by its groups instead. */}
-                {props.composer === null ? (
-                  <CommandEmpty>No hosts match.</CommandEmpty>
-                ) : null}
-                <HostSwitcherGroups
-                  hosts={hosts}
-                  action={props.action}
-                  composer={props.composer}
-                  onPickNew={(configurationKey) => {
-                    // Keep the return target inside the keyboard menu without
-                    // focusing its search field on a touch-only pick.
-                    const command =
-                      contentRef.current?.querySelector<HTMLElement>(
-                        '[data-slot="command"]',
-                      ) ?? null;
-                    if (
-                      command !== null &&
-                      !command.contains(document.activeElement)
-                    ) {
-                      command
-                        .querySelector<HTMLElement>("[cmdk-list]")
-                        ?.focus();
-                    }
-                    if (props.composer?.onPickNew(configurationKey) !== false) {
-                      setOpen(false);
-                    }
-                  }}
-                  onOpenShape={(configurationKey) => {
-                    setOpen(false);
-                    props.composer?.onOpenShape(configurationKey);
-                  }}
-                  searching={search.length > 0}
-                  search={search}
-                  renderRow={(host) => (
-                    <HostSwitcherRow
-                      key={host.hostId}
-                      host={host}
-                      scoped={
-                        selected !== null && host.hostId === selected.hostId
-                      }
-                      active={host.hostId === props.activeHostId}
-                      intent={props.intent}
-                      surfaceRefusal={
-                        props.refusalByHostId.get(host.hostId) ?? null
-                      }
-                      surfaceInert={
-                        props.inertExceptHostId !== null &&
-                        host.hostId !== props.inertExceptHostId
-                      }
-                      updateView={
-                        props.updateViewForHost?.(host.hostId) ?? null
-                      }
-                      environmentLabel={
-                        props.environmentLabelForHost?.(host.hostId) ?? null
-                      }
-                      composer={props.composer !== null}
-                      subLines={hostSubLines(props.composer, host.hostId)}
-                      tag={
-                        props.composer === null
-                          ? null
-                          : props.composer.tagFor(host.hostId)
-                      }
-                      onSelect={() => {
-                        pickHostRow(props.composer, props.intent, host);
-                        props.onSelect(host.hostId);
-                        setOpen(false);
-                      }}
-                    />
-                  )}
-                  selected={selected}
-                />
-                {trailingAction === null ? null : (
-                  // The composer's footer stays under a search that matched
-                  // nothing: it is where the rest are.
-                  <CommandGroup forceMount={props.composer !== null}>
-                    <CommandItem
-                      forceMount={props.composer !== null}
-                      value={trailingAction.commandValue}
-                      keywords={[...trailingAction.keywords]}
-                      onSelect={() => {
-                        setOpen(false);
-                        trailingAction.onSelect();
-                      }}
-                      data-testid={trailingAction.testId}
-                    >
-                      <trailingAction.icon className="size-4 shrink-0 text-muted-foreground" />
-                      <span className="min-w-0 flex-1 truncate text-ui-sm">
-                        {trailingAction.label}
-                      </span>
-                    </CommandItem>
-                  </CommandGroup>
-                )}
-              </CommandList>
-            </Command>
+            <HostSwitcherMenu {...props} onDismiss={() => setOpen(false)} />
             {/* The same "a FAILED list is not an empty account" rule, at its third
               consumer — the non-empty case. When one source list fails while the
               other still contributes rows, `hosts` is nonempty, so the empty
@@ -598,7 +435,9 @@ export function HostSwitcher(props: {
                   tone="muted"
                 />
                 <span className="text-ui-xs text-muted-foreground">
-                  Loading more hosts…
+                  {hosts.length === 0
+                    ? "Finding your hosts…"
+                    : "Loading more hosts…"}
                 </span>
               </div>
             ) : null}
@@ -608,7 +447,9 @@ export function HostSwitcher(props: {
                 data-testid="settings-host-switcher-partial-failure"
               >
                 <span className="text-ui-xs text-muted-foreground">
-                  Some hosts may be missing
+                  {hosts.length === 0
+                    ? "Couldn't load your hosts"
+                    : "Some hosts may be missing"}
                 </span>
                 <button
                   type="button"
@@ -629,101 +470,6 @@ export function HostSwitcher(props: {
       />
     </span>
   );
-}
-
-/** Whether the list opens with its search field: see `SEARCH_THRESHOLD`. */
-function hostSwitcherShowsSearch(
-  hosts: readonly HostScopeOption[],
-  composer: HostSwitcherComposerMode | null,
-): boolean {
-  return composer !== null || hosts.length >= SEARCH_THRESHOLD;
-}
-
-/** Item values the composer's search never filters out: New rows, the footer. */
-const COMPOSER_UNFILTERED_PREFIXES = ["new-sandbox:", "action:"] as const;
-
-/**
- * Whether a composer host row matches a search: its name
- * contains the term, ignoring case. Partial terms narrow (`p2` keeps
- * `e2e-sbx-p2` alone), unlike cmdk's scattered-letter scoring.
- */
-function composerHostMatches(host: HostScopeOption, term: string): boolean {
-  const needle = term.trim().toLocaleLowerCase();
-  if (needle.length === 0) return true;
-  return host.name.toLocaleLowerCase().includes(needle);
-}
-
-/**
- * The composer list's cmdk filter. A host row's first two keywords are its
- * title and name (see `HostSwitcherRow`), which `composerHostMatches` reads.
- */
-function composerSearchFilter(
-  value: string,
-  search: string,
-  keywords: string[] | undefined,
-): number {
-  if (COMPOSER_UNFILTERED_PREFIXES.some((prefix) => value.startsWith(prefix))) {
-    return 1;
-  }
-  const needle = search.trim().toLocaleLowerCase();
-  if (needle.length === 0) return 1;
-  return (keywords ?? [])
-    .slice(0, 2)
-    .some((text) => text.toLocaleLowerCase().includes(needle))
-    ? 1
-    : 0;
-}
-
-/** The composer's empty search: no host of yours, and where the rest are. */
-function HostSwitcherNoMatch(props: { readonly search: string }): ReactNode {
-  return (
-    <div
-      className="flex flex-col gap-0.5 px-2 py-3 text-center text-ui-sm text-muted-foreground"
-      data-testid="host-switcher-composer-no-match"
-    >
-      <span>{noHostMatchesLine(props.search.trim())}</span>
-      <span className="text-ui-xs">{NO_MATCH_ELSEWHERE_LINE}</span>
-    </div>
-  );
-}
-
-function hostSubLines(
-  composer: HostSwitcherComposerMode | null,
-  hostId: string,
-): readonly string[] {
-  return composer === null ? [] : composer.subLinesFor(hostId);
-}
-
-/**
- * Facts under the shared row. A computer in the composer also says its
- * platform and whether it answers. An empty computer line is omitted.
- */
-function hostRowFactLines(
-  composer: boolean,
-  host: HostScopeOption,
-  selectable: boolean,
-  subLines: readonly string[],
-): readonly string[] {
-  if (!composer || host.sandbox !== null) return subLines;
-  const computer = composerComputerSubLine(host, selectable);
-  return computer.length === 0 ? subLines : [computer, ...subLines];
-}
-
-/**
- * A row's pick before the selection is written: a composer pick only
- * stages (the first action wakes); a `pin` or `bind` pick of a sleeping
- * sandbox wakes it.
- */
-function pickHostRow(
-  composer: HostSwitcherComposerMode | null,
-  intent: HostPickIntent,
-  host: HostScopeOption,
-): void {
-  if (composer !== null) {
-    composer.onPickHost(host);
-    return;
-  }
-  if (intent !== "view") wakeSandboxOnPick(host, null);
 }
 
 /** The staged New row's gear beside the trigger: the shape sheet. */
@@ -826,8 +572,6 @@ function hostSwitcherTrailingAction(
     return {
       label: MANAGE_SANDBOXES_IN_SETTINGS,
       icon: Settings,
-      commandValue: "action:manage-sandboxes",
-      keywords: ["manage", "settings", "sandboxes", "sandbox"],
       testId: "host-switcher-manage-sandboxes",
       emptyTestId: "host-switcher-empty-manage-sandboxes",
       onSelect: composer.onManage,
@@ -837,460 +581,189 @@ function hostSwitcherTrailingAction(
   return { ...HOST_SWITCHER_ACTIONS[action.kind], onSelect: action.onSelect };
 }
 
-/**
- * The list's host groups: personal hosts under "Host", then the user's
- * sandboxes in a collapsible group below them, then (host list only) the
- * agent-created burst sandboxes in a sub-group that starts collapsed, then
- * one group per team the person is in, named for the team, each with its own
- * collapsed agent sub-group. A search opens every group, so a match is never
- * hidden behind a closed one. The composer mode draws its own groups.
- */
-function HostSwitcherGroups(props: {
-  readonly hosts: readonly HostScopeOption[];
-  readonly action: HostSwitcherAction | null;
-  readonly composer: HostSwitcherComposerMode | null;
-  readonly onPickNew: (configurationKey: string) => void;
-  readonly onOpenShape: (configurationKey: string) => void;
-  readonly searching: boolean;
-  readonly search: string;
-  readonly selected: HostScopeOption | null;
-  readonly renderRow: (host: HostScopeOption) => ReactNode;
-}): ReactNode {
-  if (props.composer !== null) {
-    return (
-      <HostSwitcherComposerGroups
-        hosts={props.hosts}
-        composer={props.composer}
-        onPickNew={props.onPickNew}
-        onOpenShape={props.onOpenShape}
-        searching={props.searching}
-        search={props.search}
-        selected={props.selected}
-        renderRow={props.renderRow}
-      />
-    );
-  }
-  const groups = groupHostOptions(
-    props.hosts,
-    // Settings' list is the account's HOST LIST, and the only switcher that
-    // owns Add host: it shows every sandbox, burst ones included, under their
-    // own collapsed group. Every other surface is a picker and offers no burst
-    // sandbox.
-    props.action?.kind === "add-host",
-    null,
-    props.selected?.hostId ?? null,
+/** Keep the shared identity, status and payer once when adding the composer's own facts. */
+function composerRowFacts(
+  composer: HostSwitcherComposerMode | null,
+  choice: HostChoice,
+): string | null {
+  if (composer === null) return null;
+  const known = new Set(
+    [choice.detail, choice.consequence].flatMap(
+      (line) => line?.split(" · ") ?? [],
+    ),
   );
-  return (
-    <>
-      {groups.personal.length === 0 ? null : (
-        <CommandGroup heading="Host">
-          {renderComputerRows({
-            hosts: groups.personal,
-            selectedHostId: props.selected?.hostId ?? null,
-            searching: props.searching,
-            testId: "settings-host-switcher-personal",
-            renderRow: props.renderRow,
-          })}
-        </CommandGroup>
-      )}
-      {groups.sandboxes.length === 0 ? null : (
-        <HostSwitcherSandboxGroup
-          title="Sandboxes"
-          countLabel={String(groups.sandboxes.length)}
-          defaultOpen
-          forceOpen={props.searching}
-          testId="settings-host-switcher-sandboxes"
-        >
-          {groups.sandboxes.map(props.renderRow)}
-        </HostSwitcherSandboxGroup>
-      )}
-      {groups.agentSandboxes.length === 0 ? null : (
-        <HostSwitcherSandboxGroup
-          title="Agent sandboxes"
-          countLabel={String(groups.agentSandboxes.length)}
-          defaultOpen={false}
-          forceOpen={props.searching}
-          testId="settings-host-switcher-agent-sandboxes"
-        >
-          {groups.agentSandboxes.map(props.renderRow)}
-        </HostSwitcherSandboxGroup>
-      )}
-      {groups.teams.map((team) => (
-        <HostSwitcherSandboxGroup
-          key={team.teamId}
-          title={team.teamName}
-          countLabel={String(
-            team.computers.length +
-              team.sandboxes.length +
-              team.agentSandboxes.length,
-          )}
-          defaultOpen
-          forceOpen={props.searching}
-          testId={`settings-host-switcher-team-${team.teamId}`}
-        >
-          {renderComputerRows({
-            hosts: team.computers,
-            selectedHostId: props.selected?.hostId ?? null,
-            searching: props.searching,
-            testId: `settings-host-switcher-team-${team.teamId}`,
-            renderRow: props.renderRow,
-          })}
-          {team.sandboxes.map(props.renderRow)}
-          {team.agentSandboxes.length === 0 ? null : (
-            <HostSwitcherCollapsible
-              commandValue={null}
-              title="Agent sandboxes"
-              countLabel={String(team.agentSandboxes.length)}
-              defaultOpen={false}
-              forceOpen={props.searching}
-              testId={`settings-host-switcher-team-${team.teamId}-agent-sandboxes`}
-            >
-              {team.agentSandboxes.map(props.renderRow)}
-            </HostSwitcherCollapsible>
-          )}
-        </HostSwitcherSandboxGroup>
-      ))}
-    </>
-  );
+  const tag = composer.tagFor(choice.hostId);
+  const lines = [...composer.subLinesFor(choice.hostId)];
+  if (tag !== null) lines.push(tag);
+  const facts = lines
+    .flatMap((line) => line.split(" · "))
+    .filter((fact) => {
+      if (known.has(fact)) return false;
+      known.add(fact);
+      return true;
+    });
+  return facts.length === 0 ? null : facts.join(" · ");
 }
 
-/**
- * The composer mode's groups: `In this task` (in-task pickers), `Yours`,
- * team computers under their team names, `Sandboxes you started` collapsed
- * behind its count, then the New sandbox
- * group headed by the defining line.
- */
-function HostSwitcherComposerGroups(props: {
-  readonly hosts: readonly HostScopeOption[];
-  readonly composer: HostSwitcherComposerMode;
-  readonly onPickNew: (configurationKey: string) => void;
-  readonly onOpenShape: (configurationKey: string) => void;
-  readonly searching: boolean;
-  readonly search: string;
-  readonly selected: HostScopeOption | null;
-  readonly renderRow: (host: HostScopeOption) => ReactNode;
-}): ReactNode {
+function unavailableSelection(
+  props: HostSwitcherProps,
+  selectedId: string | null,
+  byId: ReadonlyMap<string, unknown>,
+): string | null {
   const { composer } = props;
-  const inTask = composer.inThisTask ?? [];
-  const inTaskIds = new Set(inTask.map((host) => host.hostId));
-  const groups = groupComposerHostOptions(
-    props.hosts,
-    { userId: composer.viewerUserId },
-    props.selected?.hostId ?? null,
+  if (composer !== null && composer.stagedLabel !== null) {
+    const configuration = composer.stagedConfigurationKey;
+    const present =
+      configuration === null
+        ? selectedId !== null && byId.has(selectedId)
+        : composer.newRows.some(
+            (row) => row.configurationKey === configuration,
+          );
+    return present
+      ? null
+      : "Staged sandbox unavailable. Choose another destination.";
+  }
+  return props.selected?.health.state === "removed"
+    ? "Selected host unavailable. Choose another destination."
+    : null;
+}
+
+function hostSwitcherMenuFooter(
+  props: HostSwitcherProps & { readonly onDismiss: () => void },
+  unavailable: string | null,
+): ReactNode {
+  const { composer, onDismiss } = props;
+  const hideAddHost =
+    props.action?.kind === "add-host" &&
+    props.hosts.length === 0 &&
+    (props.isLoading || props.listsFailed);
+  const action = hostSwitcherTrailingAction(
+    hideAddHost ? null : props.action,
+    composer,
   );
-  // A host the task already uses is listed once, under In this task.
-  const yours = groups.yours.filter((host) => !inTaskIds.has(host.hostId));
-  const started = groups.started.filter((host) => !inTaskIds.has(host.hostId));
-  const teams = groups.teams
-    .map((team) => ({
-      ...team,
-      computers: team.computers.filter((host) => !inTaskIds.has(host.hostId)),
-    }))
-    .filter((team) => team.computers.length > 0);
-  const noHostMatches =
-    props.search.trim().length > 0 &&
-    ![
-      ...inTask,
-      ...yours,
-      ...started,
-      ...teams.flatMap((team) => team.computers),
-    ].some((host) => composerHostMatches(host, props.search));
+  if (action === null && composer === null && unavailable === null) return null;
   return (
     <>
-      {noHostMatches ? <HostSwitcherNoMatch search={props.search} /> : null}
-      {inTask.length === 0 ? null : (
-        <CommandGroup
-          heading={IN_THIS_TASK_LABEL}
-          data-testid="host-switcher-in-this-task"
-        >
-          {renderComputerRows({
-            hosts: inTask,
-            selectedHostId: props.selected?.hostId ?? null,
-            searching: props.searching,
-            testId: "host-switcher-in-this-task",
-            renderRow: props.renderRow,
-          })}
-        </CommandGroup>
+      {unavailable !== null ? (
+        <p role="status" className={HOST_PICKER_STATUS_LINE}>
+          {unavailable}
+        </p>
+      ) : null}
+      {composer === null ? null : (
+        <>
+          <HostSwitcherNewSandbox
+            composer={composer}
+            disabled={props.disabled}
+            onDismiss={onDismiss}
+          />
+          {composer.showConnectComputer ? (
+            // Starts on the rows' icon column.
+            <div className="px-2 py-1">
+              <ConnectComputerAction
+                beforeOpen={() => {
+                  onDismiss();
+                  return true;
+                }}
+                size="sm"
+              />
+            </div>
+          ) : null}
+        </>
       )}
-      {yours.length === 0 ? null : (
-        <CommandGroup
-          heading={YOURS_GROUP_LABEL}
-          data-testid="host-switcher-yours"
+      {action === null ? null : (
+        <button
+          type="button"
+          className={HOST_PICKER_ACTION_ROW}
+          data-testid={action.testId}
+          onClick={() => {
+            onDismiss();
+            action.onSelect();
+          }}
         >
-          {renderComputerRows({
-            hosts: yours,
-            selectedHostId: props.selected?.hostId ?? null,
-            searching: props.searching,
-            testId: "host-switcher-yours",
-            renderRow: props.renderRow,
-          })}
-        </CommandGroup>
+          <action.icon aria-hidden className={HOST_PICKER_ACTION_ICON} />
+          {action.label}
+        </button>
       )}
-      {teams.map((team) => (
-        <CommandGroup
-          key={team.teamId}
-          heading={team.teamName}
-          data-testid={`settings-host-switcher-team-${team.teamId}`}
-        >
-          {renderComputerRows({
-            hosts: team.computers,
-            selectedHostId: props.selected?.hostId ?? null,
-            searching: props.searching,
-            testId: `settings-host-switcher-team-${team.teamId}`,
-            renderRow: props.renderRow,
-          })}
-        </CommandGroup>
-      ))}
-      {started.length === 0 ? null : (
-        <HostSwitcherSandboxGroup
-          title={SANDBOXES_YOU_STARTED_LABEL}
-          countLabel={sandboxesYouStartedCount(
-            started.length,
-            awakeSandboxCount(started),
-          )}
-          defaultOpen={false}
-          forceOpen={props.searching}
-          testId="host-switcher-sandboxes-you-started"
-        >
-          {started.map(props.renderRow)}
-        </HostSwitcherSandboxGroup>
-      )}
-      <HostSwitcherNewGroup
-        rows={composer.newRows}
-        rememberedConfigurationKey={composer.rememberedConfigurationKey}
-        stagedConfigurationKey={composer.stagedConfigurationKey}
-        searching={props.searching}
-        onPickNew={props.onPickNew}
-        onOpenShape={props.onOpenShape}
+    </>
+  );
+}
+
+function HostSwitcherMenu(
+  props: HostSwitcherProps & { readonly onDismiss: () => void },
+): ReactNode {
+  const { composer, onDismiss } = props;
+  const selectedId = selectedDestinationId(props.selected, composer);
+  const { rows, byId } = hostSwitcherChoices(props, selectedId);
+  const choices = rows.map((choice) => {
+    const row = byId.get(choice.hostId);
+    if (!row || row.surfaceState.kind === "inert") return choice;
+    const view = props.updateViewForHost?.(choice.hostId);
+    const update = view ? hostOptionUpdateBadge(view) : null;
+    const environment = props.environmentLabelForHost?.(choice.hostId);
+    const note = row.host.terminalRunNote;
+    if (!update && !environment && !note) return choice;
+    return {
+      ...choice,
+      compactLabel: choice.compactLabel ?? update,
+      detail: [choice.detail, update, environment, note]
+        .filter(Boolean)
+        .join(" · "),
+    };
+  });
+  const unavailable = unavailableSelection(props, selectedId, byId);
+  const [lifetime] = useState(captureAccountWriteLifetime);
+  const choose = (hostId: string): void => {
+    const row = byId.get(hostId);
+    if (!accountWriteLifetimeCurrent(lifetime)) return;
+    const host = liveSwitcherHost(
+      props,
+      row,
+      selectedId,
+      props.readHostAtDispatch,
+    );
+    if (host === null) return;
+    // A fork onto the chat's own host does nothing, including when it sleeps.
+    if (composer?.pickMode === "fork" && hostId === selectedId) {
+      onDismiss();
+      return;
+    }
+    const staged = composer?.onPickHost(host);
+    if (staged === false) return;
+    const accepted = props.onSelect(hostId);
+    if (accepted === false) return;
+    if (composer === null && props.intent !== "view")
+      wakeSandboxOnPick(host, null);
+    if (composer?.pickMode !== "fork" && [accepted, staged].includes(true)) {
+      props.onAccepted?.(hostId);
+    }
+    onDismiss();
+  };
+  return (
+    <>
+      {props.consequence?.hint ? (
+        <p className="px-3 pt-2 text-ui-xs text-muted-foreground">
+          {props.consequence.hint}
+        </p>
+      ) : null}
+      <HostChoiceList
+        key={composer === null ? props.intent : (composer.pickMode ?? "stage")}
+        choices={choices}
+        selectedId={selectedId}
+        recentIds={props.recentIds ?? []}
+        heading={props.consequence?.heading ?? "Choose a host"}
+        alwaysShowSearch={composer !== null || props.intent !== "view"}
+        onChoose={choose}
+        onDismiss={onDismiss}
+        getRowDetails={(choice) => composerRowFacts(composer, choice)}
+        renderRow={(choice) => {
+          const row = byId.get(choice.hostId);
+          return row ? (
+            <HostOptionRow host={row.host} choiceName={choice.name} />
+          ) : null;
+        }}
+        footer={hostSwitcherMenuFooter(props, unavailable)}
       />
     </>
-  );
-}
-
-/**
- * The New sandbox group: one row per configuration while there are one or
- * two; past two, the remembered configuration's row and the rest behind a
- * collapsible that counts and names them (`4 teams: …`), the same affordance
- * as Sandboxes you started.
- */
-function HostSwitcherNewGroup(props: {
-  readonly rows: readonly HostSwitcherNewRow[];
-  readonly rememberedConfigurationKey: string | null;
-  readonly stagedConfigurationKey: string | null;
-  readonly searching: boolean;
-  readonly onPickNew: (configurationKey: string) => void;
-  readonly onOpenShape: (configurationKey: string) => void;
-}): ReactNode {
-  if (props.rows.length === 0) return null;
-  const renderNewRow = (row: HostSwitcherNewRow): ReactNode => (
-    <HostSwitcherNewSandboxRow
-      key={row.configurationKey}
-      row={row}
-      picked={row.configurationKey === props.stagedConfigurationKey}
-      onPick={props.onPickNew}
-      onOpenShape={props.onOpenShape}
-    />
-  );
-  const { head, rest } = splitNewRows(
-    props.rows,
-    props.rememberedConfigurationKey,
-  );
-  return (
-    <CommandGroup
-      heading={sandboxDefiningLine()}
-      data-testid="host-switcher-new-sandbox"
-    >
-      {head.map(renderNewRow)}
-      {rest.length === 0 ? null : (
-        <HostSwitcherCollapsible
-          commandValue={null}
-          title={collapsedConfigurationsLabel(
-            rest.map((row) => row.configuration),
-          )}
-          countLabel={null}
-          defaultOpen={false}
-          forceOpen={props.searching}
-          testId="host-switcher-new-sandbox-more"
-        >
-          {rest.map(renderNewRow)}
-        </HostSwitcherCollapsible>
-      )}
-    </CommandGroup>
-  );
-}
-
-/** A New row: picking it stages; its gear opens the shape sheet. */
-function HostSwitcherNewSandboxRow(props: {
-  readonly row: HostSwitcherNewRow;
-  readonly picked: boolean;
-  readonly onPick: (configurationKey: string) => void;
-  readonly onOpenShape: (configurationKey: string) => void;
-}): ReactNode {
-  const { row } = props;
-  return (
-    <CommandItem
-      value={`new-sandbox:${row.configurationKey}`}
-      keywords={[
-        "new sandbox",
-        configurationLabel(row.configuration),
-        row.label,
-      ]}
-      onSelect={() => props.onPick(row.configurationKey)}
-      disabled={row.disabled}
-      data-testid={`host-switcher-new-sandbox-${row.configurationKey}`}
-      data-checked={props.picked ? "true" : undefined}
-      aria-current={props.picked ? "true" : undefined}
-    >
-      <Plus className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-      <span className="flex min-w-0 flex-1 flex-col">
-        <span className="text-ui-sm wrap-break-word">{row.label}</span>
-        <span className="text-ui-xs text-muted-foreground wrap-break-word">
-          {row.subLine}
-        </span>
-      </span>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-xs"
-        aria-label={`Shape of ${row.label}`}
-        data-testid={`host-switcher-new-sandbox-gear-${row.configurationKey}`}
-        onPointerDown={(event) => event.stopPropagation()}
-        onClick={(event) => {
-          event.stopPropagation();
-          props.onOpenShape(row.configurationKey);
-        }}
-      >
-        <Settings aria-hidden />
-      </Button>
-    </CommandItem>
-  );
-}
-
-function HostSwitcherSandboxGroup(props: {
-  readonly title: string;
-  readonly countLabel: string;
-  readonly defaultOpen: boolean;
-  readonly forceOpen: boolean;
-  readonly testId: string;
-  readonly children: ReactNode;
-}): ReactNode {
-  return (
-    <CommandGroup>
-      <HostSwitcherCollapsible
-        commandValue={null}
-        title={props.title}
-        countLabel={props.countLabel}
-        defaultOpen={props.defaultOpen}
-        forceOpen={props.forceOpen}
-        testId={props.testId}
-      >
-        {props.children}
-      </HostSwitcherCollapsible>
-    </CommandGroup>
-  );
-}
-
-/** Fold only unselected offline computers; sandbox lifecycle rows stay visible. */
-function renderComputerRows(props: {
-  readonly hosts: readonly HostScopeOption[];
-  readonly selectedHostId: string | null;
-  readonly searching: boolean;
-  readonly testId: string;
-  readonly renderRow: (host: HostScopeOption) => ReactNode;
-}): ReactNode {
-  const offline = props.hosts.filter(
-    (host) =>
-      host.sandbox === null &&
-      host.health.state === "offline" &&
-      !host.settingUp &&
-      host.hostId !== props.selectedHostId,
-  );
-  if (props.searching || offline.length < 2) {
-    return props.hosts.map(props.renderRow);
-  }
-  const offlineIds = new Set(offline.map((host) => host.hostId));
-  return (
-    <>
-      {props.hosts
-        .filter((host) => !offlineIds.has(host.hostId))
-        .map(props.renderRow)}
-      <HostSwitcherCollapsible
-        commandValue={`offline:${props.testId}`}
-        title={`${offline.length} offline`}
-        countLabel={null}
-        defaultOpen={false}
-        forceOpen={false}
-        testId={`${props.testId}-offline`}
-      >
-        {offline.map(props.renderRow)}
-      </HostSwitcherCollapsible>
-    </>
-  );
-}
-
-/**
- * A collapsible titled run of rows. Not a `CommandGroup` itself, so a team's
- * agent sub-group can sit inside the team's group.
- */
-function HostSwitcherCollapsible(props: {
-  readonly title: string;
-  /** Registers a disclosure among the arrow-key choices, or null for group headers. */
-  readonly commandValue: string | null;
-  /** `null` where the title counts for itself. */
-  readonly countLabel: string | null;
-  readonly defaultOpen: boolean;
-  readonly forceOpen: boolean;
-  readonly testId: string;
-  readonly children: ReactNode;
-}): ReactNode {
-  const [open, setOpen] = useState(props.defaultOpen);
-  const expanded = open || props.forceOpen;
-  const label = (
-    <>
-      {expanded ? (
-        <ChevronDown className="size-3.5 shrink-0" aria-hidden />
-      ) : (
-        <ChevronRight className="size-3.5 shrink-0" aria-hidden />
-      )}
-      <span className="min-w-0 flex-1 text-start wrap-break-word">
-        {props.title}
-      </span>
-      {props.countLabel === null ? null : (
-        <span className="shrink-0 tabular-nums">{props.countLabel}</span>
-      )}
-    </>
-  );
-  return (
-    <Collapsible
-      open={expanded}
-      onOpenChange={setOpen}
-      className="flex flex-col"
-      data-testid={props.testId}
-    >
-      {props.commandValue === null ? (
-        <CollapsibleTrigger
-          variant="quiet"
-          className="flex w-full items-center text-ui-xs font-medium"
-          data-testid={`${props.testId}-toggle`}
-        >
-          {label}
-        </CollapsibleTrigger>
-      ) : (
-        <CommandItem
-          value={props.commandValue}
-          onSelect={() => setOpen(!expanded)}
-          aria-label={
-            expanded
-              ? "Hide offline computers"
-              : `Show ${props.title} computers`
-          }
-          data-testid={`${props.testId}-toggle`}
-        >
-          {label}
-        </CommandItem>
-      )}
-      <CollapsibleContent>{props.children}</CollapsibleContent>
-    </Collapsible>
   );
 }
 
@@ -1463,115 +936,5 @@ function HostSwitcherTriggerKind(props: {
       {" "}
       {HOST_KIND_WORDS[props.selected.kind]}
     </span>
-  );
-}
-
-/** Supplemental facts under the name. They wrap; they are not a disclosure. */
-function HostSwitcherRowFacts(props: {
-  readonly lines: readonly string[];
-}): ReactNode {
-  if (props.lines.length === 0) return null;
-  return (
-    <>
-      {props.lines.map((line) => (
-        <span
-          key={line}
-          className="min-w-0 ps-6 text-ui-xs whitespace-normal wrap-anywhere text-muted-foreground"
-        >
-          {line}
-        </span>
-      ))}
-    </>
-  );
-}
-
-/**
- * The combobox's interaction shell around the shared row: a cmdk item, its
- * search keywords, and the assistive-tech mark for "this is the one you are
- * viewing". Everything the row SAYS lives in `HostOptionRow`, which the
- * embedded sections and the Select host dialog draw too. Supplemental facts
- * sit under that row, including when the option cannot be picked.
- */
-function HostSwitcherRow(props: {
-  readonly host: HostScopeOption;
-  readonly scoped: boolean;
-  readonly active: boolean;
-  readonly intent: HostPickIntent;
-  /** This surface's own refusal for the host — see `HostSwitcher`'s prop. */
-  readonly surfaceRefusal: string | null;
-  /** Inert with no word on the row — see `HostSwitcher`'s `inertExceptHostId`. */
-  readonly surfaceInert: boolean;
-  /** This row's projected update state, or `null` for a non-badging picker. */
-  readonly updateView: FleetUpdateView | null;
-  /** This row's environment label, or `null` for a picker that does not say. */
-  readonly environmentLabel: string | null;
-  /** Composer and in-task pickers also show a computer's platform and status. */
-  readonly composer: boolean;
-  /** Supplemental facts under the name (the Local sub-line, the reach sentence). */
-  readonly subLines: readonly string[];
-  /** The composer's configuration mark beside the name, or `null`. */
-  readonly tag: string | null;
-  readonly onSelect: () => void;
-}): ReactNode {
-  const { host } = props;
-  // Resolved ONCE and used for both the disable and the word, so the two can
-  // never disagree about why a row cannot be picked.
-  const surfaceState = hostRowSurfaceState({
-    surfaceRefusal: props.surfaceRefusal,
-    surfaceInert: props.surfaceInert,
-  });
-  const selectable = isHostOptionSelectable(host, props.intent, surfaceState);
-  const title = host.name;
-  const lines = hostRowFactLines(
-    props.composer,
-    host,
-    selectable,
-    props.subLines,
-  );
-  const row = (
-    <HostOptionRow
-      host={host}
-      picked={props.scoped}
-      active={props.active}
-      intent={props.intent}
-      surfaceState={surfaceState}
-      updateView={props.updateView}
-      environmentLabel={props.environmentLabel ?? props.tag}
-      offlineInSubLine={props.composer ? host.sandbox === null : false}
-      nameRef={null}
-    />
-  );
-  return (
-    <CommandItem
-      className={lines.length === 0 ? "items-end" : "items-start"}
-      value={host.hostId}
-      // One predicate, asked here exactly as the button list asks it, so a row
-      // that explains why it cannot be picked is also a row that cannot be
-      // picked — on both kinds of container.
-      disabled={!selectable}
-      keywords={[
-        title,
-        host.name,
-        formatPlatform(host.platform) ?? "",
-        formatHostVersion(host.version) ?? "",
-      ]}
-      onSelect={props.onSelect}
-      data-testid={`settings-host-switcher-option-${host.hostId}`}
-      data-scoped={props.scoped ? "true" : "false"}
-      data-checked={props.scoped ? "true" : undefined}
-      // The check mark inside the row is aria-hidden and `data-scoped` reaches
-      // no assistive tech, so without this a screen reader heard the scoped row
-      // and every other row as the same text.
-      aria-current={props.scoped ? "true" : undefined}
-    >
-      {lines.length === 0 ? (
-        row
-      ) : (
-        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="flex min-w-0">{row}</span>
-          <HostSwitcherRowFacts lines={lines} />
-        </span>
-      )}
-    </CommandItem>
   );
 }

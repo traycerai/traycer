@@ -37,6 +37,7 @@ const SIDEBAR_NODE_SOURCE_DATA = {
   viewTabId: VIEW_TAB_ID,
   hostId: "host-1",
   nodeId: "node-a",
+  ownerUserId: null,
   mentionOnly: false,
 } as const;
 

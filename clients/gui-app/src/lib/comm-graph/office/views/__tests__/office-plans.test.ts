@@ -633,7 +633,6 @@ describe.each(OFFICE_VIEW_IDS)("%s view", (viewId) => {
           statusById: epic.statusById,
           nameById: new Map(epic.agents.map((agent) => [agent.id, agent.name])),
           hostNameById: new Map(),
-          roleClaims: {},
           civicTally: {
             occupiedByRoom: new Map<string, number>(),
             archivedByHost: new Map<string | null, number>(),

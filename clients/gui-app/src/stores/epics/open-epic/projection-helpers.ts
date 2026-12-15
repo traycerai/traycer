@@ -36,11 +36,6 @@ import type {
 } from "@traycer/protocol/host/epic/chat-records";
 import type { ChatRunSettings } from "@traycer/protocol/persistence/epic/schemas";
 import { chatRunSettingsSchema } from "@traycer/protocol/persistence/epic/schemas";
-import {
-  projectVisibleRoleClaims,
-  roleClaimSchema,
-  type RoleClaim,
-} from "@traycer/protocol/persistence/epic/role-claims";
 import * as Y from "yjs";
 import type {
   DeadPendingMutation,
@@ -55,7 +50,6 @@ import {
 } from "./pending-metadata-overlay";
 import type {
   ArtifactProjection,
-  AgentRolesSlice,
   ArtifactsSlice,
   ChatProjection,
   ChatsSlice,
@@ -69,7 +63,6 @@ import type {
   TreeSlice,
 } from "./types";
 import {
-  EMPTY_AGENT_ROLES_SLICE,
   EMPTY_ARRAY,
   EMPTY_CHATS_SLICE,
   EMPTY_PROJECTED_SLICES,
@@ -107,11 +100,6 @@ export function getDeletedArtifactEntry(
 
 export function getChatsMap(doc: Y.Doc): Y.Map<unknown> | null {
   const value = getEpicMap(doc).get("chats");
-  return value instanceof Y.Map ? (value as Y.Map<unknown>) : null;
-}
-
-export function getRoleClaimsMap(doc: Y.Doc): Y.Map<unknown> | null {
-  const value = getEpicMap(doc).get("roleClaims");
   return value instanceof Y.Map ? (value as Y.Map<unknown>) : null;
 }
 
@@ -898,68 +886,6 @@ export function unionChatsSlice(
  */
 export const GUI_PROJECTS_EPIC_DOC_REPLICA = false;
 
-function readRoleClaims(doc: Y.Doc): RoleClaim[] {
-  const map = getRoleClaimsMap(doc);
-  if (map === null) return [];
-  const claims: RoleClaim[] = [];
-  for (const [claimId, entry] of map.entries()) {
-    if (!(entry instanceof Y.Map)) continue;
-    const parsed = roleClaimSchema.safeParse(entry.toJSON());
-    if (!parsed.success || parsed.data.claimId !== claimId) continue;
-    claims.push(parsed.data);
-  }
-  return claims;
-}
-
-/**
- * The role-claim slice from a claim SET, whatever produced it.
- *
- * Split from {@link projectAgentRolesSlice} because the two sources of a claim
- * set say the same thing in different vocabularies: the `@1` root doc holds a
- * `roleClaims` map, and `epic.state.subscribe@1.0` carries the whole visible set
- * as one revisioned row (claims are create/destroy-only, so what races is the
- * SET, and the set's revision is what fences it). Everything downstream of
- * having the claims - the visibility filter, the grouping, the shared empty
- * identity - is identical, and a second copy of it is where the two paths would
- * quietly start disagreeing about which claims a viewer may see.
- */
-export function projectAgentRolesSliceFromClaims(
-  claims: readonly RoleClaim[],
-  currentUserId: string | null,
-  chats: ChatsSlice,
-): AgentRolesSlice {
-  if (currentUserId === null) return EMPTY_AGENT_ROLES_SLICE;
-  const liveAgentIds = new Set(chats.allIds);
-  const visibleClaims = projectVisibleRoleClaims(claims, {
-    userId: currentUserId,
-    liveAgentIds,
-  });
-  if (visibleClaims.length === 0) return EMPTY_AGENT_ROLES_SLICE;
-  const claimsByAgentId = new Map<string, RoleClaim[]>();
-  for (const claim of visibleClaims) {
-    const current = claimsByAgentId.get(claim.agentId);
-    if (current === undefined) {
-      claimsByAgentId.set(claim.agentId, [claim]);
-    } else {
-      current.push(claim);
-    }
-  }
-  return { byAgentId: Object.fromEntries(claimsByAgentId) };
-}
-
-/** The `@1` root doc's claim set, through the one shared projection. */
-export function projectAgentRolesSlice(
-  doc: Y.Doc,
-  currentUserId: string | null,
-  chats: ChatsSlice,
-): AgentRolesSlice {
-  return projectAgentRolesSliceFromClaims(
-    readRoleClaims(doc),
-    currentUserId,
-    chats,
-  );
-}
-
 /**
  * The `@1` root doc's epic header. Exported because the lane path needs the
  * same SHAPE from `epic-meta` rows and the equivalence test compares the two.
@@ -1205,7 +1131,7 @@ export interface ProjectionInputs {
  * The projection has two heads now. The `@1` head reads them out of the root
  * `Y.Doc`; the lane head decodes them from `epic.state.subscribe@1.0` rows
  * through the shared record table. Everything downstream of having them - the
- * unions, the dead-mutation sweep, the role-claim visibility filter, the
+ * unions, the dead-mutation sweep, the
  * optimistic overlay, the tree - is identical, and {@link composeEpicProjection}
  * is that shared tail.
  *
@@ -1227,7 +1153,6 @@ export interface EpicRawProjectionSources {
    */
   readonly docChats: ChatsSlice;
   readonly epicHeader: EpicHeader;
-  readonly roleClaims: readonly RoleClaim[];
 }
 
 /** Read the `@1` root doc into {@link EpicRawProjectionSources}. */
@@ -1240,7 +1165,6 @@ export function readEpicRawProjectionSources(
     deletedArtifacts: projectDeletedArtifactsSlice(doc),
     docChats: projectChatsSlice(doc, currentUserId),
     epicHeader: projectEpicHeader(doc),
-    roleClaims: readRoleClaims(doc),
   };
 }
 
@@ -1277,7 +1201,6 @@ export function unionChatsForConnection(
  */
 export function composeEpicProjection(
   raw: EpicRawProjectionSources,
-  currentUserId: string | null,
   inputs: ProjectionInputs,
 ): EpicProjectedSlices {
   const { chatRecords, pendingOverlay, reportDeadMutations } = inputs;
@@ -1302,11 +1225,6 @@ export function composeEpicProjection(
       state,
     );
   }
-  const agentRoles = projectAgentRolesSliceFromClaims(
-    raw.roleClaims,
-    currentUserId,
-    chats,
-  );
   // The optimistic overlay lands HERE - on the union outputs components read,
   // and BEFORE the tree is built, so a pending reparent restructures
   // `childrenByParent` / `rootIds` for free instead of needing the tree
@@ -1327,7 +1245,6 @@ export function composeEpicProjection(
     deletedArtifacts,
     docChats,
     chats: overlaidChats,
-    agentRoles,
     tree,
   };
 }
@@ -1347,7 +1264,6 @@ export function projectFullState(
 ): EpicProjectedSlices {
   return composeEpicProjection(
     readEpicRawProjectionSources(doc, currentUserId),
-    currentUserId,
     inputs,
   );
 }

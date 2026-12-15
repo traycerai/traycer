@@ -86,6 +86,7 @@ describe("<SteerSettingsConflictDialog />", () => {
         onRestart={vi.fn()}
         reasons={["harness", "images"]}
         changed={[]}
+        waiting={null}
       />
     );
     return kind === null ? dialog : inTile(kind, dialog);

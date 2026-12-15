@@ -5,6 +5,7 @@ import {
   use,
   useCallback,
   useEffect,
+  useEffectEvent,
   useState,
   type ReactElement,
   type ReactNode,
@@ -356,6 +357,22 @@ export function HoverCard(props: HoverCardProps): ReactNode {
     [anchors],
   );
   const group = useDelayGroup(context, { enabled: grouped });
+  // The group goes back to its first-open wait on a timer its current card
+  // owns. A current card that unmounts (its row closed or removed) takes that
+  // timer with it and would leave every later card in the group opening at
+  // once, so it resets the group itself. A card a sibling has already taken
+  // over from is not current and leaves the group alone.
+  const releaseGroup = useEffectEvent(() => {
+    if (grouped && group.currentId === context.floatingId) {
+      group.setState({ delay: group.initialDelay, currentId: null });
+    }
+  });
+  useEffect(
+    () => () => {
+      releaseGroup();
+    },
+    [],
+  );
   // Another card of the group is the current one: this card is being handed
   // over from (it opens at once) or displaced by it (it goes at once).
   const siblingCurrent =

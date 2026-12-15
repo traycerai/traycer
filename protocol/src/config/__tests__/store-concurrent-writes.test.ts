@@ -220,7 +220,6 @@ import {
   revertShellArgs,
   setAgentBrowserAccess,
   setAgentPages,
-  setAgentRolesEnabled,
   setAgentWorktreeCreatePolicy,
   setCatalogProbeTimeoutOverride,
   setCatalogProbeTimeoutSeconds,
@@ -480,14 +479,6 @@ describe("concurrent config writers", () => {
             cliLogLevel: "error",
             hostLogLevel: "debug",
           });
-        },
-      },
-      {
-        name: "setAgentRolesEnabled",
-        interloper: "env",
-        run: () => setAgentRolesEnabled(true),
-        check: (config) => {
-          expect(config.features.agentRoles).toBe(true);
         },
       },
       {

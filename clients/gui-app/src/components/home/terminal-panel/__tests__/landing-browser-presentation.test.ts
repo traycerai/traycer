@@ -115,9 +115,8 @@ describe("landingBrowserWatchedHostIds", () => {
       panelWatching: false,
     });
 
-    // Redden: reading past the `panelWatching` short-circuit would pull the
-    // active host and the strip fill in too. The target itself stays because
-    // `app.browser.new` and the chooser's cap count both still work collapsed.
+    // A collapsed panel watches only the target because the new-browser action
+    // and the chooser's cap count still use it.
     expect(result).toEqual(["target"]);
   });
 

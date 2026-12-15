@@ -1,16 +1,15 @@
 import { ThreadMark } from "@/components/task-bots/thread-mark";
 import type { ReactNode } from "react";
 import { courierClockLabel } from "@/components/courier/courier-time-label";
-import {
-  useThreadAnchorRemoved,
-  useThreadAnchorText,
-} from "@/components/courier/use-thread-anchor-text";
+import { useThreadAnchorText } from "@/components/courier/use-thread-anchor-text";
+import { useThreadStart } from "@/components/courier/use-thread-start";
 import { CourierEmptyStart } from "@/components/courier/courier-empty-start";
 import { useShallow } from "zustand/react/shallow";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { threadDisplayTitle } from "@/lib/bots-in-tasks/start-thread";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import type { ThreadStart } from "@traycer/protocol/host/epic/thread-starts";
 
 const BOT_NAME_FALLBACK = "Bot";
 
@@ -46,7 +45,7 @@ export function CourierThreadStart(props: {
     anchorMessageId: facts?.anchorMessageId ?? null,
   };
   const anchorText = useThreadAnchorText(anchorSource);
-  const anchorRemoved = useThreadAnchorRemoved(anchorSource);
+  const start = useThreadStart(props.chatId);
   if (facts === null) return null;
   if (facts.anchorMessageId === null && !props.hasMessages) {
     return (
@@ -68,8 +67,7 @@ export function CourierThreadStart(props: {
           {threadDisplayTitle(facts.title, anchorText)}
         </h2>
         <p className="m-0 text-ui-sm text-muted-foreground">
-          Started by <b className="font-semibold text-foreground/80">you</b>
-          {startedSuffix(facts, anchorRemoved)}
+          <StartedLine facts={facts} start={start} />
         </p>
       </div>
     </div>
@@ -77,17 +75,34 @@ export function CourierThreadStart(props: {
 }
 
 /**
- * How the thread started: when, for a fresh one; else from which message,
- * unless that message is known to be gone from the bot's chat.
+ * How the thread started: when, for a fresh one. From a message, with when,
+ * only once its bot's computer confirms that message is still there; a
+ * removed one says so; while nothing confirms either, it claims neither.
  */
-function startedSuffix(
-  facts: ThreadStartFacts,
-  anchorRemoved: boolean,
-): string {
+function StartedLine(props: {
+  readonly facts: ThreadStartFacts;
+  readonly start: ThreadStart;
+}): ReactNode {
+  const { facts, start } = props;
+  if (facts.anchorMessageId !== null && start === "removed") {
+    return "Started from a deleted message";
+  }
+  if (facts.anchorMessageId !== null && start === "unknown") {
+    return "Started from a message";
+  }
+  return (
+    <>
+      Started by <b className="font-semibold text-foreground/80">you</b>
+      {startedSuffix(facts)}
+    </>
+  );
+}
+
+/** When the thread started, or from which message and when. */
+function startedSuffix(facts: ThreadStartFacts): string {
   if (facts.anchorMessageId === null) {
     return ` at ${courierClockLabel(facts.createdAt)}`;
   }
-  if (anchorRemoved) return " from a message that was since removed";
   return facts.anchorAt === null
     ? " from a message"
     : ` from a message at ${courierClockLabel(facts.anchorAt)}`;

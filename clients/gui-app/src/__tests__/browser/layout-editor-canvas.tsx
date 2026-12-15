@@ -24,7 +24,6 @@ import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-ru
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import type { HostListResponse } from "@traycer/protocol/host/host-status";
 import { providersListResponseSchema } from "@traycer/protocol/host/provider-schemas";
 import { rateLimitUsageResponseSchemaV40 } from "@traycer/protocol/host/rate-limit/schemas";
 import { RateLimitPollProvider } from "@/providers/rate-limit-poll-provider";
@@ -312,10 +311,7 @@ interface CanvasVariant {
   readonly view: SideStripView;
   /** Signed in, so the foot draws the account row and the strip the Notifications. */
   readonly account: boolean;
-  /**
-   * Three hosts in the directory: two dialable, one
-   * with no route, so the account menu's Host section draws every row state.
-   */
+  /** This computer and two remotes, one offline. */
   readonly hosts: boolean;
   /**
    * This computer's host alone, with a registry that lists nothing else:
@@ -470,14 +466,6 @@ interface LayoutCanvasProbe {
   /** The task panel collapsed to its rail, through the store the rail's toggle writes. */
   readonly setPanelCollapsed: (collapsed: boolean) => void;
   /**
-   * Holds every host activation until `releaseActivations` (R1-A2), so the
-   * driver can reopen the account menu while a switch is still in flight;
-   * `activationCount` is how many reached the authority.
-   */
-  readonly holdActivations: () => void;
-  readonly releaseActivations: () => void;
-  readonly activationCount: () => number;
-  /**
    * Everything a check changes LIVE, back to the document as it was loaded,
    * so one load can serve every check that shares its load-time
    * configuration (`wco`, `surface`, `account`, `hosts`, `header`,
@@ -528,8 +516,8 @@ declare global {
   }
 }
 
-// After the shipped Bots, Artifacts and Threads panels, before Terminals.
-const RAIL_DIVIDER_INDEX = 4;
+// After the shipped Bots and Artifacts panels, before Terminals.
+const RAIL_DIVIDER_INDEX = 3;
 
 function readVariant(): CanvasVariant {
   const params = new URLSearchParams(window.location.search);
@@ -577,14 +565,6 @@ const VARIANT = readVariant();
 const INITIAL_VOICE_INPUT_ENABLED =
   useSettingsStore.getState().voiceInputEnabled;
 
-/**
- * The `hosts=1` fleet: this computer's host ("Mac
- * Studio", which the authority derives as the window's host), a remote this
- * window can dial, and one with no route - the row the account menu's Host
- * section draws inert. The remotes are both the directory's (the remote
- * fetcher) and the mock authority's fleet, so an Activate from the menu goes
- * through the real authority engine.
- */
 const FIXTURE_LOCAL_HOST: LocalHostSnapshot = {
   hostId: "fixture-host-studio",
   websocketUrl: "ws://127.0.0.1:9/studio",
@@ -597,7 +577,6 @@ const FIXTURE_LOCAL_HOST: LocalHostSnapshot = {
 const FIXTURE_REMOTE_HOSTS: readonly HostDirectoryEntry[] = [
   {
     hostId: "fixture-host-builder",
-    // Long enough to wrap across lines inside the account menu's width cap.
     label: "build-vm-01.asia-south2-b.c.example-project.internal (staging)",
     kind: "remote",
     websocketUrl: "ws://127.0.0.1:9/builder",
@@ -606,7 +585,6 @@ const FIXTURE_REMOTE_HOSTS: readonly HostDirectoryEntry[] = [
   },
   {
     hostId: "fixture-host-mini",
-    // Offline and long: an inert row still shows its full name.
     label: "gpu-runner-02.us-central1-a.c.example-project.internal (nightly)",
     kind: "remote",
     websocketUrl: null,
@@ -658,42 +636,6 @@ function resetLayout(): void {
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
 });
-
-/**
- * What the account's host registry says under `hosts=1`: the gpu runner last
- * checked in a day ago and is offline, which is what gives its row the word.
- * The fixture has no authn, whose fetch answers a signed-out `null`, so the
- * registry query is answered with this whenever it holds anything else.
- */
-const FIXTURE_REGISTRY: HostListResponse = {
-  hosts: FIXTURE_REMOTE_HOSTS.map((entry) => ({
-    hostId: entry.hostId,
-    displayName: entry.label,
-    platform: "darwin",
-    kind: "personal",
-    publicKey: "fixture",
-    createdAt: "2026-09-01T00:00:00.000Z",
-    updatePolicy: "manual",
-    status: {
-      connectivity: entry.websocketUrl === null ? "offline" : "connectable",
-      viewerReachability: "unknown",
-      clientCloud: "ok",
-      updateState: "current",
-      appVersion: entry.version,
-      lastSeenAt: new Date(Date.now() - 86_400_000).toISOString(),
-    },
-  })),
-};
-if (VARIANT.hosts) {
-  queryClient.getQueryCache().subscribe(() => {
-    for (const query of queryClient
-      .getQueryCache()
-      .findAll({ queryKey: ["auth", "registered-hosts"] })) {
-      if (query.state.data !== FIXTURE_REGISTRY)
-        queryClient.setQueryData(query.queryKey, FIXTURE_REGISTRY);
-    }
-  });
-}
 
 /**
  * The indicator answer `setIndicators` last gave, kept on EVERY
@@ -794,10 +736,7 @@ function ProbeBackdrops(): ReactNode {
           contentClassName="h-1/4 w-1/4"
           dataAttributes={{}}
           headerActions={null}
-          promoteAriaLabel="Open as tab"
-          promoteTestId="probe-backdrop-promote"
           closeTestId="probe-backdrop-close"
-          onPromote={() => undefined}
           onClose={() => {
             setOpenBackdrop(null);
           }}
@@ -845,28 +784,6 @@ const runnerHost = new MockRunnerHost({
   hasLocalHost: undefined,
   traycerCli: undefined,
 });
-
-/**
- * The authority's `activate`, wrapped so the driver can hold a switch in
- * flight (R1-A2): the mock authority answers at once, so without a hold there
- * is no pending state to look at. Calls are counted when they reach the
- * authority, which is what a second, unguarded switch would change.
- */
-let heldActivations: Array<() => void> | null = null;
-let activationCount = 0;
-{
-  const authority = runnerHost.selectionAuthority;
-  const activate = authority.activate.bind(authority);
-  Reflect.set(authority, "activate", async (hostId: string) => {
-    activationCount += 1;
-    const held = heldActivations;
-    if (held !== null)
-      await new Promise<void>((resolve) => {
-        held.push(resolve);
-      });
-    return activate(hostId);
-  });
-}
 
 let requestCounter = 0;
 
@@ -1059,7 +976,6 @@ const SETTINGS_OPEN_API: SystemTabModalApi = {
   openHistory: () => undefined,
   close: () => undefined,
   setSection: () => undefined,
-  promoteToTab: () => undefined,
   isOverlayActive: (kind) => kind === "settings",
 };
 
@@ -1236,15 +1152,6 @@ function buildProbe(): LayoutCanvasProbe {
     setTabPlacement: (placement) => {
       writeArrangementField("tabStripPlacement", placement);
     },
-    holdActivations: () => {
-      heldActivations = [];
-    },
-    releaseActivations: () => {
-      const held = heldActivations ?? [];
-      heldActivations = null;
-      for (const resolve of held) resolve();
-    },
-    activationCount: () => activationCount,
     setPanelCollapsed: (collapsed) => {
       useLeftPanelStore.getState().setMainCollapsed(EPIC_SURFACE_ID, collapsed);
     },
@@ -1601,7 +1508,11 @@ function EpicSurfaceStandIn(): ReactNode {
   const canvasSeam = stripEdge === sidebarSide ? null : stripEdge;
   const statusBarShown = useStatusBarVisible();
   const handle = (
-    <SidebarWidthResizeHandle side={sidebarSide} hidden={mainCollapsed} />
+    <SidebarWidthResizeHandle
+      tabId={EPIC_SURFACE_ID}
+      side={sidebarSide}
+      hidden={mainCollapsed}
+    />
   );
   const panel = (
     <div

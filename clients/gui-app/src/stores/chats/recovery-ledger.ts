@@ -1,4 +1,19 @@
-import type { OrdinalRange } from "@/stores/chats/transcript-window";
+import {
+  interviewProgressKey,
+  mergeSeatedInterviewProgress,
+  type RangeInterviewProgress,
+} from "@/stores/chats/range-interview-authority";
+import type {
+  OrdinalRange,
+  RangeRecordScope,
+} from "@/stores/chats/transcript-window";
+import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
+import { assistantTurnKey } from "@traycer/protocol/persistence/chat-transcript/fork-boundary";
+import {
+  assistantRowId,
+  assistantRowTurnKey,
+} from "@traycer/protocol/persistence/chat-transcript/row-projection";
+import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 
 /**
  * # One recovery ledger: what was asked, what is owed, what may be trusted
@@ -40,16 +55,32 @@ import type { OrdinalRange } from "@/stores/chats/transcript-window";
 
 export const MAX_OUTSTANDING_HYDRATION_REQUESTS = 8;
 
-interface RangeEntry {
+/** The indexed body this passive read set out to confirm. */
+export interface PassiveRangeRead {
+  readonly readerId: string;
+  readonly proofId: symbol;
+  readonly fromOrdinal: number;
+  readonly rowId: string;
+  readonly bodyDigest: string;
+}
+
+export interface RecoveryRangeEntry {
   readonly scope: "range";
   readonly requestId: string;
   readonly epoch: number;
   readonly range: OrdinalRange;
+  readonly indexedBodyRevision: number;
+  readonly passiveRead?: PassiveRangeRead | undefined;
+  readonly interviewProgress: ReadonlyMap<string, RangeInterviewProgress>;
   /**
    * Ordinals whose body a later frame invalidated while the request was
    * outstanding, or `"all"`. Clipped to the request's extent by the caller.
    */
   readonly superseded: ReadonlySet<number> | "all";
+}
+
+interface OpenRangeEntry extends RecoveryRangeEntry {
+  readonly interviewProgress: Map<string, RangeInterviewProgress>;
 }
 
 interface ResnapshotEntry {
@@ -94,7 +125,11 @@ export interface RecoveryLedger {
     readonly requestId: string;
     readonly epoch: number;
     readonly range: OrdinalRange;
-  }) => { readonly capEvicted: readonly RangeEntry[] };
+    readonly passiveRead?: PassiveRangeRead | undefined;
+    readonly interviewProgress?:
+      | RecoveryRangeEntry["interviewProgress"]
+      | undefined;
+  }) => { readonly capEvicted: readonly RecoveryRangeEntry[] };
   /**
    * Mark ordinals invalidated while requests were outstanding - the existing
    * supersede semantics, verbatim: `"all"` (or a newer epoch) voids every
@@ -111,8 +146,31 @@ export interface RecoveryLedger {
    * happened to those ordinals while the answer was in the air.
    */
   readonly rangeAnswerIsStale: (answer: RangeAnswer) => boolean;
-  /** The answer was accepted and seated - the obligation is discharged. */
-  readonly closeRange: (requestId: string) => void;
+  /** A range can carry a changed row's records under another ordinal. */
+  readonly observeIndexedBodies: (
+    skeleton: readonly (RowSkeletonEntry | undefined)[],
+    ordinals: readonly number[],
+  ) => void;
+  readonly rangeRecordBodiesAreStale: (
+    requestId: string,
+    messages: readonly OpenMessage[],
+  ) => boolean;
+  /** Keep admitted progress until the reads that could carry its record retire. */
+  readonly rememberInterviewProgress: (input: {
+    readonly epoch: number;
+    readonly scope: RangeRecordScope;
+    readonly skeleton: readonly (RowSkeletonEntry | undefined)[];
+    readonly progress: readonly RangeInterviewProgress[];
+  }) => void;
+  /** The outstanding entry, even after the caller releases its wait. */
+  readonly range: (requestId: string) => RecoveryRangeEntry | undefined;
+  /** Outstanding reads that may still carry evidence for the same proof. */
+  readonly passiveInterviewRanges: (
+    epoch: number,
+    proofId: symbol,
+  ) => readonly RecoveryRangeEntry[];
+  /** Retire the answered entry and return its request evidence once. */
+  readonly closeRange: (requestId: string) => RecoveryRangeEntry | undefined;
   /** Whether any range obligation is open - the streaming-echo gate's read. */
   readonly hasOpenRanges: () => boolean;
   /**
@@ -185,8 +243,36 @@ export interface RecoveryLedger {
   readonly dropAll: () => void;
 }
 
+function rangeMayCarryInterview(
+  entry: RecoveryRangeEntry,
+  scope: RangeRecordScope,
+  skeleton: readonly (RowSkeletonEntry | undefined)[],
+): boolean {
+  const { range, superseded } = entry;
+  if (superseded === "all") return false;
+  const from = Math.max(range.fromOrdinal, scope.indexed.fromOrdinal);
+  const to = Math.min(range.toOrdinal, scope.indexed.toOrdinal);
+  for (let ordinal = from; ordinal < to; ordinal += 1) {
+    if (!superseded.has(ordinal)) return true;
+  }
+  if (!scope.touchesUnindexedRows) return false;
+  // An unresolved adjacent row can share this record. Apply the evidence
+  // only if the eventual reply carries the exact durable interview owner.
+  for (
+    let ordinal = range.fromOrdinal;
+    ordinal < range.toOrdinal;
+    ordinal += 1
+  ) {
+    if (skeleton[ordinal] === undefined && !superseded.has(ordinal))
+      return true;
+  }
+  return false;
+}
+
 export function createRecoveryLedger(): RecoveryLedger {
-  const ranges = new Map<string, RangeEntry>();
+  const ranges = new Map<string, OpenRangeEntry>();
+  const indexedBodyRevisions = new Map<string, number>();
+  let indexedBodyRevision = 0;
   const recoveries: (ResnapshotEntry | SkeletonCompletionEntry)[] = [];
   let summaryAssembly: SummaryAssemblyEntry | null = null;
 
@@ -212,6 +298,19 @@ export function createRecoveryLedger(): RecoveryLedger {
     }
   };
 
+  const retireIndexedBodyRevisions = (): void => {
+    if (indexedBodyRevisions.size === 0) return;
+    let oldest = indexedBodyRevision;
+    for (const range of ranges.values()) {
+      oldest = Math.min(oldest, range.indexedBodyRevision);
+    }
+    // Entries are ordered by their most recent observation.
+    for (const [rowId, revision] of indexedBodyRevisions) {
+      if (revision > oldest) break;
+      indexedBodyRevisions.delete(rowId);
+    }
+  };
+
   return {
     openRange: (input) => {
       ranges.set(input.requestId, {
@@ -219,9 +318,12 @@ export function createRecoveryLedger(): RecoveryLedger {
         requestId: input.requestId,
         epoch: input.epoch,
         range: input.range,
+        passiveRead: input.passiveRead,
+        interviewProgress: new Map(input.interviewProgress),
+        indexedBodyRevision,
         superseded: new Set<number>(),
       });
-      const capEvicted: RangeEntry[] = [];
+      const capEvicted: RecoveryRangeEntry[] = [];
       // Evict one MORE than the overflow so the caller's single replacement
       // request fits back under the cap without evicting again - the wider
       // request replaces the evicted obligations one-for-many, never chains.
@@ -236,6 +338,7 @@ export function createRecoveryLedger(): RecoveryLedger {
           if (entry !== undefined) capEvicted.push(entry);
         }
       }
+      retireIndexedBodyRevisions();
       return { capEvicted };
     },
     markRangesSuperseded: (input) => {
@@ -272,12 +375,84 @@ export function createRecoveryLedger(): RecoveryLedger {
       }
       return false;
     },
+    observeIndexedBodies: (skeleton, ordinals) => {
+      indexedBodyRevision += 1;
+      for (const ordinal of ordinals) {
+        const row = skeleton[ordinal];
+        if (row === undefined) continue;
+        // A persisted steer or a stopped turn can share a persisted user
+        // record. A steer can also carry an assistant record under a user id.
+        let key: string | null = null;
+        if (row.role === "user") key = `user:${row.rowId}`;
+        if (row.role === "assistant") {
+          const turn = assistantRowTurnKey(row.rowId);
+          if (turn !== null) key = assistantRowId(turn);
+        }
+        if (key === null) continue;
+        indexedBodyRevisions.delete(key);
+        indexedBodyRevisions.set(key, indexedBodyRevision);
+      }
+    },
+    rangeRecordBodiesAreStale: (requestId, messages) => {
+      const range = ranges.get(requestId);
+      if (
+        range === undefined ||
+        range.indexedBodyRevision === indexedBodyRevision ||
+        indexedBodyRevisions.size === 0
+      )
+        return false;
+      return messages.some((message) => {
+        if (message.role === "assistant") {
+          const key = assistantRowId(assistantTurnKey(message));
+          return (
+            (indexedBodyRevisions.get(key) ?? 0) > range.indexedBodyRevision
+          );
+        }
+        return (
+          (indexedBodyRevisions.get(`user:${message.messageId}`) ?? 0) >
+          range.indexedBodyRevision
+        );
+      });
+    },
+    rememberInterviewProgress: ({ epoch, scope, skeleton, progress }) => {
+      const facts = progress.map(
+        (fact) => [interviewProgressKey(fact), fact] as const,
+      );
+      for (const entry of ranges.values()) {
+        if (
+          entry.epoch !== epoch ||
+          !rangeMayCarryInterview(entry, scope, skeleton)
+        )
+          continue;
+        for (const [key, fact] of facts) {
+          entry.interviewProgress.set(
+            key,
+            mergeSeatedInterviewProgress(
+              entry.interviewProgress.get(key),
+              fact,
+            ),
+          );
+        }
+      }
+    },
+    range: (requestId) => ranges.get(requestId),
+    passiveInterviewRanges: (epoch, proofId) =>
+      [...ranges.values()].filter(
+        (entry) =>
+          entry.epoch === epoch &&
+          entry.passiveRead?.proofId === proofId &&
+          entry.interviewProgress.size > 0,
+      ),
     closeRange: (requestId) => {
+      const entry = ranges.get(requestId);
       ranges.delete(requestId);
+      retireIndexedBodyRevisions();
+      return entry;
     },
     hasOpenRanges: () => ranges.size > 0,
     authorityBoundary: (input) => {
       ranges.clear();
+      indexedBodyRevisions.clear();
       // The boundary is what the resnapshot asked for - its entries close,
       // whichever epoch asked (an epoch change replaces old-epoch entries by
       // definition, and a same-epoch rebuild answers the same obligation).
@@ -371,6 +546,7 @@ export function createRecoveryLedger(): RecoveryLedger {
     },
     dropAll: () => {
       ranges.clear();
+      indexedBodyRevisions.clear();
       recoveries.length = 0;
       summaryAssembly = null;
     },

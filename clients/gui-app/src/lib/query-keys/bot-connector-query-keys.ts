@@ -135,8 +135,15 @@ function webhookWrites(scope: BotConnectorReadScope, bot: ConnectorBotKey) {
   ] as const;
 }
 
+function channelWrites(scope: BotConnectorReadScope, bot: ConnectorBotKey) {
+  return [
+    "bot-connector-settings.updateChannel",
+    hashAppQueryKey(botConnectorQueryKeys.channels(scope, bot)),
+  ] as const;
+}
+
 export const botConnectorMutationKeys = {
-  updateChannel: () => ["bot-connector-settings.updateChannel"] as const,
+  updateChannel: channelWrites,
   claimTelegram: () => ["bot-connector-settings.claimTelegram"] as const,
   webhookWrites,
   createWebhook: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>

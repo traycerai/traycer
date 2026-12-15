@@ -108,11 +108,17 @@ function windowOf(
     snapshotProvisionalEventIds: [],
     unavailableRowIds: [],
     unavailableRowOrdinals: [],
+    unavailableRowProofWithheld: new Map(),
+    retainedBodyRestream: null,
+    passiveFollowBodyFences: new Map(),
+    retainedAssistantSiblings: new Map(),
+    untrackedRetainedSiblingRows: new Set(),
     hydratedBytes: 0,
     evictionTerminal: "none",
     unsettledByteMessageIds: [],
     invalidated: false,
     visibleOrdinals: null,
+    epochStartedAfter: 0,
     clock: 1,
   };
 }

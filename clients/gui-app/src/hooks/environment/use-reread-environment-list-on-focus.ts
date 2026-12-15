@@ -16,8 +16,9 @@ const ENVIRONMENT_LIST_METHOD = "environment.list";
 const rereadFocus = new WeakMap<QueryClient, Event>();
 
 /**
- * Re-reads the environment list when the window gains focus, for the task
- * list, which filters and groups tasks by environment. A team is made on the
+ * Re-reads the environment list when the window gains focus, for where a new
+ * task starts and the task list's environments, which every window reads
+ * whether or not it draws the list. A team is made on the
  * dashboard, outside the app ("Create a team"), and the list never polls, so
  * a person coming back finds the new team only this way. One focus makes one
  * read however many surfaces listen, and a read still running is dropped for

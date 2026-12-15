@@ -26,6 +26,7 @@ import { buildPinnedTodoRenderState } from "@/components/chat/chat-pinned-todos"
 import { queuedPromptMessageIds } from "@/components/chat/chat-queue-utils";
 import { withholdUnpaintedRows } from "@/components/chat/chat-special-segment";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
+import { CourierOldHistoryContext } from "@/components/courier/courier-skin-context";
 import { TileMinimapScope } from "@/components/epic-canvas/tile-minimap/tile-minimap-scope";
 import { useChatTileRevealPaintHold } from "@/components/epic-canvas/renderers/chat-tile-reveal-paint-hold";
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
@@ -89,10 +90,9 @@ import "@/index.css";
  * `indexChanged` delta.
  */
 
+const options = new URLSearchParams(window.location.search);
 /** `?steps=` sizes the long thread: a test mounts the smallest one its claim needs. */
-const STEPS = Number(
-  new URLSearchParams(window.location.search).get("steps") ?? 200,
-);
+const STEPS = Number(options.get("steps") ?? 200);
 const TAIL_BYTES = 256 * 1024;
 const OWNER_ID = "owner-switch";
 const HOST_ID = "host-switch";
@@ -359,7 +359,6 @@ class ThreadHostDouble {
           isTitleEditedByUser: false,
           settings: null,
           archivedAt: null,
-          lastDeliveredRolesDigest: null,
           activeSessionChain: null,
           claudePendingWakes: [],
           pinnedUserProviderHandle: null,
@@ -817,7 +816,25 @@ const DISPLAY_CONTEXT = {
 };
 
 function renderThreadBody(environment: ReadyTileSurfaceEnvironment): ReactNode {
-  return <ThreadBody environment={environment} />;
+  const body = <ThreadBody environment={environment} />;
+  if (
+    environment.identity.instanceId !== THREADS.long.instanceId ||
+    !options.has("foldOnly")
+  )
+    return body;
+  // The cut is known before the first post-cut message reaches this snapshot.
+  return (
+    <CourierOldHistoryContext
+      value={{
+        version: 1,
+        state: "folded",
+        messageId: "next-message",
+        at: Number.MAX_SAFE_INTEGER,
+      }}
+    >
+      {body}
+    </CourierOldHistoryContext>
+  );
 }
 
 /** The epic sidebar column's width and height, as filler rows. */

@@ -386,12 +386,40 @@ function mergeLeftPanelPersistedState(
   return {
     ...merged,
     activePanelIdByTabId: storedActivePanelIds(merged.activePanelIdByTabId),
+    panelSectionCollapsedByPanelId: retiredThreadsOpen(
+      merged.activePanelIdByTabId,
+    )
+      ? botsSectionExpanded(merged.panelSectionCollapsedByPanelId)
+      : merged.panelSectionCollapsedByPanelId,
   };
+}
+
+/** Whether a stored tab had the retired Threads panel open. */
+function retiredThreadsOpen(stored: unknown): boolean {
+  return (
+    isRecord(stored) &&
+    Object.values(stored).some((panelId) => panelId === "threads")
+  );
+}
+
+/**
+ * The sections' folds with Bots unfolded: a tab that had Threads open now
+ * opens on Bots, whose threads it lists, so Bots must show its list even where
+ * the person had folded it in a stack. Every other section keeps its fold.
+ */
+function botsSectionExpanded(
+  collapsed: PanelSectionCollapsedByPanelId,
+): PanelSectionCollapsedByPanelId {
+  if (!isRecord(collapsed) || collapsed.bots !== true) return collapsed;
+  const next: Partial<Record<LeftPanelId, boolean>> = { ...collapsed };
+  delete next.bots;
+  return next;
 }
 
 /**
  * A stored tab-to-panel map as this build draws it: a panel it no longer has
- * on the rail (`chats`, the Workers panel) reads as the default, Bots, and an
+ * on the rail (`chats`, the Workers panel, and `threads`, the Threads panel,
+ * whose threads Bots lists under each bot) reads as the default, Bots, and an
  * id it does not know, or a map that is not one, is dropped.
  */
 function storedActivePanelIds(stored: unknown): Record<string, RailPanelId> {
@@ -400,7 +428,8 @@ function storedActivePanelIds(stored: unknown): Record<string, RailPanelId> {
   for (const [tabId, panelId] of Object.entries(stored)) {
     if (isRailPanelId(panelId) && panelId !== "comments")
       byTabId[tabId] = panelId;
-    else if (panelId === "chats") byTabId[tabId] = DEFAULT_LEFT_PANEL_ID;
+    else if (panelId === "chats" || panelId === "threads")
+      byTabId[tabId] = DEFAULT_LEFT_PANEL_ID;
   }
   return byTabId;
 }

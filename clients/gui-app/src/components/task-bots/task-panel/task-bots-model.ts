@@ -1,7 +1,7 @@
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type { ChatKind } from "@traycer/protocol/host/epic/chat-records";
 import type { EpicAgentActivity } from "@/lib/agent-activity";
-import { knownChatAuthorityMismatch } from "@/components/task-bots/chat-authority";
+import { threadListedUnderBot } from "@/components/task-bots/chat-authority";
 import {
   botsForPane,
   censusOf,
@@ -137,8 +137,7 @@ function hasThreadParent(
   thread: TaskChatRow,
   bot: TaskChatRow | undefined,
 ): boolean {
-  if (bot === undefined || thread.threadOf !== bot.id) return false;
-  return !knownChatAuthorityMismatch(thread, bot);
+  return bot !== undefined && threadListedUnderBot(thread, bot);
 }
 
 export interface TaskBotSummary {

@@ -1,4 +1,5 @@
 import { createInterface } from "node:readline/promises";
+import { localSignInLabel } from "@traycer/protocol/host/agent/gui/profile-label";
 import type {
   ProviderId,
   ProviderProfileActionV22,
@@ -128,12 +129,15 @@ export function buildProfileRenameCommand(opts: {
   return async () => {
     const providerId = parseProviderArgument(opts.provider);
     const typed = parseProfileArgument(opts.profile);
-    const label = parseProfileLabel(opts.label);
+    const requestedLabel = parseProfileLabel(opts.label);
     const { row, request, record, binding } = await readListedProfile(
       providerId,
       typed,
     );
     let profileId = row?.profileId ?? typed;
+    const label = isAmbientProfileId(profileId)
+      ? localSignInLabel(requestedLabel)
+      : requestedLabel;
     let savedLabel = label;
     if (record !== null) {
       const named = await withRecordSignIn(
@@ -387,7 +391,7 @@ function ambientNotRemovable(): CliError {
   return cliError({
     code: CLI_ERROR_CODES.INVALID_ARGUMENT,
     message:
-      "traycer: the ambient profile is the provider's own CLI login and cannot be removed - use 'traycer profile disable' to stop Traycer using it.",
+      "traycer: the local sign-in cannot be removed. Use 'traycer profile disable' to stop Traycer using it.",
     details: null,
     exitCode: 1,
   });

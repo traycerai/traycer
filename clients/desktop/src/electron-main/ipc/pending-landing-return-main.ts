@@ -258,6 +258,7 @@ export class PendingLandingReturnMain {
         writeId,
         pendingId,
         source,
+        "settled-file",
       )
     );
   }
@@ -306,6 +307,7 @@ export class PendingLandingReturnMain {
               admission.writeId,
               pendingId,
               record.landingSource,
+              "settled-file",
             )
           : this.sourceAbsentAfterHandoff(
               admission,
@@ -532,6 +534,7 @@ export class PendingLandingReturnMain {
         admission.writeId,
         request.pendingId,
         evidence.source,
+        "busy-file",
       )
     )
       return "held";
@@ -585,6 +588,7 @@ export class PendingLandingReturnMain {
         admission.writeId,
         request.pendingId,
         record.landingSource,
+        "busy-file",
       ) &&
       this.admitted(admission) &&
       !document.isDestroyed() &&
@@ -797,6 +801,7 @@ export class PendingLandingReturnMain {
             admission.writeId,
             request.pendingId,
             source,
+            "busy-file",
           );
         if (source.clearRevision !== admission.clearRevision || !current())
           return held;
@@ -1841,6 +1846,7 @@ export class PendingLandingReturnMain {
           admission.writeId,
           evidence.pendingId,
           evidence.source,
+          "settled-file",
         ) &&
         this.sends.matchesServedRecord(
           evidence.pendingKey,
@@ -2134,6 +2140,7 @@ export class PendingLandingReturnMain {
           evidence.admission.writeId,
           request.pendingId,
           evidence.source,
+          "busy-file",
         ) ||
         !current()
       )
@@ -2205,6 +2212,7 @@ export class PendingLandingReturnMain {
           admission.writeId,
           request.pendingId,
           record.landingSource,
+          "busy-file",
         ) &&
         current()
       );

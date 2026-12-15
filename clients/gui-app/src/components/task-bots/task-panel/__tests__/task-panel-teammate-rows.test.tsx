@@ -1,8 +1,8 @@
 /**
  * A teammate's bots and threads in the task panel: listed after the person's
  * own, marked as theirs in the side list's words, read-only, and opened the
- * way the side list opens them. The real Bots and Threads tabs over a real
- * open-epic store, given the teammates by `TeammateTaskBotsContext`.
+ * way the side list opens them. The real Bots tab over a real open-epic store,
+ * given the teammates by `TeammateTaskBotsContext`.
  */
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -48,7 +48,6 @@ import {
   useLeftPanelStore,
 } from "@/stores/epics/left-panel-store";
 import { TaskPanelBotsTab } from "../task-panel-bots-tab";
-import { TaskPanelThreadsTab } from "../task-panel-threads-tab";
 import { teammateTaskBots } from "../teammate-task-chats";
 import { TaskPanelDrawerContext } from "../task-panel-drawer-context";
 import { useOpenTaskBots } from "../use-task-bots";
@@ -256,9 +255,9 @@ function warmTask(chats: Parameters<typeof warmEpic>[1]): void {
   });
 }
 
-function Tabs(props: { readonly tab: "bots" | "threads" }): ReactNode {
+function BotsTab(): ReactNode {
   const bots = useOpenTaskBots(EPIC_ID);
-  return props.tab === "bots" ? (
+  return (
     <TaskPanelBotsTab
       epicId={EPIC_ID}
       tabId={TAB}
@@ -266,8 +265,6 @@ function Tabs(props: { readonly tab: "bots" | "threads" }): ReactNode {
       bots={bots}
       frontBotId={null}
     />
-  ) : (
-    <TaskPanelThreadsTab epicId={EPIC_ID} tabId={TAB} bots={bots} />
   );
 }
 
@@ -278,7 +275,13 @@ function ThreadSurfaces(props: {
   const bots = useOpenTaskBots(EPIC_ID);
   return (
     <>
-      <TaskPanelThreadsTab epicId={EPIC_ID} tabId={TAB} bots={bots} />
+      <TaskPanelBotsTab
+        epicId={EPIC_ID}
+        tabId={TAB}
+        sessionHostId={HOST}
+        bots={bots}
+        frontBotId={null}
+      />
       {props.chatIds.map((chatId, index) => (
         <CourierThreadHeader
           key={chatId}
@@ -302,15 +305,15 @@ function ThreadSurfaces(props: {
 let tooltipsSuppressed = false;
 
 function renderTab(
-  tab: "bots" | "threads",
+  _tab: "bots",
   teammates: ReadonlyArray<CloudChatSummaryV13>,
 ): void {
-  renderTabIn(tab, teammates, null);
+  renderTabIn("bots", teammates, null);
 }
 
 /** `inDrawer` is the phone drawer's close action, which only the drawer gives. */
 function renderTabIn(
-  tab: "bots" | "threads",
+  _tab: "bots",
   teammates: ReadonlyArray<CloudChatSummaryV13>,
   inDrawer: (() => void) | null,
 ): void {
@@ -331,7 +334,7 @@ function renderTabIn(
               })}
             >
               <TaskPanelDrawerContext value={inDrawer}>
-                <Tabs tab={tab} />
+                <BotsTab />
               </TaskPanelDrawerContext>
             </TeammateTaskBotsContext>
           </EpicSessionContext>
@@ -421,13 +424,12 @@ describe("a teammate's bot in the Bots list", () => {
     expect(within(theirs).getByText(LOCK_LINE)).not.toBeNull();
   });
 
-  it("offers nothing to act on: no settings, no new thread, no needs-you mark", () => {
+  it("offers nothing to act on: no actions menu, no needs-you mark", () => {
     renderTab("bots", [THEIR_BOT]);
 
     const theirs = screen.getByTestId("task-panel-teammate-bot-row");
 
-    expect(within(theirs).queryByLabelText("Bot settings")).toBeNull();
-    expect(within(theirs).queryByLabelText("New thread")).toBeNull();
+    expect(within(theirs).queryByLabelText(/^Bot actions for /)).toBeNull();
     expect(theirs.querySelector(".bg-warning")).toBeNull();
     expect(theirs.querySelector("button")).toBeNull();
   });
@@ -478,6 +480,41 @@ describe("a teammate's bot in the Bots list", () => {
 
     expect(screen.queryByTestId("task-panel-teammate-bot-row")).toBeNull();
     expect(screen.getAllByTestId("task-panel-bot-row")).toHaveLength(1);
+  });
+
+  it("lists a teammate's thread under their bot only under All threads, locked and read-only", () => {
+    renderTab("bots", [THEIR_BOT, THEIR_THREAD]);
+
+    expect(screen.queryByTestId("task-panel-teammate-thread-row")).toBeNull();
+
+    act(() => {
+      useTaskPanelStore.getState().setThreadFilter(TAB, "all");
+    });
+
+    const theirBot = screen.getByTestId("task-panel-teammate-bot-row");
+    const theirThread = screen.getByTestId("task-panel-teammate-thread-row");
+    expect(
+      theirBot.compareDocumentPosition(theirThread) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      within(theirThread).getByText("Title of their-thread"),
+    ).not.toBeNull();
+    expect(within(theirThread).getByText(LOCK_LINE)).not.toBeNull();
+    expect(theirThread.querySelector("svg.lucide-lock")).not.toBeNull();
+
+    fireEvent.contextMenu(theirThread);
+    expect(screen.queryByTestId("epic-sidebar-more-their-thread")).toBeNull();
+    expect(screen.queryAllByRole("menuitem")).toEqual([]);
+
+    fireEvent.click(theirThread);
+    expect(opened.inSidePane).toEqual([
+      {
+        epicId: EPIC_ID,
+        ref: { kind: "published-copy", chatId: "their-thread" },
+      },
+    ]);
+    expect(opened.inBotsPane).toEqual([]);
   });
 });
 
@@ -551,68 +588,6 @@ describe("a teammate's chat its computer has not labelled yet, in the Bots list"
     const heading = screen.getByText("Bots").parentElement;
     expect(heading?.textContent).toContain("1");
     expect(screen.getAllByTestId("task-panel-not-updated")).toHaveLength(1);
-  });
-});
-
-describe("a teammate's thread in the Threads list", () => {
-  function chooseAllThreads(): void {
-    act(() => {
-      fireEvent.click(screen.getByRole("button", { name: "All threads" }));
-    });
-  }
-
-  it("is under All threads, with its bot's title and its owner's words", () => {
-    renderTab("threads", [THEIR_BOT, THEIR_THREAD]);
-    chooseAllThreads();
-
-    const row = screen.getByTestId("task-panel-teammate-thread-row");
-
-    expect(within(row).getByText("Title of their-thread")).not.toBeNull();
-    expect(within(row).getByText(LOCK_LINE)).not.toBeNull();
-    expect(screen.getByText("Title of their-bot")).not.toBeNull();
-  });
-
-  it("has no thread menu: no more button and no context menu", () => {
-    renderTab("threads", [THEIR_BOT, THEIR_THREAD]);
-    chooseAllThreads();
-
-    const row = screen.getByTestId("task-panel-teammate-thread-row");
-    fireEvent.contextMenu(row);
-
-    expect(screen.queryByTestId("epic-sidebar-more-their-thread")).toBeNull();
-    expect(screen.queryAllByRole("menuitem")).toEqual([]);
-  });
-
-  it("is not under My threads, which says none is the person's", () => {
-    renderTab("threads", [THEIR_BOT, THEIR_THREAD]);
-
-    expect(screen.queryByTestId("task-panel-teammate-thread-row")).toBeNull();
-    expect(
-      screen.getByText("No threads here. All threads shows the rest."),
-    ).not.toBeNull();
-  });
-
-  it("opens in the side pane with the ref the side list's decision gives", () => {
-    renderTab("threads", [THEIR_BOT, THEIR_THREAD]);
-    chooseAllThreads();
-
-    fireEvent.click(screen.getByTestId("task-panel-teammate-thread-row"));
-
-    expect(opened.inSidePane).toEqual([
-      {
-        epicId: EPIC_ID,
-        ref: { kind: "published-copy", chatId: "their-thread" },
-      },
-    ]);
-    expect(opened.inBotsPane).toEqual([]);
-  });
-
-  it("changes nothing when no teammate's thread is given", () => {
-    renderTab("threads", [THEIR_BOT]);
-    chooseAllThreads();
-
-    expect(screen.queryByTestId("task-panel-teammate-thread-row")).toBeNull();
-    expect(screen.getByText(/No threads yet/u)).not.toBeNull();
   });
 });
 
@@ -966,10 +941,10 @@ describe("external thread titles and links", () => {
       "normal-thread": ME,
     });
     act(() => {
-      fireEvent.click(screen.getByRole("button", { name: "All threads" }));
+      useTaskPanelStore.getState().setThreadFilter(TAB, "all");
     });
 
-    const rows = screen.getAllByTestId("task-panel-threads-row");
+    const rows = screen.getAllByTestId("task-panel-thread-row");
     const linkedRow = rows.find((row) =>
       row.textContent.includes("Release discussion"),
     );
@@ -1074,10 +1049,10 @@ describe("external thread titles and links", () => {
       "blank-vendor-title-thread": ME,
     });
     act(() => {
-      fireEvent.click(screen.getByRole("button", { name: "All threads" }));
+      useTaskPanelStore.getState().setThreadFilter(TAB, "all");
     });
 
-    const rows = screen.getAllByTestId("task-panel-threads-row");
+    const rows = screen.getAllByTestId("task-panel-thread-row");
     const renamedRow = rows.find((row) =>
       row.textContent.includes("My renamed thread"),
     );

@@ -11,7 +11,7 @@
  *
  * Artifact bodies are the one genuinely CRDT-shaped thing in an epic: humans
  * co-edit them, so Yjs earns its cost here and nowhere else. Every other class -
- * the artifact index, chat records, role claims, comment threads - is
+ * the artifact index, chat records, comment threads - is
  * server-arbitrated rows and rides `epic.state.subscribe` as typed text.
  *
  * ## Attach IS the open request

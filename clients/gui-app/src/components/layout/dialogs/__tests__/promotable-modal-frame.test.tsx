@@ -38,10 +38,7 @@ describe("PromotableModalFrame", () => {
           contentClassName="h-[80vh] w-[80vw]"
           dataAttributes={{}}
           headerActions={headerActions}
-          promoteAriaLabel="Open Settings as a tab"
-          promoteTestId="promote"
           closeTestId="close"
-          onPromote={() => {}}
           onClose={() => {}}
           onEscapeKeyDown={() => {}}
           focusOnOpen
@@ -52,24 +49,20 @@ describe("PromotableModalFrame", () => {
     );
   }
 
-  it("renders the framed chrome (title + promote/close) around its body", () => {
+  it("renders the framed chrome (title + close) around its body", () => {
     renderFrame(vi.fn(), null);
     screen.getByText("Settings");
-    screen.getByTestId("promote");
     screen.getByTestId("close");
     screen.getByTestId("modal-body");
   });
 
-  it("places its header actions in the title bar before Promote and Close", () => {
+  it("places its header actions in the title bar before Close", () => {
     renderFrame(vi.fn(), <button data-testid="header-action" />);
 
     const action = screen.getByTestId("header-action");
     const order = (other: HTMLElement): number =>
       action.compareDocumentPosition(other);
     expect(action.closest("header")).not.toBeNull();
-    expect(order(screen.getByTestId("promote"))).toBe(
-      Node.DOCUMENT_POSITION_FOLLOWING,
-    );
     expect(order(screen.getByTestId("close"))).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
     );
@@ -127,10 +120,7 @@ describe("PromotableModalFrame", () => {
                 </button>
               </>
             }
-            promoteAriaLabel="Open Settings as a tab"
-            promoteTestId="promote"
             closeTestId="close"
-            onPromote={() => {}}
             onClose={() => {}}
             onEscapeKeyDown={() => {}}
             focusOnOpen

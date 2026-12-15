@@ -618,6 +618,8 @@ export interface LandingPanelStoreState {
     terminal: PlainTerminalProjection,
   ) => void;
   readonly removeHostTerminal: (hostId: string, terminalId: string) => void;
+  /** Close a host-created session whose initiating UI was dismissed. */
+  readonly discardHostTerminal: (hostId: string, sessionId: string) => void;
   readonly resetForTests: () => void;
 }
 
@@ -1200,6 +1202,26 @@ export const useLandingPanelStore = create<LandingPanelStoreState>()(
               : {}),
           };
         }),
+      discardHostTerminal: (hostId, sessionId) => {
+        const identity = { kind: "terminal", hostId, sessionId } as const;
+        set((state) => {
+          if (hasPendingKill(state.pendingKills, identity)) return state;
+          const key = landingTabRefKey(identity);
+          const tab = state.tabs.find(
+            (entry) => landingTabRefKey(entry) === key,
+          );
+          const pending =
+            tab === undefined
+              ? {
+                  ...identity,
+                  hostAuthorityAcknowledged: false,
+                  pendingCreate: false,
+                }
+              : landingPanelPendingKillFor(tab);
+          return { pendingKills: [...state.pendingKills, pending] };
+        });
+        get().removeHostTerminal(hostId, sessionId);
+      },
       resetForTests: () =>
         set({
           ...initialLandingPanelState(),

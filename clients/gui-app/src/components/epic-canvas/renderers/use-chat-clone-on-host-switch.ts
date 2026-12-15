@@ -119,16 +119,11 @@ export function useChatCloneOnHostSwitch(
       return;
     }
     if (cloneTargetHostId === null) {
-      toast(`Pick an active host before cloning this ${noun}.`);
+      toast(`Connect a computer before cloning this ${noun}.`);
       return;
     }
     if (cloneTargetHostId === args.sourceHostId) {
-      // The refusal this finding is about: the active host IS the agent's
-      // own bound host, so there is nowhere to clone to - silently doing
-      // nothing here used to read as a broken button.
-      toast(
-        `The active host is this ${noun}'s own bound host - switch to a different host before cloning.`,
-      );
+      toast(`This ${noun} already runs on the connected computer.`);
       return;
     }
     if (cloneTargetClient === null) {
@@ -174,7 +169,7 @@ export function useChatCloneOnHostSwitch(
         explicitTargetProfileId,
         onProfileFallbackToAmbient: () => {
           toast(
-            "Continuing on the Terminal account - your profile isn't available on this host.",
+            "Continuing with the local sign-in. Your profile isn't available on this computer.",
           );
         },
         onPermissionModeUnsupported: (resolution) => {
@@ -273,7 +268,7 @@ export function useChatCloneOnHostSwitch(
 /**
  * The host {@link useChatCloneOnHostSwitch} clones onto, by name, for copy
  * that promises the clone before it is pressed. `null` when there is no
- * active host or it has no name, which the copy reads as "the active host".
+ * connected computer or it has no name.
  */
 export function useChatCloneTargetLabel(): string | null {
   const targetHostId = useEffectiveHostId();

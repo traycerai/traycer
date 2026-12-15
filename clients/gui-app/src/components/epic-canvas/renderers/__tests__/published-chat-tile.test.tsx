@@ -1361,7 +1361,7 @@ describe("PublishedChatTile - footer ownership", () => {
     );
     expect(footerText()).not.toContain("It isn't available live from here.");
     expect(bannerText()).toContain(
-      "This agent belongs to Ada Lovelace and runs on their computer, which isn't connected here. Showing the last published copy. Cloning creates your own bot on the active host.",
+      "This agent belongs to Ada Lovelace and runs on their computer, which isn't connected here. Showing the last published copy. Cloning creates your own bot on the connected computer.",
     );
   });
 
@@ -1491,7 +1491,7 @@ describe("PublishedChatTile - footer ownership", () => {
     expect(bannerText()).not.toContain("user-1");
   });
 
-  it("names the host a clone lands on when the active host has a name", async () => {
+  it("names the host a clone lands on when the connected computer has a name", async () => {
     useSelectionAuthorityStore.setState({
       effectiveHostId: "host-1",
       servingPeer: { kind: "computer", hostId: "host-1" },

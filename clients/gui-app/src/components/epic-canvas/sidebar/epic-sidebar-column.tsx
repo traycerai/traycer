@@ -22,14 +22,7 @@ import { SidebarArtwork } from "@/components/layout/sidebar-artwork";
  * cap matches the drag-time cap of half the layout row, so a persisted
  * width never starves the canvas on a small window.
  */
-import {
-  memo,
-  useCallback,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  type ReactNode,
-} from "react";
+import { memo, useCallback, useMemo, useRef, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Pencil } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -109,6 +102,13 @@ import { cn } from "@/lib/utils";
  */
 const MAX_SIDEBAR_DRAG_FRACTION = 0.5;
 const KEYBOARD_RESIZE_STEP_PX = 24;
+/**
+ * The collapsed strip's width, nominally: its `w-12` is 3rem, 45px at the
+ * default 15px root, so the collapse point it sets is approximate.
+ */
+const COLLAPSED_STRIP_WIDTH_PX = 48;
+/** The panel's look while a release there would collapse it. */
+const COLLAPSE_ARMED_OPACITY = "0.5";
 
 export interface EpicSidebarColumnProps {
   readonly epicId: string;
@@ -155,11 +155,7 @@ function EpicSidebarColumnBody(props: EpicSidebarColumnProps): ReactNode {
           className="flex w-12 shrink-0 justify-center pt-2"
         >
           <SidebarSnapshotScope>
-            <TaskPanelMoreMenu
-              epicId={epicId}
-              tabId={tabId}
-              inColumnHeader={false}
-            />
+            <TaskPanelMoreMenu epicId={epicId} tabId={tabId} />
           </SidebarSnapshotScope>
         </div>
       ) : null}
@@ -235,7 +231,11 @@ function EpicSidebarColumnBody(props: EpicSidebarColumnProps): ReactNode {
   );
 
   const handle = (
-    <SidebarWidthResizeHandle side={side} hidden={mainCollapsed} />
+    <SidebarWidthResizeHandle
+      tabId={tabId}
+      side={side}
+      hidden={mainCollapsed}
+    />
   );
 
   return (
@@ -293,10 +293,8 @@ function ColumnRail(props: {
 
 /**
  * The row at the top of the column, over the rail: the task's chip and title,
- * then the task's upkeep (once its session is open), as icons where the row
- * has room for them and as one menu where it does not; the row is the
- * container that decides. The column collapses to its strip of icons from the
- * lit rail icon, its shortcut or the palette.
+ * then the task's menu once its session is open. The column collapses to its
+ * strip of icons from the lit rail icon, its shortcut or the palette.
  */
 function ColumnTaskHeader(props: {
   readonly epicId: string;
@@ -305,15 +303,12 @@ function ColumnTaskHeader(props: {
 }) {
   const { epicId, tabId } = props;
   return (
-    <div
-      data-column-task-header=""
-      className="@container flex min-w-0 shrink-0 items-center gap-0.5 pe-2 has-[[data-column-header-rename]]:[--header-rename:2rem]"
-    >
+    <div className="flex min-w-0 shrink-0 items-center gap-0.5 pe-2">
       <div className="min-w-0 flex-1">
         <PanelTaskHeader epicId={epicId} tabId={tabId} />
       </div>
       {props.sessionReady ? (
-        <TaskPanelMoreMenu epicId={epicId} tabId={tabId} inColumnHeader />
+        <TaskPanelMoreMenu epicId={epicId} tabId={tabId} />
       ) : null}
     </div>
   );
@@ -353,7 +348,7 @@ function PanelTaskHeaderRow(props: {
   });
   return (
     <PanelTaskHeaderBody
-      teamChip={teamId === null ? null : <HeaderTeamChip teamId={teamId} />}
+      teamChip={teamId === null ? null : <TeamTaskChip teamId={teamId} />}
       testId="epic-sidebar-task-header"
       chip={
         <MonogramChip
@@ -385,7 +380,6 @@ function PanelTaskHeaderRow(props: {
             size="icon-xs"
             aria-label="Rename task"
             data-testid="epic-sidebar-task-header-rename"
-            data-column-header-rename=""
             disabled={rename.titleBusy}
             onClick={rename.startEditing}
           >
@@ -394,39 +388,6 @@ function PanelTaskHeaderRow(props: {
         ) : null
       }
     />
-  );
-}
-
-/**
- * The team's chip in the task's header. In the column's header row its width,
- * with the gap before it, is the row's `--header-team`, which the row's tools
- * leave the task's name room beside (`TaskPanelMoreMenu`). Measured only
- * when the chip's own size changes, never while the column is dragged.
- */
-function HeaderTeamChip(props: { readonly teamId: string }) {
-  const chipRef = useRef<HTMLSpanElement | null>(null);
-  useLayoutEffect(() => {
-    const chip = chipRef.current;
-    const row = chip?.closest<HTMLElement>("[data-column-task-header]") ?? null;
-    if (chip === null || row === null) return;
-    const observer = new ResizeObserver((entries) => {
-      const entry = entries.at(-1);
-      if (entry === undefined) return;
-      row.style.setProperty(
-        "--header-team",
-        `calc(${String(entry.borderBoxSize[0]?.inlineSize ?? entry.contentRect.width)}px + 0.5rem)`,
-      );
-    });
-    observer.observe(chip);
-    return () => {
-      observer.disconnect();
-      row.style.removeProperty("--header-team");
-    };
-  }, []);
-  return (
-    <span ref={chipRef} className="flex shrink-0">
-      <TeamTaskChip teamId={props.teamId} />
-    </span>
   );
 }
 
@@ -529,9 +490,33 @@ interface SidebarDragState {
   readonly minWidth: number;
   readonly maxWidth: number;
   readonly panelElement: HTMLElement;
-  /** Inline style string at drag start, restored on cancel. */
+  /** Inline style string at drag start, restored on cancel and on collapse. */
   readonly initialStyleWidth: string;
+  /** A pointer dragged below this width collapses the panel on release. */
+  readonly collapseBelowPx: number;
   latestWidth: number;
+  collapses: boolean;
+}
+
+/**
+ * One drag position, `growPx` already signed so toward the canvas is positive:
+ * the panel's width, never under its floor or over its cap, and the dim while
+ * the pointer is past the collapse point. Direct DOM mutation - zero React
+ * renders while the pointer moves.
+ */
+function applySidebarDrag(drag: SidebarDragState, growPx: number): void {
+  const draggedWidth = drag.startWidth + growPx;
+  const nextWidth = Math.min(
+    drag.maxWidth,
+    Math.max(drag.minWidth, draggedWidth),
+  );
+  drag.latestWidth = nextWidth;
+  drag.panelElement.style.width = `${nextWidth}px`;
+  const collapses = draggedWidth < drag.collapseBelowPx;
+  if (collapses !== drag.collapses) {
+    drag.collapses = collapses;
+    drag.panelElement.style.opacity = collapses ? COLLAPSE_ARMED_OPACITY : "";
+  }
 }
 
 function isSidebarPanelElement(
@@ -552,6 +537,12 @@ function isSidebarPanelElement(
  * inline width string captured at drag start (the canvas handle instead
  * recomputes from its committed fractions).
  *
+ * The panel never draws narrower than its floor. A pointer that goes on
+ * past it, below the midpoint of the floor and the collapsed strip (the task
+ * strip's snap rule), dims the panel, and a release there collapses it to
+ * the strip instead of storing a width: reopening it from the rail brings
+ * back the width it had before the drag.
+ *
  * `side` decides which sibling is the panel (previous for a left sidebar,
  * next for a right one, matching the fragment order `EpicSidebarColumnBody`
  * renders) and negates the drag delta and the arrow nudge for a right
@@ -559,13 +550,15 @@ function isSidebarPanelElement(
  * of which edge the canvas is on.
  */
 export function SidebarWidthResizeHandle(props: {
+  readonly tabId: string;
   readonly side: EdgeSide;
   readonly hidden: boolean;
 }) {
-  const { side, hidden } = props;
+  const { tabId, side, hidden } = props;
   const sidebarWidthPx = useSidebarWidthPx();
   const minWidthPx = useMinSidebarWidthPx();
   const setSidebarWidthPx = useLeftPanelStore((s) => s.setSidebarWidthPx);
+  const setMainCollapsed = useLeftPanelStore((s) => s.setMainCollapsed);
   const dragRef = useRef<SidebarDragState | null>(null);
   const sign = side === "right" ? -1 : 1;
 
@@ -593,31 +586,37 @@ export function SidebarWidthResizeHandle(props: {
         ),
         panelElement,
         initialStyleWidth: panelElement.style.width,
+        collapseBelowPx: (minWidthPx + COLLAPSED_STRIP_WIDTH_PX) / 2,
         latestWidth: startWidth,
+        collapses: false,
       };
       return true;
     },
     onDragFrame: (deltaPx) => {
       const drag = dragRef.current;
       if (drag === null) return;
-      const nextWidth = Math.min(
-        drag.maxWidth,
-        Math.max(drag.minWidth, drag.startWidth + deltaPx * sign),
-      );
-      drag.latestWidth = nextWidth;
-      // Direct DOM mutation - zero React renders while the pointer moves.
-      drag.panelElement.style.width = `${nextWidth}px`;
+      applySidebarDrag(drag, deltaPx * sign);
     },
-    onDragCommit: () => {
+    onDragCommit: (deltaPx) => {
       const drag = dragRef.current;
       dragRef.current = null;
       if (drag === null) return;
+      // Decided where the pointer was let go, which a release with no move
+      // before it can put on the other side of the collapse point.
+      applySidebarDrag(drag, deltaPx * sign);
+      if (drag.collapses) {
+        drag.panelElement.style.opacity = "";
+        drag.panelElement.style.width = drag.initialStyleWidth;
+        setMainCollapsed(tabId, true);
+        return;
+      }
       setSidebarWidthPx(drag.latestWidth);
     },
     onDragCancel: () => {
       const drag = dragRef.current;
       dragRef.current = null;
       if (drag === null) return;
+      drag.panelElement.style.opacity = "";
       drag.panelElement.style.width = drag.initialStyleWidth;
     },
     onReset: () => {

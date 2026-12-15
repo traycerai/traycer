@@ -182,14 +182,14 @@ Open **Report an issue** from **Help › Report Issue**, **Report issue** in the
 
 ## Host-Bound Tabs
 
-Every tab belongs to the host it was opened on. See [Tabs and their host](/concepts/hosts#tabs-and-their-host).
+Agents, terminals, files and diffs stay on the host where you opened them. See [Tabs and their host](/concepts/hosts#tabs-and-their-host).
 
 | Message | Meaning |
 |---|---|
 | `Host "{label}" is unreachable. This terminal is permanently closed.` | A terminal can't move to another host. Close the tab and open a new terminal. |
-| `Clone this agent to continue while "{label}" is offline; the original stays there.` | Click **Clone agent** to continue on the active host, or open Traycer on the original host. Cloning creates a new agent and leaves the original where it was. |
+| `Clone this agent to continue while "{label}" is offline; the original stays there.` | Click **Clone** to create a new agent on the computer Traycer is connected to, or reconnect the original host to keep using the same agent. |
 | `This agent lives on {host}, which is offline — showing the last published copy. Sending resumes when that host is back.` | You're reading a read-only copy. See [Sync and offline](/concepts/sync-and-offline). |
-| `This agent belongs to {collaborator}, and its history isn't available here.` | A shared agent whose live history isn't on this host. The tab may show its last published copy, and cloning creates your own agent on the active host. |
+| `This agent belongs to {collaborator}, and its history isn't available here.` | The tab may show the last published copy. Click **Clone** to create your own agent on the computer Traycer is connected to. |
 | `This agent is no longer shared with you.` | Access was removed while the tab was open. |
 | `This file is on host "{label}", which is currently unreachable.` | The file preview loads once that host is back. |
 | `This diff is on host "{label}", which is currently unreachable.` | The diff loads once that host is back. |

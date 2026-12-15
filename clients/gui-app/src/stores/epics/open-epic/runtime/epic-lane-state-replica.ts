@@ -3,10 +3,10 @@
  * raw populations the `@1` root doc produces out.
  *
  * This is the second HEAD of one projection, not a second projection. The `@1`
- * head reads artifacts, tombstones, the epic header and the role claims out of
+ * head reads artifacts, tombstones, and the epic header out of
  * a `Y.Doc`; this one decodes them from typed rows. Both hand
  * `EpicRawProjectionSources` to `composeEpicProjection`, which owns the unions,
- * the dead-mutation sweep, the role-claim visibility filter, the optimistic
+ * the dead-mutation sweep, the optimistic
  * overlay and the tree. That is what makes the cutover's exit line -
  * "indistinguishable to the projection layer from the legacy adapter on
  * identical epic content" - a structural property rather than an aspiration:
@@ -59,7 +59,6 @@
  * rebuild, so two lanes reporting one epoch change coalesce into a single
  * replacement instead of racing two.
  */
-import type { RoleClaim } from "@traycer/protocol/persistence/epic/role-claims";
 import type {
   EpicArtifactRecord,
   EpicDeletedArtifactRecord,
@@ -162,7 +161,6 @@ export interface EpicLaneStateSlices {
   readonly artifacts: ArtifactsSlice;
   readonly deletedArtifacts: DeletedArtifactsSlice;
   readonly epicHeader: EpicHeader;
-  readonly roleClaims: readonly RoleClaim[];
   readonly commentThreads: CommentThreadsSlice;
 }
 
@@ -176,7 +174,6 @@ export const EMPTY_LANE_STATE_SLICES: EpicLaneStateSlices = Object.freeze({
   artifacts: EMPTY_PROJECTED_SLICES.artifacts,
   deletedArtifacts: EMPTY_PROJECTED_SLICES.deletedArtifacts,
   epicHeader: EMPTY_PROJECTED_SLICES.epic,
-  roleClaims: Object.freeze([]),
   commentThreads: EMPTY_COMMENT_THREADS_SLICE,
 });
 
@@ -291,10 +288,6 @@ function laneSlicesEq(a: EpicLaneStateSlices, b: EpicLaneStateSlices): boolean {
     deletedArtifactsSliceEq(a.deletedArtifacts, b.deletedArtifacts) &&
     a.epicHeader.title === b.epicHeader.title &&
     a.epicHeader.updatedAt === b.epicHeader.updatedAt &&
-    arrayShallowEq(
-      a.roleClaims.map((claim) => claim.claimId),
-      b.roleClaims.map((claim) => claim.claimId),
-    ) &&
     commentThreadsEq(a.commentThreads, b.commentThreads)
   );
 }
@@ -383,7 +376,6 @@ function buildLaneSlices(
   const deletedById: Record<string, DeletedArtifactProjection> = {};
   const deletedIds: string[] = [];
   const threadsByArtifactId: Record<string, CommentThreadWire[]> = {};
-  let roleClaims: readonly RoleClaim[] = EMPTY_LANE_STATE_SLICES.roleClaims;
   let epicHeader: EpicHeader = EMPTY_LANE_STATE_SLICES.epicHeader;
 
   for (const held of rows) {
@@ -416,9 +408,6 @@ function buildLaneSlices(
         }
         break;
       }
-      case "role-claims":
-        roleClaims = row.claims;
-        break;
       case "epic-meta":
         epicHeader = { title: row.meta.title, updatedAt: row.meta.updatedAt };
         break;
@@ -442,7 +431,6 @@ function buildLaneSlices(
       allIds: deletedIds.length === 0 ? EMPTY_ARRAY : deletedIds,
     },
     epicHeader,
-    roleClaims,
     commentThreads: projectCommentThreads(
       threadsByArtifactId,
       deletedIds,
@@ -468,7 +456,6 @@ export function laneRawProjectionSources(
     deletedArtifacts: slices.deletedArtifacts,
     docChats: EMPTY_CHATS_SLICE,
     epicHeader: slices.epicHeader,
-    roleClaims: slices.roleClaims,
   };
 }
 
@@ -489,11 +476,7 @@ export function createEpicLaneStateReplica(
          */
         retractionIdOf: (row) => row.rowId,
         /**
-         * Every row on this lane is visible to whoever can see the epic. Artifacts,
-         * tombstones and comment threads have no owner at all, and the role-claim
-         * SET is filtered per viewer downstream, inside the shared composition,
-         * where the chats it is filtered against are also in hand. Filtering here would need a claim set this table cannot see the
-         * inputs for.
+         * Every row on this lane is visible to whoever can see the epic.
          */
         isVisibleToUser: () => true,
         supersedesOnSnapshot: (candidate, held) =>

@@ -34,8 +34,8 @@ interface Paragraph {
 
 /** The first paragraph ending below the top of the view, in a row that starts
  *  at least 150px above it. */
-function paragraphAtTop(page: Page): Promise<Paragraph | null> {
-  return page.evaluate(() => {
+function paragraphAtTop(page: Page, travel: number): Promise<Paragraph | null> {
+  return page.evaluate((travelPx) => {
     const node = document.querySelector<HTMLElement>(
       '[data-testid="chat-messages-scroll"]',
     );
@@ -48,10 +48,23 @@ function paragraphAtTop(page: Page): Promise<Paragraph | null> {
       const messageId = row?.dataset.messageId;
       if (row === null || messageId === undefined) continue;
       if (row.getBoundingClientRect().top > top - 150) continue;
+      // The final paragraph can end just below the viewport edge. Keep
+      // enough text in this same reply for the next reader movement.
+      if (
+        travelPx > 0 &&
+        !Array.from(row.querySelectorAll("p, li")).some((part) => {
+          const bounds = part.getBoundingClientRect();
+          return (
+            bounds.bottom > top + travelPx + 2 &&
+            bounds.top <= top + travelPx + 100
+          );
+        })
+      )
+        continue;
       return { messageId, text: paragraph.textContent, top: rect.top - top };
     }
     return null;
-  });
+  }, travel);
 }
 
 /** Where that paragraph stands now; null when it is not mounted. */
@@ -72,18 +85,22 @@ function topOf(page: Page, paragraph: Paragraph): Promise<number | null> {
   }, paragraph);
 }
 
-async function park(page: Page, query: string): Promise<Paragraph> {
+async function park(
+  page: Page,
+  query: string,
+  travel: number,
+): Promise<Paragraph> {
   await openAtRest(page, query);
   await pointAtTranscript(page);
   await wheel(page, [-2000, -2000], 2);
   for (let step = 0; step < MAX_PARK_STEPS; step += 1) {
     await restHydrated(page);
-    if ((await paragraphAtTop(page)) !== null) break;
+    if ((await paragraphAtTop(page, travel)) !== null) break;
     await wheel(page, [-170], 0);
     await nextFrames(page, 2);
   }
   await settle(page, 12);
-  const paragraph = await paragraphAtTop(page);
+  const paragraph = await paragraphAtTop(page, travel);
   if (paragraph === null) throw new Error("not parked inside a long reply");
   expect((await readView(page)).mode).toBe("free-scrolling");
   return paragraph;
@@ -188,7 +205,7 @@ for (const shape of SHAPES) {
     test("a remount after the list held the paragraph through a narrowing keeps it where it was", async ({
       page,
     }) => {
-      const paragraph = await park(page, shape.query);
+      const paragraph = await park(page, shape.query, 0);
       const rowTop = await rowTopOf(page, paragraph);
       await page.setViewportSize({ width: 600, height: 700 });
       await nextFrames(page, 30);
@@ -225,7 +242,7 @@ for (const shape of SHAPES) {
       test(`${event.name} leaves the paragraph at the top where it was`, async ({
         page,
       }) => {
-        const paragraph = await park(page, shape.query);
+        const paragraph = await park(page, shape.query, 0);
         await event.run(page);
         await nextFrames(page, 30);
         await expectHeld(page, paragraph);
@@ -248,12 +265,17 @@ test("a following reader stays on the end through a narrower pane", async ({
 test("a re-index straight after the reader scrolls on keeps where they scrolled to", async ({
   page,
 }) => {
-  await park(page, "&shape=longTail");
-  // Down, so the view stays inside the reply the reader is parked in.
-  await wheel(page, [60], 0);
-  await nextFrames(page, 1);
-  const paragraph = await paragraphAtTop(page);
+  const travel = 60;
+  const before = await park(page, "&shape=longTail", travel);
+  const start = (await readView(page)).scrollTop;
+  await wheel(page, [travel], 0);
+  await page.waitForFunction((target) => {
+    const node = document.querySelector('[data-testid="chat-messages-scroll"]');
+    return node !== null && Math.abs(node.scrollTop - target) <= 1;
+  }, start + travel);
+  const paragraph = await paragraphAtTop(page, 0);
   if (paragraph === null) throw new Error("no paragraph after the scroll");
+  expect(paragraph.messageId).toBe(before.messageId);
   await page.evaluate(() => window.__chatScrollProbe.reindex());
   await nextFrames(page, 30);
   await expectHeld(page, paragraph);
@@ -262,7 +284,7 @@ test("a re-index straight after the reader scrolls on keeps where they scrolled 
 test("a delayed wheel leaves size changes to the list until the new reading point settles", async ({
   page,
 }) => {
-  const before = await park(page, "&shape=longTail");
+  const before = await park(page, "&shape=longTail", 0);
   const scroller = page.getByTestId("chat-messages-scroll");
 
   await scroller.evaluate((node) => {
@@ -305,7 +327,7 @@ test("a delayed wheel leaves size changes to the list until the new reading poin
   await expect(scroller).toHaveAttribute("data-wheel-settled", "");
   expect((await readView(page)).scrollTop).toBe(moved);
   await nextFrames(page, 2);
-  const after = await paragraphAtTop(page);
+  const after = await paragraphAtTop(page, 0);
   if (after === null) throw new Error("the wheel left no reading point");
 
   const settledHeight = await scroller.evaluate((node) => node.scrollHeight);

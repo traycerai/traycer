@@ -1,10 +1,9 @@
 import { optimisticQueuedItemId } from "@/stores/chats/optimistic-queue";
+import * as chatMessagesModule from "@/components/chat/chat-messages";
 import { toast } from "sonner";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { accumulateEvent } from "@traycer/protocol/host/agent/gui/agent-runtime-accumulator";
 import type { EnvironmentHostRead } from "@/hooks/environment/use-environment-host-read-query";
-import { useReconfirmedAddressOwner } from "@/hooks/agent/use-agent-reference-query";
-import { AgentRolesEnabledContext } from "@/hooks/runner/use-runner-feature-settings-query";
 import { createReferenceHostClient } from "@/components/chat/__tests__/agent-reference-chip-support";
 import { AgentFocusRequestEffects } from "@/components/epic-canvas/hooks/use-agent-focus-request";
 import { useEpicRouteSynchronization } from "@/components/epic-canvas/hooks/use-epic-route-synchronization";
@@ -64,8 +63,6 @@ import type {
 import type { SandboxCreateFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { TeamEnvironmentFetchResult } from "@traycer-clients/shared/host-client/sandbox-secrets";
 import type { AttributableDurableStreamTransport } from "@/lib/host/durable-stream-transport";
-import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
-import type { ActivationOutcome } from "@/components/settings/host-scope/use-host-scope";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
 import { stubImmediateImage } from "@/__tests__/immediate-avatar-image";
 import {
@@ -102,7 +99,7 @@ import {
   tryReserveLandingImageBudget,
 } from "@/lib/composer/landing-image-budget";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
-import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import { botGreetingMessageId } from "@traycer/protocol/host/courier/constants";
 import { skeletonEntry } from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
 import {
@@ -236,14 +233,6 @@ const poolComposerActionsTestState = vi.hoisted(() => {
       listSandboxes: vi.fn<AuthService["listSandboxes"]>(),
       runSandboxVerb: vi.fn<AuthService["runSandboxVerb"]>(),
     },
-    activate:
-      vi.fn<
-        (
-          option: HostScopeOption,
-          report: (show: () => void) => void,
-          current: () => boolean,
-        ) => Promise<ActivationOutcome>
-      >(),
     openTransport:
       vi.fn<(hostId: string) => AttributableDurableStreamTransport>(),
   };
@@ -879,17 +868,6 @@ vi.mock("@/lib/host", () => ({
   useHostRuntimeClient: () => MOCK_HOST_CLIENT,
 }));
 
-vi.mock(
-  "@/components/settings/host-scope/use-host-scope",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@/components/settings/host-scope/use-host-scope")
-    >()),
-    useMakeActiveHost: () => ({
-      makeActiveWithWakeNotice: poolComposerActionsTestState.activate,
-    }),
-  }),
-);
 vi.mock("@/lib/host/use-durable-stream-transport", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/lib/host/use-durable-stream-transport")
@@ -1084,9 +1062,7 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => "host-test",
 }));
 
-// The Epic session resolves its host through the selection authority's derived
-// pointer, not the active-host projection above - seed the
-// decider at its own name (the convention in epic-shell-usage-entry-point).
+// The epic session reads the authority's effective host directly.
 vi.mock("@/hooks/host/use-effective-host-id", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/hooks/host/use-effective-host-id")>();
@@ -1405,7 +1381,9 @@ import {
   chatTranscriptEventRowId,
   chatTranscriptJumpKey,
   useChatTranscriptJumpStore,
+  type ChatTranscriptJumpRequest,
 } from "@/stores/chats/chat-transcript-jump-store";
+import { courierReplyQuoteNode } from "@/components/courier/courier-reply-quote";
 import { useToolOpenStore } from "@/stores/chats/tool-open-store";
 import { scopedChatOpenId } from "@/stores/chats/open-store-scope";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
@@ -1593,7 +1571,6 @@ function mountColdNamedChatOwner(
       fleetHost(appComputer, "remote"),
       ...(ownerListed ? [fleetHost(ownerHostId, "remote")] : []),
     ],
-    savedPick: appComputer,
     readyComputers: [appComputer],
     pool: poolChatRoutingTestState.enabled ? "ready" : "disabled",
   });
@@ -1619,13 +1596,11 @@ function startChatTileLossAuthority(
 ): SelectionAuthorityFixture {
   const authority = mountTestSelectionAuthority({
     hosts: [fleetHost(ownerHostId, "remote")],
-    savedPick: ownerHostId,
     readyComputers: [ownerHostId],
   });
   poolChatRoutingTestState.authority = authority;
   const snapshot = authority.snapshot();
-  expect(snapshot.preferredHostId).toBe(ownerHostId);
-  expect(snapshot.targetHostId).toBe(ownerHostId);
+  expect(snapshot.targetHostId).toBeNull();
   expect(snapshot.effectiveHostId).toBe(ownerHostId);
   expect(snapshot.servingPeer).toEqual({
     kind: "computer",
@@ -1640,7 +1615,6 @@ function startChatTileLossAuthority(
 function mountReadyNamedChatOwnerWithPool(): SelectionAuthorityFixture {
   const authority = mountTestSelectionAuthority({
     hosts: [fleetHost(HOST_ID, "remote")],
-    savedPick: HOST_ID,
     readyComputers: [HOST_ID],
     pool: "ready",
   });
@@ -1671,11 +1645,10 @@ function loseComputerAndMoveTaskToPool(
   act(() => {
     authority.loseSession(HOST_ID);
     const snapshot = authority.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS);
-    expect(snapshot.preferredHostId).toBe(HOST_ID);
-    expect(snapshot.targetHostId).toBe(HOST_ID);
     expect(
       snapshot.leases.find((lease) => lease.hostId === HOST_ID)?.status,
     ).toBe("dead");
+    expect(snapshot.targetHostId).toBeNull();
     expect(snapshot.servingPeer).toEqual({ kind: "pool" });
     chatHarness.callbacksAt(0).onConnectionStatus("closed", null, null, null);
   });
@@ -2062,7 +2035,6 @@ function emitChatSnapshotWithMessages(input: {
         events: [...(input.events ?? [])],
         archivedAt: null,
         pinnedUserProviderHandle: null,
-        lastDeliveredRolesDigest: null,
       },
       access: {
         role: input.access,
@@ -2342,7 +2314,6 @@ function poolWindowedSnapshot(
         isTitleEditedByUser: false,
         settings: null,
         archivedAt: null,
-        lastDeliveredRolesDigest: null,
         activeSessionChain: null,
         claudePendingWakes: [],
         pinnedUserProviderHandle: null,
@@ -3567,6 +3538,7 @@ function offerPersonalSandbox(
       ],
       null,
     );
+    authority.connectComputer(sandboxHostId);
     publishPoolDirectoryChange();
     return Promise.resolve({
       kind: "ok",
@@ -3582,18 +3554,6 @@ function offerPersonalSandbox(
       },
     });
   });
-  poolComposerActionsTestState.activate.mockImplementation(
-    (option, _report, current) => {
-      expect(option.hostId).toBe(sandboxHostId);
-      if (!current()) return Promise.resolve("declined");
-      authority.connectComputer(sandboxHostId);
-      const activated = authority.activate(sandboxHostId);
-      authority.finishReturnDamping();
-      return activated.then((result): ActivationOutcome =>
-        result.ok ? "saved" : "declined",
-      );
-    },
-  );
 }
 
 async function completePoolTask(
@@ -3655,7 +3615,6 @@ function poolTaskStateSnapshot(authorityEpoch: string) {
     },
     artifactRecords: [],
     deletedArtifacts: [],
-    roleClaims: { revision: 0, claims: [] },
     commentThreads: [],
   });
   if (frame.kind !== "snapshot") throw new Error("expected state snapshot");
@@ -4150,8 +4109,6 @@ describe("<ChatTile />", () => {
     poolComposerActionsTestState.auth.getTeamEnvironment.mockResolvedValue({
       kind: "not-a-member",
     });
-    poolComposerActionsTestState.activate.mockReset();
-    poolComposerActionsTestState.activate.mockResolvedValue("declined");
     poolComposerActionsTestState.openTransport.mockReset();
     resetFakeDurableStreamTransports();
     poolComposerActionsTestState.openTransport.mockImplementation(
@@ -5038,8 +4995,8 @@ describe("<ChatTile />", () => {
       expect(authority.snapshot().servingPeer).toEqual(
         routeBeforeServingRetry.servingPeer,
       );
-      expect(authority.snapshot().preferredHostId).toBe(
-        routeBeforeServingRetry.preferredHostId,
+      expect(authority.snapshot().targetHostId).toBe(
+        routeBeforeServingRetry.targetHostId,
       );
       act(() => {
         chatHarness.callbacks().onConnectionStatus("open", null, null, null);
@@ -5797,8 +5754,8 @@ describe("<ChatTile />", () => {
     expect(authority.snapshot().servingPeer).toEqual(
       routeBeforeOwnerReturn.servingPeer,
     );
-    expect(authority.snapshot().preferredHostId).toBe(
-      routeBeforeOwnerReturn.preferredHostId,
+    expect(authority.snapshot().targetHostId).toBe(
+      routeBeforeOwnerReturn.targetHostId,
     );
 
     rendered.rerender(tree(false));
@@ -5816,8 +5773,8 @@ describe("<ChatTile />", () => {
     expect(authority.snapshot().servingPeer).toEqual(
       routeBeforeOwnerReturn.servingPeer,
     );
-    expect(authority.snapshot().preferredHostId).toBe(
-      routeBeforeOwnerReturn.preferredHostId,
+    expect(authority.snapshot().targetHostId).toBe(
+      routeBeforeOwnerReturn.targetHostId,
     );
   });
 
@@ -6334,6 +6291,12 @@ describe("<ChatTile />", () => {
     chatHarness.installDeferred();
     const { authority, taskTransport } = mountColdPoolTask();
     offerPersonalSandbox(authority, sandboxHostId, "pool-started-sandbox");
+    useEpicCanvasStore
+      .getState()
+      .openEpicTabWithId("tab-test", EPIC_ID, "Task");
+    onTestFinished(() => {
+      useEpicCanvasStore.getState().discardTabState("tab-test");
+    });
     const draftBefore =
       useComposerDraftStore.getState().drafts[CHAT_ARTIFACT.id]?.content;
 
@@ -6380,7 +6343,11 @@ describe("<ChatTile />", () => {
       ).toHaveBeenCalledOnce(),
     );
     await waitFor(() =>
-      expect(poolComposerActionsTestState.activate).toHaveBeenCalledOnce(),
+      expect(
+        useSurfaceHostSelectionStore.getState().selections[
+          newConversationSurfaceKey(EPIC_ID)
+        ],
+      ).toBe(sandboxHostId),
     );
     expect(
       poolComposerActionsTestState.auth.createSandbox.mock.calls[0]?.[0],
@@ -6389,14 +6356,13 @@ describe("<ChatTile />", () => {
       environmentId: null,
     });
     expect(useSelectionAuthorityStore.getState().servingPeer).toEqual({
-      kind: "computer",
-      hostId: sandboxHostId,
+      kind: "pool",
     });
-    expectPoolActionsAbsent();
-    expect(screen.getByTestId("chat-tile").textContent).toContain(
-      "This agent lives on Test host, which is offline — showing the last published copy.",
-    );
-    expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Start a sandbox" }),
+    ).toBeTruthy();
+    expect(screen.getByText("Windowed pool message")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Clone" })).toBeNull();
     expect(
       __getChatSessionRegistryForTests()
         .listHandles()
@@ -6410,10 +6376,8 @@ describe("<ChatTile />", () => {
       authority.connectComputer(HOST_ID);
     });
     expect(authority.snapshot()).toMatchObject({
-      preferredHostId: sandboxHostId,
-      targetHostId: sandboxHostId,
-      effectiveHostId: sandboxHostId,
-      servingPeer: { kind: "computer", hostId: sandboxHostId },
+      targetHostId: null,
+      servingPeer: { kind: "pool" },
     });
     await advanceLegendListTime(0);
     const ownerHandle = __getChatSessionRegistryForTests()
@@ -6672,7 +6636,6 @@ describe("<ChatTile />", () => {
         ([hostId]) => hostId === teamHostId,
       ),
     ).toHaveLength(1);
-    expect(poolComposerActionsTestState.activate).not.toHaveBeenCalled();
 
     act(() => {
       authority.connectComputer(teamHostId);
@@ -6728,7 +6691,6 @@ describe("<ChatTile />", () => {
     expect(
       poolComposerActionsTestState.auth.createSandbox,
     ).toHaveBeenCalledOnce();
-    expect(poolComposerActionsTestState.activate).not.toHaveBeenCalled();
   });
 
   it("restores the owner's chat and draft while the pool still serves the task", async () => {
@@ -8164,255 +8126,6 @@ describe("<ChatTile />", () => {
     );
     return { opened, view, authority, setTeamServing };
   }
-
-  async function reconfirmRoleWithoutRows(ownerUserId: string) {
-    const address = {
-      epicId: EPIC_ID,
-      chatId: CHAT_ARTIFACT.id,
-      hostId: HOST_ID,
-    };
-    const queryClient = createAppQueryClient();
-    onTestFinished(() => queryClient.clear());
-    const lookup = vi.fn<(method: string, params: unknown) => Promise<unknown>>(
-      () =>
-        Promise.resolve({
-          result: {
-            match: "agent",
-            agent: {
-              identity: {
-                taskId: address.epicId,
-                chatId: address.chatId,
-                ownerUserId,
-              },
-              ownerHostId: HOST_ID,
-              title: "Verified role chat",
-              publicId: null,
-            },
-          },
-        }),
-    );
-    const client = createReferenceHostClient(lookup, HOST_ID);
-    recordNegotiatedHostMethods(HOST_ID, ["agent.resolveReference"]);
-    const entry = readChatOpenExpectation(address);
-    if (entry === null) throw new Error("missing role filing");
-    const { result } = renderHook(
-      () =>
-        useReconfirmedAddressOwner({
-          client,
-          hostId: HOST_ID,
-          address,
-          entry,
-          enabled: true,
-        }),
-      {
-        wrapper: ({ children }: { readonly children: ReactNode }) => (
-          <QueryClientProvider client={queryClient}>
-            {children}
-          </QueryClientProvider>
-        ),
-      },
-    );
-    await settleLegendList();
-    expect(lookup.mock.calls).toEqual([
-      [
-        "agent.resolveReference",
-        { taskId: address.epicId, text: address.chatId },
-      ],
-    ]);
-    expect(result.current).toBe(ownerUserId);
-  }
-
-  it.each([
-    [48, false],
-    [49, false],
-    [49, true],
-  ] as const)(
-    "qualifies a person-keyed legacy team role on pool 1.%i, owner changed %s",
-    async (minor, changed) => {
-      const tabId = "person-keyed-team-role";
-      const viewer = "role-viewer";
-      const owner = "role-chat-owner";
-      const title =
-        "Review the shared build deployment and verify all release artifacts";
-      const claimId = "7c1d2e3f-1234-4bbb-8ccc-ddddeeeeffff";
-      useAuthStore.setState({
-        status: "signed-in",
-        profile: {
-          userId: viewer,
-          userName: "Viewer",
-          email: "role@example.test",
-        },
-        contextMetadata: { userId: viewer, username: "Viewer" },
-      });
-      harness.teardown();
-      const epic = newEmptyEpicSessionForUser(EPIC_ID, HOST_ID, viewer);
-      epic.store.getState().applyChatRecords(
-        [
-          {
-            ...chatStarterRecord(null),
-            ownerUserId: owner,
-            title,
-            visibility: "task",
-          },
-        ],
-        null,
-      );
-      epic.store.setState({
-        agentRoles: {
-          byAgentId: {
-            [CHAT_ARTIFACT.id]: [
-              {
-                claimId,
-                agentId: CHAT_ARTIFACT.id,
-                userId: viewer,
-                role: "reviewer",
-                scope: "Review",
-                claimedAt: 1,
-              },
-            ],
-          },
-        },
-      });
-      const canvas = useEpicCanvasStore.getState();
-      canvas.openEpicTabWithId(tabId, EPIC_ID, "Team task");
-      canvas.setActiveTab(tabId);
-      onTestFinished(() => {
-        __resetChatOpenExpectationsForTests();
-        useEpicCanvasStore.getState().discardTabState(tabId);
-      });
-      const { opened, setTeamServing } = mountPoolWire(
-        CHAT_ARTIFACT,
-        true,
-        tabId,
-        {
-          siblingTabId: null,
-          holdServing: true,
-          minor,
-          extra: (
-            <AgentRolesEnabledContext value>
-              <AgentReferenceChip agentId={claimId} display="text" />
-            </AgentRolesEnabledContext>
-          ),
-        },
-      );
-      await advanceLegendListTime(0);
-      const chip = screen.getByRole("button", { name: "reviewer" });
-      const notice = vi.spyOn(toast, "error");
-      onTestFinished(() => {
-        notice.mockRestore();
-      });
-      fireEvent.click(chip);
-      expect(opened).toHaveLength(0);
-      if (changed) {
-        act(() => {
-          const state = epic.store.getState();
-          const row = state.chats.byId[CHAT_ARTIFACT.id];
-          const replacement = "replacement-role-owner";
-          state.applyChatRecordRefs(
-            [
-              {
-                chatId: row.id,
-                originHostId: HOST_ID,
-                ownerUserId: replacement,
-                title,
-                publicId: null,
-                pendingMove: false,
-              },
-            ],
-            null,
-            true,
-            viewer,
-          );
-          epic.store.setState({
-            chats: {
-              ...state.chats,
-              byId: {
-                ...state.chats.byId,
-                [row.id]: { ...row, userId: replacement },
-              },
-            },
-          });
-        });
-        expect(screen.getByRole("button", { name: "reviewer" })).toBe(chip);
-      }
-      await act(() => {
-        setTeamServing("at-rest");
-        return Promise.resolve();
-      });
-      await advanceLegendListTime(0);
-      if (changed) {
-        expect(notice).toHaveBeenCalledWith(
-          "This agent could not be identified",
-        );
-        expect(
-          Object.values(readSharedChatCanvas(tabId).tilesByInstanceId).some(
-            (ref) => ref?.type === "chat",
-          ),
-        ).toBe(false);
-        expect(opened).toHaveLength(0);
-        return;
-      }
-      expect(opened).toHaveLength(1);
-      const first = opened[0];
-      expect(first).toMatchObject({
-        hostId: POOL_HOST_ID,
-        pinned: false,
-        version: { major: 1, minor },
-      });
-      const tile = Object.values(
-        readSharedChatCanvas(tabId).tilesByInstanceId,
-      ).find((ref) => ref?.type === "chat");
-      if (tile?.type !== "chat") throw new Error("missing role tile");
-      expect(tile.ownerUserId).toBeUndefined();
-      expect(
-        __getChatSessionRegistryForTests().peek(
-          EPIC_ID,
-          { chatId: tile.id, tileInstanceId: tile.instanceId },
-          HOST_ID,
-        ),
-      ).toMatchObject({ poolOwnerUserId: owner, userId: viewer });
-      if (minor === 49) {
-        act(() =>
-          answerSharedChatOpen(first, {
-            minor,
-            owner,
-            publicId: null,
-            title: "Owner role chat",
-            message: "Authorized role transcript",
-          }),
-        );
-        expect(first.params).toMatchObject({
-          expected: { ownerUserId: owner, publicId: null },
-        });
-        await settleLegendList();
-        expect(screen.getByText("Authorized role transcript")).toBeTruthy();
-        expect(tile.name).toBe(title);
-        act(() => {
-          epic.store.getState().applyChatRecordRefs([], null, true, viewer);
-          epic.store.setState({ chats: { allIds: [], byId: {} } });
-        });
-        await reconfirmRoleWithoutRows(owner);
-      } else {
-        expect(first.params).not.toHaveProperty("expected");
-        act(() =>
-          first.session.emit(
-            poolWindowedSnapshot({
-              ownerUserId: "namesake",
-              messageText: "Unrelated legacy role transcript",
-            }),
-            null,
-          ),
-        );
-        await settleLegendList();
-        expect(
-          screen.queryByText("Unrelated legacy role transcript"),
-        ).toBeNull();
-        expect(
-          readSharedChatCanvas(tabId).tilesByInstanceId[tile.instanceId],
-        ).toBeUndefined();
-      }
-    },
-  );
 
   it("keeps the ownerless reference's pool acquisition closed when the pool takes over", async () => {
     markOwnerlessReferenceTile(CHAT_ARTIFACT.instanceId);
@@ -10196,7 +9909,7 @@ describe("<ChatTile />", () => {
     expect(workspaceRpcTestState.prestartSettings).toHaveLength(1);
   });
 
-  it("a blank chat keeps an explicit Terminal login through an edit and cleared drafts", async () => {
+  it("a blank chat keeps an explicit local sign-in through an edit and cleared drafts", async () => {
     installSignedOutCodexAccounts();
     harnessCatalogTestState.harnesses = harnessCatalogTestState.harnesses.map(
       (row) =>
@@ -10208,7 +9921,7 @@ describe("<ChatTile />", () => {
           : row,
     );
     const first = await openHydratedChat(BLANK_CHAT);
-    await pickCodexAccount("Terminal account");
+    await pickCodexAccount("Local sign-in");
     const composer = getFocusedComposerControls();
     if (composer === null) {
       throw new Error("expected focused composer controls");
@@ -12056,45 +11769,62 @@ describe("<ChatTile />", () => {
     });
   });
 
-  it("on a phone keeps a Queue button beside Stop and queues through it", async () => {
-    // Return is a newline on a phone-width viewport, so this button is the
-    // only way to queue a message while a turn runs.
-    viewport.mobile = true;
-    renderChatTile();
+  it("on a phone shows Stop while the draft is empty, swaps to Queue when a draft is present, and queues through it", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      viewport.mobile = true;
+      useComposerDraftStore.setState({ drafts: {} });
+      renderChatTile();
 
-    await waitForChatTileLoaded();
+      await waitForChatTileLoaded();
 
-    act(() => {
-      chatHarness.callbacks().onTurnStateChanged({
-        kind: "turnStateChanged",
-        hasBinaryPayload: false,
-        epicId: EPIC_ID,
-        chatId: CHAT_ARTIFACT.id,
-        runStatus: "running",
-        activeTurn: {
-          agentMode: "regular",
-          sameTurnSteeringSupported: false,
-          turnId: "turn-1",
-          status: "running",
-          harnessId: "claude",
-          model: "haiku",
-          profileId: null,
-          userMessageId: "message-1",
-          startedAt: 2,
-          updatedAt: 2,
-          reasoningEffort: null,
-          serviceTier: null,
-        },
+      act(() => {
+        chatHarness.callbacks().onTurnStateChanged({
+          kind: "turnStateChanged",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          runStatus: "running",
+          activeTurn: {
+            agentMode: "regular",
+            sameTurnSteeringSupported: false,
+            turnId: "turn-1",
+            status: "running",
+            harnessId: "claude",
+            model: "haiku",
+            profileId: null,
+            userMessageId: "message-1",
+            startedAt: 2,
+            updatedAt: 2,
+            reasoningEffort: null,
+            serviceTier: null,
+          },
+        });
       });
-    });
 
-    expect(screen.getByRole("button", { name: "Stop" })).not.toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Queue" }));
+      expect(screen.getByRole("button", { name: "Stop" })).not.toBeNull();
+      expect(screen.queryByRole("button", { name: "Queue" })).toBeNull();
 
-    expect(chatHarness.sent).toHaveLength(1);
-    const frame = chatHarness.sent[0];
-    if (frame.kind !== "send") throw new Error("expected send frame");
-    expect(frame.deliveryPolicy).toBe("auto");
+      act(() => {
+        useComposerDraftStore
+          .getState()
+          .replaceDraft(CHAT_ADDRESS, PENDING_DRAFT_CONTENT, null);
+      });
+
+      const queue = await screen.findByRole("button", { name: "Queue" });
+      expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+      fireEvent.click(queue);
+
+      expect(chatHarness.sent).toHaveLength(1);
+      const frame = chatHarness.sent[0];
+      if (frame.kind !== "send") throw new Error("expected send frame");
+      expect(frame.deliveryPolicy).toBe("auto");
+    } finally {
+      act(() => {
+        vi.runOnlyPendingTimers();
+      });
+      vi.useRealTimers();
+    }
   });
 
   // W-10. The helper-level cases in `landing-image-gc-holder-roots` and
@@ -15113,10 +14843,17 @@ describe("<ChatTile />", () => {
       expect(
         poolComposerActionsTestState.auth.createSandbox,
       ).toHaveBeenCalledOnce();
-      expect(authority.snapshot().servingPeer).toEqual({
-        kind: "computer",
-        hostId: sandboxHostId,
-      });
+      expect(authority.snapshot().servingPeer).toEqual({ kind: "pool" });
+    });
+    const fallback = fleetHost("fallback-computer", "remote");
+    act(() => {
+      authority.publishFleet([...authority.fleetComputers(), fallback], null);
+      authority.connectComputer(fallback.hostId);
+      authority.finishReturnDamping();
+    });
+    expect(authority.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: fallback.hostId,
     });
     expect(
       screen
@@ -15462,7 +15199,6 @@ describe("<ChatTile />", () => {
   it("keeps a real disabled Send inert after the chat stream closes without a pool address", async () => {
     const authority = mountTestSelectionAuthority({
       hosts: [fleetHost(HOST_ID, "remote")],
-      savedPick: HOST_ID,
       readyComputers: [HOST_ID],
       pool: "disabled",
     });
@@ -19844,6 +19580,241 @@ describe("<ChatTile />", () => {
       await settleLegendList();
 
       expect(recordedMode()).toBe("fixed");
+    });
+  });
+
+  describe("reply quote glide jump", () => {
+    function liveHandle(): ChatSessionStoreHandle {
+      const handle = __getChatSessionRegistryForTests().peek(
+        EPIC_ID,
+        CHAT_ARTIFACT.id,
+        HOST_ID,
+      );
+      if (handle === null) throw new Error("expected the chat session handle");
+      return handle;
+    }
+
+    it("pressing a reply quote parks a tile-scoped glide jump request", async () => {
+      renderChatTile();
+      await waitForChatTileLoaded();
+
+      act(() => {
+        liveHandle().store.setState((session) => ({
+          transcriptWindow: { ...session.transcriptWindow, rowCount: 0 },
+          messages: [
+            {
+              role: "user",
+              messageId: "msg-early",
+              sender: { type: "user", userId: "owner-1" },
+              message: {
+                kind: "user",
+                content: {
+                  type: "doc",
+                  content: [
+                    {
+                      type: "paragraph",
+                      content: [{ type: "text", text: "Early question" }],
+                    },
+                  ],
+                },
+                browserAnnotations: [],
+              },
+              timestamp: 5,
+              sessionAnchor: null,
+            },
+            {
+              role: "user",
+              messageId: "msg-reply",
+              sender: { type: "user", userId: "owner-1" },
+              message: {
+                kind: "user",
+                content: {
+                  type: "doc",
+                  content: [
+                    courierReplyQuoteNode({
+                      author: "You",
+                      text: "Early question",
+                      quoted: { kind: "message", messageId: "msg-early" },
+                    }),
+                    {
+                      type: "paragraph",
+                      content: [{ type: "text", text: "Follow-up reply" }],
+                    },
+                  ],
+                },
+                browserAnnotations: [],
+              },
+              timestamp: 10,
+              sessionAnchor: null,
+            },
+          ],
+        }));
+      });
+      await settleLegendList();
+
+      const key = chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id);
+      const parked: ChatTranscriptJumpRequest[] = [];
+      const unsubscribe = useChatTranscriptJumpStore.subscribe((state) => {
+        const request = state.requestsByChatId[key];
+        if (request !== undefined) parked.push(request);
+      });
+      onTestFinished(unsubscribe);
+
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: /Early question.*go to message/i,
+        }),
+      );
+
+      expect(parked).toHaveLength(1);
+      expect(parked[0]).toMatchObject({
+        target: { kind: "message", messageId: "msg-early" },
+        tileInstanceId: CHAT_ARTIFACT.instanceId,
+        glide: true,
+      });
+    });
+
+    it("an open-request jump from the same tile parks a request without glide", async () => {
+      renderChatTile();
+      await waitForChatTileLoaded();
+
+      act(() => {
+        liveHandle().store.setState({
+          pendingRequests: [
+            inputRequest(
+              "req-currency",
+              questionInput("Currency", [choiceField("c", {})]),
+              {},
+            ),
+          ],
+        });
+      });
+      await settleLegendList();
+
+      const key = chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id);
+      const parked: ChatTranscriptJumpRequest[] = [];
+      const unsubscribe = useChatTranscriptJumpStore.subscribe((state) => {
+        const request = state.requestsByChatId[key];
+        if (request !== undefined) parked.push(request);
+      });
+      onTestFinished(unsubscribe);
+
+      fireEvent.click(screen.getByTestId("chat-dock-requests-chip"));
+      const list = screen.getByTestId("open-requests-list");
+      fireEvent.click(
+        within(list).getByRole("button", { name: "Next request" }),
+      );
+
+      expect(parked).toHaveLength(1);
+      expect(parked[0]?.glide).toBeUndefined();
+      expect("glide" in (parked[0] ?? {})).toBe(false);
+    });
+
+    it("consumes a parked unloaded glide request when the tile switches to the Detailed view", async () => {
+      onTestFinished(() => {
+        setCourierDetailedView(CHAT_ARTIFACT.id, false);
+      });
+      renderChatTile();
+      await waitForChatTileLoaded();
+
+      const key = chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id);
+      act(() => {
+        useChatTranscriptJumpStore
+          .getState()
+          .requestTileGlideJump(
+            HOST_ID,
+            CHAT_ARTIFACT.id,
+            CHAT_ARTIFACT.instanceId,
+            { kind: "message", messageId: "msg-not-loaded-yet" },
+          );
+      });
+      await settleLegendList();
+
+      expect(
+        useChatTranscriptJumpStore.getState().requestsByChatId[key],
+      ).toMatchObject({
+        target: { kind: "message", messageId: "msg-not-loaded-yet" },
+        tileInstanceId: CHAT_ARTIFACT.instanceId,
+        glide: true,
+      });
+
+      act(() => {
+        setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      });
+      await settleLegendList();
+
+      expect(
+        useChatTranscriptJumpStore.getState().requestsByChatId[key],
+      ).toBeUndefined();
+    });
+
+    it("lands a parked reply quote without glide after its row arrives", async () => {
+      const surface = vi.spyOn(chatMessagesModule, "ChatMessages");
+      onTestFinished(() => surface.mockRestore());
+      renderChatTile();
+      await waitForChatTileLoaded();
+
+      const targetMessageId = "msg-arrives-after-quote";
+      const key = chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id);
+      act(() => {
+        useChatTranscriptJumpStore
+          .getState()
+          .requestTileGlideJump(
+            HOST_ID,
+            CHAT_ARTIFACT.id,
+            CHAT_ARTIFACT.instanceId,
+            { kind: "message", messageId: targetMessageId },
+          );
+      });
+      await waitFor(() => {
+        expect(
+          useChatTranscriptJumpStore.getState().requestsByChatId[key],
+        ).toMatchObject({
+          target: { kind: "message", messageId: targetMessageId },
+          glide: true,
+        });
+      });
+
+      const arrivingMessage = {
+        role: "user" as const,
+        messageId: targetMessageId,
+        sender: { type: "user" as const, userId: "owner-1" },
+        message: {
+          kind: "user" as const,
+          content: {
+            type: "doc" as const,
+            content: [
+              {
+                type: "paragraph" as const,
+                content: [{ type: "text" as const, text: "Arrived question" }],
+              },
+            ],
+          },
+          browserAnnotations: [],
+        },
+        timestamp: 5,
+        sessionAnchor: null,
+      };
+      act(() => {
+        liveHandle().store.setState((session) => ({
+          messages: [...session.messages, arrivingMessage],
+        }));
+      });
+
+      await waitFor(() => {
+        const request = surface.mock.calls
+          .map(([props]) => props.scrollRequest)
+          .find(
+            (candidate) =>
+              candidate?.kind === "message" &&
+              candidate.messageId === targetMessageId,
+          );
+        expect(request).toBeDefined();
+        if (request?.kind !== "message")
+          throw new Error("expected a message scroll request");
+        expect(request.glide).toBeUndefined();
+        expect("glide" in request).toBe(false);
+      });
     });
   });
 });

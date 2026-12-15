@@ -1,4 +1,17 @@
+import { SELECTION_AUTHORITY_CONTRACT_VERSION } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import "fake-indexeddb/auto";
+import type { UseNavigateResult } from "@tanstack/react-router";
+import { useEffect } from "react";
+import { openShellSettings } from "@/lib/commands/actions/open-shell-settings";
+import {
+  clearModalApi,
+  publishModalApi,
+} from "@/lib/tab-navigation/__tests__/wide-app-window";
+import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
+import {
+  useSystemTabModalActions,
+  type SystemTabModalActions,
+} from "@/stores/tabs/use-system-tab-modal";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -21,6 +34,11 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { createFakeRunnerHost } from "../../../__tests__/create-fake-runner-host";
+import {
+  PHONE_WIDTH,
+  restoreWindowWidth,
+  setWindowWidth,
+} from "@/__tests__/window-width";
 import { DesktopStateStore } from "../../../../desktop/src/electron-main/windows/desktop-state-store";
 import {
   PerWindowState,
@@ -256,6 +274,18 @@ function landingDesktopContent(text: string): DesktopJsonValue {
     type: "doc",
     content: [{ type: "paragraph", content: [{ type: "text", text }] }],
   };
+}
+
+/** The real modal actions the modal host would hand to the app's callers. */
+const modalActions: { current: SystemTabModalActions | null } = {
+  current: null,
+};
+function ModalActionsProbe(): null {
+  const actions = useSystemTabModalActions();
+  useEffect(() => {
+    modalActions.current = actions;
+  });
+  return null;
 }
 
 function neutralSettingsLayout(includeHistory: boolean) {
@@ -787,6 +817,7 @@ async function mountVerifiedPendingStart(options: PendingStartOptions) {
       component: () => (
         <>
           <TabNavigationRouteBridge />
+          <ModalActionsProbe />
           <Outlet />
         </>
       ),
@@ -970,6 +1001,7 @@ describe("<WindowsBridgeProvider />", () => {
 
   afterEach(async () => {
     cleanup();
+    restoreWindowWidth();
     vi.useRealTimers();
     // The browser canvas adapter keeps one IndexedDB connection for the
     // module's life: empty the database between tests rather than swapping it,
@@ -1059,10 +1091,9 @@ describe("<WindowsBridgeProvider />", () => {
 
     try {
       pending.main.setLandingSelection({
-        contractVersion: 1,
+        contractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
         revision: 1,
         effectiveHostId: hostId,
-        preferredHostId: hostId,
         targetHostId: hostId,
         servingPeer: null,
         noPeerPresentation: null,
@@ -1386,6 +1417,9 @@ describe("<WindowsBridgeProvider />", () => {
   it.each(["incremental", "bootstrap"] as const)(
     "revokes a pre-install neutral-layout proof during %s hydration",
     async (phase) => {
+      // The Settings tab these cases hold as the neutral layout is the
+      // phone's; a wider window shows Settings as a modal.
+      setWindowWidth(PHONE_WIDTH);
       const pending = await mountVerifiedPendingStart({
         holdAccountPreferenceInstall: true,
         holdBootstrapVerification: phase === "bootstrap",
@@ -1835,6 +1869,9 @@ describe("<WindowsBridgeProvider />", () => {
   });
 
   it("keeps ordinary navigation after a held startup placeholder when the late row arrives", async () => {
+    // `/settings` is the phone's Settings page; a wider window turns it into
+    // the modal over the page beneath.
+    setWindowWidth(PHONE_WIDTH);
     const pending = await mountVerifiedPendingStart({});
     try {
       expect(pending.router.state.status).toBe("idle");
@@ -1907,6 +1944,109 @@ describe("<WindowsBridgeProvider />", () => {
       expect(pending.historyEntries).toEqual(historyAtSettings);
     } finally {
       pending.releaseSettingsPersistence();
+      await pending.dispose();
+    }
+  });
+
+  it.each([
+    {
+      opener: "openShellSettings",
+      section: "general",
+      open: (navigate: UseNavigateResult<string>): void => {
+        openShellSettings(navigate, undefined);
+      },
+    },
+    {
+      opener: "the modal actions' openSettings",
+      section: "worktrees",
+      open: (): void => {
+        modalActions.current?.openSettings({
+          section: "worktrees",
+          resetToGeneral: false,
+          tab: null,
+          draft: null,
+          hostId: null,
+        });
+      },
+    },
+  ] as const)(
+    "keeps Settings open on its section over the draft a held startup placeholder resolves to ($opener)",
+    async ({ section, open }) => {
+      publishModalApi();
+      const pending = await mountVerifiedPendingStart({});
+      try {
+        expect(pending.router.state.location.pathname).toBe("/draft/new");
+        await waitFor(() => expect(modalActions.current).not.toBeNull());
+
+        act(() => {
+          open(pending.router.navigate);
+        });
+        await waitFor(() => {
+          expect(pending.router.state.location.search).toMatchObject({
+            settingsOverlay: true,
+          });
+        });
+
+        pending.setIndexReadable(true);
+        await act(async () => {
+          await pending.main.service.recoverLegacy();
+          await pending.main.service.flush();
+          await pending.windowFile.flush();
+        });
+
+        await waitFor(() => {
+          expect(pending.router.state.location.pathname).toBe(
+            `/draft/${pending.legacyDraftId}`,
+          );
+        });
+        expect(pending.router.state.location.search).toMatchObject({
+          settingsOverlay: true,
+        });
+        expect(useSettingsSectionStore.getState().section).toBe(section);
+      } finally {
+        clearModalApi();
+        useSettingsSectionStore.setState({ section: null });
+        modalActions.current = null;
+        await pending.dispose();
+      }
+    },
+  );
+
+  it("keeps the History modal open over the draft a held startup placeholder resolves to", async () => {
+    publishModalApi();
+    const pending = await mountVerifiedPendingStart({});
+    try {
+      expect(pending.router.state.location.pathname).toBe("/draft/new");
+      await waitFor(() => expect(modalActions.current).not.toBeNull());
+
+      await act(async () => {
+        modalActions.current?.openHistory();
+        await Promise.resolve();
+      });
+      await waitFor(() => {
+        expect(pending.router.state.location.search).toMatchObject({
+          historyOverlay: true,
+        });
+      });
+
+      pending.setIndexReadable(true);
+      await act(async () => {
+        await pending.main.service.recoverLegacy();
+        await pending.main.service.flush();
+        await pending.windowFile.flush();
+      });
+
+      await waitFor(() => {
+        expect(pending.router.state.location.pathname).toBe(
+          `/draft/${pending.legacyDraftId}`,
+        );
+      });
+      expect(pending.router.state.location.search).toMatchObject({
+        historyOverlay: true,
+      });
+    } finally {
+      clearModalApi();
+      modalActions.current = null;
       await pending.dispose();
     }
   });

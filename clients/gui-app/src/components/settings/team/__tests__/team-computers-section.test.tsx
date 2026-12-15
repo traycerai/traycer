@@ -300,6 +300,7 @@ describe("TeamComputersSection", () => {
       {
         "environment.list": () => ({ environments: [environmentRow] }),
       },
+      null,
     );
     await waitFor(() =>
       expect(harness.auth.currentAuthEra().identity).toBe("team-test-user"),

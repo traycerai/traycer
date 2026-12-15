@@ -20,7 +20,6 @@ import { A2A_PERMISSION_MODE_INSTRUCTION } from "@traycer/protocol/agent/agent-s
 import { AGENT_FACING_HARNESS_ID_LIST } from "@traycer/protocol/host/agent/shared";
 import { isProcessStartIdentity } from "@traycer/protocol/host/lifecycle";
 import type { RestartTargetHost } from "@traycer-clients/shared/host-lock/restart-target";
-import { readFeatureSettingsSync } from "@traycer/protocol/config/store";
 import { config } from "./config";
 import { resolveHostAuth } from "./internal/host-auth";
 import { currentCliAuthMode } from "./internal/managed-host-auth";
@@ -74,11 +73,6 @@ import { buildAgentProfileRateLimitsCommand } from "./commands/agent-profile-rat
 import { buildAgentListHarnessesCommand } from "./commands/agent-list-harnesses";
 import { buildAgentListHarnessModelsCommand } from "./commands/agent-list-harness-models";
 import { buildAgentListCommand } from "./commands/agent-list";
-import {
-  buildAgentRoleClaimCommand,
-  buildAgentRoleListCommand,
-  buildAgentRoleRelinquishCommand,
-} from "./commands/agent-role";
 import { buildAgentSelectionGuideCommand } from "./commands/agent-selection-guide";
 import { buildAgentSendCommand } from "./commands/agent-send";
 import { buildAgentTranscriptCommand } from "./commands/agent-transcript";
@@ -439,7 +433,7 @@ function parsePortArg(value: string): number | null {
 
 /**
  * The invoked command's path under the root program, space-joined
- * (`agent role claim`). Built from Commander's own parent chain rather than the
+ * (`agent transcript`). Built from Commander's own parent chain rather than the
  * argv the user typed, so an alias or an abbreviated path still resolves to the
  * canonical name the capability table is keyed by.
  */
@@ -718,15 +712,6 @@ export function isTraycerCliEntrypoint(argv1: string | undefined): boolean {
 // existing caller and test looks for them.
 export { LOCAL_CLI_VERSION, resolveCliVersion } from "./cli-version";
 
-// Construct the full commander program. Exported as a builder so tests
-// can assert command registration (subject of the
-// "Register native-packaging CLI commands in Traycer CLI entrypoint"
-// follow-up bug) without spawning a subprocess. The script-mode call at
-// the bottom of this file is the only place that invokes parseAsync.
-export function buildProgram(): Command {
-  return buildProgramWithAgentRoles(readFeatureSettingsSync().agentRoles);
-}
-
 // Upkeep, never a gate: a command must run whatever the slot's state is, so
 // every outcome here is logged and swallowed. `stageWellKnownCliBinary`
 // reports filesystem trouble as a `failed` OUTCOME rather than throwing, so
@@ -935,9 +920,7 @@ export function argvSelectsSupervisedHostStart(
 // genuine startup failure, and so `Restart=on-failure` units still restart.
 const EXIT_RESTART_INTO_REFRESHED_SLOT = 75;
 
-export function buildProgramWithAgentRoles(
-  agentRolesEnabled: boolean,
-): Command {
+export function buildProgram(): Command {
   const program = new Command();
   const cliVersion = resolveCliVersion(readonlyEnv());
   // Commander resolves the root's built-in `--version` before any child
@@ -965,7 +948,7 @@ export function buildProgramWithAgentRoles(
   // `optsWithGlobals()` which is what the runner-aware action handlers
   // rely on.
   addRunnerFlags(program);
-  registerCommands(program, agentRolesEnabled);
+  registerCommands(program);
   // Route commander's own parse failures (missing required option, unknown
   // option/command) through the runner's error contract so `--json`
   // consumers get a structured `result/error` envelope instead of a bare
@@ -1139,7 +1122,7 @@ function collectValueOptionFlags(root: Command): Set<string> {
 // group and returns void after wiring its commands onto `program`. Keep
 // this split when adding new commands - the body of `registerCommands`
 // stays a single page of declarative registrations.
-function registerCommands(program: Command, agentRolesEnabled: boolean): void {
+function registerCommands(program: Command): void {
   registerAuthCommands(program);
   registerHostCommands(program);
   registerCliCommands(program);
@@ -1150,7 +1133,7 @@ function registerCommands(program: Command, agentRolesEnabled: boolean): void {
   registerWorkspaceCommands(program);
   registerWorktreeCommands(program);
   registerTaskCommands(program);
-  registerAgentCommands(program, agentRolesEnabled);
+  registerAgentCommands(program);
 }
 
 function registerAuthCommands(program: Command): void {
@@ -3320,7 +3303,7 @@ function registerProfileCommands(program: Command): void {
     );
   const providerArgument = "Provider name: claude, codex, grok or antigravity";
   const profileArgument =
-    "'ambient' for the provider's own CLI login, or a managed profile id from 'traycer profile list'";
+    "'ambient' for the provider's local sign-in, or a managed profile id from 'traycer profile list'";
 
   withRunner(
     profile
@@ -3417,7 +3400,7 @@ function registerProfileCommands(program: Command): void {
     profile
       .command("remove")
       .description(
-        "Remove a managed profile and its stored sign-in. The ambient profile cannot be removed.",
+        "Remove a managed profile and its stored sign-in. The local sign-in cannot be removed.",
       )
       .argument("<provider>", providerArgument)
       .argument("<profile>", "Managed profile id from 'traycer profile list'")
@@ -3623,7 +3606,7 @@ function registerTaskCommands(program: Command): void {
       )
       .option(
         "--profile <ambient|id>",
-        "Provider profile: 'ambient' for the provider's CLI login, or a managed profile id from 'traycer profile list'. Omit to use 'ambient'.",
+        "Provider profile: 'ambient' for the provider's local sign-in, or a managed profile id from 'traycer profile list'. Omit to use 'ambient'.",
       )
       .option(
         "--idempotency-key <key>",
@@ -3659,10 +3642,7 @@ function stringValues(value: unknown): string[] {
     : [];
 }
 
-function registerAgentCommands(
-  program: Command,
-  agentRolesEnabled: boolean,
-): void {
+function registerAgentCommands(program: Command): void {
   // `--cwd` help points at `traycer worktree create` only for a caller that
   // command will run for; see `registerWorktreeCommands`, which hides it on
   // the same predicate.
@@ -3674,15 +3654,15 @@ function registerAgentCommands(
     : "";
   const harnessHelp = `Harness id: ${AGENT_FACING_HARNESS_ID_LIST}`;
   const profileHelp =
-    "Provider profile: 'ambient' for the provider's CLI login, or a managed profile id from 'traycer agent list-profiles <harness>'. Omit to use 'ambient'.";
+    "Provider profile: 'ambient' for the provider's local sign-in, or a managed profile id from 'traycer agent list-profiles <harness>'. Omit to use 'ambient'.";
   // Rate-limit reads and configuration resolve no last-used fallback - they
   // act on the one profile the caller names - so `--profile` is required there.
   const profileRequiredHelp =
-    "Provider profile: 'ambient' for the provider's CLI login, or a managed profile id from 'traycer agent list-profiles <harness>'.";
+    "Provider profile: 'ambient' for the provider's local sign-in, or a managed profile id from 'traycer agent list-profiles <harness>'.";
   // Fork inherits the source profile, so it cannot reuse create's
   // ambient-default wording.
   const forkProfileHelp =
-    "Provider profile: 'ambient' for the provider's CLI login, or a managed profile id from 'traycer agent list-profiles <harness>'. Omit to inherit the source agent's own profile.";
+    "Provider profile: 'ambient' for the provider's local sign-in, or a managed profile id from 'traycer agent list-profiles <harness>'. Omit to inherit the source agent's own profile.";
   const agent = program
     .command("agent")
     .description(
@@ -3886,7 +3866,7 @@ function registerAgentCommands(
       )
       .option(
         "--profile <ambient|id>",
-        "Provider profile whose models and service tiers to list. Omit to use the ambient login.",
+        "Provider profile whose models and service tiers to list. Omit to use the local sign-in.",
       ),
     (opts, args) =>
       buildAgentListHarnessModelsCommand({
@@ -4085,73 +4065,6 @@ function registerAgentCommands(
         agentId: typeof opts.agentId === "string" ? opts.agentId : "",
       }),
   );
-
-  if (agentRolesEnabled) {
-    const role = agent
-      .command("role")
-      .description(
-        "Claim, list, and relinquish the named roles that record which agent owns what in this Task",
-      );
-
-    withRunner(
-      role
-        .command("claim")
-        .description(
-          "Claim a named role for yourself in this Task, so other agents can see who owns what",
-        )
-        .requiredOption(
-          "--role <name>",
-          "Role name to claim. Short and memorable; disambiguate against existing roles.",
-        )
-        .requiredOption(
-          "--scope <scope>",
-          "Task-local scope of responsibility this role covers",
-        )
-        .option(
-          "--agent-id <id>",
-          "Claiming agent (defaults to $TRAYCER_AGENT_ID)",
-        ),
-      (opts) =>
-        buildAgentRoleClaimCommand({
-          epicId: null,
-          agentId: typeof opts.agentId === "string" ? opts.agentId : null,
-          role: typeof opts.role === "string" ? opts.role : null,
-          scope: typeof opts.scope === "string" ? opts.scope : null,
-        }),
-    );
-
-    withRunner(
-      role
-        .command("list")
-        .description(
-          "List the roles currently claimed in this Task (your account's live agents only)",
-        ),
-      () =>
-        buildAgentRoleListCommand({
-          epicId: null,
-        }),
-    );
-
-    withRunner(
-      role
-        .command("relinquish")
-        .description("Give up a role you are currently holding in this Task")
-        .requiredOption(
-          "--claim-id <id>",
-          "Claim id to relinquish (see 'traycer agent role list')",
-        )
-        .option(
-          "--agent-id <id>",
-          "Relinquishing agent (defaults to $TRAYCER_AGENT_ID)",
-        ),
-      (opts) =>
-        buildAgentRoleRelinquishCommand({
-          epicId: null,
-          agentId: typeof opts.agentId === "string" ? opts.agentId : null,
-          claimId: typeof opts.claimId === "string" ? opts.claimId : null,
-        }),
-    );
-  }
 }
 
 // Script entry. Skipped when this module is imported (e.g. by the

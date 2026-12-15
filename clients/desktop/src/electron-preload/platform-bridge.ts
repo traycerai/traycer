@@ -5,6 +5,7 @@ import {
   RunnerHostInvoke,
 } from "../ipc-contracts/ipc-channels";
 import type {
+  AppMetricsSnapshot,
   AccessibilityThemeSnapshot,
   BackgroundMaterial,
   DisplayTopology,
@@ -68,6 +69,7 @@ export interface PlatformBridgeSurface {
   };
   diagnostics: {
     getMetrics(): Promise<ProcessMetricsSnapshot>;
+    getAppMetrics(): Promise<AppMetricsSnapshot>;
     takeHeapSnapshot(): Promise<string | null>;
     measureJsHeaps(): Promise<RendererJsHeapBreakdown | null>;
     traceStart(): Promise<boolean>;
@@ -142,7 +144,6 @@ export interface PlatformBridgeSurface {
   };
   featureSettings: {
     get(): Promise<FeatureSettingsSnapshot>;
-    setAgentRolesEnabled(enabled: boolean): Promise<FeatureSettingsSnapshot>;
     setAgentFeedbackEnabled(enabled: boolean): Promise<FeatureSettingsSnapshot>;
   };
   fonts: {
@@ -209,6 +210,10 @@ export function buildPlatformBridge(): PlatformBridgeSurface {
         invokeRunnerHost(
           RunnerHostInvoke.diagnosticsGetMetrics,
         ) as Promise<ProcessMetricsSnapshot>,
+      getAppMetrics: () =>
+        invokeRunnerHost(
+          RunnerHostInvoke.diagnosticsGetAppMetrics,
+        ) as Promise<AppMetricsSnapshot>,
       takeHeapSnapshot: () =>
         invokeRunnerHost(
           RunnerHostInvoke.diagnosticsTakeHeapSnapshot,
@@ -357,11 +362,6 @@ export function buildPlatformBridge(): PlatformBridgeSurface {
       get: () =>
         invokeRunnerHost(
           RunnerHostInvoke.featureSettingsGet,
-        ) as Promise<FeatureSettingsSnapshot>,
-      setAgentRolesEnabled: (enabled) =>
-        invokeRunnerHost(
-          RunnerHostInvoke.agentRolesEnabledSet,
-          enabled,
         ) as Promise<FeatureSettingsSnapshot>,
       setAgentFeedbackEnabled: (enabled) =>
         invokeRunnerHost(

@@ -7,6 +7,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useSyncExternalStore, type ReactElement, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -48,36 +49,82 @@ vi.mock("@/hooks/notifications/use-fleet-notification-indicators", () => ({
   useFleetNotificationIndicators: () => [],
 }));
 
-// Stopping a worker is the host's call; the working line's rows only draw it.
-vi.mock("@/components/chat/agent-stop-button", () => ({
-  AgentStopButton: (props: {
-    readonly agentId: string;
-    readonly hostId: string;
-  }) => (
-    <button
-      type="button"
-      data-testid="worker-row-stop"
-      data-agent={props.agentId}
-      data-host={props.hostId}
-    >
-      Stop
-    </button>
-  ),
-}));
+// Stopping a worker is the host's call; most cases stub it, while the Stop all
+// parity and pending cases turn on the real AgentStopButton.
+const useRealStopButton = vi.hoisted(() => ({ current: false }));
+vi.mock("@/components/chat/agent-stop-button", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/components/chat/agent-stop-button")
+    >();
+  return {
+    AgentStopButton: (props: {
+      readonly epicId: string;
+      readonly agentId: string;
+      readonly hostId: string;
+      readonly label: string;
+      readonly iconOnly: boolean;
+      readonly scope: string | null;
+      readonly testId: string | undefined;
+    }) =>
+      useRealStopButton.current ? (
+        <actual.AgentStopButton {...props} />
+      ) : (
+        <button
+          type="button"
+          data-testid={props.testId ?? "worker-row-stop"}
+          data-agent={props.agentId}
+          data-host={props.hostId}
+        >
+          {props.label}
+        </button>
+      ),
+  };
+});
 
-// The dock itself is stood in; it draws the row's lead, the working line.
+// The dock itself is stood in; it draws the row's lead (the working line) for
+// a bot's chat, or the real ActiveAgentsPanel for a non-bot chat.
 vi.mock("@/components/chat/chat-lower-dock", async () => {
   const { useContext } = await import("react");
   const { ChatDockRowLeadContext } =
     await import("@/components/chat/chat-dock-compact-context");
+  const { ChatDockLineSegment } =
+    await import("@/components/chat/chat-dock-compact-strip");
+  const { ActiveAgentsPanel } =
+    await import("@/components/chat/chat-active-agents-panel");
   return {
-    ChatLowerDock: () => {
+    ChatLowerDock: (props: {
+      readonly epicId: string;
+      readonly viewTabId: string;
+      readonly selfAgent: AgentRow | null;
+      readonly activeAgents: ReadonlyArray<AgentRow>;
+    }) => {
       const lead = useContext(ChatDockRowLeadContext);
-      if (lead === null) return null;
+      if (lead === null) {
+        if (props.selfAgent !== null && props.activeAgents.length > 0) {
+          return (
+            <ActiveAgentsPanel
+              epicId={props.epicId}
+              viewTabId={props.viewTabId}
+              self={props.selfAgent}
+              descendants={props.activeAgents}
+              scrollRegionMaxHeightClass="max-h-40"
+              separated={false}
+            />
+          );
+        }
+        return null;
+      }
       return (
         <>
           {lead.status}
-          {lead.segments}
+          {lead.workerSections.map((section) => (
+            <ChatDockLineSegment
+              key={section.key}
+              section={section}
+              wordsShown={false}
+            />
+          ))}
           {lead.list}
         </>
       );
@@ -147,6 +194,7 @@ vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => ({
 interface TestHostBinding {
   readonly hostId: string | null;
   readonly hostClient: HostClient<HostRpcRegistry>;
+  readonly directory: null;
 }
 
 const globalClientRef = vi.hoisted(() => ({
@@ -154,6 +202,15 @@ const globalClientRef = vi.hoisted(() => ({
 }));
 const messengerRef = vi.hoisted(() => ({
   value: null as MockHostMessenger<HostRpcRegistry> | null,
+}));
+const stopHandlerRef = vi.hoisted(() => ({
+  override: null as
+    | ((request: {
+        readonly agentId: string;
+      }) =>
+        | { readonly stoppedAgentIds: string[] }
+        | Promise<{ readonly stoppedAgentIds: string[] }>)
+    | null,
 }));
 // Unscoped binding (`hostId: null`); a named resolution off it still reaches
 // any host. Stabilized to one object per test, matching a real binding's
@@ -183,6 +240,30 @@ const physicalHostId = vi.hoisted((): { current: string | null } => ({
   current: null,
 }));
 
+const directoryObject = vi.hoisted(() => {
+  let entries: ReadonlyArray<HostDirectoryEntry> = [];
+  return {
+    setEntries: (next: ReadonlyArray<HostDirectoryEntry>) => {
+      entries = next;
+    },
+    directory: {
+      findById: (hostId: string): HostDirectoryEntry | null =>
+        entries.find((entry) => entry.hostId === hostId) ?? null,
+      getEntries: (): ReadonlyArray<HostDirectoryEntry> => entries,
+      getSnapshot: () => ({
+        entries,
+        localHostId: null,
+        selectedHostId: null,
+        effectiveHostId: null,
+        servingHostId: null,
+        servedByCloud: false,
+        initialListingSettled: true,
+      }),
+      subscribe: () => () => undefined,
+    },
+  };
+});
+
 function requireGlobalClient(): HostClient<HostRpcRegistry> {
   if (globalClientRef.value === null) {
     throw new Error("test global client not configured");
@@ -197,15 +278,23 @@ function requireBinding(): TestHostBinding {
   return bindingRef.value;
 }
 
+function requireDirectory() {
+  return directoryObject.directory;
+}
+
 vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
   useHostClient: requireGlobalClient,
+  useHostRuntimeClient: requireGlobalClient,
   useHostBinding: requireBinding,
+  useHostDirectory: requireDirectory,
 }));
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostClient: requireGlobalClient,
+  useHostRuntimeClient: requireGlobalClient,
   useHostBinding: requireBinding,
+  useHostDirectory: requireDirectory,
 }));
 vi.mock("@/hooks/environment/use-environment-host-read-query", () => ({
   useEnvironmentHostReadQuery: () => approvalPlacement.current,
@@ -236,7 +325,9 @@ import {
 } from "@/components/courier/courier-skin-context";
 import { __setAgentActivityStateForTests } from "@/stores/agent-activity-store";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
+import { setWorkerListOpen } from "@/stores/task-bots/working-agents-open-store";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { WORKSPACE_COMPOSER_READY } from "@/lib/composer/workspace-composer-availability";
 import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
 import { ChatDockCompactStrip } from "@/components/chat/chat-dock-compact-strip";
@@ -265,6 +356,11 @@ const TAB_HOST: HostDirectoryEntry = {
   ...mockLocalHostEntry,
   hostId: "tab-host",
   websocketUrl: "ws://127.0.0.1:59998/stream",
+};
+const REMOTE_HOST: HostDirectoryEntry = {
+  ...mockLocalHostEntry,
+  hostId: "remote-host",
+  websocketUrl: "ws://127.0.0.1:59999/stream",
 };
 
 const EMPTY_RESTORE: ChatRestoreContextValue = {
@@ -324,18 +420,22 @@ function buildGlobalClient(): HostClient<HostRpcRegistry> {
     registry: hostRpcRegistry,
     requestId: () => "agent-stop-request",
     handlers: {
-      "agent.stop": (request) => ({ stoppedAgentIds: [request.agentId] }),
+      "agent.stop": (request) =>
+        stopHandlerRef.override !== null
+          ? stopHandlerRef.override(request)
+          : { stoppedAgentIds: [request.agentId] },
     },
   });
   messengerRef.value = messenger;
+  const entries = [DEFAULT_HOST, TAB_HOST, REMOTE_HOST];
+  directoryObject.setEntries(entries);
+  const findHostById = (requestedHostId: string): HostDirectoryEntry | null =>
+    entries.find((entry) => entry.hostId === requestedHostId) ?? null;
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: { invalidateHostScope: () => {} },
     messenger,
-    findHostById: (requestedHostId) =>
-      [DEFAULT_HOST, TAB_HOST].find(
-        (entry) => entry.hostId === requestedHostId,
-      ) ?? null,
+    findHostById,
   });
   spine.setRequestContext(
     createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
@@ -426,7 +526,7 @@ function surfacesProps(
       onSettingsChange: null,
       workspaceControls: (
         <ChatDockCompactStrip
-          leadSegments={null}
+          workerSections={[]}
           join="composer"
           snapshotLoaded
           onSettled={() => undefined}
@@ -475,7 +575,7 @@ function tile(
     <QueryClientProvider client={queryClient}>
       <EpicSessionContext.Provider value={epicHandle}>
         <TabHostProvider hostId={TAB_HOST.hostId}>
-          <TooltipProvider>
+          <TooltipProvider delayDuration={0}>
             <ChatLowerInteractionSurfaces {...props} />
           </TooltipProvider>
         </TabHostProvider>
@@ -516,7 +616,7 @@ beforeEach(() => {
   };
   const client = buildGlobalClient();
   globalClientRef.value = client;
-  bindingRef.value = { hostId: null, hostClient: client };
+  bindingRef.value = { hostId: null, hostClient: client, directory: null };
   approvalPlacement.current = { kind: "pending" };
   physicalHostId.current = null;
 });
@@ -527,10 +627,13 @@ afterEach(() => {
   epicHandle.dispose();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   agentStopControlsMock = { self: null, descendants: [] };
+  useRealStopButton.current = false;
   viewportMock.phone = false;
   globalClientRef.value = null;
   messengerRef.value = null;
+  stopHandlerRef.override = null;
   bindingRef.value = null;
+  directoryObject.setEntries([]);
   approvalPlacement.current = { kind: "pending" };
   physicalHostId.current = null;
 });
@@ -1191,9 +1294,13 @@ describe("a bot's working line counts its workers, not its threads", () => {
   });
 
   afterEach(() => {
+    setWorkerListOpen(EPIC_ID, CHAT_ID, null);
     act(() => {
       __setAgentActivityStateForTests({}, "local", "connected");
-      useAppLocalNotificationsStore.getState().markAsRead("worker-failure", 99);
+      useAppLocalNotificationsStore.setState(
+        useAppLocalNotificationsStore.getInitialState(),
+        true,
+      );
     });
   });
 
@@ -1215,7 +1322,7 @@ describe("a bot's working line counts its workers, not its threads", () => {
     working("worker-1");
     renderLine(line);
 
-    const chip = screen.getByRole("button", { name: "1 working" });
+    const chip = screen.getByRole("button", { name: "Workers, 1 working" });
     expect(chip.textContent).toBe("1");
     expect(screen.getByTestId("courier-working-status").textContent).toBe(
       "Waiting on workers",
@@ -1249,12 +1356,14 @@ describe("a bot's working line counts its workers, not its threads", () => {
     expect(screen.queryByTestId("courier-working-status")).toBeNull();
   });
 
-  it("draws no line in the Detailed view, whatever works", () => {
+  it("keeps drawing the working line and workers chip for a bot's chat in Detailed view (skin off)", () => {
     working("worker-1");
     renderLine({ ...line, skin: false });
 
-    expect(screen.queryByTestId("courier-working-status")).toBeNull();
-    expect(screen.queryByTestId("courier-workers-chip")).toBeNull();
+    expect(screen.getByTestId("courier-working-status").textContent).toBe(
+      "Waiting on workers",
+    );
+    expect(screen.getByTestId("courier-workers-chip").textContent).toBe("1");
   });
 
   it("lists no workers in a worker's own chat, so a worker's chat with nothing running draws no line", () => {
@@ -1269,13 +1378,50 @@ describe("a bot's working line counts its workers, not its threads", () => {
     expect(screen.queryByTestId("courier-workers-chip")).toBeNull();
   });
 
-  it("draws no line, and no chips, while an approval waits on the person", () => {
+  it("hides the status text while keeping the workers chip when an approval waits on the person, and draws no line with no workers", () => {
     working("worker-1");
+    renderLine({ ...line, turn: true, approvals: true });
+
+    expect(screen.queryByTestId("courier-working-status")).toBeNull();
+    expect(screen.getByTestId("courier-workers-chip").textContent).toBe("1");
+    cleanup();
+
+    working();
     renderLine({ ...line, turn: true, approvals: true });
 
     expect(screen.queryByTestId("courier-working-status")).toBeNull();
     expect(screen.queryByTestId("courier-workers-chip")).toBeNull();
   });
+
+  function seedTree(
+    chats: ReadonlyArray<ChatProjection>,
+    childrenByParent: Readonly<Record<string, readonly string[]>>,
+  ): void {
+    epicHandle.store.setState({
+      chats: {
+        allIds: chats.map((chat) => chat.id),
+        byId: Object.fromEntries(chats.map((chat) => [chat.id, chat])),
+      },
+      tree: {
+        rootIds: [CHAT_ID],
+        childrenByParent: { ...childrenByParent },
+        nodeById: Object.fromEntries(
+          chats.map((chat) => [
+            chat.id,
+            {
+              id: chat.id,
+              parentId: chat.parentId,
+              title: chat.title,
+              type: "chat" as const,
+              status: null,
+              createdAt: chat.createdAt,
+              updatedAt: chat.updatedAt,
+            },
+          ]),
+        ),
+      },
+    });
+  }
 
   it("gives a viewer no Stop on a worker counted only through a thread, and keeps the Stop a direct worker always had, on its record's host", () => {
     const chats = [
@@ -1300,11 +1446,9 @@ describe("a bot's working line counts its workers, not its threads", () => {
         title: "Direct worker",
       }),
     ];
-    epicHandle.store.setState({
-      chats: {
-        allIds: chats.map((chat) => chat.id),
-        byId: Object.fromEntries(chats.map((chat) => [chat.id, chat])),
-      },
+    seedTree(chats, {
+      [CHAT_ID]: ["direct"],
+      "thread-only": ["via-thread"],
     });
     // The chat's own working descendants, by parent: the thread's worker is
     // not one.
@@ -1330,7 +1474,7 @@ describe("a bot's working line counts its workers, not its threads", () => {
       </CourierSkinContext>,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "2 working" }));
+    fireEvent.click(screen.getByRole("button", { name: "Workers, 2 working" }));
 
     const rows = screen.getAllByTestId("courier-worker-row");
     expect(rows).toHaveLength(2);
@@ -1348,4 +1492,377 @@ describe("a bot's working line counts its workers, not its threads", () => {
     expect(stopsOf(byName("Through the thread"))).toEqual([]);
     expect(stopsOf(byName("Direct worker"))).toEqual(["direct@other-host"]);
   });
+
+  it("Workers list Stop all (Detailed and Focus) sends the exact same agent.stop request as the Workers row's Stop all", async () => {
+    useRealStopButton.current = true;
+    const recordStopFor = async (input: {
+      readonly chatKind: "bot" | "agent";
+      readonly skin: boolean;
+    }): Promise<{
+      readonly method: string;
+      readonly epicId: string;
+      readonly agentId: string;
+      readonly cascade: boolean;
+      readonly hostId: string;
+    }> => {
+      const client = buildGlobalClient();
+      globalClientRef.value = client;
+      bindingRef.value = { hostId: null, hostClient: client, directory: null };
+      seedTree(
+        [
+          chatProjection(CHAT_ID, {
+            chatKind: input.chatKind,
+            hostId: TAB_HOST.hostId,
+            ownedByViewer: true,
+          }),
+          chatProjection("w1", {
+            chatKind: "agent",
+            parentId: CHAT_ID,
+            hostId: TAB_HOST.hostId,
+            ownedByViewer: true,
+            title: "Worker one",
+          }),
+        ],
+        { [CHAT_ID]: ["w1"] },
+      );
+      agentStopControlsMock = {
+        self: agentRow(CHAT_ID, "This chat"),
+        descendants: [agentRow("w1", "Worker one")],
+      };
+      working("w1");
+      render(
+        <CourierSkinContext value={input.skin}>
+          <CourierWorkingContext value>
+            {tile(
+              surfacesProps(() => null),
+              new QueryClient({
+                defaultOptions: { mutations: { retry: false } },
+              }),
+            )}
+          </CourierWorkingContext>
+        </CourierSkinContext>,
+      );
+
+      if (input.chatKind === "bot") {
+        fireEvent.click(screen.getByTestId("courier-workers-chip"));
+        fireEvent.click(screen.getByTestId("courier-workers-stop-all"));
+      } else {
+        expect(screen.getByTestId("active-agents-panel")).not.toBeNull();
+        fireEvent.click(screen.getByTestId("agent-stop-all"));
+      }
+
+      await waitFor(() => {
+        expect(messengerRef.value?.calls).toHaveLength(1);
+      });
+      const call = messengerRef.value?.calls[0];
+      if (call === undefined) throw new Error("expected one agent.stop call");
+      const request = stopAgentRequestSchema.parse(call.params);
+      cleanup();
+      setWorkerListOpen(EPIC_ID, CHAT_ID, null);
+      return {
+        method: call.method,
+        epicId: request.epicId,
+        agentId: request.agentId,
+        cascade: request.cascade,
+        hostId: call.authority.endpoint.hostId,
+      };
+    };
+
+    const detailedBot = await recordStopFor({ chatKind: "bot", skin: false });
+    const focusBot = await recordStopFor({ chatKind: "bot", skin: true });
+    const nonBotRow = await recordStopFor({ chatKind: "agent", skin: false });
+
+    const expected = {
+      method: "agent.stop",
+      epicId: EPIC_ID,
+      agentId: CHAT_ID,
+      cascade: true,
+      hostId: TAB_HOST.hostId,
+    };
+    expect(detailedBot).toEqual(expected);
+    expect(focusBot).toEqual(expected);
+    expect(nonBotRow).toEqual(expected);
+  });
+
+  it("names and tooltips the collapsed Workers row's Stop all with this chat and its workers", async () => {
+    useRealStopButton.current = true;
+    const user = userEvent.setup();
+
+    seedTree(
+      [
+        chatProjection(CHAT_ID, {
+          chatKind: "agent",
+          hostId: TAB_HOST.hostId,
+          ownedByViewer: true,
+        }),
+        chatProjection("w1", {
+          chatKind: "agent",
+          parentId: CHAT_ID,
+          hostId: TAB_HOST.hostId,
+          ownedByViewer: true,
+          title: "Worker one",
+        }),
+      ],
+      { [CHAT_ID]: ["w1"] },
+    );
+    agentStopControlsMock = {
+      self: agentRow(CHAT_ID, "This chat"),
+      descendants: [agentRow("w1", "Worker one")],
+    };
+    working("w1");
+    render(
+      <CourierSkinContext value={false}>
+        <CourierWorkingContext value>
+          {tile(
+            surfacesProps(() => null),
+            new QueryClient({
+              defaultOptions: { mutations: { retry: false } },
+            }),
+          )}
+        </CourierWorkingContext>
+      </CourierSkinContext>,
+    );
+
+    const rowStopAll = screen.getByRole("button", {
+      name: "Stop all, this chat and its workers",
+    });
+    await user.hover(rowStopAll);
+    expect((await screen.findByRole("tooltip")).textContent).toBe(
+      "Stop this chat and its workers",
+    );
+  });
+
+  it("names and tooltips a bot's Workers list Stop all with this bot and its workers", async () => {
+    useRealStopButton.current = true;
+    const user = userEvent.setup();
+
+    seedTree(
+      [
+        chatProjection(CHAT_ID, {
+          chatKind: "bot",
+          hostId: TAB_HOST.hostId,
+          ownedByViewer: true,
+        }),
+        chatProjection("w1", {
+          chatKind: "agent",
+          parentId: CHAT_ID,
+          hostId: TAB_HOST.hostId,
+          ownedByViewer: true,
+          title: "Worker one",
+        }),
+      ],
+      { [CHAT_ID]: ["w1"] },
+    );
+    working("w1");
+    render(
+      <CourierSkinContext value={false}>
+        <CourierWorkingContext value>
+          {tile(
+            surfacesProps(() => null),
+            new QueryClient({
+              defaultOptions: { mutations: { retry: false } },
+            }),
+          )}
+        </CourierWorkingContext>
+      </CourierSkinContext>,
+    );
+
+    fireEvent.click(screen.getByTestId("courier-workers-chip"));
+    const botStopAll = screen.getByRole("button", {
+      name: "Stop all, this bot and its workers",
+    });
+    await user.hover(botStopAll);
+    expect((await screen.findByRole("tooltip")).textContent).toBe(
+      "Stop this bot and its workers",
+    );
+  });
+
+  it("keeps Workers list Stop all disabled until the agent.stop request settles", async () => {
+    useRealStopButton.current = true;
+    seedTree(
+      [
+        chatProjection(CHAT_ID, {
+          chatKind: "bot",
+          hostId: TAB_HOST.hostId,
+          ownedByViewer: true,
+        }),
+        chatProjection("w1", {
+          chatKind: "agent",
+          parentId: CHAT_ID,
+          hostId: TAB_HOST.hostId,
+          ownedByViewer: true,
+          title: "Worker one",
+        }),
+      ],
+      { [CHAT_ID]: ["w1"] },
+    );
+    working("w1");
+    let resolveStop: (() => void) | null = null;
+    stopHandlerRef.override = () =>
+      new Promise((resolve) => {
+        resolveStop = () => {
+          resolve({ stoppedAgentIds: [CHAT_ID] });
+        };
+      });
+    render(
+      <CourierSkinContext value={false}>
+        <CourierWorkingContext value>
+          {tile(
+            surfacesProps(() => null),
+            new QueryClient({
+              defaultOptions: { mutations: { retry: false } },
+            }),
+          )}
+        </CourierWorkingContext>
+      </CourierSkinContext>,
+    );
+
+    fireEvent.click(screen.getByTestId("courier-workers-chip"));
+    const stopAll = screen.getByTestId("courier-workers-stop-all");
+    fireEvent.click(stopAll);
+
+    await waitFor(() => {
+      expect(messengerRef.value?.calls).toHaveLength(1);
+    });
+    expect((stopAll as HTMLButtonElement).disabled).toBe(true);
+
+    act(() => {
+      resolveStop?.();
+    });
+    await waitFor(() => {
+      expect((stopAll as HTMLButtonElement).disabled).toBe(false);
+    });
+  });
+
+  it.each([
+    { skin: false, label: "Detailed view" },
+    { skin: true, label: "Focus view" },
+  ])(
+    "keeps Workers, Failed and Stop all while dropping status text during a pending interview in $label",
+    ({ skin }) => {
+      seedTree(
+        [
+          chatProjection(CHAT_ID, {
+            chatKind: "bot",
+            hostId: TAB_HOST.hostId,
+            ownedByViewer: true,
+          }),
+          chatProjection("w1", {
+            chatKind: "agent",
+            parentId: CHAT_ID,
+            hostId: TAB_HOST.hostId,
+            ownedByViewer: true,
+            title: "Worker 1",
+          }),
+          chatProjection("w2", {
+            chatKind: "agent",
+            parentId: CHAT_ID,
+            hostId: TAB_HOST.hostId,
+            ownedByViewer: true,
+            title: "Worker 2",
+          }),
+          chatProjection("w3", {
+            chatKind: "agent",
+            parentId: CHAT_ID,
+            hostId: TAB_HOST.hostId,
+            ownedByViewer: true,
+            title: "Worker 3",
+          }),
+          chatProjection("w-fail", {
+            chatKind: "agent",
+            parentId: CHAT_ID,
+            hostId: TAB_HOST.hostId,
+            ownedByViewer: true,
+            title: "Failed worker",
+          }),
+        ],
+        { [CHAT_ID]: ["w1", "w2", "w3", "w-fail"] },
+      );
+      working("w1", "w2", "w3");
+      act(() => {
+        const local = useAppLocalNotificationsStore.getState();
+        local.activateIdentity("viewer");
+        local.upsert({
+          id: "worker-failure",
+          originHostId: TAB_HOST.hostId,
+          updatedAt: 10,
+          readAt: null,
+          kind: "stream.transport.error",
+          sourceRef: null,
+          payload: { kind: "chat", epicId: EPIC_ID, chatId: "w-fail" },
+          message: "The connection to the chat dropped",
+          detail: null,
+        });
+      });
+      const base = surfacesProps(() => null);
+      const pendingInterview = {
+        blockId: "interview-1",
+        questions: [
+          {
+            questionId: "q-1",
+            question: "Which next?",
+            header: "Next",
+            allowsCustomAnswer: true,
+            multiSelect: false,
+            options: [
+              { label: "A", preview: null, description: "Option A" },
+              { label: "B", preview: null, description: "Option B" },
+            ],
+          },
+        ],
+        assistantMessageId: null,
+      };
+      render(
+        <CourierSkinContext value={skin}>
+          <CourierWorkingContext value>
+            {tile(
+              {
+                ...base,
+                interview: { ...base.interview, pending: pendingInterview },
+              },
+              new QueryClient({
+                defaultOptions: { mutations: { retry: false } },
+              }),
+            )}
+          </CourierWorkingContext>
+        </CourierSkinContext>,
+      );
+
+      expect(screen.queryByTestId("courier-working-status")).toBeNull();
+      expect(screen.getByTestId("courier-workers-chip").textContent).toBe("3");
+      expect(
+        screen.getByTestId("courier-failed-workers-chip").textContent,
+      ).toBe("1");
+      fireEvent.click(screen.getByTestId("courier-workers-chip"));
+      expect(screen.getByTestId("courier-workers-stop-all")).not.toBeNull();
+      cleanup();
+
+      // With no workers and the interview pending, no line is drawn.
+      working();
+      act(() => {
+        useAppLocalNotificationsStore.setState(
+          useAppLocalNotificationsStore.getInitialState(),
+          true,
+        );
+      });
+      render(
+        <CourierSkinContext value={skin}>
+          <CourierWorkingContext value>
+            {tile(
+              {
+                ...base,
+                interview: { ...base.interview, pending: pendingInterview },
+              },
+              new QueryClient({
+                defaultOptions: { mutations: { retry: false } },
+              }),
+            )}
+          </CourierWorkingContext>
+        </CourierSkinContext>,
+      );
+      expect(screen.queryByTestId("courier-working-status")).toBeNull();
+      expect(screen.queryByTestId("courier-workers-chip")).toBeNull();
+      expect(screen.queryByTestId("courier-failed-workers-chip")).toBeNull();
+    },
+  );
 });

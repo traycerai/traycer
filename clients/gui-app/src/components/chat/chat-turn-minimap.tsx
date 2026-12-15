@@ -54,9 +54,10 @@ export interface ChatTurnMinimapProps {
    */
   readonly listStartRef: RefObject<number>;
   /**
-   * The window `rows` was merged from, or `null` on the legacy line. Read only
-   * as the derive's cache key - see `chatTurnMinimapItems`, which is what keeps
-   * the rail off the per-token path.
+   * The window `rows` was merged from, or `null` on the legacy line. Read as
+   * the derive's cache key - see `chatTurnMinimapItems`, which is what keeps
+   * the rail off the per-token path - and as the signal that layout may have
+   * moved under turns that did not.
    */
   readonly transcriptWindow: TranscriptWindow | null;
   /**
@@ -80,6 +81,8 @@ export interface ChatTurnMinimapProps {
   /** False keeps the turn model published for the tile bar, rail and all. */
   readonly shown: boolean;
   readonly side: EdgeSide;
+  /** Whether the rail draws turns, so the transcript keeps room beside it. */
+  readonly onRailDrawsChange: (draws: boolean) => void;
 }
 
 function clampIndex(index: number, itemCount: number): number {
@@ -118,6 +121,7 @@ export function ChatTurnMinimap(props: ChatTurnMinimapProps) {
     listRef,
     listStartRef,
     rows,
+    onRailDrawsChange,
     onSelect,
     senderFirst,
     shown,
@@ -133,11 +137,11 @@ export function ChatTurnMinimap(props: ChatTurnMinimapProps) {
   // `refreshCurrent` through a ref instead of depending on it.
   //
   // Which is also why the whole-transcript scan is not keyed on `rows`.
-  // `chatTurnMinimapItems` owns that decision and re-derives only when the
-  // structure moved, returning the SAME array otherwise - so `items` is stable
-  // across a token even though `rows` is not, and everything keyed on its
-  // identity below (the `refreshCurrent` callback, the published outline) stops
-  // churning with it. The `useMemo` is left in place only to keep the lookup
+  // `chatTurnMinimapItems` owns that decision and returns the SAME array
+  // whenever no turn moved - across a token, and across a new window that
+  // changed no turn - so everything keyed on its identity below (the
+  // `refreshCurrent` callback, the published outline) stops churning with it.
+  // Layout is not a turn: the frame refresh below follows the window too. The `useMemo` is left in place only to keep the lookup
   // itself off the re-render path; the cache is what makes the result stable.
   const [itemsCache] = useState(createChatTurnMinimapItemsCache);
   const items = useMemo(
@@ -228,10 +232,18 @@ export function ChatTurnMinimap(props: ChatTurnMinimapProps) {
     };
   }, [inViewRefreshRef, refreshCurrent]);
 
+  // The marker reads layout, and a new window can move it while every turn
+  // holds still: a loaded or longer reply pushes the questions below it down,
+  // and `items` then comes back as the same array. The list's own size
+  // callback is too early to see that - it fires before the positions after
+  // the resized row are updated - so this frame also follows what the rows
+  // were built from: the window, or the rows themselves on the legacy line.
+  // A token on the same window moves neither, as before.
+  const layoutSource: object = transcriptWindow ?? rows;
   useEffect(() => {
     const frame = requestAnimationFrame(refreshCurrent);
     return () => cancelAnimationFrame(frame);
-  }, [refreshCurrent]);
+  }, [refreshCurrent, layoutSource]);
 
   // Read through a ref so the observer below is not torn down and rebuilt
   // whenever the callback's identity moves.
@@ -249,9 +261,15 @@ export function ChatTurnMinimap(props: ChatTurnMinimapProps) {
     if (!railActive || viewport === null) return;
     const measure = (): void => {
       const viewportRect = viewport.getBoundingClientRect();
+      // The rows centre in the list's width less its scrollbar, whose gutter
+      // is always reserved (`chat-timeline.tsx`), so the bar's side is not
+      // the only side it moves.
+      const scroller = listRef.current?.getScrollableNode() ?? null;
+      const scrollbarWidth =
+        scroller === null ? 0 : scroller.offsetWidth - scroller.clientWidth;
       const width = resolveChatTurnMinimapHitStripWidth({
         rootFontSize: uiFontSize,
-        viewportWidth: viewportRect.width,
+        viewportWidth: viewportRect.width - scrollbarWidth,
         contentMaxWidth: readingWidthMaxPx({
           rootFontSize: uiFontSize,
           windowWidth: window.innerWidth,
@@ -276,9 +294,25 @@ export function ChatTurnMinimap(props: ChatTurnMinimapProps) {
       cancelAnimationFrame(frame);
       observer.disconnect();
     };
-  }, [bottomInset, railActive, readingWidthMaxPx, uiFontSize, viewportRef]);
+  }, [
+    bottomInset,
+    listRef,
+    railActive,
+    readingWidthMaxPx,
+    uiFontSize,
+    viewportRef,
+  ]);
 
   const visible = items.length > 0;
+  // The transcript keeps the rail's room beside its column only while the
+  // rail has turns to draw. Told from a layout effect so the column settles
+  // before the first paint, and only when the answer flips: the items are
+  // stable across a streaming token.
+  const drawsTurns = railActive && visible;
+  useLayoutEffect(() => {
+    onRailDrawsChange(drawsTurns);
+  }, [drawsTurns, onRailDrawsChange]);
+  useLayoutEffect(() => () => onRailDrawsChange(false), [onRailDrawsChange]);
   const isInert = hitStripWidth === null || hitStripWidth <= 0;
   const resolvedCurrentIndex = clampIndex(currentIndex, items.length);
   const resolvedCursorIndex = clampIndex(cursorIndex, items.length);

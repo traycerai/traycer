@@ -35,8 +35,6 @@ import {
 import {
   SelectionAuthorityEngineImpl,
   type AuthorityLog,
-  type PreferredHostSaveResult,
-  type PreferredHostStore,
   type SelectionAuthorityEngineOptions,
 } from "./selection-authority-engine";
 
@@ -59,8 +57,6 @@ export function createInProcessSelectionTransport(
       engine.ingestEvidence(reporterId, incarnationId, report);
       return Promise.resolve();
     },
-    activate: (incarnationId, hostId) =>
-      engine.activate(reporterId, incarnationId, hostId),
     onSelectionChanged: (listener) => engine.onSelectionChanged(listener),
     onLeasesChanged: (listener) => engine.onLeasesChanged(listener),
     onReattachRequired: (listener) => engine.onReattachRequired(listener),
@@ -83,9 +79,8 @@ export function createInProcessSelectionAuthorityClient(
   );
 }
 
-/** An engine plus the single window's client, disposed together. */
+/** Disposing the authority releases the window's client and its engine. */
 export interface InProcessSelectionAuthority {
-  readonly engine: SelectionAuthorityEngineImpl;
   readonly client: SelectionAuthorityClient;
   dispose(): void;
 }
@@ -97,7 +92,6 @@ export function createInProcessSelectionAuthority(
   const engine = new SelectionAuthorityEngineImpl(options);
   const client = createInProcessSelectionAuthorityClient(engine, options.log);
   return {
-    engine,
     client,
     dispose: () => {
       client.dispose();
@@ -223,33 +217,6 @@ export class InMemoryAuthorityIdentitySource implements AuthorityIdentitySource 
     for (const listener of Array.from(this.listeners)) {
       listener(this.identity);
     }
-  }
-}
-
-/**
- * A {@link PreferredHostStore} kept in memory - browser/dev and tests. It is
- * identity-bucketed like the durable one, so the "another account inherits
- * nothing" property is exercised here too rather than only on desktop.
- */
-export class InMemoryPreferredHostStore implements PreferredHostStore {
-  private readonly byIdentity = new Map<string, string>();
-
-  load(identityKey: string | null): string | null {
-    if (identityKey === null) return null;
-    return this.byIdentity.get(identityKey) ?? null;
-  }
-
-  save(
-    identityKey: string | null,
-    hostId: string | null,
-  ): PreferredHostSaveResult {
-    if (identityKey === null) return { ok: true };
-    if (hostId === null) {
-      this.byIdentity.delete(identityKey);
-      return { ok: true };
-    }
-    this.byIdentity.set(identityKey, hostId);
-    return { ok: true };
   }
 }
 

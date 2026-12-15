@@ -7,6 +7,7 @@ import type {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useHostScopedMutationForClient } from "@/hooks/host/use-host-scoped-mutation";
+import type { HostDispatchAdmission } from "@/hooks/host/use-host-query";
 import { providersMutationKeys } from "@/lib/query-keys";
 
 export type StartTerminalLoginMutationResult<Captured> = UseMutationResult<
@@ -61,9 +62,13 @@ export function useProvidersStartTerminalLoginForClient<Captured>(
         >,
       ) => Captured)
     | undefined,
+  dispatch: {
+    readonly admitDispatch?: (() => Promise<HostDispatchAdmission>) | undefined;
+  },
 ): StartTerminalLoginMutationResult<Captured> {
   return useHostScopedMutationForClient(client, {
     method: "providers.startTerminalLogin",
+    admitDispatch: dispatch.admitDispatch,
     mutationKey: providersMutationKeys.startTerminalLogin(),
     errorMessage: "Couldn't open a sign-in terminal.",
     invalidateMethods: ["terminal.list"],

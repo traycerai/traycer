@@ -46,6 +46,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type ReactNode,
 } from "react";
 import { useTaskRecordRequester } from "@/hooks/epic/use-task-record-requester";
@@ -57,14 +58,8 @@ import {
   collectAssistantReplyText,
 } from "@/lib/chat/collect-assistant-reply-text";
 import { QueryClientContext, type QueryClient } from "@tanstack/react-query";
-import type { RoleClaim } from "@traycer/protocol/persistence/epic/role-claims";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import {
-  useEpicAgentRoleClaimsByAgentId,
-  useEpicArtifactRecords,
-  useOpenEpicId,
-  type EpicTreeRecord,
-} from "@/lib/epic-selectors";
+import { useOpenEpicId } from "@/lib/epic-selectors";
 import { useOptionalHostClient, type HostRpcRegistry } from "@/lib/host";
 import { spokenParagraphsFromRenderedReply } from "@/lib/speech/spoken-reply-dom";
 import {
@@ -88,9 +83,11 @@ import {
 } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import {
+  COURIER_BOT_BUBBLE_WIDTH,
   CourierBotBubble,
   CourierPullRequestCard,
 } from "@/components/courier/courier-cards";
+import { COURIER_STRIP_ROOM } from "@/components/courier/courier-strip-room";
 import {
   CourierBotReactionCallLine,
   CourierSendReactPicker,
@@ -578,7 +575,11 @@ export function AssistantMessageBody({
           }
           if (courierSkin && item.segment.kind === "interview") {
             return (
-              <ChatBlockNavigationAnchor key={key} blockId={item.id}>
+              <ChatBlockNavigationAnchor
+                key={key}
+                blockId={item.id}
+                className="rounded-4xl"
+              >
                 <CourierAnsweredQuestionCard segment={item.segment} />
               </ChatBlockNavigationAnchor>
             );
@@ -736,6 +737,7 @@ function CourierTextItem({
         author={scope.botName}
         more={[copyText]}
         react={<CourierSendReactPicker blockId={segment.id} />}
+        edit={null}
         anchor={{ messageId: segment.id, at, text: segment.markdown }}
         quoted={{ kind: "block", blockId: segment.id }}
         details={
@@ -767,19 +769,35 @@ function CourierTextItem({
       data-courier-bubble-group=""
       className="group/courier-bubble flex w-full min-w-0 flex-col items-start"
     >
-      {/* Stretched, not start-aligned: the bubble's width cap is a share of
-          this column, so the anchor around it must be as wide as the column. */}
       <div className="flex w-full min-w-0 flex-col gap-2">
-        {/* Holds just the bubble, as wide as the column: the line stands
-            beside the bubble in it, or on the bubble's edge. */}
-        <div ref={setColumn} className="relative">
-          <ChatBlockNavigationAnchor blockId={id}>
+        {/* Holds the bubble and its beside-strip in the column's full width;
+            the anchor takes the bubble's own fit/max-width cap so a highlight
+            hugs the bubble rather than extending into the empty strip lane. */}
+        <div
+          ref={setColumn}
+          className="relative"
+          style={
+            { "--courier-strip-room": COURIER_STRIP_ROOM } as CSSProperties
+          }
+        >
+          <ChatBlockNavigationAnchor
+            blockId={id}
+            className={cn(
+              "w-fit rounded-4xl",
+              besideActions ? COURIER_BOT_BUBBLE_WIDTH : "max-w-full",
+            )}
+          >
             <CourierBotBubble
               focusable={actions !== null}
-              besideActions={besideActions}
+              besideActions={false}
               ref={setBubble}
             >
-              <CourierStampedBubble side="bot" time={time} faded={false}>
+              <CourierStampedBubble
+                side="bot"
+                time={time}
+                faded={false}
+                waiting={null}
+              >
                 {quote === null ? null : <CourierBubbleQuote quote={quote} />}
                 <TextSegment
                   findUnitId={chatFindSegmentUnitId(id)}
@@ -1303,17 +1321,13 @@ function readRenderedReply(
 /**
  * The label a reference chip would show for `referenceId`, read synchronously
  * from what the window already holds (never sending a host request): first the
- * open task's agents and role claims, then a task chip or located agent chip.
+ * open task's agents, then a task chip or located agent chip.
  */
 function resolveCachedReferenceChipLabel(args: {
   readonly queryClient: QueryClient | undefined;
   readonly hostClient: HostClient<HostRpcRegistry> | null;
   readonly openTask: {
     readonly taskId: string;
-    readonly records: ReadonlyArray<EpicTreeRecord>;
-    readonly roleClaimsByAgentId: Readonly<
-      Record<string, readonly RoleClaim[]>
-    >;
     readonly chats: ReadonlyArray<ListedChatRow>;
   } | null;
   readonly referenceId: string;
@@ -1322,13 +1336,10 @@ function resolveCachedReferenceChipLabel(args: {
   if (args.openTask !== null) {
     const resolution = resolveAgentReference({
       referenceId: args.referenceId,
-      records: args.openTask.records,
-      roleClaimsByAgentId: args.openTask.roleClaimsByAgentId,
       chats: args.openTask.chats,
     });
     switch (resolution.kind) {
       case "listed-chat":
-      case "legacy":
         return resolution.label;
       case "tie":
       case "pending-move":
@@ -1406,19 +1417,17 @@ function ResolvedBoundaryReplyReadAloud({
   // are read under the key they were cached by.
   const hostClient = useTaskRecordRequester(useOptionalHostClient());
   const taskId = useOpenEpicId();
-  const records = useEpicArtifactRecords();
-  const roleClaimsByAgentId = useEpicAgentRoleClaimsByAgentId();
   const chats = useListedChatRows();
   const resolveAgentLabel = useCallback<AgentLabelResolver>(
     (referenceId, display) =>
       resolveCachedReferenceChipLabel({
         queryClient,
         hostClient,
-        openTask: { taskId, records, roleClaimsByAgentId, chats },
+        openTask: { taskId, chats },
         referenceId,
         display,
       }),
-    [queryClient, hostClient, taskId, records, roleClaimsByAgentId, chats],
+    [queryClient, hostClient, taskId, chats],
   );
   return (
     <BoundaryReplyReadAloud
@@ -1582,7 +1591,7 @@ function AssistantSpeedMetaRow(props: { readonly meta: AssistantTurnMeta }) {
 /**
  * The Profile row's value, annotated when an environment variable - not the
  * named profile - is what actually authenticated the turn:
- * `Terminal account (bypassed — env: ANTHROPIC_API_KEY)`.
+ * `Local sign-in (bypassed — env: ANTHROPIC_API_KEY)`.
  *
  * The bare label alone answers "which account ran this?" WRONG in that case,
  * because a provider CLI prefers an env key/token over its own signed-in store.

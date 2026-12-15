@@ -667,11 +667,12 @@ describe("traycer profile list 10.11 keys", () => {
         "  row-sign-in  Signed out  work@example.test    disabled  Needs a sign-in  ok",
         "  row-waiting  Slow        -                    enabled   Not ready yet    ok",
         "  row-term     Record      record@example.test  enabled   authenticated    ok",
-        "               Terminal account on this computer",
+        "               Local sign-in on this computer",
         "",
         "codex (Codex)",
         "  PROFILE  LABEL     ACCOUNT            STATE    SIGN-IN        LIMIT",
         "  ambient  Terminal  term@example.test  enabled  authenticated  ok",
+        "           Local sign-in on this computer",
       ].join("\n"),
     );
     expect(result.data).toEqual({
@@ -859,7 +860,7 @@ describe("traycer profile list 10.11 keys", () => {
         "  row-two     Two     -        enabled  authenticated  ok",
         "              Also named: A, B",
         "  row-both    Both    -        enabled  authenticated  ok",
-        "              Terminal account on this computer",
+        "              Local sign-in on this computer",
         "              Also named: A, B",
         "  row-empty   Empty   -        enabled  authenticated  ok",
         "  row-absent  Absent  -        enabled  authenticated  ok",
@@ -867,6 +868,7 @@ describe("traycer profile list 10.11 keys", () => {
         "codex (Codex)",
         "  PROFILE  LABEL     ACCOUNT            STATE    SIGN-IN        LIMIT",
         "  ambient  Terminal  term@example.test  enabled  authenticated  ok",
+        "           Local sign-in on this computer",
       ].join("\n"),
     );
     const listed = {

@@ -42,3 +42,54 @@ function subscribe(listener: () => void): () => void {
 function isPublished(): boolean {
   return currentApi !== null;
 }
+
+/**
+ * Whether the app is up past the host-readiness gate on an ordinary route
+ * (`useDefaultHostGateOpen`), published by `SystemTabModalHost`. Settings and
+ * History open as modals only then: before it, the gate shows Settings only as
+ * its routed page, and a modal over a page the gate holds back would be lost.
+ */
+let systemModalsAvailable = false;
+const availabilityListeners = new Set<() => void>();
+
+export function setSystemModalsAvailable(available: boolean): void {
+  if (systemModalsAvailable === available) return;
+  systemModalsAvailable = available;
+  for (const listener of [...availabilityListeners]) listener();
+}
+
+export function areSystemModalsAvailable(): boolean {
+  return systemModalsAvailable;
+}
+
+export function useSystemModalsAvailable(): boolean {
+  return useSyncExternalStore(
+    subscribeAvailability,
+    areSystemModalsAvailable,
+    areSystemModalsAvailable,
+  );
+}
+
+function subscribeAvailability(listener: () => void): () => void {
+  availabilityListeners.add(listener);
+  return () => {
+    availabilityListeners.delete(listener);
+  };
+}
+
+/**
+ * How many times Settings or History has been asked to open in this window
+ * (`openSettings`, `openHistory`, a Settings or History intent, a /settings or
+ * /epics link). A page handing over to its modal after stepping back notes it
+ * when it starts, and opens nothing if a newer request came in meanwhile: the
+ * person asked for something since.
+ */
+let systemModalRequests = 0;
+
+export function noteSystemModalRequest(): void {
+  systemModalRequests += 1;
+}
+
+export function systemModalRequestCount(): number {
+  return systemModalRequests;
+}

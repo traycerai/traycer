@@ -32,10 +32,17 @@ function anchorLease(release: (() => void) | null): BotSettingsAnchorLease {
   };
 }
 
+/**
+ * What the task surface draws for the bot: its settings, or one of the
+ * confirms its settings open, opened alone from the bot's row menu.
+ */
+export type BotSettingsView = "settings" | "archive" | "delete";
+
 /** The bot whose settings are open, and the task it is in. */
 export interface BotSettingsTarget {
   readonly taskId: string;
   readonly botChatId: string;
+  readonly view: BotSettingsView;
   /** The control that opened the settings, which closing returns focus to. */
   readonly opener: HTMLElement | null;
   readonly anchor: BotSettingsAnchorLease;
@@ -62,6 +69,29 @@ export function openBotSettings(
   opener: HTMLElement | null,
   releaseAnchor: (() => void) | null,
 ): void {
+  openBotView({ taskId, botChatId, view: "settings", opener, releaseAnchor });
+}
+
+/** An opening of the bot's settings, or of one of their confirms alone. */
+interface BotViewRequest {
+  readonly taskId: string;
+  readonly botChatId: string;
+  readonly view: BotSettingsView;
+  /** The control that opened it, which closing returns focus to. */
+  readonly opener: HTMLElement | null;
+  /** Called once the opening has closed and given focus back. */
+  readonly releaseAnchor: (() => void) | null;
+}
+
+/** Archive bot's or Delete bot's confirm, without the settings around it. */
+export function openBotConfirm(
+  request: BotViewRequest & { readonly view: "archive" | "delete" },
+): void {
+  openBotView(request);
+}
+
+function openBotView(request: BotViewRequest): void {
+  const { taskId, botChatId, view, opener, releaseAnchor } = request;
   const previous = useBotSettingsDialogStore.getState().target;
   previous?.anchor.close();
   nextSettingsOpening += 1;
@@ -69,6 +99,7 @@ export function openBotSettings(
     target: {
       taskId,
       botChatId,
+      view,
       opener,
       anchor: anchorLease(releaseAnchor),
       opening: nextSettingsOpening,

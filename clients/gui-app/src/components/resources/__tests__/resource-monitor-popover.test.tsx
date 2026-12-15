@@ -2241,8 +2241,7 @@ describe("ResourceMonitorPopover", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: "Select worker" }));
     fireEvent.click(screen.getByRole("button", { name: "Kill 1 selected" }));
 
-    // The scope's own host - the panel derives its default kill target from
-    // the host it is scoped to, not from a second reader of "the active host".
+    // The panel derives the default kill target from its own scope.
     expect(resourcesKillMock.mutate).toHaveBeenCalledWith({
       hostId: "host-a",
       pids: [500],
@@ -5083,6 +5082,30 @@ describe("ResourceMonitorPopover · stopping a shell rather than killing it", ()
 });
 
 describe("ResourceMonitorPopover · host picker", () => {
+  it("keeps listed hosts available and retries a partially failed directory", () => {
+    const retryLists = vi.fn();
+    hostScopeMock.scope = watchingSecondHostScope({
+      listsFailed: true,
+      retryLists,
+    });
+    hostScopeMock.hasExplicitPick = true;
+    hostScopeMock.streamBinding = fakeScopedStreamBinding();
+    installStubFactory();
+    renderPopover();
+
+    fireEvent.click(screen.getByRole("button", { name: "Resources" }));
+    fireEvent.click(screen.getByTestId("settings-host-switcher"));
+
+    expect(
+      screen.getByTestId("settings-host-switcher-option-host-a"),
+    ).not.toBeNull();
+    expect(
+      screen.getByTestId("settings-host-switcher-partial-failure").textContent,
+    ).toContain("Some hosts may be missing");
+    fireEvent.click(screen.getByTestId("settings-host-switcher-retry-lists"));
+    expect(retryLists).toHaveBeenCalledOnce();
+  });
+
   it("hides the picker when there is only one host to pick", () => {
     installStubFactory();
     renderPopover();
@@ -5111,9 +5134,9 @@ describe("ResourceMonitorPopover · host picker", () => {
       screen.getByRole("button", { name: "Settings host: host-b" }),
     );
     expect(
-      within(
-        screen.getByTestId("settings-host-switcher-option-host-b"),
-      ).getByText("Computer"),
+      screen.getByRole("option", {
+        name: "the host Personal · Remote computer",
+      }),
     ).not.toBeNull();
   });
 
@@ -5158,7 +5181,7 @@ describe("ResourceMonitorPopover · host picker", () => {
     });
   });
 
-  it("routes an Other-root kill to the watched host, not the active one", () => {
+  it("routes an Other-root kill to the watched computer when another computer serves the app", () => {
     hostScopeMock.scope = watchingSecondHostScope({});
     hostScopeMock.hasExplicitPick = true;
     hostScopeMock.streamBinding = fakeScopedStreamBinding();
@@ -5202,8 +5225,7 @@ describe("ResourceMonitorPopover · host picker", () => {
     expect(
       screen.getByTestId("resource-monitor-host-unavailable"),
     ).not.toBeNull();
-    // The rows are GONE, not merely hidden: an unreachable pick has no stream
-    // of its own, so anything rendered here would be the active host's.
+    // An unreachable pick has no stream. Rows here would belong to the serving computer.
     expect(
       screen.queryByRole("searchbox", { name: "Search resources" }),
     ).toBeNull();
@@ -5219,7 +5241,7 @@ describe("ResourceMonitorPopover · host picker", () => {
     expect(returnToActive).toHaveBeenCalled();
   });
 
-  it("offers no way back to an active host for an unreachable pick when the app has none", () => {
+  it("offers no return action for an unreachable pick when no computer serves the app", () => {
     hostScopeMock.scope = watchingSecondHostScope({
       status: "unreachable",
       activeHostId: null,
@@ -5289,8 +5311,7 @@ describe("ResourceMonitorPopover · host picker", () => {
     hostScopeMock.scope = watchingSecondHostScope({});
     hostScopeMock.hasExplicitPick = true;
     hostScopeMock.streamBinding = fakeScopedStreamBinding();
-    // Named "host-a" - the ACTIVE host, not the one being watched. A stale
-    // attribution left over from before the pick, not an unattributed one.
+    // Host A served the app before the pick. Its rows still carry that attribution.
     globalResourceProjectionMock.projection = ownerRowsProjection("host-a");
     renderPopover();
 
@@ -5313,7 +5334,7 @@ describe("ResourceMonitorPopover · host picker", () => {
     expect(screen.getByText("Terminal Alpha")).not.toBeNull();
   });
 
-  it("does not render a picked host's rows while following the active host", () => {
+  it("hides the picked computer's rows when following the serving computer", () => {
     hostScopeMock.scope = SINGLE_HOST_SCOPE;
     // A projection still naming the host someone just stopped watching - the
     // exact shape of the regression this scope used to be exempt from.
@@ -5326,7 +5347,7 @@ describe("ResourceMonitorPopover · host picker", () => {
     expect(screen.queryByText("Terminal Alpha")).toBeNull();
   });
 
-  it("renders the active host's own rows once the projection stops naming another host", () => {
+  it("shows the serving computer's rows once the projection stops naming another computer", () => {
     hostScopeMock.scope = SINGLE_HOST_SCOPE;
     globalResourceProjectionMock.projection = ownerRowsProjection(null);
     renderPopover();
@@ -5420,7 +5441,7 @@ describe("ResourceMonitorPopover · host picker", () => {
     expect(await screen.findByText("Traycer Desktop")).not.toBeNull();
   });
 
-  it("hides the Desktop section while following an active host that is remote", () => {
+  it("hides the Desktop section when a remote computer serves the app", () => {
     installDesktopMetricsBridge(() =>
       Promise.resolve({ appMetrics: [desktopMetric({})] }),
     );
@@ -5535,7 +5556,7 @@ describe("ResourceMonitorPopover · host picker", () => {
     expect(returnToActive).toHaveBeenCalled();
   });
 
-  it("offers no way back to an active host for a pick too old to stream when the app has none", () => {
+  it("offers no return action for an outdated pick when no computer serves the app", () => {
     hostScopeMock.scope = watchingSecondHostScope({
       activeHostId: null,
       activeHost: null,
@@ -5555,7 +5576,7 @@ describe("ResourceMonitorPopover · host picker", () => {
     ).toBeNull();
   });
 
-  it("does not show the incompatible notice for the active host, even when unsupported", () => {
+  it("omits the incompatible notice when the serving computer lacks resource streaming", () => {
     hostScopeMock.scope = SINGLE_HOST_SCOPE;
     globalResourcesUnsupportedMock.unsupported = true;
     renderPopover();

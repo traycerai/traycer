@@ -736,7 +736,7 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", async (importOriginal) => {
 
 // Legacy cases supply gate answers; the held-auth cases run the real staged
 // gate against the auth-query boundary to exercise the Send continuation.
-// The Terminal-account line reads the host picker's options for the run's
+// The local sign-in line reads the host picker's options for the run's
 // host, including the name shown by its picker.
 vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   const { hostOptionsFixture, hostScopeOptionFixture } =
@@ -1252,7 +1252,6 @@ function StagedHostChip(): ReactElement {
     <HostSwitcher
       hosts={CHIP_HOSTS}
       selected={CHIP_HOST}
-      activeHostId="host-test"
       onSelect={() => undefined}
       action={null}
       surface="inline"
@@ -1842,7 +1841,7 @@ describe("LandingComposer direct submit gate", () => {
     expect(onlyPendingStage()).toMatchObject({ clientRequestId });
   });
 
-  describe("the Terminal-account line under the composer's own surface", () => {
+  describe("the local sign-in line under the composer's own surface", () => {
     function renderWithMention(): void {
       render(
         <LandingComposer
@@ -1870,7 +1869,7 @@ describe("LandingComposer direct submit gate", () => {
       expect(
         screen.getByTestId("terminal-account-first-mention").textContent,
       ).toBe(
-        "e2e-sbx-p1's own sign-in, which stays on e2e-sbx-p1. Sign in on Providers to use one everywhere.",
+        "This local sign-in works on e2e-sbx-p1. Add a profile in Providers to use the account everywhere.",
       );
     });
 
@@ -1880,7 +1879,7 @@ describe("LandingComposer direct submit gate", () => {
       expect(
         screen.getByTestId("terminal-account-first-mention").textContent,
       ).toBe(
-        "This computer's own sign-in, which stays on this computer. Sign in on Providers to use one everywhere.",
+        "This local sign-in works on this computer. Add a profile in Providers to use the account everywhere.",
       );
     });
   });

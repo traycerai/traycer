@@ -125,7 +125,6 @@ function emptyChatSnapshot(
       events: [],
       archivedAt: null,
       pinnedUserProviderHandle: null,
-      lastDeliveredRolesDigest: null,
     },
     access: { role: "owner", ownerUserId: TEST_USER_ID, canAct: true },
     queue: { status: "idle", items: [] },

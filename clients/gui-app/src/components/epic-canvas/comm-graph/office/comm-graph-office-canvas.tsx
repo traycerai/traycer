@@ -41,11 +41,7 @@ import { cn } from "@/lib/utils";
 import { wheelDeltaToPixels } from "@/lib/wheel-delta-to-pixels";
 import { useResolvedTheme } from "@/providers/use-resolved-theme";
 import { useThemeRevision } from "@/providers/use-theme-revision";
-import {
-  useEpicAgentActivityTiers,
-  useEpicAgentRoleClaimsByAgentId,
-} from "@/lib/epic-selectors";
-import type { RoleClaim } from "@traycer/protocol/persistence/epic/role-claims";
+import { useEpicAgentActivityTiers } from "@/lib/epic-selectors";
 import { useNotificationIndicatorsSelector } from "@/components/notifications/notification-indicator-context";
 import { attentionTone } from "@/components/notifications/notification-indicator-tones";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
@@ -612,18 +608,6 @@ interface OfficeRuntime {
    */
   readonly getNameById: () => ReadonlyMap<string, string>;
   readonly setNameById: (next: ReadonlyMap<string, string>) => void;
-  /**
-   * Every agent's role claims, in ONE map read from one store subscription.
-   *
-   * Mirrored here for the same reason as `nameById`: the plates draw the
-   * owner's claim as their second line, a claim lands asynchronously and moves
-   * nothing on the floor, and a hook per sign would be one subscription per
-   * room re-running on every unrelated claim in the epic.
-   */
-  readonly getRoleClaims: () => Readonly<Record<string, readonly RoleClaim[]>>;
-  readonly setRoleClaims: (
-    next: Readonly<Record<string, readonly RoleClaim[]>>,
-  ) => void;
 }
 
 function createOfficeRuntime(view: CommGraphTileViewState): OfficeRuntime {
@@ -665,7 +649,6 @@ function createOfficeRuntime(view: CommGraphTileViewState): OfficeRuntime {
   let loopStartListener: () => void = () => undefined;
   let hostNames: ReadonlyMap<string, string> = new Map();
   let nameById: ReadonlyMap<string, string> = new Map();
-  let roleClaims: Readonly<Record<string, readonly RoleClaim[]>> = {};
   let hoveredAgentId: string | null = null;
   let selectedAgentId: string | null = null;
   return {
@@ -805,10 +788,6 @@ function createOfficeRuntime(view: CommGraphTileViewState): OfficeRuntime {
     setNameById: (next) => {
       nameById = next;
     },
-    getRoleClaims: () => roleClaims,
-    setRoleClaims: (next) => {
-      roleClaims = next;
-    },
     takeManualControl: () => {
       autoPanEnabled = false;
       autoFitEnabled = false;
@@ -894,17 +873,6 @@ function isOnScreen(
 }
 
 const EMPTY_MATCH_IDS: ReadonlySet<string> = new Set();
-
-/** A frozen empty list, so a claimless agent does not re-render the card. */
-const NO_ROLE_CLAIMS: readonly RoleClaim[] = Object.freeze([]);
-
-function claimsOf(
-  roleClaims: Readonly<Record<string, readonly RoleClaim[]>>,
-  agentId: string,
-): readonly RoleClaim[] {
-  if (!Object.hasOwn(roleClaims, agentId)) return NO_ROLE_CLAIMS;
-  return roleClaims[agentId];
-}
 
 /** The unmeasured tile; see the placeholder note on `sceneInput`. */
 const EMPTY_VIEWPORT: OfficeSize = { width: 0, height: 0 };
@@ -1156,7 +1124,6 @@ interface DrawFrameArgs {
   readonly statusById: ReadonlyMap<string, OfficeAgentStatus>;
   readonly nameById: ReadonlyMap<string, string>;
   /** Every agent's claims, as one bulk map; a plate draws its owner's first. */
-  readonly roleClaims: Readonly<Record<string, readonly RoleClaim[]>>;
   /** One per host. A single-floor building names nothing - there is no choice to explain. */
   readonly floors: ReadonlyArray<OfficeFloor>;
   /** What the civic signs count, and what lights the medbay's beacon. */
@@ -2350,7 +2317,6 @@ function drawOfficeFrame(args: DrawFrameArgs): void {
     hoveredAgentId,
     lod,
     nameById,
-    roleClaims,
     searchMatchIds,
     selectedAgentId,
     staticFloor,
@@ -2373,7 +2339,6 @@ function drawOfficeFrame(args: DrawFrameArgs): void {
           statusById,
           nameById,
           hostNameById,
-          roleClaims,
           civicTally,
           projector,
           lod,
@@ -2964,17 +2929,6 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     // shows it.
     runtime.invalidateFrame();
   }, [nameById, runtime]);
-
-  // ONE subscription for every agent's claims, the same shape `nameById`
-  // takes: the plates read it, the hover card reads it, and a hook per sign
-  // would re-run a subscription per room whenever anyone claimed anything.
-  const roleClaimsByAgentId = useEpicAgentRoleClaimsByAgentId();
-  useEffect(() => {
-    runtime.setRoleClaims(roleClaimsByAgentId);
-    // A claim lands asynchronously and moves nothing on the floor, so the
-    // frame that shows it has to be asked for.
-    runtime.invalidateFrame();
-  }, [roleClaimsByAgentId, runtime]);
 
   // Selecting an agent names it at the middle zoom band, so the frame loop has
   // to know who that is. Pushed rather than closed over, for the same reason
@@ -4006,7 +3960,6 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
         theme: resolvedTheme,
         searchMatchIds: runtime.getSearchMatchIds(),
         nameById: runtime.getNameById(),
-        roleClaims: runtime.getRoleClaims(),
         hostNameById: runtime.getHostNames(),
         hoveredAgentId: runtime.getHoveredAgentId(),
         vehicleArt: OFFICE_VEHICLE_ART[officeView.id],
@@ -4610,7 +4563,6 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
             screenRect={hoverCard.rect}
             onPointerDown={handlePointerDown}
             onDoubleClick={handleDoubleClick}
-            roleClaims={claimsOf(roleClaimsByAgentId, hoveredAgent.id)}
             extraContent={
               <OfficeHoverSupplement
                 status={statusById.get(hoveredAgent.id) ?? "idle"}

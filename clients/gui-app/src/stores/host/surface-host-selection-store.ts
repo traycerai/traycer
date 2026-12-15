@@ -409,6 +409,30 @@ function crossWindowSafeStorage(): PersistStorage<PersistedSurfaceSelections> {
   };
 }
 
+// A repeat pick supersedes pending placement just like a changed pin.
+// Notify only live observers, without rewriting the persisted selection.
+const repeatPickListeners = new Set<(key: string) => void>();
+
+export function subscribeSurfaceHostSelection(
+  surfaceKey: string,
+  onPick: () => void,
+): () => void {
+  const repeat = (key: string): void => {
+    if (key === surfaceKey) onPick();
+  };
+  repeatPickListeners.add(repeat);
+  const unsubscribe = useSurfaceHostSelectionStore.subscribe(
+    (next, previous) => {
+      if (next.selections[surfaceKey] !== previous.selections[surfaceKey])
+        onPick();
+    },
+  );
+  return () => {
+    repeatPickListeners.delete(repeat);
+    unsubscribe();
+  };
+}
+
 export const useSurfaceHostSelectionStore =
   create<SurfaceHostSelectionStoreState>()(
     persist(
@@ -430,7 +454,10 @@ export const useSurfaceHostSelectionStore =
             );
             return;
           }
-          if (existing === selection) return;
+          if (existing === selection) {
+            for (const listener of repeatPickListeners) listener(surfaceKey);
+            return;
+          }
           withPreferenceOperation(
             { kind: "pin-set", surfaceKey, hostId: selection },
             () => set({ selections: { ...current, [surfaceKey]: selection } }),

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { profileLabelFromSnapshot } from "@traycer/protocol/host/agent/gui/profile-label";
-import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import {
   focusedTurnBody,
   type FocusedTurnBody,
@@ -842,7 +842,7 @@ describe("focusedTurnBody envelope copies", () => {
     expect(profRec2.turnProfile?.labelSnapshot).toBe(
       profileLabelFromSnapshot({ profileId: null, labelSnapshot: null }),
     );
-    expect(profRec2.turnProfile?.labelSnapshot).toBe("Terminal account");
+    expect(profRec2.turnProfile?.labelSnapshot).toBe("Local sign-in");
   });
 
   function bubbleTurn(extra: Record<string, unknown>) {

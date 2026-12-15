@@ -39,7 +39,7 @@ import {
   annotationStalenessHint,
   canvasAnnotationCardText,
 } from "@traycer/protocol/host/agent/gui/annotation-card-text";
-import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import type { BrowserSessionInfo } from "@traycer/protocol/host/browser/contracts";
 import { personRecordCopy as personRecordCopyOrNull } from "@traycer/protocol/persistence/chat-transcript/focused-copies";
 import { richTextCopy } from "@traycer/protocol/persistence/chat-transcript/focused-rich-text";

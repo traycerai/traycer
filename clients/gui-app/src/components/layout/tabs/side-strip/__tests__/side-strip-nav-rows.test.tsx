@@ -36,8 +36,11 @@ import {
   MobileExpandedStripFitsContext,
   MobileStripFormContext,
 } from "@/components/layout/tabs/mobile-strip-form-context";
+import { MobileStripFormScope } from "@/components/layout/tabs/mobile-strip-form-scope";
+import { setMobileApp, setPhoneLayoutOnly } from "@/lib/mobile-app";
 import { SideTabStrip } from "@/components/layout/tabs/side-strip/side-tab-strip";
 import { visibleSpinnerFrames } from "@/components/ui/__tests__/visible-spinner-frames";
+import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   hostRpcRegistry,
@@ -719,20 +722,76 @@ describe("SideStripNewTask in the Activity view (always primary)", () => {
     resetSharedState();
   });
 
-  describe("in the phone shell's expanded strip", () => {
-    it("expanded: New Task stays the solid primary button with its label and shortcut", async () => {
-      renderStrip("left");
-      await screen.findByTestId("side-tab-strip");
-
-      const newTask = screen.getByTestId("side-strip-new-task");
-      expect(restingFillClasses(newTask)).toEqual(["bg-primary"]);
-      expect(newTask.classList.contains("text-primary-foreground")).toBe(true);
-      expect(screen.getByTestId("side-strip-new-task-label").textContent).toBe(
-        "New Task",
+  describe("under the real MobileStripFormScope", () => {
+    function renderRealScopeStrip(widthPx: number): void {
+      document.getElementById("root")?.remove();
+      const root = document.createElement("div");
+      root.id = "root";
+      root.getBoundingClientRect = () => new DOMRect(0, 0, widthPx, 402);
+      document.body.append(root);
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        writable: true,
+        value: widthPx,
+      });
+      renderHarness(
+        <WindowsBridgeContext.Provider
+          value={{ bridge: null, hasHydrated: true }}
+        >
+          <MobileStripFormScope>
+            <SideTabStrip edge="left" ownsTitleBar={false} />
+          </MobileStripFormScope>
+        </WindowsBridgeContext.Provider>,
       );
-      const chord = useKeybindingStore.getState().bindings["epic.new"];
-      if (chord === null) throw new Error("expected a default binding");
-      expect(newTask.textContent).toContain(formatChordForDisplay(chord));
+    }
+
+    it("expanded in the installed app: New Task stays the solid primary button with its label and shortcut", async () => {
+      const originalInnerWidth = window.innerWidth;
+      setMobileApp(true);
+      setPhoneLayoutOnly(true);
+      try {
+        renderRealScopeStrip(1050);
+        await screen.findByTestId("side-tab-strip");
+
+        const newTask = screen.getByTestId("side-strip-new-task");
+        expect(restingFillClasses(newTask)).toEqual(["bg-primary"]);
+        expect(newTask.classList.contains("text-primary-foreground")).toBe(
+          true,
+        );
+        expect(
+          screen.getByTestId("side-strip-new-task-label").textContent,
+        ).toBe("New Task");
+        const chord = useKeybindingStore.getState().bindings["epic.new"];
+        if (chord === null) throw new Error("expected a default binding");
+        expect(newTask.textContent).toContain(formatChordForDisplay(chord));
+      } finally {
+        setMobileApp(false);
+        setPhoneLayoutOnly(false);
+        document.getElementById("root")?.remove();
+        Object.defineProperty(window, "innerWidth", {
+          configurable: true,
+          writable: true,
+          value: originalInnerWidth,
+        });
+      }
+    });
+
+    it("web rail: hides the reserved New Task shortcut from its tooltip", async () => {
+      const originalInnerWidth = window.innerWidth;
+      try {
+        renderRealScopeStrip(730);
+        await screen.findByTestId("side-tab-strip");
+
+        const newTask = screen.getByTestId("side-strip-new-task");
+        expect(tooltipTextNear(newTask)).toBe("New Task");
+      } finally {
+        document.getElementById("root")?.remove();
+        Object.defineProperty(window, "innerWidth", {
+          configurable: true,
+          writable: true,
+          value: originalInnerWidth,
+        });
+      }
     });
   });
 });

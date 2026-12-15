@@ -1,0 +1,32 @@
+import { createContext, use } from "react";
+
+/**
+ * What a tap on a waiting message's "Waiting" leads to: the question asks to
+ * send it into the running turn (`send_now`) or to end the turn and send it
+ * (`end_turn`). `pending` while a frame about it is on its way, when a tap
+ * does nothing.
+ */
+export interface WaitingSendOffer {
+  readonly queueItemId: string;
+  readonly action: "send_now" | "end_turn";
+  readonly pending: boolean;
+}
+
+/**
+ * A chat's answer to a person's message that waits for the running turn
+ * (`ChatMessage.waitingForTurn`): what a tap on its "Waiting" offers, by
+ * the message's queue item, and the question the tap opens, which says why
+ * it waits and offers the step. An item with no offer (the turn is stopping,
+ * or this chat cannot act) reads "Waiting" as text.
+ */
+export interface WaitingSend {
+  readonly open: (queueItemId: string) => void;
+  readonly offers: ReadonlyMap<string, WaitingSendOffer>;
+}
+
+/** `null` outside a chat that can answer it, where "Waiting" is text. */
+export const WaitingSendContext = createContext<WaitingSend | null>(null);
+
+export function useWaitingSend(): WaitingSend | null {
+  return use(WaitingSendContext);
+}

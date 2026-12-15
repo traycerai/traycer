@@ -8,7 +8,14 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { createRoot } from "react-dom/client";
-import { useChatTimelineFollowLatch } from "@/components/chat/chat-timeline-follow-latch";
+import {
+  useChatTimelineFollowLatch,
+  type ChatTimelineFollowLatch,
+} from "@/components/chat/chat-timeline-follow-latch";
+import {
+  renderedRowStamp,
+  renderedTailIsCurrent,
+} from "@/components/chat/chat-rendered-tail-proof";
 import "@/index.css";
 
 /**
@@ -26,6 +33,9 @@ import "@/index.css";
  */
 interface Row {
   readonly id: string;
+  readonly key: string;
+  readonly kind: "hydrated";
+  readonly model: { readonly id: string };
   readonly text: string;
 }
 
@@ -33,6 +43,9 @@ function makeRow(index: number): Row {
   const sentences = 1 + (index % 7);
   return {
     id: `row-${String(index)}`,
+    key: `row-${String(index)}`,
+    kind: "hydrated",
+    model: { id: `row-${String(index)}` },
     text: Array.from(
       { length: sentences },
       (_, i) =>
@@ -47,21 +60,29 @@ const INITIAL_ROWS: readonly Row[] = Array.from({ length: 40 }, (_, i) =>
 
 export function Harness() {
   const [rows, setRows] = useState<readonly Row[]>(INITIAL_ROWS);
+  const rowsRef = useRef(rows);
   const listRef = useRef<LegendListRef | null>(null);
+  const recoveringRef = useRef(false);
+  const latchRef = useRef<ChatTimelineFollowLatch | null>(null);
   const onFollowIntentChange = useCallback((isFollowing: boolean) => {
     document.body.dataset.following = String(isFollowing);
+    if (isFollowing)
+      document.body.dataset.followGrant = JSON.stringify(
+        latchRef.current?.takeFollowGrant() ?? null,
+      );
   }, []);
   const latch = useChatTimelineFollowLatch(listRef, true, rows.length > 0, {
     onFollowIntentChange,
     onReaderGesture: undefined,
     isCorrectionSuppressed: undefined,
     resolveSuppressedEndLanding: undefined,
-    isReattachSuppressed: undefined,
+    isReattachSuppressed: () => recoveringRef.current,
     isTailOutsideList: undefined,
     onReaderContact: undefined,
   });
-
   useLayoutEffect(() => {
+    latchRef.current = latch;
+    rowsRef.current = rows;
     latch.followEndIfPermitted();
   }, [rows, latch]);
 
@@ -82,6 +103,36 @@ export function Harness() {
     Object.assign(window, {
       __appendRow: () =>
         setRows((current) => [...current, makeRow(current.length)]),
+      __setRecovery: (recovering: boolean) => {
+        recoveringRef.current = recovering;
+        if (!recovering) latchRef.current?.followEndIfPermitted();
+      },
+      __keepFirstRows: (count: number) =>
+        setRows((current) => current.slice(0, count)),
+      __renderedTailProof: (key: string) => {
+        const list = listRef.current;
+        if (!list) return false;
+        return renderedTailIsCurrent(
+          list,
+          rowsRef.current,
+          key,
+          (row, element) => {
+            const rendered = element.querySelector("[data-row]");
+            return (
+              rendered?.getAttribute("data-row") === row.id &&
+              rendered.getAttribute("data-follow-stamp") ===
+                renderedRowStamp(row)
+            );
+          },
+        );
+      },
+      __setRowStamp: (key: string, stamp: string) => {
+        const node = listRef.current?.getScrollableNode();
+        const row = [...(node?.querySelectorAll("[data-row]") ?? [])].find(
+          (element) => element.getAttribute("data-row") === key,
+        );
+        row?.setAttribute("data-follow-stamp", stamp);
+      },
       __growLastRow: () =>
         setRows((current) => {
           const last = current[current.length - 1];
@@ -169,6 +220,7 @@ export function Harness() {
         renderItem={({ item }) => (
           <div
             data-row={item.id}
+            data-follow-stamp={renderedRowStamp(item)}
             style={{ padding: 12, borderBottom: "1px solid #ccc" }}
           >
             {item.text}

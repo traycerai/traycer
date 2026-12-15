@@ -1,7 +1,12 @@
 import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
-import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import { usePanelVisibilityOverrides } from "@/lib/layout/rail-view";
+import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import {
+  sameChatIdentity,
+  taskChatIdentity,
+  threadListedUnderBot,
+  type ChatIdentity,
+} from "@/components/task-bots/chat-authority";
 import {
   censusOf,
   classifiableChat,
@@ -65,7 +70,7 @@ export function taskChatRole(
 
 /**
  * What a chat is to the task panel: a bot, listed in Bots; a thread, listed
- * in Threads; an agent, which no panel lists. Any other chat (an artifact's
+ * under its bot in Bots; an agent, which no panel lists. Any other chat (an artifact's
  * chat, an archived chat) is none of these.
  */
 export type TaskPanelChatList = "bots" | "threads" | "agents" | null;
@@ -84,15 +89,21 @@ export function taskPanelChatList(
     case "bot":
       return "bots";
     case "thread": {
-      // Threads groups threads under the task's listed bots alone: live and
-      // settled, not one the host is still moving. The parent is read
-      // directly, never through this function, so a record whose thread
-      // parent points back at itself, or round a loop, ends here.
+      // Bots lists threads under the task's listed bots alone: live and
+      // settled, not one the host is still moving, and held by the same
+      // host and owner where both are known (`threadListedUnderBot`, the
+      // list's own rule). The parent is read directly, never through this
+      // function, so a record whose thread parent points back at itself, or
+      // round a loop, ends here.
       const botId = threadParentId(chat);
       const bot = botId === null ? null : chatRow(state.chats.byId, botId);
       return bot !== null &&
         bot.archivedAt === null &&
-        isSettledBot(classifiableChat(bot), census)
+        isSettledBot(classifiableChat(bot), census) &&
+        threadListedUnderBot(
+          { threadOf: botId, hostId: chat.hostId, userId: chat.userId },
+          bot,
+        )
         ? "threads"
         : null;
     }
@@ -120,10 +131,13 @@ export function isTaskBotOrThread(
   return list === "bots" || list === "threads";
 }
 
-/** A chat the task panel may have a row for. */
-export interface PanelRowRef {
+/**
+ * A chat the task panel may have a row for, as the tile shows it: its id, and
+ * the host and owner the tile names, which tell a teammate's chat from the
+ * person's own under the same id.
+ */
+export interface PanelRowRef extends ChatIdentity {
   readonly kind: "chat";
-  readonly id: string;
   /**
    * Shown as its published copy, which may be another person's chat with
    * the same id, so only a panel row proves the copy is this task's chat.
@@ -134,30 +148,34 @@ export interface PanelRowRef {
 /**
  * Whether a chat has a task panel row a reveal can land on: a bot, which Bots
  * lists; a thread someone has written in or that branched from a message,
- * which Threads lists, while Threads can be shown (`threadsShown`), unless
+ * which Bots lists under its bot (every thread under All threads), unless
  * it is set aside (`threadSetAside`): its row offers Report alone and carries
- * no node a reveal finds. Bots lists only the person's own threads under a
- * bot, with no row a reveal finds, so it never stands in. No panel lists a
- * worker.
+ * no node a reveal finds. No panel lists a worker. The row must be the one
+ * the tile shows (`row`): another person's chat under the same id, a fork of
+ * the person's own, has no row here.
  */
 export function revealableTaskChat(
   state: Pick<
     OpenEpicState,
     "chats" | "artifacts" | "deletedArtifacts" | "chatMigration"
   >,
-  chatId: string,
-  threadsShown: boolean,
+  row: ChatIdentity,
+  sessionHostId: string | null,
   threadSetAside: (chat: {
     readonly id: string;
     readonly hostId: string | null;
   }) => boolean,
 ): boolean {
-  const list = taskPanelChatList(state, chatId);
+  const chat = chatRow(state.chats.byId, row.id);
+  if (
+    chat === null ||
+    !sameChatIdentity(row, taskChatIdentity(chat, sessionHostId))
+  )
+    return false;
+  const list = taskPanelChatList(state, row.id);
   if (list === "bots") return true;
-  if (list !== "threads" || !threadsShown) return false;
-  const chat = chatRow(state.chats.byId, chatId);
+  if (list !== "threads") return false;
   return (
-    chat !== null &&
     (chat.title.length > 0 || (chat.anchorMessageId ?? "").length > 0) &&
     !threadSetAside({ id: chat.id, hostId: chat.hostId })
   );
@@ -170,10 +188,7 @@ export function revealableTaskChat(
  * task's session there is no panel, so no row.
  */
 export function useTaskPanelHasRow(row: PanelRowRef): boolean {
-  const phone = useIsMobileViewport();
-  const overrides = usePanelVisibilityOverrides();
-  // The phone's drawer lists every panel, those switched off under its More.
-  const threadsShown = phone || overrides.threads !== false;
+  const sessionHostId = useEpicSessionHostId();
   const hostId = useMaybeEpicStore(
     (state) => chatRow(state.chats.byId, row.id)?.hostId ?? null,
     null,
@@ -184,7 +199,7 @@ export function useTaskPanelHasRow(row: PanelRowRef): boolean {
   return useMaybeEpicStore(
     (state) =>
       !row.published &&
-      revealableTaskChat(state, row.id, threadsShown, () => setAside),
+      revealableTaskChat(state, row, sessionHostId, () => setAside),
     false,
   );
 }

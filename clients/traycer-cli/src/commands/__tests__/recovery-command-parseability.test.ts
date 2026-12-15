@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { buildProgramWithAgentRoles } from "../../index";
+import { buildProgram } from "../../index";
 import {
   neuterActions,
   parseCommand as parseCommandWithProgram,
@@ -196,12 +196,7 @@ async function parseCommand(
   tokens: readonly string[],
   opts: { readonly strict: boolean },
 ): Promise<{ ok: true } | { ok: false; error: unknown }> {
-  // `true` so feature-flagged subtrees (e.g. `agent role list`, gated on
-  // `agentRolesEnabled`) are registered - `buildProgram()` alone reads a
-  // possibly-disabled feature setting, which would make this scanner's
-  // validation depend on ambient config rather than the real command
-  // surface.
-  const program = buildProgramWithAgentRoles(true);
+  const program = buildProgram();
   neuterActions(program);
   program.exitOverride();
   program.configureOutput({

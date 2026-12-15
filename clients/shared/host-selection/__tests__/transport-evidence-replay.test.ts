@@ -16,7 +16,6 @@ import type { RotatingSelectionAuthorityClient } from "../buffered-selection-aut
 import {
   InMemoryAuthorityIdentitySource,
   InMemoryHostFleetSource,
-  InMemoryPreferredHostStore,
   createInProcessSelectionAuthorityClient,
   inertLocalHostOutageSignal,
   unavailableLocalHostEnsurePort,
@@ -81,7 +80,6 @@ function buildFixture(): Fixture {
     identity,
     localHostEnsure: unavailableLocalHostEnsurePort,
     localOutage: inertLocalHostOutageSignal,
-    preferredStore: new InMemoryPreferredHostStore(),
     clock,
     newIncarnationId: createIncrementingIncarnationIds(),
     log: silentAuthorityLog,

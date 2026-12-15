@@ -54,8 +54,7 @@ import type {
 } from "../ipc/runner-ipc-bridge";
 
 /**
- * The identity the persisted preference is scoped to, and the generation the
- * engine keys membership on.
+ * The signed-in identity and the generation the engine uses for fleet membership.
  *
  * The generation increments ONLY when the local USER changes - never on a
  * token rotation or cloud verification. That distinction matters: the auth
@@ -1160,10 +1159,9 @@ export class DesktopHostFleetSource implements HostFleetSource {
 }
 
 /**
- * One registry row as the fleet needs it: the id, whether the registry calls
- * it a sandbox (a member the engine never auto-selects), whether a team owns
- * it (never the app-wide host) and how it is reached (a rank for the engine's
- * own pick); see `HostFleetEntry`.
+ * The engine excludes sandboxes and team-owned remote computers from
+ * automatic selection. A team-owned local computer can still serve.
+ * The route ranks eligible candidates.
  */
 interface FleetRow {
   readonly hostId: string;

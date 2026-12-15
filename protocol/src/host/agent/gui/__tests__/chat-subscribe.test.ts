@@ -121,7 +121,6 @@ const chat: Chat = {
   events: [],
   archivedAt: null,
   pinnedUserProviderHandle: null,
-  lastDeliveredRolesDigest: null,
 };
 
 const event: ChatEvent = {
@@ -2314,7 +2313,7 @@ describe("chat.subscribe@1.6 (image generation)", () => {
     }
     expect(toolCall.imageResults).toHaveLength(2);
     expect(parsed.snapshot.chat).toHaveProperty("pinnedUserProviderHandle");
-    expect(parsed.snapshot.chat).toHaveProperty("lastDeliveredRolesDigest");
+    expect(parsed.snapshot.chat.lastDeliveredRolesDigest).toBeNull();
   });
 });
 

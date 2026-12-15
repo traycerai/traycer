@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
+import type { LegendListReaderAnchor } from "@legendapp/list/react";
 
 import { isRecord } from "@/lib/editor/prosemirror-json";
 
@@ -1015,6 +1016,158 @@ function sliceFunction(source: string, name: string): string {
     throw new Error(`${name} is not in the installed build`);
   }
   return source.slice(start, end + 2);
+}
+
+/**
+ * The installed build's own `recheckReaderAnchor` handle method, projection
+ * publication, hold, scheduler and reporter, run over a one-row list. What the
+ * list supplies around them (positions, scroller geometry, the offset write)
+ * is the fixture's: geometry changes here move only the scroller, so a report
+ * is the producer's own decision.
+ */
+function loadReaderAnchorRecheck(source: string) {
+  const names = [
+    "announcesScrollerMoves",
+    "getReaderAnchor",
+    "getReaderAnchorOffsetInRow",
+    "getReaderAnchorReach",
+    "getReaderAnchorScroller",
+    "hasReaderAnchorCandidate",
+    "holdReaderAnchor",
+    "isReaderAnchorCurrent",
+    "isReaderAnchorRangePending",
+    "isReaderAnchorUsable",
+    "readerAnchorCandidateSurvives",
+    "readerAnchorHasOtherOwner",
+    "readerAnchorPassHasSameOwner",
+    "readerAnchorScreenOffset",
+    "rebaseReplacedReaderAnchorCandidates",
+    "recheckReaderAnchor",
+    "reportReaderAnchorHeld",
+    "resumeReaderAnchor",
+    "scheduleReaderAnchorRecheck",
+  ];
+  const between = (start: string, end: string): string => {
+    const from = source.indexOf(start);
+    const to = source.indexOf(end, from);
+    if (from === -1 || to === -1) {
+      throw new Error(`${start} is not in the installed build`);
+    }
+    return source.slice(from, to);
+  };
+  const events: unknown[] = [];
+  const node = {
+    scrollTop: 100,
+    scrollHeight: 200,
+    clientHeight: 100,
+    dispatchEvent: (event: unknown) => {
+      events.push(isRecord(event) ? event.detail : undefined);
+      return true;
+    },
+  };
+  const scheduled = new Set<string>();
+  const state = {
+    props: { keyExtractor: (item: string) => item },
+    indexByKey: new Map([["row", 0]]),
+    positions: [100],
+    containerItemKeys: new Map(),
+    refScroller: { current: { getScrollableNode: () => node } },
+    scheduledWork: {
+      has: (name: string) => scheduled.has(name),
+      cancel: (name: string) => scheduled.delete(name),
+    },
+    imperativeScrollGeneration: 0,
+    readerAnchorCommittedTotalSize: 200,
+    readerAnchorRendered: undefined as LegendListReaderAnchor | undefined,
+    readerAnchorCommitted: undefined as LegendListReaderAnchor | undefined,
+    readerAnchorReportRequest: undefined as LegendListReaderAnchor | undefined,
+    scrollingTo: undefined as object | undefined,
+  };
+  const microtasks: Array<() => void> = [];
+  const writes: number[] = [];
+  const makeProjection = (generation: number): LegendListReaderAnchor => ({
+    generation,
+    candidates: [{ key: "row", node: null, offsetInRow: 0, screenOffset: 0 }],
+  });
+  const projection = makeProjection(4);
+  state.readerAnchorRendered = projection;
+  state.readerAnchorCommitted = projection;
+  const control = { interruptWrite: false };
+  const invoke: unknown = runInNewContext(
+    `
+let imperativeScrollToken = 0;
+const signals = { readyToRender: true, scrollAdjustPending: 0, totalSize: 200 };
+const ctx = { state, viewRefs: new Map() };
+function queueMicrotask(callback) { microtasks.push(callback); }
+function peek$(ctx, name) { return signals[name]; }
+function hasActiveInitialScroll(listState) { return listState.initialScroll !== undefined; }
+function initialScrollWasSuperseded() { return false; }
+function endInitialScrollForReader() {}
+function scheduleEdgeAnchorRetake() {}
+function observeReaderAnchorRange() {}
+function getStartOffsetAdjustment() { return 0; }
+function requestAdjust(ctx, diff) {
+  writes.push(diff);
+  node.scrollTop += diff;
+  if (control.interruptWrite) {
+    state.imperativeScrollGeneration += 1;
+    state.scrollingTo = {};
+  }
+}
+function calculateItemsInView(ctx, params = {}) {
+  const anchor = getReaderAnchor(ctx);
+  const owner = { committed: state.readerAnchorCommitted, rendered: state.readerAnchorRendered, command: state.imperativeScrollGeneration };
+  return anchor !== undefined && holdReaderAnchor(ctx, anchor, !!params.readerAnchorRecheck, owner);
+}
+${names.map((name) => sliceFunction(source, name)).join("\n")}
+const handle = { cancelPendingScroll: () => false,
+${between("    retireReaderAnchor: ", "    setVisibleContentAnchorOffset: ")}
+};
+function publishProjection(readerAnchor) {
+  const commandAtRender = state.imperativeScrollGeneration;
+  state.readerAnchorRendered = readerAnchor;
+${between("    if (state.readerAnchorCommitted !== readerAnchor) {", "  }, [readerAnchor]);")}
+}
+
+const actions = { ...handle, publishProjection, resume: () => resumeReaderAnchor(ctx) };
+(action, args) => actions[action](...args);
+`,
+    { state, node, writes, microtasks, control, CustomEvent },
+  );
+  if (typeof invoke !== "function") {
+    throw new Error("Missing reader-anchor runtime entry points");
+  }
+  return {
+    projection,
+    node,
+    state,
+    scheduled,
+    events,
+    writes,
+    control,
+    makeProjection,
+    recheck: (
+      generation: number,
+      anchor: LegendListReaderAnchor | undefined,
+    ): unknown =>
+      Reflect.apply(invoke, undefined, [
+        "recheckReaderAnchor",
+        anchor === undefined ? [generation] : [generation, anchor],
+      ]),
+    retire: (generation: number): unknown =>
+      Reflect.apply(invoke, undefined, ["retireReaderAnchor", [generation]]),
+    publishProjection: (next: LegendListReaderAnchor): void => {
+      Reflect.apply(invoke, undefined, ["publishProjection", [next]]);
+    },
+    resumeAndFlush: (): void => {
+      Reflect.apply(invoke, undefined, ["resume", []]);
+      for (let pass = 0; microtasks.length > 0; pass++) {
+        if (pass > 10)
+          throw new Error("Reader-anchor microtasks did not settle");
+        microtasks.shift()?.();
+      }
+    },
+  };
 }
 
 interface HeldRow {
@@ -2201,6 +2354,96 @@ recheckReaderAnchor(ctx);`,
           },
         ),
       ).toBe(true);
+    });
+
+    describe(`${file} reader-anchor report request`, () => {
+      // A held pass at rest over one row. The first hold records the receipt
+      // that later quiet holds compare against.
+      const settled = () => {
+        const model = loadReaderAnchorRecheck(
+          readFileSync(join(packageDir, file), "utf8"),
+        );
+        expect(model.recheck(4, undefined)).toBe(true);
+        expect(model.events).toHaveLength(1);
+        return model;
+      };
+      it("reports an unchanged result once when asked and stays quiet otherwise", () => {
+        const model = settled();
+        // The scroller and content shorten together: the geometry changed,
+        // the receipt's signature did not.
+        model.node.clientHeight = 90;
+        model.node.scrollHeight = 190;
+        expect(model.recheck(4, undefined)).toBe(true);
+        expect(model.events).toHaveLength(1);
+        expect(model.recheck(4, model.projection)).toBe(true);
+        expect(model.events).toHaveLength(2);
+        expect(model.events[1]).toMatchObject({
+          pending: false,
+          refused: false,
+          remainder: 0,
+        });
+        expect(model.recheck(4, undefined)).toBe(true);
+        expect(model.events).toHaveLength(2);
+        expect(model.writes).toEqual([]);
+      });
+
+      it("keeps a blocked request until a real resume reports it", () => {
+        const model = settled();
+        model.scheduled.add("mvcpRecalculate");
+        expect(model.recheck(4, model.projection)).toBe(false);
+        expect(model.events).toHaveLength(1);
+        model.scheduled.delete("mvcpRecalculate");
+        model.resumeAndFlush();
+        expect(model.events).toHaveLength(2);
+        model.resumeAndFlush();
+        expect(model.events).toHaveLength(2);
+      });
+
+      it("drops a request when another projection of its generation is committed or the generation retires", () => {
+        const model = settled();
+        model.scheduled.add("mvcpRecalculate");
+        expect(model.recheck(4, model.projection)).toBe(false);
+        const replacement = model.makeProjection(4);
+        model.publishProjection(replacement);
+        expect(model.state.readerAnchorReportRequest).toBeUndefined();
+        model.scheduled.delete("mvcpRecalculate");
+        model.resumeAndFlush();
+        expect(model.events).toHaveLength(2);
+        // Only the object the list now holds can ask.
+        expect(model.recheck(4, model.projection)).toBe(false);
+        expect(model.recheck(5, replacement)).toBe(false);
+        expect(model.events).toHaveLength(2);
+
+        model.scheduled.add("mvcpRecalculate");
+        expect(model.recheck(4, replacement)).toBe(false);
+        expect(model.retire(3)).toBe(false);
+        expect(model.state.readerAnchorReportRequest).toBe(replacement);
+        expect(model.retire(4)).toBe(false);
+        expect(model.state.readerAnchorReportRequest).toBeUndefined();
+        model.scheduled.delete("mvcpRecalculate");
+        model.resumeAndFlush();
+        expect(model.events).toHaveLength(2);
+      });
+
+      it("returns true after an interrupted write but reports only once a hold runs", () => {
+        const model = settled();
+        model.node.scrollHeight = 220;
+        model.state.positions[0] = 120;
+        model.control.interruptWrite = true;
+        expect(model.recheck(4, model.projection)).toBe(true);
+        expect(model.node.scrollTop).toBe(120);
+        expect(model.events).toHaveLength(1);
+        model.state.scrollingTo = undefined;
+        model.control.interruptWrite = false;
+        model.resumeAndFlush();
+        expect(model.events).toHaveLength(2);
+        expect(model.events[1]).toMatchObject({
+          pending: false,
+          refused: false,
+          remainder: 0,
+        });
+        expect(model.writes).toEqual([20]);
+      });
     });
 
     it(`${file} keeps exclusions when a capture is re-keyed`, () => {

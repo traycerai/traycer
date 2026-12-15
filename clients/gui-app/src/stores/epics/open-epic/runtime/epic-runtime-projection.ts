@@ -502,6 +502,8 @@ export type PoolTaskUnserved = "lanes" | "task";
  */
 export interface EpicRuntimeProjection
   extends EpicRecordsProjection, EpicRoomsProjection, EpicControlProjection {
+  /** Lead snapshot publication only. Removed before applying the store patch. */
+  readonly snapshotAppliedAt?: number;
   /** Viewer generation whose full chat-record answer reached this worker. */
   readonly externalFactsEpoch?: number | null;
   readonly poolTaskStatus:

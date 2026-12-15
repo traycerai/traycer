@@ -9,7 +9,6 @@ import {
   epicDeletedArtifactRecordSchema,
   epicStateMetaPatchSchema,
   epicStateMetaProjectionSchema,
-  epicStateRoleClaimsProjectionSchema,
   epicStateSnapshotBasisSchema,
   epicStateSubscribeClientFrameSchemaV10,
   epicStateSubscribeOpenRequestSchemaV10,
@@ -367,8 +366,6 @@ const commentThreadRemovalFixture = {
   revision: 0,
 };
 
-const emptyRoleClaimsProjectionFixture = { revision: 0, claims: [] };
-
 const epicMetaFixture = { title: "An epic", updatedAt: 1 };
 const epicMetaSnapshotFixture = { revision: 0, meta: epicMetaFixture };
 const epicMetaPatchFixture = {
@@ -412,7 +409,6 @@ describe("epic.state.subscribe@1.0", () => {
       epicMeta: epicMetaSnapshotFixture,
       artifactRecords: [specArtifactFixture],
       deletedArtifacts: [deletedSpecArtifactFixture],
-      roleClaims: emptyRoleClaimsProjectionFixture,
       commentThreads: [commentThreadFixture],
       hasBinaryPayload: false,
     });
@@ -467,7 +463,6 @@ describe("epic.state.subscribe@1.0", () => {
       commentThreadUpserts: [],
       commentThreadRemovals: [],
       epicMeta: null,
-      roleClaims: null,
       hasBinaryPayload: false,
     };
 
@@ -483,7 +478,6 @@ describe("epic.state.subscribe@1.0", () => {
       ["commentThreadUpserts", [commentThreadFixture]],
       ["commentThreadRemovals", [commentThreadRemovalFixture]],
       ["epicMeta", epicMetaPatchFixture],
-      ["roleClaims", emptyRoleClaimsProjectionFixture],
     ] as const)("accepts a delta carrying only %s", (field, value) => {
       const delta = { ...emptyDelta, [field]: value };
       const result = epicStateSubscribeServerFrameSchemaV10.safeParse(delta);
@@ -505,7 +499,6 @@ describe("epic.state.subscribe@1.0", () => {
           epicMeta: epicMetaSnapshotFixture,
           artifactRecords: [],
           deletedArtifacts: [],
-          roleClaims: emptyRoleClaimsProjectionFixture,
           commentThreads: [],
         },
       ],
@@ -523,7 +516,6 @@ describe("epic.state.subscribe@1.0", () => {
           commentThreadUpserts: [],
           commentThreadRemovals: [],
           epicMeta: null,
-          roleClaims: null,
         },
       ],
       [
@@ -705,22 +697,6 @@ describe("epic.state.subscribe@1.0", () => {
     ).toBe(true);
   });
 
-  describe("epicStateRoleClaimsProjectionSchema is a revisioned SET, not a bare array", () => {
-    it("accepts {revision, claims}", () => {
-      expect(
-        epicStateRoleClaimsProjectionSchema.safeParse(
-          emptyRoleClaimsProjectionFixture,
-        ).success,
-      ).toBe(true);
-    });
-
-    it("rejects the old bare-array shape", () => {
-      expect(epicStateRoleClaimsProjectionSchema.safeParse([]).success).toBe(
-        false,
-      );
-    });
-  });
-
   describe("epic meta is a revisioned RECORD - the same racing-cold-read problem epic.getWorkspaceContext's epicLight creates for the title", () => {
     it("epicStateMetaProjectionSchema parses {revision, meta}", () => {
       expect(
@@ -776,7 +752,6 @@ describe("epic.state.subscribe@1.0", () => {
         commentThreadUpserts: [],
         commentThreadRemovals: [],
         epicMeta: withoutRevision,
-        roleClaims: null,
         hasBinaryPayload: false,
       };
       expect(
@@ -810,7 +785,6 @@ describe("epic.state.subscribe@1.0", () => {
           "artifactRecords",
           "deletedArtifacts",
           "commentThreads",
-          "roleClaims",
           "epicMeta",
         ],
       },
@@ -1586,7 +1560,6 @@ describe("epic.state.subscribe@1.1: tombstones carry artifact metadata; @1.0 sta
     commentThreadUpserts: [],
     commentThreadRemovals: [],
     epicMeta: null,
-    roleClaims: null,
     hasBinaryPayload: false,
   };
 
@@ -1703,7 +1676,6 @@ describe("epic.state.subscribe@1.3: html, canvas and file artifact records and t
     commentThreadUpserts: [],
     commentThreadRemovals: [],
     epicMeta: null,
-    roleClaims: null,
     hasBinaryPayload: false,
   };
   const newKindSnapshot = {
@@ -1715,7 +1687,6 @@ describe("epic.state.subscribe@1.3: html, canvas and file artifact records and t
     epicMeta: { revision: 0, meta: { title: "An epic", updatedAt: 1 } },
     artifactRecords: [htmlRecord, canvasRecord, fileRecord, markdownRecord],
     deletedArtifacts: tombstones,
-    roleClaims: { revision: 0, claims: [] },
     commentThreads: [],
     hasBinaryPayload: false,
   };
@@ -1854,7 +1825,6 @@ describe("epic.state.subscribe@1.4: comment thread records carry anchor fields; 
     commentThreadUpserts: [anchoredThread],
     commentThreadRemovals: [],
     epicMeta: null,
-    roleClaims: null,
     hasBinaryPayload: false,
   };
   const snapshot = {
@@ -1866,7 +1836,6 @@ describe("epic.state.subscribe@1.4: comment thread records carry anchor fields; 
     epicMeta: { revision: 0, meta: { title: "An epic", updatedAt: 1 } },
     artifactRecords: [],
     deletedArtifacts: [],
-    roleClaims: { revision: 0, claims: [] },
     commentThreads: [anchoredThread],
     hasBinaryPayload: false,
   };
@@ -1961,7 +1930,6 @@ describe("epic.state.subscribe@1.7: cancelled tickets and stories; 1.0-1.6 stay 
       epicMeta: epicMetaSnapshotFixture,
       artifactRecords,
       deletedArtifacts,
-      roleClaims: emptyRoleClaimsProjectionFixture,
       commentThreads: [],
       hasBinaryPayload: false,
     };
@@ -1980,7 +1948,6 @@ describe("epic.state.subscribe@1.7: cancelled tickets and stories; 1.0-1.6 stay 
       commentThreadUpserts: [],
       commentThreadRemovals: [],
       epicMeta: null,
-      roleClaims: null,
       hasBinaryPayload: false,
     };
   }

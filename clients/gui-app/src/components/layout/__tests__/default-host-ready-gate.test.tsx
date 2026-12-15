@@ -405,7 +405,6 @@ function syncAuthorityStore(authority: TestAuthority): void {
   const snapshot = authority.engine.snapshot();
   applyAuthoritySnapshot({
     attached: true,
-    preferredHostId: snapshot.preferredHostId,
     targetHostId: snapshot.targetHostId,
     effectiveHostId: snapshot.effectiveHostId,
     servingPeer: snapshot.servingPeer,
@@ -475,12 +474,12 @@ function loseAuthorityPeer(
   }
 }
 
-async function authorityWithServingComputer(poolConfigured: boolean): Promise<{
+function authorityWithServingComputer(poolConfigured: boolean): {
   readonly authority: TestAuthority;
   readonly reporterId: string;
   readonly incarnationId: string;
   readonly computerHostId: string;
-}> {
+} {
   const computerHostId = "computer-authority-clock";
   const authority = createTestAuthority({
     initialFleet: {
@@ -495,12 +494,6 @@ async function authorityWithServingComputer(poolConfigured: boolean): Promise<{
   const reporterId = "window";
   const incarnationId = attachAuthorityReporter(authority, reporterId);
   authority.fleet.publish(1, null, [fleetHost(computerHostId, "remote")]);
-  const activation = await authority.engine.activate(
-    reporterId,
-    incarnationId,
-    computerHostId,
-  );
-  if (!activation.ok) throw new Error("computer activation was refused");
   if (poolConfigured) {
     authority.engine.ingestEvidence(
       reporterId,
@@ -526,12 +519,12 @@ async function authorityWithServingComputer(poolConfigured: boolean): Promise<{
   return { authority, reporterId, incarnationId, computerHostId };
 }
 
-async function authorityWithConnectingRemote(): Promise<{
+function authorityWithConnectingRemote(): {
   readonly authority: TestAuthority;
   readonly reporterId: string;
   readonly incarnationId: string;
   readonly remoteHostId: string;
-}> {
+} {
   const remoteHostId = "remote-authority-clock";
   const authority = createTestAuthority({
     initialFleet: {
@@ -546,12 +539,6 @@ async function authorityWithConnectingRemote(): Promise<{
   const reporterId = "window";
   const incarnationId = attachAuthorityReporter(authority, reporterId);
   authority.fleet.publish(1, null, [fleetHost(remoteHostId, "remote")]);
-  const activation = await authority.engine.activate(
-    reporterId,
-    incarnationId,
-    remoteHostId,
-  );
-  if (!activation.ok) throw new Error("remote activation was refused");
   return { authority, reporterId, incarnationId, remoteHostId };
 }
 
@@ -1003,7 +990,6 @@ describe("<HostReadyGate />", () => {
       act(() => {
         useSelectionAuthorityStore.getState().applyKernelSnapshot({
           attached: true,
-          preferredHostId: null,
           targetHostId: "local-host",
           effectiveHostId: "local-host",
           servingPeer: { kind: "computer", hostId: "local-host" },
@@ -1044,7 +1030,6 @@ describe("<HostReadyGate />", () => {
       act(() => {
         useSelectionAuthorityStore.getState().applyKernelSnapshot({
           attached: true,
-          preferredHostId: null,
           targetHostId: null,
           effectiveHostId: null,
           servingPeer: null,
@@ -1067,7 +1052,6 @@ describe("<HostReadyGate />", () => {
         act(() => {
           useSelectionAuthorityStore.getState().applyKernelSnapshot({
             attached: true,
-            preferredHostId: null,
             targetHostId: null,
             effectiveHostId: null,
             servingPeer: null,
@@ -1470,7 +1454,6 @@ describe("<HostReadyGate />", () => {
       // instead of a silently-missing input.
       const snapshot: SelectionKernelSnapshot = {
         attached: true,
-        preferredHostId: null,
         targetHostId: "local-host",
         effectiveHostId: null,
         servingPeer: null,
@@ -1485,9 +1468,9 @@ describe("<HostReadyGate />", () => {
 
     it.each(["inside", "after"] as const)(
       "the authority clock closes the real remote no-peer presentation on recovery %s its deadline",
-      async (recoveryTiming) => {
+      (recoveryTiming) => {
         const { authority, reporterId, incarnationId, remoteHostId } =
-          await authorityWithConnectingRemote();
+          authorityWithConnectingRemote();
         try {
           expect(authority.engine.snapshot().effectiveHostId).toBe(
             remoteHostId,
@@ -1570,7 +1553,6 @@ describe("<HostReadyGate />", () => {
       };
       applyAuthoritySnapshot({
         attached: true,
-        preferredHostId: hostId,
         targetHostId: hostId,
         effectiveHostId: hostId,
         servingPeer: { kind: "computer", hostId },
@@ -1592,7 +1574,6 @@ describe("<HostReadyGate />", () => {
       ) => {
         applyAuthoritySnapshot({
           attached: true,
-          preferredHostId: hostId,
           targetHostId: hostId,
           effectiveHostId: null,
           servingPeer: null,
@@ -1618,7 +1599,6 @@ describe("<HostReadyGate />", () => {
 
       applyAuthoritySnapshot({
         attached: true,
-        preferredHostId: hostId,
         targetHostId: hostId,
         effectiveHostId: null,
         servingPeer: { kind: "pool" },
@@ -1633,9 +1613,9 @@ describe("<HostReadyGate />", () => {
       expect(screen.getByRole("main").textContent).toBe("app");
     });
 
-    it("keeps the real startup card at the original 15-second mark after a late pool restart announcement", async () => {
+    it("keeps the real startup card at the original 15-second mark after a late pool restart announcement", () => {
       const { authority, reporterId, incarnationId, computerHostId } =
-        await authorityWithServingComputer(true);
+        authorityWithServingComputer(true);
       try {
         syncAuthorityStore(authority);
         renderGateWithAuthorityNarrator({
@@ -1787,9 +1767,9 @@ describe("<HostReadyGate />", () => {
       { recoveryPeer: "pool", deadline: "after" },
     ] as const)(
       "the authority clock keeps the card until $recoveryPeer recovers $deadline its deadline",
-      async ({ recoveryPeer, deadline }) => {
+      ({ recoveryPeer, deadline }) => {
         const { authority, reporterId, incarnationId, computerHostId } =
-          await authorityWithServingComputer(true);
+          authorityWithServingComputer(true);
         try {
           expect(authority.engine.snapshot().servingPeer).toEqual({
             kind: "computer",
@@ -1883,9 +1863,9 @@ describe("<HostReadyGate />", () => {
       },
     );
 
-    it("keeps the no-pool loss and recovery on the effective computer", async () => {
+    it("keeps the no-pool loss and recovery on the effective computer", () => {
       const { authority, reporterId, incarnationId, computerHostId } =
-        await authorityWithServingComputer(false);
+        authorityWithServingComputer(false);
       try {
         expect(authority.engine.snapshot().servingPeer).toEqual({
           kind: "computer",

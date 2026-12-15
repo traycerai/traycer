@@ -434,7 +434,6 @@ function snapshot(callbacks: ChatStreamCallbacks, owner: string): void {
         events: [],
         archivedAt: null,
         pinnedUserProviderHandle: null,
-        lastDeliveredRolesDigest: null,
       },
       access: { role: "owner", ownerUserId: owner, canAct: true },
       queue: { status: "idle", items: [] },
@@ -471,7 +470,6 @@ beforeEach(() => {
     );
   mountTestSelectionAuthority({
     hosts: [{ hostId: HOST, kind: "remote", teamOwned: false, route: "relay" }],
-    savedPick: HOST,
     readyComputers: [HOST],
     pool: "disabled",
   });

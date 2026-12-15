@@ -24,7 +24,6 @@ const COUNTS = {
   artifacts: 3,
   chats: 2,
   deletedArtifacts: 0,
-  roleClaims: 4,
   treeNodes: 7,
 };
 

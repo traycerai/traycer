@@ -6,7 +6,7 @@ import type { Command } from "commander";
 // ONE list, shared by the desktop and the CLI - `LIFECYCLE_ORIGIN_COMMANDS`
 // (`protocol/src/config/lifecycle-origin-commands.ts`). The CLI's own
 // `assertLifecycleOriginCommands` (`index.ts`) already checks its
-// registrations against that list on every `buildProgramWithAgentRoles`
+// registrations against that list on every `buildProgram`
 // call, including the plain `buildProgram()` this suite (and
 // `cli-lifecycle-origin-flag.test.ts`) uses. This file pins the SAME
 // invariant independently: walking the built program directly and comparing
@@ -14,10 +14,8 @@ import type { Command } from "commander";
 // drift is caught even if the production assert's own wiring were the thing
 // that broke.
 //
-// HOME is redirected to a private temp dir before anything reads it. Building
-// the program should touch nothing under `~/.traycer` - `readFeatureSettingsSync`
-// is the one call in `buildProgram()` that resolves a path off `homedir()` -
-// but this suite proves that rather than assuming it.
+// Agent command registration reads worktree policy during buildProgram().
+// Redirect HOME before that read to keep the suite independent of local config.
 const osHome = vi.hoisted(() => ({ current: "" }));
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();

@@ -423,9 +423,11 @@ describe("History routes its loader, hook, and retained pages through one answer
 
     const input = await beginDesktopHistoryRename("pool-title-scope-row");
     fireEvent.change(input, { target: { value: "Must not dispatch" } });
-    await act(async () => {
-      authority.connectComputer(PERSONAL_HOST_ID);
-      expect(await authority.activate(PERSONAL_HOST_ID)).toEqual({ ok: true });
+    act(() => {
+      expect(authority.connectComputer(PERSONAL_HOST_ID).servingPeer).toEqual({
+        kind: "computer",
+        hostId: PERSONAL_HOST_ID,
+      });
     });
     fireEvent.keyDown(input, { key: "Enter" });
 

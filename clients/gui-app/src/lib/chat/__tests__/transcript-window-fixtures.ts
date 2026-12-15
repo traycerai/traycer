@@ -1,5 +1,5 @@
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
+import { buildRowSkeleton } from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
 import type { OpenChatRangeResponse } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import {
@@ -28,16 +28,6 @@ function ownMessage(ordinal: number): OpenMessage {
   };
 }
 
-function skeleton(count: number): RowSkeletonEntry[] {
-  return Array.from({ length: count }, (_unused, index) => ({
-    rowId: `row-${index}`,
-    createdAt: 1000 + index,
-    role: "user",
-    byteLength: 128,
-    bodyDigest: `d-${index}`,
-  }));
-}
-
 function rangeResponse(
   fromOrdinal: number,
   messages: ReadonlyArray<OpenMessage>,
@@ -46,7 +36,7 @@ function rangeResponse(
     requestId: `req-${fromOrdinal}`,
     epoch: 1,
     fromOrdinal,
-    rowIds: messages.map((_message, index) => `row-${fromOrdinal + index}`),
+    rowIds: messages.map(({ messageId }) => messageId),
     incompleteRowIds: [],
     messages: [...messages],
     events: [],
@@ -61,6 +51,12 @@ export function windowWithAGap(): {
   readonly window: TranscriptWindow;
   readonly messages: ReadonlyArray<OpenMessage>;
 } {
+  const messages = Array.from({ length: 30 }, (_, index) => ownMessage(index));
+  const entries = buildRowSkeleton(
+    { chatId: "edit-gate", activeTurnId: null, messages, events: [] },
+    () => "",
+    null,
+  );
   const seeded = applyWindowedSnapshot(
     emptyTranscriptWindow(),
     {
@@ -69,7 +65,8 @@ export function windowWithAGap(): {
       indexRevision: null,
       tail: {
         fromOrdinal: 27,
-        messages: [ownMessage(27), ownMessage(28), ownMessage(29)],
+        rowIds: entries.slice(27).map(({ rowId }) => rowId),
+        messages: messages.slice(27),
         events: [],
       },
     },
@@ -80,10 +77,10 @@ export function windowWithAGap(): {
     applySkeletonChunk(seeded, {
       epoch: 1,
       fromOrdinal: 0,
-      entries: skeleton(30),
+      entries: [...entries],
       isFinal: true,
     }),
-    rangeResponse(0, [ownMessage(0), ownMessage(1), ownMessage(2)]),
+    rangeResponse(0, messages.slice(0, 3)),
     null,
     null,
   );

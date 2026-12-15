@@ -122,7 +122,6 @@ import { commandOwesWork } from "@traycer-clients/shared/replica-runtime";
 import { basePersistOptions, openEpicKey } from "@/lib/persist";
 import {
   hasUnprovenArtifactBody,
-  type AgentRolesSlice,
   type ArtifactsSlice,
   type ArtifactRoomsSlice,
   type ChatsSlice,
@@ -168,6 +167,7 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { hasDirectTaskTitleReservation } from "@/lib/registries/task-title-admission";
 import { appLogger } from "@/lib/logger";
+import { markTaskGate } from "@/lib/perf/open-timing";
 import { createMainProjectionAccount } from "@/stores/replica-memory/main-projection-account";
 // The read seam's own word for "this client has no body to give you", raised
 // HERE because this is the layer that sees the grant say so. The edge back is
@@ -650,7 +650,6 @@ export interface OpenEpicState {
   /** Projected - see `EpicRecordsProjection.recordStandIns`. */
   readonly recordStandIns: RecordStandIns;
   readonly chats: ChatsSlice;
-  readonly agentRoles: AgentRolesSlice;
   /**
    * Comment threads the RECORDS LANE has served, grouped by artifact. Empty on
    * every legacy connection - that arm's wire carries no comment records - so
@@ -2407,7 +2406,7 @@ export function createOpenEpicStore(
 
   type StoreProjection = Omit<
     EpicRuntimeProjection,
-    "bindingEpoch" | "externalFactsEpoch"
+    "bindingEpoch" | "externalFactsEpoch" | "snapshotAppliedAt"
   >;
 
   function applyAcknowledgedCommentDeletions(
@@ -2636,10 +2635,9 @@ export function createOpenEpicStore(
   }
 
   function applyProjection(
-    patch: Partial<EpicRuntimeProjection>,
+    patch: Partial<Omit<EpicRuntimeProjection, "snapshotAppliedAt">>,
     revision: number,
   ): void {
-    if (disposed) return;
     const api = storeApi;
     if (api === null) {
       // UNREACHABLE, and thrown rather than assumed away.
@@ -2717,6 +2715,9 @@ export function createOpenEpicStore(
       projected,
     );
     retireNewTaskBotsListedIn(projected);
+    // Store subscribers run synchronously inside setState. Exclude their work.
+    if (projected.snapshotLoaded)
+      markTaskGate(epicId, store, "snapshotLoadedMs", performance.now());
     api.setState({
       ...projected,
       displayedWriterByArtifactId,
@@ -7296,7 +7297,20 @@ export function createOpenEpicStore(
       // already agreed on.
       accept: (value) => (isProjectionPatch(value) ? value : null),
       apply: (value, revision) => {
-        applyProjection(value, revision);
+        if (disposed) return;
+        if (value.snapshotAppliedAt === undefined) {
+          applyProjection(value, revision);
+          return;
+        }
+        const { snapshotAppliedAt, ...patch } = value;
+        markTaskGate(
+          epicId,
+          store,
+          "workerAppliedMs",
+          snapshotAppliedAt - performance.timeOrigin,
+        );
+        markTaskGate(epicId, store, "projectionReceivedMs", performance.now());
+        applyProjection(patch, revision);
       },
       reject: (reason, revision) => {
         appLogger.warn("[open-epic] dropped a projection publication", {

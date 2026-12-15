@@ -52,7 +52,8 @@ function makeListRef(input: {
   readonly scroll: number;
   readonly scrollLength: number;
 }): RefObject<LegendListRef | null> {
-  const list: Pick<LegendListRef, "getState"> = {
+  const scrollableNode = document.createElement("div");
+  const list: Pick<LegendListRef, "getState" | "getScrollableNode"> = {
     getState: () =>
       ({
         scroll: input.scroll,
@@ -62,6 +63,7 @@ function makeListRef(input: {
         positionAtIndex: (index: number) => index * 100,
         sizeAtIndex: () => 100,
       }) as never,
+    getScrollableNode: () => scrollableNode,
   };
   return { current: list as LegendListRef };
 }
@@ -125,6 +127,7 @@ function renderMinimap() {
         })}
         transcriptWindow={null}
         senderFirst={false}
+        onRailDrawsChange={() => undefined}
         onSelect={vi.fn<(messageId: string) => void>()}
         side="right"
         topOffsetAdjustmentRef={{ current: 0 }}

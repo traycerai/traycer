@@ -172,18 +172,7 @@ const NOTE_COPY: Record<NonNullable<EpicSweepWorktreeRow["note"]>, string> = {
 export function SweepWorktreesDialog(props: SweepWorktreesDialogProps) {
   const { epicIds, taskTitle, onOpenChange } = props;
   const navigate = useNavigate();
-  // Read before the session key, because the key needs it: an OPEN dialog with
-  // no host is a session in its own right, not the gap between two.
-  //
-  // Asked of the whole dialog rather than of `hostChoice`'s shape, which is
-  // the generalisation both hostless states needed. There are two ways to be
-  // open without a host and they arrive differently - the fleet has not been
-  // described (`fleetPending`, which carries NO `hostChoice` at all), or it has
-  // and nobody has picked yet (`hostChoice.hostId === null`) - so a rule
-  // written against one of those shapes silently missed the other.
-  const hostUnchosen =
-    props.hostChoice !== null && props.hostChoice.hostId === null;
-  const hostlessSession = props.fleetPending || hostUnchosen;
+  const hostUnchosen = props.hostChoice?.hostId === null;
   const {
     hostId,
     rows,
@@ -231,7 +220,7 @@ export function SweepWorktreesDialog(props: SweepWorktreesDialogProps) {
     ReadonlyMap<string, boolean>
   >(() => new Map());
   const selectionKey = sweepSessionKey(
-    hostlessSession ? HOSTLESS_SESSION : { kind: "host", hostId },
+    sweepSessionHost(props.fleetPending, hostUnchosen, hostId),
     epicIds,
   );
   const activeSessionKeyRef = useRef(selectionKey);
@@ -556,7 +545,9 @@ export function SweepWorktreesDialog(props: SweepWorktreesDialogProps) {
           <SweepHostChoiceScope
             hostId={hostChoice.hostId}
             selectedEpicIds={selectedEpicIds}
-            currentHostCount={censusedHostCount({ hostId, isError, rows })}
+            currentHostCount={
+              hostId !== null && proofReady ? rows.length : null
+            }
             unavailableHostId={hostChoice.unavailableHostId}
             // Review has no chip at all - it renders the frozen host read-only
             // and Back is the route to change it - so the review case is
@@ -649,20 +640,6 @@ function useSweepSessionParking(input: {
 }
 
 /**
- * The censused host's count for its own popover row: every owned worktree
- * this dialog's walk found, the same attribution the popover asks the OTHER
- * hosts for. Not re-asked, and not claimed while there is no walk to count.
- */
-function censusedHostCount(input: {
-  readonly hostId: string | null;
-  readonly isError: boolean;
-  readonly rows: ReadonlyArray<EpicSweepWorktreeRow>;
-}): number | null {
-  if (input.hostId === null || input.isError) return null;
-  return input.rows.length;
-}
-
-/**
  * Which host a dialog session is about: one this proof ran against, or none at
  * all.
  *
@@ -685,7 +662,15 @@ type SweepSessionHost =
   | { readonly kind: "host"; readonly hostId: string | null }
   | { readonly kind: "hostless" };
 
-const HOSTLESS_SESSION: SweepSessionHost = { kind: "hostless" };
+function sweepSessionHost(
+  fleetPending: boolean,
+  hostUnchosen: boolean,
+  hostId: string | null,
+): SweepSessionHost {
+  return fleetPending || hostUnchosen
+    ? { kind: "hostless" }
+    : { kind: "host", hostId };
+}
 
 /**
  * Dialog-session identity. Matches the candidates query key

@@ -1,8 +1,7 @@
 import type { BrowserCatalogModel } from "@/hooks/browser/use-browser-catalog-inventory";
-import type { HostOptions } from "@/components/settings/host-scope/use-host-options";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { isBrowserDeviceOffline } from "./browser-device-availability";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Plus, RotateCcw } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { flushSync } from "react-dom";
@@ -10,13 +9,23 @@ import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messen
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
+import { preserveWhenNestedOverlay } from "@/components/home/host-workspace-selector/preserve-when-nested-overlay";
+import { HostChoiceList } from "@/components/settings/host-scope/host-choice-list";
+import {
+  HOST_PICKER_ACTION_ICON,
+  HOST_PICKER_ACTION_ROW,
+  HOST_PICKER_STATUS_LINE,
+} from "@/components/settings/host-scope/host-picker-action-row";
+import { hostChoice } from "@/components/settings/host-scope/host-choice-model";
+import { useEpicNodeHostIds } from "@/hooks/epic/use-epic-node-host-ids";
+import {
+  useHostOptions,
+  type HostOptions,
+} from "@/components/settings/host-scope/use-host-options";
 import { pickableHostOptions } from "@/components/settings/host-scope/host-option-model";
 import { useBrowserSessionsContext } from "@/components/epic-canvas/renderers/browser-sessions-context";
 import { useBrowserCatalogContext } from "@/components/epic-canvas/renderers/browser-catalog-context";
@@ -54,34 +63,37 @@ import {
 } from "@/stores/settings/settings-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 
-function creationDeviceChoices(args: {
-  readonly options: HostOptions;
-  readonly scope: BrowserCatalogModel["scope"] | undefined;
-  readonly ownerHostId: string | null;
-  readonly suggestedHostId: string | null;
-}) {
-  const eligible =
-    args.scope === "local-only"
-      ? args.options.hosts.filter((host) => host.hostId === args.ownerHostId)
-      : args.options.hosts;
-  const hosts = pickableHostOptions(eligible, args.suggestedHostId).filter(
-    (host) => host.health.state !== "removed",
+function creationScope(
+  catalog: BrowserCatalogModel | null,
+): BrowserCatalogModel["scope"] | null {
+  if (catalog?.readCreationScope) return catalog.readCreationScope();
+  if (!catalog || (catalog.status !== "ready" && catalog.scope === "cloud"))
+    return null;
+  return catalog.scope;
+}
+
+function scopeAllowsCreation(
+  hostId: string,
+  scope: BrowserCatalogModel["scope"] | null,
+  ownerHostId: string | null,
+): boolean {
+  return (
+    scope === "cloud" || (scope !== "inaccessible" && hostId === ownerHostId)
   );
-  const suggested = hosts.find(
+}
+
+function creationDevices(
+  hosts: readonly HostScopeOption[],
+  scope: BrowserCatalogModel["scope"] | null,
+  ownerHostId: string | null,
+): readonly HostScopeOption[] {
+  // Creating a tab is a direct action. A suggested host cannot grant a
+  // keep-selected exception to a device outside the picker.
+  return pickableHostOptions(hosts, null).filter(
     (host) =>
-      host.hostId === args.suggestedHostId &&
-      host.connectable &&
-      host.health.state !== "unknown" &&
-      !isBrowserDeviceOffline(host),
+      host.health.state !== "removed" &&
+      scopeAllowsCreation(host.hostId, scope, ownerHostId),
   );
-  const ordered =
-    suggested === undefined
-      ? hosts
-      : [
-          suggested,
-          ...hosts.filter((host) => host.hostId !== suggested.hostId),
-        ];
-  return { ordered, suggestedHostId: suggested?.hostId ?? null };
 }
 
 function canCreateBrowserOn(
@@ -93,6 +105,40 @@ function canCreateBrowserOn(
     host.health.state !== "removed" &&
     host.sandbox?.frozen !== true &&
     (onPool ? canDialOwner(host.hostId) : !isBrowserDeviceOffline(host))
+  );
+}
+
+function creationFeedback(
+  options: HostOptions,
+  catalog: BrowserCatalogModel | null,
+  scope: BrowserCatalogModel["scope"] | null,
+) {
+  const scopeFailed = scope === null && catalog?.status === "error";
+  const loading =
+    options.isLoading || (scope === null && catalog?.status === "loading");
+  const failed = options.listsFailed || scopeFailed;
+  if (!loading && !failed) return null;
+  return (
+    <>
+      {loading ? (
+        <p role="status" className={HOST_PICKER_STATUS_LINE}>
+          Loading devices…
+        </p>
+      ) : null}
+      {failed ? (
+        <button
+          type="button"
+          className={HOST_PICKER_ACTION_ROW}
+          onClick={() => {
+            if (options.listsFailed) options.retryLists();
+            if (scopeFailed) catalog.refetch();
+          }}
+        >
+          <RotateCcw aria-hidden className={HOST_PICKER_ACTION_ICON} />
+          Retry loading devices
+        </button>
+      ) : null}
+    </>
   );
 }
 
@@ -108,8 +154,38 @@ export function BrowserCreatePicker(props: {
     (state) => state.servingPeer?.kind === "pool",
   );
   const [open, setOpen] = useState(false);
+  const contentRef = useRef<HTMLDivElement>(null);
   const catalog = useBrowserCatalogContext();
+  const taskHostIds = useEpicNodeHostIds();
   const localSessions = useBrowserSessionsContext();
+  const scope = creationScope(catalog);
+  const creationContext = useRef({
+    catalog,
+    ownerHostId: localSessions.hostId,
+    epicId: props.epicId,
+  });
+  useLayoutEffect(() => {
+    creationContext.current = {
+      catalog,
+      ownerHostId: localSessions.hostId,
+      epicId: props.epicId,
+    };
+  }, [catalog, localSessions.hostId, props.epicId]);
+  function canCreateInCurrentScope(hostId: string): boolean {
+    const current = creationContext.current;
+    return (
+      current.epicId === props.epicId &&
+      scopeAllowsCreation(
+        hostId,
+        creationScope(current.catalog),
+        current.ownerHostId,
+      )
+    );
+  }
+  function requireCreationScope(hostId: string): void {
+    if (!canCreateInCurrentScope(hostId))
+      throw new Error("This device is no longer available for this task.");
+  }
   const pin = useSurfaceHostPin(useTabSurfaceKey("browsers", props.tabId));
   // This machine while it can serve, so the tab is native, else the task's
   // host. Never the pin: choosing here is already explicit.
@@ -127,8 +203,10 @@ export function BrowserCreatePicker(props: {
       // The open waits for its device's stream, so it goes out only on the
       // sign-in the person chose the device on.
       mutationFn: async (hostId, write) =>
-        failedOnPress(write, "browser.sessions", null, () =>
-          withOwner(hostId, async (sessions) => {
+        failedOnPress(write, "browser.sessions", null, async () => {
+          requireCreationScope(hostId);
+          return withOwner(hostId, async (sessions) => {
+            requireCreationScope(hostId);
             if (sessions.hostId !== hostId || sessions.lifecycle !== "live")
               throw new Error(
                 "Couldn't connect to the selected device. Try again.",
@@ -180,6 +258,7 @@ export function BrowserCreatePicker(props: {
             if (!pending.observe()) return;
             props.onOpened?.();
             try {
+              requireCreationScope(hostId);
               await sendOnPress(write, "browser.sessions", null, () =>
                 pending.request.send(),
               );
@@ -187,8 +266,8 @@ export function BrowserCreatePicker(props: {
               pending.request.dismiss();
               throw error;
             }
-          }),
-        ),
+          });
+        }),
       onError: (error) => {
         if (error instanceof HostRpcError) {
           toastFromHostError(error, "Couldn't add browser.");
@@ -208,37 +287,102 @@ export function BrowserCreatePicker(props: {
     },
   );
   const adding = useIsMutatingOf({ mutationKey: key }) > 0;
-  const { ordered, suggestedHostId } = creationDeviceChoices({
-    options,
-    scope: catalog?.scope,
-    ownerHostId: localSessions.hostId,
-    suggestedHostId: preferredHostId,
-  });
+  const hosts = creationDevices(options.hosts, scope, localSessions.hostId);
   const canOpen = (poolServing: boolean): boolean =>
-    catalog?.scope !== "inaccessible" &&
+    scope !== "inaccessible" &&
     (!poolServing ||
-      ordered.some((host) =>
+      hosts.some((host) =>
         canCreateBrowserOn(host, poolServing, canDialOwner),
       ));
   const readPoolServing = (): boolean =>
     useSelectionAuthorityStore.getState().servingPeer?.kind === "pool";
+  const choices = open
+    ? hosts.map((host) => {
+        const disabled =
+          adding || !canCreateBrowserOn(host, onPool, canDialOwner);
+        const choice = hostChoice(host, {
+          inTask: taskHostIds.has(host.hostId),
+          disabled,
+          immediate: true,
+          consequence: null,
+        });
+        const suggested =
+          !disabled && host.hostId === preferredHostId && choice.ready;
+        let detail = suggested ? "Suggested" : null;
+        if (
+          host.health.state === "unknown" ||
+          host.health.state === "viewer-offline"
+        ) {
+          detail = "Availability unknown";
+        }
+        if (
+          disabled &&
+          onPool &&
+          !isBrowserDeviceOffline(host) &&
+          !host.sandbox?.frozen
+        ) {
+          detail = "Can't connect to this device";
+        }
+        if (detail === null) return choice;
+        return {
+          ...choice,
+          detail: [choice.detail, detail].filter(Boolean).join(" · "),
+        };
+      })
+    : [];
+  function choose(hostId: string): void {
+    const offered = choices.find((choice) => choice.hostId === hostId);
+    if (
+      offered === undefined ||
+      offered.disabled ||
+      queryClient.isMutating({ mutationKey: key }) > 0
+    )
+      return;
+    const host = pickableHostOptions(options.readHosts(), null).find(
+      (device) => device.hostId === hostId,
+    );
+    if (
+      host === undefined ||
+      !canCreateInCurrentScope(hostId) ||
+      !canCreateBrowserOn(host, readPoolServing(), canDialOwner)
+    )
+      return;
+    const current = hostChoice(host, {
+      inTask: offered.inTask,
+      disabled: false,
+      immediate: true,
+      consequence: null,
+    });
+    if (
+      offered.ownerKey !== current.ownerKey ||
+      offered.wakeTermsKey !== current.wakeTermsKey
+    )
+      return;
+    mutation.mutate(hostId);
+    setOpen(false);
+  }
+  function changeOpen(next: boolean): void {
+    setOpen(
+      next &&
+        queryClient.isMutating({ mutationKey: key }) === 0 &&
+        canOpen(readPoolServing()),
+    );
+  }
+  const feedback = creationFeedback(options, catalog, scope);
   return (
-    <DropdownMenu
-      open={open}
-      onOpenChange={(next) =>
-        setOpen(
-          next &&
-            queryClient.isMutating({ mutationKey: key }) === 0 &&
-            canOpen(readPoolServing()),
-        )
-      }
-    >
-      <DropdownMenuTrigger asChild>
+    <Popover open={open} onOpenChange={changeOpen}>
+      <PopoverTrigger asChild>
         <Button
           type="button"
           variant={props.trigger === "icon" ? "muted" : "outline"}
           size={props.trigger === "icon" ? "icon-sm" : "sm"}
           aria-label="Add browser"
+          onKeyDown={(event) => {
+            if (event.key === "ArrowDown") {
+              event.preventDefault();
+              changeOpen(true);
+            }
+          }}
           data-testid={props.testId}
           disabled={adding || !canOpen(onPool)}
         >
@@ -254,60 +398,37 @@ export function BrowserCreatePicker(props: {
           )}
           {props.trigger === "label" ? "Add browser" : null}
         </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent
+      </PopoverTrigger>
+      <PopoverContent
         align="end"
+        layout="panel"
+        ref={contentRef}
+        onInteractOutside={(event) =>
+          preserveWhenNestedOverlay(event, contentRef.current)
+        }
+        aria-label="New browser on"
         className="w-[min(90vw,28rem)]"
         data-testid="browser-create-device-picker"
       >
-        <DropdownMenuLabel>New browser on</DropdownMenuLabel>
-        {ordered.map((host) => {
-          const offline = isBrowserDeviceOffline(host);
-          const unknown =
-            host.health.state === "unknown" ||
-            host.health.state === "viewer-offline";
-          let stateLabel = host.hostId === suggestedHostId ? "Suggested" : null;
-          if (unknown) stateLabel = "Availability unknown";
-          if (offline) stateLabel = "Offline";
-          return (
-            <DropdownMenuItem
-              key={host.hostId}
-              disabled={
-                adding || !canCreateBrowserOn(host, onPool, canDialOwner)
-              }
-              onSelect={() => {
-                if (
-                  canCreateBrowserOn(host, readPoolServing(), canDialOwner) &&
-                  queryClient.isMutating({ mutationKey: key }) === 0
-                )
-                  mutation.mutate(host.hostId);
-              }}
-            >
-              <span className="min-w-0 flex-1 truncate">{host.name}</span>
-              <span className="shrink-0 text-ui-xs text-muted-foreground">
-                {stateLabel}
-              </span>
-            </DropdownMenuItem>
-          );
-        })}
-        {options.isLoading ? (
-          <DropdownMenuItem disabled>Loading devices…</DropdownMenuItem>
-        ) : null}
-        {!options.isLoading && ordered.length === 0 && !options.listsFailed ? (
-          <DropdownMenuItem disabled>No devices available</DropdownMenuItem>
-        ) : null}
-        {options.listsFailed ? (
-          <DropdownMenuItem
-            onSelect={(event) => {
-              event.preventDefault();
-              options.retryLists();
-            }}
-          >
-            <RotateCcw className="size-4" aria-hidden />
-            Retry loading devices
-          </DropdownMenuItem>
-        ) : null}
-      </DropdownMenuContent>
-    </DropdownMenu>
+        {choices.length === 0 && feedback !== null ? (
+          <div className="grid gap-1 p-1">
+            <p className="px-2 py-1 font-medium">New browser on</p>
+            {feedback}
+          </div>
+        ) : (
+          <HostChoiceList
+            choices={choices}
+            selectedId={null}
+            recentIds={[]}
+            heading="New browser on"
+            alwaysShowSearch
+            onChoose={choose}
+            onDismiss={() => setOpen(false)}
+            renderRow={null}
+            footer={feedback}
+          />
+        )}
+      </PopoverContent>
+    </Popover>
   );
 }

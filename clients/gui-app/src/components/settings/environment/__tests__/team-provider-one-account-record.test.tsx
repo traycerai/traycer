@@ -120,7 +120,10 @@ async function openPersonalPicker(
       name: new RegExp(`^${providerName} profile: `),
     }),
   );
-  return (await screen.findAllByRole("menuitem")).map(accessibleName);
+  const menuItems = await screen.findAllByRole("menuitem");
+  const names = menuItems.map(accessibleName);
+  expect(names).toContain("Add a profile");
+  return names.filter((name) => name !== "Add a profile");
 }
 
 /** The stored value of a profile as a released reader writes it back. */
@@ -174,9 +177,14 @@ describe("TeamProviders with one account record", () => {
         await screen.findByRole("button", { name: /^Claude Code profile: / }),
       );
 
-      expect(
-        (await screen.findAllByRole("menuitem")).map(accessibleName),
-      ).toEqual(["EntryName", "FoldedName"]);
+      const names = (await screen.findAllByRole("menuitem")).map(
+        accessibleName,
+      );
+      expect(names).toContain("Add a profile");
+      expect(names.filter((name) => name !== "Add a profile")).toEqual([
+        "EntryName",
+        "FoldedName",
+      ]);
       expect(screen.queryByText(/Couldn't read /)).toBeNull();
     },
   );
@@ -248,6 +256,7 @@ describe("TeamProviders with one account record", () => {
       const harness = mountVerifiedTeamProvidersPage(
         poolSource("editor"),
         handlers(() => []),
+        null,
       );
       render(<TeamProviders />, { wrapper: harness.Wrapper });
       await screen.findByRole("button", {

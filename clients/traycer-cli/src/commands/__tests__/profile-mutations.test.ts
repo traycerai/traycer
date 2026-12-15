@@ -459,7 +459,9 @@ describe("traycer profile remove", () => {
     );
 
     expect(error.code).toBe(CLI_ERROR_CODES.INVALID_ARGUMENT);
-    expect(error.message).toContain("ambient");
+    expect(error.message).toBe(
+      "traycer: the local sign-in cannot be removed. Use 'traycer profile disable' to stop Traycer using it.",
+    );
     expect(dispatchMock).not.toHaveBeenCalled();
   });
 

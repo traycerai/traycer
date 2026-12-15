@@ -3,7 +3,10 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CourierWorkersProvider } from "@/components/courier/courier-workers";
 import { useCourierWorkerLists } from "@/components/courier/courier-worker-lists";
-import { CourierSkinContext } from "@/components/courier/courier-skin-context";
+import {
+  CourierLineContext,
+  CourierSkinContext,
+} from "@/components/courier/courier-skin-context";
 import {
   chatProjection,
   coolAllEpics,
@@ -146,23 +149,33 @@ function Probe(): ReactNode {
   );
 }
 
-function renderLists(
+function renderListsWithLine(
   chatId: string,
   skin: boolean,
+  line: boolean,
 ): { readonly unmount: () => void } {
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
   return render(
     <NotificationIndicatorsContext.Provider value={indicators}>
       <EpicSessionContext value={handle}>
-        <CourierSkinContext value={skin}>
-          <CourierWorkersProvider epicId={EPIC_ID} chatId={chatId}>
-            <Probe />
-          </CourierWorkersProvider>
-        </CourierSkinContext>
+        <CourierLineContext value={line}>
+          <CourierSkinContext value={skin}>
+            <CourierWorkersProvider epicId={EPIC_ID} chatId={chatId}>
+              <Probe />
+            </CourierWorkersProvider>
+          </CourierSkinContext>
+        </CourierLineContext>
       </EpicSessionContext>
     </NotificationIndicatorsContext.Provider>,
   );
+}
+
+function renderLists(
+  chatId: string,
+  skin: boolean,
+): { readonly unmount: () => void } {
+  return renderListsWithLine(chatId, skin, false);
 }
 
 const working = (): string => screen.getByTestId("working").textContent;
@@ -245,13 +258,22 @@ describe("a bot's worker lists", () => {
     expect([working(), failed()]).toEqual(["", "w-a"]);
   });
 
-  it("are empty where the chat is not drawn as a bot's conversation", () => {
+  it("are empty when neither CourierLineContext nor the skin is active", () => {
     activity({ turn: ["w-a"], background: [] });
     answer([failedTurn("w-a", HOST_A)]);
 
     renderLists(BOT, false);
 
     expect([working(), failed()]).toEqual(["", ""]);
+  });
+
+  it("provide both lists when CourierLineContext is true with the skin off (Detailed view)", () => {
+    activity({ turn: ["w-thread"], background: ["w-a"] });
+    answer([failedTurn("w-a", HOST_A)]);
+
+    renderListsWithLine(BOT, false, true);
+
+    expect([working(), failed()]).toEqual(["w-thread,w-a", "w-a"]);
   });
 
   it("are a thread's own workers in the thread's chat", () => {

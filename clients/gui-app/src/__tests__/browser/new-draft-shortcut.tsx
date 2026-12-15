@@ -24,6 +24,8 @@ import {
   MockHostMessenger,
   type MockHandlerMap,
 } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import type { TraycerTeamSubscription } from "@traycer/protocol/auth";
+import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { sendableCodexHandlers } from "./landing-sendable-host";
@@ -43,7 +45,8 @@ import {
   type MessengerFactory,
 } from "@/lib/host";
 import type { AuthService } from "@/lib/auth/auth-service";
-import { authQueryKeys } from "@/lib/query-keys";
+import { ENVIRONMENT_CLOUD_QUERY_SCOPE } from "@/hooks/environment/use-environment-cloud";
+import { authQueryKeys, hostQueryKeys } from "@/lib/query-keys";
 // The app's own client: its key hashing and `staleTime` decide how much work a
 // composer mount does, which is what this page times.
 import { queryClient } from "@/lib/query-client";
@@ -52,7 +55,7 @@ import { KeybindingProvider } from "@/providers/keybinding-provider";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
 import { ThemeProvider } from "@/providers/theme-provider";
-import { useAuthStore } from "@/stores/auth/auth-store";
+import { useAuthStore, type EpicShareableTeam } from "@/stores/auth/auth-store";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { tabItemId, type PersistedTabStripLayout } from "@/stores/tabs/layout";
@@ -119,6 +122,78 @@ const windowsBridgeValue = { bridge: null, hasHydrated: true } as const;
 
 const ownershipHeld =
   new URLSearchParams(window.location.search).get("ownership") === "held";
+const ownerTeam =
+  new URLSearchParams(window.location.search).get("owner") === "team";
+const FIXTURE_USER_ID = "new-draft-shortcut-user";
+const TEAM_OWNER = { kind: "team", id: "org-acme", name: "acme" } as const;
+const TEAM_SHAREABLE: readonly EpicShareableTeam[] = [
+  { teamId: TEAM_OWNER.id, slug: TEAM_OWNER.name, avatarUrl: null },
+];
+const TEAM_SUBSCRIPTION_EPOCH = new Date(0);
+const TEAM_SUBSCRIPTION: TraycerTeamSubscription = {
+  id: "sub-acme",
+  userID: FIXTURE_USER_ID,
+  orgID: null,
+  teamID: TEAM_OWNER.id,
+  customerId: "cus-acme",
+  createdAt: TEAM_SUBSCRIPTION_EPOCH,
+  updatedAt: TEAM_SUBSCRIPTION_EPOCH,
+  subscriptionExpiry: null,
+  trialEndsAt: null,
+  hasPaymentMethod: true,
+  rechargeRateSeconds: 60,
+  subscriptionStatus: "ULTRA_1X_V3",
+  isInTrial: false,
+  totalPlanCredits: 100,
+  hasActiveBundle: false,
+  bundleSummary: { bundleTotal: 0, bundleConsumed: 0, bundleRemaining: 0 },
+  team: {
+    id: TEAM_OWNER.id,
+    slug: TEAM_OWNER.name,
+    avatarUrl: null,
+    privacyMode: false,
+    createdAt: TEAM_SUBSCRIPTION_EPOCH,
+    updatedAt: TEAM_SUBSCRIPTION_EPOCH,
+  },
+};
+const TEAM_ENVIRONMENTS: readonly EnvironmentDescriptorV11[] = [
+  {
+    environmentId: "env-personal",
+    ownerKind: "user",
+    ownerId: FIXTURE_USER_ID,
+    roomId: "room-personal",
+    label: "Personal",
+    effectiveRole: "owner",
+    kind: "personal",
+    hostCount: 1,
+    providerHandle: null,
+  },
+  {
+    environmentId: "env-acme",
+    ownerKind: "organization",
+    ownerId: TEAM_OWNER.id,
+    roomId: "room-acme",
+    label: TEAM_OWNER.name,
+    effectiveRole: "editor",
+    kind: "team",
+    hostCount: 1,
+    providerHandle: TEAM_OWNER.name,
+  },
+];
+if (ownerTeam) {
+  queryClient.setQueryData(
+    [
+      ...hostQueryKeys.method<HostRpcRegistry, "environment.list">(
+        ENVIRONMENT_CLOUD_QUERY_SCOPE,
+        "environment.list",
+        {},
+      ),
+      FIXTURE_USER_ID,
+      [[TEAM_OWNER.id, TEAM_OWNER.name]],
+    ],
+    { environments: TEAM_ENVIRONMENTS },
+  );
+}
 const heldOwnershipReads: Array<(result: HostOwnershipResult) => void> = [];
 let createRequests = 0;
 
@@ -207,12 +282,12 @@ export function SignedIn(props: {
     if (authStatus === "signed-in") return;
     useAuthStore.getState().setSignedIn(
       {
-        userId: "new-draft-shortcut-user",
+        userId: FIXTURE_USER_ID,
         userName: "Shortcut User",
         email: "shortcut@example.invalid",
       },
-      { userId: "new-draft-shortcut-user", username: "Shortcut User" },
-      [],
+      { userId: FIXTURE_USER_ID, username: "Shortcut User" },
+      ownerTeam ? TEAM_SHAREABLE : [],
     );
   }, [authStatus]);
   return <>{props.children}</>;
@@ -251,6 +326,15 @@ export function OwnershipAnswer(props: {
     if (prepared || auth === null || userId === null) return;
     if (ownershipHeld) {
       holdOwnershipReads(auth, userId);
+    } else if (ownerTeam) {
+      queryClient.setQueryData(
+        authQueryKeys.hostOwnership(auth, userId, localHost.hostId),
+        {
+          hostId: localHost.hostId,
+          owner: TEAM_OWNER,
+          kind: "team",
+        },
+      );
     } else {
       queryClient.setQueryData(
         authQueryKeys.hostOwnership(auth, userId, localHost.hostId),
@@ -270,8 +354,10 @@ interface NewDraftShortcutApi {
   readonly activeSurface: () => string | null;
   /** What the active draft is marked as: `task`, `factory`, or `null` unmarked. */
   readonly activeDraftIntro: () => string | null;
-  /** Closes the active draft, which keeps its text, so the next New task opens a fresh one. */
-  readonly closeActiveDraft: () => void;
+  /** What the stored draft behind `surface` is marked as: `task`, `factory`, or `null` unmarked. */
+  readonly introOf: (surface: string) => string | null;
+  /** The environment id the active draft's intro is marked under, or `null`. */
+  readonly activeDraftEnvironmentId: () => string | null;
   readonly editorText: (surface: string) => string | null;
   /** What the stored draft behind `surface` holds, drawn or not. */
   readonly storedText: (surface: string) => string | null;
@@ -305,11 +391,17 @@ window.__newDraftShortcut = {
       drafts.find((draft) => draft.id === activeDraftId)?.intro?.kind ?? null
     );
   },
-  closeActiveDraft: () => {
-    const { activeDraftId } = useLandingDraftStore.getState();
-    if (activeDraftId !== null) {
-      useLandingDraftStore.getState().closeDraft(activeDraftId);
-    }
+  introOf: (surface) =>
+    useLandingDraftStore
+      .getState()
+      .drafts.find((candidate) => `draft:${candidate.id}` === surface)?.intro
+      ?.kind ?? null,
+  activeDraftEnvironmentId: () => {
+    const { activeDraftId, drafts } = useLandingDraftStore.getState();
+    return (
+      drafts.find((draft) => draft.id === activeDraftId)?.intro?.environment
+        .id ?? null
+    );
   },
   editorText: (surface) => {
     const editor = document.querySelector(
@@ -396,7 +488,8 @@ useSettingsStore.setState({ uiFontSize: 16 });
 const SIGN_IN_TOKEN = "new-draft-shortcut-token";
 const baseUser = createAuthenticatedUserFixture(undefined);
 const fixtureUser = createAuthenticatedUserFixture({
-  user: { ...baseUser.user, id: "new-draft-shortcut-user" },
+  user: { ...baseUser.user, id: FIXTURE_USER_ID },
+  teamSubscriptions: ownerTeam ? [TEAM_SUBSCRIPTION] : [],
 });
 
 /** A signed-in window: its host requests carry a bearer the runner accepts. */

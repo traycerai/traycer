@@ -58,7 +58,8 @@ function pickerOver(
 ): OnboardingHostPicker {
   return {
     scope: hostScopeFixture({ host: selected, hosts }),
-    onSelectHost: () => undefined,
+    recentIds: [],
+    onSelectHost: () => false,
     hasExplicitPick: false,
     streamOnPickedHost: true,
   };
@@ -76,6 +77,7 @@ describe("<OnboardingHostPickerBar />", () => {
       onSelectHost,
     });
     fireEvent.click(screen.getByTestId("settings-host-switcher"));
+    fireEvent.click(screen.getByRole("button", { name: "Browse all hosts" }));
     fireEvent.click(
       screen.getByTestId("settings-host-switcher-option-sbx-awake"),
     );

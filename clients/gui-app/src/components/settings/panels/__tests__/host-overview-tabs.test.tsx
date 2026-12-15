@@ -975,20 +975,12 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
   });
 
   describe("on a phone", () => {
-    it("carries the active tab's anchor on the Select and keeps Activate in the header", async () => {
+    it("carries the active tab's anchor on the Select and offers no Activate controls", async () => {
       window.innerWidth = 500;
       const fixture = buildFixture("host-a");
       recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
       hostBindingMock.current = bindingWith(fixture.client);
-      scopeOverrides.current = {
-        ...scopeFrom("host-a", fixture),
-        host: hostScopeOptionFixture({
-          hostId: "host-a",
-          isLocalMachine: true,
-          connectable: true,
-          isActive: false,
-        }),
-      };
+      scopeOverrides.current = scopeFrom("host-a", fixture);
       armSettingsOpenIntent({
         section: "host",
         resetToGeneral: false,
@@ -1003,11 +995,10 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
       expect(select.getAttribute("data-settings-anchor")).toBe(
         "host-overview-tab-data",
       );
-
-      expect(screen.getByRole("button", { name: "Activate" })).not.toBeNull();
+      expect(screen.queryByRole("button", { name: "Activate" })).toBeNull();
 
       await openHostOverviewMenu();
-      expect(screen.getAllByTestId("host-make-active")).toHaveLength(1);
+      expect(screen.queryByTestId("host-make-active")).toBeNull();
     });
 
     it("gives the full long name its own row on a phone, with its pencil, and the ⋯ menu below it", async () => {

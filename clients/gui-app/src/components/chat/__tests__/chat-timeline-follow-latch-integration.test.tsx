@@ -1010,7 +1010,7 @@ describe("ChatTimeline follow-latch real-LegendList integration", () => {
     });
   });
 
-  it("keeps the room a person's line opens in, in a bot's conversation, while the Detailed view holds a delete for that message", async () => {
+  it("does not draw the delete confirmation or Edit on a person's message in a bot's conversation while the Detailed view holds a delete for it", async () => {
     setLegendListScrollContainerScrollHeightOverride(VIEWPORT_HEIGHT_PX);
     const waiting: ChatMessageUserActions = {
       type: "user",
@@ -1032,7 +1032,7 @@ describe("ChatTimeline follow-latch real-LegendList integration", () => {
         dayBefore: new Map(),
         botBubbleTime: new Map(),
         personBubbleTime: new Map(),
-        runEnd: new Set(),
+        afterRunEnd: new Set(),
         cardRunTime: new Map(),
         group: false,
         authorStart: new Set(),
@@ -1042,10 +1042,6 @@ describe("ChatTimeline follow-latch real-LegendList integration", () => {
     });
     await settleLegendList();
 
-    const row = document.querySelector<HTMLElement>(
-      `[data-message-id="${messages[0].id}"][data-row-key]`,
-    );
-    expect(row?.className).toContain("pb-6.5");
     expect(screen.queryByLabelText("Confirm delete")).toBeNull();
     expect(screen.queryByLabelText("Edit")).toBeNull();
   });
@@ -1219,7 +1215,7 @@ describe("ChatTimeline follow-latch real-LegendList integration", () => {
         dayBefore: new Map(),
         botBubbleTime: new Map(),
         personBubbleTime: new Map(),
-        runEnd: new Set(),
+        afterRunEnd: new Set(),
         cardRunTime: new Map(),
         group: false,
         authorStart: new Set(),

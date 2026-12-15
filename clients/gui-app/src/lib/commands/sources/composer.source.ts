@@ -65,7 +65,7 @@ import {
 import { openDrafts } from "@/lib/keybindings/dispatch";
 import type { ChordString } from "@/lib/keybindings/chord";
 import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
-import { useKeybindingStore } from "@/stores/settings/keybinding-store";
+import { useShownChord } from "@/stores/settings/keybinding-store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import { useMemo, useSyncExternalStore } from "react";
 
@@ -73,12 +73,8 @@ function useComposerItems(ctx: CommandContext): ReadonlyArray<CommandItem> {
   const kind = ctx.focusedComposerKind;
   // Live binding so rebinding ⌃⌥M / Alt+Shift+M updates the palette's shortcut
   // column immediately.
-  const modelPickerShortcut = useKeybindingStore(
-    (state) => state.bindings["composer.model-picker.toggle"],
-  );
-  const draftsShortcut = useKeybindingStore(
-    (state) => state.bindings["composer.drafts"],
-  );
+  const modelPickerShortcut = useShownChord("composer.model-picker.toggle");
+  const draftsShortcut = useShownChord("composer.drafts");
   // Cmd+S only opens the start-page control. Advertise that chord on the
   // palette row only while a control is registered; otherwise the row still
   // opens the avatar dialog, but showing the shortcut would lie.
@@ -372,7 +368,10 @@ function providerSignedOutInPalette(
 ): boolean {
   return (
     isHarnessRowSignedOut(provider) &&
-    !signedOutTerminalBesideSignedInProfile(profiles)
+    !signedOutTerminalBesideSignedInProfile({
+      profiles,
+      ambientSignedOut: true,
+    })
   );
 }
 

@@ -19,6 +19,7 @@ import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-trans
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { chatRow } from "../../chat-rows";
 import { revealChatInTaskPanel } from "../task-panel-reveal";
 import {
   CHAT_ARCHIVE_VISIBILITY,
@@ -388,7 +389,14 @@ describe("TaskPanelBotsTab search over hundreds of matches", () => {
     if (handle === null) throw new Error("the task is not open");
     act(() => {
       useLeftPanelStore.getState().setActivePanelId(tabId, "bots");
-      revealChatInTaskPanel(handle, tabId, botId);
+      const chat = chatRow(handle.store.getState().chats.byId, botId);
+      revealChatInTaskPanel(handle, tabId, {
+        kind: "chat",
+        id: botId,
+        hostId: chat?.hostId ?? handle.hostId,
+        userId: chat?.userId ?? null,
+        published: false,
+      });
     });
     expect(searchInput().value).toBe("");
     expect(screen.queryByTestId("task-panel-bots-search-results")).toBeNull();

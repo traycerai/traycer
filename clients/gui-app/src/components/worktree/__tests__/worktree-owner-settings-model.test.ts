@@ -186,7 +186,7 @@ describe("deriveOwnerSettingsHeader", () => {
       }),
     );
 
-    expect(view.profileAccentDot?.label).toBe("Terminal account");
+    expect(view.profileAccentDot?.label).toBe("Local sign-in");
   });
 
   it("omits the accent dot when the provider has a single profile", () => {

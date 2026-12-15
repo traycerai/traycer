@@ -89,7 +89,11 @@ export function TeamGuide(): ReactNode {
   }
   return (
     <section className="flex h-full min-h-0 flex-col gap-3 p-5">
-      <TeamViewingHostPicker open={picking} onOpenChange={setPicking} />
+      <TeamViewingHostPicker
+        open={picking}
+        onOpenChange={setPicking}
+        configurationName={name}
+      />
       <ConfigurationWriteFeedback issue={issue} />
       {body}
     </section>

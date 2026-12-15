@@ -72,6 +72,7 @@ export function makeUnimplementedListRef(
     reportContentInset: notImplemented,
     recheckReaderAnchor: notImplemented,
     retireReaderAnchor: notImplemented,
+    holdTouchScroll: () => () => undefined,
     scrollIndexIntoView: notImplemented,
     scrollItemIntoView: notImplemented,
     scrollToEnd: notImplemented,

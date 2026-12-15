@@ -61,11 +61,11 @@ interface SettingsSearchState {
    */
   readonly clearReveal: () => void;
   /**
-   * The request is changing surfaces: the modal is being promoted into the
-   * settings tab. Promotion unmounts the modal's watcher and the tab mounts
-   * its own only afterwards — lazily, possibly well after a closing watcher's
-   * deferred clear would have run — so the closing watcher must leave the
-   * request alone. The next watcher to mount ends the handoff.
+   * The request is changing surfaces: the phone's Settings page is becoming
+   * the modal on a widened window. That unmounts the page's watcher and the
+   * modal mounts its own only afterwards — possibly well after a closing
+   * watcher's deferred clear would have run — so the closing watcher must
+   * leave the request alone. The next watcher to mount ends the handoff.
    */
   readonly handoffPending: boolean;
   readonly beginRevealHandoff: () => void;

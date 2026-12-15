@@ -212,6 +212,7 @@ import type {
   LocalHostMutationIntent,
   ServiceDefinitionRefreshOk,
   ServiceRegistrationOk,
+  TimedHostControllerStatus,
   UninstallOk,
 } from "../host/host-controller-types";
 import { readLocalHostUnresponsive } from "../host/local-host-unresponsive";
@@ -610,6 +611,13 @@ export interface IpcHostLifecycle {
    * torn down by an FSEvents stream reset earlier in the session.
    */
   ensureWatcherInstalled(): void;
+  /**
+   * Notified on the lifecycle's directory-watcher edges for the lifecycle
+   * records and `pid.json`. Rides the one existing watcher: a second
+   * `fs.watch` in this process rebuilds libuv's shared FSEvents stream and
+   * drops edges.
+   */
+  onLifecycleRecordsChanged(listener: () => void): () => void;
   getRecentLogTail(maxLines: number): Promise<string | null>;
 }
 
@@ -638,6 +646,15 @@ export interface IpcHostController {
    */
   readonly lifecycleAdmissionBlock: LifecycleAdmissionBlock | null;
   getStatus(): Promise<HostControllerStatus>;
+  /** `getStatus`, plus the instant the clock alone would change it. */
+  readTimedStatus(): Promise<TimedHostControllerStatus>;
+  /** Every file whose change can change `getStatus`'s answer. */
+  statusInputFiles(): readonly string[];
+  /**
+   * Notified when an in-process status input changes where no mutation push
+   * follows it. Returns an unsubscribe.
+   */
+  onStatusInputsChanged(listener: () => void): () => void;
   convergeReady(
     force: boolean,
     intent: LocalHostMutationIntent,
@@ -718,7 +735,6 @@ export interface IpcHostController {
 }
 
 export interface RunnerIpcOptions {
-  readonly desktopState?: DesktopStateService;
   readonly sandboxArtifacts?: SandboxArtifactServer;
   readonly host: IpcHostLifecycle;
   readonly hostController: IpcHostController;
@@ -737,7 +753,6 @@ export interface RunnerIpcOptions {
 }
 
 export interface RunnerIpcRegistryOptions {
-  readonly desktopState?: DesktopStateService;
   readonly sandboxArtifacts?: SandboxArtifactServer;
   readonly host: IpcHostLifecycle;
   readonly hostController: IpcHostController;

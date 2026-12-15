@@ -61,6 +61,8 @@ const DETAILED_CHIP_SEQUENCE: ReadonlyArray<DetailedChipListId> = [
 ];
 
 const CHIP_ROW_SELECTOR = '[data-testid="chat-dock-chip-row"]';
+const PHONE_CHIP_SELECTOR = "[data-dock-phone-chip]";
+const SWITCHER_SELECTOR = '[data-testid="chat-dock-switcher"]';
 const WORKER_LIST_SELECTOR = "[data-worker-list]";
 const DOCK_SLOT_SELECTOR = '[data-testid="chat-dock-attached-panel-slot"]';
 const DOCK_PANEL_SELECTOR = '[data-testid="chat-dock-attached-panel"]';
@@ -84,7 +86,14 @@ async function openFixture(
   await page.waitForFunction(() => window.__lowerDock?.ready === true);
   await expect(page.locator("[data-composer-shell]")).toBeVisible();
   for (const id of expectedChips) {
-    await expect(page.locator(chipSelector(id))).toBeVisible();
+    if ((await page.locator(PHONE_CHIP_SELECTOR).count()) === 0) {
+      await expect(page.locator(chipSelector(id))).toBeVisible();
+    }
+  }
+  if (await page.locator(PHONE_CHIP_SELECTOR).count()) {
+    await expect(
+      page.locator(`${CHIP_ROW_SELECTOR} button[data-chat-dock-chip]`),
+    ).toHaveCount(1);
   }
   await nextFrames(page, 4);
 }
@@ -97,10 +106,12 @@ async function assertOnlyListVisible(
   page: Page,
   expected: ChipListId | null,
 ): Promise<void> {
+  const phone = (await page.locator(PHONE_CHIP_SELECTOR).count()) > 0;
   if (expected === null) {
     await expect(page.locator(WORKER_LIST_SELECTOR)).toHaveCount(0);
     await expect(page.locator(DOCK_SLOT_SELECTOR)).toHaveCount(0);
-    await expect(pressedChips(page)).toHaveCount(0);
+    if (phone) await expect(page.locator(SWITCHER_SELECTOR)).toHaveCount(0);
+    else await expect(pressedChips(page)).toHaveCount(0);
     return;
   }
   if (isWorkerList(expected)) {
@@ -117,11 +128,27 @@ async function assertOnlyListVisible(
     ).toBeVisible();
     await expect(page.locator(WORKER_LIST_SELECTOR)).toHaveCount(0);
   }
-  await expect(pressedChips(page)).toHaveCount(1);
-  await expect(page.locator(chipSelector(expected))).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
+  if (phone) {
+    await expect(
+      page.locator(
+        `${SWITCHER_SELECTOR} [data-testid="chat-dock-switcher-${expected}"]`,
+      ),
+    ).toHaveAttribute("aria-selected", "true");
+  } else {
+    await expect(pressedChips(page)).toHaveCount(1);
+    await expect(page.locator(chipSelector(expected))).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  }
+}
+
+async function openPhoneList(page: Page, id: ChipListId): Promise<Locator> {
+  const chip = page.locator(`${PHONE_CHIP_SELECTOR} button`);
+  if ((await page.locator(SWITCHER_SELECTOR).count()) === 0) await chip.click();
+  const tab = page.locator(`[data-testid="chat-dock-switcher-${id}"]`);
+  if ((await tab.getAttribute("aria-selected")) !== "true") await tab.click();
+  return chip;
 }
 
 async function saveShot(
@@ -151,6 +178,45 @@ for (const viewport of VIEWPORTS) {
       deviceScaleFactor: 1,
     });
 
+    if (viewport.width < 600) {
+      test("keeps the selected list open when a height-changing tab swap moves the switcher", async ({
+        page,
+      }) => {
+        await openFixture(
+          page,
+          "working=waiting&agents=3&failed=2&chips=many&sandboxes=1&view=bots",
+          BOTS_CHIPS,
+        );
+        await openPhoneList(page, "working");
+        const working = page.locator('[data-worker-list="working"]');
+        await expect(working).toBeVisible();
+        const workingHeight = await working.evaluate(
+          (list) => list.getBoundingClientRect().height,
+        );
+
+        await page
+          .locator('[data-testid="chat-dock-switcher-background"]')
+          .click();
+        const background = page.locator(
+          '[data-testid="chat-dock-attached-panel"]',
+        );
+        await expect(background).toBeVisible();
+        await nextFrames(page, 6);
+        const backgroundHeight = await background.evaluate(
+          (panel) => panel.getBoundingClientRect().height,
+        );
+        expect(Math.abs(workingHeight - backgroundHeight)).toBeGreaterThan(1);
+
+        const failedTab = page.locator(
+          '[data-testid="chat-dock-switcher-failed"]',
+        );
+        await failedTab.click();
+        await expect(failedTab).toHaveAttribute("aria-selected", "true");
+        await expect(failedTab).toBeFocused();
+        await expect(page.locator('[data-worker-list="failed"]')).toBeVisible();
+      });
+    }
+
     test("switches cleanly across all six lists in bots view and closes on re-click", async ({
       page,
     }) => {
@@ -163,7 +229,8 @@ for (const viewport of VIEWPORTS) {
 
       const captured = new Set<ChipListId>();
       for (const list of BOTS_CHIP_SEQUENCE) {
-        await page.locator(chipSelector(list)).click();
+        if (viewport.width < 600) await openPhoneList(page, list);
+        else await page.locator(chipSelector(list)).click();
         await nextFrames(page, 6);
         await assertOnlyListVisible(page, list);
         if (!captured.has(list)) {
@@ -174,24 +241,31 @@ for (const viewport of VIEWPORTS) {
 
       // Clicking the active chip closes it.
       const lastList = BOTS_CHIP_SEQUENCE[BOTS_CHIP_SEQUENCE.length - 1];
-      await page.locator(chipSelector(lastList)).click();
+      await page
+        .locator(
+          viewport.width < 600
+            ? `${PHONE_CHIP_SELECTOR} button`
+            : chipSelector(lastList),
+        )
+        .click();
       await nextFrames(page, 6);
       await assertOnlyListVisible(page, null);
     });
 
-    test("switches cleanly between Active agents and sibling dock lists in Detailed view", async ({
+    test("switches cleanly between Workers and sibling dock lists in a non-bot Detailed chat", async ({
       page,
     }) => {
       await openFixture(
         page,
-        "working=agents&agents=3&chips=many&sandboxes=1&view=detailed",
+        "working=agents&agents=3&chips=many&sandboxes=1&view=detailed&chat=agent",
         DETAILED_CHIPS,
       );
       await assertOnlyListVisible(page, null);
 
       let capturedActiveAgents = false;
       for (const list of DETAILED_CHIP_SEQUENCE) {
-        await page.locator(chipSelector(list)).click();
+        if (viewport.width < 600) await openPhoneList(page, list);
+        else await page.locator(chipSelector(list)).click();
         await nextFrames(page, 6);
         await assertOnlyListVisible(page, list);
         if (list === "activeAgents" && !capturedActiveAgents) {
@@ -200,8 +274,14 @@ for (const viewport of VIEWPORTS) {
         }
       }
 
-      // Clicking Active agents again closes it.
-      await page.locator(chipSelector("activeAgents")).click();
+      // Clicking Workers again closes it.
+      await page
+        .locator(
+          viewport.width < 600
+            ? `${PHONE_CHIP_SELECTOR} button`
+            : chipSelector("activeAgents"),
+        )
+        .click();
       await nextFrames(page, 6);
       await assertOnlyListVisible(page, null);
     });
@@ -216,8 +296,11 @@ for (const viewport of VIEWPORTS) {
       );
 
       // Escape inside open worker list.
-      const workingChip = page.locator(chipSelector("working"));
-      await workingChip.click();
+      const workingChip =
+        viewport.width < 600
+          ? await openPhoneList(page, "working")
+          : page.locator(chipSelector("working"));
+      if (viewport.width >= 600) await workingChip.click();
       await assertOnlyListVisible(page, "working");
       const workerRowButton = page
         .locator('[data-worker-list="working"] button')
@@ -228,8 +311,11 @@ for (const viewport of VIEWPORTS) {
       await expect(workingChip).toBeFocused();
 
       // Escape inside open dock panel.
-      const filesChip = page.locator(chipSelector("filesChanged"));
-      await filesChip.click();
+      const filesChip =
+        viewport.width < 600
+          ? await openPhoneList(page, "filesChanged")
+          : page.locator(chipSelector("filesChanged"));
+      if (viewport.width >= 600) await filesChip.click();
       await assertOnlyListVisible(page, "filesChanged");
       const dockButton = page.locator(`${DOCK_PANEL_SELECTOR} button`).first();
       await dockButton.focus();

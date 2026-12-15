@@ -45,7 +45,6 @@ import { FakeHostController } from "./fake-host-controller";
 // pruning), with the quit transaction on top where the fallback to the native
 // dialog is the claim. Same `electron` boundary as `runner-ipc.test.ts`.
 
-const featureSettings = vi.hoisted(() => ({ agentRoles: false }));
 /**
  * `app`-level event listeners, recorded rather than discarded so a test can
  * drive them. `epic-visibility-ipc.ts` registers a `render-process-gone`
@@ -53,19 +52,6 @@ const featureSettings = vi.hoisted(() => ({ agentRoles: false }));
  */
 const appEventState = vi.hoisted(() => ({
   listeners: new Map<string, Set<(...args: unknown[]) => void>>(),
-}));
-const readFeatureSettingsMock = vi.hoisted(() =>
-  vi.fn(async () => ({ agentRoles: featureSettings.agentRoles })),
-);
-const setAgentRolesEnabledMock = vi.hoisted(() =>
-  vi.fn(async (enabled: boolean) => {
-    featureSettings.agentRoles = enabled;
-  }),
-);
-vi.mock("@traycer/protocol/config/store", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@traycer/protocol/config/store")>()),
-  readFeatureSettings: readFeatureSettingsMock,
-  setAgentRolesEnabled: setAgentRolesEnabledMock,
 }));
 
 /**
@@ -212,6 +198,9 @@ class FakeHost extends EventEmitter implements IpcHostLifecycle {
   }
   ensureWatcherInstalled(): void {
     this.ensureWatcherCalls += 1;
+  }
+  onLifecycleRecordsChanged(): () => void {
+    return () => undefined;
   }
   async installService(): Promise<void> {}
   async uninstallService(_purge: boolean): Promise<void> {}

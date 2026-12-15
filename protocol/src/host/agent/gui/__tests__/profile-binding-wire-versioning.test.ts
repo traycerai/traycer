@@ -293,7 +293,6 @@ function legacySnapshot(bound: boolean): ProjectedChatSubscribeServerFrame {
         messages: [],
         archivedAt: null,
         pinnedUserProviderHandle: null,
-        lastDeliveredRolesDigest: null,
       },
       access: ACCESS,
       queue: { status: "idle", items: [] },

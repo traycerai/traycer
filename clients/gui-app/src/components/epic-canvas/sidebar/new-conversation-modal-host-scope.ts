@@ -7,8 +7,8 @@ import type { HostRpcRegistry } from "@/lib/host";
  * created on, whichever tier answered - never merely the raw request field.
  * An unnamed request owns its placement, so its picker stays live and writes
  * the Epic-local pin through `onSelect`. A caller-named host is the request
- * itself (for example, a terminal quote) and therefore remains fixed. `null`
- * is the only case that has no placement to select yet and follows active.
+ * itself (for example, a terminal quote) and therefore remains fixed. An
+ * unnamed request owns the first pick even before a host is available.
  */
 export function modalWorkspaceHostScope(input: {
   readonly resolvedHostId: string | null;
@@ -18,8 +18,7 @@ export function modalWorkspaceHostScope(input: {
   /** Per-host words for the rows a chat cannot be started on. */
   readonly refusalByHostId: ReadonlyMap<string, string>;
 }): HostWorkspaceControlsHostScope {
-  if (input.resolvedHostId === null) return { kind: "active" };
-  if (input.callerNamedHost) {
+  if (input.callerNamedHost && input.resolvedHostId !== null) {
     return {
       kind: "fixed",
       hostId: input.resolvedHostId,

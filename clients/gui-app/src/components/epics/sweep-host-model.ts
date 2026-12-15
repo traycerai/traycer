@@ -1,5 +1,14 @@
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
-import { pickableHostOptions } from "@/components/settings/host-scope/host-option-model";
+import {
+  AVAILABLE_HOST_ROW_SURFACE_STATE,
+  isHostOptionSelectable,
+  pickableHostOptions,
+} from "@/components/settings/host-scope/host-option-model";
+import {
+  hostChoice,
+  type HostChoice,
+} from "@/components/settings/host-scope/host-choice-model";
+import { hostChoiceConsequence } from "@/components/settings/host-scope/host-choice-consequence";
 import type { WorktreeHostEntryV14 } from "@traycer/protocol/host/index";
 
 /**
@@ -105,25 +114,53 @@ export interface SweepHostPickerRow {
   readonly isDefault: boolean;
 }
 
-/**
- * EVERY host in the account's merged list, in the shared picker's own order -
- * never only the dialable ones, and flat.
- *
- * Filtering out dead hosts would delete the only place a person learns WHY the
- * machine they were looking for is not offering to sweep. Non-selectable rows
- * go inert with the shared status word instead, which is what every other
- * picker in the app does.
- */
+/** A task can own worktrees on a permitted host even if none of its agents ran there. */
 export function buildSweepHostPickerRows(input: {
   readonly hosts: readonly HostScopeOption[];
   readonly defaultHostId: string | null;
 }): readonly SweepHostPickerRow[] {
-  // A picker like any other: no burst sandbox, and a sandbox only once the
-  // control plane has said it is not one (`pickableHostOptions`).
-  return pickableHostOptions(input.hosts, input.defaultHostId).map((host) => ({
+  // A cached sandbox summary can still describe a wakeable host after removal.
+  // Exclude it before the current-host exception and the gesture-time lookup.
+  const hosts = input.hosts.filter((host) => host.health.state !== "removed");
+  return pickableHostOptions(hosts, input.defaultHostId).map((host) => ({
     host,
     isDefault: host.hostId === input.defaultHostId,
   }));
+}
+
+/** Unknown requester availability keeps a permitted destination discoverable. */
+export function sweepHostChoice(
+  row: SweepHostPickerRow,
+  unavailable: boolean,
+): HostChoice {
+  const disabled =
+    unavailable ||
+    !isHostOptionSelectable(row.host, "pin", AVAILABLE_HOST_ROW_SURFACE_STATE);
+  let consequence: string | null = null;
+  if (!row.isDefault && !disabled) {
+    consequence =
+      row.host.sandbox === null && row.host.health.state === "offline"
+        ? "Sweep may wait for this computer to reconnect"
+        : hostChoiceConsequence(row.host, "sweep");
+  }
+  const choice = hostChoice(row.host, {
+    inTask: false,
+    disabled,
+    immediate: !row.isDefault,
+    consequence,
+  });
+  if (
+    disabled &&
+    (unavailable || (!choice.offline && !row.host.sandbox?.frozen))
+  ) {
+    return {
+      ...choice,
+      detail: [choice.detail, "Unavailable for Sweep"]
+        .filter(Boolean)
+        .join(" · "),
+    };
+  }
+  return choice;
 }
 
 /**

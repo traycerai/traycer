@@ -104,8 +104,8 @@ export function openBotWithDraft(
 }
 
 /**
- * Shows `view` in the task's panel, opening the panel, with Threads set to
- * `threadFilter` when it is not null. The desktop column opens the rail panel
+ * Shows `view` in the task's panel, opening the panel, with Bots' threads
+ * filter set to `threadFilter` when it is not null. The desktop column opens the rail panel
  * that shows it (`railPanelForTaskPanelView`), or only opens when the person
  * switched every such panel off, which hides the controls that call this
  * (`useTaskPanelViewReachable`); the phone's drawer shows the view.
@@ -138,6 +138,17 @@ export function showTaskPanel(
     return;
   }
   useLeftPanelStore.getState().setActivePanelIdAndExpand(tabId, panelId);
+}
+
+/**
+ * Shows Bots for the person's threads (the task card's Threads row): the list
+ * itself, so a query left in Bots' search box, whose results would stand in
+ * for the list, is cleared. The threads filter stays as the person set it.
+ */
+export function showTaskPanelThreads(taskId: string): void {
+  showTaskPanel(taskId, "bots", null);
+  const tabId = useEpicCanvasStore.getState().resolveTabIdForEpic(taskId);
+  if (tabId !== null) useTaskPanelStore.getState().clearSearch(tabId);
 }
 
 /**
