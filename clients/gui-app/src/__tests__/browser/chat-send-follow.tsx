@@ -1066,6 +1066,8 @@ const WAITING_CHANGED: ReadonlyArray<string> = WAITING_SEND_NOW
 interface WaitingDialogProbe {
   /** Queue item ids "End turn and send" sent. */
   readonly steered: string[];
+  /** Queue item ids whose Waiting dialog was opened. */
+  readonly opened: string[];
 }
 
 declare global {
@@ -1073,7 +1075,7 @@ declare global {
     __waitingDialog?: WaitingDialogProbe;
   }
 }
-const waitingDialogProbe: WaitingDialogProbe = { steered: [] };
+const waitingDialogProbe: WaitingDialogProbe = { steered: [], opened: [] };
 window.__waitingDialog = waitingDialogProbe;
 
 /**
@@ -1299,7 +1301,13 @@ export function Fixture(): ReactElement {
         });
       }
     }
-    return { open: setAskedQueueItemId, offers };
+    return {
+      open: (queueItemId) => {
+        waitingDialogProbe.opened.push(queueItemId);
+        setAskedQueueItemId(queueItemId);
+      },
+      offers,
+    };
   }, [
     state.access?.canAct,
     state.activeTurn,
