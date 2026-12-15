@@ -35,7 +35,12 @@ import { HEADER_STRIP_SCROLL_TEST_ID } from "../../header-strip-geometry";
 import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
 import type { TabStripController } from "../../tab-strip-controller";
 import { cloudRow, HANDLERS } from "./strip-sections-fixture";
-import { chatProjection, coolAllEpics, warmEpic } from "./warm-epic-fixture";
+import {
+  chatProjection,
+  coolAllEpics,
+  titleWarmEpic,
+  warmEpic,
+} from "./warm-epic-fixture";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 /**
@@ -740,6 +745,97 @@ describe("a task name floor", () => {
 
     expect(reads).toBeGreaterThan(readsAfterLongName);
     expect(nameSlot().style.getPropertyValue("--task-name-floor")).toBe("32px");
+  });
+
+  it("updates a marked task's name floor synchronously when its title grows", async () => {
+    const originalFontSize = document.documentElement.style.fontSize;
+    document.documentElement.style.fontSize = "16px";
+    let naturalWidth = 40;
+    let reads = 0;
+    DeliverableResizeObserver.instances.clear();
+    vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
+    const scrollWidth = vi
+      .spyOn(HTMLElement.prototype, "scrollWidth", "get")
+      .mockImplementation(function (this: HTMLElement): number {
+        if (
+          this.matches("[data-task-row-name-text]") &&
+          this.closest(`[data-task-list-row="${OTHER}"]`) !== null
+        ) {
+          reads += 1;
+          return naturalWidth;
+        }
+        return 0;
+      });
+    const clientWidth = vi
+      .spyOn(HTMLElement.prototype, "clientWidth", "get")
+      .mockImplementation(function (this: HTMLElement): number {
+        return this.dataset.testid === "task-row-marks" ? 100 : 0;
+      });
+    const offsetWidth = vi
+      .spyOn(HTMLElement.prototype, "offsetWidth", "get")
+      .mockImplementation(function (this: HTMLElement): number {
+        const measure = this.parentElement;
+        if (
+          measure?.hasAttribute("aria-hidden") &&
+          measure.parentElement?.dataset.testid === "task-row-marks"
+        ) {
+          return (
+            [230, 170, 60][Array.from(measure.children).indexOf(this)] ?? 0
+          );
+        }
+        return this.parentElement?.dataset.testid === "task-row-marks" ? 28 : 0;
+      });
+    const rect = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement): DOMRect {
+        return this.dataset.testid === "task-list-row-name"
+          ? new DOMRect(0, 0, 200, 32)
+          : new DOMRect(0, 0, 0, 0);
+      });
+    onTestFinished(() => {
+      document.documentElement.style.fontSize = originalFontSize;
+      scrollWidth.mockRestore();
+      clientWidth.mockRestore();
+      offsetWidth.mockRestore();
+      rect.mockRestore();
+      vi.unstubAllGlobals();
+      DeliverableResizeObserver.instances.clear();
+    });
+
+    stage([
+      {
+        ...NOTHING,
+        task: OTHER,
+        turn: ["bot"],
+        needsYou: true,
+        failed: true,
+      },
+    ]);
+    titleWarmEpic(OTHER, "Short");
+    const row = await rowOf(OTHER);
+    const name = row.querySelector<HTMLElement>("[data-task-row-name-text]");
+    const nameSlot = row.querySelector<HTMLElement>(
+      '[data-testid="task-list-row-name"]',
+    );
+    const marks = row.querySelector<HTMLElement>(
+      '[data-testid="task-row-marks"]',
+    );
+    if (name === null || nameSlot === null || marks === null) {
+      throw new Error("expected a named task row with status marks");
+    }
+
+    expect(marksOf(row)).toEqual(["meter", "needs-you", "failed"]);
+    act(() => DeliverableResizeObserver.deliver());
+    expect(nameSlot.style.getPropertyValue("--task-name-floor")).toBe("40px");
+    expect(marks.dataset.marksFit).toBe("full");
+    const readsBeforeLongTitle = reads;
+
+    naturalWidth = 220;
+    titleWarmEpic(OTHER, "A much longer task title");
+
+    expect(name.textContent).toBe("A much longer task title");
+    expect(nameSlot.style.getPropertyValue("--task-name-floor")).toBe("96px");
+    expect(reads).toBeGreaterThan(readsBeforeLongTitle);
   });
 });
 

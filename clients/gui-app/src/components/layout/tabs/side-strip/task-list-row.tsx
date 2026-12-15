@@ -168,6 +168,7 @@ export function TaskListRow(props: {
         {props.pairPreview ?? (
           <>
             <RowTitle
+              draft={props.draft}
               row={props.row}
               title={props.title}
               className={box.title}
@@ -228,6 +229,7 @@ export function TaskListRow(props: {
 
 /** A factory's badge, then the name, which fades at its edge as every title in the strip is cut. */
 function RowTitle(props: {
+  readonly draft: boolean;
   readonly row: TaskListGroupInput;
   readonly title: ReactNode;
   readonly className: string;
@@ -238,21 +240,32 @@ function RowTitle(props: {
   // The name keeps a readable floor beside the marks, which fold to their
   // glyphs before it gives any of it up; a rename input keeps none.
   const slotRef = useRef<HTMLSpanElement | null>(null);
-  const title = typeof props.title === "string" ? props.title : null;
-  useNameFloor(ref, title, slotRef, "--task-name-floor");
+  const draft = props.draft && typeof props.title === "string";
+  const floor = useNameFloor(
+    ref,
+    typeof props.title === "string" ? props.title : "",
+    draft ? slotRef : null,
+  );
+  const kept = floor !== null && typeof props.title === "string";
+  const measuredStyle = kept
+    ? ({
+        "--task-name-floor": String(floor) + "px",
+        "--task-name-shrink": NAME_FLOOR_SHRINK,
+      } as CSSProperties)
+    : undefined;
   return (
     <>
       {props.row.kind === "factory" ? (
         <FactoryBadge color={props.row.badgeColor} className={undefined} />
       ) : null}
       <span
-        data-testid="task-list-row-name"
         ref={slotRef}
-        style={title === null ? undefined : NAME_FLOOR_STYLE}
+        data-testid="task-list-row-name"
+        style={draft ? DRAFT_NAME_STYLE : measuredStyle}
         className={cn(
           SIDE_TAB_TITLE_CLASS,
           "flex min-w-0 flex-1 items-center truncate",
-          title !== null && NAME_FLOOR_CLASS,
+          (draft || kept) && NAME_FLOOR_CLASS,
           props.className,
         )}
       >
@@ -283,7 +296,10 @@ function RowTitle(props: {
  */
 const NAME_FLOOR_CLASS =
   "grow basis-[var(--task-name-floor,0%)] shrink-(--task-name-shrink)";
-const NAME_FLOOR_STYLE = { "--task-name-shrink": "0.001" } as CSSProperties;
+const NAME_FLOOR_SHRINK = "0.001";
+const DRAFT_NAME_STYLE = {
+  "--task-name-shrink": NAME_FLOOR_SHRINK,
+} as CSSProperties;
 
 /** Whether a row's card is shut, opened by the pointer or focus, or opened by its opener. */
 type RowCardState = "shut" | "hover" | "opener";

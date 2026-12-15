@@ -65,17 +65,35 @@ export function useStripScroller(input: {
     const scroller = scrollerRef.current;
     if (scroller !== null) revealSelectedMember(scroller, axis);
   }, [axis]);
+  const previousCount = useRef(itemCount);
+  const requestSideReveal = useRef<(() => void) | null>(null);
   useLayoutEffect(() => {
+    if (axis.id === "x") return;
+    const observer = new ResizeObserver(revealActiveMember);
+    requestSideReveal.current = () => {
+      const scroller = scrollerRef.current;
+      if (scroller === null) return;
+      observer.unobserve(scroller);
+      observer.observe(scroller);
+    };
+    return () => {
+      observer.disconnect();
+      requestSideReveal.current = null;
+    };
+  }, [axis.id, revealActiveMember]);
+  useLayoutEffect(() => {
+    const removed = itemCount < previousCount.current;
+    previousCount.current = itemCount;
     // The top strip plans its selection slide later in this layout pass.
-    // It needs the scroll settled before checking whether both tabs fit.
-    if (axis.id === "x") {
+    // On removal the side strip also needs to scroll first, so the focus
+    // recovery microtask gets the final say on which control stays in view.
+    if (axis.id === "x" || removed) {
       revealActiveMember();
       return;
     }
-    // Side strips can reveal after layout, before paint. Re-arm on selection
-    // and membership changes so an unchanged box gets an initial delivery.
-    // Unrelated renders leave a manual scroll alone.
-    return observeStripSize(scrollerRef.current, revealActiveMember);
+    // For a side-strip activation or insertion, ask the existing observer
+    // for a fresh delivery after layout, even when the box stays the same.
+    requestSideReveal.current?.();
   }, [axis.id, activeItemId, itemCount, revealActiveMember]);
   useEffect(() => {
     // Keep the top strip's resize subscription stable across closes. A new

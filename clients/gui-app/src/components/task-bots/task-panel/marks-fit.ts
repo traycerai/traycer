@@ -132,36 +132,51 @@ export function nameFloorFor(natural: number): number {
 }
 
 /**
- * Set the name's floor after layout and before paint. The initial observer
- * delivery handles both a new row and a new title. Only the slot's style
- * depends on the measurement, so it needs no second React render.
+ * The least of 6rem and the full width of `ref`'s text, read again whenever
+ * the element changes size; `null` until it is laid out.
  */
 export function useNameFloor(
-  textRef: RefObject<HTMLSpanElement | null>,
-  title: string | null,
-  slotRef: RefObject<HTMLSpanElement | null>,
-  property: "min-width" | "--task-name-floor",
-): void {
+  ref: RefObject<HTMLSpanElement | null>,
+  title: string,
+  draftSlot: RefObject<HTMLSpanElement | null> | null,
+): number | null {
+  // The floor is kept with the title it was read for: a new title draws with
+  // none until it is read, so a shorter name is measured free of the old
+  // name's floor rather than inside it.
+  const [read, setRead] = useState<{
+    readonly title: string;
+    readonly floor: number;
+  } | null>(null);
   useLayoutEffect(() => {
-    const text = textRef.current;
-    const slot = slotRef.current;
-    if (
-      text === null ||
-      slot === null ||
-      typeof ResizeObserver === "undefined"
-    ) {
+    const element = ref.current;
+    if (element === null || typeof ResizeObserver === "undefined") {
       return undefined;
     }
-    const observer = new ResizeObserver(() => {
-      const natural = text.scrollWidth;
+    const draft = draftSlot?.current ?? null;
+    const update = (): void => {
+      const natural = element.scrollWidth;
       if (natural === 0) return;
-      slot.style.setProperty(property, String(nameFloorFor(natural)) + "px");
-    });
-    observer.observe(text);
+      const next = nameFloorFor(natural);
+      if (draft !== null) {
+        draft.style.setProperty("--task-name-floor", String(next) + "px");
+        return;
+      }
+      setRead((previous) =>
+        previous !== null && previous.title === title && previous.floor === next
+          ? previous
+          : { title, floor: next },
+      );
+    };
+    // Task and bot labels fold to fit beside the name during layout.
+    // Drafts have no such labels. Their first observer delivery can set
+    // the floor before paint without a forced layout or second render.
+    if (draft === null) update();
+    const observer = new ResizeObserver(update);
+    observer.observe(element);
     return () => {
       observer.disconnect();
-      // Let a shorter title measure without the last one's minimum width.
-      slot.style.removeProperty(property);
+      draft?.style.removeProperty("--task-name-floor");
     };
-  }, [textRef, title, slotRef, property]);
+  }, [ref, title, draftSlot]);
+  return read !== null && read.title === title ? read.floor : null;
 }

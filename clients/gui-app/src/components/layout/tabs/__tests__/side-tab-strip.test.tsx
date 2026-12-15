@@ -881,7 +881,7 @@ function installRevealGeometry(
     if (!isScroller(this.parentElement) && !isSection(this.parentElement)) {
       return new DOMRect(0, 0, 0, 0);
     }
-    return new DOMRect(0, box.top, 200, box.bottom - box.top);
+    return new DOMRect(0, box.top - scrolled, 200, box.bottom - box.top);
   };
   let scrolled = 0;
   Object.defineProperty(Element.prototype, "scrollTop", {
@@ -1317,6 +1317,68 @@ describe("<SideTabStrip />", () => {
       expect(geometry.scrolled()).toBe(100);
       expect(geometry.reads()).toBeGreaterThan(0);
     } finally {
+      geometry.restore();
+      DeliverableResizeObserver.instances.clear();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("reveals after an inactive close before focus recovery, without a second observer read", async () => {
+    const refs = openEpicTabs(["Alpha", "Beta", "Gamma"]);
+    const inactive = refs[1];
+    const selected = refs[2];
+    let member = { top: 368, bottom: 400 };
+    const geometry = installRevealGeometry(() => member);
+    DeliverableResizeObserver.instances.clear();
+    vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
+    let recoveryScrollTop: number | null = null;
+    const onFocus = (event: FocusEvent): void => {
+      if (
+        event.target instanceof HTMLElement &&
+        event.target.matches(
+          '[data-section-new], [data-section-fold], [data-testid="task-list-environment-switcher"]',
+        )
+      )
+        recoveryScrollTop = geometry.scrolled();
+    };
+    try {
+      act(() => {
+        useTabsStore.getState().focusRef(selected);
+      });
+      await renderStrip("/elsewhere", LEFT_STRIP);
+      const scroller = screen.getByTestId("header-tab-strip-scroll");
+      act(() => DeliverableResizeObserver.deliver());
+      expect(geometry.scrolled()).toBe(100);
+
+      // The user has scrolled away from the selected row. Removing the
+      // inactive row before it moves the still selected row up by one line.
+      scroller.scrollTop = 0;
+      member = { top: 336, bottom: 368 };
+      const focusedInactive = screen.getByTestId("tab-epic-e-beta");
+      act(() => focusedInactive.focus());
+      expect(document.activeElement).toBe(focusedInactive);
+      document.addEventListener("focusin", onFocus);
+      geometry.resetReads();
+
+      act(() => {
+        useTabsStore.getState().dropRef(inactive);
+      });
+      expect(useTabsStore.getState().activeItemId).toBe(tabItemId(selected));
+      await waitFor(() => {
+        expect(recoveryScrollTop).not.toBeNull();
+      });
+
+      expect(recoveryScrollTop).toBe(68);
+      expect(geometry.reads()).toBeGreaterThan(0);
+      expect(geometry.scrolled()).toBe(68);
+
+      geometry.resetReads();
+      act(() => DeliverableResizeObserver.deliver());
+
+      expect(geometry.reads()).toBe(0);
+      expect(geometry.scrolled()).toBe(68);
+    } finally {
+      document.removeEventListener("focusin", onFocus);
       geometry.restore();
       DeliverableResizeObserver.instances.clear();
       vi.unstubAllGlobals();
