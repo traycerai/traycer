@@ -64,8 +64,14 @@ export function ScrollToEndPill({
   const visible = state.kind !== "hidden";
   const arrow = variant === "arrow";
   // Held here so a label open when the arrow hides (the reader reached the
-  // end under a resting pointer) closes with it.
+  // end under a resting pointer) closes with it, and stays closed when the
+  // arrow comes back until a new hover or a key's focus opens it.
   const [tooltipOpen, setTooltipOpen] = useState(false);
+  const [prevVisible, setPrevVisible] = useState(visible);
+  if (prevVisible !== visible) {
+    setPrevVisible(visible);
+    if (!visible) setTooltipOpen(false);
+  }
   const tooltipShown = visible && tooltipOpen;
   const handleClick = (event: MouseEvent<HTMLButtonElement>): void => {
     event.currentTarget.blur();
