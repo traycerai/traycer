@@ -1246,9 +1246,10 @@ interface CourierLine {
 
 /**
  * A bot's or thread's working line and its workers' segments, while its turn
- * runs, a worker of it works or waits, or one has failed, and it is not
- * waiting on the person: then the card they answer is what stands above the
- * message box. `null` when there is none.
+ * runs, a worker of it works or waits, or one has failed. While it waits on
+ * the person the card they answer says what it is doing, so the line drops
+ * its step and keeps the workers' segments and lists. `null` when there is
+ * none.
  */
 function useCourierWorkingLine(props: {
   readonly epicId: string;
@@ -1274,14 +1275,13 @@ function useCourierWorkingLine(props: {
     humanActionableApprovals(props.approvals.pendingApprovals).length > 0 ||
     props.approvals.pendingFileEditApprovals.length > 0 ||
     props.interview.pending !== null;
+  const hasWorkers =
+    props.workers.working.length > 0 || props.workers.failed.length > 0;
   if (
     !courierLine ||
     !props.snapshotLoaded ||
     props.selfAgent === null ||
-    (props.workers.working.length === 0 &&
-      props.workers.failed.length === 0 &&
-      !working) ||
-    waitingOnPerson
+    (!hasWorkers && (!working || waitingOnPerson))
   ) {
     return null;
   }
@@ -1291,6 +1291,7 @@ function useCourierWorkingLine(props: {
     workers: props.workers,
     stopTargets: props.stopTargets,
     working,
+    stepShown: !waitingOnPerson,
     open,
     listId,
   });
@@ -1303,6 +1304,8 @@ function courierLineParts(input: {
   readonly workers: CourierWorkerLists;
   readonly stopTargets: ReadonlyArray<AgentRow>;
   readonly working: boolean;
+  /** Whether the line says what the chat is doing. */
+  readonly stepShown: boolean;
   /** The worker list asked for, shown while it has workers to list. */
   readonly open: WorkerList | null;
   readonly listId: string;
@@ -1311,12 +1314,12 @@ function courierLineParts(input: {
   const shownList = open !== null && workers[open].length > 0 ? open : null;
   return {
     lead: {
-      status: (
+      status: input.stepShown ? (
         <CourierWorkingStatus
           working={input.working}
           workers={workers.working.length}
         />
-      ),
+      ) : null,
       workerSections: courierWorkerSections({
         epicId,
         chatId,
@@ -1343,6 +1346,7 @@ function courierLineParts(input: {
         workers={workers}
         stopTargets={input.stopTargets}
         working={input.working}
+        stepShown={input.stepShown}
       />
     ),
   };
@@ -1359,6 +1363,7 @@ function useCourierWorkingAnnouncer(props: {
   readonly workers: number;
 }): ReactNode {
   const courierLine = useCourierLine();
+  const courierSkin = useCourierSkin();
   const working = useCourierWorking();
   if (!courierLine || !props.snapshotLoaded || props.selfAgent === null) {
     return null;
@@ -1367,6 +1372,8 @@ function useCourierWorkingAnnouncer(props: {
     <CourierWorkingAnnouncer
       phase={courierWorkPhase(working, props.workers)}
       workers={props.workers}
+      // The Detailed view's transcript says a reply has finished.
+      replyEndAnnounced={!courierSkin}
     />
   );
 }

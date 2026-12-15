@@ -20,9 +20,10 @@ import {
   chatDockPillClass,
 } from "@/components/chat/chat-dock-compact-context";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import { useFocusStopAgent } from "@/hooks/home-focus/use-focus-stop-agent-mutation";
-import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
-import { isUnknownHost } from "@/lib/host/constants";
+import {
+  useStopWorkers,
+  useWorkerStopRoots,
+} from "@/components/courier/courier-worker-stop";
 import {
   courierWorkingLineState,
   courierWorkingLineText,
@@ -83,6 +84,8 @@ export function CourierWorkingLine(props: {
   readonly stopTargets: ReadonlyArray<AgentRow>;
   /** Whether this chat's own turn is running, or a message is queued to start one. */
   readonly working: boolean;
+  /** Whether the line says what the chat is doing. */
+  readonly stepShown: boolean;
 }) {
   const { epicId, chatId, workers } = props;
   const listId = useId();
@@ -111,10 +114,12 @@ export function CourierWorkingLine(props: {
       data-mobile-shell-touch-scope=""
     >
       <div className="pointer-events-none flex min-w-0 flex-1">
-        <CourierWorkingStatus
-          working={props.working}
-          workers={workers.working.length}
-        />
+        {props.stepShown ? (
+          <CourierWorkingStatus
+            working={props.working}
+            workers={workers.working.length}
+          />
+        ) : null}
       </div>
       {sections.length === 0 ? null : (
         <span className={chatDockPillClass("none")}>
@@ -311,14 +316,6 @@ export function CourierWorkerList(props: {
     setWorkerListOpen(epicId, chatId, null);
     openTaskChat(epicId, worker.id, mobileTarget);
   };
-  // What the working list's Stop all stops: every worker it shows that this
-  // chat can stop, the same ones each row's own Stop is drawn for.
-  const stoppable =
-    list === "working"
-      ? props.workers.flatMap((worker) =>
-          props.stopTargets.filter((agent) => agent.id === worker.id),
-        )
-      : [];
   return (
     <div
       ref={listRef}
@@ -346,9 +343,9 @@ export function CourierWorkerList(props: {
           : "grid-cols-[auto_minmax(0,1fr)_fit-content(40%)]",
       )}
     >
-      {stoppable.length === 0 ? null : (
-        <WorkersStopAll epicId={epicId} workers={stoppable} />
-      )}
+      {list === "working" ? (
+        <WorkersStopAll epicId={epicId} chatId={chatId} />
+      ) : null}
       {props.workers.map((worker) => (
         <CourierWorkerRow
           key={worker.id}
@@ -371,18 +368,27 @@ export function CourierWorkerList(props: {
 
 /**
  * The working list's Stop all, at the top right of the open list as every
- * open list's actions are: stops each worker the list shows, and what each
- * delegated to in turn, on the worker's own host. The bot itself goes on
- * working; the composer's Stop is its own.
+ * open list's actions are. It stops what a stop of the chat with everything
+ * under it would, less the chat itself: the person's own agents under it at
+ * any depth (`useWorkerStopRoots`), never someone else's in a shared task.
+ * The chat goes on working; the composer's Stop is its own. Drawn while
+ * there is something of the person's at work to stop.
+ *
+ * On touch it has a row of its own, a finger high, so its hit area never
+ * reaches into the first worker's row under it.
  */
 function WorkersStopAll(props: {
   readonly epicId: string;
-  readonly workers: ReadonlyArray<AgentRow>;
+  readonly chatId: string;
 }): ReactNode {
-  const tabHostId = useTabHostId();
-  const stop = useFocusStopAgent();
+  const roots = useWorkerStopRoots(props.chatId);
+  const stop = useStopWorkers();
+  if (roots.length === 0) return null;
   return (
-    <div className="col-span-full flex justify-end">
+    <div
+      className="col-span-full flex items-center justify-end pointer-coarse:min-h-[44px]"
+      data-testid="courier-workers-stop-all-row"
+    >
       <Button
         type="button"
         variant="ghost"
@@ -391,14 +397,7 @@ function WorkersStopAll(props: {
         disabled={stop.isPending}
         data-testid="courier-workers-stop-all"
         onClick={() => {
-          for (const worker of props.workers) {
-            stop.mutate({
-              hostId: isUnknownHost(worker.hostId) ? tabHostId : worker.hostId,
-              epicId: props.epicId,
-              agentId: worker.id,
-              cascade: true,
-            });
-          }
+          stop.mutate({ epicId: props.epicId, roots });
         }}
       >
         {stop.isPending ? (
