@@ -52,6 +52,7 @@ import {
 import { courierBotDoing } from "@/components/courier/courier-bot-doing";
 import {
   useCourierChatSkin,
+  useIsCourierChat,
   useDrawnOldHistory,
   courierHasMessages,
   useMarkCourierChatSeen,
@@ -2331,6 +2332,8 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     composerHighlightGeneration,
   );
   const courierSkin = useCourierChatSkin(view.node.id);
+  // The line above the message box says what the bot is doing in both views.
+  const courierChat = useIsCourierChat(view.node.id);
   const oldHistory = useDrawnOldHistory(view.node.id, courierSkin);
   const hasMessages = courierHasMessages(view.messages, view.transcriptWindow);
   // The tile's own owner: the live tile's tab names it, a published copy's
@@ -2405,12 +2408,12 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
   // on every token the rows take.
   const courierDoing = useMemo(
     () =>
-      courierSkin
+      courierChat
         ? courierBotDoing(view.messages, view.activeTurnId, (chatId) =>
             chatTitleKindForTask(view.currentEpicId, chatId),
           )
         : "working",
-    [courierSkin, view.messages, view.activeTurnId, view.currentEpicId],
+    [courierChat, view.messages, view.activeTurnId, view.currentEpicId],
   );
   const hostId = useTabHostId();
   // The BUILD, not just the id: a host can be upgraded in place under the same

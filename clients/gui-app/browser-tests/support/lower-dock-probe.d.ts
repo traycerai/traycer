@@ -5,6 +5,7 @@
 export type WorkingState = "none" | "plain" | "agents" | "waiting";
 export type ChipsState = "none" | "one" | "many";
 export type ViewState = "bots" | "detailed";
+export type ChatMode = "bot" | "agent";
 
 export interface DockState {
   readonly working: WorkingState;
@@ -15,10 +16,17 @@ export interface DockState {
   readonly doing: string;
   readonly chips: ChipsState;
   readonly view: ViewState;
+  readonly chat: ChatMode;
   readonly question: boolean;
   readonly queue: boolean;
   readonly reconnecting: boolean;
   readonly tintTranscript: boolean;
+}
+
+export interface RecordedStop {
+  readonly epicId: string;
+  readonly agentId: string;
+  readonly cascade: boolean;
 }
 
 export interface LowerDockProbe {
@@ -28,6 +36,8 @@ export interface LowerDockProbe {
   readonly scrollTo: (end: "top" | "bottom") => void;
   readonly dismissKeyboard: () => void;
   readonly enterKeyboard: () => void;
+  readonly stops: () => ReadonlyArray<RecordedStop>;
+  readonly clearStops: () => void;
 }
 
 declare global {

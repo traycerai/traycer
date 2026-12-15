@@ -5,8 +5,18 @@ import {
   type CourierWorkPhase,
 } from "@/components/courier/courier-working-announcer";
 
-function announcer(phase: CourierWorkPhase, workers: number) {
-  return <CourierWorkingAnnouncer phase={phase} workers={workers} />;
+function announcer(
+  phase: CourierWorkPhase,
+  workers: number,
+  replyEndAnnounced: boolean,
+) {
+  return (
+    <CourierWorkingAnnouncer
+      phase={phase}
+      workers={workers}
+      replyEndAnnounced={replyEndAnnounced}
+    />
+  );
 }
 
 function heard(): string | null {
@@ -17,7 +27,7 @@ describe("CourierWorkingAnnouncer", () => {
   afterEach(cleanup);
 
   it("is a polite, visually hidden status region", () => {
-    render(announcer("idle", 0));
+    render(announcer("idle", 0, false));
 
     const region = screen.getByRole("status");
     expect(region.getAttribute("aria-live")).toBe("polite");
@@ -67,20 +77,40 @@ describe("CourierWorkingAnnouncer", () => {
       message: "Done",
     },
   ])("when $when, says $message", ({ from, to, workers, message }) => {
-    const view = render(announcer(from, workers));
+    const view = render(announcer(from, workers, false));
 
-    view.rerender(announcer(to, workers));
+    view.rerender(announcer(to, workers, false));
 
     expect(heard()).toBe(message);
   });
 
   it("stays quiet when the count changes within a phase", () => {
-    const view = render(announcer("working", 3));
-    view.rerender(announcer("waiting", 3));
+    const view = render(announcer("working", 3, false));
+    view.rerender(announcer("waiting", 3, false));
     expect(heard()).toBe("Waiting on 3 workers");
 
-    view.rerender(announcer("waiting", 2));
+    view.rerender(announcer("waiting", 2, false));
 
     expect(heard()).toBe("Waiting on 3 workers");
+  });
+
+  describe("when the transcript already announces the reply end (Detailed view)", () => {
+    it("leaves the region empty on working -> idle", () => {
+      const view = render(announcer("working", 0, true));
+
+      view.rerender(announcer("idle", 0, true));
+
+      expect(heard()).toBe("");
+    });
+
+    it("still announces working -> waiting and waiting -> idle", () => {
+      const view = render(announcer("working", 2, true));
+
+      view.rerender(announcer("waiting", 2, true));
+      expect(heard()).toBe("Waiting on 2 workers");
+
+      view.rerender(announcer("idle", 0, true));
+      expect(heard()).toBe("Done");
+    });
   });
 });

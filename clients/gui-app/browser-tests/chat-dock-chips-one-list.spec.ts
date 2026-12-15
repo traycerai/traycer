@@ -252,12 +252,12 @@ for (const viewport of VIEWPORTS) {
       await assertOnlyListVisible(page, null);
     });
 
-    test("switches cleanly between Active agents and sibling dock lists in Detailed view", async ({
+    test("switches cleanly between Active agents and sibling dock lists in a non-bot Detailed chat", async ({
       page,
     }) => {
       await openFixture(
         page,
-        "working=agents&agents=3&chips=many&sandboxes=1&view=detailed",
+        "working=agents&agents=3&chips=many&sandboxes=1&view=detailed&chat=agent",
         DETAILED_CHIPS,
       );
       await assertOnlyListVisible(page, null);

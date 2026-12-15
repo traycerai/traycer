@@ -172,6 +172,7 @@ function PhoneDockHarness(props: PhoneDockHarnessProps) {
               <CourierWorkerList
                 epicId={EPIC_ID}
                 chatId={CHAT_ID}
+                self={SAMPLE_SELF_AGENT}
                 list={shownWorkerList}
                 listId={workerListId}
                 workers={workers[shownWorkerList]}

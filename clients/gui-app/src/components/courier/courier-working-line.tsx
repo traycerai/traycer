@@ -75,11 +75,15 @@ export function CourierWorkingLine(props: {
   readonly epicId: string;
   /** The bot's or thread's own chat, whose lists these are. */
   readonly chatId: string;
+  /** That chat's own agent, which the working list's Stop all stops. */
+  readonly self: AgentRow;
   readonly workers: CourierWorkerLists;
   /** The chat's own working descendants, each with the host its Stop goes to. */
   readonly stopTargets: ReadonlyArray<AgentRow>;
   /** Whether this chat's own turn is running, or a message is queued to start one. */
   readonly working: boolean;
+  /** Whether the line says what the chat is doing. */
+  readonly stepShown: boolean;
 }) {
   const { epicId, chatId, workers } = props;
   const listId = useId();
@@ -108,10 +112,12 @@ export function CourierWorkingLine(props: {
       data-mobile-shell-touch-scope=""
     >
       <div className="pointer-events-none flex min-w-0 flex-1">
-        <CourierWorkingStatus
-          working={props.working}
-          workers={workers.working.length}
-        />
+        {props.stepShown ? (
+          <CourierWorkingStatus
+            working={props.working}
+            workers={workers.working.length}
+          />
+        ) : null}
       </div>
       {sections.length === 0 ? null : (
         <span className={chatDockPillClass("none")}>
@@ -140,6 +146,7 @@ export function CourierWorkingLine(props: {
             listId={listId}
             workers={workers[shownList]}
             stopTargets={props.stopTargets}
+            self={props.self}
           />
         </div>
       )}
@@ -268,6 +275,8 @@ export function CourierWorkerList(props: {
   readonly listId: string;
   readonly workers: ReadonlyArray<CourierWorker>;
   readonly stopTargets: ReadonlyArray<AgentRow>;
+  /** The chat's own agent, which Stop all stops together with its workers. */
+  readonly self: AgentRow;
 }) {
   const { epicId, chatId, list, listId } = props;
   const mobileTarget = use(MobileTileOpenTargetContext);
@@ -335,6 +344,9 @@ export function CourierWorkerList(props: {
           : "grid-cols-[auto_minmax(0,1fr)_fit-content(40%)]",
       )}
     >
+      {list === "working" ? (
+        <WorkersStopAll epicId={epicId} self={props.self} />
+      ) : null}
       {props.workers.map((worker) => (
         <CourierWorkerRow
           key={worker.id}
@@ -351,6 +363,47 @@ export function CourierWorkerList(props: {
           onOpenWorker={onOpenWorker}
         />
       ))}
+    </div>
+  );
+}
+
+/**
+ * The working list's Stop all, at the top right of the open list as every
+ * open list's actions are. It is the Stop all a chat's own agent row has
+ * always had (`ActiveAgentsPanel`): one stop of the chat and everything under
+ * it, which its host walks and holds to its own rules. Its tooltip says so.
+ *
+ * On touch it has a row of its own, a finger high, and a clear band under
+ * that row: a phone moves a tap that lands on nothing onto the nearest
+ * control, so a tap on the top of the first worker's row must not find Stop
+ * all within reach.
+ */
+function WorkersStopAll(props: {
+  readonly epicId: string;
+  readonly self: AgentRow;
+}): ReactNode {
+  return (
+    <div
+      className="col-span-full flex items-center justify-end pointer-coarse:mb-3 pointer-coarse:min-h-[44px]"
+      data-testid="courier-workers-stop-all-row"
+    >
+      <TooltipWrapper
+        label="Stop this bot and its workers"
+        side="top"
+        sideOffset={undefined}
+        align="end"
+      >
+        <span className="inline-flex">
+          <AgentStopButton
+            epicId={props.epicId}
+            agentId={props.self.id}
+            hostId={props.self.hostId}
+            label="Stop all"
+            iconOnly={false}
+            testId="courier-workers-stop-all"
+          />
+        </span>
+      </TooltipWrapper>
     </div>
   );
 }

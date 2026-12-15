@@ -205,6 +205,7 @@ function UnifiedChipDockHarness(props: {
         <CourierWorkerList
           epicId={props.epicId}
           chatId={props.chatId}
+          self={SAMPLE_SELF_AGENT}
           list={shownWorkerList}
           listId={workerListId}
           workers={WORKERS[shownWorkerList]}

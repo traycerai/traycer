@@ -358,12 +358,17 @@ for (const size of WIDTHS) {
         await expectPhonePanelLabelledByTab(page, size, list);
 
         // Tab on from the chip to the first worker title, as a keyboard does.
-        for (let step = 0; step < 8; step += 1) {
+        for (let step = 0; step < 10; step += 1) {
           await page.keyboard.press("Tab");
           if (
-            await group.evaluate((node) =>
-              node.contains(document.activeElement),
-            )
+            await group.evaluate((node) => {
+              const active = document.activeElement;
+              return (
+                active !== null &&
+                node.contains(active) &&
+                active.closest('[data-testid="courier-worker-row"]') !== null
+              );
+            })
           ) {
             break;
           }

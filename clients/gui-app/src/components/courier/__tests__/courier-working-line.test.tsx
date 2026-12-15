@@ -45,6 +45,12 @@ function line(input: {
         <CourierWorkingLine
           epicId={EPIC_ID}
           chatId={CHAT_ID}
+          self={{
+            id: CHAT_ID,
+            title: "Bot",
+            activity: input.working ? "turn" : false,
+            hostId: "host-1",
+          }}
           workers={courierWorkerLists({
             working: input.count,
             waiting: 0,
@@ -52,6 +58,7 @@ function line(input: {
           })}
           stopTargets={[]}
           working={input.working}
+          stepShown
         />
       </CourierBotDoingContext>
     </TooltipProvider>
