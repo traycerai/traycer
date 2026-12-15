@@ -14,10 +14,7 @@ import {
   type StatusBarResourceMetricView,
 } from "@/lib/resources/status-bar-resource-reading";
 import { cn } from "@/lib/utils";
-import {
-  isCpuWarning,
-  useStatusBarResourceMetrics,
-} from "@/components/layout/status-bar/use-status-bar-resource-views";
+import { useStatusBarResourceMetrics } from "@/components/layout/status-bar/use-status-bar-resource-views";
 import { useRegionDensity } from "@/lib/layout-overrides";
 import { resolveReadingDensity } from "@/lib/layout/reading-density";
 import { RUNNING_LOW_TEXT_CLASS_NAME } from "@/lib/rate-limits/window-severity";
@@ -76,14 +73,14 @@ export function StatusBarResourceSegment(props: StatusBarResourceSegmentProps) {
   const compact =
     resolveReadingDensity(useRegionDensity("resourceMonitor"), "status-bar") ===
     "compact";
-  const { views, cpuPercent } = useStatusBarResourceMetrics({
+  const { views, cpuWarning } = useStatusBarResourceMetrics({
     hostId,
     hostLabel,
     hasExplicitPick,
     watchesThisMachine,
+    printsReadings: true,
     compact,
   });
-  const cpuWarning = isCpuWarning(cpuPercent);
   const noMetrics = views.length === 0;
   const { ref: regionRef } = useLayoutRegion({
     regionId: "resourceMonitor",
@@ -203,6 +200,27 @@ export function StatusBarResourceSegment(props: StatusBarResourceSegmentProps) {
   );
 }
 
+// Size the slot in the actual font, including the decimal point and units.
+// Only the absolutely positioned value participates in a reading change.
+// The hidden sizing text is generated so it never enters the button's text.
+// On narrow footers and wrapping lines use intrinsic width so reserved digits
+// don't crowd out adjacent metrics or the usage scroller.
+const METRIC_SPACE: Record<StatusBarResourceMetricView["metric"], string> = {
+  cpu: "0.00%",
+  memory: "100.0 MB",
+  processes: "00000",
+  ramShare: "10.0%",
+};
+
+// Keep room for ordinary readings and grow for an unusually large count.
+function metricSpace(
+  metric: StatusBarResourceMetricView["metric"],
+  value: string,
+): string {
+  const reserve = METRIC_SPACE[metric];
+  return value.length > reserve.length ? value.replace(/[0-9]/g, "0") : reserve;
+}
+
 /**
  * CPU carries its cores figure on hover; an unavailable metric always
  * carries its sentence — the dash alone cannot distinguish "no data
@@ -237,9 +255,15 @@ export function StatusBarMetric(props: {
           </>
         ) : (
           <span
-            className={cn("truncate", warning && RUNNING_LOW_TEXT_CLASS_NAME)}
+            data-space={metricSpace(view.metric, view.value)}
+            className={cn(
+              "relative min-w-0 truncate tabular-nums @min-[34rem]/status-bar:before:invisible @min-[34rem]/status-bar:before:content-[attr(data-space)]",
+              warning && RUNNING_LOW_TEXT_CLASS_NAME,
+            )}
           >
-            {view.value}
+            <span className="@min-[34rem]/status-bar:absolute @min-[34rem]/status-bar:inset-0 @min-[34rem]/status-bar:text-end @min-[34rem]/status-bar:[contain:strict]">
+              {view.value}
+            </span>
           </span>
         )}
       </span>
@@ -254,7 +278,7 @@ export function StatusBarMetric(props: {
  */
 export function CpuReading(props: {
   readonly view: StatusBarResourceMetricView;
-  readonly cpuPercent: number | null;
+  readonly cpuWarning: boolean;
 }): ReactNode {
   const { view } = props;
   const value = view.value ?? UNAVAILABLE_DASH;
@@ -263,7 +287,7 @@ export function CpuReading(props: {
       data-testid="resource-cpu-reading"
       className={cn(
         "inline-flex items-center gap-1.5",
-        isCpuWarning(props.cpuPercent) && RUNNING_LOW_TEXT_CLASS_NAME,
+        props.cpuWarning && RUNNING_LOW_TEXT_CLASS_NAME,
       )}
     >
       <Cpu className="size-3.5" aria-hidden />
