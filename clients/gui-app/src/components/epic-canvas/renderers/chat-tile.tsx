@@ -3381,6 +3381,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                 queuedCount={view.revertOnEdit.queuedCount}
               />
               <SteerSettingsConflictDialog
+                key={view.steerRestart.identity}
                 open={view.steerRestart.open}
                 onOpenChange={view.steerRestart.onOpenChange}
                 onRestart={view.steerRestart.onRestart}
