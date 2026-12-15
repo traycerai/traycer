@@ -11,15 +11,20 @@ import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 const SCROLLER = '[data-testid="chat-messages-scroll"]';
 const COMPOSER = "[data-composer-shell]";
 const PANE = "[data-chat-pane]";
+const CHIP_ROW = '[data-testid="chat-dock-chip-row"]';
 const WORKERS_CHIP = '[data-testid="courier-workers-chip"]';
 const FILES_CHIP = '[data-testid="chat-dock-chip-filesChanged"]';
 const TODO_CHIP = '[data-testid="chat-dock-chip-todo"]';
+const REQUESTS_CHIP = '[data-testid="chat-dock-requests-chip"]';
 const PHONE_CHIP_BUTTON = "[data-dock-phone-chip] button";
 const WORKER_LIST = '[data-worker-list="working"]';
 const ATTACHED_PANEL = '[data-testid="chat-dock-attached-panel"]';
 const ATTACHED_SLOT = '[data-testid="chat-dock-attached-panel-slot"]';
 const SWITCHER = '[data-testid="chat-dock-switcher"]';
 const FILES_LIST = '[data-testid="accumulated-changes-list"]';
+const REQUESTS_LIST = '[data-testid="open-requests-list"]';
+const QUEUE_LIST = '[data-testid="queued-message-list"]';
+const CHILD_STACK = '[data-testid="child-request-stack"]';
 const DEFAULT_FILES_PANEL = '[data-testid="accumulated-changes-panel"]';
 const DEFAULT_FILES_BODY =
   '[data-testid="accumulated-changes-panel"] [data-native-scrollbar="true"]';
@@ -71,6 +76,67 @@ async function openFollowOverlay(
     )
     .toBe(true);
   await nextFrames(page, 10);
+}
+
+async function openLowerDockFixture(
+  page: Page,
+  params: Record<string, string>,
+): Promise<void> {
+  const query = new URLSearchParams({
+    working: "agents",
+    agents: "11",
+    chips: "many",
+    view: "bots",
+    chat: "bot",
+    preset: "compact",
+    theme: "light",
+    doing: "thinking",
+    ...params,
+  });
+  await page.goto(`${fixture("chat-lower-dock-row")}?${query.toString()}`);
+  await page.waitForFunction(() => window.__lowerDock?.ready === true);
+  await expect(page.locator(COMPOSER)).toBeVisible();
+  await expect(
+    page.locator('[data-testid="chat-dock-compact-strip"]'),
+  ).toBeVisible();
+  await nextFrames(page, 4);
+}
+
+async function assertListFitsSplitPane(
+  page: Page,
+  list: Locator,
+  listSelector: string,
+): Promise<void> {
+  const boxes = await page.evaluate(
+    ([paneSelector, chipRowSelector, listSelector]) => {
+      const pane = document.querySelector<HTMLElement>(paneSelector);
+      const chipRow = document.querySelector<HTMLElement>(chipRowSelector);
+      const openList = document.querySelector<HTMLElement>(listSelector);
+      if (pane === null || chipRow === null || openList === null) return null;
+      return {
+        paneTop: pane.getBoundingClientRect().top,
+        chipLineTop: chipRow.getBoundingClientRect().top,
+        listTop: openList.getBoundingClientRect().top,
+      };
+    },
+    [PANE, CHIP_ROW, listSelector] as const,
+  );
+  if (boxes === null) throw new Error("missing split pane, chip line, or list");
+  expect(boxes.chipLineTop).toBeGreaterThanOrEqual(boxes.paneTop);
+  expect(boxes.listTop).toBeGreaterThanOrEqual(boxes.paneTop);
+
+  const metrics = await list.evaluate((element) => {
+    const before = element.scrollTop;
+    element.scrollTop = 60;
+    return {
+      scrollHeight: element.scrollHeight,
+      clientHeight: element.clientHeight,
+      before,
+      after: element.scrollTop,
+    };
+  });
+  expect(metrics.scrollHeight).toBeGreaterThan(metrics.clientHeight);
+  expect(metrics.after).toBeGreaterThan(metrics.before);
 }
 
 async function scrollUpAsReader(page: Page): Promise<void> {
@@ -486,6 +552,112 @@ test.describe("short pane 1000x360: list stays inside pane and scrolls", () => {
       scrollMetrics.clientHeight,
     );
     expect(scrollMetrics.after).toBeGreaterThan(scrollMetrics.before);
+  });
+});
+
+test.describe("tall window with a short split pane: lists fit and scroll in place", () => {
+  test.use({ viewport: { width: 1000, height: 960 }, deviceScaleFactor: 1 });
+
+  test("Workers and Files changed fit above the pane edge without changing the expanded queue", async ({
+    page,
+  }) => {
+    await openLowerDockFixture(page, {
+      paneHeight: "600",
+      queueCount: "14",
+      longFiles: "1",
+    });
+    const queue = page.locator(QUEUE_LIST);
+    await expect(queue).toBeVisible();
+    const queueHeight = await queue.evaluate(
+      (element) => element.getBoundingClientRect().height,
+    );
+    expect(queueHeight).toBeGreaterThan(250);
+
+    await page.locator(WORKERS_CHIP).click();
+    await waitForStableHeight(page, page.locator(WORKER_LIST));
+    await assertListFitsSplitPane(page, page.locator(WORKER_LIST), WORKER_LIST);
+    expect(
+      await queue.evaluate((element) => element.getBoundingClientRect().height),
+    ).toBe(queueHeight);
+
+    await page.locator(FILES_CHIP).click();
+    await waitForStableHeight(page, page.locator(ATTACHED_PANEL));
+    await assertListFitsSplitPane(page, page.locator(FILES_LIST), FILES_LIST);
+    expect(
+      await queue.evaluate((element) => element.getBoundingClientRect().height),
+    ).toBe(queueHeight);
+  });
+
+  test("Needs you list fits above the pane edge and scrolls in place", async ({
+    page,
+  }) => {
+    await openLowerDockFixture(page, {
+      paneHeight: "600",
+      requests: "14",
+    });
+    const chip = page.locator(REQUESTS_CHIP);
+    await expect(chip).toBeVisible();
+    await chip.click();
+    const list = page.locator(REQUESTS_LIST);
+    await waitForStableHeight(page, list);
+    await assertListFitsSplitPane(page, list, REQUESTS_LIST);
+  });
+});
+
+test.describe("Needs you keeps child request space while its list is open", () => {
+  test.use({ viewport: { width: 1000, height: 700 }, deviceScaleFactor: 1 });
+
+  test("child cards become inert in the list and return on close without changing the transcript inset", async ({
+    page,
+  }) => {
+    await openLowerDockFixture(page, { childRequests: "1" });
+    const stack = page.locator(CHILD_STACK);
+    await expect(stack).toBeVisible();
+    const focusTarget = stack.locator("button, a[href]").first();
+    await expect(focusTarget).toBeVisible();
+    await focusTarget.focus();
+    await expect(focusTarget).toBeFocused();
+
+    const transcript = page.locator('[data-testid="lower-dock-transcript"]');
+    const insetBefore = await transcript.evaluate(
+      (element) => getComputedStyle(element).paddingBottom,
+    );
+    const chip = page.locator(REQUESTS_CHIP);
+    await expect(chip).toBeVisible();
+    await chip.click();
+    await expect(page.locator(REQUESTS_LIST)).toBeVisible();
+    await expect(stack).toBeHidden();
+    const inertWhileOpen = await stack.evaluate((element) => {
+      const slot = element.closest("[inert]");
+      return (
+        slot !== null &&
+        slot.getAttribute("aria-hidden") === "true" &&
+        getComputedStyle(element).visibility === "hidden"
+      );
+    });
+    expect(inertWhileOpen).toBe(true);
+    const focusWasBlocked = await focusTarget.evaluate((element) => {
+      if (!(element instanceof HTMLElement)) {
+        throw new Error("child request focus target is not an HTML element");
+      }
+      element.focus();
+      return document.activeElement !== element;
+    });
+    expect(focusWasBlocked).toBe(true);
+    expect(
+      await transcript.evaluate(
+        (element) => getComputedStyle(element).paddingBottom,
+      ),
+    ).toBe(insetBefore);
+
+    await chip.click();
+    await expect(page.locator(REQUESTS_LIST)).toHaveCount(0);
+    await expect(stack).toBeVisible();
+    expect(
+      await transcript.evaluate(
+        (element) => getComputedStyle(element).paddingBottom,
+      ),
+    ).toBe(insetBefore);
   });
 });
 

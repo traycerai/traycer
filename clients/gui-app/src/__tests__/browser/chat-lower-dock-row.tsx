@@ -875,6 +875,10 @@ function startState(): DockState {
 
 const LAYERED_SURFACE_DIALOG =
   new URLSearchParams(window.location.search).get("layeredSurface") === "1";
+const DOCK_PANE_HEIGHT = queryPositiveInt(
+  new URLSearchParams(window.location.search),
+  "paneHeight",
+);
 
 function FixtureLayeredDialog(): ReactElement | null {
   if (!LAYERED_SURFACE_DIALOG) return null;
@@ -1137,7 +1141,13 @@ export function LowerDockRowFixture(): ReactElement {
       <div
         data-chat-pane=""
         className="relative flex min-h-0 flex-1 flex-col [container-type:size]"
-        style={keyboardRow ? { height: 194, flex: "none" } : undefined}
+        style={
+          keyboardRow
+            ? { height: 194, flex: "none" }
+            : DOCK_PANE_HEIGHT === null
+              ? undefined
+              : { height: DOCK_PANE_HEIGHT, flex: "none" }
+        }
       >
         <div
           ref={setTranscript}
