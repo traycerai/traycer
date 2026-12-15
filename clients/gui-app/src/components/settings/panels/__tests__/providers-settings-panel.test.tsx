@@ -69,6 +69,7 @@ import {
   render as rtlRender,
   screen,
   waitFor,
+  waitForElementToBeRemoved,
   within,
   type BoundFunctions,
   type RenderResult,
@@ -7761,22 +7762,30 @@ describe("<ProvidersSettingsPanel />", () => {
         screen.getByRole("button", { name: "Cancel sign-in" }),
       ).toBeTruthy();
 
-      view.rerender(page(false));
-      await waitFor(() => {
-        expect(
-          screen.queryByRole("dialog", { name: "Sign in on dev-box" }),
-        ).toBeNull();
+      const dialogBeforePaneHide = screen.getByRole("dialog", {
+        name: "Sign in on dev-box",
       });
+      const paneDialogRemoved = waitForElementToBeRemoved(dialogBeforePaneHide);
+      view.rerender(page(false));
+      await paneDialogRemoved;
 
+      view.rerender(page(true));
+      const dialogBeforeScopeOutage = await screen.findByRole("dialog", {
+        name: "Sign in on dev-box",
+      });
+      expect(
+        within(dialogBeforeScopeOutage).getByRole("button", {
+          name: "Cancel sign-in",
+        }),
+      ).toBeTruthy();
       hostScopeMocks.status = "unreachable";
       hostScopeMocks.client = null;
+      const outageDialogRemoved = waitForElementToBeRemoved(
+        dialogBeforeScopeOutage,
+      );
       view.rerender(page(true));
       expect(await screen.findByTestId("host-scope-unreachable")).toBeTruthy();
-      await waitFor(() => {
-        expect(
-          screen.queryByRole("dialog", { name: "Sign in on dev-box" }),
-        ).toBeNull();
-      });
+      await outageDialogRemoved;
       expect(
         messenger.calls.filter(
           (call) => call.method === "providers.startLogin",
