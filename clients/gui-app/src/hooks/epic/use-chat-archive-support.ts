@@ -3,6 +3,7 @@ import {
   useHostSupportsMethod,
 } from "@/hooks/host/use-host-supports-method";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { useRecordWriteServingHostId } from "@/hooks/epic/use-epic-record-mutation-client";
 
 /**
  * The archive RPC's method name, shared by the capability gate and the mutation
@@ -29,6 +30,18 @@ export const SET_CHAT_ARCHIVED_METHOD = "epic.setChatArchived";
 export function useChatArchiveSupported(): boolean {
   const epicHostId = useEpicSessionHostId();
   return useHostSupportsMethod(epicHostId, SET_CHAT_ARCHIVED_METHOD);
+}
+
+/**
+ * Whether Archive bot is offered for a bot on `hostId`: the host that writes
+ * the bot's record takes the archive method.
+ */
+export function useBotArchiveSupported(hostId: string): boolean {
+  const servingHostId = useRecordWriteServingHostId(
+    hostId,
+    "epic.setChatArchived",
+  );
+  return useHostSupportsMethod(servingHostId, SET_CHAT_ARCHIVED_METHOD);
 }
 
 /**

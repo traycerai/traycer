@@ -1,4 +1,8 @@
-import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
+import {
+  useQueryClient,
+  type Query,
+  type UseMutationResult,
+} from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
   HostRpcError,
@@ -10,8 +14,12 @@ import {
   useMutationStateOf,
   selectMutationVariables,
 } from "@/hooks/use-mutation-state-of";
-import { useHostMutation } from "@/hooks/host/use-host-query";
+import {
+  useHostMutation,
+  type HostDispatchAdmission,
+} from "@/hooks/host/use-host-query";
 import { PROVIDER_INVALIDATIONS } from "@/hooks/providers/invalidations";
+import { patchSuccessfulProvidersList } from "@/hooks/providers/commit-authoritative-providers-list";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import type { HostRpcRegistry } from "@/lib/host";
 import {
@@ -24,11 +32,13 @@ import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 interface SetProfileEnabledContext {
   readonly hostId: string | null;
   readonly previousEnabled: boolean | undefined;
+  readonly query: Query<ProvidersListResponse> | undefined;
 }
 
 export function useProvidersSetProfileEnabledForClient(
   client: HostClient<HostRpcRegistry> | null,
   providerId: string | null,
+  admitDispatch: (() => Promise<HostDispatchAdmission>) | undefined,
 ): UseMutationResult<
   ResponseOfMethod<HostRpcRegistry, "providers.setProfileEnabled">,
   HostRpcError,
@@ -44,39 +54,49 @@ export function useProvidersSetProfileEnabledForClient(
   >({
     client,
     method: "providers.setProfileEnabled",
+    admitDispatch,
     mapVariables: (variables) => variables,
     options: {
       mutationKey: providersMutationKeys.setProfileEnabled(hostId, providerId),
       onMutate: async (variables) => {
         const capturedHostId = client?.getActiveHostId() ?? null;
         if (capturedHostId === null) {
-          return { hostId: null, previousEnabled: undefined };
+          return { hostId: null, previousEnabled: undefined, query: undefined };
         }
         const queryKey = providersListQueryKey(capturedHostId);
-        await queryClient.cancelQueries({ queryKey, exact: true });
-        const previous =
-          queryClient.getQueryData<ProvidersListResponse>(queryKey);
+        if (queryClient.getQueryState(queryKey)?.status === "success")
+          await queryClient.cancelQueries({ queryKey, exact: true });
+        const query = queryClient
+          .getQueryCache()
+          .find<ProvidersListResponse>({ queryKey, exact: true });
+        const previous = patchSuccessfulProvidersList(
+          queryClient,
+          capturedHostId,
+          (current) => setProfileEnabled(current, variables, variables.enabled),
+        );
         const previousEnabled = previous?.providers
           .find((provider) => provider.providerId === variables.providerId)
           ?.profiles.find(
             (profile) => profile.profileId === variables.profileId,
           )?.enabled;
-        queryClient.setQueryData<ProvidersListResponse>(queryKey, (current) =>
-          setProfileEnabled(current, variables, variables.enabled),
-        );
-        return { hostId: capturedHostId, previousEnabled };
+        return { hostId: capturedHostId, previousEnabled, query };
       },
       onError: (error, variables, context) => {
         const previousEnabled = context?.previousEnabled;
+        const query = context?.query;
+        const current = query?.state.data;
         if (
-          context?.hostId !== null &&
-          context?.hostId !== undefined &&
-          previousEnabled !== undefined
+          query !== undefined &&
+          current !== undefined &&
+          previousEnabled !== undefined &&
+          queryClient
+            .getQueryCache()
+            .find({ queryKey: query.queryKey, exact: true }) === query
         ) {
-          queryClient.setQueryData<ProvidersListResponse>(
-            providersListQueryKey(context.hostId),
-            (current) => setProfileEnabled(current, variables, previousEnabled),
-          );
+          // A local rollback changes the optimistic value while preserving the read verdict.
+          query.setState({
+            data: setProfileEnabled(current, variables, previousEnabled),
+          });
         }
         toastFromHostError(error, "Couldn't update profile availability.");
       },
@@ -130,11 +150,10 @@ function isSetProfileEnabledRequest(
 }
 
 function setProfileEnabled(
-  current: ProvidersListResponse | undefined,
+  current: ProvidersListResponse,
   variables: RequestOfMethod<HostRpcRegistry, "providers.setProfileEnabled">,
   enabled: boolean,
-): ProvidersListResponse | undefined {
-  if (current === undefined) return current;
+): ProvidersListResponse {
   return {
     ...current,
     providers: current.providers.map((provider) =>

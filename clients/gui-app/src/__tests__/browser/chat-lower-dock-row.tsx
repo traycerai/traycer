@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactElement } from "react";
+import { useEffect, useId, useRef, useState, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -11,6 +11,7 @@ import {
 import { LazyMotion, domAnimation } from "motion/react";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { InterviewQuestion } from "@traycer/protocol/persistence/epic/schemas";
 import type { SandboxListResponse } from "@traycer/protocol/host/sandbox-control";
@@ -28,9 +29,21 @@ import {
 import type { CourierBotDoing } from "@/components/courier/courier-bot-doing";
 import {
   CourierBotDoingContext,
+  CourierLineContext,
   CourierSkinContext,
   CourierWorkingContext,
 } from "@/components/courier/courier-skin-context";
+import {
+  CourierWorkerList,
+  CourierWorkingLine,
+  CourierWorkingStatus,
+} from "@/components/courier/courier-working-line";
+import { courierWorkerLists } from "@/components/courier/__tests__/courier-workers-fixture";
+import { courierWorkerSections } from "@/components/courier/courier-worker-sections";
+import {
+  ChatDockRowLeadContext,
+  type ChatDockRowLead,
+} from "@/components/chat/chat-dock-compact-context";
 import {
   ChatLowerInteractionSurfaces,
   type ChatLowerInteractionSurfacesProps,
@@ -44,6 +57,7 @@ import { ComposerStartupTileContext } from "@/components/chat/composer/composer-
 import type { BoundRestoredChatDraft } from "@/lib/composer/restored-chat-draft";
 import type { StartupChatTile } from "@/lib/composer/startup-keys";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
+import type { AgentRow } from "@/hooks/agent/use-agent-stop-controls";
 import {
   SAMPLE_BACKGROUND_ITEMS,
   SAMPLE_NO_PENDING_STOPS,
@@ -73,12 +87,18 @@ import { ThemeProvider } from "@/providers/theme-provider";
 import { __setHostAgentActivityStateForTests } from "@/stores/agent-activity-store";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
-import { setWorkerListOpen } from "@/stores/task-bots/working-agents-open-store";
+import {
+  setWorkerListOpen,
+  useWorkerListOpen,
+} from "@/stores/task-bots/working-agents-open-store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
+import { setNativeKeyboardSnapshot } from "@/lib/native-keyboard";
+import { setPhoneLayoutOnly } from "@/lib/mobile-app";
 import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import "@/lib/theme-applier";
 import "@/index.css";
+import "@/components/layout/shell/mobile-shell-touch-targets.css";
 
 /**
  * THE ROW ABOVE THE MESSAGE BOX, as a bot's tile draws it.
@@ -91,8 +111,8 @@ import "@/index.css";
  * filler text of this file's own, never a real chat's.
  *
  * The layout is the Compact preset, where file changes, background tasks and
- * the Todo are chips. Under the conversation skin (a bot's chat, Detailed view
- * off) with the bot working it has the working line; `window.__lowerDock.set`
+ * the Todo are chips. A bot's chat, in either view: with the bot working it
+ * has the working line; `window.__lowerDock.set`
  * changes any of:
  * - `working`: `none`, `plain` (the bot's turn runs, no worker), `agents` (its
  *   turn runs and N workers run) or `waiting` (its turn has ended while N
@@ -111,7 +131,11 @@ import "@/index.css";
  * - `theme`: `light` or `dark` (only as a query parameter);
  * - `chips`: `none`, `one` (file changes) or `many` (file changes, background
  *   tasks, Todo);
- * - `view`: `bots` (conversation skin) or `detailed` (skin off);
+ * - `view`: `bots` (conversation skin) or `detailed` (skin off; the line
+ *   stands where it does in the conversation);
+ * - `chat`: `bot` (a bot's chat, with the working line in both views) or
+ *   `agent` (not a bot's chat: no working line, skin off, Workers chip);
+ * - `preset`: `compact` (default) or `default` (only as a query parameter);
  * - `question`: a pending question, which the working line gives way to;
  * - `queue`: a message queued behind the running turn;
  * - `tintTranscript`: the transcript turns into one flat magenta ground, its
@@ -125,6 +149,13 @@ import "@/index.css";
 const EPIC_ID = "epic-lower-dock";
 const CHAT_ID = "chat-lower-dock-bot";
 const HOST_ID = "host-lower-dock";
+/** The bot's own agent, which the worker list's Stop all stops. */
+const BOT_AGENT: AgentRow = {
+  id: CHAT_ID,
+  title: "Filler bot",
+  activity: "turn",
+  hostId: HOST_ID,
+};
 const RESTORED_TILE: StartupChatTile = {
   epicId: EPIC_ID,
   chatId: CHAT_ID,
@@ -164,6 +195,7 @@ const DOINGS = [
 
 type ChipsState = "none" | "one" | "many";
 type ViewState = "bots" | "detailed";
+type ChatMode = "bot" | "agent";
 type ListState = "none" | "working" | "failed";
 
 interface DockState {
@@ -175,10 +207,17 @@ interface DockState {
   readonly doing: CourierBotDoing;
   readonly chips: ChipsState;
   readonly view: ViewState;
+  readonly chat: ChatMode;
   readonly question: boolean;
   readonly queue: boolean;
   readonly reconnecting: boolean;
   readonly tintTranscript: boolean;
+}
+
+interface RecordedStop {
+  readonly epicId: string;
+  readonly agentId: string;
+  readonly cascade: boolean;
 }
 
 interface LowerDockProbe {
@@ -187,6 +226,10 @@ interface LowerDockProbe {
   readonly state: () => DockState;
   /** Scrolls the transcript to its first or its last line. */
   readonly scrollTo: (end: "top" | "bottom") => void;
+  readonly dismissKeyboard: () => void;
+  readonly enterKeyboard: () => void;
+  readonly stops: () => ReadonlyArray<RecordedStop>;
+  readonly clearStops: () => void;
 }
 
 interface ProbeWindow extends Window {
@@ -288,15 +331,15 @@ function agentSettings(index: number, mixed: boolean): ChatRunSettings | null {
   return harnessId === null ? null : { ...SETTINGS, harnessId };
 }
 
-/** The bot's chat and the agents it started, as the task's session holds them. */
-function seedTask(count: number, failed: number): void {
+/** The bot's chat (or an agent's chat when `chat === "agent"`) and the agents it started. */
+function seedTask(count: number, failed: number, chat: ChatMode): void {
   const ids = [...agentIds(count), ...failedIds(failed)];
   const mixed =
     new URLSearchParams(window.location.search).get("titles") === "mixed";
   const chats = [
     chatProjection(CHAT_ID, {
       title: "Filler bot",
-      chatKind: "bot",
+      chatKind: chat,
       hostId: HOST_ID,
       userId: "owner-lower-dock",
       createdAt: NOW - 600_000,
@@ -368,6 +411,19 @@ function botWorks(state: DockState): boolean {
 
 function surfaceProps(state: DockState): ChatLowerInteractionSurfacesProps {
   const running = botWorks(state);
+  const longTodo =
+    new URLSearchParams(window.location.search).get("longTodo") === "1"
+      ? {
+          ...SAMPLE_TODO,
+          items: SAMPLE_TODO.items.flatMap((item, index) =>
+            Array.from({ length: 8 }, (_, repeat) => ({
+              ...item,
+              id: `sample-long-todo-${String(index + 1)}-${String(repeat + 1)}`,
+              text: `${item.text} ${String(repeat + 1)}`,
+            })),
+          ),
+        }
+      : SAMPLE_TODO;
   return {
     epicId: EPIC_ID,
     viewTabId: "view-tab",
@@ -463,7 +519,7 @@ function surfaceProps(state: DockState): ChatLowerInteractionSurfacesProps {
       onClone: sampleNoop,
       onContinueOnTeamHosts: sampleNoop,
     },
-    todo: state.chips === "many" ? SAMPLE_TODO : null,
+    todo: state.chips === "many" ? longTodo : null,
     restoreContext:
       state.chips === "none"
         ? { ...SAMPLE_RESTORE, accumulatedFileChanges: [] }
@@ -493,6 +549,7 @@ function startState(): DockState {
   const working = query.get("working");
   const chips = query.get("chips");
   const view = query.get("view");
+  const chat = query.get("chat");
   const list = query.get("list");
   return {
     working:
@@ -510,6 +567,7 @@ function startState(): DockState {
     chips:
       chips === "none" || chips === "one" || chips === "many" ? chips : "many",
     view: view === "detailed" ? "detailed" : "bots",
+    chat: chat === "agent" ? "agent" : "bot",
     question: query.get("question") === "1",
     queue: query.get("queue") === "1",
     reconnecting: query.get("reconnecting") === "1",
@@ -519,6 +577,9 @@ function startState(): DockState {
 
 export function LowerDockRowFixture(): ReactElement {
   const [state, setState] = useState(startState);
+  const [keyboardRow, setKeyboardRow] = useState(keyboardRowFixture);
+  const rowListId = useId();
+  const rowOpen = useWorkerListOpen(EPIC_ID, CHAT_ID);
   const binding = useHostBinding();
   const { setElement, element, height } = useMeasuredElementHeight(false);
   const transcript = useRef<HTMLDivElement | null>(null);
@@ -527,11 +588,24 @@ export function LowerDockRowFixture(): ReactElement {
   const queueStages = state.reconnecting
     ? { ...NO_QUEUED_MESSAGE_STAGES, streamReconnecting: true }
     : NO_QUEUED_MESSAGE_STAGES;
+  const isBotChat = state.chat === "bot";
+  // The conversation skin is a bot chat's, in its conversation view.
+  const skin = isBotChat && state.view === "bots";
+  // A bot's chat in either view, as the tile says of one; an agent's chat has
+  // neither the courier line nor the skin.
   const surfaces = (
-    <QueuedMessageStagesContext value={queueStages}>
-      <ChatLowerInteractionSurfaces {...surfaceProps(state)} />
-    </QueuedMessageStagesContext>
+    <CourierLineContext value={isBotChat}>
+      <QueuedMessageStagesContext value={queueStages}>
+        <ChatLowerInteractionSurfaces {...surfaceProps(state)} />
+      </QueuedMessageStagesContext>
+    </CourierLineContext>
   );
+  useEffect(() => {
+    if (binding === null) return;
+    binding.hostClient.setRequestContext(
+      createRendererContextFixture({ bearerToken: "fixture" }),
+    );
+  }, [binding]);
   useEffect(() => {
     if (new URLSearchParams(window.location.search).get("sandboxes") !== "1") {
       return;
@@ -551,14 +625,14 @@ export function LowerDockRowFixture(): ReactElement {
     );
   }, [binding]);
   useEffect(() => {
-    seedTask(state.agents, state.failed);
+    seedTask(state.agents, state.failed, state.chat);
     reportWorking(
       state.working === "agents" || state.working === "waiting"
         ? state.agents
         : 0,
       state.background,
     );
-  }, [state.agents, state.background, state.failed, state.working]);
+  }, [state.agents, state.background, state.chat, state.failed, state.working]);
   useEffect(() => {
     // An unread failure this app had on each failed worker's chat.
     const local = useAppLocalNotificationsStore.getState();
@@ -584,6 +658,40 @@ export function LowerDockRowFixture(): ReactElement {
       state.list === "none" ? null : state.list,
     );
   }, [state.list]);
+  const rowWorkers = courierWorkerLists({
+    working: state.agents,
+    waiting: 0,
+    failed: state.failed,
+  });
+  const rowShownList =
+    rowOpen !== null && rowWorkers[rowOpen].length > 0 ? rowOpen : null;
+  const rowLead: ChatDockRowLead = {
+    status: (
+      <CourierWorkingStatus
+        working={botWorks(state)}
+        workers={rowWorkers.working.length}
+      />
+    ),
+    workerSections: courierWorkerSections({
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      workers: rowWorkers,
+      shownList: rowShownList,
+      listId: rowListId,
+    }),
+    list:
+      rowShownList === null ? null : (
+        <CourierWorkerList
+          epicId={EPIC_ID}
+          chatId={CHAT_ID}
+          list={rowShownList}
+          listId={rowListId}
+          workers={rowWorkers[rowShownList]}
+          stopTargets={[]}
+          self={BOT_AGENT}
+        />
+      ),
+  };
   useEffect(() => {
     probeWindow.__lowerDock = {
       ready: true,
@@ -596,19 +704,48 @@ export function LowerDockRowFixture(): ReactElement {
         if (list === null) return;
         list.scrollTop = end === "top" ? 0 : list.scrollHeight;
       },
+      dismissKeyboard: () => {
+        setNativeKeyboardSnapshot({ open: false, transitioning: false }, 0);
+        document.documentElement.style.removeProperty("--keyboard-inset");
+        setKeyboardRow(false);
+      },
+      enterKeyboard: () => {
+        setNativeKeyboardSnapshot({ open: true, transitioning: false }, 208);
+        document.documentElement.style.setProperty("--keyboard-inset", "208px");
+        setKeyboardRow(true);
+      },
+      stops: () => [...recordedStops],
+      clearStops: () => {
+        recordedStops.length = 0;
+      },
     };
-  }, [state]);
+  }, [keyboardRow, state]);
   return (
     <div
       data-testid="lower-dock-tile"
+      data-mobile-shell-touch-scope=""
       className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-canvas text-foreground"
     >
-      <div className="border-b border-canvas-border/70 px-4 py-2 text-ui-sm font-medium">
-        Filler bot
-      </div>
+      {keyboardRow ? null : (
+        <div className="border-b border-canvas-border/70 px-4 py-2 text-ui-sm font-medium">
+          Filler bot
+        </div>
+      )}
+      {new URLSearchParams(window.location.search).get("layeredSurface") ===
+      "1" ? (
+        <div
+          role="dialog"
+          aria-label="Fixture dialog"
+          data-testid="lower-dock-fixture-dialog"
+          className="absolute left-4 top-12 z-50"
+        >
+          <button type="button">Dialog action</button>
+        </div>
+      ) : null}
       <div
         data-chat-pane=""
         className="relative flex min-h-0 flex-1 flex-col [container-type:size]"
+        style={keyboardRow ? { height: 194, flex: "none" } : undefined}
       >
         <div
           ref={transcript}
@@ -634,23 +771,53 @@ export function LowerDockRowFixture(): ReactElement {
           ))}
         </div>
         {!restored && (
-          <CourierSkinContext value={state.view === "bots"}>
+          <CourierSkinContext value={skin}>
             <CourierWorkingContext value={botWorks(state)}>
               <CourierBotDoingContext value={state.doing}>
                 <div
                   ref={setElement}
                   className="group/lower-surfaces pointer-events-none absolute inset-x-0 bottom-0 z-10"
                   data-chat-lower-surfaces-overlay=""
+                  hidden={keyboardRow}
+                  inert={keyboardRow}
                 >
-                  <div className="pointer-events-none">{surfaces}</div>
+                  <ChatDockRowLeadContext value={keyboardRow ? null : rowLead}>
+                    <div className="pointer-events-none">{surfaces}</div>
+                  </ChatDockRowLeadContext>
                 </div>
               </CourierBotDoingContext>
             </CourierWorkingContext>
           </CourierSkinContext>
         )}
+        {keyboardRow ? (
+          <div
+            data-testid="keyboard-row-fallback"
+            data-chat-lower-surfaces-overlay=""
+            className="absolute inset-x-0 bottom-0 z-20 flex flex-col"
+          >
+            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-2">
+              <CourierSkinContext value={state.view === "bots"}>
+                <CourierWorkingContext value={botWorks(state)}>
+                  <CourierBotDoingContext value={state.doing}>
+                    <CourierWorkingLine
+                      epicId={EPIC_ID}
+                      chatId={CHAT_ID}
+                      self={BOT_AGENT}
+                      workers={rowWorkers}
+                      stopTargets={[]}
+                      working={botWorks(state)}
+                      stepShown
+                    />
+                  </CourierBotDoingContext>
+                </CourierWorkingContext>
+              </CourierSkinContext>
+            </div>
+            <div data-composer-shell="" className="h-16 shrink-0" />
+          </div>
+        ) : null}
       </div>
       {restored ? (
-        <CourierSkinContext value={state.view === "bots"}>
+        <CourierSkinContext value={skin}>
           <CourierWorkingContext value={botWorks(state)}>
             <CourierBotDoingContext value={state.doing}>
               <RestoredChatComposerOwner
@@ -687,10 +854,19 @@ const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
 });
 
+const recordedStops: RecordedStop[] = [];
 const runnerHost = new MockRunnerHost({
   signInUrl: "http://127.0.0.1:9/sign-in",
   authnBaseUrl: "http://127.0.0.1:9",
-  localHost: null,
+  localHost: {
+    hostId: HOST_ID,
+    websocketUrl: "ws://127.0.0.1:9/lower-dock",
+    version: "2.0.0",
+    pid: 1,
+    systemHostName: "lower-dock-fixture",
+    displayName: "lower-dock-fixture",
+    availability: "available",
+  },
   hosts: [],
   workspaceFolderPickerPaths: undefined,
   hasLocalHost: undefined,
@@ -701,7 +877,16 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
   new MockHostMessenger<HostRpcRegistry>({
     registry,
     requestId: () => `chat-lower-dock-row-${String(++requestCounter)}`,
-    handlers: {},
+    handlers: {
+      "agent.stop": (request) => {
+        recordedStops.push({
+          epicId: request.epicId,
+          agentId: request.agentId,
+          cascade: request.cascade,
+        });
+        return { stoppedAgentIds: [request.agentId] };
+      },
+    },
   });
 
 const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
@@ -723,7 +908,10 @@ const EPIC_SESSION = openStoreForTest({
   writeCommand: null,
 });
 getOpenEpicRegistry().acquire(EPIC_ID, () => EPIC_SESSION);
-useLayoutStore.getState().applyPreset("compact");
+const preset = new URLSearchParams(window.location.search).get("preset");
+useLayoutStore
+  .getState()
+  .applyPreset(preset === "default" ? "default" : "compact");
 const theme = new URLSearchParams(window.location.search).get("theme");
 if (theme === "light" || theme === "dark") {
   useSettingsStore.getState().setTheme(theme);
@@ -735,6 +923,15 @@ if (rootSize > 0) {
   // The app's own text-size setting, which the theme provider writes to the
   // root element: the page sizes its rems as the app does.
   useSettingsStore.getState().setUiFontSize(rootSize);
+}
+const fixtureQuery = new URLSearchParams(window.location.search);
+const keyboardRowFixture = fixtureQuery.get("keyboardRow") === "1";
+if (keyboardRowFixture || fixtureQuery.get("phoneLayout") === "1") {
+  setPhoneLayoutOnly(true);
+}
+if (keyboardRowFixture) {
+  setNativeKeyboardSnapshot({ open: true, transitioning: false }, 208);
+  document.documentElement.style.setProperty("--keyboard-inset", "208px");
 }
 
 const container = document.querySelector("#root");

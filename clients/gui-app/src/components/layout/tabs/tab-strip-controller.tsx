@@ -15,7 +15,10 @@ import {
 } from "@/components/epic-canvas/dnd/dnd-store";
 import { useTabOpenInNewWindowFlow } from "@/components/layout/tabs/use-tab-open-in-new-window";
 import { UnsyncedEpicMoveDialog } from "@/components/layout/dialogs/unsynced-epic-move-dialog";
-import { useCloseTabFlow } from "@/components/layout/dialogs/use-close-tab-flow";
+import {
+  useCloseTabFlow,
+  type CloseTabFlow,
+} from "@/components/layout/dialogs/use-close-tab-flow";
 import {
   useAnySystemOverlayActive,
   useSystemTabModalActions,
@@ -123,8 +126,6 @@ export function useTabStripController(): TabStripController {
   const customizations = useTabsStore((state) => state.customizations);
   const openInNewWindowFlow = useTabOpenInNewWindowFlow();
   const closeTabFlow = useCloseTabFlow();
-  const { close: closeModal } = useSystemTabModalActions();
-  const modalActive = useAnySystemOverlayActive();
   const activeItemId = useTabsStore((state) => state.activeItemId);
   const homeTabDrawn = useHomeTabDrawn();
   // `activeItemId === null` over a populated strip means Home holds the
@@ -196,6 +197,60 @@ export function useTabStripController(): TabStripController {
     [closeTabFlow, navigate],
   );
 
+  useTabStripCommands(closeTabFlow);
+
+  return {
+    headerItemIds,
+    layoutItems,
+    groups,
+    customizations,
+    tabs: allTabs,
+    activeItemId,
+    homeTabDrawn,
+    homeIsActive,
+    // Home is a fixed tab, so with it drawn there is always something to
+    // render: the one control that gets the user back to Home must not
+    // disappear exactly when it is the only surface open.
+    isEmptyLanding:
+      !homeTabDrawn && allTabs.length === 0 && activePathname === "/",
+    dropIndicatorIndex,
+    dropGroupId,
+    dragSourceItemId,
+    offsets,
+    indicators,
+    onClose: closeTabFlow.requestCloseTab,
+    onCloseOtherTabs: closeTabFlow.closeOtherTabs,
+    canCloseOtherTabs: headerItemIds.length > 1,
+    onDuplicateTab,
+    onOpenInNewWindow: openInNewWindowFlow.requestOpen,
+    canOpenInNewWindow: openInNewWindowFlow.isAvailable,
+    onSplitCommand,
+    taskPinnedStates,
+    pendingSetPinnedEpicIds,
+    onSetTaskPinned,
+    onTaskPinMenuOpen,
+    onNewTab,
+    onHomeTab,
+    onCloseGroup: closeTabFlow.closeGroup,
+    dialogs: (
+      <>
+        {closeTabFlow.unsyncedDialog}
+        <UnsyncedEpicMoveDialog flow={openInNewWindowFlow.epicFlow} />
+      </>
+    ),
+  };
+}
+
+/**
+ * The strip's keybindings that act on the active tab: `tab.split.*`, and
+ * `epic.close` through the close flow, so a task with unsynced edits asks
+ * before it closes. The controller registers them for whichever strip is
+ * drawn; where none is (the phone held upright), the shell registers them
+ * alone. Exactly one owner is mounted at a time.
+ */
+export function useTabStripCommands(closeTabFlow: CloseTabFlow): void {
+  const { close: closeModal } = useSystemTabModalActions();
+  const modalActive = useAnySystemOverlayActive();
   const executeActiveSplitCommand = useCallback(
     (id: TabSplitCommandId): void => {
       if (id === "close-left" || id === "close-right") {
@@ -248,13 +303,10 @@ export function useTabStripController(): TabStripController {
     };
   }, [executeActiveSplitCommand]);
 
-  // The strip mounts inside every signed-in route, so it's the right
-  // home for the universal "close active strip tab" chord. Registers
-  // a dynamic handler for `epic.close` (default ⇧⌘W) so the chord
-  // closes the active strip tab regardless of kind - epic, draft,
-  // history, or settings - by routing through the close-flow. The
-  // system-tab modal takes precedence: if it's open, the chord closes
-  // the modal first instead of the underlying strip tab.
+  // `epic.close` (default ⇧⌘W) closes the active tab whatever its kind -
+  // epic, draft, history or settings - through the close flow. The
+  // system-tab modal takes precedence: while it is open, the chord closes
+  // the modal first instead of the tab under it.
   const closeActiveStripTab = closeTabFlow.closeActiveTab;
   useEffect(() => {
     return registerDynamicActionHandler("epic.close", () => {
@@ -265,47 +317,6 @@ export function useTabStripController(): TabStripController {
       closeActiveStripTab();
     });
   }, [closeActiveStripTab, closeModal, modalActive]);
-
-  return {
-    headerItemIds,
-    layoutItems,
-    groups,
-    customizations,
-    tabs: allTabs,
-    activeItemId,
-    homeTabDrawn,
-    homeIsActive,
-    // Home is a fixed tab, so with it drawn there is always something to
-    // render: the one control that gets the user back to Home must not
-    // disappear exactly when it is the only surface open.
-    isEmptyLanding:
-      !homeTabDrawn && allTabs.length === 0 && activePathname === "/",
-    dropIndicatorIndex,
-    dropGroupId,
-    dragSourceItemId,
-    offsets,
-    indicators,
-    onClose: closeTabFlow.requestCloseTab,
-    onCloseOtherTabs: closeTabFlow.closeOtherTabs,
-    canCloseOtherTabs: headerItemIds.length > 1,
-    onDuplicateTab,
-    onOpenInNewWindow: openInNewWindowFlow.requestOpen,
-    canOpenInNewWindow: openInNewWindowFlow.isAvailable,
-    onSplitCommand,
-    taskPinnedStates,
-    pendingSetPinnedEpicIds,
-    onSetTaskPinned,
-    onTaskPinMenuOpen,
-    onNewTab,
-    onHomeTab,
-    onCloseGroup: closeTabFlow.closeGroup,
-    dialogs: (
-      <>
-        {closeTabFlow.unsyncedDialog}
-        <UnsyncedEpicMoveDialog flow={openInNewWindowFlow.epicFlow} />
-      </>
-    ),
-  };
 }
 
 /** The one pin dispatch site for the whole tab tree, Undo included. */

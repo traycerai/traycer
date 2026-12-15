@@ -154,7 +154,7 @@ describe("chat turn minimap logic", () => {
         viewportWidth: 720,
         contentMaxWidth: 48 * 15,
       }),
-    ).toBe(11);
+    ).toBe(22);
     expect(
       resolveChatTurnMinimapHitStripWidth({
         rootFontSize: 15,
@@ -171,7 +171,7 @@ describe("chat turn minimap logic", () => {
         viewportWidth: 1280,
         contentMaxWidth: 1256,
       }),
-    ).toBe(12);
+    ).toBe(24);
   });
 
   it("keeps endpoint markers inside the hit target", () => {
@@ -238,11 +238,17 @@ function windowWith(
     snapshotProvisionalEventIds: [],
     unavailableRowIds: [],
     unavailableRowOrdinals: [],
+    unavailableRowProofWithheld: new Map(),
+    retainedBodyRestream: null,
+    passiveFollowBodyFences: new Map(),
+    retainedAssistantSiblings: new Map(),
+    untrackedRetainedSiblingRows: new Set(),
     hydratedBytes: 0,
     evictionTerminal: "none",
     unsettledByteMessageIds: [],
     invalidated: false,
     visibleOrdinals: null,
+    epochStartedAfter: 0,
     clock: 1,
   };
 }

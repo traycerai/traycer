@@ -31,6 +31,7 @@ import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import type {
   ProviderCliState,
   ProviderProfile,
+  ProvidersListResponse,
 } from "@traycer/protocol/host/provider-schemas";
 
 import type { ComposerBodyProps } from "@/components/home/composer/composer-body";
@@ -77,6 +78,7 @@ interface RecordBinding extends SetupOriginBinding {
 // What the host can run: the person's Codex pick is not among it, so Claude
 // is shown.
 const host = vi.hoisted(() => ({
+  harnessesUpdatedAt: 0,
   harnesses: {
     harnesses: [
       { id: "claude", available: true },
@@ -228,7 +230,10 @@ vi.mock(
     ...(await importOriginal<
       typeof import("@/hooks/harnesses/use-gui-harness-catalog")
     >()),
-    useGuiHarnessesQueryForClient: () => ({ data: host.harnesses }),
+    useGuiHarnessesQueryForClient: () => ({
+      data: host.harnesses,
+      dataUpdatedAt: host.harnessesUpdatedAt,
+    }),
     useGuiHarnessModelsQueryForClient: (
       _client: unknown,
       harnessId: string,
@@ -547,6 +552,7 @@ vi.mock(
           status: "pending" as const,
           isStale: false,
           data: undefined,
+          dataUpdatedAt: 0,
           isError: false,
           isPending: true,
           isSuccess: false,
@@ -559,6 +565,8 @@ vi.mock(
         status,
         isStale: host.providersStale,
         data: { providers: host.providers },
+        dataUpdatedAt:
+          queryClient.getQueryState(PROVIDERS_LIST_KEY)?.dataUpdatedAt ?? 0,
         isError: status === "error",
         isPending: status === "pending",
         isSuccess: status === "success",
@@ -815,6 +823,7 @@ beforeEach(() => {
       { id: "traycer", available: false },
     ],
   };
+  host.harnessesUpdatedAt = 0;
   useStagedSandboxStore.setState({ bySurface: {} });
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   useComposerHarnessMemoryStore.getState().resetForTests();
@@ -1473,9 +1482,13 @@ function accountProfile(input: {
 function claudeListing(input: {
   readonly terminalSignedIn: boolean;
   readonly signedInProfileIds: readonly string[];
-}): ProviderCliState {
+}): ProvidersListResponse["providers"][number] {
   return {
     ...providerRow("claude-code", null),
+    localSignIn: {
+      status: input.terminalSignedIn ? "signed-in" : "signed-out",
+      needsSignIn: !input.terminalSignedIn,
+    },
     auth: {
       status: input.terminalSignedIn ? "authenticated" : "unauthenticated",
       badgeText: null,
@@ -1594,6 +1607,33 @@ describe("a landing composer with a named last run", () => {
     );
   });
 
+  it("keeps an explicit local default signed out on a new composer", async () => {
+    useComposerRunSettingsStore
+      .getState()
+      .setGlobalRunSettings(HOST_ID, EMPTY_TERMINAL, 3);
+    const memory = useComposerHarnessMemoryStore.getState();
+    memory.recordProfileSelection(HOST_ID, "claude", null);
+    memory.recordExplicitProfilePick("claude", null);
+    publishSignedOutTerminal([WORK_PROFILE, HOME_PROFILE], false);
+    mount(null, null);
+
+    await waitFor(() =>
+      expect(toolbar().getState().selection.profileId).toBeNull(),
+    );
+    typeFirstKeystroke();
+    expect(mintedDraft().settings?.profileId).toBeNull();
+  });
+
+  it("uses a usable named account when the inherited seed is null", async () => {
+    seedSignedOutTerminal();
+    publishSignedOutTerminal([WORK_PROFILE, HOME_PROFILE], false);
+    mount(null, null);
+
+    await waitFor(() =>
+      expect(toolbar().getState().selection.profileId).toBe(WORK_PROFILE),
+    );
+  });
+
   it.each([
     { pick: null, local: null, label: "Terminal" },
     {
@@ -1660,6 +1700,88 @@ describe("a landing composer with a named last run", () => {
 });
 
 describe("a signed-out Terminal login on the landing composer", () => {
+  it.each([
+    {
+      name: "uses the sole signed-in profile with a newer catalog",
+      profiles: [WORK_PROFILE],
+      explicitLocal: false,
+      catalogTimeOffset: 1,
+      expectedProfileId: WORK_PROFILE,
+    },
+    {
+      name: "uses the first signed-in profile with a newer catalog",
+      profiles: [WORK_PROFILE, HOME_PROFILE],
+      explicitLocal: false,
+      catalogTimeOffset: 1,
+      expectedProfileId: WORK_PROFILE,
+    },
+    {
+      name: "leaves the default empty with no usable profile",
+      profiles: [],
+      explicitLocal: false,
+      catalogTimeOffset: 1,
+      expectedProfileId: undefined,
+    },
+    {
+      name: "keeps an explicitly saved Local sign-in",
+      profiles: [WORK_PROFILE],
+      explicitLocal: true,
+      catalogTimeOffset: 1,
+      expectedProfileId: null,
+    },
+    {
+      name: "keeps Local after a newer successful sign-in",
+      profiles: [WORK_PROFILE, HOME_PROFILE],
+      explicitLocal: false,
+      catalogTimeOffset: -1,
+      expectedProfileId: null,
+    },
+  ] as const)(
+    "$name when the catalog and provider list disagree",
+    async ({
+      profiles,
+      explicitLocal,
+      catalogTimeOffset,
+      expectedProfileId,
+    }) => {
+      publishSignedOutTerminal(profiles, true);
+      const reportUpdatedAt =
+        queryClient.getQueryState(PROVIDERS_LIST_KEY)?.dataUpdatedAt ?? 0;
+      host.harnessesUpdatedAt = reportUpdatedAt + catalogTimeOffset;
+      host.harnesses = {
+        harnesses: host.harnesses.harnesses.map((harness) =>
+          harness.id === "claude"
+            ? { ...harness, enabled: true, authStatus: "unauthenticated" }
+            : harness,
+        ),
+      };
+      if (explicitLocal)
+        useComposerHarnessMemoryStore
+          .getState()
+          .recordExplicitProfilePick("claude", null);
+      seedSignedOutTerminal();
+      mount(null, null);
+
+      await waitFor(() => {
+        expect(toolbar().getState().selectedModel).not.toBeNull();
+        expect(toolbar().getState().defaultAccount).toEqual(
+          expectedProfileId === undefined
+            ? null
+            : {
+                hostId: HOST_ID,
+                harnessId: "claude",
+                profileId: expectedProfileId,
+              },
+        );
+      });
+      expect(toolbar().getState().selection.profileId).toBe(
+        expectedProfileId ?? null,
+      );
+      expect(toolbar().getState().accountChosen).toBe(false);
+      expect(toolbar().getState().values.selection.profileId).toBeNull();
+    },
+  );
+
   it("shows the one signed-in profile, and the first keystroke mints Terminal with the default bit", async () => {
     publishSignedOutTerminal([WORK_PROFILE], false);
     const stored = seedSignedOutTerminal();

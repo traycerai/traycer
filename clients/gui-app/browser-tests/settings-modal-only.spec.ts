@@ -8,10 +8,9 @@ declare global {
   }
 }
 
-// On a window wider than a phone, Settings is only the modal: its title bar
-// has no "Open Settings as a tab" button, while History's modal keeps its own.
-// The phone keeps the full-screen Settings page, a list of sections at
-// /settings. The surfaces are the real ones (see
+// On a window wider than a phone, Settings and History are only modals: their
+// title bars have Close and no "Open as a tab" button. The phone keeps the
+// full-screen Settings page, a list of sections at /settings. The surfaces are the real ones (see
 // `src/__tests__/browser/settings-modal-only.tsx`); each test saves its
 // screenshot before it asserts.
 
@@ -54,18 +53,44 @@ test.describe("desktop window", () => {
     });
   }
 
-  test("History title bar keeps its tab button", async ({ page }) => {
-    await open(page, "kind=history&theme=dark");
-    await expect(titleBar(page)).toBeVisible();
-    await page.screenshot({
-      path: test.info().outputPath("history-header-dark.png"),
+  for (const theme of ["dark", "light"] as const) {
+    test(`History title bar has Close and no tab button (${theme})`, async ({
+      page,
+    }) => {
+      await open(page, `kind=history&theme=${theme}`);
+      await expect(titleBar(page)).toBeVisible();
+      await page.screenshot({
+        path: test.info().outputPath(`history-header-${theme}.png`),
+      });
+      await titleBar(page).screenshot({
+        path: test.info().outputPath(`history-header-${theme}-bar.png`),
+      });
+      await expect(
+        page.getByTestId("system-tab-modal-close-history"),
+      ).toBeVisible();
+      await expect(
+        page.getByTestId("system-tab-modal-promote-history"),
+      ).toHaveCount(0);
     });
+  }
+
+  test("A History link's search and scope open in the modal", async ({
+    page,
+  }) => {
+    await page.goto(
+      `${fixture("history-link-search-scope")}?kind=history&theme=dark&historyQuery=deploy&historyScope=tasks`,
+    );
+    await page.waitForFunction(
+      () => window.__settingsModalOnly?.ready === true,
+    );
+    await expect(frame(page).getByRole("searchbox")).toBeVisible();
+    await page.screenshot({
+      path: test.info().outputPath("history-link-search-scope.png"),
+    });
+    await expect(frame(page).getByRole("searchbox")).toHaveValue("deploy");
     await expect(
-      page.getByTestId("system-tab-modal-promote-history"),
-    ).toBeVisible();
-    await expect(
-      page.getByTestId("system-tab-modal-close-history"),
-    ).toBeVisible();
+      frame(page).getByRole("tab", { name: "Tasks" }),
+    ).toHaveAttribute("aria-selected", "true");
   });
 
   for (const section of [

@@ -18,6 +18,7 @@ export function AttachmentImageLoading(props: {
   const frame = recordedImageFrame(props);
   return (
     <span
+      data-chat-image-unreserved={unreservedImageMarker(frame)}
       className={cn(
         "flex w-[var(--image-width)] aspect-[var(--image-aspect)] animate-pulse items-center justify-center bg-foreground/10 text-ui-sm text-muted-foreground",
         !props.fullWidth && "max-w-[var(--image-max-edge)]",
@@ -35,6 +36,12 @@ export function AttachmentImageLoading(props: {
       {props.label}
     </span>
   );
+}
+
+function unreservedImageMarker(
+  frame: RecordedImageFrame | null,
+): "" | undefined {
+  return frame === null ? "" : undefined;
 }
 
 function imageFrameWidth(
@@ -99,6 +106,7 @@ export function AttachmentImage(props: {
   const effectiveStatus = shouldSanitizeSvg ? sanitizedSvg.status : status;
   const frame = recordedImageFrame(props);
   const intrinsicSize = imageIntrinsicSize(frame);
+  const unreserved = unreservedImageMarker(frame);
 
   if (effectiveStatus === "error") {
     return (
@@ -131,6 +139,7 @@ export function AttachmentImage(props: {
     >
       {effectiveStatus === "loading" ? (
         <span
+          data-chat-image-unreserved={unreserved}
           className="absolute inset-0 z-10 flex items-center justify-center bg-foreground/10 text-ui-sm text-muted-foreground"
           role="status"
         >
@@ -146,6 +155,7 @@ export function AttachmentImage(props: {
           className={props.fullWidth ? "w-full" : "w-fit max-w-full"}
         >
           <img
+            data-chat-image-unreserved={unreserved}
             src={shouldSanitizeSvg ? (sanitizedSvg.src ?? "") : props.src}
             alt={props.alt}
             width={intrinsicSize.width}

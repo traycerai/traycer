@@ -8,6 +8,7 @@ import {
   type OpenViewBinding,
   type OpenViewClientFrame,
   type OpenViewConfirmation,
+  type OpenViewCut,
   type OpenViewRead,
   type OpenViewRequest,
   type OpenViewServerFrame,
@@ -110,6 +111,9 @@ export class OpenViewClient {
   get binding(): OpenViewBinding | null {
     return this.reservation?.binding ?? null;
   }
+  get openingWindow(): number {
+    return this.window;
+  }
   permits(): boolean {
     return (
       !this.closed && this.grant !== null && performance.now() < this.deadline
@@ -117,6 +121,18 @@ export class OpenViewClient {
   }
   hasPainted(): boolean {
     return this.paintedId !== null && this.permits();
+  }
+  hasCurrentConfirmation(cut: OpenViewCut): boolean {
+    const current = this.confirmation?.cut;
+    return (
+      this.permits() &&
+      current !== undefined &&
+      current.revision === cut.revision &&
+      current.anchor === cut.anchor &&
+      current.window === cut.window &&
+      current.empty === cut.empty &&
+      current.anchorOrdinal === cut.anchorOrdinal
+    );
   }
   isReady(): boolean {
     return this.ready && this.permits();

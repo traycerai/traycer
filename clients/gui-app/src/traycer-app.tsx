@@ -233,6 +233,11 @@ export function TraycerApp(props: TraycerAppProps): ReactNode {
         <WindowsBridgeProvider>
           <AppTelemetryBridge />
           <QueryClientProvider client={queryClient}>
+            {/* Lives as long as the cache it writes, above the runtime, the
+              readiness gate, the error boundary and the preferences gate: a
+              status push is stored while any of them holds the app back, for
+              readers that stay mounted there and never read again. */}
+            <HostControllerStatusListener />
             <ThemeProvider>
               <TooltipProvider>
                 <WindowReloadProvider>
@@ -399,7 +404,6 @@ function TraycerAppRuntimeSurface(props: TraycerAppRuntimeSurfaceProps) {
   return (
     <>
       <RunnerHostBridges />
-      <HostControllerStatusListener />
       <AppUpdateToastController />
       <LoginImportAnnouncementController />
       <SessionImportAnnouncementController />

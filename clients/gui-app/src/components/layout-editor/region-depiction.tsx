@@ -710,13 +710,14 @@ function depictRunningAgents(values: SizedValues): ReactNode {
     return (
       <ChatDockCompactChip
         variant="segment"
+        more={0}
         tone="default"
         icon={<Bot className="size-3.5" />}
         text="1"
         working={false}
         lineDeltas={null}
         awake={false}
-        label="Active agents"
+        label="Workers"
         tooltipLines={null}
         pulseToken={null}
         expanded={false}
@@ -728,7 +729,7 @@ function depictRunningAgents(values: SizedValues): ReactNode {
   }
   return (
     <Collapsible open={false} variant="panel">
-      <ActiveAgentsHeader open={false} runningCount={1} midTurn={false} />
+      <ActiveAgentsHeader open={false} workingCount={1} midTurn={false} />
     </Collapsible>
   );
 }
@@ -738,6 +739,7 @@ function depictChangedFiles(values: SizedValues): ReactNode {
     return (
       <ChatDockCompactChip
         variant="segment"
+        more={0}
         tone="default"
         icon={<FileDiff className="size-3.5" />}
         text="1"
@@ -781,6 +783,7 @@ function depictBackground(values: SizedValues): ReactNode {
     return (
       <ChatDockCompactChip
         variant="segment"
+        more={0}
         tone="default"
         icon={<History className="size-3.5" />}
         text="1"
@@ -815,6 +818,7 @@ function depictSandboxes(values: SizedValues): ReactNode {
     return (
       <ChatDockCompactChip
         variant="segment"
+        more={0}
         tone="default"
         icon={<Box className="size-3.5" />}
         text={`${counts.total}`}
@@ -851,6 +855,7 @@ function depictTodo(values: SizedValues): ReactNode {
     return (
       <ChatDockCompactChip
         variant="segment"
+        more={0}
         tone="default"
         icon={<ListChecks className="size-3.5" />}
         text="1"

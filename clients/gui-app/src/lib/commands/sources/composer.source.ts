@@ -372,7 +372,10 @@ function providerSignedOutInPalette(
 ): boolean {
   return (
     isHarnessRowSignedOut(provider) &&
-    !signedOutTerminalBesideSignedInProfile(profiles)
+    !signedOutTerminalBesideSignedInProfile({
+      profiles,
+      ambientSignedOut: true,
+    })
   );
 }
 

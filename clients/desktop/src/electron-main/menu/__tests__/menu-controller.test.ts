@@ -226,6 +226,9 @@ class FakeHost extends EventEmitter implements IpcHostLifecycle {
   ensureWatcherInstalled(): void {
     this.ensureWatcherCalls += 1;
   }
+  onLifecycleRecordsChanged(): () => void {
+    return () => undefined;
+  }
   noteEndpointAnswered(): void {
     this.noteEndpointAnsweredCalls += 1;
   }

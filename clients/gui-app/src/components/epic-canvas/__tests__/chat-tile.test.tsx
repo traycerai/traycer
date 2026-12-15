@@ -12110,45 +12110,62 @@ describe("<ChatTile />", () => {
     });
   });
 
-  it("on a phone keeps a Queue button beside Stop and queues through it", async () => {
-    // Return is a newline on a phone-width viewport, so this button is the
-    // only way to queue a message while a turn runs.
-    viewport.mobile = true;
-    renderChatTile();
+  it("on a phone shows Stop while the draft is empty, swaps to Queue when a draft is present, and queues through it", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      viewport.mobile = true;
+      useComposerDraftStore.setState({ drafts: {} });
+      renderChatTile();
 
-    await waitForChatTileLoaded();
+      await waitForChatTileLoaded();
 
-    act(() => {
-      chatHarness.callbacks().onTurnStateChanged({
-        kind: "turnStateChanged",
-        hasBinaryPayload: false,
-        epicId: EPIC_ID,
-        chatId: CHAT_ARTIFACT.id,
-        runStatus: "running",
-        activeTurn: {
-          agentMode: "regular",
-          sameTurnSteeringSupported: false,
-          turnId: "turn-1",
-          status: "running",
-          harnessId: "claude",
-          model: "haiku",
-          profileId: null,
-          userMessageId: "message-1",
-          startedAt: 2,
-          updatedAt: 2,
-          reasoningEffort: null,
-          serviceTier: null,
-        },
+      act(() => {
+        chatHarness.callbacks().onTurnStateChanged({
+          kind: "turnStateChanged",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          runStatus: "running",
+          activeTurn: {
+            agentMode: "regular",
+            sameTurnSteeringSupported: false,
+            turnId: "turn-1",
+            status: "running",
+            harnessId: "claude",
+            model: "haiku",
+            profileId: null,
+            userMessageId: "message-1",
+            startedAt: 2,
+            updatedAt: 2,
+            reasoningEffort: null,
+            serviceTier: null,
+          },
+        });
       });
-    });
 
-    expect(screen.getByRole("button", { name: "Stop" })).not.toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Queue" }));
+      expect(screen.getByRole("button", { name: "Stop" })).not.toBeNull();
+      expect(screen.queryByRole("button", { name: "Queue" })).toBeNull();
 
-    expect(chatHarness.sent).toHaveLength(1);
-    const frame = chatHarness.sent[0];
-    if (frame.kind !== "send") throw new Error("expected send frame");
-    expect(frame.deliveryPolicy).toBe("auto");
+      act(() => {
+        useComposerDraftStore
+          .getState()
+          .replaceDraft(CHAT_ADDRESS, PENDING_DRAFT_CONTENT, null);
+      });
+
+      const queue = await screen.findByRole("button", { name: "Queue" });
+      expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+      fireEvent.click(queue);
+
+      expect(chatHarness.sent).toHaveLength(1);
+      const frame = chatHarness.sent[0];
+      if (frame.kind !== "send") throw new Error("expected send frame");
+      expect(frame.deliveryPolicy).toBe("auto");
+    } finally {
+      act(() => {
+        vi.runOnlyPendingTimers();
+      });
+      vi.useRealTimers();
+    }
   });
 
   // W-10. The helper-level cases in `landing-image-gc-holder-roots` and

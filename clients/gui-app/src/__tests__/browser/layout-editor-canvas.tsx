@@ -794,11 +794,6 @@ function ProbeBackdrops(): ReactNode {
           contentClassName="h-1/4 w-1/4"
           dataAttributes={{}}
           headerActions={null}
-          promote={{
-            ariaLabel: "Open as tab",
-            testId: "probe-backdrop-promote",
-            onPromote: () => undefined,
-          }}
           closeTestId="probe-backdrop-close"
           onClose={() => {
             setOpenBackdrop(null);
@@ -1061,7 +1056,6 @@ const SETTINGS_OPEN_API: SystemTabModalApi = {
   openHistory: () => undefined,
   close: () => undefined,
   setSection: () => undefined,
-  promoteToTab: () => undefined,
   isOverlayActive: (kind) => kind === "settings",
 };
 
@@ -1603,7 +1597,11 @@ function EpicSurfaceStandIn(): ReactNode {
   const canvasSeam = stripEdge === sidebarSide ? null : stripEdge;
   const statusBarShown = useStatusBarVisible();
   const handle = (
-    <SidebarWidthResizeHandle side={sidebarSide} hidden={mainCollapsed} />
+    <SidebarWidthResizeHandle
+      tabId={EPIC_SURFACE_ID}
+      side={sidebarSide}
+      hidden={mainCollapsed}
+    />
   );
   const panel = (
     <div

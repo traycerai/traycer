@@ -204,6 +204,9 @@ vi.mock("../../host/host-lifecycle", async () => {
       disableLocalHostTracking(): void {}
       notifyProvisioningActivity(): void {}
       noteEndpointAnswered(): void {}
+      onLifecycleRecordsChanged(): () => void {
+        return () => undefined;
+      }
       reloadSnapshotFromDisk(): Promise<object | null> {
         return Promise.resolve(shell.hostRunning ? {} : null);
       }

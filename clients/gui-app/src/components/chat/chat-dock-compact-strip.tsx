@@ -3,17 +3,27 @@ import { cancelActiveDockPanelResize } from "@/components/chat/chat-dock-panel-r
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 import { cn } from "@/lib/utils";
 import {
+  use,
   useCallback,
   useEffect,
+  useId,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
+  type RefObject,
 } from "react";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  chatDockKey,
+  useChatDockOpenStore,
+} from "@/stores/chats/chat-dock-open-store";
 import * as m from "motion/react-m";
 import { Bot, Box, FileDiff, ListChecks, type LucideIcon } from "lucide-react";
 import { MessageSquareClock } from "@/components/notifications/message-square-clock";
 import {
   ChatDockChipArrival,
+  ChatDockChipPulseMemory,
   ChatDockCompactChip,
 } from "@/components/chat/chat-dock-compact-chip";
 import {
@@ -29,11 +39,14 @@ import {
 } from "@/lib/animation/status-animation-clock";
 import {
   ChatDockCompactStripContext,
+  ChatDockPhoneLineContext,
   chatDockPillClass,
   useChatDockCompactStrip,
+  type ChatDockPhoneLine,
   type ChatDockCompactChipGlyph,
   type ChatDockCompactChipModel,
   type ChatDockCompactStripValue,
+  type ChatDockLineSection,
   type ChatDockPillJoin,
 } from "@/components/chat/chat-dock-compact-context";
 
@@ -173,7 +186,7 @@ function ChipGlyph(props: {
 /**
  * A chip's icon, lit and shimmering while what it counts is in flight: the
  * treatment {@link ChipGlyph} gives a section's glyph, for a chip in the row
- * that is not a dock section (the bots view's workers chip).
+ * that is not a dock section (a bot's chat's workers chip).
  */
 export function ChatDockChipIcon(props: {
   readonly icon: LucideIcon;
@@ -238,6 +251,7 @@ function ChatDockCompactPill(props: {
       <ChatDockCompactChip
         tone="default"
         variant="segment"
+        more={0}
         icon={
           <ChipGlyph glyph={props.chip.glyph} working={props.chip.working} />
         }
@@ -266,6 +280,35 @@ function ChatDockCompactPill(props: {
   );
 }
 
+/**
+ * Escape on an open segment closes its list and leaves focus where it is. A
+ * resize drag in progress takes the key first, and a canvas drag keeps it.
+ */
+function useEscapeClosesOpen(
+  ref: RefObject<HTMLSpanElement | null>,
+  open: boolean,
+  close: () => void,
+): void {
+  useEffect(() => {
+    const node = ref.current;
+    if (node === null || !open) return undefined;
+    const onKeyDown = (event: globalThis.KeyboardEvent): void => {
+      if (event.key !== "Escape") return;
+      if (cancelActiveDockPanelResize()) {
+        event.preventDefault();
+        return;
+      }
+      if (useEpicDndStore.getState().activeSource !== null) return;
+      event.preventDefault();
+      close();
+    };
+    node.addEventListener("keydown", onKeyDown);
+    return () => {
+      node.removeEventListener("keydown", onKeyDown);
+    };
+  }, [ref, open, close]);
+}
+
 function ChatDockCompactPillItem(props: {
   readonly chip: ChatDockCompactChipModel;
   readonly editing: boolean;
@@ -277,27 +320,14 @@ function ChatDockCompactPillItem(props: {
 }): ReactNode {
   const { chip, expanded, onToggle } = props;
   const itemRef = useRef<HTMLSpanElement | null>(null);
-  useEffect(() => {
-    const node = itemRef.current;
-    if (node === null || !expanded) return undefined;
-    const onKeyDown = (event: globalThis.KeyboardEvent): void => {
-      if (event.key !== "Escape") return;
-      if (cancelActiveDockPanelResize()) {
-        event.preventDefault();
-        return;
-      }
-      if (useEpicDndStore.getState().activeSource !== null) return;
-      event.preventDefault();
-      onToggle(chip.section);
-    };
-    node.addEventListener("keydown", onKeyDown);
-    return () => {
-      node.removeEventListener("keydown", onKeyDown);
-    };
-  }, [expanded, onToggle, chip.section]);
+  const close = useCallback(() => {
+    onToggle(chip.section);
+  }, [onToggle, chip.section]);
+  useEscapeClosesOpen(itemRef, expanded, close);
   return (
     <m.span
       ref={itemRef}
+      data-dock-focus-key={chip.section}
       className="pointer-events-auto inline-flex shrink-0"
       initial={props.motionEnabled && props.settled ? PILL_HIDDEN : false}
       animate={PILL_SHOWN}
@@ -308,23 +338,701 @@ function ChatDockCompactPillItem(props: {
         editing={props.editing}
         expanded={expanded}
         controls={props.controls}
-        onToggle={() => {
-          onToggle(chip.section);
-        }}
+        onToggle={close}
       />
     </m.span>
   );
 }
 
 /**
+ * One section of the line drawn as a segment of the pill: a bot's chat's
+ * worker lists here, and the same where the dock is not drawn, in a pill of
+ * their own beside the working line.
+ */
+export function ChatDockLineSegment(props: {
+  readonly section: ChatDockLineSection;
+}): ReactNode {
+  const { section } = props;
+  const ref = useRef<HTMLSpanElement | null>(null);
+  useEscapeClosesOpen(ref, section.open, section.toggle);
+  return (
+    <span
+      ref={ref}
+      id={section.segmentId ?? undefined}
+      data-dock-focus-key={section.key}
+      className="pointer-events-auto inline-flex shrink-0"
+    >
+      {lineSectionChip(section, {
+        label: section.label,
+        expanded: section.open,
+        controls: section.controls,
+        more: 0,
+        onClick: section.toggle,
+      })}
+    </span>
+  );
+}
+
+/** A line section as a segment-shaped chip. */
+function lineSectionChip(
+  section: ChatDockLineSection,
+  state: {
+    readonly label: string;
+    readonly expanded: boolean;
+    readonly controls: string | null;
+    readonly more: number;
+    readonly onClick: () => void;
+  },
+): ReactNode {
+  return (
+    <ChatDockCompactChip
+      variant="segment"
+      icon={section.icon}
+      text={section.text}
+      working={section.working}
+      tone={section.tone}
+      lineDeltas={section.lineDeltas}
+      awake={section.awake}
+      label={state.label}
+      tooltipLines={{ name: section.name, detail: section.detail }}
+      pulseToken={section.pulseToken}
+      expanded={state.expanded}
+      controls={state.controls}
+      more={state.more}
+      testId={section.testId}
+      onClick={state.onClick}
+    />
+  );
+}
+
+/**
+ * Most urgent first, for the phone's one chip and its switcher: failed
+ * workers, then working ones (or a chat's own agents), then changed files,
+ * background work, sandboxes and the todo.
+ */
+const PHONE_SECTION_ORDER: ReadonlyArray<string> = [
+  "failed",
+  "working",
+  "activeAgents",
+  "filesChanged",
+  "background",
+  "sandboxes",
+  "todo",
+];
+
+function phoneRank(section: ChatDockLineSection): number {
+  const rank = PHONE_SECTION_ORDER.indexOf(section.key);
+  return rank === -1 ? PHONE_SECTION_ORDER.length : rank;
+}
+
+/** A folded dock member as a section of the line. */
+function chipLineSection(
+  chip: ChatDockCompactChipModel,
+  value: ChatDockCompactStripValue,
+): ChatDockLineSection {
+  const open = value.openSection === chip.section;
+  return {
+    key: chip.section,
+    testId: `chat-dock-chip-${chip.section}`,
+    segmentId: null,
+    icon: <ChipGlyph glyph={chip.glyph} working={chip.working} />,
+    name: CHAT_DOCK_SECTION_NAME[chip.section],
+    text: chip.text,
+    tone: "default",
+    working: chip.working,
+    lineDeltas: chip.lineDeltas,
+    awake: chip.awake,
+    label: chip.label,
+    detail: chip.detail,
+    open,
+    controls: open ? value.panelId : null,
+    pulseToken: chip.pulseToken,
+    toggle: () => {
+      value.onToggle(chip.section);
+    },
+  };
+}
+
+/** The sections, most urgent first. */
+function byUrgency(
+  sections: ReadonlyArray<ChatDockLineSection>,
+): ReadonlyArray<ChatDockLineSection> {
+  return [...sections].sort((a, b) => phoneRank(a) - phoneRank(b));
+}
+
+/**
+ * Every section the line holds, most urgent first: a bot's chat's worker
+ * lists and the folded dock members.
+ */
+function phoneLineSections(
+  workerSections: ReadonlyArray<ChatDockLineSection>,
+  strip: ChatDockCompactStripValue | null,
+): ReadonlyArray<ChatDockLineSection> {
+  const chips =
+    strip === null
+      ? []
+      : strip.chips.map((chip) => chipLineSection(chip, strip));
+  return byUrgency([...workerSections, ...chips]);
+}
+
+/**
+ * The phone's chip's accessible name: the most urgent section's own
+ * sentence, then the other sections by name, once.
+ */
+function phoneChipLabel(
+  top: ChatDockLineSection,
+  others: ReadonlyArray<ChatDockLineSection>,
+): string {
+  if (others.length === 0) return top.label;
+  const names = others.map((section) => section.name).join(", ");
+  return `${top.label.replace(/\.$/u, "")}; also ${names}`;
+}
+
+/**
+ * The phone's ONE chip: the most urgent section's icon, number and colour,
+ * with a quiet `+N` for the others that also have something. Pressed, it
+ * opens that section's list with the switcher above it; pressed while any
+ * list is open, or Escape, closes that list. Where the dock is not drawn it
+ * stands for the worker lists alone.
+ */
+export function ChatDockPhoneChip(props: {
+  readonly sections: ReadonlyArray<ChatDockLineSection>;
+}): ReactNode {
+  const ref = useRef<HTMLSpanElement | null>(null);
+  const open = props.sections.find((section) => section.open) ?? null;
+  const close = useCallback(() => {
+    open?.toggle();
+  }, [open]);
+  useEscapeClosesOpen(ref, open !== null, close);
+  const sections = byUrgency(props.sections);
+  const top = sections.at(0);
+  if (top === undefined) return null;
+  const others = sections.slice(1);
+  return (
+    <span
+      ref={ref}
+      data-dock-phone-chip={top.key}
+      data-dock-focus-key={(open ?? top).key}
+      className="pointer-events-auto inline-flex shrink-0"
+    >
+      {lineSectionChip(top, {
+        label: phoneChipLabel(top, others),
+        expanded: open !== null,
+        controls: open === null ? null : open.controls,
+        more: others.length,
+        onClick: () => {
+          (open ?? top).toggle();
+        },
+      })}
+    </span>
+  );
+}
+
+/**
+ * The line on a phone, built once for the chip, the switcher and the open
+ * list (`ChatDockPhoneLineContext`); nothing elsewhere, where each section
+ * draws its own segment. It also holds what the phone does with the open
+ * list: an emptied list gives way to the next, a tap outside closes it, each
+ * list keeps its place while the switcher swaps them, and focus stays on its
+ * section when the layout switches between the phone's and the desktop's.
+ */
+export function ChatDockPhoneLineProvider(props: {
+  readonly phone: boolean;
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly workerSections: ReadonlyArray<ChatDockLineSection>;
+  readonly snapshotLoaded: boolean;
+  /** The dock's own box: what is outside it, and where its controls are. */
+  readonly dock: HTMLDivElement | null;
+  readonly children: ReactNode;
+}): ReactNode {
+  const { dock } = props;
+  const strip = useChatDockCompactStrip();
+  const tabIdBase = useId();
+  const sections = props.phone
+    ? phoneLineSections(props.workerSections, strip)
+    : null;
+  const open = sections?.find((section) => section.open) ?? null;
+  const storedOpen = useChatDockOpenStore((state) =>
+    state.openByChat.has(chatDockKey(props.epicId, props.chatId)),
+  );
+  useEmptiedListMovesOn(dock, sections, open, {
+    storedOpen,
+    ready: props.snapshotLoaded,
+  });
+  useOutsideTapCloses(dock, open);
+  useListPlaceKept(dock, openListKey(props.workerSections, strip), props.phone);
+  useFocusKeptAcrossLayouts(dock, props.phone);
+  return (
+    // One memory of what the chips have rung, kept while the dock stands, so
+    // a failure rings once whichever chip or layout shows it next.
+    <ChatDockChipPulseMemory>
+      <ChatDockPhoneLineContext
+        value={sections === null ? null : phoneLineOf(sections, tabIdBase)}
+      >
+        {props.children}
+      </ChatDockPhoneLineContext>
+    </ChatDockChipPulseMemory>
+  );
+}
+
+/**
+ * The phone's line over sections already in urgency order: the switcher's
+ * tab ids, and the tab that labels the open list while two sections or more
+ * make a switcher.
+ */
+function phoneLineOf(
+  sections: ReadonlyArray<ChatDockLineSection>,
+  tabIdBase: string,
+): ChatDockPhoneLine {
+  const open = sections.find((section) => section.open) ?? null;
+  const tabId = (key: string): string => `${tabIdBase}-${key}`;
+  return {
+    sections,
+    tab: open !== null && sections.length > 1 ? tabId(open.key) : null,
+    tabId,
+  };
+}
+
+/**
+ * The phone's line for the row drawn above the box where the dock is not
+ * (the keyboard's one row): its worker lists alone, so the list its one chip
+ * opens carries the switcher over both. None of the dock's own behaviours.
+ */
+export function ChatDockPhoneRowLine(props: {
+  readonly sections: ReadonlyArray<ChatDockLineSection>;
+  readonly children: ReactNode;
+}): ReactNode {
+  const tabIdBase = useId();
+  return (
+    <ChatDockPhoneLineContext
+      value={phoneLineOf(byUrgency(props.sections), tabIdBase)}
+    >
+      {props.children}
+    </ChatDockPhoneLineContext>
+  );
+}
+
+/** Where an open list was, and the order of the sections around it then. */
+interface OpenListPlace {
+  readonly key: string;
+  readonly order: ReadonlyArray<string>;
+}
+
+/**
+ * The surviving section nearest to the one that emptied, counted in places
+ * on either side of it; on a tie, the one after it.
+ */
+function sectionAfter(
+  was: OpenListPlace,
+  sections: ReadonlyArray<ChatDockLineSection>,
+): ChatDockLineSection | null {
+  const at = was.order.indexOf(was.key);
+  const surviving = (key: string | undefined): ChatDockLineSection | null =>
+    sections.find((candidate) => candidate.key === key) ?? null;
+  for (let distance = 1; distance < was.order.length; distance += 1) {
+    const found =
+      surviving(was.order[at + distance]) ??
+      surviving(was.order[at - distance]);
+    if (found !== null) return found;
+  }
+  return sections.at(0) ?? null;
+}
+
+/**
+ * On a phone, a list that empties while it is open gives way to the nearest
+ * section that still has something, rather than taking the switcher away
+ * with it; only when none is left does the list close. A list closed on
+ * purpose stays closed: its section is still there. It waits for the close
+ * the emptied list's own owner makes (the worker lists' and the dock's), so
+ * that close cannot undo the move, and does nothing before the chat's
+ * snapshot has landed. Focus the emptied list left on nothing goes to the new
+ * list's tab.
+ */
+function useEmptiedListMovesOn(
+  dock: HTMLDivElement | null,
+  sections: ReadonlyArray<ChatDockLineSection> | null,
+  open: ChatDockLineSection | null,
+  store: {
+    /** Whether the open store still holds a list for this chat. */
+    readonly storedOpen: boolean;
+    /** Whether the chat's snapshot has landed. */
+    readonly ready: boolean;
+  },
+): void {
+  const { storedOpen, ready } = store;
+  const last = useRef<OpenListPlace | null>(null);
+  const focusOn = useRef<string | null>(null);
+  useEffect(() => {
+    // Nothing moves on while the dock is hidden under the keyboard's one-row
+    // layout: its worker lists are the row's then, and a list closed there
+    // on purpose must not read as one that emptied.
+    if (sections === null || dock === null || isHidden(dock)) {
+      last.current = null;
+      return;
+    }
+    if (open !== null) {
+      last.current = {
+        key: open.key,
+        order: sections.map((section) => section.key),
+      };
+      return;
+    }
+    const was = last.current;
+    if (was === null || storedOpen) return;
+    last.current = null;
+    if (!ready || sections.some((section) => section.key === was.key)) return;
+    const next = sectionAfter(was, sections);
+    if (next === null) return;
+    const active = dock.ownerDocument.activeElement;
+    if (active === null || active === dock.ownerDocument.body)
+      focusOn.current = next.key;
+    next.toggle();
+  }, [dock, sections, open, storedOpen, ready]);
+  useLayoutEffect(() => {
+    const key = focusOn.current;
+    if (dock === null || key === null || open === null || open.key !== key)
+      return;
+    focusOn.current = null;
+    focusDockControl(dock, key);
+  });
+}
+
+/**
+ * Whether the dock is out of reach: hidden under the keyboard's one-row
+ * layout, whose wrapper is inert while it is, or in a tile that is not shown.
+ */
+function isHidden(dock: HTMLElement): boolean {
+  return dock.closest("[inert]") !== null;
+}
+
+/** What draws over the chat and keeps its own taps. */
+const LAYERED_SURFACES =
+  '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]';
+
+/**
+ * On a phone, a tap outside the dock closes its open list; one in a menu, a
+ * dialog or a popover drawn over the chat is theirs. Focus the tap left on
+ * nothing returns to the chip. A scroll is not a tap and leaves it open.
+ *
+ * Where the press STARTED decides it: choosing a tab swaps the list and moves
+ * the switcher before the press ends, and a click whose press and release
+ * land on different elements goes to their common ancestor, which is
+ * outside the dock.
+ */
+function useOutsideTapCloses(
+  dock: HTMLDivElement | null,
+  open: ChatDockLineSection | null,
+): void {
+  const pressedOutside = useRef(false);
+  useEffect(() => {
+    if (dock === null || open === null) return undefined;
+    const doc = dock.ownerDocument;
+    const onPointerDown = (event: PointerEvent): void => {
+      const target = event.target;
+      pressedOutside.current =
+        // A dock hidden under the keyboard's one-row layout keeps its open
+        // list for when it is back; a tap then is not a dismissal.
+        !isHidden(dock) &&
+        target instanceof Element &&
+        !dock.contains(target) &&
+        target.closest(LAYERED_SURFACES) === null;
+    };
+    // A scroll that started outside ends here, not in a click.
+    const onPointerCancel = (): void => {
+      pressedOutside.current = false;
+    };
+    const onClick = (): void => {
+      if (!pressedOutside.current) return;
+      pressedOutside.current = false;
+      open.toggle();
+      if (doc.activeElement === null || doc.activeElement === doc.body) {
+        dock
+          .querySelector<HTMLElement>("[data-dock-phone-chip] button")
+          ?.focus();
+      }
+    };
+    doc.addEventListener("pointerdown", onPointerDown, true);
+    doc.addEventListener("pointercancel", onPointerCancel, true);
+    doc.addEventListener("click", onClick);
+    return () => {
+      doc.removeEventListener("pointerdown", onPointerDown, true);
+      doc.removeEventListener("pointercancel", onPointerCancel, true);
+      doc.removeEventListener("click", onClick);
+    };
+  }, [dock, open]);
+}
+
+/** The open list's scrolling box: a dock panel's body, or a worker list. */
+const OPEN_LIST_SCROLLER =
+  '[data-testid="chat-dock-attached-panel"] > [data-dock-panel-body], [data-worker-list]';
+
+/** The section whose list is open below the line, in either layout. */
+function openListKey(
+  workerSections: ReadonlyArray<ChatDockLineSection>,
+  strip: ChatDockCompactStripValue | null,
+): string | null {
+  const worker = workerSections.find((section) => section.open);
+  if (worker !== undefined) return worker.key;
+  return strip === null ? null : strip.openSection;
+}
+
+/**
+ * Each list keeps its place while it stays open: a list the switcher shows
+ * again is where it was left, and so is the open list when the layout
+ * switches between the phone's and the desktop's. Closing forgets them all.
+ */
+function useListPlaceKept(
+  dock: HTMLDivElement | null,
+  openKey: string | null,
+  phone: boolean,
+): void {
+  const places = useRef(new Map<string, number>());
+  useEffect(() => {
+    if (dock === null || openKey === null) {
+      places.current.clear();
+      return undefined;
+    }
+    const onScroll = (event: Event): void => {
+      const target = event.target;
+      if (target instanceof HTMLElement && target.matches(OPEN_LIST_SCROLLER))
+        places.current.set(openKey, target.scrollTop);
+    };
+    dock.addEventListener("scroll", onScroll, true);
+    return () => {
+      dock.removeEventListener("scroll", onScroll, true);
+    };
+  }, [dock, openKey]);
+  useLayoutEffect(() => {
+    if (dock === null || openKey === null) return;
+    const scroller = dock.querySelector<HTMLElement>(OPEN_LIST_SCROLLER);
+    if (scroller !== null)
+      scroller.scrollTop = places.current.get(openKey) ?? 0;
+  }, [dock, openKey, phone]);
+}
+
+/** The line section a control in the dock stands for. */
+function focusKeyOf(target: EventTarget | null): string | null {
+  if (!(target instanceof Element)) return null;
+  const holder = target.closest<HTMLElement>("[data-dock-focus-key]");
+  return holder === null ? null : (holder.dataset.dockFocusKey ?? null);
+}
+
+/**
+ * Focuses the control for a section: its switcher tab, else its segment,
+ * else the phone's chip.
+ */
+function focusDockControl(dock: HTMLElement, key: string): void {
+  const marked = [
+    ...dock.querySelectorAll<HTMLElement>("[data-dock-focus-key]"),
+  ].filter((node) => node.dataset.dockFocusKey === key);
+  const holder =
+    marked.find((node) => node.getAttribute("role") === "tab") ??
+    marked.at(0) ??
+    dock.querySelector<HTMLElement>("[data-dock-phone-chip]");
+  if (holder === null) return;
+  const control = holder.matches("button")
+    ? holder
+    : holder.querySelector<HTMLElement>("button");
+  control?.focus();
+}
+
+/**
+ * Focus stays on its section when the layout switches between the phone's
+ * chip and the desktop's segments: the control it was on is gone, so the one
+ * for the same section takes it. Focus that left the dock on purpose is let
+ * go.
+ */
+function useFocusKeptAcrossLayouts(
+  dock: HTMLDivElement | null,
+  phone: boolean,
+): void {
+  const lastKey = useRef<string | null>(null);
+  useEffect(() => {
+    if (dock === null) return undefined;
+    const onFocusIn = (event: FocusEvent): void => {
+      lastKey.current = focusKeyOf(event.target);
+    };
+    const onFocusOut = (event: FocusEvent): void => {
+      const target = event.target;
+      if (event.relatedTarget !== null || !(target instanceof Node)) {
+        lastKey.current = null;
+        return;
+      }
+      // Kept only while the control it left is gone from the page: that is
+      // a layout switch, which the effect below answers.
+      queueMicrotask(() => {
+        if (target.isConnected) lastKey.current = null;
+      });
+    };
+    dock.addEventListener("focusin", onFocusIn);
+    dock.addEventListener("focusout", onFocusOut);
+    return () => {
+      dock.removeEventListener("focusin", onFocusIn);
+      dock.removeEventListener("focusout", onFocusOut);
+    };
+  }, [dock]);
+  useLayoutEffect(() => {
+    const key = lastKey.current;
+    if (dock === null || key === null) return;
+    const doc = dock.ownerDocument;
+    if (doc.activeElement !== null && doc.activeElement !== doc.body) return;
+    focusDockControl(dock, key);
+    // Kept as the section the person was on: the control that took focus
+    // may be the phone's chip, which stands for another section.
+    lastKey.current = key;
+  }, [dock, phone]);
+}
+
+/**
+ * Escape in the switcher: a resize of the list in progress takes it first,
+ * and a canvas drag keeps it; otherwise the list closes and the phone's chip
+ * takes focus.
+ */
+function useSwitcherEscape(
+  list: HTMLDivElement | null,
+  open: ChatDockLineSection | null,
+): void {
+  useEffect(() => {
+    if (list === null || open === null) return undefined;
+    const onKeyDown = (event: globalThis.KeyboardEvent): void => {
+      if (event.key !== "Escape") return;
+      if (cancelActiveDockPanelResize()) {
+        event.preventDefault();
+        return;
+      }
+      if (useEpicDndStore.getState().activeSource !== null) return;
+      event.preventDefault();
+      open.toggle();
+      list
+        .closest(
+          '[data-testid="chat-lower-dock"], [data-testid="courier-working-line"]',
+        )
+        ?.querySelector<HTMLButtonElement>("[data-dock-phone-chip] button")
+        ?.focus();
+    };
+    list.addEventListener("keydown", onKeyDown);
+    return () => {
+      list.removeEventListener("keydown", onKeyDown);
+    };
+  }, [list, open]);
+}
+
+/**
+ * Keeps the selected tab in view: when the switcher opens, when another tab
+ * is chosen, when sections come or go, and when its width changes.
+ */
+function useSelectedTabInView(
+  list: HTMLDivElement | null,
+  selected: string | null,
+  count: number,
+): void {
+  useLayoutEffect(() => {
+    if (list === null || selected === null || count === 0) return undefined;
+    const reveal = (): void => {
+      const tab = list.querySelector<HTMLElement>('[aria-selected="true"]');
+      if (tab === null) return;
+      const box = list.getBoundingClientRect();
+      const edge = tab.getBoundingClientRect();
+      if (edge.left < box.left) list.scrollBy({ left: edge.left - box.left });
+      else if (edge.right > box.right)
+        list.scrollBy({ left: edge.right - box.right });
+    };
+    reveal();
+    const observer = new ResizeObserver(reveal);
+    observer.observe(list);
+    return () => {
+      observer.disconnect();
+    };
+  }, [list, selected, count]);
+}
+
+/**
+ * The phone's switcher, at the top of the open list: a tab per section the
+ * line holds, most urgent first, the open one selected and labelling the
+ * list. Choosing a tab (a press, Enter or Space) swaps the list in place;
+ * there is still one list at a time. The arrows, Home and End move between
+ * the tabs without swapping. Not drawn for one section alone.
+ */
+export function ChatDockPhoneSwitcher(): ReactNode {
+  const line = use(ChatDockPhoneLineContext);
+  // The box the tabs scroll sideways in when they do not fit.
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
+  const sections = line === null ? [] : line.sections;
+  const open = sections.find((section) => section.open) ?? null;
+  useSwitcherEscape(scroller, open);
+  useSelectedTabInView(
+    scroller,
+    open === null ? null : open.key,
+    sections.length,
+  );
+  if (line === null || line.tab === null || open === null) return null;
+  return (
+    <Tabs
+      value={open.key}
+      // Chosen, not followed by focus: a press selects on its pointer-down
+      // and would select again on the focus that follows it, and opening a
+      // section is a toggle.
+      activationMode="manual"
+      onValueChange={(key) => {
+        sections.find((section) => section.key === key)?.toggle();
+      }}
+      className="gap-0"
+    >
+      <div
+        ref={setScroller}
+        // On touch each tab gets a finger-sized hit area.
+        data-mobile-shell-touch-scope=""
+        className="shrink-0 overflow-x-auto px-1.5 pt-1.5 no-scrollbar"
+      >
+        <TabsList
+          variant="line"
+          size="sm"
+          aria-label="Lists"
+          data-testid="chat-dock-switcher"
+          className="min-w-full justify-start"
+        >
+          {sections.map((section) => (
+            <TabsTrigger
+              key={section.key}
+              value={section.key}
+              id={line.tabId(section.key)}
+              aria-controls={
+                section.open ? (section.controls ?? undefined) : undefined
+              }
+              data-testid={`chat-dock-switcher-${section.key}`}
+              data-dock-focus-key={section.key}
+              className="flex-none"
+            >
+              {section.icon}
+              <span>{section.name}</span>
+              <span
+                className={cn(
+                  "font-mono text-code-xs tabular-nums",
+                  section.tone === "failure" && "text-destructive",
+                )}
+              >
+                {section.text}
+              </span>
+            </TabsTrigger>
+          ))}
+        </TabsList>
+      </div>
+    </Tabs>
+  );
+}
+
+/**
  * The dock's ONE pill, at the right end of the line above the composer, with
  * every count the dock has standing as one of its segments (A12, L-97): the
- * bots view's worker counts first (`leadSegments`), then each folded dock row
- * in dock order. A segment with nothing to show is absent, and a dock with no
- * segment draws no pill.
+ * bot's worker counts first (`workerSections`), then each folded dock
+ * row in dock order. A segment with nothing to show is absent, and a dock with
+ * no segment draws no pill.
  *
  * It never wraps: the status text beside it shortens to a readable minimum,
- * and past that the segments scroll sideways.
+ * and past that the segments scroll sideways. On a phone it holds one chip,
+ * the most urgent section's (`ChatDockPhoneChip`), and the open list carries a
+ * switcher over all of them (`ChatDockPhoneSwitcher`).
  *
  * The segments are a SWITCHER (L-142): at most one of them has its list open
  * between the line and the composer, pressing another replaces it, and
@@ -337,8 +1045,8 @@ function ChatDockCompactPillItem(props: {
  * gesture used a handful of times a session.
  */
 export function ChatDockCompactStrip(props: {
-  /** The bots view's worker segments, or `null`. */
-  readonly leadSegments: ReactNode;
+  /** A bot's chat's worker lists as sections; empty elsewhere. */
+  readonly workerSections: ReadonlyArray<ChatDockLineSection>;
   readonly join: ChatDockPillJoin;
   /**
    * Whether this chat's snapshot has landed - the dock's hydration signal,
@@ -359,6 +1067,8 @@ export function ChatDockCompactStrip(props: {
   const editing = useLayoutEditorStore((state) => state.session !== null);
   const value = useChatDockCompactStrip();
   const motionEnabled = useMotionEnabled();
+  // On a phone, one chip for every section (`ChatDockPhoneLineProvider`).
+  const phoneLine = use(ChatDockPhoneLineContext);
   const hasChips = value !== null && value.chips.length > 0;
   // The strip arms itself one commit after it has drawn a pill over SETTLED
   // data, and suppresses the pulse of every pill until then. Opening a chat is
@@ -393,7 +1103,11 @@ export function ChatDockCompactStrip(props: {
     setSettled(true);
     onSettled();
   }, [snapshotLoaded, hasChips, onSettled]);
-  if (!hasChips && props.leadSegments === null) return null;
+  const empty =
+    phoneLine === null
+      ? props.workerSections.length === 0 && !hasChips
+      : phoneLine.sections.length === 0;
+  if (empty) return null;
   return (
     <LayoutClusterContextMenu>
       <div
@@ -406,31 +1120,43 @@ export function ChatDockCompactStrip(props: {
         // never reaches a message hidden behind it.
         className={cn(chatDockPillClass(props.join), "pointer-events-auto")}
       >
-        {props.leadSegments}
-        {value === null ? null : (
+        {phoneLine !== null ? (
+          // The chip rings for its section as a segment would, and not for
+          // what a chat opens with.
           <ChatDockChipArrival suppressed={!settled}>
-            {/* Gated on `settled` for the same reason the ring is: without it
-                a chat opening would animate every segment it opens with,
-                which is the same first-paint noise the pulse suppression
-                above removes. `initial` is read once, at mount, so a segment
-                already drawn never replays it. And no `layout` prop anywhere
-                here: this pill stands on the composer, so a layout animation
-                would move the input. */}
-            {value.chips.map((chip) => (
-              <ChatDockCompactPillItem
-                key={chip.section}
-                chip={chip}
-                editing={editing}
-                expanded={value.openSection === chip.section}
-                controls={
-                  value.openSection === chip.section ? value.panelId : null
-                }
-                motionEnabled={motionEnabled}
-                settled={settled}
-                onToggle={value.onToggle}
-              />
-            ))}
+            <ChatDockPhoneChip sections={phoneLine.sections} />
           </ChatDockChipArrival>
+        ) : (
+          <>
+            {props.workerSections.map((section) => (
+              <ChatDockLineSegment key={section.key} section={section} />
+            ))}
+            {value === null ? null : (
+              <ChatDockChipArrival suppressed={!settled}>
+                {/* Gated on `settled` for the same reason the ring is:
+                    without it a chat opening would animate every segment it
+                    opens with, which is the same first-paint noise the pulse
+                    suppression above removes. `initial` is read once, at
+                    mount, so a segment already drawn never replays it. And no
+                    `layout` prop anywhere here: this pill stands on the
+                    composer, so a layout animation would move the input. */}
+                {value.chips.map((chip) => (
+                  <ChatDockCompactPillItem
+                    key={chip.section}
+                    chip={chip}
+                    editing={editing}
+                    expanded={value.openSection === chip.section}
+                    controls={
+                      value.openSection === chip.section ? value.panelId : null
+                    }
+                    motionEnabled={motionEnabled}
+                    settled={settled}
+                    onToggle={value.onToggle}
+                  />
+                ))}
+              </ChatDockChipArrival>
+            )}
+          </>
         )}
       </div>
     </LayoutClusterContextMenu>

@@ -1,5 +1,15 @@
 import { isRecord } from "@/lib/editor/prosemirror-json";
 import { appLogger } from "@/lib/logger";
+import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { fetchRemoteHosts } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { HostRuntimeProvider, hostRpcRegistry } from "@/lib/host";
+import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { createAppQueryClient } from "@/lib/query-client";
+import { currentWindowCanProveRow } from "@/components/chat/chat-follow-window-proof";
+import { renderedRowStamp } from "@/components/chat/chat-rendered-tail-proof";
 import {
   useLayoutEffect,
   useMemo,
@@ -36,7 +46,11 @@ import {
   type TranscriptRowDescriptor,
 } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
-import { ChatMessages } from "@/components/chat/chat-messages";
+import {
+  ChatMessages,
+  type ChatMessageScrollRequest,
+  type ChatScrollRequestOutcome,
+} from "@/components/chat/chat-messages";
 import { ElementHeightCapOverrideContext } from "@/components/chat/element-height-cap";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
@@ -82,6 +96,7 @@ import {
   scrollNode,
   setInstanceLive,
   TASK_ID,
+  type ChatScrollGeometry,
   type HideKind,
 } from "./chat-scroll-model-support";
 import { BotsViewProviders } from "./chat-scroll-model-bots";
@@ -357,6 +372,14 @@ function splitReply(
 function replyFor(turn: number, timestamp: number): AssistantRecord {
   const messageId = `message-${String(turn * 2 + 1)}`;
   const turnId = `turn-${String(turn)}`;
+  if (params.has("passiveFollow") && turn === TURNS - 1) {
+    return completedReply(
+      messageId,
+      turnId,
+      replyText(turn * 2 + 1, 40),
+      timestamp,
+    );
+  }
   if (turn === SPLIT_TURN) return splitReply(messageId, turnId, timestamp);
   if (
     SPLIT_TURN !== null &&
@@ -490,6 +513,8 @@ interface PendingSend {
  */
 class WindowedHostDouble {
   private records: Message[] = initialRecords();
+  private digestReviewChanged = false;
+  private unavailableTailActive = false;
   private callbacks: ChatStreamCallbacks | null = null;
   private epoch = 1;
   /** This subscriber's index revision: `null` until the bootstrap stream. */
@@ -527,6 +552,19 @@ class WindowedHostDouble {
   private now(): number {
     this.clock += 1;
     return this.clock;
+  }
+
+  appendUnavailableTail(): void {
+    this.unavailableTailActive = true;
+    this.records.push(
+      completedReply(
+        "message-unavailable",
+        "turn-unavailable",
+        "Unavailable reply",
+        this.now(),
+      ),
+    );
+    this.broadcastAppend();
   }
 
   private rows(): readonly TranscriptRowDescriptor[] {
@@ -575,7 +613,12 @@ class WindowedHostDouble {
   private sendSnapshot(): void {
     const rows = this.rows();
     const lookup = buildTranscriptRecordLookup(this.records, []);
-    const tail = sliceTranscriptTail(rows, lookup, TAIL_BYTES, null);
+    const tail = sliceTranscriptTail(
+      rows,
+      lookup,
+      this.spanReviewOmitTail ? 0 : TAIL_BYTES,
+      null,
+    );
     const activeTurn = this.activeTurn();
     this.note(
       `snapshot rowCount=${String(rows.length)} rev=${String(this.indexRevision)} tail=[${String(tail.fromOrdinal)},${String(rows.length)})`,
@@ -622,7 +665,9 @@ class WindowedHostDouble {
         tail: {
           fromOrdinal: tail.fromOrdinal,
           rowIds: [...tail.rowIds],
-          incompleteRowIds: [...tail.incompleteRowIds],
+          incompleteRowIds: this.unavailableTailActive
+            ? [...tail.incompleteRowIds, ...tail.rowIds.slice(-1)]
+            : [...tail.incompleteRowIds],
           messages: [...tail.messages],
           events: [...tail.events],
           rowContext: tail.rowContext,
@@ -647,6 +692,42 @@ class WindowedHostDouble {
     this.restream();
   }
 
+  private pauseFinalChunk = params.has("parkedBeforeIndex");
+  private pendingFinalChunk: (() => void) | null = null;
+
+  startPassiveFollowRestream(): void {
+    this.pauseFinalChunk = true;
+    this.restream();
+  }
+
+  finishPassiveFollowRestream(): void {
+    const deliver = this.pendingFinalChunk;
+    if (deliver === null) throw new Error("expected a pending final chunk");
+    this.pendingFinalChunk = null;
+    deliver();
+  }
+
+  stageDigestReviewChange(): void {
+    const messageId = `message-${String(TURNS * 2 - 1)}`;
+    const turnId = `turn-${String(TURNS - 1)}`;
+    this.records = this.records.map((record) =>
+      record.messageId === messageId
+        ? completedReply(
+            messageId,
+            turnId,
+            `${replyText(TURNS * 2 - 1, 40)}\n\nUpdated after the snapshot.`,
+            record.timestamp,
+          )
+        : record,
+    );
+    this.digestReviewChanged = true;
+  }
+
+  replayDigestReviewChange(): void {
+    this.sendSnapshot();
+    this.sendIndexDelta();
+  }
+
   /** The bounded snapshot, then the skeleton in chunks. */
   private restream(): void {
     this.indexRevision = null;
@@ -665,22 +746,32 @@ class WindowedHostDouble {
       this.note(
         `skeletonChunk [${String(fromOrdinal)},${String(toOrdinal)}) final=${String(isFinal)}`,
       );
-      this.cb().onSkeletonChunk({
-        kind: "skeletonChunk",
-        hasBinaryPayload: false,
-        epicId: EPIC_ID,
-        chatId: TASK_ID,
-        chunk: {
-          epoch: this.epoch,
-          fromOrdinal,
-          entries: skeleton.slice(fromOrdinal, toOrdinal),
-          isFinal,
-        },
-      });
-      if (isFinal) {
-        this.indexRevision = 0;
+      const deliver = (): void => {
+        if (epoch !== this.epoch) return;
+        this.cb().onSkeletonChunk({
+          kind: "skeletonChunk",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: TASK_ID,
+          chunk: {
+            epoch,
+            fromOrdinal,
+            entries: (isFinal && this.digestReviewChanged
+              ? this.buildSkeleton()
+              : skeleton
+            ).slice(fromOrdinal, toOrdinal),
+            isFinal,
+          },
+        });
+        if (isFinal) this.indexRevision = 0;
+      };
+      if (isFinal && this.pauseFinalChunk) {
+        this.pauseFinalChunk = false;
+        this.pendingFinalChunk = deliver;
         return;
       }
+      deliver();
+      if (isFinal) return;
       window.setTimeout(() => chunk(toOrdinal), SKELETON_CHUNK_MS);
     };
     chunk(0);
@@ -714,6 +805,13 @@ class WindowedHostDouble {
   }
 
   private heldRanges: Array<() => void> | null = null;
+  private spanReviewOmitTail = false;
+
+  startSpanReview(): void {
+    this.spanReviewOmitTail = true;
+    this.holdRanges();
+    this.reindex();
+  }
 
   private answerRange(requested: ChatLoadRangeRequest): void {
     const rows = this.rows();
@@ -728,7 +826,12 @@ class WindowedHostDouble {
     this.siblingFirst = null;
     const slice = sliceTranscriptRange(
       rows,
-      buildTranscriptRecordLookup(this.records, []),
+      buildTranscriptRecordLookup(
+        this.records.filter(
+          (record) => record.messageId !== params.get("missingRecordId"),
+        ),
+        [],
+      ),
       {
         fromOrdinal: request.fromOrdinal,
         toOrdinal: request.toOrdinal,
@@ -736,6 +839,13 @@ class WindowedHostDouble {
       },
       null,
     );
+    const lastRowId = this.skeleton.at(-1)?.rowId;
+    const incomplete =
+      this.unavailableTailActive &&
+      lastRowId !== undefined &&
+      slice.rowIds.includes(lastRowId)
+        ? [...slice.incompleteRowIds, lastRowId]
+        : [...slice.incompleteRowIds];
     this.note(
       `range ${request.requestId} [${String(slice.fromOrdinal)},${String(slice.fromOrdinal + slice.rowIds.length)})`,
     );
@@ -750,7 +860,7 @@ class WindowedHostDouble {
         fromOrdinal: slice.fromOrdinal,
         rowIds: [...slice.rowIds],
         incompleteRowIds: [
-          ...slice.incompleteRowIds,
+          ...incomplete,
           ...(INCOMPLETE_ROW !== null && slice.rowIds.includes(INCOMPLETE_ROW)
             ? [INCOMPLETE_ROW]
             : []),
@@ -1411,6 +1521,144 @@ const handle: ChatSessionStoreHandle = createChatSessionStore({
   },
 });
 host.bootstrap();
+if (params.has("parkedBeforeIndex")) {
+  Reflect.set(window, "__parkedBeforeIndex", {
+    finish: () => host.finishPassiveFollowRestream(),
+    absence: (rowId: string, ordinal: number) => {
+      const current = handle.store.getState().transcriptWindow;
+      return {
+        complete: current.skeletonComplete,
+        invalidated: current.invalidated,
+        indexed: current.skeleton[ordinal]?.rowId === rowId,
+        declared: current.unavailableRowOrdinals.some(
+          (value, index) =>
+            value === ordinal && current.unavailableRowIds[index] === rowId,
+        ),
+        withheld: current.unavailableRowProofWithheld.get(ordinal) === rowId,
+      };
+    },
+  });
+}
+if (params.has("passiveFollow") || params.has("proofSession")) {
+  Reflect.set(window, "__digestReview", {
+    change: () => host.stageDigestReviewChange(),
+    holdRanges: () => host.holdRanges(),
+    replay: () => {
+      host.replayDigestReviewChange();
+      host.releaseRanges();
+    },
+    snapshot: () => {
+      const windowState = handle.store.getState().transcriptWindow;
+      const ordinal = windowState.rowCount - 1;
+      const key = windowState.skeleton[ordinal]?.rowId;
+      return {
+        ordinal,
+        key,
+        digest: windowState.skeleton[ordinal]?.bodyDigest,
+        complete: windowState.skeletonComplete,
+        covered: windowState.skeletonStreamCoveredThrough,
+        spans: windowState.spans.map((span) => span.rowIds),
+        stale: windowState.staleSpans.map((span) => span.rowIds),
+      };
+    },
+  });
+  Reflect.set(window, "__spanReview", {
+    start: () => host.startSpanReview(),
+    finish: () => host.releaseRanges(),
+    snapshot: (key: string) => {
+      const state = handle.store.getState();
+      const windowState = state.transcriptWindow;
+      const ordinal = windowState.skeleton.findIndex(
+        (entry) => entry?.rowId === key,
+      );
+      const entry = windowState.skeleton[ordinal];
+      return {
+        epoch: windowState.epoch,
+        complete: windowState.skeletonComplete,
+        invalidated: windowState.invalidated,
+        covered: windowState.skeletonStreamCoveredThrough,
+        carried: windowState.carriedSkeleton.length,
+        spans: windowState.spans.map((span) => span.rowIds),
+        stale: windowState.staleSpans.map((span) => span.rowIds),
+        baseline:
+          state.connectionEpoch === state.transcriptBaselineEpoch &&
+          state.snapshotLoaded,
+        current:
+          entry !== undefined &&
+          currentWindowCanProveRow(windowState, windowState, {
+            key,
+            ordinal,
+            model: { id: entry.rowId },
+          }),
+      };
+    },
+  });
+  Reflect.set(
+    window,
+    "__passiveUnavailableTail",
+    (mode: "exact" | "loading" | "wrong-id") => {
+      const current = handle.store.getState().transcriptWindow;
+      const ordinal = current.rowCount - 1;
+      const id = current.skeleton[ordinal]?.rowId;
+      if (id === undefined) throw new Error("tail index is incomplete");
+      if (mode !== "exact") {
+        host.holdRanges();
+        handle.store.setState({
+          transcriptWindow: {
+            ...current,
+            unavailableRowOrdinals: mode === "loading" ? [] : [ordinal],
+            unavailableRowIds: mode === "loading" ? [] : [`${id}-wrong`],
+          },
+        });
+      }
+      return {
+        ordinal,
+        id,
+        complete: current.skeletonComplete,
+        covered: current.skeletonStreamCoveredThrough,
+        rowCount: current.rowCount,
+        declared: current.unavailableRowOrdinals.some(
+          (value, index) =>
+            value === ordinal && current.unavailableRowIds[index] === id,
+        ),
+      };
+    },
+  );
+  Reflect.set(window, "__passiveBaseline", () => {
+    const current = handle.store.getState();
+    return {
+      loaded: current.snapshotLoaded,
+      connection: current.connectionStatus,
+      connectionEpoch: current.connectionEpoch,
+      baselineEpoch: current.transcriptBaselineEpoch,
+    };
+  });
+  Reflect.set(window, "__appendPassiveUnavailable", () =>
+    host.appendUnavailableTail(),
+  );
+  Reflect.set(window, "__passiveFollowRestream", {
+    start: () => host.startPassiveFollowRestream(),
+    finish: () => host.finishPassiveFollowRestream(),
+    coverage: () => {
+      const windowState = handle.store.getState().transcriptWindow;
+      return {
+        covered: windowState.skeletonStreamCoveredThrough,
+        complete: windowState.skeletonComplete,
+        invalidated: windowState.invalidated,
+        carried: windowState.carriedSkeleton.length,
+      };
+    },
+  });
+  __getChatSessionRegistryForTests().acquire(
+    {
+      epicId: EPIC_ID,
+      chatId: TASK_ID,
+      hostId: HOST_ID,
+      scopeKey: "browser-passive-follow",
+    },
+    () => handle,
+  );
+}
 
 /** One host-side event of a burst: `agent` a message another agent sends, `tool`
  *  a bot turn of one plain tool call, `bot-send` a bot turn whose tool call
@@ -1564,7 +1812,11 @@ declare global {
 }
 
 const sliceReaders = new WeakMap<HTMLElement, () => SliceIntegrityState>();
-if (new URLSearchParams(location.search).has("sliceIntegrity")) {
+if (
+  ["sliceIntegrity", "passiveFollow", "proofSession"].some((key) =>
+    params.has(key),
+  )
+) {
   window.__registerChatSliceIntegrity = (node, read) => {
     if (node !== null) sliceReaders.set(node, read);
   };
@@ -1618,8 +1870,50 @@ function watchSliceIntegrity() {
   };
 }
 
+const passiveQueryClient = createAppQueryClient();
+const passiveRunner = new MockRunnerHost({
+  signInUrl: "http://127.0.0.1:9/sign-in",
+  authnBaseUrl: "http://127.0.0.1:9",
+  localHost: {
+    hostId: HOST_ID,
+    websocketUrl: "ws://127.0.0.1:9/chat",
+    version: "2.0.0",
+    pid: 1,
+    systemHostName: "fixture",
+    displayName: "fixture",
+    availability: "available",
+  },
+  hosts: [],
+  workspaceFolderPickerPaths: undefined,
+  hasLocalHost: undefined,
+  traycerCli: undefined,
+});
+
 export function WindowedFixture(): ReactElement {
   const body = useMemo(() => <WindowedFixtureBody />, []);
+  if (params.has("passiveFollow") || params.has("proofSession"))
+    return (
+      <QueryClientProvider client={passiveQueryClient}>
+        <RunnerHostProvider runnerHost={passiveRunner}>
+          <HostRuntimeProvider
+            registry={hostRpcRegistry}
+            messengerFactory={({ registry }) =>
+              new MockHostMessenger({
+                registry,
+                requestId: () => "passive-probe",
+                handlers: {},
+              })
+            }
+            invalidator={null}
+            requestId={null}
+            remoteFetcher={fetchRemoteHosts}
+            fallback={<div>Waiting for host</div>}
+          >
+            {body}
+          </HostRuntimeProvider>
+        </RunnerHostProvider>
+      </QueryClientProvider>
+    );
   return params.has("view") ? (
     <BotsViewProviders epicId={EPIC_ID} chatId={TASK_ID} hostId={HOST_ID}>
       {body}
@@ -1652,12 +1946,59 @@ function BotsScope(props: {
   );
 }
 
+const REVIEW_JUMP_REQUEST_ID = 701;
+
+interface ReviewJumpIssue {
+  readonly targetTop: number;
+  readonly geometry: ChatScrollGeometry;
+}
+
+interface ReviewJumpPlacement {
+  readonly native: (options: ScrollToOptions) => void;
+  readonly node: HTMLElement;
+  pending: ScrollToOptions | null;
+  issued: ReviewJumpIssue | null;
+  resumeSettlement: (() => void) | null;
+}
+
+function fixtureRenderedRowIsCurrent(
+  key: string,
+  node: HTMLElement | null,
+): boolean {
+  const scroller = scrollNode();
+  const list = scroller === null ? undefined : sliceReaders.get(scroller)?.();
+  const row = list?.rows.find((item) => isRecord(item) && item.key === key);
+  if (!isRecord(row) || row.kind !== "hydrated" || !isRecord(row.model))
+    return false;
+  const slot = list?.elementByKey(key);
+  const body = slot?.querySelector<HTMLElement>(
+    `[data-row-key="${CSS.escape(key)}"]`,
+  );
+  return (
+    body === node &&
+    body?.getAttribute("data-follow-stamp") === renderedRowStamp(row.model)
+  );
+}
+
 function WindowedFixtureBody(): ReactElement {
   const state = useStore(handle.store);
   const [hideKind, setHideKind] = useState<HideKind>("none");
   const [instance, setInstance] = useState({ id: "tile-1", mount: 1 });
   const [blank, setBlank] = useState(MOUNT_LATER);
   const [draftLines, setDraftLines] = useState(1);
+  const [reviewRequest, setReviewRequest] =
+    useState<ChatMessageScrollRequest | null>(null);
+  const [reviewConsumed, setReviewConsumed] = useState(false);
+  const reviewResults = useRef<
+    {
+      requestId: number;
+      outcome: ChatScrollRequestOutcome;
+      heldOrdinal: number | null;
+    }[]
+  >([]);
+  const reviewPlacement = useRef<ReviewJumpPlacement | null>(null);
+  const reviewIndexCommitted = useRef(false);
+
   const [view, setView] = useState<FixtureView>(INITIAL_VIEW);
   const streamTimer = useRef<number | null>(null);
   const subagentDrillIn = useSubagentDrillIn(state.snapshotLoaded);
@@ -1694,6 +2035,48 @@ function WindowedFixtureBody(): ReactElement {
   const transcriptWindow = isWindowedTranscript(state)
     ? state.transcriptWindow
     : null;
+  useLayoutEffect(() => {
+    if (!params.has("passiveFollow") && !params.has("proofSession")) return;
+    Reflect.set(window, "__passiveFixtureWitness", (key: string) => {
+      const current = handle.store.getState();
+      const windowState = current.transcriptWindow;
+      const ordinal = windowState.skeleton.findIndex(
+        (entry) =>
+          entry !== undefined &&
+          (key === entry.rowId || key.startsWith(`${entry.rowId}#`)),
+      );
+      const entry = windowState.skeleton[ordinal];
+      const node = document.querySelector<HTMLElement>(
+        `[data-row-key="${CSS.escape(key)}"]`,
+      );
+      const style = node === null ? null : getComputedStyle(node);
+      return {
+        registered:
+          __getChatSessionRegistryForTests().peek(EPIC_ID, TASK_ID, HOST_ID) ===
+          handle,
+        baseline:
+          current.connectionStatus === "open" &&
+          current.snapshotLoaded &&
+          current.connectionEpoch === current.transcriptBaselineEpoch,
+        storeCurrent:
+          entry !== undefined &&
+          currentWindowCanProveRow(windowState, windowState, {
+            key,
+            ordinal,
+            model: { id: entry.rowId },
+          }),
+        renderedCurrent:
+          state === current && fixtureRenderedRowIsCurrent(key, node),
+        rendered:
+          node !== null &&
+          node.isConnected &&
+          node.getBoundingClientRect().height > 0 &&
+          style?.visibility !== "hidden" &&
+          style?.display !== "none",
+        stamp: node?.getAttribute("data-follow-stamp") ?? null,
+      };
+    });
+  }, [state]);
   const unfolded = useMemo(() => withholdUnpaintedRows(rendered), [rendered]);
   const painted = useMemo(
     () => foldBackgroundEventRows(unfolded, transcriptWindow),
@@ -1716,6 +2099,11 @@ function WindowedFixtureBody(): ReactElement {
       ).messages,
     [painted, derived, activeTurnId],
   );
+
+  const indexComplete = state.transcriptWindow.skeletonComplete;
+  useLayoutEffect(() => {
+    reviewIndexCommitted.current = indexComplete;
+  }, [indexComplete]);
 
   useLayoutEffect(() => {
     setInstanceLive(instance.id, true);
@@ -1754,6 +2142,107 @@ function WindowedFixtureBody(): ReactElement {
         ),
       };
     };
+    Reflect.set(
+      window,
+      "__holdChatJumpSettlement",
+      (node: HTMLElement, requestId: number, resume: () => void): boolean => {
+        const placement = reviewPlacement.current;
+        if (
+          placement === null ||
+          node !== placement.node ||
+          requestId !== REVIEW_JUMP_REQUEST_ID
+        ) {
+          return false;
+        }
+        placement.resumeSettlement = resume;
+        return true;
+      },
+    );
+    Reflect.set(window, "__jumpLandingReview", {
+      requestOrdinal: (ordinal: number): string => {
+        const key = rowIdAt(ordinal);
+        if (key === null) throw new Error("Jump ordinal was not indexed");
+        handle.store.getState().requestTranscriptOrdinal(ordinal);
+        setReviewConsumed(true);
+        setReviewRequest({
+          kind: "message",
+          messageId: key,
+          blockId: null,
+          requestId: 703,
+        });
+        return key;
+      },
+      canIssue: (messageId: string) =>
+        handle.store
+          .getState()
+          .messages.some((record) => record.messageId === messageId),
+      issue: (messageId: string): void => {
+        const node = scrollNode();
+        if (node === null) throw new Error("Missing transcript scroll node");
+        const placement: ReviewJumpPlacement = {
+          node,
+          native: node.scrollTo.bind(node),
+          pending: null,
+          issued: null,
+          resumeSettlement: null,
+        };
+        reviewPlacement.current = placement;
+        Object.defineProperty(node, "scrollTo", {
+          configurable: true,
+          value: (options: ScrollToOptions): void => {
+            if (
+              options.top !== undefined &&
+              node.scrollTop - options.top > 10_000
+            ) {
+              if (placement.issued === null) {
+                const geometry = readGeometry();
+                if (geometry === null) throw new Error("Missing jump geometry");
+                placement.issued = { targetTop: options.top, geometry };
+              }
+              placement.pending = options;
+            } else {
+              placement.native(options);
+            }
+          },
+        });
+        setReviewConsumed(true);
+        queueMicrotask(() =>
+          setReviewRequest({
+            kind: "message",
+            messageId,
+            blockId: null,
+            requestId: REVIEW_JUMP_REQUEST_ID,
+          }),
+        );
+      },
+      finishPlacement: (apply: boolean): void => {
+        const placement = reviewPlacement.current;
+        if (placement === null) throw new Error("No placement to release");
+        Reflect.deleteProperty(placement.node, "scrollTo");
+        reviewPlacement.current = null;
+        if (apply && placement.pending !== null)
+          placement.native(placement.pending);
+        const resume = placement.resumeSettlement;
+        if (resume !== null) {
+          // Releasing a native placement begins a fresh layout quiet window
+          // before the app samples it, as an ordinary scroll settle would.
+          requestAnimationFrame(() => requestAnimationFrame(resume));
+        }
+      },
+      follow: (): void => {
+        setReviewRequest({ kind: "end", animated: false, requestId: 702 });
+      },
+      state: () => ({
+        issued: reviewPlacement.current?.issued ?? null,
+        settlementHeld:
+          (reviewPlacement.current?.resumeSettlement ?? null) !== null,
+        indexCommitted: reviewIndexCommitted.current,
+        reports: reviewResults.current.slice(),
+        heldOrdinal: handle.store.getState().jumpTargetOrdinal,
+        readerMoves: readerMovedReports,
+        geometry: readGeometry(),
+      }),
+    });
     window.__chatScrollProbe = {
       line: () => "windowed",
       watchSliceIntegrity,
@@ -1837,7 +2326,7 @@ function WindowedFixtureBody(): ReactElement {
           tileInstanceId: instance.id,
           epicId: EPIC_ID,
           chatId: TASK_ID,
-          hostId: null,
+          hostId: params.has("proofSession") ? HOST_ID : null,
         }),
       instanceId: () => instance.id,
       isPlaceholder: (messageId) => {
@@ -1978,7 +2467,7 @@ function WindowedFixtureBody(): ReactElement {
           tileInstanceId: instance.id,
           epicId: EPIC_ID,
           chatId: TASK_ID,
-          hostId: null,
+          hostId: params.has("proofSession") ? HOST_ID : null,
         }),
       // A reading position this tab saved in an earlier renderer session,
       // as durable storage hands it back (the fixture has no signed-in
@@ -1989,7 +2478,7 @@ function WindowedFixtureBody(): ReactElement {
             tileInstanceId: instance.id,
             epicId: EPIC_ID,
             chatId: TASK_ID,
-            hostId: null,
+            hostId: params.has("proofSession") ? HOST_ID : null,
           },
           ...saved,
         });
@@ -2060,12 +2549,18 @@ function WindowedFixtureBody(): ReactElement {
                     taskTitle="Chat scroll model"
                     taskId={TASK_ID}
                     epicId={EPIC_ID}
-                    hostId={null}
+                    hostId={
+                      params.has("passiveFollow") || params.has("proofSession")
+                        ? HOST_ID
+                        : null
+                    }
                     payerHostId={null}
                     messages={messages}
                     transcriptWindow={transcriptWindow}
                     holdTranscriptOrdinal={state.holdTranscriptOrdinal}
-                    transcriptJumpPending={state.jumpTargetOrdinal !== null}
+                    transcriptJumpPending={
+                      state.jumpTargetOrdinal !== null && !reviewConsumed
+                    }
                     onVisibleOrdinalRangeChange={reportVisibleRange}
                     onFindReadOrdinalChange={reportFindReadOrdinal}
                     baselineEpoch={state.transcriptBaselineEpoch}
@@ -2077,8 +2572,19 @@ function WindowedFixtureBody(): ReactElement {
                     instanceId={instance.id}
                     visible={!hidden}
                     systemOverlayActive={false}
-                    scrollRequest={null}
-                    onScrollRequestSettled={null}
+                    scrollRequest={reviewRequest}
+                    onScrollRequestSettled={(requestId, outcome) => {
+                      const reader = handle.store.getState();
+                      reviewResults.current.push({
+                        requestId,
+                        outcome,
+                        heldOrdinal: reader.jumpTargetOrdinal,
+                      });
+                      reader.requestTranscriptOrdinal(null);
+                      setReviewRequest((request) =>
+                        request?.requestId === requestId ? null : request,
+                      );
+                    }}
                     layoutHandleRef={null}
                     composerOverlayHeight={
                       NO_DOCK ? 0 : dockHeightFor(draftLines)

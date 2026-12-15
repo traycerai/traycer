@@ -39,7 +39,7 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * ONE TASK IN THE PHONE'S HISTORY LIST, with its "⋯" organize menu.
  *
  * The real `MobileHistoryRow` for one cloud task the person owns, under the
- * same providers `mobile-task-list-drawer.tsx` stands up (its host runtime
+ * same providers `phone-drawer.tsx` stands up (its host runtime
  * and organization context, which that file cannot export without mounting
  * its own page). Only the host messenger is faked. The cloud task list never
  * loads here, so the Factory row in the menu's Labels is drawn disabled; the

@@ -7,10 +7,7 @@ import { skillsReadFailed } from "@/components/settings/environment/mcp-skills-c
 import { useConfigurationName } from "@/components/settings/environment/team-pick-label";
 import { TeamContentNeedsHost } from "@/components/settings/environment/team-content-needs-host";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
-import {
-  TeamViewingHostPicker,
-  TeamViewingHostSwitch,
-} from "@/components/settings/environment/team-viewing-host-picker";
+import { TeamViewingHostPicker } from "@/components/settings/environment/team-viewing-host-picker";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -114,20 +111,18 @@ export function BuiltInSkillsTab(props: BuiltInTabProps): ReactNode {
   const catalogFailed = scope.viewingHost !== null && shipped.isError;
   const readFailure =
     catalogFailed || props.storeStatus === "failed" ? failure : null;
+  let body: ReactNode;
   if (
     (catalogFailed && shipped.data === undefined) ||
     (readFailure !== null && !hasStoreData)
-  )
-    return (
+  ) {
+    body = failure;
+  } else if (
+    scope.viewingHost === null ||
+    shipped.data?.outcome === "not_served"
+  ) {
+    body = (
       <>
-        <TeamViewingHostSwitch open={picking} onOpenChange={setPicking} />
-        {failure}
-      </>
-    );
-  if (scope.viewingHost === null || shipped.data?.outcome === "not_served")
-    return (
-      <>
-        <TeamViewingHostPicker open={picking} onOpenChange={setPicking} />
         {readFailure}
         <TeamContentNeedsHost
           content="skills"
@@ -136,25 +131,41 @@ export function BuiltInSkillsTab(props: BuiltInTabProps): ReactNode {
         />
       </>
     );
-  if (shipped.data === undefined || !hasStoreData)
-    return readFailure ?? <MutedAgentSpinner />;
+  } else if (shipped.data === undefined || !hasStoreData) {
+    body = readFailure ?? <MutedAgentSpinner />;
+  } else {
+    body = (
+      <>
+        {readFailure}
+        <BuiltInList
+          environmentId={props.environmentId}
+          list={list}
+          rows={builtInRows(
+            shipped.data.skills,
+            list.skills,
+            props.removedHere,
+          )}
+          client={scope.client}
+          storeStatus={props.storeStatus}
+          open={props.open}
+          followingName={props.followingName}
+          writePending={props.writePending}
+          onOpen={props.onOpen}
+          onSelectionChange={props.onSelectionChange}
+          onOpenSkill={props.onOpenSkill}
+          onRemoved={props.onRemoved}
+        />
+      </>
+    );
+  }
   return (
     <>
-      {readFailure}
-      <BuiltInList
-        environmentId={props.environmentId}
-        list={list}
-        rows={builtInRows(shipped.data.skills, list.skills, props.removedHere)}
-        client={scope.client}
-        storeStatus={props.storeStatus}
-        open={props.open}
-        followingName={props.followingName}
-        writePending={props.writePending}
-        onOpen={props.onOpen}
-        onSelectionChange={props.onSelectionChange}
-        onOpenSkill={props.onOpenSkill}
-        onRemoved={props.onRemoved}
+      <TeamViewingHostPicker
+        open={picking}
+        onOpenChange={setPicking}
+        configurationName={configuration}
       />
+      {body}
     </>
   );
 }

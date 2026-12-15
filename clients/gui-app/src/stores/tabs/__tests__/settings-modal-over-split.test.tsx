@@ -50,7 +50,6 @@ import { tabItemId } from "@/stores/tabs/layout";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
-import { resetSystemTabModalColdLoadForTests } from "@/stores/tabs/use-system-tab-modal";
 import {
   DESKTOP_WIDTH,
   restoreWindowWidth,
@@ -133,6 +132,50 @@ function restoreSplitWithAnEmptyFocusedPane(): string {
   return path;
 }
 
+function restoreSplitWithHistoryOnTheRight(): string {
+  const tabId = useEpicCanvasStore.getState().openEpicTab("epic-a", "A");
+  const epic = { kind: "epic" as const, id: tabId };
+  const history = { kind: "history" as const, id: "history" };
+  hydrateDesktopTabs(
+    {
+      epicTabs: [{ id: tabId, epicId: "epic-a", name: "A" }],
+      activeTabId: tabId,
+      canvasByTabId: {},
+      landingDrafts: [],
+      activeLandingDraftId: null,
+      activeRoute: epicPathname({ epicId: "epic-a", tabId }),
+      tabStripLayout: {
+        version: 2,
+        items: [
+          {
+            kind: "split",
+            id: "split-h",
+            left: { kind: "tab", ref: epic },
+            right: { kind: "tab", ref: history },
+            focusedSide: "left",
+            routeBackingSide: "left",
+            leftRatio: 0.5,
+          },
+        ],
+        activeItemId: "split-h",
+        systemTabs: {
+          history: {
+            id: "history",
+            kind: "history",
+            name: "History",
+            lastPath: "/epics",
+          },
+          settings: null,
+        },
+      },
+    },
+    true,
+    null,
+  );
+  tabCommandCoordinator.setReconciliationReadyPromise(Promise.resolve());
+  return epicPathname({ epicId: "epic-a", tabId });
+}
+
 function restoreSplitWithSettingsOnTheRight(): string {
   const tabId = useEpicCanvasStore.getState().openEpicTab("epic-a", "A");
   const epic = { kind: "epic" as const, id: tabId };
@@ -182,7 +225,6 @@ beforeEach(() => {
   useSettingsSectionStore.setState({ section: null });
   resetRulesEditForTests();
   __resetTabNavigationControllerForTesting();
-  resetSystemTabModalColdLoadForTests();
   rulesEdit.current = null;
 });
 
@@ -250,6 +292,27 @@ describe("a restored split holding the Settings page on a wide window", () => {
       expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
     });
     expect(readRulesEditForTests().edit.drafts).toEqual([]);
+  });
+});
+
+describe("a restored split holding the History page on a wide window", () => {
+  it("drops the History pane after hydration without opening the modal", async () => {
+    const epicPath = restoreSplitWithHistoryOnTheRight();
+    const router = buildRouter(epicPath);
+    render(
+      <TooltipProvider>
+        <RouterProvider router={router} />
+      </TooltipProvider>,
+    );
+
+    await waitFor(() => {
+      expect(useTabsStore.getState().systemTabs.history).toBeNull();
+    });
+    expect(useTabsStore.getState().items).toHaveLength(1);
+    expect(useTabsStore.getState().items[0]).toMatchObject({ kind: "tab" });
+    expect(router.state.location.pathname).toBe(epicPath);
+    expect(router.state.location.search).not.toHaveProperty("historyOverlay");
+    expect(screen.queryByRole("dialog", { name: "History" })).toBeNull();
   });
 });
 

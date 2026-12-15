@@ -23,10 +23,11 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type {
   EnvironmentHostBinding,
+  EnvironmentHostRecordV12,
   EnvironmentMembersResponseV12,
 } from "@traycer/protocol/host/environment/contracts";
 import type { HostListResponse } from "@traycer/protocol/host/host-status";
-import { useHostsRunningConfiguration } from "@/components/settings/environment/use-hosts-running-configuration";
+import { useHostsRunningConfigurationRead } from "@/components/settings/environment/use-hosts-running-configuration";
 import { EnvironmentPolicy } from "@/components/settings/environment/team-permissions";
 import { PermissionsSettingsPanel } from "@/components/settings/panels/permissions-settings-panel";
 import { ShellSettingsPanel } from "@/components/settings/panels/shell-settings-panel";
@@ -297,13 +298,26 @@ describe("team pages on a build with a server pool", () => {
     }
   });
 
-  it("reads the host reports from the pool", async () => {
+  it("keeps a pool host eligible across a report timestamp change and refuses its withdrawal", async () => {
+    const reportedHostId = "team-computer";
+    const reportedHost: EnvironmentHostRecordV12 = {
+      hostId: reportedHostId,
+      hostLabel: "Team computer",
+      hostPlatform: "linux",
+      enrolledByUserId: "viewer",
+      kind: "personal",
+      boundAt: 1,
+      reachable: true,
+      lastReportedAt: 1,
+      applied: [],
+      hasLocalRow: null,
+    };
     const harness = mountTeamPageOnPoolBuild(poolSource("editor"), {
-      "environment.host.list": () => ({ hosts: [] }),
+      "environment.host.list": () => ({ hosts: [reportedHost] }),
     });
-    renderHook(
+    const { result } = renderHook(
       () =>
-        useHostsRunningConfiguration(
+        useHostsRunningConfigurationRead(
           { kind: "team", environmentId: "env-a" },
           true,
         ),
@@ -312,8 +326,33 @@ describe("team pages on a build with a server pool", () => {
 
     await waitFor(() => {
       expect(harness.paramsOf("environment.host.list")).not.toHaveLength(0);
+      expect(
+        result.current.membership.hosts.map((host) => host.hostId),
+      ).toContain(reportedHostId);
     });
     expect(hostIdsOf(harness, "environment.host.list")).toEqual([]);
+    expect(result.current.membership.isMemberAtDispatch(reportedHostId)).toBe(
+      true,
+    );
+
+    const hash = result.current.listEntryHash;
+    if (hash === null) throw new Error("the pool read has no cache entry");
+    const query = harness.queryClient.getQueryCache().get(hash);
+    if (query === undefined) throw new Error("the pool read was not cached");
+    act(() => {
+      harness.queryClient.setQueryData(query.queryKey, {
+        hosts: [{ ...reportedHost, lastReportedAt: 2 }],
+      });
+      expect(result.current.membership.isMemberAtDispatch(reportedHostId)).toBe(
+        true,
+      );
+    });
+    act(() => {
+      harness.queryClient.setQueryData(query.queryKey, { hosts: [] });
+      expect(result.current.membership.isMemberAtDispatch(reportedHostId)).toBe(
+        false,
+      );
+    });
   });
 
   it("rereads pool environment membership after a forbidden authn item save without a surface host", async () => {

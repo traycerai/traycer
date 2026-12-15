@@ -119,4 +119,44 @@ describe("HostControllerStatusListener", () => {
     // have committed the reader a second time.
     expect(readerCommits).toHaveBeenCalledTimes(1);
   });
+
+  it("keeps a listener push when the delayed initial IPC read resolves afterward", async () => {
+    let resolveInitial: ((value: HostControllerStatus) => void) | undefined;
+    const management = {
+      getHostControllerStatus: vi.fn(
+        () =>
+          new Promise<HostControllerStatus>((resolve) => {
+            resolveInitial = resolve;
+          }),
+      ),
+    };
+    const runnerHost = Object.assign(createFakeRunnerHost({}), {
+      hostManagement: management,
+      hostControllerStatus: {
+        onChange: (listener: (value: HostControllerStatus) => void) => {
+          pushed.listener = listener;
+          return { dispose: () => (pushed.listener = null) };
+        },
+      },
+    });
+    const queryClient = new QueryClient();
+    const key = runnerQueryKeys.hostControllerStatus(management);
+    mount(queryClient, runnerHost);
+
+    await waitFor(() =>
+      expect(management.getHostControllerStatus).toHaveBeenCalledTimes(1),
+    );
+    const pushedStatus = { ...status("push"), updateReady: true };
+    act(() => pushed.listener?.(pushedStatus));
+    await waitFor(() =>
+      expect(queryClient.getQueryData(key)).toEqual(pushedStatus),
+    );
+
+    act(() => resolveInitial?.(status("initial")));
+    await waitFor(() => {
+      expect(queryClient.getQueryState(key)?.fetchStatus).toBe("idle");
+      expect(queryClient.getQueryData(key)).toEqual(pushedStatus);
+      expect(screen.getByText("true")).not.toBeNull();
+    });
+  });
 });

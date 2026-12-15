@@ -175,6 +175,8 @@ const CHAT_MESSAGE_FIELD_UNCHANGED: {
   runState: (a, b) => a.runState === b.runState,
   sessionAnchor: (a, b) => a.sessionAnchor === b.sessionAnchor,
   steerBadge: (a, b) => a.steerBadge === b.steerBadge,
+  waitingForTurn: (a, b) =>
+    a.waitingForTurn?.queueItemId === b.waitingForTurn?.queueItemId,
 };
 
 const CHAT_MESSAGE_FIELD_CHECKS = Object.values(CHAT_MESSAGE_FIELD_UNCHANGED);
@@ -289,7 +291,7 @@ export function didTranscriptListKeySequenceChange(
  * legitimately call unchanged, and LegendList would keep rendering the empty
  * one.
  */
-function isTranscriptListRowUnchanged(
+export function isTranscriptListRowUnchanged(
   a: TranscriptListRow,
   b: TranscriptListRow,
 ): boolean {
@@ -322,7 +324,11 @@ function isTranscriptListRowUnchanged(
   // the very entry objects the index held, so the same entry can come back as
   // a carried row: reusing the indexed row would publish a carried one as
   // authoritative.
-  return a.entry === b.entry && a.provenance === b.provenance;
+  return (
+    a.entry === b.entry &&
+    a.provenance === b.provenance &&
+    a.unavailable === b.unavailable
+  );
 }
 
 /** Whether two rows are the same old-history fold, drawn the same. */

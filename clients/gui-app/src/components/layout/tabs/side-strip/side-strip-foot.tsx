@@ -32,11 +32,7 @@ import { showsAccountMenu, useAuthStore } from "@/stores/auth/auth-store";
 import { useHostDoorState } from "@/stores/host/host-door-state-store";
 import type { SideTabRowVariant } from "./side-tab-row";
 import { NavRowButton } from "./side-strip-nav-rows";
-import {
-  HOST_HEALTH_WORD,
-  hostHealthOf,
-  type HostHealth,
-} from "./side-strip-host-health";
+import { hostHealthOf, type HostHealth } from "./side-strip-host-health";
 import {
   SIDE_STRIP_ACCOUNT_ROW_CLASS,
   SIDE_STRIP_FOOT_CLASS,
@@ -188,31 +184,6 @@ export function SideStripAccount(props: {
         />
       }
     />
-  );
-}
-
-/**
- * The line under the account in the phone's drawer: the host the app works
- * on, and whether the window reaches it. Nothing while there is no host.
- */
-export function SideStripHostStatus(): ReactNode {
-  const host = useAccountHostReading();
-  if (host.hostName === null) return null;
-  return (
-    <div
-      data-testid="side-strip-host-status"
-      className="flex min-w-0 items-center gap-2.5 border-t border-border px-2 pt-1.5 text-ui-xs text-muted-foreground"
-    >
-      <span className="min-w-0 truncate">{host.hostName}</span>
-      <span aria-hidden className="min-w-0 flex-1" />
-      <span className="flex shrink-0 items-center gap-1.5">
-        <span
-          aria-hidden
-          className={cn("size-1.5 rounded-full", HOST_HEALTH_FILL[host.health])}
-        />
-        {HOST_HEALTH_WORD[host.health]}
-      </span>
-    </div>
   );
 }
 

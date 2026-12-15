@@ -113,16 +113,19 @@ import { PendingInterviewCard } from "@/components/chat/segments/pending-intervi
 import { CourierQuestionCard } from "@/components/courier/courier-pending-cards";
 import { courierAsksSimply } from "@traycer/protocol/host/agent/gui/courier-question-shape";
 import {
+  CourierLineContext,
+  useCourierLine,
   useCourierSkin,
   useCourierWorking,
 } from "@/components/courier/courier-skin-context";
+import { useIsCourierChat } from "@/components/courier/use-courier-chat";
 import { useCourierComposerSubmit } from "@/components/courier/courier-reply-send";
 import {
   CourierWorkerList,
-  CourierWorkerSegments,
   CourierWorkingLine,
   CourierWorkingStatus,
 } from "@/components/courier/courier-working-line";
+import { courierWorkerSections } from "@/components/courier/courier-worker-sections";
 import {
   useWorkerListOpen,
   type WorkerList,
@@ -523,13 +526,18 @@ export const ChatLowerInteractionSurfaces = memo(
   function ChatLowerInteractionSurfaces(
     props: ChatLowerInteractionSurfacesProps,
   ) {
+    // A bot's chat has its line above the message box in either view.
+    const inheritedLine = useCourierLine();
+    const courierChat = useIsCourierChat(props.chatId);
     // The provider re-renders on its own reads (the workers' failures, each
     // under its host); the body below is memoized on these same props, so
     // only a change in the lists it provides reaches it.
     return (
-      <CourierWorkersProvider epicId={props.epicId} chatId={props.chatId}>
-        <ChatLowerInteractionSurfacesBody {...props} />
-      </CourierWorkersProvider>
+      <CourierLineContext value={inheritedLine || courierChat}>
+        <CourierWorkersProvider epicId={props.epicId} chatId={props.chatId}>
+          <ChatLowerInteractionSurfacesBody {...props} />
+        </CourierWorkersProvider>
+      </CourierLineContext>
     );
   },
 );
@@ -543,7 +551,7 @@ const ChatLowerInteractionSurfacesBody = memo(
       rootAgentId: props.chatId,
     });
     const activeAgents = stopControls.descendants;
-    const courierSkin = useCourierSkin();
+    const courierLine = useCourierLine();
     const tabHostClient = useTabHostClient();
     const agentStop = useAgentStop(tabHostClient);
     const [stopConfirmation, setStopConfirmation] = useState<{
@@ -723,7 +731,7 @@ const ChatLowerInteractionSurfacesBody = memo(
     );
     const sandboxRow = useChatSandboxRow(props.access.sandboxesReadOnly);
     const activeAgentsVisible = dockListsActiveAgents(
-      courierSkin,
+      courierLine,
       stopControls.self,
       activeAgents,
     );
@@ -903,11 +911,13 @@ const ChatLowerInteractionSurfacesBody = memo(
             panel is open, where it is scrolled, the Background rows' own
             memory of their parents. On a phone on its side the dock scrolls
             in a strip of its own, which reaches one pixel over the box so the
-            pill and the frame still cover the box's top edge there. */}
+            pill and the frame still cover the box's top edge there. The strip
+            is a line high, and makes room for an open list beside its
+            switcher, which then scrolls inside it when it is longer. */}
               <div
                 className={cn(
                   dockShown
-                    ? "contents max-md:short-landscape:-mb-px max-md:short-landscape:block max-md:short-landscape:max-h-20 max-md:short-landscape:shrink-0 max-md:short-landscape:overflow-y-auto max-md:short-landscape:pb-px"
+                    ? "contents max-md:short-landscape:-mb-px max-md:short-landscape:block max-md:short-landscape:max-h-20 max-md:short-landscape:shrink-0 max-md:short-landscape:overflow-y-auto max-md:short-landscape:pb-px max-md:short-landscape:has-[[data-dock-list-open]]:max-h-[50dvh]"
                     : "hidden",
                 )}
                 inert={!dockShown}
@@ -1137,7 +1147,8 @@ function drawnDockLine(input: {
     };
   }
   const lead = input.courier === null ? null : input.courier.lead;
-  const pill = input.chips > 0 || (lead !== null && lead.segments !== null);
+  const pill =
+    input.chips > 0 || (lead !== null && lead.workerSections.length > 0);
   const frameFilled =
     input.belowDock === "connected" || (lead !== null && lead.list !== null);
   const drawn = pill || lead !== null;
@@ -1216,14 +1227,14 @@ function RuntimeGatedApprovalSurface(props: {
 
 /**
  * Whether the dock lists the agents this chat started. A bot's chat lists
- * them on its own line above the message box instead.
+ * them on its own line above the message box instead, in either view.
  */
 function dockListsActiveAgents(
-  courierSkin: boolean,
+  courierLine: boolean,
   selfAgent: AgentRow | null,
   activeAgents: ReadonlyArray<AgentRow>,
 ): boolean {
-  return !courierSkin && selfAgent !== null && activeAgents.length > 0;
+  return !courierLine && selfAgent !== null && activeAgents.length > 0;
 }
 
 interface CourierLine {
@@ -1235,9 +1246,10 @@ interface CourierLine {
 
 /**
  * A bot's or thread's working line and its workers' segments, while its turn
- * runs, a worker of it works or waits, or one has failed, and it is not
- * waiting on the person: then the card they answer is what stands above the
- * message box. `null` when there is none.
+ * runs, a worker of it works or waits, or one has failed. While it waits on
+ * the person the card they answer says what it is doing, so the line drops
+ * its step and keeps the workers' segments and lists. `null` when there is
+ * none.
  */
 function useCourierWorkingLine(props: {
   readonly epicId: string;
@@ -1250,7 +1262,7 @@ function useCourierWorkingLine(props: {
   readonly approvals: ChatLowerApprovalsState;
   readonly interview: ChatLowerInterviewState;
 }): CourierLine | null {
-  const courierSkin = useCourierSkin();
+  const courierLine = useCourierLine();
   const working = useCourierWorking();
   const listId = useId();
   // The bot's own chat, whose lists these are; the tile's chat stands in
@@ -1263,23 +1275,23 @@ function useCourierWorkingLine(props: {
     humanActionableApprovals(props.approvals.pendingApprovals).length > 0 ||
     props.approvals.pendingFileEditApprovals.length > 0 ||
     props.interview.pending !== null;
+  const hasWorkers =
+    props.workers.working.length > 0 || props.workers.failed.length > 0;
   if (
-    !courierSkin ||
+    !courierLine ||
     !props.snapshotLoaded ||
     props.selfAgent === null ||
-    (props.workers.working.length === 0 &&
-      props.workers.failed.length === 0 &&
-      !working) ||
-    waitingOnPerson
+    (!hasWorkers && (!working || waitingOnPerson))
   ) {
     return null;
   }
   return courierLineParts({
     epicId: props.epicId,
-    chatId: props.selfAgent.id,
+    self: props.selfAgent,
     workers: props.workers,
     stopTargets: props.stopTargets,
     working,
+    stepShown: !waitingOnPerson,
     open,
     listId,
   });
@@ -1288,34 +1300,35 @@ function useCourierWorkingLine(props: {
 /** A bot's working line, built in its parts and as one row. */
 function courierLineParts(input: {
   readonly epicId: string;
-  readonly chatId: string;
+  /** The bot's or thread's own agent, whose lists these are. */
+  readonly self: AgentRow;
   readonly workers: CourierWorkerLists;
   readonly stopTargets: ReadonlyArray<AgentRow>;
   readonly working: boolean;
+  /** Whether the line says what the chat is doing. */
+  readonly stepShown: boolean;
   /** The worker list asked for, shown while it has workers to list. */
   readonly open: WorkerList | null;
   readonly listId: string;
 }): CourierLine {
-  const { epicId, chatId, workers, open, listId } = input;
+  const { epicId, self, workers, open, listId } = input;
+  const chatId = self.id;
   const shownList = open !== null && workers[open].length > 0 ? open : null;
-  const counted = workers.working.length > 0 || workers.failed.length > 0;
   return {
     lead: {
-      status: (
+      status: input.stepShown ? (
         <CourierWorkingStatus
           working={input.working}
           workers={workers.working.length}
         />
-      ),
-      segments: counted ? (
-        <CourierWorkerSegments
-          epicId={epicId}
-          chatId={chatId}
-          workers={workers}
-          shownList={shownList}
-          listId={listId}
-        />
       ) : null,
+      workerSections: courierWorkerSections({
+        epicId,
+        chatId,
+        workers,
+        shownList,
+        listId,
+      }),
       list:
         shownList === null ? null : (
           <CourierWorkerList
@@ -1325,7 +1338,7 @@ function courierLineParts(input: {
             listId={listId}
             workers={workers[shownList]}
             stopTargets={input.stopTargets}
-            placement="frame"
+            self={self}
           />
         ),
     },
@@ -1333,9 +1346,11 @@ function courierLineParts(input: {
       <CourierWorkingLine
         epicId={epicId}
         chatId={chatId}
+        self={self}
         workers={workers}
         stopTargets={input.stopTargets}
         working={input.working}
+        stepShown={input.stepShown}
       />
     ),
   };
@@ -1351,15 +1366,18 @@ function useCourierWorkingAnnouncer(props: {
   readonly selfAgent: AgentRow | null;
   readonly workers: number;
 }): ReactNode {
+  const courierLine = useCourierLine();
   const courierSkin = useCourierSkin();
   const working = useCourierWorking();
-  if (!courierSkin || !props.snapshotLoaded || props.selfAgent === null) {
+  if (!courierLine || !props.snapshotLoaded || props.selfAgent === null) {
     return null;
   }
   return (
     <CourierWorkingAnnouncer
       phase={courierWorkPhase(working, props.workers)}
       workers={props.workers}
+      // The Detailed view's transcript says a reply has finished.
+      replyEndAnnounced={!courierSkin}
     />
   );
 }
@@ -2345,7 +2363,9 @@ function ReadOnlyComposerNotice(props: {
       // On touch its 24px Stop, Try again and Clone get a finger-sized hit
       // area.
       data-mobile-shell-touch-scope=""
-      className="flex flex-wrap items-start gap-2 rounded-md border border-canvas-border/70 bg-canvas px-3 py-2 text-ui-sm text-muted-foreground"
+      // A container, so the worker's Message bot can take a row of its own in
+      // a narrow bar whatever the window's width.
+      className="@container/read-only-notice flex flex-wrap items-start gap-2 rounded-md border border-canvas-border/70 bg-canvas px-3 py-2 text-ui-sm text-muted-foreground"
     >
       {/* The same lock the sidebar row and tab strip mark read-only chats
           with, aligned to the first line of a notice that can wrap. */}

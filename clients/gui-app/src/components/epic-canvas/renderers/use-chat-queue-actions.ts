@@ -8,16 +8,20 @@ import { RestoredComposerContext } from "@/components/chat/composer/restored-cha
 import { useStore } from "zustand";
 import { v4 as uuidv4 } from "uuid";
 import type {
+  ChatQueueSteerRestartReason,
   OpenChatQueuedItem,
   OpenChatQueuedPromptItem,
-  ChatQueueSteerRestartReason,
   ChatRunSettings,
 } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { WaitingDialogMode } from "@/components/chat/segments/steer-settings-conflict-dialog";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
   isChatRunInProgress,
+  type ChatSessionState,
   type ChatSessionStoreHandle,
+  type SteerRestartRefusal,
 } from "@/stores/chats/chat-session-store";
+import { queueItemsInFlight } from "@/stores/chats/queue-edit-custody";
 import { decideSteerSettings } from "@/lib/chats/decide-steer-settings";
 import type { ChatActions } from "@/hooks/chats/use-chat-actions";
 import {
@@ -44,6 +48,176 @@ import type { ChatTileUiAction } from "./chat-tile-session-state";
 const SETTINGS_RESTART_REASONS: ReadonlyArray<ChatQueueSteerRestartReason> = [
   "settings",
 ];
+
+/**
+ * The question a person's message waiting for the running turn asks, decided
+ * when it opens and bound to that turn and to the item as it was then
+ * (`itemUpdatedAt`): any change to either closes it unanswered, and nothing
+ * changes it while it is open.
+ * - `restart`: the turn cannot take it (other settings, a harness that cannot
+ *   steer, or the host's refusal of this tile's Send now, `refusal`);
+ *   answering ends the turn and sends it, confirmed.
+ * - `send_now`: the turn might take it; answering tries an unconfirmed steer
+ *   and closes. The host takes it, keeps it queued, or refuses: a refusal opens
+ *   nothing, and the next tap on Waiting asks about ending the turn.
+ * - `explain`: nothing can be sent now (the turn is stopping, or this chat
+ *   cannot act); it only says why it waits.
+ */
+interface WaitingSendQuestion {
+  readonly queueItemId: string;
+  readonly turnId: string;
+  readonly itemUpdatedAt: number;
+  readonly kind: "restart" | "send_now" | "explain";
+  readonly reasons: ReadonlyArray<ChatQueueSteerRestartReason>;
+  readonly changed: ReadonlyArray<string>;
+  /** The host's own reason the item was held, when it named one. */
+  readonly heldReason: string | null;
+  /** The refusal a `restart` answers, taken from the store once answered. */
+  readonly refusal: SteerRestartRefusal | null;
+}
+
+/** A Send now this tile sent, with the turn and the item as they were then. */
+interface SentNow {
+  readonly queueItemId: string;
+  readonly turnId: string;
+  readonly itemUpdatedAt: number;
+}
+
+/**
+ * The host's refusals of this tile's Send now for the item (`initiatorId`):
+ * the one that still speaks for the item as it is and the turn now running,
+ * and the others, which speak for nothing any more.
+ */
+function sendNowRefusals(
+  state: ChatSessionState,
+  initiatorId: string,
+  queueItemId: string,
+  sent: ReadonlyMap<string, SentNow>,
+): {
+  readonly current: SteerRestartRefusal | null;
+  readonly stale: ReadonlyArray<SteerRestartRefusal>;
+} {
+  const turnId = state.activeTurn?.turnId ?? null;
+  const item = waitingPromptItem(state, queueItemId);
+  let current: SteerRestartRefusal | null = null;
+  const stale: SteerRestartRefusal[] = [];
+  for (const refusal of state.steerRestartRefusals) {
+    if (
+      refusal.initiatorId !== initiatorId ||
+      refusal.queueItemId !== queueItemId
+    ) {
+      continue;
+    }
+    const send = sent.get(refusal.clientActionId);
+    const holds =
+      send !== undefined &&
+      turnId !== null &&
+      refusal.turnId === turnId &&
+      send.turnId === turnId &&
+      item?.updatedAt === send.itemUpdatedAt;
+    if (!holds) stale.push(refusal);
+    else {
+      if (current !== null) stale.push(current);
+      current = refusal;
+    }
+  }
+  return { current, stale };
+}
+
+/** The person's waiting prompt the question is about, while it still waits. */
+function waitingPromptItem(
+  state: ChatSessionState,
+  queueItemId: string,
+): OpenChatQueuedPromptItem | null {
+  const item = state.queue.items.find(
+    (candidate) => candidate.queueItemId === queueItemId,
+  );
+  if (item === undefined || item.kind !== "prompt") return null;
+  if (item.delivery !== "next_turn") return null;
+  if (item.status !== "pending" && item.status !== "fallback") return null;
+  return item;
+}
+
+/** Whether a frame about the item may be sent now. */
+function canActOnWaitingItem(
+  state: ChatSessionState,
+  queueItemId: string,
+): boolean {
+  return (
+    state.connectionStatus === "open" &&
+    state.access?.canAct === true &&
+    state.activeTurn !== null &&
+    state.activeTurn.status !== "stopping" &&
+    !queueItemsInFlight(state.pendingActions).has(queueItemId)
+  );
+}
+
+/**
+ * The question for `queueItemId` now, or `null` when it no longer waits.
+ * `refusal`: the host's current refusal of this tile's Send now for it.
+ */
+function waitingSendQuestion(
+  state: ChatSessionState,
+  queueItemId: string,
+  refusal: SteerRestartRefusal | null,
+): WaitingSendQuestion | null {
+  const activeTurn = state.activeTurn;
+  const item = waitingPromptItem(state, queueItemId);
+  if (activeTurn === null || item === null) return null;
+  const bound = {
+    queueItemId,
+    turnId: activeTurn.turnId,
+    itemUpdatedAt: item.updatedAt,
+    heldReason: item.fallbackReason,
+    refusal: null,
+  };
+  const actionable = canActOnWaitingItem(state, queueItemId);
+  if (refusal !== null) {
+    return {
+      ...bound,
+      kind: actionable ? "restart" : "explain",
+      reasons: refusal.reasons,
+      changed: [],
+      refusal,
+    };
+  }
+  const decision = decideSteerSettings(activeTurn, item.settings);
+  if (decision.kind === "interrupt_restart") {
+    return {
+      ...bound,
+      kind: actionable ? "restart" : "explain",
+      reasons: SETTINGS_RESTART_REASONS,
+      changed: decision.changed,
+    };
+  }
+  if (!activeTurn.sameTurnSteeringSupported) {
+    return {
+      ...bound,
+      kind: actionable ? "restart" : "explain",
+      reasons: ["harness"],
+      changed: [],
+    };
+  }
+  return {
+    ...bound,
+    kind: actionable ? "send_now" : "explain",
+    reasons: [],
+    changed: [],
+  };
+}
+
+/** Whether the question still names the same turn and the same item. */
+function waitingQuestionHolds(
+  state: ChatSessionState,
+  question: WaitingSendQuestion,
+): boolean {
+  const item = waitingPromptItem(state, question.queueItemId);
+  return (
+    item !== null &&
+    item.updatedAt === question.itemUpdatedAt &&
+    state.activeTurn?.turnId === question.turnId
+  );
+}
 
 // Shown once when a queued message leaves the queue under an open edit whose
 // text was changed, the changed text kept in the composer.
@@ -144,14 +318,24 @@ export interface ChatQueueActionsResult {
     beforeQueueItemId: string | null,
   ) => void;
   readonly steerQueuedItemNow: (item: OpenChatQueuedPromptItem) => void;
+  /**
+   * Asks whether to end the running turn for a message waiting for it, by its
+   * queue item, saying why it waits. Nothing is sent until the person
+   * confirms; a message no longer waiting asks nothing.
+   */
+  readonly explainWaitingSend: (queueItemId: string) => void;
   readonly handleComposerSettingsChange: (
     settings: ChatRunSettings,
     settingsForHistory: ChatRunSettings,
   ) => void;
   readonly steerRestart: {
+    /** Names the question shown: a new one mounts a new dialog. */
+    readonly identity: string;
     readonly open: boolean;
     readonly reasons: ReadonlyArray<ChatQueueSteerRestartReason>;
     readonly changed: ReadonlyArray<string>;
+    /** How a waiting message's question differs, or `null` for none. */
+    readonly waiting: WaitingDialogMode | null;
     readonly onOpenChange: (open: boolean) => void;
     readonly onRestart: () => void;
   };
@@ -585,6 +769,105 @@ export function useChatQueueActions(
     [chatActions, nextStepSettings, handle.store, tileInstanceId],
   );
 
+  const [waitingQuestion, setWaitingQuestion] =
+    useState<WaitingSendQuestion | null>(null);
+  // The Focus view's frames go out under an initiator no tile answers as its
+  // own or claims as an orphan, so the host's refusal of a Send now is held
+  // in the store and opens nothing: the next tap on Waiting reads it.
+  const waitingInitiatorId = `waiting-send:${tileInstanceId}`;
+  const sentNow = useRef(new Map<string, SentNow>());
+  useEffect(
+    () => () => {
+      const store = handle.store.getState();
+      for (const refusal of store.steerRestartRefusals) {
+        if (refusal.initiatorId === waitingInitiatorId) {
+          store.takeSteerRestartRefusal(refusal.clientActionId, null);
+        }
+      }
+    },
+    [handle.store, waitingInitiatorId],
+  );
+  const explainWaitingSend = useCallback(
+    (queueItemId: string): void => {
+      const state = handle.store.getState();
+      // A frame about it is already on its way: its answer settles the row.
+      if (queueItemsInFlight(state.pendingActions).has(queueItemId)) return;
+      const refusals = sendNowRefusals(
+        state,
+        waitingInitiatorId,
+        queueItemId,
+        sentNow.current,
+      );
+      for (const refusal of refusals.stale) {
+        state.takeSteerRestartRefusal(refusal.clientActionId, null);
+        sentNow.current.delete(refusal.clientActionId);
+      }
+      setWaitingQuestion(
+        waitingSendQuestion(state, queueItemId, refusals.current),
+      );
+    },
+    [handle.store, waitingInitiatorId],
+  );
+  // The question closes, unanswered, once its turn or its item moves on,
+  // including while the tile is hidden.
+  useEffect(() => {
+    if (waitingQuestion === null) return undefined;
+    const closeIfMoved = (state: ChatSessionState): void => {
+      if (!waitingQuestionHolds(state, waitingQuestion)) {
+        setWaitingQuestion(null);
+      }
+    };
+    closeIfMoved(handle.store.getState());
+    return handle.store.subscribe(closeIfMoved);
+  }, [handle.store, waitingQuestion]);
+  const answerWaitingQuestion = useCallback((): void => {
+    if (waitingQuestion === null) return;
+    setWaitingQuestion(null);
+    const state = handle.store.getState();
+    if (
+      waitingQuestion.kind === "explain" ||
+      !waitingQuestionHolds(state, waitingQuestion) ||
+      !canActOnWaitingItem(state, waitingQuestion.queueItemId)
+    ) {
+      return;
+    }
+    const refusal = personWriteRefusal();
+    if (refusal !== null) {
+      toast(refusal);
+      return;
+    }
+    // Its own settings (`null`: unchanged). A restart is confirmed: the person
+    // was just told the turn ends. Sending now is not: the host steers it in,
+    // or refuses before it would end the turn.
+    const actionId = chatActions.queueSteerNow(
+      waitingQuestion.queueItemId,
+      null,
+      waitingQuestion.kind === "restart",
+      { initiatorId: waitingInitiatorId, editSettings: null },
+    );
+    if (actionId === null) return;
+    if (waitingQuestion.refusal !== null) {
+      state.takeSteerRestartRefusal(
+        waitingQuestion.refusal.clientActionId,
+        null,
+      );
+      sentNow.current.delete(waitingQuestion.refusal.clientActionId);
+    }
+    if (waitingQuestion.kind === "send_now") {
+      sentNow.current.set(actionId, {
+        queueItemId: waitingQuestion.queueItemId,
+        turnId: waitingQuestion.turnId,
+        itemUpdatedAt: waitingQuestion.itemUpdatedAt,
+      });
+    }
+  }, [
+    chatActions,
+    handle.store,
+    personWriteRefusal,
+    waitingInitiatorId,
+    waitingQuestion,
+  ]);
+
   // Answering the dialog settles whichever question it showed: the local
   // settings one, or the host's refusal, which leaves the store with it. A
   // queue edit's refused steer hands its custody to the frame the answer sent.
@@ -725,13 +1008,60 @@ export function useChatQueueActions(
     cancelQueueEditMode,
     reorderQueuedItem,
     steerQueuedItemNow,
+    explainWaitingSend,
     handleComposerSettingsChange,
-    steerRestart: {
-      open: steerRestartPrompt !== null,
-      reasons: steerRestartPrompt?.reasons ?? [],
-      changed: steerRestartPrompt?.changed ?? [],
-      onOpenChange: handleSteerRestartOpenChange,
-      onRestart: confirmSteerRestart,
-    },
+    // An open Waiting question is answered before any other: nothing replaces
+    // a dialog on screen, and each question mounts its own (`identity`).
+    steerRestart:
+      waitingQuestion !== null
+        ? {
+            identity: `waiting:${waitingQuestion.queueItemId}:${waitingQuestion.turnId}:${String(waitingQuestion.itemUpdatedAt)}:${waitingQuestion.kind}`,
+            open: true,
+            reasons: waitingQuestion.reasons,
+            changed: waitingQuestion.changed,
+            waiting: waitingDialogMode(
+              waitingQuestion,
+              handle.store.getState().queuedSteerRestartConfirmationSupported(),
+            ),
+            onOpenChange: (open) => {
+              if (!open) setWaitingQuestion(null);
+            },
+            onRestart: answerWaitingQuestion,
+          }
+        : {
+            identity:
+              ownRefusal !== null && pendingSteerRestart === null
+                ? `refusal:${ownRefusal.clientActionId}`
+                : `settings:${steerRestartPrompt?.queueItemId ?? ""}`,
+            open: steerRestartPrompt !== null,
+            reasons: steerRestartPrompt?.reasons ?? [],
+            changed: steerRestartPrompt?.changed ?? [],
+            waiting: null,
+            onOpenChange: handleSteerRestartOpenChange,
+            onRestart: confirmSteerRestart,
+          },
   };
+}
+
+/**
+ * What the dialog asks for a waiting message: `null` for a known restart,
+ * which keeps the ending-the-turn question. A host that cannot ask before a
+ * steer ends the turn may end it on Send now, which the dialog says.
+ */
+function waitingDialogMode(
+  question: WaitingSendQuestion,
+  restartConfirmationSupported: boolean,
+): WaitingDialogMode | null {
+  switch (question.kind) {
+    case "restart":
+      return null;
+    case "send_now":
+      return {
+        kind: "send_now",
+        heldReason: question.heldReason,
+        mayEndTurn: !restartConfirmationSupported,
+      };
+    case "explain":
+      return { kind: "explain", heldReason: question.heldReason };
+  }
 }

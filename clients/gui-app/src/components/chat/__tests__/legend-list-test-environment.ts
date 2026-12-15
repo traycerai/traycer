@@ -137,13 +137,22 @@ export function listItemShellFor(element: HTMLElement): HTMLElement | null {
   return child instanceof HTMLElement && isListItemShell(child) ? child : null;
 }
 
+function isEdgeShell(element: HTMLElement): boolean {
+  const testId = element.dataset.testid;
+  return (
+    testId === "chat-transcript-edge-above" ||
+    testId === "chat-transcript-edge-below"
+  );
+}
+
 function isSpacerShell(element: HTMLElement): boolean {
-  if (element.getAttribute("aria-hidden") === "true") {
+  if (element.getAttribute("aria-hidden") === "true" || isEdgeShell(element)) {
     return true;
   }
   const child = element.firstElementChild;
   return (
-    child instanceof HTMLElement && child.getAttribute("aria-hidden") === "true"
+    child instanceof HTMLElement &&
+    (child.getAttribute("aria-hidden") === "true" || isEdgeShell(child))
   );
 }
 

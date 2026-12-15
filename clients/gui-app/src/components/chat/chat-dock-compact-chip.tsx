@@ -1,4 +1,10 @@
-import { createContext, useContext, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useState,
+  type ReactNode,
+} from "react";
 import { DiffLineDeltas } from "@/components/chat/diff-line-deltas";
 import { RollingNumber } from "@/components/ui/rolling-number";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -43,6 +49,51 @@ export function ChatDockChipArrival(props: {
     <ChipArrivalSuppressedContext.Provider value={props.suppressed}>
       {props.children}
     </ChipArrivalSuppressedContext.Provider>
+  );
+}
+
+/**
+ * The failures a dock's chips have already shown, by token: a failure rings
+ * once, not again when the chip that shows it changes section or is drawn
+ * anew after the layout switches between the phone's and the desktop's.
+ * Ordinary arrivals are not kept: a second batch of agents after a quiet
+ * spell rings again, as it always has.
+ */
+interface ChipPulseMemory {
+  readonly rang: (token: string) => boolean;
+  readonly remember: (token: string) => void;
+}
+
+/** Whether a pulse token is a failure's. */
+function isFailureToken(token: string): boolean {
+  return token.startsWith(CHAT_DOCK_FAILURE_PULSE_PREFIX);
+}
+
+/** Outside a dock (the layout editor's pictures) every arrival is news. */
+const NO_PULSE_MEMORY: ChipPulseMemory = {
+  rang: () => false,
+  remember: () => undefined,
+};
+
+const ChipPulseMemoryContext = createContext<ChipPulseMemory>(NO_PULSE_MEMORY);
+
+/** One memory of rung tokens for every chip a dock draws, in either layout. */
+export function ChatDockChipPulseMemory(props: {
+  readonly children: ReactNode;
+}): ReactNode {
+  const [memory] = useState<ChipPulseMemory>(() => {
+    const rung = new Set<string>();
+    return {
+      rang: (token) => rung.has(token),
+      remember: (token) => {
+        rung.add(token);
+      },
+    };
+  });
+  return (
+    <ChipPulseMemoryContext.Provider value={memory}>
+      {props.children}
+    </ChipPulseMemoryContext.Provider>
   );
 }
 
@@ -170,10 +221,10 @@ interface ChatDockCompactChipProps {
   readonly awake: boolean;
   /**
    * The whole sentence the short form stands for - what the row is, and what
-   * its number means ("Active agents. 3 running."). It is the chip's accessible
+   * its number means ("Workers. 3 working."). It is the chip's accessible
    * name.
    *
-   * Deliberately NOT "…Show the active agents.": this is a toggle, `expanded`
+   * Deliberately NOT "…Show the workers.": this is a toggle, `expanded`
    * puts the state on `aria-pressed`, and a verb baked into the name would be
    * announced as "show" at the exact moment the next click hides. Name the
    * thing; let the button role and the pressed state carry the action.
@@ -225,6 +276,12 @@ interface ChatDockCompactChipProps {
    * segments share; `pill` standing on its own with an outline of its own.
    */
   readonly variant: "pill" | "segment";
+  /**
+   * How many other sections the line holds, printed quietly as `+N` after
+   * the count, or 0 for none: the phone's one chip, which stands for all of
+   * them. `label` says it in words.
+   */
+  readonly more: number;
   readonly testId: string;
   readonly onClick: () => void;
 }
@@ -304,17 +361,27 @@ function chipSegmentClass(expanded: boolean): string {
  */
 export function ChatDockCompactChip(props: ChatDockCompactChipProps) {
   const arrivalSuppressed = useContext(ChipArrivalSuppressedContext);
+  const memory = useContext(ChipPulseMemoryContext);
   const tooltipLines = props.tooltipLines;
+  const fresh = (token: string | null): boolean =>
+    token !== null && !(isFailureToken(token) && memory.rang(token));
   const [pulse, setPulse] = useState<PulseState>(() => ({
     token: props.pulseToken,
-    pulsing: !arrivalSuppressed && props.pulseToken !== null,
+    pulsing: !arrivalSuppressed && fresh(props.pulseToken),
   }));
   // Adjust state during render rather than from an effect: the pulse belongs to
   // the same commit the new count paints in, and an effect would spend a second
   // commit to say so.
   if (pulse.token !== props.pulseToken) {
-    setPulse({ token: props.pulseToken, pulsing: props.pulseToken !== null });
+    setPulse({ token: props.pulseToken, pulsing: fresh(props.pulseToken) });
   }
+  // A failure this chip has shown, rung or held back as what the chat opened
+  // with, has had its turn.
+  const shownToken = props.pulseToken;
+  useEffect(() => {
+    if (shownToken !== null && isFailureToken(shownToken))
+      memory.remember(shownToken);
+  }, [memory, shownToken]);
   const failurePulse =
     pulse.token !== null &&
     pulse.token.startsWith(CHAT_DOCK_FAILURE_PULSE_PREFIX);
@@ -389,6 +456,15 @@ export function ChatDockCompactChip(props: ChatDockCompactChipProps) {
             aria-hidden
             className="size-1.5 shrink-0 rounded-full bg-success"
           />
+        ) : null}
+        {props.more > 0 ? (
+          <span
+            data-chip-more
+            aria-hidden
+            className="text-ui-xs text-muted-foreground"
+          >
+            +{props.more}
+          </span>
         ) : null}
       </button>
     </TooltipWrapper>

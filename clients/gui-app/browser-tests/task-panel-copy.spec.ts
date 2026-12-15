@@ -12,9 +12,9 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 const SHOTS_DIR = process.env.MOBILE_S1_SHOTS_DIR;
 const SIDE = process.env.MOBILE_S1_SIDE ?? "after";
 const EMPTY_THREADS_TOUCH =
-  "No threads yet. Start one with + Thread on a bot, or tap a message and choose Create thread.";
+  "No threads yet. Start one with New thread in a bot's menu, or tap a message and choose Create thread.";
 const EMPTY_THREADS_MOUSE =
-  "No threads yet. Start one with + Thread on a bot, or hover a message and choose Create thread.";
+  "No threads yet. Start one with New thread in a bot's menu, or hover a message and choose Create thread.";
 const ARTIFACTS_FOOTER = /What the bots made in this task/u;
 
 async function openView(

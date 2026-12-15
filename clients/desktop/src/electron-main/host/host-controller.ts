@@ -60,6 +60,9 @@ import {
   isTerminalRetentionExpired,
   probeAttemptHolder,
   RECOMMENDED_ATTEMPT_STALENESS_MS,
+  TERMINAL_ATTEMPT_RETENTION_MS,
+  updateAttemptLockPath,
+  updateAttemptRecordPath,
   readHostUpdateLastAttempt,
   writeHostUpdateLastAttempt,
   type HostUpdateAttemptIdentity,
@@ -115,6 +118,7 @@ import {
   hostRemovalStatePath,
   isHostRemovedByUser,
   markHostRemovedByUser,
+  onHostRemovalStateChanged,
 } from "./host-removal-state";
 import {
   attestedInstallGenerationFromDisk,
@@ -128,11 +132,13 @@ import {
   readDesktopHostInstallRecord,
   readDesktopHostStagedRecord,
   readReachableHostIdentity,
+  readRunningHostEvidence,
   readRunningHostIdentity,
   readRunningRuntimeVersion,
   type DesktopHostInstallRecord,
   type HostEndpointReachabilityProbe,
 } from "./host-state";
+import { appliedLocalHostCapability } from "./local-host-capability";
 import { readPidMetadataState } from "./host-lifecycle";
 import { getPublishedProcessIdentityVerdict } from "./process-identity";
 import {
@@ -177,6 +183,7 @@ import {
   type HostEnsureFailure,
   type HostUpdateDeferral,
   type LocalAttemptFacts,
+  type TimedHostControllerStatus,
   type LocalAttemptLiveness,
   type InstallVersionOk,
   type LifecycleAdmissionBlock,
@@ -196,6 +203,8 @@ import {
 } from "./host-controller-types";
 import {
   clearHostUpdateParkLatch,
+  HOST_UPDATE_PARK_LATCH_TTL_MS,
+  hostUpdateParkLatchPath,
   readHostUpdateParkLatch,
   standingHostUpdateParkLatch,
   writeHostUpdateParkLatch,
@@ -393,6 +402,52 @@ function localAttemptFacts(
       ? { activationInstallGeneration: installedGeneration }
       : {}),
   };
+}
+
+/**
+ * When the clock alone next changes what `readLocalAttemptFacts` answers for
+ * this record, if that instant is still ahead of `nowMs`: a terminal record
+ * stops showing once its retention runs out, and an active record with no
+ * holder turns `interrupted` once its staleness grace ends. `null` otherwise.
+ */
+function attemptFactsExpiryMs(
+  record: HostUpdateAttemptRecord,
+  holderAbsent: boolean,
+  nowMs: number,
+): number | null {
+  let expiresAtMs: number;
+  if (record.execution === "terminal") {
+    // `isTerminalRetentionExpired` is strict, so the record still shows at
+    // exactly the retention bound.
+    expiresAtMs =
+      Date.parse(record.completedAt ?? record.updatedAt) +
+      TERMINAL_ATTEMPT_RETENTION_MS +
+      1;
+  } else if (record.execution === "active" && holderAbsent) {
+    expiresAtMs =
+      Date.parse(record.updatedAt) + RECOMMENDED_ATTEMPT_STALENESS_MS;
+  } else {
+    return null;
+  }
+  return expiresAtMs > nowMs ? expiresAtMs : null;
+}
+
+/** A read of one status input, with the instant the clock alone changes it. */
+interface TimedRead<T> {
+  readonly value: T;
+  readonly expiresAtMs: number | null;
+}
+
+function earliestExpiry(
+  ...expiries: readonly (number | null)[]
+): number | null {
+  let earliest: number | null = null;
+  for (const expiresAtMs of expiries) {
+    if (expiresAtMs !== null && (earliest === null || expiresAtMs < earliest)) {
+      earliest = expiresAtMs;
+    }
+  }
+  return earliest;
 }
 
 /**
@@ -1433,6 +1488,16 @@ export class HostController {
   private lastEnsureFailure: HostEnsureFailure | null = null;
   private ensureFailureCode: string | null = null;
 
+  // Direct `getStatus` callers (IPC priming, menu refresh) never see the
+  // broadcaster's retained fields. `directRepairs` counts the direct reads
+  // that asked for a repair - a partial answer, or a reachability the previous
+  // read of either kind (`lastReadReachable`) did not see - so the broadcaster
+  // delivers its own answer once per batch even when it equals what it last
+  // published. The change check compares only against the last publication,
+  // so neither reason can be left to it.
+  private directRepairs = 0;
+  private lastReadReachable: boolean | null = null;
+
   // Session quarantine for the pending-LaunchAgent-revision fast-path
   // refresh (see `applyPendingLoginItemRevisionIfIdle` below). Instance-
   // scoped, not module-scoped - each `HostController` is a single
@@ -1524,13 +1589,15 @@ export class HostController {
    */
   private async readLocalAttemptFacts(
     installedGeneration: string | null,
-  ): Promise<LocalAttemptFacts | null> {
+    onUnreadable: () => void,
+  ): Promise<TimedRead<LocalAttemptFacts | null>> {
     // ONE clock for the whole read: the retention bound, the probe and the
     // published `livenessObservedAtMs` must describe the same instant, or the
     // renderer ages a proof against a deadline computed from a different one.
     const nowMs = Date.now();
     const read = await readUpdateAttemptRecord(this.layout.rootDir);
-    if (read.kind !== "valid") return null;
+    if (read.kind === "unreadable") onUnreadable();
+    if (read.kind !== "valid") return { value: null, expiresAtMs: null };
     const record = read.value;
     // The renderer's host-down memorial promises "a failure stays
     // discoverable until it is superseded or ages out", and the store-open
@@ -1541,7 +1608,9 @@ export class HostController {
     // same as absent) rather than resurfacing a week-old failure as the
     // freshest available fact. The record file itself is left for the next
     // contender's prune; a facts read must not grow a write path.
-    if (isTerminalRetentionExpired(record, nowMs)) return null;
+    if (isTerminalRetentionExpired(record, nowMs)) {
+      return { value: null, expiresAtMs: null };
+    }
 
     // Parked and terminal records are not probed at all. `deriveAttemptLiveness`
     // resolves both without consulting a holder — a park is DEFINED by the
@@ -1549,7 +1618,10 @@ export class HostController {
     // `live` under any evidence. Skipping it keeps the steady state (no
     // attempt, or a terminal one) at zero probes per poll.
     if (record.execution !== "active") {
-      return localAttemptFacts(record, "unknown", null, installedGeneration);
+      return {
+        value: localAttemptFacts(record, "unknown", null, installedGeneration),
+        expiresAtMs: attemptFactsExpiryMs(record, false, nowMs),
+      };
     }
 
     const holder = await probeAttemptHolder({
@@ -1573,7 +1645,8 @@ export class HostController {
     // by identity (`attemptId + generation + sequence`), never by timestamp — a
     // reader must not be able to win, or lose, a race on a clock.
     const confirmed = await readUpdateAttemptRecord(this.layout.rootDir);
-    if (confirmed.kind !== "valid") return null;
+    if (confirmed.kind === "unreadable") onUnreadable();
+    if (confirmed.kind !== "valid") return { value: null, expiresAtMs: null };
     const fresh = confirmed.value;
     if (
       fresh.attemptId !== record.attemptId ||
@@ -1585,8 +1658,13 @@ export class HostController {
       // publish the FRESHER facts with an explicitly unknown liveness rather
       // than pairing mismatched evidence or looping. The next poll is
       // milliseconds away, and `unknown` can never hold the lifecycle gate.
-      if (isTerminalRetentionExpired(fresh, nowMs)) return null;
-      return localAttemptFacts(fresh, "unknown", nowMs, installedGeneration);
+      if (isTerminalRetentionExpired(fresh, nowMs)) {
+        return { value: null, expiresAtMs: null };
+      }
+      return {
+        value: localAttemptFacts(fresh, "unknown", nowMs, installedGeneration),
+        expiresAtMs: attemptFactsExpiryMs(fresh, false, nowMs),
+      };
     }
 
     const derived = deriveAttemptLiveness({
@@ -1607,45 +1685,133 @@ export class HostController {
         : derived.kind === "interrupted"
           ? "interrupted"
           : "unknown";
-    return localAttemptFacts(record, liveness, nowMs, installedGeneration);
+    return {
+      value: localAttemptFacts(record, liveness, nowMs, installedGeneration),
+      expiresAtMs: attemptFactsExpiryMs(
+        record,
+        holder.kind === "no-holder",
+        nowMs,
+      ),
+    };
   }
 
   async getStatus(): Promise<HostControllerStatus> {
+    const { read, reachabilityChanged } = await this.readTimedStatusTracked();
+    // Direct reads (IPC priming, menu refresh) do not update the broadcaster's
+    // retry counters. Signal the coalesced broadcaster so indeterminate inputs
+    // retry on the change-check schedule without waiting for a stat edge. The
+    // broadcast path calls `readTimedStatus` directly, never `getStatus`, so
+    // signalling here cannot recurse.
+    const partial =
+      read.retryStatusFilesOnChangeCheck === true ||
+      read.retryAttemptFactsOnChangeCheck === true;
+    if (partial || reachabilityChanged) {
+      this.directRepairs += 1;
+      this.notifyStatusInputsChanged();
+    }
+    return read.status;
+  }
+
+  /**
+   * `getStatus`, plus the instant the clock alone would change it, so the
+   * status broadcast can re-read at that instant instead of polling for it.
+   */
+  async readTimedStatus(): Promise<TimedHostControllerStatus> {
+    return (await this.readTimedStatusTracked()).read;
+  }
+
+  private async readTimedStatusTracked(): Promise<{
+    readonly read: TimedHostControllerStatus;
+    readonly reachabilityChanged: boolean;
+  }> {
+    const directRepairs = this.directRepairs;
+    // A missing input is normal. An I/O failure can give the same null
+    // projection, but a later stat need not show that the file is readable
+    // again. Keep that distinction local to this read, outside the IPC status.
+    let installIndeterminate = false;
+    let stagedIndeterminate = false;
+    let deferralIndeterminate = false;
+    let reachabilityIndeterminate = false;
+    let retryAttemptFactsOnChangeCheck = false;
+    const isMissingFileError = (error: unknown): boolean =>
+      typeof error === "object" &&
+      error !== null &&
+      "code" in error &&
+      error.code === "ENOENT";
+    const noteInstallError = (error: unknown): void => {
+      if (!isMissingFileError(error)) installIndeterminate = true;
+    };
+    const noteStagedError = (error: unknown): void => {
+      if (!isMissingFileError(error)) stagedIndeterminate = true;
+    };
+    const noteDeferralError = (error: unknown): void => {
+      if (!isMissingFileError(error)) deferralIndeterminate = true;
+    };
+    const noteReachabilityIndeterminate = (): void => {
+      reachabilityIndeterminate = true;
+    };
+    const noteAttemptUnreadable = (): void => {
+      retryAttemptFactsOnChangeCheck = true;
+    };
+
     // The reads are independent and awaited together. At launch this status
     // decides the first host start while main is busy loading the window, so
     // every separate await there costs a turn behind that work.
-    const installedRead = readDesktopHostInstallRecord(this.layout);
-    const [installed, staged, runningRuntimeVersion, localAttempt, removed] =
-      await Promise.all([
-        installedRead,
-        readDesktopHostStagedRecord(this.layout),
-        // A reachable host answers whatever the last ensure failed on: cleared
-        // when the probe answers, so a failure recorded after it stays.
-        readRunningRuntimeVersion(this.layout, this.reachabilityProbe).then(
-          (version) => {
-            if (version !== null) this.lastEnsureFailure = null;
-            return version;
-          },
-        ),
-        installedRead.then((record) =>
-          this.readLocalAttemptFacts(
-            record === null ? null : attestedInstallGenerationFromDisk(record),
-          ),
-        ),
-        isHostRemovedByUser(),
-      ]);
+    const installedWithGenerationRead = readDesktopHostInstallRecord(
+      this.layout,
+      noteInstallError,
+    ).then((record) => ({
+      record,
+      generation:
+        record === null ? null : attestedInstallGenerationFromDisk(record),
+    }));
+    const [
+      { record: installed, generation: installedGeneration },
+      staged,
+      { runningRuntimeVersion, hostEndpoint },
+      localAttempt,
+      removed,
+    ] = await Promise.all([
+      installedWithGenerationRead,
+      readDesktopHostStagedRecord(this.layout, noteStagedError),
+      // A reachable host answers whatever the last ensure failed on: cleared
+      // when the probe answers, so a failure recorded after it stays.
+      readRunningHostEvidence(
+        this.layout,
+        this.reachabilityProbe,
+        noteReachabilityIndeterminate,
+        // With no lifecycle tracking a host (the `none` policy) this read is
+        // the only evidence of where one is, so a silent endpoint's identity
+        // is read too, for the status broadcast to ask that endpoint again.
+        appliedLocalHostCapability() === "none",
+      ).then(({ reachable, endpoint }) => {
+        const version = reachable?.version ?? null;
+        if (version !== null && this.lastEnsureFailure !== null) {
+          this.lastEnsureFailure = null;
+          this.notifyStatusInputsChanged();
+        }
+        return { runningRuntimeVersion: version, hostEndpoint: endpoint };
+      }),
+      installedWithGenerationRead.then(({ generation }) =>
+        this.readLocalAttemptFacts(generation, noteAttemptUnreadable),
+      ),
+      isHostRemovedByUser(),
+    ]);
     const installedVersion = installed?.version ?? null;
     const installedRuntimeVersion = installed?.runtimeVersion ?? null;
     const updateReady = deriveUpdateReady(
       installedVersion,
       staged?.version ?? null,
     );
-    const updateDeferral =
-      updateReady && staged !== null
-        ? await this.readUpdateDeferral(staged.stageId)
-        : null;
-    return {
-      localAttempt,
+    // An unreadable install record makes `updateReady` false for this read
+    // only; the latch still belongs to the stage on disk, so read it anyway
+    // and let the broadcaster decide whether the retained readiness holds.
+    const updateDeferral: TimedRead<HostUpdateDeferral | null> =
+      (updateReady || installIndeterminate) && staged !== null
+        ? await this.readUpdateDeferral(staged.stageId, noteDeferralError)
+        : { value: null, expiresAtMs: null };
+    const status: HostControllerStatus = {
+      localAttempt: localAttempt.value,
       download: this.downloadStatus,
       mutation: this.mutationStatus,
       installedVersion,
@@ -1662,8 +1828,71 @@ export class HostController {
       removedByUser: removed,
       checkedAt: new Date().toISOString(),
       lastEnsureFailure: this.lastEnsureFailure,
-      updateDeferral,
+      updateDeferral: updateDeferral.value,
     };
+    const retryStatusFilesOnChangeCheck =
+      installIndeterminate ||
+      stagedIndeterminate ||
+      deferralIndeterminate ||
+      reachabilityIndeterminate;
+    const previousReachable = this.lastReadReachable;
+    this.lastReadReachable = status.reachable;
+    const stagedStageId = staged?.stageId ?? null;
+    const read: TimedHostControllerStatus = {
+      status,
+      ...(retryStatusFilesOnChangeCheck
+        ? {
+            indeterminateStatusFiles: {
+              install: installIndeterminate,
+              staged: stagedIndeterminate,
+              updateDeferral: deferralIndeterminate,
+              reachability: reachabilityIndeterminate,
+            },
+          }
+        : {}),
+      retryStatusFilesOnChangeCheck,
+      retryAttemptFactsOnChangeCheck,
+      localAttemptExpiresAtMs: localAttempt.expiresAtMs,
+      installedGeneration,
+      stagedStageId,
+      updateDeferralBasis:
+        updateDeferral.value !== null &&
+        stagedStageId !== null &&
+        updateDeferral.expiresAtMs !== null
+          ? {
+              stageId: stagedStageId,
+              expiresAtMs: updateDeferral.expiresAtMs,
+            }
+          : null,
+      directRepairs,
+      hostEndpoint,
+      expiresAtMs: earliestExpiry(
+        localAttempt.expiresAtMs,
+        updateDeferral.expiresAtMs,
+      ),
+    };
+    return {
+      read,
+      reachabilityChanged:
+        previousReachable !== null && previousReachable !== status.reachable,
+    };
+  }
+
+  /**
+   * The files `getStatus` reads, plus the attempt lock its holder probe
+   * reads. A change to any of them can change the status; nothing else on
+   * disk can. `pid.json` stands for the running host the reachability read
+   * names.
+   */
+  statusInputFiles(): readonly string[] {
+    return [
+      this.layout.installRecordFile,
+      this.layout.stagedRecordFile,
+      updateAttemptRecordPath(this.layout.rootDir),
+      updateAttemptLockPath(this.layout.rootDir),
+      hostUpdateParkLatchPath(this.layout),
+      this.layout.pidMetadataFile,
+    ];
   }
 
   /**
@@ -1674,13 +1903,28 @@ export class HostController {
    */
   private async readUpdateDeferral(
     stageId: string | null,
-  ): Promise<HostUpdateDeferral | null> {
-    const latch = standingHostUpdateParkLatch(
-      await readHostUpdateParkLatch(this.layout),
-      stageId === null ? null : encodeStageFingerprint(stageId),
-      Date.now(),
-    );
-    return latch === null ? null : parkedUpdateNotice(latch.reason);
+    onReadError: (error: unknown) => void,
+  ): Promise<TimedRead<HostUpdateDeferral | null>> {
+    const record = await readHostUpdateParkLatch(this.layout, onReadError);
+    const fingerprint =
+      stageId === null ? null : encodeStageFingerprint(stageId);
+    const nowMs = Date.now();
+    // A clock correction may put this stage's latch ahead of us. It has
+    // no effect yet, but the clock alone can make it stand again.
+    if (
+      record !== null &&
+      record.stageFingerprint === fingerprint &&
+      record.latchedAtMs > nowMs
+    ) {
+      return { value: null, expiresAtMs: record.latchedAtMs };
+    }
+    const latch = standingHostUpdateParkLatch(record, fingerprint, nowMs);
+    return latch === null
+      ? { value: null, expiresAtMs: null }
+      : {
+          value: parkedUpdateNotice(latch.reason),
+          expiresAtMs: latch.latchedAtMs + HOST_UPDATE_PARK_LATCH_TTL_MS,
+        };
   }
 
   // ---- Mutation lane primitives -------------------------------------------
@@ -2013,6 +2257,34 @@ export class HostController {
     };
   }
 
+  // Status inputs that change in this process outside the mutation lane,
+  // where no mutation push follows them: the registry's latest version, a
+  // download starting or settling, the ensure failure a reachable host
+  // clears, and the removed-by-user sentinel (process-wide, so subscribed
+  // from its own module rather than from each writer).
+  private statusInputListeners = new Set<() => void>();
+
+  private notifyStatusInputsChanged(): void {
+    for (const listener of this.statusInputListeners) {
+      try {
+        listener();
+      } catch (err) {
+        log.warn("[host-controller] status input listener threw", {
+          err: describeError(err),
+        });
+      }
+    }
+  }
+
+  onStatusInputsChanged(listener: () => void): () => void {
+    this.statusInputListeners.add(listener);
+    const offRemoval = onHostRemovalStateChanged(listener);
+    return () => {
+      this.statusInputListeners.delete(listener);
+      offRemoval();
+    };
+  }
+
   // ---- Shared CLI invocation helpers --------------------------------------
 
   private async streamBundled<T>(args: readonly string[]): Promise<T> {
@@ -2284,7 +2556,7 @@ export class HostController {
           err.details.phase !== "waiting-to-activate")
       )
         throw err;
-      const installed = await readDesktopHostInstallRecord(this.layout);
+      const installed = await readDesktopHostInstallRecord(this.layout, null);
       if (
         installed === null ||
         attestedInstallGenerationFromDisk(installed) !==
@@ -2457,6 +2729,7 @@ export class HostController {
     const version = await readRunningRuntimeVersion(
       this.layout,
       this.reachabilityProbe,
+      null,
     );
     log.info(
       "[host-controller] CLI-owned LaunchAgent fallback recovered the host",
@@ -2620,7 +2893,7 @@ export class HostController {
   ): Promise<LockedMacActivationStep> {
     // Re-read install/pid state after acquisition (lock rule 3) - a
     // superseding mutation may have landed while we waited.
-    const record = await readDesktopHostInstallRecord(this.layout);
+    const record = await readDesktopHostInstallRecord(this.layout, null);
     if (record === null) {
       return {
         phase: "terminal",
@@ -2818,7 +3091,7 @@ export class HostController {
       downOnlyStart?.kind !== "recover-down" &&
       (await this.hasPublishedBelowFloorHost())
     ) {
-      const installed = await readDesktopHostInstallRecord(this.layout);
+      const installed = await readDesktopHostInstallRecord(this.layout, null);
       return installed === null
         ? HOST_UPDATE_SHUTDOWN_DEFERRED
         : this.activatePackagedMacFromReleasedHost(installed);
@@ -2887,6 +3160,7 @@ export class HostController {
     const running = await readReachableHostIdentity(
       this.layout,
       this.reachabilityProbe,
+      null,
     );
     if (running === null) return false;
     // The host we just booted out, still serving. Not evidence of anything
@@ -3430,14 +3704,17 @@ export class HostController {
     > | null,
   ): Promise<MacActivationCycleAttempt> {
     if (
-      (await readReachableHostIdentity(this.layout, this.reachabilityProbe)) !==
-      null
+      (await readReachableHostIdentity(
+        this.layout,
+        this.reachabilityProbe,
+        null,
+      )) !== null
     ) {
       return downOnlyStart === null
         ? this.desktopContenderRefusal(refusal)
         : HOST_NO_LONGER_DOWN;
     }
-    const record = await readDesktopHostInstallRecord(this.layout);
+    const record = await readDesktopHostInstallRecord(this.layout, null);
     if (record === null) return this.desktopContenderRefusal(refusal);
     log.info(
       "[host-controller] host is down beside a standing update attempt - starting it as its supervisor's relaunch would be",
@@ -3633,6 +3910,7 @@ export class HostController {
     const currentVersion = await readRunningRuntimeVersion(
       this.layout,
       this.reachabilityProbe,
+      null,
     );
     if (currentVersion === null || (await this.hasPublishedBelowFloorHost())) {
       return null;
@@ -3788,7 +4066,7 @@ export class HostController {
         // reactivating.
         const prePid =
           (await readRunningHostIdentity(this.layout))?.pid ?? null;
-        const record = await readDesktopHostInstallRecord(this.layout);
+        const record = await readDesktopHostInstallRecord(this.layout, null);
         // Fixup B12 (lock rule 3): a terminal `host uninstall --all` may
         // have won the lock, removed the install, and released it while
         // this call waited its turn - re-reading here (rather than trusting
@@ -4093,6 +4371,7 @@ export class HostController {
     const version = await readRunningRuntimeVersion(
       this.layout,
       this.reachabilityProbe,
+      null,
     );
     if (version === null || !(await this.publishReachableHostSnapshot())) {
       // For `recordEnsureOutcome`, as a CLI refusal with this code would be.
@@ -4571,6 +4850,7 @@ export class HostController {
       const runningRuntimeVersion = await readRunningRuntimeVersion(
         this.layout,
         this.reachabilityProbe,
+        null,
       );
       if (runningRuntimeVersion !== null) {
         const refreshed =
@@ -4649,6 +4929,7 @@ export class HostController {
     const version = await readRunningRuntimeVersion(
       this.layout,
       this.reachabilityProbe,
+      null,
     );
     return version === null
       ? this.startOrAwaitInstalledHost()
@@ -4704,6 +4985,7 @@ export class HostController {
     const version = await readRunningRuntimeVersion(
       this.layout,
       this.reachabilityProbe,
+      null,
     );
     if (version !== null && (await this.publishReachableHostSnapshot())) {
       return { kind: "ok", value: { running: true, version } };
@@ -4721,8 +5003,8 @@ export class HostController {
   /** The reachable host's runtime version when it is the installed one, else null. */
   private async runningInstalledRuntimeVersion(): Promise<string | null> {
     const [installed, runningRuntimeVersion] = await Promise.all([
-      readDesktopHostInstallRecord(this.layout),
-      readRunningRuntimeVersion(this.layout, this.reachabilityProbe),
+      readDesktopHostInstallRecord(this.layout, null),
+      readRunningRuntimeVersion(this.layout, this.reachabilityProbe, null),
     ]);
     return runningRuntimeVersion !== null &&
       runningRuntimeVersion === installed?.runtimeVersion
@@ -4741,8 +5023,8 @@ export class HostController {
    */
   private async isInstalledHostDown(): Promise<boolean> {
     const [installed, runningRuntimeVersion, supervisor] = await Promise.all([
-      readDesktopHostInstallRecord(this.layout),
-      readRunningRuntimeVersion(this.layout, this.reachabilityProbe),
+      readDesktopHostInstallRecord(this.layout, null),
+      readRunningRuntimeVersion(this.layout, this.reachabilityProbe, null),
       this.supervisorRun.readSupervisorRunProvingAbsence(),
     ]);
     if (
@@ -4808,6 +5090,7 @@ export class HostController {
     const version = await readRunningRuntimeVersion(
       this.layout,
       this.reachabilityProbe,
+      null,
     );
     if (version === null) {
       return this.failedAfterServiceCycle(
@@ -4972,14 +5255,14 @@ export class HostController {
   private async reconcileEligibleStage(): Promise<void> {
     if (await isHostRemovedByUser()) return;
     this.eligibleStage = null;
-    let staged = await readDesktopHostStagedRecord(this.layout);
+    let staged = await readDesktopHostStagedRecord(this.layout, null);
     let snapshot: AvailableSnapshotShape;
     // THE INSTALL RECORD IS READ BEFORE THE REGISTRY REQUEST, because it is an
     // input to that request: an installed canonical `X.Y.Z-rc.N` follows its
     // own line with no saved preference, and a stable-only listing would not
     // even contain the candidates that follow implies. A missing or unreadable
     // record fails closed to stable-only (see `resolveHostChannelMode`).
-    const installed = await readDesktopHostInstallRecord(this.layout);
+    const installed = await readDesktopHostInstallRecord(this.layout, null);
     const installedVersion = installed?.version ?? null;
     const mode = resolveHostChannelMode({
       explicitPrerelease:
@@ -5023,7 +5306,11 @@ export class HostController {
       }
       return;
     }
-    this.latestVersionCache = latestVersionFromSnapshot(snapshot);
+    const latestVersion = latestVersionFromSnapshot(snapshot);
+    if (latestVersion !== this.latestVersionCache) {
+      this.latestVersionCache = latestVersion;
+      this.notifyStatusInputsChanged();
+    }
     if (!snapshot.valid) {
       if (staged?.stageId !== null && staged?.stageId !== undefined) {
         this.eligibleStage = {
@@ -5087,7 +5374,7 @@ export class HostController {
         );
         await this.runDownloadLane(repairPin);
         migratedLegacyStage = true;
-        staged = await readDesktopHostStagedRecord(this.layout);
+        staged = await readDesktopHostStagedRecord(this.layout, null);
       } else {
         // TERMINAL FOR THIS RECONCILE, and returning here is the point.
         //
@@ -5209,7 +5496,7 @@ export class HostController {
       return;
     }
     await this.runDownloadLane(downloadTarget);
-    staged = await readDesktopHostStagedRecord(this.layout);
+    staged = await readDesktopHostStagedRecord(this.layout, null);
     const downloadedStageIsEligible =
       staged !== null &&
       staged.stageId !== null &&
@@ -5241,6 +5528,7 @@ export class HostController {
       }
       const version = explicitVersion ?? this.latestVersionCache ?? "latest";
       this.downloadStatus = { version, progress: null, lastError: null };
+      this.notifyStatusInputsChanged();
       const controller = new AbortController();
       this.downloadAbortController = controller;
       try {
@@ -5327,6 +5615,7 @@ export class HostController {
         ) {
           this.downloadStatus = null;
         }
+        this.notifyStatusInputsChanged();
       }
     });
     this.downloadTail = job;
@@ -5356,6 +5645,7 @@ export class HostController {
     const runningRuntimeVersion = await readRunningRuntimeVersion(
       this.layout,
       this.reachabilityProbe,
+      null,
     );
     if (runningRuntimeVersion === null) {
       return this.installedNotConverged(
@@ -5399,8 +5689,11 @@ export class HostController {
           await this.awaitDownloadLaneIdle();
 
           const eligibleStage = this.eligibleStage;
-          const installed = await readDesktopHostInstallRecord(this.layout);
-          const staged = await readDesktopHostStagedRecord(this.layout);
+          const installed = await readDesktopHostInstallRecord(
+            this.layout,
+            null,
+          );
+          const staged = await readDesktopHostStagedRecord(this.layout, null);
           const carriedVersion =
             trigger === "manual" ? await carriedHostVersion() : null;
           if (
@@ -5495,7 +5788,7 @@ export class HostController {
             const parked =
               trigger === "launch"
                 ? standingHostUpdateParkLatch(
-                    await readHostUpdateParkLatch(this.layout),
+                    await readHostUpdateParkLatch(this.layout, null),
                     eligibleStage.fingerprint,
                     Date.now(),
                   )
@@ -5831,7 +6124,7 @@ export class HostController {
       if (!force && !respectHold && (await this.hasPublishedBelowFloorHost())) {
         // The stage may have been consumed while the child waited for its lock.
         // The old host answering a probe does not activate the placed bytes.
-        const installed = await readDesktopHostInstallRecord(this.layout);
+        const installed = await readDesktopHostInstallRecord(this.layout, null);
         if (
           installed !== null &&
           !isHostVersionBelow(installed.version, MINIMUM_HOST_VERSION)
@@ -6107,7 +6400,7 @@ export class HostController {
       value.continuation !== "activate"
     )
       return { kind: "wait" };
-    const installed = await readDesktopHostInstallRecord(this.layout);
+    const installed = await readDesktopHostInstallRecord(this.layout, null);
     if (installed === null) return { kind: "wait" };
     if (
       attestedInstallGenerationFromDisk(installed) !== target.installGeneration
@@ -6159,7 +6452,7 @@ export class HostController {
           return { kind: "deferred", message: HOST_REMOVED_BY_USER_MESSAGE };
         }
         if (!(await this.isPackagedMacOwned())) return unsupported;
-        const installed = await readDesktopHostInstallRecord(this.layout);
+        const installed = await readDesktopHostInstallRecord(this.layout, null);
         if (installed === null) return unsupported;
         return (
           (await this.submitIdleActivation(
@@ -6389,7 +6682,10 @@ export class HostController {
           const activated =
             isPlainObject(lifecycle) && lifecycle.postSwapAction === "restart";
           if (activated) {
-            const installed = await readDesktopHostInstallRecord(this.layout);
+            const installed = await readDesktopHostInstallRecord(
+              this.layout,
+              null,
+            );
             if (
               installed === null ||
               installed.version !== read.value.targetVersion ||
@@ -6522,8 +6818,14 @@ export class HostController {
               // performs the apply/activate choreography, no further download.
               // Skipped entirely when `promoteReadyStage` is false (a held host):
               // the caller wants the installed bytes activated, never the stage.
-              const installed = await readDesktopHostInstallRecord(this.layout);
-              const staged = await readDesktopHostStagedRecord(this.layout);
+              const installed = await readDesktopHostInstallRecord(
+                this.layout,
+                null,
+              );
+              const staged = await readDesktopHostStagedRecord(
+                this.layout,
+                null,
+              );
               if (
                 promoteReadyStage &&
                 deriveUpdateReady(
@@ -6585,7 +6887,10 @@ export class HostController {
           if (outcome.kind !== "stage-fingerprint-mismatch") {
             // An activation that went busy finishes on a later try like this
             // one, which is the only word its apply's record ever gets.
-            const installed = await readDesktopHostInstallRecord(this.layout);
+            const installed = await readDesktopHostInstallRecord(
+              this.layout,
+              null,
+            );
             const recorded = await readHostUpdateLastAttempt(
               this.layout.rootDir,
             );
@@ -6614,7 +6919,7 @@ export class HostController {
   private async activateInstalledCliOwned(
     force: boolean,
   ): Promise<MutationOutcome<ActivateInstalledOk>> {
-    const record = await readDesktopHostInstallRecord(this.layout);
+    const record = await readDesktopHostInstallRecord(this.layout, null);
     if (record === null) {
       return { kind: "failed", message: "No host installed.", errorCode: null };
     }
@@ -6717,6 +7022,7 @@ export class HostController {
     const runningRuntimeVersion = await readRunningRuntimeVersion(
       this.layout,
       this.reachabilityProbe,
+      null,
     );
     return {
       kind: "ok",
@@ -6818,7 +7124,7 @@ export class HostController {
           // this call waited its turn. Registering SMAppService against
           // an absent install would report success for a host that no
           // longer exists.
-          const record = await readDesktopHostInstallRecord(this.layout);
+          const record = await readDesktopHostInstallRecord(this.layout, null);
           if (record === null) return null;
           const prePid =
             (await readRunningHostIdentity(this.layout))?.pid ?? null;
@@ -7835,6 +8141,7 @@ export class HostController {
         const runningRuntimeVersion = await readRunningRuntimeVersion(
           this.layout,
           this.reachabilityProbe,
+          null,
         );
         if (runningRuntimeVersion !== null) {
           return { kind: "ok", value: { activated: true } };
@@ -7878,8 +8185,11 @@ export class HostController {
   private async hasNoLaunchdJobToRestart(): Promise<boolean> {
     if (!(await this.isPackagedMacOwned())) return false;
     if (
-      (await readReachableHostIdentity(this.layout, this.reachabilityProbe)) !==
-      null
+      (await readReachableHostIdentity(
+        this.layout,
+        this.reachabilityProbe,
+        null,
+      )) !== null
     ) {
       return false;
     }

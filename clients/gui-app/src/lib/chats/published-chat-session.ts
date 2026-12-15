@@ -384,6 +384,8 @@ export function publishedChatSessionState(
     coldRewrittenMessageIds: new Set(),
     jumpTargetOrdinal: null,
     requestTranscriptOrdinal: () => undefined,
+    requestPassiveFollowBodyProof: () => undefined,
+    completePassiveFollowBodyProof: () => undefined,
     findReadOrdinal: null,
     requestFindReadOrdinal: () => undefined,
     heldReadOrdinals: [],

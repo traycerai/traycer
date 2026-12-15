@@ -69,7 +69,7 @@ export function removedProfilesForProvider(
 export type ProfilePinResolution =
   | { readonly kind: "row"; readonly profile: ProviderProfile }
   | { readonly kind: "removed" }
-  | { readonly kind: "terminal" }
+  | { readonly kind: "terminal"; readonly label?: string }
   | { readonly kind: "unknown" };
 
 const UNKNOWN_PIN: ProfilePinResolution = { kind: "unknown" };
@@ -92,6 +92,22 @@ export function resolveProfilePin(
     (entry) => entry.profileId === pinnedId || entry.aliases.includes(pinnedId),
   );
   return removed ? REMOVED_PIN : UNKNOWN_PIN;
+}
+
+/** The matching profile describes a pinned local login without changing its launch id. */
+export function resolvePickerProfilePin(
+  profiles: readonly ProviderProfile[],
+  removedProfiles: readonly RemovedProviderProfile[],
+  pinnedId: string | null,
+  localPinLabel: string | null,
+): ProfilePinResolution {
+  const pin = resolveProfilePin(profiles, removedProfiles, pinnedId);
+  if (pin.kind !== "terminal") return pin;
+  if (localPinLabel !== null) return { ...pin, label: localPinLabel };
+  const match = profiles.find(
+    (profile) => profile.terminalOnThisComputer === true,
+  );
+  return match === undefined ? pin : { kind: "row", profile: match };
 }
 
 function resolveTerminalPin(

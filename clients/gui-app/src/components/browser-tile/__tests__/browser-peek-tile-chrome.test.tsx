@@ -334,7 +334,6 @@ describe("BrowserPeekTile toolbar chrome", () => {
       openHistory: () => undefined,
       close: () => undefined,
       setSection: (_section: SettingsSectionId) => undefined,
-      promoteToTab: () => undefined,
       isOverlayActive: () => false,
     });
     try {

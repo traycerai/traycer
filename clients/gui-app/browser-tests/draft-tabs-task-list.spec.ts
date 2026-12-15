@@ -1,12 +1,11 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
-import { openDrawer, MODES } from "./support/mobile-drawer.ts";
 
 // The Tasks list of a person upgrading with several stored drafts open (some
 // with text) and Settings and History open: the side column on a desktop
-// window and the phone's drawer. Each is also saved as a screenshot
-// (`DRAFT_TABS_SHOTS` names the folder) so the list can be read by eye.
+// window. It is also saved as a screenshot (`DRAFT_TABS_SHOTS` names the
+// folder) so the list can be read by eye.
 
 const SHOTS = process.env.DRAFT_TABS_SHOTS ?? null;
 
@@ -48,20 +47,5 @@ test.describe("side column at 1280x800", () => {
     await save(page, "after-1280");
 
     expectOneDraftAndNoSystemTabs(await rowIds(page.locator("body")));
-  });
-});
-
-test.describe("phone drawer at 390x844", () => {
-  test.use({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1 });
-
-  test("lists the tasks and the one draft, not Settings or History", async ({
-    page,
-  }) => {
-    await openDrawer(page, MODES[0], "drafts=1&tasks=6");
-    await save(page, "after-390");
-
-    expectOneDraftAndNoSystemTabs(
-      await rowIds(page.getByTestId("mobile-task-list")),
-    );
   });
 });

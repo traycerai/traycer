@@ -25,6 +25,6 @@ export function useEpicSweepHostWorktreeCount(input: {
     input.client,
     input.enabled && input.client !== null,
   );
-  if (!listing.isSuccess) return null;
+  if (!input.enabled || !listing.isSuccess || listing.isFetching) return null;
   return countTaskWorktrees(listing.worktrees, input.selectedEpicIds);
 }

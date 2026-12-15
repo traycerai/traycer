@@ -46,7 +46,7 @@ export function scrollNode(): HTMLElement | null {
   );
 }
 
-interface ChatScrollGeometry {
+export interface ChatScrollGeometry {
   readonly scrollTop: number;
   readonly scrollHeight: number;
   readonly clientHeight: number;

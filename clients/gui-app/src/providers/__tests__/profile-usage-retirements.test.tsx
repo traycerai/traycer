@@ -77,7 +77,11 @@ function usage(hostId: string, profileId: string) {
   return hostQueryKeys.method<HostRpcRegistry, "host.getRateLimitUsage">(
     hostId,
     "host.getRateLimitUsage",
-    { accountContext: DEFAULT_ACCOUNT_CONTEXT, providerId: "codex", profileId },
+    {
+      accountContext: DEFAULT_ACCOUNT_CONTEXT,
+      providerId: "codex",
+      profileId: profileId === "ambient" ? null : profileId,
+    },
   );
 }
 function wrap(client: QueryClient) {
@@ -139,6 +143,134 @@ describe("profile usage retirement", () => {
     );
     expect(client.getQueryData(usage("remote", "other"))).toBe("other");
     expect(client.getQueryData(usage("local", "work"))).toBe("local");
+  });
+
+  it("retires the prior ambient usage reading when its folded managed owner has a different account", () => {
+    const client = new QueryClient();
+    const key = providersListQueryKey("remote");
+    const previousAmbient = {
+      ...profile("unknown", identity, null),
+      profileId: "ambient",
+      kind: "ambient",
+    };
+    const changedIdentity = {
+      ...identity,
+      spendScopeKey: { providerId: "codex", email: "other@example.test" },
+    };
+    const foldedOwner = {
+      ...profile("unknown", changedIdentity, null),
+      terminalOnThisComputer: true,
+    };
+    client.setQueryData(key, list(previousAmbient));
+    client.setQueryData(usage("remote", "ambient"), "old ambient reading");
+    render(<ProfileUsageRetirementsMount />, { wrapper: wrap(client) });
+
+    act(() => {
+      client.setQueryData(key, list(foldedOwner));
+    });
+
+    expect(client.getQueryData(usage("remote", "ambient"))).toBeUndefined();
+  });
+
+  it("keeps the same-account fold and retires the ambient reading when the folded owner's binding changes", () => {
+    const client = new QueryClient();
+    const key = providersListQueryKey("remote");
+    const previousAmbient = {
+      ...profile("unknown", identity, null),
+      profileId: "ambient",
+      kind: "ambient",
+    };
+    const foldedOwner = {
+      ...profile("unknown", identity, null),
+      terminalOnThisComputer: true,
+    };
+    client.setQueryData(key, list(previousAmbient));
+    client.setQueryData(usage("remote", "ambient"), "old ambient reading");
+    render(<ProfileUsageRetirementsMount />, { wrapper: wrap(client) });
+
+    act(() => {
+      client.setQueryData(key, {
+        native: null,
+        providers: [
+          {
+            providerId: "codex",
+            profiles: [foldedOwner],
+          },
+        ],
+      });
+    });
+
+    expect(client.getQueryData(usage("remote", "ambient"))).toBe(
+      "old ambient reading",
+    );
+
+    const changedOwner = {
+      ...foldedOwner,
+      credentialHome: {
+        ...foldedOwner.credentialHome,
+        bindingVersion: 5,
+      },
+    };
+    act(() => {
+      client.setQueryData(key, {
+        native: null,
+        providers: [
+          {
+            providerId: "codex",
+            profiles: [changedOwner],
+          },
+        ],
+      });
+    });
+
+    expect(client.getQueryData(usage("remote", "ambient"))).toBeUndefined();
+  });
+
+  it("retires a folded ambient reading when its provider disappears and does not restore it when the provider returns", () => {
+    const client = new QueryClient();
+    const key = providersListQueryKey("remote");
+    const markedManaged = {
+      ...profile("unknown", identity, null),
+      terminalOnThisComputer: true,
+    };
+    const provider = {
+      providerId: "codex",
+      profiles: [markedManaged],
+      localSignIn: { status: "signed-in", needsSignIn: false },
+    };
+    client.setQueryData(key, { native: null, providers: [provider] });
+    client.setQueryData(usage("remote", "ambient"), "old ambient reading");
+    render(<ProfileUsageRetirementsMount />, { wrapper: wrap(client) });
+
+    act(() => {
+      client.setQueryData(key, { native: null, providers: [] });
+    });
+
+    expect(client.getQueryData(usage("remote", "ambient"))).toBeUndefined();
+
+    const returningIdentity = {
+      ...identity,
+      spendScopeKey: { providerId: "codex", email: "next@example.test" },
+    };
+    act(() => {
+      client.setQueryData(key, {
+        native: null,
+        providers: [
+          {
+            ...provider,
+            profiles: [
+              {
+                ...markedManaged,
+                profileId: "next-work",
+                credentialIdentity: returningIdentity,
+              },
+            ],
+          },
+        ],
+      });
+    });
+
+    expect(client.getQueryData(usage("remote", "ambient"))).toBeUndefined();
   });
 
   it("clears a mounted reader before a timeout for the next account", async () => {

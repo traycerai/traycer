@@ -39,6 +39,13 @@ vi.mock("@/components/epics/history-modal-content", () => ({
   HistoryModalContent: () => <div data-testid="history-body-probe" />,
 }));
 
+import { useRouteHistorySearchState } from "@/hooks/home/use-history-search-state";
+import {
+  DEFAULT_HISTORY_SEARCH,
+  historySearchParamsSchema,
+  parseHistorySearch,
+} from "@/lib/history-search";
+import { useHistorySearchStore } from "@/stores/home/history-search-store";
 import { useEffect, useState, type ReactNode } from "react";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -49,6 +56,7 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
+  useRouterState,
 } from "@tanstack/react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -63,17 +71,20 @@ import {
 } from "@/components/layout/host-readiness-controller-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { withStartupNavigationIntent } from "@/lib/host/startup-navigation-intent";
-import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
+import {
+  __resetTabNavigationControllerForTesting,
+  __resetTabNavigationHydrationForTesting,
+} from "@/lib/tab-navigation";
 import { epicPathname } from "@/lib/routes";
 import { systemTabOverlaySearchSchema } from "@/lib/system-tab-overlay-search";
+import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { setSettingsModalAvailable } from "@/stores/tabs/system-tab-modal-bridge";
+import { setSystemModalsAvailable } from "@/stores/tabs/system-tab-modal-bridge";
 import { tabItemId } from "@/stores/tabs/layout";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import { useTabsStore } from "@/stores/tabs/store";
-import { resetSystemTabModalColdLoadForTests } from "@/stores/tabs/use-system-tab-modal";
 import {
   DESKTOP_WIDTH,
   restoreWindowWidth,
@@ -119,20 +130,48 @@ function controllerFor(ready: boolean): HostReadinessController {
   };
 }
 
-const readinessControl: { setReady: (ready: boolean) => void } = {
+const readinessControl: {
+  setReady: (ready: boolean) => void;
+  setHydrated: (hydrated: boolean) => void;
+} = {
   setReady: () => undefined,
+  setHydrated: () => undefined,
 };
+
+/** Whether the window's tabs start out hydrated; a case that holds it sets this. */
+const startup: { hydrated: boolean } = { hydrated: true };
 
 function ReadinessProvider(props: { readonly children: ReactNode }) {
   const [ready, setReady] = useState(false);
+  const [hydrated, setHydrated] = useState(startup.hydrated);
   useEffect(() => {
     readinessControl.setReady = setReady;
+    readinessControl.setHydrated = setHydrated;
   }, []);
   return (
-    <HostReadinessControllerContext.Provider value={controllerFor(ready)}>
-      {props.children}
-    </HostReadinessControllerContext.Provider>
+    <WindowsBridgeContext
+      value={{ bridge: null, hasHydrated: hydrated, restoredChat: null }}
+    >
+      <HostReadinessControllerContext.Provider value={controllerFor(ready)}>
+        {props.children}
+      </HostReadinessControllerContext.Provider>
+    </WindowsBridgeContext>
   );
+}
+
+/** Whether the History surface mounts before the modal host, as the app's root does. */
+const siblings: { historySurfaceFirst: boolean } = {
+  historySurfaceFirst: false,
+};
+
+/** The History route's search hook, mounted beside the modal host. */
+function HistorySurfaceBeforeHost() {
+  const search = useRouterState({
+    select: (state) => parseHistorySearch(state.location.search),
+    structuralSharing: true,
+  });
+  useRouteHistorySearchState(search);
+  return null;
 }
 
 function buildRouter(initialPath: string) {
@@ -142,6 +181,7 @@ function buildRouter(initialPath: string) {
       <>
         <TabNavigationRouteBridge />
         <HostReadyGate>
+          {siblings.historySurfaceFirst ? <HistorySurfaceBeforeHost /> : null}
           <SystemTabModalHost />
           <Outlet />
         </HostReadyGate>
@@ -158,13 +198,24 @@ function buildRouter(initialPath: string) {
     path: "/settings/host",
     component: () => <div data-testid="settings-page" />,
   });
+  const historyRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/epics",
+    validateSearch: (raw) => historySearchParamsSchema.parse(raw),
+    component: () => <div data-testid="history-route" />,
+  });
   const landingRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: "/",
     component: () => <div data-testid="landing-route" />,
   });
   return createRouter({
-    routeTree: rootRoute.addChildren([epicRoute, settingsRoute, landingRoute]),
+    routeTree: rootRoute.addChildren([
+      epicRoute,
+      settingsRoute,
+      historyRoute,
+      landingRoute,
+    ]),
     history: createMemoryHistory({ initialEntries: [initialPath] }),
   });
 }
@@ -219,12 +270,13 @@ beforeEach(() => {
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   useSettingsSectionStore.setState({ section: null });
   __resetTabNavigationControllerForTesting();
-  resetSystemTabModalColdLoadForTests();
 });
 
 afterEach(() => {
   cleanup();
-  setSettingsModalAvailable(false);
+  siblings.historySurfaceFirst = false;
+  startup.hydrated = true;
+  setSystemModalsAvailable(false);
   restoreWindowWidth();
   useAuthStore.setState({ status: "signed-out" });
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -290,5 +342,93 @@ describe("Settings behind the host readiness gate on a wide window", () => {
     expect(useSettingsSectionStore.getState().section).toBe("host");
     expect(useTabsStore.getState().systemTabs.settings).toBeNull();
     expect(screen.queryByTestId("host-ready-gate")).toBeNull();
+  });
+
+  it.each([
+    { overlay: "historyOverlay", body: "history-body-probe" },
+    { overlay: "settingsOverlay", body: "settings-body-probe" },
+  ] as const)(
+    "draws no $overlay modal over the routed Settings page while the gate is closed",
+    async ({ overlay, body }) => {
+      seedEpicTab();
+      const router = mount(`/settings/host?${overlay}=true`);
+
+      await screen.findByTestId("settings-page");
+      await waitFor(() => {
+        expect(useTabsStore.getState().systemTabs.settings).not.toBeNull();
+      });
+      expect(router.state.location.pathname).toBe("/settings/host");
+      expect(screen.queryByTestId(body)).toBeNull();
+      expect(screen.queryByRole("dialog")).toBeNull();
+    },
+  );
+
+  it("turns the routed Settings page into its modal once the gate opens, whatever overlay the URL carried", async () => {
+    seedEpicTab();
+    mount("/settings/host?historyOverlay=true");
+    await screen.findByTestId("settings-page");
+    expect(screen.queryByTestId("history-body-probe")).toBeNull();
+
+    act(() => {
+      readinessControl.setReady(true);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole("dialog", { name: "Settings" })).toBeTruthy();
+    });
+  });
+
+  it("draws no History dialog over Settings' routed page between the gate opening and the page becoming its modal", async () => {
+    seedEpicTab();
+    startup.hydrated = false;
+    __resetTabNavigationHydrationForTesting();
+    const router = mount("/settings/host?historyOverlay=true");
+    await screen.findByTestId("settings-page");
+
+    act(() => {
+      readinessControl.setReady(true);
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId("host-ready-gate")).toBeNull();
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(router.state.location.pathname).toBe("/settings/host");
+
+    act(() => {
+      readinessControl.setHydrated(true);
+    });
+
+    await screen.findByRole("dialog", { name: "Settings" });
+    expect(screen.queryByRole("dialog", { name: "History" })).toBeNull();
+  });
+
+  it("keeps the remembered History search when the gate opens on a bare /epics and the History surface mounts before the modal host", async () => {
+    siblings.historySurfaceFirst = true;
+    seedEpicTab();
+    const router = mount("/epics");
+    await screen.findByTestId("host-ready-gate");
+    act(() => {
+      useHistorySearchStore.setState({
+        search: {
+          ...DEFAULT_HISTORY_SEARCH,
+          query: "previous",
+          labelNames: ["old"],
+        },
+      });
+    });
+
+    act(() => {
+      readinessControl.setReady(true);
+    });
+
+    await waitFor(() => {
+      expect(router.state.location.search).toMatchObject({
+        historyOverlay: true,
+      });
+    });
+    expect(useHistorySearchStore.getState().search).toMatchObject({
+      query: "previous",
+      labelNames: ["old"],
+    });
   });
 });

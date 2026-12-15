@@ -22,10 +22,15 @@ const SIDE = process.env["WLA_SIDE"] ?? "after";
 type ListName = "working" | "failed";
 type Theme = "light" | "dark";
 
-const GROUP_NAME: Record<ListName, string> = {
-  working: "Workers working",
-  failed: "Workers failed",
-};
+function workerList(page: Page, list: ListName): Locator {
+  const dataList = page.locator(`[data-worker-list="${list}"]`);
+  if ((page.viewportSize()?.width ?? 768) < 768) {
+    return page.getByRole("tabpanel").and(dataList);
+  }
+  return page.getByRole("group", {
+    name: list === "working" ? "Workers working" : "Workers failed",
+  });
+}
 
 interface OpenOptions {
   readonly list: ListName;
@@ -55,9 +60,7 @@ async function open(page: Page, options: Partial<OpenOptions>): Promise<void> {
     ...(options.stops === true ? { stops: "all" } : {}),
   });
   await page.goto(`${fixture("worker-list-alignment")}?${query.toString()}`);
-  await expect(
-    page.getByRole("group", { name: GROUP_NAME[options.list ?? "working"] }),
-  ).toBeVisible();
+  await expect(workerList(page, options.list ?? "working")).toBeVisible();
   await nextFrames(page, 4);
 }
 
@@ -620,7 +623,7 @@ test.describe("working list on a phone, touch", () => {
 
     // The panel stays on the page and above whatever stands under it: here
     // the tile's own bottom edge (the fixture has no message box).
-    const group = page.getByRole("group", { name: "Workers working" });
+    const group = workerList(page, "working");
     const panel = await group.boundingBox();
     const tile = await page.locator(TILE).boundingBox();
     if (panel === null || tile === null) throw new Error("no panel box");
@@ -650,7 +653,7 @@ test.describe("working list on a phone, touch", () => {
     page,
   }) => {
     await open(page, { list: "working", rows: 11 });
-    const group = page.getByRole("group", { name: "Workers working" });
+    const group = workerList(page, "working");
     const stops = page.locator(ROWS).getByRole("button", { name: "Stop" });
     expect(await stops.count()).toBe(6);
     let measured = 0;
@@ -714,7 +717,7 @@ test.describe("working list on a phone, touch", () => {
     });
     await page.goto(`${fixture("chat-lower-dock-row")}?${query.toString()}`);
     await page.waitForFunction("window.__lowerDock?.ready === true");
-    const group = page.getByRole("group", { name: "Workers working" });
+    const group = page.locator('[data-worker-list="working"][role="tabpanel"]');
     await expect(group).toBeVisible();
     await expect(page.locator("[data-composer-shell]")).toBeVisible();
     await nextFrames(page, 4);
@@ -778,11 +781,9 @@ test.describe("working list on a phone, touch", () => {
     page,
   }, testInfo) => {
     await open(page, { list: "working", rows: 11, theme: "dark" });
-    await page
-      .getByRole("group", { name: "Workers working" })
-      .evaluate((node) => {
-        node.scrollTop = 0;
-      });
+    await workerList(page, "working").evaluate((node) => {
+      node.scrollTop = 0;
+    });
     await nextFrames(page, 2);
     await expectTouchLayout(page);
     await page.screenshot({
@@ -1010,7 +1011,7 @@ function statusParts(page: Page) {
 test.describe("the working line in the real dock at 390", () => {
   test.use({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1 });
 
-  test("its words are whole, the dots follow them, the chips may wrap and nothing overflows sideways", async ({
+  test("its words are whole, the dots follow them, there is one chip and nothing overflows sideways", async ({
     page,
   }) => {
     await openDock(page, {});
@@ -1028,7 +1029,15 @@ test.describe("the working line in the real dock at 390", () => {
 
     const chips = page.locator(DOCK_CHIPS);
     const count = await chips.count();
-    expect(count).toBeGreaterThan(2);
+    expect(count).toBe(1);
+    const line = await page
+      .locator('[data-testid="chat-dock-chip-row"]')
+      .boundingBox();
+    const pill = await page
+      .locator('[data-testid="chat-dock-compact-strip"]')
+      .boundingBox();
+    if (line === null || pill === null) throw new Error("no dock line box");
+    expect(line.height).toBeLessThanOrEqual(pill.height + 1);
     for (let index = 0; index < count; index += 1) {
       const box = await chips.nth(index).boundingBox();
       if (box === null) throw new Error("no chip box");

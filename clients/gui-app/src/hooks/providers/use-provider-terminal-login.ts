@@ -164,9 +164,11 @@ export function useProviderTerminalLogin(args: {
     tabClient,
     onSuccess,
     undefined,
-    canRestart
-      ? () => guardHostDispatch(AbortSignal.any([]), canRestart)
-      : undefined,
+    {
+      dispatchSignalFor: canRestart
+        ? () => guardHostDispatch(AbortSignal.any([]), canRestart)
+        : undefined,
+    },
   );
 
   const start = useCallback((): void => {

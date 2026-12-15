@@ -46,7 +46,8 @@ function makeListRef(input: {
   readonly rowSize?: number;
 }): RefObject<LegendListRef | null> {
   const rowSize = input.rowSize ?? 100;
-  const list: Pick<LegendListRef, "getState"> = {
+  const scrollableNode = document.createElement("div");
+  const list: Pick<LegendListRef, "getState" | "getScrollableNode"> = {
     getState: () =>
       ({
         scroll: input.scroll,
@@ -55,6 +56,7 @@ function makeListRef(input: {
         positionAtIndex: (index: number) => index * rowSize,
         sizeAtIndex: () => rowSize,
       }) as never,
+    getScrollableNode: () => scrollableNode,
   };
   return { current: list as LegendListRef };
 }
@@ -123,6 +125,7 @@ function renderMinimap(
       })}
       transcriptWindow={null}
       senderFirst={false}
+      onRailDrawsChange={() => undefined}
       onSelect={onSelect}
       shown={options.shown ?? true}
       side={options.side ?? "right"}
@@ -170,6 +173,7 @@ function renderRegisteredMinimap(input: {
         })}
         transcriptWindow={null}
         senderFirst={false}
+        onRailDrawsChange={() => undefined}
         onSelect={onSelect}
         shown
         side={input.side}
@@ -472,6 +476,7 @@ describe("ChatTurnMinimap publication under a hidden rail", () => {
           })}
           transcriptWindow={null}
           senderFirst={false}
+          onRailDrawsChange={() => undefined}
           onSelect={onSelect}
           shown={false}
           side="right"

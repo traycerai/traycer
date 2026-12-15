@@ -27,6 +27,7 @@ import { fixture, nextFrames, wheelsDelivered } from "./support/fixtures.ts";
 const SHOTS_DIR = process.env.LOWER_DOCK_SHOTS_DIR;
 
 import type {
+  ChatMode,
   ChipsState,
   ViewState,
   WorkingState,
@@ -48,6 +49,8 @@ interface Start {
   readonly working: WorkingState;
   readonly chips: ChipsState;
   readonly view?: ViewState;
+  readonly chat?: ChatMode;
+  readonly preset?: "compact" | "default";
   readonly agents?: number;
   readonly background?: number;
   readonly failed?: number;
@@ -62,6 +65,8 @@ interface Start {
 
 const START_DEFAULTS = {
   view: "bots",
+  chat: "bot",
+  preset: "compact",
   agents: 3,
   background: 0,
   failed: 0,
@@ -76,6 +81,8 @@ async function open(page: Page, given: Start): Promise<void> {
     working: start.working,
     chips: start.chips,
     view: start.view,
+    chat: start.chat,
+    preset: start.preset,
     agents: String(start.agents),
     background: String(start.background),
     failed: String(start.failed),
@@ -112,15 +119,16 @@ async function open(page: Page, given: Start): Promise<void> {
     await expect(page.locator(CHIPS).first()).toBeVisible();
   }
   const lineShown =
-    start.working !== "none" &&
-    start.view === "bots" &&
-    start.question !== true;
+    start.working !== "none" && start.chat === "bot" && start.question !== true;
   if (lineShown) {
     await expect(workingLine(page)).toBeVisible();
-    if (start.working === "agents" || start.working === "waiting") {
+    if (
+      (start.working === "agents" || start.working === "waiting") &&
+      start.failed === 0
+    ) {
       await expect(page.locator(WORKERS_CHIP)).toHaveAttribute(
         "aria-label",
-        `${String(start.agents)} working`,
+        new RegExp(`^Workers, ${String(start.agents)} working(?:; also .+)?$`),
       );
     }
   }
@@ -819,10 +827,17 @@ for (const width of [1000, 390] as const) {
     }) => {
       await open(page, { working: "agents", chips: "many", agents: 13 });
       const held = await rowGeometry(page);
-      expect(
-        (await chipBoxes(page)).length,
-        "the workers chip and the dock's chips",
-      ).toBeGreaterThan(2);
+      if (width >= 768) {
+        expect(
+          (await chipBoxes(page)).length,
+          "the workers chip and the dock's chips",
+        ).toBeGreaterThan(2);
+      } else {
+        expect(
+          (await chipBoxes(page)).length,
+          "one phone chip in the pill",
+        ).toBe(1);
+      }
 
       for (const wording of WORDINGS) {
         await page.evaluate((patch) => {
@@ -868,7 +883,7 @@ test.describe("at a phone's width, 390 by 844", () => {
     expect(right(line)).toBeLessThanOrEqual(pill.x + 0.5);
 
     const chips = await chipBoxes(page);
-    expect(chips.length).toBeGreaterThan(1);
+    expect(chips.length).toBe(1);
     for (const chip of chips) {
       expect(right(chip)).toBeLessThanOrEqual(390);
       expect(chip.x).toBeGreaterThanOrEqual(0);
@@ -891,7 +906,7 @@ test.describe("at a phone's width, with a dock list open", () => {
   test.use({ viewport: { width: 390, height: 844 } });
 
   for (const section of ["filesChanged", "background"] as const) {
-    test(`the status keeps room for its first word and every chip stays in view with ${section} open`, async ({
+    test(`the status keeps room for its first word and the phone chip stays in view with ${section} open`, async ({
       page,
     }) => {
       await open(page, {
@@ -899,7 +914,10 @@ test.describe("at a phone's width, with a dock list open", () => {
         chips: "many",
         agents: 13,
       });
-      await page.locator(`[data-testid="chat-dock-chip-${section}"]`).click();
+      await page.locator("[data-dock-phone-chip] button").click();
+      await page
+        .locator(`[data-testid="chat-dock-switcher-${section}"]`)
+        .click();
       await nextFrames(page, 6);
 
       const room = await workingLine(page)
@@ -910,7 +928,7 @@ test.describe("at a phone's width, with a dock list open", () => {
         "the status text is wide enough to read its first word",
       ).toBeGreaterThanOrEqual(40);
       const chips = await chipBoxes(page);
-      expect(chips.length).toBeGreaterThan(2);
+      expect(chips.length).toBe(1);
       for (const chip of chips) {
         expect(chip.width).toBeGreaterThan(0);
         expect(chip.x).toBeGreaterThanOrEqual(0);
@@ -924,15 +942,20 @@ test.describe("at a phone's width, with a dock list open", () => {
   }
 });
 
-test.describe("outside the bots view, in Detailed view", () => {
+test.describe("outside a bot's chat, in Detailed view", () => {
   test("the pill sits at the right end of the dock's own band, which the pointer does not pass through", async ({
     page,
   }) => {
-    await open(page, { working: "agents", chips: "many", view: "detailed" });
+    await open(page, {
+      working: "agents",
+      chips: "many",
+      view: "detailed",
+      chat: "agent",
+    });
     await scrollTranscript(page, "top");
     await picture(page, "detailed-desktop");
 
-    // The conversation's working line is the bots view's.
+    // A non-bot chat has no working line.
     await expect(workingLine(page)).toHaveCount(0);
     const frame = await boxOf(composer(page));
     const pill = await boxOf(page.locator(PILL));
@@ -1194,3 +1217,238 @@ test.describe("a notice inside the composer above the box", () => {
     expect(withoutNotice).toEqual({ left: "0px", right: "0px" });
   });
 });
+
+function expectSameBox(
+  actual: Box | null,
+  expected: Box | null,
+  label: string,
+): void {
+  if (expected === null) {
+    expect(actual, `${label} should be absent`).toBeNull();
+    return;
+  }
+  expect(actual, `${label} should be present`).not.toBeNull();
+  if (actual === null) return;
+  expect(
+    Math.abs(actual.x - expected.x),
+    `${label} x: ${String(actual.x)} vs ${String(expected.x)}`,
+  ).toBeLessThanOrEqual(0.5);
+  expect(
+    Math.abs(actual.y - expected.y),
+    `${label} y: ${String(actual.y)} vs ${String(expected.y)}`,
+  ).toBeLessThanOrEqual(0.5);
+  expect(
+    Math.abs(actual.width - expected.width),
+    `${label} width: ${String(actual.width)} vs ${String(expected.width)}`,
+  ).toBeLessThanOrEqual(0.5);
+  expect(
+    Math.abs(actual.height - expected.height),
+    `${label} height: ${String(actual.height)} vs ${String(expected.height)}`,
+  ).toBeLessThanOrEqual(0.5);
+}
+
+for (const width of [1280, 390] as const) {
+  for (const preset of ["compact", "default"] as const) {
+    test.describe(`bot worker line parity between Focus and Detailed at ${String(width)}px (${preset} preset)`, () => {
+      test.use({ viewport: { width, height: 800 }, deviceScaleFactor: 1 });
+
+      test("keeps Workers and Failed first, status left of the pill, and identical geometry across views", async ({
+        page,
+      }) => {
+        const readBoxes = async () => ({
+          status: await boxOf(workingLine(page)),
+          pill: await boxOf(page.locator(PILL)),
+          frame: await page.getByTestId("chat-dock-frame").boundingBox(),
+          composer: await boxOf(composer(page)),
+        });
+
+        await open(page, {
+          working: "agents",
+          agents: 3,
+          failed: 1,
+          chips: "many",
+          view: "bots",
+          preset,
+        });
+        const botsBoxes = await readBoxes();
+
+        await open(page, {
+          working: "agents",
+          agents: 3,
+          failed: 1,
+          chips: "many",
+          view: "detailed",
+          preset,
+        });
+        const detailedBoxes = await readBoxes();
+
+        const testIds = await page
+          .locator(CHIPS)
+          .evaluateAll((nodes) =>
+            nodes.map((node) => node.getAttribute("data-testid")),
+          );
+        if (width >= 600) {
+          expect(testIds.slice(0, 2)).toEqual([
+            "courier-workers-chip",
+            "courier-failed-workers-chip",
+          ]);
+        } else {
+          expect(testIds).toEqual(["courier-failed-workers-chip"]);
+        }
+        await expect(
+          page.getByTestId("chat-dock-chip-activeAgents"),
+        ).toHaveCount(0);
+        expect(right(detailedBoxes.status)).toBeLessThanOrEqual(
+          detailedBoxes.pill.x + 0.5,
+        );
+
+        expectSameBox(detailedBoxes.status, botsBoxes.status, "status");
+        expectSameBox(detailedBoxes.pill, botsBoxes.pill, "pill");
+        expectSameBox(detailedBoxes.frame, botsBoxes.frame, "frame");
+        expectSameBox(detailedBoxes.composer, botsBoxes.composer, "composer");
+      });
+    });
+  }
+}
+
+test.describe("Stop all in the open working workers list", () => {
+  for (const view of ["bots", "detailed"] as const) {
+    test(`is visible at the working list's top right in ${view} view`, async ({
+      page,
+    }) => {
+      await open(page, {
+        working: "agents",
+        agents: 3,
+        failed: 1,
+        chips: "many",
+        list: "working",
+        view,
+      });
+
+      const list = page.locator('[data-worker-list="working"]');
+      const stopAll = page.getByTestId("courier-workers-stop-all");
+      const firstRow = list
+        .locator('[data-testid="courier-worker-row"]')
+        .first();
+      await expect(list).toBeVisible();
+      await expect(stopAll).toBeVisible();
+      await expect(firstRow).toBeVisible();
+
+      const listBox = await boxOf(list);
+      const stopAllBox = await boxOf(stopAll);
+      const firstRowBox = await boxOf(firstRow);
+
+      expect(stopAllBox.x).toBeGreaterThanOrEqual(listBox.x - 0.5);
+      expect(stopAllBox.y).toBeGreaterThanOrEqual(listBox.y - 0.5);
+      expect(right(stopAllBox)).toBeLessThanOrEqual(right(listBox) + 0.5);
+      expect(right(stopAllBox)).toBeGreaterThan(listBox.x + listBox.width / 2);
+      expect(bottom(stopAllBox)).toBeLessThanOrEqual(firstRowBox.y + 0.5);
+    });
+  }
+});
+
+for (const preset of ["compact", "default"] as const) {
+  test.describe(`Stop all touch hit target at 390x800 (${preset} preset)`, () => {
+    test.use({
+      viewport: { width: 390, height: 800 },
+      deviceScaleFactor: 1,
+      isMobile: true,
+      hasTouch: true,
+    });
+
+    test("keeps Stop all clear of the first worker row so tapping just below the boundary never stops workers, while tapping Stop all does", async ({
+      page,
+    }) => {
+      await open(page, {
+        working: "agents",
+        agents: 3,
+        failed: 0,
+        chips: "many",
+        list: "working",
+        view: "detailed",
+        preset,
+      });
+
+      expect(
+        await page.evaluate(() => matchMedia("(pointer: coarse)").matches),
+        "coarse pointer premise must hold",
+      ).toBe(true);
+
+      const stopAllRow = page.getByTestId("courier-workers-stop-all-row");
+      const stopAll = page.getByTestId("courier-workers-stop-all");
+      const firstRow = page
+        .locator(
+          '[data-worker-list="working"] [data-testid="courier-worker-row"]',
+        )
+        .first();
+      await expect(stopAllRow).toBeVisible();
+      await expect(stopAll).toBeVisible();
+      await expect(firstRow).toBeVisible();
+
+      const stopAllRowBox = await boxOf(stopAllRow);
+      const stopAllBox = await boxOf(stopAll);
+      const firstRowBox = await boxOf(firstRow);
+
+      expect(
+        bottom(stopAllRowBox),
+        `Stop all row bottom ${String(bottom(stopAllRowBox))} overlaps first row top ${String(firstRowBox.y)}`,
+      ).toBeLessThanOrEqual(firstRowBox.y + 0.5);
+
+      await page.evaluate(() => {
+        window.__lowerDock?.clearStops();
+      });
+
+      // Count clicks directly on Stop all so a tap on the first row's own
+      // Stop button is distinguished from Stop all.
+      await page.evaluate(() => {
+        const button = document.querySelector(
+          '[data-testid="courier-workers-stop-all"]',
+        );
+        if (button instanceof HTMLElement) {
+          button.dataset.stopAllClicks = "0";
+          button.addEventListener("click", () => {
+            button.dataset.stopAllClicks = String(
+              Number(button.dataset.stopAllClicks ?? "0") + 1,
+            );
+          });
+        }
+      });
+
+      // Tap inside the first worker row at 2 px and 4.5 px below its top edge,
+      // directly under Stop all's horizontal centre: neither may click Stop all.
+      const tapX = stopAllBox.x + stopAllBox.width / 2;
+      for (const offset of [2, 4.5] as const) {
+        await page.evaluate(() => {
+          window.__lowerDock?.clearStops();
+        });
+        await page.touchscreen.tap(tapX, firstRowBox.y + offset);
+        await nextFrames(page, 6);
+        await expect(stopAll).toHaveAttribute("data-stop-all-clicks", "0");
+        const stopsAfterRowTap = await page.evaluate(() =>
+          (window.__lowerDock?.stops() ?? []).map((s) => s.agentId),
+        );
+        expect(
+          stopsAfterRowTap.includes("chat-lower-dock-bot"),
+          `tap at firstRowBox.y + ${String(offset)} should not stop the bot`,
+        ).toBe(false);
+      }
+
+      // Tapping the centre of Stop all itself clicks it and dispatches one
+      // cascading stop for the bot itself.
+      await page.evaluate(() => {
+        window.__lowerDock?.clearStops();
+      });
+      await page.touchscreen.tap(tapX, stopAllBox.y + stopAllBox.height / 2);
+      await expect(stopAll).toHaveAttribute("data-stop-all-clicks", "1");
+      await expect
+        .poll(() => page.evaluate(() => window.__lowerDock?.stops() ?? []))
+        .toEqual([
+          {
+            epicId: "epic-lower-dock",
+            agentId: "chat-lower-dock-bot",
+            cascade: true,
+          },
+        ]);
+    });
+  });
+}

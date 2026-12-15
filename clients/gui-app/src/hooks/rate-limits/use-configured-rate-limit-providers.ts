@@ -32,6 +32,10 @@ export interface ConfiguredRateLimitProvider {
 export interface MappedVisibleRateLimitProvider extends ConfiguredRateLimitProvider {
   readonly authStatus: ProviderAuthStatus;
   readonly usageReportingConfirmed: boolean;
+  readonly localSignIn?: Pick<
+    NonNullable<ProvidersListResponse["providers"][number]["localSignIn"]>,
+    "needsSignIn"
+  >;
   readonly profileRecordsEnvironmentId?: string;
 }
 
@@ -43,6 +47,10 @@ export type VisibleRateLimitProvider =
       readonly lane: null;
       readonly authStatus: ProviderAuthStatus;
       readonly usageReportingConfirmed: boolean;
+      readonly localSignIn?: Pick<
+        NonNullable<ProvidersListResponse["providers"][number]["localSignIn"]>,
+        "needsSignIn"
+      >;
       readonly profileRecordsEnvironmentId?: string;
       readonly profiles: ReadonlyArray<ProviderProfile>;
       readonly fetchEligibility: RateLimitFetchEligibility;
@@ -86,6 +94,11 @@ function rateLimitProviderCandidate(
     authStatus: state.auth.status,
     usageReportingConfirmed: state.usageReporting !== undefined,
     profiles: state.profiles,
+    ...(state.localSignIn === undefined
+      ? {}
+      : {
+          localSignIn: { needsSignIn: state.localSignIn.needsSignIn },
+        }),
     ...(profileRecordsEnvironmentId === undefined
       ? {}
       : { profileRecordsEnvironmentId }),

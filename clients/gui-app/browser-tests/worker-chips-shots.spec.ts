@@ -18,6 +18,7 @@ const FAILED_CHIP = '[data-testid="courier-failed-workers-chip"]';
 const CHIP_BUTTONS = "button[data-chat-dock-chip]";
 const ROWS = '[data-testid="courier-worker-row"]';
 const OVERLAY = "[data-chat-lower-surfaces-overlay]";
+const PHONE_CHIP = "[data-dock-phone-chip]";
 
 const WIDTHS = [
   { name: "1280", width: 1280, height: 800 },
@@ -66,6 +67,17 @@ async function open(page: Page, start: Start): Promise<void> {
   await nextFrames(page, 4);
 }
 
+async function selectPhoneList(
+  page: Page,
+  section: "working" | "failed",
+): Promise<void> {
+  const chip = page.locator(`${PHONE_CHIP} button`);
+  if ((await page.locator('[data-testid="chat-dock-switcher"]').count()) === 0)
+    await chip.click();
+  const tab = page.locator(`[data-testid="chat-dock-switcher-${section}"]`);
+  if ((await tab.getAttribute("aria-selected")) !== "true") await tab.click();
+}
+
 interface Box {
   readonly x: number;
   readonly y: number;
@@ -111,7 +123,8 @@ async function expectRowIsClean(page: Page, width: number): Promise<void> {
   ).toBeLessThanOrEqual(width);
 
   const chips = await chipBoxes(page);
-  expect(chips.length).toBeGreaterThan(1);
+  if (width < 600) expect(chips.length).toBe(1);
+  else expect(chips.length).toBeGreaterThan(1);
   for (const [index, chip] of chips.entries()) {
     expect(
       chip.x,
@@ -187,6 +200,31 @@ async function rowStates(page: Page): Promise<ReadonlyArray<string | null>> {
     );
 }
 
+function workerListSurface(
+  page: Page,
+  size: (typeof WIDTHS)[number],
+  list: "working" | "failed",
+): Locator {
+  if (size.width < 600) return page.getByRole("tabpanel");
+  return page.getByRole("group", {
+    name: list === "working" ? "Workers working" : "Workers failed",
+  });
+}
+
+async function expectPhonePanelLabelledByTab(
+  page: Page,
+  size: (typeof WIDTHS)[number],
+  list: "working" | "failed",
+): Promise<void> {
+  if (size.width >= 600) return;
+  const tab = page.locator(`[data-testid="chat-dock-switcher-${list}"]`);
+  const tabId = await tab.getAttribute("id");
+  await expect(page.getByRole("tabpanel")).toHaveAttribute(
+    "aria-labelledby",
+    tabId ?? "",
+  );
+}
+
 for (const size of WIDTHS) {
   test.describe(`worker chips at ${size.name} wide, dark`, () => {
     test.use({
@@ -200,16 +238,40 @@ for (const size of WIDTHS) {
     }, testInfo) => {
       await open(page, SIX_WORKING_TWO_FAILED);
 
-      await expect(
-        page.getByRole("button", { name: "6 working" }),
-      ).toBeVisible();
-      await expect(
-        page.getByRole("button", { name: "2 failed" }),
-      ).toBeVisible();
-      await expect(page.locator(FAILED_CHIP)).toHaveAttribute(
-        "aria-label",
-        "2 failed",
-      );
+      if (size.width < 600) {
+        await expect(
+          page.locator(`${PHONE_CHIP} button[data-chat-dock-chip]`),
+        ).toHaveCount(1);
+        await expect(page.locator(PHONE_CHIP)).toHaveAttribute(
+          "data-dock-phone-chip",
+          "failed",
+        );
+        await expect(page.locator(`${PHONE_CHIP} [data-chip-more]`)).toHaveText(
+          "+4",
+        );
+        await page.locator(`${PHONE_CHIP} button`).click();
+      }
+
+      if (size.width < 600) {
+        await expect(
+          page.locator('[data-testid="chat-dock-switcher-working"]'),
+        ).toContainText("6");
+        await expect(
+          page.locator('[data-testid="chat-dock-switcher-failed"]'),
+        ).toContainText("2");
+      } else {
+        await expect(
+          page.getByRole("button", { name: "Workers, 6 working" }),
+        ).toBeVisible();
+        await expect(
+          page.getByRole("button", { name: "2 failed" }),
+        ).toBeVisible();
+      }
+      if (size.width >= 600)
+        await expect(page.locator(FAILED_CHIP)).toHaveAttribute(
+          "aria-label",
+          "2 failed",
+        );
       await expectRowIsClean(page, size.width);
       await shot(
         page,
@@ -222,10 +284,11 @@ for (const size of WIDTHS) {
       page,
     }, testInfo) => {
       await open(page, { ...SIX_WORKING_TWO_FAILED, list: "working" });
+      if (size.width < 600) await selectPhoneList(page, "working");
 
-      await expect(
-        page.getByRole("group", { name: "Workers working" }),
-      ).toBeVisible();
+      const listSurface = workerListSurface(page, size, "working");
+      await expect(listSurface).toBeVisible();
+      await expectPhonePanelLabelledByTab(page, size, "working");
       expect(await rowStates(page)).toEqual([
         "working",
         "working",
@@ -234,9 +297,15 @@ for (const size of WIDTHS) {
         "waiting",
         "waiting",
       ]);
-      await expect(
-        page.getByRole("button", { name: "6 working" }),
-      ).toHaveAttribute("aria-pressed", "true");
+      if (size.width < 600) {
+        await expect(
+          page.locator('[data-testid="chat-dock-switcher-working"]'),
+        ).toHaveAttribute("aria-selected", "true");
+      } else {
+        await expect(
+          page.getByRole("button", { name: "Workers, 6 working" }),
+        ).toHaveAttribute("aria-pressed", "true");
+      }
       await expectRowIsClean(page, size.width);
       await shot(
         page,
@@ -249,14 +318,21 @@ for (const size of WIDTHS) {
       page,
     }, testInfo) => {
       await open(page, { ...SIX_WORKING_TWO_FAILED, list: "failed" });
+      if (size.width < 600) await selectPhoneList(page, "failed");
 
-      await expect(
-        page.getByRole("group", { name: "Workers failed" }),
-      ).toBeVisible();
+      const listSurface = workerListSurface(page, size, "failed");
+      await expect(listSurface).toBeVisible();
+      await expectPhonePanelLabelledByTab(page, size, "failed");
       expect(await rowStates(page)).toEqual(["failed", "failed"]);
-      await expect(
-        page.getByRole("button", { name: "2 failed" }),
-      ).toHaveAttribute("aria-pressed", "true");
+      if (size.width < 600) {
+        await expect(
+          page.locator('[data-testid="chat-dock-switcher-failed"]'),
+        ).toHaveAttribute("aria-selected", "true");
+      } else {
+        await expect(
+          page.getByRole("button", { name: "2 failed" }),
+        ).toHaveAttribute("aria-pressed", "true");
+      }
       await expectRowIsClean(page, size.width);
       await shot(
         page,
@@ -270,22 +346,29 @@ for (const size of WIDTHS) {
         page,
       }) => {
         await open(page, SIX_WORKING_TWO_FAILED);
-        const chip = page.locator(
-          list === "working" ? WORKERS_CHIP : FAILED_CHIP,
-        );
-        await chip.click();
-        const group = page.getByRole("group", {
-          name: list === "working" ? "Workers working" : "Workers failed",
-        });
+        let chipSelector: string;
+        if (size.width < 600) chipSelector = `${PHONE_CHIP} button`;
+        else if (list === "working") chipSelector = WORKERS_CHIP;
+        else chipSelector = FAILED_CHIP;
+        const chip = page.locator(chipSelector);
+        if (size.width < 600) await selectPhoneList(page, list);
+        else await chip.click();
+        const group = workerListSurface(page, size, list);
         await expect(group).toBeVisible();
+        await expectPhonePanelLabelledByTab(page, size, list);
 
         // Tab on from the chip to the first worker title, as a keyboard does.
-        for (let step = 0; step < 8; step += 1) {
+        for (let step = 0; step < 10; step += 1) {
           await page.keyboard.press("Tab");
           if (
-            await group.evaluate((node) =>
-              node.contains(document.activeElement),
-            )
+            await group.evaluate((node) => {
+              const active = document.activeElement;
+              return (
+                active !== null &&
+                node.contains(active) &&
+                active.closest('[data-testid="courier-worker-row"]') !== null
+              );
+            })
           ) {
             break;
           }
@@ -316,10 +399,13 @@ for (const size of WIDTHS) {
         list: "none",
       });
 
+      if (size.width < 600) await page.locator(`${PHONE_CHIP} button`).click();
+
       await expect(
         page.getByRole("button", { name: "1 failed" }),
       ).toBeVisible();
-      await expect(page.locator(WORKERS_CHIP)).toHaveCount(0);
+      if (size.width >= 600)
+        await expect(page.locator(WORKERS_CHIP)).toHaveCount(0);
       await expect(page.locator(WORKING_STATUS)).toHaveCount(0);
       await expectRowIsClean(page, size.width);
       await shot(

@@ -120,7 +120,14 @@ describe("a press on an agent in the working list", () => {
             <CourierWorkingLine
               epicId={EPIC_ID}
               chatId={BOT_ID}
+              self={{
+                id: BOT_ID,
+                title: "Bot",
+                activity: "turn",
+                hostId: TEST_HOST_ID,
+              }}
               working
+              stepShown
               stopTargets={[]}
               workers={{
                 working: [

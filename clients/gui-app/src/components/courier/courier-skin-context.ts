@@ -16,6 +16,21 @@ export function useCourierSkin(): boolean {
   return useContext(CourierSkinContext);
 }
 
+/**
+ * Whether the chat below is a bot's or a thread's, in either view. Its line
+ * above the message box - what the bot is doing, its workers and their lists -
+ * stands in the same place in the conversation and in Detailed view, so
+ * switching views never moves it. The skin is drawn only for such a chat, so
+ * a chat drawn in it has the line whether or not this is provided.
+ */
+export const CourierLineContext = createContext(false);
+
+export function useCourierLine(): boolean {
+  const line = useContext(CourierLineContext);
+  const skin = useContext(CourierSkinContext);
+  return line || skin;
+}
+
 const NO_APPROVALS: ReadonlySet<string> = new Set();
 
 /**

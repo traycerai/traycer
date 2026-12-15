@@ -1612,9 +1612,11 @@ describe("the Built-in tab", () => {
     await openBuiltIn(user);
     expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
 
-    await user.click(screen.getByRole("combobox"));
     await user.click(
-      await screen.findByRole("option", { name: "New computer" }),
+      screen.getByRole("combobox", { name: "Use another host" }),
+    );
+    await user.click(
+      await screen.findByRole("option", { name: /^New computer\b/ }),
     );
     expect(
       await screen.findByRole("button", { name: /^traycer-new/ }),

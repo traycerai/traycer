@@ -1,6 +1,6 @@
 import { tabNavigationController } from "@/lib/tab-navigation";
 import {
-  setSettingsModalAvailable,
+  setSystemModalsAvailable,
   setSystemTabModalApi,
 } from "@/stores/tabs/system-tab-modal-bridge";
 import type { SystemTabModalApi } from "@/stores/tabs/use-system-tab-modal";
@@ -11,7 +11,6 @@ const STUB_API: SystemTabModalApi = {
   openHistory: () => undefined,
   close: () => undefined,
   setSection: () => undefined,
-  promoteToTab: () => undefined,
   isOverlayActive: () => false,
 };
 
@@ -23,12 +22,12 @@ const STUB_API: SystemTabModalApi = {
  */
 export function publishModalApi(): void {
   setSystemTabModalApi(STUB_API);
-  setSettingsModalAvailable(true);
+  setSystemModalsAvailable(true);
 }
 
 export function clearModalApi(): void {
   setSystemTabModalApi(null);
-  setSettingsModalAvailable(false);
+  setSystemModalsAvailable(false);
 }
 
 /**

@@ -626,6 +626,7 @@ interface UseProviderProfileLoginFlowInput {
   readonly existingProfileId: string | null;
   readonly listedEnvironmentId?: string | null;
   readonly retainAwaitOnUnmount?: boolean;
+  readonly onAmbientAuthenticated?: () => void;
   /** Source of the `codePaste` capability gate - see
    *  `ProviderProfileLoginFlowCodePaste.enabled`. */
   readonly loginCapability: ProviderLoginCapability | null;
@@ -751,6 +752,7 @@ export function useProviderDestinationLoginFlow(
     mode,
     providerId,
     existingProfileId,
+    onAmbientAuthenticated,
     listedEnvironmentId,
     loginCapability,
     startLogin,
@@ -1194,6 +1196,7 @@ export function useProviderDestinationLoginFlow(
         );
         if (ambient) {
           setState({ kind: "start" });
+          onAmbientAuthenticated?.();
           return;
         }
         const payload = successPayloadRef.current;
@@ -1229,6 +1232,7 @@ export function useProviderDestinationLoginFlow(
       fail,
       failureMessages,
       mode,
+      onAmbientAuthenticated,
       providerId,
       releaseEndedAttempt,
       restart,

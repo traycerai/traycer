@@ -16,6 +16,7 @@ import {
   type RemovedProviderProfile,
 } from "@/components/providers/provider-profile-model";
 import { ProfileSummaryActions } from "@/components/settings/panels/profile-summary-actions";
+import { Button } from "@/components/ui/button";
 import { ProfileEditDialogPresentation } from "@/components/settings/panels/profile-edit-dialog-presentation";
 import { configurationProfileValueSchema } from "@/hooks/environment/team/configuration-item-values";
 import { useConfigurationItemMutations } from "@/hooks/environment/team/use-configuration-item-mutations";
@@ -23,6 +24,7 @@ import { invalidateConfigurationReads } from "@/hooks/environment/environment-ho
 import { useEnvironmentCloudMutation } from "@/hooks/environment/use-environment-cloud";
 import { environmentMutationKeys } from "@/lib/query-keys";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
+import type { EnvironmentAccountDropdown } from "./environment-local-sign-ins";
 import {
   useCanEditConfiguration,
   useConfigurationSource,
@@ -62,6 +64,9 @@ function pickerProfile(item: ConfigurationItem): ProviderProfile {
 export function ConfigurationProfiles(props: {
   readonly providerLabel: string;
   readonly profiles: readonly ConfigurationItem[];
+  readonly accounts: EnvironmentAccountDropdown;
+  readonly focusProfileKey?: string | null;
+  readonly onProfileSignIn?: ((profileKey: string | null) => void) | undefined;
   readonly onOutcome: (
     result: EnvironmentConfigurationItemWriteResponse,
   ) => void;
@@ -79,11 +84,34 @@ export function ConfigurationProfiles(props: {
     invalidateMethods: [],
     silentCodes: canEdit ? [] : ["E_ROLE_FORBIDDEN"],
   });
-  const [pickedKey, setPickedKey] = useState<string | null>(null);
+  const [pickedKey, setPickedKey] = useState<string | null>(
+    props.focusProfileKey ?? null,
+  );
   const [editOpen, setEditOpen] = useState(false);
   const [editSession, setEditSession] = useState(0);
   const selected = useShownConfigurationProfile(props.profiles, pickedKey);
-  if (selected === null) return null;
+  const startProfileSignIn = props.onProfileSignIn;
+  const addProfile =
+    startProfileSignIn === undefined ? null : () => startProfileSignIn(null);
+  const addProfileButton =
+    addProfile === null ? null : (
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        className="self-start"
+        onClick={addProfile}
+      >
+        Add a profile
+      </Button>
+    );
+  if (selected === null)
+    return (
+      <>
+        {addProfileButton}
+        {props.accounts.standaloneLocalSignIns}
+      </>
+    );
   const profiles = props.profiles.map(pickerProfile);
   const value = configurationProfileValueSchema.parse(selected.value);
   const setEnabled = (profileId: string | null, enabled: boolean): void => {
@@ -127,14 +155,17 @@ export function ConfigurationProfiles(props: {
   };
   return (
     <section className="flex min-w-0 flex-col gap-2">
-      <h2 className="text-ui-sm font-medium">Profiles</h2>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-ui-sm font-medium">Profiles</h2>
+        {addProfileButton}
+      </div>
       <ProfileDropdown
         unresolvedTriggerProfile={null}
         providerLabel={props.providerLabel}
         profiles={profiles}
         pin={resolveProfilePin(profiles, NO_REMOVED_PROFILES, selected.key)}
         onSelectProfile={setPickedKey}
-        onCreateProfile={null}
+        onCreateProfile={addProfile}
         createProfileDisabled={false}
         createProfileDisabledReason={undefined}
         shortcutHintForIndex={() => null}
@@ -151,7 +182,14 @@ export function ConfigurationProfiles(props: {
         showTerminalBadge={false}
         terminalComputerName={null}
         offersSignIns={false}
+        accountDetails={props.accounts.accountDetails}
+        localSignIns={props.accounts.localSignIns}
       />
+      {props.accounts.accountDetails.has(selected.key) ? (
+        <p className="text-ui-xs text-muted-foreground">
+          {props.accounts.accountDetails.get(selected.key)}
+        </p>
+      ) : null}
       <ProfileSummaryActions
         onManage={
           canEdit
@@ -170,6 +208,17 @@ export function ConfigurationProfiles(props: {
           </p>
         )}
       </ProfileSummaryActions>
+      {props.onProfileSignIn === undefined ? null : (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="self-start"
+          onClick={() => props.onProfileSignIn?.(selected.key)}
+        >
+          Sign in again
+        </Button>
+      )}
       {canEdit ? (
         <ConfigurationProfileEditor
           key={`${selected.key}:${editSession}`}

@@ -25,6 +25,7 @@ export function useConfigurationHostListQuery(args: {
   readonly environmentId: string;
   readonly enabled: boolean;
   readonly poll: boolean;
+  readonly gcTime?: number | undefined;
 }): UseQueryResult<EnvironmentHostListResponseV12, HostRpcError> {
   const { environmentId } = args;
   const cloud = useEnvironmentCloud();
@@ -42,6 +43,7 @@ export function useConfigurationHostListQuery(args: {
       ...tablePolling,
       ...environmentCloudQuery(METHOD, { environmentId }, viewerId, []),
       queryFn: () => answers().hostList(environmentId),
+      ...(args.gcTime === undefined ? {} : { gcTime: args.gcTime }),
       enabled:
         args.enabled && cloud !== null && viewerId.length > 0 && authorized,
     }),

@@ -33,9 +33,9 @@ import {
 } from "@/components/chat/chat-dock-compact-context";
 import {
   CourierWorkerList,
-  CourierWorkerSegments,
   CourierWorkingStatus,
 } from "@/components/courier/courier-working-line";
+import { courierWorkerSections } from "@/components/courier/courier-worker-sections";
 import { CourierWorkersProvider } from "@/components/courier/courier-workers";
 import {
   CourierBotDoingContext,
@@ -193,25 +193,23 @@ function UnifiedChipDockHarness(props: {
     status: (
       <CourierWorkingStatus working={false} workers={WORKERS.working.length} />
     ),
-    segments: (
-      <CourierWorkerSegments
-        epicId={props.epicId}
-        chatId={props.chatId}
-        workers={WORKERS}
-        shownList={shownWorkerList}
-        listId={workerListId}
-      />
-    ),
+    workerSections: courierWorkerSections({
+      epicId: props.epicId,
+      chatId: props.chatId,
+      workers: WORKERS,
+      shownList: shownWorkerList,
+      listId: workerListId,
+    }),
     list:
       shownWorkerList === null ? null : (
         <CourierWorkerList
           epicId={props.epicId}
           chatId={props.chatId}
+          self={SAMPLE_SELF_AGENT}
           list={shownWorkerList}
           listId={workerListId}
           workers={WORKERS[shownWorkerList]}
           stopTargets={[]}
-          placement="frame"
         />
       ),
   };
@@ -886,7 +884,7 @@ describe("Escape and focus for both panel kinds", () => {
     assertOnlyListMounted(null, false);
   });
 
-  it("yields Escape to an active keyboard drag on an Active agents row, then closes once the drag ends", async () => {
+  it("yields Escape to an active keyboard drag on a Workers row, then closes once the drag ends", async () => {
     await renderDetailedActiveAgentsDock();
     const chip = focusAndClickChip("activeAgents");
     assertOnlyListMounted("activeAgents", true);
@@ -924,7 +922,7 @@ describe("Escape and focus for both panel kinds", () => {
     }
   });
 
-  it("yields Escape to an active pointer drag on an Active agents row, then closes once the drag ends", async () => {
+  it("yields Escape to an active pointer drag on a Workers row, then closes once the drag ends", async () => {
     await renderDetailedActiveAgentsDock();
     const chip = focusAndClickChip("activeAgents");
     assertOnlyListMounted("activeAgents", true);

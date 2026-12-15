@@ -13,6 +13,7 @@ import type {
   CourierWorkerLists,
 } from "@/components/courier/courier-worker-lists";
 import type { AgentRow } from "@/hooks/agent/use-agent-stop-controls";
+import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { setWorkerListOpen } from "@/stores/task-bots/working-agents-open-store";
 import { workerListOpen } from "@/stores/task-bots/__tests__/worker-list-open-probe";
@@ -28,14 +29,16 @@ vi.mock("@/components/chat/agent-stop-button", () => ({
   AgentStopButton: (props: {
     readonly agentId: string;
     readonly hostId: string;
+    readonly label: string;
+    readonly testId: string | undefined;
   }) => (
     <button
       type="button"
-      data-testid="stop"
+      data-testid={props.testId ?? "stop"}
       data-agent={props.agentId}
       data-host={props.hostId}
     >
-      Stop
+      {props.label}
     </button>
   ),
 }));
@@ -62,15 +65,24 @@ function showWithTargets(
   stopTargets: ReadonlyArray<AgentRow>,
 ): void {
   render(
-    <TooltipProvider>
-      <CourierWorkingLine
-        epicId={EPIC_ID}
-        chatId={CHAT_ID}
-        workers={workers}
-        stopTargets={stopTargets}
-        working
-      />
-    </TooltipProvider>,
+    <TabHostProvider hostId="host-1">
+      <TooltipProvider>
+        <CourierWorkingLine
+          epicId={EPIC_ID}
+          chatId={CHAT_ID}
+          self={{
+            id: CHAT_ID,
+            title: "Bot",
+            activity: "turn",
+            hostId: "host-1",
+          }}
+          workers={workers}
+          stopTargets={stopTargets}
+          working
+          stepShown
+        />
+      </TooltipProvider>
+    </TabHostProvider>,
   );
 }
 
@@ -121,6 +133,22 @@ describe("the working list's rows", () => {
     expect(
       stops.map((stop) => [stop.dataset.agent, stop.dataset.host]),
     ).toEqual([["turn-1", "host-of-record"]]);
+    const stopAll = screen.getByTestId("courier-workers-stop-all");
+    expect([stopAll.dataset.agent, stopAll.dataset.host]).toEqual([
+      CHAT_ID,
+      "host-1",
+    ]);
+  });
+
+  it("still shows Stop all for the chat itself when no listed working worker has a row stop", () => {
+    setWorkerListOpen(EPIC_ID, CHAT_ID, "working");
+    showWithTargets(lists, []);
+
+    const stopAll = screen.getByTestId("courier-workers-stop-all");
+    expect([stopAll.dataset.agent, stopAll.dataset.host]).toEqual([
+      CHAT_ID,
+      "host-1",
+    ]);
   });
 });
 
@@ -132,14 +160,15 @@ describe("the failed list's rows", () => {
     ],
   };
 
-  it("says Failed and has no Stop", () => {
+  it("says Failed and has no Stop or Stop all", () => {
     setWorkerListOpen(EPIC_ID, CHAT_ID, "failed");
-    show(failed);
+    showWithTargets(failed, [stopTargetOf(failed.failed[0], "host-1")]);
 
     const [row] = rows();
     expect(row.getAttribute("data-worker-state")).toBe("failed");
     expect(within(row).getByText("Failed")).not.toBeNull();
     expect(screen.queryByTestId("stop")).toBeNull();
+    expect(screen.queryByTestId("courier-workers-stop-all")).toBeNull();
     expect(
       screen.getByRole("group", { name: "Workers failed" }),
     ).not.toBeNull();
@@ -155,7 +184,7 @@ describe("the failed list's rows", () => {
     show({ working: [retry], failed: [retry] });
     expect(rows()[0].getAttribute("data-worker-state")).toBe("failed");
 
-    fireEvent.click(screen.getByRole("button", { name: "1 working" }));
+    fireEvent.click(screen.getByRole("button", { name: "Workers, 1 working" }));
 
     expect(rows()[0].getAttribute("data-worker-state")).toBe("working");
   });
@@ -257,9 +286,18 @@ describe("Escape from a focused worker title", () => {
         working: list === "working" ? [worker] : [],
         failed: list === "failed" ? [worker] : [],
       });
-      const chip = screen.getByRole("button", { name: `1 ${list}` });
+      const chip = screen.getByRole("button", {
+        name: list === "working" ? "Workers, 1 working" : "1 failed",
+      });
       await user.click(chip);
       await user.tab();
+      // In the working list, Stop all precedes the first worker row in tab order.
+      if (list === "working") {
+        expect(document.activeElement).toBe(
+          screen.getByTestId("courier-workers-stop-all"),
+        );
+        await user.tab();
+      }
       const title = screen.getByRole("button", { name: "Build" });
       expect(document.activeElement).toBe(title);
       // The tooltip is open: it takes the first Escape of its own accord.

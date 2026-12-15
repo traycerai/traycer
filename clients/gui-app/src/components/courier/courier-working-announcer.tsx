@@ -14,11 +14,15 @@ export type CourierWorkPhase = "working" | "waiting" | "idle";
  * never a change in the count: the working line shows those, and reading each
  * one out would talk over the conversation. Always mounted in a bot's chat,
  * so the region is in place before what it announces, and says nothing for
- * the phase a chat opens in.
+ * the phase a chat opens in. Where the transcript itself says the chat's own
+ * reply has finished (`replyEndAnnounced`, the Detailed view), the end of its
+ * own turn with no worker left is the transcript's to say, and this says
+ * nothing for it; the changes only workers make are still said here.
  */
 export function CourierWorkingAnnouncer(props: {
   readonly phase: CourierWorkPhase;
   readonly workers: number;
+  readonly replyEndAnnounced: boolean;
 }) {
   const { phase, workers } = props;
   const [heard, setHeard] = useState<{
@@ -26,7 +30,14 @@ export function CourierWorkingAnnouncer(props: {
     readonly message: string;
   }>(() => ({ phase, message: "" }));
   if (heard.phase !== phase) {
-    setHeard({ phase, message: phaseMessage(phase, workers) });
+    const replyEnded = heard.phase === "working" && phase === "idle";
+    setHeard({
+      phase,
+      message:
+        replyEnded && props.replyEndAnnounced
+          ? ""
+          : phaseMessage(phase, workers),
+    });
   }
   return (
     <div

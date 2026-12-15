@@ -184,6 +184,14 @@ describe("ChatBoundAtRestClient locate refresh", () => {
     streamSession.emit(initialSnapshot, null);
     streamSession.emit(initialAccumulated, null);
     streamSession.emit(initialSkeleton, null);
+    client.requestTranscriptRange({
+      requestId: "before-confirmation",
+      epoch: EPOCH,
+      fromOrdinal: 0,
+      toOrdinal: 0,
+      maxBytes: 65536,
+    });
+    expect(streamSession.framesOfKind("loadRange")).toHaveLength(1);
     const cut = {
       revision: "revision-1",
       anchor: "row-0",

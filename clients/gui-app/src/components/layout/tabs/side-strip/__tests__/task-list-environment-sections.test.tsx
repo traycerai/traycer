@@ -82,7 +82,8 @@ vi.mock("@/hooks/auth/use-host-ownership", async (importOriginal) => ({
     return { data: owner === undefined ? undefined : { owner } };
   },
 }));
-vi.mock("@/hooks/host/use-host-lease", () => ({
+vi.mock("@/hooks/host/use-host-lease", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   useHostLease: () => null,
 }));
 // The new-draft navigation: the test makes the draft it would have made.

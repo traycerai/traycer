@@ -226,7 +226,8 @@ describe("SampleWorkspaceBody - content", () => {
     expect(changes.getAttribute("data-state")).toBe("closed");
 
     const agents = screen.getByTestId("active-agents-panel");
-    expect(agents.textContent).toContain("2 running");
+    expect(agents.textContent).toContain("Workers");
+    expect(agents.textContent).toContain("1 working");
     const background = screen.getByTestId("background-items-panel");
     expect(background.textContent).toContain("running");
     const sandboxes = screen.getByTestId("sandboxes-panel");

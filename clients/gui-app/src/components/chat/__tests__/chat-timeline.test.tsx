@@ -21,6 +21,7 @@ import type {
   ChatMessageUserActions,
 } from "@/components/chat/chat-message";
 import { ChatTimeline } from "@/components/chat/chat-timeline";
+import type { ChatTranscriptEdges } from "@/components/chat/chat-transcript-edge";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
 import { CHAT_NAVIGATION_HIGHLIGHT_CLASSNAME } from "@/components/chat/chat-navigation-highlight";
 import { PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE } from "@/components/chat/chat-timeline-panel-resize-snapshot";
@@ -188,6 +189,7 @@ interface RenderTimelineOptions {
   readonly navigationHighlightedMessageId?: string | null;
   readonly navigationHighlightedBlockId?: string | null;
   readonly header?: ReactNode;
+  readonly edges?: ChatTranscriptEdges | null;
 }
 
 function renderTimeline(options: RenderTimelineOptions) {
@@ -229,6 +231,7 @@ function renderTimeline(options: RenderTimelineOptions) {
           onItemSizeChanged={options.onItemSizeChanged}
           navigationHighlightedMessageId={navigationHighlightedMessageId}
           navigationHighlightedBlockId={navigationHighlightedBlockId}
+          edges={options.edges}
         />
       </div>
     </ChatTimelineHeaderContext>
@@ -453,6 +456,40 @@ describe("ChatTimeline", () => {
     expect(mountedMessageRows(container).length).toBe(0);
   });
 
+  it("draws an active edge in place of the empty state while the list has no row", () => {
+    const { container } = renderTimeline({
+      messages: [],
+      edges: {
+        above: "loading",
+        below: "none",
+        onRetry: vi.fn(),
+        onShowMore: vi.fn(),
+      },
+    });
+
+    expect(
+      screen.getByRole("status", { name: "Loading earlier messages" }),
+    ).not.toBeNull();
+    expect(screen.queryByText("Start the conversation")).toBeNull();
+    expect(mountedMessageRows(container).length).toBe(0);
+  });
+
+  it("keeps the empty state when the list has no row and both edges are none", () => {
+    const { container } = renderTimeline({
+      messages: [],
+      edges: {
+        above: "none",
+        below: "none",
+        onRetry: vi.fn(),
+        onShowMore: vi.fn(),
+      },
+    });
+
+    expect(screen.getByText("Start the conversation")).not.toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(mountedMessageRows(container).length).toBe(0);
+  });
+
   it("sets data-message-id and role-specific contain-intrinsic-size classes on row wrappers", async () => {
     const messages: ReadonlyArray<ChatMessageModel> = [
       makeMessage(0, "user"),
@@ -629,6 +666,52 @@ describe("ChatTimeline", () => {
     );
     expect(firstRow?.compareDocumentPosition(header)).toBe(
       Node.DOCUMENT_POSITION_PRECEDING,
+    );
+  });
+
+  it("draws the above and below edges around populated rows", async () => {
+    const messages = makeMessages(3);
+    const { container } = renderTimeline({
+      messages,
+      "data-testid": "timeline",
+      edges: {
+        above: "loading",
+        below: "failed",
+        onRetry: vi.fn(),
+        onShowMore: vi.fn(),
+      },
+    });
+
+    await settleLegendList();
+    await waitFor(
+      () => {
+        expect(mountedMessageRows(container).length).toBe(messages.length);
+      },
+      { timeout: 5_000 },
+    );
+    expect(rowIds(container)).toEqual(
+      expect.arrayContaining(["message-0", "message-1", "message-2"]),
+    );
+
+    const list = within(container).getByTestId("timeline");
+    const aboveEdge = within(list).getByTestId("chat-transcript-edge-above");
+    const belowEdge = within(list).getByTestId("chat-transcript-edge-below");
+    expect(
+      within(aboveEdge).getByRole("status", {
+        name: "Loading earlier messages",
+      }),
+    ).not.toBeNull();
+    expect(
+      within(belowEdge).getByText("Couldn't load newer messages"),
+    ).not.toBeNull();
+
+    const firstRow = list.querySelector('[data-message-id="message-0"]');
+    const lastRow = list.querySelector('[data-message-id="message-2"]');
+    expect(firstRow?.compareDocumentPosition(aboveEdge)).toBe(
+      Node.DOCUMENT_POSITION_PRECEDING,
+    );
+    expect(lastRow?.compareDocumentPosition(belowEdge)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
     );
   });
 

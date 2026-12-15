@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { OpenViewCut } from "@traycer/protocol/host/open-view";
-import { matchesHostRevision } from "@/components/epic-canvas/renderers/chat-opening-prepare";
+import {
+  coversPosition,
+  matchesHostRevision,
+} from "@/components/epic-canvas/renderers/chat-opening-prepare";
 import { emptyTranscriptWindow } from "@/stores/chats/transcript-window";
 
 function cut(indexRevision: number, rowCount: number): OpenViewCut {
@@ -64,4 +67,43 @@ describe("matchesHostRevision", () => {
     expect(matchesHostRevision(concrete, cut(37, 0))).toBe(true);
     expect(matchesHostRevision(concrete, cut(38, 0))).toBe(false);
   });
+});
+
+it("requires current anchor body without requiring an unrelated tail fence", () => {
+  const row = (rowId: string) => ({
+    rowId,
+    createdAt: 1,
+    role: "user" as const,
+    byteLength: 0,
+    bodyDigest: "digest",
+  });
+  const window = {
+    ...emptyTranscriptWindow(),
+    epoch: 1,
+    indexRevision: 37,
+    indexRevisionRebuilding: false,
+    rowCount: 2,
+    skeletonComplete: true,
+    skeleton: [row("anchor"), row("tail")],
+    spans: [
+      {
+        fromOrdinal: 0,
+        rowIds: ["anchor", "tail"],
+        rowContext: {},
+        messageIds: [],
+        eventIds: [],
+        contextBytes: 0,
+      },
+    ],
+    passiveFollowBodyFences: new Map([[1, "tail"]]),
+  };
+  const anchorCut = { ...cut(37, 2), anchorOrdinal: 0 };
+  expect(coversPosition(window, anchorCut, false)).toBe(true);
+  expect(
+    coversPosition(
+      { ...window, passiveFollowBodyFences: new Map([[0, "anchor"]]) },
+      anchorCut,
+      false,
+    ),
+  ).toBe(false);
 });

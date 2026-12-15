@@ -99,6 +99,39 @@ function legendListIntegrityProbe(): Plugin {
   };
 }
 
+/**
+ * Gates only the issued message request's settle callback. Holding its native
+ * write alone leaves both LegendList completion and the app watchdog live.
+ */
+function chatJumpSettlementProbe(): Plugin {
+  const landing = `const cancelLandingLoop = settleChatTimelineNavigation({
+        awaitSettle: (onSettle) =>
+          awaitChatTimelineScrollPromiseSettle(
+            () => pendingScrollPromise,
+            (timedOut) => {
+              lastSettleTimedOut = timedOut;
+              onSettle();`;
+  return {
+    name: "traycer:browser-tests-chat-jump-settlement",
+    enforce: "pre",
+    transform(code, id) {
+      if (!id.split("?")[0]?.endsWith("/src/components/chat/chat-messages.tsx"))
+        return;
+      if (!code.includes(landing)) {
+        throw new Error("Chat message request settle callback changed");
+      }
+      return code.replace(
+        landing,
+        landing.replace(
+          "onSettle();",
+          `if (!window.__holdChatJumpSettlement?.(scrollNode, requestId, onSettle))
+                onSettle();`,
+        ),
+      );
+    },
+  };
+}
+
 const specModules = modulesSpecsImport();
 const fixturePages = readdirSync(path.join(GUI_APP_ROOT, FIXTURE_DIR))
   .filter((name) => name.endsWith(".html"))
@@ -109,6 +142,7 @@ export default mergeConfig(base, {
     sandboxAssets(),
     typescriptEntriesAreJavascript(),
     legendListIntegrityProbe(),
+    chatJumpSettlementProbe(),
   ],
   cacheDir: `node_modules/.vite/browser-tests-${port}`,
   optimizeDeps: {

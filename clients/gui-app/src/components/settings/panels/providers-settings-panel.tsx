@@ -3,14 +3,17 @@ import { ConnectComputerAction } from "@/components/host/connect-computer-action
 import { useConfigurationKey } from "@/components/settings/environment/use-configuration-key";
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
-import type { UseQueryResult } from "@tanstack/react-query";
+import { useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import {
   PROVIDER_DISPLAY_NAMES,
   stripAntigravityNativeCapabilitiesForPreV1016,
@@ -21,6 +24,7 @@ import {
   ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
 } from "@traycer/protocol/host";
 import { negotiatedVersionMeetsRequirement } from "@traycer/protocol/host-transport/remote/rpc-types";
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { RetryableTransportError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type {
   HostRpcError,
@@ -55,7 +59,16 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { HarnessIcon } from "@/components/home/pickers/harness-icon";
-import { useProvidersList } from "@/hooks/providers/use-providers-list-query";
+import {
+  useProvidersList,
+  useProvidersListForClient,
+} from "@/hooks/providers/use-providers-list-query";
+import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
+import {
+  readHostReadiness,
+  useReactiveHostReadiness,
+} from "@/hooks/host/use-reactive-host-readiness";
 import { useProvidersSetEnabled } from "@/hooks/providers/use-providers-set-enabled-mutation";
 import { useProvidersSettingsFileStatus } from "@/hooks/providers/use-providers-settings-file-status-query";
 import {
@@ -74,12 +87,25 @@ import {
   HostScopeConnecting,
   HostScopeGate,
 } from "@/components/settings/host-scope/host-scope-gate";
-import { isHostScopeUsable } from "@/components/settings/host-scope/host-scope-status";
+import {
+  hostScopeNeedsUpdate,
+  isHostScopeUsable,
+} from "@/components/settings/host-scope/host-scope-status";
+import {
+  PortalConcealmentProvider,
+  usePortalConcealed,
+} from "@/components/ui/portal-concealment-context";
 import {
   usePersonalComputerScope,
   type HostScope,
 } from "@/components/settings/host-scope/use-host-scope";
-import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
+import {
+  readEnvironmentPickSnapshot,
+  useEnvironmentPick,
+} from "@/stores/settings/settings-environment-pick-store";
+import { environmentPickValue } from "@/lib/settings-environment-pages";
+import { readEffectiveHostIdSnapshot } from "@/stores/host/selection-authority-store";
+import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { providerRailStateWord } from "./provider-rail-state-word";
 
 import type { HostRpcRegistry } from "@/lib/host";
@@ -131,6 +157,17 @@ import {
 import { AMBIENT_PROFILE_ID_SENTINEL } from "@traycer/protocol/host/agent/shared";
 import { providerPackPreparingForProvider } from "@/components/providers/provider-pack-readiness";
 import { providerCanStartProfileOauth } from "@/components/providers/provider-signin-availability";
+import { EnvironmentLocalSignIns } from "@/components/settings/environment/environment-local-sign-ins";
+import {
+  readLocalProviderSignInMode,
+  useLocalProviderSignInMode,
+  type LocalProviderSignInMode,
+} from "./use-local-provider-sign-in-mode";
+import { isProviderAmbientSignedOut } from "@/lib/providers/provider-ambient-auth";
+import { usePersonalHostName } from "@/components/settings/personal/personal-page-context";
+import { computerNameFromLabel } from "@/lib/host/host-name";
+import { providersListQueryKey } from "@/lib/query-keys/providers-query-keys";
+import { LocalProviderSignInDialog } from "./local-provider-sign-in-dialog";
 import { ProviderApiKeySection } from "./provider-api-key-section";
 import { ProviderRailControls } from "./provider-rail-controls";
 import {
@@ -172,6 +209,7 @@ type ProvidersListResponse = ResponseOfMethod<
   "providers.list"
 >;
 type ProvidersListQuery = UseQueryResult<ProvidersListResponse, HostRpcError>;
+type ProviderListState = ProvidersListResponse["providers"][number];
 
 // Wire ids (`providerSettingsTabSchema`) are NOT display strings: they ride
 // `supportedTabs`, which a released client decodes through a single
@@ -290,22 +328,20 @@ export function SkillsSettingsPanel(): ReactNode {
 // the target supports it, else the first supported tab in
 // {@link PROVIDER_TAB_ORDER} (account → usage → general → …).
 function initialActiveTab(
-  providers: readonly ProviderCliState[],
-  providerId: ProviderId,
+  state: ProviderCliState,
   permissionsTab: boolean,
   view: ProvidersPanelView,
+  resumedTab: ProviderTabKey | undefined,
 ): ProviderTabKey {
-  const state =
-    providers.find((p) => p.providerId === providerId) ?? providers[0];
   const tabs = viewTabs(state, permissionsTab, view);
   // `focusTab` is a plain `string` in the store, so a deep link CAN name the
   // client-only `account` tab even though it is absent from the wire enum.
   // The match is against `viewTabs`, which drops `account` when `usage` is
   // also present — the key then lives at the top of Profiles & Limits, and
   // a preferred `account` resolves to that tab. Amp keeps `account`. When no
-  // focusTab is set, `tabs[0]` is that first displayed tab.
-  const focusTab = useProvidersFocusStore.getState().focusTab;
-  if (focusTab !== null) {
+  // focusTab is set, restore the sign-in's tab or show the first tab.
+  const focusTab = useProvidersFocusStore.getState().focusTab ?? resumedTab;
+  if (focusTab !== undefined) {
     const match = tabs.find((tab) => tab === focusTab);
     if (match !== undefined) return match;
   }
@@ -478,7 +514,7 @@ export function ProvidersSettingsPanel() {
       );
     return (
       <ProvidersDeepLink shownHostId={null}>
-        <TeamProviders />
+        <TeamProviders key={source.environmentId} />
       </ProvidersDeepLink>
     );
   }
@@ -525,15 +561,17 @@ function HostProvidersSettingsPanel() {
     />
   );
   return (
-    <ProvidersDeepLink shownHostId={scope.hostId}>
-      {scopedBinding === null ? (
-        inner
-      ) : (
-        <HostRuntimeContext.Provider value={scopedBinding}>
-          {inner}
-        </HostRuntimeContext.Provider>
-      )}
-    </ProvidersDeepLink>
+    <ScopedLocalSignInOwner scope={scope}>
+      <ProvidersDeepLink shownHostId={scope.hostId}>
+        {scopedBinding === null ? (
+          inner
+        ) : (
+          <HostRuntimeContext.Provider value={scopedBinding}>
+            {inner}
+          </HostRuntimeContext.Provider>
+        )}
+      </ProvidersDeepLink>
+    </ScopedLocalSignInOwner>
   );
 }
 
@@ -750,6 +788,7 @@ function ProvidersPanelBody({
     useAntigravityAccountTabsAllowed(hostId);
   const signInWaiting = useSignInWaitingOnHost(hostId);
   const signInHolds = useProvidersPageSignInHolds();
+  const localSignIn = useContext(ScopedLocalSignInContext);
   if (query.isPending) {
     return (
       <div className="flex items-center gap-2 px-6 py-8 text-ui-sm text-muted-foreground">
@@ -759,7 +798,12 @@ function ProvidersPanelBody({
   }
   let list: ProvidersListResponse;
   if (query.isError) {
-    const kept = listKeptForSignIn(query, signInWaiting, signInHolds.held);
+    const kept = listKeptForSignIn(
+      query,
+      signInWaiting,
+      signInHolds.held,
+      localSignIn,
+    );
     if (kept === undefined) {
       // A PRE-SEND transport failure says nothing about the RPC or the host's
       // version - the request was never put on the wire. On a remote host this
@@ -982,10 +1026,14 @@ function listKeptForSignIn(
   query: ProvidersListQuery,
   signInWaiting: boolean,
   signInHeld: boolean,
+  localSignIn: Pick<ScopedLocalSignInContextValue, "attempt"> | null,
 ): ProvidersListResponse | undefined {
   if (!query.isError) return undefined;
   if (signInHeld) return query.data;
-  return signInWaiting && lostWithHost(query.error) ? query.data : undefined;
+  return (signInWaiting || Boolean(localSignIn?.attempt)) &&
+    lostWithHost(query.error)
+    ? query.data
+    : undefined;
 }
 
 const NO_UNREADABLE_PROVIDER_IDS: readonly string[] = [];
@@ -1077,7 +1125,7 @@ function UnreadableProviderRows({
   unreadableProviderIds,
   rail,
 }: {
-  readonly providers: readonly ProviderCliState[];
+  readonly providers: readonly ProviderListState[];
   readonly unreadableProviderIds: readonly string[];
   readonly rail: ReactNode;
 }): ReactNode {
@@ -1117,12 +1165,13 @@ function ProvidersRailLayout({
   hostId,
   isSelectedHostLocal,
 }: {
-  readonly providers: readonly ProviderCliState[];
+  readonly providers: readonly ProviderListState[];
   readonly profileRecordsEnvironmentId: string | undefined;
   readonly hostId: string | null;
   readonly isSelectedHostLocal: boolean;
 }) {
   const view = useContext(ProvidersPanelViewContext);
+  const localSignIn = useContext(ScopedLocalSignInContext);
   const orderedProviders = useMemo(
     () => sortProviderStatesByProviderOrder(providers),
     [providers],
@@ -1147,13 +1196,26 @@ function ProvidersRailLayout({
       startSignIn: focus.startSignIn,
     };
   });
+  const onInitialSignInOpened = useCallback(() => {
+    setInitialFocus((focus) =>
+      focus.startSignIn ? { ...focus, startSignIn: false } : focus,
+    );
+  }, []);
   // A deep-link entry point (e.g. the model picker's "Add API key" CTA) can ask
   // the panel to open on a specific provider (and optional tab) via the focus
   // store. Read both once for the initial selection, then clear so a later
   // manual open starts on the first provider / first tab again.
+  const resumedAttempt =
+    initialFocus.harnessId === null ? localSignIn?.attempt : null;
+  const initialHarnessId = resumedAttempt
+    ? providerIdToGuiHarnessId(resumedAttempt.state.providerId)
+    : initialFocus.harnessId;
   const [activeId, setActiveId] = useState<ProviderId>(() =>
-    initialActiveProviderId(orderedProviders, initialFocus.harnessId),
+    initialActiveProviderId(orderedProviders, initialHarnessId),
   );
+  const active =
+    orderedProviders.find((p) => p.providerId === activeId) ??
+    orderedProviders[0];
   // Same provider id as `activeId` above, deliberately: the default tab is now
   // provider-dependent (account → usage → …), so deriving it from the rail's
   // first provider lands the deep link on the wrong tab. The "Add API key" CTA
@@ -1204,21 +1266,13 @@ function ProvidersRailLayout({
   );
   const permissionsTab = catalogLineKnowsAutoMode(listHarnessesLine);
   const [activeTab, setActiveTab] = useState<ProviderTabKey>(() =>
-    initialActiveTab(
-      orderedProviders,
-      initialActiveProviderId(orderedProviders, initialFocus.harnessId),
-      permissionsTab,
-      view,
-    ),
+    initialActiveTab(active, permissionsTab, view, resumedAttempt?.tab),
   );
   useEffect(() => {
     const store = useProvidersFocusStore.getState();
     store.clearFocusHarnessId();
     store.clearFocusTab();
   }, []);
-  const active =
-    orderedProviders.find((p) => p.providerId === activeId) ??
-    orderedProviders[0];
   const resolvedTab = resolveTabForProvider(
     active,
     activeTab,
@@ -1240,6 +1294,7 @@ function ProvidersRailLayout({
     [orderedProviders, railView],
   );
   const onSelectProvider = (providerId: ProviderId): void => {
+    if (providerId !== active.providerId) localSignIn?.close();
     setInitialFocus({ harnessId: null, profileId: null, startSignIn: false });
     setActiveId(providerId);
     const next =
@@ -1319,6 +1374,7 @@ function ProvidersRailLayout({
         isSelectedHostLocal={isSelectedHostLocal}
         initialProfileId={initialFocus.profileId}
         initialSignIn={initialFocus.startSignIn}
+        onInitialSignInOpened={onInitialSignInOpened}
         permissionsTab={permissionsTab}
       />
     </SettingsMasterDetail>
@@ -1517,6 +1573,350 @@ function ProviderEnablementControl(props: {
   );
 }
 
+interface ScopedLocalSignInInput {
+  readonly state: ProviderListState;
+  readonly hostId: string | null;
+  readonly isSelectedHostLocal: boolean;
+  readonly activeTab: ProviderTabKey;
+  readonly initialProfileId: string | null;
+  readonly initialSignIn: boolean;
+  readonly onInitialSignInOpened: () => void;
+}
+
+interface ScopedLocalSignInRequest {
+  readonly hostId: string;
+  readonly hostName: string;
+  readonly state: ProviderListState;
+  readonly isSelectedHostLocal: boolean;
+  readonly mode: LocalProviderSignInMode;
+  readonly tab: ProviderTabKey;
+}
+
+interface ScopedLocalSignInAttempt extends ScopedLocalSignInRequest {
+  readonly pickValue: string;
+  readonly servingHostId: string | null;
+}
+
+interface ScopedLocalSignInContextValue {
+  readonly attempt: ScopedLocalSignInAttempt | null;
+  readonly open: (request: ScopedLocalSignInRequest) => void;
+  readonly close: () => void;
+}
+
+const ScopedLocalSignInContext =
+  createContext<ScopedLocalSignInContextValue | null>(null);
+
+function scopedLocalSignInMatchesFocus(
+  attempt: ScopedLocalSignInAttempt,
+  focusTargetHostId: string | null,
+  focusHarnessId: GuiHarnessId | null,
+): boolean {
+  return (
+    (focusTargetHostId === null || focusTargetHostId === attempt.hostId) &&
+    (focusHarnessId === null ||
+      focusHarnessId === providerIdToGuiHarnessId(attempt.state.providerId))
+  );
+}
+
+function ScopedLocalSignInOwner(props: {
+  readonly scope: HostScope;
+  readonly children: ReactNode;
+}): ReactNode {
+  const { scope, children } = props;
+  const pick = useEnvironmentPick();
+  const pickValue = environmentPickValue(pick);
+  const servingHostId = useEffectiveHostId();
+  const selectedHostId = pick.kind === "local" ? pick.hostId : scope.hostId;
+  const scopeUsable =
+    isHostScopeUsable(scope.status) && !hostScopeNeedsUpdate(scope.host);
+  const focusTargetHostId = useProvidersFocusStore(
+    (state) => state.focusTargetHostId,
+  );
+  const focusHarnessId = useProvidersFocusStore(
+    (state) => state.focusHarnessId,
+  );
+  const [attempt, setAttempt] = useState<ScopedLocalSignInAttempt | null>(null);
+  const active =
+    attempt !== null &&
+    scope.status !== "vanished" &&
+    attempt.hostId === selectedHostId &&
+    scopedLocalSignInMatchesFocus(attempt, focusTargetHostId, focusHarnessId)
+      ? attempt
+      : null;
+  if (active !== attempt) setAttempt(null);
+  const open = useCallback(
+    (next: ScopedLocalSignInRequest) => {
+      if (
+        scopeUsable &&
+        scope.hostId === next.hostId &&
+        selectedHostId === next.hostId
+      )
+        setAttempt(
+          (current) => current ?? { ...next, pickValue, servingHostId },
+        );
+    },
+    [scopeUsable, scope.hostId, selectedHostId, pickValue, servingHostId],
+  );
+  const close = useCallback(() => setAttempt(null), []);
+  const context = useMemo(
+    () => ({ attempt: active, open, close }),
+    [active, open, close],
+  );
+  return (
+    <ScopedLocalSignInContext.Provider value={context}>
+      {children}
+      {/* The scoped page can detach its runtime and effects while this host is away. */}
+      {active === null ? null : (
+        <ScopedLocalSignInDialog
+          key={`${active.hostId}:${active.state.providerId}`}
+          attempt={active}
+          scopeUsable={scopeUsable ? scope.hostId === active.hostId : false}
+          readHostAtDispatch={scope.readHostAtDispatch}
+          onClose={() =>
+            setAttempt((current) => (current === active ? null : current))
+          }
+        />
+      )}
+    </ScopedLocalSignInContext.Provider>
+  );
+}
+
+function scopedLocalSignInSelectionIsCurrent(
+  attempt: ScopedLocalSignInAttempt,
+): boolean {
+  const pick = readEnvironmentPickSnapshot();
+  const { pendingHostId } = useSettingsHostScopeStore.getState();
+  const { focusTargetHostId, focusHarnessId } =
+    useProvidersFocusStore.getState();
+  return (
+    environmentPickValue(pick) === attempt.pickValue &&
+    (pendingHostId === null || pendingHostId === attempt.hostId) &&
+    scopedLocalSignInMatchesFocus(attempt, focusTargetHostId, focusHarnessId) &&
+    (pick.kind === "local" ||
+      readEffectiveHostIdSnapshot() === attempt.servingHostId)
+  );
+}
+
+function ScopedLocalSignInDialog(props: {
+  readonly attempt: ScopedLocalSignInAttempt;
+  readonly scopeUsable: boolean;
+  readonly readHostAtDispatch: HostScope["readHostAtDispatch"];
+  readonly onClose: () => void;
+}): ReactNode {
+  const { attempt, scopeUsable, readHostAtDispatch, onClose } = props;
+  const { hostId, hostName, mode, isSelectedHostLocal } = attempt;
+  const client = useHostClientForHostId(hostId);
+  const readiness = useReactiveHostReadiness(client);
+  const ready =
+    scopeUsable && readiness.hostId === hostId && readiness.canExecute;
+  const concealed = usePortalConcealed();
+  const readyRef = useRef(false);
+  useLayoutEffect(() => {
+    readyRef.current = ready;
+    return () => {
+      readyRef.current = false;
+    };
+  }, [ready]);
+  const queryClient = useQueryClient();
+  const listKey = providersListQueryKey(hostId);
+  const { data, isSuccess } = useProvidersListForClient(client, {
+    enabled: false,
+    subscribed: true,
+  });
+  const state = data?.providers.find(
+    (provider) => provider.providerId === attempt.state.providerId,
+  );
+  const availableMode = useLocalProviderSignInMode(
+    state,
+    hostId,
+    isSelectedHostLocal,
+  );
+  const canRetry =
+    ready &&
+    isSuccess &&
+    availableMode === mode &&
+    state !== undefined &&
+    scopedLocalSignInNeeded(state);
+  return (
+    <PortalConcealmentProvider value={concealed || !ready}>
+      <LocalProviderSignInDialog
+        state={state ?? attempt.state}
+        hostId={hostId}
+        hostName={hostName}
+        mode={mode}
+        canRetry={canRetry}
+        admitScopedStart={() =>
+          Promise.resolve({
+            signal: guardHostDispatch(AbortSignal.any([]), () => {
+              // A list can settle while this start is still in the host FIFO,
+              // before React renders the updated eligibility.
+              const report =
+                queryClient.getQueryState<ProvidersListResponse>(listKey);
+              if (report?.status !== "success") return false;
+              const current = report.data?.providers.find(
+                (provider) => provider.providerId === attempt.state.providerId,
+              );
+              const currentReadiness = readHostReadiness(client);
+              return (
+                readyRef.current &&
+                scopedLocalSignInSelectionIsCurrent(attempt) &&
+                readHostAtDispatch(hostId)?.hostId === hostId &&
+                currentReadiness.hostId === hostId &&
+                currentReadiness.canExecute &&
+                current !== undefined &&
+                scopedLocalSignInNeeded(current) &&
+                readLocalProviderSignInMode(
+                  current,
+                  hostId,
+                  isSelectedHostLocal,
+                ) === mode
+              );
+            }),
+            release: () => {},
+          })
+        }
+        beforeWrite={null}
+        onClose={() => {
+          readyRef.current = false;
+          onClose();
+        }}
+      />
+    </PortalConcealmentProvider>
+  );
+}
+
+function scopedLocalSignInFocusMode(
+  input: ScopedLocalSignInInput,
+  mode: LocalProviderSignInMode | null,
+): LocalProviderSignInMode | null {
+  const { state, initialProfileId, initialSignIn } = input;
+  if (
+    !initialSignIn ||
+    initialProfileId !== AMBIENT_PROFILE_ID_SENTINEL ||
+    mode === null
+  )
+    return null;
+  if (state.localSignIn !== undefined)
+    return scopedLocalSignInNeeded(state) ? mode : null;
+  const legacyProfileReauth =
+    mode === "browser" &&
+    state.profiles.some((profile) => profile.kind === "ambient");
+  return !legacyProfileReauth && isProviderAmbientSignedOut(state)
+    ? mode
+    : null;
+}
+
+function scopedLocalSignInNeeded(state: ProviderListState): boolean {
+  const local = state.localSignIn;
+  return local === undefined
+    ? isProviderAmbientSignedOut(state)
+    : local.status === "signed-out" && local.needsSignIn;
+}
+
+function useScopedLocalSignIn(input: ScopedLocalSignInInput): {
+  readonly profile: ProviderProfile | undefined;
+  readonly disabledProfile: ProviderProfile | undefined;
+  readonly rows: ReactNode;
+} {
+  const {
+    state,
+    hostId,
+    isSelectedHostLocal,
+    activeTab,
+    onInitialSignInOpened,
+  } = input;
+  const open = useContext(ScopedLocalSignInContext)?.open;
+  const hostName = computerNameFromLabel(usePersonalHostName(), hostId ?? "");
+  const needsSignIn = state.localSignIn?.needsSignIn === true;
+  const disabledProfile = state.localSignIn?.disabledProfile;
+  const availableMode = useLocalProviderSignInMode(
+    state,
+    hostId,
+    isSelectedHostLocal,
+  );
+  const focusMode = scopedLocalSignInFocusMode(input, availableMode);
+  const request = useCallback(
+    (mode: LocalProviderSignInMode): void => {
+      if (hostId !== null)
+        open?.({
+          hostId,
+          hostName,
+          state,
+          mode,
+          isSelectedHostLocal,
+          tab: activeTab,
+        });
+    },
+    [hostId, hostName, open, state, isSelectedHostLocal, activeTab],
+  );
+  useEffect(() => {
+    if (focusMode !== null) {
+      request(focusMode);
+      onInitialSignInOpened();
+    }
+  }, [focusMode, onInitialSignInOpened, request]);
+  const profile =
+    disabledProfile ??
+    (state.localSignIn?.status === "signed-in"
+      ? state.profiles.find((candidate) => candidate.kind === "ambient")
+      : undefined);
+  const rows =
+    hostId !== null && (needsSignIn || profile !== undefined) ? (
+      <EnvironmentLocalSignIns
+        inMenu={false}
+        canEdit
+        rows={[
+          {
+            computer: {
+              hostId,
+              name: hostName,
+              offline: false,
+              authorizeWrite: null,
+            },
+            state,
+            profile: profile ?? null,
+          },
+        ]}
+        onSignIn={() => {
+          if (availableMode !== null) request(availableMode);
+        }}
+      />
+    ) : null;
+  return { profile, disabledProfile, rows };
+}
+
+function startsFocusedProfileReauth(input: {
+  readonly initialSignIn: boolean;
+  readonly initialProfileId: string | null;
+  readonly selectedProfileId: string | null;
+  readonly state: ProviderListState;
+  readonly removedProfiles: readonly RemovedProviderProfile[];
+  readonly canAddProfile: boolean;
+}): boolean {
+  const { initialProfileId, state, removedProfiles } = input;
+  if (!input.initialSignIn || initialProfileId === null || !input.canAddProfile)
+    return false;
+  // A focus request may predate a profile entering the waiting state.
+  const focusedProfile = focusedSettingsProfile(
+    state.profiles,
+    removedProfiles,
+    initialProfileId,
+  );
+  if (
+    focusedProfile === null ||
+    input.selectedProfileId !== profileCommitId(focusedProfile) ||
+    profileSignInWithheld(focusedProfile)
+  )
+    return false;
+  if (focusedProfile.kind !== "ambient") return true;
+  // A usage response can ask for sign-in before the provider report catches up.
+  return (
+    focusedProfile.enabled &&
+    (state.localSignIn === undefined ||
+      state.localSignIn.status === "signed-in")
+  );
+}
+
 function ProviderDetail({
   state,
   providers,
@@ -1527,9 +1927,10 @@ function ProviderDetail({
   isSelectedHostLocal,
   initialProfileId,
   initialSignIn,
+  onInitialSignInOpened,
   permissionsTab,
 }: {
-  readonly state: ProviderCliState;
+  readonly state: ProviderListState;
   readonly providers: readonly ProviderCliState[];
   readonly profileRecordsEnvironmentId: string | undefined;
   readonly activeTab: ProviderTabKey;
@@ -1538,6 +1939,7 @@ function ProviderDetail({
   readonly isSelectedHostLocal: boolean;
   readonly initialProfileId: string | null;
   readonly initialSignIn: boolean;
+  readonly onInitialSignInOpened: () => void;
   /** Whether the host supports auto mode, which is what draws the Permissions tab. */
   readonly permissionsTab: boolean;
 }) {
@@ -1563,6 +1965,15 @@ function ProviderDetail({
   // for one provider must never appear in another's field.
   const [apiKeyDraft, setApiKeyDraft] = useState("");
   const [addProfileOpen, setAddProfileOpen] = useState(false);
+  const localSignIn = useScopedLocalSignIn({
+    state,
+    hostId,
+    isSelectedHostLocal,
+    activeTab,
+    initialProfileId,
+    initialSignIn,
+    onInitialSignInOpened,
+  });
   const [failedProfileAttempt, setFailedProfileAttempt] =
     useState<FailedProviderProfileAttempt | null>(null);
   // Which profile the profile-scoped section is inspecting - local UI state,
@@ -1572,10 +1983,9 @@ function ProviderDetail({
   // keys `<ProviderDetail>` by `active.providerId`, remounting this component
   // (and this `useState`'s lazy initializer) whenever the active provider
   // changes.
-  const removedProfiles = removedProfilesForProvider(
-    useProvidersList({ enabled: true, subscribed: true }).data,
-    providerId,
-  );
+  const list = useProvidersList({ enabled: true, subscribed: true }).data;
+  const removedProfiles = removedProfilesForProvider(list, providerId);
+  const localSignInProfile = localSignIn.profile;
   const [selectedProfileId, setSelectedProfileId] = useState<string | null>(
     () =>
       initialSelectedProfileId(
@@ -1607,9 +2017,12 @@ function ProviderDetail({
   // host takes them.
   const profileEnablementAvailable =
     hasManagedProfiles && supportsProfileEnablement;
-  const anyProfileEnablementPending = state.profiles.some((profile) =>
-    profileEnablementPending(profileCommitId(profile)),
-  );
+  const anyProfileEnablementPending =
+    state.profiles.some((profile) =>
+      profileEnablementPending(profileCommitId(profile)),
+    ) ||
+    (localSignIn.disabledProfile !== undefined &&
+      profileEnablementPending(null));
   // Whether the detail pane below the header is inert - the Account controls
   // included. The Profiles tab is the one exception (`tab !== "usage"` below)
   // and holds its own controls instead (`ProviderProfileScopedSection`),
@@ -1634,26 +2047,14 @@ function ProviderDetail({
     state,
     isSelectedHostLocal,
   );
-  // A focus intent names a profile by its wire `profileId`, while the selection
-  // holds its commit id - `null` for the Terminal account, whose wire id is
-  // the "ambient" sentinel. Comparing the two raw values made a sign-in link
-  // to the Terminal account select the row and then never open its sign-in.
-  const focusedProfile =
-    initialProfileId === null
-      ? null
-      : focusedSettingsProfile(
-          state.profiles,
-          removedProfiles,
-          initialProfileId,
-        );
-  // A link that asked for a sign-in was armed from an older read: an account
-  // that now reads waiting opens on its row without starting one.
-  const shouldStartInReauth =
-    initialSignIn &&
-    focusedProfile !== null &&
-    selectedProfileId === profileCommitId(focusedProfile) &&
-    !profileSignInWithheld(focusedProfile) &&
-    canAddProfile;
+  const shouldStartInReauth = startsFocusedProfileReauth({
+    initialSignIn,
+    initialProfileId,
+    selectedProfileId,
+    state,
+    removedProfiles,
+    canAddProfile,
+  });
   const enabledProviderCount = providers.filter(
     (provider) => provider.enabled,
   ).length;
@@ -1677,6 +2078,7 @@ function ProviderDetail({
     isSelectedHostLocal,
     canAddProfile,
     startInReauth: shouldStartInReauth,
+    onInitialSignInOpened,
     failedAttempt: failedProfileAttempt,
     onAddProfile: openAddProfile,
     onUsageSignIn: canAddProfile ? openAddProfile : null,
@@ -1684,6 +2086,7 @@ function ProviderDetail({
     selectedProfileId,
     onSelectedProfileIdChange: setSelectedProfileId,
     profileEnablementAvailable: supportsProfileEnablement,
+    profileInventory: state.profiles,
     profileEnablementPending,
     onSetProfileEnabled: (profileId, enabled) =>
       setProfileEnabled.mutate({
@@ -1746,6 +2149,21 @@ function ProviderDetail({
           />
         }
       />
+      {localSignIn.rows}
+      {activeTab === "usage" &&
+      localSignInProfile !== undefined &&
+      state.profiles.every((profile) => profile.kind === "ambient") &&
+      canAddProfile ? (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="self-start"
+          onClick={openAddProfile}
+        >
+          Add a profile
+        </Button>
+      ) : null}
       <div className="flex flex-1 flex-col md:min-h-0">
         {/* Nothing renders between the provider header and the tab rail. The
             key is the first block of Profiles & Limits when that tab exists,
@@ -1861,7 +2279,16 @@ function ProviderDetail({
             >
               <ProviderTabBody
                 tab={tab}
-                state={state}
+                state={
+                  tab === "usage" && localSignInProfile !== undefined
+                    ? {
+                        ...state,
+                        profiles: state.profiles.filter(
+                          (profile) => profile.kind !== "ambient",
+                        ),
+                      }
+                    : state
+                }
                 providers={providers}
                 hostId={hostId}
                 detailPaneInert={detailPaneInert}
@@ -1910,12 +2337,14 @@ interface ProviderProfileTabProps {
   readonly canAddProfile: boolean;
   readonly onUsageSignIn: (() => void) | null;
   readonly startInReauth: boolean;
+  readonly onInitialSignInOpened: () => void;
   readonly failedAttempt: FailedProviderProfileAttempt | null;
   readonly onAddProfile: () => void;
   readonly onDismissFailedAttempt: () => void;
   readonly selectedProfileId: string | null;
   readonly onSelectedProfileIdChange: (profileId: string | null) => void;
   readonly profileEnablementAvailable: boolean;
+  readonly profileInventory: readonly ProviderProfile[];
   readonly profileEnablementPending: (profileId: string | null) => boolean;
   readonly onSetProfileEnabled: (
     profileId: string | null,

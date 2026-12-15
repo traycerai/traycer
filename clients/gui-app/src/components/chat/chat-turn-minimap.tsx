@@ -80,6 +80,8 @@ export interface ChatTurnMinimapProps {
   /** False keeps the turn model published for the tile bar, rail and all. */
   readonly shown: boolean;
   readonly side: EdgeSide;
+  /** Whether the rail draws turns, so the transcript keeps room beside it. */
+  readonly onRailDrawsChange: (draws: boolean) => void;
 }
 
 function clampIndex(index: number, itemCount: number): number {
@@ -118,6 +120,7 @@ export function ChatTurnMinimap(props: ChatTurnMinimapProps) {
     listRef,
     listStartRef,
     rows,
+    onRailDrawsChange,
     onSelect,
     senderFirst,
     shown,
@@ -249,9 +252,15 @@ export function ChatTurnMinimap(props: ChatTurnMinimapProps) {
     if (!railActive || viewport === null) return;
     const measure = (): void => {
       const viewportRect = viewport.getBoundingClientRect();
+      // The rows centre in the list's width less its scrollbar, whose gutter
+      // is always reserved (`chat-timeline.tsx`), so the bar's side is not
+      // the only side it moves.
+      const scroller = listRef.current?.getScrollableNode() ?? null;
+      const scrollbarWidth =
+        scroller === null ? 0 : scroller.offsetWidth - scroller.clientWidth;
       const width = resolveChatTurnMinimapHitStripWidth({
         rootFontSize: uiFontSize,
-        viewportWidth: viewportRect.width,
+        viewportWidth: viewportRect.width - scrollbarWidth,
         contentMaxWidth: readingWidthMaxPx({
           rootFontSize: uiFontSize,
           windowWidth: window.innerWidth,
@@ -276,9 +285,25 @@ export function ChatTurnMinimap(props: ChatTurnMinimapProps) {
       cancelAnimationFrame(frame);
       observer.disconnect();
     };
-  }, [bottomInset, railActive, readingWidthMaxPx, uiFontSize, viewportRef]);
+  }, [
+    bottomInset,
+    listRef,
+    railActive,
+    readingWidthMaxPx,
+    uiFontSize,
+    viewportRef,
+  ]);
 
   const visible = items.length > 0;
+  // The transcript keeps the rail's room beside its column only while the
+  // rail has turns to draw. Told from a layout effect so the column settles
+  // before the first paint, and only when the answer flips: the items are
+  // stable across a streaming token.
+  const drawsTurns = railActive && visible;
+  useLayoutEffect(() => {
+    onRailDrawsChange(drawsTurns);
+  }, [drawsTurns, onRailDrawsChange]);
+  useLayoutEffect(() => () => onRailDrawsChange(false), [onRailDrawsChange]);
   const isInert = hitStripWidth === null || hitStripWidth <= 0;
   const resolvedCurrentIndex = clampIndex(currentIndex, items.length);
   const resolvedCursorIndex = clampIndex(cursorIndex, items.length);

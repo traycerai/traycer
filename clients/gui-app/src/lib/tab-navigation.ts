@@ -79,8 +79,16 @@ import { isMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
   parseSystemTabOverlayView,
   withOverlayCleared,
+  type SystemOverlayParamKey,
 } from "@/lib/system-tab-overlay-search";
-import { isSettingsModalAvailable } from "@/stores/tabs/system-tab-modal-bridge";
+import {
+  areSystemModalsAvailable,
+  noteSystemModalRequest,
+} from "@/stores/tabs/system-tab-modal-bridge";
+import { useHistorySearchStore } from "@/stores/home/history-search-store";
+import { parseHistorySearch } from "@/lib/history-search";
+import { parseHistoryScope } from "@/lib/history-scope";
+import { armHistoryModalScope } from "@/lib/history-scope-handoff";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 
 export {
@@ -413,14 +421,16 @@ function isLandingPath(pathname: string): boolean {
 }
 
 /**
- * Whether Settings opened on a wide window while `pathname` shows REPLACES it
- * with the page beneath and the modal over that, instead of opening over it:
- * the phone's Settings page, the landing, and the signed-out quit surface
- * handing off once admitted are no page to keep under the modal.
+ * Whether a system modal (Settings, History) opened on a wide window while
+ * `pathname` shows REPLACES it with the page beneath and the modal over that,
+ * instead of opening over it: the phone's Settings and History pages, the
+ * landing, and the signed-out quit surface handing off once admitted are no
+ * page to keep under the modal.
  */
-export function settingsModalReplacesPath(pathname: string): boolean {
+export function systemModalReplacesPath(pathname: string): boolean {
   return (
     isSettingsPath(pathname) ||
+    isHistoryPath(pathname) ||
     isLandingPath(pathname) ||
     pathname === "/when-you-quit"
   );
@@ -634,25 +644,32 @@ function sameQueuedLocation(
 }
 
 /**
- * Whether Settings shows as the modal rather than the routed page: on a window
- * wider than a phone, once the app is up past the host-readiness gate
- * (`isSettingsModalAvailable`). A gated startup keeps the routed page, the one
+ * Whether Settings and History show as modals rather than routed pages: on a
+ * window wider than a phone, once the app is up past the host-readiness gate
+ * (`areSystemModalsAvailable`). A gated startup keeps the routed pages, the
  * form of Settings the gate lets through.
  */
-export function settingsShowsAsModal(): boolean {
-  return !isMobileViewport() && isSettingsModalAvailable();
+export function systemModalsShowAsModals(): boolean {
+  return !isMobileViewport() && areSystemModalsAvailable();
 }
 
 /**
- * Removes the Settings tab, a split's Settings pane included (the split
- * collapses to its other side): a wide window shows Settings only as the
- * modal, so a Settings page it still holds (restored from an earlier build or
- * from the phone width) is dropped.
+ * Removes the `kind` tab, a split's pane included (the split collapses to its
+ * other side): a wide window shows Settings and History only as modals, so a
+ * page of either it still holds (restored from an earlier build or from the
+ * phone width) is dropped.
  */
-export function dropSettingsTab(): void {
-  if (!tabCommandCoordinator.closeRef({ kind: "settings", id: "settings" }))
-    useTabsStore.getState().closeSystemTab("settings");
+export function dropSystemTab(kind: SystemModalKind): void {
+  if (!tabCommandCoordinator.closeRef({ kind, id: kind }))
+    useTabsStore.getState().closeSystemTab(kind);
 }
+
+export type SystemModalKind = "settings" | "history";
+
+const SYSTEM_MODAL_FLAG = {
+  settings: "settingsOverlay",
+  history: "historyOverlay",
+} as const satisfies Record<SystemModalKind, SystemOverlayParamKey>;
 
 function onlySystemOverlayChanged(
   previous: TabNavigationLocation,
@@ -683,15 +700,59 @@ function stableSearchKey(search: Readonly<Record<string, unknown>>): string {
 
 /**
  * `search` (a route's own search option: kept, reduced or replaced) with the
- * Settings modal open over it and no other overlay.
+ * `kind` modal open over it and no other overlay.
  */
-function withSettingsOverlay(
+function withSystemModal(
+  kind: SystemModalKind,
   search: NavigateOptions["search"],
 ): NavigateOptions["search"] {
   return (prev: Readonly<Record<string, unknown>>) => ({
     ...withOverlayCleared(routeSearch(search, prev)),
-    settingsOverlay: true,
+    [SYSTEM_MODAL_FLAG[kind]]: true,
   });
+}
+
+/**
+ * Sets what the modal replacing the Settings or History page at `location`
+ * shows (Settings' section; History's search and scope), and returns which
+ * modal that is. Done before any navigation, so what the page itself keeps as
+ * it unmounts (History's typed but unwritten query) lands after it.
+ */
+export function prepareSystemPageModal(
+  location: TabNavigationLocation,
+): SystemModalKind {
+  if (isHistoryPath(location.pathname)) {
+    seedHistoryModalFrom(location.search);
+    return "history";
+  }
+  useSettingsSectionStore
+    .getState()
+    .setSection(settingsSectionFromPath(location.pathname));
+  return "settings";
+}
+
+/** The system modal `search` has open, if any. */
+function openSystemModal(
+  search: Readonly<Record<string, unknown>> | undefined,
+): SystemModalKind | null {
+  const view = parseSystemTabOverlayView(search);
+  if (view.settingsOverlay) return "settings";
+  if (view.historyOverlay) return "history";
+  return null;
+}
+
+/**
+ * A `/epics` link's search and scope, carried into the History modal: the page
+ * reads them from its URL, the modal from its store. A link with none keeps
+ * the search the modal remembers.
+ */
+function seedHistoryModalFrom(
+  search: Readonly<Record<string, unknown>> | undefined,
+): void {
+  const params = search ?? {};
+  if (Object.keys(params).some((key) => key.startsWith("history")))
+    useHistorySearchStore.setState({ search: parseHistorySearch(params) });
+  armHistoryModalScope(parseHistoryScope(params));
 }
 
 /** The search a navigation with `search` lands on, from `prev`. */
@@ -1110,10 +1171,7 @@ export class TabNavigationController {
     options: TabNavigationOptions | undefined,
     noteNewTask: boolean,
   ): boolean {
-    if (requestedIntent.kind === "settings" && settingsShowsAsModal()) {
-      this.showSettingsModal(navigate, requestedIntent.section);
-      return true;
-    }
+    if (this.openSystemModalFor(navigate, requestedIntent)) return true;
     const layoutBefore = currentLayout();
     if (requestedIntent.kind === "open-epic") {
       const prepared = this.prepareDraftSwap(requestedIntent, layoutBefore);
@@ -1977,50 +2035,93 @@ export class TabNavigationController {
   }
 
   /**
-   * The phone's Settings page, shown on a window that is no longer a phone's
-   * while the app is up: it becomes the modal on `section`
-   * (`useSettingsPageBecomesModal`). Only once hydrated, so a navigation
+   * The phone's Settings or History page, shown on a window that is no longer
+   * a phone's while the app is up, becomes that modal
+   * (`useSystemPageBecomesModal`): Settings on the page's section, History
+   * with the page's search and scope. Only once hydrated, so a navigation
    * made while hydration was held is never replayed over a later page.
    */
-  showSettingsPageAsModal(
+  showSystemPageAsModal(
     navigate: NavigateFn,
-    section: SettingsSectionId,
+    location: TabNavigationLocation,
   ): void {
     if (!this.hydrationReady) return;
     this.navigator = navigate;
-    this.showSettingsModal(navigate, section);
+    this.showSystemPageAsModalAt(navigate, location);
   }
 
   /**
-   * Settings while the app is up on a window wider than a phone
-   * (`settingsShowsAsModal`): only ever the modal, over the page the window
-   * shows. Its page form (`/settings/<section>`, the Settings tab) is the
-   * phone's, and the routed page a blocked startup shows. A wide window that
-   * reaches it once the app is up (a deep link, a restored route, a window
-   * widened past the phone width, a caller that activates a Settings intent)
-   * drops the tab and shows that section in the modal instead.
+   * Opens the `kind` modal that `prepareSystemPageModal` already set up, for a
+   * page left by a step back through history before the modal opens.
+   */
+  showPreparedSystemModal(navigate: NavigateFn, kind: SystemModalKind): void {
+    if (!this.hydrationReady) return;
+    this.navigator = navigate;
+    this.showSystemModal(navigate, kind);
+  }
+
+  /**
+   * Opens the modal a Settings or History intent asks for while they show as
+   * modals (`systemModalsShowAsModals`); `false` for any other intent, or
+   * while they show as pages.
+   */
+  private openSystemModalFor(
+    navigate: NavigateFn,
+    intent: TabActivationIntent,
+  ): boolean {
+    if (!systemModalsShowAsModals()) return false;
+    if (intent.kind === "settings") {
+      noteSystemModalRequest();
+      useSettingsSectionStore.getState().setSection(intent.section);
+      this.showSystemModal(navigate, "settings");
+      return true;
+    }
+    if (intent.kind === "history") {
+      // A plain History open starts on all scopes, as `openHistory` does; a
+      // link carries its own scope through `prepareSystemPageModal`.
+      noteSystemModalRequest();
+      armHistoryModalScope("all");
+      this.showSystemModal(navigate, "history");
+      return true;
+    }
+    return false;
+  }
+
+  private showSystemPageAsModalAt(
+    navigate: NavigateFn,
+    location: TabNavigationLocation,
+  ): void {
+    this.showSystemModal(navigate, prepareSystemPageModal(location));
+  }
+
+  /**
+   * Settings or History while the app is up on a window wider than a phone
+   * (`systemModalsShowAsModals`): only ever the modal, over the page the
+   * window shows. The page form (`/settings/<section>` or `/epics`, the
+   * system tab) is the phone's, and for Settings the routed page a gated
+   * startup shows. A wide window that reaches it once the app is up (a deep
+   * link, a restored route, a window widened past the phone width, a caller
+   * that activates the intent) drops the tab and opens the modal instead.
+   * The caller has already set what the modal shows (Settings' section,
+   * History's search and scope).
    *
    * Opening it never adds a history entry. Over a page the flag is REPLACED
-   * onto the current entry. On a Settings path, on the signed-out quit
-   * surface handing off once admitted, or on the landing, the entry is
-   * replaced by the page beneath with the modal over it, so Back and Forward
-   * never land on an empty Settings route. The page beneath is the strip's
-   * backing tab; with an empty strip it is the new draft a window with nothing
-   * to show opens on, minted here: the landing's own redirect to it would
-   * drop the modal on the way.
+   * onto the current entry. On a system page, on the signed-out quit surface
+   * handing off once admitted, or on the landing, the entry is replaced by
+   * the page beneath with the modal over it, so Back and Forward never land
+   * on an empty page. The page beneath is the strip's backing tab; with an
+   * empty strip it is the new draft a window with nothing to show opens on,
+   * minted here: the landing's own redirect to it would drop the modal on the
+   * way.
    */
-  private showSettingsModal(
-    navigate: NavigateFn,
-    section: SettingsSectionId,
-  ): void {
-    useSettingsSectionStore.getState().setSection(section);
-    dropSettingsTab();
+  private showSystemModal(navigate: NavigateFn, kind: SystemModalKind): void {
+    dropSystemTab(kind);
     const location = this.currentLocationOrLanding();
-    if (!settingsModalReplacesPath(location.pathname)) {
+    if (!systemModalReplacesPath(location.pathname)) {
       void navigate({
         to: ".",
         replace: true,
-        search: withSettingsOverlay(true),
+        search: withSystemModal(kind, true),
       });
       return;
     }
@@ -2033,7 +2134,7 @@ export class TabNavigationController {
         ...backing,
         options: {
           ...backing.options,
-          search: withSettingsOverlay(backing.options.search),
+          search: withSystemModal(kind, backing.options.search),
         },
       },
       kind: "landing-replace",
@@ -2047,11 +2148,9 @@ export class TabNavigationController {
     kind: "history" | "settings",
     navigate: NavigateFn,
   ): void {
-    if (kind === "settings" && settingsShowsAsModal()) {
-      this.showSettingsModal(
-        navigate,
-        settingsSectionFromPath(location.pathname),
-      );
+    if (systemModalsShowAsModals()) {
+      noteSystemModalRequest();
+      this.showSystemPageAsModalAt(navigate, location);
       return;
     }
     const ref: TabRef = { kind, id: kind };
@@ -2135,25 +2234,24 @@ export class TabNavigationController {
     location: TabNavigationLocation,
     navigate: NavigateFn,
   ): void {
-    // Settings opened over a held `/draft/new` stays open over whatever the
+    // A modal opened over a held `/draft/new` stays open over whatever the
     // landing resolves to.
-    const keepSettings = parseSystemTabOverlayView(
-      location.search,
-    ).settingsOverlay;
+    const keepModal = openSystemModal(location.search);
     const resolved = hasRestoredTabs()
       ? null
       : this.mintLandingDraftNavigation();
     const navigation = resolved ?? this.backingNavigation();
     this.issueCorrection(navigate, {
-      navigation: keepSettings
-        ? {
-            ...navigation,
-            options: {
-              ...navigation.options,
-              search: withSettingsOverlay(navigation.options.search),
+      navigation:
+        keepModal === null
+          ? navigation
+          : {
+              ...navigation,
+              options: {
+                ...navigation.options,
+                search: withSystemModal(keepModal, navigation.options.search),
+              },
             },
-          }
-        : navigation,
       kind: resolved === null ? "landing-replace" : "external-replace",
       attempt: 0,
       correctionKey: locationIdentity(location),
