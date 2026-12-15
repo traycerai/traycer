@@ -1,4 +1,10 @@
-import { useEffect, useId, useRef, useState, type ReactElement } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useState,
+  type ReactElement,
+} from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -17,10 +23,12 @@ import type { InterviewQuestion } from "@traycer/protocol/persistence/epic/schem
 import type { SandboxListResponse } from "@traycer/protocol/host/sandbox-control";
 import {
   type BackgroundItem,
+  type ChatApprovalState,
   type ChatQueuedPromptItem,
   type ChatRequest,
   type ChatRunSettings,
 } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { CourierWorkerLists } from "@/components/courier/courier-worker-lists";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import {
   ChatAttachmentScopeContext,
@@ -72,7 +80,7 @@ import {
   sampleNoop,
 } from "@/components/sample-workspace/sample-workspace-scene";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { useMeasuredElementHeight } from "@/hooks/ui/use-measured-element-height";
+import { useLowerSurfacesInsetHeight } from "@/components/chat/chat-dock-overlay-list";
 import { cn } from "@/lib/utils";
 import {
   HostRuntimeProvider,
@@ -329,6 +337,39 @@ const QUEUED_PROMPT: ChatQueuedPromptItem = {
   createdAt: 1,
   updatedAt: 1,
 };
+
+const PENDING_TOOL_APPROVAL: ChatApprovalState = {
+  approvalId: "approval-lower-dock-1",
+  toolName: "shell",
+  description: "Run filler check",
+  input: null,
+  requestedAt: 1,
+  reason: null,
+  reviewing: null,
+  kind: "tool",
+  planId: null,
+  actions: [],
+};
+
+function fixtureQueuedItems(queue: boolean): ChatQueuedPromptItem[] {
+  const count = Number(
+    new URLSearchParams(window.location.search).get("queueCount") ?? "0",
+  );
+  if (count > 0) {
+    return Array.from({ length: count }, (_, index) => ({
+      ...QUEUED_PROMPT,
+      queueItemId: `queued-filler-${String(index + 1)}`,
+      messageId: `queued-filler-message-${String(index + 1)}`,
+    }));
+  }
+  return queue ? [QUEUED_PROMPT] : [];
+}
+
+function fixturePendingApprovals(): ReadonlyArray<ChatApprovalState> {
+  return new URLSearchParams(window.location.search).get("approval") === "1"
+    ? [PENDING_TOOL_APPROVAL]
+    : [];
+}
 
 const QUESTION: InterviewQuestion = {
   questionId: "question-1",
@@ -726,7 +767,7 @@ function surfaceProps(state: DockState): ChatLowerInteractionSurfacesProps {
     },
     approvals: {
       pendingFileEditApprovals: [],
-      pendingApprovals: [],
+      pendingApprovals: fixturePendingApprovals(),
       onFileEditDecision: sampleNoop,
       onApprovalDecision: sampleNoop,
       highlightedApprovalId: null,
@@ -740,7 +781,7 @@ function surfaceProps(state: DockState): ChatLowerInteractionSurfacesProps {
       editFoldersBlocked: false,
       value: {
         status: "running",
-        items: state.queue ? [QUEUED_PROMPT] : [],
+        items: fixtureQueuedItems(state.queue),
       },
       resumeRequested: false,
       keepPausedRequested: false,
@@ -774,10 +815,7 @@ function surfaceProps(state: DockState): ChatLowerInteractionSurfacesProps {
       onContinueOnTeamHosts: sampleNoop,
     },
     todo: state.chips === "many" ? longTodo : null,
-    restoreContext:
-      state.chips === "none"
-        ? { ...SAMPLE_RESTORE, accumulatedFileChanges: [] }
-        : SAMPLE_RESTORE,
+    restoreContext: fixtureRestoreContext(state.chips),
     providerFallback: NO_PROVIDER_FALLBACK,
     backgroundItems: state.chips === "many" ? BACKGROUND : [],
     backgroundStopPendingTaskIds: SAMPLE_NO_PENDING_STOPS,
@@ -832,14 +870,102 @@ function startState(): DockState {
   };
 }
 
+const LAYERED_SURFACE_DIALOG =
+  new URLSearchParams(window.location.search).get("layeredSurface") === "1";
+const DOCK_PANE_HEIGHT = queryPositiveInt(
+  new URLSearchParams(window.location.search),
+  "paneHeight",
+);
+const DOCK_LONG_FILES =
+  new URLSearchParams(window.location.search).get("longFiles") === "1";
+
+function fixtureRestoreContext(chips: ChipsState): typeof SAMPLE_RESTORE {
+  if (chips === "none") {
+    return { ...SAMPLE_RESTORE, accumulatedFileChanges: [] };
+  }
+  if (!DOCK_LONG_FILES) return SAMPLE_RESTORE;
+  const template = SAMPLE_RESTORE.accumulatedFileChanges[0];
+  return {
+    ...SAMPLE_RESTORE,
+    accumulatedFileChanges: Array.from({ length: 48 }, (_, index) => ({
+      ...template,
+      filePath: `src/overlay-fit-file-${String(index + 1)}.ts`,
+    })),
+  };
+}
+
+function fixturePaneStyle(
+  keyboardRow: boolean,
+): { readonly height: number; readonly flex: "none" } | undefined {
+  if (keyboardRow) return { height: 194, flex: "none" };
+  if (DOCK_PANE_HEIGHT === null) return undefined;
+  return { height: DOCK_PANE_HEIGHT, flex: "none" };
+}
+
+function FixtureLayeredDialog(): ReactElement | null {
+  if (!LAYERED_SURFACE_DIALOG) return null;
+  return (
+    <div
+      role="dialog"
+      aria-label="Fixture dialog"
+      data-testid="lower-dock-fixture-dialog"
+      className="absolute left-4 top-12 z-50"
+    >
+      <button type="button">Dialog action</button>
+    </div>
+  );
+}
+
+function StandaloneKeyboardRow(props: {
+  readonly shown: boolean;
+  readonly onNode: (element: HTMLDivElement | null) => void;
+  readonly state: DockState;
+  readonly rowWorkers: CourierWorkerLists;
+}): ReactElement | null {
+  const { onNode, shown, state, rowWorkers } = props;
+  const [node, setNode] = useState<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    if (shown) onNode(node);
+  }, [node, onNode, shown]);
+  if (!shown) return null;
+  return (
+    <div
+      ref={setNode}
+      data-testid="keyboard-row-fallback"
+      data-chat-lower-surfaces-overlay=""
+      className="absolute inset-x-0 bottom-0 z-20 flex flex-col"
+    >
+      <div className="flex flex-wrap items-center gap-x-1.5 pb-2">
+        <CourierSkinContext value={state.view === "bots"}>
+          <CourierWorkingContext value={botWorks(state)}>
+            <CourierBotDoingContext value={state.doing}>
+              <CourierWorkingLine
+                epicId={EPIC_ID}
+                chatId={CHAT_ID}
+                self={BOT_AGENT}
+                workers={rowWorkers}
+                stopTargets={[]}
+                working={botWorks(state)}
+                stepShown
+              />
+            </CourierBotDoingContext>
+          </CourierWorkingContext>
+        </CourierSkinContext>
+      </div>
+      <div data-composer-shell="" className="h-16 shrink-0" />
+    </div>
+  );
+}
+
 export function LowerDockRowFixture(): ReactElement {
   const [state, setState] = useState(startState);
   const [keyboardRow, setKeyboardRow] = useState(keyboardRowFixture);
+  const standaloneRow = keyboardRow || standaloneRowFixture;
   const rowListId = useId();
   const rowOpen = useWorkerListOpen(EPIC_ID, CHAT_ID);
   const binding = useHostBinding();
-  const { setElement, element, height } = useMeasuredElementHeight(false);
-  const transcript = useRef<HTMLDivElement | null>(null);
+  const { setElement, element, height } = useLowerSurfacesInsetHeight(false);
+  const [transcript, setTranscript] = useState<HTMLDivElement | null>(null);
   const restored =
     new URLSearchParams(window.location.search).get("restored") === "1";
   const queueStages = state.reconnecting
@@ -977,7 +1103,7 @@ export function LowerDockRowFixture(): ReactElement {
       },
       state: () => state,
       scrollTo: (end) => {
-        const list = transcript.current;
+        const list = transcript;
         if (list === null) return;
         list.scrollTop = end === "top" ? 0 : list.scrollHeight;
       },
@@ -1020,7 +1146,7 @@ export function LowerDockRowFixture(): ReactElement {
         return opened;
       },
     };
-  }, [keyboardRow, state]);
+  }, [keyboardRow, state, transcript]);
   return (
     <div
       data-testid="lower-dock-tile"
@@ -1033,24 +1159,14 @@ export function LowerDockRowFixture(): ReactElement {
           Filler bot
         </div>
       )}
-      {new URLSearchParams(window.location.search).get("layeredSurface") ===
-      "1" ? (
-        <div
-          role="dialog"
-          aria-label="Fixture dialog"
-          data-testid="lower-dock-fixture-dialog"
-          className="absolute left-4 top-12 z-50"
-        >
-          <button type="button">Dialog action</button>
-        </div>
-      ) : null}
+      <FixtureLayeredDialog />
       <div
         data-chat-pane=""
         className="relative flex min-h-0 flex-1 flex-col [container-type:size]"
-        style={keyboardRow ? { height: 194, flex: "none" } : undefined}
+        style={fixturePaneStyle(keyboardRow)}
       >
         <div
-          ref={transcript}
+          ref={setTranscript}
           data-testid="lower-dock-transcript"
           data-chat-transcript=""
           className="min-h-0 flex-1 overflow-y-auto px-4 pt-3"
@@ -1077,13 +1193,15 @@ export function LowerDockRowFixture(): ReactElement {
             <CourierWorkingContext value={botWorks(state)}>
               <CourierBotDoingContext value={state.doing}>
                 <div
-                  ref={setElement}
+                  ref={standaloneRow ? undefined : setElement}
                   className="group/lower-surfaces pointer-events-none absolute inset-x-0 bottom-0 z-10"
                   data-chat-lower-surfaces-overlay=""
-                  hidden={keyboardRow}
-                  inert={keyboardRow}
+                  hidden={standaloneRow}
+                  inert={standaloneRow}
                 >
-                  <ChatDockRowLeadContext value={keyboardRow ? null : rowLead}>
+                  <ChatDockRowLeadContext
+                    value={standaloneRow ? null : rowLead}
+                  >
                     <div className="pointer-events-none">{surfaces}</div>
                   </ChatDockRowLeadContext>
                 </div>
@@ -1091,32 +1209,12 @@ export function LowerDockRowFixture(): ReactElement {
             </CourierWorkingContext>
           </CourierSkinContext>
         )}
-        {keyboardRow ? (
-          <div
-            data-testid="keyboard-row-fallback"
-            data-chat-lower-surfaces-overlay=""
-            className="absolute inset-x-0 bottom-0 z-20 flex flex-col"
-          >
-            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-2">
-              <CourierSkinContext value={state.view === "bots"}>
-                <CourierWorkingContext value={botWorks(state)}>
-                  <CourierBotDoingContext value={state.doing}>
-                    <CourierWorkingLine
-                      epicId={EPIC_ID}
-                      chatId={CHAT_ID}
-                      self={BOT_AGENT}
-                      workers={rowWorkers}
-                      stopTargets={[]}
-                      working={botWorks(state)}
-                      stepShown
-                    />
-                  </CourierBotDoingContext>
-                </CourierWorkingContext>
-              </CourierSkinContext>
-            </div>
-            <div data-composer-shell="" className="h-16 shrink-0" />
-          </div>
-        ) : null}
+        <StandaloneKeyboardRow
+          shown={standaloneRow}
+          onNode={setElement}
+          state={state}
+          rowWorkers={rowWorkers}
+        />
       </div>
       {restored ? (
         <CourierSkinContext value={skin}>
@@ -1239,6 +1337,7 @@ if (rootSize > 0) {
 }
 const fixtureQuery = new URLSearchParams(window.location.search);
 const keyboardRowFixture = fixtureQuery.get("keyboardRow") === "1";
+const standaloneRowFixture = fixtureQuery.get("standaloneRow") === "1";
 if (keyboardRowFixture || fixtureQuery.get("phoneLayout") === "1") {
   setPhoneLayoutOnly(true);
 }

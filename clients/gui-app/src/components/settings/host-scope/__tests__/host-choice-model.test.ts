@@ -255,6 +255,7 @@ describe("hostChoice", () => {
     expect(waking).toMatchObject({
       compactLabel: "Suspended",
       wakeLabel: "Wake · $0.12/h · Your credits",
+      wakeCue: "Wake",
       consequence:
         "Wakes on selection · $1.20 an hour while awake · uses your credits",
     });

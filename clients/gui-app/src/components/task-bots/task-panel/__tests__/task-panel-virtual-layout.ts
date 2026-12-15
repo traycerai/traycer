@@ -82,8 +82,9 @@ function remeasureRows(): void {
 function trackList<
   TScrollElement extends Element,
   TItemElement extends Element,
+  TKey extends ReactVirtual.Key,
 >(
-  instance: ReactVirtual.Virtualizer<TScrollElement, TItemElement>,
+  instance: ReactVirtual.Virtualizer<TScrollElement, TItemElement, TKey>,
 ): () => void {
   const remeasure = (): void => {
     const scroller = instance.scrollElement;

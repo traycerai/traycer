@@ -14,13 +14,19 @@ declare global {
         readonly emoji: string | null;
       }>;
       readonly appendSend: () => void;
+      /** Replaces the running turn's latest send while its row stays mounted. */
+      readonly setRunningText: (text: string) => void;
       /** Appends a bot row while the test keeps focus on a prior action. */
       readonly appendBotMessage: () => void;
       readonly replyText: () => string | null;
       readonly setEditable: (editable: boolean) => void;
       readonly bindScope: () => void;
+      /** Removes the chat scope while leaving the transcript mounted. */
+      readonly unbindScope: () => void;
       readonly setOwnActions: (mode: "copy-only" | "four" | "five") => void;
+      readonly setOwnText: (text: string) => void;
       readonly setComposerInset: (px: number) => void;
+      readonly hasThreadTab: () => boolean;
     };
   }
 }

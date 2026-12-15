@@ -47,6 +47,7 @@ import {
   useCourierSkin,
 } from "@/components/courier/courier-skin-context";
 import { courierBotDoing } from "@/components/courier/courier-bot-doing";
+import { withHeldReplyQuote } from "@/components/courier/courier-reply-quote";
 import {
   useCourierChatSkin,
   useIsCourierChat,
@@ -118,7 +119,7 @@ import {
 import { chatOpencodeLine } from "@/lib/chat/opencode-line";
 import { ChatRetirementHoldContext } from "@/components/chat/composer/chat-retirement-hold-context";
 import type { SetupCardWindowIdentity } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
-import { useMeasuredElementHeight } from "@/hooks/ui/use-measured-element-height";
+import { useLowerSurfacesInsetHeight } from "@/components/chat/chat-dock-overlay-list";
 import {
   FORK_ON_SOURCE_HOST,
   useChatMessageActions,
@@ -2424,17 +2425,18 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
   // so its reply stream can flow visually behind it. Measuring the whole
   // overlay as one unit (rather than composer/queued-surface separately) is
   // a deliberate scope narrowing: the composer and queued surface are not
-  // measured separately. `useMeasuredElementHeight` (extracted so this
+  // measured separately. `useLowerSurfacesInsetHeight` (extracted so this
   // measurement -> prop contract is directly testable)
   // owns the ResizeObserver plumbing. A concealed tile holds the height
   // against its composer's focused-only banners, which drop when it is
   // concealed and return when it is shown; anything else the dock gains or
-  // loses while concealed still moves it.
+  // loses while concealed still moves it. A list a chip opens is left out of
+  // the reading: it lies over the conversation rather than moving it.
   const {
     setElement: setLowerSurfacesElement,
     element: lowerSurfacesElement,
     height: lowerSurfacesHeight,
-  } = useMeasuredElementHeight(!view.surfaceVisible);
+  } = useLowerSurfacesInsetHeight(!view.surfaceVisible);
   // Shared transcript jump: resolve the owning message, expand the card via its
   // open-store, and bump the scroll request the messages surface watches. Both
   // the Background panel rows and the autonomous-resume marker route through
@@ -5575,14 +5577,29 @@ function useChatTileSessionViewModel(
         // message's own folders. Cancelling leaves the edit open, its text and
         // picks untouched.
         const queueItemId = activeEditingQueueItemId;
+        const replyQuote = uiState.queueEditReplyQuote;
         return submitThroughRebindGate({
           submit: input,
           dispatch: (message) => {
             const actionId = chatActions.submitQueueEdit({
               queueItemId,
               editSessionId,
-              content: message.content,
-              restore: message.restore,
+              content:
+                replyQuote === null
+                  ? message.content
+                  : withHeldReplyQuote(replyQuote, message.content),
+              // A save the host refuses hands this back to the person, a
+              // reply's held quote in front as in the queued message.
+              restore:
+                replyQuote === null
+                  ? message.restore
+                  : {
+                      ...message.restore,
+                      content: withHeldReplyQuote(
+                        replyQuote,
+                        message.restore.content,
+                      ),
+                    },
               settings: message.settings,
               intent:
                 message.deliveryPolicy === "after_safe_point"
@@ -5623,6 +5640,7 @@ function useChatTileSessionViewModel(
     [
       activeEditingQueueItemId,
       activeEditingMessageId,
+      uiState.queueEditReplyQuote,
       uiState.queueEditSessionId,
       props.restingSandbox,
       submitBoundSandboxMessage,

@@ -21,6 +21,8 @@ import {
   courierCapsuleGapPx,
   courierCapsuleRowRoomPx,
 } from "@/components/courier/courier-strip-room";
+import { CourierFocusMenuItem } from "@/components/courier/courier-focus-menu";
+import { useCourierFocusMenu } from "@/components/courier/use-courier-focus-menu";
 import { CourierBubbleTouchLine } from "@/components/courier/courier-touch-actions";
 import {
   CourierActionLineContext,
@@ -742,6 +744,17 @@ export function BubbleActionButton(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const { size, tooltipBoundary } = useCourierActionLine();
+  const focusMenu = useCourierFocusMenu();
+  if (focusMenu !== null) {
+    return (
+      <CourierFocusMenuItem
+        menu={focusMenu}
+        label={props.label}
+        onSelect={props.onClick}
+        icon={props.children}
+      />
+    );
+  }
   return (
     <TooltipWrapper
       label={props.label}

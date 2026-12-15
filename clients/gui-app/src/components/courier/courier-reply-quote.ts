@@ -54,6 +54,17 @@ export function courierReplyExcerpt(reply: CourierReply): string {
 }
 
 /**
+ * {@link courierReplyExcerpt} for a reply already sent, read back from its
+ * quote: what the bar above the message box showed while it was written.
+ */
+export function courierReplyQuoteExcerpt(quote: CourierReplyQuote): string {
+  const text = quote.lines.join("\n");
+  return oneLine(
+    quote.quoted?.kind === "block" ? markdownToPlainText(text) : text,
+  );
+}
+
+/**
  * The first line of the message a reply's quote holds, as its strip shows it:
  * a bot's message's first paragraph, heading, list item or other block as a
  * reader sees it, a person's first line as they wrote it. The quote's own
@@ -128,6 +139,49 @@ export function courierReplyQuoteOf(
     return null;
   }
   return quote;
+}
+
+/** A reply's quote held out of an edit: the node as stored, and its reading. */
+export interface HeldReplyQuote {
+  readonly node: JsonContent;
+  readonly quote: CourierReplyQuote;
+}
+
+/**
+ * The quote an edit of `content` holds out of the editor: the leading quote of
+ * a reply that names the message it answers. `null` for any other message,
+ * one leading with a quote the person wrote or with a reply's quote from
+ * before replies named their message included: those edit as text.
+ */
+export function heldReplyQuoteOf(
+  content: JsonContent | null,
+): HeldReplyQuote | null {
+  const quote = leadingReplyQuote(content);
+  if (content === null || quote === null || quote.quoted === null) return null;
+  // A quote read from the content is its first node.
+  const [node] = content.content ?? [];
+  return { node, quote };
+}
+
+/** `own`, what the person wrote, sent behind the held quote as stored. */
+export function withHeldReplyQuote(
+  held: HeldReplyQuote,
+  own: JsonContent,
+): JsonContent {
+  return { ...own, content: [held.node, ...(own.content ?? [])] };
+}
+
+/**
+ * What the person wrote in `edited`, an edit of `original`: all of it, or for
+ * a reply whose quote the edit holds, what follows that quote. Whether an
+ * edit may be sent is read from this.
+ */
+export function editOwnContent(
+  original: JsonContent | null,
+  edited: JsonContent,
+): JsonContent {
+  if (heldReplyQuoteOf(original) === null) return edited;
+  return leadingReplyQuote(edited)?.rest ?? edited;
 }
 
 /**

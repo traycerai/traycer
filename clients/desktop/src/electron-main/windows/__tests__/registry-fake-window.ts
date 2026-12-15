@@ -138,6 +138,9 @@ export class RegistryFakeWindow implements CloseToTrayManagedWindow {
   minimize(): void {}
   maximize(): void {}
   unmaximize(): void {}
+  restore(): void {
+    this.minimized = false;
+  }
   isDestroyed(): boolean {
     return this.destroyed;
   }

@@ -135,6 +135,7 @@ describe("epic canvas dnd-kit data guards", () => {
       nodeId: "node-1",
       ownerUserId: null,
       mentionOnly: false,
+      chatRow: false,
     });
     expect(
       readEpicCanvasDragSourceData({

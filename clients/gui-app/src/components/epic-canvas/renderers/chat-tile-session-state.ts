@@ -10,6 +10,7 @@ import type { RestoreResultEntry } from "@traycer/protocol/persistence/epic/chec
 import type { TokenUsage } from "@traycer/protocol/persistence/epic/foundation";
 import type { AuthProfile } from "@/stores/auth/auth-store";
 import type { ChatMessageEditing } from "@/components/chat/chat-message";
+import type { HeldReplyQuote } from "@/components/courier/courier-reply-quote";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 import {
   isWindowedTranscript,
@@ -88,6 +89,13 @@ export interface ChatTileUiState {
    * `editingQueueItemId` is.
    */
   readonly queueEditSessionId: string | null;
+  /**
+   * The reply quote the queued message being edited leads with, held out of
+   * the composer: the edit shows it as a card and saves it in front of what
+   * the person wrote, as stored. `null` for a message that is no reply, and
+   * whenever `editingQueueItemId` is.
+   */
+  readonly queueEditReplyQuote: HeldReplyQuote | null;
   readonly confirmingDeleteMessageId: string | null;
   readonly inlineEdit: InlineEditState | null;
   readonly revertOnEditOpen: boolean;
@@ -104,6 +112,7 @@ export type ChatTileUiAction =
       readonly type: "beginQueueEdit";
       readonly queueItemId: string;
       readonly sessionId: string;
+      readonly replyQuote: HeldReplyQuote | null;
     }
   | {
       readonly type: "endQueueEdit";
@@ -148,6 +157,7 @@ export function createInitialChatTileUiState(): ChatTileUiState {
   return {
     editingQueueItemId: null,
     queueEditSessionId: null,
+    queueEditReplyQuote: null,
     confirmingDeleteMessageId: null,
     inlineEdit: null,
     revertOnEditOpen: false,
@@ -165,12 +175,14 @@ export function chatTileUiReducer(
         ...state,
         editingQueueItemId: action.queueItemId,
         queueEditSessionId: action.sessionId,
+        queueEditReplyQuote: action.replyQuote,
       };
     case "endQueueEdit":
       return {
         ...state,
         editingQueueItemId: null,
         queueEditSessionId: null,
+        queueEditReplyQuote: null,
       };
     case "setConfirmingDeleteMessageId":
       return {

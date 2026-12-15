@@ -183,7 +183,6 @@ import {
   type SandboxStaging,
   type SandboxStagingSurface,
 } from "@/components/composer/use-sandbox-staging";
-import { EMPTY_SANDBOX } from "@/lib/sandboxes/sandbox-strings";
 import type { HostSwitcherComposerMode } from "@/components/settings/host-scope/host-switcher";
 import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -555,6 +554,7 @@ export function ActiveHostWorkspaceControls(
     hosts: hostOptions.hosts,
     forkOnNew: null,
   });
+  const sandboxStaged = sandboxIsStaged(staging);
   const visibleHostOptions = hostPickerOptionsForScope(
     props.hostScope,
     activeRows.selected,
@@ -673,13 +673,13 @@ export function ActiveHostWorkspaceControls(
           intent="pin"
         />
         <SandboxStagingExtras staging={staging} disabled={disabled} />
-        <section
-          aria-label="Folders"
-          data-testid="host-workspace-selector-folders-section"
-          className="w-full max-w-full min-w-0"
-        >
-          <DropdownMenuLabel>Folders</DropdownMenuLabel>
-          <SandboxWorkspaceSlot staging={staging}>
+        {sandboxStaged ? null : (
+          <section
+            aria-label="Folders"
+            data-testid="host-workspace-selector-folders-section"
+            className="w-full max-w-full min-w-0"
+          >
+            <DropdownMenuLabel>Folders</DropdownMenuLabel>
             <HomeWorkspaceRows
               workspaceSource={workspaceSource}
               resolvedFolders={resolved.folders}
@@ -691,12 +691,12 @@ export function ActiveHostWorkspaceControls(
               seedIntentOverride={props.seedIntentOverride}
               restingMode="rows"
               hostSlot={null}
-              emptySandbox={false}
+              sandboxStaged={false}
               disabled={disabled}
               disabledReason={disabledReason}
             />
-          </SandboxWorkspaceSlot>
-        </section>
+          </section>
+        )}
       </div>
     );
   }
@@ -724,8 +724,8 @@ export function ActiveHostWorkspaceControls(
   );
   const deviceSelect = wrapWorkspaceHostSwitcher(switcher, disabledReason);
   // The host switcher stays where it is while a sandbox is staged: only the
-  // workspace summary beside it reads `Empty sandbox`, so the picker that
-  // just staged keeps its trigger and focus.
+  // folder control beside it goes, so the picker that just staged keeps its
+  // trigger and focus.
   return (
     <>
       <HomeWorkspaceRows
@@ -739,7 +739,7 @@ export function ActiveHostWorkspaceControls(
         seedIntentOverride={props.seedIntentOverride}
         restingMode="summary"
         hostSlot={deviceSelect}
-        emptySandbox={staging !== null && staging.stage !== null}
+        sandboxStaged={sandboxStaged}
         disabled={disabled}
         disabledReason={disabledReason}
       />
@@ -960,32 +960,11 @@ function stagingComposer(
 }
 
 /**
- * The popover's workspace slot: `Empty sandbox` while a sandbox is staged,
- * else the surface's own folder rows.
+ * A staged sandbox holds no folder until the agent or the terminal fetches
+ * one, so no folder control is shown for it.
  */
-function SandboxWorkspaceSlot(props: {
-  readonly staging: SandboxStaging | null;
-  readonly children: ReactNode;
-}): ReactNode {
-  if (props.staging === null || props.staging.stage === null) {
-    return props.children;
-  }
-  return <EmptySandboxSummary />;
-}
-
-/**
- * A staged sandbox's workspace is the new host's, which holds no folder
- * until the agent or the terminal fetches one.
- */
-function EmptySandboxSummary(): ReactNode {
-  return (
-    <span
-      className="min-w-0 truncate px-1.5 py-1 text-ui-sm text-muted-foreground opacity-70"
-      data-testid="workspace-summary-empty-sandbox"
-    >
-      {EMPTY_SANDBOX}
-    </span>
-  );
+function sandboxIsStaged(staging: SandboxStaging | null): boolean {
+  return staging !== null && staging.stage !== null;
 }
 
 /** The consequences block under the staged host, and the shape sheet. */
@@ -1043,8 +1022,8 @@ function HomeWorkspaceRows(props: {
   readonly seedIntentOverride: SeedIntentOverride | null;
   readonly restingMode: "rows" | "summary";
   readonly hostSlot: ReactNode;
-  /** The summary reads `Empty sandbox`: a sandbox is staged. */
-  readonly emptySandbox: boolean;
+  /** A sandbox is staged, so the summary shows no folder control. */
+  readonly sandboxStaged: boolean;
   readonly disabled: boolean;
   readonly disabledReason: string | null;
 }) {
@@ -1600,7 +1579,7 @@ function HomeWorkspaceRows(props: {
         <HomeWorkspaceSummaryControl
           items={items}
           hostSlot={props.hostSlot}
-          emptySandbox={props.emptySandbox}
+          sandboxStaged={props.sandboxStaged}
           addFolderPending={addFolderPending}
           onAddFolder={addFolders}
           onEditEnvironment={handleEditEnvironment}
@@ -1647,7 +1626,7 @@ function HomeWorkspaceRows(props: {
 function HomeWorkspaceSummaryControl(props: {
   readonly items: ReadonlyArray<WorkspaceRunItem>;
   readonly hostSlot: ReactNode;
-  readonly emptySandbox: boolean;
+  readonly sandboxStaged: boolean;
   readonly addFolderPending: boolean;
   readonly onAddFolder: AddFolderHandler;
   readonly onEditEnvironment: (workspacePath: string) => void;
@@ -1681,9 +1660,7 @@ function HomeWorkspaceSummaryControl(props: {
           {props.hostSlot}
         </div>
       )}
-      {props.emptySandbox ? (
-        <EmptySandboxSummary />
-      ) : (
+      {props.sandboxStaged ? null : (
         <div className="min-w-0 flex-[1_1_auto] max-w-[min(100%,34rem)] overflow-hidden">
           <WorkspaceFolderSummaryControl
             onFirstTaskSetupComplete={

@@ -39,6 +39,8 @@ import {
 } from "@/components/courier/courier-reactions-context";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import { CourierReactionChoices } from "@/components/courier/courier-reaction-choices";
+import { CourierFocusReactions } from "@/components/courier/courier-focus-menu";
+import { useCourierFocusMenu } from "@/components/courier/use-courier-focus-menu";
 import {
   COURIER_REACTION_EMOJI,
   courierReactionName,
@@ -544,6 +546,16 @@ function CourierReactionMenu(props: {
     picked.current = true;
     onPick(emoji);
   };
+  const focusMenu = useCourierFocusMenu();
+  if (focusMenu !== null) {
+    return (
+      <CourierFocusReactions
+        menu={focusMenu}
+        current={current}
+        onPick={onPick}
+      />
+    );
+  }
   return (
     <DropdownMenu
       onOpenChange={(open) => {

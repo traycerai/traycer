@@ -16,6 +16,11 @@ import {
 import { HostSwitcherNewSandbox } from "./host-switcher-new-sandbox";
 import { ConnectComputerAction } from "@/components/host/connect-computer-action";
 import {
+  HOST_PICKER_ACTION_ICON,
+  HOST_PICKER_ACTION_ROW,
+  HOST_PICKER_STATUS_LINE,
+} from "./host-picker-action-row";
+import {
   PickerPopover,
   PickerPopoverContent,
   PickerPopoverTrigger,
@@ -385,10 +390,11 @@ export function HostSwitcher(props: HostSwitcherProps): ReactNode {
             // own width under a wider trigger reads as an unrelated panel that
             // happened to land there — the connection between "this row" and "these
             // choices" is carried by the shared left edge AND the shared width. The
-            // 20rem is a FLOOR for the narrow case (the rail, whose trigger is far
-            // too narrow to read host names in), not a size.
+            // 24rem is a FLOOR for the narrow case (the rail, whose trigger is far
+            // too narrow to read host names in), not a size: it is what the five
+            // type filters need to share one line.
             className={cn(
-              "w-[min(90vw,20rem)] min-w-[var(--radix-popover-trigger-width)] max-w-[var(--radix-popover-content-available-width)]",
+              "w-[min(90vw,24rem)] min-w-[var(--radix-popover-trigger-width)] max-w-[var(--radix-popover-content-available-width)]",
               surface.list,
             )}
             data-testid="settings-host-switcher-list"
@@ -639,7 +645,7 @@ function hostSwitcherMenuFooter(
   return (
     <>
       {unavailable !== null ? (
-        <p role="status" className="px-3 py-1 text-ui-xs text-muted-foreground">
+        <p role="status" className={HOST_PICKER_STATUS_LINE}>
           {unavailable}
         </p>
       ) : null}
@@ -651,31 +657,32 @@ function hostSwitcherMenuFooter(
             onDismiss={onDismiss}
           />
           {composer.showConnectComputer ? (
-            <ConnectComputerAction
-              beforeOpen={() => {
-                onDismiss();
-                return true;
-              }}
-              size="sm"
-            />
+            // Starts on the rows' icon column.
+            <div className="px-2 py-1">
+              <ConnectComputerAction
+                beforeOpen={() => {
+                  onDismiss();
+                  return true;
+                }}
+                size="sm"
+              />
+            </div>
           ) : null}
         </>
       )}
       {action === null ? null : (
-        <Button
+        <button
           type="button"
-          variant="ghost"
-          size="sm"
-          className="w-full justify-start"
+          className={HOST_PICKER_ACTION_ROW}
           data-testid={action.testId}
           onClick={() => {
             onDismiss();
             action.onSelect();
           }}
         >
-          <action.icon aria-hidden />
+          <action.icon aria-hidden className={HOST_PICKER_ACTION_ICON} />
           {action.label}
-        </Button>
+        </button>
       )}
     </>
   );
