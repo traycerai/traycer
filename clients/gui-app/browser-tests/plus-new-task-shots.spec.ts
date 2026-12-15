@@ -1,25 +1,14 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
-import {
-  MODES,
-  PHONES,
-  holdFinger,
-  openDrawer,
-  rowOf,
-} from "./support/mobile-drawer.ts";
 
 // Pictures of the plain "New task in …" + button and the Factory checkbox in a
-// task row's Labels submenu, in dark and light, on desktop (1280) and phone
-// (390). Saved with the test's output path:
+// task row's Labels submenu, in dark and light, on desktop (1280). Saved with
+// the test's output path:
 //   plus-desktop-dark.png, plus-desktop-light.png,
-//   plus-phone-dark.png, plus-phone-light.png,
-//   labels-factory-desktop-dark.png, labels-factory-desktop-light.png,
-//   labels-factory-phone-dark.png, labels-factory-phone-light.png.
+//   labels-factory-desktop-dark.png, labels-factory-desktop-light.png.
 
 const DESKTOP = { width: 1280, height: 800 } as const;
-const PHONE = PHONES[0];
-const BROWSER_MODE = MODES[0];
 
 async function expectTheme(page: Page, theme: "dark" | "light"): Promise<void> {
   if (theme === "dark") {
@@ -110,69 +99,6 @@ for (const theme of ["dark", "light"] as const) {
 
         await page.screenshot({
           path: testInfo.outputPath(`labels-factory-desktop-${theme}.png`),
-        });
-      });
-    });
-
-    test.describe("phone 390", () => {
-      test.use({
-        viewport: { width: PHONE.width, height: PHONE.height },
-        deviceScaleFactor: 1,
-      });
-
-      test("task-list drawer: section + is named New task in … with no menu open", async ({
-        page,
-      }, testInfo) => {
-        await openDrawer(page, BROWSER_MODE, null);
-        await expectTheme(page, theme);
-
-        const drawer = page.getByTestId("mobile-task-list");
-        const plus = drawer
-          .locator("[data-task-list-section]")
-          .first()
-          .getByRole("button", { name: /^New task in / });
-        await expect(plus).toBeVisible();
-        await expect(page.getByRole("menu")).toHaveCount(0);
-
-        await page.screenshot({
-          path: testInfo.outputPath(`plus-phone-${theme}.png`),
-        });
-      });
-
-      test.describe("by touch", () => {
-        test.use({ hasTouch: true });
-
-        test("long-pressing a drawer row and tapping Labels shows the Factory checkbox", async ({
-          page,
-        }, testInfo) => {
-          await openDrawer(page, BROWSER_MODE, null);
-          await expectTheme(page, theme);
-
-          const box = await rowOf(page, "Onboarding copy").boundingBox();
-          expect(box).not.toBeNull();
-          if (box === null) throw new Error("no row");
-          const finger = await holdFinger(
-            page,
-            { x: 86, y: box.y + box.height / 2 },
-            900,
-          );
-          await expect(page.getByRole("menu").first()).toBeVisible();
-          await finger.lift();
-          await nextFrames(page, 10);
-
-          await page.getByRole("menuitem", { name: "Labels" }).tap();
-          await expect(page.getByRole("menu")).toHaveCount(2);
-          await expect(
-            page
-              .getByRole("menu")
-              .last()
-              .getByRole("menuitemcheckbox", { name: /Factory/ }),
-          ).toBeVisible();
-          await nextFrames(page, 4);
-
-          await page.screenshot({
-            path: testInfo.outputPath(`labels-factory-phone-${theme}.png`),
-          });
         });
       });
     });

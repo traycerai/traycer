@@ -177,14 +177,6 @@ vi.mock("@/components/layout/shell/phone-shell", async (importOriginal) => ({
   PhoneTabCommands: () => <div data-testid="phone-tab-commands-stub" />,
 }));
 
-// The phone's task list mounts the real strip controller and list, which this
-// suite does not exercise; what it asks is which drawer a form mounts.
-vi.mock("@/components/layout/shell/mobile-task-list-drawer", () => ({
-  MobileTaskListDrawer: () => (
-    <div data-testid="mobile-task-list-drawer-stub" />
-  ),
-}));
-
 // Rendered unconditionally so the surface row's clipping contract can be
 // asserted; the real host self-gates on a focused/visible draft surface.
 vi.mock("@/components/home/terminal-panel/landing-terminal-host", () => ({
@@ -340,7 +332,6 @@ describe("<AppShell /> across a form change", () => {
     queryClient = renderAppShell();
     await screen.findByTestId("mobile-nav-drawer-stub");
     expect(screen.getByTestId("phone-tab-commands-stub")).not.toBeNull();
-    expect(screen.queryByTestId("mobile-task-list-drawer-stub")).toBeNull();
     act(() => {
       useSignOutConfirmStore.getState().setOpen(true);
     });
@@ -362,7 +353,6 @@ describe("<AppShell /> across a form change", () => {
     await rotateToStrip();
 
     expect(screen.getByTestId("mobile-nav-drawer-stub")).not.toBeNull();
-    expect(screen.queryByTestId("mobile-task-list-drawer-stub")).toBeNull();
     expect(screen.getByTestId("confirm-destructive-dialog")).not.toBeNull();
   });
 
@@ -371,7 +361,6 @@ describe("<AppShell /> across a form change", () => {
 
     await rotateToStrip();
 
-    expect(screen.queryByTestId("mobile-task-list-drawer-stub")).toBeNull();
     expect(screen.queryByTestId("mobile-nav-drawer-stub")).toBeNull();
     expect(screen.getByTestId("confirm-destructive-dialog")).not.toBeNull();
   });

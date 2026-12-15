@@ -7,22 +7,14 @@ import {
 } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
-import {
-  MODES,
-  holdFinger,
-  openDrawer,
-  tabsState,
-  type Mode,
-} from "./support/mobile-drawer.ts";
 
 // With Home on, the left task list draws Home's fixed row under its controls
-// row, and the phone's drawer draws it under its top row. Over the list the
-// row's icon stands in the section headings' icon column and its label where
-// their names start; the collapsed rail draws a divider and Home's tile. Where
-// each of them sits, and how they look in both themes, is real layout.
+// row. Over the list the row's icon stands in the section headings' icon
+// column and its label where their names start; the collapsed rail draws a
+// divider and Home's tile. Where each of them sits, and how they look in both
+// themes, is real layout.
 
 const DESKTOP = { width: 1280, height: 800 } as const;
-const PHONE = { width: 390, height: 844 } as const;
 const THEMES = ["light", "dark"] as const;
 
 async function boxOf(locator: Locator) {
@@ -218,155 +210,6 @@ test.describe("desktop 1280", () => {
         await away(page);
         await shoot(page, testInfo, `rail-home-off-${colorScheme}`);
       });
-    });
-  }
-});
-
-/** Waits until the drawer is gone: hidden in the browser, parked off screen in the app. */
-async function expectDrawerDismissed(page: Page, mode: Mode): Promise<void> {
-  const drawer = page.getByTestId("mobile-task-list");
-  if (!mode.app) {
-    await expect(drawer).toBeHidden();
-    return;
-  }
-  await expect
-    .poll(async () => {
-      const box = await drawer.boundingBox();
-      return box === null || box.x + box.width <= 1;
-    })
-    .toBe(true);
-}
-
-/** Asserts the drawer is still open: visible in the browser, at the left edge in the app. */
-async function expectDrawerOpen(page: Page, mode: Mode): Promise<void> {
-  const drawer = page.getByTestId("mobile-task-list");
-  await expect(drawer).toBeVisible();
-  if (mode.app) {
-    const box = await boxOf(drawer);
-    expect(Math.abs(box.x)).toBeLessThanOrEqual(1);
-  }
-}
-
-test.describe("phone drawer 390", () => {
-  test.use({ viewport: PHONE, hasTouch: true });
-
-  for (const mode of MODES) {
-    test.describe(`${mode.name} touch`, () => {
-      test("a finger held on Home opens its menu, keeps the drawer and opens no Home", async ({
-        page,
-      }) => {
-        await openDrawer(page, mode, "home=1&tasks=3&listing=1&ticked=pair");
-        const before = await tabsState(page);
-        expect(before.active).not.toBeNull();
-        const box = await boxOf(homeRow(page));
-        const finger = await holdFinger(
-          page,
-          { x: box.x + box.width / 2, y: box.y + box.height / 2 },
-          900,
-        );
-        await expect(page.getByRole("menu").first()).toBeVisible();
-        // Chrome follows a held touch's lift with the click of its own.
-        await finger.lift();
-        await nextFrames(page, 10);
-
-        await expect(page.getByRole("menu").first()).toBeVisible();
-        await expectDrawerOpen(page, mode);
-        expect((await tabsState(page)).active).toBe(before.active);
-      });
-    });
-
-    for (const key of ["Enter", "Space"] as const) {
-      test(`${mode.name}: ${key} on Home closes the drawer while Home is already in front`, async ({
-        page,
-      }) => {
-        await openDrawer(page, mode, "home=1&tasks=3&listing=1&ticked=pair");
-        // Putting Home in front changes the surface, which closes the drawer
-        // by itself: reopen it, as the fixture does at load.
-        await putNoTaskInFront(page);
-        await page.evaluate(
-          'import("/src/stores/layout/mobile-nav-store.ts").then((m) => { m.useMobileNavStore.getState().setOpen(true); })',
-        );
-        await expect(page.getByTestId("mobile-task-list")).toBeVisible();
-        await expect
-          .poll(async () => {
-            const box = await page
-              .getByTestId("mobile-task-list")
-              .boundingBox();
-            return box !== null && Math.abs(box.x) < 1;
-          })
-          .toBe(true);
-        await nextFrames(page, 4);
-        await expect(homeRow(page)).toHaveAttribute("aria-selected", "true");
-        await expectDrawerOpen(page, mode);
-
-        await homeRow(page).focus();
-        await page.keyboard.press(key);
-
-        await expectDrawerDismissed(page, mode);
-      });
-    }
-
-    test(`${mode.name}: Home sits under the top row, lined up with the headings, and a tap closes the drawer`, async ({
-      page,
-    }) => {
-      await openDrawer(page, mode, "home=1&tasks=3&listing=1&ticked=pair");
-      await expect(headingButtons(page)).not.toHaveCount(0);
-
-      const home = homeRow(page);
-      await expect(home).toHaveCount(1);
-      const bell = await boxOf(page.getByTestId("mobile-notifications-button"));
-      const homeBox = await boxOf(home);
-      const firstSection = await boxOf(
-        page.locator("[data-task-list-section]").first(),
-      );
-      expect(homeBox.y).toBeGreaterThanOrEqual(bell.y + bell.height - 0.5);
-      expect(homeBox.y + homeBox.height).toBeLessThanOrEqual(
-        firstSection.y + 0.5,
-      );
-      await expectAlignedWithHeading(home, headingButtons(page).first());
-
-      const before = await tabsState(page);
-      expect(before.active).not.toBeNull();
-      const point = await boxOf(home);
-      await page.touchscreen.tap(
-        point.x + point.width / 2,
-        point.y + point.height / 2,
-      );
-
-      await expectDrawerDismissed(page, mode);
-      expect((await tabsState(page)).active).toBeNull();
-    });
-
-    test(`${mode.name}: with Home off the drawer has no Home row`, async ({
-      page,
-    }) => {
-      await openDrawer(page, mode, "tasks=3&listing=1&ticked=pair");
-
-      await expect(homeRow(page)).toHaveCount(0);
-    });
-  }
-
-  for (const colorScheme of THEMES) {
-    test.describe(`${colorScheme} screenshots`, () => {
-      test.use({ colorScheme });
-
-      for (const home of [true, false]) {
-        test(`drawer Home ${home ? "on" : "off"}`, async ({
-          page,
-        }, testInfo) => {
-          await openDrawer(
-            page,
-            MODES[0],
-            `${home ? "home=1&" : ""}tasks=3&listing=1&ticked=pair`,
-          );
-          await expect(headingButtons(page)).not.toHaveCount(0);
-          await page.screenshot({
-            path: testInfo.outputPath(
-              `drawer-home-${home ? "on" : "off"}-${colorScheme}.png`,
-            ),
-          });
-        });
-      }
     });
   }
 });

@@ -1,0 +1,259 @@
+// First: the preference storage module is half of an import cycle with the
+// migrations that read it, and loading it first is what lets the Vite dev
+// server evaluate them in order.
+import "@/lib/persist/preference-storage";
+import type { ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
+import { LazyMotion, domAnimation } from "motion/react";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
+import type { HostListResponse } from "@traycer/protocol/host/host-status";
+import { AppColumnFrame } from "@/components/layout/app-column-frame";
+import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";
+import { MobileNavDrawer } from "@/components/layout/shell/mobile-nav-drawer";
+import { NewTaskActionHost } from "@/components/task-bots/new-conversation-actions-host";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  HostRuntimeProvider,
+  hostRpcRegistry,
+  type HostRpcRegistry,
+  type MessengerFactory,
+} from "@/lib/host";
+import { DEFAULT_ARRANGEMENT } from "@/lib/layout/layout-arrangement";
+import { setMobileApp } from "@/lib/mobile-app";
+import { installTabSyncCoordinator } from "@/lib/tab-sync/tab-sync-coordinator";
+import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useLayoutStore } from "@/stores/layout/layout-store";
+import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
+import { useSettingsStore } from "@/stores/settings/settings-store";
+import { FixtureOrganizationContext } from "./organization-fixture-context";
+import { FIXTURE_ORGANIZATION_OWNER_ID } from "./organization-seed";
+import {
+  PHONE_HISTORY_TASK_COUNT,
+  seedPhoneDrawerHistory,
+} from "./phone-drawer-history-seed";
+import "@/lib/theme-applier";
+import "@/index.css";
+
+/**
+ * THE PHONE'S DRAWER (`MobileNavDrawer`), open over the real stores.
+ *
+ * `?history=1` seeds a long-used phone (`seedPhoneDrawerHistory`): 175 tasks
+ * in History, every one still an open tab, with pins, recent use and a working
+ * task; History answers its first page of 20 rows (`?history=all` answers all
+ * 175). `?theme=dark` switches to dark mode; `?home=1` turns Home on; `?app=1`
+ * switches to the installed mobile app's drawer surface.
+ */
+declare global {
+  interface Window {
+    __phoneDrawerProbe?: {
+      readonly ready: boolean;
+    };
+  }
+}
+
+const params = new URLSearchParams(window.location.search);
+
+const LOCAL_HOST: LocalHostSnapshot = {
+  hostId: "fixture-host-workstation",
+  websocketUrl: "ws://127.0.0.1:9/workstation",
+  version: "2.0.0",
+  pid: 1,
+  systemHostName: "workstation-7",
+  displayName: "workstation-7.us-central1-a.c.sample-project.internal",
+  availability: "available",
+};
+
+const REMOTE_HOSTS: readonly HostDirectoryEntry[] = [];
+
+const REGISTRY: HostListResponse = { hosts: [] };
+
+const runnerHost = new MockRunnerHost({
+  signInUrl: "http://127.0.0.1:9/sign-in",
+  authnBaseUrl: "http://127.0.0.1:9",
+  localHost: LOCAL_HOST,
+  hosts: REMOTE_HOSTS,
+  workspaceFolderPickerPaths: undefined,
+  hasLocalHost: undefined,
+  traycerCli: undefined,
+});
+
+const WINDOWS_BRIDGE = { bridge: null, hasHydrated: true } as const;
+
+const queryClient = new QueryClient({
+  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+});
+queryClient.getQueryCache().subscribe(() => {
+  for (const query of queryClient
+    .getQueryCache()
+    .findAll({ queryKey: ["auth", "registered-hosts"] })) {
+    if (query.state.data !== REGISTRY)
+      queryClient.setQueryData(query.queryKey, REGISTRY);
+  }
+});
+
+let requestCounter = 0;
+
+const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
+  new MockHostMessenger<HostRpcRegistry>({
+    registry,
+    requestId: () => `phone-drawer-${String(++requestCounter)}`,
+    handlers: {
+      "host.status": () => ({
+        ready: true,
+        hostVersion: "2.0.0",
+        protocolVersion: { major: 1, minor: 2 },
+        busy: false,
+        busySessionCount: 0,
+        updateProgress: null,
+        busyBreakdown: null,
+        updateOperation: null,
+        updateTransaction: null,
+        storeFormats: null,
+        install: null,
+        processMemory: null,
+        crossHostMessaging: null,
+        sessions: null,
+        updatesExternallyManaged: null,
+        previousExit: null,
+        recordsHub: false,
+      }),
+      "host.notifications.indicatorState": () => ({
+        epics: {},
+        chats: {},
+        complete: true,
+        copyDelta: null,
+      }),
+      "epic.getTaskContexts": () => ({ tasks: {} }),
+    },
+  });
+
+installTabSyncCoordinator({ readyPromise: Promise.resolve() });
+useAuthStore.getState().setSignedIn(
+  {
+    userId: FIXTURE_ORGANIZATION_OWNER_ID,
+    userName: "Sample Person-Longname",
+    email: "sample.person@example.com",
+    avatarUrl: null,
+  },
+  { userId: FIXTURE_ORGANIZATION_OWNER_ID, username: "sample.person" },
+  [],
+);
+useLayoutStore.setState({
+  arrangement: { ...DEFAULT_ARRANGEMENT, sideStripView: "layered" },
+});
+if (params.get("home") === "1") {
+  useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
+}
+const HISTORY_PARAM = params.get("history");
+if (HISTORY_PARAM === "1" || HISTORY_PARAM === "all") {
+  void seedPhoneDrawerHistory({
+    queryClient,
+    accountId: FIXTURE_ORGANIZATION_OWNER_ID,
+    hostIds: [LOCAL_HOST.hostId],
+    pageSize: HISTORY_PARAM === "all" ? PHONE_HISTORY_TASK_COUNT : 20,
+  });
+}
+if (params.get("theme") === "dark")
+  useSettingsStore.getState().setTheme("dark");
+if (params.get("app") === "1") setMobileApp(true);
+useMobileNavStore.getState().setOpen(true);
+
+window.__phoneDrawerProbe = {
+  ready: true,
+};
+
+export function Fixture(): ReactNode {
+  return (
+    <FixtureOrganizationContext>
+      <TabNavigationRouteBridge />
+      <NewTaskActionHost />
+      <AppColumnFrame
+        placement="top"
+        titleBand="header"
+        columnRef={() => undefined}
+        header={null}
+        strip={null}
+        banners={null}
+        surface={<div className="size-full bg-canvas" />}
+        mainTail={null}
+        tail={null}
+      />
+      <MobileNavDrawer />
+    </FixtureOrganizationContext>
+  );
+}
+
+function buildRouter() {
+  const rootRoute = createRootRoute({
+    component: () => (
+      <QueryClientProvider client={queryClient}>
+        <RunnerHostProvider runnerHost={runnerHost}>
+          <HostRuntimeProvider
+            registry={hostRpcRegistry}
+            messengerFactory={messengerFactory}
+            invalidator={null}
+            requestId={null}
+            remoteFetcher={() =>
+              Promise.resolve({ kind: "hosts", entries: REMOTE_HOSTS })
+            }
+            fallback={<div data-fixture-runtime-fallback />}
+          >
+            <LazyMotion features={domAnimation}>
+              <TooltipProvider>
+                <WindowsBridgeContext.Provider value={WINDOWS_BRIDGE}>
+                  <Fixture />
+                </WindowsBridgeContext.Provider>
+              </TooltipProvider>
+            </LazyMotion>
+          </HostRuntimeProvider>
+        </RunnerHostProvider>
+      </QueryClientProvider>
+    ),
+  });
+  const indexRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/",
+    component: () => null,
+  });
+  const epicRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/epics/$epicId",
+    component: () => null,
+  });
+  const epicTabRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/epics/$epicId/$tabId",
+    component: () => null,
+  });
+  const draftRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/draft/$draftId",
+    component: () => null,
+  });
+  return createRouter({
+    routeTree: rootRoute.addChildren([
+      indexRoute,
+      epicRoute,
+      epicTabRoute,
+      draftRoute,
+    ]),
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+  });
+}
+
+const container = document.getElementById("root");
+if (container !== null)
+  createRoot(container).render(<RouterProvider router={buildRouter()} />);
