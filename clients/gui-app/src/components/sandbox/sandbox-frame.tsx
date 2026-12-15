@@ -862,7 +862,7 @@ export function SandboxFrame(props: SandboxFrameProps) {
         title={title}
         src={served?.url ?? loaderUrl}
         sandbox="allow-scripts allow-forms"
-        allow={sandboxAllowAttribute(declared)}
+        allow={sandboxAllowAttribute(artifact, declared)}
         referrerPolicy="no-referrer"
         className={cn(
           "block w-full border-0 bg-transparent",
