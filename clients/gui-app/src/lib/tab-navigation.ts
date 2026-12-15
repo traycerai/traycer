@@ -81,7 +81,10 @@ import {
   withOverlayCleared,
   type SystemOverlayParamKey,
 } from "@/lib/system-tab-overlay-search";
-import { areSystemModalsAvailable } from "@/stores/tabs/system-tab-modal-bridge";
+import {
+  areSystemModalsAvailable,
+  noteSystemModalRequest,
+} from "@/stores/tabs/system-tab-modal-bridge";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
 import { parseHistorySearch } from "@/lib/history-search";
 import { parseHistoryScope } from "@/lib/history-scope";
@@ -2068,6 +2071,7 @@ export class TabNavigationController {
   ): boolean {
     if (!systemModalsShowAsModals()) return false;
     if (intent.kind === "settings") {
+      noteSystemModalRequest();
       useSettingsSectionStore.getState().setSection(intent.section);
       this.showSystemModal(navigate, "settings");
       return true;
@@ -2075,6 +2079,7 @@ export class TabNavigationController {
     if (intent.kind === "history") {
       // A plain History open starts on all scopes, as `openHistory` does; a
       // link carries its own scope through `prepareSystemPageModal`.
+      noteSystemModalRequest();
       armHistoryModalScope("all");
       this.showSystemModal(navigate, "history");
       return true;
@@ -2144,6 +2149,7 @@ export class TabNavigationController {
     navigate: NavigateFn,
   ): void {
     if (systemModalsShowAsModals()) {
+      noteSystemModalRequest();
       this.showSystemPageAsModalAt(navigate, location);
       return;
     }

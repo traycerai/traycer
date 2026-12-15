@@ -15,11 +15,14 @@ import {
   createRoute,
   createRouter,
   type RouterHistory,
+  type UseNavigateResult,
 } from "@tanstack/react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";
 import {
   __resetTabNavigationControllerForTesting,
+  activateTabIntent,
+  historyTabIntent,
   __resetTabNavigationHydrationForTesting,
 } from "@/lib/tab-navigation";
 import {
@@ -392,7 +395,8 @@ describe("useSystemPageBecomesModal", () => {
   });
 
   describe("a step-back hand-over that is still pending", () => {
-    async function widenFromPhoneDetail() {
+    /** `taskSearch` is the search the task entry behind the Settings pages carries. */
+    async function widenFromPhoneDetail(taskSearch: string) {
       publishModalApi();
       setWindowWidth(PHONE_WIDTH);
       const epicPath = seedEpicTab();
@@ -400,7 +404,11 @@ describe("useSystemPageBecomesModal", () => {
       window.localStorage.setItem(
         `traycer-gui-app:last-route:${windowId}`,
         JSON.stringify({
-          entries: [epicPath, "/settings", "/settings/permissions"],
+          entries: [
+            `${epicPath}${taskSearch}`,
+            "/settings",
+            "/settings/permissions",
+          ],
           index: 2,
         }),
       );
@@ -428,8 +436,66 @@ describe("useSystemPageBecomesModal", () => {
       return { router, epicPath };
     }
 
+    it.each([
+      {
+        opener: "openHistory",
+        open: (_navigate: UseNavigateResult<string>): void => {
+          hostControl.modal?.openHistory();
+        },
+      },
+      {
+        opener: "a History intent",
+        open: (navigate: UseNavigateResult<string>): void => {
+          activateTabIntent(navigate, historyTabIntent(), undefined);
+        },
+      },
+    ])(
+      "opens no Settings modal over the History modal the person opened ($opener) before the step lands",
+      async ({ open }) => {
+        const { router, epicPath } = await widenFromPhoneDetail("");
+
+        act(() => {
+          open(router.navigate);
+        });
+        await waitFor(() => {
+          expect(router.state.location.pathname).toBe(epicPath);
+        });
+        await act(async () => {
+          await router.latestLoadPromise;
+        });
+
+        expect(router.state.location.search).toMatchObject({
+          historyOverlay: true,
+        });
+        expect(router.state.location.search).not.toHaveProperty(
+          "settingsOverlay",
+        );
+        expectHandOverEnded();
+      },
+    );
+
+    it("opens Settings over an older History flag the step lands on, and keeps the Rules edit", async () => {
+      const { router, epicPath } = await widenFromPhoneDetail(
+        "?historyOverlay=true",
+      );
+
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe(epicPath);
+        expect(router.state.location.search).toMatchObject({
+          settingsOverlay: true,
+        });
+      });
+      await act(async () => {
+        await router.latestLoadPromise;
+      });
+
+      expect(router.state.location.search).not.toHaveProperty("historyOverlay");
+      expect(useSettingsSectionStore.getState().section).toBe("permissions");
+      expect(readRulesEditForTests().edit.drafts).toHaveLength(1);
+    });
+
     it("opens no modal once the window narrows to a phone before the step lands", async () => {
-      const { router, epicPath } = await widenFromPhoneDetail();
+      const { router, epicPath } = await widenFromPhoneDetail("");
 
       act(() => {
         setWindowWidth(PHONE_WIDTH);
@@ -449,7 +515,7 @@ describe("useSystemPageBecomesModal", () => {
     });
 
     it("opens no modal once the app stops offering modals before the step lands", async () => {
-      const { router, epicPath } = await widenFromPhoneDetail();
+      const { router, epicPath } = await widenFromPhoneDetail("");
 
       act(() => {
         clearModalApi();
@@ -468,7 +534,7 @@ describe("useSystemPageBecomesModal", () => {
     });
 
     it("opens nothing later when the host unmounts while it is pending", async () => {
-      const { router, epicPath } = await widenFromPhoneDetail();
+      const { router, epicPath } = await widenFromPhoneDetail("");
 
       act(() => {
         hostControl.setHookMounted(false);
