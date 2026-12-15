@@ -1,4 +1,5 @@
 import {
+  useEffect,
   useId,
   useLayoutEffect,
   useRef,
@@ -104,15 +105,25 @@ export function TaskLabelsPanel(props: {
   const [editor, setEditor] = useState<EditorTarget | null>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-  const focusAfterRender = useRef<FocusRequest | null>(
-    props.autoFocusSearch ? { kind: "search" } : null,
-  );
+  const focusAfterRender = useRef<FocusRequest | null>(null);
   useLayoutEffect(() => {
     const request = focusAfterRender.current;
     if (request === null) return;
     focusAfterRender.current = null;
     focusRequested(panelRef.current, request);
   });
+  const { autoFocusSearch } = props;
+  useEffect(() => {
+    if (!autoFocusSearch) return;
+    // The menu's focus trap hands over to the submenu only once the
+    // submenu's own focus scope has mounted, after this panel's effects:
+    // focused any sooner, the field is pulled back to the "Labels" row.
+    const timer = window.setTimeout(() => {
+      if (panelRef.current?.contains(document.activeElement) === true) return;
+      searchRef.current?.focus({ preventScroll: true });
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [autoFocusSearch]);
   const shown = searchLabels(labels, search, editor);
 
   function closeEditor(focus: FocusRequest): void {
