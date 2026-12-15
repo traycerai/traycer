@@ -885,7 +885,6 @@ function fixtureRestoreContext(chips: ChipsState): typeof SAMPLE_RESTORE {
   }
   if (!DOCK_LONG_FILES) return SAMPLE_RESTORE;
   const template = SAMPLE_RESTORE.accumulatedFileChanges[0];
-  if (template === undefined) return SAMPLE_RESTORE;
   return {
     ...SAMPLE_RESTORE,
     accumulatedFileChanges: Array.from({ length: 48 }, (_, index) => ({
