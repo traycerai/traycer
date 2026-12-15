@@ -5,3 +5,6 @@
  * message box under it stay in view.
  */
 export const CHAT_DOCK_LIST_MAX_HEIGHT_CLASS = "max-h-[min(40vh,50cqh)]";
+
+/** The same cap as a CSS value, for a list that also keeps to the room left. */
+export const CHAT_DOCK_LIST_MAX_HEIGHT_CSS = "min(40vh, 50cqh)";
