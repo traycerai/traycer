@@ -35,7 +35,10 @@ import { SandboxSetupTaskTranscript } from "@/components/sandbox-setup/sandbox-s
 import type { ChatCatchingUpReason } from "@traycer/protocol/host/chat-serving/index";
 import { ComposerDropPane } from "@/components/chat/composer/composer-drop-pane";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
-import { CourierViewEyeScope } from "@/components/courier/courier-detailed-view-toggle";
+import {
+  CourierFloatingEye,
+  CourierViewEyeScope,
+} from "@/components/courier/courier-detailed-view-toggle";
 import { CourierThreadHeader } from "@/components/courier/courier-thread-header";
 import { ChatGreetingHeader } from "@/components/task-bots/intro-conversation";
 import { useNewBotUnwritten } from "@/components/task-bots/new-bot-conversation";
@@ -3302,6 +3305,10 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                     loaded={view.snapshotLoaded}
                     hasMessages={hasMessages}
                   >
+                    <CourierFloatingEye
+                      hidden={subagentDockView !== null}
+                      dock={lowerSurfacesElement}
+                    />
                     {showChatComposer(composerRuntime) ? (
                       <ChatLowerDock
                         tile={startupTile}

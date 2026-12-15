@@ -174,8 +174,8 @@ export function useIsUnwrittenBot(
 }
 
 /**
- * Whether the eye under this chat's composer is drawn (`CourierRowEye`, or
- * `CourierBareEyeRow` where no footer row draws it): where the switch is
+ * Whether the eye floating over this chat's conversation is drawn
+ * (`CourierFloatingEye`): where the switch is
  * offered, once the chat is loaded, and the chat holds messages or is a bot
  * nothing has been written in yet, and always while it is in Detailed view,
  * which the eye is the way out of. The same on a phone, the chat its header

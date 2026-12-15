@@ -52,8 +52,9 @@ export function ComposerReadonlyWorkspaceModeRow(
 
 /**
  * The footer row's leading cell: its pickers at the left, as wide as their
- * content up to the cell less the eye at rest, and the view eye at its right
- * end, hard against the row's trailing cell (the context ring). The eye opens
+ * content up to the cell less the eye at rest, and the view eye, where the
+ * row has one (New task's), at its right end, hard against the row's trailing
+ * cell (the context ring). A chat's eye floats over its conversation. The eye opens
  * to the left only into the room the pickers leave (`ViewEyeSlot`), so the
  * pickers' width never depends on it. A size container: the pickers measure
  * their caps against this cell, whose width the eye does not change.
@@ -67,7 +68,7 @@ export function ComposerRowLead(props: {
       <div className="flex min-w-0 flex-[0_1_auto] items-center gap-2 overflow-hidden">
         {props.children}
       </div>
-      <ViewEyeSlot>{props.eye}</ViewEyeSlot>
+      {props.eye === null ? null : <ViewEyeSlot>{props.eye}</ViewEyeSlot>}
     </div>
   );
 }

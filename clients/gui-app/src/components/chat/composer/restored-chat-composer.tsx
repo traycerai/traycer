@@ -1,8 +1,3 @@
-import {
-  CourierViewEyeScopeContext,
-  useCourierViewEyeScope,
-  type ViewEyeScope,
-} from "@/components/courier/courier-view-eye-scope";
 import { ComposerCompositionContext } from "./composer-composition";
 import {
   use,
@@ -108,8 +103,6 @@ interface ComposerSlotContexts {
   readonly surfaceActive: boolean;
   readonly titleKind: ChatTitleKind;
   readonly tombstonedProfile: TombstonedProfileResolver;
-  /** The chat's view eye scope, so the footer row's eye is the tile's. */
-  readonly viewEye: ViewEyeScope | null;
 }
 
 function useComposerSlotContexts(): ComposerSlotContexts {
@@ -133,7 +126,6 @@ function useComposerSlotContexts(): ComposerSlotContexts {
     surfaceActive: use(SurfaceActivityContext),
     titleKind: use(ChatTitleKindContext),
     tombstonedProfile: use(TombstonedProfileContext),
-    viewEye: useCourierViewEyeScope(),
   };
 }
 
@@ -452,22 +444,16 @@ export function RestoredChatComposerOwner(
                                                         contexts.opencodeLineHeld
                                                       }
                                                     >
-                                                      <CourierViewEyeScopeContext
-                                                        value={contexts.viewEye}
+                                                      <ComposerTopJoinContext
+                                                        value={contexts.topJoin}
                                                       >
-                                                        <ComposerTopJoinContext
-                                                          value={
-                                                            contexts.topJoin
+                                                        <ChatComposer
+                                                          {...input}
+                                                          draftAddress={
+                                                            draftAddress
                                                           }
-                                                        >
-                                                          <ChatComposer
-                                                            {...input}
-                                                            draftAddress={
-                                                              draftAddress
-                                                            }
-                                                          />
-                                                        </ComposerTopJoinContext>
-                                                      </CourierViewEyeScopeContext>
+                                                        />
+                                                      </ComposerTopJoinContext>
                                                     </ChatOpencodeLineHeldContext>
                                                   </ChatOpencodeLineContext>
                                                 </QueuedMessageStagesContext>

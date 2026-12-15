@@ -2,9 +2,10 @@
  * A hosted chat in the phone tile whose header names it. A live chat renders
  * in the stable host's own React root, outside the tile; the real slot
  * publishes into the real registry and the real bridge restores from it, in a
- * second root as the host mounts it. The view eye in the chat's footer row is
- * drawn for the header's chat as for every other chat: the task panel drawer
- * holds the same switch as well, but the eye no longer yields to it.
+ * second root as the host mounts it. The view eye floating over the chat's
+ * conversation is drawn for the header's chat as for every other chat: the
+ * task panel drawer holds the same switch as well, but the eye no longer
+ * yields to it.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -16,7 +17,7 @@ import {
 import type { ReactNode } from "react";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import {
-  CourierRowEye,
+  CourierFloatingEye,
   CourierViewEyeScope,
 } from "@/components/courier/courier-detailed-view-toggle";
 import { MobileHeaderChatContext } from "@/components/epic-canvas/mobile/mobile-header-chat-context";
@@ -75,12 +76,12 @@ vi.mock("@/components/epic-canvas/renderers/tile-render", () => ({
     <>
       <span data-chat={INSTANCE_ID}>
         <CourierViewEyeScope chatId={INSTANCE_ID} loaded hasMessages>
-          <CourierRowEye />
+          <CourierFloatingEye hidden={false} dock={null} />
         </CourierViewEyeScope>
       </span>
       <span data-chat="another-chat">
         <CourierViewEyeScope chatId="another-chat" loaded hasMessages>
-          <CourierRowEye />
+          <CourierFloatingEye hidden={false} dock={null} />
         </CourierViewEyeScope>
       </span>
     </>

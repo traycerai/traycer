@@ -80,7 +80,7 @@ const SURFACES: readonly Surface[] = [
     desktop: { width: null, height: 32 },
   },
   {
-    name: "the view eye under the composer",
+    name: "the view eye",
     kind: "hit",
     open: async (page) => {
       await page.goto(fixture("courier-detailed-view-eye"));

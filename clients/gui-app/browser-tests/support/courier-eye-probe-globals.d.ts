@@ -1,0 +1,19 @@
+/**
+ * The page-side probe of `src/__tests__/browser/courier-old-chat-eye.tsx`. One
+ * ambient declaration, so the specs that drive that fixture never re-declare
+ * the same `Window` member with different shapes.
+ */
+interface Window {
+  __eyeProbe?: {
+    readonly ready: boolean;
+    readonly hostRecordsSend: (text: string) => void;
+    readonly chooseView: (detailed: boolean) => void;
+    readonly beginLayoutSession: () => void;
+    readonly endLayoutSession: () => void;
+    readonly setTileHidden: (hidden: boolean) => void;
+    readonly openFind: () => void;
+    readonly closeFind: () => void;
+    readonly setMinimapSide: (side: "left" | "right") => void;
+    readonly insertLineAbove: () => void;
+  };
+}
