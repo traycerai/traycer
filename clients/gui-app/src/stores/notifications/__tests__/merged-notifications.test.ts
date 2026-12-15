@@ -1289,6 +1289,7 @@ describe("merged notifications feed", () => {
       expect(row.secrets).toEqual({
         kind: "grant-request",
         requestId: "request-1",
+        hostId: "host-1",
         secretName: "DB_PASSWORD",
         destination: "db.example.com",
         port: 3306,
@@ -1299,6 +1300,8 @@ describe("merged notifications feed", () => {
         teamName: null,
         decision: null,
         decidedBy: null,
+        epicId: "epic-1",
+        chatId: "chat-1",
       });
       expect(row.payload).toEqual({
         kind: "chat",

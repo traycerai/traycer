@@ -653,6 +653,46 @@ describe("secret_grant_request team and decision fields", () => {
     ).toBe(false);
   });
 
+  it("parses the optional chatTitle, taskTitle and resolutionKind as strings", () => {
+    const parsed = hostNotificationSecretGrantRequestPayloadSchema.parse({
+      ...BASE,
+      chatTitle: "Migrate the database",
+      taskTitle: "Ship the migration",
+      resolutionKind: "approved_default",
+    });
+    expect(parsed.chatTitle).toBe("Migrate the database");
+    expect(parsed.taskTitle).toBe("Ship the migration");
+    expect(parsed.resolutionKind).toBe("approved_default");
+  });
+
+  it("parses chatTitle, taskTitle and resolutionKind as null", () => {
+    const parsed = hostNotificationSecretGrantRequestPayloadSchema.parse({
+      ...BASE,
+      chatTitle: null,
+      taskTitle: null,
+      resolutionKind: null,
+    });
+    expect(parsed.chatTitle).toBeNull();
+    expect(parsed.taskTitle).toBeNull();
+    expect(parsed.resolutionKind).toBeNull();
+  });
+
+  it("parses with chatTitle, taskTitle and resolutionKind left out", () => {
+    const parsed = hostNotificationSecretGrantRequestPayloadSchema.parse(BASE);
+    expect(parsed.chatTitle).toBeUndefined();
+    expect(parsed.taskTitle).toBeUndefined();
+    expect(parsed.resolutionKind).toBeUndefined();
+  });
+
+  it("refuses an empty resolutionKind", () => {
+    expect(
+      hostNotificationSecretGrantRequestPayloadSchema.safeParse({
+        ...BASE,
+        resolutionKind: "",
+      }).success,
+    ).toBe(false);
+  });
+
   it("parses under its own kind, fields included", () => {
     const parsed = parseKnownHostNotificationPayloadForKind(
       "secret.grant.requested",
@@ -705,6 +745,18 @@ describe("secret.grant.requested presentation of a resolved row", () => {
     );
     expect(presentation.title).toBe("Secret requested");
     expect(presentation.body).toBe("DB_PASSWORD • Approved by Ana");
+  });
+
+  it("reads Approved by Ana for an approved_default decision", () => {
+    expect(
+      formatHostNotificationPresentation(
+        grantEntry(1_700_000_000_500, {
+          ...PAYLOAD,
+          decision: "approved_default",
+          decidedBy: "Ana",
+        }),
+      ).body,
+    ).toBe("DB_PASSWORD • Approved by Ana");
   });
 
   it("reads Declined by Ana when the payload names her as the decliner", () => {

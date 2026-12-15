@@ -14,6 +14,9 @@ import {
   fetchEnvironmentProvidersViaHttp,
   fetchSandboxGrantsViaHttp,
   fetchTeamEnvironmentViaHttp,
+  fetchGrantRequestDetailViaHttp,
+  fetchPendingGrantRequestsViaHttp,
+  resolveGrantRequestViaHttp,
 } from "../sandbox-secrets";
 import { createOpaqueRedirectResponse } from "../../test-fixtures/opaque-redirect";
 
@@ -238,7 +241,7 @@ describe("fetchSandboxGrantsViaHttp", () => {
 
     await expect(
       fetchSandboxGrantsViaHttp(BASE, BEARER, ENV_ID, HOST_ID),
-    ).resolves.toEqual({ kind: "unauthorized" });
+    ).resolves.toEqual({ kind: "unauthorized", status });
   });
 
   it("reads a 404 as not-found, even with an unparsable body", async () => {
@@ -513,7 +516,7 @@ describe("decideSecretRequestViaHttp", () => {
 
     await expect(
       decideSecretRequestViaHttp(BASE, BEARER, ENV_ID, REQUEST_ID, "approve"),
-    ).resolves.toEqual({ kind: "unauthorized" });
+    ).resolves.toEqual({ kind: "unauthorized", status });
   });
 
   it("reads a 404 as not-found, even with an unparsable body", async () => {
@@ -662,7 +665,7 @@ describe("an environment id of null (Personal)", () => {
 
       await expect(
         fetchSandboxGrantsViaHttp(BASE, BEARER, null, HOST_ID),
-      ).resolves.toEqual({ kind: "unauthorized" });
+      ).resolves.toEqual({ kind: "unauthorized", status });
       expect(fetchMock).toHaveBeenCalledTimes(1);
     },
   );
@@ -1063,7 +1066,8 @@ describe("fetchEnvironmentProvidersViaHttp", () => {
 
   it("returns the failure of the secrets read when only it fails", async () => {
     for (const [status, expected] of [
-      [401, { kind: "unauthorized" }],
+      [401, { kind: "unauthorized", status: 401 }],
+      [403, { kind: "unauthorized", status: 403 }],
       [404, { kind: "not-found" }],
       [500, { kind: "network-error", detail: "the broker answered HTTP 500" }],
     ] as const) {
@@ -1080,7 +1084,7 @@ describe("fetchEnvironmentProvidersViaHttp", () => {
 
   it("returns the failure of the connections read when only it fails", async () => {
     for (const [status, expected] of [
-      [403, { kind: "unauthorized" }],
+      [403, { kind: "unauthorized", status: 403 }],
       [404, { kind: "not-found" }],
       [502, { kind: "network-error", detail: "the broker answered HTTP 502" }],
     ] as const) {
@@ -1510,4 +1514,229 @@ describe("a redirect answered to a sandbox secrets request", () => {
       }
     },
   );
+});
+
+describe("grant request detail and resolve (environment wire)", () => {
+  const REQ = "55555555-5555-4555-8555-555555555555";
+  const HOST = "44444444-4444-4444-8444-444444444444";
+
+  it("parses requestedSecretName on grant request detail", async () => {
+    const detail = {
+      requestId: REQ,
+      environmentId: ENV_ID,
+      environmentKind: "personal",
+      teamName: null,
+      hostId: HOST,
+      hostName: null,
+      destinationHost: "api.example.com",
+      port: 443,
+      protocol: "https",
+      canDecide: true,
+      redacted: false,
+      reason: "need key",
+      requestedSecretName: "MISSING_TOKEN",
+      origin: {
+        agentId: null,
+        epicId: null,
+        chatId: null,
+        taskRef: null,
+        requesterDisplayName: null,
+      },
+      linkedSecret: null,
+      candidates: [],
+      github: null,
+      status: "pending",
+      resolutionKind: null,
+      decidedBy: null,
+      decidedAt: null,
+      createdAt: 1,
+      expiresAt: 2,
+      permittedActions: ["create-and-link", "decline"],
+      revision: "1",
+    };
+    stubFetch(() => new Response(JSON.stringify(detail), { status: 200 }));
+
+    const result = await fetchGrantRequestDetailViaHttp(
+      BASE,
+      BEARER,
+      ENV_ID,
+      REQ,
+      null,
+    );
+
+    expect(result).toMatchObject({
+      kind: "ok",
+      detail: { requestedSecretName: "MISSING_TOKEN" },
+    });
+  });
+
+  it.each([
+    [null, `/environments/${ENV_ID}/secrets/requests/${REQ}`],
+    [
+      "traycer",
+      `/environments/${ENV_ID}/secrets/requests/${REQ}?returnScheme=traycer`,
+    ],
+  ])(
+    "requests grant detail with returnScheme %s",
+    async (returnScheme, suffix) => {
+      const fetchMock = stubFetch(() => new Response("", { status: 500 }));
+
+      await fetchGrantRequestDetailViaHttp(
+        BASE,
+        BEARER,
+        ENV_ID,
+        REQ,
+        returnScheme,
+      );
+
+      expect(String(fetchMock.mock.calls[0]?.[0]).endsWith(suffix)).toBe(true);
+    },
+  );
+
+  it("parses projected pending rows with a string and a null requestedSecretName", async () => {
+    const projectionRow = (
+      requestId: string,
+      requestedSecretName: string | null,
+    ) => ({
+      requestId,
+      environmentId: ENV_ID,
+      environmentKind: "personal",
+      teamName: null,
+      hostId: HOST,
+      hostName: null,
+      destinationHost: "api.example.com",
+      port: 443,
+      protocol: "https",
+      secretId: null,
+      secretName: null,
+      requestedSecretName,
+      reason: "need key",
+      redacted: false,
+      origin: {
+        agentId: null,
+        epicId: null,
+        chatId: null,
+        taskRef: null,
+        requesterDisplayName: null,
+      },
+      status: "pending",
+      permittedActions: ["create-and-link", "decline"],
+      revision: "1",
+      createdAt: 1,
+      expiresAt: 2,
+    });
+    const fetchMock = stubFetch(
+      () =>
+        new Response(
+          JSON.stringify({
+            version: 2,
+            canDecide: true,
+            requests: [
+              projectionRow(REQ, "MISSING_TOKEN"),
+              projectionRow("66666666-6666-4666-8666-666666666666", null),
+            ],
+          }),
+          { status: 200 },
+        ),
+    );
+
+    const result = await fetchPendingGrantRequestsViaHttp(BASE, BEARER, ENV_ID);
+
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain(
+      "requests?projection=decision",
+    );
+    expect(result).toMatchObject({
+      kind: "ok",
+      body: {
+        requests: [
+          { requestId: REQ, requestedSecretName: "MISSING_TOKEN" },
+          { requestedSecretName: null },
+        ],
+      },
+    });
+  });
+
+  it("refuses create-and-link when accessMode and patterns are not paired", async () => {
+    const fetchMock = stubFetch(() => new Response("", { status: 500 }));
+
+    const result = await resolveGrantRequestViaHttp(BASE, BEARER, ENV_ID, REQ, {
+      action: "create-and-link",
+      revision: "1",
+      operationId: "00000000-0000-4000-8000-000000000001",
+      hostId: HOST,
+      name: "API_KEY",
+      value: "secret-value",
+      accessMode: "environment",
+    });
+
+    expect(result).toMatchObject({
+      kind: "network-error",
+      detail: "the resolve body did not match the contract",
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("sends environment create-and-link with accessMode and patterns together", async () => {
+    const fetchMock = stubFetch(
+      () =>
+        new Response(
+          JSON.stringify({
+            request: {
+              requestId: REQ,
+              environmentId: ENV_ID,
+              environmentKind: "personal",
+              teamName: null,
+              hostId: HOST,
+              hostName: null,
+              destinationHost: "api.example.com",
+              port: 443,
+              protocol: "https",
+              canDecide: false,
+              redacted: false,
+              reason: null,
+              origin: {
+                agentId: null,
+                epicId: null,
+                chatId: null,
+                taskRef: null,
+                requesterDisplayName: null,
+              },
+              linkedSecret: null,
+              candidates: [],
+              github: null,
+              status: "approved",
+              resolutionKind: "granted",
+              decidedBy: "editor",
+              decidedAt: 2,
+              createdAt: 1,
+              expiresAt: 3,
+              permittedActions: [],
+              revision: "2",
+            },
+            replayed: false,
+          }),
+          { status: 200 },
+        ),
+    );
+
+    const result = await resolveGrantRequestViaHttp(BASE, BEARER, ENV_ID, REQ, {
+      action: "create-and-link",
+      revision: "1",
+      operationId: "00000000-0000-4000-8000-000000000002",
+      hostId: HOST,
+      name: "API_KEY",
+      value: "secret-value",
+      accessMode: "environment",
+      patterns: [],
+    });
+
+    expect(result.kind).toBe("ok");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
+    expect(body).toMatchObject({
+      action: "create-and-link",
+      accessMode: "environment",
+      patterns: [],
+    });
+  });
 });

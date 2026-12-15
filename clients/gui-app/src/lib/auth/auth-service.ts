@@ -125,14 +125,20 @@ import type {
   VoiceSessionMintFetchResult,
   VoiceSessionMintRequest,
 } from "@traycer-clients/shared/host-client/voice-sessions";
-import type {
-  EnvironmentApiKeyReplaceRequest,
-  EnvironmentApiKeyReplaceResult,
-  SandboxGrantsFetchResult,
-  TeamEnvironmentFetchResult,
-  SecretRequestDecideFetchResult,
+import {
+  type EnvironmentApiKeyReplaceRequest,
+  type EnvironmentApiKeyReplaceResult,
+  type SandboxGrantsFetchResult,
+  type TeamEnvironmentFetchResult,
+  type SecretRequestDecideFetchResult,
+  type GrantRequestDetailResult,
+  type GrantRequestResolveResult,
+  type SecretRequestOriginLookupResult,
+  type PendingGrantRequestsFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-secrets";
+
 import type { SecretRequestDecision } from "@traycer/protocol/host/sandbox-secrets";
+import type { SandboxGrantRequestResolveRequest } from "@traycer/protocol/host/sandbox-secrets-human-routes";
 import {
   fetchEnvironmentInvitations,
   acceptEnvironmentInvitation,
@@ -5138,6 +5144,60 @@ export class AuthService
       return { kind: "unauthorized" };
     }
     return this.runnerHost.getSandboxGrants(bearer, environmentId, hostId);
+  }
+
+  async fetchGrantRequestDetail(
+    environmentId: string | null,
+    requestId: string,
+  ): Promise<GrantRequestDetailResult> {
+    const bearer = this.cloudBearer();
+    if (bearer === null) {
+      return { kind: "unauthorized" };
+    }
+    return this.runnerHost.fetchGrantRequestDetail(
+      bearer,
+      environmentId,
+      requestId,
+    );
+  }
+
+  async resolveGrantRequest(
+    environmentId: string | null,
+    requestId: string,
+    body: SandboxGrantRequestResolveRequest,
+  ): Promise<GrantRequestResolveResult> {
+    const bearer = this.cloudBearer();
+    if (bearer === null) {
+      return { kind: "unauthorized" };
+    }
+    return this.runnerHost.resolveGrantRequest(
+      bearer,
+      environmentId,
+      requestId,
+      body,
+    );
+  }
+
+  async lookupSecretRequestOrigin(
+    requestId: string,
+    hostId: string | null,
+  ): Promise<SecretRequestOriginLookupResult> {
+    const bearer = this.cloudBearer();
+    if (bearer === null) {
+      return { kind: "unauthorized" };
+    }
+    return this.runnerHost.lookupSecretRequestOrigin(bearer, requestId, hostId);
+  }
+
+  /** Decision-authorized pending grant requests for one environment (projection=decision). */
+  async fetchPendingGrantRequests(
+    environmentId: string,
+  ): Promise<PendingGrantRequestsFetchResult> {
+    const bearer = this.cloudBearer();
+    if (bearer === null) {
+      return { kind: "unauthorized" };
+    }
+    return this.runnerHost.listPendingGrantRequests(bearer, environmentId);
   }
 
   /**

@@ -97,11 +97,17 @@ import { voiceLiveWindows } from "../windows/voice-live-windows";
 import {
   decideSecretRequestViaHttp,
   replaceEnvironmentApiKeyViaHttp,
+  fetchGrantRequestDetailViaHttp,
+  resolveGrantRequestViaHttp,
+  lookupSecretRequestOriginViaHttp,
+  fetchPendingGrantRequestsViaHttp,
   fetchEnvironmentProvidersViaHttp,
   fetchSandboxGrantsViaHttp,
   fetchTeamEnvironmentViaHttp,
 } from "@traycer-clients/shared/host-client/sandbox-secrets";
 import { config } from "../../config";
+import { PROTOCOL_SCHEME } from "../auth/deep-link";
+import { sandboxGrantRequestResolveRequestSchema } from "@traycer/protocol/host/sandbox-secrets-human-routes";
 import {
   createCachedIapTokenProvider,
   resolveIapKeyFilePath,
@@ -1202,6 +1208,95 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
 }
 
 export function registerAuthIpc(bridge: RunnerIpcBridge): void {
+  bridge.handleInvoke(
+    RunnerHostInvoke.fetchGrantRequestDetail,
+    async (
+      _event,
+      bearerToken: unknown,
+      environmentId: unknown,
+      requestId: unknown,
+    ) => {
+      assertString(bearerToken, "fetchGrantRequestDetail.bearerToken");
+      assertNullableString(
+        environmentId,
+        "fetchGrantRequestDetail.environmentId",
+      );
+      assertString(requestId, "fetchGrantRequestDetail.requestId");
+      return fetchGrantRequestDetailViaHttp(
+        bridge.options.authnBaseUrl,
+        bearerToken,
+        environmentId,
+        requestId,
+        PROTOCOL_SCHEME,
+      );
+    },
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.resolveGrantRequest,
+    async (
+      _event,
+      bearerToken: unknown,
+      environmentId: unknown,
+      requestId: unknown,
+      body: unknown,
+    ) => {
+      assertString(bearerToken, "resolveGrantRequest.bearerToken");
+      assertNullableString(environmentId, "resolveGrantRequest.environmentId");
+      assertString(requestId, "resolveGrantRequest.requestId");
+      const parsed = sandboxGrantRequestResolveRequestSchema.safeParse(body);
+      if (!parsed.success) {
+        return {
+          kind: "network-error",
+          detail: "the resolve body did not match the contract",
+        };
+      }
+      return resolveGrantRequestViaHttp(
+        bridge.options.authnBaseUrl,
+        bearerToken,
+        environmentId,
+        requestId,
+        parsed.data,
+      );
+    },
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.lookupSecretRequestOrigin,
+    async (
+      _event,
+      bearerToken: unknown,
+      requestId: unknown,
+      hostId: unknown,
+    ) => {
+      assertString(bearerToken, "lookupSecretRequestOrigin.bearerToken");
+      assertString(requestId, "lookupSecretRequestOrigin.requestId");
+      assertNullableString(hostId, "lookupSecretRequestOrigin.hostId");
+      return lookupSecretRequestOriginViaHttp(
+        bridge.options.authnBaseUrl,
+        bearerToken,
+        requestId,
+        hostId,
+      );
+    },
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.listPendingGrantRequests,
+    async (_event, bearerToken: unknown, environmentId: unknown) => {
+      assertString(bearerToken, "listPendingGrantRequests.bearerToken");
+      assertNullableString(
+        environmentId,
+        "listPendingGrantRequests.environmentId",
+      );
+      return fetchPendingGrantRequestsViaHttp(
+        bridge.options.authnBaseUrl,
+        bearerToken,
+        environmentId,
+      );
+    },
+  );
+
   registerLocalAuthSessionRestore(bridge);
   let retainedStepUpCredential: RetainedStepUpCredential | null = null;
   /**

@@ -1,7 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, within } from "@testing-library/react";
-import type { SecretRequestDecision } from "@traycer/protocol/host/sandbox-secrets";
-import type { SecretRequestDecideOutcome } from "@/hooks/sandboxes/use-secret-request-decide-mutation";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
+import type { SandboxGrantRequestDetailResponse } from "@traycer/protocol/host/sandbox-secrets-human-routes";
 import type { SecretsNotificationDetail } from "@/lib/notifications/secrets-notification-detail";
 import type { MergedNotificationRow } from "@/stores/notifications/merged-notifications";
 
@@ -9,11 +15,51 @@ interface RowState {
   row: MergedNotificationRow | null;
 }
 
+const ENVIRONMENT_ID = "11111111-1111-4111-8111-111111111111";
+const HOST_ID = "22222222-2222-4222-8222-222222222222";
+const REQUEST_ID = "33333333-3333-4333-8333-333333333333";
+
+const DETAIL_RESPONSE: SandboxGrantRequestDetailResponse = {
+  requestId: REQUEST_ID,
+  environmentId: ENVIRONMENT_ID,
+  environmentKind: "personal",
+  teamName: null,
+  hostId: HOST_ID,
+  hostName: "build-box",
+  destinationHost: "db.example.com",
+  port: 3306,
+  protocol: "mysql",
+  canDecide: true,
+  redacted: false,
+  reason: "Run the migration",
+  origin: {
+    agentId: null,
+    epicId: null,
+    chatId: null,
+    taskRef: null,
+    requesterDisplayName: "Agent",
+  },
+  linkedSecret: null,
+  candidates: [],
+  github: null,
+  status: "pending",
+  resolutionKind: null,
+  decidedBy: null,
+  decidedAt: null,
+  createdAt: 1_000,
+  expiresAt: 9_999_999_999,
+  permittedActions: ["choose", "decline"],
+  revision: "rev-1",
+};
+
 const mocks = vi.hoisted(() => {
   const state: RowState = { row: null };
   return {
     state,
-    mutate: vi.fn<(decision: SecretRequestDecision) => void>(),
+    onActivate: vi.fn(),
+    onAcknowledge: vi.fn(),
+    resolveMutate: vi.fn(),
+    refetchDetail: vi.fn(),
   };
 });
 
@@ -39,16 +85,26 @@ vi.mock("@/hooks/agent/use-host-reachability", () => ({
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHostOrNull: () => null,
 }));
-vi.mock("@/hooks/sandboxes/use-secret-request-decide-mutation", () => ({
-  useSecretRequestDecide: () => {
-    const data: SecretRequestDecideOutcome | undefined = undefined;
-    return {
-      data,
-      isPending: false,
-      variables: undefined,
-      mutate: mocks.mutate,
-    };
-  },
+vi.mock("@/hooks/sandboxes/use-secret-request-detail-query", () => ({
+  useSecretRequestDetailQuery: () => ({
+    data: { kind: "ok" as const, detail: DETAIL_RESPONSE },
+    isFetching: false,
+    isPending: false,
+    refetch: mocks.refetchDetail,
+  }),
+}));
+vi.mock("@/hooks/sandboxes/use-secret-request-origin-lookup-query", () => ({
+  useSecretRequestOriginLookupQuery: () => ({
+    data: undefined,
+    isFetching: false,
+    isPending: false,
+  }),
+}));
+vi.mock("@/hooks/sandboxes/use-secret-request-resolve-mutation", () => ({
+  useSecretRequestResolve: () => ({
+    isPending: false,
+    mutate: mocks.resolveMutate,
+  }),
 }));
 
 import { NotificationRow } from "@/components/notifications/notification-row";
@@ -60,17 +116,19 @@ type GrantRequestDetail = Extract<
 
 const GRANT: GrantRequestDetail = {
   kind: "grant-request",
-  requestId: "request-1",
+  requestId: REQUEST_ID,
+  hostId: HOST_ID,
   secretName: "DB_PASSWORD",
   destination: "db.example.com",
   port: 3306,
   protocol: "mysql",
   reason: "Run the migration",
   sandboxName: "build-box",
-  environmentId: null,
+  environmentId: ENVIRONMENT_ID,
   teamName: null,
   decision: null,
   decidedBy: null,
+  canDecide: true,
 };
 
 function buildRow(
@@ -92,73 +150,115 @@ function buildRow(
     severity: "needs_action",
     outcome: null,
     resolvedAt: null,
-    sourceRef: "request-1",
-    originHostId: null,
+    sourceRef: REQUEST_ID,
+    originHostId: HOST_ID,
     category: "task",
     ...overrides,
   };
 }
 
+const activeQueryClients: QueryClient[] = [];
+
 function renderRow(row: MergedNotificationRow): HTMLElement {
   mocks.state.row = row;
+  mocks.onActivate.mockClear();
+  mocks.onAcknowledge.mockClear();
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  });
+  activeQueryClients.push(queryClient);
   render(
-    <ul>
-      <NotificationRow
-        feedId={row.feedId}
-        highlightRelocation={false}
-        onActivate={vi.fn()}
-        onAcknowledge={vi.fn()}
-        virtual={undefined}
-      />
-    </ul>,
+    <QueryClientProvider client={queryClient}>
+      <ul>
+        <NotificationRow
+          feedId={row.feedId}
+          highlightRelocation={false}
+          onActivate={mocks.onActivate}
+          onAcknowledge={mocks.onAcknowledge}
+          virtual={undefined}
+        />
+      </ul>
+    </QueryClientProvider>,
   );
   return screen.getByTestId("notification-entry");
 }
 
 beforeEach(() => {
   mocks.state.row = null;
-  mocks.mutate.mockClear();
+  mocks.onActivate.mockClear();
+  mocks.onAcknowledge.mockClear();
+  mocks.resolveMutate.mockClear();
+  mocks.refetchDetail.mockClear();
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  while (activeQueryClients.length > 0) {
+    activeQueryClients.pop()?.clear();
+  }
+});
 
 describe("<NotificationRow /> secrets rows", () => {
-  it("renders the grant-request card beneath the row's title and body", () => {
-    const entry = renderRow(buildRow({}));
-    const card = within(entry).getByTestId("secret-grant-request-card");
-    const title = within(entry).getByTestId("notification-title");
-    expect(title.textContent).toBe("Secret requested");
+  it("renders only the grant-request card without generic row chrome", () => {
+    const entry = renderRow(buildRow({ originHostId: null }));
+    expect(within(entry).getByTestId("secret-grant-request-card")).toBeTruthy();
+    expect(within(entry).queryByTestId("notification-title")).toBeNull();
+    expect(within(entry).queryByTestId("notification-body")).toBeNull();
+    expect(within(entry).queryByTestId("notification-timestamp")).toBeNull();
     expect(
-      title.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeGreaterThan(0);
+      within(entry).getAllByTestId("secret-grant-request-origin"),
+    ).toHaveLength(1);
     expect(
-      within(card).getByTestId("secret-grant-request-secret").textContent,
-    ).toBe("DB_PASSWORD");
-    expect(within(entry).getByTestId("notification-body").textContent).toBe(
-      "DB_PASSWORD • Waiting for your decision",
-    );
-    expect(entry.textContent.match(/DB_PASSWORD/g)).toHaveLength(2);
+      within(entry).getAllByTestId("secret-grant-request-timestamp"),
+    ).toHaveLength(1);
+    expect(entry.textContent).not.toContain(":443");
+    expect(entry.textContent).not.toContain("Waiting for your decision");
     expect(
-      within(card).getByTestId("secret-grant-request-approve"),
+      within(entry).getByTestId("secret-grant-request-decline"),
     ).toBeTruthy();
   });
 
-  it("keeps the answers outside the navigable body button", () => {
-    const entry = renderRow(buildRow({}));
+  it("keeps grant actions outside a navigable row shell", () => {
+    const entry = renderRow(buildRow({ originHostId: null }));
     const card = within(entry).getByTestId("secret-grant-request-card");
     expect(card.closest("button")).toBeNull();
+    expect(entry.querySelector("button[type='button']")).not.toBe(
+      entry.querySelector('[data-testid="notification-entry"] > button'),
+    );
+    fireEvent.keyDown(entry, { key: "Enter" });
+    fireEvent.keyDown(entry, { key: " " });
+    expect(mocks.onActivate).not.toHaveBeenCalled();
   });
 
-  it("withdraws the answers on a resolved grant request", () => {
+  it("routes Open chat through onActivate without row-level navigation", () => {
+    renderRow(buildRow({ originHostId: null }));
+    fireEvent.click(screen.getByTestId("secret-grant-request-open-chat"));
+    expect(mocks.onActivate).toHaveBeenCalledTimes(1);
+    expect(mocks.onActivate).toHaveBeenCalledWith(mocks.state.row);
+  });
+
+  it("omits Open chat when the row has no navigable payload", () => {
+    renderRow(buildRow({ payload: null }));
+    expect(screen.queryByTestId("secret-grant-request-open-chat")).toBeNull();
+  });
+
+  it("withdraws pending actions on a resolved grant request", () => {
     const entry = renderRow(
       buildRow({ resolvedAt: 5_000, body: "DB_PASSWORD • Decided" }),
     );
     expect(within(entry).getByTestId("secret-grant-request-card")).toBeTruthy();
-    expect(within(entry).getByTestId("notification-body").textContent).toBe(
-      "DB_PASSWORD • Decided",
-    );
+    expect(within(entry).queryByTestId("notification-body")).toBeNull();
+    expect(within(entry).queryByTestId("notification-timestamp")).toBeNull();
+    expect(entry.textContent).not.toContain("Decided");
     expect(
-      within(entry).queryByTestId("secret-grant-request-approve"),
+      within(entry).queryByTestId("secret-grant-request-decline"),
     ).toBeNull();
+  });
+
+  it("still renders unread rail and mark-as-read for grant rows", () => {
+    const entry = renderRow(buildRow({ originHostId: null }));
+    expect(within(entry).getByTestId("notification-unread-rail")).toBeTruthy();
+    fireEvent.click(within(entry).getByTestId("notification-mark-read"));
+    expect(mocks.onAcknowledge).toHaveBeenCalledTimes(1);
   });
 
   it("renders no card for a row with no secrets detail", () => {
@@ -173,9 +273,6 @@ describe("<NotificationRow /> secrets rows", () => {
     expect(within(entry).getByTestId("notification-title").textContent).toBe(
       "Deploy checkout fix",
     );
-    expect(within(entry).getByTestId("notification-body").textContent).toBe(
-      "DB_PASSWORD • Waiting for your decision",
-    );
   });
 
   it("renders no card when the secrets field is absent", () => {
@@ -186,25 +283,19 @@ describe("<NotificationRow /> secrets rows", () => {
     );
   });
 
-  it("keeps the row body, including the secret name, on an unanswered team request", () => {
+  it("shows one full-width card for an unanswered team request", () => {
     const entry = renderRow(
       buildRow({
         secrets: {
           ...GRANT,
-          environmentId: "environment-1",
+          environmentId: ENVIRONMENT_ID,
           teamName: "Acme",
         },
       }),
     );
-    const card = within(entry).getByTestId("secret-grant-request-card");
-
+    expect(within(entry).queryByTestId("notification-title")).toBeNull();
     expect(
-      within(card).getByTestId("secret-grant-request-secret").textContent,
-    ).toBe("DB_PASSWORD");
-    expect(within(entry).getByTestId("notification-body").textContent).toBe(
-      "DB_PASSWORD • Waiting for your decision",
-    );
-    expect(entry.textContent.match(/DB_PASSWORD/g)).toHaveLength(2);
-    expect(within(entry).getByTestId("secret-grant-request-card")).toBeTruthy();
+      within(entry).getByTestId("secret-grant-request-decline"),
+    ).toBeTruthy();
   });
 });

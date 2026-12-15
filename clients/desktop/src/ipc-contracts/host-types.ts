@@ -136,7 +136,12 @@ export type {
   SandboxGrantsFetchResult,
   TeamEnvironmentFetchResult,
   SecretRequestDecideFetchResult,
+  GrantRequestDetailResult,
+  GrantRequestResolveResult,
+  SecretRequestOriginLookupResult,
+  PendingGrantRequestsResult,
 } from "@traycer-clients/shared/host-client/sandbox-secrets";
+
 export type { SecretRequestDecision } from "@traycer/protocol/host/sandbox-secrets";
 export type {
   SandboxAutomationOpenTarget,

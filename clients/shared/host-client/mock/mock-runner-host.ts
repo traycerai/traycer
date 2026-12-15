@@ -98,12 +98,22 @@ import {
   fetchEnvironmentProvidersViaHttp,
   fetchSandboxGrantsViaHttp,
   fetchTeamEnvironmentViaHttp,
+  fetchGrantRequestDetailViaHttp,
+  resolveGrantRequestViaHttp,
+  lookupSecretRequestOriginViaHttp,
+  fetchPendingGrantRequestsViaHttp,
   type EnvironmentProvidersFetchResult,
   type SandboxGrantsFetchResult,
   type TeamEnvironmentFetchResult,
   type SecretRequestDecideFetchResult,
+  type GrantRequestDetailResult,
+  type GrantRequestResolveResult,
+  type SecretRequestOriginLookupResult,
+  type PendingGrantRequestsResult,
 } from "../sandbox-secrets";
+
 import type { SecretRequestDecision } from "@traycer/protocol/host/sandbox-secrets";
+import type { SandboxGrantRequestResolveRequest } from "@traycer/protocol/host/sandbox-secrets-human-routes";
 import type {
   SandboxAutomationOpenTarget,
   SandboxCreateRequest,
@@ -1137,6 +1147,59 @@ export class MockRunnerHost implements IRunnerHost {
     environmentId: string,
   ): Promise<EnvironmentProvidersFetchResult> {
     return fetchEnvironmentProvidersViaHttp(
+      this.authnBaseUrl,
+      bearerToken,
+      environmentId,
+    );
+  }
+
+  fetchGrantRequestDetail(
+    bearerToken: string,
+    environmentId: string | null,
+    requestId: string,
+  ): Promise<GrantRequestDetailResult> {
+    return fetchGrantRequestDetailViaHttp(
+      this.authnBaseUrl,
+      bearerToken,
+      environmentId,
+      requestId,
+      null,
+    );
+  }
+
+  resolveGrantRequest(
+    bearerToken: string,
+    environmentId: string | null,
+    requestId: string,
+    request: SandboxGrantRequestResolveRequest,
+  ): Promise<GrantRequestResolveResult> {
+    return resolveGrantRequestViaHttp(
+      this.authnBaseUrl,
+      bearerToken,
+      environmentId,
+      requestId,
+      request,
+    );
+  }
+
+  lookupSecretRequestOrigin(
+    bearerToken: string,
+    requestId: string,
+    hostId: string | null,
+  ): Promise<SecretRequestOriginLookupResult> {
+    return lookupSecretRequestOriginViaHttp(
+      this.authnBaseUrl,
+      bearerToken,
+      requestId,
+      hostId,
+    );
+  }
+
+  listPendingGrantRequests(
+    bearerToken: string,
+    environmentId: string | null,
+  ): Promise<PendingGrantRequestsResult> {
+    return fetchPendingGrantRequestsViaHttp(
       this.authnBaseUrl,
       bearerToken,
       environmentId,

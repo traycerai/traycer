@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
   HostScopeNotice,
@@ -108,10 +108,12 @@ function SecretsListPanel(props: {
     list.data !== undefined &&
     !list.data.secrets.some(isListedSecret) &&
     list.data.removed.every((entry) => entry.removal.outcome === "destroyed");
+  const [headerAction, setHeaderAction] = useState<ReactNode>(null);
   return (
     <SettingsPanelShell
       title={SECRETS.page.label}
       description={empty ? undefined : props.description}
+      headerAction={headerAction}
       bodyClassName="overflow-visible rounded-none border-none bg-transparent"
     >
       <SecretsPage
@@ -119,6 +121,7 @@ function SecretsListPanel(props: {
         hostId={props.hostId}
         emptyText={props.emptyText}
         hostName={props.hostName}
+        onHeaderActionChange={setHeaderAction}
       />
     </SettingsPanelShell>
   );

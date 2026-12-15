@@ -1,257 +1,288 @@
-import { useState, type ReactNode } from "react";
-import type { SecretRequestDecision } from "@traycer/protocol/host/sandbox-secrets";
+import type { ReactNode } from "react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { SecretRequestOriginHeader } from "@/components/notifications/secret-request-origin-header";
+import { GrantRequestCardActiveContent } from "@/components/notifications/secret-grant-request-card-active-content";
+import { SecretGrantRequestLegacyDecision } from "@/components/notifications/secret-grant-request-legacy-decision";
 import {
-  useSecretRequestDecide,
-  type SecretRequestDecideOutcome,
-} from "@/hooks/sandboxes/use-secret-request-decide-mutation";
+  useGrantRequestCardData,
+  type UseGrantRequestCardDataResult,
+} from "@/hooks/sandboxes/use-grant-request-card-data";
+import { useGrantRequestCardResolveActions } from "@/hooks/sandboxes/use-grant-request-card-resolve-actions";
+import { useGrantRequestGithubDetailRefetch } from "@/hooks/sandboxes/use-grant-request-github-detail-refetch";
+import { useSecretRequestOriginLookupQuery } from "@/hooks/sandboxes/use-secret-request-origin-lookup-query";
+import type { SecretsNotificationDetail } from "@/lib/notifications/secrets-notification-detail";
 import {
-  secretGrantDecisions,
-  secretGrantDefaultConfirmation,
-  secretGrantRequestDestination,
-  secretGrantRequestReason,
-  secretRequestDecidedByLine,
-  secretRequestStatusLine,
-  type SecretsNotificationDetail,
-} from "@/lib/notifications/secrets-notification-detail";
-import { navigateToSettingsSection } from "@/lib/settings-navigation";
+  type SecretGrantRequestCardOrigin,
+  type SecretRequestCandidate,
+} from "@/lib/sandboxes/secret-request-view-model";
 
 type GrantRequestDetail = Extract<
   SecretsNotificationDetail,
   { kind: "grant-request" }
 >;
 
-/** An approval label wraps inside the panel. The scope stays whole. */
-const APPROVAL_BUTTON_CLASS =
-  "h-auto max-w-full min-w-0 shrink justify-start text-start whitespace-normal break-words";
-
-/**
- * An agent's request for a secret, on its notification row: what it asked
- * for, where it would be used, which sandbox and why, and the three answers.
- * The answer goes to the broker with the user's bearer; nothing is granted
- * without it.
- *
- * `resolved` is the row's own state (the host recorded an answer, from this
- * card, the dashboard or another admin of the team): the answers are then
- * withdrawn and the card says who answered, when the row names them.
- *
- * On a team request the wider approval names the team and asks first: it
- * reaches every current and future sandbox of the team.
- */
 export function SecretGrantRequestCard(props: {
   readonly detail: GrantRequestDetail;
   readonly resolved: boolean;
+  readonly origin?: SecretGrantRequestCardOrigin;
+  readonly createdAt?: number | null;
+  readonly suppressAsideTimestamp?: boolean | undefined;
+}): ReactNode {
+  const { detail, resolved } = props;
+  const needsOriginLookup = detail.environmentId === null;
+  const originQuery = useSecretRequestOriginLookupQuery(
+    detail.requestId,
+    detail.hostId ?? null,
+    needsOriginLookup,
+  );
+  const verifiedEnvironmentId =
+    detail.environmentId ??
+    (originQuery.data?.kind === "ok"
+      ? originQuery.data.body.environmentId
+      : null);
+
+  if (needsOriginLookup) {
+    if (originQuery.isFetching) {
+      return <LoadingDetail />;
+    }
+    if (
+      originQuery.data === undefined ||
+      originQuery.data.kind === "skipped" ||
+      originQuery.data.kind === "unauthorized" ||
+      originQuery.data.kind === "not-found" ||
+      originQuery.data.kind === "network-error"
+    ) {
+      return (
+        <UnverifiedOrigin
+          onRetry={() => {
+            void originQuery.refetch();
+          }}
+          loading={originQuery.isFetching}
+        />
+      );
+    }
+  }
+
+  if (verifiedEnvironmentId === null) {
+    return (
+      <UnverifiedOrigin
+        onRetry={() => {
+          void originQuery.refetch();
+        }}
+        loading={originQuery.isFetching}
+      />
+    );
+  }
+
+  return (
+    <SecretGrantRequestCardBody
+      detail={detail}
+      resolved={resolved}
+      environmentId={verifiedEnvironmentId}
+      origin={props.origin}
+      createdAt={props.createdAt}
+      suppressAsideTimestamp={props.suppressAsideTimestamp}
+    />
+  );
+}
+
+function SecretGrantRequestCardBody(props: {
+  readonly detail: GrantRequestDetail;
+  readonly resolved: boolean;
+  readonly environmentId: string;
+  readonly origin?: SecretGrantRequestCardOrigin;
+  readonly createdAt?: number | null;
+  readonly suppressAsideTimestamp?: boolean | undefined;
 }): ReactNode {
   const { detail } = props;
-  const decide = useSecretRequestDecide(detail.environmentId, detail.requestId);
-  const [confirmingDefault, setConfirmingDefault] = useState(false);
-  const confirmation = secretGrantDefaultConfirmation(
-    detail.teamName,
-    detail.secretName,
-  );
-  const answer = (decision: SecretRequestDecision): void => {
-    if (
-      decision === "approve_default" &&
-      confirmation !== null &&
-      !confirmingDefault
-    ) {
-      setConfirmingDefault(true);
-      return;
-    }
-    setConfirmingDefault(false);
-    decide.mutate(decision);
-  };
-  const destination = secretGrantRequestDestination(detail);
-  const reason = secretGrantRequestReason(detail.reason);
-  const outcome = decide.data ?? null;
-  // A decision that landed, or a request that turned out closed, ends the
-  // card's part; `secret-required` does not - the user can store a secret
-  // and answer again.
-  const answerable =
-    !props.resolved && (outcome === null || outcome.kind === "secret-required");
+  const data = useGrantRequestCardData({
+    detail,
+    resolved: props.resolved,
+    environmentId: props.environmentId,
+    origin: props.origin,
+  });
+
+  useGrantRequestGithubDetailRefetch({
+    enabled:
+      !data.isTerminal &&
+      (data.activeStep === "github-inspect" || data.awaitingGitHubReturn),
+    refetch: data.detailQuery.refetch,
+  });
+
   return (
     <div
       data-testid="secret-grant-request-card"
-      className="flex w-full min-w-0 flex-col gap-1.5 text-ui-xs"
+      className="flex w-full min-w-0 flex-col gap-2 text-ui-xs"
     >
-      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5">
-        <dt className="text-muted-foreground">Secret</dt>
-        <dd className="break-words" data-testid="secret-grant-request-secret">
-          {detail.secretName ?? "None stored for this destination yet"}
-        </dd>
-        {destination === null ? null : (
-          <>
-            <dt className="text-muted-foreground">Destination</dt>
-            <dd
-              className="break-words"
-              data-testid="secret-grant-request-destination"
-            >
-              {destination}
-            </dd>
-          </>
-        )}
-        {detail.sandboxName === null ? null : (
-          <>
-            <dt className="text-muted-foreground">Sandbox</dt>
-            <dd className="break-words">{detail.sandboxName}</dd>
-          </>
-        )}
-        {reason === null ? null : (
-          <>
-            <dt className="text-muted-foreground">Why</dt>
-            <dd
-              className="break-words whitespace-pre-wrap"
-              data-testid="secret-grant-request-reason"
-            >
-              {reason}
-            </dd>
-          </>
-        )}
-      </dl>
-      {props.resolved ? <ResolvedByLine detail={detail} /> : null}
-      <SecretGrantOutcomeLine outcome={outcome} />
-      {answerable && confirmingDefault && confirmation !== null ? (
-        <div
-          data-testid="secret-grant-request-confirm-default"
-          className="flex flex-col gap-1.5"
-        >
-          <p>{confirmation}</p>
-          <div className="flex w-full min-w-0 flex-wrap items-start gap-1.5">
-            <Button
-              type="button"
-              size="sm"
-              variant="default"
-              disabled={decide.isPending}
-              className={APPROVAL_BUTTON_CLASS}
-              data-testid="secret-grant-request-confirm-default-yes"
-              onClick={() => answer("approve_default")}
-            >
-              Approve for all
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              className={APPROVAL_BUTTON_CLASS}
-              data-testid="secret-grant-request-confirm-default-cancel"
-              onClick={() => setConfirmingDefault(false)}
-            >
-              Cancel
-            </Button>
-          </div>
-        </div>
-      ) : null}
-      {answerable && !confirmingDefault ? (
-        <div className="flex w-full min-w-0 flex-wrap items-start gap-1.5">
-          {secretGrantDecisions(detail.teamName).map(({ decision, label }) => (
-            <Button
-              key={decision}
-              type="button"
-              size="sm"
-              variant={decisionVariant(decision)}
-              disabled={decide.isPending}
-              className={APPROVAL_BUTTON_CLASS}
-              data-testid={`secret-grant-request-${decision}`}
-              onClick={() => answer(decision)}
-            >
-              {decide.isPending && decide.variables === decision ? (
-                <AgentSpinningDots
-                  className={undefined}
-                  testId={`secret-grant-request-${decision}-spinner`}
-                  variant={undefined}
-                />
-              ) : null}
-              {label}
-            </Button>
-          ))}
-        </div>
-      ) : null}
+      <SecretRequestOriginHeader
+        originDisplay={data.originDisplay}
+        teamName={detail.teamName}
+        createdAt={props.createdAt}
+        showAsideTimestamp={props.suppressAsideTimestamp !== true}
+        trailing={undefined}
+        onOpenChat={props.origin?.onOpenChat ?? null}
+      />
+      <SecretGrantRequestCardAnswer
+        detail={detail}
+        environmentId={props.environmentId}
+        origin={props.origin}
+        data={data}
+      />
     </div>
   );
 }
 
-function decisionVariant(
-  decision: SecretRequestDecision,
-): "default" | "outline" | "ghost" {
-  if (decision === "approve") return "default";
-  return decision === "approve_default" ? "outline" : "ghost";
-}
-
-function SecretGrantOutcomeLine(props: {
-  readonly outcome: SecretRequestDecideOutcome | null;
+/**
+ * Which answer the card offers follows the server's negotiated capability: a
+ * settled request shows its outcome whatever the server supports; otherwise a
+ * server without `requestResolve` keeps the legacy decision controls.
+ */
+function SecretGrantRequestCardAnswer(props: {
+  readonly detail: GrantRequestDetail;
+  readonly environmentId: string;
+  readonly origin: SecretGrantRequestCardOrigin | undefined;
+  readonly data: UseGrantRequestCardDataResult;
 }): ReactNode {
-  const { outcome } = props;
-  if (outcome === null) return null;
-  if (outcome.kind === "secret-required") {
+  const { data } = props;
+  if (data.terminalView === null && data.negotiation === "legacy") {
     return (
-      <div
-        data-testid="secret-grant-request-outcome"
-        data-outcome="secret-required"
-        className="flex flex-wrap items-center gap-x-2 gap-y-1 text-warning-foreground"
-      >
-        <p className="min-w-0">
-          There is no secret stored for this destination yet, so there is
-          nothing to grant.
-        </p>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          data-testid="secret-grant-request-open-secrets"
-          onClick={() => {
-            navigateToSettingsSection("secrets");
-          }}
-        >
-          Secrets
-        </Button>
-      </div>
+      <SecretGrantRequestLegacyDecision
+        environmentId={props.environmentId}
+        requestId={props.detail.requestId}
+        teamName={props.detail.teamName}
+        secretName={props.detail.secretName}
+        canDecide={
+          data.canonical?.canDecide ?? props.detail.canDecide !== false
+        }
+      />
     );
   }
+  if (data.terminalView === null && data.negotiation === "loading") {
+    return <LoadingDetail />;
+  }
   return (
-    <p
-      data-testid="secret-grant-request-outcome"
-      data-outcome={outcome.kind}
-      className="text-muted-foreground"
-    >
-      {outcomeText(outcome)}
-    </p>
+    <SecretGrantRequestResolveContent
+      detail={props.detail}
+      environmentId={props.environmentId}
+      origin={props.origin}
+      data={data}
+    />
   );
 }
 
-function outcomeText(
-  outcome: Exclude<SecretRequestDecideOutcome, { kind: "secret-required" }>,
-): string {
-  switch (outcome.kind) {
-    case "decided":
-      return secretRequestStatusLine(outcome.status);
-    case "already":
-      return `Already answered. ${
-        secretRequestDecidedByLine(outcome.status, outcome.decidedBy) ??
-        secretRequestStatusLine(outcome.status)
-      }`;
-    case "gone":
-      return "This request is no longer open.";
-  }
+function SecretGrantRequestResolveContent(props: {
+  readonly detail: GrantRequestDetail;
+  readonly environmentId: string;
+  readonly origin: SecretGrantRequestCardOrigin | undefined;
+  readonly data: UseGrantRequestCardDataResult;
+}): ReactNode {
+  const { data, environmentId } = props;
+  const resolveActions = useGrantRequestCardResolveActions({
+    environmentId,
+    requestId: props.detail.requestId,
+    userId: data.userId,
+    deliveryUncertain: data.shared.deliveryUncertain,
+    canonical: data.canonical,
+    linkedAccessRevision: data.linkedAccessRevision,
+    detailRefetch: () => data.detailQuery.refetch(undefined),
+    clearTransient: data.transient.clearTransient,
+    setDuplicateServerName: data.transient.setDuplicateServerName,
+    remountCreateForm: data.transient.remountCreateForm,
+    setStep: data.setStep,
+    setChooserError: data.setChooserError,
+    setGithubError: data.setGithubError,
+    setRefusal: data.setRefusal,
+    clearChooserErrors: data.clearChooserErrors,
+  });
+  const retryDetail = (): void => {
+    if (data.negotiation === "unknown") {
+      void data.capabilitiesQuery.refetch();
+    }
+    resolveActions.runCheckStatus();
+  };
+
+  return (
+    <GrantRequestCardActiveContent
+      activeStep={data.activeStep}
+      terminalView={data.terminalView}
+      deliveryUncertain={data.shared.deliveryUncertain}
+      refusal={data.refusal}
+      detailFailure={data.detailFailure}
+      canonical={data.canonical}
+      stepFlags={data.stepFlags}
+      permitted={data.permitted}
+      detailTeamName={props.detail.teamName}
+      destinationLabel={data.destinationLabel}
+      sandboxLabel={data.sandboxLabel}
+      reasonPreview={data.reasonPreview}
+      busy={data.shared.inFlight || resolveActions.busy}
+      activeAction={data.shared.activeAction}
+      isFetchingDetail={data.detailQuery.isFetching}
+      selectedSecretId={data.selectedSecretId}
+      chooserError={data.chooserError}
+      githubError={data.githubError}
+      environmentId={environmentId}
+      createFormKey={data.transient.createFormKey}
+      duplicateServerName={data.transient.duplicateServerName}
+      onOpenTask={props.origin?.onOpenTask ?? null}
+      onCheckStatus={resolveActions.runCheckStatus}
+      onRetryDetail={retryDetail}
+      onDecline={resolveActions.runDecline}
+      onAllowLinked={resolveActions.runAllowLinked}
+      onSetStep={data.setStep}
+      onSelectSecretId={data.setSelectedSecretId}
+      onClearTransient={data.transient.clearTransient}
+      onSwitchToDuplicate={(candidate: SecretRequestCandidate) => {
+        data.setSelectedSecretId(candidate.secretId);
+        data.setStep("choose");
+      }}
+      onSubmitCreateAndLink={resolveActions.runSubmitCreateAndLink}
+      onConfirmCandidate={resolveActions.runConfirmCandidate}
+      onGitHubAcknowledge={resolveActions.runGitHubAcknowledge}
+      onOpenGitHubSetup={data.markGitHubSetupOpened}
+    />
+  );
 }
 
-/** How a resolved row was settled, and by whom when its payload names them. */
-function ResolvedByLine(props: {
-  readonly detail: GrantRequestDetail;
+function UnverifiedOrigin(props: {
+  readonly onRetry: () => void;
+  readonly loading: boolean;
 }): ReactNode {
-  const { decision, decidedBy } = props.detail;
-  const line =
-    decision === null
-      ? null
-      : (secretRequestDecidedByLine(decision, decidedBy) ??
-        secretRequestStatusLine(decision));
-  if (line === null) return null;
   return (
-    <p
-      data-testid="secret-grant-request-decided-by"
-      className="text-muted-foreground"
+    <div
+      data-testid="secret-grant-request-card"
+      className="flex flex-col gap-2"
     >
-      {line}
-    </p>
+      <p className="text-ui-xs text-muted-foreground">
+        Can&apos;t verify this request&apos;s environment.
+      </p>
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        disabled={props.loading}
+        data-testid="secret-grant-request-verify-retry"
+        onClick={(event) => {
+          event.stopPropagation();
+          props.onRetry();
+        }}
+      >
+        Retry
+      </Button>
+    </div>
+  );
+}
+
+function LoadingDetail(): ReactNode {
+  return (
+    <div className="flex items-center gap-2 text-muted-foreground">
+      <AgentSpinningDots
+        className={undefined}
+        testId="secret-grant-request-detail-loading"
+        variant={undefined}
+      />
+      <span>Loading request details…</span>
+    </div>
   );
 }

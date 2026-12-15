@@ -18,6 +18,8 @@ export type SecretsNotificationDetail = {
   readonly kind: "grant-request";
   /** The broker's request id: what the decision is posted against. */
   readonly requestId: string;
+  /** The sandbox host the grant would be for; `null` only on older partial fixtures. */
+  readonly hostId?: string | null;
   /** `null` when the agent named only a destination. */
   readonly secretName: string | null;
   readonly destination: string | null;
@@ -25,15 +27,35 @@ export type SecretsNotificationDetail = {
   readonly protocol: string | null;
   readonly reason: string;
   readonly sandboxName: string | null;
-  /** The environment the request is decided in; `null` is Personal. */
+  /** The environment the request is decided in; `null` when an older row omitted it (never guessed as Personal). */
   readonly environmentId: string | null;
   /** A team request's team, by display name; `null` for Personal. */
   readonly teamName: string | null;
-  /** Once resolved: how (known: approved, declined, expired). */
+  /** Once resolved: how (known: approved, approved_default, already_covered, declined, expired). */
   readonly decision: string | null;
   /** Once resolved: whose answer settled it, by display name. */
   readonly decidedBy: string | null;
+  /** Optional terminal sub-outcome (e.g. `already_covered` / `no_change`). */
+  readonly resolutionKind?: string | null;
+  readonly agentId?: string | null;
+  readonly epicId?: string | null;
+  readonly chatId?: string | null;
+  readonly taskTitle?: string | null;
+  readonly agentTitle?: string | null;
+  /** Current viewer's decision authority when known from the projection. */
+  readonly canDecide?: boolean;
+  /** True when the reason was withheld due to missing authority or sign-out. */
+  readonly reasonRedacted?: boolean;
 };
+
+function nonEmptyStringField(
+  record: Readonly<Record<string, unknown>>,
+  key: string,
+): string | null {
+  if (!Object.hasOwn(record, key)) return null;
+  const value = record[key];
+  return typeof value === "string" && value.trim().length > 0 ? value : null;
+}
 
 export function secretsNotificationDetail(
   kind: HostNotificationKind,
@@ -42,9 +64,15 @@ export function secretsNotificationDetail(
   const known = parseKnownHostNotificationPayloadForKind(kind, payload);
   if (known === null) return null;
   if (known.kind === "secret_grant_request") {
+    const taskTitle = nonEmptyStringField(known, "taskTitle");
+    const agentTitle =
+      nonEmptyStringField(known, "chatTitle") ??
+      nonEmptyStringField(known, "agentTitle");
+    const resolutionKind = nonEmptyStringField(known, "resolutionKind");
     return {
       kind: "grant-request",
       requestId: known.requestId,
+      hostId: known.hostId,
       secretName: known.secretName,
       destination: known.destination,
       port: known.port ?? null,
@@ -55,9 +83,75 @@ export function secretsNotificationDetail(
       teamName: known.teamName ?? null,
       decision: known.decision ?? null,
       decidedBy: known.decidedBy ?? null,
+      ...(resolutionKind === null ? {} : { resolutionKind }),
+      ...(known.agentId === undefined ? {} : { agentId: known.agentId }),
+      ...(known.epicId === undefined ? {} : { epicId: known.epicId }),
+      ...(known.chatId === undefined ? {} : { chatId: known.chatId }),
+      ...(taskTitle === null ? {} : { taskTitle }),
+      ...(agentTitle === null ? {} : { agentTitle }),
     };
   }
   return null;
+}
+
+/**
+ * Matches a request across host/cloud notification rows, canonical resolutions,
+ * and pending-request projections. Two non-null environment ids must agree; an
+ * older `null` environment row reconciles by the globally unique `requestId`.
+ */
+export function sameSecretGrantRequest(
+  leftEnvironmentId: string | null,
+  leftRequestId: string,
+  rightEnvironmentId: string | null,
+  rightRequestId: string,
+): boolean {
+  if (leftRequestId !== rightRequestId) return false;
+  if (leftEnvironmentId !== null && rightEnvironmentId !== null) {
+    return leftEnvironmentId === rightEnvironmentId;
+  }
+  return true;
+}
+
+export function isTerminalSecretRequestDecision(
+  decision: string | null,
+): boolean {
+  return decision !== null && decision.length > 0 && decision !== "pending";
+}
+
+export interface SecretGrantDetailAccess {
+  readonly signedIn: boolean;
+  readonly canReadReason: boolean;
+  readonly canReadOrigin: boolean;
+}
+
+/**
+ * Strips privileged reason and task context when the viewer is signed out,
+ * unverified, has lost membership, or holds only read-only team access.
+ */
+export function gateSecretGrantRequestDetail(
+  detail: SecretsNotificationDetail,
+  access: SecretGrantDetailAccess,
+): SecretsNotificationDetail {
+  const allowReason = access.signedIn && access.canReadReason;
+  const allowOrigin = access.signedIn && access.canReadOrigin;
+  if (allowReason && allowOrigin) {
+    return detail;
+  }
+  const hadReason =
+    detail.reason.trim().length > 0 || detail.reasonRedacted === true;
+  return {
+    ...detail,
+    reason: allowReason ? detail.reason : "",
+    ...(allowReason ? {} : { reasonRedacted: hadReason, canDecide: false }),
+    ...(allowOrigin
+      ? {}
+      : {
+          taskTitle: null,
+          agentTitle: null,
+          teamName: null,
+          canDecide: false,
+        }),
+  };
 }
 
 /** The longest agent-authored reason the card shows. */
@@ -130,6 +224,9 @@ export function secretRequestDecidedByLine(
   if (status === "approved" || status === "approved_default") {
     return `Approved by ${decidedBy}.`;
   }
+  if (status === "already_covered") {
+    return `Closed by ${decidedBy}.`;
+  }
   if (status === "declined") return `Declined by ${decidedBy}.`;
   return null;
 }
@@ -140,7 +237,9 @@ const STATUS_LINE: Readonly<Record<string, string>> = {
   [SECRET_REQUEST_STATUS_OF_DECISION.approve_default]:
     "Approved for this sandbox, and every new sandbox gets it by default.",
   [SECRET_REQUEST_STATUS_OF_DECISION.decline]:
-    "Declined. Nothing was granted and the agent has been told.",
+    "Declined. No new access was granted.",
+  already_covered:
+    "Closed. Existing access is still in place; no permissions changed.",
   expired: "This request expired before it was answered.",
   pending: "This request is still waiting for an answer.",
 };

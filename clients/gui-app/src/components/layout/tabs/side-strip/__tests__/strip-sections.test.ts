@@ -90,7 +90,9 @@ function promptRow(
 
 /** Items newest first, the order the strip's one needs-you read gives. */
 function items(rows: ReadonlyArray<MergedNotificationRow>): NeedsYouItem[] {
-  return [...selectNeedsYouItems(rows, (row) => `Agent ${row.feedId}`)];
+  return [
+    ...selectNeedsYouItems(rows, (row) => `Agent ${row.feedId}`, undefined),
+  ];
 }
 
 const NO_TIMES = { done: null, failed: null };

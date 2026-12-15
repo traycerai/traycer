@@ -768,7 +768,9 @@ function secretGrantDecidedBy(
   if (known?.kind !== "secret_grant_request") return null;
   const decidedBy = known.decidedBy ?? null;
   if (decidedBy === null) return null;
-  if (known.decision === "approved") return `Approved by ${decidedBy}`;
+  if (known.decision === "approved" || known.decision === "approved_default") {
+    return `Approved by ${decidedBy}`;
+  }
   if (known.decision === "declined") return `Declined by ${decidedBy}`;
   return null;
 }

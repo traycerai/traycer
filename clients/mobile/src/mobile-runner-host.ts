@@ -253,6 +253,10 @@ import {
 import {
   decideSecretRequestViaHttp,
   replaceEnvironmentApiKeyViaHttp,
+  fetchGrantRequestDetailViaHttp,
+  resolveGrantRequestViaHttp,
+  lookupSecretRequestOriginViaHttp,
+  fetchPendingGrantRequestsViaHttp,
   type EnvironmentApiKeyReplaceRequest,
   type EnvironmentApiKeyReplaceResult,
   fetchEnvironmentProvidersViaHttp,
@@ -262,8 +266,14 @@ import {
   type SandboxGrantsFetchResult,
   type TeamEnvironmentFetchResult,
   type SecretRequestDecideFetchResult,
+  type GrantRequestDetailResult,
+  type GrantRequestResolveResult,
+  type SecretRequestOriginLookupResult,
+  type PendingGrantRequestsResult,
 } from "@traycer-clients/shared/host-client/sandbox-secrets";
+
 import type { SecretRequestDecision } from "@traycer/protocol/host/sandbox-secrets";
+import type { SandboxGrantRequestResolveRequest } from "@traycer/protocol/host/sandbox-secrets-human-routes";
 import type {
   SandboxAutomationOpenTarget,
   SandboxCreateRequest,
@@ -571,6 +581,7 @@ export class MobileRunnerHost implements IRunnerHost {
   readonly linkLoginDeepLinks: ILinkLoginDeepLinkSource | null;
   readonly deviceFlow: MobileDeviceFlowHost;
   private readonly authSheet: MobileAuthSheet | null;
+  private readonly returnScheme: string | null;
   private readonly voiceAudio: MobileVoiceAudio | null;
   readonly deviceDictation: IDeviceDictationHost | null;
   /**
@@ -666,6 +677,7 @@ export class MobileRunnerHost implements IRunnerHost {
     this.systemBack = options.systemBack;
     this.statusBarTap = options.statusBarTap;
     this.authSheet = options.authSheet;
+    this.returnScheme = options.returnScheme;
     this.voiceAudio = options.voiceAudio;
     this.deviceDictation = options.deviceDictation;
     this.notifications = buildNotifications(options.pushRegistration);
@@ -1759,6 +1771,59 @@ export class MobileRunnerHost implements IRunnerHost {
     environmentId: string,
   ): Promise<EnvironmentProvidersFetchResult> {
     return fetchEnvironmentProvidersViaHttp(
+      this.authnBaseUrl,
+      bearerToken,
+      environmentId,
+    );
+  }
+
+  fetchGrantRequestDetail(
+    bearerToken: string,
+    environmentId: string | null,
+    requestId: string,
+  ): Promise<GrantRequestDetailResult> {
+    return fetchGrantRequestDetailViaHttp(
+      this.authnBaseUrl,
+      bearerToken,
+      environmentId,
+      requestId,
+      this.returnScheme,
+    );
+  }
+
+  resolveGrantRequest(
+    bearerToken: string,
+    environmentId: string | null,
+    requestId: string,
+    request: SandboxGrantRequestResolveRequest,
+  ): Promise<GrantRequestResolveResult> {
+    return resolveGrantRequestViaHttp(
+      this.authnBaseUrl,
+      bearerToken,
+      environmentId,
+      requestId,
+      request,
+    );
+  }
+
+  lookupSecretRequestOrigin(
+    bearerToken: string,
+    requestId: string,
+    hostId: string | null,
+  ): Promise<SecretRequestOriginLookupResult> {
+    return lookupSecretRequestOriginViaHttp(
+      this.authnBaseUrl,
+      bearerToken,
+      requestId,
+      hostId,
+    );
+  }
+
+  listPendingGrantRequests(
+    bearerToken: string,
+    environmentId: string | null,
+  ): Promise<PendingGrantRequestsResult> {
+    return fetchPendingGrantRequestsViaHttp(
       this.authnBaseUrl,
       bearerToken,
       environmentId,

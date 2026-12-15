@@ -64,6 +64,10 @@ import type {
   SandboxVersionPolicyFetchResult,
   SecretRequestDecideFetchResult,
   SecretRequestDecision,
+  GrantRequestDetailResult,
+  GrantRequestResolveResult,
+  SecretRequestOriginLookupResult,
+  PendingGrantRequestsResult,
   UpdateHostVersionPolicyFetchResult,
   UpdateHostVersionPolicyInput,
   VoiceAvailabilityFetchResult,
@@ -72,6 +76,7 @@ import type {
   VoiceSessionMintFetchResult,
   VoiceSessionMintRequest,
 } from "../ipc-contracts/host-types";
+import type { SandboxGrantRequestResolveRequest } from "@traycer/protocol/host/sandbox-secrets-human-routes";
 import type {
   AccountCredentialDeletion,
   CredentialsMigrationOutcome,
@@ -321,6 +326,27 @@ export interface AuthBridgeSurface {
     decision: SecretRequestDecision,
   ): Promise<SecretRequestDecideFetchResult>;
   beginAuthAttempt(): void;
+  fetchGrantRequestDetail(
+    bearerToken: string,
+    environmentId: string | null,
+    requestId: string,
+  ): Promise<GrantRequestDetailResult>;
+  resolveGrantRequest(
+    bearerToken: string,
+    environmentId: string | null,
+    requestId: string,
+    request: SandboxGrantRequestResolveRequest,
+  ): Promise<GrantRequestResolveResult>;
+  lookupSecretRequestOrigin(
+    bearerToken: string,
+    requestId: string,
+    hostId: string | null,
+  ): Promise<SecretRequestOriginLookupResult>;
+  listPendingGrantRequests(
+    bearerToken: string,
+    environmentId: string | null,
+  ): Promise<PendingGrantRequestsResult>;
+
   onAuthCallback(handler: Listener<void>): Disposable;
 
   getTeamChatAutoArchive(
@@ -672,6 +698,35 @@ export function buildAuthBridge(): AuthBridgeSurface {
         requestId,
         decision,
       ) as Promise<SecretRequestDecideFetchResult>,
+
+    fetchGrantRequestDetail: (bearerToken, environmentId, requestId) =>
+      invokeRunnerHost(
+        RunnerHostInvoke.fetchGrantRequestDetail,
+        bearerToken,
+        environmentId,
+        requestId,
+      ) as Promise<GrantRequestDetailResult>,
+    resolveGrantRequest: (bearerToken, environmentId, requestId, body) =>
+      invokeRunnerHost(
+        RunnerHostInvoke.resolveGrantRequest,
+        bearerToken,
+        environmentId,
+        requestId,
+        body,
+      ) as Promise<GrantRequestResolveResult>,
+    lookupSecretRequestOrigin: (bearerToken, requestId, hostId) =>
+      invokeRunnerHost(
+        RunnerHostInvoke.lookupSecretRequestOrigin,
+        bearerToken,
+        requestId,
+        hostId,
+      ) as Promise<SecretRequestOriginLookupResult>,
+    listPendingGrantRequests: (bearerToken, environmentId) =>
+      invokeRunnerHost(
+        RunnerHostInvoke.listPendingGrantRequests,
+        bearerToken,
+        environmentId,
+      ) as Promise<PendingGrantRequestsResult>,
 
     // Desktop does not dedupe browser-return signals on URL identity, so the
     // attempt-boundary hook is a renderer-local no-op. It still exists to

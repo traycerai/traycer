@@ -398,6 +398,14 @@ function createBaseRunnerHost(): IRunnerHost {
       Promise.resolve({ kind: "failed" as const }),
     decideSecretRequest: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
+    fetchGrantRequestDetail: () =>
+      Promise.resolve({ kind: "unauthorized" as const }),
+    resolveGrantRequest: () =>
+      Promise.resolve({ kind: "unauthorized" as const }),
+    lookupSecretRequestOrigin: () =>
+      Promise.resolve({ kind: "unauthorized" as const }),
+    listPendingGrantRequests: () =>
+      Promise.resolve({ kind: "unauthorized" as const }),
     openExternalLink: () => Promise.resolve(),
     getRegisteredUrlSchemes: () => Promise.resolve([]),
     requestMicrophoneAccess: () => Promise.resolve("granted" as const),

@@ -175,6 +175,47 @@ export const sandboxQueryKeys = {
     "sandbox-grants",
     "missing",
   ],
+  secretRequestDetail: (
+    authService: object,
+    userId: string | null,
+    target: {
+      readonly environmentId: string | null;
+      readonly requestId: string;
+      readonly hostId: string | null;
+    },
+  ): readonly unknown[] => [
+    "auth",
+    "sandbox-secret-request",
+    authService,
+    userId,
+    target.environmentId,
+    target.requestId,
+    target.hostId,
+  ],
+  secretRequestOriginLookup: (
+    authService: object,
+    userId: string | null,
+    target: {
+      readonly requestId: string;
+      readonly hostId: string | null;
+    },
+  ): readonly unknown[] => [
+    "auth",
+    "sandbox-secret-request-origin",
+    authService,
+    userId,
+    target.requestId,
+    target.hostId,
+  ],
+  secretRequestsAll: (): readonly unknown[] => [
+    "auth",
+    "sandbox-secret-request",
+  ],
+  secretRequestMissing: (): readonly unknown[] => [
+    "auth",
+    "sandbox-secret-request",
+    "missing",
+  ],
 };
 
 const sandboxDestroyMutationPrefix = ["auth", "sandbox", "destroy"] as const;
@@ -226,6 +267,15 @@ export const sandboxMutationKeys = {
   // Per request, so two approval cards never share a pending state.
   decideSecretRequest: (requestId: string) =>
     ["auth", "sandbox", "secret-request", "decide", requestId] as const,
+  resolveSecretRequest: (userId: string | null, requestId: string) =>
+    [
+      "auth",
+      "sandbox",
+      "secret-request",
+      "resolve",
+      userId,
+      requestId,
+    ] as const,
   // A host RPC, not a control-plane call: the sandbox host repairs itself.
   repairGuestConfiguration: () =>
     ["host.sandbox.repairGuestConfiguration"] as const,

@@ -260,6 +260,22 @@ function buildFakeBridge(
       kind: "network-error" as const,
       detail: "test",
     }),
+    fetchGrantRequestDetail: async () => ({
+      kind: "network-error" as const,
+      detail: "test",
+    }),
+    resolveGrantRequest: async () => ({
+      kind: "network-error" as const,
+      detail: "test",
+    }),
+    lookupSecretRequestOrigin: async () => ({
+      kind: "network-error" as const,
+      detail: "test",
+    }),
+    listPendingGrantRequests: async () => ({
+      kind: "network-error" as const,
+      detail: "test",
+    }),
     tokenStore: ((): ITokenStore => {
       let stored: StoredCredentials | null = null;
       return {

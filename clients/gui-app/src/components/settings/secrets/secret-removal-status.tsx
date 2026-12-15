@@ -5,11 +5,10 @@ import { Button } from "@/components/ui/button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 
 /**
- * A removal still under way, collapsed to one line on the secret's row. The
- * three stages it passes through (access revoked, cleanup requested,
- * destroyed) are Details' to show; the row says only that the value is no
- * longer usable and which hosts still hold a copy, naming first a host that
- * couldn't delete its copy.
+ * A removal still under way, collapsed to one line on the secret's row. While
+ * cleanup is automatic the row names the removed key's progress and needs no
+ * action. Retry is offered only after a host reports it could not delete its
+ * copy; it re-attempts cleanup and cannot restore the value.
  */
 export function SecretRemovalStatus(props: {
   readonly removal: EnvironmentSecretRemovalV12;
@@ -18,16 +17,28 @@ export function SecretRemovalStatus(props: {
   readonly pending: boolean;
   readonly onRetry: () => void;
 }): ReactNode {
+  const line = removalRowLine(props.removal, props.hostName);
+  const retryableFailure = removalHasRetryableFailure(props.removal);
+  const cleanupInProgress =
+    props.removal.outcome !== "destroyed" && !retryableFailure;
   return (
     <p
       role="status"
-      className="text-ui-xs text-muted-foreground"
+      className="flex flex-wrap items-center gap-x-1 text-ui-xs text-muted-foreground"
       data-testid="secret-removal-status"
     >
-      {removalRowLine(props.removal, props.hostName)}
-      {props.removal.outcome === "destroyed" ? null : (
+      <span>{line}</span>
+      {cleanupInProgress ? (
+        <AgentSpinningDots
+          className={undefined}
+          testId={undefined}
+          variant={undefined}
+          tone="muted"
+        />
+      ) : null}
+      {retryableFailure ? (
         <>
-          {" · "}
+          <span aria-hidden>·</span>
           <Button
             type="button"
             variant="link"
@@ -46,8 +57,20 @@ export function SecretRemovalStatus(props: {
             ) : null}
           </Button>
         </>
-      )}
+      ) : null}
     </p>
+  );
+}
+
+function removalHasRetryableFailure(
+  removal: EnvironmentSecretRemovalV12,
+): boolean {
+  if (removal.outcome === "destroyed") return false;
+  return removal.targets.some(
+    (target) =>
+      target.target === "host" &&
+      target.state === "requested" &&
+      target.failedAt !== null,
   );
 }
 
@@ -60,15 +83,20 @@ function removalRowLine(
     (target.hostId === null ? null : hostName(target.hostId)) ??
     "your host";
   const failed = failedHostsText(removal, nameOf);
-  if (failed !== null) return `Removing · no longer usable · ${failed}`;
+  if (failed !== null) {
+    return `Removing · no longer usable · ${failed}`;
+  }
   const waiting = removal.targets.filter(
     (target) => target.target === "host" && target.state === "requested",
   );
   if (waiting.length === 1) {
-    return `Removing · no longer usable · waiting for ${nameOf(waiting[0])} to delete its copy`;
+    return `Removing · no longer usable · waiting for ${nameOf(waiting[0])} to delete its copy · no action needed`;
   }
   if (waiting.length > 1) {
-    return `Removing · no longer usable · waiting for ${waiting.length} hosts to delete their copies`;
+    return `Removing · no longer usable · waiting for ${waiting.length} hosts to delete their copies · no action needed`;
+  }
+  if (removal.outcome !== "destroyed") {
+    return "Removing · no longer usable · cleanup in progress · no action needed";
   }
   return "Removing · no longer usable";
 }

@@ -821,13 +821,18 @@ export type HostNotificationBrowserHumanNeededPayload = z.infer<
  * as a title or an identifier.
  *
  * `epicId`/`chatId` address the asking agent's chat when it has one, for the
- * deep link; an agent outside a chat leaves them out.
+ * deep link; an agent outside a chat leaves them out. `chatTitle`/`taskTitle`
+ * carry known authorized display titles when available and never fabricate an
+ * agent name from `reason` or a missing source.
  *
- * `environmentId` is the environment the request is decided in: null (or left
- * out by a host that predates it) resolves Personal. `teamName` names a team
- * environment's team (null or absent for Personal). Once the row resolves,
- * `decision` carries the request's final status (known: approved,
- * approved_default, declined, expired).
+ * `environmentId` is the verified environment the request is decided in. When
+ * null or left out by a host that predates it, readers must resolve the origin
+ * through an authorized request and host membership lookup and never fall back
+ * to Personal. `teamName` names a team environment's team (null or absent for
+ * Personal). Once the row resolves, `decision` carries the request's final
+ * status (known: approved, approved_default, declined, expired) and
+ * `resolutionKind` distinguishes how it settled (e.g. granted,
+ * default_granted, already_covered, declined, expired, removed).
  */
 export const hostNotificationSecretGrantRequestPayloadSchema = lazySchema(() =>
   z
@@ -846,8 +851,11 @@ export const hostNotificationSecretGrantRequestPayloadSchema = lazySchema(() =>
       teamName: z.string().nullable().optional(),
       decision: z.string().min(1).nullable().optional(),
       decidedBy: z.string().min(1).nullable().optional(),
+      resolutionKind: z.string().min(1).nullable().optional(),
       epicId: idSchema.optional(),
       chatId: idSchema.optional(),
+      chatTitle: z.string().nullable().optional(),
+      taskTitle: z.string().nullable().optional(),
       /** {@link parseHostNotificationChatSender} reads it. */
       sender: z.unknown().optional(),
     })
