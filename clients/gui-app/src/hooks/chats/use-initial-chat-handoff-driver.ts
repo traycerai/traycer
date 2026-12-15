@@ -1,3 +1,4 @@
+import { openingConversations } from "@/stores/home/opening-registry";
 import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import { consumeMainDraftHandBack } from "@/lib/persist/landing-sends-port";
@@ -107,6 +108,22 @@ export function useInitialChatHandoffDriver(
   const handoff = useInitialChatHandoffStore((state) =>
     selectInitialChatHandoff(state, scope),
   );
+  // The first transcript can arrive before the task snapshot. Keep the
+  // matching queue writable until its follow-up field hands off to chat.
+  const opening = useStore(openingConversations, (entries) => {
+    if (!handoff || handoff.chatId !== nodeId) return false;
+    for (const { destination } of entries.values()) {
+      if (
+        destination.messageId === handoff.messageId &&
+        destination.chatId === nodeId &&
+        destination.epicId === scope.epicId &&
+        destination.hostId === scope.hostId &&
+        destination.userId === scope.userId
+      )
+        return true;
+    }
+    return false;
+  });
   const replaceDraftContent = useComposerDraftStore(
     (state) => state.replaceDraft,
   );
@@ -178,6 +195,7 @@ export function useInitialChatHandoffDriver(
       failedSendRestoration,
       deliveryMessageId: delivery?.messageId ?? null,
     });
+    if (opening && step.kind === "consume") return;
     applyInitialChatHandoffStep({
       builtFrom: failedSendRestoration,
       draftAddress: { epicId: handle.epicId, chatId: nodeId },
@@ -205,6 +223,7 @@ export function useInitialChatHandoffDriver(
     isQueueEditOpen,
     messages,
     nodeId,
+    opening,
     profileUserId,
     replaceDraftContent,
     scope,

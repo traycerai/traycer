@@ -90,9 +90,10 @@ export function ChatTilePreContent(props: {
   const stateLine = useContext(ChatStateLineContext);
   const tabId = useEpicViewTabId();
   const view = describeChatPreContent(input);
+  // The loading and waiting screens can change copy at a deadline without
+  // offering recovery. Keep the prompt visible until there is a choice.
   const release =
-    view.settled ||
-    input.elapsed !== "early" ||
+    (view.kind !== "loading" && view.kind !== "waiting-for-host") ||
     (session !== null && session.fatalClose !== null);
   useLayoutEffect(() => {
     if (tabId === null || !release) return;

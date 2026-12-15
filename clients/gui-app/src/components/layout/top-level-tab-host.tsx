@@ -242,7 +242,7 @@ export function TopLevelTabHost() {
           surfaceFocusIntents={surfaceFocusIntents}
         />
       ) : null}
-      <OpeningPanes mounts={mounts} />
+      <OpeningPanes mounts={mounts} activateSurface={activateSurface} />
       {renderedActiveItem?.kind === "split" ? (
         <>
           <FillableSplitSlots item={renderedActiveItem} />
@@ -412,7 +412,9 @@ interface MountedTopLevelSurface {
 // from a draft to a task. The live tile mounts and measures behind its pane.
 function OpeningPanes({
   mounts,
+  activateSurface,
 }: {
+  readonly activateSurface: TopLevelSurfaceActivator | null;
   readonly mounts: readonly MountedTopLevelSurface[];
 }) {
   const modal = useAnySystemOverlayActive();
@@ -429,27 +431,54 @@ function OpeningPanes({
         opening.finish();
     }
   }, [mounts, openings]);
-  return mounts.map(({ tab, placement, activity }) => {
+  return mounts.map((mount) => {
+    const { tab, activity } = mount;
     if (!activity.visible) return null;
     const opening = tab.kind === "epic" ? openings.get(tab.id) : undefined;
     const task = tab.kind === "draft" ? drafts.get(tab.id) : opening;
     if (!task) return null;
     const focused = activity.focused && !modal;
     return (
-      <div
+      <OpeningPane
         key={opening?.destination.draftId ?? tab.id}
-        className={cn(
-          surfaceClassName(placement),
-          "z-10 task-ground-scope canvas-token-scope bg-canvas",
-        )}
-        style={surfaceStyle(placement)}
-        data-visible="true"
-        data-primary-focus-scope="true"
+        mount={mount}
+        activateSurface={activateSurface}
       >
         <PendingTaskSurface task={task} focused={focused} />
-      </div>
+      </OpeningPane>
     );
   });
+}
+
+function OpeningPane({
+  mount,
+  activateSurface,
+  children,
+}: {
+  readonly mount: MountedTopLevelSurface;
+  readonly activateSurface: TopLevelSurfaceActivator | null;
+  readonly children: ReactNode;
+}) {
+  const pane = usePaneActivationOwnership({
+    active: mount.activity.focused,
+    activate: () => activateSurface?.(mount.tab),
+  });
+  return (
+    <div
+      className={cn(
+        surfaceClassName(mount.placement),
+        "z-10 task-ground-scope canvas-token-scope bg-canvas",
+      )}
+      style={surfaceStyle(mount.placement)}
+      data-visible="true"
+      data-primary-focus-scope="true"
+      onFocusCapture={pane.onFocusCapture}
+      onPointerDownCapture={pane.onPointerDownCapture}
+      onPointerCancelCapture={pane.onPointerCancelCapture}
+    >
+      {children}
+    </div>
+  );
 }
 
 function TopLevelSurfaceMount(props: {

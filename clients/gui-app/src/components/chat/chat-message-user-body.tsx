@@ -1,8 +1,6 @@
 import {
   ArrowUp,
   Check,
-  ChevronDown,
-  ChevronUp,
   Copy,
   ImagePlus,
   Info,
@@ -160,7 +158,7 @@ import {
 import { UserMessageAttachmentGallery } from "./user-message-attachment-gallery";
 import { BrowserReferenceChips } from "./browser-reference-chips";
 import { ComposerArea } from "@/components/home/composer/composer-shell";
-import { useTimestampsShown } from "./use-timestamp-drawn";
+import { ClampedUserPrompt } from "./clamped-user-prompt";
 import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { chatTileCatalogActivity } from "@/components/epic-canvas/renderers/chat-tile-surface-activity";
 import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
@@ -230,10 +228,6 @@ function userMessageDisplayContent(
   );
   return omitImageAtomsByHash(message.structuredContent, hashes);
 }
-
-// Keep long prompts compact: ~3-4 lines (leading-7 ≈ 28px/line) stay visible
-// before the bubble clamps and fades, with "Show more" revealing the rest.
-const DISPLAY_MAX_HEIGHT_PX = 120;
 
 const COPIED_RESET_MS = 1600;
 
@@ -855,39 +849,16 @@ function UserMessageDisplayView({
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [bubble, setBubble] = useState<HTMLDivElement | null>(null);
   const [column, setColumn] = useState<HTMLDivElement | null>(null);
-  const [isOverflowing, setIsOverflowing] = useState(false);
-  const [expanded, setExpanded] = useState(false);
   const courierSkin = useCourierSkin();
   const besideActions = useCourierBesideActions();
   const touch = useCourierTouchLine();
   const courierScope = useCourierChatScope();
   const otherPerson = useCourierOtherPerson();
 
-  // The room a bot's conversation keeps for the corner is part of the text's
-  // height, and its coming or going changes no box the observer sees once the
-  // text is clamped: measured again whenever it can change, with the setting.
-  const timesShown = useTimestampsShown();
   // On its way to the model until the bot takes it: drawn with the thin bar
   // on the bubble's edge, fainter until the host has it, and "Waiting" in
   // place of its time from then until the bot takes it.
   const status = userRowStatus(message, actions);
-  useLayoutEffect(() => {
-    const el = contentRef.current;
-    if (el === null) return;
-    const check = (): void => {
-      const next = el.scrollHeight > DISPLAY_MAX_HEIGHT_PX;
-      setIsOverflowing((prev) => (prev === next ? prev : next));
-    };
-    const observer = new ResizeObserver(check);
-    observer.observe(el);
-    check();
-    return () => observer.disconnect();
-  }, [timesShown]);
-
-  const toggleExpanded = useCallback(() => {
-    setExpanded((prev) => !prev);
-  }, []);
-
   const displayContent = useMemo(
     () => userMessageDisplayContent(message),
     [message],
@@ -902,10 +873,6 @@ function UserMessageDisplayView({
 
   const confirmingDelete = actions?.confirmingDelete === true;
   const visibleSteerBadge = visibleUserSteerBadge(message);
-  // Only clamp while collapsed; expanding drops both the height cap and the
-  // bottom fade so the full prompt is readable in place. The overflow probe
-  // keeps measuring the (now uncapped) content, so the toggle stays visible.
-  const clamped = isOverflowing && !expanded;
   const findUnitId = chatFindMessageContentUnitId(message.id);
   // From the content as displayed, so each image is named by the label its
   // chip shows.
@@ -979,39 +946,15 @@ function UserMessageDisplayView({
               annotations={message.browserAnnotations ?? []}
             />
             <UserMessageReplyQuote quote={replyQuote} message={message} />
-            <div
-              ref={contentRef}
-              data-chat-find-unit={findUnitId}
-              // Plain text is the person's own lines, which end the bubble's
-              // last line of text where a time in its corner can share it.
-              data-courier-stamp-text={displayContent === null ? "" : undefined}
-              style={clamped ? { maxHeight: DISPLAY_MAX_HEIGHT_PX } : undefined}
-              // A key reaching a control under the fade shows all of it, so
-              // the focus is never hidden, nor the text scrolled inside it.
-              onFocus={
-                clamped
-                  ? (event) => {
-                      if (!event.target.matches(":focus-visible")) return;
-                      event.currentTarget.scrollTop = 0;
-                      setExpanded(true);
-                    }
-                  : undefined
-              }
-              className={cn(
-                "min-w-0",
-                clamped && [
-                  "overflow-hidden",
-                  "[mask-image:linear-gradient(to_bottom,black_calc(100%-3rem),transparent)]",
-                ],
-              )}
+            <ClampedUserPrompt
+              contentRef={contentRef}
+              findUnitId={findUnitId}
+              plainText={displayContent === null}
             >
               <SentImageBytesContext.Provider value={imageBytes}>
                 {body}
               </SentImageBytesContext.Provider>
-            </div>
-            {isOverflowing ? (
-              <ShowMoreToggle expanded={expanded} onToggle={toggleExpanded} />
-            ) : null}
+            </ClampedUserPrompt>
           </UserMessageStamp>
         </UserMessageBubble>
         {/* The action chip floats over the bubble's bottom-right border instead
@@ -1486,38 +1429,6 @@ function UserMessageTombstonedProfileFooter({
  * mounts when the bubble was clamped, so the label flips between expanding the
  * full prompt and collapsing it back to the masked preview height.
  */
-function ShowMoreToggle({
-  expanded,
-  onToggle,
-}: {
-  readonly expanded: boolean;
-  readonly onToggle: () => void;
-}): ReactNode {
-  return (
-    // The time in a bot's conversation takes its own line after it, and the
-    // room the text keeps for the time stays whether it is drawn or not.
-    <div data-courier-stamp-skip="" className="mt-1 flex justify-center">
-      <Button
-        type="button"
-        variant="muted"
-        size="xs"
-        aria-expanded={expanded}
-        onMouseDown={(event) => {
-          event.preventDefault();
-        }}
-        onClick={onToggle}
-      >
-        {expanded ? (
-          <ChevronUp className="size-3" aria-hidden />
-        ) : (
-          <ChevronDown className="size-3" aria-hidden />
-        )}
-        {expanded ? "Show less" : "Show more"}
-      </Button>
-    </div>
-  );
-}
-
 function UserMessageSteerBadge({
   badge,
 }: {

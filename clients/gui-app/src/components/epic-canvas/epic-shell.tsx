@@ -102,9 +102,9 @@ export function EpicShell(props: EpicShellProps) {
   );
   const openingHostId = useOpeningLocalHost(sessionReady, presentation);
   useLayoutEffect(() => {
-    if (snapshotFailed || failure !== null)
+    if (snapshotFailed || failure !== null || successor !== null)
       openingConversations.getState().get(tabId)?.finish();
-  }, [snapshotFailed, failure, tabId]);
+  }, [snapshotFailed, failure, successor, tabId]);
   const showPrewarm =
     !snapshotFailed &&
     failure === null &&

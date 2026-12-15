@@ -229,9 +229,12 @@ declare global {
       readonly showTask: () => void;
       readonly showMessage: () => void;
       readonly listBot: () => void;
+      /** The text of every `send` frame the chat stream was given, in order. */
+      readonly sent: () => readonly string[];
     };
   }
 }
+const sentTexts: string[] = [];
 if (pendingMode) {
   window.__instantTaskSend = {
     create: () => created.resolve(),
@@ -239,6 +242,7 @@ if (pendingMode) {
     showTask: () => taskSnapshot.resolve(),
     showMessage: () => transcript.resolve(),
     listBot: () => listed.resolve(),
+    sent: () => sentTexts,
     uploads: () => uploadCount,
     released: () => uploadReleased,
     release: () => {
@@ -415,7 +419,12 @@ const handlers: MockHandlerMap<HostRpcRegistry> = {
         });
       });
       return {
-        sendAction: () => undefined,
+        sendAction: (frame) => {
+          if (frame.kind === "send")
+            sentTexts.push(
+              extractPlainTextFromComposerJSONContent(frame.content),
+            );
+        },
         sameTurnSteeringProtocolSupported: () => true,
         queuedWorktreeIntentProtocolSupported: () => true,
         draftBlobBridgeSupported: () => false,

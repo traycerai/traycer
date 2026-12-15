@@ -1,3 +1,4 @@
+import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import { OpeningConversation } from "@/stores/home/opening-conversation";
 import type { PendingTaskView } from "@/stores/home/pending-task";
 import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
@@ -1216,13 +1217,14 @@ export function useLandingComposerActions(
             pending !== null &&
             accountWriteLifetimeCurrent(workspaceContext.lifetime)
           ) {
-            transferFollowUps(
+            const opening = transferFollowUps(
               { hostId: activeHostId, userId, epicId },
               chatId,
               messageId,
               pending,
             );
             if (
+              opening !== null &&
               asSent &&
               userId !== null &&
               draftOwnsFocusedRoute(attempt.draftId)
@@ -1237,7 +1239,7 @@ export function useLandingComposerActions(
                   userId,
                   hostId: activeHostId,
                 },
-                pending,
+                opening,
               ).show();
             }
           }
@@ -3703,7 +3705,7 @@ function transferFollowUps(
   chatId: string,
   messageId: string,
   pending: PendingTaskView,
-): void {
+): PendingTaskView | null {
   const { epicId } = scope;
   const stored =
     pending.queued.length === 0 ||
@@ -3716,9 +3718,12 @@ function transferFollowUps(
     : [...pending.queued.map((row) => row.text), pending.input]
         .filter(Boolean)
         .join("\n");
-  if (input.length === 0) return;
   const address = { epicId, chatId };
   const prior = readComposerDraftSnapshot(address);
+  // The opening textarea can only replace its own plain text. Leave an
+  // existing draft, including any attachments, to the full editor.
+  const editable = !contentIsSubmittable(prior.content);
+  if (input.length === 0) return editable ? pending : null;
   try {
     useComposerDraftStore
       .getState()
@@ -3730,7 +3735,12 @@ function transferFollowUps(
   } catch {
     // Delivery has already succeeded. A local storage error must not veto it.
     reportMessageNotSaved();
+    return null;
   }
+  if (!editable) return null;
+  // If the queue could not be persisted, further typing must edit the
+  // restored paragraphs too, otherwise the next keystroke erases them.
+  return stored ? pending : { ...pending, input, queued: [] };
 }
 
 function saveInitialChatHandoff(

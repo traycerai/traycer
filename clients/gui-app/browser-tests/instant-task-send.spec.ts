@@ -12,6 +12,7 @@ declare global {
       readonly showTask: () => void;
       readonly showMessage: () => void;
       readonly listBot: () => void;
+      readonly sent: () => readonly string[];
     };
     __instantTaskTiming?: { started: number | null; ready: number | null };
   }
@@ -163,6 +164,109 @@ test("a sent task shows four pasted images and accepts a follow-up while upload 
   await expect(followUp).toHaveValue("One more detail");
 });
 
+test("a follow-up queued once the first row is mounted stays in the opening and is sent once when the task is ready", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(fixture("new-draft-shortcut") + "?pending=1&opening=1");
+  const prompt = "Summarize the failing reports";
+  const queued = "Also list the owners";
+  const editor = page.locator(
+    '[data-visible="true"] [data-testid="composer-editor"]',
+  );
+  await editor.click();
+  await page.keyboard.insertText(prompt);
+  await page.keyboard.press("Enter");
+  const followUp = page.getByRole("textbox", { name: "Write a follow-up" });
+  await expect(followUp).toBeFocused();
+  await page.evaluate(() => window.__instantTaskSend?.create());
+  await expect
+    .poll(() => page.evaluate(() => window.__instantTaskSend?.subscribed()))
+    .toBe(true);
+  await page.evaluate(() => window.__instantTaskSend?.showMessage());
+  await expect(
+    page.locator("[data-row-key][data-message-id]").filter({ hasText: prompt }),
+  ).toHaveCount(1);
+
+  await page.keyboard.insertText(queued);
+  await page.keyboard.press("Enter");
+  await expect(followUp).toBeFocused();
+  await expect(followUp).toHaveValue("");
+  await expect(page.getByText(queued)).toHaveCount(1);
+  expect(await page.evaluate(() => window.__instantTaskSend?.sent())).toEqual(
+    [],
+  );
+
+  await page.evaluate(() => window.__instantTaskSend?.showTask());
+  await expect(followUp).toHaveCount(0);
+  await expect
+    .poll(() => page.evaluate(() => window.__instantTaskSend?.sent()))
+    .toEqual([queued]);
+  // A later render of the same task must not send it again.
+  await page.evaluate(() => window.__instantTaskSend?.listBot());
+  await expect(page.getByText("Release bot").first()).toBeVisible();
+  expect(await page.evaluate(() => window.__instantTaskSend?.sent())).toEqual([
+    queued,
+  ]);
+});
+
+function sampleOpening() {
+  const frames: Array<{
+    count: number;
+    box: number[];
+    focused: boolean;
+    clamped: boolean;
+    overflow: boolean;
+  }> = [];
+  let frame = 0;
+  function sample() {
+    const bubbles = Array.from(
+      document.querySelectorAll<HTMLElement>("[data-courier-bubble-box]"),
+    ).filter((b) => {
+      const r = b.getBoundingClientRect();
+      return (
+        r.width > 0 &&
+        b.contains(
+          document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2),
+        )
+      );
+    });
+    const bubble = bubbles.at(0);
+    const r = bubble?.getBoundingClientRect();
+    const composer = document.activeElement
+      ?.closest("[data-composer-shell]")
+      ?.getBoundingClientRect();
+    frames.push({
+      count: bubbles.length,
+      clamped: Boolean(bubble?.querySelector("[aria-expanded=false]")),
+      overflow: bubble ? bubble.scrollWidth > bubble.clientWidth : true,
+      box:
+        r && composer
+          ? [
+              r.x,
+              r.y,
+              r.width,
+              r.height,
+              composer.x,
+              composer.y,
+              composer.width,
+              composer.height,
+            ]
+          : [],
+      focused:
+        document.activeElement?.matches('textarea,[contenteditable="true"]') ===
+        true,
+    });
+    frame = requestAnimationFrame(sample);
+  }
+  sample();
+  return () => {
+    sample();
+    cancelAnimationFrame(frame);
+    return frames;
+  };
+}
+
 for (const phone of [false, true]) {
   test.describe(phone ? "phone" : "desktop", () => {
     test.use({
@@ -188,60 +292,7 @@ for (const phone of [false, true]) {
       const followUp = page.getByRole("textbox", { name: "Write a follow-up" });
       await expect(followUp).toBeFocused();
       await page.keyboard.insertText("Double check");
-      const samples = await page.evaluateHandle(() => {
-        const frames: Array<{
-          count: number;
-          box: number[];
-          focused: boolean;
-        }> = [];
-        let frame = 0;
-        function sample() {
-          const bubbles = Array.from(
-            document.querySelectorAll<HTMLElement>("[data-courier-bubble-box]"),
-          ).filter((b) => {
-            const r = b.getBoundingClientRect();
-            return (
-              r.width > 0 &&
-              b.contains(
-                document.elementFromPoint(
-                  r.x + r.width / 2,
-                  r.y + r.height / 2,
-                ),
-              )
-            );
-          });
-          const r = bubbles.at(0)?.getBoundingClientRect();
-          const composer = document.activeElement
-            ?.closest("[data-composer-shell]")
-            ?.getBoundingClientRect();
-          frames.push({
-            count: bubbles.length,
-            box:
-              r && composer
-                ? [
-                    r.x,
-                    r.y,
-                    r.width,
-                    r.height,
-                    composer.x,
-                    composer.y,
-                    composer.width,
-                    composer.height,
-                  ]
-                : [],
-            focused:
-              document.activeElement?.matches(
-                'textarea,[contenteditable="true"]',
-              ) === true,
-          });
-          frame = requestAnimationFrame(sample);
-        }
-        sample();
-        return () => {
-          cancelAnimationFrame(frame);
-          return frames;
-        };
-      });
+      const samples = await page.evaluateHandle(sampleOpening);
       await page.evaluate(() => window.__instantTaskSend?.create());
       await expect
         .poll(() => page.evaluate(() => window.__instantTaskSend?.subscribed()))
@@ -276,6 +327,67 @@ for (const phone of [false, true]) {
             f.count !== 1 ||
             f.box.length !== 8 ||
             !f.focused ||
+            f.box.some((n, i) => Math.abs(n - first.box[i]) > 1),
+        ),
+      ).toEqual([]);
+    });
+
+    test("a long multi-paragraph prompt keeps its clamped height and wrapping from opening to chat row", async ({
+      page,
+    }) => {
+      await page.goto(fixture("new-draft-shortcut") + "?pending=1&opening=1");
+      const paragraphs = [
+        "Check the reports on both projects and find the cause of every failure. ".repeat(
+          3,
+        ),
+        "https://example.invalid/" + "reports/".repeat(30) + "failure",
+        "Summarize each one and suggest a change that prevents it happening again. ".repeat(
+          3,
+        ),
+        "Then list who owns each fix.",
+      ];
+      const editor = page.locator(
+        '[data-visible="true"] [data-testid="composer-editor"]',
+      );
+      await editor.click();
+      for (const [index, text] of paragraphs.entries()) {
+        if (index > 0) {
+          await page.keyboard.press("Shift+Enter");
+          await page.keyboard.press("Shift+Enter");
+        }
+        await page.keyboard.insertText(text);
+      }
+      if (phone)
+        await page.getByRole("button", { name: "Send", exact: true }).click();
+      else await page.keyboard.press("Enter");
+      const showMore = page.getByRole("button", { name: "Show more" });
+      await expect(showMore).toHaveCount(1);
+      await expect(showMore).toHaveAttribute("aria-expanded", "false");
+      const stop = await page.evaluateHandle(sampleOpening);
+      await page.evaluate(() => window.__instantTaskSend?.create());
+      await expect
+        .poll(() => page.evaluate(() => window.__instantTaskSend?.subscribed()))
+        .toBe(true);
+      await page.evaluate(() => window.__instantTaskSend?.showMessage());
+      await expect(page.locator("[data-row-key][data-message-id]")).toHaveCount(
+        1,
+      );
+      await page.evaluate(() => window.__instantTaskSend?.showTask());
+      await expect(
+        page.getByRole("textbox", { name: "Write a follow-up" }),
+      ).toHaveCount(0);
+      await expect(showMore).toHaveCount(1);
+      await expect(showMore).toHaveAttribute("aria-expanded", "false");
+      const frames = await stop.evaluate((end) => end());
+      const first = frames[0];
+      expect(first.box).toHaveLength(8);
+      expect(
+        frames.filter(
+          (f) =>
+            f.count !== 1 ||
+            !f.clamped ||
+            f.overflow ||
+            f.box.length !== 8 ||
             f.box.some((n, i) => Math.abs(n - first.box[i]) > 1),
         ),
       ).toEqual([]);

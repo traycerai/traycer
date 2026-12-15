@@ -27,17 +27,15 @@ import { pendingTasks } from "@/stores/home/pending-task";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { ArrowUp, Bot, Folder } from "lucide-react";
-import { useLayoutEffect, useRef, useMemo, type ReactNode } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { AttachmentStrip } from "@/components/chat/composer/attachments/attachment-strip";
 import { useLandingImageFetcher } from "@/hooks/composer/use-landing-image-fetcher";
 import { sessionObjectUrl } from "@/lib/composer/landing-image-store";
 import { useDraftFirstImageFetcher } from "@/lib/attachments/use-draft-image-fetcher";
-import {
-  composerClipboardProjection,
-  unavailableAttachmentFileName,
-} from "@/lib/composer/composer-display-plain-text";
+import { ClampedUserPrompt } from "@/components/chat/clamped-user-prompt";
+import { ComposerContentRenderer } from "@/components/chat/composer/content-renderer";
 import type { PendingTask, PendingTaskView } from "@/stores/home/pending-task";
 import { isPlainEnter } from "@/lib/keybindings/plain-enter";
 import { isMobileApp } from "@/lib/mobile-app";
@@ -103,15 +101,7 @@ function PendingConversation({
     useLandingImageFetcher(),
     view.hostId,
   );
-  const displayText = useMemo(
-    () =>
-      composerClipboardProjection(view.content, (node) =>
-        node.type === "imageAttachment"
-          ? ""
-          : unavailableAttachmentFileName(node),
-      ),
-    [view.content],
-  );
+  const contentRef = useRef<HTMLDivElement>(null);
   const mobile = useIsMobileViewport();
   const side = useArrangementValue("sidebarSide");
   const collapsed = useArrangementValue("sidebarStartCollapsed");
@@ -183,9 +173,18 @@ function PendingConversation({
                   sessionObjectUrl={sessionObjectUrl}
                   uploading={view.uploading}
                 />
-                <p className="whitespace-pre-wrap wrap-anywhere">
-                  {displayText}
-                </p>
+                <ClampedUserPrompt
+                  contentRef={contentRef}
+                  findUnitId={undefined}
+                  plainText={false}
+                >
+                  <ComposerContentRenderer
+                    content={view.content}
+                    variant={undefined}
+                    className="gap-2 leading-normal"
+                    testId={undefined}
+                  />
+                </ClampedUserPrompt>
               </OpeningBubble>
               {view.failed && !(task instanceof OpeningConversation) ? (
                 <div className="flex flex-wrap items-center justify-end gap-2">
