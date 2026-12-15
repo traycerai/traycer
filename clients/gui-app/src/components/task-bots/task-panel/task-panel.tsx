@@ -434,13 +434,23 @@ function TaskPanelMoreMenuBody(props: {
   const frontItems = useTaskPanelDrawerFrontItems();
   const placement = useColumnOverlayPlacement("top");
   const [dialog, setDialog] = useState<TaskPanelDialog | null>(null);
+  // A row that opens a dialog waits for the menu to finish closing, then
+  // focuses the "…" before the dialog opens, so the dialog records the "…"
+  // and hands the focus back there when it closes, not to the row, which is
+  // gone by then.
+  const chosenDialog = useRef<TaskPanelDialog | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
   const mark = useMenuMark(status, inDrawer);
   const closeDialog = (open: boolean): void => {
     if (!open) setDialog(null);
   };
   return (
     <>
-      <DropdownMenu>
+      <DropdownMenu
+        onOpenChange={(open) => {
+          if (open) chosenDialog.current = null;
+        }}
+      >
         <TooltipWrapper
           label={mark?.text ?? "More"}
           side="bottom"
@@ -449,6 +459,7 @@ function TaskPanelMoreMenuBody(props: {
         >
           <DropdownMenuTrigger asChild>
             <Button
+              ref={triggerRef}
               type="button"
               variant="muted"
               size="icon-sm"
@@ -474,10 +485,20 @@ function TaskPanelMoreMenuBody(props: {
           align={placement?.align ?? "end"}
           sideOffset={8}
           className="w-max max-w-64"
+          onCloseAutoFocus={(event) => {
+            const chosen = chosenDialog.current;
+            if (chosen === null) return;
+            chosenDialog.current = null;
+            event.preventDefault();
+            triggerRef.current?.focus();
+            setDialog(chosen);
+          }}
         >
           <EpicConnectionStatusLine status={status} />
           <EpicWriteCommandsMenuItem
-            onSelect={() => setDialog("write-commands")}
+            onSelect={() => {
+              chosenDialog.current = "write-commands";
+            }}
           />
           {snapshotLoaded ? <EpicDurabilityRemediesMenuItem /> : null}
           {/* The chat in front's item heads its own group, and draws its
@@ -489,12 +510,18 @@ function TaskPanelMoreMenuBody(props: {
           {snapshotLoaded ? (
             <>
               <DropdownMenuSeparator />
-              <EpicUsageMenuItem onSelect={() => setDialog("usage")} />
+              <EpicUsageMenuItem
+                onSelect={() => {
+                  chosenDialog.current = "usage";
+                }}
+              />
               <CommGraphOpenMenuItem epicId={epicId} disabled={false} />
               <EpicSweepMenuItem
                 epicId={epicId}
                 tabId={tabId}
-                onSelect={() => setDialog("sweep")}
+                onSelect={() => {
+                  chosenDialog.current = "sweep";
+                }}
               />
             </>
           ) : null}
