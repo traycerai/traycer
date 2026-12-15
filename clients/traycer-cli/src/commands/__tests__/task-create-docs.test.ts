@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Command } from "commander";
-import { buildProgramWithAgentRoles } from "../../index";
+import { buildProgram } from "../../index";
 import { addRunnerFlags } from "../../runner/commander-flags";
 
 // The published CLI reference, read as shipped. A person scheduling a Task
@@ -32,7 +32,7 @@ describe("cli/commands.mdx: traycer task create", () => {
       /^\| `traycer task create[^|]*\[--model <id>\]` \|/m,
     );
 
-    const program = buildProgramWithAgentRoles(true);
+    const program = buildProgram();
     const task = program.commands.find((child) => child.name() === "task");
     const create = task?.commands.find((child) => child.name() === "create");
     if (create === undefined)
@@ -65,7 +65,7 @@ describe("cli/commands.mdx: traycer task create", () => {
 
 describe("cli/commands.mdx: traycer agent create", () => {
   it("documents the registered host option under Create Options", () => {
-    const program = buildProgramWithAgentRoles(true);
+    const program = buildProgram();
     const agent = program.commands.find((child) => child.name() === "agent");
     const create = agent?.commands.find((child) => child.name() === "create");
     const host = create?.options.find((option) => option.long === "--host");

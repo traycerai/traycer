@@ -498,7 +498,6 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
             events: [],
             archivedAt: null,
             pinnedUserProviderHandle: null,
-            lastDeliveredRolesDigest: null,
           };
           callbacks.onConnectionStatus("open", null, null, null);
           callbacks.onSnapshot({

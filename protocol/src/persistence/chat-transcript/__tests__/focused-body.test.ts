@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { profileLabelFromSnapshot } from "@traycer/protocol/host/agent/gui/profile-label";
-import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import {
   focusedTurnBody,
   type FocusedTurnBody,

@@ -51,7 +51,6 @@ function laneStateSnapshot() {
     ],
     deletedArtifacts: [],
     commentThreads: [],
-    roleClaims: { revision: 1, claims: [] },
     epicMeta: {
       revision: 1,
       meta: { title: "Lane memory accounting", updatedAt: 1000 },

@@ -178,7 +178,6 @@ function chatRecord(): Chat {
     events: [],
     archivedAt: null,
     pinnedUserProviderHandle: null,
-    lastDeliveredRolesDigest: null,
   };
 }
 

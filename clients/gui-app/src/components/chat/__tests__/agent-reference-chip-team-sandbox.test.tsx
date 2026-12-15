@@ -7,14 +7,12 @@ import {
   CHAT_A,
   CHAT_A_ID,
   CHAT_B_ID,
-  CLAIM_SUFFIX,
   PREFIX,
   PUBLIC_A,
   addressOf,
   answerReference,
   answerWithPublicId,
   answered,
-  chatInstancesOnCanvas,
   chipOfChatA,
   clickAndHold,
   holdReCheck,
@@ -27,7 +25,6 @@ import {
   placedInstanceOf,
   reCheckSignal,
   renderMarkdown,
-  roleClaim,
   serveChat,
   serving,
   servingChatSubscribe,
@@ -42,13 +39,7 @@ import {
   toastError,
 } from "./agent-reference-chip-harness";
 
-import {
-  act,
-  cleanup,
-  fireEvent,
-  screen,
-  waitFor,
-} from "@testing-library/react";
+import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
@@ -61,7 +52,6 @@ import {
   OWNER_KEY,
   chatProjection,
   answerListWith,
-  listedRefRow,
   openEpicListing,
   resolveCalls,
 } from "@/components/chat/__tests__/agent-reference-chip-support";
@@ -98,28 +88,6 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
     },
   );
 
-  it("refuses a role chip without a projection owner when the pool serves", async () => {
-    const client = serveChat(AT_THE_LINE - 1);
-    const claimId = `7c1d2e3f${CLAIM_SUFFIX}`;
-    mocks.roleClaims.current = { [CHAT_A_ID]: [roleClaim(claimId, CHAT_A_ID)] };
-    renderMarkdown(
-      openEpicListing({ chats: [{ ...CHAT_A, userId: null }] }),
-      `Ask ${claimId} now.`,
-    );
-    fireEvent.click(await screen.findByRole("button", { name: "reviewer" }));
-    await waitFor(() => expect(client.sessions).toHaveLength(1));
-
-    await act(() => {
-      state(client, "at-rest");
-      return Promise.resolve();
-    });
-
-    expect(toastError).toHaveBeenCalledWith(
-      "This reference doesn’t say whose agent to open.",
-    );
-    expect(mocks.openTile).not.toHaveBeenCalled();
-  });
-
   it("refuses a direct chip whose bound host changes during its serving check", async () => {
     const client = serveChat(AT_THE_LINE - 1);
     renderMarkdown(
@@ -139,141 +107,6 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
       "This agent could not be identified",
     );
     expect(mocks.openTile).not.toHaveBeenCalled();
-  });
-
-  it.each([false, true])(
-    "reads the authoritative role before computer placement, reassigned %s",
-    async (reassigned) => {
-      const client = serveChat(AT_THE_LINE - 1);
-      const claimId = `7c1d2e3f${CLAIM_SUFFIX}`;
-      mocks.freezeDrawnClaim = true;
-      mocks.roleClaims.current = {
-        [CHAT_A_ID]: [roleClaim(claimId, CHAT_A_ID)],
-      };
-      const handle = openEpicListing({
-        chats: [
-          { ...CHAT_A, userId: null },
-          chatProjection(CHAT_B_ID, "Planner"),
-        ],
-      });
-      renderMarkdown(handle, `Ask ${claimId} now.`);
-      const chip = await screen.findByRole("button", { name: "reviewer" });
-      fireEvent.click(chip);
-      await waitFor(() => expect(client.sessions).toHaveLength(1));
-
-      if (reassigned) {
-        act(() =>
-          handle.store.setState({
-            agentRoles: {
-              byAgentId: { [CHAT_B_ID]: [roleClaim(claimId, CHAT_B_ID)] },
-            },
-          }),
-        );
-      }
-      expect(screen.getByRole("button", { name: "reviewer" })).toBe(chip);
-      await act(() => {
-        state(client, "live");
-        return Promise.resolve();
-      });
-
-      if (reassigned) {
-        expect(toastError).toHaveBeenCalledWith(
-          "This reference now points to a different agent.",
-        );
-        expect(mocks.openTile).not.toHaveBeenCalled();
-      } else {
-        expect(mocks.openTile).toHaveBeenCalledTimes(1);
-        expect(mocks.openTile.mock.calls[0]?.[0]).toMatchObject({
-          node: { id: CHAT_A_ID },
-        });
-        expect(toastError).not.toHaveBeenCalled();
-      }
-    },
-  );
-
-  it.each([
-    ["live", OWNER_KEY, true],
-    ["live", "replacement-owner", false],
-    ["at-rest", OWNER_KEY, true],
-    ["at-rest", "replacement-owner", false],
-    ["at-rest", null, false],
-  ] as const)(
-    "keeps the click bound to its known role owner on %s when the owner becomes %s",
-    async (peer, owner, opens) => {
-      const client = serveChat(AT_THE_LINE - 1);
-      const claimId = `7c1d2e3f${CLAIM_SUFFIX}`;
-      mocks.roleClaims.current = {
-        [CHAT_A_ID]: [roleClaim(claimId, CHAT_A_ID)],
-      };
-      const handle = openEpicListing({ chats: [CHAT_A] });
-      const listOwner = (ownerUserId: string | null) =>
-        answerListWith(
-          handle,
-          ownerUserId === null
-            ? []
-            : [
-                listedRefRow({
-                  chatId: CHAT_A_ID,
-                  ownerUserId,
-                  title: CHAT_A.title,
-                  publicId: null,
-                }),
-              ],
-        );
-      listOwner(OWNER_KEY);
-      renderMarkdown(handle, `Ask ${claimId} now.`);
-      const chip = await screen.findByRole("button", { name: "reviewer" });
-      fireEvent.click(chip);
-      await waitFor(() => expect(client.sessions).toHaveLength(1));
-
-      act(() => {
-        handle.store.setState({
-          chats: {
-            allIds: [CHAT_A_ID],
-            byId: { [CHAT_A_ID]: { ...CHAT_A, userId: owner } },
-          },
-        });
-        listOwner(owner);
-      });
-      expect(screen.getByRole("button", { name: "reviewer" })).toBe(chip);
-      await act(() => {
-        state(client, peer);
-        return Promise.resolve();
-      });
-
-      if (opens) {
-        expect(mocks.openTile).toHaveBeenCalledTimes(1);
-        expect(mocks.openTile.mock.calls[0]?.[0]).toMatchObject({
-          node: { id: CHAT_A_ID },
-        });
-        expect(toastError).not.toHaveBeenCalledWith(
-          "This agent could not be identified",
-        );
-      } else {
-        expect(mocks.openTile).not.toHaveBeenCalled();
-        expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual([]);
-        expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
-        expect(toastError).toHaveBeenCalledWith(
-          "This agent could not be identified",
-        );
-      }
-    },
-  );
-
-  it("keeps the claimless legacy direct-open arm on a resting sandbox", async () => {
-    const client = serveChat(AT_THE_LINE - 1);
-    mocks.drawLegacyAgent = true;
-    renderMarkdown(
-      openEpicListing({ chats: [{ ...CHAT_A, userId: null }] }),
-      `Ask ${CHAT_A_ID} now.`,
-    );
-    fireEvent.click(await chipOfChatA());
-    expect(client.sessions).toHaveLength(0);
-    expect(mocks.openTile).toHaveBeenCalledTimes(1);
-    expect(mocks.openTile.mock.calls[0]?.[0]).toMatchObject({
-      node: { id: CHAT_A_ID },
-    });
-    expect(toastError).not.toHaveBeenCalled();
   });
 
   it("refuses an ownerless prefix that becomes ambiguous during the serving check", async () => {

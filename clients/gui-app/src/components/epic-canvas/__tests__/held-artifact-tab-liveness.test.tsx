@@ -232,7 +232,6 @@ function announceDeletion(pool: ProofServer, id: string): void {
     commentThreadUpserts: [],
     commentThreadRemovals: [],
     epicMeta: null,
-    roleClaims: null,
   });
   if (frame.kind !== "delta") throw new Error("Expected an artifact delta");
   act(() => pool.stateLane.onDelta(frame));

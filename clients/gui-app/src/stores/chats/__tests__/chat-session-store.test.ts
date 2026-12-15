@@ -816,7 +816,6 @@ function emitSnapshotFrame(input: SnapshotFrameInput): Chat {
     events: [],
     archivedAt: null,
     pinnedUserProviderHandle: null,
-    lastDeliveredRolesDigest: null,
   };
   input.callbacks.onSnapshot({
     kind: "snapshot",
@@ -882,7 +881,6 @@ function emitSnapshotWithWorktree(
         events: [...events],
         archivedAt: null,
         pinnedUserProviderHandle: null,
-        lastDeliveredRolesDigest: null,
       },
       access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
       queue: { status: "idle", items: [] },
@@ -11259,7 +11257,6 @@ describe("createChatSessionStore", () => {
           events: [],
           archivedAt: null,
           pinnedUserProviderHandle: null,
-          lastDeliveredRolesDigest: null,
         },
         access: {
           role: "owner",
@@ -11433,7 +11430,6 @@ describe("createChatSessionStore", () => {
           events: [],
           archivedAt: null,
           pinnedUserProviderHandle: null,
-          lastDeliveredRolesDigest: null,
         },
         access: {
           role: "owner",

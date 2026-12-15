@@ -186,7 +186,6 @@ function stateSnapshot(): EpicStateSnapshotFrame {
     artifactRecords: [],
     deletedArtifacts: [],
     commentThreads: [],
-    roleClaims: { revision: 1, claims: [] },
     epicMeta: {
       revision: 1,
       meta: { title: "Lane epic", updatedAt: 1000 },

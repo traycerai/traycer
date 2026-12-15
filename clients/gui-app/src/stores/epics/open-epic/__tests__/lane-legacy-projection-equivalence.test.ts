@@ -19,7 +19,7 @@
  * ## Why this can be a strict whole-value comparison
  *
  * Because the tail is not duplicated. `composeEpicProjection` owns the unions,
- * the dead-mutation sweep, the role-claim visibility filter, the optimistic
+ * the dead-mutation sweep, the optimistic
  * overlay and the tree, and BOTH heads feed it. So the only thing two adapters
  * can differ on is what they put in - which is exactly what is compared here.
  * If someone later gives the lane path its own projector, this test keeps
@@ -44,7 +44,6 @@ import type { EpicStateRow } from "@traycer-clients/shared/epic-lanes";
 import {
   EPIC_META_ROW_ID,
   EPIC_STATE_LANE_ID,
-  ROLE_CLAIMS_ROW_ID,
   artifactRowId,
   artifactTombstoneRowId,
 } from "@traycer-clients/shared/epic-lanes";
@@ -293,7 +292,6 @@ function snapshotFrame(
             },
       ),
       commentThreads: [],
-      roleClaims: { revision: 1, claims: [] },
       epicMeta: {
         revision: 1,
         meta: { title: content.title, updatedAt: content.updatedAt },
@@ -323,11 +321,6 @@ function laneSnapshotRows(
       row: { kind: "artifact-tombstone", record },
     });
   }
-  rows.push({
-    rowId: ROLE_CLAIMS_ROW_ID,
-    revision: parsed.roleClaims.revision,
-    row: { kind: "role-claims", claims: parsed.roleClaims.claims },
-  });
   rows.push({
     rowId: EPIC_META_ROW_ID,
     revision: parsed.epicMeta.revision,
@@ -372,7 +365,6 @@ function legacyProjection(): EpicProjectedSlices {
   const doc = seedLegacyDoc(CONTENT);
   return composeEpicProjection(
     readEpicRawProjectionSources(doc, VIEWER),
-    VIEWER,
     INPUTS,
   );
 }
@@ -392,7 +384,6 @@ function laneProjection(): EpicProjectedSlices {
   });
   return composeEpicProjection(
     laneRawProjectionSources(replica.slices()),
-    VIEWER,
     INPUTS,
   );
 }
@@ -447,7 +438,6 @@ function laneProjectionThroughAdapter(): EpicProjectedSlices {
   callbacks.onSnapshot(snapshotFrame(CONTENT));
   return composeEpicProjection(
     laneRawProjectionSources(replica.slices()),
-    VIEWER,
     INPUTS,
   );
 }

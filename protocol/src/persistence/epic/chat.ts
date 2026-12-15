@@ -137,22 +137,6 @@ export const chatSchemaV18 = lazySchema(() =>
      * (not just nullable) so an absent key still parses.
      */
     pinnedUserProviderHandle: z.string().nullable().default(null),
-    /**
-     * Digest cursor for the role-registry delivery channel (see
-     * roles-snapshot-delivery): the hash of the canonically-serialized claims
-     * last delivered to this agent. Unlike `pinnedUserProviderHandle`, an
-     * absent key and an explicit `null` are equivalent here - both read as
-     * "never delivered" (a brand-new agent, or a record persisted before this
-     * field existed). Compared against the current registry's digest to
-     * decide whether the next prompt pull owes a fresh snapshot. A third
-     * value is possible: the host may stamp a reserved sentinel string that
-     * can never equal a real content digest, meaning "a push was attempted
-     * but not confirmed delivered" - the next pull must treat the cursor as
-     * behind and deliver a fresh truth snapshot before stamping a clean
-     * digest again. The sentinel's literal value is host-owned, not part of
-     * this contract.
-     */
-    lastDeliveredRolesDigest: z.string().nullable().default(null),
   }),
 );
 export const chatSchema = lazySchema(() =>
@@ -215,7 +199,6 @@ export const chatSchemaPreReasonix = lazySchema(() =>
     events: z.array(chatEventSchemaPreReasonix).default([]),
     archivedAt: z.number().nullable().default(null),
     pinnedUserProviderHandle: z.string().nullable().default(null),
-    lastDeliveredRolesDigest: z.string().nullable().default(null),
   }),
 );
 
@@ -313,7 +296,7 @@ export const chatSchemaV14 = lazySchema(() =>
 );
 
 // Wire-freeze copy with `archivedAt` (the field `1.5` shipped) but without
-// `pinnedUserProviderHandle` / `lastDeliveredRolesDigest`, bound to
+// `pinnedUserProviderHandle`, bound to
 // `chat.subscribe@1.5`'s snapshot serverFrame so that released line stays
 // verbatim. Hand-frozen (every other field reuses the live sub-schemas); NOT
 // derived from the live shape - see `chatSchemaV14`'s comment for why a
@@ -350,7 +333,7 @@ export const chatSchemaV15 = lazySchema(() =>
 
 // Wire-freeze copy of the chat tree as `chat.subscribe@1.6` shipped it in
 // `host-v1.2.0-rc.1`: every field the live `chatSchema` carried at that tag -
-// including `pinnedUserProviderHandle` and `lastDeliveredRolesDigest`, both of
+// including `pinnedUserProviderHandle`,
 // which predate the RC - with `messages` pinned to
 // `messageSchemaPreSettlement` so the RC cohort never observes canonical
 // interview settlement or answer selection evidence.
@@ -382,6 +365,5 @@ export const chatSchemaV16 = lazySchema(() =>
     events: z.array(chatEventSchemaPreReasonix).default([]),
     archivedAt: z.number().nullable().default(null),
     pinnedUserProviderHandle: z.string().nullable().default(null),
-    lastDeliveredRolesDigest: z.string().nullable().default(null),
   }),
 );

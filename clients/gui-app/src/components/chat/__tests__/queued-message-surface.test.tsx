@@ -2674,7 +2674,6 @@ describe("<QueuedMessagePanel /> with a carried front row from the real store", 
       events: [],
       archivedAt: null,
       pinnedUserProviderHandle: null,
-      lastDeliveredRolesDigest: null,
     };
     stream.onConnectionStatus("open", null, null, null);
     stream.onSnapshot({

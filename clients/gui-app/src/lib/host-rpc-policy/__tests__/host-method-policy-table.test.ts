@@ -274,9 +274,6 @@ describe("host method poll policy table", () => {
       { mode: "fifo", poll: null },
     );
     expect(HOST_METHOD_POLL_TABLE["worktree.retrySetup"].mode).toBe("fifo");
-    expect(HOST_METHOD_POLL_TABLE["agent.roles.claim"].mode).toBe("fifo");
-    expect(HOST_METHOD_POLL_TABLE["agent.roles.list"].mode).toBe("latest");
-    expect(HOST_METHOD_POLL_TABLE["agent.roles.relinquish"].mode).toBe("fifo");
   });
 
   it("declares both bound update dispatches as FIFO, unpolled one-shot commands", () => {

@@ -8,7 +8,6 @@ import {
   epicArtifactSchema,
   epicArtifactSchemaPreCancelled,
   epicArtifactSchemaPreHtml,
-  roleClaimsSchema,
   tuiAgentSchema,
 } from "@traycer/protocol/persistence/epic/schemas";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
@@ -27,7 +26,6 @@ const epicNonChatFields = {
     z.record(z.string(), deletedEpicArtifactSchema),
   ),
   tuiAgents: lazySchema(() => z.record(z.string(), tuiAgentSchema).default({})),
-  roleClaims: lazySchema(() => roleClaimsSchema.default({})),
 };
 
 const epicNonChatFieldsPreCancelled = {
@@ -107,10 +105,6 @@ export const epicSchema = lazySchema(() =>
     // resume metadata (harnessId + harnessSessionId + hostId +
     // workspaceFolders); supported transcripts come from host-local provider
     // session history and are not persisted in the epic record.
-    // Default `{}` so existing epics without the field still parse.
-    // Agent role claims, keyed by claimId. Agents self-designate a role over a
-    // Task-local scope so peers can avoid duplicating responsibility; unrelated
-    // to the collaborator ACL that `epic.batchUpdateRoles` manages.
     // Default `{}` so existing epics without the field still parse.
   }),
 );

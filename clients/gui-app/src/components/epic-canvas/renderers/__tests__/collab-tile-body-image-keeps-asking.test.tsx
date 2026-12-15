@@ -246,7 +246,6 @@ function stateEpochChangedSnapshot(
     epicMeta: { revision: 0, meta: { title: "Epic Title", updatedAt: 1000 } },
     artifactRecords: [],
     deletedArtifacts: [],
-    roleClaims: { revision: 0, claims: [] },
     commentThreads: [],
     hasBinaryPayload: false,
   });

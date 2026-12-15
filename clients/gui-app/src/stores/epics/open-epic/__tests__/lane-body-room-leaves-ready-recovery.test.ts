@@ -123,7 +123,6 @@ function stateSnapshot(
     artifactRecords: [],
     deletedArtifacts: [],
     commentThreads: [],
-    roleClaims: { revision: 1, claims: [] },
     epicMeta: {
       revision: 1,
       meta: { title: "Recovery fixture", updatedAt: 1000 },

@@ -274,7 +274,6 @@ export async function openConnectionBlinkRig(
         },
       ],
       deletedArtifacts: [],
-      roleClaims: { revision: 0, claims: [] },
       commentThreads: [],
     });
     if (frame.kind !== "snapshot") throw new Error("expected state snapshot");

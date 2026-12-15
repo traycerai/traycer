@@ -122,7 +122,6 @@ import { commandOwesWork } from "@traycer-clients/shared/replica-runtime";
 import { basePersistOptions, openEpicKey } from "@/lib/persist";
 import {
   hasUnprovenArtifactBody,
-  type AgentRolesSlice,
   type ArtifactsSlice,
   type ArtifactRoomsSlice,
   type ChatsSlice,
@@ -650,7 +649,6 @@ export interface OpenEpicState {
   /** Projected - see `EpicRecordsProjection.recordStandIns`. */
   readonly recordStandIns: RecordStandIns;
   readonly chats: ChatsSlice;
-  readonly agentRoles: AgentRolesSlice;
   /**
    * Comment threads the RECORDS LANE has served, grouped by artifact. Empty on
    * every legacy connection - that arm's wire carries no comment records - so

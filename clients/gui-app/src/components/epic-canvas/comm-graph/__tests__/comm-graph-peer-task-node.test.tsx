@@ -40,7 +40,6 @@ vi.mock("@/components/epic-canvas/tile-find/tile-find-adapter-context", () => ({
 vi.mock("@/lib/epic-selectors", () => ({
   useEpicAgentActivityTiers: () => new Map(),
   useRegisteredEpicTitle: useRegisteredEpicTitleMock,
-  useEpicAgentRoleClaims: () => [],
   useEpicNodeHostId: () => null,
   useEpicNodeOwnerKind: () => null,
 }));

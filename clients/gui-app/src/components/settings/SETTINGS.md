@@ -242,7 +242,7 @@ predicates; it never imports the assembled index or the search consumer.
 - **Availability composes for containment only.** A row's effective
   `availableWhen` is its own AND its group's. The merged groups (General ▸
   Agents, Browser ▸ Agents) are drawn in every shell, so each gated row in
-  them carries its own predicate (Agent roles). Alerts ▸ System is drawn only
+  them carries its own predicate (Agent feedback). Alerts ▸ System is drawn only
   where one of its rows is (`isAlertsSystemGroupAvailable`), and each row
   still carries its own predicate (OS notifications, Push notifications). A
   contribution target is not a container: contributing never changes the
@@ -254,7 +254,7 @@ predicates; it never imports the assembled index or the search consumer.
   description, in the same described-by region (a `div`, since it is arbitrary
   content) with the same muted style, and the `aria-describedby` id follows
   whichever region rendered. The definition's `description` stays the
-  searchable copy. Agent roles keeps its static help and replaces it with the
+  searchable copy. Agent feedback keeps its static help and replaces it with the
   repair copy on a read error; rows whose only sentence is live — the narrow
   viewport notice on Open new tiles, the phone's push state, Import your work
   and Data migration progress, the host-named File edit snapshots and Remove
@@ -423,7 +423,7 @@ different answers:
   `contributesTo: "page"`, or the row that stands in for the set. No shell can
   promise the row, so no shell offers it. "Detected dev origins" shipped as a
   result that navigated to General and lit nothing.
-- **Gated on the SHELL** (Zoom, Agent roles and OS notifications need a
+- **Gated on the SHELL** (Zoom, Agent feedback and OS notifications need a
   desktop bridge; Push notifications needs `pushPermission`; Voice input, Prevent
   sleep and Opening behavior's Links group hide in the mobile app, and Layout's
   "Show the status bar on small screens" row exists only there) - indexed, with
@@ -1698,7 +1698,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       alias would redirect).
   - **Agents** (anchor `general-agents`, `data-testid="settings-general-agents"`):
     Prevent sleep while running, When you quit Traycer, Worktree branch prefix,
-    Agent roles and Archive idle agents automatically. These were four groups of one setting each (Running
+    Agent feedback and Archive idle agents automatically. These were four groups of one setting each (Running
     agents, When you quit Traycer, Worktrees, Experimental), which drew four
     headings and four borders around four settings. The rule now is the one
     under "Page shapes": a group holds at least two rows. Each row gates
@@ -1756,9 +1756,6 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       inside the group's card. The label was "Default branch prefix" under a
       Worktrees heading; with the heading gone the label names worktrees
       itself.
-    - **Agent roles**: gated by `isAgentRolesRowAvailable` (the desktop
-      feature-settings bridge). A regular toggle, off by default; saved
-      preferences are preserved.
     - **Archive idle agents automatically** (`ChatAutoArchiveSettingsRow` in
       `panels/chat-auto-archive-settings-row.tsx`, definition
       `chatAutoArchive`): the ACCOUNT-wide chat auto-archive setting, read and

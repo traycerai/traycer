@@ -33,7 +33,6 @@ import {
 } from "@traycer/protocol/host/epic/chat-records";
 import { cloudChatVisibilitySchema } from "@traycer/protocol/host/epic/cloud-chat";
 import { browserSessionReferenceSchema } from "@traycer/protocol/persistence/epic/content-blocks";
-import { roleClaimSchema } from "@traycer/protocol/persistence/epic/role-claims";
 import {
   chatRunSettingsStrictSchemaPreUltracode,
   tuiHarnessIdSchema,
@@ -738,7 +737,6 @@ export const hostAgentCreatedRecordSchema = lazySchema(() =>
     archiveChangedAt: z.number().int().nonnegative().nullable(),
     runSettingsSummary: z.string().nullable(),
     metadataUpdatedAt: z.number().int().nonnegative(),
-    roleClaims: z.array(roleClaimSchema),
     head: chatRecordHeadStampSchema.nullable(),
   }),
 );

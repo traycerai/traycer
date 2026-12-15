@@ -102,7 +102,6 @@ function chatRecord(overrides: Record<string, unknown>) {
     events: [],
     archivedAt: null,
     pinnedUserProviderHandle: null,
-    lastDeliveredRolesDigest: null,
     ...overrides,
   });
 }

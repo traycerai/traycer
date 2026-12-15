@@ -8,10 +8,8 @@ import {
   CHAT_A_ID,
   CHAT_B_ID,
   CHAT_C_ID,
-  CLAIM_SUFFIX,
   PREFIX,
   PUBLIC_A,
-  renderWithChipProviders,
   addressOf,
   answerWithPublicId,
   chatInstancesOnCanvas,
@@ -19,23 +17,15 @@ import {
   clickAndHold,
   holdChatTile,
   holdReCheck,
-  messageIn,
   mocks,
   reCheckSignal,
   reference,
   renderMarkdown,
-  roleClaim,
   servingChatSubscribe,
-  setAgentRolesEnabled,
   setHostReady,
   toastError,
 } from "./agent-reference-chip-harness";
-import {
-  startTransition,
-  useLayoutEffect,
-  useState,
-  type ReactNode,
-} from "react";
+import { startTransition, useLayoutEffect } from "react";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -54,61 +44,11 @@ import {
   streamedChatRecord,
 } from "@/components/chat/__tests__/agent-reference-chip-support";
 import { readChatOpenExpectation } from "@/lib/chats/chat-open-expectations";
-import { AgentRolesEnabledContext } from "@/hooks/runner/use-runner-feature-settings-query";
 import { type OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 
 const BELOW_EXPECTATION = CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR - 1;
 
-/**
- * Agent roles on, until the setter it hands out turns them off: a setting a
- * transition can change, which the shared mock's external store cannot be.
- * Reports from the layout pass of the commit that turned them off.
- */
-function RoleSetting(props: {
-  readonly onSetter: (setEnabled: (enabled: boolean) => void) => void;
-  readonly onOffCommitted: () => void;
-  readonly children: ReactNode;
-}): ReactNode {
-  const { onSetter, onOffCommitted } = props;
-  const [enabled, setEnabled] = useState(true);
-  useLayoutEffect(() => {
-    onSetter(setEnabled);
-  }, [onSetter]);
-  useLayoutEffect(() => {
-    if (!enabled) onOffCommitted();
-  }, [enabled, onOffCommitted]);
-  return (
-    <AgentRolesEnabledContext value={enabled}>
-      {props.children}
-    </AgentRolesEnabledContext>
-  );
-}
-
 describe("a click when the serving host's chat.subscribe is below the open expectation", () => {
-  it("opens nothing when agent roles turned on during the re-check make the token a tie, drawn as written before the answer lands", async () => {
-    // Roles off: the prefix names chat A alone. Another chat's role claim
-    // shares it, which counts once roles are on.
-    mocks.agentRoles.enabled = false;
-    mocks.roleClaims.current = {
-      [CHAT_B_ID]: [roleClaim(`${PREFIX}${CLAIM_SUFFIX}`, CHAT_B_ID)],
-    };
-    const handle = openEpicListing({
-      chats: [CHAT_A, chatProjection(CHAT_B_ID, "Review it")],
-    });
-    const held = await clickAndHold(handle, PREFIX, BELOW_EXPECTATION);
-
-    act(() => {
-      setAgentRolesEnabled(true);
-    });
-    expect(held.view.container.querySelector("button")).toBeNull();
-    expect(held.view.container.textContent).toContain(`Ask ${PREFIX} now.`);
-    await held.releaseAndSettle();
-
-    expect(mocks.openTile).not.toHaveBeenCalled();
-    expect(toastError).not.toHaveBeenCalled();
-    expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
-  });
-
   it("opens an ordinary tile when the chat was removed and listed again with a public id while the re-check was pending", async () => {
     const handle = openEpicListing({ chats: [CHAT_A] });
     const held = await clickAndHold(handle, CHAT_A_ID, BELOW_EXPECTATION);
@@ -155,74 +95,7 @@ describe("a click when the serving host's chat.subscribe is below the open expec
     expect(readChatOpenExpectation(addressOf(OTHER_CHAT_ID))).toBeNull();
   });
 
-  it("opens nothing when agent roles were turned off while the re-check was pending", async () => {
-    const handle = openEpicListing({ chats: [CHAT_A] });
-    const held = await clickAndHold(handle, CHAT_A_ID, BELOW_EXPECTATION);
-    act(() => {
-      setAgentRolesEnabled(false);
-    });
-
-    await held.releaseAndSettle();
-
-    await waitFor(() => {
-      expect(toastError).toHaveBeenCalledWith(
-        "No agent you can open matches this reference.",
-      );
-    });
-    expect(mocks.openTile).not.toHaveBeenCalled();
-    expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
-  });
-
-  it("opens nothing when the reply lands after the commit that turned agent roles off and before that commit's passive effects", async () => {
-    const handle = openEpicListing({ chats: [CHAT_A] });
-    servingChatSubscribe(BELOW_EXPECTATION, HOST_ID);
-    answerWithPublicId();
-    const held = holdReCheck();
-    const setters: Array<(enabled: boolean) => void> = [];
-    renderWithChipProviders(
-      <RoleSetting
-        onSetter={(setEnabled) => setters.push(setEnabled)}
-        onOffCommitted={held.release}
-      >
-        {messageIn(handle, `Ask ${CHAT_A_ID} now.`)}
-      </RoleSetting>,
-    );
-    fireEvent.click(await chipOfChatA());
-    await waitFor(() => {
-      expect(resolveCalls(mocks.request)).toBe(1);
-    });
-    const turnRoles = setters.at(-1);
-    if (turnRoles === undefined) throw new Error("no role setting mounted");
-
-    // Outside `act`, which would run the commit's passive effects before any
-    // continuation of the reply: React leaves them to a later task.
-    const actEnvironment: unknown = Reflect.get(
-      globalThis,
-      "IS_REACT_ACT_ENVIRONMENT",
-    );
-    Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", false);
-    try {
-      startTransition(() => {
-        turnRoles(false);
-      });
-      await waitFor(() => {
-        expect(
-          toastError.mock.calls.length + mocks.openTile.mock.calls.length,
-        ).toBe(1);
-      });
-    } finally {
-      Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", actEnvironment);
-    }
-
-    expect(mocks.openTile).not.toHaveBeenCalled();
-    expect(toastError).toHaveBeenCalledWith(
-      "No agent you can open matches this reference.",
-    );
-    expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
-  });
-
-  it("opens unpinned for a click made with agent roles off that nothing changes while the re-check is pending", async () => {
-    mocks.agentRoles.enabled = false;
+  it("opens unpinned for a click made that nothing changes while the re-check is pending", async () => {
     const handle = openEpicListing({ chats: [CHAT_A] });
     const held = await clickAndHold(handle, CHAT_A_ID, BELOW_EXPECTATION);
 
@@ -232,54 +105,6 @@ describe("a click when the serving host's chat.subscribe is below the open expec
     expect(toastError).not.toHaveBeenCalled();
     expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
   });
-
-  it("opens nothing when agent roles were turned on and off again while the re-check was pending", async () => {
-    mocks.agentRoles.enabled = false;
-    const handle = openEpicListing({ chats: [CHAT_A] });
-    const held = await clickAndHold(handle, CHAT_A_ID, BELOW_EXPECTATION);
-    act(() => {
-      setAgentRolesEnabled(true);
-    });
-    act(() => {
-      setAgentRolesEnabled(false);
-    });
-
-    await held.releaseAndSettle();
-
-    expect(toastError).toHaveBeenCalledWith(
-      "No agent you can open matches this reference.",
-    );
-    expect(mocks.openTile).not.toHaveBeenCalled();
-    expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
-  });
-
-  it.each([
-    ["once", [true]],
-    ["and changed back", [true, false]],
-  ])(
-    "opens nothing when agent roles changed %s and the chip was pressed again while the re-check was pending",
-    async (_changes, settings) => {
-      mocks.agentRoles.enabled = false;
-      const handle = openEpicListing({ chats: [CHAT_A] });
-      const held = await clickAndHold(handle, CHAT_A_ID, BELOW_EXPECTATION);
-      for (const enabled of settings) {
-        act(() => {
-          setAgentRolesEnabled(enabled);
-        });
-      }
-      fireEvent.click(await chipOfChatA());
-      // The second press asked nothing of its own: the first is still out.
-      expect(resolveCalls(mocks.request)).toBe(1);
-
-      await held.releaseAndSettle();
-
-      expect(toastError.mock.calls).toEqual([
-        ["No agent you can open matches this reference."],
-      ]);
-      expect(mocks.openTile).not.toHaveBeenCalled();
-      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
-    },
-  );
 
   it("opens nothing, and says nothing, when a second chat sharing the typed prefix turns the chip into a tie while the re-check is pending", async () => {
     const handle = openEpicListing({ chats: [CHAT_A] });

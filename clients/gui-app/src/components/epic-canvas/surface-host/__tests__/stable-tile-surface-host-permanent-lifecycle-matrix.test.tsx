@@ -577,7 +577,6 @@ function emitChatSnapshot(
         updatedAt: 0,
         archivedAt: null,
         pinnedUserProviderHandle: null,
-        lastDeliveredRolesDigest: null,
         isTitleEditedByUser: false,
         settings: CHAT_RUN_SETTINGS,
         activeSessionChain: null,

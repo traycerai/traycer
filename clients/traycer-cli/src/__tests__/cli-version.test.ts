@@ -4,12 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { Command } from "commander";
 import { CURRENT_CLIENT_COMPATIBILITY_EPOCH } from "@traycer/protocol/framework/index";
 import { CLI_CLIENT_IDENTITY } from "../cli-version";
-import {
-  LOCAL_CLI_VERSION,
-  buildProgram,
-  buildProgramWithAgentRoles,
-  resolveCliVersion,
-} from "../index";
+import { LOCAL_CLI_VERSION, buildProgram, resolveCliVersion } from "../index";
 
 // `traycer --version` must report the release-injected
 // `TRAYCER_CLI_VERSION` for SEA builds and the local/dev fallback
@@ -155,7 +150,7 @@ describe("buildProgram() Commander version registration", () => {
   });
 });
 
-describe("buildProgramWithAgentRoles() command registration", () => {
+describe("buildProgram() command registration", () => {
   function commandNames(program: Command): string[] {
     return program.commands.map((command) => command.name());
   }
@@ -168,8 +163,8 @@ describe("buildProgramWithAgentRoles() command registration", () => {
     return parent.commands.map((command) => command.name());
   }
 
-  it("omits agent role commands when the feature is disabled", () => {
-    const program = buildProgramWithAgentRoles(false);
+  it("omits agent role commands", () => {
+    const program = buildProgram();
     const agent = program.commands.find(
       (command) => command.name() === "agent",
     );
@@ -177,22 +172,6 @@ describe("buildProgramWithAgentRoles() command registration", () => {
     expect(commandNames(program)).toContain("agent");
     expect(nestedCommandNames(program, "agent")).not.toContain("role");
     expect(agent?.helpInformation()).not.toContain("role");
-  });
-
-  it("registers the role command group and its operations when enabled", () => {
-    const program = buildProgramWithAgentRoles(true);
-    const agent = program.commands.find(
-      (command) => command.name() === "agent",
-    );
-    const role = agent?.commands.find((command) => command.name() === "role");
-
-    expect(role).toBeDefined();
-    expect(role?.commands.map((command) => command.name())).toEqual([
-      "claim",
-      "list",
-      "relinquish",
-    ]);
-    expect(agent?.helpInformation()).toContain("role");
   });
 });
 

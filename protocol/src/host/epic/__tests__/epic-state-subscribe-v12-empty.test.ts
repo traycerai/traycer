@@ -44,7 +44,6 @@ describe("epic.state.subscribe@1.2 (files arm removed before release)", () => {
       commentThreadUpserts: [],
       commentThreadRemovals: [],
       epicMeta: null,
-      roleClaims: null,
       hasBinaryPayload: false,
     };
     expect(
