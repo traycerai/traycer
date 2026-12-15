@@ -1434,11 +1434,20 @@ export const chatRangeResponseSchemaPreProviderSelection = lazySchema(() =>
     truncatedAtOrdinal: z.number().int().nonnegative().optional(),
   }),
 );
-/** The live range response: rows with the `chat.subscribe@1.54` request stamp. */
+/**
+ * The live range response: rows with the `chat.subscribe@1.54` request stamp,
+ * and from `@1.59` the record tags and omissions of
+ * {@link openChatRangeResponseSchema}.
+ */
 export const chatRangeResponseSchema = lazySchema(() =>
   chatRangeResponseSchemaPreProviderSelection.extend({
     messages: z.array(messageSchema),
     events: z.array(chatEventSchema),
+    recordTags: transcriptRecordTagsSchema.optional(),
+    omitted: z
+      .array(transcriptOmittedRecordSchema)
+      .max(TRANSCRIPT_RANGE_HELD_RECORDS_MAX)
+      .optional(),
   }),
 );
 export type ChatRangeResponse = z.infer<typeof chatRangeResponseSchema>;

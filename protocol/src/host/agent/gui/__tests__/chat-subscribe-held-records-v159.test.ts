@@ -3,9 +3,13 @@ import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import {
   chatSubscribeV158,
   chatSubscribeV159,
+  chatSubscribeWindowedServerFrameSchema,
   openChatSubscribeWindowedServerFrameSchema,
 } from "@traycer/protocol/host/agent/gui/subscribe";
-import { CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
+import {
+  CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
+  projectChatServerFrameForVersion,
+} from "@traycer/protocol/host/agent/gui/chat-frame-compat";
 import {
   CHAT_SUBSCRIBE_HELD_RECORDS_MINOR,
   chatSubscribeSupportsHeldRecords,
@@ -221,6 +225,38 @@ describe("chat.subscribe@1.59 held records", () => {
     const parsed = chatSubscribeV159.serverFrameSchema.parse(rangeFrame({}));
     expect(parsed).not.toHaveProperty("range.recordTags");
     expect(parsed).not.toHaveProperty("range.omitted");
+  });
+
+  it("lets the host type tags and omissions on the closed live frame", () => {
+    expect(
+      chatSubscribeWindowedServerFrameSchema.parse(
+        rangeFrame({ recordTags: RECORD_TAGS, omitted: OMITTED }),
+      ),
+    ).toMatchObject({
+      kind: "range",
+      range: { recordTags: RECORD_TAGS, omitted: OMITTED },
+    });
+  });
+
+  it("projects tags and omissions away for a 1.58 peer, and keeps them on 1.59", () => {
+    const frame = chatSubscribeWindowedServerFrameSchema.parse(
+      rangeFrame({ recordTags: RECORD_TAGS, omitted: OMITTED }),
+    );
+    const older = projectChatServerFrameForVersion(
+      frame,
+      chatSubscribeV158.schemaVersion,
+    );
+    expect(older).not.toHaveProperty("range.recordTags");
+    expect(older).not.toHaveProperty("range.omitted");
+    expect(chatSubscribeV158.serverFrameSchema.parse(older)).toMatchObject({
+      kind: "range",
+      range: { rowIds: ["row-12", "row-13"] },
+    });
+    expect(
+      projectChatServerFrameForVersion(frame, chatSubscribeV159.schemaVersion),
+    ).toMatchObject({
+      range: { recordTags: RECORD_TAGS, omitted: OMITTED },
+    });
   });
 
   it("keeps tags and omissions off the 1.58 wire", () => {
