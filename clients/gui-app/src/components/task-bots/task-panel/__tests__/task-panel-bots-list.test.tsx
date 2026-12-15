@@ -2,6 +2,7 @@ import {
   act,
   cleanup,
   fireEvent,
+  render,
   screen,
   waitFor,
   within,
@@ -15,6 +16,20 @@ import {
   CHAT_ARCHIVE_VISIBILITY,
   useLeftPanelStore,
 } from "@/stores/epics/left-panel-store";
+import {
+  DEFAULT_LAYOUT_SNAPSHOT,
+  useLayoutStore,
+} from "@/stores/layout/layout-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  makeOpenableNodeRef,
+  type EpicCanvasTileRef,
+} from "@/stores/epics/canvas/types";
+import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
+import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import type { PanelRowRef } from "../../chat-rows";
+import { BotsRailFilter } from "../task-panel-bots-filter";
 import type { TeammateTaskBot } from "../teammate-task-chats";
 import { revealChatInTaskPanel } from "../task-panel-reveal";
 import { cloudChatRowKey } from "@/lib/chats/unified-chat-list";
@@ -368,6 +383,130 @@ describe("the Bots panel lists bots and threads only", () => {
       ),
     ).toBeTruthy();
   });
+
+  it("marks an external thread row in Bots with its provider", () => {
+    botsListState.starters = { "th-ext": OWNER };
+    mountBotsList([
+      bot("botA", 900),
+      chatProjection("th-ext", {
+        title: "Thread th-ext",
+        userId: OWNER,
+        hostId: HOST,
+        chatKind: "thread",
+        threadOf: "botA",
+        parentId: "botA",
+        updatedAt: 800,
+        createdAt: 1,
+        external: {
+          provider: "slack",
+          conversationId: "C1",
+          title: "Release channel",
+          url: null,
+        },
+      }),
+    ]);
+
+    const row = screen.getByTestId("task-panel-thread-row");
+    expect(within(row).getByRole("img", { name: "Slack" })).toBeTruthy();
+  });
+
+  it("omits a thread whose parent bot has a different known host or owner under All threads, while keeping a legacy null-authority thread", () => {
+    mountBotsList([
+      bot("botA", 900),
+      chatProjection("th-wrong-host", {
+        title: "Thread th-wrong-host",
+        userId: OWNER,
+        hostId: "other-host",
+        chatKind: "thread",
+        threadOf: "botA",
+        parentId: "botA",
+        updatedAt: 850,
+        createdAt: 1,
+      }),
+      chatProjection("th-wrong-owner", {
+        title: "Thread th-wrong-owner",
+        userId: "other-user",
+        hostId: HOST,
+        chatKind: "thread",
+        threadOf: "botA",
+        parentId: "botA",
+        updatedAt: 840,
+        createdAt: 1,
+      }),
+      chatProjection("th-legacy", {
+        title: "Thread th-legacy",
+        userId: null,
+        hostId: null,
+        chatKind: "thread",
+        threadOf: "botA",
+        parentId: "botA",
+        updatedAt: 830,
+        createdAt: 1,
+      }),
+    ]);
+
+    act(() => {
+      useTaskPanelStore.getState().setThreadFilter(botsListState.tabId, "all");
+    });
+
+    expect(threadTitles()).toEqual(["Thread th-legacy"]);
+  });
+
+  it("lights my thread row only for my own tile, not another owner's live or published tile sharing its id", () => {
+    mountBotsList([bot("botA", 900), thread("th1", "botA", 760)]);
+    const tabId = botsListState.tabId;
+
+    const openAndCheck = (
+      tile: EpicCanvasTileRef,
+      expectedLit: boolean,
+    ): void => {
+      act(() => {
+        useEpicCanvasStore.getState().openTileInTab(tabId, tile);
+      });
+      const row = screen.getByTestId("task-panel-thread-row");
+      expect(row.classList.contains("bg-foreground/6")).toBe(expectedLit);
+    };
+
+    openAndCheck(
+      {
+        ...makeOpenableNodeRef({
+          id: "th1",
+          instanceId: "other-live",
+          type: "chat",
+          name: "Other owner live",
+          hostId: "other-host",
+        }),
+        ownerUserId: "teammate-1",
+      },
+      false,
+    );
+
+    openAndCheck(
+      makePublishedChatTileRef({
+        taskId: EPIC_ID,
+        chatId: "th1",
+        ownerUserId: "teammate-1",
+        ownerHostId: "other-host",
+        name: "Other owner published",
+        hostId: HOST,
+      }),
+      false,
+    );
+
+    openAndCheck(
+      {
+        ...makeOpenableNodeRef({
+          id: "th1",
+          instanceId: "my-live",
+          type: "chat",
+          name: "My live",
+          hostId: HOST,
+        }),
+        ownerUserId: OWNER,
+      },
+      true,
+    );
+  });
 });
 
 describe("Show archived", () => {
@@ -452,11 +591,25 @@ describe("the Bots filter menu", () => {
     await waitFor(() => expect(document.activeElement).toBe(trigger()));
   });
 
-  it("has the one item, Show archived", async () => {
+  it("lists My threads and All threads above Show archived, and no retired worker items", async () => {
     mountBotsList(SEED);
     await openMenu();
 
-    await screen.findByRole("menuitemcheckbox", { name: "Show archived" });
+    const myThreads = await screen.findByRole("menuitemradio", {
+      name: "My threads",
+    });
+    const allThreads = screen.getByRole("menuitemradio", {
+      name: "All threads",
+    });
+    const showArchived = screen.getByRole("menuitemcheckbox", {
+      name: "Show archived",
+    });
+    expect(myThreads.getAttribute("aria-checked")).toBe("true");
+    expect(allThreads.getAttribute("aria-checked")).toBe("false");
+    expect(
+      allThreads.compareDocumentPosition(showArchived) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     expect(
       screen.getAllByRole("menuitemcheckbox").map((item) => item.textContent),
     ).toEqual(["Show archived"]);
@@ -466,6 +619,50 @@ describe("the Bots filter menu", () => {
     expect(
       screen.queryByRole("menuitemcheckbox", { name: "Working only" }),
     ).toBeNull();
+  });
+
+  it("writes My threads and All threads to the store and counts All threads in the badge", async () => {
+    mountBotsList(SEED);
+    expect(trigger().textContent).toBe("");
+    const user = await openMenu();
+
+    await user.click(
+      await screen.findByRole("menuitemradio", { name: "All threads" }),
+    );
+    expect(
+      useTaskPanelStore.getState().threadFilterByTabId[botsListState.tabId],
+    ).toBe("all");
+    expect(trigger().textContent).toBe("1");
+
+    await user.click(
+      screen.getByRole("menuitemcheckbox", { name: "Show archived" }),
+    );
+    expect(trigger().textContent).toBe("2");
+
+    await user.click(screen.getByRole("menuitemradio", { name: "My threads" }));
+    expect(
+      useTaskPanelStore.getState().threadFilterByTabId[botsListState.tabId],
+    ).toBe("mine");
+    expect(trigger().textContent).toBe("1");
+  });
+
+  it("offers the same My threads / All threads radio pair and badge in BotsRailFilter", async () => {
+    const railTabId = "rail-tab-1";
+    render(
+      <TooltipProvider>
+        <BotsRailFilter epicId={EPIC_ID} tabId={railTabId} />
+      </TooltipProvider>,
+    );
+    expect(trigger().textContent).toBe("");
+
+    const user = await openMenu();
+    await user.click(
+      await screen.findByRole("menuitemradio", { name: "All threads" }),
+    );
+    expect(useTaskPanelStore.getState().threadFilterByTabId[railTabId]).toBe(
+      "all",
+    );
+    expect(trigger().textContent).toBe("1");
   });
 
   it("writes Show archived to the store and lists the Archived group", async () => {
@@ -641,6 +838,16 @@ function teammateBot(chat: CloudChatSummaryV13): TeammateTaskBot {
 }
 
 describe("a reveal in the Bots panel", () => {
+  function localRow(id: string): PanelRowRef {
+    return {
+      kind: "chat",
+      id,
+      hostId: HOST,
+      userId: OWNER,
+      published: false,
+    };
+  }
+
   it("highlights the task's own bot, not a teammate's worker with the same chat id", () => {
     const TB = cloudRow({ chatId: "tb", kind: "bot", parentId: null });
     const SAME_ID = cloudRow({
@@ -655,7 +862,7 @@ describe("a reveal in the Bots panel", () => {
     if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
 
     act(() => {
-      revealChatInTaskPanel(handle, botsListState.tabId, "botB");
+      revealChatInTaskPanel(handle, botsListState.tabId, localRow("botB"));
     });
 
     const highlighted = document.querySelectorAll(
@@ -666,6 +873,38 @@ describe("a reveal in the Bots panel", () => {
     expect(highlighted[0].getAttribute("data-testid")).toBe(
       "task-panel-bot-row",
     );
+  });
+
+  it("reveals and highlights a thread row in Bots by data-sidebar-node-id while Threads is switched off", () => {
+    useLayoutStore
+      .getState()
+      .setRegionValues("railThreads", { shown: "hidden" });
+    try {
+      mountBotsList(SEED);
+      const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+      if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+
+      expect(
+        screen
+          .getByTestId("task-panel-thread-row")
+          .getAttribute("data-sidebar-node-id"),
+      ).toBe("th1");
+
+      act(() => {
+        revealChatInTaskPanel(handle, botsListState.tabId, localRow("th1"));
+      });
+
+      const highlighted = document.querySelectorAll(
+        '[data-sidebar-reveal-highlighted="true"]',
+      );
+      expect(highlighted).toHaveLength(1);
+      expect(highlighted[0].getAttribute("data-sidebar-node-id")).toBe("th1");
+      expect(highlighted[0].getAttribute("data-testid")).toBe(
+        "task-panel-thread-row",
+      );
+    } finally {
+      useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT, overrides: {} });
+    }
   });
 });
 

@@ -36,10 +36,6 @@ function theirBotRow(page: Page) {
   return page.getByTestId("task-panel-teammate-bot-row");
 }
 
-function theirThreadRow(page: Page) {
-  return page.getByTestId("task-panel-teammate-thread-row");
-}
-
 test("their bot is listed after the viewer's own, with the lock line", async () => {
   const page = getPage();
   const own = page.locator(
@@ -81,18 +77,48 @@ test('their bot has no "…", and the viewer\'s own bot still has one', async ()
 
 test("their thread is under All threads, and not under My threads", async () => {
   const page = getPage();
-  const group = page.getByRole("group", { name: "Which threads" });
+  const threads = page.getByTestId("task-panel-threads");
+  const group = threads.getByRole("group", { name: "Which threads" });
 
   await group.getByRole("button", { name: "My threads", exact: true }).click();
-  await expect(theirThreadRow(page)).toHaveCount(0);
+  await expect(
+    threads.getByTestId("task-panel-teammate-thread-row"),
+  ).toHaveCount(0);
 
   await group.getByRole("button", { name: "All threads", exact: true }).click();
-  const row = theirThreadRow(page);
+  const row = threads.getByTestId("task-panel-teammate-thread-row");
   await expect(row).toBeVisible();
   await expect(row).toContainText("Which quarter first?");
   await expect(row).toContainText(
     "Opens read-only from the last published copy.",
   );
+});
+
+test("their thread shows under their bot in Bots once All threads is chosen in the Bots filter", async () => {
+  const page = getPage();
+  const bots = page.getByTestId("task-panel-bots");
+  const filter = page.getByTestId("task-panel-bots-filter");
+  const theirBot = bots.getByTestId("task-panel-teammate-bot-row");
+  const theirThread = bots.getByTestId("task-panel-teammate-thread-row");
+
+  await filter.click();
+  try {
+    await page.getByRole("menuitemradio", { name: "My threads" }).click();
+    await expect(theirThread).toHaveCount(0);
+
+    await page.getByRole("menuitemradio", { name: "All threads" }).click();
+    await expect(theirThread).toBeVisible();
+    await expect(theirThread).toContainText("Which quarter first?");
+    const botBox = await theirBot.boundingBox();
+    const threadBox = await theirThread.boundingBox();
+    if (botBox === null || threadBox === null) {
+      throw new Error("a teammate bot or thread row has no layout box");
+    }
+    expect(threadBox.y).toBeGreaterThan(botBox.y);
+  } finally {
+    await page.getByRole("menuitemradio", { name: "My threads" }).click();
+    await page.keyboard.press("Escape");
+  }
 });
 
 test("the archived-thread summary gutter scales with root font size", async () => {
