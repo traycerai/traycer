@@ -37,7 +37,9 @@ export function acceptExhaustedPersistedRestoreFallback<T>(
 export function buildRowKeyToIndex(
   rows: ReadonlyArray<TranscriptListRow>,
 ): ReadonlyMap<string, number> {
-  return new Map(rows.map((row, index) => [row.key, index] as const));
+  const positions = new Map<string, number>();
+  for (let i = 0; i < rows.length; i += 1) positions.set(rows[i].key, i);
+  return positions;
 }
 
 /**

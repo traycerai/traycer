@@ -576,13 +576,17 @@ describe("placeChatReaderAnchor over a long turn's parts", () => {
   }
 
   function placed(capture: ChatTimelineReaderAnchorCapture) {
-    return placeChatReaderAnchor(capture, rowsOf([turn]), [turn], true).map(
-      ({ key, offsetInRow, screenOffset }) => ({
-        key,
-        offsetInRow,
-        screenOffset,
-      }),
-    );
+    const rows = rowsOf([turn]);
+    return placeChatReaderAnchor(
+      capture,
+      { rows, listIndex: buildRowKeyToIndex(rows) },
+      [turn],
+      true,
+    ).map(({ key, offsetInRow, screenOffset }) => ({
+      key,
+      offsetInRow,
+      screenOffset,
+    }));
   }
 
   it("keeps the offset in the row while the part still has its key", () => {
@@ -630,9 +634,10 @@ describe("placeChatReaderAnchor over a long turn's parts", () => {
     // The messages in hand cut no part, so the segment maps to the whole turn.
     const uncut = { ...turn, segments: [textSegment("text-first")] };
 
+    const rows = rowsOf([turn]);
     const keys = placeChatReaderAnchor(
       captureIn("text-later", null),
-      rowsOf([turn]),
+      { rows, listIndex: buildRowKeyToIndex(rows) },
       [uncut],
       true,
     ).map(({ key, offsetInRow }) => ({ key, offsetInRow }));

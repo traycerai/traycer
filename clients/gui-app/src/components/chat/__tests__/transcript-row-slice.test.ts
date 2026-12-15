@@ -1,4 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { placeChatReaderAnchor } from "../chat-reader-anchor";
+import { chatTimelineLocationForMessage } from "../chat-messages-scroll-helpers";
+import {
+  computeStableTranscriptListRows,
+  EMPTY_STABLE_TRANSCRIPT_LIST_ROWS_STATE,
+} from "../chat-stable-rows";
 
 import {
   constrainTranscriptRowSliceForPinnedRows,
@@ -363,6 +369,72 @@ describe("pinned rows in transcript row slices", () => {
   const headSlice = resolveTranscriptRowSlice(rows, {
     first: null,
     last: edge(24),
+  });
+
+  it("keeps the absolute reader target across a blocked reveal and indexes the restored slice locally", () => {
+    const saved = 85;
+    const pin = "row-10";
+    const capture = {
+      generation: 1,
+      reading: null,
+      rows: [
+        { rowId: rows[saved].key, segmentId: null, screenTop: 20 },
+        { rowId: pin, segmentId: null, screenTop: 40 },
+      ],
+    };
+    const candidate = seatTranscriptRowSliceAround(
+      rows,
+      saved,
+      heightOf,
+      budget,
+    );
+    const reveal = (pinnedKeys: readonly string[]) =>
+      constrainTranscriptRowSliceForPinnedRows({
+        rows,
+        current: headSlice,
+        candidate,
+        targetIndex: saved,
+        pinnedKeys,
+        heightOf,
+        budget,
+      });
+    const head = transcriptRowSliceRows(rows, headSlice);
+    const held = computeStableTranscriptListRows(
+      head,
+      EMPTY_STABLE_TRANSCRIPT_LIST_ROWS_STATE,
+    );
+    expect(reveal([pin])).toBeNull();
+    const placements = placeChatReaderAnchor(
+      capture,
+      { rows, listIndex: held.byKey },
+      [],
+      true,
+    );
+    expect(placements.map((p) => p.key)).toEqual([rows[saved].key, pin]);
+    expect(
+      placements.filter((p) => held.byKey.has(p.key)).map((p) => p.key),
+    ).toEqual([pin]);
+    const allowed = reveal([]);
+    if (allowed === null) throw new Error("release did not permit the reveal");
+    const resolved = resolveTranscriptRowSlice(rows, allowed);
+    const slice = transcriptRowSliceRows(rows, resolved);
+    const restored = computeStableTranscriptListRows(slice, held);
+    const fresh = new Map(slice.map((row, i) => [row.key, i]));
+    expect(restored.byKey).toEqual(fresh);
+    expect(restored.byKey.has(pin)).toBe(false);
+    expect(resolved.start).toBeGreaterThan(0);
+    const key = placements[0].key;
+    const target = chatTimelineLocationForMessage(key, restored.byKey, false);
+    expect(target).toEqual(chatTimelineLocationForMessage(key, fresh, false));
+    expect(target?.index).toBe(saved - resolved.start);
+    expect(
+      placeChatReaderAnchor(
+        capture,
+        { rows, listIndex: restored.byKey },
+        [],
+        true,
+      ),
+    ).toEqual(placements);
   });
 
   it("scopes the pin guard to rows present in this list's current slice", () => {
