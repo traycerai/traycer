@@ -286,7 +286,8 @@ function EditorActionBar(props: {
   readonly emptyPageClear: boolean;
   readonly isPending: boolean;
   readonly canSubmit: boolean;
-  readonly onDismiss: () => void;
+  /** Null when there is nothing to dismiss: no Cancel or Clear is drawn. */
+  readonly onDismiss: (() => void) | null;
 }): ReactNode {
   return (
     <div className="flex flex-wrap items-center justify-between gap-3">
@@ -299,16 +300,18 @@ function EditorActionBar(props: {
         </p>
       ) : null}
       <div className="ml-auto flex items-center gap-2">
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          disabled={props.isPending}
-          onClick={props.onDismiss}
-          data-testid="secret-editor-cancel"
-        >
-          {props.emptyPageClear ? "Clear" : "Cancel"}
-        </Button>
+        {props.onDismiss === null ? null : (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={props.isPending}
+            onClick={props.onDismiss}
+            data-testid="secret-editor-cancel"
+          >
+            {props.emptyPageClear ? "Clear" : "Cancel"}
+          </Button>
+        )}
         <Button
           type="submit"
           variant="default"
@@ -339,6 +342,21 @@ function canSubmitEditor(
 ): boolean {
   if (isPending || name.length === 0 || value.length === 0) return false;
   return mode.kind === "add" || mode.expectedVersionId !== null;
+}
+
+/** Nothing typed, no domain pattern row and no problem shown. */
+function isUntouchedEditor(
+  name: string,
+  value: string,
+  patternRows: number,
+  problem: SecretEditorProblem | null,
+): boolean {
+  return (
+    name.length === 0 &&
+    value.length === 0 &&
+    patternRows === 0 &&
+    problem === null
+  );
 }
 
 /**
@@ -399,6 +417,11 @@ export function SecretInlineEditor(props: SecretInlineEditorProps): ReactNode {
     (patternsBlocked ? PATTERNS_PROBLEM : null) ??
     props.externalProblem;
   const emptyPageClear = props.pageEmptyList && !replacing;
+  // An untouched Add on an empty page has nothing to clear: no Clear is
+  // drawn, and Escape is left to whatever is behind the form.
+  const pristine =
+    emptyPageClear &&
+    isUntouchedEditor(name, value, patterns.rows.length, activeProblem);
   const trimmedName = name.trim();
 
   const clearProblems = (): void => {
@@ -417,10 +440,12 @@ export function SecretInlineEditor(props: SecretInlineEditorProps): ReactNode {
     setName("");
     patterns.reset([]);
     clearProblems();
+    // Clear goes once the form is empty again; the keyboard stays in it.
+    nameRef.current?.focus({ preventScroll: true });
   };
 
   const onFormEscape = useEffectEvent((event: KeyboardEvent): void => {
-    if (event.key !== "Escape" || isPending) return;
+    if (event.key !== "Escape" || isPending || pristine) return;
     event.preventDefault();
     event.stopPropagation();
     dismiss();
@@ -549,7 +574,7 @@ export function SecretInlineEditor(props: SecretInlineEditorProps): ReactNode {
         emptyPageClear={emptyPageClear}
         isPending={isPending}
         canSubmit={canSubmitEditor(mode, trimmedName, value, isPending)}
-        onDismiss={dismiss}
+        onDismiss={pristine ? null : dismiss}
       />
     </form>
   );

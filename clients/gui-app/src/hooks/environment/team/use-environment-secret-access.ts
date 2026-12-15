@@ -156,6 +156,19 @@ async function readAccessFields(
   return covered;
 }
 
+interface SecretsCloudRead<T> {
+  readonly query: UseQueryResult<T, HostRpcError>;
+  /** The environment the read names, `null` until one is named. */
+  readonly environmentId: string | null;
+  /** The environment is still being named, so the read may yet be asked. */
+  readonly naming: boolean;
+  /**
+   * This session can ask: a sign-in to ask through, a viewer and an
+   * authorized session.
+   */
+  readonly canAsk: boolean;
+}
+
 function useSecretsCloudQuery<T>(input: {
   readonly client: HostClient<HostRpcRegistry>;
   readonly keyOf: (
@@ -164,7 +177,7 @@ function useSecretsCloudQuery<T>(input: {
   ) => readonly unknown[];
   readonly read: (cloud: EnvironmentCloud, environmentId: string) => Promise<T>;
   readonly enabled: boolean;
-}): UseQueryResult<T, HostRpcError> {
+}): SecretsCloudRead<T> {
   const { environmentId, resolved } = useSecretsEnvironment(
     usePoolTierHostClient(input.client),
   );
@@ -173,7 +186,8 @@ function useSecretsCloudQuery<T>(input: {
   const authorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
-  return useQuery<T, HostRpcError>(
+  const canAsk = auth !== null && viewerId.length > 0 && authorized;
+  const query = useQuery<T, HostRpcError>(
     queryOptions<T, HostRpcError>({
       // `auth` is the sign-in the read goes through; the key hash keys it by instance.
       queryKey: [
@@ -199,20 +213,27 @@ function useSecretsCloudQuery<T>(input: {
             throw environmentCloudHostError(SECRETS_READ_METHOD, error);
           }
         }),
-      enabled:
-        input.enabled &&
-        resolved &&
-        environmentId !== null &&
-        auth !== null &&
-        viewerId.length > 0 &&
-        authorized,
+      enabled: input.enabled && resolved && environmentId !== null && canAsk,
     }),
   );
+  return { query, environmentId, naming: !resolved, canAsk };
 }
 
 export interface EnvironmentSecretsWriter {
+  /**
+   * The environment takes keys by name and value, by a read this session can
+   * still ask: a session that cannot ask takes no cached answer.
+   */
+  readonly environmentKeys: boolean;
   /** The environment takes keys by name and value, and this viewer may add them. */
   readonly enabled: boolean;
+  /**
+   * No answer has arrived for this viewer and environment, and this session
+   * can ask for one: the environment is still being named, or the first read
+   * is in flight.
+   */
+  readonly waiting: boolean;
+  /** From the last answer that succeeded. */
   readonly networkPolicy: EnvironmentSecretsNetworkPolicyView | null;
 }
 
@@ -231,14 +252,23 @@ export function useEnvironmentSecretsWriter(
     read: readSecretsCapabilities,
     enabled: true,
   });
-  const answer = capabilities.status === "success" ? capabilities.data : null;
+  const { query, canAsk } = capabilities;
+  const environmentKeys =
+    canAsk &&
+    query.status === "success" &&
+    query.data?.environmentSecretsWrite === true;
   return {
-    enabled: canEdit && answer?.environmentSecretsWrite === true,
-    networkPolicy: answer?.networkPolicy ?? null,
+    environmentKeys,
+    enabled: canEdit && environmentKeys,
+    waiting:
+      canAsk &&
+      query.status === "pending" &&
+      (query.fetchStatus !== "idle" || capabilities.naming),
+    networkPolicy: query.data?.networkPolicy ?? null,
   };
 }
 
-export interface EnvironmentSecretsForm extends EnvironmentSecretsWriter {
+export interface EnvironmentSecretsForm {
   /**
    * Each key's access from the last read that succeeded, kept through a later
    * failure because a key's mode never changes; `null` until a read succeeds.
@@ -251,10 +281,7 @@ export interface EnvironmentSecretsForm extends EnvironmentSecretsWriter {
    * stale, so Domain limits cannot be saved or retried until a read succeeds.
    */
   readonly accessStale: boolean;
-  /**
-   * Asks nothing while the read is off. Its identity changes only when the
-   * read turns on or off.
-   */
+  /** Asks nothing while the read is off. Its identity never changes. */
   readonly refreshAccess: () => void;
 }
 
@@ -263,14 +290,15 @@ export interface EnvironmentSecretsForm extends EnvironmentSecretsWriter {
  * (a create through either form, a limits edit, a replace or a removal, here
  * or by another editor) the access read is asked again. A read remembers the
  * stamp it started under: one the list overtook while it ran (TanStack joins
- * a first read that has no data yet) is followed by one more read.
+ * a first read that has no data yet) is followed by one more read. The read
+ * runs while `enabled`: the page chose this form and the viewer may edit.
  */
 export function useEnvironmentSecretsForm(
   client: HostClient<HostRpcRegistry>,
-  canEdit: boolean,
+  enabled: boolean,
   listStamp: string,
 ): EnvironmentSecretsForm {
-  const writer = useEnvironmentSecretsWriter(client, canEdit);
+  const queryClient = useQueryClient();
   const latestStamp = useRef(listStamp);
   const readStamp = useRef<string | null>(null);
   const accessList = useSecretsCloudQuery({
@@ -280,15 +308,21 @@ export function useEnvironmentSecretsForm(
       readStamp.current = latestStamp.current;
       return readAccessFields(cloud, environmentId);
     },
-    enabled: writer.enabled,
+    enabled,
   });
-  // TanStack binds `refetch` once per observer, so this never changes. A
-  // manual refetch overrides a disabled query, so every caller checks
+  const { environmentId, query: access } = accessList;
+  // A manual refetch overrides a disabled query, so the stamp effect checks
   // `isEnabled` first.
-  const { refetch, isFetching, isEnabled } = accessList;
+  const { refetch, isFetching, isEnabled } = access;
+  // Through the cache, which skips a read that is off, so that turning the
+  // read on does not move the page's Retry.
   const refreshAccess = useCallback((): void => {
-    if (isEnabled) void refetch();
-  }, [isEnabled, refetch]);
+    if (environmentId === null) return;
+    void queryClient.refetchQueries({
+      queryKey: settingsDetailsQueryKeys.secretAccessListsOf(environmentId),
+      type: "active",
+    });
+  }, [queryClient, environmentId]);
   useEffect(() => {
     latestStamp.current = listStamp;
     if (!isEnabled || isFetching || readStamp.current === listStamp) return;
@@ -298,10 +332,9 @@ export function useEnvironmentSecretsForm(
     void refetch();
   }, [isEnabled, isFetching, listStamp, refetch]);
   return {
-    ...writer,
-    accessById: accessList.data ?? null,
-    accessFailed: writer.enabled && accessList.isError,
-    accessStale: accessList.isFetching || accessList.isError,
+    accessById: access.data ?? null,
+    accessFailed: enabled && access.isError,
+    accessStale: access.isFetching || access.isError,
     refreshAccess,
   };
 }

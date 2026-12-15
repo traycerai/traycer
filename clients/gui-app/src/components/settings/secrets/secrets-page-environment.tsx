@@ -205,10 +205,11 @@ function SavedSecretsList(props: {
 
 /**
  * Settings › Secrets where the environment takes keys by name and value:
- * every current and future sandbox in it can use each one. Rows, removals and
- * the read failure come from the page's released list read; each row's mode
- * and limits come from the `include=access` read. A key that read confirms as
- * fixed keeps the released row; a key it does not cover yet is neutral.
+ * every current and future sandbox in it can use each one. Rows and removals
+ * come from the page's released list read, whose failure the page draws above
+ * this form; each row's mode and limits come from the `include=access` read.
+ * A key that read confirms as fixed keeps the released row; a key it does not
+ * cover yet is neutral.
  */
 export function EnvironmentSecretsPage(props: {
   readonly client: HostClient<HostRpcRegistry>;
@@ -221,9 +222,8 @@ export function EnvironmentSecretsPage(props: {
   readonly accessById: ReadonlyMap<string, SecretAccessFields> | null;
   readonly accessStale: boolean;
   readonly onRefreshAccess: () => void;
-  readonly readFailure: ReactNode;
   readonly onChanged: () => void;
-  readonly onHeaderActionChange: ((action: ReactNode) => void) | undefined;
+  readonly onHeaderActionChange: (action: ReactNode) => void;
 }): ReactNode {
   const secrets = props.secrets ?? [];
   const listed = props.secrets !== null;
@@ -313,7 +313,6 @@ export function EnvironmentSecretsPage(props: {
 
   const { onHeaderActionChange } = props;
   useEffect(() => {
-    if (onHeaderActionChange === undefined) return;
     onHeaderActionChange(
       showHeaderAdd ? <AddSecretButton onClick={openInlineAdd} /> : null,
     );
@@ -359,8 +358,7 @@ export function EnvironmentSecretsPage(props: {
   };
 
   return (
-    <section className="flex flex-col gap-3" data-testid="secrets-page">
-      {props.readFailure}
+    <>
       {inlineAdding ? (
         <div data-testid="secrets-inline-add">
           <SecretInlineEditor
@@ -446,6 +444,6 @@ export function EnvironmentSecretsPage(props: {
           onChanged={props.onChanged}
         />
       ) : null}
-    </section>
+    </>
   );
 }

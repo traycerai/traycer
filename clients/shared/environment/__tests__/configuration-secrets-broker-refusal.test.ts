@@ -108,6 +108,7 @@ describe("configuration-secrets-broker environment wire", () => {
     expect(String(fetchMock.mock.calls.at(-1)?.[0])).toMatch(
       /\/secrets\/values$/,
     );
+    expect(sentBody(fetchMock)).toEqual(CREATE);
   });
 
   it("answers name_taken on a 409 and passes a clean message through", async () => {
