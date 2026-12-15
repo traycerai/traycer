@@ -425,6 +425,7 @@ import {
   type EvictedChatSend,
 } from "@/hooks/chats/use-evicted-chat-send";
 import { useEvictedSendAckRefusals } from "@/hooks/chats/use-evicted-send-ack-refusals";
+import { LiveChatMove } from "./live-chat-move";
 import { useChatContinueHere } from "@/hooks/chats/use-chat-continue-here";
 import {
   useEpicCreateChatForHost,
@@ -3168,6 +3169,15 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                   instanceId={view.node.instanceId}
                 />
               ) : null}
+              <LiveChatMove
+                live={props.isLiveSession}
+                visible={view.surfaceVisible}
+                canAct={view.lower.access.canAct}
+                epicId={view.currentEpicId}
+                chatId={view.node.id}
+                sourceHostId={view.tabHostId}
+                name={view.chatTitle}
+              />
               {/* A flex CONTAINER (not just an item): ChatSessionMessagesSurface's
                * transcript root relies on `flex-1` from ITS immediate parent to
                * get a definite height (h-full on LegendList needs a real
