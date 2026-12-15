@@ -287,7 +287,12 @@ it.each(["primary", "fallback"])(
       }),
     });
     await settle();
-    expect(screen.getByTestId("mock-message-message-30")).not.toBeNull();
+    expect(
+      screen
+        .getByTestId("chat-transcript-edge-above")
+        .getAttribute("data-state"),
+    ).toBe("loading");
+    expect(screen.queryByTestId("mock-message-message-30")).toBeNull();
     expect(screen.queryByTestId(`mock-message-${reply.id}`)).toBeNull();
     expect(pendingHydrationRestore(sceneIdentity(null))?.anchorMessageId).toBe(
       reply.id,
@@ -334,8 +339,7 @@ function coldReplyScene() {
 }
 
 it("restores a hidden bot reader on a cold reply when the eager gap grows over it", async () => {
-  const { ordinal, reply, rows, withoutReply, index, before, after } =
-    coldReplyScene();
+  const { reply, rows, withoutReply, index, before, after } = coldReplyScene();
   setLegendListMessageRowHeightOverrides(new Map([["message-29", 1_200]]));
   const view = mount({
     ...scene(null, withoutReply),
@@ -353,9 +357,7 @@ it("restores a hidden bot reader on a cold reply when the eager gap grows over i
   });
   await letTheRestoreRun();
   view.update({ scrollRequest: null });
-  expect(
-    screen.getByTestId("chat-transcript-placeholder-row").dataset.ordinal,
-  ).toBe(String(ordinal));
+  expect(screen.queryByTestId("chat-transcript-placeholder-row")).toBeNull();
   await act(async () => {
     const node = scroller();
     fireEvent.wheel(node, { deltaY: 24 });
@@ -463,7 +465,7 @@ it.each(["refresh", "direct rebase with a tool tail"])(
   "keeps a visible bot reader above a cold reply during a %s",
   async (transition) => {
     const rebase = transition !== "refresh";
-    const { ordinal, reply, rows, withoutReply, index, before, after } =
+    const { reply, rows, withoutReply, index, before, after } =
       coldReplyScene();
     const readingId = "message-27";
     const deliveredRows = rebase ? [...rows, tool] : rows;
@@ -503,9 +505,7 @@ it.each(["refresh", "direct rebase with a tool tail"])(
     expect(offset).toBeGreaterThan(-1_200);
     expect(node.dataset.scrollMode).toBe("free-scrolling");
     expect(node.scrollHeight - node.clientHeight - node.scrollTop).toBe(60);
-    const placeholder = screen.getByTestId("chat-transcript-placeholder-row");
-    expect(placeholder.dataset.ordinal).toBe(String(ordinal));
-    expect(placeholder.getBoundingClientRect().height).toBeGreaterThan(60);
+    expect(screen.queryByTestId("chat-transcript-placeholder-row")).toBeNull();
 
     view.update({
       transcriptWindow: rebase
@@ -526,11 +526,7 @@ it.each(["refresh", "direct rebase with a tool tail"])(
     await settle();
     expect(Math.abs(readingTop() - offset)).toBeLessThanOrEqual(2);
     expect(node.dataset.scrollMode).toBe("free-scrolling");
-    expect(
-      screen
-        .queryAllByTestId("chat-transcript-placeholder-row")
-        .map((row) => row.dataset.ordinal),
-    ).toEqual([String(ordinal)]);
+    expect(screen.queryByTestId("chat-transcript-placeholder-row")).toBeNull();
 
     view.update({
       messages: deliveredRows,

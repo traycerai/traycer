@@ -179,7 +179,7 @@ it("keeps an unknown old row in the fold without showing an unknown appended tai
   expect(placeholderOrdinals()).not.toContain("4");
 });
 
-it("hides an indexed interview answer until delivery while keeping a human send placeholder", async () => {
+it("hides an indexed interview answer until delivery without drawing placeholders", async () => {
   const answerId = requestAnswerMessageId("interview-1");
   const answer: ChatMessage = {
     ...userRow(4, "An interview answer", 6_000),
@@ -229,13 +229,11 @@ it("hides an indexed interview answer until delivery while keeping a human send 
     }),
   });
   await settle();
-  const placeholderOrdinals = (): (string | null)[] =>
-    screen
-      .queryAllByTestId("chat-transcript-placeholder-row")
-      .map((row) => row.getAttribute("data-ordinal"));
-  expect(placeholderOrdinals()).not.toContain("4");
-  expect(placeholderOrdinals()).toContain("5");
+  expect(screen.queryAllByTestId("chat-transcript-placeholder-row")).toEqual(
+    [],
+  );
   expect(screen.queryByTestId(`mock-message-${answerId}`)).toBeNull();
+  expect(screen.queryByTestId(`mock-message-${humanId}`)).toBeNull();
 
   view.update({
     messages: [...TRANSCRIPT, answer],
@@ -251,5 +249,7 @@ it("hides an indexed interview answer until delivery while keeping a human send 
   const drawnAnswer = screen.getByTestId(`mock-message-${answerId}`);
   expect(getComputedStyle(drawnAnswer).visibility).toBe("visible");
   expect(getComputedStyle(drawnAnswer).display).not.toBe("none");
-  expect(placeholderOrdinals()).toContain("5");
+  expect(screen.queryAllByTestId("chat-transcript-placeholder-row")).toEqual(
+    [],
+  );
 });
