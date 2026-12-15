@@ -443,9 +443,8 @@ async function assertUnmovedAcrossFrames(
     expect(sample.lastRowTop).toBe(baseline.lastRowTop);
     expect(sample.inset).toBe(baseline.inset);
     for (const [id, height] of Object.entries(baseline.rowHeights)) {
-      if (id in sample.rowHeights) {
-        expect(sample.rowHeights[id]).toBe(height);
-      }
+      expect(Object.hasOwn(sample.rowHeights, id)).toBe(true);
+      expect(sample.rowHeights[id]).toBe(height);
     }
   }
 }
@@ -1449,6 +1448,7 @@ test.describe("minimap rail stays below an open chip list", () => {
           return null;
         }
         const railRect = rail.getBoundingClientRect();
+        const dockRect = dock.getBoundingClientRect();
         const listRect = list.getBoundingClientRect();
         const chipRect = chipRow.getBoundingClientRect();
         // Pick an x inside BOTH the rail and the list's outer padding (not on
@@ -1465,9 +1465,20 @@ test.describe("minimap rail stays below an open chip list", () => {
         const chipY = Math.round(chipRect.top + chipRect.height / 2);
         const listHit = document.elementFromPoint(clickX, listY);
         const chipHit = document.elementFromPoint(clickX, chipY);
+        const pointInside = (rect: DOMRect, x: number, y: number): boolean =>
+          x >= rect.left &&
+          x <= rect.right &&
+          y >= rect.top &&
+          y <= rect.bottom;
         return {
           clickX,
           listY,
+          listPointInsideRailAndDock:
+            pointInside(railRect, clickX, listY) &&
+            pointInside(dockRect, clickX, listY),
+          chipPointInsideRailAndDock:
+            pointInside(railRect, clickX, chipY) &&
+            pointInside(dockRect, clickX, chipY),
           listInDock: listHit !== null && dock.contains(listHit),
           listInRail: listHit !== null && rail.contains(listHit),
           chipInDock: chipHit !== null && dock.contains(chipHit),
@@ -1476,6 +1487,14 @@ test.describe("minimap rail stays below an open chip list", () => {
       }, side);
       if (hits === null) {
         throw new Error("missing rail, dock, worker list, or chip row");
+      }
+      if (
+        !hits.listPointInsideRailAndDock ||
+        !hits.chipPointInsideRailAndDock
+      ) {
+        throw new Error(
+          `sampled rail points do not overlap both the rail and dock (${side})`,
+        );
       }
       expect(hits.listInDock).toBe(true);
       expect(hits.listInRail).toBe(false);
@@ -1499,6 +1518,94 @@ test.describe("minimap rail stays below an open chip list", () => {
 });
 
 test.describe("dock bare margin dismissal and scrollbar drag while a list is open", () => {
+  test("a press on an outside control's thick right border closes Workers and reaches the control once", async ({
+    page,
+  }) => {
+    await openFollowOverlay(page, {
+      workers: "11",
+      stoppedControl: "1",
+    });
+    await page.locator(WORKERS_CHIP).click();
+    await waitForStableHeight(page, page.locator(WORKER_LIST));
+
+    const control = page.locator('[data-testid="stopped-outside-control"]');
+    await expect(control).toBeVisible();
+    const borderPoint = await control.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      const borderWidth = Number.parseFloat(
+        getComputedStyle(element).borderRightWidth,
+      );
+      return {
+        x: Math.round(rect.right - borderWidth / 2),
+        y: Math.round(rect.top + rect.height / 2),
+        borderWidth,
+        scrollable:
+          element.scrollWidth > element.clientWidth ||
+          element.scrollHeight > element.clientHeight,
+      };
+    });
+    expect(borderPoint.borderWidth).toBeGreaterThan(4);
+    expect(borderPoint.scrollable).toBe(false);
+
+    await page.mouse.click(borderPoint.x, borderPoint.y);
+    await expect(page.locator(WORKER_LIST)).toHaveCount(0);
+    await expect(control).toHaveAttribute("data-click-count", "1");
+  });
+
+  test("a transcript press that travels away and returns before release leaves Workers open", async ({
+    page,
+  }) => {
+    await openFollowOverlay(page, { workers: "11" });
+    await page.locator(WORKERS_CHIP).click();
+    await waitForStableHeight(page, page.locator(WORKER_LIST));
+
+    const point = await page.evaluate(
+      ([scrollerSelector, dockSelector, listSelector]) => {
+        const scroller = document.querySelector<HTMLElement>(scrollerSelector);
+        if (scroller === null) return null;
+        const box = scroller.getBoundingClientRect();
+        // The scrollport's top-left padding hits the non-scrollbar scroller.
+        const x = Math.round(box.left + 4);
+        const y = Math.round(box.top + 4);
+        const target = document.elementFromPoint(x, y);
+        if (
+          !(target instanceof HTMLElement) ||
+          target !== scroller ||
+          target.closest(dockSelector) !== null ||
+          target.closest(listSelector) !== null
+        ) {
+          return null;
+        }
+        target.dataset.returningDragClickCount = "0";
+        target.addEventListener(
+          "click",
+          () => {
+            target.dataset.returningDragClickCount = String(
+              Number(target.dataset.returningDragClickCount) + 1,
+            );
+          },
+          { once: true },
+        );
+        return { x, y };
+      },
+      [SCROLLER, '[data-testid="chat-lower-dock"]', WORKER_LIST] as const,
+    );
+    if (point === null) {
+      throw new Error("no transcript point outside the open dock list");
+    }
+
+    await page.mouse.move(point.x, point.y);
+    await page.mouse.down();
+    await page.mouse.move(point.x + 24, point.y + 8, { steps: 3 });
+    await page.mouse.move(point.x, point.y, { steps: 3 });
+    await page.mouse.up();
+
+    await expect(
+      page.locator("[data-returning-drag-click-count]"),
+    ).toHaveAttribute("data-returning-drag-click-count", "1");
+    await expect(page.locator(WORKER_LIST)).toBeVisible();
+  });
+
   test("a press on the detailed dock's centered bare top ground closes Workers once", async ({
     page,
   }) => {
@@ -1553,19 +1660,21 @@ test.describe("dock bare margin dismissal and scrollbar drag while a list is ope
     );
     await ground.evaluate((element) => {
       element.dataset.groundPressCount = "0";
-      element.addEventListener(
-        "click",
-        () => {
-          element.dataset.groundPressCount = String(
-            Number(element.dataset.groundPressCount) + 1,
-          );
-        },
-        { once: true },
-      );
+      element.onclick = () => {
+        element.dataset.groundPressCount = String(
+          Number(element.dataset.groundPressCount) + 1,
+        );
+      };
     });
-    await page.mouse.click(point.x, point.y);
-    await expect(page.locator(WORKER_LIST)).toHaveCount(0);
-    await expect(ground).toHaveAttribute("data-ground-press-count", "1");
+    try {
+      await page.mouse.click(point.x, point.y);
+      await expect(page.locator(WORKER_LIST)).toHaveCount(0);
+      await expect(ground).toHaveAttribute("data-ground-press-count", "1");
+    } finally {
+      await ground.evaluate((element) => {
+        element.onclick = null;
+      });
+    }
   });
 
   test("clicking the dock bare margin left or right of the open list closes it once", async ({

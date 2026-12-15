@@ -1417,7 +1417,7 @@ function StoppedOutsideControl(): ReactElement | null {
       type="button"
       data-testid="stopped-outside-control"
       data-click-count={String(clicks)}
-      className="absolute left-4 top-2 z-20 rounded border border-border bg-card px-2 py-1 text-ui-xs"
+      className="absolute left-4 top-2 z-20 rounded border border-r-8 border-border bg-card px-2 py-1 text-ui-xs"
       onClick={(event) => {
         event.stopPropagation();
         setClicks((count) => count + 1);
