@@ -33,6 +33,11 @@ function press(overlay: HTMLElement, pointerType: PressType): void {
  * The keyboard's open composition now reads `text`, not yet committed: the
  * input holds it, as a browser's does while a composition is open.
  */
+function told(conflicts: readonly boolean[]): number {
+  return conflicts.filter((shown, index) => shown && !conflicts[index - 1])
+    .length;
+}
+
 function composeTo(imeInput: HTMLTextAreaElement, text: string): void {
   imeInput.value = text;
   fireEvent(
@@ -569,7 +574,8 @@ describe("marked text on an authorized route", () => {
   ])(
     "discards and resets only the over-limit held word under the %s",
     (_budget, values) => {
-      const { controller, imeInput, sent } = mountController(undefined);
+      const { controller, imeInput, sent, fieldConflicts } =
+        mountController(undefined);
       imeInput.focus();
       advertiseCompositionTarget(controller);
       fireEvent.keyDown(imeInput, { key: "Enter", code: "Enter" });
@@ -595,6 +601,7 @@ describe("marked text on an authorized route", () => {
         "commit next",
         "keyUp",
       ]);
+      expect(told(fieldConflicts)).toBe(1);
     },
   );
 });
@@ -1209,11 +1216,6 @@ describe("a desktop word when the picture is retired", () => {
     return mounted;
   }
 
-  function told(conflicts: readonly boolean[]): number {
-    return conflicts.filter((shown, index) => shown && !conflicts[index - 1])
-      .length;
-  }
-
   function commits(sent: readonly BrowserScreencastClientFrame[]) {
     return sent.flatMap((frame) =>
       frame.kind === "composition" && frame.operation.kind === "commit"
@@ -1222,30 +1224,28 @@ describe("a desktop word when the picture is retired", () => {
     );
   }
 
-  it("holds the commit under navigation-only access and sends it once when access returns", () => {
+  it("cancels the sent word at once when access narrows, never commits it, and tells once at its end", () => {
     const { controller, imeInput, sent, fieldConflicts } = wordSentAs("cat");
-    const update = sent.flatMap((frame) =>
-      frame.kind === "composition" && frame.operation.kind === "update"
-        ? [frame]
-        : [],
-    );
+    const cancels = (): unknown[] =>
+      sent.flatMap((frame) =>
+        frame.kind === "composition" && frame.operation.kind === "cancel"
+          ? [frame.compositionId]
+          : [],
+      );
 
     controller.setCaptureMode("jpeg");
     controller.setInputAccess("navigation");
+    expect(cancels()).toHaveLength(1);
+    expect(told(fieldConflicts)).toBe(0);
+
     fireEvent.compositionEnd(imeInput, { data: "cat" });
-    expect(commits(sent)).toEqual([]);
+    expect(told(fieldConflicts)).toBe(1);
 
     controller.setInputAccess("all");
 
-    expect(update).toHaveLength(1);
-    expect(commits(sent)).toMatchObject([
-      {
-        compositionId: update[0]?.compositionId,
-        targetToken: "editable-original",
-        operation: { kind: "commit", text: "cat" },
-      },
-    ]);
-    expect(told(fieldConflicts)).toBe(0);
+    expect(commits(sent)).toEqual([]);
+    expect(cancels()).toHaveLength(1);
+    expect(told(fieldConflicts)).toBe(1);
   });
 
   it("never sends the commit when the stream is lost first, and tells once", () => {

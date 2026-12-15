@@ -1441,7 +1441,7 @@ describe("remote text field mirror", () => {
     expect(releases[0]).not.toHaveProperty("castSequence");
   });
 
-  it("resumes a code-less changed-Shift repeat with its unstamped release", () => {
+  it("keeps a code-less changed-Shift repeat as a draft edit and sends the first key's release on neither arm", () => {
     const mounted = readyMirroredField();
     const { controller, imeInput, sent } = mounted;
     controller.notePresentedFrame(presentedAt(1));
@@ -1475,53 +1475,27 @@ describe("remote text field mirror", () => {
     const beforeReconnect = sent.length;
 
     const paintResume = reconnectWithField(mounted, "field-1", "A", 1);
-    expect(
-      sent
-        .slice(beforeReconnect)
-        .filter(
-          (frame) =>
-            (frame.kind === "keyboard" || frame.kind === "textRead") &&
-            frame.armEpoch === 2,
-        ),
-    ).toEqual([]);
     paintResume();
 
-    const resumed = sent
-      .slice(beforeReconnect)
-      .filter(
+    const after = sent.slice(beforeReconnect);
+    expect(
+      sent.filter(
         (frame) =>
-          (frame.kind === "keyboard" || frame.kind === "textRead") &&
-          frame.armEpoch === 2,
-      );
-    expect(resumed).toMatchObject([
-      {
-        kind: "keyboard",
-        type: "rawKeyDown",
-        code: "",
-        key: "a",
-        modifiers: 0,
-        autoRepeat: true,
-        castSequence: 2,
-      },
-      {
-        kind: "keyboard",
-        type: "char",
-        code: "",
-        key: "a",
-        modifiers: 0,
-        autoRepeat: true,
-        castSequence: 2,
-      },
-      { kind: "textRead", editSeq: 1 },
-      {
-        kind: "keyboard",
-        type: "keyUp",
-        code: "",
-        key: "A",
-        modifiers: 8,
-      },
+          (frame.kind === "keyboard" &&
+            (frame.type === "rawKeyDown" || frame.type === "char") &&
+            frame.key === "a") ||
+          (frame.kind === "textRead" && frame.armEpoch === 2),
+      ),
+    ).toEqual([]);
+    // The host releases the old route's held keys when that route departs.
+    expect(
+      sent.filter(
+        (frame) => frame.kind === "keyboard" && frame.type === "keyUp",
+      ),
+    ).toEqual([]);
+    expect(after.filter((frame) => frame.kind === "textEdit")).toMatchObject([
+      { kind: "textEdit", text: "a" },
     ]);
-    expect(resumed[3]).not.toHaveProperty("castSequence");
   });
 
   it("holds an identified physical key that starts composition and commits it once", () => {
@@ -1783,7 +1757,7 @@ describe("remote text field mirror", () => {
     ).toHaveLength(1);
   });
 
-  it("keeps an unsent held raw key and read when the reconnect snapshot matches its prediction", () => {
+  it("keeps a physical key's text as the field's draft and sends it as one edit after the resume", () => {
     const { controller, imeInput, sent } = readyMirroredField();
     controller.setInputAccess("none");
     fireEvent.keyDown(imeInput, { key: "x", code: "KeyX" });
@@ -1799,11 +1773,11 @@ describe("remote text field mirror", () => {
     imeInput.setSelectionRange(1, 1);
     fireEvent(imeInput, insert("x", "insertText"));
     fireEvent.keyUp(imeInput, { key: "x", code: "KeyX" });
-    expect(
+    const keyOrRead = (): unknown[] =>
       sent.filter(
         (frame) => frame.kind === "keyboard" || frame.kind === "textRead",
-      ),
-    ).toEqual([]);
+      );
+    expect(keyOrRead()).toEqual([]);
 
     controller.noteStreamLost(true);
     controller.noteStreamOpened(true);
@@ -1811,82 +1785,20 @@ describe("remote text field mirror", () => {
     controller.noteTextFieldReady(true);
     controller.noteTextField(
       field({
-        text: "x",
-        selectionStart: 1,
-        selectionEnd: 1,
+        text: "",
+        selectionStart: 0,
+        selectionEnd: 0,
         sampleSeq: 2,
         appliedSeq: 0,
       }),
     );
     controller.setInputAccess("all");
-
-    expect(
-      sent.filter(
-        (frame) =>
-          (frame.kind === "keyboard" || frame.kind === "textRead") &&
-          frame.armEpoch === 2,
-      ),
-    ).toEqual([]);
     controller.notePresentedFrame(presentedAt(2));
 
-    expect(
-      sent.filter(
-        (frame) => frame.kind === "keyboard" || frame.kind === "textRead",
-      ),
-    ).toMatchObject([
-      {
-        kind: "keyboard",
-        type: "rawKeyDown",
-        key: "x",
-        armEpoch: 2,
-        castSequence: 2,
-      },
-      {
-        kind: "keyboard",
-        type: "char",
-        key: "x",
-        armEpoch: 2,
-        castSequence: 2,
-      },
-      { kind: "textRead", editSeq: 1, armEpoch: 2 },
-      { kind: "keyboard", type: "keyUp", key: "x", armEpoch: 2 },
+    expect(keyOrRead()).toEqual([]);
+    expect(sent.filter((frame) => frame.kind === "textEdit")).toMatchObject([
+      { kind: "textEdit", text: "x", armEpoch: 2 },
     ]);
-    expect(
-      sent.filter(
-        (frame) =>
-          frame.kind === "keyboard" &&
-          (frame.type === "rawKeyDown" || frame.type === "char"),
-      ),
-    ).toHaveLength(2);
-    const replayedUp = sent.find(
-      (frame) =>
-        frame.kind === "keyboard" &&
-        frame.type === "keyUp" &&
-        frame.armEpoch === 2,
-    );
-    if (replayedUp?.kind !== "keyboard") {
-      throw new Error("expected the replayed key release");
-    }
-    expect(replayedUp).not.toHaveProperty("castSequence");
-    expect(sent.filter((frame) => frame.kind === "textRead")).toHaveLength(1);
-
-    controller.noteTextField(
-      field({
-        text: "x",
-        selectionStart: 1,
-        selectionEnd: 1,
-        sampleSeq: 3,
-        appliedSeq: 1,
-      }),
-    );
-    expect(
-      sent.filter(
-        (frame) =>
-          frame.kind === "keyboard" &&
-          frame.type === "keyUp" &&
-          frame.key === "x",
-      ),
-    ).toHaveLength(1);
   });
 
   it("uses the fresh reconnect snapshot without resending an already sent physical key", () => {

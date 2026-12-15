@@ -3130,7 +3130,7 @@ describe("BrowserPeekTile input ack", () => {
     expect(document.activeElement).toBe(input);
   });
 
-  it("stamps physical input queued across a retired cast and releases nonprintable keys", () => {
+  it("stamps a nonprintable key queued across a retired cast, releases it, and sends a printable key typed during the drop as the field's draft", () => {
     const matchMedia = window.matchMedia.bind(window);
     vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
       ...matchMedia(query),
@@ -3235,49 +3235,38 @@ describe("BrowserPeekTile input ack", () => {
     markImageComplete(resumedImage);
     fireEvent.load(resumedImage);
 
-    const inputFrames = stream.sentFrames.filter(
-      (frame) => frame.kind === "keyboard" || frame.kind === "textRead",
+    const sentTyping = stream.sentFrames.filter(
+      (frame) =>
+        frame.kind === "keyboard" ||
+        frame.kind === "textRead" ||
+        frame.kind === "textEdit",
     );
-    expect(
-      inputFrames.map((frame) =>
-        frame.kind === "keyboard"
-          ? `keyboard:${String(frame.type)}:${String(frame.key)}`
-          : "textRead",
-      ),
-    ).toEqual([
+    const labels: string[] = [];
+    for (const frame of sentTyping) {
+      if (frame.kind === "keyboard")
+        labels.push(`keyboard:${String(frame.type)}:${String(frame.key)}`);
+      else if (frame.kind === "textEdit")
+        labels.push(`textEdit:${String(frame.text)}`);
+      else labels.push("textRead");
+    }
+    expect(labels).toEqual([
       "keyboard:rawKeyDown:ArrowLeft",
       "keyboard:keyUp:ArrowLeft",
-      "keyboard:rawKeyDown:c",
-      "keyboard:char:c",
-      "textRead",
-      "keyboard:keyUp:c",
+      "textEdit:c",
     ]);
-    const printableKeys = inputFrames.filter(
-      (frame) =>
-        frame.kind === "keyboard" &&
-        (frame.type === "rawKeyDown" || frame.type === "char"),
-    );
-    expect(printableKeys.map((frame) => frame.castSequence)).toEqual([2, 2, 2]);
-    const resumedNonPrintableDown = inputFrames.find(
-      (frame) =>
-        frame.kind === "keyboard" &&
-        frame.type === "rawKeyDown" &&
-        frame.code === "ArrowLeft",
+    const resumedNonPrintableDown = sentTyping.find(
+      (frame) => frame.kind === "keyboard" && frame.type === "rawKeyDown",
     );
     expect(resumedNonPrintableDown).toMatchObject({
       kind: "keyboard",
       type: "rawKeyDown",
+      code: "ArrowLeft",
       castSequence: 2,
     });
-    expect(
-      inputFrames.filter((frame) => frame.kind === "textRead"),
-    ).toMatchObject([
-      { editSeq: 1, documentToken: "document-1", targetToken: "field-1" },
-    ]);
-    const keyUps = inputFrames.filter(
+    const keyUps = sentTyping.filter(
       (frame) => frame.kind === "keyboard" && frame.type === "keyUp",
     );
-    expect(keyUps.map((frame) => frame.code)).toEqual(["ArrowLeft", "KeyC"]);
+    expect(keyUps.map((frame) => frame.code)).toEqual(["ArrowLeft"]);
     for (const keyUp of keyUps) {
       expect(keyUp).not.toHaveProperty("castSequence");
       expect(browserScreencastV26.clientFrameSchema.parse(keyUp)).toEqual(
@@ -3286,7 +3275,7 @@ describe("BrowserPeekTile input ack", () => {
     }
   });
 
-  it("waits to stamp a physical key entered after resume snapshot until fresh JPEG paint", () => {
+  it("sends a physical key typed after the resume snapshot as the field's draft edit once a fresh JPEG paints", () => {
     const matchMedia = window.matchMedia.bind(window);
     vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
       ...matchMedia(query),
@@ -3372,11 +3361,15 @@ describe("BrowserPeekTile input ack", () => {
     });
 
     physicalPrintable(input, "b", "KeyB", "ab");
-    expect(
-      stream.sentFrames.filter(
-        (frame) => frame.kind === "keyboard" || frame.kind === "textRead",
-      ),
-    ).toEqual([]);
+    const typingSent = (): string[] =>
+      stream.sentFrames.flatMap((frame) =>
+        frame.kind === "keyboard" ||
+        frame.kind === "textRead" ||
+        frame.kind === "textEdit"
+          ? [frame.kind]
+          : [],
+      );
+    expect(typingSent()).toEqual([]);
 
     paintJpeg(2, [4, 5, 6]);
     const resumedImage = screencastImage();
@@ -3384,40 +3377,10 @@ describe("BrowserPeekTile input ack", () => {
     markImageComplete(resumedImage);
     fireEvent.load(resumedImage);
 
-    const inputFrames = stream.sentFrames.filter(
-      (frame) => frame.kind === "keyboard" || frame.kind === "textRead",
-    );
+    expect(typingSent()).toEqual(["textEdit"]);
     expect(
-      inputFrames.map((frame) =>
-        frame.kind === "keyboard"
-          ? `keyboard:${String(frame.type)}:${String(frame.key)}`
-          : "textRead",
-      ),
-    ).toEqual([
-      "keyboard:rawKeyDown:b",
-      "keyboard:char:b",
-      "textRead",
-      "keyboard:keyUp:b",
-    ]);
-    expect(
-      inputFrames
-        .filter(
-          (frame) =>
-            frame.kind === "keyboard" &&
-            (frame.type === "rawKeyDown" || frame.type === "char"),
-        )
-        .map((frame) => frame.castSequence),
-    ).toEqual([2, 2]);
-    expect(
-      inputFrames.filter((frame) => frame.kind === "textRead"),
-    ).toMatchObject([
-      { editSeq: 1, documentToken: "document-1", targetToken: "field-1" },
-    ]);
-    expect(
-      inputFrames.filter(
-        (frame) => frame.kind === "keyboard" && frame.type === "keyUp",
-      ),
-    ).toHaveLength(1);
+      stream.sentFrames.filter((frame) => frame.kind === "textEdit"),
+    ).toMatchObject([{ text: "b" }]);
   });
 
   it("replays a physical key buffered behind an earlier edit across resume", () => {
