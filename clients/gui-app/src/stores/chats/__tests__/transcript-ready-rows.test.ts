@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { buildRowSkeleton } from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
-import { TRANSCRIPT_RANGE_MAX_BYTES } from "@traycer/protocol/persistence/chat-transcript/read-range";
+import {
+  planTranscriptRange,
+  TRANSCRIPT_RANGE_MAX_BYTES,
+  transcriptRowWindowOf,
+  type TranscriptPlannedRow,
+  type TranscriptRecordSizes,
+} from "@traycer/protocol/persistence/chat-transcript/read-range";
 import { recordByteLength } from "@traycer/protocol/persistence/chat-transcript/record-bytes";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
@@ -1579,6 +1585,78 @@ describe("readyStretchEdges", () => {
       },
       pending: null,
     });
+  });
+
+  it("sizes an above-edge page to fit one real planTranscriptRange answer whole, including the cut row", () => {
+    const rowCount = EAGER_TAIL_ROW_COUNT + 15;
+    const cutOrdinal = 14;
+    // Four rows of this size fit under bare TRANSCRIPT_RANGE_MAX_BYTES (1,048,536
+    // <= 1,048,576) but exceed the real range budget once the 512-byte envelope
+    // reserve and per-row id/separator framing are charged, so the page must
+    // take three rows (12..14) and never leave the cut row (14) truncated out.
+    const rowBytes = Math.floor(TRANSCRIPT_RANGE_MAX_BYTES / 4) - 10;
+    expect(rowBytes * 4).toBeLessThanOrEqual(TRANSCRIPT_RANGE_MAX_BYTES);
+
+    const byteLengths = new Map(
+      ordinalsRange(0, cutOrdinal + 1).map((ordinal) => [ordinal, rowBytes]),
+    );
+    const { window, rows } = buildList({
+      rowCount,
+      spans: [span(cutOrdinal + 1, idsRange(cutOrdinal + 1, rowCount))],
+      byteLengths,
+      omittedRenderedIds: new Set(),
+      unavailableOrdinals: [],
+      oldHistory: null,
+    });
+    const ready = transcriptReadyStretches({
+      rows,
+      view: SHOW_ALL_VIEW,
+      rowCount,
+      skeleton: window.skeleton,
+      remembered: EMPTY_REMEMBERED,
+    });
+    const edges = readyStretchEdges(
+      window,
+      ready,
+      ready.stretches[0],
+      NO_READY_EDGE_ALLOWANCE,
+    );
+    const page = edges.above.page;
+    expect(page).toEqual({ fromOrdinal: 12, toOrdinal: 15 });
+    if (page === null) throw new Error("expected an above-edge page");
+
+    const plannedRows: readonly TranscriptPlannedRow[] = ordinalsRange(
+      0,
+      rowCount,
+    ).map((ordinal) => ({
+      rowId: rowId(ordinal),
+      source: { kind: "user" as const, messageId: rowId(ordinal) },
+      context: {},
+    }));
+    const rowWindow = transcriptRowWindowOf(plannedRows);
+    const sizes: TranscriptRecordSizes = {
+      messageBytes: () => rowBytes,
+      eventBytes: () => undefined,
+    };
+
+    const plan = planTranscriptRange(rowWindow, sizes, {
+      fromOrdinal: page.fromOrdinal,
+      toOrdinal: page.toOrdinal - 1,
+      maxBytes: TRANSCRIPT_RANGE_MAX_BYTES,
+    });
+    expect(plan.truncatedAtOrdinal).toBeUndefined();
+    expect(plan.rowIds).toEqual(idsRange(page.fromOrdinal, page.toOrdinal));
+    expect(plan.rowIds).toContain(rowId(cutOrdinal));
+
+    // One more row outward (the 4-row page a bare TRANSCRIPT_RANGE_MAX_BYTES
+    // check would have asked for) truncates at the cut row and leaves it out.
+    const oversizedPlan = planTranscriptRange(rowWindow, sizes, {
+      fromOrdinal: page.fromOrdinal - 1,
+      toOrdinal: page.toOrdinal - 1,
+      maxBytes: TRANSCRIPT_RANGE_MAX_BYTES,
+    });
+    expect(oversizedPlan.truncatedAtOrdinal).toBe(cutOrdinal);
+    expect(oversizedPlan.rowIds).not.toContain(rowId(cutOrdinal));
   });
 });
 
