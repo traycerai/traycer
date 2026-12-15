@@ -1536,6 +1536,9 @@ function runtimeChanged(
   );
 }
 
+/** Only a refusal from the host carries an explanation intended for the person. */
+export class BrowserActionRefusal extends Error {}
+
 /**
  * `actionAck` answers every void-result request on this stream, so it routes by
  * REQUEST ID across each pending map rather than assuming a close. Request ids
@@ -1551,7 +1554,9 @@ function handleActionAck(
     const pending = pendingRequests.get(frame.requestId);
     if (pending === undefined) continue;
     if (frame.ok) pending.resolve();
-    else pending.reject(new Error(frame.reason ?? "Browser action failed."));
+    else if (frame.reason !== null)
+      pending.reject(new BrowserActionRefusal(frame.reason));
+    else pending.reject(new Error("Browser action failed."));
     return;
   }
 }

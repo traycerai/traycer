@@ -19,7 +19,6 @@ import { toast } from "sonner";
 import type { BrowserSessionInfo } from "@traycer/protocol/host/browser/contracts";
 import type { BrowserViewViewportPresetId } from "@traycer-clients/shared/platform/browser-view";
 import { isBrowserSessionsV1NoWindowBindingRefusal } from "@traycer-clients/shared/host-transport/browser-contracts-v1-bridge";
-import { useBrowserViewerId } from "./use-browser-viewer-id";
 import { ElectronTabSurface } from "./agent-browser-tile";
 import {
   BrowserNativeElsewhereNote,
@@ -194,7 +193,6 @@ interface BrowserTabTileSurfaceProps extends BrowserTabTileProps {
    * reconnecting" on a client that has no native tabs to reconnect.
    */
   readonly canMaterializeElectron: boolean;
-  readonly ownsViewport: boolean;
   /**
    * THIS renderer's desktop window id, or `null` off Electron - the string the
    * host echoes as `BrowserTabInfo.boundWindowId` for the route holding a
@@ -414,14 +412,6 @@ function streamsTab(
     return true;
   }
   if (props.binding !== null) return false;
-  // A retry can restore the guest on its own window and give this viewer
-  // control over its capture. No local binding will arrive in that case.
-  if (
-    props.ownsViewport &&
-    tab.nativePlacement?.locality === "home" &&
-    tabBoundInAnotherWindow(session, tab, props.desktopWindowId)
-  )
-    return true;
   if (tab.status !== "dormant" && !props.wakeRequested) return false;
   return !(
     props.reopenTabHere !== null &&
@@ -1322,7 +1312,6 @@ function useRemoteDormantSessionWake(args: {
 
 export function BrowserTabTile(props: BrowserTabTileProps) {
   const frameGeneration = useBrowserPeekFrameGeneration();
-  const viewerId = useBrowserViewerId(props.node.instanceId);
   useBrowserPeekFrameOwner(browserPeekFrameKey(props.node), frameGeneration);
   const sessions = useBrowserSessionsContext();
   const attachTab = sessions.attachTab;
@@ -1610,9 +1599,6 @@ export function BrowserTabTile(props: BrowserTabTileProps) {
           hostLabel={reachability.hostLabel}
           frameGeneration={frameGeneration}
           canMaterializeElectron={sessions.canMaterializeElectron}
-          ownsViewport={
-            sessions.viewports[props.node.tabId]?.fitOwnerId === viewerId
-          }
           desktopWindowId={desktopWindowId}
           remoteDesktopAcceptance={sessions.remoteDesktopAcceptance}
           reopenTabHere={sessions.reopenTabHere}

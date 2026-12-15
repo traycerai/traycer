@@ -17,6 +17,7 @@ import { BROWSER_SESSIONS_WINDOW_CAP_MESSAGE } from "@traycer-clients/shared/pla
 import type { DurableStreamTransport } from "@/lib/host/durable-stream-transport";
 import {
   acquireBrowserSessionsCoordinator,
+  BrowserActionRefusal,
   browserSessionAcrossCoordinators,
   browserSessionsCoordinatorKey,
   browserSessionsCoordinatorEntries,
@@ -1161,7 +1162,38 @@ describe("browser sessions coordinator registry", () => {
       null,
     );
 
+    await expect(retryPromise).rejects.toBeInstanceOf(BrowserActionRefusal);
     await expect(retryPromise).rejects.toThrow("the tab is no longer crashed");
+  });
+
+  it("distinguishes Retry timeouts and closed streams from host refusals", async () => {
+    vi.useFakeTimers();
+    try {
+      const harness = createTransportHarness();
+      const { key } = acquire({
+        scope: epicScope("epic-1"),
+        openTransport: harness.openTransport,
+      });
+      const session = soleSession(soleClient(harness.clients));
+      session.negotiatedSchemaVersion = { major: 2, minor: 9 };
+      const state = browserSessionsCoordinatorState(key);
+      if (state?.retryCrashedTab === undefined)
+        throw new Error("expected crash retry action");
+
+      const slow = state.retryCrashedTab("session-1", "tab-1", "viewer-1");
+      const timedOut =
+        expect(slow).rejects.not.toBeInstanceOf(BrowserActionRefusal);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await timedOut;
+      await expect(slow).rejects.toThrow("Browser sessions request timed out.");
+
+      const dropped = state.retryCrashedTab("session-1", "tab-1", "viewer-1");
+      session.emitStatus("closed");
+      await expect(dropped).rejects.toThrow("Browser sessions stream closed.");
+      await expect(dropped).rejects.not.toBeInstanceOf(BrowserActionRefusal);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("times out attachTab when no ack arrives, and leaves no pending entry behind", async () => {

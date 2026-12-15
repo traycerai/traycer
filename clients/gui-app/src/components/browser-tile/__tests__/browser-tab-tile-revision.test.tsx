@@ -1250,6 +1250,43 @@ it("resubscribes once, on ready inventory, after a failed screencast crash recov
   );
 });
 
+it("keeps the Show here note and opens no capture when this window owns the size but the tab is bound in another home window", () => {
+  desk.windowId = "window-1";
+  const streamClient = new ScreencastLineStreamClient(
+    true,
+    CURRENT_SCREENCAST_LINE,
+  );
+  hooks.client = streamClient;
+  const session = sessionInfo({
+    hostId: "host-test",
+    sessionId: SESSION_ID,
+    runtime: ELECTRON,
+    openedBy: "user",
+    tabs: [
+      tabInfo({
+        tabId: "tab-1",
+        url: PAGE,
+        status: "ready",
+        boundWindowId: "window-home",
+        nativePlacement: { locality: "home", deviceLabel: null },
+      }),
+    ],
+  });
+  renderPeekTile(
+    sessionTileWithOptions(session, "tab-1", null, {
+      client: NATIVE_CLIENT,
+      inventoryReady: true,
+      supportsNativeBrowserShape: true,
+      viewports: ownedViewport(SESSION_ID, "tab-1"),
+    }),
+  );
+
+  expect(screen.getByTestId("browser-tab-other-window")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Show here" })).toBeTruthy();
+  expect(screen.queryByText("Couldn't show this tab.")).toBeNull();
+  expect(streamClient.sessions).toHaveLength(0);
+});
+
 it("recovers a crashed headless tab with one tap when nobody holds the tab's size", async () => {
   const streamClient = new ScreencastLineStreamClient(
     true,

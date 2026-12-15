@@ -44,7 +44,10 @@ import { useBrowserAddressShortcut } from "@/lib/browser-view/tiles/browser-addr
 import { useRemoteBrowserComputerName } from "@/hooks/browser/use-remote-browser-computer-name";
 import type { BrowserTileNode } from "./browser-tile-placement";
 import { useMaybeBrowserSessionsContext } from "@/components/epic-canvas/renderers/browser-sessions-context";
-import type { BrowserSessionsState } from "@/lib/browser-view/sessions/browser-sessions-coordinator";
+import {
+  BrowserActionRefusal,
+  type BrowserSessionsState,
+} from "@/lib/browser-view/sessions/browser-sessions-coordinator";
 import type { TileController } from "@/components/epic-canvas/renderers/tile-controller";
 import { ScreencastSurface } from "@/components/epic-canvas/renderers/screencast-surface";
 import { useScreencastTileChrome } from "@/components/epic-canvas/renderers/use-screencast-tile-chrome";
@@ -846,7 +849,9 @@ function UnavailableSurface(props: {
   readonly recover: BrowserSessionsState["retryCrashedTab"];
   readonly retryCapture: () => void;
 }) {
-  const [request, setRequest] = useState<"pending" | Error | null>(null);
+  const [request, setRequest] = useState<
+    "pending" | BrowserActionRefusal | null
+  >(null);
   const { node, recover } = props;
   const pending = request === "pending";
   const retry = (): void => {
@@ -855,13 +860,14 @@ function UnavailableSurface(props: {
     setRequest("pending");
     void recover(node.sessionId, node.tabId, props.viewerId).then(
       () => setRequest(null),
-      (error: unknown) => setRequest(error instanceof Error ? error : null),
+      (error: unknown) =>
+        setRequest(error instanceof BrowserActionRefusal ? error : null),
     );
   };
   return (
     <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-background text-center">
       <p>Couldn't show this tab.</p>
-      {request instanceof Error ? <p>{request.message}</p> : null}
+      {request !== null && !pending ? <p>{request.message}</p> : null}
       <Button
         type="button"
         onClick={retry}

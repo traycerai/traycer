@@ -28,6 +28,7 @@ import {
   BrowserPeekTile,
   type BrowserPeekNode,
 } from "@/components/browser-tile/browser-peek-tile";
+import { BrowserActionRefusal } from "@/lib/browser-view/sessions/browser-sessions-coordinator";
 import {
   browserPeekFrameKey,
   clearAllBrowserPeekFrames,
@@ -3766,6 +3767,51 @@ describe("BrowserPeekTile quiet stream status", () => {
       JSON.stringify([browserTabId(), PEEK_NODE.instanceId]),
     );
   });
+
+  it.each([
+    { outcome: "a transport error", refusal: false },
+    { outcome: "a host refusal", refusal: true },
+  ] as const)(
+    "re-enables Retry after $outcome and shows text only for a host refusal",
+    async ({ refusal }) => {
+      const hostSentence = "Open the window that holds this tab to continue.";
+      const timeoutText = "Browser sessions request timed out.";
+      const attempt = Promise.withResolvers<void>();
+      const value: BrowserSessionsState = {
+        ...peekSessions(null),
+        retryCrashedTab: () => attempt.promise,
+        supportsNativeBrowserShape: true,
+        items: [
+          sessionInfo({
+            sessionId: PEEK_NODE.sessionId,
+            hostId: PEEK_NODE.hostId,
+            tabs: [tabInfo({ tabId: PEEK_NODE.tabId, status: "crashed" })],
+          }),
+        ],
+      };
+      renderPeekTile(
+        <BrowserSessionsContext.Provider value={value}>
+          {peekTileElement()}
+        </BrowserSessionsContext.Provider>,
+      );
+
+      const retryButton = screen.getByRole("button", { name: "Retry" });
+      fireEvent.click(retryButton);
+      expect(retryButton).toHaveProperty("disabled", true);
+      await act(async () => {
+        attempt.reject(
+          refusal
+            ? new BrowserActionRefusal(hostSentence)
+            : new Error(timeoutText),
+        );
+        await attempt.promise.catch(() => undefined);
+      });
+
+      expect(retryButton).toHaveProperty("disabled", false);
+      expect(screen.queryByText(timeoutText)).toBeNull();
+      expect(screen.queryByText(hostSentence) !== null).toBe(refusal);
+    },
+  );
 });
 
 /**
