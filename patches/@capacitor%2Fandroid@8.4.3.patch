@@ -1,5 +1,5 @@
 diff --git a/capacitor/src/main/java/com/getcapacitor/Bridge.java b/capacitor/src/main/java/com/getcapacitor/Bridge.java
-index d4995fb..70fdcec 100644
+index 0aa27d39ee482b8cb84d0eb97f14e73feb2f14d3..d426806c0e5140913ff846ebd6f3585155cb2b86 100644
 --- a/capacitor/src/main/java/com/getcapacitor/Bridge.java
 +++ b/capacitor/src/main/java/com/getcapacitor/Bridge.java
 @@ -44,6 +44,9 @@ import com.getcapacitor.util.WebColor;
@@ -34,10 +34,10 @@ index d4995fb..70fdcec 100644
          }
          localServer = new WebViewLocalServer(context, this, injector, authorities, html5mode);
          localServer.hostAssets(DEFAULT_WEB_ASSET_DIR);
-@@ -1437,6 +1455,36 @@ public class Bridge {
+@@ -1443,6 +1461,36 @@ public class Bridge {
          return localUrl;
      }
-
+ 
 +    /**
 +     * Traycer: the query parameter that carries {@link #nativeRouteToken}. Every `/_capacitor_*`
 +     * request without it is refused (`WebViewLocalServer.shouldInterceptRequest`).
@@ -72,7 +72,7 @@ index d4995fb..70fdcec 100644
          return localServer;
      }
 diff --git a/capacitor/src/main/java/com/getcapacitor/BridgeWebViewClient.java b/capacitor/src/main/java/com/getcapacitor/BridgeWebViewClient.java
-index f9df97b..654f48e 100644
+index f9df97b5717cb062b0f66138a55af90b2c9f3b2f..654f48e797c953b47dbc4d61e29f2323ffdaf408 100644
 --- a/capacitor/src/main/java/com/getcapacitor/BridgeWebViewClient.java
 +++ b/capacitor/src/main/java/com/getcapacitor/BridgeWebViewClient.java
 @@ -8,7 +8,11 @@ import android.webkit.WebResourceRequest;
@@ -84,11 +84,11 @@ index f9df97b..654f48e 100644
  import java.util.List;
 +import java.util.Map;
 +import java.util.Objects;
-
+ 
  public class BridgeWebViewClient extends WebViewClient {
-
+ 
 @@ -20,9 +24,65 @@ public class BridgeWebViewClient extends WebViewClient {
-
+ 
      @Override
      public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
 +        if (isBlockedSandboxRequest(request)) {
@@ -97,7 +97,7 @@ index f9df97b..654f48e 100644
 +        }
          return bridge.getLocalServer().shouldInterceptRequest(request);
      }
-
+ 
 +    private static final String SANDBOX_LOADER_PATH = "/sandbox/index.html";
 +
 +    /**
@@ -154,7 +154,7 @@ index f9df97b..654f48e 100644
      public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
          Uri url = request.getUrl();
 diff --git a/capacitor/src/main/java/com/getcapacitor/MessageHandler.java b/capacitor/src/main/java/com/getcapacitor/MessageHandler.java
-index dc91c9b..2567931 100644
+index dc91c9b01e74b315d1f290daa86d831fae839f8f..2567931fbf1b21ec27116207b21e67a481c5eb83 100644
 --- a/capacitor/src/main/java/com/getcapacitor/MessageHandler.java
 +++ b/capacitor/src/main/java/com/getcapacitor/MessageHandler.java
 @@ -35,10 +35,14 @@ public class MessageHandler {
@@ -173,9 +173,9 @@ index dc91c9b..2567931 100644
 +            Logger.error("WebMessageListener unsupported; native bridge disabled");
          }
      }
-
+ 
 diff --git a/capacitor/src/main/java/com/getcapacitor/WebViewLocalServer.java b/capacitor/src/main/java/com/getcapacitor/WebViewLocalServer.java
-index 0c54800..ff7995f 100755
+index 66bfef771d9d0df4eab80f83acdd85a8ac767256..dd4ff2d851721e3798271b29e05bc8fa1514e544 100755
 --- a/capacitor/src/main/java/com/getcapacitor/WebViewLocalServer.java
 +++ b/capacitor/src/main/java/com/getcapacitor/WebViewLocalServer.java
 @@ -25,6 +25,7 @@ import android.webkit.WebResourceRequest;
@@ -186,10 +186,10 @@ index 0c54800..ff7995f 100755
  import java.io.IOException;
  import java.io.InputStream;
  import java.net.HttpURLConnection;
-@@ -184,8 +185,19 @@ public class WebViewLocalServer {
+@@ -184,13 +185,24 @@ public class WebViewLocalServer {
      public WebResourceResponse shouldInterceptRequest(WebResourceRequest request) {
          Uri loadingUrl = request.getUrl();
-
+ 
 +        // Traycer: every native route - the HTTP proxy, the file and content routes - performs
 +        // native I/O, and is reachable on any scheme and host the WebView loads, from any frame.
 +        // Only a request carrying this launch's token, which only the top-level app document
@@ -201,15 +201,20 @@ index 0c54800..ff7995f 100755
 +        }
 +
          if (null != loadingUrl.getPath() && loadingUrl.getPath().startsWith(Bridge.CAPACITOR_HTTP_INTERCEPTOR_START)) {
+             // Only fetch/XHR should reach the proxy; a document would run remote content at the app origin.
+             boolean httpEnabled = bridge.getConfig().getPluginConfiguration("CapacitorHttp").getBoolean("enabled", false);
+             if (!httpEnabled || isDocumentRequest(request)) {
+                 return null;
+             }
 -            Logger.debug("Handling CapacitorHttp request: " + loadingUrl);
 +            // Traycer: the path only; the query carries the native route token.
 +            Logger.debug("Handling CapacitorHttp request: " + loadingUrl.getPath());
              try {
                  return handleCapacitorHttpRequest(request);
              } catch (Exception e) {
-@@ -203,7 +215,8 @@ public class WebViewLocalServer {
+@@ -208,7 +220,8 @@ public class WebViewLocalServer {
          }
-
+ 
          if (isLocalFile(loadingUrl) || isMainUrl(loadingUrl) || !isAllowedUrl(loadingUrl) || isErrorUrl(loadingUrl)) {
 -            Logger.debug("Handling local request: " + request.getUrl().toString());
 +            // Traycer: the path only; a native route's query carries the native route token.
@@ -217,7 +222,7 @@ index 0c54800..ff7995f 100755
              return handleLocalRequest(request, handler);
          } else {
              return handleProxyRequest(request, handler);
-@@ -667,7 +680,8 @@ public class WebViewLocalServer {
+@@ -693,7 +706,8 @@ public class WebViewLocalServer {
                          stream = protocolHandler.openAsset(assetPath + path);
                      }
                  } catch (IOException e) {
@@ -226,13 +231,13 @@ index 0c54800..ff7995f 100755
 +                    Logger.error("Unable to open asset URL: " + url.getPath());
                      return null;
                  }
-
+ 
 diff --git a/capacitor/src/main/java/com/getcapacitor/plugin/CapacitorCookies.java b/capacitor/src/main/java/com/getcapacitor/plugin/CapacitorCookies.java
-index 6ba4605..bf089ba 100644
+index 6ba4605f34b54cbde7788c4b9c65e27acf2052a4..bf089ba7c96a793f228bec55e90571eecc54e673 100644
 --- a/capacitor/src/main/java/com/getcapacitor/plugin/CapacitorCookies.java
 +++ b/capacitor/src/main/java/com/getcapacitor/plugin/CapacitorCookies.java
 @@ -20,7 +20,11 @@ public class CapacitorCookies extends Plugin {
-
+ 
      @Override
      public void load() {
 -        this.bridge.getWebView().addJavascriptInterface(this, "CapacitorCookiesAndroidInterface");
@@ -245,10 +250,11 @@ index 6ba4605..bf089ba 100644
          this.cookieManager.removeSessionCookies();
          CookieHandler.setDefault(this.cookieManager);
 diff --git a/capacitor/src/main/java/com/getcapacitor/plugin/SystemBars.java b/capacitor/src/main/java/com/getcapacitor/plugin/SystemBars.java
+index fd71370945b645c9e9cb7ed1a5030c30bd08b8b7..70d6e178e875395b33b917b6dce0783e89203a80 100644
 --- a/capacitor/src/main/java/com/getcapacitor/plugin/SystemBars.java
 +++ b/capacitor/src/main/java/com/getcapacitor/plugin/SystemBars.java
-@@ -175,14 +175,9 @@
-
+@@ -175,14 +175,9 @@ public class SystemBars extends Plugin {
+ 
      private void initSafeAreaCSSVariables() {
          if (INSETS_HANDLING_CSS.equals(insetsHandling)) {
 -            WindowInsetsCompat insets;
@@ -262,13 +268,13 @@ diff --git a/capacitor/src/main/java/com/getcapacitor/plugin/SystemBars.java b/c
 +            // Traycer enables edge-to-edge on older Android versions too.
 +            View v = (View) this.getBridge().getWebView().getParent();
 +            WindowInsetsCompat insets = ViewCompat.getRootWindowInsets(v);
-
+ 
              if (insets != null) {
                  Insets safeAreaInsets = calcSafeAreaInsets(insets);
-@@ -223,15 +218,14 @@
+@@ -223,15 +218,14 @@ public class SystemBars extends Plugin {
                      .build();
              }
-
+ 
 -            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
 -                // We need to correct for a possible shown IME
 -                v.setPadding(
@@ -286,19 +292,19 @@ diff --git a/capacitor/src/main/java/com/getcapacitor/plugin/SystemBars.java b/c
 +                systemBarsInsets.right,
 +                keyboardVisible ? imeInsets.bottom : systemBarsInsets.bottom
 +            );
-
+ 
              // Returning `WindowInsetsCompat.CONSUMED` breaks recalculation of safe area insets
              // So we have to explicitly set insets to `0`
-@@ -280,20 +274,19 @@
+@@ -280,20 +274,19 @@ public class SystemBars extends Plugin {
      }
-
+ 
      private void setStyle(String style, String bar) {
 -        if (style.equals(STYLE_DEFAULT)) {
 -            style = getStyleForTheme();
 -        }
 +        // Keep the requested style so DEFAULT follows later theme changes.
 +        String resolvedStyle = style.equals(STYLE_DEFAULT) ? getStyleForTheme() : style;
-
+ 
          Window window = getActivity().getWindow();
          WindowInsetsControllerCompat windowInsetsControllerCompat = WindowCompat.getInsetsController(window, window.getDecorView());
          if (bar.isEmpty() || bar.equals(BAR_STATUS_BAR)) {
@@ -306,11 +312,11 @@ diff --git a/capacitor/src/main/java/com/getcapacitor/plugin/SystemBars.java b/c
 -            windowInsetsControllerCompat.setAppearanceLightStatusBars(!style.equals(STYLE_DARK));
 +            windowInsetsControllerCompat.setAppearanceLightStatusBars(!resolvedStyle.equals(STYLE_DARK));
          }
-
+ 
          if (bar.isEmpty() || bar.equals(BAR_GESTURE_BAR)) {
              currentGestureBarStyle = style;
 -            windowInsetsControllerCompat.setAppearanceLightNavigationBars(!style.equals(STYLE_DARK));
 +            windowInsetsControllerCompat.setAppearanceLightNavigationBars(!resolvedStyle.equals(STYLE_DARK));
          }
-
+ 
          getActivity().getWindow().getDecorView().setBackgroundColor(getThemeColor(getContext(), android.R.attr.windowBackground));

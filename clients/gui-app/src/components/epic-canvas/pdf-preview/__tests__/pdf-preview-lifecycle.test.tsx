@@ -12,7 +12,6 @@ import type { PdfOutlineEntry } from "../pdf-outline-panel";
 interface FakePdfDocument {
   readonly numPages: number;
   readonly getOutline: () => Promise<readonly PdfOutlineEntry[] | null>;
-  readonly destroy: () => Promise<void>;
 }
 
 interface FakeLoadingTask {
@@ -160,12 +159,10 @@ function baseProps(
 
 function makeDocument(
   outlinePromise: Promise<readonly PdfOutlineEntry[] | null>,
-  destroy: () => Promise<void>,
 ): FakePdfDocument {
   return {
     numPages: 2,
     getOutline: () => outlinePromise,
-    destroy,
   };
 }
 
@@ -208,20 +205,14 @@ describe("<PdfPreview /> document lifecycle", () => {
     const secondOutline = Promise.resolve(OUTLINE);
     const firstDestroy = vi.fn(() => Promise.resolve());
     const secondDestroy = vi.fn(() => Promise.resolve());
-    const firstDocument = makeDocument(firstOutline, firstDestroy);
-    const secondDocument = makeDocument(secondOutline, secondDestroy);
+    const firstDocument = makeDocument(firstOutline);
+    const secondDocument = makeDocument(secondOutline);
     state.getDocument
       .mockReturnValueOnce(
-        makeTask(
-          Promise.resolve(firstDocument),
-          vi.fn(() => Promise.resolve()),
-        ),
+        makeTask(Promise.resolve(firstDocument), firstDestroy),
       )
       .mockReturnValueOnce(
-        makeTask(
-          Promise.resolve(secondDocument),
-          vi.fn(() => Promise.resolve()),
-        ),
+        makeTask(Promise.resolve(secondDocument), secondDestroy),
       );
     const onRenderFailure = vi.fn();
 
@@ -270,12 +261,7 @@ describe("<PdfPreview /> document lifecycle", () => {
   it("holds a typed zoom level to the largest size the viewer allows", async () => {
     state.getDocument.mockReturnValueOnce(
       makeTask(
-        Promise.resolve(
-          makeDocument(
-            Promise.resolve(null),
-            vi.fn(() => Promise.resolve()),
-          ),
-        ),
+        Promise.resolve(makeDocument(Promise.resolve(null))),
         vi.fn(() => Promise.resolve()),
       ),
     );
@@ -289,16 +275,12 @@ describe("<PdfPreview /> document lifecycle", () => {
     expect(zoomLevel.value).toBe("500%");
   });
 
-  it("destroys and ignores a late old document promise after a URL change", async () => {
-    const oldDocumentDestroy = vi.fn(() => Promise.resolve());
-    const oldDocument = makeDocument(Promise.resolve(null), oldDocumentDestroy);
+  it("destroys the old task and ignores its late document after a URL change", async () => {
+    const oldDocument = makeDocument(Promise.resolve(null));
     const oldTaskPromise = new Deferred<FakePdfDocument>();
     const oldTaskDestroy = vi.fn(() => Promise.resolve());
     const oldTask = makeTask(oldTaskPromise.promise, oldTaskDestroy);
-    const newDocument = makeDocument(
-      Promise.resolve(null),
-      vi.fn(() => Promise.resolve()),
-    );
+    const newDocument = makeDocument(Promise.resolve(null));
     const newTask = makeTask(
       Promise.resolve(newDocument),
       vi.fn(() => Promise.resolve()),
@@ -321,16 +303,13 @@ describe("<PdfPreview /> document lifecycle", () => {
       await oldTaskPromise.promise;
     });
 
-    expect(oldDocumentDestroy).toHaveBeenCalledTimes(1);
+    expect(state.viewerInstances).toHaveLength(1);
     expect(screen.getByText("/ 2")).not.toBeNull();
     expect(onRenderFailure).not.toHaveBeenCalled();
   });
 
   it("sets the viewer's currentScale to 1 when Actual size is clicked", async () => {
-    const document = makeDocument(
-      Promise.resolve(null),
-      vi.fn(() => Promise.resolve()),
-    );
+    const document = makeDocument(Promise.resolve(null));
     state.getDocument.mockReturnValueOnce(
       makeTask(
         Promise.resolve(document),

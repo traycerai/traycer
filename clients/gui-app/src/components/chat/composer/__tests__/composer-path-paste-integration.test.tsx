@@ -224,6 +224,7 @@ describe("composer path paste/drop integration (real editor)", () => {
       vi.spyOn(EditorView.prototype, "posAtCoords").mockReturnValue({
         pos: 9,
         inside: -1,
+        affinity: 0,
       });
       fireEvent.drop(screen.getByTestId("composer-editor"), {
         dataTransfer: makeFilesWithTextDrop(file, {

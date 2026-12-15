@@ -32,9 +32,9 @@ import { artifactDocumentBundle } from "../artifact-document-bundle";
  *   with `yXmlFragmentToProseMirrorRootNode(fragment, documentSchema)`
  *   (`markdown-to-yxml-converter.ts` in the internal repo).
  *
- * The limit: this install parses with the PATCHED tiptap 3.30.1
- * (`patches/@tiptap%2Fextension-list@3.30.1.patch`); the host itself parses
- * with the UNPATCHED 3.31.4, whose lexer reads some nested lists differently.
+ * These readers use patched Tiptap 3.31.4
+ * (`patches/@tiptap%2Fextension-list@3.31.4.patch`). The reference host used for the comparison parsed
+ * with unpatched 3.31.4, whose lexer reads some nested lists differently.
  * `withoutSynthesizedLeadingParagraph` below removes the one difference that
  * can be undone here. Against the host's real converter this reader agreed on
  * 174 of 180 readings (90 container markdowns, each escaped and raw). Two
@@ -450,8 +450,8 @@ export const guiReader: IngestReader = readerOf(
 const HOST_FRAGMENT_KEY = "content";
 
 /**
- * The host parses with the unpatched `@tiptap/markdown` 3.31.x; this repo
- * installs 3.30.1 with `patches/@tiptap%2Fextension-list@3.30.1.patch`, which
+ * The reference host used unpatched `@tiptap/markdown` 3.31.x. This repo
+ * installs 3.31.4 with `patches/@tiptap%2Fextension-list@3.31.4.patch`, which
  * puts an empty paragraph in front of a list item whose first block is not a
  * paragraph (an image, a quote, a list). The unpatched parser does not, so
  * such an item reaches the host's `documentSchema` as `listItem(image)` -
