@@ -17,6 +17,7 @@ import type { BrowserViewWebContents } from "../browser-view-port";
 import type { BrowserSessionProfile } from "../browser-session";
 import {
   type BrowserViewAgentFocus,
+  type BrowserViewFocusWindow,
   isButtonless,
   isFromDebugger,
   READY_TO_COMMIT_EVENT,
@@ -38,6 +39,7 @@ import {
 import type { NativeCaptureNavigationEvent } from "../capture/native-capture-source";
 import type { BrowserViewFind } from "./browser-view-find";
 import type {
+  BrowserViewDesktopInput,
   BrowserViewGuestScrollPhase,
   BrowserViewTakeoverTrigger,
 } from "./browser-view-native-capture";
@@ -85,7 +87,7 @@ interface BrowserViewEntryFactoryOptions {
   /** The person pressed or typed in the guest. */
   readonly observeDesktopInput: (
     entry: BrowserViewEntry,
-    trigger: BrowserViewTakeoverTrigger,
+    trigger: BrowserViewDesktopInput,
   ) => void;
   /** The guest started to scroll, for the person or an injected command. */
   readonly observeGuestScroll: (
@@ -137,7 +139,7 @@ export class BrowserViewEntryFactory {
   private readonly noteCrashedGuest: (entry: BrowserViewEntry) => void;
   private readonly observeDesktopInput: (
     entry: BrowserViewEntry,
-    trigger: BrowserViewTakeoverTrigger,
+    trigger: BrowserViewDesktopInput,
   ) => void;
   private readonly observeGuestScroll: (
     entry: BrowserViewEntry,
@@ -179,7 +181,16 @@ export class BrowserViewEntryFactory {
     profile: BrowserSessionProfile,
     partition: string,
     webContents: BrowserViewWebContents,
+    ownerWindow: BrowserViewFocusWindow | null,
   ): BrowserViewEntry {
+    // Only the down event tells us who pressed. An unpaired release,
+    // including one sent by an agent, cannot take Fit.
+    let pressedButton: MouseInputEvent["button"];
+    const cancelPress = (): void => {
+      if (pressedButton === undefined) return;
+      pressedButton = undefined;
+      ownerWindow?.off("blur", cancelPress);
+    };
     const entry: BrowserViewEntry = {
       surface: null,
       surfaceBindingId: null,
@@ -193,15 +204,26 @@ export class BrowserViewEntryFactory {
           this.handleBeforeInputEvent(entry, event, input);
         },
         "before-mouse-event": (event: Event, mouse: MouseInputEvent): void => {
+          if (mouse.type === "mouseDown") cancelPress();
           if (this.agentFocus.handleGuestMouse(entry, mouse)) {
             event.preventDefault();
+            return;
+          }
+          if (mouse.type === "mouseUp") {
+            if (pressedButton !== undefined && mouse.button === pressedButton) {
+              cancelPress();
+              this.observeDesktopInput(entry, "mouseUp");
+            }
             return;
           }
           if (mouse.type !== "mouseDown" || isButtonless(mouse)) return;
           const press = this.agentFocus.takePress(entry);
           if (press.person) this.userActivation.activated(entry);
           else this.userActivation.driven(entry);
-          if (!press.injected) this.observeDesktopInput(entry, "pointer");
+          if (press.injected) return;
+          pressedButton = mouse.button;
+          if (pressedButton !== undefined) ownerWindow?.on("blur", cancelPress);
+          this.observeDesktopInput(entry, "mouseDown");
         },
         "input-event": (_event: Event, input: InputEvent): void => {
           this.agentFocus.handleGuestInput(entry, input);
@@ -261,6 +283,7 @@ export class BrowserViewEntryFactory {
         ): void => {
           if (isMainFrame && !isInPlace) {
             this.holdViewportZoom(entry);
+            cancelPress();
             this.agentFocus.navigationStarted(entry);
             if (!entry.internalNavigation) {
               this.userActivation.navigationStarted(entry);
@@ -304,6 +327,7 @@ export class BrowserViewEntryFactory {
         "found-in-page": (_event: Event, result: Result): void => {
           this.find.handleFoundInPage(entry, result);
         },
+        blur: cancelPress,
         focus: (): void => {
           this.emitFocus(entry);
         },
@@ -316,9 +340,11 @@ export class BrowserViewEntryFactory {
           _event: Event,
           details: RenderProcessGoneDetails,
         ): void => {
+          cancelPress();
           this.handleRenderProcessGone(entry, details.reason);
         },
         destroyed: (): void => {
+          cancelPress();
           this.closeEntry(entry);
         },
       },

@@ -1132,6 +1132,13 @@ function ScreencastPeekSurface(props: ScreencastPeekSurfaceProps) {
         {...keyInputProps}
         onKeyDown={(event) => {
           session.imeHandlers.onKeyDown(event);
+          // A printable key sends its text on input, after the browser decides
+          // whether the key types or starts a composition.
+          if (event.key.length !== 1 || event.defaultPrevented)
+            props.claimFitOn(event);
+        }}
+        onInput={(event) => {
+          session.imeHandlers.onInput(event);
           props.claimFitOn(event);
         }}
       />

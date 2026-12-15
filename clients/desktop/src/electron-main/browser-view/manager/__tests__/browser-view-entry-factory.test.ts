@@ -141,6 +141,7 @@ function createHarness(clock: HarnessClock, remoteDebuggingOn: boolean) {
     "primary",
     "persist:traycer-browser",
     contents,
+    null,
   );
   return { agentFocus, contents, entry, observed, navigations, reports };
 }
@@ -207,7 +208,7 @@ describe("BrowserViewEntryFactory", () => {
     expect(deliver(contents, mouseDown("left"))).toBe(1);
     expect(deliver(contents, mouseDown("left"))).toBe(0);
     expect(handleGuestMouse).toHaveBeenCalledTimes(2);
-    expect(observed).toEqual(["pointer"]);
+    expect(observed).toEqual(["mouseDown"]);
   });
 
   it("does not observe an injected press as desktop input", () => {
@@ -218,7 +219,7 @@ describe("BrowserViewEntryFactory", () => {
     expect(observed).toEqual([]);
 
     deliver(contents, mouseDown("left"));
-    expect(observed).toEqual(["pointer"]);
+    expect(observed).toEqual(["mouseDown"]);
   });
 
   it("observes no press, wheel or touch as desktop input while the run has a DevTools port open, and still a key", () => {
@@ -331,6 +332,7 @@ describe("BrowserViewEntryFactory", () => {
       "primary",
       "persist:traycer-browser",
       contents,
+      null,
     );
     const navigationEnded = vi.spyOn(annotations, "end");
     const frameReadyToCommit = vi.spyOn(agentFocus, "frameReadyToCommit");

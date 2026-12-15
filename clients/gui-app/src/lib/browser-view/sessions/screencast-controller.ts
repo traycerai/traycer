@@ -345,12 +345,9 @@ export interface ScreencastController {
    */
   readonly noteInputAck: (armEpoch: number, lastSeq: number) => void;
   /**
-   * Runs `run` once the press this tile is making has reached the host: none
-   * is down, no arm that would carry a held one is in flight, and the host
-   * has acked the last press frame sent. At once when there is none. Whatever
-   * re-lays the page out (taking Fit) waits on this, or the page moves under
-   * the press and the host refuses it as aimed at a layout that is gone. A
-   * lost arm or press releases the wait.
+   * Fit must not overtake page input on the separate sessions stream.
+   * Wait for the gesture to finish and the host to acknowledge its last
+   * input frame. Losing the arm releases the wait.
    */
   readonly afterPressReachesHost: (run: () => void) => void;
   readonly cancelTouchForPinch: (
@@ -897,9 +894,6 @@ export function createScreencastController(options: {
   } | null = null;
   let focusPress: FocusPress | null = null;
   let pendingInput: PendingInput[] = [];
-  /** The last press frame sent, under its arm, until an `inputAck` covers it. */
-  let unackedPress: { readonly armEpoch: number; readonly seq: number } | null =
-    null;
   let pressWaiters: (() => void)[] = [];
   /**
    * The last press the person made never reached the page, so its focus is
@@ -1084,9 +1078,6 @@ export function createScreencastController(options: {
       seq: inputSequence,
     };
     inputSequence += 1;
-    if (isPressFrame(frame)) {
-      unackedPress = { armEpoch: activeArmEpoch, seq: wire.seq };
-    }
     const transport = inputTransport;
     const preferred =
       transport === null || captureMode !== "video" ? null : channel;
@@ -1178,9 +1169,15 @@ export function createScreencastController(options: {
    * A wheel of a viewer that holds the claim. One more tick of a scroll is
    * droppable; an unaimed wheel scrolls nothing and is sent only to take
    * control, so losing it would leave the tab with whoever was driving.
+   * A swipe that takes Fit also needs the mux copy for its acknowledgement.
    */
   const sendLiveWheel = (frame: ScreencastPointerInput): void =>
-    sendWheel(frame, namesNoSurface(frame) ? "input-reliable" : "input-lossy");
+    sendWheel(
+      frame,
+      namesNoSurface(frame) || pressWaiters.length > 0
+        ? "input-reliable"
+        : "input-lossy",
+    );
   const wheelInput = rafCoalescer(
     // An unaimed wheel only takes control, which the aimed one does too.
     (pending, next) =>
@@ -1871,7 +1868,7 @@ export function createScreencastController(options: {
     (activeArmEpoch === null && desiredArmEpoch !== null) ||
     (activeArmEpoch !== null &&
       pendingInput.some((entry) => entry.kind === "touch")) ||
-    (unackedPress !== null && unackedPress.armEpoch === activeArmEpoch);
+    lastMuxInputSeq !== null;
 
   const settlePressWaiters = (): void => {
     if (pressWaiters.length === 0 || pressOutstanding()) return;
@@ -4552,13 +4549,10 @@ export function createScreencastController(options: {
       if (unconsumedReliableSeq !== null && lastSeq >= unconsumedReliableSeq) {
         unconsumedReliableSeq = null;
       }
-      if (unackedPress !== null && lastSeq >= unackedPress.seq) {
-        unackedPress = null;
-        settlePressWaiters();
-      }
       if (lastMuxInputSeq === null || lastSeq < lastMuxInputSeq) return;
       lastMuxInputSeq = null;
       adoptPendingTransport();
+      settlePressWaiters();
     },
     disarm: () => {
       clearLocalArm(true);
@@ -5143,18 +5137,6 @@ function rafCoalescer(
       cancelRaf();
     },
   };
-}
-
-/** Fit waits for the host to consume each press and its terminal frame. */
-function isPressFrame(frame: ScreencastInputFrame): boolean {
-  return (
-    frame.kind === "pointer" &&
-    (frame.type === "down" ||
-      frame.type === "up" ||
-      frame.type === "touchStart" ||
-      frame.type === "touchEnd" ||
-      frame.type === "touchCancel")
-  );
 }
 
 function isPointerPressStart(frame: ScreencastInputFrame): boolean {
