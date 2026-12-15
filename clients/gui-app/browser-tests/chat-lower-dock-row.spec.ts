@@ -1509,7 +1509,7 @@ test.describe("worker row touch hit target at 390x800", () => {
         {
           epicId: "epic-lower-dock",
           agentId: "agent-lower-dock-1",
-          cascade: false,
+          cascade: true,
         },
       ]);
     await expect(list).toBeVisible();
