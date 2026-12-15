@@ -152,7 +152,7 @@ describe("sourceToTileRef for task chat rows", () => {
     ).toBeNull();
   });
 
-  it("reuses the already-open task chat ref and its instance id", () => {
+  it("uses a fresh instance for a chat already open in the dragged view", () => {
     const canvas = useEpicCanvasStore.getState();
     const tabId = canvas.openEpicTab(EPIC_ID, "Task");
     canvas.openTileInTab(tabId, {
@@ -162,10 +162,39 @@ describe("sourceToTileRef for task chat rows", () => {
       name: "Build runner",
       hostId: HOST_ID,
     });
-    expect(sourceToTileRef(rowSource())).toMatchObject({
+    const ref = sourceToTileRef(rowSourceWith({ viewTabId: tabId }));
+    expect(ref).toMatchObject({
       id: CHAT_ID,
-      instanceId: "already-open-instance",
+      type: "chat",
+      hostId: HOST_ID,
+      name: "Build runner",
     });
+    if (ref === null) return;
+    expect(ref.instanceId).not.toBe("already-open-instance");
+  });
+
+  it("does not reuse a chat open only in another task view", () => {
+    const canvas = useEpicCanvasStore.getState();
+    const draggedViewTabId = canvas.openEpicTab(EPIC_ID, "Dragged view");
+    const otherViewTabId = canvas.openEpicTab(EPIC_ID, "Other view");
+    canvas.openTileInTab(otherViewTabId, {
+      id: CHAT_ID,
+      instanceId: "other-view-instance",
+      type: "chat",
+      name: "Build runner",
+      hostId: HOST_ID,
+      ownerUserId: OWNER_ID,
+    });
+
+    const ref = sourceToTileRef(rowSourceWith({ viewTabId: draggedViewTabId }));
+    expect(ref).toMatchObject({
+      id: CHAT_ID,
+      type: "chat",
+      hostId: HOST_ID,
+      name: "Build runner",
+    });
+    if (ref === null) return;
+    expect(ref.instanceId).not.toBe("other-view-instance");
   });
 
   it("returns a published copy when the owner's computer refuses the store", () => {

@@ -946,11 +946,11 @@ describe("mentionAttachmentFromDragSource for chats, as the @-menu offers them",
     expect(chatMentionRefusal(panelRow("bot-2"), boxOf("bot-1"))).toBeNull();
   });
 
-  it("gives no refusal for a non-mention-only sidebar node or a canvas tab", () => {
+  it("gives no refusal for an artifact row or a canvas tab", () => {
     holdTask(ALL);
     expect(
       chatMentionRefusal(
-        { ...panelRow("bot-1"), chatRow: false },
+        { ...panelRow("bot-1"), chatRow: false, mentionOnly: false },
         boxOf("bot-1"),
       ),
     ).toBeNull();

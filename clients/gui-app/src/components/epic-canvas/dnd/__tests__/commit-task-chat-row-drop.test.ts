@@ -2,6 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   commitHeaderStripDrop,
   commitResolvedCanvasDrop,
+  sourceToTileRef,
 } from "@/components/epic-canvas/dnd/root-dnd-commits";
 import type { EpicCanvasDragSourceData } from "@/components/epic-canvas/dnd/dnd";
 import {
@@ -9,7 +10,9 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { collectCanvasWideRetainedChatMembership } from "@/components/epic-canvas/surface-host/tile-surface-membership";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import type {
   EpicCanvasTileRef,
   EpicNodeRef,
@@ -17,6 +20,7 @@ import type {
 import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
 
 const EPIC_ID = "epic-chat-row-drop";
@@ -25,6 +29,27 @@ const OWNER_ID = "owner-u";
 const CHAT_ID = "bot-runner";
 const rawNestedFocus: NavigateNestedFocus = (_epicId, _tabId, prepare) =>
   prepare();
+
+const SET_ASIDE_RESULT: ChatMigrationResult = {
+  runId: 1,
+  quiet: false,
+  outcome: "done",
+  reason: null,
+  kindlessAreUpdating: false,
+  exemptChatIds: [],
+  uncheckedChatIds: [],
+  setAsideChatIds: [{ ownerUserId: OWNER_ID, chatId: CHAT_ID }],
+  counts: { labelled: 0, unchecked: 0, setAside: 1, waiting: 0 },
+};
+
+const INELIGIBLE_CHAT_CHANGES: ReadonlyArray<
+  readonly [string, "archived" | "pending-move" | "set-aside" | "not-listed"]
+> = [
+  ["archived", "archived"],
+  ["pending move", "pending-move"],
+  ["set aside", "set-aside"],
+  ["no longer listed as a bot", "not-listed"],
+];
 
 const noopStreamClientFactory: EpicStreamClientFactory = () => ({
   applyUpdate: () => undefined,
@@ -116,6 +141,58 @@ function firstChatRef(tabId: string): EpicCanvasTileRef {
   return ref;
 }
 
+function expectUniqueInstanceIdsAcrossCanvases(): void {
+  const canvases = Object.values(useEpicCanvasStore.getState().canvasByTabId);
+  const refs = canvases.flatMap((canvas) =>
+    canvas === undefined
+      ? []
+      : Object.values(canvas.tilesByInstanceId).filter(
+          (ref): ref is EpicCanvasTileRef => ref !== undefined,
+        ),
+  );
+  const instanceIds = refs.map((ref) => ref.instanceId);
+  expect(new Set(instanceIds).size).toBe(instanceIds.length);
+}
+
+function openTaskSession() {
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error("task session is not open");
+  return handle;
+}
+
+function changeChatForGesture(
+  change: "archived" | "pending-move" | "set-aside" | "not-listed",
+): void {
+  const handle = openTaskSession();
+  let chat = CHAT;
+  if (change === "archived") {
+    chat = { ...CHAT, archivedAt: "2026-12-15T00:00:00Z" };
+  } else if (change === "pending-move") {
+    chat = { ...CHAT, pendingMove: true };
+  } else if (change === "not-listed") {
+    chat = { ...CHAT, chatKind: "agent" };
+  }
+  handle.store.setState((state) => ({
+    chats: {
+      ...state.chats,
+      byId: {
+        ...state.chats.byId,
+        [CHAT_ID]: chat,
+      },
+    },
+    chatMigration:
+      change === "set-aside"
+        ? { ...state.chatMigration, result: SET_ASIDE_RESULT }
+        : state.chatMigration,
+  }));
+}
+
+function canvasStoreSnapshot() {
+  const { activeTabId, canvasByTabId, openTabOrder, tabsById } =
+    useEpicCanvasStore.getState();
+  return { activeTabId, canvasByTabId, openTabOrder, tabsById };
+}
+
 function placeChat(
   tabId: string,
   paneId: string,
@@ -174,6 +251,10 @@ afterAll(() => __getOpenEpicRegistryForTests().disposeAll());
 
 beforeEach(() => {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  openTaskSession().store.setState((state) => ({
+    chats: { ...state.chats, byId: { ...state.chats.byId, [CHAT_ID]: CHAT } },
+    chatMigration: { ...state.chatMigration, result: null },
+  }));
 });
 
 describe("committing a task chat row onto the canvas", () => {
@@ -247,14 +328,51 @@ describe("committing a task chat row onto the canvas", () => {
     ).toEqual(["first", CHAT_ID, "second", "third"]);
   });
 
-  it("opens a new header tab containing the chat", () => {
-    const tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
+  it("opens a fresh header copy without sharing or closing the source tab", () => {
+    const canvasStore = useEpicCanvasStore.getState();
+    const tabId = canvasStore.openEpicTab(EPIC_ID, "Task");
+    const otherTabId = canvasStore.openEpicTab("other-epic", "Other");
+    canvasStore.openTileInTab(tabId, {
+      id: CHAT_ID,
+      instanceId: "source-chat-instance",
+      type: "chat",
+      name: "Build runner",
+      hostId: HOST_ID,
+      ownerUserId: OWNER_ID,
+    });
     expect(commitHeaderStripDrop(wrongOwner(chatSource(tabId)), 1)).toBeNull();
     const result = commitHeaderStripDrop(chatSource(tabId), 1);
     expect(result).not.toBeNull();
     if (result === null) return;
+    const state = useEpicCanvasStore.getState();
+    expect(state.openTabOrder).toEqual([tabId, result.tabId, otherTabId]);
+    expect(state.activeTabId).toBe(result.tabId);
+    expect(Object.keys(canvasFor(result.tabId).tilesByInstanceId)).toHaveLength(
+      1,
+    );
     expect(chatRefs(result.tabId)).toHaveLength(1);
-    expect(firstChatRef(result.tabId).name).toBe("Build runner");
+    const openedRef = firstChatRef(result.tabId);
+    expect(openedRef.name).toBe("Build runner");
+    expect(openedRef.instanceId).not.toBe("source-chat-instance");
+    expect(firstChatRef(tabId).instanceId).toBe("source-chat-instance");
+    expectUniqueInstanceIdsAcrossCanvases();
+
+    const membership = collectCanvasWideRetainedChatMembership(
+      state.canvasByTabId,
+    );
+    expect(membership.get("source-chat-instance")).toBe(tabId);
+
+    useEpicCanvasStore.getState().closeTab(result.tabId);
+    expect(firstChatRef(tabId).instanceId).toBe("source-chat-instance");
+    const otherCanvasesWithSourceInstance = Object.entries(
+      useEpicCanvasStore.getState().canvasByTabId,
+    ).flatMap(([canvasTabId, canvas]) =>
+      canvasTabId !== tabId &&
+      canvas?.tilesByInstanceId["source-chat-instance"] !== undefined
+        ? [canvasTabId]
+        : [],
+    );
+    expect(otherCanvasesWithSourceInstance).toEqual([]);
   });
 
   it("moves an already-open chat to the new right pane without duplicating its instance", () => {
@@ -282,4 +400,114 @@ describe("committing a task chat row onto the canvas", () => {
     expect(newRightPane).toBeDefined();
     expect(newRightPane?.tabInstanceIds).toEqual(["chat-instance-to-move"]);
   });
+
+  it("opens a fresh copy in the dragged view when the active view owns the open chat", () => {
+    const canvasStore = useEpicCanvasStore.getState();
+    const draggedViewTabId = canvasStore.openEpicTab(EPIC_ID, "Task A");
+    canvasStore.openTileInTab(draggedViewTabId, tile("anchor-a"));
+    const activeViewTabId = canvasStore.openEpicTab(EPIC_ID, "Task B");
+    canvasStore.openTileInTab(activeViewTabId, {
+      id: CHAT_ID,
+      instanceId: "other-view-chat-instance",
+      type: "chat",
+      name: "Build runner",
+      hostId: HOST_ID,
+      ownerUserId: OWNER_ID,
+    });
+    const otherViewPaneBefore = paneAt(activeViewTabId, 0);
+    expect(useEpicCanvasStore.getState().activeTabId).toBe(activeViewTabId);
+
+    expect(
+      placeChat(draggedViewTabId, paneAt(draggedViewTabId, 0).id, 1, "right"),
+    ).toBe(true);
+
+    const openedInDraggedView = firstChatRef(draggedViewTabId);
+    expect(openedInDraggedView.instanceId).not.toBe("other-view-chat-instance");
+    expect(firstChatRef(activeViewTabId).instanceId).toBe(
+      "other-view-chat-instance",
+    );
+    expect(paneAt(activeViewTabId, 0)).toEqual(otherViewPaneBefore);
+    expect(chatRefs(draggedViewTabId)).toHaveLength(1);
+    expect(chatRefs(activeViewTabId)).toHaveLength(1);
+    expectUniqueInstanceIdsAcrossCanvases();
+  });
+
+  it("does not move a same-id published tile owned by another user", () => {
+    const canvasStore = useEpicCanvasStore.getState();
+    const tabId = canvasStore.openEpicTab(EPIC_ID, "Task");
+    const foreignPublishedChat = makePublishedChatTileRef({
+      taskId: EPIC_ID,
+      chatId: CHAT_ID,
+      ownerUserId: "other-owner",
+      ownerHostId: HOST_ID,
+      name: "Other owner's Build runner",
+      hostId: HOST_ID,
+    });
+    canvasStore.openTileInTab(tabId, foreignPublishedChat);
+    const originalPane = paneAt(tabId, 0);
+
+    expect(placeChat(tabId, originalPane.id, 1, "right")).toBe(true);
+
+    expect(paneAt(tabId, 0).tabInstanceIds).toContain(
+      foreignPublishedChat.instanceId,
+    );
+    expect(tileForInstance(tabId, foreignPublishedChat.instanceId)).toEqual(
+      foreignPublishedChat,
+    );
+    expect(chatRefs(tabId)).toHaveLength(1);
+    expect(firstChatRef(tabId).instanceId).not.toBe(
+      foreignPublishedChat.instanceId,
+    );
+  });
+
+  it.each(INELIGIBLE_CHAT_CHANGES)(
+    "leaves the canvas unchanged when the chat becomes %s during the gesture",
+    (_description, change) => {
+      const canvasStore = useEpicCanvasStore.getState();
+      const tabId = canvasStore.openEpicTab(EPIC_ID, "Task");
+      canvasStore.openTileInTab(tabId, tile("anchor"));
+      const source = chatSource(tabId);
+      expect(sourceToTileRef(source)).not.toBeNull();
+      changeChatForGesture(change);
+      if (change === "archived") {
+        expect(sourceToTileRef(source)).not.toBeNull();
+      }
+
+      const paneId = paneAt(tabId, 0).id;
+      const before = canvasStoreSnapshot();
+      const splitResult = commitResolvedCanvasDrop(
+        {
+          source,
+          target: {
+            kind: "artifact-tab-group-body",
+            viewTabId: tabId,
+            groupId: paneId,
+            tabCount: 1,
+          },
+          preview: {
+            kind: "artifact-tab-group-body",
+            groupId: paneId,
+            position: "right",
+          },
+        },
+        rawNestedFocus,
+      );
+      const afterSplit = canvasStoreSnapshot();
+      const beforeHeaderDrop = canvasStoreSnapshot();
+      const headerResult = commitHeaderStripDrop(source, 1);
+      const afterHeaderDrop = canvasStoreSnapshot();
+      expect({
+        splitResult,
+        afterSplit,
+        headerResult,
+        afterHeaderDrop,
+      }).toEqual({
+        splitResult: false,
+        afterSplit: before,
+        headerResult: null,
+        afterHeaderDrop: beforeHeaderDrop,
+      });
+      expect(beforeHeaderDrop).toEqual(before);
+    },
+  );
 });
