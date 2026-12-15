@@ -63,7 +63,6 @@ function changedFileLeaves(
     gitStatus: file.status,
     item: openerActionLeaf({
       id: `open:diff:${workspacePath}:${file.path}:${file.stage}`,
-      openerNavigation: true,
       // Workspace-relative path (not just the basename) so duplicate filenames
       // are distinguishable; the row dims the directory, emphasizes the name.
       label: file.path,

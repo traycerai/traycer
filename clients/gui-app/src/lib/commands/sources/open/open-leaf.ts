@@ -48,7 +48,6 @@ interface OpenerActionLeafArgs {
   readonly label: string;
   readonly keywords: ReadonlyArray<string>;
   readonly run: () => void;
-  readonly openerNavigation?: true;
 }
 
 /** A plain opener leaf that runs an action (e.g. "New chat", existing item). */
@@ -64,7 +63,6 @@ export function openerActionLeaf(args: OpenerActionLeafArgs): CommandItem {
     actionId: null,
     subpage: null,
     run: args.run,
-    ...(args.openerNavigation ? { openerNavigation: true } : {}),
   };
 }
 
@@ -111,7 +109,6 @@ export function openerExistingLeaf(
     id: `open:${categoryId}:${ref.id}`,
     label: name,
     keywords: [name],
-    openerNavigation: true,
     run: () =>
       openTileIntoTargetGroup({
         tabId: ctx.activeTabId,

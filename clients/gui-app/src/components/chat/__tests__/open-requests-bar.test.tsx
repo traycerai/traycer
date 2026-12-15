@@ -41,8 +41,9 @@ import {
 
 const mockSession = vi.hoisted<{
   handle: ChatSessionStoreHandle | null;
+  byTile: Map<string, ChatSessionStoreHandle>;
   phone: boolean;
-}>(() => ({ handle: null, phone: false }));
+}>(() => ({ handle: null, byTile: new Map(), phone: false }));
 
 vi.mock("@/components/chat/segments/use-approval-settings-reach", () => ({
   useApprovalSettingsReach: () => ({ canOpenJudge: true, canDraftRule: true }),
@@ -52,10 +53,12 @@ vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
 }));
 vi.mock("@/lib/registries/chat-session-registry", () => ({
   useExistingChatSessionHandle: () => {
-    const tile = useChatTileSession();
-    return tile?.boundHandle !== undefined
-      ? tile.boundHandle
-      : mockSession.handle;
+    const address = useChatTileSession()?.address;
+    const tileHandle =
+      address === undefined || typeof address === "string"
+        ? undefined
+        : mockSession.byTile.get(address.tileInstanceId);
+    return tileHandle ?? mockSession.handle;
   },
   useChatSessionHandle: () => null,
   getChatSessionRegistry: () => ({
@@ -120,6 +123,7 @@ afterEach(() => {
   cleanup();
   session.handle.dispose();
   mockSession.handle = null;
+  mockSession.byTile.clear();
   mockSession.phone = false;
   resetStores();
 });
@@ -378,6 +382,7 @@ describe("OpenRequestsReader", () => {
     try {
       seatRequests(session, OWNER_ACCESS, [WITH_PICK]);
       seatRequests(emptySession, OWNER_ACCESS, []);
+      mockSession.byTile.set("t-2", emptySession.handle);
       render(
         withProviders(
           <>
@@ -386,7 +391,6 @@ describe("OpenRequestsReader", () => {
                 epicId: REQUEST_IDS.epicId,
                 address: { chatId: REQUEST_IDS.chatId, tileInstanceId: "t-1" },
                 hostId: "host-a",
-                boundHandle: session.handle,
               }}
             >
               <RequestsLineHarness mounted />
@@ -396,7 +400,6 @@ describe("OpenRequestsReader", () => {
                 epicId: REQUEST_IDS.epicId,
                 address: { chatId: REQUEST_IDS.chatId, tileInstanceId: "t-2" },
                 hostId: "host-a",
-                boundHandle: emptySession.handle,
               }}
             >
               <RequestsLineHarness mounted />

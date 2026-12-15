@@ -5,8 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useEffect } from "react";
 import {
   CURRENT_SCREENCAST_LINE,
-  emitJpegFrame,
-  JPEG_METADATA,
   FakeStreamClient,
   runnerOpenExternalLinkModule,
   type FakeStreamSession,
@@ -75,7 +73,6 @@ vi.mock("@/lib/browser-view/tiles/webrtc-media-registry", (original) =>
 const hookState = vi.hoisted(() => ({
   streamClient: null as FakeStreamClient | null,
   visible: true,
-  independent: false,
 }));
 
 vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () =>
@@ -116,11 +113,22 @@ function planeStates(
 }
 
 function jpegFrame(sequence: number, bytes: readonly number[]): void {
-  emitJpegFrame(
-    liveStream(),
-    sequence,
+  liveStream().emit(
+    {
+      kind: "frame",
+      hasBinaryPayload: true,
+      sequence,
+      metadata: {
+        offsetTop: 0,
+        pageScaleFactor: 1,
+        deviceWidth: 800,
+        deviceHeight: 600,
+        scrollOffsetX: 0,
+        scrollOffsetY: 0,
+        timestamp: 1,
+      },
+    },
     new Uint8Array([...bytes]),
-    JPEG_METADATA,
   );
 }
 
@@ -131,11 +139,7 @@ function jpegFrame(sequence: number, bytes: readonly number[]): void {
 function renderTile(): void {
   renderPeekTile(
     <BrowserPeekTile
-      scope={
-        hookState.independent
-          ? { kind: "independent" }
-          : { kind: "epic", epicId: "epic-1" }
-      }
+      scope={{ kind: "epic", epicId: "epic-1" }}
       visible={hookState.visible}
       onConvertToPip={() => {}}
       onRequestNewTab={null}
@@ -382,7 +386,6 @@ function markImageComplete(image: HTMLImageElement): void {
     complete: { configurable: true, value: true },
     currentSrc: { configurable: true, value: image.src },
     naturalWidth: { configurable: true, value: 800 },
-    naturalHeight: { configurable: true, value: 600 },
   });
   image.addEventListener(
     "load",
@@ -534,7 +537,6 @@ describe("BrowserPeekTile video plane", () => {
     peers.length = 0;
     peekNode = freshNode();
     hookState.visible = true;
-    hookState.independent = false;
     hookState.streamClient = new ScreencastLineStreamClient(
       true,
       CURRENT_SCREENCAST_LINE,
@@ -807,8 +809,7 @@ describe("BrowserPeekTile video plane", () => {
     ]);
   });
 
-  it("keeps the last decoded Start Page picture visible while JPEG fallback starts", async () => {
-    hookState.independent = true;
+  it("keeps the last decoded video picture visible while JPEG fallback starts", async () => {
     stubCanvasPrototype("data:image/jpeg;base64,HELD_VIDEO_SNAPSHOT");
     renderTile();
     await offer(1, "video");
@@ -873,49 +874,35 @@ describe("BrowserPeekTile video plane", () => {
     expect(loaderShown()).toBe(false);
   });
 
-  it.each([
-    { placement: "Start Page", independent: true },
-    { placement: "task", independent: false },
-  ])(
-    "respects $placement snapshot eligibility on video fallback",
-    async ({ independent }) => {
-      hookState.independent = independent;
-      stubCanvasPrototype("data:image/jpeg;base64,DORMANT_SNAPSHOT");
-      renderTile();
-      paintJpeg(7, [1, 2, 3]);
-      const jpeg = screencastImage();
-      if (jpeg === null) throw new Error("expected the JPEG cover");
-      paintImage(jpeg);
-      await offer(1, "video");
-      const video = attachTrack(0);
-      markDecodedSize(video, 640, 480);
-      decodeFrame(video);
-      expect(paintedPictureVisible()).toBe(true);
+  it("snapshots the last decoded video frame into the dormant cache on plane fallback (ticket 13)", async () => {
+    stubCanvasPrototype("data:image/jpeg;base64,DORMANT_SNAPSHOT");
+    renderTile();
+    paintJpeg(7, [1, 2, 3]);
+    await offer(1, "video");
+    const video = attachTrack(0);
+    markDecodedSize(video, 640, 480);
+    decodeFrame(video);
+    expect(paintedPictureVisible()).toBe(true);
 
-      const key = browserPeekFrameKey(peekNode);
-      const beforeFallback = getLastBrowserPeekFrame(key)?.src;
-      expect(beforeFallback).toBe(independent ? jpeg.src : undefined);
+    const key = browserPeekFrameKey(peekNode);
+    // The JPEG cache write already ran once (`paintJpeg` above); the video
+    // snapshot below must overwrite it.
+    const beforeFallback = getLastBrowserPeekFrame(key)?.src;
 
-      act(() => {
-        peers[0]?.handlers.onFailure("track-ended");
-      });
+    act(() => {
+      peers[0]?.handlers.onFailure("track-ended");
+    });
 
-      // B1 regression: the video plane's own state (and `videoActive`) has
-      // already flipped to JPEG by the time this teardown runs - the same
-      // commit that unmounts `<video>`. Only a snapshot taken from the value
-      // as of the render being torn down, not the new one, lands here.
-      expect(screen.queryByTestId("browser-screencast-video")).toBeNull();
-      if (independent) {
-        expect(getLastBrowserPeekFrame(key)?.src).toBe(
-          "data:image/jpeg;base64,DORMANT_SNAPSHOT",
-        );
-        expect(getLastBrowserPeekFrame(key)?.src).not.toBe(beforeFallback);
-      } else {
-        expect(getLastBrowserPeekFrame(key)).toBeNull();
-        expect(screen.queryByAltText("")).toBeNull();
-      }
-    },
-  );
+    // B1 regression: the video plane's own state (and `videoActive`) has
+    // already flipped to JPEG by the time this teardown runs - the same
+    // commit that unmounts `<video>`. Only a snapshot taken from the value
+    // as of the render being torn down, not the new one, lands here.
+    expect(screen.queryByTestId("browser-screencast-video")).toBeNull();
+    expect(getLastBrowserPeekFrame(key)?.src).toBe(
+      "data:image/jpeg;base64,DORMANT_SNAPSHOT",
+    );
+    expect(getLastBrowserPeekFrame(key)?.src).not.toBe(beforeFallback);
+  });
 
   it("keeps a static decoded video frame live indefinitely", async () => {
     // Installed BEFORE the tile mounts: the 8s stale interval is created at
@@ -2072,7 +2059,6 @@ describe("BrowserPeekTile video plane", () => {
     Object.defineProperties(image, {
       currentSrc: { configurable: true, value: image.src },
       naturalWidth: { configurable: true, value: 800 },
-      naturalHeight: { configurable: true, value: 600 },
     });
     setVisibility("visible");
     fireEvent.load(image);
@@ -2589,7 +2575,7 @@ describe("BrowserPeekTile input ack", () => {
 
     act(() => stream.emitStatus("open"));
     expect(liveStream()).toBe(stream);
-    expect(stream.negotiatedSchemaVersion).toEqual(CURRENT_SCREENCAST_LINE);
+    expect(stream.negotiatedSchemaVersion).toEqual({ major: 2, minor: 6 });
     const resumeArm = stream.sentFrames.findLast(
       (frame) => frame.kind === "arm",
     );

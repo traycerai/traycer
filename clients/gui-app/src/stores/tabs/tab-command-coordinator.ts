@@ -1,9 +1,3 @@
-import {
-  commitTaskSelection,
-  selectRoute,
-  abandonTaskOpen,
-} from "@/lib/perf/task-open";
-import { telemetryEnabled } from "@/lib/perf/perf-telemetry";
 import { logLandingSendStop } from "@/lib/sandboxes/landing-send-log";
 import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
 import { closeNewConversationSandboxStage } from "@/lib/sandboxes/staged-sandbox-close";
@@ -485,25 +479,6 @@ function focusedRef(layout: PersistedTabStripLayout): TabRef | null {
   if (active.kind === "tab") return active.ref;
   const side = active.focusedSide === "left" ? active.left : active.right;
   return side.kind === "tab" ? side.ref : null;
-}
-
-function noteSelectionChange(
-  layout: PersistedTabStripLayout,
-  previous: TabRef | null,
-  started: number | null,
-): void {
-  if (started !== null) {
-    const next = focusedRef(layout);
-    if (
-      next?.kind === "epic" &&
-      (previous?.kind !== "epic" || previous.id !== next.id)
-    ) {
-      const tab = useEpicCanvasStore.getState().tabsById[next.id];
-      if (tab) commitTaskSelection(tab.epicId, next.id, started);
-    } else if (next?.kind !== "epic" && previous?.kind === "epic") {
-      abandonTaskOpen();
-    }
-  }
 }
 
 function coordinatedSelection(
@@ -2239,12 +2214,6 @@ export class TabCommandCoordinator {
    * before the normal transaction finalizer projects compatibility state.
    */
   restoreHydratedLayout(layout: PersistedTabStripLayout): void {
-    const restored = focusedRef(layout);
-    if (restored?.kind === "epic") {
-      const tab = useEpicCanvasStore.getState().tabsById[restored.id];
-      if (tab)
-        selectRoute({ epicId: tab.epicId, tabId: restored.id }, "restore");
-    }
     const sourceKeys = new Set(tabSourceRefs().map(tabRefKey));
     const current = currentLayout();
     const missing = flattenLayoutRefs(layout).filter(
@@ -2354,8 +2323,6 @@ export class TabCommandCoordinator {
     if (this.ledger.suppressionDepth > 0) {
       throw new Error("Tab commands cannot be re-entered during a transaction");
     }
-    const started = telemetryEnabled() ? performance.now() : null;
-    const previous = started === null ? null : focusedRef(currentLayout());
     const failures: Error[] = [];
     transactionDepth += 1;
     try {
@@ -2370,7 +2337,6 @@ export class TabCommandCoordinator {
       if (input.consumeBeforeLayout === true) input.applyRemovals();
       const layout =
         typeof input.layout === "function" ? input.layout() : input.layout;
-      noteSelectionChange(layout, previous, started);
       const layoutFailure =
         input.applyLayout === undefined
           ? this.replaceLayoutForTransaction(layout)

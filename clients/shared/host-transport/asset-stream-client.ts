@@ -5,10 +5,6 @@ import {
   type AssetStreamErrorReason,
 } from "@traycer/protocol/host/asset-stream-schemas";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
-import {
-  openViewConfirmationSchema,
-  type OpenViewConfirmation,
-} from "@traycer/protocol/host/open-view";
 import type {
   IStreamSession,
   StreamCloseReason,
@@ -89,8 +85,6 @@ export interface AssetStreamClientOptions<Method extends AssetStreamMethod> {
   readonly method: Method;
   readonly params: ParamsOf<HostStreamRpcRegistry, Method>;
   readonly callbacks: AssetStreamCallbacks;
-  /** Keep a bound session through the ordered confirmation and pane lifetime. */
-  readonly onOpeningConfirmed?: (frame: OpenViewConfirmation) => void;
 }
 
 /**
@@ -122,12 +116,10 @@ export class AssetStreamClient<
   private receivedBytes: number;
   /** Set for exactly the ONE `assetHeader` expected right after a `reconnecting` reset, so it (and only it) can be treated as a resumption instead of the ordinary duplicate-header protocol violation. Cleared the instant that header is processed, whichever way. */
   private awaitingReconnectHeader: boolean;
-  private readonly onOpeningConfirmed: AssetStreamClientOptions<Method>["onOpeningConfirmed"];
 
   constructor(options: AssetStreamClientOptions<Method>) {
     this.callbacks = options.callbacks;
     this.method = options.method;
-    this.onOpeningConfirmed = options.onOpeningConfirmed;
     this.closed = false;
     this.settled = false;
     this.header = null;
@@ -135,41 +127,14 @@ export class AssetStreamClient<
     this.receivedBytes = 0;
     this.awaitingReconnectHeader = false;
 
-    if (this.onOpeningConfirmed) {
-      if (
-        options.method !== "workspace.streamAsset" ||
-        !options.wsStreamClient.subscribeAtVersion
-      ) {
-        throw new Error("Checked workspace assets are unavailable.");
-      }
-      this.session = options.wsStreamClient.subscribeAtVersion(
-        options.method,
-        { major: 1, minor: 3 },
-        options.params,
-      );
-    } else {
-      this.session = options.wsStreamClient.subscribe(
-        options.method,
-        options.params,
-      );
-    }
+    this.session = options.wsStreamClient.subscribe(
+      options.method,
+      options.params,
+    );
     this.session.onServerFrame((envelope, binaryPayload) => {
       this.handleServerFrame(envelope, binaryPayload);
     });
     this.session.onStatusChange((status, reason, _retryCause, continuity) => {
-      if (
-        this.onOpeningConfirmed &&
-        (status === "closed" || status === "reconnecting")
-      ) {
-        if (!this.closed) {
-          this.callbacks.onFailure({
-            reason: "interrupted",
-            message: "Workspace asset stream ended.",
-          });
-          this.close();
-        }
-        return;
-      }
       if (status === "reconnecting" && continuity !== "held") {
         // Only the PARTIAL payload is attempt-scoped - `chunks`/
         // `receivedBytes` reset so the retry's budget/sequence checks
@@ -208,23 +173,6 @@ export class AssetStreamClient<
     envelope: StreamFrameEnvelope,
     binaryPayload: Uint8Array | null,
   ): void {
-    if (
-      this.onOpeningConfirmed &&
-      envelope.kind === "openViewConfirmed" &&
-      !this.closed
-    ) {
-      const confirmed = openViewConfirmationSchema.safeParse(envelope);
-      if (!confirmed.success || !this.settled || binaryPayload !== null) {
-        this.callbacks.onFailure({
-          reason: "fatal",
-          message: "Invalid workspace asset confirmation.",
-        });
-        this.close();
-      } else {
-        this.onOpeningConfirmed(confirmed.data);
-      }
-      return;
-    }
     if (this.settled) {
       return;
     }
@@ -368,15 +316,7 @@ export class AssetStreamClient<
         return;
       }
       case "assetError": {
-        if (this.onOpeningConfirmed) {
-          this.settled = true;
-          this.callbacks.onFailure({
-            reason: frame.reason,
-            message: frame.error,
-          });
-        } else {
-          this.fail({ reason: frame.reason, message: frame.error });
-        }
+        this.fail({ reason: frame.reason, message: frame.error });
         return;
       }
       case "pong": {
@@ -410,9 +350,8 @@ export class AssetStreamClient<
 
   private succeed(header: AssetStreamHeader, bytes: Uint8Array): void {
     this.settled = true;
-    this.chunks = [];
     this.callbacks.onReady(header, bytes);
-    if (!this.onOpeningConfirmed) this.close();
+    this.close();
   }
 
   private fail(failure: AssetStreamFailure): void {

@@ -95,10 +95,6 @@
  * released floor (`released-floor.ts`), which is fail-closed on the name set.
  */
 import { z } from "zod";
-import {
-  openViewBindingSchema,
-  openViewConfirmationSchema,
-} from "../open-view";
 import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
@@ -742,43 +738,6 @@ export const hostCommunicationGraphCloudFeedSubscribeV11 =
       hostCommunicationGraphCloudFeedSubscribeOpenRequestSchemaV10,
     serverFrameSchema:
       hostCommunicationGraphCloudFeedSubscribeServerFrameSchemaV11,
-    clientFrameSchema:
-      hostCommunicationGraphCloudFeedSubscribeClientFrameSchemaV10,
-  });
-
-/** A checkpoint identifies the viewer feed, independent of its relay. */
-export function communicationGraphOpeningCut(
-  epicId: string,
-  headVersion: number,
-  last: HostCommunicationGraphCloudFeedCursor | null,
-) {
-  const anchor =
-    last === null
-      ? "empty"
-      : JSON.stringify([last.ingestVersion, last.eventId]);
-  return {
-    revision: JSON.stringify([epicId, headVersion, anchor]),
-    anchor,
-    window: 0,
-    empty: last === null,
-  };
-}
-
-export const hostCommunicationGraphCloudFeedSubscribeV12 =
-  defineStreamRpcContract({
-    method: "host.communicationGraph.subscribe",
-    schemaVersion: { major: 1, minor: 2 } as const,
-    openRequestSchema: lazySchema(() =>
-      hostCommunicationGraphCloudFeedSubscribeOpenRequestSchemaV10.extend({
-        opening: openViewBindingSchema.optional(),
-      }),
-    ),
-    serverFrameSchema: lazySchema(() =>
-      z.discriminatedUnion("kind", [
-        ...hostCommunicationGraphCloudFeedSubscribeServerFrameSchemaV11.options,
-        openViewConfirmationSchema,
-      ]),
-    ),
     clientFrameSchema:
       hostCommunicationGraphCloudFeedSubscribeClientFrameSchemaV10,
   });

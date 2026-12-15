@@ -17,7 +17,6 @@ import {
   legacySetupCardEventsBodyDigest,
   setupCardEventsBodyDigest,
   transcriptRowBodyDigests,
-  transcriptRowBodyDigestsWithMemo,
 } from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
 import {
   assistantRowId,
@@ -4692,10 +4691,7 @@ function positionalBodyIsCurrent(
     const setup = span.setupEventIdsByRow?.get(rowId);
     return verify
       ? setup !== undefined &&
-          retainedSetupBodyMatches(context, bodies.events, setup, {
-            entry,
-            wire: null,
-          })
+          retainedSetupBodyMatches(context, bodies.events, setup, entry)
       : setup !== undefined ||
           span.pendingSetupServesByOrdinal?.has(ordinal) === true;
   }
@@ -4709,12 +4705,8 @@ function retainedSetupBodyMatches(
   context: TranscriptRowContext,
   events: readonly OpenChatEvent[],
   ownerIds: readonly string[],
-  proof: {
-    readonly entry: RowSkeletonEntry;
-    readonly wire: RecordFingerprintMemo | null;
-  },
+  entry: RowSkeletonEntry,
 ): boolean {
-  const { entry, wire } = proof;
   const byId = new Map(events.map((event) => [event.eventId, event]));
   const group = ownerIds.flatMap((id) => {
     const event = byId.get(id);
@@ -4724,8 +4716,6 @@ function retainedSetupBodyMatches(
   return (
     setupCardEventsBodyDigest(group, context, new RecordFingerprintMemo()) ===
       entry.bodyDigest ||
-    (wire !== null &&
-      setupCardEventsBodyDigest(group, context, wire) === entry.bodyDigest) ||
     legacySetupCardEventsBodyDigest(group, context) === entry.bodyDigest
   );
 }
@@ -4859,50 +4849,6 @@ function servedBodyDigests(
     context: serve.rowContext[row.rowId] ?? EMPTY_ROW_CONTEXT,
   }));
   return transcriptRowBodyDigests(rows, { messages, events: serve.events });
-}
-
-/** A freshly seated row can still precede its confirming index delta. */
-export function indexedRowMatchesHydratedBody(
-  window: TranscriptWindow,
-  ordinal: number,
-  wire: RecordFingerprintMemo,
-): boolean {
-  const indexed = window.skeleton[ordinal];
-  if (indexed === undefined) return false;
-  const records = hydratedRecords(window);
-  if (indexed.rowId.startsWith("setup-card:")) {
-    const span = window.spans.find(
-      ({ fromOrdinal, rowIds }) =>
-        rowIds[ordinal - fromOrdinal] === indexed.rowId,
-    );
-    const ownerIds = span?.setupEventIdsByRow?.get(indexed.rowId);
-    return (
-      ownerIds !== undefined &&
-      retainedSetupBodyMatches(
-        records.rowContext[indexed.rowId] ?? EMPTY_ROW_CONTEXT,
-        records.events,
-        ownerIds,
-        { entry: indexed, wire },
-      )
-    );
-  }
-  const row = projectRangeRecordRows(records.messages, records.events).find(
-    ({ rowId }) => rowId === indexed.rowId,
-  );
-  if (row === undefined) return false;
-  const projected = [
-    {
-      ...row,
-      context: records.rowContext[indexed.rowId] ?? EMPTY_ROW_CONTEXT,
-    },
-  ];
-  return (
-    transcriptRowBodyDigests(projected, records).get(indexed.rowId) ===
-      indexed.bodyDigest ||
-    transcriptRowBodyDigestsWithMemo(projected, records, wire).get(
-      indexed.rowId,
-    ) === indexed.bodyDigest
-  );
 }
 
 function confirmPassiveFollowBodies(

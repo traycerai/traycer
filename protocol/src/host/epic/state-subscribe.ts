@@ -1,7 +1,3 @@
-import {
-  openViewBindingSchema,
-  openViewConfirmationSchema,
-} from "@traycer/protocol/host/open-view";
 /**
  * `epic.state.subscribe@1.0` - the epic's RECORDS lane: what is in the epic.
  *
@@ -1229,25 +1225,4 @@ export const epicStateSubscribeV17 = defineStreamRpcContract({
   openRequestSchema: epicStateSubscribeOpenRequestSchemaV10,
   serverFrameSchema: epicStateSubscribeServerFrameSchemaV17,
   clientFrameSchema: epicStateSubscribeClientFrameSchemaV10,
-});
-
-export const epicStateSubscribeV18 = defineStreamRpcContract({
-  method: epicStateSubscribeV17.method,
-  schemaVersion: { major: 1, minor: 8 } as const,
-  openRequestSchema: lazySchema(() =>
-    epicStateSubscribeOpenRequestSchemaV10.extend({
-      opening: openViewBindingSchema.optional(),
-    }),
-  ),
-  serverFrameSchema: lazySchema(() =>
-    z
-      .discriminatedUnion("kind", [
-        ...epicStateSubscribeV17.serverFrameSchema.options,
-        openViewConfirmationSchema,
-      ])
-      .superRefine((value, ctx) => {
-        if (value.kind === "delta") refineDeltaCarriesChange(value, ctx);
-      }),
-  ),
-  clientFrameSchema: epicStateSubscribeV17.clientFrameSchema,
 });

@@ -224,7 +224,6 @@ function SendButton(props: SendButtonProps) {
         <Button
           type="button"
           size="icon"
-          data-open-send=""
           onPointerDown={press.onPointerDown}
           onClick={hintActive ? undefined : press.onClick}
           disabled={hintActive ? false : !canSubmit}

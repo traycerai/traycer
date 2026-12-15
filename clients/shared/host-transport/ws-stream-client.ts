@@ -95,8 +95,7 @@ import { isRetryableSessionLifecycleFatal } from "./i-stream-session";
 import type { TransportEvidenceReporter } from "@traycer-clients/shared/host-selection/transport-evidence";
 import type { IStreamClient, StreamParamsProvider } from "./i-stream-client";
 import { describeRetryableClose } from "./retryable-close-log";
-import { dialPriorityForMethod, OPENING_METHOD } from "./dial-priority";
-import { hostDialGate } from "./ws-dial-gate";
+import { dialPriorityForMethod } from "./dial-priority";
 import type {
   IStreamWebSocketFactory,
   StreamWebSocketLike,
@@ -2839,12 +2838,6 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
   ): Promise<void> {
     const pending = new AbortController();
     this.grantMintAbort = pending;
-    const release =
-      this.config.method === OPENING_METHOD
-        ? hostDialGate.reserveOpening()
-        : undefined;
-    if (release)
-      pending.signal.addEventListener("abort", release, { once: true });
     try {
       const readiness = await auth.ensureMemberReady(
         selected,
@@ -2925,8 +2918,6 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
         this.grantMintAbort = null;
         this.dropAndReconnect(teamMembershipUnavailable());
       }
-    } finally {
-      release?.();
     }
   }
 

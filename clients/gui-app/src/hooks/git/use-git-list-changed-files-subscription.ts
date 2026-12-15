@@ -59,7 +59,6 @@ export interface GitListChangedFilesSubscriptionResult {
    * treat `null` as "say nothing" - never as a green light.
    */
   readonly watcherStatus: GitWatcherStatus | null;
-  readonly refresh?: (ignoreWhitespace: boolean) => Promise<void>;
 }
 
 interface ActiveSubscriptionArgs {

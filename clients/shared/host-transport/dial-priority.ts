@@ -15,8 +15,6 @@ import type { DialPriority } from "@traycer/protocol/host-transport/dial-priorit
 
 export type { DialPriority };
 
-export const OPENING_METHOD = "epic.openView";
-
 /**
  * The methods that may wait.
  *
@@ -35,8 +33,8 @@ export const OPENING_METHOD = "epic.openView";
  *     activity, worktrees, providers, chat records, terminal lists) that
  *     populate surfaces the user has not looked at yet.
  *
- * Outside the opening control method, unlisted calls are `interactive`.
- * A method nobody thought about is never silently starved, and
+ * Everything absent from this set is `interactive`, which is the whole point
+ * of the default: a method nobody thought about is never silently starved, and
  * adding an RPC does not require touching this file. The failure mode of an
  * over-inclusive list is a visible stall; the failure mode of an
  * under-inclusive one is that the gate is merely FIFO, which is what it was
@@ -120,6 +118,5 @@ const BACKGROUND_METHODS: ReadonlySet<string> = new Set([
  * has to be inferred from the URL, which carries no method at all.
  */
 export function dialPriorityForMethod(method: string): DialPriority {
-  if (method === OPENING_METHOD) return "opening";
   return BACKGROUND_METHODS.has(method) ? "background" : "interactive";
 }

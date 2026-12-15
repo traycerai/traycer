@@ -1,4 +1,3 @@
-import { acceptsTaskProjection } from "@traycer-clients/shared/replica-runtime/worker/task-opening";
 import {
   spawnEpicRuntimeWorker,
   type EpicRuntimeBodyReturnTarget,
@@ -531,18 +530,7 @@ export function createEpicSessionHandle(
         },
       },
     });
-    projection.attach({
-      ...created.projection,
-      apply(value, revision) {
-        const { taskSourceAttemptId, ...patch } = value;
-        if (
-          taskSourceAttemptId &&
-          !acceptsTaskProjection(wsStreamClient, taskSourceAttemptId)
-        )
-          return;
-        created.projection.apply(patch, revision);
-      },
-    });
+    projection.attach(created.projection);
     bodyTarget = created.body;
 
     /**

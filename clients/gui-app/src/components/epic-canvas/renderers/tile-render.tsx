@@ -269,7 +269,6 @@ function renderBoundTile(
       >
         <LinkTargetProvider epicId={args.epicId} viewTabId={args.viewTabId}>
           <TileFindScope
-            boundHostId={hostId}
             node={args.node}
             viewTabId={args.viewTabId}
             tileId={args.tileId}

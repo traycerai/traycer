@@ -130,7 +130,7 @@ describe("git.*@1.1 registry", () => {
     }
   });
 
-  it("registers git.subscribeStatus minors {0,1,2,3,4} on major 1", () => {
+  it("registers git.subscribeStatus minors {0,1,2,3} on major 1", () => {
     // subscribeStatus is a stream method - absence from the unary registry is
     // structural; assert the stream line itself. The unary-v1.1 work froze the
     // stream at 1.0; the watcher-driven-refresh plan DELIBERATELY reversed
@@ -141,8 +141,8 @@ describe("git.*@1.1 registry", () => {
     expect("git.subscribeStatus" in hostRpcRegistry).toBe(false);
 
     const streamLine = hostStreamRpcRegistry["git.subscribeStatus"][1];
-    expect(streamLine.latestMinor).toBe(4);
-    expect(Object.keys(streamLine.versions)).toEqual(["0", "1", "2", "3", "4"]);
+    expect(streamLine.latestMinor).toBe(3);
+    expect(Object.keys(streamLine.versions)).toEqual(["0", "1", "2", "3"]);
   });
 });
 

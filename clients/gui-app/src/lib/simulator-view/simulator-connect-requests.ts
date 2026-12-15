@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 
 /**
  * The one-shot "connect this" that travels from an explicit open (a sidebar
@@ -57,20 +57,6 @@ export function usePendingSimulatorConnectRequest(
     () => pendingSimulatorConnectRequest(tileId),
     () => null,
   );
-}
-
-/** Revealing a live tile already satisfies the click. Never spend its
- * request later to boot the device after this session has gone away. */
-export function useSimulatorTileConnectRequest(
-  tileId: string,
-  hasSession: boolean,
-) {
-  const pending = usePendingSimulatorConnectRequest(tileId);
-  useEffect(() => {
-    if (hasSession && pending !== null)
-      takeSimulatorConnectRequest(tileId, pending);
-  }, [tileId, hasSession, pending]);
-  return pending;
 }
 
 /** Test seam. */

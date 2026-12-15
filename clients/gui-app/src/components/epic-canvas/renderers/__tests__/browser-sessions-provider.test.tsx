@@ -769,7 +769,6 @@ describe("BrowserSessionsProvider (ticket 08 epic subscription)", () => {
       complete: { configurable: true, value: true },
       currentSrc: { configurable: true, value: image.getAttribute("src") },
       naturalWidth: { configurable: true, value: 800 },
-      naturalHeight: { configurable: true, value: 600 },
     });
     fireEvent.load(image);
     const surface = image.closest("[data-screencast-surface]");
@@ -791,10 +790,6 @@ describe("BrowserSessionsProvider (ticket 08 epic subscription)", () => {
       coordinatorStream.emitStatus("reconnecting", "held");
     });
     expect(screen.getByTestId("inventory-ready").textContent).toBe("ready");
-    expect(screen.getByRole("button", { name: "Release control" })).toBe(
-      release,
-    );
-    expect(release).toHaveProperty("disabled", true);
     expect(screen.getByTestId("count").textContent).toBe("1");
     expect(screen.getByText("session-1")).toBeTruthy();
     act(() => {
@@ -808,9 +803,6 @@ describe("BrowserSessionsProvider (ticket 08 epic subscription)", () => {
       vi.advanceTimersByTime(5_000);
     });
     expect(screen.getByText("Reconnecting")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Release control" })).toBe(
-      release,
-    );
     expect(screen.getByAltText("Browser screencast")).toBe(image);
     expect(screen.getByRole("spinbutton", { name: "Viewport width" })).toBe(
       width,
@@ -890,14 +882,10 @@ describe("BrowserSessionsProvider (ticket 08 epic subscription)", () => {
       complete: { configurable: true, value: true },
       currentSrc: { configurable: true, value: image.getAttribute("src") },
       naturalWidth: { configurable: true, value: 800 },
-      naturalHeight: { configurable: true, value: 600 },
     });
     fireEvent.load(image);
     expect(width).toHaveProperty("disabled", false);
     expect(height).toHaveProperty("disabled", false);
-    expect(screen.getByRole("button", { name: "Release control" })).toBe(
-      release,
-    );
     expect(release).toHaveProperty("disabled", false);
     rendered.unmount();
   });

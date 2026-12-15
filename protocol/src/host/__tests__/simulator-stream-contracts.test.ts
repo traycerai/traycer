@@ -4,17 +4,16 @@ import {
   simulatorSessionsV10,
   simulatorSessionsV11,
   simulatorStreamV10,
-  simulatorStreamV11,
 } from "@traycer/protocol/host/simulator/stream-contracts";
 import { releasedStreamMethodNames } from "./__fixtures__/released-stream-method-names";
 
 /**
  * The two simulator streams: new names outside the frozen `browser.*`
  * namespace, not yet in the released baseline (which the subset rule
- * allows). Both streams are at `@1.1`.
+ * allows). `simulator.sessions` is at `@1.1`, `simulator.stream` at `@1.0`.
  */
 describe("simulator stream contracts", () => {
-  it("registers both @1.1 simulator streams outside the browser namespace", () => {
+  it("registers sessions at @1.1 and stream at @1.0 outside the browser namespace", () => {
     expect(hostStreamRpcRegistry["simulator.sessions"][1].latestMinor).toBe(1);
     expect(
       hostStreamRpcRegistry["simulator.sessions"][1].versions[0].contract,
@@ -22,13 +21,10 @@ describe("simulator stream contracts", () => {
     expect(
       hostStreamRpcRegistry["simulator.sessions"][1].versions[1].contract,
     ).toBe(simulatorSessionsV11);
-    expect(hostStreamRpcRegistry["simulator.stream"][1].latestMinor).toBe(1);
+    expect(hostStreamRpcRegistry["simulator.stream"][1].latestMinor).toBe(0);
     expect(
       hostStreamRpcRegistry["simulator.stream"][1].versions[0].contract,
     ).toBe(simulatorStreamV10);
-    expect(
-      hostStreamRpcRegistry["simulator.stream"][1].versions[1].contract,
-    ).toBe(simulatorStreamV11);
     expect(releasedStreamMethodNames).not.toContain("simulator.sessions");
     expect(releasedStreamMethodNames).not.toContain("simulator.stream");
   });

@@ -6,7 +6,6 @@ import {
   subscribeChatOpenExpectations,
 } from "@/lib/chats/chat-open-expectations";
 import {
-  mountedChatTileStillServes,
   readChatTileSurfaceOwner,
   readMountedChatTileBinding,
   subscribeChatTileSurface,
@@ -20,7 +19,10 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { getCurrentNestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
-import { subscribeChatSessionRegistry } from "@/lib/registries/chat-session-registry";
+import {
+  chatTileSessionStillServes,
+  subscribeChatSessionRegistry,
+} from "@/lib/registries/chat-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes, findPaneById } from "@/stores/epics/canvas/tile-tree";
@@ -77,9 +79,16 @@ function currentBinding(
   binding: MountedChatTileBinding,
   token: string | null,
 ): boolean {
+  const { occurrence, handle, address } = binding;
   return (
-    (readChatOpenExpectation(binding.occurrence)?.token ?? null) === token &&
-    mountedChatTileStillServes(binding, token)
+    readMountedChatTileBinding(occurrence.instanceId) === binding &&
+    (readChatOpenExpectation(occurrence)?.token ?? null) === token &&
+    chatTileSessionStillServes({
+      ...occurrence,
+      address,
+      handle,
+      expectationToken: token,
+    })
   );
 }
 

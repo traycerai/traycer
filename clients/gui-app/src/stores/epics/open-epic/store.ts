@@ -809,8 +809,6 @@ export interface OpenEpicState {
    */
   readonly epicDeleted: EpicDeletedAttribution | null;
   readonly snapshotLoaded: boolean;
-  readonly taskOpeningRevision?: string;
-  readonly taskAttemptId?: string;
   /**
    * Live major-migration state for this epic, mirrored from `epic.subscribe@1.0`
    * `migrationStarted` and `migrationProgress` frames. `idle` is the default
@@ -2405,10 +2403,9 @@ export function createOpenEpicStore(
 
   const isDisposed = (): boolean => disposed;
 
-  // The handle factory checks and removes the source attempt before delivery.
   type StoreProjection = Omit<
     EpicRuntimeProjection,
-    "bindingEpoch" | "externalFactsEpoch" | "taskSourceAttemptId"
+    "bindingEpoch" | "externalFactsEpoch"
   >;
 
   function applyAcknowledgedCommentDeletions(

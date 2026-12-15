@@ -81,7 +81,6 @@ export function ArtifactVersionPicker<
     >
       <DropdownMenuTrigger asChild>
         <Button
-          data-pane-navigation=""
           variant={selectedVersion === null ? "ghost" : "warning-ghost"}
           size={coarsePointer ? "touch" : "sm"}
           aria-label={`${kind.historyName}: ${label}`}
@@ -92,11 +91,7 @@ export function ArtifactVersionPicker<
           <ChevronDown />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent
-        data-pane-navigation=""
-        align="end"
-        className="min-w-max"
-      >
+      <DropdownMenuContent align="end" className="min-w-max">
         <DropdownMenuLabel>Version history</DropdownMenuLabel>
         <ArtifactVersionChoices version={version} kind={kind} />
         <ArtifactHistoryPages version={version} status={status} />

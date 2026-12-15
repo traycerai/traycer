@@ -2034,7 +2034,7 @@ describe("WsStreamClient", () => {
     client.close("test");
   });
 
-  it.each([8, 9])("keeps terminal 1.%i without browsers", async (minor) => {
+  it("marks missing browser streams unsupported without poisoning terminal.subscribe", async () => {
     const {
       "browser.sessions": browserSessionsRegistry,
       "browser.screencast": browserScreencastRegistry,
@@ -2043,15 +2043,13 @@ describe("WsStreamClient", () => {
     void browserSessionsRegistry;
     void browserScreencastRegistry;
 
-    // Missing browser methods do not constrain the terminal minor.
-    const manifest = buildStreamManifest(
+    // What an old host acks: its own manifest intersected with the client's.
+    // This client names every method the old host does, so the intersection is
+    // the old host's manifest verbatim - browser methods simply absent.
+    const oldHostOpenAckManifest = buildStreamManifest(
       oldHostStreamRpcRegistry,
       SERVES_EVERY_INSTALLED_MAJOR,
     );
-    const oldHostOpenAckManifest =
-      minor === 8
-        ? { ...manifest, "terminal.subscribe": { major: 1, minor: 8 } }
-        : manifest;
     const { factory, sockets } = makeFactory();
     const client = makeClient({
       factory,
@@ -2115,13 +2113,11 @@ describe("WsStreamClient", () => {
     expect(parseText(terminalSocket.textSent[1])).toEqual({
       kind: "subscribe",
       method: "terminal.subscribe",
-      schemaVersion: { major: 1, minor },
+      schemaVersion: { major: 1, minor: 8 },
       params: {
         sessionId: "terminal-session-1",
         cols: 80,
         rows: 24,
-        // Downgrading parses the older open request, applying its default.
-        ...(minor === 8 ? { viewer: "presentation" } : {}),
       },
     });
 

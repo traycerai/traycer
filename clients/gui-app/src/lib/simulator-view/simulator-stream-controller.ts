@@ -1,8 +1,3 @@
-import type {
-  PaintedFrame,
-  ReusableJpeg,
-} from "@/lib/browser-view/sessions/frame-paint";
-import type { SimulatorStreamCallbacks } from "@traycer-clients/shared/host-transport/simulator-stream-client";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { SimulatorOrientation } from "@traycer/protocol/host/simulator/actions";
 import type { SimulatorPlatform } from "@traycer/protocol/host/simulator/schemas";
@@ -113,18 +108,7 @@ export interface SimulatorStreamController {
   readonly setOrientation: (orientation: SimulatorOrientation) => void;
 }
 
-export interface BoundSimulatorViewer {
-  readonly attach: (
-    callbacks: SimulatorStreamCallbacks,
-  ) => SimulatorStreamClient;
-  readonly painted: PaintedFrame;
-  readonly reset?: () => void;
-  readonly fail: () => void;
-  readonly canAct: () => boolean;
-}
-
 export interface SimulatorStreamControllerArgs {
-  readonly viewer?: BoundSimulatorViewer | undefined;
   readonly epicId: string;
   readonly simulatorId: string;
   readonly platform: SimulatorPlatform;
@@ -237,18 +221,6 @@ export function createSimulatorStreamController(
   let streamOpen = false;
   let started = false;
   let firstFrame = false;
-  let paintGeneration = 0;
-  let touching = false;
-  const keys = new Set<string>();
-  const withdraw = (): void => {
-    paintGeneration++;
-    touching = false;
-    keys.clear();
-    if (args.viewer !== undefined) {
-      firstFrame = false;
-      sink.clear?.();
-    }
-  };
   let wantMjpeg = platform === "ios" && (args.preferMjpeg || !webCodecs);
   let mjpegRequested = false;
   let watchdog: number | null = null;
@@ -306,8 +278,6 @@ export function createSimulatorStreamController(
     stallTimer = window.setTimeout(() => {
       stallTimer = null;
       if (!started || state.lifecycle !== "streaming") return;
-      touching = false;
-      keys.clear();
       publish({ stalled: true });
     }, stallGapMs);
   };
@@ -357,13 +327,11 @@ export function createSimulatorStreamController(
   };
 
   const closeStream = (): void => {
-    generation++;
-    withdraw();
     const discarded = stream;
     stream = null;
     streamOpen = false;
     heldState = null;
-    if (args.viewer === undefined) discarded?.close();
+    discarded?.close();
     closeDecoder();
     clearWatchdog();
     clearStallTimer();
@@ -372,7 +340,6 @@ export function createSimulatorStreamController(
 
   const fail = (detail: string, terminal: boolean): void => {
     closeStream();
-    args.viewer?.fail();
     clearRetry();
     publish({
       lifecycle: "error",
@@ -408,46 +375,36 @@ export function createSimulatorStreamController(
     }, SIMULATOR_STREAM_RETRY_DELAY_MS);
   };
 
-  const present = (size: FrameSize | null, jpeg: ReusableJpeg | null): void => {
-    const plane = size === null ? "image" : "canvas";
-    const next =
-      size !== null &&
-      (state.frameSize?.width !== size.width ||
-        state.frameSize.height !== size.height)
-        ? size
-        : null;
-    if (next !== null || state.plane !== plane)
-      publish({ plane, ...(next === null ? {} : { frameSize: next }) });
-    const paint = paintGeneration;
-    const shown = (dimensions: FrameSize): void => {
-      if (!started || paint !== paintGeneration) return;
-      if (!firstFrame) {
-        firstFrame = true;
-        clearWatchdog();
-      }
-      if (state.lifecycle !== "streaming")
-        publish({ lifecycle: "streaming", detail: null });
-      noteFrame();
-      args.viewer?.painted(jpeg, dimensions.width, dimensions.height);
-    };
-    if (
-      args.viewer === undefined ||
-      (firstFrame && !state.stalled && plane === "canvas")
-    ) {
-      shown(size ?? { width: 0, height: 0 });
-      return;
-    }
-    sink.afterPaint?.(plane, shown);
-  };
-
   const makeDecoder = (): SimulatorDecoder =>
     createSimulatorDecoder({
       platform,
       sink,
       runtime,
-      liveOnly: args.viewer !== undefined,
       events: {
-        onFrame: (size) => present(size, null),
+        onFrame: (size) => {
+          const nextSize =
+            size !== null &&
+            (state.frameSize === null ||
+              state.frameSize.width !== size.width ||
+              state.frameSize.height !== size.height)
+              ? size
+              : null;
+          const wasFirst = !firstFrame;
+          if (wasFirst) {
+            firstFrame = true;
+            clearWatchdog();
+          }
+          const toStreaming = wasFirst || state.lifecycle !== "streaming";
+          if (nextSize !== null || toStreaming) {
+            publish({
+              ...(nextSize === null ? {} : { frameSize: nextSize }),
+              ...(toStreaming
+                ? { lifecycle: "streaming" as const, detail: null }
+                : {}),
+            });
+          }
+          noteFrame();
+        },
         onConfigRejected: () => {
           if (platform === "ios") {
             requestMjpeg();
@@ -486,28 +443,6 @@ export function createSimulatorStreamController(
 
   const handleConfig = (config: SimulatorStreamConfig): void => {
     const plane = config.codec === "mjpeg" ? "image" : "canvas";
-    if (!config.inputAvailable) {
-      touching = false;
-      keys.clear();
-    }
-    if (
-      args.viewer !== undefined &&
-      state.config !== null &&
-      (platform === "android" ||
-        state.config.codec !== config.codec ||
-        state.config.width !== config.width ||
-        state.config.height !== config.height ||
-        state.config.orientation !== config.orientation)
-    ) {
-      // A same-socket encoder restart preserves the subscription, never
-      // its old pixels, outstanding decoder work or input readiness.
-      withdraw();
-      closeDecoder();
-      clearStallTimer();
-      args.viewer.reset?.();
-      publish({ lifecycle: "connecting", frameSize: null, stalled: false });
-      armWatchdog();
-    }
     if (plane === "image") {
       // The host switched its upstream; whatever the decoder held is from the
       // stream that ended.
@@ -528,34 +463,6 @@ export function createSimulatorStreamController(
     if (firstFrame) armStallTimer();
   };
 
-  function handleVideo(
-    frame: Extract<SimulatorStreamServerFrame, { kind: "video" }>,
-    bytes: Uint8Array,
-  ) {
-    if (args.viewer !== undefined) {
-      if (
-        frame.unit === "seed" ||
-        !("provenance" in frame) ||
-        frame.provenance.replaySeed ||
-        !streamOpen ||
-        !state.config
-      )
-        return;
-      if ((frame.unit === "jpeg") !== (state.config.codec === "mjpeg")) return;
-    }
-    if (frame.unit === "jpeg") {
-      if (!sink.presentJpeg(bytes)) return;
-      const reuse = "provenance" in frame ? frame.provenance.reuse : null;
-      present(null, reuse === null ? null : { reuse, bytes });
-      return;
-    }
-    if (decoder === null) {
-      if (wantMjpeg) return;
-      decoder = makeDecoder();
-    }
-    decoder.feed(frame.unit, bytes);
-  }
-
   const handleServerFrame = (
     openGeneration: number,
     frame: SimulatorStreamServerFrame,
@@ -567,22 +474,28 @@ export function createSimulatorStreamController(
         handleConfig(frame.config);
         return;
       case "video":
-        if (bytes !== null) handleVideo(frame, bytes);
-        return;
-      case "frameInvalidated":
-        withdraw();
-        closeDecoder();
-        publish({
-          lifecycle: "reconnecting",
-          input: { connected: false, detail: null },
-        });
-        args.viewer?.fail();
+        if (bytes === null) return;
+        if (frame.unit === "jpeg") {
+          if (!sink.presentJpeg(bytes)) return;
+          if (!firstFrame) {
+            firstFrame = true;
+            clearWatchdog();
+            publish({ lifecycle: "streaming", detail: null, plane: "image" });
+          } else if (state.lifecycle !== "streaming") {
+            // The first frame after a transport drop, which keeps
+            // `firstFrame` so the last frame stays on screen meanwhile.
+            publish({ lifecycle: "streaming", detail: null });
+          }
+          noteFrame();
+          return;
+        }
+        if (decoder === null) {
+          if (wantMjpeg) return;
+          decoder = makeDecoder();
+        }
+        decoder.feed(frame.unit, bytes);
         return;
       case "inputState":
-        if (!frame.connected) {
-          touching = false;
-          keys.clear();
-        }
         publish({
           input: { connected: frame.connected, detail: frame.detail },
         });
@@ -605,11 +518,6 @@ export function createSimulatorStreamController(
   }
 
   function noteReconnecting(continuity: StreamContinuity): void {
-    withdraw();
-    if (args.viewer !== undefined) {
-      closeDecoder();
-      args.viewer.fail();
-    }
     const retained = continuity === "held" ? (heldState ?? state) : null;
     heldState = null;
     streamOpen = false;
@@ -703,36 +611,22 @@ export function createSimulatorStreamController(
       stalled: false,
     });
     armWatchdog();
-    const callbacks: SimulatorStreamCallbacks = {
-      onServerFrame: (frame, bytes) =>
-        handleServerFrame(openGeneration, frame, bytes),
-      onConnectionStatus: (status, reason, _retryCause, continuity) =>
-        handleStatus(openGeneration, status, reason, continuity),
-    };
-    stream =
-      args.viewer === undefined
-        ? new SimulatorStreamClient({
-            epicId,
-            simulatorId,
-            wsStreamClient: client,
-            callbacks,
-          })
-        : args.viewer.attach(callbacks);
+    stream = new SimulatorStreamClient({
+      epicId,
+      simulatorId,
+      wsStreamClient: client,
+      callbacks: {
+        onServerFrame: (frame, bytes) =>
+          handleServerFrame(openGeneration, frame, bytes),
+        onConnectionStatus: (status, reason, _retryCause, continuity) =>
+          handleStatus(openGeneration, status, reason, continuity),
+      },
+    });
     // A session that was already open replayed `open` inside the constructor,
     // while `stream` was still null: send what that status would have sent.
     if (streamOpen && wantMjpeg) requestMjpeg();
   }
 
-  const allowed = (): boolean =>
-    args.viewer === undefined ||
-    (started &&
-      streamOpen &&
-      firstFrame &&
-      state.lifecycle === "streaming" &&
-      !state.stalled &&
-      state.input.connected &&
-      state.config?.inputAvailable === true &&
-      args.viewer.canAct());
   return {
     subscribe(listener) {
       listeners.add(listener);
@@ -761,27 +655,18 @@ export function createSimulatorStreamController(
     },
     getState: () => state,
     sendTouch(phase, point) {
-      if (!state.input.connected || !allowed()) return;
-      if (args.viewer !== undefined) {
-        if (phase !== "begin" && !touching) return;
-        touching = phase !== "end";
-      }
+      if (!state.input.connected) return;
       send(buildTouchFrame(phase, point));
     },
     sendKey(event, phase) {
-      if (!state.input.connected || !allowed()) return;
-      if (args.viewer !== undefined) {
-        if (phase === "down") keys.add(event.code);
-        else if (!keys.delete(event.code)) return;
-      }
+      if (!state.input.connected) return;
       send(buildKeyFrame(event, phase));
     },
     pressButton(button) {
-      if (!allowed()) return;
       send(buildButtonFrame(button));
     },
     rotate() {
-      if (platform !== "ios" || !allowed()) return;
+      if (platform !== "ios") return;
       send(
         buildOrientationFrame(
           nextOrientation(state.config?.orientation ?? "portrait"),
@@ -789,7 +674,7 @@ export function createSimulatorStreamController(
       );
     },
     setOrientation(orientation) {
-      if (platform !== "ios" || !allowed()) return;
+      if (platform !== "ios") return;
       send(buildOrientationFrame(orientation));
     },
   };
