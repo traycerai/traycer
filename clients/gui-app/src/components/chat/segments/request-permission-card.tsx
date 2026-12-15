@@ -65,6 +65,14 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { mentionRootsFromWorktreeBinding } from "@/hooks/composer/use-workspace-mention-roots";
+import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
+import {
+  allowRuleDraftSettings,
+  autoModeRuleDisplayName,
+  autoModeRuleDraftAction,
+  autoModeRuleDraftWorkspace,
+} from "@/lib/auto-mode/auto-mode-rule-copy";
+import { deriveToolInputSummary } from "@/lib/segment-summary";
 import { shownPath } from "@traycer/protocol/host/agent/gui/path-display";
 import type { RequestDecision } from "@/stores/chats/chat-session-store";
 import type { ApprovalSegment } from "@/stores/composer/chat-store";
@@ -247,7 +255,11 @@ function SettledPermissionCard(props: {
   const { subject, settlement, session } = props;
   const look = outcomeLook(settlement.outcome);
   const summary = permissionSummary(subject);
-  const outcomeSentence = permissionOutcomeLine(settlement.outcome, subject);
+  const outcomeSentence = permissionOutcomeLine(
+    settlement.outcome,
+    subject,
+    useHostSavesAllowRules(),
+  );
   const approval = session.live?.payload.approval ?? null;
   const chosen = CHOSEN_DECISION[settlement.outcome] ?? null;
   const answerLink = useRequestAnswerDownLink(props.requestId, settlement);
@@ -321,12 +333,26 @@ function SettledPermissionCard(props: {
 const FAMILY_REACH = "Agents working with it may not be asked either.";
 
 /**
+ * Whether this chat's host saves "Always allow" as a repo rule. A host that
+ * predates rules (no `permissionAllows.removeRule`) turns it into a pass for
+ * this chat only. Fails closed: unknown reads as the older host.
+ */
+function useHostSavesAllowRules(): boolean {
+  const scope = useChatAttachmentScope();
+  return useHostSupportsMethod(
+    scope?.hostId ?? null,
+    "permissionAllows.removeRule",
+  );
+}
+
+/**
  * The sentence in a frozen card, when the verdict alone does not say what the
  * answer means for the call.
  */
 function permissionOutcomeLine(
   outcome: ChatRequestSettlement["outcome"],
   subject: PermissionSubject,
+  savesRules: boolean,
 ): string | null {
   const edit = subject.kind === "fileEdit";
   switch (outcome) {
@@ -335,6 +361,11 @@ function permissionOutcomeLine(
         ? `The agent can make this edit again in this chat without asking. ${FAMILY_REACH}`
         : `The agent can run this again in this chat without asking. ${FAMILY_REACH}`;
     case "allowedAlways":
+      if (!savesRules) {
+        return edit
+          ? "The agent can make this edit again in this chat without asking."
+          : "The agent can run this again in this chat without asking.";
+      }
       return "The agent can do this in this repo from now on without asking.";
     case "autoAllowed":
       return "Full access was on, so it ran without asking.";
@@ -581,6 +612,9 @@ function PermissionActions(props: {
   const [note, setNote] = useState("");
   const [pressed, setPressed] = useState<RequestDecision | null>(null);
   const noteId = useId();
+  const savesRules = useHostSavesAllowRules();
+  const openSettingsOnHost = useOpenSettingsOnChatHost();
+  const { canDraftRule } = useApprovalSettingsReach();
   // Each step unmounts the one before it, and the button pressed with it: the
   // step that mounts takes focus, and going back to the choice returns it to
   // the button that left it.
@@ -610,6 +644,36 @@ function PermissionActions(props: {
         variant={undefined}
       />
     ) : null;
+  // A host that saves no rules keeps only a chat pass, so the lasting part is
+  // the account rule drafted in Settings for the person to save.
+  const allowAlways = (): void => {
+    const approval = request.payload.approval;
+    const reason = approval.kind === "tool" ? approval.card.reason : null;
+    if (
+      !savesRules &&
+      canDraftRule &&
+      approval.kind === "tool" &&
+      reason?.tier === "soft"
+    ) {
+      const action = autoModeRuleDraftAction({
+        inputSummary: deriveToolInputSummary(
+          approval.card.toolName,
+          approval.card.input,
+        ),
+        toolName: approval.card.toolName,
+      });
+      if (action !== null) {
+        openSettingsOnHost(
+          allowRuleDraftSettings({
+            ruleName: autoModeRuleDisplayName(reason.rule),
+            action,
+            workspace: autoModeRuleDraftWorkspace(session.worktreeBinding),
+          }),
+        );
+      }
+    }
+    decide("allowAlways", null);
+  };
   if (step === "confirmChat") {
     let covers = "run this same call";
     if (subject.kind === "fileEdit") {
@@ -715,7 +779,7 @@ function PermissionActions(props: {
         spinner,
         onAllowOnce: () => decide("allowOnce", null),
         onChooseChat: () => setStep("confirmChat"),
-        onAllowAlways: () => decide("allowAlways", null),
+        onAllowAlways: allowAlways,
         onChooseDeny: () => setStep("denyNote"),
         chatRef: returnFocus("chat"),
         denyRef: returnFocus("deny"),

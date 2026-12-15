@@ -148,6 +148,24 @@ describe("RequestPermissionCard for a file edit", () => {
     ).toBeDefined();
   });
 
+  it("promises a settled always-allowed edit only for the chat on a host that saves no rules", () => {
+    seat([]);
+    render(
+      card(
+        ["/repo/src/a.ts"],
+        stampOf("settled", null, settlement({ outcome: "allowedAlways" })),
+      ),
+    );
+
+    fireEvent.click(screen.getByRole("button", { expanded: false }));
+    expect(
+      screen.getByText(
+        "The agent can make this edit again in this chat without asking.",
+      ),
+    ).toBeDefined();
+    expect(screen.queryByText(/in this repo/)).toBeNull();
+  });
+
   it("draws a settled edit as a bubble with its verdict and path count, and opens to every path with the answer marked", () => {
     seat([]);
     render(
