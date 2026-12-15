@@ -1,6 +1,12 @@
-import { useState, type ReactNode } from "react";
-import { Check, Plus, Settings } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Check, Info, Plus, Settings } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { HOVER_CARD_OPEN_DELAY_MS } from "@/components/ui/hover-card";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
 import {
   Select,
   SelectContent,
@@ -79,11 +85,11 @@ export function HostSwitcherNewSandbox(props: {
           </SelectContent>
         </Select>
       ) : null}
-      <div className="flex min-w-0 items-start gap-1">
+      <div className="flex min-w-0 items-center gap-1">
         <button
           key={offerKey}
           type="button"
-          className={cn(HOST_PICKER_ACTION_ROW, "w-auto flex-1 items-start")}
+          className={cn(HOST_PICKER_ACTION_ROW, "w-auto flex-1")}
           disabled={props.disabled || row.disabled}
           data-testid={`host-switcher-new-sandbox-${row.configurationKey}`}
           data-checked={picked || undefined}
@@ -99,16 +105,9 @@ export function HostSwitcherNewSandbox(props: {
               props.onDismiss();
           }}
         >
-          <Plus
-            className={cn(HOST_PICKER_ACTION_ICON, "mt-0.75")}
-            aria-hidden
-          />
-          <span className="flex min-w-0 flex-1 flex-col">
-            <span className="text-ui-sm wrap-break-word">{row.label}</span>
-            <span className="text-ui-xs text-muted-foreground wrap-break-word">
-              {row.subLine}
-            </span>
-          </span>
+          <Plus className={HOST_PICKER_ACTION_ICON} aria-hidden />
+          <span className="min-w-0 flex-1 truncate">{row.label}</span>
+          <span className="sr-only">{row.subLine}</span>
           {picked ? <Check className="size-4 shrink-0" aria-hidden /> : null}
         </button>
         <Button
@@ -116,7 +115,6 @@ export function HostSwitcherNewSandbox(props: {
           type="button"
           variant="ghost"
           size="icon-xs"
-          className="mt-1.5"
           aria-label={`Shape of ${row.label}`}
           data-testid={`host-switcher-new-sandbox-gear-${row.configurationKey}`}
           disabled={props.disabled || row.disabled || composer.stagedBusy}
@@ -128,7 +126,63 @@ export function HostSwitcherNewSandbox(props: {
         >
           <Settings aria-hidden />
         </Button>
+        <NewSandboxTerms label={row.label} subLine={row.subLine} />
       </div>
     </div>
+  );
+}
+
+/** The offer's size, price and payer, a hover or a press away from its row. */
+function NewSandboxTerms(props: {
+  readonly label: string;
+  readonly subLine: string;
+}): ReactNode {
+  const [open, setOpen] = useState(false);
+  const timer = useRef<number | null>(null);
+  const cancel = (): void => {
+    if (timer.current !== null) window.clearTimeout(timer.current);
+    timer.current = null;
+  };
+  useEffect(() => cancel, []);
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          aria-label={`Details for ${props.label}`}
+          data-testid="host-switcher-new-sandbox-info"
+          onPointerEnter={(event) => {
+            if (event.pointerType !== "mouse") return;
+            cancel();
+            timer.current = window.setTimeout(
+              () => setOpen(true),
+              HOVER_CARD_OPEN_DELAY_MS,
+            );
+          }}
+          onPointerLeave={(event) => {
+            if (event.pointerType !== "mouse") return;
+            cancel();
+            setOpen(false);
+          }}
+        >
+          <Info aria-hidden />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent
+        side="right"
+        align="start"
+        className="w-64"
+        data-testid="host-switcher-new-sandbox-terms"
+        onOpenAutoFocus={(event) => event.preventDefault()}
+        {...{ [HOST_SWITCHER_LIST_ATTRIBUTE]: "true" }}
+      >
+        <p className="text-ui-sm font-medium wrap-anywhere">{props.label}</p>
+        <p className="text-ui-xs text-muted-foreground wrap-anywhere">
+          {props.subLine}
+        </p>
+      </PopoverContent>
+    </Popover>
   );
 }

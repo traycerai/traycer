@@ -258,6 +258,33 @@ test("every row of the composer's picker starts on one icon column and one text 
   );
 });
 
+test("the new-sandbox offer is one line and its terms open from the info button", async ({
+  page,
+}) => {
+  await page.setViewportSize(VIEWPORT);
+  await page.goto(fixture("host-picker-composer-footer"));
+  await page.getByRole("button", { name: /^Host: Pro/ }).click();
+  const popup = page.getByTestId("settings-host-switcher-list");
+  const offer = popup.getByTestId("host-switcher-new-sandbox-team:acme");
+  const host = popup.getByRole("option").first();
+  const offerBox = await offer.boundingBox();
+  const hostBox = await host.boundingBox();
+  if (offerBox === null || hostBox === null)
+    throw new Error("the picker rows did not lay out");
+  expect(Math.abs(offerBox.height - hostBox.height)).toBeLessThanOrEqual(1);
+
+  const terms = page.getByTestId("host-switcher-new-sandbox-terms");
+  await expect(terms).toHaveCount(0);
+  await popup
+    .getByRole("button", { name: "Details for New Acme sandbox" })
+    .click();
+  await expect(terms).toBeVisible();
+  await expect(terms).toContainText("$0.14–$1.44 an hour while awake");
+  await expect(terms).toContainText("uses Acme's credits");
+  await expect(terms).toBeInViewport({ ratio: 1 });
+  await expect(popup).toBeVisible();
+});
+
 test("a short window keeps every filter on one line and more than one host in view", async ({
   page,
 }) => {
