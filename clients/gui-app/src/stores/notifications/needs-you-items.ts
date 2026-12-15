@@ -54,7 +54,7 @@ export function needsYouReasonOfRequest(
 
 /**
  * The rows that light `pendingApproval` / `pendingInterview`: an agent
- * approval, interview or secret grant request whose prompt is not yet
+ * approval, interview or request whose prompt is not yet
  * resolved, read or not - the host's indicator SQL and
  * `indicatorContribution` key on resolution alone. Browser prompts belong to
  * their browser tab and are not agent asks.
@@ -68,7 +68,6 @@ export function needsYouReasonOf(
   if (row.resolvedAt !== null) return null;
   if (row.hostKind === "approval.requested") return "approval";
   if (row.hostKind === "interview.requested") return "reply";
-  if (row.hostKind === "secret.grant.requested") return "secret";
   if (row.hostKind === "request.opened") {
     return needsYouReasonOfRequest(row.requestKind ?? null);
   }
@@ -78,7 +77,7 @@ export function needsYouReasonOf(
 /**
  * The task a prompt belongs to: the epic its notification payload names, or
  * `null` when the payload names none (an approval may carry no epic). A
- * secret grant request's payload is the asking agent's chat.
+ * request's payload is the asking agent's chat.
  */
 export function needsYouItemEpicId(item: NeedsYouItem): string | null {
   const payload = item.row.payload;

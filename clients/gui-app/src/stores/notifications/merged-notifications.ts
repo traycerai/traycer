@@ -137,10 +137,6 @@ import { markdownToPlainText } from "@/lib/markdown/markdown-to-plain-text";
 import type { NotificationEntry } from "@traycer/protocol/notifications/notification-entry";
 import { formatNotification } from "@traycer/protocol/notifications/notification-formatter";
 import {
-  secretsDetailFromKnown,
-  type SecretsNotificationDetail,
-} from "@/lib/notifications/secrets-notification-detail";
-import {
   isBotNotification,
   isDroppedNotification,
 } from "@/lib/notifications/dropped-notification-kinds";
@@ -165,10 +161,6 @@ export interface MergedNotificationRow {
    * the normalized navigation payload, where GUI chats and TUI agents both
    * intentionally route through a chat-shaped target. */
   readonly agentSurface?: "gui" | "tui" | null;
-  /** A secrets row's own facts (the grant request to decide, the export's
-   * expiry), read from its typed payload. Absent or `null` on every other
-   * row, and on a secrets row whose payload this build cannot read. */
-  readonly secrets?: SecretsNotificationDetail | null;
   /** What an agent's request asks for, from a `request.opened` row's typed
    * payload. Absent or `null` on every other row, and on a request row whose
    * payload this build cannot read. */
@@ -3111,7 +3103,6 @@ const rowFromHostEntryForOrigin = weakMapMemoize(
       body: presentation.body,
       payload: known === null ? null : navigationPayloadFromKnown(known),
       agentSurface: agentSurfaceOfKnown(known),
-      secrets: secretsDetailFromKnown(known),
       requestKind: requestKindOfKnown(known),
       chatSender,
       filedChatTitle: promptChatTitleOfKnown(known),
@@ -3211,7 +3202,6 @@ export const rowFromCloudFeedRow = weakMapMemoize(function rowFromCloudFeedRow(
     body: fallback.body,
     payload: known === null ? null : navigationPayloadFromKnown(known),
     agentSurface: agentSurfaceOfKnown(known),
-    secrets: secretsDetailFromKnown(known),
     requestKind: requestKindOfKnown(known),
     chatSender,
     filedChatTitle:
@@ -3433,6 +3423,7 @@ const UNSHOWN_PAYLOAD_KINDS = [
   "worktree_deletion",
   "worktree_auto_cleanup",
   "secret_export_minted",
+  "secret_grant_request",
 ] as const;
 
 type UnshownPayload = Extract<
@@ -3507,11 +3498,6 @@ function navigationPayloadFromKnown(
     // the detached folder is a fact about the task's workspace.
     case "workspace_recovery":
       return navigationPayloadForWorkspaceRecovery(known.epicId, known.chatId);
-    // A grant request is about a sandbox agent's chat when the host could name
-    // one, and about nothing navigable otherwise: the decision is complete on
-    // the row itself.
-    case "secret_grant_request":
-      return navigationPayloadForSecretsRow(known.epicId, known.chatId);
   }
 }
 
@@ -3568,14 +3554,6 @@ function navigationPayloadForCollabRow(
         threadId: known.threadId,
       };
   }
-}
-
-function navigationPayloadForSecretsRow(
-  epicId: string | undefined,
-  chatId: string | undefined,
-): NotificationPayload | null {
-  if (epicId === undefined || chatId === undefined) return null;
-  return { kind: "chat", epicId, chatId };
 }
 
 function navigationPayloadForChatStopped(

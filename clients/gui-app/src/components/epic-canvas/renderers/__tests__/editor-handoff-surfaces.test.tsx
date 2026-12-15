@@ -484,7 +484,7 @@ it.each(["remote", "handoff"] as const)(
     });
     const hit = vi
       .spyOn(editor.view, "posAtCoords")
-      .mockReturnValue({ pos: 5, inside: 3, affinity: 0 });
+      .mockReturnValue({ pos: 5, inside: 3 });
     try {
       await waitFor(() =>
         expect(

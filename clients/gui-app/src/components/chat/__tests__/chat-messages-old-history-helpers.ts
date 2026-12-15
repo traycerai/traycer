@@ -54,8 +54,7 @@ export type { SceneProps } from "./chat-messages-old-history-support";
  * What the `chat-messages-old-history-*` suites share besides the scene's
  * components (`chat-messages-old-history-support.tsx`): the transcript of a bot
  * made before bots in tasks, its builders, and the mount and environment
- * helpers. The suite mocks `@/hooks/pr/use-owner-pr-references` itself, which
- * `vi.mock` hoists.
+ * helpers.
  */
 
 export const EPIC_ID = "epic-fold";

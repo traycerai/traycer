@@ -145,7 +145,6 @@ export const RunnerHostInvoke = {
   getTeamEnvironment: "runnerHost:environments:team",
   replaceEnvironmentApiKey: "runnerHost:environments:replaceApiKey",
   getEnvironmentProviders: "runnerHost:environments:providers",
-  decideSecretRequest: "runnerHost:sandboxSecrets:decide",
   openExternalLink: "runnerHost:openExternalLink",
   getRegisteredUrlSchemes: "runnerHost:getRegisteredUrlSchemes",
   requestMicrophoneAccess: "runnerHost:requestMicrophoneAccess",

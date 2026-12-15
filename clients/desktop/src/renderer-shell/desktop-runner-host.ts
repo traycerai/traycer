@@ -217,9 +217,7 @@ import type {
   EnvironmentProvidersFetchResult,
   SandboxGrantsFetchResult,
   TeamEnvironmentFetchResult,
-  SecretRequestDecideFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-secrets";
-import type { SecretRequestDecision } from "@traycer/protocol/host/sandbox-secrets";
 import type {
   SandboxAutomationOpenTarget,
   SandboxCreateRequest,
@@ -420,12 +418,6 @@ export interface DesktopPreloadBridge {
     bearerToken: string,
     environmentId: string,
   ): Promise<EnvironmentProvidersFetchResult>;
-  decideSecretRequest(
-    bearerToken: string,
-    environmentId: string | null,
-    requestId: string,
-    decision: SecretRequestDecision,
-  ): Promise<SecretRequestDecideFetchResult>;
   // Credentials-file token store (tech plan §3): an IPC client of the main
   // `FileTokenStore`. Replaces the renderer-local encrypt-storage token slots.
   tokenStore: ITokenStore;
@@ -1688,20 +1680,6 @@ export class DesktopRunnerHost implements IRunnerHost {
     environmentId: string,
   ): Promise<EnvironmentProvidersFetchResult> {
     return this.bridge.getEnvironmentProviders(bearerToken, environmentId);
-  }
-
-  decideSecretRequest(
-    bearerToken: string,
-    environmentId: string | null,
-    requestId: string,
-    decision: SecretRequestDecision,
-  ): Promise<SecretRequestDecideFetchResult> {
-    return this.bridge.decideSecretRequest(
-      bearerToken,
-      environmentId,
-      requestId,
-      decision,
-    );
   }
 
   beginAuthAttempt(): void {

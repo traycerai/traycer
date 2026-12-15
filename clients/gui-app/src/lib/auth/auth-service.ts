@@ -130,9 +130,7 @@ import type {
   EnvironmentApiKeyReplaceResult,
   SandboxGrantsFetchResult,
   TeamEnvironmentFetchResult,
-  SecretRequestDecideFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-secrets";
-import type { SecretRequestDecision } from "@traycer/protocol/host/sandbox-secrets";
 import {
   fetchEnvironmentInvitations,
   acceptEnvironmentInvitation,
@@ -5325,24 +5323,6 @@ export class AuthService
     );
     if (answer.kind === "unauthorized") void this.revalidateCurrentContext();
     return answer;
-  }
-
-  /** The user's answer to an agent's grant request. */
-  async decideSecretRequest(
-    environmentId: string | null,
-    requestId: string,
-    decision: SecretRequestDecision,
-  ): Promise<SecretRequestDecideFetchResult> {
-    const bearer = this.cloudBearer();
-    if (bearer === null) {
-      return { kind: "unauthorized" };
-    }
-    return this.runnerHost.decideSecretRequest(
-      bearer,
-      environmentId,
-      requestId,
-      decision,
-    );
   }
 
   private async revalidateCurrentContextOnce(

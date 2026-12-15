@@ -634,11 +634,7 @@ describe("ArtifactLinkPopover", () => {
     // "Example" spans positions 1-8; the pointer enters mid-word, resolving
     // (via posAtCoords) to position 5 - distinct from the link's range.from
     // (1) that the pre-fix implementation always anchored to.
-    vi.spyOn(editor.view, "posAtCoords").mockReturnValue({
-      pos: 5,
-      inside: 5,
-      affinity: 0,
-    });
+    vi.spyOn(editor.view, "posAtCoords").mockReturnValue({ pos: 5, inside: 5 });
     fireEvent.pointerOver(anchor, { clientX: 15, clientY: 140 });
     await act(() => vi.advanceTimersByTimeAsync(300));
 
@@ -668,11 +664,7 @@ describe("ArtifactLinkPopover", () => {
     const anchor = editor.view.dom.querySelector("a");
     if (anchor === null) throw new Error("Expected anchor");
 
-    vi.spyOn(editor.view, "posAtCoords").mockReturnValue({
-      pos: 6,
-      inside: 6,
-      affinity: 0,
-    });
+    vi.spyOn(editor.view, "posAtCoords").mockReturnValue({ pos: 6, inside: 6 });
     fireEvent.pointerOver(anchor, { clientX: 15, clientY: 140 });
     await act(() => vi.advanceTimersByTimeAsync(300));
 
@@ -698,11 +690,7 @@ describe("ArtifactLinkPopover", () => {
     const anchor = editor.view.dom.querySelector("a");
     if (anchor === null) throw new Error("Expected anchor");
 
-    vi.spyOn(editor.view, "posAtCoords").mockReturnValue({
-      pos: 4,
-      inside: 4,
-      affinity: 0,
-    });
+    vi.spyOn(editor.view, "posAtCoords").mockReturnValue({ pos: 4, inside: 4 });
     fireEvent.pointerOver(anchor, { clientX: 15, clientY: 140 });
 
     // The scroll happens WHILE the 300ms show delay is still pending - a

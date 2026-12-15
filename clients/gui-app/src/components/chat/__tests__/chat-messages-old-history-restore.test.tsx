@@ -35,10 +35,6 @@ import {
   setLegendListMessageRowHeightOverrides,
 } from "./legend-list-test-environment";
 
-vi.mock("@/hooks/pr/use-owner-pr-references", () => ({
-  useOwnerPrItems: () => [],
-}));
-
 vi.mock("@/stores/epics/canvas/tile-instance-liveness", () => ({
   isEpicCanvasTileInstanceLive: () => true,
 }));

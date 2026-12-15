@@ -79,13 +79,16 @@ const SHOWN_WHILE_POINTED = cn(
  * The capsule: a raised surface of the chat's own ground (`--canvas`, a step
  * lighter in a dark theme) on a hairline and a soft shadow, a 4px shell
  * around 28px keys with no gap, 16px icons, the keys quiet until pointed at,
- * focused or holding an open menu. The 8px between it and the bubble is the
- * capsule's to the pointer (`before:`), so the pointer crosses from one to
- * the other without it going.
+ * focused or holding an open menu. The hairline is drawn inside its box
+ * (`inset`): the box is kept inside its row, which paints nothing outside its
+ * own box, and a same-sender row's top is the bubble's, so a hairline drawn
+ * outside the box lost its top there. The 8px between it and the bubble is
+ * the capsule's to the pointer (`before:`), so the pointer crosses from one
+ * to the other without it going.
  */
 const CAPSULE = cn(
   "absolute z-10 p-1 before:absolute before:inset-y-0 before:w-2 before:content-['']",
-  "bg-canvas shadow-[0_0_0_1px_color-mix(in_oklab,var(--foreground)_12%,transparent),0_2px_4px_rgb(0_0_0/0.05),0_6px_16px_rgb(0_0_0/0.09)] dark:bg-[color-mix(in_oklab,var(--foreground)_6%,var(--canvas))]",
+  "bg-canvas shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--foreground)_12%,transparent),0_2px_4px_rgb(0_0_0/0.05),0_6px_16px_rgb(0_0_0/0.09)] dark:bg-[color-mix(in_oklab,var(--foreground)_6%,var(--canvas))]",
   "text-[color-mix(in_oklab,var(--foreground)_81%,var(--canvas))] [&_svg]:size-4 [&_svg]:stroke-[1.8]",
   "[&_button]:transition-colors [&_button]:duration-90 [&_button]:ease-out [&_button:is(:hover,:focus-visible,[data-state=open])]:bg-[color-mix(in_oklab,var(--foreground)_10%,var(--canvas))] [&_button:is(:hover,:focus-visible,[data-state=open])]:text-foreground",
   "[&_button:focus-visible]:border-transparent [&_button:focus-visible]:ring-2 [&_button:focus-visible]:ring-ring [&_button:focus-visible]:ring-inset",
