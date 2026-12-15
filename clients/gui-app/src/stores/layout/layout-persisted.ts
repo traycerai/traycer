@@ -84,7 +84,7 @@ export const DEFAULT_LAYOUT_SNAPSHOT: LayoutSnapshot = {
  *   arranged keeps every position, stack and divider, and gains the new panels
  *   where `normalizeRail` puts them. A later change to the shipped rail at
  *   this same version is tracked by `railDefaultRevision`
- *   ({@link withRailDefaultApplied}), not by a new version.
+ *   ({@link railDefaultDue}), not by a new version.
  *
  * 2 to 6 were written only by pre-release builds of this store and are
  * deliberately NOT reused: zustand skips `migrate` when the stored version
@@ -272,7 +272,9 @@ const VERSION_11_COMPARABLE_RAIL = readVersion11Rail(VERSION_11_RAIL);
 export const RAIL_DEFAULT_REVISION = 1;
 
 /** A record's own `railDefaultRevision`, or 0 for one that has none. */
-function storedRailDefaultRevision(stored: Record<string, unknown>): number {
+export function storedRailDefaultRevision(
+  stored: Record<string, unknown>,
+): number {
   const revision = stored.railDefaultRevision;
   return typeof revision === "number" && Number.isFinite(revision)
     ? revision
@@ -280,25 +282,20 @@ function storedRailDefaultRevision(stored: Record<string, unknown>): number {
 }
 
 /**
- * The arrangement a record reads as, once today's shipped rail has been
- * applied to it. A record not yet read against {@link RAIL_DEFAULT_REVISION}
- * whose rail is still the earlier shipped one ({@link VERSION_11_RAIL}) gets
- * today's: nobody chose the old one. Any other rail is the person's and is kept.
- * A record that already carries the revision is never moved again, so a person
- * who rebuilds the old stack on purpose keeps it.
+ * Whether a record's rail is drawn as today's shipped rail instead of as it
+ * is stored: a record not yet read against {@link RAIL_DEFAULT_REVISION}
+ * whose rail is still the earlier shipped one ({@link VERSION_11_RAIL}).
+ * Nobody chose that one. Any other rail is the person's and is kept. A record
+ * that already carries the revision is never moved again, so a person who
+ * rebuilds the old stack on purpose keeps it.
  */
-export function withRailDefaultApplied(
-  stored: Record<string, unknown>,
-  arrangement: LayoutArrangement,
-): LayoutArrangement {
-  if (storedRailDefaultRevision(stored) >= RAIL_DEFAULT_REVISION) {
-    return arrangement;
-  }
+export function railDefaultDue(stored: Record<string, unknown>): boolean {
+  if (storedRailDefaultRevision(stored) >= RAIL_DEFAULT_REVISION) return false;
   const rail = recordOrEmpty(stored.arrangement).rail;
-  if (!Array.isArray(rail)) return arrangement;
-  return areRailsEqual(readVersion11Rail(rail), VERSION_11_COMPARABLE_RAIL)
-    ? { ...arrangement, rail: DEFAULT_RAIL }
-    : arrangement;
+  return (
+    Array.isArray(rail) &&
+    areRailsEqual(readVersion11Rail(rail), VERSION_11_COMPARABLE_RAIL)
+  );
 }
 
 /**
