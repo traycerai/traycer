@@ -34,7 +34,7 @@ function composerField(page: Page): Locator {
   return page.getByRole("textbox", { name: /^Ask anything/ });
 }
 
-function overlay(page: Page, paneIndex = 0): Locator {
+function overlay(page: Page, paneIndex: number): Locator {
   return page
     .getByTestId("pane-drop-zone")
     .nth(paneIndex)
@@ -114,7 +114,7 @@ test("a Build runner row splits right, moves its open tab once, and still mentio
   const right = await panePoint(page, 0, "right");
   await page.mouse.move(right.x, right.y, { steps: 12 });
   await nextFrames(page, 2);
-  await expect(overlay(page)).toHaveAttribute("data-position", "right");
+  await expect(overlay(page, 0)).toHaveAttribute("data-position", "right");
   await picture(page, testInfo, "bot-over-right-half");
   await page.mouse.up();
   await expect.poll(() => dragging(page)).toBe(false);
@@ -142,7 +142,7 @@ test("a bot row dropped at a pane centre opens as that pane's tab", async () => 
   const right = await panePoint(page, 0, "right");
   await page.mouse.move(right.x, right.y, { steps: 12 });
   await nextFrames(page, 2);
-  await expect(overlay(page)).toHaveAttribute("data-position", "right");
+  await expect(overlay(page, 0)).toHaveAttribute("data-position", "right");
   await page.mouse.up();
   await expect.poll(() => panes(page)).toEqual([[RUNNER_NAME], [RELEASE_NAME]]);
 

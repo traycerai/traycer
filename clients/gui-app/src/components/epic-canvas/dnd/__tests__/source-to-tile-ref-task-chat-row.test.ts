@@ -47,8 +47,8 @@ function chat(title: string, chatKind: "bot" | "thread"): ChatProjection {
   return {
     id: CHAT_ID,
     title,
-    parentId: chatKind === "thread" ? "parent-bot" : null,
-    threadOf: chatKind === "thread" ? "parent-bot" : null,
+    parentId: chatKind === "thread" ? "parent-bot" : undefined,
+    threadOf: chatKind === "thread" ? "parent-bot" : undefined,
     chatKind,
     createdAt: 1,
     updatedAt: 1,
@@ -63,9 +63,7 @@ function chat(title: string, chatKind: "bot" | "thread"): ChatProjection {
   };
 }
 
-function rowSource(
-  overrides: Partial<EpicCanvasSidebarNodeDragData> = {},
-): EpicCanvasSidebarNodeDragData {
+function rowSource(): EpicCanvasSidebarNodeDragData {
   return {
     kind: SIDEBAR_NODE_DND_TYPE,
     epicId: EPIC_ID,
@@ -75,8 +73,13 @@ function rowSource(
     ownerUserId: OWNER_ID,
     chatRow: true,
     mentionOnly: false,
-    ...overrides,
   };
+}
+
+function rowSourceWith(
+  overrides: Partial<EpicCanvasSidebarNodeDragData>,
+): EpicCanvasSidebarNodeDragData {
+  return { ...rowSource(), ...overrides };
 }
 
 function openTask(): void {
@@ -142,10 +145,10 @@ describe("sourceToTileRef for task chat rows", () => {
     expect(sourceToTileRef(rowSource())).toMatchObject({
       name: displayTitle("", "thread"),
     });
-    expect(sourceToTileRef(rowSource({ nodeId: "gone" }))).toBeNull();
-    expect(sourceToTileRef(rowSource({ hostId: "host-other" }))).toBeNull();
+    expect(sourceToTileRef(rowSourceWith({ nodeId: "gone" }))).toBeNull();
+    expect(sourceToTileRef(rowSourceWith({ hostId: "host-other" }))).toBeNull();
     expect(
-      sourceToTileRef(rowSource({ ownerUserId: "owner-other" })),
+      sourceToTileRef(rowSourceWith({ ownerUserId: "owner-other" })),
     ).toBeNull();
   });
 
@@ -173,7 +176,7 @@ describe("sourceToTileRef for task chat rows", () => {
   });
 
   it("leaves an artifact row on the existing artifact branch", () => {
-    expect(sourceToTileRef(rowSource({ hostId: "host-other" }))).toBeNull();
+    expect(sourceToTileRef(rowSourceWith({ hostId: "host-other" }))).toBeNull();
     const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
     if (handle === null) throw new Error("task session was not opened");
     handle.store.setState((state) => ({
@@ -185,19 +188,22 @@ describe("sourceToTileRef for task chat rows", () => {
             id: "artifact-1",
             kind: "ticket",
             title: "Existing artifact",
+            folderName: "existing-artifact",
+            parentId: null,
+            artifactRoomId: null,
             status: null,
             createdAt: 1,
             updatedAt: 1,
-            deletedAt: null,
+            createdManually: false,
           },
         },
       },
     }));
     expect(
       sourceToTileRef(
-        rowSource({
+        rowSourceWith({
           nodeId: "artifact-1",
-          ownerUserId: null,
+          ownerUserId: undefined,
           chatRow: false,
         }),
       ),

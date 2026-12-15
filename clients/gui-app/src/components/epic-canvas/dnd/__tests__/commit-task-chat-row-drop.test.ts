@@ -35,8 +35,8 @@ const noopStreamClientFactory: EpicStreamClientFactory = () => ({
 const CHAT: ChatProjection = {
   id: CHAT_ID,
   title: "Build runner",
-  parentId: null,
-  threadOf: null,
+  parentId: undefined,
+  threadOf: undefined,
   chatKind: "bot",
   createdAt: 1,
   updatedAt: 1,
@@ -71,10 +71,10 @@ function wrongOwner(
   return { ...source, ownerUserId: "different-owner" };
 }
 
-function tile(id: string, instanceId = `instance-${id}`): EpicNodeRef {
+function tile(id: string): EpicNodeRef {
   return {
     id,
-    instanceId,
+    instanceId: `instance-${id}`,
     type: "spec",
     name: id,
     hostId: HOST_ID,
@@ -91,6 +91,25 @@ function chatRefs(tabId: string) {
   return Object.values(canvasFor(tabId).tilesByInstanceId).filter(
     (ref) => ref.type === "chat" && ref.id === CHAT_ID,
   );
+}
+
+function paneAt(tabId: string, index: number) {
+  const pane = collectPanes(canvasFor(tabId).root)[index];
+  if (pane === undefined) throw new Error(`pane ${index} missing for ${tabId}`);
+  return pane;
+}
+
+function tileForInstance(tabId: string, instanceId: string): EpicNodeRef {
+  const ref = canvasFor(tabId).tilesByInstanceId[instanceId];
+  if (ref === undefined)
+    throw new Error(`tile ${instanceId} missing for ${tabId}`);
+  return ref;
+}
+
+function firstChatRef(tabId: string): EpicNodeRef {
+  const ref = chatRefs(tabId)[0];
+  if (ref === undefined) throw new Error(`chat ref missing for ${tabId}`);
+  return ref;
 }
 
 function placeChat(
@@ -158,14 +177,14 @@ describe("committing a task chat row onto the canvas", () => {
     const canvasStore = useEpicCanvasStore.getState();
     const tabId = canvasStore.openEpicTab(EPIC_ID, "Task");
     canvasStore.openTileInTab(tabId, tile("anchor"));
-    const paneId = collectPanes(canvasFor(tabId).root)[0].id;
+    const paneId = paneAt(tabId, 0).id;
 
     expect(placeChat(tabId, paneId, 1, "right")).toBe(true);
     const panes = collectPanes(canvasFor(tabId).root);
     expect(panes).toHaveLength(2);
     expect(
-      panes[1].tabInstanceIds.map(
-        (id) => canvasFor(tabId).tilesByInstanceId[id].name,
+      paneAt(tabId, 1).tabInstanceIds.map(
+        (id) => tileForInstance(tabId, id).name,
       ),
     ).toEqual(["Build runner"]);
   });
@@ -175,14 +194,12 @@ describe("committing a task chat row onto the canvas", () => {
     const tabId = canvasStore.openEpicTab(EPIC_ID, "Task");
     canvasStore.openTileInTab(tabId, tile("first"));
     canvasStore.openTileInTab(tabId, tile("second"));
-    const paneId = collectPanes(canvasFor(tabId).root)[0].id;
+    const paneId = paneAt(tabId, 0).id;
 
     expect(placeChat(tabId, paneId, 2, "center")).toBe(true);
-    const pane = collectPanes(canvasFor(tabId).root)[0];
+    const pane = paneAt(tabId, 0);
     expect(
-      pane.tabInstanceIds.map(
-        (id) => canvasFor(tabId).tilesByInstanceId[id].id,
-      ),
+      pane.tabInstanceIds.map((id) => tileForInstance(tabId, id).id),
     ).toEqual(["first", "second", CHAT_ID]);
   });
 
@@ -192,7 +209,7 @@ describe("committing a task chat row onto the canvas", () => {
     for (const id of ["first", "second", "third"]) {
       canvasStore.openTileInTab(tabId, tile(id));
     }
-    const paneId = collectPanes(canvasFor(tabId).root)[0].id;
+    const paneId = paneAt(tabId, 0).id;
     const target = {
       kind: "artifact-tab-strip-end",
       viewTabId: tabId,
@@ -220,11 +237,9 @@ describe("committing a task chat row onto the canvas", () => {
         rawNestedFocus,
       ),
     ).toBe(true);
-    const pane = collectPanes(canvasFor(tabId).root)[0];
+    const pane = paneAt(tabId, 0);
     expect(
-      pane.tabInstanceIds.map(
-        (id) => canvasFor(tabId).tilesByInstanceId[id].id,
-      ),
+      pane.tabInstanceIds.map((id) => tileForInstance(tabId, id).id),
     ).toEqual(["first", CHAT_ID, "second", "third"]);
   });
 
@@ -235,14 +250,14 @@ describe("committing a task chat row onto the canvas", () => {
     expect(result).not.toBeNull();
     if (result === null) return;
     expect(chatRefs(result.tabId)).toHaveLength(1);
-    expect(chatRefs(result.tabId)[0].name).toBe("Build runner");
+    expect(firstChatRef(result.tabId).name).toBe("Build runner");
   });
 
   it("moves an already-open chat to the new right pane without duplicating its instance", () => {
     const canvasStore = useEpicCanvasStore.getState();
     const tabId = canvasStore.openEpicTab(EPIC_ID, "Task");
     canvasStore.openTileInTab(tabId, tile("anchor-a"));
-    const paneA = collectPanes(canvasFor(tabId).root)[0];
+    const paneA = paneAt(tabId, 0);
     canvasStore.openTileInTab(tabId, {
       id: CHAT_ID,
       instanceId: "chat-instance-to-move",
@@ -251,12 +266,12 @@ describe("committing a task chat row onto the canvas", () => {
       hostId: HOST_ID,
     });
     canvasStore.splitPaneWithNode(tabId, paneA.id, "right", tile("anchor-b"));
-    const paneB = collectPanes(canvasFor(tabId).root)[1];
+    const paneB = paneAt(tabId, 1);
 
     expect(placeChat(tabId, paneB.id, 1, "right")).toBe(true);
     const placed = canvasFor(tabId);
     expect(chatRefs(tabId)).toHaveLength(1);
-    expect(chatRefs(tabId)[0].instanceId).toBe("chat-instance-to-move");
+    expect(firstChatRef(tabId).instanceId).toBe("chat-instance-to-move");
     const newRightPane = collectPanes(placed.root).find((pane) =>
       pane.tabInstanceIds.includes("chat-instance-to-move"),
     );
