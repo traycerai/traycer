@@ -99,7 +99,10 @@ import {
 } from "@/components/courier/use-courier-touch-line";
 import { COURIER_PERSON_BUBBLE_WIDTH } from "@/components/courier/courier-cards";
 import { COURIER_STRIP_ROOM } from "@/components/courier/courier-strip-room";
-import { CourierStampedBubble } from "@/components/courier/courier-bubble-stamp";
+import {
+  CourierStampedBubble,
+  type CourierBubbleWaiting,
+} from "@/components/courier/courier-bubble-stamp";
 import { CourierMessageDetailsButton } from "@/components/courier/courier-message-details";
 import { useCourierThreadMarks } from "@/components/courier/courier-thread-context";
 import {
@@ -137,9 +140,13 @@ import type {
 } from "./chat-message";
 import { ChatMessageTimestamp } from "./chat-message-timestamp";
 import { isUnstoredLocalSend } from "@/stores/composer/chat-store";
-import { userRowStatus, userRowStatusLabel } from "./user-row-status-label";
+import {
+  userRowStatus,
+  userRowStatusLabel,
+  type UserRowStatus,
+} from "./user-row-status-label";
 import { useSentMessageSelection } from "./sent-message-selection";
-import { useExplainWaitingSend } from "./waiting-send-context";
+import { useWaitingSend, type WaitingSendOffer } from "./waiting-send-context";
 import {
   createSentImageBytes,
   SentImageBytesContext,
@@ -399,7 +406,7 @@ function RequestAnswerBubble(props: {
         <UserMessageBubble>
           <UserMessageStamp
             messageId={props.messageId}
-            faded={false}
+            status={null}
             waitingQueueItemId={null}
           >
             {recorded === null ? (
@@ -858,7 +865,8 @@ function UserMessageDisplayView({
   // text is clamped: measured again whenever it can change, with the setting.
   const timesShown = useTimestampsShown();
   // On its way to the model until the bot takes it: drawn with the thin bar
-  // on the bubble's edge, and fainter until the host has it.
+  // on the bubble's edge, fainter until the host has it, and "Waiting" in
+  // place of its time from then until the bot takes it.
   const status = userRowStatus(message, actions);
   useLayoutEffect(() => {
     const el = contentRef.current;
@@ -956,7 +964,7 @@ function UserMessageDisplayView({
         <UserMessageBubble onItsWay={status !== null}>
           <UserMessageStamp
             messageId={message.id}
-            faded={status === "sending"}
+            status={status}
             waitingQueueItemId={message.waitingForTurn?.queueItemId ?? null}
           >
             <UserMessageAttachmentGallery
@@ -1124,39 +1132,57 @@ function UserMessageCornerActions(props: UserMessageActionsInput): ReactNode {
   );
 }
 
+/** The name and tooltip of "Waiting", by the step a tap on it opens. */
+const WAITING_STEP_LABEL: Readonly<Record<WaitingSendOffer["action"], string>> =
+  {
+    send_now: "Waiting. Send now",
+    end_turn: "Waiting. End the turn and send",
+  };
+
 /**
  * In a bot's conversation, the bubble's content with its time in the corner,
  * drawn as a bot's bubble draws its own, from the first paint and whatever
  * the message's way to the model; the content alone anywhere else. Until the
- * host has the message its content is drawn fainter there (`faded`). One that
- * must wait for the running turn reads "Waiting" there too, which asks
- * whether to end the turn.
+ * host has the message its content is drawn fainter there (`faded`). While
+ * the host holds it and the bot has not taken it, whatever the reason, it
+ * reads "Waiting" there in place of its time. One that must wait for the
+ * running turn makes the word a button, named by what its question offers,
+ * where this chat can answer it now.
  */
 function UserMessageStamp(props: {
   readonly messageId: string;
-  readonly faded: boolean;
+  readonly status: UserRowStatus | null;
   /** The queue item of a message that must wait, else `null`. */
   readonly waitingQueueItemId: string | null;
   readonly children: ReactNode;
 }): ReactNode {
   const courierSkin = useCourierSkin();
   const time = useCourierThreadMarks()?.personBubbleTime.get(props.messageId);
-  const explainWaiting = useExplainWaitingSend();
-  const { waitingQueueItemId } = props;
-  const onWaiting = useMemo(
-    () =>
-      waitingQueueItemId === null || explainWaiting === null
-        ? null
-        : () => explainWaiting(waitingQueueItemId),
-    [explainWaiting, waitingQueueItemId],
-  );
+  const waitingSend = useWaitingSend();
+  const { status, waitingQueueItemId } = props;
+  const waiting = useMemo((): CourierBubbleWaiting | null => {
+    if (status !== "waiting") return null;
+    const offer =
+      waitingQueueItemId === null
+        ? undefined
+        : waitingSend?.offers.get(waitingQueueItemId);
+    if (waitingSend === null || offer === undefined) return { step: null };
+    const { open } = waitingSend;
+    return {
+      step: {
+        label: WAITING_STEP_LABEL[offer.action],
+        pending: offer.pending,
+        onOpen: () => open(offer.queueItemId),
+      },
+    };
+  }, [status, waitingQueueItemId, waitingSend]);
   if (!courierSkin) return props.children;
   return (
     <CourierStampedBubble
       side="person"
       time={time ?? null}
-      faded={props.faded}
-      waiting={onWaiting}
+      faded={status === "sending"}
+      waiting={waiting}
     >
       {props.children}
     </CourierStampedBubble>

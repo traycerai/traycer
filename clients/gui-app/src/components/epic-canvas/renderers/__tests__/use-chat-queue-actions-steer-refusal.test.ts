@@ -1121,7 +1121,7 @@ describe("explainWaitingSend", () => {
     });
 
     act(() => {
-      tile.result.current.explainWaitingSend("queue-1");
+      tile.result.current.waitingSend.open("queue-1");
     });
 
     expect(tile.result.current.steerRestart.open).toBe(true);
@@ -1152,7 +1152,7 @@ describe("explainWaitingSend", () => {
     });
 
     act(() => {
-      tile.result.current.explainWaitingSend("queue-1");
+      tile.result.current.waitingSend.open("queue-1");
     });
 
     expect(tile.result.current.steerRestart.open).toBe(true);
@@ -1184,7 +1184,7 @@ describe("explainWaitingSend", () => {
     });
 
     act(() => {
-      tile.result.current.explainWaitingSend("queue-1");
+      tile.result.current.waitingSend.open("queue-1");
     });
 
     expect(tile.result.current.steerRestart.open).toBe(true);
@@ -1225,7 +1225,7 @@ describe("explainWaitingSend", () => {
     });
 
     act(() => {
-      tile.result.current.explainWaitingSend("queue-1");
+      tile.result.current.waitingSend.open("queue-1");
     });
 
     expect(tile.result.current.steerRestart.open).toBe(true);
@@ -1249,7 +1249,7 @@ describe("explainWaitingSend", () => {
     });
 
     act(() => {
-      tile.result.current.explainWaitingSend("queue-1");
+      tile.result.current.waitingSend.open("queue-1");
     });
     expect(tile.result.current.steerRestart.open).toBe(true);
     const staleConfirm = tile.result.current.steerRestart.onRestart;
@@ -1328,7 +1328,7 @@ describe("explainWaitingSend", () => {
     });
 
     act(() => {
-      tile.result.current.explainWaitingSend("queue-1");
+      tile.result.current.waitingSend.open("queue-1");
     });
     expect(tile.result.current.steerRestart.open).toBe(true);
     const staleConfirm = tile.result.current.steerRestart.onRestart;
@@ -1353,7 +1353,7 @@ describe("explainWaitingSend", () => {
     );
 
     act(() => {
-      tile.result.current.explainWaitingSend("queue-1");
+      tile.result.current.waitingSend.open("queue-1");
     });
     expect(tile.result.current.steerRestart.open).toBe(true);
 
@@ -1376,7 +1376,7 @@ describe("explainWaitingSend", () => {
 
     // Calling explainWaitingSend while the frame is still in flight does not open.
     act(() => {
-      tile.result.current.explainWaitingSend("queue-1");
+      tile.result.current.waitingSend.open("queue-1");
     });
     expect(tile.result.current.steerRestart.open).toBe(false);
   });
@@ -1400,8 +1400,8 @@ describe("explainWaitingSend", () => {
     );
 
     act(() => {
-      tileA.result.current.explainWaitingSend("queue-1");
-      tileB.result.current.explainWaitingSend("queue-1");
+      tileA.result.current.waitingSend.open("queue-1");
+      tileB.result.current.waitingSend.open("queue-1");
     });
     expect(tileA.result.current.steerRestart.open).toBe(true);
     expect(tileB.result.current.steerRestart.open).toBe(true);
@@ -1424,7 +1424,7 @@ describe("explainWaitingSend", () => {
       item: { ...queuedRow(), status: "pending", settings: SETTINGS },
     });
     act(() => {
-      idle.tile.result.current.explainWaitingSend("queue-1");
+      idle.tile.result.current.waitingSend.open("queue-1");
     });
     expect(idle.tile.result.current.steerRestart.open).toBe(false);
     expect(idle.queueSteerNow).not.toHaveBeenCalled();
@@ -1434,7 +1434,7 @@ describe("explainWaitingSend", () => {
       item: { ...queuedRow(), status: "pending", settings: SETTINGS },
     });
     act(() => {
-      running.tile.result.current.explainWaitingSend("queue-missing");
+      running.tile.result.current.waitingSend.open("queue-missing");
     });
     expect(running.tile.result.current.steerRestart.open).toBe(false);
     expect(running.queueSteerNow).not.toHaveBeenCalled();
@@ -1495,7 +1495,7 @@ describe("explainWaitingSend", () => {
     });
 
     act(() => {
-      tile.result.current.explainWaitingSend("queue-a");
+      tile.result.current.waitingSend.open("queue-a");
     });
     act(() => {
       tile.result.current.steerRestart.onRestart();
@@ -1509,7 +1509,7 @@ describe("explainWaitingSend", () => {
     );
 
     act(() => {
-      tile.result.current.explainWaitingSend("queue-b");
+      tile.result.current.waitingSend.open("queue-b");
     });
     const identityB = tile.result.current.steerRestart.identity;
     const waitingB = tile.result.current.steerRestart.waiting;
@@ -1567,7 +1567,7 @@ describe("explainWaitingSend", () => {
     });
 
     act(() => {
-      tile.result.current.explainWaitingSend("queue-1");
+      tile.result.current.waitingSend.open("queue-1");
     });
     act(() => {
       tile.result.current.steerRestart.onRestart();
@@ -1605,7 +1605,7 @@ describe("explainWaitingSend", () => {
     });
 
     act(() => {
-      tile.result.current.explainWaitingSend("queue-1");
+      tile.result.current.waitingSend.open("queue-1");
     });
 
     expect(tile.result.current.steerRestart.open).toBe(true);
@@ -1633,7 +1633,7 @@ describe("explainWaitingSend", () => {
     });
 
     act(() => {
-      tile.result.current.explainWaitingSend("queue-1");
+      tile.result.current.waitingSend.open("queue-1");
     });
     act(() => {
       tile.result.current.steerRestart.onRestart();
@@ -1669,7 +1669,7 @@ describe("explainWaitingSend", () => {
     });
 
     act(() => {
-      tile.result.current.explainWaitingSend("queue-1");
+      tile.result.current.waitingSend.open("queue-1");
     });
 
     expect(tile.result.current.steerRestart.open).toBe(true);
@@ -1697,7 +1697,7 @@ describe("explainWaitingSend", () => {
     });
 
     act(() => {
-      tile.result.current.explainWaitingSend("queue-1");
+      tile.result.current.waitingSend.open("queue-1");
     });
     act(() => {
       tile.result.current.steerRestart.onRestart();
@@ -1717,7 +1717,7 @@ describe("explainWaitingSend", () => {
     expect(handle.store.getState().steerRestartRefusals).toHaveLength(1);
 
     act(() => {
-      tile.result.current.explainWaitingSend("queue-1");
+      tile.result.current.waitingSend.open("queue-1");
     });
 
     expect(tile.result.current.steerRestart.open).toBe(true);
@@ -1757,7 +1757,7 @@ describe("explainWaitingSend", () => {
     });
 
     act(() => {
-      tile.result.current.explainWaitingSend("queue-1");
+      tile.result.current.waitingSend.open("queue-1");
     });
     act(() => {
       tile.result.current.steerRestart.onRestart();
@@ -1774,7 +1774,7 @@ describe("explainWaitingSend", () => {
     });
 
     act(() => {
-      tile.result.current.explainWaitingSend("queue-1");
+      tile.result.current.waitingSend.open("queue-1");
     });
     expect(tile.result.current.steerRestart.open).toBe(true);
     expect(tile.result.current.steerRestart.reasons).toEqual(["images"]);
@@ -1789,11 +1789,238 @@ describe("explainWaitingSend", () => {
     expect(handle.store.getState().steerRestartRefusals).toHaveLength(1);
 
     act(() => {
-      tile.result.current.explainWaitingSend("queue-1");
+      tile.result.current.waitingSend.open("queue-1");
     });
 
     expect(tile.result.current.steerRestart.open).toBe(true);
     expect(tile.result.current.steerRestart.reasons).toEqual(["images"]);
     expect(tile.result.current.steerRestart.waiting).toBeNull();
+  });
+
+  describe("waitingSend offers", () => {
+    it("offers send_now when steering is supported and settings match, and end_turn when settings differ or steering is unsupported", () => {
+      const steeringTurn: ChatActiveTurn = {
+        ...runningTurn("turn-1"),
+        sameTurnSteeringSupported: true,
+      };
+      const { handle, tile } = setupWaiting({
+        activeTurn: steeringTurn,
+        item: { ...queuedRow(), status: "pending", settings: SETTINGS },
+      });
+
+      expect(tile.result.current.waitingSend.offers.get("queue-1")).toEqual({
+        queueItemId: "queue-1",
+        action: "send_now",
+        pending: false,
+      });
+
+      act(() => {
+        handle.store.setState({
+          activeTurn: {
+            ...steeringTurn,
+            harnessId: "claude",
+            model: "claude-sonnet-4-5",
+          },
+        });
+      });
+
+      expect(tile.result.current.waitingSend.offers.get("queue-1")).toEqual({
+        queueItemId: "queue-1",
+        action: "end_turn",
+        pending: false,
+      });
+
+      act(() => {
+        handle.store.setState({
+          activeTurn: {
+            ...steeringTurn,
+            sameTurnSteeringSupported: false,
+          },
+        });
+      });
+
+      expect(tile.result.current.waitingSend.offers.get("queue-1")).toEqual({
+        queueItemId: "queue-1",
+        action: "end_turn",
+        pending: false,
+      });
+    });
+
+    it("switches the offer to end_turn after a current host refusal of this tile's Send now", () => {
+      const steeringTurn: ChatActiveTurn = {
+        ...runningTurn("turn-1"),
+        sameTurnSteeringSupported: true,
+      };
+      const { callbacks, tile, steerFrames } = setupSendNowChat({
+        items: [
+          {
+            ...queuedRow(),
+            status: "fallback",
+            settings: SETTINGS,
+            updatedAt: 1,
+          },
+        ],
+        activeTurn: steeringTurn,
+      });
+
+      expect(tile.result.current.waitingSend.offers.get("queue-1")).toEqual({
+        queueItemId: "queue-1",
+        action: "send_now",
+        pending: false,
+      });
+
+      act(() => {
+        tile.result.current.waitingSend.open("queue-1");
+      });
+      act(() => {
+        tile.result.current.steerRestart.onRestart();
+      });
+      const [frame] = steerFrames();
+
+      act(() => {
+        ack(callbacks, {
+          clientActionId: frame.clientActionId,
+          action: "queueSteerNow",
+          refusedUnconfirmed: true,
+          steerRestartReasons: ["images"],
+        });
+      });
+
+      expect(tile.result.current.waitingSend.offers.get("queue-1")).toEqual({
+        queueItemId: "queue-1",
+        action: "end_turn",
+        pending: false,
+      });
+    });
+
+    it("marks the offer pending while a queueSteerNow frame is in flight and clears pending once the host answers", () => {
+      const steeringTurn: ChatActiveTurn = {
+        ...runningTurn("turn-1"),
+        sameTurnSteeringSupported: true,
+      };
+      const { callbacks, tile, steerFrames } = setupSendNowChat({
+        items: [
+          {
+            ...queuedRow(),
+            status: "pending",
+            settings: SETTINGS,
+            updatedAt: 1,
+          },
+        ],
+        activeTurn: steeringTurn,
+      });
+
+      act(() => {
+        tile.result.current.waitingSend.open("queue-1");
+      });
+      act(() => {
+        tile.result.current.steerRestart.onRestart();
+      });
+      const [frame] = steerFrames();
+
+      expect(tile.result.current.waitingSend.offers.get("queue-1")).toEqual({
+        queueItemId: "queue-1",
+        action: "send_now",
+        pending: true,
+      });
+
+      act(() => {
+        ack(callbacks, {
+          clientActionId: frame.clientActionId,
+          action: "queueSteerNow",
+          refusedUnconfirmed: false,
+        });
+      });
+
+      expect(tile.result.current.waitingSend.offers.get("queue-1")).toEqual({
+        queueItemId: "queue-1",
+        action: "send_now",
+        pending: false,
+      });
+    });
+
+    it("omits the offer when read-only, disconnected, or the turn is stopping", () => {
+      const steeringTurn: ChatActiveTurn = {
+        ...runningTurn("turn-1"),
+        sameTurnSteeringSupported: true,
+      };
+      const { handle, tile } = setupWaiting({
+        activeTurn: steeringTurn,
+        item: { ...queuedRow(), status: "pending", settings: SETTINGS },
+      });
+
+      expect(tile.result.current.waitingSend.offers.has("queue-1")).toBe(true);
+
+      act(() => {
+        handle.store.setState({
+          access: { role: "viewer", ownerUserId: "user-1", canAct: false },
+        });
+      });
+      expect(tile.result.current.waitingSend.offers.has("queue-1")).toBe(false);
+
+      act(() => {
+        handle.store.setState({
+          access: { role: "owner", ownerUserId: "user-1", canAct: true },
+          connectionStatus: "reconnecting",
+        });
+      });
+      expect(tile.result.current.waitingSend.offers.has("queue-1")).toBe(false);
+
+      act(() => {
+        handle.store.setState({
+          connectionStatus: "open",
+          activeTurn: { ...steeringTurn, status: "stopping" },
+        });
+      });
+      expect(tile.result.current.waitingSend.offers.has("queue-1")).toBe(false);
+    });
+
+    it("keeps the same waitingSend object across an unrelated streamed-token store update", () => {
+      const steeringTurn: ChatActiveTurn = {
+        ...runningTurn("turn-1"),
+        sameTurnSteeringSupported: true,
+      };
+      const { handle, tile } = setupWaiting({
+        activeTurn: steeringTurn,
+        item: { ...queuedRow(), status: "pending", settings: SETTINGS },
+      });
+
+      const before = tile.result.current.waitingSend;
+
+      act(() => {
+        handle.store.setState({
+          liveAssistantMessage: {
+            turnId: "turn-1",
+            startedAt: 100,
+            blocksVersion: 1,
+            imageResolutions: [],
+            imageResolutionsVersion: 0,
+            timestamp: 101,
+            blocks: [
+              {
+                type: "text",
+                blockId: "text-1",
+                status: "streaming",
+                timestamp: 101,
+                text: "streaming token",
+                providerNotice: null,
+              },
+            ],
+            sender: {
+              type: "agent",
+              harnessId: "codex",
+              agentId: "codex-agent",
+              displayName: "Codex",
+              reply: { expectsReply: false },
+              inReplyTo: null,
+            },
+            reasoningEffort: null,
+            serviceTier: null,
+          },
+        });
+      });
+
+      expect(tile.result.current.waitingSend).toBe(before);
+    });
   });
 });
