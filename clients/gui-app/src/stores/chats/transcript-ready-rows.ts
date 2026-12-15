@@ -88,8 +88,20 @@ export function transcriptReadyStretches(input: {
   readonly rows: readonly TranscriptListRow[];
   readonly view: TranscriptReadyView;
   readonly rowCount: number;
+  /** The current index, which settles a row the rows skip. */
+  readonly skeleton: readonly (RowSkeletonEntry | undefined)[];
 }): TranscriptReadyRows {
-  const { rows, view, rowCount } = input;
+  const { rows, view, rowCount, skeleton } = input;
+  // An ordinal the rows skip draws nothing: a person's reaction, a row the
+  // index hides (both settled without a body), or a body the renderer
+  // dropped, which is what reaching past an edge cost.
+  const skippedWasScanned = (ordinal: number): boolean => {
+    const entry = skeleton[ordinal];
+    return (
+      entry === undefined ||
+      (entry.personReaction !== true && !view.hidesIndexedRow(entry))
+    );
+  };
   const liveEdgeFrom = Math.max(0, rowCount - EAGER_TAIL_ROW_COUNT);
   const floorOrdinal = rows[0]?.kind === "fold" ? rows[0].ordinalEnd : 0;
   const stretches: TranscriptReadyStretch[] = [];
@@ -98,8 +110,7 @@ export function transcriptReadyStretches(input: {
   let scanned: number[] = [];
   let pending: number[] = [];
   let loadingAbove: number | null = null;
-  // The lowest ordinal no row has spoken for yet. An ordinal the rows skip
-  // draws nothing and was held: a body the renderer dropped, or a reaction.
+  // The lowest ordinal no row has spoken for yet.
   let next = floorOrdinal;
   for (const row of rows) {
     if (row.ordinal === null || row.ordinal < floorOrdinal) {
@@ -108,7 +119,7 @@ export function transcriptReadyStretches(input: {
     }
     const { ordinal } = row;
     for (let skipped = next; skipped < ordinal; skipped += 1) {
-      scanned.push(skipped);
+      if (skippedWasScanned(skipped)) scanned.push(skipped);
     }
     next = Math.max(next, ordinal + 1);
     if (row.kind !== "placeholder") {
@@ -142,7 +153,7 @@ export function transcriptReadyStretches(input: {
     loadingAbove = ordinal;
   }
   for (let skipped = next; skipped < rowCount; skipped += 1) {
-    scanned.push(skipped);
+    if (skippedWasScanned(skipped)) scanned.push(skipped);
   }
   stretches.push({
     rows: drawn,
@@ -289,10 +300,10 @@ export interface ReadyStretchEdge {
    */
   readonly page: OrdinalRange | null;
   /**
-   * The rows between the edge and the stretch's nearest drawn row, which draw
-   * nothing: kept loaded while the reader is at the edge, or dropping them
-   * would undecide them and the edge would load them again. `null` below a
-   * stretch that reaches the end, whose tail the store keeps anyway.
+   * The rows from the stretch's nearest drawn row out to the furthest row
+   * whose loaded body drew nothing: kept loaded while the reader is at the
+   * edge, or dropping them would undecide them and the edge would load them
+   * again. Rows beyond it that the index settles are not asked for.
    */
   readonly hiddenRun: OrdinalRange | null;
   /** The drawn row nearest the edge, which a grant is tied to. */
@@ -352,29 +363,35 @@ function readyEdge(
   stretch: TranscriptReadyStretch,
   side: {
     readonly cut: number | null;
-    readonly run: OrdinalRange;
+    /** Every ordinal between the drawn boundary and the cut, or the floor or end. */
+    readonly between: OrdinalRange;
+    /** Whether the edge is above the drawn rows. */
+    readonly above: boolean;
     readonly drawnBoundary: number | null;
     readonly granted: ReadyEdgeGrant;
     /** How far a page may reach: the floor above, the row count below. */
     readonly limit: number;
   },
 ): ReadyStretchEdge {
-  const { cut, run, drawnBoundary, granted, limit } = side;
-  const hiddenRun = run.toOrdinal > run.fromOrdinal ? run : null;
-  if (cut === null) {
-    // At the floor the run still needs keeping: dropped, it would undecide
-    // and load again. At the end the store keeps the tail by itself.
-    return {
-      state: "none",
-      page: null,
-      hiddenRun: limit === window.rowCount ? null : hiddenRun,
-      drawnBoundary,
-    };
-  }
+  const { cut, between, above, drawnBoundary, granted, limit } = side;
   let scannedBytes = 0;
+  let outermost: number | null = null;
   for (const ordinal of stretch.scannedOrdinals) {
-    if (ordinal >= run.fromOrdinal && ordinal < run.toOrdinal)
-      scannedBytes += expectedRowBytes(window, ordinal);
+    if (ordinal < between.fromOrdinal || ordinal >= between.toOrdinal) continue;
+    scannedBytes += expectedRowBytes(window, ordinal);
+    if (above) outermost ??= ordinal;
+    else outermost = ordinal;
+  }
+  // Only rows whose loaded body decided them need keeping; rows the index
+  // settles are not asked for.
+  let hiddenRun: OrdinalRange | null = null;
+  if (outermost !== null) {
+    hiddenRun = above
+      ? { fromOrdinal: outermost, toOrdinal: between.toOrdinal }
+      : { fromOrdinal: between.fromOrdinal, toOrdinal: outermost + 1 };
+  }
+  if (cut === null) {
+    return { state: "none", page: null, hiddenRun, drawnBoundary };
   }
   const extra = granted.at === drawnBoundary ? granted.bytes : 0;
   if (scannedBytes >= READY_EDGE_HIDDEN_SCAN_BYTES + extra) {
@@ -414,14 +431,16 @@ export function readyStretchEdges(
   return {
     above: readyEdge(window, stretch, {
       cut: stretch.loadingAbove,
-      run: { fromOrdinal: start, toOrdinal: firstDrawn ?? end },
+      between: { fromOrdinal: start, toOrdinal: firstDrawn ?? end },
+      above: true,
       drawnBoundary: firstDrawn,
       granted: allowance.above,
       limit: ready.floorOrdinal,
     }),
     below: readyEdge(window, stretch, {
       cut: stretch.loadingBelow,
-      run: {
+      above: false,
+      between: {
         fromOrdinal: lastDrawn === null ? start : lastDrawn + 1,
         toOrdinal: end,
       },
