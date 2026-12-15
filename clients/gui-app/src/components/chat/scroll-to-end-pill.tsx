@@ -81,9 +81,10 @@ export function ScrollToEndPill({
       className={cn(
         "pointer-events-auto absolute left-1/2 z-10 flex -translate-x-1/2 select-none items-center justify-center rounded-full bg-popover/95 text-popover-foreground shadow-md ring-1 ring-foreground/10",
         arrow
-          ? // A 32 px circle, 44 px under a finger; a pointer's target
-            // reaches 44 px around the smaller one.
-            "size-8 before:absolute before:-inset-1.5 before:rounded-full before:content-[''] pointer-coarse:size-11 pointer-coarse:before:inset-0"
+          ? // As tall as the words pill, and 44 px under a finger. A
+            // pointer's target is a 44 px circle around its centre. Pixels,
+            // not rems, so the 44 px hold at any text size.
+            "size-8 before:absolute before:top-1/2 before:left-1/2 before:size-[44px] before:-translate-x-1/2 before:-translate-y-1/2 before:rounded-full before:content-[''] pointer-coarse:size-[44px]"
           : "h-8 gap-1.5 whitespace-nowrap ps-3 pe-2.5 font-medium text-ui-sm",
         "outline-none transition-[opacity,scale,background-color,box-shadow,color] duration-150 ease-out hover:bg-popover hover:shadow-lg hover:ring-foreground/15 active:scale-96 focus-visible:ring-2 focus-visible:ring-ring/70",
         "motion-reduce:transition-none motion-reduce:active:scale-100",
