@@ -33,7 +33,7 @@ export const NO_TASK_BOT_MENTION_ENTRIES: TaskBotMentionEntries = {
   threads: [],
 };
 
-type TaskChatsState = Pick<
+export type TaskChatsState = Pick<
   OpenEpicState,
   "chats" | "artifacts" | "deletedArtifacts" | "chatMigration"
 >;
@@ -61,10 +61,6 @@ export function taskBotMentionEntries(input: {
     const chat = chatRow(state.chats.byId, id);
     return chat === null ? [] : [chat];
   });
-  const ownBotId =
-    currentChatId === null
-      ? null
-      : owningBotId(state.chats.byId, currentChatId, census);
   const botRows = botsForPane(
     rows.map((chat) => classifiableChat(chat)),
     census,
@@ -73,7 +69,7 @@ export function taskBotMentionEntries(input: {
     return chat === null ? [] : [chat];
   });
   const bots = botRows
-    .filter((bot) => bot.id !== ownBotId && bot.id !== currentChatId)
+    .filter((bot) => chatMentionableInBox(state, bot.id, currentChatId))
     .map((bot) =>
       chatMentionEntry(bot, {
         epicId,
@@ -86,7 +82,7 @@ export function taskBotMentionEntries(input: {
     rows
       .filter(
         (chat) =>
-          chat.id !== currentChatId &&
+          chatMentionableInBox(state, chat.id, currentChatId) &&
           threadParentId(chat) === bot.id &&
           taskPanelChatList(state, chat.id) === "threads" &&
           threadWasWritten(chat),
@@ -122,18 +118,12 @@ export function taskChatMentionEntry(input: {
   readonly currentChatId: string | null;
 }): EpicChatMentionEntry | null {
   const { state, epicId, epicTitle, chatId, currentChatId } = input;
-  if (chatId === currentChatId) return null;
+  if (!chatMentionableInBox(state, chatId, currentChatId)) return null;
   const chat = chatRow(state.chats.byId, chatId);
   if (chat === null) return null;
   const census = taskChatCensus(state);
   const kind = chatTitleKind(chat, census);
   if (kind === "bot") {
-    if (
-      currentChatId !== null &&
-      owningBotId(state.chats.byId, currentChatId, census) === chatId
-    ) {
-      return null;
-    }
     return chatMentionEntry(chat, {
       epicId,
       epicTitle,
@@ -157,6 +147,26 @@ export function taskChatMentionEntry(input: {
     label: displayTitle(chat.title, kind),
     description: epicTitle,
   });
+}
+
+/**
+ * Whether the message box of `currentChatId` may mention `chatId`: any chat of
+ * the task but the box's own chat and the bot that chat belongs to (a
+ * thread's or a worker's bot). Every @-menu category (Bots, Threads, Agents,
+ * root search) and a drop onto the box ask this one rule. `null` is a box
+ * with no chat yet, which may mention any.
+ */
+export function chatMentionableInBox(
+  state: TaskChatsState,
+  chatId: string,
+  currentChatId: string | null,
+): boolean {
+  if (currentChatId === null) return true;
+  if (chatId === currentChatId) return false;
+  return (
+    owningBotId(state.chats.byId, currentChatId, taskChatCensus(state)) !==
+    chatId
+  );
 }
 
 /**

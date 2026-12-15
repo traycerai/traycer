@@ -974,7 +974,7 @@ class AgentMentionProvider extends ComposerMentionProvider {
     // A bot or thread the Bots and Threads categories already offer is found
     // there by the root search, under its own name; listing it again here
     // would put the same mention in the results twice. The Agents step itself
-    // still lists every chat.
+    // still lists every chat the box may mention (`chatMentionableInBox`).
     const offeredElsewhere = new Set(
       [...context.botEntries, ...context.threadEntries].map(
         (entry) => entry.chatId,
