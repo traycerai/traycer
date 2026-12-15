@@ -411,7 +411,11 @@ describe("skeleton chunks", () => {
         epoch: 1,
         rowCount: 3,
         indexRevision: null,
-        tail: { fromOrdinal: 1, messages: [userMessage("m-1", 1)], events: [] },
+        tail: {
+          fromOrdinal: 1,
+          messages: [userMessage("m-1", 1), userMessage("m-2", 2)],
+          events: [],
+        },
       },
       null,
       null,
@@ -422,10 +426,14 @@ describe("skeleton chunks", () => {
     const agreeing = applySkeletonChunk(seeded, {
       epoch: 1,
       fromOrdinal: 0,
-      entries: skeletonEntries(0, 3),
+      entries: [
+        skeletonEntry("row-0", 0),
+        skeletonEntry("m-1", 1),
+        skeletonEntry("m-2", 2),
+      ],
       isFinal: true,
     });
-    expect(agreeing.spans).toHaveLength(1);
+    expect(agreeing.spans.map((span) => span.rowIds)).toEqual([["m-1", "m-2"]]);
 
     // Now a span whose ids are KNOWN and contradicted must go.
     const hydrated = applyRangeResponse(
@@ -434,7 +442,7 @@ describe("skeleton chunks", () => {
         epoch: 1,
         fromOrdinal: 0,
         rowIds: ["row-0"],
-        messages: [userMessage("m-0", 0)],
+        messages: [userMessage("row-0", 0)],
       }),
       null,
       null,
@@ -2189,6 +2197,31 @@ describe("gaps and what to request next", () => {
     expect(unhydratedRowCount(partial)).toBe(1);
   });
 
+  it("retires an unavailable declaration when the indexed body digest changes", () => {
+    const base = windowWithSkeleton(1);
+    const unavailable = {
+      ...base,
+      unavailableRowOrdinals: [0],
+      unavailableRowIds: ["row-0"],
+    };
+    const same = applySkeletonChunk(unavailable, {
+      epoch: 1,
+      fromOrdinal: 0,
+      entries: [skeletonEntry("row-0", 0)],
+      isFinal: true,
+    });
+    expect(same.unavailableRowOrdinals).toEqual([0]);
+    expect(same.unavailableRowIds).toEqual(["row-0"]);
+    const changed = applySkeletonChunk(unavailable, {
+      epoch: 1,
+      fromOrdinal: 0,
+      entries: [{ ...skeletonEntry("row-0", 0), bodyDigest: "new-digest" }],
+      isFinal: true,
+    });
+    expect(changed.unavailableRowOrdinals).toEqual([]);
+    expect(changed.unavailableRowIds).toEqual([]);
+  });
+
   it("counts nothing unhydrated on the legacy line's inert window", () => {
     // `rowCount` 0 with no spans is what the legacy line hands the renderer.
     // A caveat there would fire on every non-windowed chat in the app.
@@ -2400,6 +2433,83 @@ describe("stale spans", () => {
     expect(rebased.spans).toHaveLength(1);
     expect(rebased.spans[0].fromOrdinal).toBe(4);
   });
+  it.each([undefined, { legacyRowAnchorAt: 9999 }])(
+    "publishes the fresh row context while its stale span still draws a peer (%j)",
+    (replacementContext) => {
+      const first = assistantMessage("context-first", "context-first-turn", 0);
+      const peer = assistantMessage("context-peer", "context-peer-turn", 1);
+      const firstId = assistantRowId("context-first-turn");
+      const peerId = assistantRowId("context-peer-turn");
+      const entries = [
+        { ...skeletonEntry(firstId, 0), role: "assistant" as const },
+        { ...skeletonEntry(peerId, 1), role: "assistant" as const },
+      ];
+      const peerContext = { legacyRowAnchorAt: 5678 };
+      const opening = applySkeletonChunk(
+        { ...emptyTranscriptWindow(), epoch: 1, rowCount: 2 },
+        { epoch: 1, fromOrdinal: 0, entries, isFinal: true },
+      );
+      const seeded = applyRangeResponse(
+        opening,
+        {
+          ...rangeResponse({
+            epoch: 1,
+            fromOrdinal: 0,
+            rowIds: [firstId, peerId],
+            messages: [first, peer],
+          }),
+          rowContext: {
+            [firstId]: { legacyRowAnchorAt: 1234 },
+            [peerId]: peerContext,
+          },
+        },
+        null,
+        null,
+      );
+      const rebased = applyWindowedSnapshot(
+        seeded,
+        {
+          epoch: 2,
+          rowCount: 2,
+          indexRevision: null,
+          tail: { fromOrdinal: 2, messages: [], events: [] },
+        },
+        null,
+        null,
+      );
+      const indexed = applySkeletonChunk(rebased, {
+        epoch: 2,
+        fromOrdinal: 0,
+        entries,
+        isFinal: true,
+      });
+      const refreshed = applyRangeResponse(
+        indexed,
+        {
+          ...rangeResponse({
+            epoch: 2,
+            fromOrdinal: 0,
+            rowIds: [firstId],
+            messages: [{ ...first, timestamp: 2 }],
+          }),
+          rowContext:
+            replacementContext === undefined
+              ? {}
+              : { [firstId]: replacementContext },
+        },
+        null,
+        null,
+      );
+      expect(refreshed.staleSpans[0]?.rowIds).toContain(peerId);
+      expect(hydratedRecords(refreshed).rowContext).toEqual({
+        ...(replacementContext === undefined
+          ? {}
+          : { [firstId]: replacementContext }),
+        [peerId]: peerContext,
+      });
+    },
+  );
+
   it("a reindexed index change carries prior spans into staleSpans and voids the window", () => {
     const held = applyRangeResponse(
       windowWithSkeleton(4),

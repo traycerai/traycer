@@ -22,7 +22,7 @@ interface BoundOptions {
   readonly client: IStreamClient<HostStreamRpcRegistry>;
   readonly opening: Pick<
     OpenViewClient,
-    "binding" | "permits" | "hasPainted" | "confirm" | "close"
+    "binding" | "permits" | "hasPainted" | "confirmApplied" | "close"
   >;
   readonly epicId: string;
   readonly chatId: string;
@@ -219,10 +219,11 @@ export class ChatBoundAtRestClient {
             ? frame.cut.anchorOrdinal === undefined
             : frame.cut.anchorOrdinal !== undefined &&
               frame.cut.anchorOrdinal < this.rowCount) &&
-          this.options.isApplied(frame.cut) &&
           this.current()
         )
-          opening.confirm(frame);
+          opening.confirmApplied(frame, () => {
+            this.options.isApplied(frame.cut);
+          });
         return;
     }
   }

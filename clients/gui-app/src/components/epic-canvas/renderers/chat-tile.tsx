@@ -360,6 +360,7 @@ import {
   useRenderedMessages,
   type RenderedMessagesDisplayContext,
 } from "@/stores/chats/rendered-messages";
+import { setupCardWindowsWithOwnedEvents } from "@/stores/chats/setup-card-rows";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useChatOwnerCopyFacts } from "@/hooks/environment/use-team-environment-ownership";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
@@ -2308,9 +2309,7 @@ function useChatTileAttachmentScope(input: {
   );
 }
 
-function tileOwnerUserId(props: ChatTileSessionViewProps): string | null {
-  // The tile's own owner: the live tile's tab names it, a published copy's
-  // tile does, and its cloud row when it has one.
+function chatTileOwnerUserId(props: ChatTileSessionViewProps): string | null {
   return (
     props.ownerUserId ??
     props.titleOwner?.ownerUserId ??
@@ -2334,7 +2333,9 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
   const courierSkin = useCourierChatSkin(view.node.id);
   const oldHistory = useDrawnOldHistory(view.node.id, courierSkin);
   const hasMessages = courierHasMessages(view.messages, view.transcriptWindow);
-  const ownerUserId = tileOwnerUserId(props);
+  // The tile's own owner: the live tile's tab names it, a published copy's
+  // tile does, and its cloud row when it has one.
+  const ownerUserId = chatTileOwnerUserId(props);
   const tileChatOwner = useMemo(
     () => ({ hostId: props.ownerHostId ?? null, userId: ownerUserId }),
     [ownerUserId, props.ownerHostId],
@@ -3201,6 +3202,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                                 value={view.explainWaitingSend}
                               >
                                 <ChatSessionMessagesSurface
+                                  readerSession={view.handle}
                                   oldHistory={oldHistory}
                                   snapshotLoaded={view.transcriptLoaded}
                                   messageInput={view.lower.access.messageInput}
@@ -4502,6 +4504,27 @@ function useChatTileSessionViewModel(
       ),
     [parkedEvictedSends, profile?.userId, state.pendingUserMessages],
   );
+  const setupCardWindows = useMemo(
+    () =>
+      setupCardWindowsWithOwnedEvents(
+        transcript.transcriptDerived?.setupCardWindows ??
+          EMPTY_SETUP_CARD_WINDOWS,
+        node.id,
+        {
+          spans: transcript.transcriptWindow.spans,
+          staleSpans: transcript.transcriptWindow.staleSpans,
+          snapshotProvisionalEventIds:
+            transcript.transcriptWindow.snapshotProvisionalEventIds,
+        },
+      ),
+    [
+      transcript.transcriptDerived,
+      node.id,
+      transcript.transcriptWindow.spans,
+      transcript.transcriptWindow.staleSpans,
+      transcript.transcriptWindow.snapshotProvisionalEventIds,
+    ],
+  );
   const renderedMessages = useRenderedMessages(
     {
       messages: transcript.messages,
@@ -4509,12 +4532,7 @@ function useChatTileSessionViewModel(
       // Published in the same `set` as `messages`, so the rows and what they
       // render WITH can never be a frame apart - see `row-context.ts`.
       rowContext: transcript.transcriptRowContext,
-      // Chat-level rather than per-row, and that is forced: a setup card's row
-      // id contains the window index, so a client that renumbered cannot look
-      // its own correction up by row id. See `adoptWholeLogIdentity`.
-      setupCardWindows:
-        transcript.transcriptDerived?.setupCardWindows ??
-        EMPTY_SETUP_CARD_WINDOWS,
+      setupCardWindows,
       pendingUserMessages,
       pendingTurn: state.pendingTurn,
       turnObservedAt: state.turnObservedAt,
@@ -6801,6 +6819,7 @@ function useChatTileSessionViewModel(
 }
 
 export interface ChatSessionMessagesSurfaceProps {
+  readonly readerSession?: ChatSessionStoreHandle | null;
   readonly snapshotLoaded: boolean;
   /**
    * The old conversation the list draws (`CourierOldHistoryContext`), or
@@ -6929,6 +6948,7 @@ export function ChatSessionMessagesSurface(
         taskId={props.node.id}
         epicId={props.epicId}
         hostId={props.tabHostId}
+        readerSession={props.readerSession}
         payerHostId={props.tabHostId}
         messages={props.messages}
         transcriptWindow={props.transcriptWindow}

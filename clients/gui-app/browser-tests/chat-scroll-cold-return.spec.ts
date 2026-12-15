@@ -81,9 +81,14 @@ async function coldMount(
   page: Page,
   seed: Seed,
   splitTurn: number,
-  skeletonFirst: boolean,
+  skeletonFirst: boolean | "proofSession" | "earlyProofSession",
 ): Promise<void> {
-  await loadWithheld(page, splitTurn, skeletonFirst);
+  await loadWithheld(
+    page,
+    splitTurn,
+    skeletonFirst !== false && skeletonFirst !== "earlyProofSession",
+    skeletonFirst === "proofSession" || skeletonFirst === "earlyProofSession",
+  );
   await openWithheld(page, seed, "answered");
 }
 
@@ -93,12 +98,13 @@ async function loadWithheld(
   page: Page,
   splitTurn: number,
   skeletonFirst: boolean,
+  proofSession: boolean,
 ): Promise<void> {
   await page.setViewportSize(VIEWPORT);
   await page.goto(
     `${fixture("chat-scroll-model")}?line=windowed&mountLater=1` +
       `&turns=${String(TURNS)}&splitTurn=${String(splitTurn)}` +
-      `&skeletonChunkMs=300&tailBytes=512`,
+      `&skeletonChunkMs=300&tailBytes=512${proofSession ? "&proofSession=1" : ""}`,
   );
   await page.waitForFunction(() => "__chatScrollProbe" in window, undefined, {
     polling: "raf",
@@ -332,6 +338,41 @@ function reopenCold(
 }
 
 test.describe("a cold return over a saved position the list cannot name yet", () => {
+  test("an unavailable saved turn part follows latest after the current index confirms it", async ({
+    page,
+  }) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize(VIEWPORT);
+    await page.goto(
+      `${fixture("chat-scroll-model")}?line=windowed&mountLater=1&turns=${String(TURNS)}&splitTurn=${String(SPLIT_TURN)}&skeletonChunkMs=300&tailBytes=512&incompleteRow=${encodeURIComponent(OWNER)}&proofSession=1`,
+    );
+    await page.waitForFunction(() => "__chatScrollProbe" in window);
+    await waitForSkeletonComplete(page);
+    await openWithheld(page, PART_ANCHOR, "held");
+    await page.waitForFunction((key) => {
+      const probe = window.__chatScrollProbe;
+      const ordinal = probe.ordinalOf(key);
+      return (
+        ordinal !== null &&
+        probe.pendingRestore() !== null &&
+        probe.frameLog().some((line) => {
+          const range = line.match(/ loadRange .* \[(\d+),(\d+)\]$/);
+          return (
+            range !== null &&
+            Number(range[1]) <= ordinal &&
+            ordinal <= Number(range[2])
+          );
+        })
+      );
+    }, OWNER);
+    await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+    await page.waitForFunction(
+      () => window.__chatScrollProbe.pendingRestore() === null,
+    );
+    const view = await settle(page, 20);
+    expect(view.mode).toBe("following-end");
+    expect(view.fromEnd).toBeLessThanOrEqual(1);
+  });
   test("a narrower pane after the landing keeps the block it landed on", async ({
     page,
   }) => {
@@ -432,7 +473,7 @@ test.describe("a cold return over a saved position the list cannot name yet", ()
   test("a cold whole row that a complete index removes ends its restore and lets the reader's position save", async ({
     page,
   }) => {
-    await loadWithheld(page, SPLIT_TURN, true);
+    await loadWithheld(page, SPLIT_TURN, true, false);
     // Held ranges keep the saved row cold until it is gone.
     await openWithheld(page, LONG_ROW_ANCHOR, "held");
     await page.waitForFunction(
@@ -554,7 +595,7 @@ test.describe("a cold return over a saved position the list cannot name yet", ()
   test("an owner the transcript never names waits, then follows the latest", async ({
     page,
   }) => {
-    await coldMount(page, OWNER_NEVER_NAMED, SPLIT_TURN, false);
+    await coldMount(page, OWNER_NEVER_NAMED, SPLIT_TURN, "earlyProofSession");
     const stop = await startSampling(page);
     await expectParkedAtMount(page);
     await waitForSkeletonComplete(page);
@@ -589,7 +630,7 @@ test.describe("a cold return over a saved position the list cannot name yet", ()
   test("an owner present without the saved segment follows the latest", async ({
     page,
   }) => {
-    await coldMount(page, SEGMENT_GONE, SPLIT_TURN, false);
+    await coldMount(page, SEGMENT_GONE, SPLIT_TURN, "earlyProofSession");
     const stop = await startSampling(page);
     await expectParkedAtMount(page);
     await waitForSkeletonComplete(page);
@@ -608,6 +649,39 @@ test.describe("a cold return over a saved position the list cannot name yet", ()
     expect(view.fromEnd).toBeLessThanOrEqual(1);
   });
 
+  test("a first-turn owner without a registered session cannot claim destination proof", async ({
+    page,
+  }) => {
+    await page.clock.install();
+    const endNavigations: string[] = [];
+    page.on("console", (message) => {
+      const line = message.text();
+      if (line.includes("[transcript] end navigation"))
+        endNavigations.push(line);
+    });
+    const firstTurn = "assistant:turn-0";
+    await coldMount(
+      page,
+      {
+        mode: "free-scrolling",
+        anchorMessageId: `${firstTurn}#gone-seg`,
+        anchorRowKey: firstTurn,
+        anchorIndex: 2,
+        offset: SAVED_OFFSET,
+      },
+      0,
+      true,
+    );
+    expect(await isNamed(page, firstTurn)).toBe(true);
+    await page.clock.fastForward(65_000);
+    const view = await settle(page, 20);
+    expect(view.mode).toBe("free-scrolling");
+    expect(endNavigations).toHaveLength(0);
+    expect(
+      await page.evaluate(() => window.__chatScrollProbe.pendingRestore()),
+    ).not.toBeNull();
+  });
+
   test("a first-turn owner already named at mount follows the latest, not the top", async ({
     page,
   }) => {
@@ -624,8 +698,16 @@ test.describe("a cold return over a saved position the list cannot name yet", ()
         offset: SAVED_OFFSET,
       },
       0,
-      true,
+      "proofSession",
     );
+    expect(
+      await page.evaluate((key) => {
+        const witness = Reflect.get(window, "__passiveFixtureWitness") as (
+          key: string,
+        ) => { registered: boolean; baseline: boolean };
+        return witness(key);
+      }, firstTurn),
+    ).toMatchObject({ registered: true, baseline: true });
     expect(await isNamed(page, firstTurn), "the owner is named at mount").toBe(
       true,
     );
@@ -651,7 +733,7 @@ test.describe("a phone reopening over recent text and a cold saved row", () => {
   async function openPhone(
     page: Page,
     seed: Seed,
-    incomplete: boolean,
+    incomplete: boolean | "proofSession",
     heightCap: number | null,
   ): Promise<void> {
     await page.setViewportSize({ width: 390, height: 844 });
@@ -659,10 +741,11 @@ test.describe("a phone reopening over recent text and a cold saved row", () => {
     const suffix = incomplete
       ? `&incompleteRow=${encodeURIComponent(seed.anchorRowKey)}`
       : "";
+    const session = incomplete === "proofSession" ? "&proofSession=1" : "";
     await page.goto(
       `${fixture("chat-scroll-model")}?line=windowed&mountLater=1` +
         `&turns=${String(TURNS)}&splitTurn=${String(SPLIT_TURN)}` +
-        `&skeletonChunkMs=300&tailBytes=65536&appendSnapshot=none${suffix}${cap}`,
+        `&skeletonChunkMs=300&tailBytes=65536&appendSnapshot=none${suffix}${cap}${session}`,
     );
     await page.waitForFunction(() => "__chatScrollProbe" in window);
     await waitForSkeletonComplete(page);
@@ -775,38 +858,80 @@ test.describe("a phone reopening over recent text and a cold saved row", () => {
     });
   }
 
-  test("a newer jump gets its own read before the saved reply arrives", async ({
+  for (const incomplete of [false, true]) {
+    test(`a newer jump gets its own read before the saved ${incomplete ? "unavailable" : "complete"} reply arrives`, async ({
+      page,
+    }) => {
+      await openPhone(
+        page,
+        LONG_ROW_ANCHOR,
+        incomplete ? "proofSession" : false,
+        null,
+      );
+      await expectHeldAndCold(page, LONG_ROW);
+      const jump = 500;
+      const target = await page.evaluate(
+        (ordinal) => window.__jumpLandingReview.requestOrdinal(ordinal),
+        jump,
+      );
+      await page.waitForFunction(
+        (ordinal) =>
+          window.__chatScrollProbe
+            .frameLog()
+            .some(
+              (line) =>
+                line.includes("loadRange ") &&
+                line.endsWith(`[${String(ordinal)},${String(ordinal)}]`),
+            ),
+        jump,
+      );
+      expect(
+        await page.evaluate(() => window.__chatScrollProbe.pendingRestore()),
+      ).toBeNull();
+      await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+      await page.waitForFunction((key) => {
+        const probe = window.__chatScrollProbe;
+        const top = probe.rowTop(key);
+        return (
+          probe.isPlaceholder(key) === false &&
+          top !== null &&
+          Math.abs(top - 48) <= 2
+        );
+      }, target);
+      const view = await settle(page, 20);
+      expect(view.mode).toBe("free-scrolling");
+      expect(await itemTop(page, LONG_ROW)).toBeNull();
+    });
+  }
+
+  test("a reader's wheel cancels the parked fallback before the unavailable reply", async ({
     page,
   }) => {
-    await openPhone(page, LONG_ROW_ANCHOR, false, null);
-    const jump = 500;
-    await page.evaluate(
-      (ordinal) => window.__chatScrollProbe.holdOrdinal(ordinal),
-      jump,
-    );
+    await openPhone(page, LONG_ROW_ANCHOR, "proofSession", null);
+    await expectHeldAndCold(page, LONG_ROW);
+    await page.locator(SCROLL).hover();
+    await page.mouse.wheel(0, -500);
     await page.waitForFunction(
-      (ordinal) =>
-        window.__chatScrollProbe
-          .frameLog()
-          .some(
-            (line) =>
-              line.includes("loadRange ") &&
-              line.endsWith(`[${String(ordinal)},${String(ordinal)}]`),
-          ),
-      jump,
+      () => window.__chatScrollProbe.pendingRestore() === null,
     );
-    expect(
-      await page.evaluate(() => window.__chatScrollProbe.pendingRestore()),
-    ).toBeNull();
+    const reading = await settle(page, 20);
+    expect(reading.mode).toBe("free-scrolling");
+    expect(reading.fromEnd).toBeGreaterThan(100);
+    expect(reading.reading).not.toBeNull();
+
     await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
-    await settle(page, 20);
-    expect(await itemTop(page, LONG_ROW)).toBeNull();
+    const after = await settle(page, 20);
+    expect(after.mode).toBe("free-scrolling");
+    expect(after.reading?.messageId).toBe(reading.reading?.messageId);
+    expect(
+      Math.abs((after.reading?.offset ?? 0) - (reading.reading?.offset ?? 0)),
+    ).toBeLessThanOrEqual(2);
   });
 
   test("an incomplete saved row ends the restore and follows latest", async ({
     page,
   }) => {
-    await openPhone(page, LONG_ROW_ANCHOR, true, null);
+    await openPhone(page, LONG_ROW_ANCHOR, "proofSession", null);
     await expectHeldAndCold(page, LONG_ROW);
     await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
     await page.waitForFunction(

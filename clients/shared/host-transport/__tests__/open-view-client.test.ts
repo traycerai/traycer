@@ -192,6 +192,16 @@ describe("OpenViewClient", () => {
     opening.close();
   });
 
+  it("invalidates a retained confirmation when navigation advances the window", () => {
+    const { opening, confirmation } = admitted();
+    opening.confirm(confirmation);
+    expect(opening.hasCurrentConfirmation(confirmation.cut)).toBe(true);
+    const priorWindow = opening.openingWindow;
+    opening.anchor("line-5");
+    expect(opening.openingWindow).toBe(priorWindow + 1);
+    expect(opening.hasCurrentConfirmation(confirmation.cut)).toBe(false);
+  });
+
   it("carries an untargeted material resync across repeated moves and receives only the current window", () => {
     const { opening, session, events, confirmation } = admitted();
     session.emit(

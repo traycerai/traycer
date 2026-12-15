@@ -682,6 +682,11 @@ describe("chat session viewport hydration: review fixes", () => {
         fromOrdinal: 0,
         toOrdinal: rowCount - 1,
       });
+      // The final skeleton supersedes the earlier positional request.
+      expect(harness.rangeRequests[1]).toMatchObject({
+        fromOrdinal: 0,
+        toOrdinal: rowCount - 1,
+      });
       const first = rangeWithMessages(
         harness,
         0,
@@ -692,8 +697,8 @@ describe("chat session viewport hydration: review fixes", () => {
         ...first,
         range: { ...first.range, truncatedAtOrdinal: 1 },
       });
-      expect(harness.rangeRequests).toHaveLength(2);
-      expect(harness.rangeRequests[1]).toMatchObject({
+      expect(harness.rangeRequests).toHaveLength(3);
+      expect(harness.rangeRequests[2]).toMatchObject({
         fromOrdinal: 1,
         toOrdinal: rowCount - 1,
       });
@@ -754,8 +759,8 @@ describe("chat session viewport hydration: review fixes", () => {
             span.rowIds.includes(rowIds[1]),
           ),
       ).toBe(false);
-      expect(harness.rangeRequests).toHaveLength(3);
-      expect(harness.rangeRequests[2]).toMatchObject({
+      expect(harness.rangeRequests).toHaveLength(4);
+      expect(harness.rangeRequests[3]).toMatchObject({
         fromOrdinal: 2,
         toOrdinal: rowCount - 1,
       });
@@ -777,14 +782,14 @@ describe("chat session viewport hydration: review fixes", () => {
         };
         if (mode === "incomplete") {
           harness.callbacks().onRange(incompleteLast);
-          expect(harness.rangeRequests).toHaveLength(3);
+          expect(harness.rangeRequests).toHaveLength(4);
           return;
         }
         if (mode === "deadline")
           vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS / 2);
         harness.handle.store.getState().requestTranscriptOrdinal(1);
-        expect(harness.rangeRequests).toHaveLength(4);
-        expect(harness.rangeRequests[3]).toMatchObject({
+        expect(harness.rangeRequests).toHaveLength(5);
+        expect(harness.rangeRequests[4]).toMatchObject({
           fromOrdinal: 1,
           toOrdinal: 1,
         });
@@ -799,10 +804,10 @@ describe("chat session viewport hydration: review fixes", () => {
         expect(harness.handle.store.getState().messages).toContainEqual(
           expect.objectContaining({ messageId: "turn-1" }),
         );
-        expect(harness.rangeRequests).toHaveLength(4);
+        expect(harness.rangeRequests).toHaveLength(5);
         if (mode === "required-first") {
           harness.callbacks().onRange(incompleteLast);
-          expect(harness.rangeRequests).toHaveLength(4);
+          expect(harness.rangeRequests).toHaveLength(5);
         }
         if (siblings) {
           harness.callbacks().onRange({
@@ -819,14 +824,14 @@ describe("chat session viewport hydration: review fixes", () => {
                 rowIds.slice(2).every((id) => span.rowIds.includes(id)),
               ),
           ).toBe(true);
-          expect(harness.rangeRequests).toHaveLength(4);
+          expect(harness.rangeRequests).toHaveLength(5);
         }
         if (mode === "deadline") {
           vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS / 2 - 1);
-          expect(harness.rangeRequests).toHaveLength(4);
-          vi.advanceTimersByTime(1);
           expect(harness.rangeRequests).toHaveLength(5);
-          expect(harness.rangeRequests[4]).toMatchObject({
+          vi.advanceTimersByTime(1);
+          expect(harness.rangeRequests).toHaveLength(6);
+          expect(harness.rangeRequests[5]).toMatchObject({
             fromOrdinal: 2,
             toOrdinal: 2,
           });
@@ -846,7 +851,7 @@ describe("chat session viewport hydration: review fixes", () => {
       expect(harness.handle.store.getState().messages).toContainEqual(
         expect.objectContaining({ messageId: "turn-2" }),
       );
-      expect(harness.rangeRequests).toHaveLength(3);
+      expect(harness.rangeRequests).toHaveLength(4);
     } finally {
       harness.handle.dispose();
       if (mode === "deadline") vi.useRealTimers();
@@ -1646,9 +1651,22 @@ describe("chat session viewport hydration: a range answered out of order", () =>
             isFinal: partial === null,
           },
         });
+        // The final skeleton may replace the snapshot's provisional tail.
+        // Settle that request before asking for the middle-row witness.
+        const tailRequest = harness.rangeRequests.at(-1);
+        if (tailRequest?.fromOrdinal === 20) {
+          harness
+            .callbacks()
+            .onRange(
+              turnRangeAnswering(tailRequest.requestId, 20, 40, [
+                userMessage("tail", 20),
+              ]),
+            );
+        }
         harness.handle.store
           .getState()
           .reportVisibleTranscriptRange({ fromOrdinal: 10, toOrdinal: 11 });
+        expect(harness.rangeRequests.at(-1)).toMatchObject({ fromOrdinal: 10 });
         const reply = turnRangeAnswering(harness.lastRangeRequestId(), 10, 11, [
           userMessage("shared-turn-record", 10),
         ]);
@@ -1724,9 +1742,20 @@ describe("chat session viewport hydration: a range answered out of order", () =>
       harness
         .callbacks()
         .onSkeletonChunk({ ...chunk, chunk: { ...chunk.chunk, entries } });
+      const tailRequest = harness.rangeRequests.at(-1);
+      if (tailRequest?.fromOrdinal === 20) {
+        harness
+          .callbacks()
+          .onRange(
+            turnRangeAnswering(tailRequest.requestId, 20, 40, [
+              userMessage("tail", 20),
+            ]),
+          );
+      }
       harness.handle.store
         .getState()
         .reportVisibleTranscriptRange({ fromOrdinal: 12, toOrdinal: 13 });
+      expect(harness.rangeRequests.at(-1)).toMatchObject({ fromOrdinal: 12 });
       const requestId = harness.lastRangeRequestId();
       harness.callbacks().onIndexChanged(
         indexChanged({

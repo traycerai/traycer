@@ -4,13 +4,16 @@ import {
   finishContentFingerprint,
   pushContentFingerprint,
   startContentFingerprint,
+  type ContentFingerprint,
 } from "@traycer/protocol/utils/text/digest";
 import { extractPlainTextFromComposerJSONContent } from "@traycer/protocol/common/composer-plain-text";
 import {
+  encodeRecord,
   fingerprintRecord,
+  fingerprintRecordEncoding,
   type FingerprintedRecord,
   type RecordFingerprint,
-  type RecordFingerprintMemo,
+  RecordFingerprintMemo,
 } from "@traycer/protocol/persistence/chat-transcript/record-bytes";
 import {
   buildTranscriptRecordLookup,
@@ -295,7 +298,9 @@ const ABSENT_RECORD_MARKER = "\0absent";
  * answer here - "the projection declines to speak" - and has to stay
  * distinguishable from a value.
  */
-function contextFingerprint(context: TranscriptRowContext): string {
+function contextFingerprint(
+  context: Readonly<Partial<Record<keyof TranscriptRowContext, unknown>>>,
+): string {
   const fields: {
     readonly [K in keyof Required<TranscriptRowContext>]: unknown;
   } = {
@@ -432,7 +437,9 @@ type FoldedAssistantKey = {
  * literal order makes the digest independent of the order a writer built the
  * record's keys in.
  */
-function assistantFieldsFingerprint(message: OpenMessage): string | null {
+function assistantFieldsFingerprint(
+  message: Readonly<Partial<Record<FoldedAssistantKey | "role", unknown>>>,
+): string | null {
   if (message.role !== "assistant") return null;
   const fields: { readonly [K in FoldedAssistantKey]: unknown } = {
     announcement: message.announcement ?? null,
@@ -449,28 +456,19 @@ function assistantFieldsFingerprint(message: OpenMessage): string | null {
   return finishContentFingerprint(digest);
 }
 
-function rowBodyFingerprint(
-  source: TranscriptRowSource,
+function pushRowBodyContribution(
+  digest: ContentFingerprint,
+  contribution: string,
+): void {
+  pushContentFingerprint(digest, CONTRIBUTION_SEPARATOR);
+  pushContentFingerprint(digest, contribution);
+}
+
+function startRowBodyFingerprint(
   context: TranscriptRowContext,
-  lookup: TranscriptRecordLookup<OpenMessage, OpenChatEvent>,
-  blocksById: ReadonlyMap<string, OpenContentBlock>,
   memo: RecordFingerprintMemo | null,
-): RowBodyFingerprint {
+): ContentFingerprint {
   const digest = startContentFingerprint();
-  let byteLength = 0;
-
-  /**
-   * One contribution, delimited from its neighbours.
-   *
-   * Every push into the row's lane goes through here - the context, each
-   * record's digest, each absent marker - so the boundary rule is stated once
-   * rather than remembered at six call sites.
-   */
-  const absorbContribution = (value: string): void => {
-    pushContentFingerprint(digest, CONTRIBUTION_SEPARATOR);
-    pushContentFingerprint(digest, value);
-  };
-
   // The row's CONTEXT, first and unconditionally.
   //
   // `row-projection.ts` sets a row's context from the whole event list, so a
@@ -486,7 +484,56 @@ function rowBodyFingerprint(
   // change no row's height, and the length is a scroll-height hint. That breaks
   // the "same material" symmetry above in the only safe direction - the digest
   // covers strictly more than the length, never less.
-  absorbContribution(contextDigestOf(memo, context));
+  pushRowBodyContribution(digest, contextDigestOf(memo, context));
+  return digest;
+}
+
+/** Compare a complete ordered group of served setup records with its row. */
+export function setupCardEventsBodyDigest(
+  events: readonly OpenChatEvent[],
+  context: TranscriptRowContext,
+  memo: RecordFingerprintMemo,
+): string {
+  const digest = startRowBodyFingerprint(context, memo);
+  for (const event of events) {
+    pushRowBodyContribution(digest, memo.lookup(event).digest);
+  }
+  return finishContentFingerprint(digest);
+}
+
+/** Windowed hosts preceding the per-record memo hashed the fixed context and raw records. */
+export function legacySetupCardEventsBodyDigest(
+  events: readonly OpenChatEvent[],
+  context: TranscriptRowContext,
+): string {
+  const digest = startContentFingerprint();
+  pushContentFingerprint(
+    digest,
+    JSON.stringify([
+      context.legacyRowAnchorAt ?? null,
+      context.sessionAnchor ?? null,
+      context.hasLaterOverlappingChanges ?? null,
+      context.setupWindowIndex ?? null,
+      context.setupWindowIsActive ?? null,
+      context.completedSteer ?? null,
+    ]),
+  );
+  for (const event of events)
+    pushContentFingerprint(digest, encodeRecord(event));
+  return finishContentFingerprint(digest);
+}
+
+function rowBodyFingerprint(
+  source: TranscriptRowSource,
+  context: TranscriptRowContext,
+  lookup: TranscriptRecordLookup<OpenMessage, OpenChatEvent>,
+  blocksById: ReadonlyMap<string, OpenContentBlock>,
+  memo: RecordFingerprintMemo | null,
+): RowBodyFingerprint {
+  const digest = startRowBodyFingerprint(context, memo);
+  let byteLength = 0;
+  const absorbContribution = (value: string): void =>
+    pushRowBodyContribution(digest, value);
 
   const absorbRecord = (
     record: OpenMessage | OpenChatEvent | undefined,
@@ -639,6 +686,169 @@ function rowBodyFingerprint(
   }
 
   return { byteLength, bodyDigest: finishContentFingerprint(digest) };
+}
+
+interface TranscriptBodyRecords {
+  readonly messages: readonly OpenMessage[];
+  readonly events: readonly OpenChatEvent[];
+}
+
+type WireRecord = Readonly<Record<string, unknown>>;
+
+function transcriptWireObject(value: unknown): value is WireRecord {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function* matchWireRecords<T extends object>(
+  decoded: readonly T[],
+  wire: unknown,
+  id: keyof T & string,
+): Iterable<readonly [T, WireRecord]> {
+  if (!Array.isArray(wire) || wire.length !== decoded.length) return;
+  for (const [index, record] of decoded.entries()) {
+    const original: unknown = wire[index];
+    if (transcriptWireObject(original) && original[id] === record[id])
+      yield [record, original];
+  }
+}
+
+/**
+ * The host may fingerprint live records before they go through a schema
+ * parser. Keep that encoding's fingerprints on the corresponding decoded
+ * objects so an opening can verify even when decoding changed key order.
+ */
+export class TranscriptWireFingerprints extends RecordFingerprintMemo {
+  private readonly wireRecords = new WeakMap<
+    FingerprintedRecord,
+    RecordFingerprint
+  >();
+  private readonly wireContexts = new WeakMap<TranscriptRowContext, string>();
+  private readonly wireAssistantFields = new WeakMap<
+    OpenMessage,
+    string | null
+  >();
+
+  remember(
+    records: TranscriptBodyRecords & {
+      readonly rowContext?:
+        | Readonly<Record<string, TranscriptRowContext>>
+        | undefined;
+    },
+    wire: unknown,
+  ): void {
+    if (!transcriptWireObject(wire)) return;
+    for (const [message, original] of matchWireRecords(
+      records.messages,
+      wire.messages,
+      "messageId",
+    )) {
+      if (original.role !== message.role) continue;
+      if (message.role === "assistant")
+        this.rememberAssistant(message, original);
+      else this.rememberEncoding(message, original);
+    }
+    for (const [event, original] of matchWireRecords(
+      records.events,
+      wire.events,
+      "eventId",
+    )) {
+      if (original.type === event.type) this.rememberEncoding(event, original);
+    }
+    if (records.rowContext !== undefined)
+      this.rememberContexts(records.rowContext, wire.rowContext);
+  }
+
+  private rememberEncoding(
+    record: FingerprintedRecord,
+    original: object,
+  ): void {
+    this.wireRecords.set(
+      record,
+      fingerprintRecordEncoding(JSON.stringify(original)),
+    );
+  }
+
+  private rememberAssistant(
+    message: Extract<OpenMessage, { readonly role: "assistant" }>,
+    original: WireRecord,
+  ): void {
+    this.wireAssistantFields.set(message, assistantFieldsFingerprint(original));
+    for (const [block, raw] of matchWireRecords(
+      message.blocks,
+      original.blocks,
+      "blockId",
+    )) {
+      if (raw.type === block.type) this.rememberEncoding(block, raw);
+    }
+    if (Array.isArray(original.imageResolutions))
+      this.rememberEncoding(
+        message.imageResolutions,
+        original.imageResolutions,
+      );
+  }
+
+  private rememberContexts(
+    rowContext: Readonly<Record<string, TranscriptRowContext>>,
+    wire: unknown,
+  ): void {
+    if (!transcriptWireObject(wire)) return;
+    for (const [rowId, context] of Object.entries(rowContext)) {
+      const original = wire[rowId];
+      if (transcriptWireObject(original))
+        this.wireContexts.set(context, contextFingerprint(original));
+    }
+  }
+
+  override lookup(record: FingerprintedRecord): RecordFingerprint {
+    return this.wireRecords.get(record) ?? super.lookup(record);
+  }
+
+  override lookupContext(
+    context: TranscriptRowContext,
+    compute: (context: TranscriptRowContext) => string,
+  ): string {
+    return (
+      this.wireContexts.get(context) ?? super.lookupContext(context, compute)
+    );
+  }
+
+  override lookupAssistantFields(
+    message: OpenMessage,
+    compute: (message: OpenMessage) => string | null,
+  ): string | null {
+    const remembered = this.wireAssistantFields.get(message);
+    return remembered === undefined
+      ? super.lookupAssistantFields(message, compute)
+      : remembered;
+  }
+}
+
+/** Fingerprint already-projected rows with the context their serve supplied. */
+export function transcriptRowBodyDigests(
+  rows: readonly TranscriptRowDescriptor[],
+  records: TranscriptBodyRecords,
+): ReadonlyMap<string, string> {
+  return transcriptRowBodyDigestsWithMemo(
+    rows,
+    records,
+    new RecordFingerprintMemo(),
+  );
+}
+
+export function transcriptRowBodyDigestsWithMemo(
+  rows: readonly TranscriptRowDescriptor[],
+  records: TranscriptBodyRecords,
+  memo: RecordFingerprintMemo,
+): ReadonlyMap<string, string> {
+  const lookup = buildTranscriptRecordLookup(records.messages, records.events);
+  const blocks = blocksByIdFrom(records.messages);
+  return new Map(
+    rows.map((row) => [
+      row.rowId,
+      rowBodyFingerprint(row.source, row.context, lookup, blocks, memo)
+        .bodyDigest,
+    ]),
+  );
 }
 
 function blocksByIdFrom(
