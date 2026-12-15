@@ -277,6 +277,8 @@ interface LowerDockProbe {
   readonly scrollTo: (end: "top" | "bottom") => void;
   readonly dismissKeyboard: () => void;
   readonly enterKeyboard: () => void;
+  /** Drives the real native keyboard snapshot without switching to the fallback row. */
+  readonly setNativeKeyboard: (open: boolean, insetPx: number) => void;
   readonly stops: () => ReadonlyArray<RecordedStop>;
   readonly clearStops: () => void;
   readonly holdStops: () => void;
@@ -494,6 +496,18 @@ function positiveInt(value: number | null): number | null {
 function queryPositiveInt(query: URLSearchParams, name: string): number | null {
   const raw = query.get(name);
   return raw === null ? null : positiveInt(Number(raw));
+}
+
+function applyNativeKeyboard(open: boolean, insetPx: number): void {
+  setNativeKeyboardSnapshot({ open, transitioning: false }, insetPx);
+  if (open && insetPx > 0) {
+    document.documentElement.style.setProperty(
+      "--keyboard-inset",
+      `${String(insetPx)}px`,
+    );
+    return;
+  }
+  document.documentElement.style.removeProperty("--keyboard-inset");
 }
 
 function paneStyleFor(
@@ -977,6 +991,7 @@ export function LowerDockRowFixture(): ReactElement {
         document.documentElement.style.setProperty("--keyboard-inset", "208px");
         setKeyboardRow(true);
       },
+      setNativeKeyboard: applyNativeKeyboard,
       stops: () => [...recordedStops],
       clearStops: () => {
         recordedStops.length = 0;

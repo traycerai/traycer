@@ -42,6 +42,7 @@ export interface LowerDockProbe {
   readonly scrollTo: (end: "top" | "bottom") => void;
   readonly dismissKeyboard: () => void;
   readonly enterKeyboard: () => void;
+  readonly setNativeKeyboard: (open: boolean, insetPx: number) => void;
   readonly stops: () => ReadonlyArray<RecordedStop>;
   readonly clearStops: () => void;
   readonly holdStops: () => void;

@@ -41,7 +41,6 @@ import {
 
 const mocks = vi.hoisted(() => ({
   openTile: vi.fn(),
-  scrolled: vi.fn(),
   acquired: [] as Array<readonly [string, string, boolean]>,
   phone: false,
 }));
@@ -181,8 +180,6 @@ beforeEach(() => {
   mocks.phone = false;
   useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
   resetDockStore();
-  mocks.scrolled.mockReset();
-  Element.prototype.scrollIntoView = mocks.scrolled;
 });
 
 afterEach(() => {
@@ -216,7 +213,9 @@ describe("OpenRequestsReader with a child agent's request", () => {
     const list = screen.getByTestId("open-requests-list");
     fireEvent.click(within(list).getByRole("button", { name: "Next request" }));
     fireEvent.click(within(list).getByRole("button", { name: "Next request" }));
-    expect(mocks.scrolled).toHaveBeenCalledTimes(1);
+    expect(
+      within(list).getByRole("button", { name: "Allow once" }),
+    ).toBeDefined();
     expect(
       useChatTranscriptJumpStore.getState().requestsByChatId[
         chatTranscriptJumpKey("host-a", PARENT)
@@ -238,7 +237,9 @@ describe("OpenRequestsReader with a child agent's request", () => {
 
     fireEvent.click(screen.getByTestId("chat-dock-requests-chip"));
     const list = screen.getByTestId("open-requests-list");
-    fireEvent.click(within(list).getByRole("button", { name: /Builder/ }));
+    fireEvent.click(
+      within(list).getByRole("button", { name: /Permission · Builder/ }),
+    );
     fireEvent.click(within(list).getByRole("button", { name: "Allow once" }));
 
     expect(child.store.getState().decideRequest).toHaveBeenCalledWith(
@@ -371,5 +372,38 @@ describe("OpenRequestsReader with a child agent's request", () => {
       screen.getByText(/another way to do something you have not answered/),
     ).toBeDefined();
     expect(screen.queryByRole("button", { name: "Show it" })).toBeNull();
+  });
+
+  it("V7: Escape in a child card's denial note returns to the card's choices and keeps the phone list open; a second Escape closes the list", () => {
+    mocks.phone = true;
+    seedRows([asking("child")]);
+    const parent = holdSession(PARENT, "host-a", []);
+    holdSession("child", "host-b", [permissionRequest("child-perm", {})]);
+    renderSurface(parent);
+
+    fireEvent.click(screen.getByTestId("chat-dock-requests-chip"));
+    const list = screen.getByTestId("open-requests-list");
+    fireEvent.click(
+      within(list).getByRole("button", { name: /Permission · Builder/ }),
+    );
+    fireEvent.click(within(list).getByRole("button", { name: "Deny…" }));
+
+    const noteInput = within(list).getByRole("textbox");
+    fireEvent.change(noteInput, { target: { value: "not now" } });
+    fireEvent.keyDown(noteInput, { key: "Escape" });
+
+    expect(screen.getByTestId("open-requests-list")).toBeDefined();
+    expect(within(list).queryByRole("textbox")).toBeNull();
+    expect(
+      within(list).getByRole("button", { name: "Allow once" }),
+    ).toBeDefined();
+
+    fireEvent.keyDown(
+      within(list).getByRole("button", { name: /Permission · Builder/ }),
+      {
+        key: "Escape",
+      },
+    );
+    expect(screen.queryByTestId("open-requests-list")).toBeNull();
   });
 });

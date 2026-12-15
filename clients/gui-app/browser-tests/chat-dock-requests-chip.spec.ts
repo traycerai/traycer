@@ -58,7 +58,9 @@ async function openDock(
   await page.waitForFunction(() => window.__lowerDock?.ready === true);
   await expect(page.locator(COMPOSER)).toBeVisible();
   await expect(page.locator(PILL)).toBeVisible();
-  await expect(page.locator(REQUESTS_CHIP)).toBeVisible();
+  if (params.requests !== "0") {
+    await expect(page.locator(REQUESTS_CHIP)).toBeVisible();
+  }
   await nextFrames(page, 4);
 }
 
@@ -438,5 +440,260 @@ test.describe("open requests phone chip fallback at narrow width and max text si
     expect(geometry.statusWidth).toBeGreaterThanOrEqual(
       geometry.statusMinWidth - 1,
     );
+  });
+});
+
+test.describe("review regressions: B1, B2, B3, B9, LATER", () => {
+  test.describe("B1: 1px pane sweep across the words/count threshold never crashes or flaps", () => {
+    test.use({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
+
+    test("B1: 582->581 and 700->400->700 sweep produce zero errors and at most one flip each way", async ({
+      page,
+    }) => {
+      const pageErrors: string[] = [];
+      const consoleErrors: string[] = [];
+      page.on("pageerror", (error) => {
+        pageErrors.push(error.message);
+      });
+      page.on("console", (msg) => {
+        if (msg.type() === "error") consoleErrors.push(msg.text());
+      });
+
+      await openDock(page, {
+        ...NARROW_PANE_PARAMS,
+        pane: "700",
+      });
+      await expect(page.locator(PILL)).toHaveAttribute("data-words-shown", "");
+
+      // Exact repro from the review: wide -> 582 -> 581.
+      await page.evaluate(() => {
+        window.__lowerDock?.set({ pane: 582 });
+      });
+      await nextFrames(page, 4);
+      await page.evaluate(() => {
+        window.__lowerDock?.set({ pane: 581 });
+      });
+      await nextFrames(page, 4);
+      await expect(page.locator(PILL)).toBeVisible();
+
+      // Full 1px sweep 700 -> 400 -> 700.
+      const sweep = await page.evaluate(async (pillSelector) => {
+        const raf = (): Promise<void> =>
+          new Promise((resolve) => {
+            requestAnimationFrame(() => resolve());
+          });
+        const sample = async (width: number) => {
+          window.__lowerDock?.set({ pane: width });
+          await raf();
+          await raf();
+          const pill = document.querySelector(pillSelector);
+          return {
+            width,
+            present: pill !== null,
+            words: pill?.hasAttribute("data-words-shown") === true,
+          };
+        };
+        const down: Array<{
+          width: number;
+          present: boolean;
+          words: boolean;
+        }> = [];
+        for (let width = 700; width >= 400; width -= 1) {
+          down.push(await sample(width));
+        }
+        const up: Array<{
+          width: number;
+          present: boolean;
+          words: boolean;
+        }> = [];
+        for (let width = 400; width <= 700; width += 1) {
+          up.push(await sample(width));
+        }
+        return { down, up };
+      }, PILL);
+
+      const countFlips = (
+        samples: ReadonlyArray<{ readonly words: boolean }>,
+      ): number => {
+        let flips = 0;
+        for (let i = 1; i < samples.length; i += 1) {
+          if (samples[i].words !== samples[i - 1].words) flips += 1;
+        }
+        return flips;
+      };
+
+      expect(pageErrors).toEqual([]);
+      expect(consoleErrors).toEqual([]);
+      expect(sweep.down.every((entry) => entry.present)).toBe(true);
+      expect(sweep.up.every((entry) => entry.present)).toBe(true);
+      expect(sweep.down[0].words).toBe(true);
+      expect(sweep.down.at(-1)?.words).toBe(false);
+      expect(sweep.up[0].words).toBe(false);
+      expect(sweep.up.at(-1)?.words).toBe(true);
+      expect(countFlips(sweep.down)).toBeLessThanOrEqual(1);
+      expect(countFlips(sweep.up)).toBeLessThanOrEqual(1);
+    });
+  });
+
+  test.describe("B2: requests segment stays pinned in view when the other segments are scrolled", () => {
+    test.use({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
+
+    for (const paneWidth of [400, 340] as const) {
+      test(`B2: at ${String(paneWidth)}px pane with chips scrolled to the end, arriving requests stay inside the pill box`, async ({
+        page,
+      }) => {
+        await openDock(page, {
+          working: "agents",
+          agents: "3",
+          failed: "1",
+          chips: "many",
+          view: "bots",
+          root: "18",
+          requests: "0",
+          pane: String(paneWidth),
+        });
+
+        await page.evaluate((pillSelector) => {
+          const pill = document.querySelector<HTMLElement>(pillSelector);
+          if (pill === null) throw new Error("missing pill");
+          const scroller =
+            pill.querySelector<HTMLElement>("[data-pill-run]") ?? pill;
+          const buttons = [
+            ...scroller.querySelectorAll<HTMLButtonElement>(
+              "button[data-chat-dock-chip]",
+            ),
+          ];
+          buttons.at(-1)?.focus();
+          scroller.scrollLeft = scroller.scrollWidth;
+        }, PILL);
+        await nextFrames(page, 4);
+
+        await page.evaluate(() => {
+          window.__lowerDock?.set({ requests: 3 });
+        });
+        await expect(page.locator(REQUESTS_CHIP)).toBeVisible();
+        await nextFrames(page, 4);
+
+        const pillBox = await boxOf(page.locator(PILL));
+        const chipBox = await boxOf(page.locator(REQUESTS_CHIP));
+        expect(chipBox.x).toBeGreaterThanOrEqual(pillBox.x - 1);
+        expect(right(chipBox)).toBeLessThanOrEqual(right(pillBox) + 1);
+      });
+    }
+  });
+
+  test.describe("B3: opening the list and expanding a child card keep chip, list, and composer in the viewport", () => {
+    for (const scenario of [
+      { name: "Compact at 600px high", height: 600, preset: "compact" },
+      { name: "Default at 650px high", height: 650, preset: "default" },
+    ] as const) {
+      test(`B3: ${scenario.name}`, async ({ page }) => {
+        await page.setViewportSize({ width: 1280, height: scenario.height });
+        await openDock(page, {
+          working: "agents",
+          agents: "3",
+          chips: "many",
+          view: "bots",
+          preset: scenario.preset,
+          pane: "700",
+          root: "18",
+          question: "1",
+          requests: "3",
+          childRequests: "2",
+        });
+
+        const chip = page.locator(REQUESTS_CHIP);
+        await chip.click();
+        const list = page.locator(REQUESTS_LIST);
+        await expect(list).toBeVisible();
+        await nextFrames(page, 4);
+
+        const assertInViewport = async () => {
+          const chipBox = await boxOf(chip);
+          const composerBox = await boxOf(page.locator(COMPOSER));
+          const listBox = await boxOf(list);
+          expect(chipBox.y).toBeGreaterThanOrEqual(0);
+          expect(composerBox.y).toBeGreaterThanOrEqual(0);
+          expect(listBox.y).toBeGreaterThanOrEqual(0);
+        };
+
+        await assertInViewport();
+
+        await list
+          .getByRole("button", { name: /Builder/ })
+          .first()
+          .click();
+        await expect(
+          list.getByRole("button", { name: "Allow once" }),
+        ).toBeVisible();
+        await nextFrames(page, 4);
+
+        await assertInViewport();
+      });
+    }
+  });
+
+  test.describe("B9 and LATER: phone landscape keyboard sheet handoff and scroll cap", () => {
+    test.use({ viewport: { width: 852, height: 402 }, deviceScaleFactor: 1 });
+
+    test("B9: closing the phone keyboard hands an open sheet over to the dock's open-requests-list", async ({
+      page,
+    }) => {
+      await openDock(page, {
+        ...PHONE_BASE_PARAMS,
+        requests: "3",
+      });
+
+      const editor = page.locator("[data-composer-editor]").first();
+      await editor.click();
+      await page.evaluate(() => {
+        window.__lowerDock?.setNativeKeyboard(true, 208);
+      });
+
+      const sheetChip = page.locator('[data-testid="open-requests-chip"]');
+      await expect(sheetChip).toBeVisible();
+      await nextFrames(page, 4);
+
+      await sheetChip.click();
+      await expect(
+        page.locator('[data-testid="open-requests-sheet"]'),
+      ).toBeVisible();
+      await nextFrames(page, 4);
+
+      await page.evaluate(() => {
+        window.__lowerDock?.setNativeKeyboard(false, 0);
+      });
+      await nextFrames(page, 4);
+
+      await expect(page.locator(REQUESTS_LIST)).toBeVisible();
+    });
+
+    test("LATER: with 9 own and 1 child request in landscape, the sheet's first row stays in the viewport", async ({
+      page,
+    }) => {
+      await openDock(page, {
+        ...PHONE_BASE_PARAMS,
+        requests: "9",
+        childRequests: "1",
+      });
+
+      const editor = page.locator("[data-composer-editor]").first();
+      await editor.click();
+      await page.evaluate(() => {
+        window.__lowerDock?.setNativeKeyboard(true, 208);
+      });
+
+      const sheetChip = page.locator('[data-testid="open-requests-chip"]');
+      await expect(sheetChip).toBeVisible();
+      await nextFrames(page, 4);
+
+      await sheetChip.click();
+      const sheet = page.locator('[data-testid="open-requests-sheet"]');
+      await expect(sheet).toBeVisible();
+      await nextFrames(page, 4);
+
+      const firstRowBox = await boxOf(sheet.locator("button").first());
+      expect(firstRowBox.y).toBeGreaterThanOrEqual(0);
+    });
   });
 });

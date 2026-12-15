@@ -10,6 +10,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
 import { ChatDockLineSegment } from "@/components/chat/chat-dock-compact-strip";
+import {
+  ChatTileSessionContext,
+  useChatTileSession,
+} from "@/components/chat/chat-tile-session-context";
 import { TileMinimapContext } from "@/components/epic-canvas/tile-minimap/tile-minimap-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { DEFAULT_THEME_PRESET } from "@/lib/theme-presets";
@@ -47,7 +51,12 @@ vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
   useIsMobileViewport: () => mockSession.phone,
 }));
 vi.mock("@/lib/registries/chat-session-registry", () => ({
-  useExistingChatSessionHandle: () => mockSession.handle,
+  useExistingChatSessionHandle: () => {
+    const tile = useChatTileSession();
+    return tile?.boundHandle !== undefined
+      ? tile.boundHandle
+      : mockSession.handle;
+  },
   useChatSessionHandle: () => null,
   getChatSessionRegistry: () => ({
     peek: () => null,
@@ -360,6 +369,100 @@ describe("OpenRequestsReader", () => {
     expect(screen.queryByTestId("open-requests-sheet")).toBeNull();
     expect(jumpRequest()).toMatchObject({
       target: { kind: "block", blockId: WITH_PICK.blockId },
+      tileInstanceId: "tile-1",
+    });
+  });
+
+  it("V5: an empty second pane on the same chat does not close the first pane's open list until the first settles", () => {
+    const emptySession = openRequestSession(true);
+    try {
+      seatRequests(session, OWNER_ACCESS, [WITH_PICK]);
+      seatRequests(emptySession, OWNER_ACCESS, []);
+      render(
+        withProviders(
+          <>
+            <ChatTileSessionContext
+              value={{
+                epicId: REQUEST_IDS.epicId,
+                address: { chatId: REQUEST_IDS.chatId, tileInstanceId: "t-1" },
+                hostId: "host-a",
+                boundHandle: session.handle,
+              }}
+            >
+              <RequestsLineHarness mounted />
+            </ChatTileSessionContext>
+            <ChatTileSessionContext
+              value={{
+                epicId: REQUEST_IDS.epicId,
+                address: { chatId: REQUEST_IDS.chatId, tileInstanceId: "t-2" },
+                hostId: "host-a",
+                boundHandle: emptySession.handle,
+              }}
+            >
+              <RequestsLineHarness mounted />
+            </ChatTileSessionContext>
+          </>,
+          null,
+        ),
+      );
+
+      fireEvent.click(screen.getByTestId("chat-dock-requests-chip"));
+      expect(screen.getByTestId("open-requests-list")).toBeDefined();
+      expect(useChatDockOpenStore.getState().openByChat.has(CHAT_KEY)).toBe(
+        true,
+      );
+
+      act(() => {
+        seatRequests(session, OWNER_ACCESS, []);
+      });
+
+      expect(screen.queryByTestId("open-requests-list")).toBeNull();
+      expect(useChatDockOpenStore.getState().openByChat.has(CHAT_KEY)).toBe(
+        false,
+      );
+    } finally {
+      emptySession.handle.dispose();
+    }
+  });
+
+  it("V6: preserves the current request by identity when an earlier request settles, so Next advances to the following one", () => {
+    seatRequests(session, OWNER_ACCESS, [WITH_PICK, OTHER_WITH_PICK, NO_PICK]);
+    renderLine("tile-1", true);
+
+    fireEvent.click(screen.getByTestId("chat-dock-requests-chip"));
+    const list = screen.getByTestId("open-requests-list");
+
+    fireEvent.click(within(list).getByRole("button", { name: /Region/ }));
+    expect(
+      within(list)
+        .getByRole("button", { name: /Region/ })
+        .getAttribute("aria-current"),
+    ).toBe("true");
+
+    act(() => {
+      seatRequests(session, OWNER_ACCESS, [OTHER_WITH_PICK, NO_PICK]);
+    });
+
+    expect(
+      within(list)
+        .getByRole("button", { name: /Region/ })
+        .getAttribute("aria-current"),
+    ).toBe("true");
+    expect(
+      within(list)
+        .getByRole("button", { name: /Account/ })
+        .getAttribute("aria-current"),
+    ).toBeNull();
+
+    fireEvent.click(within(list).getByRole("button", { name: "Next request" }));
+
+    expect(
+      within(list)
+        .getByRole("button", { name: /Account/ })
+        .getAttribute("aria-current"),
+    ).toBe("true");
+    expect(jumpRequest()).toMatchObject({
+      target: { kind: "block", blockId: NO_PICK.blockId },
       tileInstanceId: "tile-1",
     });
   });

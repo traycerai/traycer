@@ -118,6 +118,7 @@ import {
   type ChatLowerInterviewState,
 } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
 import type { PendingInterviewView } from "@/components/epic-canvas/renderers/chat-tile-types";
+import type { SubagentDockView } from "@/components/chat/segments/subagent-open-as-chat";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -204,6 +205,12 @@ const STATE_LINE: ChatStateLine = {
   actions: null,
 };
 
+const SUBAGENT_VIEW: SubagentDockView = {
+  name: "Researcher",
+  runningCount: 1,
+  close: () => undefined,
+};
+
 function interviewState(
   overrides: Partial<ChatLowerInterviewState>,
 ): ChatLowerInterviewState {
@@ -224,6 +231,7 @@ function surfaceProps(
   overrides: Partial<{
     readonly access: ChatLowerAccessState;
     readonly interview: ChatLowerInterviewState;
+    readonly subagentView: SubagentDockView | null;
   }>,
 ): ChatLowerInteractionSurfacesProps {
   return {
@@ -304,7 +312,7 @@ function surfaceProps(
     backgroundStopAllPending: false,
     backgroundSessionStopPending: false,
     onBackgroundItemClick: () => undefined,
-    subagentView: null,
+    subagentView: overrides.subagentView ?? null,
   };
 }
 
@@ -535,6 +543,64 @@ describe("ChatLowerInteractionSurfaces open-request side effects with the reques
     expect(rendersBefore).toBeGreaterThan(0);
 
     seedRows([asking("other-chat", "epic-other")]);
+
+    expect(mocks.bodyRenders).toBe(rendersBefore);
+  });
+
+  it("V4: subagent view open with a pending parent interview suppresses the chip, announcer, and child holder in both skins", () => {
+    for (const courierSkin of [false, true]) {
+      seedOwnAndChildRequests();
+      const view = renderSurfaces(
+        <ChatLowerInteractionSurfaces
+          {...surfaceProps({
+            interview: interviewState({ pending: ANSWERABLE_CARD }),
+            subagentView: SUBAGENT_VIEW,
+          })}
+        />,
+        { courierSkin },
+      );
+
+      expect(screen.queryByTestId("chat-dock-requests-chip")).toBeNull();
+      expect(statusTexts().some((text) => /needs? you/i.test(text))).toBe(
+        false,
+      );
+      expect(mocks.acquired).toEqual([]);
+
+      view.unmount();
+      disposeAllChatSessions();
+      __resetHostNotificationsStoreForTests();
+      mocks.acquired.length = 0;
+    }
+  });
+
+  it("V8: with one displayed child permission, an unrelated epic's notification causes zero extra body renders", () => {
+    seedRows([asking("child", EPIC)]);
+    holdSession(PARENT, "host-a", []);
+    holdSession("child", "host-b", [permissionRequest("child-perm", {})]);
+
+    renderSurfaces(<ChatLowerInteractionSurfaces {...surfaceProps({})} />, {});
+
+    expect(screen.getByTestId("chat-dock-requests-chip")).toBeDefined();
+    const rendersBefore = mocks.bodyRenders;
+    expect(rendersBefore).toBeGreaterThan(0);
+
+    seedRows([asking("child", EPIC), asking("other-chat", "epic-other")]);
+
+    expect(mocks.bodyRenders).toBe(rendersBefore);
+  });
+
+  it("V8: with one own request and another chat's permission notification in the same epic, an unrelated epic's notification causes zero extra body renders", () => {
+    seedRows([asking("child", EPIC)]);
+    holdSession(PARENT, "host-a", [OWN_QUESTION]);
+    holdSession("child", "host-b", []);
+
+    renderSurfaces(<ChatLowerInteractionSurfaces {...surfaceProps({})} />, {});
+
+    expect(screen.getByTestId("chat-dock-requests-chip")).toBeDefined();
+    const rendersBefore = mocks.bodyRenders;
+    expect(rendersBefore).toBeGreaterThan(0);
+
+    seedRows([asking("child", EPIC), asking("other-chat", "epic-other")]);
 
     expect(mocks.bodyRenders).toBe(rendersBefore);
   });

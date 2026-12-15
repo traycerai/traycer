@@ -60,7 +60,7 @@ describe("ChatDockLineSegment and ChatDockPhoneChip words", () => {
   it("prints section.words and no count when wordsShown is true and words are present", () => {
     renderWithTooltip(
       <ChatDockLineSegment
-        section={makeSection(<span data-segment-words="">3 need you</span>)}
+        section={makeSection(<span>3 need you</span>)}
         wordsShown
       />,
     );
@@ -76,7 +76,7 @@ describe("ChatDockLineSegment and ChatDockPhoneChip words", () => {
   it("prints the count and no words when wordsShown is false", () => {
     renderWithTooltip(
       <ChatDockLineSegment
-        section={makeSection(<span data-segment-words="">3 need you</span>)}
+        section={makeSection(<span>3 need you</span>)}
         wordsShown={false}
       />,
     );
@@ -99,10 +99,7 @@ describe("ChatDockLineSegment and ChatDockPhoneChip words", () => {
   it("ChatDockPhoneChip prints top section words and +N with no count when wordsShown is true", () => {
     renderWithTooltip(
       <ChatDockPhoneChip
-        sections={[
-          makeSection(<span data-segment-words="">3 need you</span>),
-          OTHER_SECTION,
-        ]}
+        sections={[makeSection(<span>3 need you</span>), OTHER_SECTION]}
         wordsShown
       />,
     );
@@ -121,10 +118,7 @@ describe("ChatDockLineSegment and ChatDockPhoneChip words", () => {
   it("ChatDockPhoneChip prints count and +N with unchanged aria-label when wordsShown is false", () => {
     renderWithTooltip(
       <ChatDockPhoneChip
-        sections={[
-          makeSection(<span data-segment-words="">3 need you</span>),
-          OTHER_SECTION,
-        ]}
+        sections={[makeSection(<span>3 need you</span>), OTHER_SECTION]}
         wordsShown={false}
       />,
     );
