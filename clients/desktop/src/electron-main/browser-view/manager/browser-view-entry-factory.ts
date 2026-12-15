@@ -17,6 +17,7 @@ import type { BrowserViewWebContents } from "../browser-view-port";
 import type { BrowserSessionProfile } from "../browser-session";
 import {
   type BrowserViewAgentFocus,
+  type BrowserViewFocusWindow,
   isButtonless,
   isFromDebugger,
   READY_TO_COMMIT_EVENT,
@@ -38,6 +39,7 @@ import {
 import type { NativeCaptureNavigationEvent } from "../capture/native-capture-source";
 import type { BrowserViewFind } from "./browser-view-find";
 import type {
+  BrowserViewDesktopInput,
   BrowserViewGuestScrollPhase,
   BrowserViewTakeoverTrigger,
 } from "./browser-view-native-capture";
@@ -76,7 +78,6 @@ interface BrowserViewEntryFactoryOptions {
   readonly emitStatus: (entry: BrowserViewEntry) => void;
   readonly requestZoom: (entry: BrowserViewEntry, factor: number) => void;
   readonly refreshViewport: (entry: BrowserViewEntry) => void;
-  readonly holdViewportZoom: (entry: BrowserViewEntry) => void;
   readonly agentFocus: BrowserViewAgentFocus;
   readonly emitFocus: (entry: BrowserViewEntry) => void;
   readonly closeEntry: (entry: BrowserViewEntry) => void;
@@ -85,7 +86,7 @@ interface BrowserViewEntryFactoryOptions {
   /** The person pressed or typed in the guest. */
   readonly observeDesktopInput: (
     entry: BrowserViewEntry,
-    trigger: BrowserViewTakeoverTrigger,
+    trigger: BrowserViewDesktopInput,
   ) => void;
   /** The guest started to scroll, for the person or an injected command. */
   readonly observeGuestScroll: (
@@ -130,14 +131,13 @@ export class BrowserViewEntryFactory {
     factor: number,
   ) => void;
   private readonly refreshViewport: (entry: BrowserViewEntry) => void;
-  private readonly holdViewportZoom: (entry: BrowserViewEntry) => void;
   private readonly agentFocus: BrowserViewAgentFocus;
   private readonly emitFocus: (entry: BrowserViewEntry) => void;
   private readonly closeEntry: (entry: BrowserViewEntry) => void;
   private readonly noteCrashedGuest: (entry: BrowserViewEntry) => void;
   private readonly observeDesktopInput: (
     entry: BrowserViewEntry,
-    trigger: BrowserViewTakeoverTrigger,
+    trigger: BrowserViewDesktopInput,
   ) => void;
   private readonly observeGuestScroll: (
     entry: BrowserViewEntry,
@@ -161,7 +161,6 @@ export class BrowserViewEntryFactory {
     this.emitStatus = options.emitStatus;
     this.requestZoom = options.requestZoom;
     this.refreshViewport = options.refreshViewport;
-    this.holdViewportZoom = options.holdViewportZoom;
     this.agentFocus = options.agentFocus;
     this.emitFocus = options.emitFocus;
     this.closeEntry = options.closeEntry;
@@ -179,7 +178,27 @@ export class BrowserViewEntryFactory {
     profile: BrowserSessionProfile,
     partition: string,
     webContents: BrowserViewWebContents,
+    ownerWindow: BrowserViewFocusWindow | null,
   ): BrowserViewEntry {
+    // Electron identifies mouse releases by button, but reports touch
+    // events without a contact ID. Pair only within the same input source.
+    type Press = MouseInputEvent["button"] | "touch";
+    let pressed: Press;
+    const cancelPress = (): void => {
+      if (pressed === undefined) return;
+      pressed = undefined;
+      ownerWindow?.off("blur", cancelPress);
+    };
+    const beginPress = (source: Press): void => {
+      pressed = source;
+      if (pressed !== undefined) ownerWindow?.on("blur", cancelPress);
+      this.observeDesktopInput(entry, "press");
+    };
+    const releasePress = (source: Press): void => {
+      if (pressed === undefined || pressed !== source) return;
+      cancelPress();
+      this.observeDesktopInput(entry, "release");
+    };
     const entry: BrowserViewEntry = {
       surface: null,
       surfaceBindingId: null,
@@ -193,25 +212,41 @@ export class BrowserViewEntryFactory {
           this.handleBeforeInputEvent(entry, event, input);
         },
         "before-mouse-event": (event: Event, mouse: MouseInputEvent): void => {
+          if (mouse.type === "mouseDown") cancelPress();
           if (this.agentFocus.handleGuestMouse(entry, mouse)) {
             event.preventDefault();
             return;
           }
+          if (mouse.type === "mouseUp") return releasePress(mouse.button);
           if (mouse.type !== "mouseDown" || isButtonless(mouse)) return;
           const press = this.agentFocus.takePress(entry);
           if (press.person) this.userActivation.activated(entry);
           else this.userActivation.driven(entry);
-          if (!press.injected) this.observeDesktopInput(entry, "pointer");
+          if (!press.injected) beginPress(mouse.button);
         },
         "input-event": (_event: Event, input: InputEvent): void => {
           this.agentFocus.handleGuestInput(entry, input);
-          const trigger = personGesture(input);
-          if (trigger !== null) this.observeUnmarkedInput(entry, trigger);
           const phase = scrollPhase(input.type);
           if (phase !== null) this.observeGuestScroll(entry, phase);
+          switch (input.type) {
+            case "touchStart":
+              cancelPress();
+              if (!isFromDebugger(input) && !this.isRemoteDebuggingOn())
+                beginPress("touch");
+              break;
+            case "touchEnd":
+              if (!isFromDebugger(input)) releasePress("touch");
+              break;
+            case "touchCancel":
+              if (pressed === "touch") cancelPress();
+              break;
+            case "mouseWheel":
+              if (!isFromDebugger(input))
+                this.observeUnmarkedInput(entry, "wheel");
+              break;
+          }
         },
         "did-navigate": (_event: Event, url: string): void => {
-          this.holdViewportZoom(entry);
           this.handleCommittedNavigation(entry, url);
         },
         "did-frame-navigate": (
@@ -260,7 +295,7 @@ export class BrowserViewEntryFactory {
           isMainFrame: boolean,
         ): void => {
           if (isMainFrame && !isInPlace) {
-            this.holdViewportZoom(entry);
+            cancelPress();
             this.agentFocus.navigationStarted(entry);
             if (!entry.internalNavigation) {
               this.userActivation.navigationStarted(entry);
@@ -304,6 +339,7 @@ export class BrowserViewEntryFactory {
         "found-in-page": (_event: Event, result: Result): void => {
           this.find.handleFoundInPage(entry, result);
         },
+        blur: cancelPress,
         focus: (): void => {
           this.emitFocus(entry);
         },
@@ -316,9 +352,11 @@ export class BrowserViewEntryFactory {
           _event: Event,
           details: RenderProcessGoneDetails,
         ): void => {
+          cancelPress();
           this.handleRenderProcessGone(entry, details.reason);
         },
         destroyed: (): void => {
+          cancelPress();
           this.closeEntry(entry);
         },
       },
@@ -588,10 +626,8 @@ export class BrowserViewEntryFactory {
   }
 
   /**
-   * Input with no debugger mark to tell who made it: a guest's unmarked wheel
-   * or touch, or what the app page took for a held guest. A tool on an open
-   * DevTools port or pipe can synthesize the first and drive the page that
-   * reports the second, so with one open it takes nothing over.
+   * An open DevTools port or pipe can synthesize unmarked gestures and
+   * drive the app page that reports input for a held guest.
    */
   observeUnmarkedInput(
     entry: BrowserViewEntry,
@@ -650,20 +686,6 @@ export function steppedEntryZoom(
 const BROWSER_ZOOM_FACTORS: readonly number[] = [
   0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2,
 ];
-
-/**
- * The takeover an unmarked wheel or touch begins (`isFromDebugger`). A touch
- * is a contact, as a press is.
- */
-function personGesture(input: InputEvent): BrowserViewTakeoverTrigger | null {
-  const trigger =
-    input.type === "mouseWheel"
-      ? "wheel"
-      : input.type === "touchStart"
-        ? "pointer"
-        : null;
-  return trigger === null || isFromDebugger(input) ? null : trigger;
-}
 
 /** A pinch moves the guest's content as a scroll does. */
 function scrollPhase(

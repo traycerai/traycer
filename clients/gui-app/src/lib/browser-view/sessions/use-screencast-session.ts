@@ -804,6 +804,14 @@ export function useScreencastSession(
       controller.noteNativeInputSupport(stream.supportsNativeTouch());
     };
 
+    // A cover can share the first announced epoch, but never a later layout
+    // or document. Retire its run too, so a late load cannot revive it.
+    const invalidatePicture = (): void => {
+      controller.retirePresentedFrame();
+      videoDecodedRef.current = false;
+      retirePicture();
+    };
+
     const onConnectionStatus = (
       status: StreamConnectionStatus,
       reason: StreamCloseReason | null,
@@ -819,7 +827,7 @@ export function useScreencastSession(
       if (status !== "open" && continuity !== "held") {
         videoPlane.resetAttachment();
         attemptedVideo = false;
-        controller.retirePresentedFrame();
+        invalidatePicture();
         // Plane state cannot outlive the transport that established it: the
         // next subscription starts on JPEG until the host says otherwise.
         controller.noteViewportEpoch(null);
@@ -930,14 +938,6 @@ export function useScreencastSession(
         default:
           return false;
       }
-    };
-
-    // A cover can share the first announced epoch, but never a later layout
-    // or document. Retire its run too, so a late load cannot revive it.
-    const invalidatePicture = (): void => {
-      controller.retirePresentedFrame();
-      videoDecodedRef.current = false;
-      retirePicture();
     };
 
     const onViewportEpoch = (
@@ -1112,7 +1112,7 @@ export function useScreencastSession(
         );
       }
       freshJpegReceipts.current = null;
-      controller.retirePresentedFrame();
+      invalidatePicture();
       controller.noteViewportEpoch(null);
       controller.setCaptureMode("jpeg");
       controller.setInputTransport(null);

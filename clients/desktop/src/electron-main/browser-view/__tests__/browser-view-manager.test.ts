@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import type { WebContents } from "electron";
+import type { InputEvent, WebContents } from "electron";
 import {
   afterEach,
   beforeEach,
@@ -1804,49 +1804,287 @@ async function openRemoteOwnedDialog(harness: Harness) {
 }
 
 describe("BrowserViewManager native tab lifecycle", () => {
-  it("reports a deliberate guest press as an interaction to its surface window", async () => {
-    const harness = createHarness();
-    const { view } = await attachNativeTab(
-      harness,
-      "window-1",
-      BASE_KEY,
-      "https://example.com/",
-    );
+  describe("a person's press on the guest as an interaction", () => {
+    function emitMouse(
+      view: FakeWebContents,
+      type: "mouseDown" | "mouseUp",
+      button: "left" | "right",
+    ): void {
+      view.emit(
+        "before-mouse-event",
+        { preventDefault: () => undefined },
+        { type, button, x: 1, y: 2 },
+      );
+    }
 
-    view.emit(
-      "before-mouse-event",
-      { preventDefault: () => undefined },
-      { type: "mouseDown", x: 1, y: 2, button: "left" },
-    );
+    function emitTouch(
+      view: FakeWebContents,
+      type: "touchStart" | "touchEnd" | "touchCancel",
+      fromDebugger: boolean,
+    ): void {
+      const input: InputEvent = { type, modifiers: [] };
+      if (fromDebugger) Reflect.set(input, "_modifiers", FROM_DEBUGGER);
+      view.emit("input-event", {}, input);
+    }
 
-    expect(harness.interactionWindowIds).toEqual(["window-1"]);
-    expect(harness.interactedTiles).toEqual([BASE_TILE_KEY]);
-  });
+    async function nativeTabWithTakeovers() {
+      const harness = createHarnessWithOptions({ focusGuardWindow: true });
+      const window = harness.windows.get("window-1");
+      if (window === undefined) throw new Error("expected the surface window");
+      const { capability, view } = await attachNativeTab(
+        harness,
+        "window-1",
+        BASE_KEY,
+        "https://example.com/",
+      );
+      const takeovers: unknown[] = [];
+      harness.manager.onNativeTabTakeover((takeover) =>
+        takeovers.push(takeover),
+      );
+      const source = harness.manager.createNativeCaptureSource(capability);
+      if (source === null) throw new Error("expected native capture source");
+      source.start(
+        { quality: 80, maxFramesPerSecond: 30, maxWidth: 800, maxHeight: 600 },
+        {
+          frame: () => undefined,
+          drawState: () => undefined,
+          failed: () => undefined,
+        },
+      );
+      return { harness, capability, view, takeovers, source, window };
+    }
 
-  it("does not report an interaction when the native tab has no surface", async () => {
-    const harness = createHarness();
-    const capability = await harness.manager.ensureTab("window-1", {
-      hostId: "host-1",
-      sessionId: "session-1",
-      tabId: BASE_TILE_KEY.pageSessionId,
-      requestedUrl: "https://example.com/",
-      profile: "primary",
-      remoteRoute: false,
-      seedStorageState: null,
-      connectionId: null,
+    it("takes the tab over at the press and reports the interaction to its surface window only at the release", async () => {
+      const { harness, capability, view, takeovers, source } =
+        await nativeTabWithTakeovers();
+
+      emitMouse(view, "mouseDown", "left");
+
+      expect(takeovers).toEqual([{ key: capability, trigger: "pointer" }]);
+      expect(harness.interactionWindowIds).toEqual([]);
+      expect(harness.interactedTiles).toEqual([]);
+
+      emitMouse(view, "mouseUp", "left");
+
+      expect(harness.interactionWindowIds).toEqual(["window-1"]);
+      expect(harness.interactedTiles).toEqual([BASE_TILE_KEY]);
+      expect(takeovers).toEqual([{ key: capability, trigger: "pointer" }]);
+      source.stop();
     });
-    await harness.manager.acceptTab(capability);
-    const view = harness.guests[0];
-    if (view === undefined) throw new Error("expected native guest");
 
-    view.emit(
-      "before-mouse-event",
-      { preventDefault: () => undefined },
-      { type: "mouseDown", x: 1, y: 2, button: "left" },
+    it.each([
+      {
+        cancel: "the window loses focus",
+        run: (_harness: Harness, _view: FakeWebContents, window: FakeWindow) =>
+          window.emit("blur"),
+      },
+      {
+        cancel: "the guest loses focus",
+        run: (_harness: Harness, view: FakeWebContents) => view.emit("blur"),
+      },
+      {
+        cancel: "the guest starts a cross-document navigation",
+        run: (_harness: Harness, view: FakeWebContents) =>
+          view.emit(
+            "did-start-navigation",
+            {},
+            "https://example.com/next",
+            false,
+            true,
+            1,
+            2,
+          ),
+      },
+      {
+        cancel: "an injected press replaces it",
+        run: (harness: Harness, view: FakeWebContents) => {
+          vi.spyOn(harness.manager.agentFocus, "takePress").mockReturnValueOnce(
+            { injected: true, person: false },
+          );
+          emitMouse(view, "mouseDown", "left");
+        },
+      },
+    ])(
+      "reports nothing for a release after $cancel, and leaves no blur listener behind",
+      async ({ run }) => {
+        const { harness, view, source, window } =
+          await nativeTabWithTakeovers();
+        const listenersBefore = window.listenerCount("blur");
+
+        emitMouse(view, "mouseDown", "left");
+        expect(window.listenerCount("blur")).toBe(listenersBefore + 1);
+        run(harness, view, window);
+        expect(window.listenerCount("blur")).toBe(listenersBefore);
+        emitMouse(view, "mouseUp", "left");
+
+        expect(harness.interactedTiles).toEqual([]);
+        source.stop();
+      },
     );
 
-    expect(harness.interactionWindowIds).toEqual([]);
-    expect(harness.interactedTiles).toEqual([]);
+    it("takes over at touchStart and fits only at the matching touchEnd", async () => {
+      const { harness, capability, view, takeovers, source } =
+        await nativeTabWithTakeovers();
+
+      emitTouch(view, "touchStart", false);
+      expect(takeovers).toEqual([{ key: capability, trigger: "pointer" }]);
+      emitMouse(view, "mouseUp", "left");
+      expect(harness.interactedTiles).toEqual([]);
+
+      emitTouch(view, "touchEnd", false);
+      expect(harness.interactedTiles).toEqual([BASE_TILE_KEY]);
+      expect(takeovers).toEqual([{ key: capability, trigger: "pointer" }]);
+      source.stop();
+    });
+
+    it.each(["touchCancel", "window blur"] as const)(
+      "discards a touch after %s",
+      async (cause) => {
+        const { harness, view, source, window } =
+          await nativeTabWithTakeovers();
+        const listenersBefore = window.listenerCount("blur");
+        emitTouch(view, "touchStart", false);
+        if (cause === "touchCancel") emitTouch(view, "touchCancel", false);
+        else window.emit("blur");
+        expect(window.listenerCount("blur")).toBe(listenersBefore);
+        emitTouch(view, "touchEnd", false);
+        expect(harness.interactedTiles).toEqual([]);
+        source.stop();
+      },
+    );
+
+    it("ignores a touchEnd without a touchStart, and a touch a DevTools client sent", async () => {
+      const { harness, view, takeovers, source } =
+        await nativeTabWithTakeovers();
+
+      emitTouch(view, "touchEnd", false);
+      emitTouch(view, "touchStart", true);
+      emitTouch(view, "touchEnd", true);
+      emitTouch(view, "touchEnd", false);
+
+      expect(harness.interactedTiles).toEqual([]);
+      expect(takeovers).toEqual([]);
+      source.stop();
+    });
+
+    it("keeps the press across a same-document navigation", async () => {
+      const { harness, view, source } = await nativeTabWithTakeovers();
+
+      emitMouse(view, "mouseDown", "left");
+      view.emit(
+        "did-start-navigation",
+        {},
+        "https://example.com/#anchor",
+        true,
+        true,
+        1,
+        2,
+      );
+      emitMouse(view, "mouseUp", "left");
+
+      expect(harness.interactedTiles).toEqual([BASE_TILE_KEY]);
+      source.stop();
+    });
+
+    it("keeps the press when another button is released", async () => {
+      const { harness, view, source, window } = await nativeTabWithTakeovers();
+      const listenersBefore = window.listenerCount("blur");
+
+      emitMouse(view, "mouseDown", "left");
+      emitMouse(view, "mouseUp", "right");
+
+      expect(harness.interactedTiles).toEqual([]);
+      expect(window.listenerCount("blur")).toBe(listenersBefore + 1);
+
+      emitMouse(view, "mouseUp", "left");
+
+      expect(harness.interactedTiles).toEqual([BASE_TILE_KEY]);
+      expect(window.listenerCount("blur")).toBe(listenersBefore);
+      source.stop();
+    });
+
+    it("pairs a release with the latest accepted button", async () => {
+      const { harness, view, source, window } = await nativeTabWithTakeovers();
+      const listenersBefore = window.listenerCount("blur");
+
+      emitMouse(view, "mouseDown", "left");
+      emitMouse(view, "mouseDown", "right");
+      expect(window.listenerCount("blur")).toBe(listenersBefore + 1);
+      emitMouse(view, "mouseUp", "left");
+
+      expect(harness.interactedTiles).toEqual([]);
+
+      emitMouse(view, "mouseUp", "right");
+
+      expect(harness.interactedTiles).toEqual([BASE_TILE_KEY]);
+      expect(window.listenerCount("blur")).toBe(listenersBefore);
+      source.stop();
+    });
+
+    it("removes the window blur listener when the tab closes during a click", async () => {
+      const { harness, view, window, capability, source } =
+        await nativeTabWithTakeovers();
+      const listenersBefore = window.listenerCount("blur");
+
+      emitMouse(view, "mouseDown", "left");
+      expect(window.listenerCount("blur")).toBe(listenersBefore + 1);
+      source.stop();
+      await harness.manager.releaseTab(capability);
+
+      expect(window.listenerCount("blur")).toBe(listenersBefore);
+      expect(harness.interactedTiles).toEqual([]);
+    });
+
+    it("ignores a release without a press", async () => {
+      const { harness, view, takeovers, source } =
+        await nativeTabWithTakeovers();
+
+      emitMouse(view, "mouseUp", "left");
+
+      expect(harness.interactedTiles).toEqual([]);
+      expect(takeovers).toEqual([]);
+      source.stop();
+    });
+
+    it("ignores a click injected into the guest, press and release alike", async () => {
+      const { harness, view, takeovers, source } =
+        await nativeTabWithTakeovers();
+      vi.spyOn(harness.manager.agentFocus, "takePress").mockReturnValueOnce({
+        injected: true,
+        person: false,
+      });
+
+      emitMouse(view, "mouseDown", "left");
+      emitMouse(view, "mouseUp", "left");
+
+      expect(harness.interactedTiles).toEqual([]);
+      expect(harness.interactionWindowIds).toEqual([]);
+      expect(takeovers).toEqual([]);
+      source.stop();
+    });
+
+    it("reports a press and release only to the surface the tab is attached to", async () => {
+      const harness = createHarness();
+      const capability = await harness.manager.ensureTab("window-1", {
+        hostId: "host-1",
+        sessionId: "session-1",
+        tabId: BASE_TILE_KEY.pageSessionId,
+        requestedUrl: "https://example.com/",
+        profile: "primary",
+        remoteRoute: false,
+        seedStorageState: null,
+        connectionId: null,
+      });
+      await harness.manager.acceptTab(capability);
+      const view = harness.guests[0];
+      if (view === undefined) throw new Error("expected native guest");
+
+      emitMouse(view, "mouseDown", "left");
+      emitMouse(view, "mouseUp", "left");
+
+      expect(harness.interactionWindowIds).toEqual([]);
+      expect(harness.interactedTiles).toEqual([]);
+    });
   });
 
   it("routes a remote pointer move through the agent focus guard to the guest", async () => {

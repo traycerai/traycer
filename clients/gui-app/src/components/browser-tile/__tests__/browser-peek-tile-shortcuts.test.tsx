@@ -15,6 +15,7 @@ import {
   FakeStreamClient,
   PEEK_NODE,
   clearScreencastOwner,
+  agentOpenedHeldHereSessions,
   hostDirectoryEntryModule,
   hostStreamClientForModule,
   liveStream as fixtureLiveStream,
@@ -28,6 +29,7 @@ import {
   BrowserPeekTile,
   type BrowserPeekNode,
 } from "@/components/browser-tile/browser-peek-tile";
+import { BrowserSessionsContext } from "@/components/epic-canvas/renderers/browser-sessions-context";
 import { isMac } from "@/lib/keybindings/platform";
 import { useScreencastArmedStore } from "@/stores/screencast-armed-store";
 import { DEFAULT_BROWSER_TILE_URL } from "@/lib/browser-view/browser-tile-defaults";
@@ -365,7 +367,6 @@ describe("BrowserPeekTile shortcuts and paste", () => {
 
     expect(document.activeElement).toBe(addressInput());
     expect(document.activeElement).not.toBe(imeInput());
-    expect(screen.getByText("Controlling")).not.toBeNull();
     expect(useScreencastArmedStore.getState().owners.has(PEEK_OWNER_ID)).toBe(
       true,
     );
@@ -799,17 +800,21 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     expect(useScreencastArmedStore.getState().owners.size).toBe(0);
   });
 
-  it("clears the armed flag when Release control is clicked", () => {
+  it("clears the armed flag when Release control is clicked on an agent's tab", () => {
     renderPeekTile(
-      <BrowserPeekTile
-        scope={{ kind: "epic", epicId: "epic-1" }}
-        visible={hookState.visible}
-        onConvertToPip={() => {}}
-        onRequestNewTab={null}
-        onRequestCloseTab={null}
-        node={PEEK_NODE}
-        completeMeans="ended"
-      />,
+      <BrowserSessionsContext.Provider
+        value={agentOpenedHeldHereSessions(PEEK_NODE, () => undefined)}
+      >
+        <BrowserPeekTile
+          scope={{ kind: "epic", epicId: "epic-1" }}
+          visible={hookState.visible}
+          onConvertToPip={() => {}}
+          onRequestNewTab={null}
+          onRequestCloseTab={null}
+          node={PEEK_NODE}
+          completeMeans="ended"
+        />
+      </BrowserSessionsContext.Provider>,
     );
     const stream = liveStream();
     armPeekTile(stream);
@@ -848,8 +853,6 @@ describe("BrowserPeekTile shortcuts and paste", () => {
       true,
     );
     expect(framesOfKind(stream, "disarm")).toEqual([]);
-    // The badge reads arm state, not focus state.
-    expect(screen.getByText("Controlling")).not.toBeNull();
   });
 
   it("does not preventDefault the V keydown of a paste chord", () => {
@@ -1157,7 +1160,6 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     expect(useScreencastArmedStore.getState().owners.has(PEEK_OWNER_ID)).toBe(
       true,
     );
-    expect(screen.getByText("Controlling")).not.toBeNull();
   });
 });
 

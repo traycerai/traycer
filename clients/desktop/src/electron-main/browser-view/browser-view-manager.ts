@@ -566,7 +566,6 @@ export class BrowserViewManager {
             );
           });
       },
-      holdViewportZoom: (entry) => this.viewport.holdZoomForNavigation(entry),
       agentFocus: this.agentFocus,
       emitFocus: (entry) => {
         if (entry.surface === null) return;
@@ -620,6 +619,7 @@ export class BrowserViewManager {
           profile,
           partition,
           webContents,
+          options.getFocusWindow(identity.lifecycleWindowId),
         );
         this.nativeCapture.adopt(entry);
         return entry;
@@ -1985,6 +1985,8 @@ export class BrowserViewManager {
     step("annotations", () => this.annotations.failPendingForEntry(entry));
     this.entries.detachSurface(entry);
     const webContents = entry.webContents;
+    // Explicit close removes the guest listeners before Chromium can blur it.
+    step("blur", () => entry.listeners.blur?.());
     step("listeners", () => {
       for (const [event, handler] of Object.entries(entry.listeners)) {
         webContents.off(event, handler);
