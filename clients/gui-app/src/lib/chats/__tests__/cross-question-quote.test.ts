@@ -33,7 +33,7 @@ function answer(fields: {
   return {
     questionId: fields.questionId ?? null,
     question: fields.question ?? null,
-    values: fields.values ?? [],
+    values: [...(fields.values ?? [])],
     notes: fields.notes ?? null,
     selection: fields.selection ?? null,
   };
