@@ -11,6 +11,7 @@ import {
   serializeUnstampedMirroredDraft,
 } from "@traycer-clients/shared/landing-send-operations";
 import { moveDraftPayload } from "@traycer-clients/shared/draft-take-operations";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { create } from "zustand";
 import { createJSONStorage } from "zustand/middleware";
 import {
@@ -967,6 +968,25 @@ function isRemappedSnapshot(
   );
 }
 
+function remappedComposerRow(
+  current: DraftState,
+  draftId: string,
+  draftEditId: string | undefined,
+): DraftState {
+  return {
+    ...current,
+    draftId,
+    draftEditId,
+    ownerHostId: null,
+    hostRevision: 0,
+    syncedGeneration: 0,
+    generation: Math.max(1, current.generation),
+    origin: null,
+    publication: null,
+    supersedes: null,
+  };
+}
+
 function rowsPreservedOverStaleOwnProjection(
   persisted: Partial<Record<string, DraftState>>,
   held: Partial<Record<string, DraftState>>,
@@ -984,24 +1004,26 @@ function rowsPreservedOverStaleOwnProjection(
       incoming,
     );
     if (stale === null) continue;
-    const retained =
+    let retained =
       current.draftId === stale.draftId
         ? current
-        : {
-            ...current,
-            draftId: stale.draftId,
-            draftEditId: stale.draftEditId,
-            ownerHostId: null,
-            hostRevision: 0,
-            syncedGeneration: 0,
-            generation: Math.max(1, current.generation),
-            origin: null,
-            publication: null,
-            supersedes: null,
-          };
+        : remappedComposerRow(current, stale.draftId, stale.draftEditId);
     if (stale.remappedFrom !== undefined) {
       const raw = persistedState.drafts[key];
-      if (!isRemappedSnapshot(raw, stale.remappedFrom, stale.draftId)) continue;
+      if (!isRemappedSnapshot(raw, stale.remappedFrom, stale.draftId)) {
+        // A sibling can update metadata on the same document. Accept the
+        // update without replaying a stripped document over a live paste.
+        if (
+          !jsonValuesEqual(incoming.content, persistedDraftRow(current).content)
+        )
+          continue;
+        retained = {
+          ...incoming,
+          content: current.content,
+          selection: current.selection,
+          resetEpoch: current.resetEpoch,
+        };
+      }
       readRows.set(key, { raw, draft: retained });
     }
     kept[key] = retained;
@@ -1290,11 +1312,13 @@ export function setAuthoredComposerSnapshot(
   useComposerDraftStore.setState((latest) => ({
     drafts: {
       ...latest.drafts,
-      [key]: {
-        ...draft,
-        draftId,
-        ...(draftEditId === null ? {} : { draftEditId }),
-      },
+      [key]: answer.remapped
+        ? remappedComposerRow(draft, draftId, draftEditId ?? undefined)
+        : {
+            ...draft,
+            draftId,
+            ...(draftEditId === null ? {} : { draftEditId }),
+          },
     },
   }));
   if (maySchedule !== false)

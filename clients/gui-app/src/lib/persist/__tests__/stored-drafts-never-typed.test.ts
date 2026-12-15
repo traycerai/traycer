@@ -571,7 +571,7 @@ it.each(["text", "pending image"])(
   },
 );
 
-it("takes a sibling quote carrying the same edit stamp as a coalesced remap", async () => {
+async function holdFirstRemap(content: JsonContent) {
   const { main, ledger } = await launchOverSeededFile(
     {
       drafts: {},
@@ -591,11 +591,27 @@ it("takes a sibling quote carrying the same edit stamp as a coalesced remap", as
   editor.composer.setAuthoredComposerSnapshot(
     address,
     identity.hostId,
-    typedDocument("typed"),
+    content,
     { from: 2, to: 2 },
   );
   await parked;
   await main.flush();
+  return {
+    main,
+    editor,
+    ledger,
+    release: async () => {
+      bridge.holdReplies = false;
+      bridge.releaseReplies();
+      await main.flush();
+    },
+  };
+}
+
+it("takes a sibling quote carrying the same edit stamp as a coalesced remap", async () => {
+  const { main, editor, ledger, release } = await holdFirstRemap(
+    typedDocument("typed"),
+  );
   const sibling = await harness.openRenderer(main, ledger, "w3");
   const original = sibling.composer.readComposerDraftSnapshot(address);
   expect(original.draftId).toBe("successor");
@@ -608,11 +624,61 @@ it("takes a sibling quote carrying the same edit stamp as a coalesced remap", as
     original.draftEditId,
   );
   await main.flush();
-  bridge.holdReplies = false;
-  bridge.releaseReplies();
-  await main.flush();
+  await release();
   expect(editor.composer.readComposerDraftSnapshot(address)).toMatchObject({
     draftId: "successor",
     content: quoted,
   });
+});
+
+function imageDocument(attrs: Record<string, string>): JsonContent {
+  return {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [
+          { type: "imageAttachment", attrs },
+          { type: "text", text: "text" },
+        ],
+      },
+    ],
+  };
+}
+
+it("keeps the live paste when a sibling titles the remapped draft", async () => {
+  const content = imageDocument({ b64content: "pending-image" });
+  const { main, editor, ledger, release } = await holdFirstRemap(content);
+  const { resetEpoch } = editor.composer.readComposerDraftSnapshot(address);
+  const sibling = await harness.openRenderer(main, ledger, "w3");
+  sibling.composer.useComposerDraftStore
+    .getState()
+    .setComposerDraftTitles(address, "Chat", "Epic");
+  await main.flush();
+  await release();
+  expect(editor.composer.readComposerDraftSnapshot(address)).toMatchObject({
+    draftId: "successor",
+    chatTitle: "Chat",
+    content,
+    resetEpoch,
+    selection: { from: 2, to: 2 },
+  });
+});
+
+it("reopens an image that finished hashing before the remap projection", async () => {
+  const { main, editor, ledger, release } = await holdFirstRemap(
+    imageDocument({ b64content: "pending-image" }),
+  );
+  const content = imageDocument({ hash: "a".repeat(64) });
+  editor.composer.useComposerDraftStore
+    .getState()
+    .setSnapshot(address, content, { from: 2, to: 2 });
+  await release();
+  const reopened = await harness.openRenderer(main, ledger, "w3");
+  for (const who of [editor, reopened]) {
+    expect(who.composer.readComposerDraftSnapshot(address)).toMatchObject({
+      draftId: "successor",
+      content,
+    });
+  }
 });

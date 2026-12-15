@@ -1009,8 +1009,8 @@ export class LandingSendStore {
       request.kind === "author-draft" ||
       request.kind === "author-composer-draft"
     ) {
-      // Check the input ID before slot admission. A sibling send can redirect
-      // authorship to another ID without authorizing the submitted one.
+      // Check the input before slot admission. A sibling send can redirect
+      // authorship, in which case only the resolved ID may be scheduled.
       const { accountId } = request;
       let draftId = request.edit.draftId;
       let heldRevision: number | null = null;
@@ -1025,8 +1025,6 @@ export class LandingSendStore {
       }
       const edit = { ...request.edit, draftId };
       const admission = this.retiredState(edit.draftId);
-      const maySchedule =
-        admission === "live" && !this.supersededDraftIds.has(edit.draftId);
       const authored =
         accountId === null ||
         !this.isCurrentDraftAccount(accountId) ||
@@ -1055,18 +1053,23 @@ export class LandingSendStore {
           );
         }
       }
-      if (request.kind === "author-composer-draft")
+      if (request.kind === "author-composer-draft") {
+        const resolved = authored?.draftId ?? draftId;
+        const state =
+          resolved === draftId ? admission : this.retiredState(resolved);
         return {
           response: {
             kind: "composer-draft-authored",
             draftId,
             heldRevision,
-            maySchedule,
+            maySchedule:
+              state === "live" && !this.supersededDraftIds.has(resolved),
             admittedId: authored?.draftId ?? null,
           },
           changed,
           delivered: null,
         };
+      }
       return {
         response:
           authored == null

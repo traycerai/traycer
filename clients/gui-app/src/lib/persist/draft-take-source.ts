@@ -161,6 +161,7 @@ export function authorComposerSnapshot(
   if (accountId === null)
     return {
       draftId: answer.draftId,
+      remapped: false,
       draftEditId: null,
       maySchedule: answer.maySchedule,
     };
@@ -172,9 +173,15 @@ export function authorComposerSnapshot(
         ? JSON.stringify({ ...row, draftId: answer.draftId })
         : input.row,
   };
+  const stamp = rememberEdit(edit, answer.admittedId, row);
+  const remapped =
+    answer.admittedId !== null && answer.admittedId !== edit.draftId;
+  // Follow the confirmed slot now. A paste can finish hashing before the
+  // preference projection, and its write needs this ID and stamp too.
   return {
-    draftId: answer.draftId,
-    draftEditId: rememberEdit(edit, answer.admittedId, row),
+    draftId: answer.admittedId ?? edit.draftId,
+    remapped,
+    draftEditId: remapped ? authoredDraftEditId(edit) : stamp,
     maySchedule: answer.maySchedule,
   };
 }
