@@ -1381,7 +1381,6 @@ test.describe("reply quote glide motion", () => {
     await openReadyQuoteGlideFixture(page);
     const firstStrip = stripContaining(page, READY_QUOTE_SNIPPET);
     const secondRow = rowOf(page, RETARGET_ROW);
-    const firstRow = rowOf(page, READY_QUOTE_ROW);
 
     await startScrollSampler(page, {
       targetSelector: `${SCROLLER} [data-message-id="${RETARGET_ROW}"]`,
@@ -1401,10 +1400,11 @@ test.describe("reply quote glide motion", () => {
       "true",
     );
     expect(await inView(page, secondRow)).toBe(true);
-    await expect(firstRow).not.toHaveAttribute(
-      "data-navigation-highlighted",
-      "true",
-    );
+    await expect(
+      page.locator(
+        `${SCROLLER} [data-message-id="${READY_QUOTE_ROW}"][data-navigation-highlighted="true"]`,
+      ),
+    ).toHaveCount(0);
 
     await nextFrames(page, HOLD_FRAMES);
     expect(await inView(page, secondRow)).toBe(true);
