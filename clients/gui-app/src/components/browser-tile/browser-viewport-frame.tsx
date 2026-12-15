@@ -37,7 +37,7 @@ export function BrowserViewportFrame({
   readonly surfaceRef: RefObject<HTMLDivElement | null> | null;
   readonly children: ReactNode;
   readonly keyboardInputRef?: RefObject<HTMLElement | null>;
-  readonly onPinchStart?: (pointerId: number, clientTimeMs: number) => void;
+  readonly onPinchStart?: (pointerId: number) => boolean;
   readonly focusRect?: {
     readonly x: number;
     readonly y: number;
@@ -113,33 +113,23 @@ export function BrowserViewportFrame({
           fingers.current.clear();
           pinch.current = null;
         }
-        const frame = frameRef.current;
-        const applied = controller?.state.applied;
-        if (
-          fingers.current.size === 0 &&
-          frame !== null &&
-          applied !== null &&
-          applied !== undefined
-        ) {
-          const box = frame.getBoundingClientRect();
-          if (box.width > 0 && box.height > 0)
-            lastTap.current = {
-              x: ((event.clientX - box.left) / box.width) * applied.width,
-              y: ((event.clientY - box.top) / box.height) * applied.height,
-            };
-        }
+        if (fingers.current.size === 0)
+          lastTap.current = tapPoint(
+            frameRef.current,
+            controller?.state.applied,
+            event,
+          );
         fingers.current.set(event.pointerId, {
           x: event.clientX,
           y: event.clientY,
         });
         if (fingers.current.size < 2 || controller === null) return;
+        const [[firstId, first], [, second]] = fingers.current;
+        if (!viewport.takeoverRequired && !onPinchStart?.(firstId)) return;
         event.preventDefault();
         event.stopPropagation();
-        if (fingers.current.size !== 2) return;
-        const [[firstId, first], [, second]] = fingers.current;
-        onPinchStart?.(firstId, event.timeStamp);
-        // The page releases the first contact on cancellation. Keep the pinch
-        // local even if either finger now drifts outside the painted picture.
+        if (!viewport.takeoverRequired || fingers.current.size !== 2) return;
+        // Keep a watcher's pinch local even outside the painted picture.
         try {
           event.currentTarget.setPointerCapture(firstId);
           event.currentTarget.setPointerCapture(event.pointerId);
@@ -161,6 +151,7 @@ export function BrowserViewportFrame({
         const points = [...fingers.current.values()];
         const [first, second] = points;
         if (
+          !viewport.takeoverRequired ||
           gesture === null ||
           controller === null ||
           points.length < 2 ||
@@ -235,6 +226,23 @@ export function BrowserViewportFrame({
   );
 }
 
+function tapPoint(
+  frame: HTMLDivElement | null,
+  applied:
+    | { readonly width: number; readonly height: number }
+    | null
+    | undefined,
+  point: { readonly clientX: number; readonly clientY: number },
+): { x: number; y: number } | null {
+  if (frame === null || applied === null || applied === undefined) return null;
+  const box = frame.getBoundingClientRect();
+  if (box.width <= 0 || box.height <= 0) return null;
+  return {
+    x: ((point.clientX - box.left) / box.width) * applied.width,
+    y: ((point.clientY - box.top) / box.height) * applied.height,
+  };
+}
+
 function ViewportGate({
   viewport,
   registrationId,
@@ -276,7 +284,7 @@ function ViewportGate({
     <ViewportGateLayer registrationId={registrationId}>
       <div
         ref={bindGuestWheel}
-        className="pointer-events-auto absolute inset-0 z-30 flex items-center justify-center"
+        className="pointer-events-auto absolute inset-0 z-30 flex touch-pan-x touch-pan-y items-center justify-center"
       >
         <Button type="button" onClick={viewport.takeOver}>
           Take over

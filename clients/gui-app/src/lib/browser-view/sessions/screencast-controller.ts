@@ -350,10 +350,8 @@ export interface ScreencastController {
    * input frame. Losing the arm releases the wait.
    */
   readonly afterPressReachesHost: (run: () => void) => void;
-  readonly cancelTouchForPinch: (
-    pointerId: number,
-    clientTimeMs: number,
-  ) => void;
+  /** Only a single-finger mouse or wheel translation needs cancelling. */
+  readonly cancelTouchForPinch: (pointerId: number) => boolean;
   readonly disarm: () => void;
   readonly clearLocalArm: (notifyHost: boolean) => void;
   /**
@@ -881,17 +879,22 @@ export function createScreencastController(options: {
   let frameSize: ScreencastFrameSize | null = null;
   let capturedPointer: CapturedPointer | null = null;
   let activeTouch: ActiveTouch | null = null;
-  let nativeTouch: {
-    readonly id: number;
-    readonly contact: symbol;
-    readonly downSurface: PressSurface;
-    readonly startX: number;
-    readonly startY: number;
-    readonly localFocus: LocalTouchFocus;
-    readonly imeFocus: PressImeFocus;
-    lastFrame: ScreencastPointerInput;
-    moved: boolean;
-  } | null = null;
+  const nativeTouches = new Map<
+    number,
+    {
+      readonly capture: CapturedPointer | null;
+      readonly contact: symbol;
+      readonly downSurface: PressSurface;
+      readonly startX: number;
+      readonly startY: number;
+      readonly localFocus: LocalTouchFocus;
+      readonly imeFocus: PressImeFocus;
+      lastX: number;
+      lastY: number;
+      lastFrame: ScreencastPointerInput;
+      mayFocus: boolean;
+    }
+  >();
   let focusPress: FocusPress | null = null;
   let pendingInput: PendingInput[] = [];
   let pressWaiters: (() => void)[] = [];
@@ -1132,14 +1135,25 @@ export function createScreencastController(options: {
     inputTransport = pendingInputTransport;
   };
 
-  const releaseCapturedPointer = (): void => {
-    const captured = capturedPointer;
-    capturedPointer = null;
+  const releaseCapture = (captured: CapturedPointer | null): void => {
     if (captured === null) return;
     try {
       captured.element.releasePointerCapture(captured.pointerId);
     } catch {
       // Already released or the node is gone.
+    }
+  };
+
+  const releaseCapturedPointer = (): void => {
+    const captured = capturedPointer;
+    capturedPointer = null;
+    releaseCapture(captured);
+  };
+
+  const releaseNativeTouches = (): void => {
+    for (const [id, touch] of nativeTouches) {
+      nativeTouches.delete(id);
+      releaseCapture(touch.capture);
     }
   };
 
@@ -1153,10 +1167,6 @@ export function createScreencastController(options: {
     (frame) => {
       sendWireInput(frame, "input-lossy");
     },
-  );
-  const touchMoveInput = rafCoalescer(
-    (_pending, next) => next,
-    (frame) => sendWireInput(frame, null),
   );
   const sendWheel = (
     frame: ScreencastPointerInput,
@@ -1224,7 +1234,6 @@ export function createScreencastController(options: {
       return;
     }
     moveInput.flush();
-    touchMoveInput.flush();
     const wheel = wheelInput.take();
     if (wheel !== null) sendWireInput(wheel, "input-reliable");
     sendWireInput(
@@ -1841,7 +1850,7 @@ export function createScreencastController(options: {
       textTargetLost = true;
     }
     activeTouch = null;
-    nativeTouch = null;
+    releaseNativeTouches();
     focusPress = null;
     pendingInput = [];
     setPendingKey(null);
@@ -1853,7 +1862,6 @@ export function createScreencastController(options: {
     pointerDowns.clear();
     pointerClickCount = null;
     moveInput.cancel();
-    touchMoveInput.cancel();
     wheelInput.cancel();
     releaseCapturedPointer();
   };
@@ -1863,7 +1871,7 @@ export function createScreencastController(options: {
   // never acked, and never reaches the page either.
   const pressOutstanding = (): boolean =>
     activeTouch !== null ||
-    nativeTouch !== null ||
+    nativeTouches.size > 0 ||
     pointerDowns.size > 0 ||
     (activeArmEpoch === null && desiredArmEpoch !== null) ||
     (activeArmEpoch !== null &&
@@ -2274,20 +2282,20 @@ export function createScreencastController(options: {
   };
 
   const retireHeldNativeTouch = (held: readonly PendingInput[]): void => {
-    if (nativeTouch === null) return;
-    const { id, contact } = nativeTouch;
-    if (
-      !held.some(
-        (entry) =>
-          entry.kind === "touch" &&
-          entry.frame.type === "touchStart" &&
-          entry.contact === contact,
+    for (const [id, touch] of nativeTouches) {
+      if (
+        !held.some(
+          (entry) =>
+            entry.kind === "touch" &&
+            entry.frame.type === "touchStart" &&
+            entry.contact === touch.contact,
+        )
       )
-    )
-      return;
-    retiredTouches.add(id);
-    nativeTouch = null;
-    releaseCapturedPointer();
+        continue;
+      retiredTouches.add(id);
+      nativeTouches.delete(id);
+      releaseCapture(touch.capture);
+    }
   };
 
   const retainInputAcrossNavigation = (
@@ -3148,15 +3156,15 @@ export function createScreencastController(options: {
    */
   const capturePointer = (
     event: ReactPointerEvent<HTMLButtonElement>,
-  ): void => {
+  ): CapturedPointer | null => {
     const element = refs.overlayButtonRef.current;
-    if (element === null) return;
+    if (element === null) return null;
     try {
       element.setPointerCapture(event.pointerId);
     } catch {
       // Pointer capture is best-effort; local teardown still needs the id.
     }
-    capturedPointer = { element, pointerId: event.pointerId };
+    return { element, pointerId: event.pointerId };
   };
 
   const captureAcceptedPointer = (
@@ -3165,7 +3173,7 @@ export function createScreencastController(options: {
     // Navigation can hide a retired touch's up. A reused ID may now
     // belong to a different pointer mode.
     retiredTouches.delete(event.pointerId);
-    capturePointer(event);
+    capturedPointer = capturePointer(event);
   };
 
   const suppressMousePress = (
@@ -3173,7 +3181,7 @@ export function createScreencastController(options: {
   ): void => {
     // Keep a rejected press's release local without taking capture away
     // from another pointer whose press is still in flight.
-    if (capturedPointer === null) capturePointer(event);
+    capturedPointer ??= capturePointer(event);
     suppressedPointers.add(event.pointerId);
   };
 
@@ -3476,11 +3484,6 @@ export function createScreencastController(options: {
     event: ReactPointerEvent<HTMLButtonElement>,
   ): void => {
     event.preventDefault();
-    // A second finger is a pinch or a stray palm, neither of which this
-    // translation represents; leaving the first one in charge keeps the
-    // in-flight scroll coherent instead of tearing between two origins. A
-    // primary touch is no second finger: it begins only with no other finger
-    // down, so the one in charge lifted unreported.
     if (activeTouch !== null && !event.isPrimary) return;
     pendingFocusTap = null;
     captureAcceptedPointer(event);
@@ -3544,7 +3547,7 @@ export function createScreencastController(options: {
 
   /** Whether the finger has travelled far enough to mean a scroll. */
   const travelExceedsSlop = (
-    touch: ActiveTouch,
+    touch: Pick<ActiveTouch, "startX" | "startY">,
     clientX: number,
     clientY: number,
   ): boolean =>
@@ -3610,68 +3613,44 @@ export function createScreencastController(options: {
     return { focusTapId };
   };
 
-  const sendNativeTouch = (frame: ScreencastPointerInput): void => {
-    if (nativeTouch === null) return;
-    const { contact } = nativeTouch;
-    // A grant can precede the fresh field snapshot that drains pendingInput.
-    // Keep the entire contact behind its start until that start has gone out.
+  const sendNativeTouch = (
+    contact: symbol,
+    frame: ScreencastPointerInput,
+  ): void => {
+    // The arm grant can precede the field snapshot. Both fingers must
+    // follow the first start, including every sample of a buffered flick.
     if (
       activeArmEpoch === null ||
       pendingInput.some(
         (entry) => entry.kind === "touch" && entry.contact === contact,
       )
-    ) {
-      const last = pendingInput.at(-1);
-      if (
-        frame.type === "touchMove" &&
-        last?.kind === "touch" &&
-        last.contact === contact &&
-        last.frame.type === "touchMove"
-      ) {
-        pendingInput[pendingInput.length - 1] = { ...last, frame };
-      } else pendingInput.push({ kind: "touch", contact, frame });
-    } else if (frame.type === "touchMove") touchMoveInput.schedule(frame);
+    )
+      pendingInput.push({ kind: "touch", contact, frame });
     else sendInput(frame);
   };
 
   const cancelNativeTouch = (at: number): void => {
-    const touch = nativeTouch;
-    if (touch === null) return;
-    sendNativeTouch({
-      ...touch.lastFrame,
+    const first = nativeTouches.values().next().value;
+    if (first === undefined) return;
+    sendNativeTouch(first.contact, {
+      ...first.lastFrame,
       type: "touchCancel",
       clientTimeMs: at,
     });
-    nativeTouch = null;
+    releaseNativeTouches();
   };
 
-  const cancelTouchForPinch = (
-    pointerId: number,
-    clientTimeMs: number,
-  ): void => {
-    // Pointer ids can be reused before a grant. Keep completed gestures and
-    // independent mouse wheels, even when they share this contact's origin.
-    if (nativeTouch?.id === pointerId) {
-      const { contact } = nativeTouch;
-      const queued = pendingInput.length;
-      pendingInput = pendingInput.filter(
-        (entry) => entry.kind !== "touch" || entry.contact !== contact,
-      );
-      if (pendingInput.length < queued) nativeTouch = null;
-      else {
-        touchMoveInput.cancel();
-        cancelNativeTouch(clientTimeMs);
-      }
-    } else if (activeTouch?.pointerId === pointerId) {
-      const { contact } = activeTouch;
-      pendingInput = pendingInput.filter(
-        (entry) => entry.kind !== "wheel" || entry.contact !== contact,
-      );
-      activeTouch = null;
-    } else return;
+  const cancelTouchForPinch = (pointerId: number): boolean => {
+    if (activeTouch?.pointerId !== pointerId) return false;
+    const { contact } = activeTouch;
+    pendingInput = pendingInput.filter(
+      (entry) => entry.kind !== "wheel" || entry.contact !== contact,
+    );
+    activeTouch = null;
     if (capturedPointer?.pointerId === pointerId) releaseCapturedPointer();
     enforceTextFocus();
     settlePressWaiters();
+    return true;
   };
 
   const nativeTouchFrame = (
@@ -3694,73 +3673,70 @@ export function createScreencastController(options: {
     event: ReactPointerEvent<HTMLButtonElement>,
   ): void => {
     event.preventDefault();
-    if (nativeTouch !== null) {
-      cancelTouchForPinch(nativeTouch.id, event.timeStamp);
+    const first = nativeTouches.values().next().value;
+    if (
+      (first === undefined && !event.isPrimary) ||
+      nativeTouches.has(event.pointerId) ||
+      nativeTouches.size >= 2
+    )
       return;
-    }
-    if (!event.isPrimary) return;
     const frame = nativeTouchFrame(event, "touchStart");
     if (frame === null) return;
-    captureAcceptedPointer(event);
-    nativeTouch = {
-      id: event.pointerId,
-      contact: Symbol(),
+    retiredTouches.delete(event.pointerId);
+    if (first !== undefined) first.mayFocus = false;
+    const contact = first?.contact ?? Symbol();
+    nativeTouches.set(event.pointerId, {
+      capture: capturePointer(event),
+      contact,
       downSurface: currentSurface(),
       startX: event.clientX,
       startY: event.clientY,
+      lastX: event.clientX,
+      lastY: event.clientY,
       localFocus: {
         holder: focusedLocalElement(event.currentTarget.ownerDocument),
         version: localFocusVersion,
       },
       imeFocus: composing ? commitCompositionForPress() : null,
       lastFrame: frame,
-      moved: false,
-    };
+      mayFocus: first === undefined,
+    });
     armForGesture();
-    sendNativeTouch(frame);
+    sendNativeTouch(contact, frame);
   };
 
   const onNativeTouchMove = (
     event: ReactPointerEvent<HTMLButtonElement>,
   ): void => {
-    const touch = nativeTouch;
-    if (touch === null || touch.id !== event.pointerId) return;
-    touch.moved ||=
-      Math.abs(event.clientX - touch.startX) > TOUCH_SCROLL_SLOP_PX ||
-      Math.abs(event.clientY - touch.startY) > TOUCH_SCROLL_SLOP_PX;
-    if (!touch.moved) return;
+    const touch = nativeTouches.get(event.pointerId);
+    if (touch === undefined) return;
     const frame = nativeTouchFrame(event, "touchMove");
-    if (frame === null) return;
+    if (frame === null) {
+      cancelNativeTouch(event.timeStamp);
+      settlePressWaiters();
+      return;
+    }
+    // Slop determines only whether to open the local keyboard.
+    touch.mayFocus &&= !travelExceedsSlop(touch, event.clientX, event.clientY);
+    touch.lastX = event.clientX;
+    touch.lastY = event.clientY;
     touch.lastFrame = frame;
-    sendNativeTouch(frame);
+    sendNativeTouch(touch.contact, frame);
   };
 
   const onNativeTouchEnd = (
     event: ReactPointerEvent<HTMLButtonElement>,
     cancelled: boolean,
   ): void => {
-    const touch = nativeTouch;
-    if (touch === null || touch.id !== event.pointerId) return;
-    const frame = nativeTouchFrame(
-      event,
-      cancelled ? "touchCancel" : "touchEnd",
-    );
+    const touch = nativeTouches.get(event.pointerId);
+    if (touch === undefined) return;
+    const frame = cancelled ? null : nativeTouchFrame(event, "touchEnd");
     if (frame === null) {
       cancelNativeTouch(event.timeStamp);
-      releaseCapturedPointer();
       return;
     }
-    const moved =
-      touch.moved ||
-      Math.abs(event.clientX - touch.startX) > TOUCH_SCROLL_SLOP_PX ||
-      Math.abs(event.clientY - touch.startY) > TOUCH_SCROLL_SLOP_PX;
-    if (
-      !cancelled &&
-      moved &&
-      (frame.normalizedX !== touch.lastFrame.normalizedX ||
-        frame.normalizedY !== touch.lastFrame.normalizedY)
-    ) {
-      sendNativeTouch({
+    if (event.clientX !== touch.lastX || event.clientY !== touch.lastY) {
+      sendNativeTouch(touch.contact, {
         ...frame,
         type: "touchMove",
         button: touch.lastFrame.button,
@@ -3768,16 +3744,16 @@ export function createScreencastController(options: {
       });
     }
     const focus =
-      cancelled || moved
-        ? {}
-        : focusTapFor(
+      touch.mayFocus && !travelExceedsSlop(touch, event.clientX, event.clientY)
+        ? focusTapFor(
             touch.imeFocus ?? commitCompositionForPress(),
             pressStillAimed(touch.downSurface),
             touch.localFocus,
-          );
-    sendNativeTouch({ ...frame, ...focus });
-    nativeTouch = null;
-    releaseCapturedPointer();
+          )
+        : {};
+    sendNativeTouch(touch.contact, { ...frame, ...focus });
+    nativeTouches.delete(event.pointerId);
+    releaseCapture(touch.capture);
   };
 
   const onTouchPointerUp = (
@@ -4777,7 +4753,7 @@ export function createScreencastController(options: {
         if (options.readInputHeld?.() === true) return;
         if (
           event.pointerType === "touch" &&
-          (nativeTouch !== null || readNativeTouch?.() === true)
+          (nativeTouches.size > 0 || readNativeTouch?.() === true)
         ) {
           onNativeTouchMove(event);
           return;
@@ -4796,7 +4772,7 @@ export function createScreencastController(options: {
         if (!inputEnabled) return;
         if (
           event.pointerType === "touch" &&
-          (nativeTouch !== null || readNativeTouch?.() === true)
+          (nativeTouches.size > 0 || readNativeTouch?.() === true)
         ) {
           onNativeTouchEnd(event, false);
           settlePressWaiters();
@@ -4817,7 +4793,7 @@ export function createScreencastController(options: {
         if (!inputEnabled) return;
         if (
           event.pointerType === "touch" &&
-          (nativeTouch !== null || readNativeTouch?.() === true)
+          (nativeTouches.size > 0 || readNativeTouch?.() === true)
         ) {
           onNativeTouchEnd(event, true);
           settlePressWaiters();
@@ -4834,7 +4810,7 @@ export function createScreencastController(options: {
         settlePressWaiters();
       },
       onLostPointerCapture: (event) => {
-        if (nativeTouch?.id !== event.pointerId) return;
+        if (!nativeTouches.has(event.pointerId)) return;
         onNativeTouchEnd(event, true);
         settlePressWaiters();
       },

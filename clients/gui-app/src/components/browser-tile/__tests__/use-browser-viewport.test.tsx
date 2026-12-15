@@ -2218,6 +2218,43 @@ describe("useBrowserViewport", () => {
     });
   });
 
+  it("drops a watcher's magnification when another viewer takes the tab at the same size", () => {
+    const setViewport = vi.fn<BrowserSessionsState["setViewport"]>(() =>
+      Promise.resolve(),
+    );
+    const queryClient = new QueryClient();
+    const heldBy = (fitOwnerId: string) =>
+      agentDrivenSessions(
+        sessionsState(
+          setViewport,
+          { ...fixedViewportState(), fitOwnerId },
+          () => undefined,
+          true,
+        ),
+        vi.fn(),
+      );
+    const tree = (fitOwnerId: string): ReactElement => (
+      <QueryClientProvider client={queryClient}>
+        <BrowserSessionsContext.Provider value={heldBy(fitOwnerId)}>
+          <PreviewScaleProbe />
+        </BrowserSessionsContext.Provider>
+      </QueryClientProvider>
+    );
+    const view = render(tree("desktop-a"));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Set 150% preview scale" }),
+    );
+    expect(screen.getByTestId("preview-scale-setting").textContent).toBe("1.5");
+
+    view.rerender(tree("desktop-a"));
+    expect(screen.getByTestId("preview-scale-setting").textContent).toBe("1.5");
+    view.rerender(tree("desktop-b"));
+    expect(screen.getByTestId("preview-scale-setting").textContent).toBe(
+      "auto",
+    );
+    expect(setViewport).not.toHaveBeenCalled();
+  });
+
   it("keeps a native pinch preview local to the tile", async () => {
     vi.useFakeTimers();
     pointerSnapshot.coarse = true;
@@ -2231,11 +2268,14 @@ describe("useBrowserViewport", () => {
     render(
       <QueryClientProvider client={new QueryClient()}>
         <BrowserSessionsContext.Provider
-          value={sessionsState(
-            setViewport,
-            fixedViewportState(),
-            reportViewport,
-            true,
+          value={agentDrivenSessions(
+            sessionsState(
+              setViewport,
+              fixedViewportState(),
+              reportViewport,
+              true,
+            ),
+            vi.fn(),
           )}
         >
           <NativeFrameProbe focusRect={null} />
