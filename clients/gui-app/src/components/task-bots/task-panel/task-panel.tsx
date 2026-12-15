@@ -132,14 +132,14 @@ export function TaskPanel(props: {
 function keepOpen(): void {}
 
 /**
- * The panel's Bots or Threads list on its own, for the phone's tab switcher
- * sheet, which lists them among its categories. `onClose` is the sheet's: a
- * row that opens a chat closes the sheet as it closes the task's drawer.
+ * The panel's Bots list on its own, for the phone's tab switcher sheet, which
+ * lists it among its categories (threads are reached under their bot there).
+ * `onClose` is the sheet's: a row that opens a chat closes the sheet as it
+ * closes the task's drawer.
  */
-export function TaskPanelChatList(props: {
+export function TaskPanelBotsList(props: {
   readonly epicId: string;
   readonly tabId: string;
-  readonly panelId: "bots" | "threads";
   readonly onClose: () => void;
 }): ReactNode {
   const chats = useOpenTaskChatRows();
@@ -147,23 +147,18 @@ export function TaskPanelChatList(props: {
     <TaskChatIndicatorScope epicId={props.epicId} chats={chats}>
       <TaskPanelCanvasScreenProvider>
         <TaskPanelDrawerContext value={props.onClose}>
-          <TaskPanelChatListBody
-            epicId={props.epicId}
-            tabId={props.tabId}
-            panelId={props.panelId}
-          />
+          <TaskPanelBotsListBody epicId={props.epicId} tabId={props.tabId} />
         </TaskPanelDrawerContext>
       </TaskPanelCanvasScreenProvider>
     </TaskChatIndicatorScope>
   );
 }
 
-function TaskPanelChatListBody(props: {
+function TaskPanelBotsListBody(props: {
   readonly epicId: string;
   readonly tabId: string;
-  readonly panelId: "bots" | "threads";
 }): ReactNode {
-  const { epicId, tabId, panelId } = props;
+  const { epicId, tabId } = props;
   const handle = useOpenEpicHandle();
   const bots = useOpenTaskBots(epicId);
   const teammateBots = useTeammateTaskBots(epicId);
@@ -182,7 +177,7 @@ function TaskPanelChatListBody(props: {
       <NoGitWorktreesActionContext value={addFolder}>
         <div
           ref={setScroller}
-          data-testid={`switcher-task-panel-${panelId}`}
+          data-testid="switcher-task-panel-bots"
           className="min-h-0 flex-1 overflow-y-auto px-2 pt-1.5 pb-2"
         >
           <TaskPanelScrollerContext value={scroller}>
@@ -190,7 +185,7 @@ function TaskPanelChatListBody(props: {
               <TaskPanelPanelBody
                 epicId={epicId}
                 tabId={tabId}
-                panelId={panelId}
+                panelId="bots"
                 sessionHostId={handle.hostId}
                 bots={bots}
                 frontBotId={frontBotId}
@@ -199,7 +194,6 @@ function TaskPanelChatListBody(props: {
           </TaskPanelScrollerContext>
         </div>
       </NoGitWorktreesActionContext>
-      {panelId === "threads" ? <TaskPanelFooter tabId={tabId} /> : null}
     </LinkTargetProvider>
   );
 }

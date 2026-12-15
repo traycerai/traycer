@@ -17,11 +17,11 @@ import type {
  *   order, behind the bar's trailing "More" entry. On the desktop that switch
  *   removes the icon; on the phone it only demotes the chip.
  *
- * Every panel `listed` keeps is always on one of the two; the sheet and the
- * phone's task drawer both list every panel (`listEveryPanel`), Bots and
- * Threads included. The desktop rail's presence rules (Pull requests only with
- * PRs, Comments only with a revealed thread) do NOT
- * apply here: `Auto` reads as shown. The sheet is the only surface that lists
+ * Every panel `listed` keeps is always on one of the two. The phone's task
+ * drawer lists every panel (`listEveryPanel`); the sheet lists every panel but
+ * Threads (`listedInSheet`): a thread is reached through its bot in Bots. The
+ * desktop rail's presence rules (Pull requests only with PRs, Comments only
+ * with a revealed thread) do NOT apply here: `Auto` reads as shown. The sheet is the only surface that lists
  * a panel's contents on a phone - the PR panel's host picker is how PRs on
  * another machine are discovered, and an anchor tap lands on Comments - so a
  * panel that came and went with presence would strand the user.
@@ -40,9 +40,14 @@ export interface SwitcherCategory<Id extends LeftPanelId> {
   readonly icon: LucideIcon;
 }
 
-/** The sheet and the task's drawer list every rail panel. */
+/** The task's drawer lists every rail panel. */
 export function listEveryPanel(): boolean {
   return true;
+}
+
+/** The sheet lists every rail panel but Threads: threads sit under their bot. */
+export function listedInSheet(panelId: RailPanelId): boolean {
+  return panelId !== "threads";
 }
 
 export function switcherCategories(
@@ -63,7 +68,7 @@ export function switcherCategories(
 /**
  * The category a list shows for the task's chosen panel: that panel while the
  * list has it, else the list's first. The choice itself stays as it is, so a
- * list without the chosen panel (the sheet has no Bots or Threads) or
+ * list without the chosen panel (the sheet has no Threads) or
  * one whose id this build does not know never overwrites it. `null` only for
  * a list with no category at all.
  */
