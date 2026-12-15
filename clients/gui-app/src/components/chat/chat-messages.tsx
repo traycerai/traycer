@@ -142,6 +142,7 @@ import {
   CHAT_TRANSCRIPT_RAIL_ROOM_REM,
 } from "@/components/chat/chat-transcript-column";
 import { cn } from "@/lib/utils";
+import { useTranscriptFadeTarget } from "@/components/chat/transcript-enter-fade";
 import {
   CHAT_TURN_MINIMAP_KEYBOARD_OWNER_SELECTOR,
   shouldMountChatTurnMinimap,
@@ -3453,6 +3454,14 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   }, []);
   const minimapInViewRefreshRef = useRef<() => void>(() => undefined);
   const transcriptContainerRef = useRef<HTMLDivElement>(null);
+  const fadeTarget = useTranscriptFadeTarget();
+  useLayoutEffect(() => {
+    if (fadeTarget === null) return undefined;
+    fadeTarget(transcriptContainerRef.current);
+    return () => {
+      fadeTarget(null);
+    };
+  }, [fadeTarget]);
   // A hosted record conceals with its box kept (`ConcealmentKeepsBoxContext`):
   // the list stays laid out, so a hide reads no layout, and neither does a
   // show that finds the list where the reader left it - see

@@ -136,6 +136,19 @@ test("unfolded, then her first message folds it: the eye comes and switches the 
   await eye(page).click();
   await expect(eye(page)).toHaveAttribute("aria-label", "Detailed view");
   await expect(page.getByText(NEW_ROW, { exact: true })).toBeVisible();
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const container = document.querySelector<HTMLElement>(
+          '[data-testid="chat-transcript-container"]',
+        );
+        if (container === null) return -1;
+        return container
+          .getAnimations()
+          .filter((animation) => animation.playState === "running").length;
+      }),
+    )
+    .toBe(0);
   await shot(page, testInfo, "after-send-back-in-bots-view");
 });
 

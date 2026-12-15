@@ -100,6 +100,8 @@ import { queueWithDrainingPrompts } from "@/stores/chats/chat-send-state";
 import { queuedPromptHasBegun } from "@/stores/chats/chat-effective-queue";
 import { useFallbackProfileLabels } from "@/components/chat/fallback/fallback-identity";
 import { ChatSandboxDestroyedLine } from "@/components/chat/chat-sandbox-destroyed-line";
+import { TranscriptFadeTargetContext } from "@/components/chat/transcript-enter-fade";
+import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
 import {
   use,
   useCallback,
@@ -6902,6 +6904,11 @@ export function ChatSessionMessagesSurface(
   props: ChatSessionMessagesSurfaceProps,
 ): ReactNode {
   const courierSkin = useCourierSkin();
+  const fadeTarget = useViewSwitchFade({
+    chatId: props.node.id,
+    courierSkin,
+    shown: props.snapshotLoaded && props.surfaceVisible,
+  });
   // Find works on the classic view only. An old chat with nothing new yet is
   // drawn classic, so it keeps it; the provider stays either way, so the list
   // under it is never remounted when the old part folds.
@@ -6941,7 +6948,7 @@ export function ChatSessionMessagesSurface(
       />
     );
   }
-  const messagesView = (
+  const transcript = (
     <CourierOldHistoryContext value={props.oldHistory}>
       <ChatMessages
         // The conversation and the full transcript list different rows, so a
@@ -6976,6 +6983,11 @@ export function ChatSessionMessagesSurface(
         subagentDrillIn={props.subagentDrillIn}
       />
     </CourierOldHistoryContext>
+  );
+  const messagesView = (
+    <TranscriptFadeTargetContext value={fadeTarget}>
+      {transcript}
+    </TranscriptFadeTargetContext>
   );
   return (
     <ChatRestoreProvider value={props.restoreContext}>
@@ -7023,6 +7035,73 @@ export function ChatSessionMessagesSurface(
       </ChatPlanActionsContext.Provider>
     </ChatRestoreProvider>
   );
+}
+
+/** How long the transcript takes to fade in after a switch of views. */
+const VIEW_SWITCH_FADE_MS = 150;
+
+/**
+ * Fades the transcript in, once, right after the person switched a bot's chat
+ * between its conversation and its Detailed view: one animation of the new
+ * list's opacity, started after the switch commits, with nothing left behind
+ * for it to clear. Only a switch of the SAME chat's view, between two loaded
+ * views on screen, while motion is on, fades; a first open, a remount (a tab
+ * moved, a pane split, a reopen), a snapshot arriving, another chat taking the
+ * pane and a hidden pane never do. A fade already playing is not started
+ * again from nothing, and losing motion or the screen stops it at once.
+ * Returns where the list hands its element.
+ */
+function useViewSwitchFade(input: {
+  readonly chatId: string;
+  readonly courierSkin: boolean;
+  /** The transcript is loaded and its pane is on screen. */
+  readonly shown: boolean;
+}): (node: HTMLElement | null) => void {
+  const { chatId, courierSkin, shown } = input;
+  const motionEnabled = useMotionEnabled();
+  const nodeRef = useRef<HTMLElement | null>(null);
+  const laidOutRef = useRef({ chatId, courierSkin, shown });
+  const fadeRef = useRef<Animation | null>(null);
+  const setNode = useCallback((node: HTMLElement | null) => {
+    // A list going away takes a settled fade with it, so nothing keeps its
+    // element; a running one lets go of itself as it settles, below.
+    if (node === null && fadeRef.current?.playState !== "running") {
+      fadeRef.current = null;
+    }
+    nodeRef.current = node;
+  }, []);
+  useLayoutEffect(() => {
+    const before = laidOutRef.current;
+    laidOutRef.current = { chatId, courierSkin, shown };
+    const switched =
+      before.chatId === chatId &&
+      before.courierSkin !== courierSkin &&
+      before.shown &&
+      shown;
+    const node = nodeRef.current;
+    if (!switched || !motionEnabled || node === null) return;
+    // jsdom has no Web Animations.
+    if (typeof node.animate !== "function") return;
+    const playing = fadeRef.current;
+    if (playing !== null && playing.playState === "running") return;
+    const fade = node.animate([{ opacity: 0 }, { opacity: 1 }], {
+      duration: VIEW_SWITCH_FADE_MS,
+      easing: "ease-out",
+    });
+    fadeRef.current = fade;
+    // Let go of the fade, and with it the element it animates, once it has
+    // settled either way: a cancel rejects `finished`.
+    const release = (): void => {
+      if (fadeRef.current === fade) fadeRef.current = null;
+    };
+    void fade.finished.then(release, release);
+  }, [chatId, courierSkin, shown, motionEnabled]);
+  useLayoutEffect(() => {
+    if (motionEnabled && shown) return;
+    fadeRef.current?.cancel();
+    fadeRef.current = null;
+  }, [motionEnabled, shown]);
+  return setNode;
 }
 
 function useChatTileComposerSettingsSeeds(input: {
