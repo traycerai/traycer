@@ -3274,9 +3274,8 @@ export default tseslint.config(
     },
   },
   {
-    // The bots view's jump-back arrow is a REAL 44px circle under a finger,
-    // and a pointer's target is a 44px circle around the smaller one: at the
-    // default 15px root a rem-based `size-11` measures 41.25px.
+    // The bots view's jump-back arrow is a REAL 44px circle under a finger:
+    // at the default 15px root a rem-based `size-11` measures 41.25px.
     files: ["src/components/chat/scroll-to-end-pill.tsx"],
     rules: {
       "shadcn/no-arbitrary-values": [

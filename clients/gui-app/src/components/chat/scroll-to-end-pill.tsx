@@ -2,7 +2,10 @@ import { ArrowDown, ChevronDown } from "lucide-react";
 import { useState, type MouseEvent } from "react";
 
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
-import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import {
+  TooltipWrapper,
+  TooltipsOnVisibleFocusContext,
+} from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 import type { ScrollToEndPillState } from "@/components/chat/chat-scroll-to-end-pill-state";
 
@@ -82,10 +85,11 @@ export function ScrollToEndPill({
       className={cn(
         "pointer-events-auto absolute left-1/2 z-10 flex -translate-x-1/2 select-none items-center justify-center rounded-full bg-popover/95 text-popover-foreground shadow-md ring-1 ring-foreground/10",
         arrow
-          ? // As tall as the words pill, and 44 px under a finger. A
-            // pointer's target is a 44 px circle around its centre. Pixels,
-            // not rems, so the 44 px hold at any text size.
-            "size-8 before:absolute before:top-1/2 before:left-1/2 before:size-[44px] before:-translate-x-1/2 before:-translate-y-1/2 before:rounded-full before:content-[''] pointer-coarse:size-[44px]"
+          ? // As tall as the words pill under a mouse, whose target is the
+            // circle itself: the message text around it stays the reader's.
+            // Under a finger a 44 px circle, in pixels, not rems, so it holds
+            // at any text size.
+            "size-8 pointer-coarse:size-[44px]"
           : "h-8 gap-1.5 whitespace-nowrap ps-3 pe-2.5 font-medium text-ui-sm",
         "outline-none transition-[opacity,scale,background-color,box-shadow,color] duration-150 ease-out hover:bg-popover hover:shadow-lg hover:ring-foreground/15 active:scale-96 focus-visible:ring-2 focus-visible:ring-ring/70",
         "motion-reduce:transition-none motion-reduce:active:scale-100",
@@ -130,16 +134,20 @@ export function ScrollToEndPill({
     </button>
   );
   if (!arrow) return button;
+  // The label opens for a hovering mouse and for a key's focus, never for the
+  // focus a tap leaves behind: under a finger the name is on the button.
   return (
-    <TooltipWrapper
-      label={arrowName}
-      side="top"
-      sideOffset={6}
-      align={undefined}
-      open={tooltipShown}
-      onOpenChange={setTooltipOpen}
-    >
-      {button}
-    </TooltipWrapper>
+    <TooltipsOnVisibleFocusContext value>
+      <TooltipWrapper
+        label={arrowName}
+        side="top"
+        sideOffset={6}
+        align={undefined}
+        open={tooltipShown}
+        onOpenChange={setTooltipOpen}
+      >
+        {button}
+      </TooltipWrapper>
+    </TooltipsOnVisibleFocusContext>
   );
 }
