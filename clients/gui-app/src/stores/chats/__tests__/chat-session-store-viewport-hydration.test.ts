@@ -1,29 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
+import { createImageResolutionUpdatedFrame } from "@traycer/protocol/host/agent/gui/subscribe";
 import { BUDGET_PLANE_IDS } from "@traycer-clients/shared/replica-runtime";
-import type { JsonContent } from "@traycer/protocol/common/registry";
-import type { Message } from "@traycer/protocol/persistence/epic/schemas";
-import type {
-  ChatIndexChange,
-  ChatLoadRangeRequest,
-  ChatTranscriptDerived,
-  TranscriptOmittedRecord,
-} from "@traycer/protocol/host/agent/gui/subscribe-windowed";
+import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
-import { buildRowSkeleton } from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
-import {
-  buildTranscriptRecordLookup,
-  sliceTranscriptRange,
-  sliceTranscriptTail,
-  TRANSCRIPT_RANGE_MAX_BYTES,
-  TRANSCRIPT_TAIL_MAX_BYTES,
-  type TranscriptRecordLookup,
-} from "@traycer/protocol/persistence/chat-transcript/read-range";
-import {
-  projectTranscriptRows,
-  type TranscriptRowDescriptor,
-} from "@traycer/protocol/persistence/chat-transcript/row-projection";
-import type { ChatEvent } from "@traycer/protocol/persistence/epic/chat-events";
-import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-held-records";
+import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import {
   createChatSessionStore,
@@ -31,40 +11,48 @@ import {
   MAX_OUTSTANDING_HYDRATION_REQUESTS,
   MAX_WATCHDOG_RESTREAMS_PER_EPOCH,
   STREAM_COMPLETION_TIMEOUT_MS,
-  type ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import {
   spanTouchStamp,
   TRANSCRIPT_WINDOW_MAX_BYTES,
-  type OrdinalRange,
 } from "@/stores/chats/transcript-window";
 import { getProcessMemoryRuntime } from "@/stores/replica-memory/process-memory-accountant";
 import { CHAT_WINDOWS_SOFT_LIMIT_BYTES } from "@/stores/replica-memory/budget-limits";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
+import {
+  CHAT_ID,
+  EPIC_ID,
+  HELD_LINE,
+  OLD_TURN,
+  OLD_TURN_ROWS,
+  OWNER_ID,
+  OVER_ONE_FRAME,
+  SAVED_ROW,
+  TWENTY_MB,
+  answerOldTurnAsks,
+  deliverHeld,
+  hostHeldAnswer,
+  hostSkeleton,
+  hostSnapshot,
+  hostTag,
+  hostTranscript,
+  indexChanged,
+  oldTurnOf,
+  oldTurnRequests,
+  openAtSavedRow,
+  rebuildAt,
+  reindexTo,
+  seatedOldTurn,
+  snapshot,
+  streamingEcho,
+  userMessage,
+  type HeldRecordsPort,
+  type HostTranscript,
+  type OldTurnDelivery,
+} from "./held-records-host-fixture";
 
-const EPIC_ID = "epic-viewport";
-const CHAT_ID = "chat-viewport";
-const OWNER_ID = "owner-viewport";
-
-const CONTENT: JsonContent = {
-  type: "doc",
-  content: [{ type: "paragraph", content: [{ type: "text", text: "hi" }] }],
-};
-
-function userMessage(messageId: string, timestamp: number): Message {
-  return {
-    role: "user",
-    messageId,
-    sender: { type: "user", userId: OWNER_ID },
-    message: { kind: "user", content: CONTENT, browserAnnotations: [] },
-    timestamp,
-    sessionAnchor: null,
-  };
-}
-
-interface ViewportHarness {
-  readonly handle: ChatSessionStoreHandle;
+interface ViewportHarness extends HeldRecordsPort {
   readonly rangeRequests: ChatLoadRangeRequest[];
   /** How many `resnapshot` requests the client has sent. */
   resnapshotCount(): number;
@@ -118,9 +106,18 @@ function createViewportHarnessOn(line: number | null): ViewportHarness {
       };
     },
   });
+  const live = (): ChatStreamCallbacks => {
+    if (callbacks === null) throw new Error("Expected callbacks");
+    return callbacks;
+  };
   return {
     handle,
     rangeRequests,
+    requests: () => rangeRequests,
+    deliverSnapshot: (frame) => live().onWindowedSnapshot(frame),
+    deliverSkeleton: (frame) => live().onSkeletonChunk(frame),
+    deliverIndexChanged: (frame) => live().onIndexChanged(frame),
+    deliverRange: (frame) => live().onRange(frame),
     resnapshotCount: () => resnapshots,
     callbacks: () => {
       if (callbacks === null) throw new Error("Expected callbacks");
@@ -130,69 +127,6 @@ function createViewportHarnessOn(line: number | null): ViewportHarness {
       const last = rangeRequests.at(-1);
       if (last === undefined) throw new Error("Expected an outstanding range");
       return last.requestId;
-    },
-  };
-}
-
-function snapshot(input: {
-  readonly rowCount: number;
-  readonly tailFromOrdinal: number;
-  readonly tailMessages: readonly Message[];
-}): Parameters<ChatStreamCallbacks["onWindowedSnapshot"]>[0] {
-  const derived: ChatTranscriptDerived = {
-    latestAssistantUsage: null,
-    pinnedTodo: null,
-    pinnedTaskTodoItems: [],
-    latestForkableAssistantMessageId: null,
-    restorableSetupInterruption: null,
-    interviewAnswerability: [],
-    latestAssistantAuthFailureTurnKey: null,
-    setupCardWindows: [],
-  };
-  return {
-    kind: "snapshot",
-    hasBinaryPayload: false,
-    epicId: EPIC_ID,
-    chatId: CHAT_ID,
-    snapshot: {
-      chat: {
-        id: CHAT_ID,
-        parentId: null,
-        userId: OWNER_ID,
-        hostId: "host-viewport",
-        title: "Viewport hydration",
-        createdAt: 1,
-        updatedAt: 1,
-        isTitleEditedByUser: false,
-        settings: null,
-        archivedAt: null,
-        activeSessionChain: null,
-        claudePendingWakes: [],
-        pinnedUserProviderHandle: null,
-      },
-      access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
-      queue: { status: "idle", items: [] },
-      runStatus: "idle",
-      activeTurn: null,
-      pendingApprovals: [],
-      pendingInterviews: [],
-      pendingRequests: [],
-      worktreeBinding: null,
-      missingWorktreePaths: [],
-      pendingFileEditApprovals: [],
-      accumulatedFileChangeCount: 0,
-      managedCommands: [],
-      heldUpdates: [],
-      portForwards: [],
-      transcriptEpoch: 1,
-      rowCount: input.rowCount,
-      indexRevision: null,
-      tail: {
-        fromOrdinal: input.tailFromOrdinal,
-        messages: [...input.tailMessages],
-        events: [],
-      },
-      derived,
     },
   };
 }
@@ -359,24 +293,6 @@ function updatedEntry(ordinal: number): {
   readonly entry: RowSkeletonEntry;
 } {
   return { ordinal, entry: { ...skeletonEntry(ordinal), byteLength: 4096 } };
-}
-
-function indexChanged(input: {
-  readonly epoch: number;
-  readonly rowCount: number;
-  readonly indexRevision: number;
-  readonly changes: readonly ChatIndexChange[];
-}): Parameters<ChatStreamCallbacks["onIndexChanged"]>[0] {
-  return {
-    kind: "indexChanged",
-    hasBinaryPayload: false,
-    epicId: EPIC_ID,
-    chatId: CHAT_ID,
-    epoch: input.epoch,
-    rowCount: input.rowCount,
-    indexRevision: input.indexRevision,
-    changes: [...input.changes],
-  };
 }
 
 function accumulatedChanges(
@@ -2403,581 +2319,7 @@ describe("chat session viewport hydration: resnapshot after invalidation", () =>
   // snapshot answers".
 });
 
-const OLD_TURN = "t-old";
-const NEW_TURN = "t-new";
-
-const AGENT_SENDER = {
-  type: "agent",
-  harnessId: "claude",
-  agentId: "agent-1",
-  displayName: "Bot",
-  reply: { expectsReply: false },
-  inReplyTo: null,
-} as const;
-
-type TurnBlock = Extract<Message, { role: "assistant" }>["blocks"][number];
-
-function completedText(blockId: string, text: string): TurnBlock {
-  return {
-    type: "text",
-    blockId,
-    status: "completed",
-    timestamp: 11,
-    text,
-    providerNotice: null,
-  };
-}
-
-function steerTo(messageId: string, timestamp: number): TurnBlock {
-  return {
-    type: "steer",
-    blockId: `steer-${messageId}`,
-    status: "completed",
-    timestamp,
-    queueItemId: `queue-${messageId}`,
-    messageId,
-    content: { type: "doc" },
-    mode: "safe_point",
-    sender: AGENT_SENDER,
-  };
-}
-
-function steeredMessage(
-  messageId: string,
-  timestamp: number,
-  text: string,
-): Message {
-  return {
-    role: "user",
-    messageId,
-    sender: AGENT_SENDER,
-    message: {
-      kind: "agent",
-      content: { type: "text", text },
-      fromAgentId: "agent-1",
-      senderTitle: null,
-      senderHarnessId: null,
-      reply: { expectsReply: false },
-    },
-    timestamp,
-    sessionAnchor: null,
-  };
-}
-
-function turnRecord(input: {
-  readonly messageId: string;
-  readonly turnId: string;
-  readonly startedAt: number;
-  readonly blocks: readonly TurnBlock[];
-  readonly imageState: "resolved" | "consent-required" | null;
-}): Message {
-  const image = {
-    source: "figure.png",
-    canonicalSource: "figure.png",
-    width: 10,
-    height: 10,
-  };
-  return {
-    role: "assistant",
-    messageId: input.messageId,
-    sender: {
-      type: "agent",
-      harnessId: "claude",
-      agentId: "claude-sonnet-4",
-      displayName: "Claude Sonnet 4",
-      reply: { expectsReply: false },
-      inReplyTo: null,
-    },
-    blocks: [...input.blocks],
-    startedAt: input.startedAt,
-    timestamp: input.startedAt + 9,
-    turnId: input.turnId,
-    blocksVersion: 1,
-    usage: null,
-    reasoningEffort: null,
-    serviceTier: null,
-    envCredentialVar: null,
-    imageResolutions:
-      input.imageState === null
-        ? []
-        : [
-            input.imageState === "resolved"
-              ? {
-                  ...image,
-                  state: "resolved",
-                  attachmentHash: "a".repeat(64),
-                  mediaType: "image/png",
-                }
-              : {
-                  ...image,
-                  state: "consent-required",
-                  attachmentHash: null,
-                  mediaType: null,
-                },
-          ],
-  };
-}
-
-/** What the host holds for the chat, and what it answers a `loadRange` with. */
-interface HostTranscript {
-  readonly rows: readonly TranscriptRowDescriptor[];
-  readonly entries: readonly RowSkeletonEntry[];
-  readonly lookup: TranscriptRecordLookup;
-}
-
-/**
- * Which part of the settled turn the host has really changed; `steer-run`
- * changes nothing and puts its three steers back to back.
- */
-type TurnEdit = "none" | "slice" | "steer" | "image" | "steer-run";
-
-/** A turn the host serves whole for any of its rows. */
-const OVER_ONE_FRAME = TRANSCRIPT_RANGE_MAX_BYTES + 4096;
-/** A turn over twice the window's budget, and over the record cache's. */
-const TWENTY_MB = 20 * 1000 * 1000;
-
-/**
- * A chat whose ordinals 11-17 are ONE settled, steered turn whose records
- * total more than `headBytes` - the turn a range answers whole for any one of
- * its rows - and whose last row is a turn still streaming.
- *
- * Ordinals: 0-9 user rows, 10 the old prompt, 11 slice 0, 12 steer, 13 slice 1,
- * 14 steer, 15 slice 2, 16 steer, 17 slice 3, 18-42 user rows, 43 the new
- * prompt, 44 the streaming turn. The rows after the turn keep it outside the
- * eager tail an empty bootstrap asks for. With `steer-run`, 12-14 are the
- * steers, 15 the last slice and every later ordinal two lower.
- */
-function hostTranscript(edit: TurnEdit, headBytes: number): HostTranscript {
-  const messages: Message[] = [];
-  for (let ordinal = 0; ordinal < 10; ordinal += 1)
-    messages.push(userMessage(`u-${ordinal}`, ordinal));
-  messages.push(userMessage("old-prompt", 10));
-  messages.push(steeredMessage("s-1", 12, "first"));
-  messages.push(
-    steeredMessage("s-2", 14, edit === "steer" ? "second, edited" : "second"),
-  );
-  messages.push(steeredMessage("s-3", 16, "third"));
-  messages.push(
-    turnRecord({
-      messageId: "old-turn",
-      turnId: OLD_TURN,
-      startedAt: 11,
-      imageState: edit === "image" ? "resolved" : "consent-required",
-      blocks: [
-        completedText("head", `![figure](figure.png)${"x".repeat(headBytes)}`),
-        ...(edit === "steer-run"
-          ? [steerTo("s-1", 12), steerTo("s-2", 14), steerTo("s-3", 16)]
-          : [
-              steerTo("s-1", 12),
-              completedText("mid-1", edit === "slice" ? "one, edited" : "one"),
-              steerTo("s-2", 14),
-              completedText("mid-2", "two"),
-              steerTo("s-3", 16),
-            ]),
-        completedText("end", "three"),
-      ],
-    }),
-  );
-  for (let ordinal = 21; ordinal < 46; ordinal += 1)
-    messages.push(userMessage(`u-${ordinal}`, ordinal));
-  messages.push(userMessage("new-prompt", 50));
-  messages.push(
-    turnRecord({
-      messageId: "new-turn",
-      turnId: NEW_TURN,
-      startedAt: 51,
-      imageState: null,
-      blocks: [
-        {
-          type: "text",
-          blockId: "live",
-          status: "streaming",
-          timestamp: 51,
-          text: "streaming",
-          providerNotice: null,
-        },
-      ],
-    }),
-  );
-  const events: ChatEvent[] = [];
-  const input = { messages, events, activeTurnId: NEW_TURN, chatId: CHAT_ID };
-  return {
-    rows: projectTranscriptRows(input),
-    entries: buildRowSkeleton(input, () => "", null),
-    lookup: buildTranscriptRecordLookup(messages, events),
-  };
-}
-
-const OLD_TURN_ROWS: OrdinalRange = { fromOrdinal: 11, toOrdinal: 18 };
-const SAVED_ROW = 13;
-
-function runningActiveTurn(): NonNullable<
-  Parameters<
-    ChatStreamCallbacks["onWindowedSnapshot"]
-  >[0]["snapshot"]["activeTurn"]
-> {
-  return {
-    agentMode: "regular",
-    sameTurnSteeringSupported: false,
-    turnId: NEW_TURN,
-    status: "running",
-    harnessId: "claude",
-    model: "claude-sonnet",
-    profileId: null,
-    userMessageId: "new-prompt",
-    startedAt: 51,
-    updatedAt: 51,
-    reasoningEffort: null,
-    serviceTier: null,
-  };
-}
-
-/** The host's snapshot of `host` at `epoch`, with the streaming turn running. */
-function hostSnapshot(
-  host: HostTranscript,
-  epoch: number,
-): Parameters<ChatStreamCallbacks["onWindowedSnapshot"]>[0] {
-  const tail = sliceTranscriptTail(
-    host.rows,
-    host.lookup,
-    TRANSCRIPT_TAIL_MAX_BYTES,
-    null,
-  );
-  const base = snapshot({
-    rowCount: host.rows.length,
-    tailFromOrdinal: tail.fromOrdinal,
-    tailMessages: tail.messages,
-  });
-  return {
-    ...base,
-    snapshot: {
-      ...base.snapshot,
-      runStatus: "running",
-      activeTurn: runningActiveTurn(),
-      transcriptEpoch: epoch,
-      tail: {
-        fromOrdinal: tail.fromOrdinal,
-        rowIds: [...tail.rowIds],
-        messages: [...tail.messages],
-        events: [...tail.events],
-        rowContext: tail.rowContext,
-      },
-    },
-  };
-}
-
-/** The host's index for `[fromOrdinal, toOrdinal)` at `epoch`. */
-function hostSkeleton(
-  host: HostTranscript,
-  epoch: number,
-  range: OrdinalRange,
-): Parameters<ChatStreamCallbacks["onSkeletonChunk"]>[0] {
-  return {
-    kind: "skeletonChunk",
-    hasBinaryPayload: false,
-    epicId: EPIC_ID,
-    chatId: CHAT_ID,
-    chunk: {
-      epoch,
-      fromOrdinal: range.fromOrdinal,
-      entries: host.entries.slice(range.fromOrdinal, range.toOrdinal),
-      isFinal: range.toOrdinal === host.entries.length,
-    },
-  };
-}
-
-/** The host's answer to `request`, sliced exactly as the host slices it. */
-function hostAnswer(
-  host: HostTranscript,
-  request: ChatLoadRangeRequest,
-  epoch: number,
-): Parameters<ChatStreamCallbacks["onRange"]>[0] {
-  const slice = sliceTranscriptRange(
-    host.rows,
-    host.lookup,
-    {
-      fromOrdinal: request.fromOrdinal,
-      toOrdinal: request.toOrdinal,
-      maxBytes: request.maxBytes,
-    },
-    null,
-  );
-  return {
-    kind: "range",
-    hasBinaryPayload: false,
-    epicId: EPIC_ID,
-    chatId: CHAT_ID,
-    range: {
-      requestId: request.requestId,
-      epoch,
-      fromOrdinal: slice.fromOrdinal,
-      rowIds: [...slice.rowIds],
-      incompleteRowIds: [...slice.incompleteRowIds],
-      messages: [...slice.messages],
-      events: [...slice.events],
-      rowContext: slice.rowContext,
-      reachedStart: slice.reachedStart,
-      reachedEnd: slice.reachedEnd,
-      truncatedAtOrdinal: slice.truncatedAtOrdinal,
-    },
-  };
-}
-
-/** The streaming turn's index echo: its row rewritten in place. */
-function streamingEcho(
-  host: HostTranscript,
-  input: { readonly indexRevision: number; readonly rowCount: number },
-): Parameters<ChatStreamCallbacks["onIndexChanged"]>[0] {
-  const { indexRevision, rowCount } = input;
-  const ordinal = host.entries.length - 1;
-  return indexChanged({
-    epoch: 1,
-    rowCount,
-    indexRevision,
-    changes: [
-      {
-        type: "updated",
-        entries: [
-          {
-            ordinal,
-            entry: {
-              ...host.entries[ordinal],
-              bodyDigest: `streaming-${indexRevision}`,
-            },
-          },
-        ],
-      },
-    ],
-  });
-}
-
-/** Requests that ask for any row of the settled turn. */
-function oldTurnRequests(
-  harness: ViewportHarness,
-): readonly ChatLoadRangeRequest[] {
-  return harness.rangeRequests.filter(
-    (request) =>
-      request.fromOrdinal < OLD_TURN_ROWS.toOrdinal &&
-      request.toOrdinal >= OLD_TURN_ROWS.fromOrdinal,
-  );
-}
-
-/** The old turn's record the row at `ordinal` renders from, if it is seated. */
-function seatedOldTurn(harness: ViewportHarness, ordinal: number): unknown {
-  const { spans, records } = harness.handle.store.getState().transcriptWindow;
-  const seated = spans.some(
-    (span) =>
-      span.fromOrdinal <= ordinal &&
-      span.fromOrdinal + span.rowIds.length > ordinal &&
-      span.messageIds.includes("old-turn"),
-  );
-  return seated ? records.messages.get("old-turn")?.record : undefined;
-}
-
-/** Open the chat at its saved row while the new turn streams. */
-function openAtSavedRow(
-  harness: ViewportHarness,
-  host: HostTranscript,
-): ChatLoadRangeRequest {
-  harness.callbacks().onWindowedSnapshot(hostSnapshot(host, 1));
-  harness
-    .callbacks()
-    .onSkeletonChunk(
-      hostSkeleton(host, 1, { fromOrdinal: 0, toOrdinal: host.rows.length }),
-    );
-  harness.handle.store.getState().holdTranscriptOrdinal(SAVED_ROW);
-  harness.handle.store
-    .getState()
-    .reportVisibleTranscriptRange({ fromOrdinal: 12, toOrdinal: 16 });
-  harness
-    .callbacks()
-    .onIndexChanged(
-      streamingEcho(host, { indexRevision: 1, rowCount: host.rows.length }),
-    );
-  expect(oldTurnRequests(harness)).toHaveLength(1);
-  const request = oldTurnRequests(harness)[0];
-  expect(request).toMatchObject({
-    fromOrdinal: SAVED_ROW,
-    toOrdinal: SAVED_ROW,
-  });
-  return request;
-}
-
-/** A `reindexed` moving the chat to `epoch`, as a steer in the new turn does. */
-function reindexTo(
-  harness: ViewportHarness,
-  host: HostTranscript,
-  epoch: number,
-): void {
-  harness.callbacks().onIndexChanged(
-    indexChanged({
-      epoch,
-      rowCount: host.rows.length,
-      indexRevision: epoch,
-      changes: [{ type: "reindexed" }],
-    }),
-  );
-}
-
-/**
- * The resnapshot's answer at `epoch`: the bootstrap, then the index in two
- * chunks cut at `split` - by bytes on the host, so not at a turn boundary.
- */
-function rebuildAt(
-  harness: ViewportHarness,
-  host: HostTranscript,
-  epoch: number,
-  split: number,
-): void {
-  harness.callbacks().onWindowedSnapshot(hostSnapshot(host, epoch));
-  harness
-    .callbacks()
-    .onSkeletonChunk(
-      hostSkeleton(host, epoch, { fromOrdinal: 0, toOrdinal: split }),
-    );
-  harness.callbacks().onSkeletonChunk(
-    hostSkeleton(host, epoch, {
-      fromOrdinal: split,
-      toOrdinal: host.rows.length,
-    }),
-  );
-}
-
-const HELD_LINE = CHAT_SUBSCRIBE_HELD_RECORDS_MINOR;
-
-const hostTags = new WeakMap<object, string>();
-
-/** The test host's tag: any change to the record gives another. */
-function hostTag(record: object): string {
-  const known = hostTags.get(record);
-  if (known !== undefined) return known;
-  const text = JSON.stringify(record);
-  let hash = 0x811c9dc5;
-  for (let index = 0; index < text.length; index += 1) {
-    hash ^= text.charCodeAt(index);
-    hash = Math.imul(hash, 0x01000193) >>> 0;
-  }
-  const tag = `v${hash.toString(36)}${text.length.toString(36)}`;
-  hostTags.set(record, tag);
-  return tag;
-}
-
-/**
- * The host's `chat.subscribe@1.59` answer: the same plan, every record served
- * whole carries its tag, and each declared record whose tag is current is
- * left out and named at its position.
- */
-function hostHeldAnswer(
-  host: HostTranscript,
-  request: ChatLoadRangeRequest,
-): Parameters<ChatStreamCallbacks["onRange"]>[0] {
-  const whole = hostAnswer(host, request, request.epoch);
-  const declared = new Map(
-    (request.held ?? []).map(({ kind, id, tag }) => [`${kind}:${id}`, tag]),
-  );
-  const omitted: TranscriptOmittedRecord[] = [];
-  const messageTags: Record<string, string> = {};
-  const eventTags: Record<string, string> = {};
-  const messages = whole.range.messages.filter((record, index) => {
-    const tag = hostTag(record);
-    if (declared.get(`message:${record.messageId}`) !== tag) {
-      messageTags[record.messageId] = tag;
-      return true;
-    }
-    omitted.push({ kind: "message", id: record.messageId, tag, index });
-    return false;
-  });
-  const events = whole.range.events.filter((record, index) => {
-    const tag = hostTag(record);
-    if (declared.get(`event:${record.eventId}`) !== tag) {
-      eventTags[record.eventId] = tag;
-      return true;
-    }
-    omitted.push({ kind: "event", id: record.eventId, tag, index });
-    return false;
-  });
-  return {
-    ...whole,
-    range: {
-      ...whole.range,
-      messages,
-      events,
-      recordTags: { messages: messageTags, events: eventTags },
-      ...(omitted.length > 0 ? { omitted } : {}),
-    },
-  };
-}
-
-/** What one delivered answer did with the old turn's body. */
-interface OldTurnDelivery {
-  readonly requestId: string;
-  /** The tag the request declared for the old turn, or `null` for none. */
-  readonly declaredTag: string | null;
-  readonly carried: boolean;
-  readonly omitted: boolean;
-}
-
-/** Deliver the host's answer to `request` and say what it carried. */
-function deliverHeld(
-  harness: ViewportHarness,
-  host: HostTranscript,
-  request: ChatLoadRangeRequest,
-): OldTurnDelivery {
-  const answer = hostHeldAnswer(host, request);
-  harness.callbacks().onRange(answer);
-  return {
-    requestId: request.requestId,
-    declaredTag:
-      (request.held ?? []).find(({ id }) => id === "old-turn")?.tag ?? null,
-    carried: answer.range.messages.some(
-      ({ messageId }) => messageId === "old-turn",
-    ),
-    omitted: (answer.range.omitted ?? []).some(({ id }) => id === "old-turn"),
-  };
-}
-
-/**
- * Answer every old-turn ask not answered yet, until no new one is asked; a
- * client still asking after 32 answers fails the test.
- */
-function answerOldTurnAsks(
-  harness: ViewportHarness,
-  host: HostTranscript,
-  deliveries: OldTurnDelivery[],
-): void {
-  for (let round = 0; round < 32; round += 1) {
-    const answered = new Set(deliveries.map(({ requestId }) => requestId));
-    const next = oldTurnRequests(harness).find(
-      ({ requestId }) => !answered.has(requestId),
-    );
-    if (next === undefined) return;
-    deliveries.push(deliverHeld(harness, host, next));
-  }
-  throw new Error("The client kept asking for the old turn");
-}
-
-function oldTurnOf(host: HostTranscript): Message {
-  const record = host.lookup.messagesById.get("old-turn");
-  if (record === undefined) throw new Error("Expected the old turn");
-  return record;
-}
-
-describe("chat session viewport hydration: an unchanged settled turn downloads once", () => {
-  it("projects the fixture the host would serve", () => {
-    const host = hostTranscript("none", OVER_ONE_FRAME);
-    expect(host.rows.map((row) => row.source.kind).slice(10, 18)).toEqual([
-      "user",
-      "assistant-slice",
-      "steer",
-      "assistant-slice",
-      "steer",
-      "assistant-slice",
-      "steer",
-      "assistant-slice",
-    ]);
-    expect(host.rows).toHaveLength(45);
-  });
-
+describe("chat session viewport hydration: a read made while the client holds an unchanged settled turn omits its body", () => {
   it("asks again without the body when an index change discards the answer in flight", () => {
     const host = hostTranscript("none", OVER_ONE_FRAME);
     const harness = createViewportHarnessOn(HELD_LINE);
@@ -3220,9 +2562,6 @@ describe("chat session viewport hydration: an unchanged settled turn downloads o
       expect((reask.held ?? []).map(({ id }) => id)).toEqual(
         expect.arrayContaining(turnRecords),
       );
-      expect(
-        (hostHeldAnswer(host, reask).range.omitted ?? []).map(({ id }) => id),
-      ).toEqual(expect.arrayContaining(turnRecords));
       deliveries.push(deliverHeld(harness, host, reask));
       answerOldTurnAsks(harness, host, deliveries);
 
@@ -3361,6 +2700,309 @@ describe("chat session viewport hydration: an unchanged settled turn downloads o
         expect((ask.held ?? []).map(({ id }) => id)).not.toContain("old-turn");
       answerOldTurnAsks(harness, host, deliveries);
       expect(seatedOldTurn(harness, SAVED_ROW)).toEqual(oldTurnOf(host));
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
+  it("restores the turn from every one of more asks than the ledger holds, each declaring it", () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "performance"],
+    });
+    const host = hostTranscript("none", OVER_ONE_FRAME);
+    const harness = createViewportHarnessOn(HELD_LINE);
+    try {
+      const deliveries = [
+        deliverHeld(harness, host, openAtSavedRow(harness, host)),
+      ];
+      reindexTo(harness, host, 2);
+      rebuildAt(harness, host, 2, OLD_TURN_ROWS.fromOrdinal);
+      const answered = new Set(deliveries.map(({ requestId }) => requestId));
+      const unanswered = (): ChatLoadRangeRequest[] =>
+        oldTurnRequests(harness).filter(
+          ({ requestId }) => !answered.has(requestId),
+        );
+      for (
+        let revision = 3;
+        unanswered().length <= MAX_OUTSTANDING_HYDRATION_REQUESTS;
+        revision += 1
+      ) {
+        vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS + 1);
+        harness.deliverIndexChanged({
+          ...streamingEcho(host, {
+            indexRevision: revision,
+            rowCount: host.rows.length,
+          }),
+          epoch: 2,
+        });
+      }
+      const concurrent = unanswered();
+      expect(concurrent.length).toBeGreaterThan(
+        MAX_OUTSTANDING_HYDRATION_REQUESTS,
+      );
+      for (const ask of concurrent)
+        expect((ask.held ?? []).map(({ id }) => id)).toContain("old-turn");
+
+      for (const ask of concurrent)
+        deliveries.push(deliverHeld(harness, host, ask));
+      answerOldTurnAsks(harness, host, deliveries);
+
+      expect(seatedOldTurn(harness, SAVED_ROW)).toEqual(oldTurnOf(host));
+      expect(deliveries.filter(({ carried }) => carried)).toEqual([
+        deliveries[0],
+      ]);
+      for (const later of deliveries.slice(1))
+        expect(later).toMatchObject({ omitted: true });
+    } finally {
+      harness.handle.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  describe("a passive follow-body proof read whose first ask was lost", () => {
+    const FENCED_ROW = SAVED_ROW;
+
+    /**
+     * Seat the turn, leave it, and fence its row as a passive follow reader
+     * would: the cache holds the turn, the window does not, and the first
+     * proof read goes unanswered. Returns the replacement the deadline sends.
+     */
+    function loseFirstProofRead(
+      harness: ViewportHarness,
+      host: HostTranscript,
+      deliveries: OldTurnDelivery[],
+    ): ChatLoadRangeRequest {
+      const { store } = harness.handle;
+      harness.deliverSnapshot(hostSnapshot(host, 1));
+      harness.deliverSkeleton(
+        hostSkeleton(host, 1, {
+          fromOrdinal: 0,
+          toOrdinal: host.rows.length,
+        }),
+      );
+      const release = store.getState().holdTranscriptOrdinal(SAVED_ROW);
+      store
+        .getState()
+        .reportVisibleTranscriptRange({ fromOrdinal: 12, toOrdinal: 16 });
+      harness.deliverIndexChanged(
+        streamingEcho(host, { indexRevision: 1, rowCount: host.rows.length }),
+      );
+      deliveries.push(deliverHeld(harness, host, oldTurnRequests(harness)[0]));
+      expect(seatedOldTurn(harness, SAVED_ROW)).toEqual(oldTurnOf(host));
+
+      release();
+      store
+        .getState()
+        .reportVisibleTranscriptRange({ fromOrdinal: 0, toOrdinal: 2 });
+      reindexTo(harness, host, 2);
+      rebuildAt(harness, host, 2, OLD_TURN_ROWS.fromOrdinal);
+      const answered = new Set(deliveries.map(({ requestId }) => requestId));
+      for (const read of harness.requests())
+        if (!answered.has(read.requestId))
+          deliveries.push(deliverHeld(harness, host, read));
+      expect(seatedOldTurn(harness, SAVED_ROW)).toBeUndefined();
+
+      const { transcriptWindow } = store.getState();
+      store.setState({
+        transcriptWindow: {
+          ...transcriptWindow,
+          passiveFollowBodyFences: new Map([
+            [FENCED_ROW, host.entries[FENCED_ROW].rowId],
+          ]),
+        },
+      });
+      const asked = harness.requests().length;
+      store.getState().requestPassiveFollowBodyProof(FENCED_ROW, "reader");
+      expect(harness.requests()).toHaveLength(asked + 1);
+      const first = harness.requests().at(-1);
+      expect(first).toMatchObject({
+        fromOrdinal: FENCED_ROW,
+        toOrdinal: FENCED_ROW,
+      });
+
+      vi.advanceTimersByTime(2 * HYDRATION_REQUEST_TIMEOUT_MS + 1);
+      const replacement = harness.requests().at(-1);
+      if (replacement === undefined || replacement === first)
+        throw new Error("Expected a replacement proof read");
+      expect((replacement.held ?? []).map(({ id }) => id)).toContain(
+        "old-turn",
+      );
+      return replacement;
+    }
+
+    function fenceAt(harness: ViewportHarness): string | undefined {
+      return harness.handle.store
+        .getState()
+        .transcriptWindow.passiveFollowBodyFences.get(FENCED_ROW);
+    }
+
+    it("restores the turn from the replacement's omission when it lands past the replacement's deadline", () => {
+      vi.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "performance"],
+      });
+      const host = hostTranscript("none", OVER_ONE_FRAME);
+      const harness = createViewportHarnessOn(HELD_LINE);
+      try {
+        const deliveries: OldTurnDelivery[] = [];
+        const replacement = loseFirstProofRead(harness, host, deliveries);
+        expect(fenceAt(harness)).toBeDefined();
+
+        vi.advanceTimersByTime(31_000);
+        deliveries.push(deliverHeld(harness, host, replacement));
+
+        expect(deliveries.at(-1)).toMatchObject({ omitted: true });
+        expect(seatedOldTurn(harness, FENCED_ROW)).toEqual(oldTurnOf(host));
+        expect(fenceAt(harness)).toBeUndefined();
+        expect(deliveries.filter(({ carried }) => carried)).toEqual([
+          deliveries[0],
+        ]);
+      } finally {
+        harness.handle.dispose();
+        vi.useRealTimers();
+      }
+    });
+
+    it("reads the rows again undeclared when the replacement's omission is refused, and lifts the fence from that answer", () => {
+      vi.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "performance"],
+      });
+      const host = hostTranscript("none", OVER_ONE_FRAME);
+      const harness = createViewportHarnessOn(HELD_LINE);
+      try {
+        const deliveries: OldTurnDelivery[] = [];
+        const replacement = loseFirstProofRead(harness, host, deliveries);
+        const asked = harness.requests().length;
+
+        const whole = hostHeldAnswer(host, replacement);
+        const { messages } = whole.range;
+        harness.deliverRange({
+          ...whole,
+          range: {
+            ...whole.range,
+            messages: messages.filter(
+              ({ messageId }) => messageId !== "old-turn",
+            ),
+            omitted: [
+              {
+                kind: "message",
+                id: "old-turn",
+                tag: "a-tag-the-client-never-held",
+                index: messages.findIndex(
+                  ({ messageId }) => messageId === "old-turn",
+                ),
+              },
+            ],
+          },
+        });
+        expect(seatedOldTurn(harness, FENCED_ROW)).toBeUndefined();
+        expect(fenceAt(harness)).toBeDefined();
+
+        const reread = harness.requests().slice(asked);
+        expect(reread).toHaveLength(1);
+        expect(reread[0]).toMatchObject({
+          fromOrdinal: FENCED_ROW,
+          toOrdinal: FENCED_ROW,
+        });
+        expect((reread[0].held ?? []).map(({ id }) => id)).not.toContain(
+          "old-turn",
+        );
+
+        deliveries.push(deliverHeld(harness, host, reread[0]));
+        expect(deliveries.at(-1)).toMatchObject({ carried: true });
+        expect(seatedOldTurn(harness, FENCED_ROW)).toEqual(oldTurnOf(host));
+        expect(fenceAt(harness)).toBeUndefined();
+      } finally {
+        harness.handle.dispose();
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  it("charges the cache's now-unshared copy when an image resolution rewrites the seated turn under the window's limit", () => {
+    const host = hostTranscript("none", OVER_ONE_FRAME);
+    const harness = createViewportHarnessOn(HELD_LINE);
+    try {
+      deliverHeld(harness, host, openAtSavedRow(harness, host));
+      const seated = oldTurnOf(host);
+      expect(seatedOldTurn(harness, SAVED_ROW)).toEqual(seated);
+      const { chatWindows } = getProcessMemoryRuntime();
+      const before = chatWindows.rawOwnedStateBytes();
+
+      harness.callbacks().onBlockDelta(
+        createImageResolutionUpdatedFrame({
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          event: {
+            type: "image_resolution.updated",
+            blockId: "head",
+            messageId: "old-turn",
+            timestamp: 100,
+            turnId: OLD_TURN,
+            entry: {
+              source: "figure.png",
+              canonicalSource: "figure.png",
+              state: "resolved",
+              attachmentHash: "b".repeat(64),
+              mediaType: "image/png",
+              width: 10,
+              height: 10,
+            },
+          },
+        }),
+      );
+
+      const { transcriptWindow } = harness.handle.store.getState();
+      expect(
+        transcriptWindow.records.messages.get("old-turn")?.record,
+      ).not.toBe(seated);
+      expect(transcriptWindow.hydratedBytes).toBeLessThan(
+        TRANSCRIPT_WINDOW_MAX_BYTES,
+      );
+      expect(chatWindows.rawOwnedStateBytes() - before).toBeGreaterThanOrEqual(
+        OVER_ONE_FRAME,
+      );
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
+  it("declares a steer served whole next to the restored turn when a later ask reaches the turn", () => {
+    const before = hostTranscript("none", OVER_ONE_FRAME);
+    const after = hostTranscript("steer", OVER_ONE_FRAME);
+    const harness = createViewportHarnessOn(HELD_LINE);
+    try {
+      const deliveries = [
+        deliverHeld(harness, before, openAtSavedRow(harness, before)),
+      ];
+      reindexTo(harness, after, 2);
+      rebuildAt(harness, after, 2, OLD_TURN_ROWS.fromOrdinal);
+      answerOldTurnAsks(harness, after, deliveries);
+      expect(seatedOldTurn(harness, SAVED_ROW)).toEqual(oldTurnOf(after));
+
+      const settled = harness.requests().length;
+      reindexTo(harness, after, 3);
+      rebuildAt(harness, after, 3, OLD_TURN_ROWS.fromOrdinal);
+      const asks = harness.requests().slice(settled);
+      expect(asks.length).toBeGreaterThan(0);
+      const changedSteer = after.lookup.messagesById.get("s-2");
+      if (changedSteer === undefined) throw new Error("Expected the steer");
+      for (const ask of asks)
+        expect(ask.held).toEqual(
+          expect.arrayContaining([
+            { kind: "message", id: "s-2", tag: hostTag(changedSteer) },
+            expect.objectContaining({ kind: "message", id: "old-turn" }),
+          ]),
+        );
+      answerOldTurnAsks(harness, after, deliveries);
+      expect(seatedOldTurn(harness, SAVED_ROW)).toEqual(oldTurnOf(after));
+      expect(
+        harness.handle.store
+          .getState()
+          .transcriptWindow.records.messages.get("s-2")?.record,
+      ).toEqual(changedSteer);
+      expect(deliveries.filter(({ carried }) => carried)).toEqual([
+        deliveries[0],
+      ]);
     } finally {
       harness.handle.dispose();
     }
