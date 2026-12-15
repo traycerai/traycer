@@ -16,6 +16,7 @@ import type {
 import type { BrowserCdpTextEditOperation } from "@traycer/protocol/host/browser/cdp-contracts";
 import { isRecord } from "../guards";
 import {
+  type BrowserInputDispatch,
   BrowserInputTurn,
   inheritInputDeadline,
   remainingInputTime,
@@ -511,6 +512,7 @@ export class BrowserFieldObserver {
   async apply(
     operation: BrowserCdpTextEditOperation,
     ensureAllowed: () => void,
+    withFocus: BrowserInputDispatch,
   ): Promise<BrowserFieldEditResult> {
     const guard = (): void => {
       if (remainingInputTime(guard) <= 0)
@@ -541,7 +543,7 @@ export class BrowserFieldObserver {
         controlGeneration !== this.controlGeneration
       )
         return { outcome: "target-changed", sample: null };
-      return await this.applyInTurn(operation, guard);
+      return await this.applyInTurn(operation, guard, withFocus);
     } finally {
       release();
     }
@@ -550,8 +552,8 @@ export class BrowserFieldObserver {
   private async applyInTurn(
     operation: BrowserCdpTextEditOperation,
     ensureAllowed: () => void,
+    withFocus: BrowserInputDispatch,
   ): Promise<BrowserFieldEditResult> {
-    let nativeInputMayHaveBeenSent = false;
     const beforeGeneration = this.generation;
     const beforeControl = this.controlGeneration;
     const waiting = new AbortController();
@@ -654,18 +656,6 @@ export class BrowserFieldObserver {
         this.invalidated.delete(invalidate);
       }
     };
-    const refusedBeforeInput = async (): Promise<BrowserFieldEditResult> => {
-      const refused = await result("target-changed");
-      if (
-        !nativeInputMayHaveBeenSent &&
-        current() &&
-        operation.kind === "edit" &&
-        (refused.sample !== null ||
-          (cancelling && !this.hasEnabledSubscriber()))
-      )
-        return { ...refused, compositionNotSent: true };
-      return refused;
-    };
     if (operation.kind === "read") {
       // The next full observation classifies the field and supplies its
       // identity in one frame. A separate matches() could change reader
@@ -680,99 +670,110 @@ export class BrowserFieldObserver {
         return { ...snapshot, outcome: "target-changed" };
       return snapshot;
     }
-    if (cancelling) {
-      const matched = await matches(false);
-      if (matched === false) return refusedBeforeInput();
-      if (matched === null) return result("target-changed");
-      ensureAllowed();
-      nativeInputMayHaveBeenSent = true;
-      await this.session.sendMutatingCommand(
-        "Input.imeSetComposition",
-        {
-          text: "",
-          selectionStart: 0,
-          selectionEnd: 0,
-        },
-        undefined,
-      );
-      return result(current() ? "applied" : "target-changed");
-    }
-    if (operation.kind === "select") {
-      ensureAllowed();
-      const selected = await this.session.sendMutatingCommand(
-        "Runtime.evaluate",
-        {
-          contextId: context,
-          expression: `globalThis.traycerFieldReader?.setSelection(${JSON.stringify(operation)})`,
-          returnByValue: true,
-        },
-        undefined,
-      );
-      return result(
-        current() &&
-          isRecord(selected) &&
-          isRecord(selected.result) &&
-          selected.result.value === true
-          ? "applied"
-          : "target-changed",
-      );
-    }
-    const selection = {
-      documentToken: operation.documentToken,
-      targetToken: operation.targetToken,
-      deleteBefore: operation.deleteBefore,
-      deleteAfter: operation.deleteAfter,
-      replaceComposing: operation.replaceComposing,
-    };
-    ensureAllowed();
-    const prepared = await this.session.sendMutatingCommand(
-      "Runtime.evaluate",
-      {
-        contextId: context,
-        expression: `globalThis.traycerFieldReader?.prepareEdit(${JSON.stringify(selection)})`,
-        returnByValue: true,
+    // The observer turn orders edits in this guest. Only selection, final
+    // target validation and native input need to borrow the window's focus.
+    const outcome = await withFocus(
+      async (): Promise<"applied" | "target-changed" | "refused"> => {
+        if (!current()) return "target-changed";
+        if (cancelling) {
+          const matched = await matches(false);
+          if (matched === false) return "refused";
+          if (matched === null) return "target-changed";
+          ensureAllowed();
+          await this.session.sendMutatingCommand(
+            "Input.imeSetComposition",
+            {
+              text: "",
+              selectionStart: 0,
+              selectionEnd: 0,
+            },
+            undefined,
+          );
+          return current() ? "applied" : "target-changed";
+        }
+        if (operation.kind === "select") {
+          ensureAllowed();
+          const selected = await this.session.sendMutatingCommand(
+            "Runtime.evaluate",
+            {
+              contextId: context,
+              expression: `globalThis.traycerFieldReader?.setSelection(${JSON.stringify(operation)})`,
+              returnByValue: true,
+            },
+            undefined,
+          );
+          return current() &&
+            isRecord(selected) &&
+            isRecord(selected.result) &&
+            selected.result.value === true
+            ? "applied"
+            : "target-changed";
+        }
+        const selection = {
+          documentToken: operation.documentToken,
+          targetToken: operation.targetToken,
+          deleteBefore: operation.deleteBefore,
+          deleteAfter: operation.deleteAfter,
+          replaceComposing: operation.replaceComposing,
+        };
+        ensureAllowed();
+        const prepared = await this.session.sendMutatingCommand(
+          "Runtime.evaluate",
+          {
+            contextId: context,
+            expression: `globalThis.traycerFieldReader?.prepareEdit(${JSON.stringify(selection)})`,
+            returnByValue: true,
+          },
+          undefined,
+        );
+        if (
+          !current() ||
+          !isRecord(prepared) ||
+          prepared.exceptionDetails !== undefined ||
+          !isRecord(prepared.result) ||
+          typeof prepared.result.value !== "boolean"
+        )
+          return "target-changed";
+        if (!prepared.result.value) return "refused";
+        const matched = await matches(true);
+        if (matched === false) return "refused";
+        if (matched === null) return "target-changed";
+        if (operation.composing) {
+          ensureAllowed();
+          await this.session.sendMutatingCommand(
+            "Input.imeSetComposition",
+            {
+              text: operation.text,
+              selectionStart: operation.text.length,
+              selectionEnd: operation.text.length,
+            },
+            undefined,
+          );
+        } else if (
+          operation.text !== "" ||
+          operation.deleteBefore !== 0 ||
+          operation.deleteAfter !== 0 ||
+          operation.replaceComposing
+        ) {
+          ensureAllowed();
+          await this.session.sendMutatingCommand(
+            "Input.insertText",
+            { text: operation.text },
+            undefined,
+          );
+        }
+        return current() ? "applied" : "target-changed";
       },
-      undefined,
     );
+    if (outcome !== "refused") return result(outcome);
+    const refused = await result("target-changed");
     if (
-      !current() ||
-      !isRecord(prepared) ||
-      prepared.exceptionDetails !== undefined ||
-      !isRecord(prepared.result) ||
-      typeof prepared.result.value !== "boolean"
+      current() &&
+      operation.kind === "edit" &&
+      (refused.sample !== null || (cancelling && !this.hasEnabledSubscriber()))
     )
-      return result("target-changed");
-    if (!prepared.result.value) return refusedBeforeInput();
-    const matched = await matches(true);
-    if (matched === false) return refusedBeforeInput();
-    if (matched === null) return result("target-changed");
-    if (operation.composing) {
-      ensureAllowed();
-      nativeInputMayHaveBeenSent = true;
-      await this.session.sendMutatingCommand(
-        "Input.imeSetComposition",
-        {
-          text: operation.text,
-          selectionStart: operation.text.length,
-          selectionEnd: operation.text.length,
-        },
-        undefined,
-      );
-    } else if (
-      operation.text !== "" ||
-      operation.deleteBefore !== 0 ||
-      operation.deleteAfter !== 0 ||
-      operation.replaceComposing
-    ) {
-      ensureAllowed();
-      nativeInputMayHaveBeenSent = true;
-      await this.session.sendMutatingCommand(
-        "Input.insertText",
-        { text: operation.text },
-        undefined,
-      );
-    }
-    return result(current() ? "applied" : "target-changed");
+      return { ...refused, compositionNotSent: true };
+    return refused;
   }
 
   private hasEnabledSubscriber(): boolean {

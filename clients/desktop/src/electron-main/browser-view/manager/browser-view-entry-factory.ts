@@ -76,7 +76,6 @@ interface BrowserViewEntryFactoryOptions {
   readonly emitStatus: (entry: BrowserViewEntry) => void;
   readonly requestZoom: (entry: BrowserViewEntry, factor: number) => void;
   readonly refreshViewport: (entry: BrowserViewEntry) => void;
-  readonly holdViewportZoom: (entry: BrowserViewEntry) => void;
   readonly agentFocus: BrowserViewAgentFocus;
   readonly emitFocus: (entry: BrowserViewEntry) => void;
   readonly closeEntry: (entry: BrowserViewEntry) => void;
@@ -130,7 +129,6 @@ export class BrowserViewEntryFactory {
     factor: number,
   ) => void;
   private readonly refreshViewport: (entry: BrowserViewEntry) => void;
-  private readonly holdViewportZoom: (entry: BrowserViewEntry) => void;
   private readonly agentFocus: BrowserViewAgentFocus;
   private readonly emitFocus: (entry: BrowserViewEntry) => void;
   private readonly closeEntry: (entry: BrowserViewEntry) => void;
@@ -161,7 +159,6 @@ export class BrowserViewEntryFactory {
     this.emitStatus = options.emitStatus;
     this.requestZoom = options.requestZoom;
     this.refreshViewport = options.refreshViewport;
-    this.holdViewportZoom = options.holdViewportZoom;
     this.agentFocus = options.agentFocus;
     this.emitFocus = options.emitFocus;
     this.closeEntry = options.closeEntry;
@@ -211,7 +208,6 @@ export class BrowserViewEntryFactory {
           if (phase !== null) this.observeGuestScroll(entry, phase);
         },
         "did-navigate": (_event: Event, url: string): void => {
-          this.holdViewportZoom(entry);
           this.handleCommittedNavigation(entry, url);
         },
         "did-frame-navigate": (
@@ -260,7 +256,6 @@ export class BrowserViewEntryFactory {
           isMainFrame: boolean,
         ): void => {
           if (isMainFrame && !isInPlace) {
-            this.holdViewportZoom(entry);
             this.agentFocus.navigationStarted(entry);
             if (!entry.internalNavigation) {
               this.userActivation.navigationStarted(entry);
