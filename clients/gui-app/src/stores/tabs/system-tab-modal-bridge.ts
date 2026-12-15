@@ -76,3 +76,20 @@ function subscribeAvailability(listener: () => void): () => void {
     availabilityListeners.delete(listener);
   };
 }
+
+/**
+ * How many times Settings or History has been asked to open in this window
+ * (`openSettings`, `openHistory`, a Settings or History intent, a /settings or
+ * /epics link). A page handing over to its modal after stepping back notes it
+ * when it starts, and opens nothing if a newer request came in meanwhile: the
+ * person asked for something since.
+ */
+let systemModalRequests = 0;
+
+export function noteSystemModalRequest(): void {
+  systemModalRequests += 1;
+}
+
+export function systemModalRequestCount(): number {
+  return systemModalRequests;
+}

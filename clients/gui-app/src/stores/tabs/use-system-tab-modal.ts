@@ -28,7 +28,11 @@ import {
   tabNavigationController,
 } from "@/lib/tab-navigation";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
-import { useSystemModalsAvailable } from "@/stores/tabs/system-tab-modal-bridge";
+import {
+  noteSystemModalRequest,
+  systemModalRequestCount,
+  useSystemModalsAvailable,
+} from "@/stores/tabs/system-tab-modal-bridge";
 import {
   abandonRulesEditHandoff,
   beginRulesEditHandoff,
@@ -88,6 +92,7 @@ export function useSystemTabModalActions(): SystemTabModalActions {
 
   const openSettings = useCallback(
     (opts: OpenSettingsModalOpts) => {
+      noteSystemModalRequest();
       // The tab and draft ride a one-shot store rather than either navigation
       // below, because only the phone's is a route: armed first, so the page
       // reads the same intent whichever surface mounts it. A call with
@@ -137,6 +142,7 @@ export function useSystemTabModalActions(): SystemTabModalActions {
   );
 
   const openHistory = useCallback(() => {
+    noteSystemModalRequest();
     // The modal opens only on a window wider than a phone once the app is up
     // past the host-readiness gate (`systemModalsShowAsModals`). Otherwise
     // History is the full-page `/epics` route. Every entry point
@@ -423,12 +429,20 @@ export function useSystemPageBecomesModal(): void {
     const abandon = (): void => {
       if (kind === "settings") abandonSettingsHandOver();
     };
+    // Settings or History asked for while the step is on its way is the
+    // person's newer request: the hand-over then gives way to it.
+    const requestsAtStart = systemModalRequestCount();
     const unsubscribe = router.subscribe("onResolved", () => {
       unsubscribe();
       pendingHandOverRef.current = null;
       // The window may have stopped showing modals while the step landed
-      // (narrowed to a phone, the gate closed): then no modal opens.
-      if (!systemModalsShowAsModals()) {
+      // (narrowed to a phone, the gate closed), or a newer open was asked
+      // for meanwhile: then this hand-over opens nothing. A modal flag the
+      // step lands on is no newer request and is replaced as usual.
+      if (
+        !systemModalsShowAsModals() ||
+        systemModalRequestCount() !== requestsAtStart
+      ) {
         abandon();
         return;
       }
