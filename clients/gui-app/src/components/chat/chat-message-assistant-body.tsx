@@ -797,6 +797,7 @@ function CourierTextItem({
                 time={time}
                 faded={false}
                 waiting={null}
+                waitingRoom={false}
               >
                 {quote === null ? null : <CourierBubbleQuote quote={quote} />}
                 <TextSegment

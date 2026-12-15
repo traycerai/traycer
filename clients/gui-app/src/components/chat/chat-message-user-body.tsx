@@ -99,7 +99,10 @@ import {
 } from "@/components/courier/use-courier-touch-line";
 import { COURIER_PERSON_BUBBLE_WIDTH } from "@/components/courier/courier-cards";
 import { COURIER_STRIP_ROOM } from "@/components/courier/courier-strip-room";
-import { CourierStampedBubble } from "@/components/courier/courier-bubble-stamp";
+import {
+  CourierStampedBubble,
+  type CourierBubbleWaiting,
+} from "@/components/courier/courier-bubble-stamp";
 import { CourierMessageDetailsButton } from "@/components/courier/courier-message-details";
 import { useCourierThreadMarks } from "@/components/courier/courier-thread-context";
 import {
@@ -137,7 +140,11 @@ import type {
 } from "./chat-message";
 import { ChatMessageTimestamp } from "./chat-message-timestamp";
 import { isUnstoredLocalSend } from "@/stores/composer/chat-store";
-import { userRowStatus, userRowStatusLabel } from "./user-row-status-label";
+import {
+  userRowStatus,
+  userRowStatusLabel,
+  type UserRowStatus,
+} from "./user-row-status-label";
 import { useSentMessageSelection } from "./sent-message-selection";
 import { useExplainWaitingSend } from "./waiting-send-context";
 import {
@@ -399,7 +406,7 @@ function RequestAnswerBubble(props: {
         <UserMessageBubble>
           <UserMessageStamp
             messageId={props.messageId}
-            faded={false}
+            status={null}
             waitingQueueItemId={null}
           >
             {recorded === null ? (
@@ -858,7 +865,8 @@ function UserMessageDisplayView({
   // text is clamped: measured again whenever it can change, with the setting.
   const timesShown = useTimestampsShown();
   // On its way to the model until the bot takes it: drawn with the thin bar
-  // on the bubble's edge, and fainter until the host has it.
+  // on the bubble's edge, fainter until the host has it, and "Waiting" in
+  // its corner from then until the bot takes it.
   const status = userRowStatus(message, actions);
   useLayoutEffect(() => {
     const el = contentRef.current;
@@ -956,7 +964,7 @@ function UserMessageDisplayView({
         <UserMessageBubble onItsWay={status !== null}>
           <UserMessageStamp
             messageId={message.id}
-            faded={status === "sending"}
+            status={status}
             waitingQueueItemId={message.waitingForTurn?.queueItemId ?? null}
           >
             <UserMessageAttachmentGallery
@@ -1128,13 +1136,16 @@ function UserMessageCornerActions(props: UserMessageActionsInput): ReactNode {
  * In a bot's conversation, the bubble's content with its time in the corner,
  * drawn as a bot's bubble draws its own, from the first paint and whatever
  * the message's way to the model; the content alone anywhere else. Until the
- * host has the message its content is drawn fainter there (`faded`). One that
- * must wait for the running turn reads "Waiting" there too, which asks
- * whether to end the turn.
+ * host has the message its content is drawn fainter there (`faded`). While
+ * the host holds it and the bot has not taken it, whatever the reason, it
+ * reads "Waiting" there too; one that must wait for the running turn makes
+ * the word a button that asks whether to end the turn. The word's room is
+ * kept from the send on, for as long as the row is drawn, so the text never
+ * moves when the word comes or goes.
  */
 function UserMessageStamp(props: {
   readonly messageId: string;
-  readonly faded: boolean;
+  readonly status: UserRowStatus | null;
   /** The queue item of a message that must wait, else `null`. */
   readonly waitingQueueItemId: string | null;
   readonly children: ReactNode;
@@ -1142,21 +1153,29 @@ function UserMessageStamp(props: {
   const courierSkin = useCourierSkin();
   const time = useCourierThreadMarks()?.personBubbleTime.get(props.messageId);
   const explainWaiting = useExplainWaitingSend();
-  const { waitingQueueItemId } = props;
-  const onWaiting = useMemo(
-    () =>
-      waitingQueueItemId === null || explainWaiting === null
+  const { status, waitingQueueItemId } = props;
+  const [onItsWaySeen, setOnItsWaySeen] = useState(status !== null);
+  if (status !== null && !onItsWaySeen) setOnItsWaySeen(true);
+  const waiting = useMemo(
+    (): CourierBubbleWaiting | null =>
+      status !== "waiting"
         ? null
-        : () => explainWaiting(waitingQueueItemId),
-    [explainWaiting, waitingQueueItemId],
+        : {
+            onOpen:
+              waitingQueueItemId === null || explainWaiting === null
+                ? null
+                : () => explainWaiting(waitingQueueItemId),
+          },
+    [explainWaiting, status, waitingQueueItemId],
   );
   if (!courierSkin) return props.children;
   return (
     <CourierStampedBubble
       side="person"
       time={time ?? null}
-      faded={props.faded}
-      waiting={onWaiting}
+      faded={status === "sending"}
+      waiting={waiting}
+      waitingRoom={onItsWaySeen}
     >
       {props.children}
     </CourierStampedBubble>
