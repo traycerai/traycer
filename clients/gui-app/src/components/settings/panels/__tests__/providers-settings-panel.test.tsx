@@ -61,6 +61,7 @@ import type { HostScopeOption } from "@/components/settings/host-scope/host-scop
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import { PersonalPageContext } from "@/components/settings/personal/personal-page-context";
 import { PaneSurfaceActivityContext } from "@/components/epic-tabs/pane-visibility-context";
+import { PortalConcealmentProvider } from "@/components/ui/portal-concealment-context";
 import {
   act,
   cleanup,
@@ -7588,12 +7589,13 @@ describe("<ProvidersSettingsPanel />", () => {
         ).toHaveProperty("disabled", true);
 
         if (failureMode === "providers.list error") {
-          fireEvent.keyDown(document, { key: "Escape", code: "Escape" });
-          await waitFor(() => {
-            expect(
-              screen.queryByRole("dialog", { name: "Sign in on dev-box" }),
-            ).toBeNull();
+          const dialogBeforeEscape = screen.getByRole("dialog", {
+            name: "Sign in on dev-box",
           });
+          const dialogRemovedByEscape =
+            waitForElementToBeRemoved(dialogBeforeEscape);
+          fireEvent.keyDown(document, { key: "Escape", code: "Escape" });
+          await dialogRemovedByEscape;
           expect(
             await screen.findByText(/Couldn't load provider state/),
           ).toBeTruthy();
@@ -7611,7 +7613,7 @@ describe("<ProvidersSettingsPanel />", () => {
     },
   );
 
-  it("keeps a named browser sign-in attempt through a pane hide and reveal", async () => {
+  it("keeps a named browser sign-in attempt through pane, portal and host concealment", async () => {
     const hostId = "local";
     const previousScope = {
       status: hostScopeMocks.status,
@@ -7628,11 +7630,19 @@ describe("<ProvidersSettingsPanel />", () => {
     >((resolve) => {
       releaseHeldAwait = resolve;
     });
-    const awaitNotFinished: ResponseOfMethod<
+    const awaitAuthenticated: ResponseOfMethod<
       HostRpcRegistry,
       "providers.awaitLogin"
     > = {
-      state: null,
+      state: {
+        ...signedInLocalSignInProviderState(),
+        auth: {
+          status: "authenticated",
+          badgeText: null,
+          label: null,
+          detail: null,
+        },
+      },
       existingProfileId: null,
       codeRejected: false,
       refusal: null,
@@ -7640,6 +7650,7 @@ describe("<ProvidersSettingsPanel />", () => {
       profileOutcome: null,
       signInRequest: null,
     };
+    let providerReport = uncoveredLocalSignInProviderState();
     const startAnswer: ResponseOfMethod<
       HostRpcRegistry,
       "providers.startLogin"
@@ -7658,7 +7669,7 @@ describe("<ProvidersSettingsPanel />", () => {
       hostId,
       handlers: {
         "providers.list": () => ({
-          providers: [uncoveredLocalSignInProviderState()],
+          providers: [providerReport],
           native: null,
           offersSignIns: true,
         }),
@@ -7695,30 +7706,32 @@ describe("<ProvidersSettingsPanel />", () => {
         mutations: { retry: false },
       },
     });
-    const page = (focused: boolean): ReactNode => (
+    const page = (focused: boolean, portalConcealed: boolean): ReactNode => (
       <QueryClientProvider client={pageQueryClient}>
         <TooltipProvider>
-          <PaneSurfaceActivityContext.Provider
-            value={{ visible: true, focused }}
-          >
-            <PersonalPageContext.Provider
-              value={{
-                section: "providers",
-                pick: { kind: "local", hostId, hostName: "dev-box" },
-                state: { kind: "unknown" },
-                hostName: "dev-box",
-                hostId: null,
-                client: null,
-                notices: [],
-              }}
+          <PortalConcealmentProvider value={portalConcealed}>
+            <PaneSurfaceActivityContext.Provider
+              value={{ visible: true, focused }}
             >
-              <ProvidersSettingsPanel />
-            </PersonalPageContext.Provider>
-          </PaneSurfaceActivityContext.Provider>
+              <PersonalPageContext.Provider
+                value={{
+                  section: "providers",
+                  pick: { kind: "local", hostId, hostName: "dev-box" },
+                  state: { kind: "unknown" },
+                  hostName: "dev-box",
+                  hostId: null,
+                  client: null,
+                  notices: [],
+                }}
+              >
+                <ProvidersSettingsPanel />
+              </PersonalPageContext.Provider>
+            </PaneSurfaceActivityContext.Provider>
+          </PortalConcealmentProvider>
         </TooltipProvider>
       </QueryClientProvider>
     );
-    const view = rtlRender(page(true));
+    const view = rtlRender(page(true, false));
     try {
       await screen.findByRole("tab", { name: "Profiles & Limits" });
       fireEvent.click(railProviderRow(/^Codex/, false));
@@ -7766,10 +7779,10 @@ describe("<ProvidersSettingsPanel />", () => {
         name: "Sign in on dev-box",
       });
       const paneDialogRemoved = waitForElementToBeRemoved(dialogBeforePaneHide);
-      view.rerender(page(false));
+      view.rerender(page(false, false));
       await paneDialogRemoved;
 
-      view.rerender(page(true));
+      view.rerender(page(true, false));
       const dialogBeforeScopeOutage = await screen.findByRole("dialog", {
         name: "Sign in on dev-box",
       });
@@ -7783,7 +7796,7 @@ describe("<ProvidersSettingsPanel />", () => {
       const outageDialogRemoved = waitForElementToBeRemoved(
         dialogBeforeScopeOutage,
       );
-      view.rerender(page(true));
+      view.rerender(page(true, false));
       expect(await screen.findByTestId("host-scope-unreachable")).toBeTruthy();
       await outageDialogRemoved;
       expect(
@@ -7799,7 +7812,7 @@ describe("<ProvidersSettingsPanel />", () => {
 
       hostScopeMocks.status = "ready";
       hostScopeMocks.client = { getActiveHostId: () => hostId };
-      view.rerender(page(true));
+      view.rerender(page(true, false));
       const dialog = await screen.findByRole("dialog", {
         name: "Sign in on dev-box",
       });
@@ -7817,17 +7830,35 @@ describe("<ProvidersSettingsPanel />", () => {
         ),
       ).toHaveLength(1);
 
-      fireEvent.click(
-        within(dialog).getByRole("button", { name: "Cancel sign-in" }),
+      const dialogBeforePortalConcealment = dialog;
+      const portalDialogRemoved = waitForElementToBeRemoved(
+        dialogBeforePortalConcealment,
       );
-      await waitFor(() => {
-        expect(providerMocks.cancelLoginMutate).toHaveBeenCalledTimes(1);
+      view.rerender(page(true, true));
+      await portalDialogRemoved;
+      view.rerender(page(true, false));
+      const recoveredDialog = await screen.findByRole("dialog", {
+        name: "Sign in on dev-box",
       });
-      expect(providerMocks.cancelLoginMutate).toHaveBeenCalledWith({
-        providerId: "codex",
-        profileId: null,
-        holderId: null,
-      });
+      expect(
+        within(recoveredDialog).getByRole("button", {
+          name: "Cancel sign-in",
+        }),
+      ).toBeTruthy();
+      expect(
+        messenger.calls.filter(
+          (call) => call.method === "providers.startLogin",
+        ),
+      ).toHaveLength(1);
+      expect(
+        messenger.calls.filter(
+          (call) => call.method === "providers.awaitLogin",
+        ),
+      ).toHaveLength(1);
+
+      providerReport = signedInLocalSignInProviderState();
+      releaseHeldAwait(awaitAuthenticated);
+      await waitForElementToBeRemoved(recoveredDialog);
       expect(
         namedHostDispatches.mock.calls.filter(
           (call) => call[1] === "providers.startLogin",
@@ -7838,8 +7869,9 @@ describe("<ProvidersSettingsPanel />", () => {
           (call) => call[1] === "providers.awaitLogin",
         ),
       ).toHaveLength(1);
+      expect(providerMocks.cancelLoginMutate).not.toHaveBeenCalled();
     } finally {
-      releaseHeldAwait(awaitNotFinished);
+      releaseHeldAwait(awaitAuthenticated);
       view.unmount();
       hostScopeMocks.status = previousScope.status;
       hostScopeMocks.client = previousScope.client;

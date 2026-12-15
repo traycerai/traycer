@@ -240,7 +240,7 @@ describe("TeamProviderLiveFacts", () => {
           computer={{
             ...computer,
             offline: true,
-            query: { ...computer.query, isError: true, refetch: null },
+            query: { ...computer.query, isError: false, refetch: null },
           }}
         />
       </ConfigurationSourceContext.Provider>,
