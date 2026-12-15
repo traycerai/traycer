@@ -114,6 +114,7 @@ export function mountLiveSurface(args: {
         draftBlobBridgeSupported: () => false,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       }),
     });

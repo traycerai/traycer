@@ -473,6 +473,7 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
                   draftBlobBridgeSupported: () => true,
                   requestTranscriptRange: () => undefined,
                   requestResnapshot: () => undefined,
+                  heldRecordsLine: () => null,
                   close: () => undefined,
                 };
               },

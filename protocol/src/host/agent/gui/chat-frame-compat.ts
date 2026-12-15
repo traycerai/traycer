@@ -6,6 +6,7 @@ export {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
   CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
 } from "./chat-subscribe-connector-minors";
+import { chatSubscribeSupportsHeldRecords } from "./chat-subscribe-held-records";
 /**
  * Version-aware projections for the `chat.subscribe` stream that both ends
  * need and neither owns alone.
@@ -2326,6 +2327,26 @@ function projectQueuedWorktreeIntentFrame(
     : { ...frame, snapshot: { ...frame.snapshot, queue } };
 }
 
+/**
+ * Below `1.59` a range answer carries no record tags. It never leaves a record
+ * out there either, since only a `1.59` request can declare one; dropping the
+ * key keeps an older line's frame exactly its own.
+ */
+function projectHeldRecordsFrame(
+  frame: ProjectedChatSubscribeServerFrame,
+  negotiated: SchemaVersion | null,
+): ProjectedChatSubscribeServerFrame {
+  if (
+    chatSubscribeSupportsHeldRecords(negotiated) ||
+    frame.kind !== "range" ||
+    !isRecord(frame.range) ||
+    !("recordTags" in frame.range || "omitted" in frame.range)
+  )
+    return frame;
+  const { recordTags: _recordTags, omitted: _omitted, ...range } = frame.range;
+  return { ...frame, range };
+}
+
 function projectConnectorProposalFrame(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
@@ -2374,7 +2395,10 @@ export function projectChatServerFrameForVersion(
             projectSandboxSetupProposalFrame(
               projectSandboxFrame(
                 projectRemoteShellsFrame(
-                  projectConnectorProposalFrame(frame, negotiated),
+                  projectConnectorProposalFrame(
+                    projectHeldRecordsFrame(frame, negotiated),
+                    negotiated,
+                  ),
                   negotiated,
                 ),
                 negotiated,

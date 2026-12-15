@@ -2,6 +2,7 @@ import {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
   CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
 } from "./chat-subscribe-connector-minors";
+import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./chat-subscribe-held-records";
 import {
   chatRunSettingsSchema,
   chatRunSettingsSchemaPreProfileBinding,
@@ -176,6 +177,7 @@ import {
   chatIndexChangeSchema,
   chatIndexChangeSchemaV153,
   chatLoadRangeRequestSchema,
+  chatLoadRangeRequestSchemaPreHeldRecords,
   chatRangeResponseSchema,
   chatRangeResponseSchemaPreProviderSelection,
   chatRangeResponseSchemaPreMessageDelivery,
@@ -196,6 +198,7 @@ import {
   openChatRangeResponseSchema,
   openChatRangeResponseSchemaPreExternal,
   openChatRangeResponseSchemaPreConnectorProposal,
+  openChatRangeResponseSchemaPreHeldRecords,
   openChatRangeResponseSchemaPreRemoteShell,
   openChatRangeResponseSchemaPreQuotedPerson,
   openChatRangeResponseSchemaPreRequest,
@@ -7976,11 +7979,18 @@ export const chatSubscribeWindowedServerFrameSchemaPreAntigravity = lazySchema(
  * to hydrate what they are looking at, and routing that through the action
  * machinery would gate it on `canAct` and mint an ack per scroll.
  */
-const loadRangeClientFrameSchema = lazySchema(() =>
+const loadRangeClientFrameSchemaPreHeldRecords = lazySchema(() =>
   z.object({
     kind: z.literal("loadRange"),
     ...textFrameFields,
     ...chatReferenceFields,
+    request: chatLoadRangeRequestSchemaPreHeldRecords,
+  }),
+);
+
+/** The live `loadRange`: `chat.subscribe@1.59` adds the request's `held`. */
+const loadRangeClientFrameSchema = lazySchema(() =>
+  loadRangeClientFrameSchemaPreHeldRecords.extend({
     request: chatLoadRangeRequestSchema,
   }),
 );
@@ -8003,7 +8013,7 @@ const resnapshotClientFrameSchema = lazySchema(() =>
 export const chatSubscribeWindowedClientFrameSchemaV113ToV114 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...chatSubscribeClientFrameSchemaOptionsPreMessageDelivery,
-    loadRangeClientFrameSchema,
+    loadRangeClientFrameSchemaPreHeldRecords,
     resnapshotClientFrameSchema,
   ]),
 );
@@ -8014,7 +8024,7 @@ export const chatSubscribeWindowedClientFrameSchemaV113ToV114 = lazySchema(() =>
 export const chatSubscribeWindowedClientFrameSchemaV115ToV116 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...chatSubscribeClientFrameSchemaOptionsPreSentFromHost,
-    loadRangeClientFrameSchema,
+    loadRangeClientFrameSchemaPreHeldRecords,
     resnapshotClientFrameSchema,
   ]),
 );
@@ -8022,7 +8032,7 @@ export const chatSubscribeWindowedClientFrameSchemaV115ToV116 = lazySchema(() =>
 export const chatSubscribeWindowedClientFrameSchemaPreCanvas = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...chatSubscribeClientFrameSchemaOptionsPreCanvas,
-    loadRangeClientFrameSchema,
+    loadRangeClientFrameSchemaPreHeldRecords,
     resnapshotClientFrameSchema,
   ]),
 );
@@ -8031,7 +8041,7 @@ export const chatSubscribeWindowedClientFrameSchemaPreSteerRestartConfirm =
   lazySchema(() =>
     z.discriminatedUnion("kind", [
       ...chatSubscribeClientFrameSchemaOptionsPreSteerRestartConfirm,
-      loadRangeClientFrameSchema,
+      loadRangeClientFrameSchemaPreHeldRecords,
       resnapshotClientFrameSchema,
     ]),
   );
@@ -8040,7 +8050,7 @@ export const chatSubscribeWindowedClientFrameSchemaPreUltracode = lazySchema(
   () =>
     z.discriminatedUnion("kind", [
       ...chatSubscribeClientFrameSchemaOptions,
-      loadRangeClientFrameSchema,
+      loadRangeClientFrameSchemaPreHeldRecords,
       resnapshotClientFrameSchema,
     ]),
 );
@@ -8083,7 +8093,7 @@ export type ChatSubscribeWindowedClientFrame = z.infer<
 export const chatSubscribeWindowedClientFrameSchemaPreAuto = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...chatSubscribeClientFrameSchemaOptionsPreAuto,
-    loadRangeClientFrameSchema,
+    loadRangeClientFrameSchemaPreHeldRecords,
     resnapshotClientFrameSchema,
   ]),
 );
@@ -8095,7 +8105,7 @@ export const chatSubscribeWindowedClientFrameSchemaPreAuto = lazySchema(() =>
 export const chatSubscribeWindowedClientFrameSchemaV18ToV19 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...chatSubscribeClientFrameSchemaV17ToV19Options,
-    loadRangeClientFrameSchema,
+    loadRangeClientFrameSchemaPreHeldRecords,
     resnapshotClientFrameSchema,
   ]),
 );
@@ -9892,6 +9902,28 @@ const openChatSubscribeWindowedServerFrameSchemaV158 = lazySchema(() =>
         ...pendingRequestsFields,
       }),
       turnState: chatSubscribeTurnStateChangedServerFrameSchemaV155,
+      range: openChatRangeResponseSchemaPreHeldRecords,
+      runtimeEvent: openRuntimeEventSchema,
+      managedCommandsChanged:
+        chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
+      common: chatSubscribeCommonServerFrameSchemasOpenHarnessV155,
+      skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV153,
+      indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
+    }).options,
+    chatSubscribePersonWriteChangedServerFrameSchema,
+  ]),
+);
+
+/** 1.58's frames with record tags and omissions on `range`. */
+const openChatSubscribeWindowedServerFrameSchemaV159 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...composeOpenChatWindowedServerFrameSchema({
+      snapshot: openChatWindowedSnapshotSchema.extend({
+        ...accountWaitFieldsV146,
+        tail: openChatTranscriptWindowSchema,
+        ...pendingRequestsFields,
+      }),
+      turnState: chatSubscribeTurnStateChangedServerFrameSchemaV155,
       range: openChatRangeResponseSchema,
       runtimeEvent: openRuntimeEventSchema,
       managedCommandsChanged:
@@ -10062,7 +10094,7 @@ const chatSubscribeClientFrameSchemaOptionsV147 = [
 const chatSubscribeWindowedClientFrameSchemaV141 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...chatSubscribeClientFrameSchemaOptionsV141,
-    loadRangeClientFrameSchema,
+    loadRangeClientFrameSchemaPreHeldRecords,
     resnapshotClientFrameSchema,
   ]),
 );
@@ -10070,7 +10102,7 @@ const chatSubscribeWindowedClientFrameSchemaV141 = lazySchema(() =>
 const chatSubscribeWindowedClientFrameSchemaV144 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...chatSubscribeClientFrameSchemaOptionsV144,
-    loadRangeClientFrameSchema,
+    loadRangeClientFrameSchemaPreHeldRecords,
     resnapshotClientFrameSchema,
   ]),
 );
@@ -10078,7 +10110,7 @@ const chatSubscribeWindowedClientFrameSchemaV144 = lazySchema(() =>
 const chatSubscribeWindowedClientFrameSchemaV147 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...chatSubscribeClientFrameSchemaOptionsV147,
-    loadRangeClientFrameSchema,
+    loadRangeClientFrameSchemaPreHeldRecords,
     resnapshotClientFrameSchema,
   ]),
 );
@@ -10153,6 +10185,15 @@ const chatSubscribeClientFrameSchemaOptionsV154 = [
 
 export const chatSubscribeClientFrameSchema = lazySchema(() =>
   z.discriminatedUnion("kind", chatSubscribeClientFrameSchemaOptionsV154),
+);
+/** The windowed client union `chat.subscribe@1.54` through `@1.58` ship. */
+export const chatSubscribeWindowedClientFrameSchemaPreHeldRecords = lazySchema(
+  () =>
+    z.discriminatedUnion("kind", [
+      ...chatSubscribeClientFrameSchemaOptionsV154,
+      loadRangeClientFrameSchemaPreHeldRecords,
+      resnapshotClientFrameSchema,
+    ]),
 );
 export const chatSubscribeWindowedClientFrameSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
@@ -10399,7 +10440,7 @@ export const chatSubscribeV154 = defineStreamRpcContract({
   schemaVersion: { major: 1, minor: 54 } as const,
   openRequestSchema: chatSubscribeV153.openRequestSchema,
   serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV154,
-  clientFrameSchema: chatSubscribeWindowedClientFrameSchema,
+  clientFrameSchema: chatSubscribeWindowedClientFrameSchemaPreHeldRecords,
 });
 
 /** 1.55 reports when a turn waits for its previous run to retire. */
@@ -10445,6 +10486,28 @@ export const chatSubscribeV158 = defineStreamRpcContract({
   openRequestSchema: chatSubscribeV157.openRequestSchema,
   serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV158,
   clientFrameSchema: chatSubscribeV157.clientFrameSchema,
+});
+
+/**
+ * 1.59: held records. A `loadRange` may name records its client holds, each
+ * at the tag it came with (`held`); a `range` answer carries the tags of the
+ * records it serves whole (`recordTags`) and leaves out the bodies of declared
+ * records that have not changed (`omitted`). The rules are on
+ * `TRANSCRIPT_RANGE_HELD_RECORDS_MAX` in `subscribe-windowed.ts`.
+ *
+ * Everything else is 1.58's. A request without `held` gets every record
+ * whole, and a client sends `held` only on 1.59 or later
+ * (`chatSubscribeSupportsHeldRecords`), so neither peer needs a projection.
+ */
+export const chatSubscribeV159 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: {
+    major: 1,
+    minor: CHAT_SUBSCRIBE_HELD_RECORDS_MINOR,
+  } as const,
+  openRequestSchema: chatSubscribeV158.openRequestSchema,
+  serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV159,
+  clientFrameSchema: chatSubscribeWindowedClientFrameSchema,
 });
 
 // The closed live common frames: the 1.54 action set and the request frames.

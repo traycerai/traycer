@@ -200,6 +200,7 @@ function createChatRenderer(originId: string) {
           draftBlobBridgeSupported: () => true,
           requestTranscriptRange: () => undefined,
           requestResnapshot: () => undefined,
+          heldRecordsLine: () => null,
           close: () => undefined,
         };
       },

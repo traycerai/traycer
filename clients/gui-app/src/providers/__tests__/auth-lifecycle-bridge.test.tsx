@@ -135,6 +135,7 @@ function fakeChatHandle(
         draftBlobBridgeSupported: () => true,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => {
           calls.close += 1;
         },

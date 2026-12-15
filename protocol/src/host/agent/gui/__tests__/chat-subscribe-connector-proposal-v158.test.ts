@@ -271,7 +271,7 @@ describe("chat.subscribe@1.58 connector proposal compatibility", () => {
       CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
       CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
     ]).toEqual([55, 56, 57, 58]);
-    expect(line.latestMinor).toBe(58);
+    expect(line.latestMinor).toBe(59);
     expect(line.versions[55].contract).toBe(chatSubscribeV155);
     expect(line.versions[56].contract).toBe(chatSubscribeV156);
     expect(line.versions[57].contract).toBe(chatSubscribeV157);

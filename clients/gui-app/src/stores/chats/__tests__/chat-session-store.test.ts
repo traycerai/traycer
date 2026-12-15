@@ -463,6 +463,7 @@ function createHarness(): Harness {
         draftBlobBridgeSupported: () => true,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
     },
@@ -520,6 +521,7 @@ function createProtocolChainHarness(
         requestResnapshot: () => {
           client.requestResnapshot();
         },
+        heldRecordsLine: () => null,
         interviewSettlementActionsProtocolSupported: () =>
           client.interviewSettlementActionsProtocolSupported(),
         close: () => {
@@ -1254,6 +1256,7 @@ describe("createChatSessionStore", () => {
           draftBlobBridgeSupported: () => true,
           requestTranscriptRange: () => undefined,
           requestResnapshot: () => undefined,
+          heldRecordsLine: () => null,
           close: () => {
             closeCalls += 1;
           },
@@ -1316,6 +1319,7 @@ describe("createChatSessionStore", () => {
           draftBlobBridgeSupported: () => true,
           requestTranscriptRange: () => undefined,
           requestResnapshot: () => undefined,
+          heldRecordsLine: () => null,
           close: () => undefined,
         };
       },
@@ -12594,6 +12598,7 @@ function createCoalesceHarness(): CoalesceHarness {
         draftBlobBridgeSupported: () => true,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       };
     },
@@ -12994,6 +12999,7 @@ describe("surface visibility rollup", () => {
         draftBlobBridgeSupported: () => true,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
         close: () => undefined,
       }),
     });
@@ -13498,6 +13504,7 @@ describe("createChatSessionStore - persisted auth-error provider nudge", () => {
           draftBlobBridgeSupported: () => true,
           requestTranscriptRange: () => undefined,
           requestResnapshot: () => undefined,
+          heldRecordsLine: () => null,
           close: () => undefined,
         };
       },
