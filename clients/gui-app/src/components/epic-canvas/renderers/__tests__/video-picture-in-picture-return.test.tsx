@@ -2,18 +2,21 @@ import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MediaArtifactContent } from "@/components/epic-canvas/renderers/media-artifact-content";
 import { ReturnToVideoTileProvider } from "@/components/epic-canvas/renderers/return-to-video-tile-provider";
+import { TileMinimapContext } from "@/components/epic-canvas/tile-minimap/tile-minimap-context";
 import { PICTURE_IN_PICTURE_SETTLE_MS } from "@/lib/picture-in-picture-return";
 import * as TabNav from "@/lib/tab-navigation";
 import { installTabSyncCoordinator } from "@/lib/tab-sync/tab-sync-coordinator";
+import { useFloatingVideoTilesStore } from "@/stores/epics/canvas/floating-video-tiles-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes, findPaneById } from "@/stores/epics/canvas/tile-tree";
 import { useTabsStore } from "@/stores/tabs/store";
 
 // A video file tile floats its video in the browser's picture-in-picture
 // window. When that window closes and the video plays on, the desktop app
-// comes forward on the tile. The player, the provider, the tab navigation and
-// the canvas store are the real ones; what is faked is where the bytes come
-// from, the router's `navigate` and the desktop window bridge.
+// comes forward on the tile; while it floats, the tile stays marked so its
+// pane keeps the body mounted. The player, the provider, the tab navigation
+// and the canvas store are the real ones; what is faked is where the bytes
+// come from, the router's `navigate` and the desktop window bridge.
 
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn<(options: unknown) => Promise<void>>(() => Promise.resolve()),
@@ -75,6 +78,7 @@ const OTHER_INSTANCE = "other-instance";
 let clockStart = 0;
 
 beforeEach(() => {
+  useFloatingVideoTilesStore.setState({ instanceIds: new Set() });
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTabsStore.setState({
     stripOrder: [],
@@ -158,21 +162,23 @@ function videoTileElement(props: VideoTileProps) {
       paneId={props.paneId}
       instanceId={VIDEO_INSTANCE}
     >
-      {Array.from({ length: props.players }, (_, index) => (
-        <MediaArtifactContent
-          key={index}
-          epicId={props.epicId}
-          hostId="host-1"
-          object={{
-            sha256: "a".repeat(64),
-            byteLength: 1024,
-            mediaType: "video/mp4",
-            status: "published",
-          }}
-          kind="video"
-          readSpan={() => Promise.reject(new Error("streams from the URL"))}
-        />
-      ))}
+      <TileMinimapContext value={VIDEO_INSTANCE}>
+        {Array.from({ length: props.players }, (_, index) => (
+          <MediaArtifactContent
+            key={index}
+            epicId={props.epicId}
+            hostId="host-1"
+            object={{
+              sha256: "a".repeat(64),
+              byteLength: 1024,
+              mediaType: "video/mp4",
+              status: "published",
+            }}
+            kind="video"
+            readSpan={() => Promise.reject(new Error("streams from the URL"))}
+          />
+        ))}
+      </TileMinimapContext>
     </ReturnToVideoTileProvider>
   );
 }
@@ -403,5 +409,132 @@ describe("a video tile whose picture-in-picture window closed", () => {
 
     expect(mocks.requestFocus).not.toHaveBeenCalled();
     expect(mocks.navigate).not.toHaveBeenCalled();
+  });
+});
+
+describe("a video tile whose video floats in the picture-in-picture window", () => {
+  // jsdom has no picture-in-picture API: the document's own is declared here
+  // and taken away again after each test.
+  let floatingElement: Element | null = null;
+  const exitPictureInPicture = vi.fn<() => Promise<void>>(() =>
+    Promise.resolve(),
+  );
+
+  beforeEach(() => {
+    floatingElement = null;
+    exitPictureInPicture.mockClear();
+    Object.defineProperty(document, "pictureInPictureElement", {
+      configurable: true,
+      get: () => floatingElement,
+    });
+    Object.defineProperty(document, "exitPictureInPicture", {
+      configurable: true,
+      value: exitPictureInPicture,
+    });
+  });
+
+  afterEach(() => {
+    Reflect.deleteProperty(document, "pictureInPictureElement");
+    Reflect.deleteProperty(document, "exitPictureInPicture");
+  });
+
+  function tileIsFloating(): boolean {
+    return useFloatingVideoTilesStore
+      .getState()
+      .instanceIds.has(VIDEO_INSTANCE);
+  }
+
+  function renderFloatingVideo() {
+    const paneId = openTaskWithVideoBehindAnotherTile(EPIC_A, TAB_A);
+    const view = renderVideoTile({
+      epicId: EPIC_A,
+      tabId: TAB_A,
+      paneId,
+      players: 1,
+    });
+    const [video] = view.videos;
+    // jsdom's `pause` is a stub that reports itself unimplemented.
+    const pause = vi.fn<() => void>();
+    video.pause = pause;
+    return { video, pause, unmount: view.unmount };
+  }
+
+  it("marks its tile as floating when the video enters the window", () => {
+    const { video } = renderFloatingVideo();
+    expect(tileIsFloating()).toBe(false);
+
+    enterPictureInPicture(video);
+
+    expect(tileIsFloating()).toBe(true);
+  });
+
+  // Returning to the tile selects it, which keeps it mounted once let go, so
+  // the return comes first.
+  it("lets its tile go only after the settle, once a video that plays on has brought the reader back", () => {
+    const { video } = renderFloatingVideo();
+    declarePaused(video, false);
+    const order: string[] = [];
+    mocks.requestFocus.mockImplementationOnce(() => {
+      order.push("returned to the tile");
+      return Promise.resolve();
+    });
+    const stopWatching = useFloatingVideoTilesStore.subscribe((state) => {
+      if (!state.instanceIds.has(VIDEO_INSTANCE)) order.push("let go");
+    });
+
+    enterPictureInPicture(video);
+    // A window just opened by another video would take this leave for a
+    // takeover; this one has been open a while.
+    advance(10 * PICTURE_IN_PICTURE_SETTLE_MS);
+    leavePictureInPicture(video);
+    advance(PICTURE_IN_PICTURE_SETTLE_MS - 1);
+    expect(tileIsFloating()).toBe(true);
+    expect(order).toEqual([]);
+
+    advance(1);
+    stopWatching();
+    expect(tileIsFloating()).toBe(false);
+    expect(order).toEqual(["returned to the tile", "let go"]);
+  });
+
+  it("lets its tile go only after the settle when the video was paused, with no return", () => {
+    const { video } = renderFloatingVideo();
+    declarePaused(video, false);
+
+    enterPictureInPicture(video);
+    leavePictureInPicture(video);
+    declarePaused(video, true);
+    advance(PICTURE_IN_PICTURE_SETTLE_MS - 1);
+    expect(tileIsFloating()).toBe(true);
+
+    advance(1);
+    expect(tileIsFloating()).toBe(false);
+    expect(mocks.requestFocus).not.toHaveBeenCalled();
+  });
+
+  // Closing the tile or its task is all that unmounts a floating body now, and
+  // the browser would otherwise keep the detached video playing on.
+  it("pauses a video still in the window, closes the window and lets its tile go when the tile unmounts", () => {
+    const { video, pause, unmount } = renderFloatingVideo();
+    enterPictureInPicture(video);
+    floatingElement = video;
+
+    unmount();
+
+    expect(pause).toHaveBeenCalledOnce();
+    expect(exitPictureInPicture).toHaveBeenCalledOnce();
+    expect(tileIsFloating()).toBe(false);
+  });
+
+  it("leaves a window that already closed alone when the tile unmounts, and still lets its tile go", () => {
+    const { video, pause, unmount } = renderFloatingVideo();
+    enterPictureInPicture(video);
+    leavePictureInPicture(video);
+
+    unmount();
+
+    expect(pause).not.toHaveBeenCalled();
+    expect(exitPictureInPicture).not.toHaveBeenCalled();
+    expect(tileIsFloating()).toBe(false);
   });
 });
