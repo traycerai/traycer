@@ -68,6 +68,15 @@ describe("ScrollToEndPill arrow variant", () => {
     expect(onClick).toHaveBeenCalledOnce();
   });
 
+  it("does not show its tooltip after programmatic non-visible focus", () => {
+    renderArrow({ kind: "plain" });
+    const button = screen.getByRole("button", { name: "Jump to latest" });
+    button.focus();
+
+    expect(button.matches(":focus-visible")).toBe(false);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
   it.each([
     [{ kind: "plain" }, "Jump to latest"],
     [{ kind: "new-reply" }, "New reply, jump to latest"],
