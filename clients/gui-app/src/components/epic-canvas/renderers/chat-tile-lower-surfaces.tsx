@@ -15,10 +15,12 @@ import {
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useState,
   type ReactNode,
 } from "react";
+import { openingFor } from "@/stores/home/opening-registry";
 import { Lock } from "lucide-react";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { useChatMigrationRetry } from "@/components/epic-canvas/use-chat-migration-retry";
@@ -1568,10 +1570,13 @@ function ComposerSurface(props: {
   // unable to send, until the word is in.
   const { heldForComposition, poolActionsReplaceComposer } =
     poolCompositionPolicy(showPoolActions, composing);
-  useStartupKeysDropUnlessComposer(
-    model,
-    composerSlotOpen(hideComposer, stateLine, poolActionsReplaceComposer),
+  const slotOpen = composerSlotOpen(
+    hideComposer,
+    stateLine,
+    poolActionsReplaceComposer,
   );
+  useStartupKeysDropUnlessComposer(model, slotOpen);
+  useOpeningYieldsToStandIn(model, slotOpen);
   if (model.runtime.restoredDraft) {
     return (
       <ComposerCompositionContext value={composition.report}>
@@ -1822,6 +1827,25 @@ function composerSlotOpen(
   showPoolActions: boolean,
 ): boolean {
   return !hidden && stateLine === null && !showPoolActions;
+}
+
+/**
+ * The opening waits for this chat's message box. Whatever stands in its place
+ * carries the person's next step, so the opening steps aside for it.
+ */
+function useOpeningYieldsToStandIn(
+  model: ComposerSurfaceModel,
+  slotOpen: boolean,
+): void {
+  const replaced =
+    (!slotOpen || model.access.isViewer) &&
+    model.runtime.snapshotLoaded &&
+    !model.runtime.restoredDraft;
+  const { viewTabId } = model;
+  const { currentEpicId, nodeId } = model.composer;
+  useLayoutEffect(() => {
+    if (replaced) openingFor(viewTabId, currentEpicId, nodeId)?.finish();
+  }, [replaced, viewTabId, currentEpicId, nodeId]);
 }
 
 /** Drop startup keys when the loaded tile does not show its composer. */

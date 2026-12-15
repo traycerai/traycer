@@ -46,6 +46,7 @@ import {
   type ReactNode,
   type SetStateAction,
 } from "react";
+import { openingFor } from "@/stores/home/opening-registry";
 import { Button } from "@/components/ui/button";
 import { ChatOriginalComputerRetryRow } from "@/components/epic-canvas/renderers/chat-tile-runtime-gate";
 import { useChatOriginalComputerRetryAction } from "@/components/epic-canvas/renderers/use-chat-original-computer-retry";
@@ -2575,6 +2576,13 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
     hidden: isRemoteDeleted || isRetractedAsRevoked,
     ref: publishedFallbackRef,
   });
+
+  // The copy has no message box for the opening to wait for, and its
+  // recovery controls sit under the opening.
+  const copyShown = publishedFallbackRef !== null;
+  useLayoutEffect(() => {
+    if (copyShown) openingFor(tabId, epicId, activeTab.id)?.finish();
+  }, [copyShown, tabId, epicId, activeTab.id]);
 
   if (isRemoteDeleted) {
     return (

@@ -60,21 +60,30 @@ export class OpeningConversation {
       this.finish();
       return;
     }
-    useComposerDraftStore
-      .getState()
-      .replaceDraft(
-        address,
-        { type: "doc", content: plainTextParagraphs(input) },
-        null,
-      );
-    this.revision = readComposerDraftSnapshot(address).revision;
-    this.view.setState({ input });
+    // The draft in memory takes the words even when saving them fails, so
+    // the box follows it either way.
+    try {
+      useComposerDraftStore
+        .getState()
+        .replaceDraft(
+          address,
+          { type: "doc", content: plainTextParagraphs(input) },
+          null,
+        );
+    } finally {
+      this.revision = readComposerDraftSnapshot(address).revision;
+      this.view.setState({ input });
+    }
   }
 
   enqueue(): void {
     const { destination } = this;
     const text = this.view.getState()?.input;
     if (!text?.trim()) return;
+    if (readComposerDraftSnapshot(destination).revision !== this.revision) {
+      this.finish();
+      return;
+    }
     const store = useInitialChatHandoffStore.getState();
     const handoff = selectInitialChatHandoff(store, destination);
     const queued = [
