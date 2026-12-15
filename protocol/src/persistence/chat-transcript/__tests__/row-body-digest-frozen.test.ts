@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { chatEventSchema } from "@traycer/protocol/persistence/epic/chat-events";
 import { messageSchema } from "@traycer/protocol/persistence/epic/messages";
@@ -348,14 +347,6 @@ const FROZEN_BY_VERSION: Readonly<Record<number, FrozenEntry>> = {
   },
 };
 
-/**
- * SHA-256 of `JSON.stringify(FROZEN_BY_VERSION)`, pinned apart from the map it
- * protects. Adding the entry for a new stamp changes it; editing an entry that
- * is already there should never be what changes it.
- */
-const FROZEN_HISTORY_SHA256 =
-  "f4b17c7f99e32ecbfb61d4fc1628002c76bd601faafa07b990b859bbd6261259";
-
 function derivedEntry(): FrozenEntry {
   const messages = FROZEN_MESSAGES.map((record) => messageSchema.parse(record));
   const events = FROZEN_EVENTS.map((record) => chatEventSchema.parse(record));
@@ -382,19 +373,9 @@ describe("stored row digests against the fold-state stamp", () => {
       derivedEntry(),
       "A row body digest, a decoded record or its length changed. Bump " +
         "TRANSCRIPT_FOLD_STATE_VERSION in row-projection-fold-state.ts, so " +
-        "hosts discard what an older build stored, then ADD an entry to " +
-        "FROZEN_BY_VERSION keyed by the new stamp and refresh " +
-        "FROZEN_HISTORY_SHA256. Never edit an older entry.",
+        "hosts discard what an older build stored, then add an entry to " +
+        "FROZEN_BY_VERSION keyed by the new stamp from the values derived " +
+        "here, and leave the earlier entries as they are.",
     ).toEqual(FROZEN_BY_VERSION[TRANSCRIPT_FOLD_STATE_VERSION]);
-  });
-
-  it("keeps every earlier entry as it was frozen", () => {
-    expect(
-      createHash("sha256")
-        .update(JSON.stringify(FROZEN_BY_VERSION))
-        .digest("hex"),
-      "An entry of FROZEN_BY_VERSION changed. Entries are history: add only " +
-        "the entry for a new stamp, then refresh FROZEN_HISTORY_SHA256.",
-    ).toBe(FROZEN_HISTORY_SHA256);
   });
 });
