@@ -146,6 +146,12 @@ export function CourierTouchLayer(props: {
     // could move focus away from the text it was typing into.
     let keyboardAtPress = false;
     let cancelOpen: (() => void) | null = null;
+    // A message opened or closed some other way (a key, the trigger) while
+    // an open waits for the keyboard wins over that open.
+    const stopListening = selection.subscribeAll(() => {
+      cancelOpen?.();
+      cancelOpen = null;
+    });
     const onPress = (event: PointerEvent): void => {
       pressedAt = event.timeStamp;
       keyboardAtPress = keyboardUp();
@@ -201,6 +207,7 @@ export function CourierTouchLayer(props: {
     root.addEventListener("keydown", onKey);
     return () => {
       cancelOpen?.();
+      stopListening();
       root.removeEventListener("pointerdown", onPress, true);
       root.removeEventListener("pointercancel", onCancel, true);
       root.removeEventListener("click", onTap);
