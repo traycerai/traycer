@@ -67,7 +67,11 @@ import {
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { SteerSettingsConflictDialog } from "@/components/chat/segments/steer-settings-conflict-dialog";
-import { WaitingSendContext } from "@/components/chat/waiting-send-context";
+import {
+  WaitingSendContext,
+  type WaitingSend,
+  type WaitingSendOffer,
+} from "@/components/chat/waiting-send-context";
 import {
   ChatSessionMessagesSurface,
   type ChatSessionMessagesSurfaceProps,
@@ -1202,7 +1206,9 @@ export function Fixture(): ReactElement {
     COURIER,
   );
   const queue = queueWithoutPersistedPrompts(queueSplit.panel, state.messages);
-  const queuedPromptIds = queuedPromptMessageIds(state.queue.items);
+  const queuedPromptIds = queuedPromptMessageIds(
+    queueWithDrainingPrompts(state).items,
+  );
   const unansweredSendIds = useMemo(
     () => unansweredActionIds(state.pendingActions, state.hashOnlyRecoveries),
     [state.pendingActions, state.hashOnlyRecoveries],
@@ -1268,6 +1274,40 @@ export function Fixture(): ReactElement {
     queue,
     todo: null,
   });
+  const waitingSend = useMemo((): WaitingSend | null => {
+    if (!WAITING) return null;
+    const offers = new Map<string, WaitingSendOffer>();
+    if (
+      state.connectionStatus === "open" &&
+      state.access?.canAct === true &&
+      state.activeTurn !== null &&
+      state.activeTurn.status !== "stopping"
+    ) {
+      const action: WaitingSendOffer["action"] = WAITING_SEND_NOW
+        ? "send_now"
+        : "end_turn";
+      for (const item of state.queue.items) {
+        if (
+          item.kind !== "prompt" ||
+          item.delivery !== "next_turn" ||
+          (item.status !== "pending" && item.status !== "fallback")
+        ) {
+          continue;
+        }
+        offers.set(item.queueItemId, {
+          queueItemId: item.queueItemId,
+          action,
+          pending: false,
+        });
+      }
+    }
+    return { open: setAskedQueueItemId, offers };
+  }, [
+    state.access?.canAct,
+    state.activeTurn,
+    state.connectionStatus,
+    state.queue.items,
+  ]);
   return (
     <LayoutOverrideContext value={TIMESTAMPS_LAYOUT}>
       <CourierSkinContext value={COURIER}>
@@ -1276,7 +1316,7 @@ export function Fixture(): ReactElement {
             {composerStatus ?? "none"}
           </div>
           <div className="flex min-h-0 flex-1 flex-col">
-            <WaitingSendContext value={WAITING ? setAskedQueueItemId : null}>
+            <WaitingSendContext value={waitingSend}>
               <ChatSessionMessagesSurface
                 oldHistory={null}
                 snapshotLoaded={state.snapshotLoaded}

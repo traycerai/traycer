@@ -19,9 +19,14 @@ const LONG_MESSAGE = Array.from(
   (_, index) => `Sentence ${String(index + 1)} of a long message that wraps.`,
 ).join(" ");
 
-async function openRunning(page: Page): Promise<void> {
+async function openRunning(
+  page: Page,
+  waitingParam: "end_turn" | "send_now",
+): Promise<void> {
+  const waitingQuery =
+    waitingParam === "send_now" ? "waiting=send-now" : "waiting";
   await page.goto(
-    `${fixture("chat-send-follow")}?courier&waiting&bot=${encodeURIComponent("Deploy bot")}`,
+    `${fixture("chat-send-follow")}?courier&${waitingQuery}&bot=${encodeURIComponent("Deploy bot")}`,
   );
   await page.waitForFunction("window.__followDriver?.ready === true");
   await page.evaluate(() => {
@@ -105,7 +110,7 @@ test("Enter on the dialog's focused Wait closes it and sends nothing", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 860 });
-  await openRunning(page);
+  await openRunning(page, "end_turn");
   await sendHeldForNextTurn(page, "Use Codex for the rest of this");
 
   await page.getByTestId("courier-waiting-send").click();
@@ -122,8 +127,28 @@ test("same-turn steer shows plain Waiting text and keeps the bubble height uncha
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 860 });
-  await openRunning(page);
+  await openRunning(page, "end_turn");
   await expectSteerWaitingKeepsBubbleHeight(page);
+});
+
+test("hover shows the Waiting. Send now tooltip and a double click opens one dialog without sending", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await openRunning(page, "send_now");
+  await sendHeldForNextTurn(page, "Send this into the running turn");
+
+  const waiting = page.getByTestId("courier-waiting-send");
+  await waiting.hover();
+  await expect(
+    page.getByRole("tooltip", { name: "Waiting. Send now" }),
+  ).toBeVisible();
+
+  await waiting.dblclick();
+  await expect(page.getByTestId("steer-settings-conflict-dialog")).toHaveCount(
+    1,
+  );
+  expect(await sentFromDialog(page)).toBe(0);
 });
 
 for (const width of [390, 320]) {
@@ -134,7 +159,7 @@ for (const width of [390, 320]) {
       page,
     }) => {
       await page.setViewportSize({ width, height: 470 });
-      await openRunning(page);
+      await openRunning(page, "end_turn");
       await sendHeldForNextTurn(page, LONG_MESSAGE);
       const waiting = page.getByTestId("courier-waiting-send");
       const box = await waiting.boundingBox();
@@ -182,7 +207,7 @@ for (const width of [390, 320]) {
       page,
     }) => {
       await page.setViewportSize({ width, height: 470 });
-      await openRunning(page);
+      await openRunning(page, "end_turn");
       await sendHeldForNextTurn(page, LONG_MESSAGE);
       const more = await page
         .getByRole("button", { name: /Show more/ })
@@ -203,8 +228,62 @@ for (const width of [390, 320]) {
       page,
     }) => {
       await page.setViewportSize({ width, height: 470 });
-      await openRunning(page);
+      await openRunning(page, "end_turn");
       await expectSteerWaitingKeepsBubbleHeight(page);
+    });
+
+    test("a tap 30px below Waiting still reaches the button, and the button adds no height to the bubble", async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 470 });
+      await openRunning(page, "end_turn");
+      const id = await sendThroughComposer(
+        page,
+        "Check the deploy log and keep the branch clean until CI passes",
+      );
+      await page.evaluate((messageId) => {
+        window.__followDriver?.host.queueStatus(
+          messageId,
+          "steer_requested",
+          "same_turn",
+        );
+      }, id);
+      await expect(page.getByTestId("courier-waiting")).toBeVisible();
+
+      const bubble = page.locator(
+        `[data-message-id="${id}"] [data-user-message-display] .rounded-4xl`,
+      );
+      const plainBox = await bubble.boundingBox();
+      if (plainBox === null) throw new Error("plain Waiting bubble not drawn");
+
+      await page.evaluate((messageId) => {
+        window.__followDriver?.host.queueStatus(
+          messageId,
+          "pending",
+          "next_turn",
+        );
+      }, id);
+      const waiting = page.getByTestId("courier-waiting-send");
+      await expect(waiting).toBeVisible();
+      await nextFrames(page, 2);
+
+      const buttonBubbleBox = await bubble.boundingBox();
+      if (buttonBubbleBox === null) {
+        throw new Error("button Waiting bubble not drawn");
+      }
+      expect(buttonBubbleBox.height).toBe(plainBox.height);
+
+      const wordBox = await waiting.boundingBox();
+      if (wordBox === null) throw new Error("Waiting button is not drawn");
+      const hit = await page.evaluate(
+        ([px, py]) =>
+          document
+            .elementFromPoint(px, py)
+            ?.closest("button")
+            ?.getAttribute("data-testid") ?? null,
+        [wordBox.x + wordBox.width / 2, wordBox.y + 30],
+      );
+      expect(hit).toBe("courier-waiting-send");
     });
   });
 }

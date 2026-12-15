@@ -138,6 +138,14 @@ export interface WaitingSendHarness {
   queueRemove: (messageId: string) => void;
   /** The host reports the chat's turn state (`running`, `stopping`, or `idle`). */
   turnState: (status: "running" | "stopping" | "idle") => void;
+  /** The stream drops before the host sends another frame. */
+  disconnect: () => void;
+  /** Reconnects to a running snapshot where `messageId` is queued with `text`. */
+  reconnectWithQueued: (
+    messageId: string,
+    text: string,
+    createdAt: number,
+  ) => void;
   /** The host stores the message, at `timestamp`. */
   accept: (messageId: string, timestamp: number) => void;
   /** The rows the bot's conversation draws now. */
@@ -204,7 +212,9 @@ export function createWaitingSendHarness(): WaitingSendHarness {
         pendingUserMessages: state.pendingUserMessages,
         pendingTurn: state.pendingTurn,
         turnObservedAt: state.turnObservedAt,
-        queuedPromptMessageIds: queuedPromptMessageIds(state.queue.items),
+        queuedPromptMessageIds: queuedPromptMessageIds(
+          queueWithDrainingPrompts(state).items,
+        ),
         unansweredSendIds: unansweredActionIds(
           state.pendingActions,
           state.hashOnlyRecoveries,
@@ -426,6 +436,66 @@ export function createWaitingSendHarness(): WaitingSendHarness {
           activeTurn: status === "idle" ? null : { ...runningTurn(), status },
           turnInProgress: status !== "idle",
           sendWouldQueue: status !== "idle",
+        });
+      });
+    },
+    disconnect: () => {
+      act(() => {
+        live().onConnectionStatus("reconnecting", null, null, null);
+      });
+    },
+    reconnectWithQueued: (messageId, text, createdAt) => {
+      texts.set(messageId, text);
+      queued = [
+        {
+          kind: "prompt",
+          queueItemId: `queue-${messageId}`,
+          messageId,
+          message: {
+            kind: "user",
+            content: plainContent(text),
+            browserAnnotations: [],
+          },
+          sender: { type: "user", userId: OWNER_ID },
+          settings: SETTINGS,
+          accountContext: { type: "PERSONAL" },
+          sentFromHostId: null,
+          delivery: "next_turn",
+          status: "pending",
+          targetTurnId: null,
+          steerRequest: null,
+          fallbackReason: null,
+          createdAt,
+          updatedAt: createdAt,
+        },
+      ];
+      act(() => {
+        const cb = live();
+        cb.onConnectionStatus("open", null, null, null);
+        cb.onSnapshot({
+          kind: "snapshot",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          snapshot: {
+            chat: chatRecord(),
+            access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+            queue: { status: "running", items: queued },
+            runStatus: "running",
+            turnInProgress: true,
+            sendWouldQueue: true,
+            activeTurn: runningTurn(),
+            pendingApprovals: [],
+            pendingInterviews: [],
+            pendingRequests: [],
+            worktreeBinding: null,
+            missingWorktreePaths: [],
+            pendingFileEditApprovals: [],
+            accumulatedFileChanges: [],
+            managedCommands: [],
+            heldUpdates: [],
+            portForwards: [],
+          },
         });
       });
     },

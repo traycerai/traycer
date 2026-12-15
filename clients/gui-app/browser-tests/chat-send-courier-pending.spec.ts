@@ -9,6 +9,7 @@ interface SentBubbleFrame {
   readonly width: number;
   readonly height: number;
   readonly time: number;
+  readonly waiting: number;
   readonly bar: number;
   readonly clock: string;
   readonly room: string;
@@ -138,8 +139,11 @@ for (const { name, shot, use } of VIEWPORTS) {
       await expect(liveRegionOf(page, "take this next")).toHaveText(
         `Sent · waiting for ${SHORT_BOT}`,
       );
-      // The host's stored time may replace the device's: a clock either way.
-      await expect(stampOf(page, id)).toHaveText(CLOCK);
+      // While the host holds the message, "Waiting" sits in place of the clock.
+      await expect(stampOf(page, id).locator("time")).toHaveCount(0);
+      await expect(rowOf(page, id).getByTestId("courier-waiting")).toHaveText(
+        "Waiting",
+      );
       await expect(statusText(page)).toHaveCount(0);
       await expect(sendingBar(page)).toHaveCount(1);
       expect(await contentOpacity(page, id)).toBe(1);
@@ -232,9 +236,9 @@ for (const { name, shot, use } of VIEWPORTS) {
       expect(shape.pageOverflow).toBe(false);
     });
 
-    // With message times hidden the corner draws nothing in any state, and
-    // the bar still shows while the message is on its way.
-    test("with times hidden no corner shows in any state, and the bar shows until the turn takes it", async ({
+    // With message times hidden only a held row shows "Waiting" in the corner,
+    // no clock is drawn in any state, and the bar shows while on its way.
+    test("with times hidden only a held row shows Waiting in the corner, and the bar shows until the turn takes it", async ({
       page,
     }) => {
       const id = await sendWhileRunning(
@@ -244,12 +248,17 @@ for (const { name, shot, use } of VIEWPORTS) {
       );
       await expect(sendingBar(page)).toHaveCount(1);
       await expect(stampOf(page, id)).toHaveCount(0);
+      await expect(rowOf(page, id).locator("time")).toHaveCount(0);
       await queueOnHost(page, id);
       await expect(liveRegionOf(page, "times are hidden")).toHaveText(
         `Sent · waiting for ${SHORT_BOT}`,
       );
       await expect(sendingBar(page)).toHaveCount(1);
-      await expect(stampOf(page, id)).toHaveCount(0);
+      await expect(stampOf(page, id)).toHaveCount(1);
+      await expect(rowOf(page, id).locator("time")).toHaveCount(0);
+      await expect(rowOf(page, id).getByTestId("courier-waiting")).toHaveText(
+        "Waiting",
+      );
       await expect(statusText(page)).toHaveCount(0);
 
       await dropFromHostQueue(page);
@@ -298,6 +307,7 @@ for (const { name, shot, use } of VIEWPORTS) {
                   width: 0,
                   height: 0,
                   time: 0,
+                  waiting: 0,
                   bar: 0,
                   clock: "",
                   room: "",
@@ -312,6 +322,9 @@ for (const { name, shot, use } of VIEWPORTS) {
                 width: box.width,
                 height: box.height,
                 time: bubble.querySelectorAll("time").length,
+                waiting: bubble.querySelectorAll(
+                  '[data-testid="courier-waiting"], [data-testid="courier-waiting-send"]',
+                ).length,
                 bar: bubble.querySelectorAll(
                   '[data-testid="courier-sending-bar"]',
                 ).length,
@@ -415,8 +428,12 @@ for (const { name, shot, use } of VIEWPORTS) {
               : [{ index, before, after: frame }];
           });
           expect(changes).toEqual([]);
-          // The time is there on every frame the bubble is, the bar until taken.
-          expect(frames.every((frame) => frame.time === 1)).toBe(true);
+          // The corner holds the time or Waiting on every frame, the bar until taken.
+          expect(
+            frames.every((frame) => frame.time + frame.waiting === 1),
+          ).toBe(true);
+          expect(frames[0]?.time).toBe(1);
+          expect(frames.at(-1)?.time).toBe(1);
           expect(frames[0]?.bar).toBe(1);
           expect(frames[frames.length - 1]?.bar).toBe(0);
         });
