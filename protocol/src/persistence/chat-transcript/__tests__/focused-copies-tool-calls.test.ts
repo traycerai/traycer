@@ -172,6 +172,31 @@ describe("focused-copies tool calls", () => {
     expect(toolCallCopy(agentSend).agentMessageSend).toBeNull();
   });
 
+  it("keeps a person send's next steps, and drops them from a failed send and from a send to an agent", () => {
+    const send = (receiverAgentId: string, extra: Record<string, unknown>) =>
+      parseTool({
+        blockId: `t-${receiverAgentId}`,
+        toolName: "traycer_reply",
+        agentMessageSend: {
+          receiverAgentId,
+          message: "done",
+          responseId: null,
+          expectReply: false,
+        },
+        nextSteps: ["Go ahead", "Hold off"],
+        ...extra,
+      });
+
+    expect(toolCallCopy(send("person", {})).nextSteps).toEqual([
+      "Go ahead",
+      "Hold off",
+    ]);
+    expect(
+      toolCallCopy(send("person", { status: "errored", error: "x" })).nextSteps,
+    ).toBeUndefined();
+    expect(toolCallCopy(send("worker-1", {})).nextSteps).toBeUndefined();
+  });
+
   it("replaces a failed person send's error with the neutral constant without leaking the original error", () => {
     const failed = parseTool({
       blockId: "t-fail",
