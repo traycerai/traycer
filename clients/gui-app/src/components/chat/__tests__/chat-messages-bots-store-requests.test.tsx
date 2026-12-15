@@ -292,6 +292,7 @@ function snapshot(input: {
   readonly rowCount: number;
   readonly tailFromOrdinal: number;
   readonly tail: readonly Message[];
+  readonly epoch?: number;
 }): Parameters<ChatStreamCallbacks["onWindowedSnapshot"]>[0] {
   return {
     kind: "snapshot",
@@ -329,7 +330,7 @@ function snapshot(input: {
       managedCommands: [],
       heldUpdates: [],
       portForwards: [],
-      transcriptEpoch: 1,
+      transcriptEpoch: input.epoch ?? 1,
       rowCount: input.rowCount,
       indexRevision: null,
       tail: {
@@ -350,12 +351,24 @@ function snapshot(input: {
 function skeletonChunk(
   entries: readonly RowSkeletonEntry[],
 ): Parameters<ChatStreamCallbacks["onSkeletonChunk"]>[0] {
+  return skeletonChunkAt(1, entries);
+}
+
+function skeletonChunkAt(
+  epoch: number,
+  entries: readonly RowSkeletonEntry[],
+): Parameters<ChatStreamCallbacks["onSkeletonChunk"]>[0] {
   return {
     kind: "skeletonChunk",
     hasBinaryPayload: false,
     epicId: EPIC_ID,
     chatId: CHAT_ID,
-    chunk: { epoch: 1, fromOrdinal: 0, entries: [...entries], isFinal: true },
+    chunk: {
+      epoch,
+      fromOrdinal: 0,
+      entries: [...entries],
+      isFinal: true,
+    },
   };
 }
 
@@ -421,6 +434,16 @@ function answer(
   rowIds: readonly string[],
   messages: readonly Message[],
 ): void {
+  answerAt(1, opened, request, rowIds, messages);
+}
+
+function answerAt(
+  epoch: number,
+  opened: Opened,
+  request: ChatLoadRangeRequest,
+  rowIds: readonly string[],
+  messages: readonly Message[],
+): void {
   act(() => {
     opened.callbacks().onRange({
       kind: "range",
@@ -429,7 +452,7 @@ function answer(
       chatId: CHAT_ID,
       range: {
         requestId: request.requestId,
-        epoch: 1,
+        epoch,
         fromOrdinal: request.fromOrdinal,
         rowIds: [...rowIds],
         incompleteRowIds: [],
@@ -939,6 +962,209 @@ describe("a new bot's greeting, then a peer's message the bots view hides, then 
       },
     );
   });
+
+  it("re-asks for an evicted failed reply after the cold peer ending the greeting arrives", async () => {
+    const { opened, refresh } = openGreeted();
+    const callbacks = opened.callbacks();
+    const peerAfter = agentUserMessage({
+      messageId: "peer-after",
+      agentId: "peer-agent",
+      text: "Another peer message",
+      timestamp: 8,
+    });
+    const accountant = getProcessMemoryRuntime().accountant;
+    const planeId = BUDGET_PLANE_IDS.chatWindows;
+    const pressureId = "greeting-failed-reply-eviction";
+    try {
+      const mark = opened.requests.length;
+      act(() => {
+        callbacks.onWindowedSnapshot(
+          snapshot({
+            rowCount: 4,
+            tailFromOrdinal: 3,
+            tail: [failedTurn()],
+          }),
+        );
+        callbacks.onWindowedSnapshot(
+          snapshot({
+            rowCount: 5,
+            tailFromOrdinal: 4,
+            tail: [peerAfter],
+          }),
+        );
+        callbacks.onSkeletonChunk(
+          skeletonChunk([
+            agentEntry(GREETING_ID, 1),
+            turnEntry("greeted", 3, "d-greeted"),
+            agentEntry("peer-msg", 4),
+            turnEntry("failed", 6, "d-failed"),
+            agentEntry("peer-after", 8),
+          ]),
+        );
+      });
+      await refresh();
+
+      expect(screen.queryByText("The bot couldn't reply.")).toBeNull();
+      const peerRequest = requestsSince(opened, mark).findLast(
+        (candidate) => candidate.fromOrdinal <= 2 && 2 <= candidate.toOrdinal,
+      );
+      if (peerRequest === undefined)
+        throw new Error("expected a range request for peer ordinal 2");
+
+      const plane = accountant
+        .snapshot()
+        .planes.find((entry) => entry.planeId === planeId);
+      if (plane === undefined) throw new Error("missing chat-windows budget");
+      act(() => {
+        accountant.settle(planeId, pressureId, plane.softLimitBytes);
+        accountant.reconcile(planeId);
+      });
+      accountant.release(planeId, pressureId);
+      await refresh();
+      expect(
+        opened.handle.store
+          .getState()
+          .transcriptWindow.spans.some((held) =>
+            held.rowIds.includes("assistant:failed"),
+          ),
+      ).toBe(false);
+
+      const markBeforePeer = opened.requests.length;
+      const peerStored: ReadonlyArray<readonly [string, Message]> = [
+        [GREETING_ID, greetingInstruction()],
+        ["assistant:greeted", sendTurn("greeted", 3)],
+        ["peer-msg", peerMessage()],
+      ];
+      const servedPeer = peerStored.slice(
+        peerRequest.fromOrdinal,
+        Math.min(peerRequest.toOrdinal, 2) + 1,
+      );
+      answer(
+        opened,
+        peerRequest,
+        servedPeer.map(([rowId]) => rowId),
+        servedPeer.map(([, record]) => record),
+      );
+      await refresh();
+
+      expect(asksFor(opened, markBeforePeer, 3)).toBe(true);
+      const failedRequest = requestsSince(opened, markBeforePeer).findLast(
+        (candidate) => candidate.fromOrdinal <= 3 && 3 <= candidate.toOrdinal,
+      );
+      if (failedRequest === undefined)
+        throw new Error("expected a range request for failed ordinal 3");
+      const failedStored: ReadonlyArray<readonly [string, Message]> = [
+        ...peerStored,
+        ["assistant:failed", failedTurn()],
+      ];
+      const servedFailed = failedStored.slice(
+        failedRequest.fromOrdinal,
+        Math.min(failedRequest.toOrdinal, 3) + 1,
+      );
+      answer(
+        opened,
+        failedRequest,
+        servedFailed.map(([rowId]) => rowId),
+        servedFailed.map(([, record]) => record),
+      );
+      await refresh();
+
+      expect(screen.queryByText("The bot couldn't reply.")).not.toBeNull();
+    } finally {
+      accountant.release(planeId, pressureId);
+      opened.handle.dispose();
+    }
+  });
+});
+
+describe("stale silent turn rebased into a send", () => {
+  it.each([false, true])(
+    "asks for ordinal 0 when epoch 2 changes its digest from a silent turn to a send (evict stale=%s)",
+    async (evictStale) => {
+      const opened = openStore();
+      const callbacks = opened.callbacks();
+      const accountant = getProcessMemoryRuntime().accountant;
+      const planeId = BUDGET_PLANE_IDS.chatWindows;
+      const pressureId = "stale-silent-turn-eviction";
+      try {
+        callbacks.onConnectionStatus("open", null, null, null);
+        callbacks.onWindowedSnapshot(
+          snapshot({
+            rowCount: 2,
+            tailFromOrdinal: 0,
+            tail: [silentTurn("turn-0", 1), person("p-1", 2)],
+            epoch: 1,
+          }),
+        );
+        callbacks.onSkeletonChunk(
+          skeletonChunkAt(1, [
+            turnEntry("turn-0", 1, "d-silent-v1"),
+            personEntry("p-1", 2, {}),
+          ]),
+        );
+        const refresh = mountOverStore(opened);
+        await refresh();
+
+        expect(
+          document.querySelector('[data-message-id="p-1"]'),
+        ).not.toBeNull();
+        expect(screen.queryByText("All done.")).toBeNull();
+
+        const markEpoch2 = opened.requests.length;
+        act(() => {
+          callbacks.onWindowedSnapshot(
+            snapshot({
+              rowCount: 2,
+              tailFromOrdinal: 1,
+              tail: [person("p-1", 2)],
+              epoch: 2,
+            }),
+          );
+          callbacks.onSkeletonChunk(
+            skeletonChunkAt(2, [
+              turnEntry("turn-0", 1, "d-send-v2"),
+              personEntry("p-1", 2, {}),
+            ]),
+          );
+        });
+        await refresh();
+
+        if (evictStale) {
+          const plane = accountant
+            .snapshot()
+            .planes.find((entry) => entry.planeId === planeId);
+          if (plane === undefined)
+            throw new Error("missing chat-windows budget");
+          act(() => {
+            accountant.settle(planeId, pressureId, plane.softLimitBytes);
+            accountant.reconcile(planeId);
+          });
+          accountant.release(planeId, pressureId);
+          await refresh();
+        }
+
+        expect(asksFor(opened, markEpoch2, 0)).toBe(true);
+        const request = requestsSince(opened, markEpoch2).findLast(
+          (candidate) => candidate.fromOrdinal === 0,
+        );
+        if (request === undefined)
+          throw new Error("expected a range request for ordinal 0");
+        answerAt(
+          2,
+          opened,
+          request,
+          ["assistant:turn-0"],
+          [sendTurn("turn-0", 1)],
+        );
+        await refresh();
+
+        expect(screen.queryByText("All done.")).not.toBeNull();
+      } finally {
+        accountant.release(planeId, pressureId);
+        opened.handle.dispose();
+      }
+    },
+  );
 });
 
 describe("evictor and index-hidden probes over the real store", () => {
