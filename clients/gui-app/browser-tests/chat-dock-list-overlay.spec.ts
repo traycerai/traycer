@@ -336,67 +336,78 @@ async function assertUnmovedAcrossFrames(
         settled,
       };
     };
-    const record = () => {
-      frameCount += 1;
-      const s = document.querySelector<HTMLElement>(scrollerSelector);
-      if (s !== null && window.__dockOverlay !== undefined) {
-        const r = s.getBoundingClientRect();
-        const currentRows = Array.from(
-          s.querySelectorAll<HTMLElement>("[data-message-id]"),
+    const measureSample = (
+      element: HTMLElement,
+      inset: number,
+    ): OverlayFrameSample => {
+      const rect = element.getBoundingClientRect();
+      const rowHeights: Record<string, number> = {};
+      let lastRowTop: number | null = null;
+      for (const row of element.querySelectorAll<HTMLElement>(
+        "[data-message-id]",
+      )) {
+        const id = row.dataset.messageId;
+        if (id === undefined) continue;
+        const rowRect = row.getBoundingClientRect();
+        rowHeights[id] = rowRect.height;
+        if (id === initial.lastRowKey) lastRowTop = rowRect.top;
+      }
+      return {
+        scrollerTop: rect.top,
+        scrollerHeight: rect.height,
+        scrollTop: element.scrollTop,
+        lastRowTop,
+        inset,
+        rowHeights,
+      };
+    };
+    const samplesMatch = (
+      previousSample: OverlayFrameSample | null,
+      currentSample: OverlayFrameSample,
+    ): boolean => {
+      if (previousSample === null) return false;
+      const previousRows = Object.entries(previousSample.rowHeights);
+      return (
+        previousSample.scrollerTop === currentSample.scrollerTop &&
+        previousSample.scrollerHeight === currentSample.scrollerHeight &&
+        previousSample.scrollTop === currentSample.scrollTop &&
+        previousSample.lastRowTop === currentSample.lastRowTop &&
+        previousSample.inset === currentSample.inset &&
+        previousRows.length === Object.keys(currentSample.rowHeights).length &&
+        previousRows.every(
+          ([id, height]) => currentSample.rowHeights[id] === height,
+        )
+      );
+    };
+    const animationsRunning = (): boolean =>
+      document
+        .getAnimations()
+        .some(
+          (animation) => animation.playState === "running" || animation.pending,
         );
-        const heights: Record<string, number> = {};
-        let lastTop: number | null = null;
-        for (const row of currentRows) {
-          const id = row.dataset.messageId;
-          if (id !== undefined) {
-            const rowRect = row.getBoundingClientRect();
-            heights[id] = rowRect.height;
-            if (id === initial.lastRowKey) {
-              lastTop = rowRect.top;
-            }
-          }
-        }
-        const current: OverlayFrameSample = {
-          scrollerTop: r.top,
-          scrollerHeight: r.height,
-          scrollTop: s.scrollTop,
-          lastRowTop: lastTop,
-          inset: window.__dockOverlay.inset(),
-          rowHeights: heights,
-        };
-        samples.push(current);
-        const rowHeightsUnchanged =
-          previous !== null &&
-          Object.keys(previous.rowHeights).length ===
-            Object.keys(current.rowHeights).length &&
-          Object.entries(previous.rowHeights).every(
-            ([id, height]) => current.rowHeights[id] === height,
-          );
-        const boxesUnchanged =
-          previous !== null &&
-          previous.scrollerTop === current.scrollerTop &&
-          previous.scrollerHeight === current.scrollerHeight &&
-          previous.scrollTop === current.scrollTop &&
-          previous.lastRowTop === current.lastRowTop &&
-          previous.inset === current.inset &&
-          rowHeightsUnchanged;
-        stableFrames = boxesUnchanged ? stableFrames + 1 : 0;
-        previous = current;
-        const animationsRunning = document
-          .getAnimations()
-          .some(
-            (animation) =>
-              animation.playState === "running" || animation.pending,
-          );
-        if (actionCompleted && stableFrames >= 8 && !animationsRunning) {
-          finish(true);
-          return;
-        }
+    const keepSampling = (): boolean => {
+      if (actionCompleted && stableFrames >= 8 && !animationsRunning()) {
+        finish(true);
+        return false;
       }
       if (frameCount >= 600) {
         finish(false);
-        return;
+        return false;
       }
+      return true;
+    };
+    const record = () => {
+      frameCount += 1;
+      const scroller = document.querySelector<HTMLElement>(scrollerSelector);
+      if (scroller !== null && window.__dockOverlay !== undefined) {
+        const current = measureSample(scroller, window.__dockOverlay.inset());
+        samples.push(current);
+        stableFrames = samplesMatch(previous, current) ? stableFrames + 1 : 0;
+        previous = current;
+      } else {
+        stableFrames = 0;
+      }
+      if (!keepSampling()) return;
       requestAnimationFrame(record);
     };
     requestAnimationFrame(record);
