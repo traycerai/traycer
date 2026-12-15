@@ -181,47 +181,30 @@ test.describe("transcript view-switch enter fade at 1280", () => {
     expect(afterFade.scrollTop).toBe(firstFrame.scrollTop);
   });
 
-  test("hiding mid-fade cancels it and revealing stays opaque with no running animation", async ({
+  test("hiding mid-fade cancels the running animation immediately and revealing stays opaque", async ({
     page,
   }) => {
     await openAtEnd(page);
 
-    const firstFrame = await flipAndSampleReplacement(page, false);
-    expect(firstFrame.runningAnimations).toBe(1);
-
-    // Hide one frame after the switch, wait past the 150 ms duration, then reveal.
-    await page.evaluate(async () => {
-      window.__paneDrop?.setPaneHidden(true);
-      await new Promise<void>((resolve) => setTimeout(resolve, 240));
-      window.__paneDrop?.setPaneHidden(false);
-      await new Promise<void>((resolve) =>
-        requestAnimationFrame(() => resolve()),
-      );
-    });
-
-    const revealed = await readTranscript(page);
-    expect(revealed.opacity).toBe("1");
-    expect(revealed.runningAnimations).toBe(0);
-  });
-
-  test("ten quick switches never restart a fade from zero while an earlier fade is running", async ({
-    page,
-  }) => {
-    await openAtEnd(page);
-
-    const startedCount = await page.evaluate(async (): Promise<number> => {
-      let fadeStarted = 0;
-      let skin = true;
-      for (let step = 0; step < 10; step += 1) {
+    const result = await page.evaluate(
+      async (): Promise<{
+        readonly playStateBeforeHide: AnimationPlayState;
+        readonly playStateAfterHide: AnimationPlayState;
+        readonly runningAfterHide: number;
+        readonly opacityAfterReveal: string;
+        readonly runningAfterReveal: number;
+      }> => {
         const previous = document.querySelector<HTMLElement>(
           '[data-testid="chat-transcript-container"]',
         );
-        skin = !skin;
+        if (previous === null) {
+          throw new Error("chat-transcript-container missing before flip");
+        }
         const replacement = await new Promise<HTMLElement>(
           (resolve, reject) => {
             const timeout = setTimeout(() => {
               observer.disconnect();
-              reject(new Error(`timed out on quick switch ${String(step)}`));
+              reject(new Error("timed out waiting for replacement node"));
             }, 5000);
             const check = (): boolean => {
               const current = document.querySelector<HTMLElement>(
@@ -239,28 +222,197 @@ test.describe("transcript view-switch enter fade at 1280", () => {
               check();
             });
             observer.observe(document.body, { childList: true, subtree: true });
-            window.__paneDrop?.setSkin(skin);
+            window.__paneDrop?.setSkin(false);
             check();
           },
         );
         await new Promise<void>((resolve) =>
           requestAnimationFrame(() => resolve()),
         );
-        const running = replacement
+        const fade = replacement.getAnimations()[0];
+        if (fade === undefined) {
+          throw new Error("expected a running fade animation after flip");
+        }
+        const playStateBeforeHide = fade.playState;
+
+        // Hide immediately while the fade is running; wait two frames for React
+        // to commit surfaceVisible=false (no wall-clock sleep past 150 ms).
+        window.__paneDrop?.setPaneHidden(true);
+        await new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        );
+        const playStateAfterHide = fade.playState;
+        const runningAfterHide = replacement
           .getAnimations()
           .filter((animation) => animation.playState === "running").length;
-        if (running > 0) {
-          fadeStarted += 1;
-        }
-        await new Promise<void>((resolve) => setTimeout(resolve, 30));
-      }
-      return fadeStarted;
-    });
 
-    // At least the first switch fades, and subsequent switches during a running
-    // fade skip starting a new animation from opacity 0.
-    expect(startedCount).toBeGreaterThanOrEqual(1);
-    expect(startedCount).toBeLessThan(10);
+        window.__paneDrop?.setPaneHidden(false);
+        await new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        );
+        const opacityAfterReveal = getComputedStyle(replacement).opacity;
+        const runningAfterReveal = replacement
+          .getAnimations()
+          .filter((animation) => animation.playState === "running").length;
+
+        return {
+          playStateBeforeHide,
+          playStateAfterHide,
+          runningAfterHide,
+          opacityAfterReveal,
+          runningAfterReveal,
+        };
+      },
+    );
+
+    expect(result.playStateBeforeHide).toBe("running");
+    expect(result.playStateAfterHide).toBe("idle");
+    expect(result.runningAfterHide).toBe(0);
+    expect(result.opacityAfterReveal).toBe("1");
+    expect(result.runningAfterReveal).toBe(0);
+  });
+
+  test("rapid switches while a fade is running skip new fades until the active fade finishes", async ({
+    page,
+  }) => {
+    await openAtEnd(page);
+
+    const result = await page.evaluate(
+      async (): Promise<{
+        readonly startsAfterFirst: number;
+        readonly overlappedSwitches: number;
+        readonly startsAfterOverlapped: number;
+        readonly overlappedRunningCounts: ReadonlyArray<number>;
+        readonly overlappedOpacities: ReadonlyArray<string>;
+        readonly startsAfterFinish: number;
+        readonly postFinishRunning: number;
+      }> => {
+        let starts = 0;
+        const originalAnimate = Element.prototype.animate;
+        const waitForReplacement = (
+          previous: HTMLElement | null,
+          nextSkin: boolean,
+        ): Promise<HTMLElement> =>
+          new Promise<HTMLElement>((resolve, reject) => {
+            const timeout = setTimeout(() => {
+              observer.disconnect();
+              reject(new Error("timed out waiting for replacement node"));
+            }, 5000);
+            const check = (): boolean => {
+              const current = document.querySelector<HTMLElement>(
+                '[data-testid="chat-transcript-container"]',
+              );
+              if (current !== null && current !== previous) {
+                clearTimeout(timeout);
+                observer.disconnect();
+                resolve(current);
+                return true;
+              }
+              return false;
+            };
+            const observer = new MutationObserver(() => {
+              check();
+            });
+            observer.observe(document.body, { childList: true, subtree: true });
+            window.__paneDrop?.setSkin(nextSkin);
+            check();
+          });
+
+        Element.prototype.animate = function (
+          this: Element,
+          keyframes: Keyframe[] | PropertyIndexedKeyframes | null,
+          options: number | KeyframeAnimationOptions | undefined,
+        ): Animation {
+          if (
+            this.getAttribute("data-testid") === "chat-transcript-container"
+          ) {
+            starts += 1;
+          }
+          return originalAnimate.call(this, keyframes, options);
+        };
+
+        try {
+          let skin = true;
+          let current = document.querySelector<HTMLElement>(
+            '[data-testid="chat-transcript-container"]',
+          );
+          skin = !skin;
+          current = await waitForReplacement(current, skin);
+          await new Promise<void>((resolve) =>
+            requestAnimationFrame(() => resolve()),
+          );
+
+          const firstFade = current.getAnimations()[0];
+          if (firstFade === undefined || firstFade.playState !== "running") {
+            throw new Error("expected first switch to start a running fade");
+          }
+          // Slow the active fade so it remains genuinely `running` across all
+          // overlapped switches without depending on wall-clock speed.
+          firstFade.playbackRate = 0.01;
+          const startsAfterFirst = starts;
+
+          const overlappedRunningCounts: number[] = [];
+          const overlappedOpacities: string[] = [];
+          let overlappedSwitches = 0;
+          for (let step = 0; step < 5; step += 1) {
+            if (firstFade.playState !== "running") {
+              throw new Error(
+                `first fade stopped running before overlap switch ${String(step)}`,
+              );
+            }
+            overlappedSwitches += 1;
+            skin = !skin;
+            current = await waitForReplacement(current, skin);
+            await new Promise<void>((resolve) =>
+              requestAnimationFrame(() => resolve()),
+            );
+            overlappedRunningCounts.push(
+              current
+                .getAnimations()
+                .filter((animation) => animation.playState === "running")
+                .length,
+            );
+            overlappedOpacities.push(getComputedStyle(current).opacity);
+          }
+          const startsAfterOverlapped = starts;
+
+          // Finish the first fade explicitly and let its `finished` handler run.
+          firstFade.finish();
+          await firstFade.finished;
+          await Promise.resolve();
+
+          skin = !skin;
+          current = await waitForReplacement(current, skin);
+          await new Promise<void>((resolve) =>
+            requestAnimationFrame(() => resolve()),
+          );
+          const startsAfterFinish = starts;
+          const postFinishRunning = current
+            .getAnimations()
+            .filter((animation) => animation.playState === "running").length;
+
+          return {
+            startsAfterFirst,
+            overlappedSwitches,
+            startsAfterOverlapped,
+            overlappedRunningCounts,
+            overlappedOpacities,
+            startsAfterFinish,
+            postFinishRunning,
+          };
+        } finally {
+          Element.prototype.animate = originalAnimate;
+        }
+      },
+    );
+
+    expect(result.startsAfterFirst).toBe(1);
+    expect(result.overlappedSwitches).toBe(5);
+    expect(result.startsAfterOverlapped).toBe(1);
+    expect(result.overlappedRunningCounts).toEqual([0, 0, 0, 0, 0]);
+    expect(result.overlappedOpacities).toEqual(["1", "1", "1", "1", "1"]);
+    expect(result.startsAfterFinish).toBe(2);
+    expect(result.postFinishRunning).toBe(1);
 
     await expect
       .poll(async () => (await readTranscript(page)).runningAnimations, {

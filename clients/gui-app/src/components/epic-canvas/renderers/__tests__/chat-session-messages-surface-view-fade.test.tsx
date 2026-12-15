@@ -31,6 +31,10 @@ import {
 import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
+import {
+  installLegendListTestClock,
+  restoreLegendListTestClock,
+} from "@/components/chat/__tests__/legend-list-test-environment";
 import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
 
 const EPIC_ID = "epic-fade";
@@ -230,6 +234,7 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
   let recorder: AnimateRecorder;
 
   beforeEach(() => {
+    installLegendListTestClock();
     initialPanelAnimations = useThemeLibraryStore.getState().panelAnimations;
     useThemeLibraryStore.setState({ panelAnimations: true });
     recorder = installAnimateRecorder();
@@ -269,6 +274,7 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
 
   afterEach(() => {
     cleanup();
+    restoreLegendListTestClock();
     recorder.restore();
     epicHandle.dispose();
     queryClient.clear();
