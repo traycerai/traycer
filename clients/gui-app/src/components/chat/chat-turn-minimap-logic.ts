@@ -425,6 +425,8 @@ interface ChatTurnMinimapTurnMemo {
  * keeps its array.
  */
 interface ChatTurnMinimapTurnMemory {
+  /** The label mode this memory serves: each mode keeps its own. */
+  readonly senderFirst: boolean;
   readonly turns: Map<string, ChatTurnMinimapTurnMemo>;
   items: ReadonlyArray<ChatTurnMinimapItem>;
   derives: number;
@@ -432,7 +434,6 @@ interface ChatTurnMinimapTurnMemory {
 
 function deriveChatTurnMinimapItems(
   rows: ReadonlyArray<TranscriptListRow>,
-  senderFirst: boolean,
   memory: ChatTurnMinimapTurnMemory,
 ): ChatTurnMinimapDerive {
   memory.derives += 1;
@@ -452,14 +453,8 @@ function deriveChatTurnMinimapItems(
     const endRowIndex = (next === -1 ? rows.length : next) - 1;
     // Positional, not an options object: this runs once per turn per window,
     // and the point of it is to allocate nothing for a turn that held still.
-    const item = rememberedTurnItem(
-      memory,
-      row,
-      rowIndex,
-      endRowIndex,
-      senderFirst,
-    );
-    if (senderFirst && row.kind === "hydrated") {
+    const item = rememberedTurnItem(memory, row, rowIndex, endRowIndex);
+    if (memory.senderFirst && row.kind === "hydrated") {
       senders.push({ rowIndex, sender: row.model.senderLabel });
     }
     if (items === null && previous[count] !== item) {
@@ -501,10 +496,9 @@ function rememberedTurnItem(
   row: TranscriptListRow,
   rowIndex: number,
   endRowIndex: number,
-  senderFirst: boolean,
 ): ChatTurnMinimapItem {
   const text = chatTurnMinimapLabelText(row);
-  const sender = chatTurnMinimapLabelSender(row, senderFirst);
+  const sender = chatTurnMinimapLabelSender(row, memory.senderFirst);
   const memo = memory.turns.get(row.key);
   if (memo === undefined || memo.text !== text || memo.sender !== sender) {
     const item = turnItem(
@@ -638,12 +632,12 @@ export interface ChatTurnMinimapItemsCache {
 }
 
 export function createChatTurnMinimapItemsCache(): ChatTurnMinimapItemsCache {
-  const caches = (): ChatTurnMinimapDeriveCaches => ({
+  const caches = (senderFirst: boolean): ChatTurnMinimapDeriveCaches => ({
     byWindow: new WeakMap(),
     byRows: new WeakMap(),
-    memory: { turns: new Map(), items: [], derives: 0 },
+    memory: { senderFirst, turns: new Map(), items: [], derives: 0 },
   });
-  return { preview: caches(), senderFirst: caches() };
+  return { preview: caches(false), senderFirst: caches(true) };
 }
 
 /**
@@ -716,11 +710,7 @@ export function chatTurnMinimapItems(input: {
   if (window === null) {
     const cached = caches.byRows.get(rows);
     if (cached !== undefined) return cached;
-    const { items } = deriveChatTurnMinimapItems(
-      rows,
-      senderFirst,
-      caches.memory,
-    );
+    const { items } = deriveChatTurnMinimapItems(rows, caches.memory);
     caches.byRows.set(rows, items);
     return items;
   }
@@ -733,7 +723,7 @@ export function chatTurnMinimapItems(input: {
   ) {
     return cached.derive.items;
   }
-  const derive = deriveChatTurnMinimapItems(rows, senderFirst, caches.memory);
+  const derive = deriveChatTurnMinimapItems(rows, caches.memory);
   caches.byWindow.set(window, { key, derive });
   return derive.items;
 }
