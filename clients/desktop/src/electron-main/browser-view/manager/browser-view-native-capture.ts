@@ -376,9 +376,7 @@ export class BrowserViewNativeCapture {
     const observer = new BrowserFieldObserver(session);
     if ((this.navigations.get(entry)?.outstanding ?? 0) > 0)
       observer.navigationStarted();
-    session.setFieldEditHandler((operation, ensureAllowed) =>
-      observer.apply(operation, ensureAllowed),
-    );
+    session.setFieldEditHandler(observer.apply.bind(observer));
     this.fieldObservers.set(entry, observer);
     return observer;
   }

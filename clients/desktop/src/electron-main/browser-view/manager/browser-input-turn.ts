@@ -1,3 +1,6 @@
+/** Run just the part of an input that needs the window's focus. */
+export type BrowserInputDispatch = <T>(send: () => Promise<T>) => Promise<T>;
+
 interface InputWaiter {
   readonly owner: object | null;
   readonly expired: () => boolean;

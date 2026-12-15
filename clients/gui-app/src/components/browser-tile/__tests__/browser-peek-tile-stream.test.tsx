@@ -30,6 +30,7 @@ import {
   BrowserPeekTile,
   type BrowserPeekNode,
 } from "@/components/browser-tile/browser-peek-tile";
+import { BrowserActionRefusal } from "@/lib/browser-view/sessions/browser-sessions-coordinator";
 import {
   browserPeekFrameKey,
   clearAllBrowserPeekFrames,
@@ -3447,7 +3448,7 @@ describe("BrowserPeekTile quiet stream status", () => {
     );
   });
 
-  it("waits for the crashed-tab action acknowledgement before resubscribing", async () => {
+  it("resubscribes as soon as inventory reports the crashed tab ready, without waiting for the action acknowledgement", async () => {
     const sessions = peekSessions(PEEK_NODE, null);
     const openTab = vi.fn(() => Promise.reject(new Error("not expected")));
     const recovery = deferredVoid();
@@ -3513,10 +3514,9 @@ describe("BrowserPeekTile quiet stream status", () => {
         {peekTileElement()}
       </BrowserSessionsContext.Provider>,
     );
-    expect(client.subscribes).toHaveLength(0);
-    expect(retryButton).toHaveProperty("disabled", true);
-    expect(screen.getByRole("button", { name: "Retry" })).toBe(retryButton);
-    expect(screen.getByTestId("browser-crash-retry-spinner")).toBeTruthy();
+    expect(client.subscribes).toHaveLength(1);
+    expect(screen.queryByText("Couldn't show this tab.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     recovery.resolve();
     await act(() => recovery.promise);
     expect(screen.queryByTestId("browser-crash-retry-spinner")).toBeNull();
@@ -3524,6 +3524,95 @@ describe("BrowserPeekTile quiet stream status", () => {
     expect(openTab).not.toHaveBeenCalled();
     rendered.unmount();
   });
+  it("recovers with one tap when another viewer holds the tab's size", async () => {
+    const sessions = peekSessions(PEEK_NODE, null);
+    const retryCrashedTab = vi.fn(() => Promise.resolve());
+    const crashed = sessionInfo({
+      sessionId: PEEK_NODE.sessionId,
+      hostId: PEEK_NODE.hostId,
+      tabs: [tabInfo({ tabId: PEEK_NODE.tabId, status: "crashed" })],
+    });
+    const value: BrowserSessionsState = {
+      ...sessions,
+      retryCrashedTab,
+      supportsNativeBrowserShape: true,
+      viewports: {
+        [PEEK_NODE.tabId]: {
+          sessionId: PEEK_NODE.sessionId,
+          tabId: PEEK_NODE.tabId,
+          intent: { mode: "fit" },
+          applied: null,
+          revision: 0,
+          source: null,
+          fitOwnerId: "another-viewer",
+          touch: false,
+        },
+      },
+      items: [crashed],
+    };
+    renderPeekTile(
+      <BrowserSessionsContext.Provider value={value}>
+        {peekTileElement()}
+      </BrowserSessionsContext.Provider>,
+    );
+
+    const retryButton = screen.getByRole("button", { name: "Retry" });
+    expect(retryButton).toHaveProperty("disabled", false);
+    await act(async () => {
+      fireEvent.click(retryButton);
+      await retryCrashedTab.mock.results[0].value;
+    });
+    expect(retryCrashedTab).toHaveBeenCalledExactlyOnceWith(
+      PEEK_NODE.sessionId,
+      PEEK_NODE.tabId,
+      JSON.stringify([browserTabId(), PEEK_NODE.instanceId]),
+    );
+  });
+
+  it.each([
+    { outcome: "a transport error", refusal: false },
+    { outcome: "a host refusal", refusal: true },
+  ] as const)(
+    "re-enables Retry after $outcome and shows text only for a host refusal",
+    async ({ refusal }) => {
+      const hostSentence = "Open the window that holds this tab to continue.";
+      const timeoutText = "Browser sessions request timed out.";
+      const attempt = Promise.withResolvers<void>();
+      const value: BrowserSessionsState = {
+        ...peekSessions(PEEK_NODE, null),
+        retryCrashedTab: () => attempt.promise,
+        supportsNativeBrowserShape: true,
+        items: [
+          sessionInfo({
+            sessionId: PEEK_NODE.sessionId,
+            hostId: PEEK_NODE.hostId,
+            tabs: [tabInfo({ tabId: PEEK_NODE.tabId, status: "crashed" })],
+          }),
+        ],
+      };
+      renderPeekTile(
+        <BrowserSessionsContext.Provider value={value}>
+          {peekTileElement()}
+        </BrowserSessionsContext.Provider>,
+      );
+
+      const retryButton = screen.getByRole("button", { name: "Retry" });
+      fireEvent.click(retryButton);
+      expect(retryButton).toHaveProperty("disabled", true);
+      await act(async () => {
+        attempt.reject(
+          refusal
+            ? new BrowserActionRefusal(hostSentence)
+            : new Error(timeoutText),
+        );
+        await attempt.promise.catch(() => undefined);
+      });
+
+      expect(retryButton).toHaveProperty("disabled", false);
+      expect(screen.queryByText(timeoutText)).toBeNull();
+      expect(screen.queryByText(hostSentence) !== null).toBe(refusal);
+    },
+  );
 });
 
 /**

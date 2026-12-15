@@ -21,6 +21,7 @@ import { BrowserFrameRoutes } from "./browser-frame-routes";
 import { FileChooserInterception } from "./file-chooser-interception";
 import { isRecord, recordValue } from "../guards";
 import {
+  type BrowserInputDispatch,
   inheritInputDeadline,
   remainingInputTime,
 } from "../manager/browser-input-turn";
@@ -54,6 +55,12 @@ export interface BrowserFieldEditResult {
   readonly sample: BrowserFieldReaderSample | null;
   readonly compositionNotSent?: true;
 }
+
+type BrowserFieldEditHandler = (
+  operation: BrowserCdpTextEditOperation,
+  ensureAllowed: () => void,
+  withFocus: BrowserInputDispatch,
+) => Promise<BrowserFieldEditResult>;
 
 /** One consumer's claim on the guest's attached debugger. */
 export interface BrowserDebugLease {
@@ -109,12 +116,7 @@ export class BrowserDebugSession {
   private touchApplied: boolean | null = null;
   private touchPending: { enabled: boolean; promise: Promise<void> } | null =
     null;
-  private fieldEditHandler:
-    | ((
-        operation: BrowserCdpTextEditOperation,
-        ensureAllowed: () => void,
-      ) => Promise<BrowserFieldEditResult>)
-    | null = null;
+  private fieldEditHandler: BrowserFieldEditHandler | null = null;
   /** Sets of the override issued so far, numbered from 1 in issue order. */
   private deviceMetricsSetsIssued = 0;
   /**
@@ -461,12 +463,7 @@ export class BrowserDebugSession {
     );
   }
 
-  setFieldEditHandler(
-    handler: (
-      operation: BrowserCdpTextEditOperation,
-      ensureAllowed: () => void,
-    ) => Promise<BrowserFieldEditResult>,
-  ): void {
+  setFieldEditHandler(handler: BrowserFieldEditHandler): void {
     this.fieldEditHandler = handler;
   }
 
@@ -482,7 +479,7 @@ export class BrowserDebugSession {
     target: BrowserCdpTarget,
     command: BrowserCdpCommand,
     issuedAt: number,
-    around: (send: () => Promise<unknown>) => Promise<unknown>,
+    around: BrowserInputDispatch,
     refusal: () => string | null,
   ): Promise<BrowserCdpResult> {
     if (issuedAt !== this.inputResets) {
@@ -500,32 +497,33 @@ export class BrowserDebugSession {
       const route = await this.frameRoutes.resolveTarget(target);
       this.frameRoutes.requireCurrentTargetRoute(route, false);
       if (command.kind === "cdpApplyTextEdit") {
-        const outcome = await around(async () => {
+        const ensureAllowed = (): void => {
           this.frameRoutes.requireCurrentTargetRoute(route, false);
           if (issuedAt !== this.inputResets)
             throw new Error(INPUT_RESET_MESSAGE);
-          const refused = refusal();
-          if (refused !== null) throw new Error(refused);
-          if (route.sessionId !== null || this.fieldEditHandler === null)
-            return { outcome: "target-changed", sample: null };
-          const ensureAllowed = (): void => {
-            this.frameRoutes.requireCurrentTargetRoute(route, false);
-            if (issuedAt !== this.inputResets)
-              throw new Error(INPUT_RESET_MESSAGE);
-            if (remainingInputTime(ensureAllowed) <= 0)
-              throw new Error("The input expired before it was sent.");
-            const reason = refusal();
-            if (reason !== null) throw new Error(reason);
+          if (remainingInputTime(ensureAllowed) <= 0)
+            throw new Error("The input expired before it was sent.");
+          const reason = refusal();
+          if (reason !== null) throw new Error(reason);
+        };
+        inheritInputDeadline(refusal, ensureAllowed);
+        ensureAllowed();
+        if (route.sessionId !== null || this.fieldEditHandler === null)
+          return {
+            kind: command.kind,
+            ok: true,
+            outcome: "target-changed",
+            sample: null,
           };
-          inheritInputDeadline(refusal, ensureAllowed);
-          return this.fieldEditHandler(command.operation, ensureAllowed);
-        });
-        if (
-          !isRecord(outcome) ||
-          (outcome.outcome !== "applied" &&
-            outcome.outcome !== "target-changed")
-        )
-          throw new Error("The field edit returned an invalid result");
+        const outcome = await this.fieldEditHandler(
+          command.operation,
+          ensureAllowed,
+          (send) =>
+            around(() => {
+              ensureAllowed();
+              return send();
+            }),
+        );
         const sample =
           outcome.sample === null
             ? null
