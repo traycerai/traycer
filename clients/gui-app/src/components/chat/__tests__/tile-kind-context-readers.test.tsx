@@ -131,7 +131,10 @@ describe("<InterviewForkActions />", () => {
     return tips.map((tip) => tip.textContent).join("\n");
   }
 
-  it.each(KINDS)(
+  it.each([
+    ["agent", "worker"],
+    ["chat", "agent"],
+  ] as const)(
     "names a %s tile's chat as %s in the fork tooltip",
     async (kind, noun) => {
       expect(await tooltip(kind)).toContain(
@@ -139,6 +142,15 @@ describe("<InterviewForkActions />", () => {
       );
     },
   );
+
+  it.each([
+    ["bot", "bot"],
+    ["thread", "thread"],
+  ] as const)("asks about a question in a %s tile's thread", async (kind) => {
+    const text = await tooltip(kind);
+    expect(text).toContain("Ask about this question in a thread");
+    expect(text).not.toContain("Fork on this");
+  });
 
   it("says agent outside any chat tile", async () => {
     const text = await tooltip(null);

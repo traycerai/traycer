@@ -84,7 +84,13 @@ describe("cross question fork action", () => {
         FORK_ON_SOURCE_HOST,
       ),
     );
-    expect(cross.run).toHaveBeenCalled();
+    expect(cross.run).toHaveBeenCalledWith({
+      taskId: "epic-1",
+      chatId: "chat-1",
+      hostId: "host-1",
+      interviewBlockId: "b1",
+      messages: [],
+    });
     expect(set).not.toHaveBeenCalled();
   });
   it("opens the cross question fork dialog when thread routing declines", () => {

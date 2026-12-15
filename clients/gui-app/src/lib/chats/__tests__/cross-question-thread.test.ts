@@ -23,6 +23,7 @@ const interview = {
     {
       blockId: "block-1",
       type: "interview",
+      timestamp: 456,
       questions: [
         {
           questionId: "q1",
@@ -66,7 +67,7 @@ describe("cross question thread routing", () => {
     expect(mocks.createWithDraft).toHaveBeenCalledWith(
       "task",
       "bot",
-      { messageId: "block-1", at: undefined, text: "Why?" },
+      { messageId: "block-1", at: 456, text: "Why?" },
       expect.objectContaining({ type: "blockquote" }),
     );
     expect(JSON.stringify(mocks.createWithDraft.mock.calls[0][3])).toContain(
@@ -83,5 +84,15 @@ describe("cross question thread routing", () => {
       null,
       expect.anything(),
     );
+  });
+  it("creates an unanchored thread without a draft when the block is missing", () => {
+    mocks.side.mockReturnValue({ kind: "thread", botChatId: "bot" });
+    expect(crossQuestionInThread({ ...input, messages: [] })).toBe(true);
+    expect(mocks.create).toHaveBeenCalledWith("task", "bot", {
+      messageId: "block-1",
+      at: null,
+      text: "",
+    });
+    expect(mocks.createWithDraft).not.toHaveBeenCalled();
   });
 });

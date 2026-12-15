@@ -56,6 +56,23 @@ describe("thread composer draft", () => {
       await import("@/stores/composer/composer-draft-store");
     const { readComposerDraftSnapshot } =
       await import("@/stores/composer/composer-draft-store");
+    app.putRows([
+      (hostId) => chatRow(BOT_ID, {}, hostId),
+      (hostId) =>
+        chatRow(
+          chatId,
+          {
+            parentChatId: BOT_ID,
+            threadOf: BOT_ID,
+            anchorMessageId: "anchor",
+            chatKind: "thread",
+          },
+          hostId,
+        ),
+    ]);
+    await settle();
+    app.closeChatTab(chatId);
+    await settle();
     const other = {
       type: "doc",
       content: [
@@ -63,13 +80,15 @@ describe("thread composer draft", () => {
       ],
     };
     useComposerDraftStore.getState().replaceDraft(address(chatId), other, null);
-    start.createBotThread(
+    start.createBotThreadWithDraft(
       TASK_ID,
       BOT_ID,
       { messageId: "anchor", at: 1, text: "Q" },
       quote,
     );
     await settle();
+    expect(app.createChatRequests).toHaveLength(1);
+    expect(app.chatTabIds()).toEqual([chatId]);
     expect(readComposerDraftSnapshot(address(chatId)).content).toEqual(other);
   });
   it("writes no draft when none is supplied", async () => {
