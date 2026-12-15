@@ -146,7 +146,6 @@ export function DiffTabToolbar(props: DiffTabToolbarProps) {
         >
           <Button
             type="button"
-            data-pane-read=""
             onClick={() =>
               props.onViewPatch({
                 collapsedFilePaths: collapseAll.allCollapsed
@@ -178,7 +177,6 @@ export function DiffTabToolbar(props: DiffTabToolbarProps) {
         >
           <Button
             type="button"
-            data-pane-read=""
             onClick={() =>
               props.onViewPatch({ mode: isSplit ? "unified" : "split" })
             }
@@ -207,7 +205,6 @@ export function DiffTabToolbar(props: DiffTabToolbarProps) {
           <span className="inline-flex">
             <Button
               type="button"
-              data-pane-read=""
               onClick={props.onRefresh}
               disabled={props.refreshing}
               variant="muted"
@@ -232,7 +229,6 @@ export function DiffTabToolbar(props: DiffTabToolbarProps) {
               type="button"
               variant="muted"
               size="icon-sm"
-              data-pane-read=""
               aria-label="Diff settings"
             >
               <Settings2 className="size-4" />
@@ -258,10 +254,7 @@ export function DiffTabToolbar(props: DiffTabToolbarProps) {
                 }
               />
             ))}
-            <div
-              data-pane-read=""
-              className="flex items-center justify-between gap-3 px-2 py-1.5 text-ui-sm"
-            >
+            <div className="flex items-center justify-between gap-3 px-2 py-1.5 text-ui-sm">
               <span>Gutter marks</span>
               <IndicatorStyleControl
                 value={view.indicatorStyle}
@@ -308,11 +301,7 @@ function DiffSettingRow(props: {
   readonly onCheckedChange: (on: boolean) => void;
 }): ReactNode {
   return (
-    <Label
-      data-pane-read=""
-      variant="row"
-      className="cursor-pointer justify-between"
-    >
+    <Label variant="row" className="cursor-pointer justify-between">
       <span>{props.label}</span>
       <Switch checked={props.checked} onCheckedChange={props.onCheckedChange} />
     </Label>

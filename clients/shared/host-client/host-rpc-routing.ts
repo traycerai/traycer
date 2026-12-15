@@ -59,8 +59,8 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  * - `pool-only` - what no host serves: the environment arm
  *   (`environment.chats.subscribe`, `.plainTerminals.subscribe`,
  *   `.communicationGraph.subscribe`) and the chat serving witness
- *   (`chat.serving.subscribe`), and the owner-qualified at-rest stream
- *   (`chat.boundAtRest`). Always the pool in a build with one.
+ *   (`chat.serving.subscribe`), the server's published fact. Always the pool
+ *   in a build with one.
  * - `addressed-peer` - requests go to the named peer. A computer negotiates
  *   method support on its connection. An addressed pool needs to advertise
  *   the method, except for the session-floor methods `host.status` and
@@ -1132,7 +1132,6 @@ export const HOST_STREAM_RPC_ROUTES = {
   "browser.screencast": "target-host",
   "browser.sessions": "target-host",
   "canvas.subscribe": "target-host",
-  "chat.boundAtRest": "pool-only",
   "chat.draftPrestart.subscribe": "target-host",
   "chat.serving.subscribe": "pool-only",
   "chat.subscribe": "target-host-live-pool-at-rest",
@@ -1141,7 +1140,6 @@ export const HOST_STREAM_RPC_ROUTES = {
   "cloud.recovered.subscribe": "target-host",
   "drafts.subscribe": "target-host",
   "epic.communicationGraph.subscribe": "target-host",
-  "epic.openView": "addressed-peer",
   "epic.state.subscribe": "addressed-peer",
   "epic.status.subscribe": "addressed-peer",
   "epic.subscribe": "target-host",
@@ -1161,7 +1159,6 @@ export const HOST_STREAM_RPC_ROUTES = {
   "host.notifications.feed.subscribe": "target-host",
   "host.notifications.subscribe": "target-host",
   "host.sandbox.egress.subscribe": "target-host",
-  "host.taskAccess.watch": "target-host",
   "host.tunnel.open": "target-host",
   "loopbackTunnel.openForSession": "target-host",
   "managedCommand.subscribeOutput": "target-host",

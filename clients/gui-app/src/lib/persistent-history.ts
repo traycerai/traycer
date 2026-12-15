@@ -1,4 +1,3 @@
-import { noteHistoryStep } from "@/lib/perf/task-open";
 import {
   createHistory,
   type HistoryLocation,
@@ -621,19 +620,16 @@ export function createPersistentMemoryHistory(
       notifyController();
     },
     back: () => {
-      noteHistoryStep();
       index = Math.max(index - 1, 0);
       persistState(windowId, entries, index);
       notifyController();
     },
     forward: () => {
-      noteHistoryStep();
       index = Math.min(index + 1, entries.length - 1);
       persistState(windowId, entries, index);
       notifyController();
     },
     go: (n) => {
-      noteHistoryStep();
       index = Math.min(Math.max(index + n, 0), entries.length - 1);
       persistState(windowId, entries, index);
       notifyController();

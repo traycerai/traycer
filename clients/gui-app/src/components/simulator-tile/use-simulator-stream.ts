@@ -12,7 +12,6 @@ import { useRetryOnHostUpdate } from "@/hooks/host/use-retry-on-host-update";
 import {
   createSimulatorStreamController,
   prefersMjpegFirst,
-  type BoundSimulatorViewer,
   type SimulatorStreamController,
   type SimulatorStreamState,
 } from "@/lib/simulator-view/simulator-stream-controller";
@@ -58,10 +57,8 @@ export function useSimulatorStream(args: {
   readonly platform: SimulatorPlatform;
   readonly visible: boolean;
   readonly hostId: string;
-  readonly viewer?: BoundSimulatorViewer | undefined;
 }): SimulatorStreamHandle {
-  const { client, epicId, simulatorId, platform, visible, hostId, viewer } =
-    args;
+  const { client, epicId, simulatorId, platform, visible, hostId } = args;
   const sink = useMemo(() => createAttachableFrameSink(), []);
   const controller = useMemo(
     () =>
@@ -75,9 +72,8 @@ export function useSimulatorStream(args: {
             sink,
             preferMjpeg: prefersMjpegFirst(),
             decoderRuntime: null,
-            viewer,
           }),
-    [client, epicId, platform, simulatorId, sink, viewer],
+    [client, epicId, platform, simulatorId, sink],
   );
 
   useEffect(() => {

@@ -459,7 +459,6 @@ function classifyCloudChats(
       // and a cloud row can share a host-minted chat id with one. The
       // prefix stays: it routes the `open_chat` analytics command.
       id: `open:chats:${nodeId}`,
-      openerNavigation: true,
       label: displayLabel,
       keywords: [displayLabel],
       run: () =>

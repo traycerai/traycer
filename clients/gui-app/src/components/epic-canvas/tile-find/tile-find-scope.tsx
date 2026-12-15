@@ -1,4 +1,3 @@
-import { commitOpeningPane } from "@/lib/perf/task-open";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef } from "react";
 import {
   TileFindContext,
@@ -17,7 +16,6 @@ import {
 interface TileFindScopeProps {
   /** The tile find is scoped to: a canvas tile, or a surface that hosts one tile's content (a bot's session). */
   readonly node: Pick<EpicCanvasTileRef, "instanceId" | "id" | "type">;
-  readonly boundHostId?: string;
   readonly viewTabId: string;
   readonly tileId: string;
   readonly epicId: string;
@@ -28,30 +26,6 @@ interface TileFindScopeProps {
 export function TileFindScope(props: TileFindScopeProps): ReactNode {
   const { node, viewTabId, tileId, epicId, isActive, children } = props;
   const paneFocused = usePaneFocused();
-  const measurePane = useCallback(
-    (element: HTMLDivElement | null) => {
-      if (!element || !isActive || !paneFocused) return undefined;
-      // SelectedBody keeps the same observation across preview and live.
-      if (element.closest("[data-open-confirmed]")) return undefined;
-      return commitOpeningPane({
-        element,
-        epicId,
-        tabId: viewTabId,
-        hostId: props.boundHostId,
-        node: { id: node.id, instanceId: node.instanceId, type: node.type },
-      });
-    },
-    [
-      epicId,
-      viewTabId,
-      props.boundHostId,
-      isActive,
-      paneFocused,
-      node.id,
-      node.instanceId,
-      node.type,
-    ],
-  );
   const registerTarget = useTileFindStore((state) => state.registerTarget);
   const unregisterTargetRef = useRef<(() => void) | null>(null);
   const activeAdapterRef = useRef<TileFindAdapter | null>(null);
@@ -147,7 +121,6 @@ export function TileFindScope(props: TileFindScopeProps): ReactNode {
     <TileFindContext.Provider value={contextValue}>
       <div
         className={cn("relative flex h-full min-h-0 w-full flex-1 flex-col")}
-        ref={measurePane}
         data-testid="tile-find-scope"
         data-tile-find-scope=""
         data-tile-instance-id={node.instanceId}

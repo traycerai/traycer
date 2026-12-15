@@ -146,15 +146,6 @@ const hostDirectory = vi.hoisted(() => ({
   onChange: () => ({ dispose: () => undefined }),
 }));
 
-// This fixture drives two independent legacy Epic streams in the workers
-// (laneSelection: null). Its inert transport has no open-view control lane.
-vi.mock("@/lib/registries/task-presentation", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/lib/registries/task-presentation")
-  >()),
-  TaskAdmission: undefined,
-}));
-
 // This opener REFUSED - "the Epic stream override must prevent socket
 // creation" - and that name described a real contract while the stream
 // override made `EpicSessionProvider` skip opening a transport. The override is
@@ -231,10 +222,7 @@ vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useDerivedEffectiveHostId: () => "default-host",
 }));
 
-vi.mock("@/hooks/agent/use-host-reachability", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/hooks/agent/use-host-reachability")
-  >()),
+vi.mock("@/hooks/agent/use-host-reachability", () => ({
   useRemoteSessionPollReadiness: () => false,
   useHostReachability: (hostId: string) => {
     // `UNKNOWN_HOST_PLACEHOLDER` is the sentinel tab-kind-agnostic callers
@@ -247,6 +235,10 @@ vi.mock("@/hooks/agent/use-host-reachability", async (importOriginal) => ({
     }
     return { status: "reachable" as const, hostLabel: hostId };
   },
+  resolvedHostLabel: (r: {
+    readonly status: string;
+    readonly hostLabel: string;
+  }) => (r.status === "checking" ? null : r.hostLabel),
 }));
 
 vi.mock("@/hooks/host/use-host-directory-list-query", () => {
@@ -486,11 +478,6 @@ describe("<EpicSurface /> split isolation", () => {
 
     await waitFor(() => {
       expect(screen.getAllByTestId("tile-canvas")).toHaveLength(2);
-      for (const tabId of [TAB_A, TAB_B]) {
-        expect(
-          within(getSurface(tabId)).getByTestId(/^terminal-tile-/),
-        ).toBeDefined();
-      }
       expect(hostBoundary.seenTileHostIds).toEqual(
         new Set(["tile-host-a", "tile-host-b"]),
       );
@@ -536,7 +523,6 @@ describe("<EpicSurface /> split isolation", () => {
     expect(sidebarB.dataset.epicId).toBe(EPIC_B);
     expect(sidebarA).not.toBe(sidebarB);
     expect(canvasA).not.toBe(canvasB);
-    expect(screen.queryByTestId(/^tile-error-/)).toBeNull();
 
     const sidebarScrollerA = getSidebarScroller(sidebarA);
     const sidebarScrollerB = getSidebarScroller(sidebarB);

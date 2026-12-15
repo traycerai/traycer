@@ -1,5 +1,3 @@
-import { purgeTaskOpeningDrafts } from "@/lib/persist/opening-chat-drafts";
-import { subscribeTaskWithdrawal } from "@/lib/registries/task-presentation";
 import { use, useEffect, useRef } from "react";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import {
@@ -231,11 +229,6 @@ export function EpicAccessCoordinator() {
       }
     };
 
-    function purgeLostTask(epicId: string, reason: DeadEpicReason) {
-      if (reason.kind === "deleted" || reason.kind === "revoked")
-        void purgeTaskOpeningDrafts(epicId).catch(() => undefined);
-    }
-
     const runClose = (epicId: string, reason: DeadEpicReason): void => {
       const ownerUserId = registry.peek(epicId)?.userId ?? null;
       if (
@@ -243,7 +236,6 @@ export function EpicAccessCoordinator() {
         (useAuthStore.getState().profile?.userId ?? null) !== ownerUserId
       )
         return;
-      purgeLostTask(epicId, reason);
       const wasActive = activeEpicIdRef.current === epicId;
       announceEpicLoss(epicId, reason);
       // An unavailable room can be a revoke or a transient failure, so its
@@ -320,7 +312,6 @@ export function EpicAccessCoordinator() {
       const openEpicIds = new Set(collectOpenEpicIds());
       let anyWasActive = false;
       for (const epicId of lostIds) {
-        void purgeTaskOpeningDrafts(epicId).catch(() => undefined);
         if (!openEpicIds.has(epicId) && activeEpicIdRef.current !== epicId) {
           continue;
         }
@@ -518,15 +509,6 @@ export function EpicAccessCoordinator() {
             }
             for (const epicId of collectOpenEpicIds()) evaluate(epicId);
           });
-    const unsubscribeWithdrawal = subscribeTaskWithdrawal((epicId) => {
-      if (disposed) return;
-      if (handled.has(epicId) || !collectOpenEpicIds().includes(epicId)) {
-        void purgeTaskOpeningDrafts(epicId).catch(() => undefined);
-        return;
-      }
-      handled.add(epicId);
-      runClose(epicId, { kind: "revoked" });
-    });
     const unsubscribeDeletedEpicNotifications =
       subscribeDeletedEpicNotifications((notification) => {
         const currentUserId =
@@ -542,7 +524,6 @@ export function EpicAccessCoordinator() {
       unsubscribeRegistry();
       unsubscribeCanvas();
       unsubscribeOwnDeletes();
-      unsubscribeWithdrawal();
       unsubscribeDeletedEpicNotifications();
       for (const watched of watchedSessions.values()) watched.unsubscribe();
       watchedSessions.clear();

@@ -10,10 +10,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
 import { ChatDockLineSegment } from "@/components/chat/chat-dock-compact-strip";
-import {
-  ChatTileSessionContext,
-  useChatTileSession,
-} from "@/components/chat/chat-tile-session-context";
 import { TileMinimapContext } from "@/components/epic-canvas/tile-minimap/tile-minimap-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { DEFAULT_THEME_PRESET } from "@/lib/theme-presets";
@@ -41,8 +37,9 @@ import {
 
 const mockSession = vi.hoisted<{
   handle: ChatSessionStoreHandle | null;
+  byHost: Map<string, ChatSessionStoreHandle>;
   phone: boolean;
-}>(() => ({ handle: null, phone: false }));
+}>(() => ({ handle: null, byHost: new Map(), phone: false }));
 
 vi.mock("@/components/chat/segments/use-approval-settings-reach", () => ({
   useApprovalSettingsReach: () => ({ canOpenJudge: true, canDraftRule: true }),
@@ -51,12 +48,11 @@ vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
   useIsMobileViewport: () => mockSession.phone,
 }));
 vi.mock("@/lib/registries/chat-session-registry", () => ({
-  useExistingChatSessionHandle: () => {
-    const tile = useChatTileSession();
-    return tile?.boundHandle !== undefined
-      ? tile.boundHandle
-      : mockSession.handle;
-  },
+  useExistingChatSessionHandle: (
+    _epicId: string,
+    _chat: string,
+    hostId: string | null,
+  ) => mockSession.byHost.get(hostId ?? "") ?? mockSession.handle,
   useChatSessionHandle: () => null,
   getChatSessionRegistry: () => ({
     peek: () => null,
@@ -120,6 +116,7 @@ afterEach(() => {
   cleanup();
   session.handle.dispose();
   mockSession.handle = null;
+  mockSession.byHost.clear();
   mockSession.phone = false;
   resetStores();
 });
@@ -378,29 +375,16 @@ describe("OpenRequestsReader", () => {
     try {
       seatRequests(session, OWNER_ACCESS, [WITH_PICK]);
       seatRequests(emptySession, OWNER_ACCESS, []);
+      mockSession.byHost.set("host-b", emptySession.handle);
       render(
         withProviders(
           <>
-            <ChatTileSessionContext
-              value={{
-                epicId: REQUEST_IDS.epicId,
-                address: { chatId: REQUEST_IDS.chatId, tileInstanceId: "t-1" },
-                hostId: "host-a",
-                boundHandle: session.handle,
-              }}
+            <RequestsLineHarness mounted />
+            <ChatAttachmentScopeContext.Provider
+              value={{ ...SCOPE, hostId: "host-b" }}
             >
               <RequestsLineHarness mounted />
-            </ChatTileSessionContext>
-            <ChatTileSessionContext
-              value={{
-                epicId: REQUEST_IDS.epicId,
-                address: { chatId: REQUEST_IDS.chatId, tileInstanceId: "t-2" },
-                hostId: "host-a",
-                boundHandle: emptySession.handle,
-              }}
-            >
-              <RequestsLineHarness mounted />
-            </ChatTileSessionContext>
+            </ChatAttachmentScopeContext.Provider>
           </>,
           null,
         ),

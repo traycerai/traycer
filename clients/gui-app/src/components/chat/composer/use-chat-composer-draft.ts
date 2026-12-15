@@ -1,15 +1,10 @@
 import {
   useCallback,
-  useLayoutEffect,
   useEffect,
   useRef,
   useState,
   type RefObject,
 } from "react";
-import {
-  openingDraftDocument,
-  type OpeningNote,
-} from "@traycer-clients/shared/opening-chat-draft";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
@@ -48,7 +43,6 @@ interface UseChatComposerDraftArgs {
   readonly address: ChatDraftAddress;
   readonly hostId: string;
   readonly awaitingRestoredChat?: boolean;
-  readonly openingNote?: OpeningNote | undefined;
   readonly hasPendingEdit?: (() => boolean) | undefined;
   readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
   /** Bumped by the owner when `ComposerPromptEditor` fires `onEditorReady`. */
@@ -79,12 +73,7 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
     (state) => state.setSelection,
   );
   const [initialDraft] = useState(() =>
-    args.openingNote === undefined
-      ? readComposerDraftSnapshot(args.address)
-      : {
-          content: openingDraftDocument(args.openingNote.text),
-          selection: args.openingNote.selection,
-        },
+    readComposerDraftSnapshot(args.address),
   );
   const initialSelection = initialDraft.selection;
   // Invariant, for every editor that follows the applied clear: key on the
@@ -162,32 +151,7 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   const appliedClearRef = useRef(mountedClear);
   const appliedResetEpochRef = useRef(draftResetEpoch);
   const { editorRef, address } = args;
-  const privateEditor = useRef(args.openingNote !== undefined);
-  const isolated = address.destination?.isolated === true;
-  const wasIsolated = useRef(isolated);
-  const isPrivate = args.openingNote !== undefined;
-  useLayoutEffect(() => {
-    const editor = editorRef.current;
-    if (
-      isPrivate ||
-      (!privateEditor.current && wasIsolated.current === isolated) ||
-      !editor?.isReady()
-    )
-      return;
-    privateEditor.current = false;
-    wasIsolated.current = isolated;
-    const draft = readComposerDraftSnapshot(address);
-    appliedResetEpochRef.current =
-      selectComposerDraft(useComposerDraftStore.getState().drafts, address)
-        ?.resetEpoch ?? -1;
-    editor.projectHostDraft(draft.content, draft.selection, true, {
-      resetHistory: true,
-      applySelection: true,
-      applySelectionIfEquivalent: false,
-    });
-  }, [isPrivate, isolated, address, editorRef, args.editorReadyTick]);
   const applyPendingDraft = useCallback(() => {
-    if (isPrivate || privateEditor.current) return;
     const editor = editorRef.current;
     if (editor === null || !editor.isReady()) return;
     const draft = selectComposerDraft(
@@ -206,15 +170,14 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
     appliedClearRef.current = clears;
     appliedResetEpochRef.current = resetEpoch;
     if (cleared || draft === undefined) {
-      const next = draft ?? EMPTY_COMPOSER_DRAFT;
       editor.resetContent(
-        next.content,
-        next.selection ?? EMPTY_COMPOSER_SELECTION,
+        draft?.content ?? EMPTY_COMPOSER_DRAFT.content,
+        draft?.selection ?? EMPTY_COMPOSER_SELECTION,
       );
     } else if (shouldSyncDraft(editor, draft)) {
       editor.syncContent(draft.content, draft.selection);
     }
-  }, [editorRef, address, hasPendingEdit, isPrivate]);
+  }, [editorRef, address, hasPendingEdit]);
   useEffect(() => {
     applyPendingDraft();
   }, [applyPendingDraft, args.editorReadyTick, draftResetEpoch, heardClear]);
@@ -222,7 +185,7 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
     address,
     editorRef,
     editorReadyTick: args.editorReadyTick,
-    takesMention: !isPrivate && args.takesMention === true,
+    takesMention: args.takesMention === true,
   });
 
   useEffect(() => {

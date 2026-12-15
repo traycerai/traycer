@@ -92,7 +92,6 @@ vi.mock("@/lib/appearance/appearance-cache", () => ({
 }));
 
 import { clearAllPersistedStores } from "@/lib/persist/wipe";
-import { OPENING_DRAFT_DB_NAME } from "@/lib/persist/opening-chat-drafts";
 import { persistKey } from "@/lib/persist/keys";
 import { CURRENT_PERSIST_VERSION } from "@/lib/persist/persist-options";
 import { DEVICE_PREFERENCE_KEYS } from "@/lib/persist/routed-preference-keys";
@@ -465,13 +464,13 @@ describe("clearAllPersistedStores — renderer IndexedDB drop", () => {
 
     await clearAllPersistedStores({ hostClear: null });
 
-    // Fixed stores, including private opening drafts, must be deleted by
-    // exact name even when enumeration never lists them.
+    // Renderer partitions come from enumeration; the legacy stash, fixed
+    // appearance, and skeleton resume db are deleted by exact name even when
+    // enumeration never lists them.
     expect(deleted.sort()).toEqual(
       [
         "traycer-gui-app:default:landing-images",
         STASH_DB_NAME,
-        OPENING_DRAFT_DB_NAME,
         "traycer-gui-app:appearance",
         "traycer-gui-app:window-7:landing-images",
         "traycer-gui-app:default:file-edit-recovery",
@@ -646,7 +645,7 @@ describe("clearAllPersistedStores — renderer IndexedDB drop", () => {
     expect(reloadSpy).toHaveBeenCalledTimes(1);
   });
 
-  it("deletes the legacy stash and private opening drafts when `indexedDB.databases` is absent", async () => {
+  it("still deletes the fixed legacy stash db when `indexedDB.databases` is absent", async () => {
     const deleteDatabase = vi.fn((_name: string) => {
       const { request, fire } = fakeDeleteRequest();
       queueMicrotask(fire);
@@ -673,9 +672,6 @@ describe("clearAllPersistedStores — renderer IndexedDB drop", () => {
     // db on disk untouched while all of them still agreed with each other.
     expect(deleteDatabase).toHaveBeenCalledWith("traycer-gui-app:prompt-stash");
     expect(STASH_DB_NAME).toBe("traycer-gui-app:prompt-stash");
-    expect(deleteDatabase).toHaveBeenCalledWith(
-      "traycer-gui-app:composer-drafts-by-task:private",
-    );
     expect(deleteDatabase).toHaveBeenCalledWith(
       "traycer-gui-app:anon:transcript-images",
     );

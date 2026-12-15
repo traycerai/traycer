@@ -271,11 +271,6 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
     return this.openRequestSent;
   }
 
-  /** Only a fresh subscribe can promote a dial. A restore keeps its retry priority. */
-  awaitingFirstDial(): boolean {
-    return this.status === "connecting" && !this.openRequestSent;
-  }
-
   isDisposed(): boolean {
     return this.disposed;
   }

@@ -1,11 +1,9 @@
 import { useConsumeBrowserAttention } from "@/hooks/notifications/use-browser-attention";
 import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
-import { use, useCallback, useMemo } from "react";
-import { TaskPresentationContext } from "@/lib/registries/task-presentation";
+import { useCallback, useMemo } from "react";
 import { toast } from "sonner";
 import {
   BrowserTabTile,
-  type BrowserTabTileProps,
   PendingBrowserTabTile,
 } from "@/components/browser-tile/browser-tab-tile";
 import type {
@@ -30,7 +28,6 @@ import type {
 import { claimHostedPaneActivationFocus } from "@/components/epic-canvas/pane-activation";
 
 interface BrowserSessionTileProps {
-  readonly opening?: BrowserTabTileProps["opening"];
   readonly node: BrowserSessionTileRef;
   readonly viewTabId: string;
   readonly paneId: string;
@@ -81,7 +78,6 @@ function ResolvedBrowserSessionTile(
   },
 ) {
   const visible = useTileBodyVisible();
-  const selected = use(TaskPresentationContext) !== undefined;
   const focused = usePaneFocused();
   useConsumeBrowserAttention(
     {
@@ -90,7 +86,7 @@ function ResolvedBrowserSessionTile(
       sessionId: props.node.sessionId,
       tabId: props.node.tabId,
     },
-    props.opening?.enabled !== false && props.isActive && visible && focused,
+    props.isActive && visible && focused,
   );
   const closeCanvasTile = useCloseCanvasTileWithNestedFocus(
     props.viewTabId,
@@ -247,8 +243,6 @@ function ResolvedBrowserSessionTile(
 
   return (
     <BrowserTabTile
-      opening={props.opening}
-      setupOnly={selected ? !props.opening : false}
       placement={placement}
       node={node}
       visible={visible}

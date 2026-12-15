@@ -5,7 +5,6 @@ import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
 import { CHAT_TRANSCRIPT_COLUMN_CLASS } from "@/components/chat/chat-transcript-column";
 import { cn } from "@/lib/utils";
-import { OLD_HISTORY_FOLD_KEY } from "@/stores/chats/transcript-list-rows";
 
 /** How long the fold takes to arrive: the divider drawing itself in. */
 export const OLD_HISTORY_FOLD_EASE_MS = 300;
@@ -59,7 +58,6 @@ export function OldHistoryFoldRow(props: {
   return (
     <div
       data-testid="old-history-fold"
-      data-row-key={OLD_HISTORY_FOLD_KEY}
       className={cn(
         CHAT_TRANSCRIPT_COLUMN_CLASS,
         "pt-3 pb-1",

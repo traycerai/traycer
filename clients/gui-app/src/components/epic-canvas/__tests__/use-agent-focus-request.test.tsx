@@ -2530,48 +2530,6 @@ describe("a route that focuses the tile whose mounted body proves the answered o
     expect(toastError).not.toHaveBeenCalled();
   });
 
-  it("focuses the matching bound tile without acquiring a registry session", async () => {
-    holdUntaggedTile();
-    const address = { epicId: TASK_ID, chatId: CHAT_ID, hostId: HOST_ID };
-    const instanceId = "inst-held";
-    mountLiveSurface({
-      ...address,
-      instanceId,
-      ownerTag: undefined,
-      shownOwnerUserId: OWNER_B,
-      viewerUserId: "user-test",
-      opening: {
-        hostId: HOST_ID,
-        instanceId,
-        ownerUserId: OWNER_B,
-        expectationToken: null,
-        permits: () => true,
-        canAct: () => false,
-      },
-    });
-    mountWith(route, answerAndListAsB);
-    await waitFor(() => {
-      expect(latestRequest().agentAnswer).toMatchObject({
-        kind: "open",
-        existingInstanceId: instanceId,
-        ownerUserId: OWNER_B,
-        expected: null,
-      });
-    });
-    expect(heldInstances()).toEqual([instanceId]);
-    const registry = __getChatSessionRegistryForTests();
-    expect(registry.peek(TASK_ID, CHAT_ID, HOST_ID)).toBeNull();
-    expect(
-      registry.peek(
-        TASK_ID,
-        { chatId: CHAT_ID, tileInstanceId: instanceId },
-        HOST_ID,
-      ),
-    ).toBeNull();
-    expect(readChatOpenExpectation(address)).toBeNull();
-    expect(toastError).not.toHaveBeenCalled();
-  });
-
   it("refuses a tile no mounted body proves, then re-decides once when its proof arrives, on the same request", async () => {
     holdUntaggedTile();
     answerAsA();

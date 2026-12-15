@@ -1,10 +1,5 @@
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import {
-  PaneDispatchContext,
-  type PaneDispatch,
-} from "@/components/epic-canvas/opening/selected-pane";
-import { ChatTileSessionContext } from "@/components/chat/chat-tile-session-context";
-import {
   act,
   cleanup,
   fireEvent,
@@ -19,9 +14,6 @@ import {
   type FleetComputerState,
 } from "@/lib/host/test-support/write-gate-fleet";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
-import { createChatSessionStore } from "@/stores/chats/chat-session-store";
-import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
-import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import {
   SetupCardSegment,
   type SetupCardViewModel,
@@ -67,6 +59,18 @@ const tabClient = vi.hoisted<{
 // so a test can assert Retry routes through the SAME tab client as the others.
 const retryClientArg = vi.hoisted<{ value: object | null | "unset" }>(() => ({
   value: "unset",
+}));
+
+// A different message may still be paused when creation succeeds.
+const resumeQueue = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/registries/chat-session-registry", () => ({
+  getChatSessionRegistry: () => ({
+    peek: () => ({
+      store: {
+        getState: () => ({ queue: { status: "paused" }, resumeQueue }),
+      },
+    }),
+  }),
 }));
 
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
@@ -154,20 +158,11 @@ function viewModel(
 }
 
 function renderCard(model: SetupCardViewModel) {
-  return renderCardWithDispatch(model, null);
-}
-
-function renderCardWithDispatch(
-  model: SetupCardViewModel,
-  dispatch: PaneDispatch | null,
-) {
   return render(
     <TabHostProvider hostId="host-1">
-      <PaneDispatchContext value={dispatch}>
-        <TooltipProvider>
-          <SetupCardSegment model={model} viewTabId={VIEW_TAB_ID} />
-        </TooltipProvider>
-      </PaneDispatchContext>
+      <TooltipProvider>
+        <SetupCardSegment model={model} viewTabId={VIEW_TAB_ID} />
+      </TooltipProvider>
     </TabHostProvider>,
   );
 }
@@ -186,6 +181,7 @@ beforeEach(() => {
   terminalSessions.value = undefined;
   tabClient.value = { getActiveHostId: () => "host-1" };
   retryClientArg.value = "unset";
+  resumeQueue.mockReset();
 });
 
 afterEach(() => {
@@ -499,31 +495,29 @@ describe("<SetupCardSegment /> single-repo dropdown (two steps)", () => {
     );
   });
 
-  function renderProvisionFailureWithDispatch(dispatch: PaneDispatch): void {
-    renderCardWithDispatch(provisionFailureModel(), dispatch);
-  }
-
-  function provisionFailureModel(): SetupCardViewModel {
-    return viewModel("failed", [
-      workspace({
-        state: "failed",
-        worktreePath: null,
-        errorMessage: "git worktree add failed",
-        retryFolderIntent: {
-          kind: "worktree" as const,
-          workspacePath: "/repo",
-          repoIdentifier: null,
-          isPrimary: true,
-          branch: {
-            type: "new" as const,
-            name: "traycer/fresh-fox",
-            source: "main",
-            carryUncommittedChanges: false,
+  function renderProvisionFailure(): void {
+    renderCard(
+      viewModel("failed", [
+        workspace({
+          state: "failed",
+          worktreePath: null,
+          errorMessage: "git worktree add failed",
+          retryFolderIntent: {
+            kind: "worktree" as const,
+            workspacePath: "/repo",
+            repoIdentifier: null,
+            isPrimary: true,
+            branch: {
+              type: "new" as const,
+              name: "traycer/fresh-fox",
+              source: "main",
+              carryUncommittedChanges: false,
+            },
+            scripts: null,
           },
-          scripts: null,
-        },
-      }),
-    ]);
+        }),
+      ]),
+    );
   }
 
   function clickRetryCreation(): void {
@@ -550,76 +544,45 @@ describe("<SetupCardSegment /> single-repo dropdown (two steps)", () => {
     ],
   };
 
-  it("leaves the bound queue to the host after successful worktree creation", () => {
-    const handle = createChatSessionStore({
-      environment: CHAT_STORE_TEST_ENVIRONMENT,
-      hostId: "host-1",
-      epicId: EPIC_ID,
-      chatId: OWNER_ID,
-      userId: "user-1",
-      onAuthError: null,
-      onProviderAuthError: null,
-      wakeTransport: null,
-      streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
-      streamClientFactory: () => ({
-        sendAction: () => undefined,
-        sameTurnSteeringProtocolSupported: () => true,
-        draftBlobBridgeSupported: () => true,
-        requestTranscriptRange: () => undefined,
-        requestResnapshot: () => undefined,
-        close: () => undefined,
-      }),
-    });
-    handle.store.setState((state) => ({
-      connectionStatus: "open",
-      access: { role: "owner", ownerUserId: "user-1", canAct: true },
-      queue: { ...state.queue, status: "paused" },
-    }));
-    const resume = vi.spyOn(handle.store.getState(), "resumeQueue");
-    const scope = {
-      epicId: EPIC_ID,
-      hostId: "host-1",
-      address: { chatId: OWNER_ID, tileInstanceId: "setup-card-tile" },
-      boundHandle: handle,
-    };
-    render(
-      <ChatTileSessionContext value={scope}>
-        <TabHostProvider hostId="host-1">
-          <PaneDispatchContext value={null}>
-            <TooltipProvider>
-              <SetupCardSegment
-                model={provisionFailureModel()}
-                viewTabId={VIEW_TAB_ID}
-              />
-            </TooltipProvider>
-          </PaneDispatchContext>
-        </TabHostProvider>
-      </ChatTileSessionContext>,
-    );
-
+  it("leaves the paused queue to the host after successful worktree creation", () => {
+    renderProvisionFailure();
     clickRetryCreation();
-    act(() => createMutate.mock.calls[0][1]?.onSuccess(ALL_OK_RESPONSE));
-
     expect(createMutate).toHaveBeenCalledTimes(1);
-    expect(resume).not.toHaveBeenCalled();
+    const options = createMutate.mock.calls[0][1];
+    if (!options) throw new Error("Missing worktree creation callback");
+    options.onSuccess(ALL_OK_RESPONSE);
+    expect(resumeQueue).not.toHaveBeenCalled();
   });
 
-  it("skips creation when the pane refuses the retry gesture", () => {
-    renderProvisionFailureWithDispatch({
-      begin: () => null,
-      allows: () => false,
-    });
+  it("does not resume when the re-provision came back with a failed entry", () => {
+    renderProvisionFailure();
     clickRetryCreation();
-    expect(createMutate).not.toHaveBeenCalled();
+
+    createMutate.mock.calls[0][1]?.onSuccess({
+      binding: { entries: [] },
+      perEntry: [
+        {
+          workspacePath: "/repo",
+          ok: false,
+          worktreePath: null,
+          branch: "traycer/fresh-fox",
+          errorMessage:
+            "traycer/fresh-fox is already checked out in /elsewhere",
+        },
+      ],
+    });
+    expect(errorToast).toHaveBeenCalled();
+    expect(resumeQueue).not.toHaveBeenCalled();
   });
 
-  it("retries a setup script without creating another worktree", () => {
+  it("never resumes on the script-failure retrySetup arm", () => {
     renderCard(viewModel("cancelled", [workspace({ state: "cancelled" })]));
     expand();
     fireEvent.click(screen.getByRole("button", { name: "Retry setup" }));
 
     expect(retryMutate).toHaveBeenCalledTimes(1);
     expect(createMutate).not.toHaveBeenCalled();
+    expect(resumeQueue).not.toHaveBeenCalled();
   });
 
   it("renders the provision failure reason on the failed card", () => {

@@ -1,4 +1,3 @@
-import { openViewBindingSchema } from "@traycer/protocol/host/open-view";
 /**
  * `epic.status.subscribe@1.0` - the epic's CONTROL lane: how healthy is this
  * session.
@@ -1096,16 +1095,4 @@ export const epicStatusSubscribeV13 = defineStreamRpcContract({
   openRequestSchema: epicStatusSubscribeOpenRequestSchemaV10,
   serverFrameSchema: epicStatusSubscribeServerFrameSchemaV13,
   clientFrameSchema: epicStatusSubscribeClientFrameSchemaV10,
-});
-
-export const epicStatusSubscribeV14 = defineStreamRpcContract({
-  method: epicStatusSubscribeV13.method,
-  schemaVersion: { major: 1, minor: 4 } as const,
-  openRequestSchema: lazySchema(() =>
-    epicStatusSubscribeOpenRequestSchemaV10.extend({
-      opening: openViewBindingSchema.optional(),
-    }),
-  ),
-  serverFrameSchema: epicStatusSubscribeV13.serverFrameSchema,
-  clientFrameSchema: epicStatusSubscribeV13.clientFrameSchema,
 });

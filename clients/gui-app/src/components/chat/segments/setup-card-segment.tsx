@@ -29,7 +29,6 @@ import {
 } from "@/components/epic-canvas/renderers/chat-tile-focus-terminal";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
-import { usePaneDispatch } from "@/components/epic-canvas/opening/selected-pane";
 import { useHostCannotTakeWrite } from "@/hooks/host/use-host-cannot-take-write";
 import { useTerminalListFor } from "@/hooks/terminal/use-terminal-list-for-query";
 import { useWorktreeRetrySetupFor } from "@/hooks/worktree/use-worktree-retry-setup-mutation";
@@ -160,7 +159,6 @@ export function SetupCardSegment(props: {
   // `useFocusEpicTerminalSession` already scopes to the tab host.
   const focusTerminal = useFocusEpicTerminalSession(viewTabId);
   const tabClient = useTabHostClient();
-  const dispatch = usePaneDispatch();
   // Retry is shown disabled while the tab's computer cannot take it, rather
   // than sending a retry nothing receives.
   const retryBlocked = useHostCannotTakeWrite(useTabHostId());
@@ -193,16 +191,12 @@ export function SetupCardSegment(props: {
   };
 
   const handleRetry = (workspace: SetupCardWorkspace): void => {
-    const gesture = dispatch?.begin() ?? null;
-    if (dispatch !== null && gesture === null) return;
     // A provision failure has no worktree to re-run setup inside -
     // `worktree.retrySetup` would reject it ("entry has no worktree"). Retry
     // it by re-provisioning from the exact intent the failing event carried.
     // Script failures keep the in-place `retrySetup` path: the worktree
     // exists and only its setup script needs to re-run.
     if (workspace.retryFolderIntent !== null) {
-      // The host wakes work waiting for the new binding. A queue-wide
-      // resume here could also release unrelated messages.
       worktreeCreate.mutate(
         {
           epicId: aggregate.epicId,
@@ -216,22 +210,22 @@ export function SetupCardSegment(props: {
           // Surface it here; the host separately appends a fresh
           // `setup.failed` event that refreshes this card's reason.
           onSuccess: (response) => {
-            const result = response.perEntry.find(
-              (entry) => entry.workspacePath === workspace.workspacePath,
+            // Only the host can tell which messages were waiting for this worktree.
+            const failed = response.perEntry.find(
+              (entry) =>
+                entry.workspacePath === workspace.workspacePath && !entry.ok,
             );
-            if (result === undefined) return;
-            if (!result.ok) {
+            if (failed !== undefined) {
               reportableErrorToast(
-                result.errorMessage ?? "Couldn't create worktree.",
+                failed.errorMessage ?? "Couldn't create worktree.",
                 undefined,
                 createReportIssueContext({
                   title: "Worktree re-provision failed",
-                  message: result.errorMessage,
+                  message: failed.errorMessage,
                   code: null,
                   source: "Setup",
                 }),
               );
-              return;
             }
           },
         },

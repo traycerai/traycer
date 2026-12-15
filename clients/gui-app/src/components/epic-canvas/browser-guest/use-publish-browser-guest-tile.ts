@@ -1,5 +1,4 @@
 import { useLayoutEffect, useState, type RefObject } from "react";
-import type { GuestFrameOpening } from "@/lib/browser-view/guest/guest-frame-presentation";
 import type { BrowserViewTileKey } from "@traycer-clients/shared/platform/browser-view";
 import type { HostedTileViewTabKind } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
 import {
@@ -32,13 +31,11 @@ export function usePublishBrowserGuestTile(input: {
   readonly viewTabKind: HostedTileViewTabKind;
   readonly paneId: string;
   readonly presented: boolean;
-  readonly opening?: GuestFrameOpening | undefined;
   readonly tileKey: BrowserViewTileKey | null;
 }): void {
   const [owner] = useState(() => Symbol("browser-guest-tile"));
   const {
     presented,
-    opening,
     registrationId,
     instanceId,
     surfaceRef,
@@ -87,7 +84,6 @@ export function usePublishBrowserGuestTile(input: {
       viewTabKind,
       paneId,
       presented,
-      opening,
       viewport:
         width === null || height === null || scale === null
           ? null
@@ -99,7 +95,6 @@ export function usePublishBrowserGuestTile(input: {
     owner,
     paneId,
     presented,
-    opening,
     registrationId,
     surfaceRef,
     viewTabId,

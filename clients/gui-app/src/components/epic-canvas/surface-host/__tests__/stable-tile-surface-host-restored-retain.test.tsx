@@ -52,31 +52,6 @@ vi.mock("@/components/chat/composer/chat-composer", () => ({
 
 const CHAT_ID = "chat-1";
 const VIEW_TAB_ID = "tab-1";
-const tile = {
-  epicId: "epic-1",
-  chatId: CHAT_ID,
-  viewTabId: VIEW_TAB_ID,
-  tileInstanceId: CHAT_ID,
-};
-
-function restoredEnvironment(hostId: string) {
-  return buildSyntheticTileSurfaceEnvironment(CHAT_ID, {
-    identity: {
-      instanceId: CHAT_ID,
-      tileKind: "chat",
-      contentId: CHAT_ID,
-      epicId: tile.epicId,
-      hostId,
-    },
-    placement: {
-      epicId: tile.epicId,
-      viewTabId: VIEW_TAB_ID,
-      paneId: "p1",
-      hostId,
-    },
-  });
-}
-
 const parking = vi.hoisted(() => ({ parked: false }));
 
 vi.mock("@/lib/epics/epic-parking", async (importOriginal) => ({
@@ -87,11 +62,7 @@ vi.mock("@/lib/epics/epic-parking", async (importOriginal) => ({
 beforeEach(() => {
   useEpicCanvasStore.setState({
     tabsById: {
-      [VIEW_TAB_ID]: {
-        tabId: VIEW_TAB_ID,
-        epicId: tile.epicId,
-        name: "Epic 1",
-      },
+      [VIEW_TAB_ID]: { tabId: VIEW_TAB_ID, epicId: "epic-1", name: "Epic 1" },
     },
     canvasByTabId: {
       [VIEW_TAB_ID]: {
@@ -132,7 +103,12 @@ afterEach(() => {
 it("keeps the hosted body when a retired binding no longer owns an editor", () => {
   let retain = true;
   const binding: BoundRestoredChatDraft = {
-    tile,
+    tile: {
+      epicId: "tab-1",
+      chatId: CHAT_ID,
+      viewTabId: VIEW_TAB_ID,
+      tileInstanceId: CHAT_ID,
+    },
     hostId: TEST_HOST_ID,
     canRetain: () => retain,
     mayConfirm: () => true,
@@ -141,7 +117,11 @@ it("keeps the hosted body when a retired binding no longer owns an editor", () =
   // A fresh record each time, as the slot republishes: that publication is
   // what makes the record re-read `canRetain`.
   const republish = () =>
-    act(() => publishTileSurfaceEnvironment(restoredEnvironment(TEST_HOST_ID)));
+    act(() =>
+      publishTileSurfaceEnvironment(
+        buildSyntheticTileSurfaceEnvironment(CHAT_ID, {}),
+      ),
+    );
   republish();
   const renderer = createSyntheticTileSurfaceBodyRenderer();
   render(
@@ -195,6 +175,12 @@ function SettlementBody(props: { readonly verdict: boolean | null }) {
 it.each(["confirmed", "refused", "retired", "already mounted"] as const)(
   "releases the %s restored record on MRU eviction without admitting it again",
   (outcome) => {
+    const tile = {
+      epicId: "epic-1",
+      chatId: CHAT_ID,
+      viewTabId: VIEW_TAB_ID,
+      tileInstanceId: CHAT_ID,
+    };
     let retain = true;
     const binding: BoundRestoredChatDraft = {
       tile,
@@ -205,7 +191,23 @@ it.each(["confirmed", "refused", "retired", "already mounted"] as const)(
     };
     function publish(): void {
       act(() => {
-        publishTileSurfaceEnvironment(restoredEnvironment(TEST_HOST_ID));
+        publishTileSurfaceEnvironment(
+          buildSyntheticTileSurfaceEnvironment(CHAT_ID, {
+            identity: {
+              instanceId: CHAT_ID,
+              tileKind: "chat",
+              contentId: CHAT_ID,
+              epicId: tile.epicId,
+              hostId: TEST_HOST_ID,
+            },
+            placement: {
+              epicId: tile.epicId,
+              viewTabId: VIEW_TAB_ID,
+              paneId: "p1",
+              hostId: TEST_HOST_ID,
+            },
+          }),
+        );
       });
     }
     const tree = (
@@ -279,6 +281,12 @@ it.each(["confirmed", "refused", "retired", "already mounted"] as const)(
 );
 
 it("consumes a pending restore when its tab closes and returns with the same id", () => {
+  const tile = {
+    epicId: "epic-1",
+    chatId: CHAT_ID,
+    viewTabId: VIEW_TAB_ID,
+    tileInstanceId: CHAT_ID,
+  };
   const binding: BoundRestoredChatDraft = {
     tile,
     hostId: TEST_HOST_ID,
@@ -289,7 +297,9 @@ it("consumes a pending restore when its tab closes and returns with the same id"
   };
   function publish(): void {
     act(() => {
-      publishTileSurfaceEnvironment(restoredEnvironment(TEST_HOST_ID));
+      publishTileSurfaceEnvironment(
+        buildSyntheticTileSurfaceEnvironment(CHAT_ID, {}),
+      );
     });
   }
   publish();
@@ -367,6 +377,12 @@ it.each(["reassignment", "tab close"] as const)(
   "keeps the editor through a routing gap and alternate host, then drops it on %s",
   (end) => {
     addRetainedPeer();
+    const tile = {
+      epicId: "epic-1",
+      chatId: CHAT_ID,
+      viewTabId: VIEW_TAB_ID,
+      tileInstanceId: CHAT_ID,
+    };
     const readTile = () =>
       useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID]
         ?.tilesByInstanceId[CHAT_ID];
@@ -396,7 +412,21 @@ it.each(["reassignment", "tab close"] as const)(
       mayEdit: ownsDraft,
     };
     function publish(hostId: string): HTMLElement {
-      const environment = restoredEnvironment(hostId);
+      const environment = buildSyntheticTileSurfaceEnvironment(CHAT_ID, {
+        identity: {
+          instanceId: CHAT_ID,
+          tileKind: "chat",
+          contentId: CHAT_ID,
+          epicId: tile.epicId,
+          hostId,
+        },
+        placement: {
+          epicId: tile.epicId,
+          viewTabId: VIEW_TAB_ID,
+          paneId: "p1",
+          hostId,
+        },
+      });
       act(() => publishTileSurfaceEnvironment(environment));
       return environment.services.geometryAnchorElement;
     }
@@ -486,7 +516,12 @@ it.each(["reassignment", "tab close"] as const)(
 
 it("lets a composing restored record and its dock finish before applying inert", () => {
   const binding: BoundRestoredChatDraft = {
-    tile,
+    tile: {
+      epicId: "tab-1",
+      chatId: CHAT_ID,
+      viewTabId: VIEW_TAB_ID,
+      tileInstanceId: CHAT_ID,
+    },
     hostId: TEST_HOST_ID,
     canRetain: () => true,
     mayConfirm: () => true,
@@ -494,14 +529,15 @@ it("lets a composing restored record and its dock finish before applying inert",
   };
   function publish(readOnly: boolean): void {
     act(() => {
-      publishTileSurfaceEnvironment({
-        ...restoredEnvironment(TEST_HOST_ID),
-        presentation: {
-          topLevelVisible: true,
-          topLevelFocused: false,
-          readOnly,
-        },
-      });
+      publishTileSurfaceEnvironment(
+        buildSyntheticTileSurfaceEnvironment(CHAT_ID, {
+          presentation: {
+            topLevelVisible: true,
+            topLevelFocused: false,
+            readOnly,
+          },
+        }),
+      );
     });
   }
   publish(false);
