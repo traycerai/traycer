@@ -19695,9 +19695,10 @@ describe("<ChatTile />", () => {
       });
       onTestFinished(unsubscribe);
 
-      const bar = screen.getByTestId("open-requests-bar");
+      fireEvent.click(screen.getByTestId("chat-dock-requests-chip"));
+      const list = screen.getByTestId("open-requests-list");
       fireEvent.click(
-        within(bar).getByRole("button", { name: "Next request" }),
+        within(list).getByRole("button", { name: "Next request" }),
       );
 
       expect(parked).toHaveLength(1);
