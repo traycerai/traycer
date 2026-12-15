@@ -434,14 +434,14 @@ it("keeps the live subscription, control and open dialog when the tab wakes", ()
   grant(stream);
   emitDialogOpened(stream, 1);
   const dialog = screen.getByText("Page dialog");
-  const release = screen.getByRole("button", { name: "Release control" });
+  const controls = overlay();
 
   view.rerender(tile(AWAKE));
 
   expect(streamClient.sessions).toEqual([stream]);
   expect(stream.closed).toBe(false);
   expect(screen.getByText("Page dialog")).toBe(dialog);
-  expect(screen.getByRole("button", { name: "Release control" })).toBe(release);
+  expect(overlay()).toBe(controls);
 });
 
 it("keeps the BrowserTabTile viewer, keyboard and painted frame through reachability and inventory loss", async () => {

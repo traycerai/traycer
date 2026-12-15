@@ -52,7 +52,6 @@ import type { TileController } from "@/components/epic-canvas/renderers/tile-con
 import { ScreencastSurface } from "@/components/epic-canvas/renderers/screencast-surface";
 import { useScreencastTileChrome } from "@/components/epic-canvas/renderers/use-screencast-tile-chrome";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -256,7 +255,6 @@ function viewportSnapshotKey(viewport: BrowserViewportPresentation): string {
     viewport.watchOnly,
     viewport.canRelease,
     viewport.takeoverRequired,
-    viewport.claimRequired,
     control?.state,
     control?.size,
     control?.expanded,
@@ -294,7 +292,6 @@ function useHeldViewport(
     viewport: {
       ...last.viewport,
       takeoverRequired: false,
-      claimRequired: false,
       inputDisabled: true,
     },
     holding: true,
@@ -336,15 +333,8 @@ function frameViewport(
   presentation: ScreencastSession["presentation"],
   crashed: boolean,
 ): BrowserViewportPresentation {
-  if (crashed) return { ...viewport, claimRequired: false };
-  if (presentation !== "unavailable") return viewport;
-  return { ...viewport, claimRequired: false, takeoverRequired: false };
-}
-
-function useHeldArmed(armed: boolean, held: boolean): boolean {
-  const [last, setLast] = useState(armed);
-  if (!held && last !== armed) setLast(armed);
-  return held ? last : armed;
+  if (crashed || presentation !== "unavailable") return viewport;
+  return { ...viewport, takeoverRequired: false };
 }
 
 function isPageInputDisabled(
@@ -419,7 +409,6 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
   // than describe saved logins that this session never had.
   const sessionProfile = peekedSession?.profile ?? "primary";
   const { image, navState, armedEpoch, dialog } = session;
-  const presentedArmed = useHeldArmed(armedEpoch !== null, holding);
   const noteLatest = snapshot.noteLatest;
   useLayoutEffect(() => {
     noteLatest(image);
@@ -582,12 +571,22 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
     tileRef,
     focusAddress: chrome.controller.focusAddress,
   });
+  const release = (): void => {
+    viewport.release();
+    session.disarm();
+  };
   // Taking Fit re-lays the page out. A press still on its way to the host
   // would then land on a layout that is gone, and the host refuses it, so the
   // claim waits for that press.
   const claimFitOn = (event: SyntheticEvent): void => {
     if (unavailable || session.presentation === "held" || session.inputHeld)
       return;
+    if (
+      viewport.nativeShape &&
+      (watchOnly || viewport.controller?.state.fitOwnerId === viewerId)
+    )
+      return;
+    if (event.type === "wheel" && !viewport.nativeShape) return;
     session.afterPressReachesHost(() => viewport.onInteraction(event));
   };
 
@@ -610,7 +609,10 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
           return;
         claimFitOn(event);
       }}
-      onKeyDownCapture={claimFitOn}
+      onKeyDownCapture={(event) => {
+        if (event.target !== session.refs.imeInputRef.current)
+          claimFitOn(event);
+      }}
       data-testid={`browser-peek-tile-${node.instanceId}`}
     >
       {coarsePointer ? (
@@ -635,10 +637,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
           <BrowserReleaseButton
             shown={visibleViewport.canRelease}
             disabled={inputDisabled}
-            onRelease={() => {
-              viewport.release();
-              session.disarm();
-            }}
+            onRelease={release}
           />
           <CompactReconnectingMarker visible={showReconnecting} />
         </div>
@@ -653,14 +652,10 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
             convert: () => props.onConvertToPip?.(),
           }}
           loading={navState.loading}
-          armed={presentedArmed}
           canRelease={visibleViewport.canRelease}
           releaseDisabled={inputDisabled}
           status={status}
-          onRelease={() => {
-            viewport.release();
-            session.disarm();
-          }}
+          onRelease={release}
           continueHere={
             <HeadlessContinueHere
               sessionId={node.sessionId}
@@ -703,6 +698,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
             ) : null}
             <ScreencastPeekSurface
               session={session}
+              claimFitOn={claimFitOn}
               visible={visible}
               unavailable={unavailable}
               watchOnly={watchOnly}
@@ -962,6 +958,7 @@ function PeekNativeElsewhereGate(props: {
 }
 
 interface ScreencastPeekSurfaceProps {
+  readonly claimFitOn: (event: SyntheticEvent) => void;
   readonly session: ScreencastSession;
   readonly visible: boolean;
   readonly unavailable: boolean;
@@ -1030,6 +1027,7 @@ function ScreencastPeekSurface(props: ScreencastPeekSurfaceProps) {
         aria-label="Browser screencast controls"
         data-history-gesture-owner=""
         data-screencast-surface=""
+        onWheel={props.claimFitOn}
         {...session.overlayHandlers}
       >
         <ScreencastSurface
@@ -1057,6 +1055,17 @@ function ScreencastPeekSurface(props: ScreencastPeekSurfaceProps) {
         ref={imeInputRef}
         aria-label="Browser IME input"
         {...keyInputProps}
+        onKeyDown={(event) => {
+          session.imeHandlers.onKeyDown(event);
+          // A printable key sends its text on input, after the browser decides
+          // whether the key types or starts a composition.
+          if (event.key.length !== 1 || event.defaultPrevented)
+            props.claimFitOn(event);
+        }}
+        onInput={(event) => {
+          session.imeHandlers.onInput(event);
+          props.claimFitOn(event);
+        }}
       />
       {fieldStatus !== null ? (
         <div
@@ -1074,7 +1083,6 @@ function ScreencastPeekChromeBar(props: {
   readonly controller: TileController;
   readonly pictureInPicture: BrowserPictureInPictureControl;
   readonly loading: boolean;
-  readonly armed: boolean;
   readonly canRelease: boolean;
   readonly releaseDisabled: boolean;
   readonly status: BrowserPeekStatus;
@@ -1093,21 +1101,12 @@ function ScreencastPeekChromeBar(props: {
         </div>
         <div className="flex shrink-0 items-center gap-2 pr-2">
           {props.continueHere}
-          {props.armed || props.canRelease ? (
-            <div className="flex shrink-0 items-center gap-1">
-              <Badge variant="outline">Controlling</Badge>
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                aria-label="Release control"
-                disabled={props.releaseDisabled}
-                onClick={props.onRelease}
-              >
-                Release
-              </Button>
-            </div>
-          ) : null}
+          <BrowserReleaseButton
+            shown={props.canRelease}
+            disabled={props.releaseDisabled}
+            label="Release control"
+            onRelease={props.onRelease}
+          />
           {props.status.label === "" ? null : (
             <div
               className={cn(

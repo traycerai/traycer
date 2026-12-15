@@ -8,6 +8,12 @@ import type {
   MediaPeer,
   MediaPeerHandlers,
 } from "@/lib/browser-view/tiles/webrtc-media-registry";
+import type { BrowserSessionsState } from "@/components/epic-canvas/renderers/browser-sessions-context";
+import { browserTabId } from "@/lib/browser-tab-identity";
+import {
+  sessionInfo,
+  tabInfo,
+} from "@/lib/browser-view/sessions/__tests__/browser-session-test-kit";
 import { useScreencastArmedStore } from "@/stores/screencast-armed-store";
 import {
   FakeStreamClient,
@@ -269,4 +275,68 @@ export function fakeMediaPeerModule(
 export function fakeMediaStream(id: string): MediaStream {
   const partial: Pick<MediaStream, "id"> = { id };
   return partial as MediaStream;
+}
+
+/** Sessions inventory whose peeked tab is bound to `boundWindowId` (`null` is headless). */
+export function peekSessions(
+  node: BrowserPeekNode,
+  boundWindowId: string | null,
+): BrowserSessionsState {
+  return {
+    viewports: {},
+    setViewport: () => Promise.resolve(),
+    reportViewport: () => undefined,
+    hostId: node.hostId,
+    lifecycle: "live",
+    inventoryReady: true,
+    canMaterializeElectron: false,
+    remoteDesktopAcceptance: null,
+    remoteDesktopPlacementPending: false,
+    reopenTabHere: null,
+    openTabOnWindow: () => Promise.reject(new Error("not used")),
+    prepareOpenTabOnWindow: () => {
+      throw new Error("not used");
+    },
+    connectionGeneration: 1,
+    items: [
+      sessionInfo({
+        sessionId: node.sessionId,
+        hostId: node.hostId,
+        tabs: [tabInfo({ tabId: node.tabId, boundWindowId })],
+      }),
+    ],
+    errorMessage: null,
+    retry: () => undefined,
+    openTab: () => Promise.reject(new Error("unused")),
+    prepareOpenTab: () => {
+      throw new Error("unused");
+    },
+    closeTab: () => Promise.resolve(),
+    attachTab: () => Promise.resolve(),
+    moveTab: () => Promise.resolve(),
+  };
+}
+
+/** A held agent tab between bursts of agent activity. */
+export function agentOpenedHeldHereSessions(
+  node: BrowserPeekNode,
+  releaseTab: NonNullable<BrowserSessionsState["releaseTab"]>,
+): BrowserSessionsState {
+  return {
+    ...peekSessions(node, null),
+    supportsNativeBrowserShape: true,
+    releaseTab,
+    viewports: {
+      [node.tabId]: {
+        sessionId: node.sessionId,
+        tabId: node.tabId,
+        intent: { mode: "fit" },
+        applied: null,
+        revision: 1,
+        source: "user",
+        fitOwnerId: JSON.stringify([browserTabId(), node.instanceId]),
+        touch: false,
+      },
+    },
+  };
 }

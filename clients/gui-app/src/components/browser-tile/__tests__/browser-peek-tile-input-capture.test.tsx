@@ -6,6 +6,7 @@ import {
   CURRENT_SCREENCAST_LINE,
   FakeStreamClient,
   PEEK_NODE,
+  agentOpenedHeldHereSessions,
   hostDirectoryEntryModule,
   hostStreamClientForModule,
   liveStream as fixtureLiveStream,
@@ -19,6 +20,7 @@ import {
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
 import { UNAIMED_CLICK } from "@/lib/browser-view/sessions/__tests__/screencast-controller-harness";
 import { BrowserPeekTile } from "@/components/browser-tile/browser-peek-tile";
+import { BrowserSessionsContext } from "@/components/epic-canvas/renderers/browser-sessions-context";
 import type {
   BrowserScreencastMetadata,
   BrowserScreencastServerFrame,
@@ -922,17 +924,21 @@ describe("BrowserPeekTile input capture", () => {
     expect(releasePointerCapture).toHaveBeenCalledWith(1);
   });
 
-  it("releases pointer capture on an explicit Release", () => {
+  it("releases pointer capture on an explicit Release of an agent's tab", () => {
     renderPeekTile(
-      <BrowserPeekTile
-        scope={{ kind: "epic", epicId: "epic-1" }}
-        visible={hookState.visible}
-        onConvertToPip={() => {}}
-        onRequestNewTab={null}
-        onRequestCloseTab={null}
-        node={inputCaptureNode}
-        completeMeans="ended"
-      />,
+      <BrowserSessionsContext.Provider
+        value={agentOpenedHeldHereSessions(inputCaptureNode, () => undefined)}
+      >
+        <BrowserPeekTile
+          scope={{ kind: "epic", epicId: "epic-1" }}
+          visible={hookState.visible}
+          onConvertToPip={() => {}}
+          onRequestNewTab={null}
+          onRequestCloseTab={null}
+          node={inputCaptureNode}
+          completeMeans="ended"
+        />
+      </BrowserSessionsContext.Provider>,
     );
     const stream = liveStream();
     presentLiveFrame(stream, 7, JPEG_SEQ_7, JPEG_METADATA);

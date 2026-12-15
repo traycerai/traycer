@@ -10,6 +10,7 @@ import {
 import { cn } from "@/lib/utils";
 import { wheelDeltaToPixels } from "@/lib/wheel-delta-to-pixels";
 import { BrowserViewportHandles } from "./browser-viewport-handles";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { OverGuestPage } from "./over-guest-page";
 import { useVirtualKeyboardInset } from "@/hooks/ui/use-virtual-keyboard-inset";
@@ -48,20 +49,11 @@ export function BrowserViewportFrame({
   const { areaRef, scrollRef, controller, paintedSize } = viewport;
   const { expanded, origin, width, height } = viewportFrameGeometry(viewport);
   const previousOrigin = useRef<BrowserViewportOrigin | null>(null);
-  const takingPressRef = useRef<{
-    readonly id: number;
-    readonly x: number;
-    readonly y: number;
-    lastX: number;
-    lastY: number;
-    moved: boolean;
-  } | null>(null);
   const fingers = useRef(new Map<number, { x: number; y: number }>());
   const pinch = useRef<{
     readonly distance: number;
     readonly scale: number;
   } | null>(null);
-  const pinchedRef = useRef(false);
   const frameRef = useRef<HTMLDivElement | null>(null);
   const lastTap = useRef<{ x: number; y: number } | null>(null);
   useLayoutEffect(() => {
@@ -120,7 +112,6 @@ export function BrowserViewportFrame({
         if (event.isPrimary) {
           fingers.current.clear();
           pinch.current = null;
-          pinchedRef.current = false;
         }
         if (fingers.current.size === 0)
           lastTap.current = tapPoint(
@@ -145,8 +136,6 @@ export function BrowserViewportFrame({
         } catch {
           // A contact may already have ended outside the tile.
         }
-        pinchedRef.current = true;
-        takingPressRef.current = null;
         pinch.current = {
           distance: Math.hypot(first.x - second.x, first.y - second.y),
           scale: controller.previewScale,
@@ -182,12 +171,10 @@ export function BrowserViewportFrame({
       onPointerUpCapture={(event) => {
         fingers.current.delete(event.pointerId);
         if (fingers.current.size < 2) pinch.current = null;
-        if (fingers.current.size === 0) pinchedRef.current = false;
       }}
       onPointerCancelCapture={(event) => {
         fingers.current.delete(event.pointerId);
         if (fingers.current.size < 2) pinch.current = null;
-        if (fingers.current.size === 0) pinchedRef.current = false;
       }}
       className={cn(
         "relative min-h-0 flex-1 overflow-hidden",
@@ -230,8 +217,6 @@ export function BrowserViewportFrame({
               viewport={viewport}
               registrationId={registrationId ?? null}
               scrollRef={scrollRef}
-              takingPressRef={takingPressRef}
-              pinchedRef={pinchedRef}
             />
           </div>
         </div>
@@ -258,27 +243,14 @@ function tapPoint(
   };
 }
 
-interface TakingPress {
-  readonly id: number;
-  readonly x: number;
-  readonly y: number;
-  lastX: number;
-  lastY: number;
-  moved: boolean;
-}
-
 function ViewportGate({
   viewport,
   registrationId,
   scrollRef,
-  takingPressRef,
-  pinchedRef,
 }: {
   readonly viewport: BrowserViewportPresentation;
   readonly registrationId: string | null;
   readonly scrollRef: RefObject<HTMLDivElement | null>;
-  readonly takingPressRef: RefObject<TakingPress | null>;
-  readonly pinchedRef: RefObject<boolean>;
 }): ReactNode {
   // Inline gates scroll natively. Only the desktop guest portal sits outside
   // the scroller and needs to redirect wheel input to the preview.
@@ -307,78 +279,17 @@ function ViewportGate({
     },
     [registrationId, scrollRef],
   );
+  if (!viewport.takeoverRequired) return null;
   return (
     <ViewportGateLayer registrationId={registrationId}>
-      {viewport.takeoverRequired || viewport.claimRequired ? (
-        <div
-          ref={viewport.takeoverRequired ? bindGuestWheel : undefined}
-          className={cn(
-            "absolute inset-0 z-30 flex items-center justify-center",
-            viewport.claimRequired
-              ? "pointer-events-none opacity-0 focus-within:opacity-100"
-              : "pointer-events-auto touch-pan-x touch-pan-y",
-          )}
-        >
-          <Button type="button" onClick={viewport.takeOver}>
-            Take over
-          </Button>
-        </div>
-      ) : null}
-      {viewport.claimRequired ? (
-        <div
-          ref={bindGuestWheel}
-          aria-hidden="true"
-          className="pointer-events-auto absolute inset-0 z-30 touch-none"
-          onPointerDown={(event) => {
-            if (event.button !== 0 || pinchedRef.current) return;
-            event.preventDefault();
-            event.currentTarget.setPointerCapture(event.pointerId);
-            takingPressRef.current = {
-              id: event.pointerId,
-              x: event.clientX,
-              y: event.clientY,
-              lastX: event.clientX,
-              lastY: event.clientY,
-              moved: false,
-            };
-          }}
-          onPointerMove={(event) => {
-            const press = takingPressRef.current;
-            const scroll = scrollRef.current;
-            if (
-              press === null ||
-              press.id !== event.pointerId ||
-              scroll === null
-            )
-              return;
-            press.moved =
-              press.moved ||
-              Math.abs(event.clientX - press.x) > 4 ||
-              Math.abs(event.clientY - press.y) > 4;
-            if (press.moved) {
-              scroll.scrollLeft -= event.clientX - press.lastX;
-              scroll.scrollTop -= event.clientY - press.lastY;
-            }
-            press.lastX = event.clientX;
-            press.lastY = event.clientY;
-          }}
-          onPointerUp={(event) => {
-            const press = takingPressRef.current;
-            takingPressRef.current = null;
-            if (
-              press?.id === event.pointerId &&
-              event.button === 0 &&
-              !press.moved &&
-              Math.abs(event.clientX - press.x) <= 4 &&
-              Math.abs(event.clientY - press.y) <= 4
-            )
-              viewport.takeOver();
-          }}
-          onPointerCancel={() => {
-            takingPressRef.current = null;
-          }}
-        />
-      ) : null}
+      <div
+        ref={bindGuestWheel}
+        className="pointer-events-auto absolute inset-0 z-30 flex touch-pan-x touch-pan-y items-center justify-center"
+      >
+        <Button type="button" onClick={viewport.takeOver}>
+          Take over
+        </Button>
+      </div>
     </ViewportGateLayer>
   );
 }
@@ -514,20 +425,25 @@ function ViewportGateLayer(props: {
 
 export function BrowserReleaseButton(props: {
   readonly shown: boolean;
+  readonly label?: string;
   readonly disabled?: boolean;
   readonly onRelease: () => void;
 }): ReactNode {
   if (!props.shown) return null;
   return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="xs"
-      disabled={props.disabled}
-      onClick={props.onRelease}
-    >
-      Release
-    </Button>
+    <div className="flex shrink-0 items-center gap-1">
+      <Badge variant="outline">Controlling</Badge>
+      <Button
+        type="button"
+        variant="ghost"
+        size="xs"
+        aria-label={props.label}
+        disabled={props.disabled}
+        onClick={props.onRelease}
+      >
+        Release
+      </Button>
+    </div>
   );
 }
 

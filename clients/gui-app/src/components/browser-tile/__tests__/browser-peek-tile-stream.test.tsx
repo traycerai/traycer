@@ -19,6 +19,8 @@ import {
   type FakeStreamSession,
   PEEK_NODE,
   epicNestedFocusNavigationModule,
+  agentOpenedHeldHereSessions,
+  peekSessions,
   hostDirectoryEntryModule,
   liveStream as fixtureLiveStream,
   streamAuthRevalidatorModule,
@@ -247,47 +249,10 @@ function renderStreamTile(): FakeStreamSession {
   return liveStream();
 }
 
-/** Sessions inventory whose peeked tab is bound to `boundWindowId` (`null` is headless). */
-function peekSessions(boundWindowId: string | null): BrowserSessionsState {
-  return {
-    viewports: {},
-    setViewport: () => Promise.resolve(),
-    reportViewport: () => undefined,
-    hostId: PEEK_NODE.hostId,
-    lifecycle: "live",
-    inventoryReady: true,
-    canMaterializeElectron: false,
-    remoteDesktopAcceptance: null,
-    remoteDesktopPlacementPending: false,
-    reopenTabHere: null,
-    openTabOnWindow: () => Promise.reject(new Error("not used")),
-    prepareOpenTabOnWindow: () => {
-      throw new Error("not used");
-    },
-    connectionGeneration: 1,
-    items: [
-      sessionInfo({
-        sessionId: PEEK_NODE.sessionId,
-        hostId: PEEK_NODE.hostId,
-        tabs: [tabInfo({ tabId: PEEK_NODE.tabId, boundWindowId })],
-      }),
-    ],
-    errorMessage: null,
-    retry: () => undefined,
-    openTab: () => Promise.reject(new Error("unused")),
-    prepareOpenTab: () => {
-      throw new Error("unused");
-    },
-    closeTab: () => Promise.resolve(),
-    attachTab: () => Promise.resolve(),
-    moveTab: () => Promise.resolve(),
-  };
-}
-
 function agentWatchSessions(
   fitOwnerId: string | undefined,
 ): BrowserSessionsState {
-  const sessions = peekSessions(null);
+  const sessions = peekSessions(PEEK_NODE, null);
   const item = sessions.items[0];
   return {
     ...sessions,
@@ -316,7 +281,7 @@ function agentWatchSessions(
 function peerOwnedNonAgentSessions(
   reportViewport: BrowserSessionsState["reportViewport"],
 ): BrowserSessionsState {
-  const sessions = peekSessions(null);
+  const sessions = peekSessions(PEEK_NODE, null);
   return {
     ...sessions,
     supportsNativeBrowserShape: true,
@@ -369,7 +334,7 @@ function NativeBoundFlip(props: {
   const { bindRef } = props;
   useEffect(() => {
     bindRef.current = () => {
-      setSessions(peekSessions("native-window"));
+      setSessions(peekSessions(PEEK_NODE, "native-window"));
     };
   });
   return (
@@ -438,7 +403,9 @@ function expectBoundAfterNative(
 
 function renderBoundPeek(boundWindowId: string | null): FakeStreamSession {
   renderPeekTile(
-    <BrowserSessionsContext.Provider value={peekSessions(boundWindowId)}>
+    <BrowserSessionsContext.Provider
+      value={peekSessions(PEEK_NODE, boundWindowId)}
+    >
       <BrowserPeekTile
         scope={{ kind: "epic", epicId: "epic-1" }}
         visible={hookState.visible}
@@ -776,6 +743,9 @@ describe("BrowserPeekTile", () => {
       </BrowserSessionsContext.Provider>,
     );
 
+    expect(
+      screen.queryByRole("button", { name: "Release control" }),
+    ).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Take over" }));
     expect(takeOverTab).toHaveBeenCalledTimes(1);
     const viewerId = takeOverTab.mock.calls[0][2];
@@ -812,7 +782,7 @@ describe("BrowserPeekTile", () => {
     );
   });
 
-  it("orders a pending takeover after settled touch geometry and before its claim", async () => {
+  it("takes an agent's tab at once on a phone, before any width settle, with its measured touch shape", () => {
     vi.useFakeTimers();
     coarsePointerSnapshot.value = true;
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
@@ -828,185 +798,30 @@ describe("BrowserPeekTile", () => {
         events.push("takeover");
       },
     );
-    const sessions = {
-      ...agentWatchSessions("another-viewer"),
-      reportViewport,
-      takeOverTab,
-    };
-    renderPeekTile(
-      <BrowserSessionsContext.Provider value={sessions}>
-        {peekTileElement()}
-      </BrowserSessionsContext.Provider>,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "Take over" }));
-    expect(takeOverTab).not.toHaveBeenCalled();
-    expect(reportViewport).not.toHaveBeenCalled();
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(349);
-    });
-    expect(takeOverTab).not.toHaveBeenCalled();
-    expect(reportViewport).not.toHaveBeenCalled();
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1);
-    });
-
-    expect(events).toEqual(["shape", "takeover", "claim"]);
-    expect(takeOverTab).toHaveBeenCalledTimes(1);
-    expect(takeOverTab).toHaveBeenCalledWith(
-      PEEK_NODE.sessionId,
-      PEEK_NODE.tabId,
-      expect.any(String),
-    );
-    expect(reportViewport).toHaveBeenCalledTimes(2);
-    expect(reportViewport.mock.calls[0]?.[0]).toMatchObject({
-      geometry: { width: 752, height: 552, touch: true },
-      claim: false,
-    });
-    expect(reportViewport.mock.calls[1]?.[0]).toMatchObject({
-      geometry: { width: 752, height: 552, touch: true },
-      claim: true,
-    });
-  });
-
-  it("discards a pending takeover when the peek tile becomes hidden", async () => {
-    vi.useFakeTimers();
-    coarsePointerSnapshot.value = true;
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
-    const reportViewport = vi.fn<BrowserSessionsState["reportViewport"]>();
-    const takeOverTab =
-      vi.fn<NonNullable<BrowserSessionsState["takeOverTab"]>>();
-    const sessions = {
-      ...agentWatchSessions("another-viewer"),
-      reportViewport,
-      takeOverTab,
-    };
-    const view = renderPeekTile(
-      <BrowserSessionsContext.Provider value={sessions}>
-        {peekTileElement()}
-      </BrowserSessionsContext.Provider>,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "Take over" }));
-    expect(takeOverTab).not.toHaveBeenCalled();
-    view.rerender(
-      <BrowserSessionsContext.Provider value={sessions}>
-        {peekTileElementFor(PEEK_NODE, false)}
-      </BrowserSessionsContext.Provider>,
-    );
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(350);
-    });
-
-    expect(takeOverTab).not.toHaveBeenCalled();
-    expect(reportViewport).not.toHaveBeenCalled();
-  });
-
-  it("discards a pending takeover when the peek viewer identity changes", async () => {
-    vi.useFakeTimers();
-    coarsePointerSnapshot.value = true;
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
-    const reportViewport = vi.fn<BrowserSessionsState["reportViewport"]>();
-    const takeOverTab =
-      vi.fn<NonNullable<BrowserSessionsState["takeOverTab"]>>();
-    const sessions = {
-      ...agentWatchSessions("another-viewer"),
-      reportViewport,
-      takeOverTab,
-    };
-    const view = renderPeekTile(
-      <BrowserSessionsContext.Provider value={sessions}>
-        {peekTileElement()}
-      </BrowserSessionsContext.Provider>,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "Take over" }));
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(120);
-    });
-    view.rerender(
-      <BrowserSessionsContext.Provider value={sessions}>
-        {peekTileElementFor(
-          { ...PEEK_NODE, instanceId: "rebound-viewer" },
-          hookState.visible,
-        )}
-      </BrowserSessionsContext.Provider>,
-    );
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(350);
-    });
-
-    expect(takeOverTab).not.toHaveBeenCalled();
-    expect(
-      reportViewport.mock.calls.filter(([report]) => report.claim),
-    ).toEqual([]);
-  });
-
-  it("consumes a non-agent first press during settle and claims its settled touch shape", async () => {
-    vi.useFakeTimers();
-    coarsePointerSnapshot.value = true;
-    const reportViewport = vi.fn<BrowserSessionsState["reportViewport"]>();
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
     renderPeekTile(
       <BrowserSessionsContext.Provider
-        value={peerOwnedNonAgentSessions(reportViewport)}
+        value={{
+          ...agentWatchSessions("another-viewer"),
+          reportViewport,
+          takeOverTab,
+        }}
       >
         {peekTileElement()}
       </BrowserSessionsContext.Provider>,
     );
-    expect(reportViewport).not.toHaveBeenCalled();
-    const stream = liveStream();
-    const tile = screen.getByTestId(
-      `browser-peek-tile-${PEEK_NODE.instanceId}`,
+    events.length = 0;
+
+    fireEvent.click(screen.getByRole("button", { name: "Take over" }));
+
+    expect(events).toEqual(["takeover", "claim"]);
+    expect(takeOverTab).toHaveBeenCalledExactlyOnceWith(
+      PEEK_NODE.sessionId,
+      PEEK_NODE.tabId,
+      expect.any(String),
     );
-    const gate = tile.querySelector('div[aria-hidden="true"].touch-none');
-    if (!(gate instanceof HTMLElement)) throw new Error("expected claim gate");
-
-    fireEvent.pointerDown(gate, {
-      pointerId: 4,
-      clientX: 20,
-      clientY: 30,
-      button: 0,
-    });
-    fireEvent.pointerUp(gate, {
-      pointerId: 4,
-      clientX: 20,
-      clientY: 30,
-      button: 0,
-    });
-
-    expect(reportViewport).not.toHaveBeenCalled();
-    expect(
-      stream.sentFrames.filter(
-        (frame) =>
-          frame.kind === "pointer" ||
-          frame.kind === "keyboard" ||
-          frame.kind === "insertText",
-      ),
-    ).toEqual([]);
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(349);
-    });
-    expect(reportViewport).not.toHaveBeenCalled();
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1);
-    });
-    expect(reportViewport).toHaveBeenCalledTimes(2);
-    expect(reportViewport.mock.calls[0]?.[0]).toMatchObject({
-      geometry: { width: 800, height: 600, touch: true },
-      claim: false,
-    });
-    expect(reportViewport.mock.calls[1]?.[0]).toMatchObject({
-      geometry: { width: 800, height: 600, touch: true },
-      claim: true,
-    });
-    expect(
-      reportViewport.mock.calls.filter(([report]) => report.claim),
-    ).toHaveLength(1);
+    expect(reportViewport.mock.calls.map(([report]) => report)).toMatchObject([
+      { claim: true, geometry: { width: 752, height: 552, touch: true } },
+    ]);
   });
 
   it("starts a rebound tab with its own opening loader and no prior picture", () => {
@@ -1449,21 +1264,16 @@ describe("BrowserPeekTile", () => {
     expect(
       stream.sentFrames.filter((frame) => frame.kind === "arm"),
     ).toHaveLength(0);
-    expect(screen.getByText("Controlling")).not.toBeNull();
     expect(peekTile().querySelector(".ring-primary")).not.toBeNull();
   });
 
   it("ignores an armed ack that arrives after an explicit Release", () => {
     renderPeekTile(
-      <BrowserPeekTile
-        scope={{ kind: "epic", epicId: "epic-1" }}
-        visible={hookState.visible}
-        onConvertToPip={() => {}}
-        onRequestNewTab={null}
-        onRequestCloseTab={null}
-        node={PEEK_NODE}
-        completeMeans="ended"
-      />,
+      <BrowserSessionsContext.Provider
+        value={agentOpenedHeldHereSessions(PEEK_NODE, () => undefined)}
+      >
+        {peekTileElement()}
+      </BrowserSessionsContext.Provider>,
     );
     const stream = liveStream();
     const controls = screen.getByRole("button", {
@@ -1730,7 +1540,7 @@ describe("BrowserPeekTile", () => {
   });
 
   it("bounds a prompt draft once a headless tab becomes native", () => {
-    const bound = expectBoundAfterNative(peekSessions(null), 18);
+    const bound = expectBoundAfterNative(peekSessions(PEEK_NODE, null), 18);
     expect(bound.prompt.value.length).toBe(BROWSER_DIALOG_MESSAGE_MAX_CHARS);
     expect(bound.prompt.value).toBe(
       bound.answer.slice(0, BROWSER_DIALOG_MESSAGE_MAX_CHARS),
@@ -3516,7 +3326,7 @@ describe("BrowserPeekTile quiet stream status", () => {
     { owner: "agent-driven", failure: "failed frame" },
     { owner: "agent-driven", failure: "disconnected stream" },
   ] as const)(
-    "$owner terminal $failure removes viewport gates until Retry reacquires pixels",
+    "$owner terminal $failure removes Take over until Retry reacquires pixels",
     ({ owner, failure }) => {
       const reportViewport =
         vi.fn<NonNullable<BrowserSessionsState["reportViewport"]>>();
@@ -3543,19 +3353,15 @@ describe("BrowserPeekTile quiet stream status", () => {
           {tile(true, 1)}
         </BrowserSessionsContext.Provider>,
       );
-      const claimGate = (): Element | null =>
-        rendered.container.querySelector('div[aria-hidden="true"].touch-none');
+      const takeOverButton = (): HTMLElement | null =>
+        screen.queryByRole("button", { name: "Take over" });
 
       expect(client.subscribes).toHaveLength(1);
       receiveJpeg();
       const initialImage = screen.getByAltText("Browser screencast");
       fireEvent.load(initialImage);
       expect(screen.queryByTestId("screencast-connecting")).toBeNull();
-      if (owner === "peer-owned") {
-        expect(claimGate()).not.toBeNull();
-      } else {
-        expect(screen.getByRole("button", { name: "Take over" })).toBeTruthy();
-      }
+      expect(takeOverButton() !== null).toBe(owner === "agent-driven");
 
       const failedStream = liveStream();
       if (failure === "failed frame") {
@@ -3574,8 +3380,7 @@ describe("BrowserPeekTile quiet stream status", () => {
       }
 
       expect(screen.getByText("Couldn't show this tab.")).toBeTruthy();
-      expect(claimGate()).toBeNull();
-      expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
+      expect(takeOverButton()).toBeNull();
       reportViewport.mockClear();
       setViewport.mockClear();
       takeOverTab.mockClear();
@@ -3594,11 +3399,7 @@ describe("BrowserPeekTile quiet stream status", () => {
       const restoredImage = screen.getByAltText("Browser screencast");
       fireEvent.load(restoredImage);
       expect(screen.queryByTestId("screencast-connecting")).toBeNull();
-      if (owner === "peer-owned") {
-        expect(claimGate()).not.toBeNull();
-      } else {
-        expect(screen.getByRole("button", { name: "Take over" })).toBeTruthy();
-      }
+      expect(takeOverButton() !== null).toBe(owner === "agent-driven");
       expect(client.subscribes).toHaveLength(2);
       rendered.unmount();
     },
@@ -3648,7 +3449,7 @@ describe("BrowserPeekTile quiet stream status", () => {
   });
 
   it("resubscribes as soon as inventory reports the crashed tab ready, without waiting for the action acknowledgement", async () => {
-    const sessions = peekSessions(null);
+    const sessions = peekSessions(PEEK_NODE, null);
     const openTab = vi.fn(() => Promise.reject(new Error("not expected")));
     const recovery = deferredVoid();
     const retryCrashedTab = vi.fn(() => recovery.promise);
@@ -3724,7 +3525,7 @@ describe("BrowserPeekTile quiet stream status", () => {
     rendered.unmount();
   });
   it("recovers with one tap when another viewer holds the tab's size", async () => {
-    const sessions = peekSessions(null);
+    const sessions = peekSessions(PEEK_NODE, null);
     const retryCrashedTab = vi.fn(() => Promise.resolve());
     const crashed = sessionInfo({
       sessionId: PEEK_NODE.sessionId,
@@ -3778,7 +3579,7 @@ describe("BrowserPeekTile quiet stream status", () => {
       const timeoutText = "Browser sessions request timed out.";
       const attempt = Promise.withResolvers<void>();
       const value: BrowserSessionsState = {
-        ...peekSessions(null),
+        ...peekSessions(PEEK_NODE, null),
         retryCrashedTab: () => attempt.promise,
         supportsNativeBrowserShape: true,
         items: [

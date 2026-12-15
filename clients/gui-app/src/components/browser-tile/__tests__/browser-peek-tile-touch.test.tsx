@@ -692,7 +692,7 @@ describe("BrowserPeekTile touch translation", () => {
     const setViewport = vi.fn<BrowserSessionsState["setViewport"]>(() =>
       Promise.resolve(),
     );
-    renderNativeTouchTile(CURRENT_SCREENCAST_LINE, {
+    const stream = renderNativeTouchTile(CURRENT_SCREENCAST_LINE, {
       owned: false,
       agentDriven: false,
       setViewport,
@@ -700,9 +700,8 @@ describe("BrowserPeekTile touch translation", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(350);
     });
-    const target =
-      document.querySelector('div[aria-hidden="true"].touch-none') ??
-      overlayButton();
+    expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
+    const target = overlayButton();
     const frame = screen
       .getByAltText("Browser screencast")
       .closest("div.shrink-0");
@@ -720,6 +719,7 @@ describe("BrowserPeekTile touch translation", () => {
         isPrimary: pointerId === 10,
       });
     }
+    emitArmed(stream);
     fireEvent.pointerMove(target, {
       ...touchInit({ clientX: 300, clientY: 100, buttons: 1 }),
       pointerId: 11,
@@ -729,6 +729,9 @@ describe("BrowserPeekTile touch translation", () => {
       await vi.advanceTimersByTimeAsync(350);
     });
 
+    const starts = pointerFrames(stream, "touchStart");
+    expect(starts).toHaveLength(2);
+    expect(starts[0].touchId).not.toBe(starts[1].touchId);
     expect({
       width: frame.style.width,
       height: frame.style.height,
