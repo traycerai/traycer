@@ -171,11 +171,12 @@ const WITH_BLOCKQUOTE = PARAMS.get("blockquote") === "1";
  * target for mid-glide retargeting alongside the existing far reply quotes.
  */
 const GLIDE_MODE = PARAMS.get("glide") === "1";
-/** `?readyQuote=1` adds a quote to Question 31 near the tail of the list. */
+/** `?readyQuote=1` adds a quote to the near reply at the tail of the list. */
 const READY_QUOTE_MODE = PARAMS.get("readyQuote") === "1";
 const NEAR_EXCHANGE = 26;
 const RETARGET_EXCHANGE = 23;
-const READY_QUOTE_EXCHANGE = 31;
+const READY_QUOTE_TARGET_MESSAGE_ID = `message-${String(EXCHANGES * 2 + 2)}`;
+const READY_QUOTE_TARGET_TEXT = "Checking the near question just above.";
 if (PARAMS.get("panelAnimations") === "0") {
   useThemeLibraryStore.setState({ panelAnimations: false });
 }
@@ -427,10 +428,10 @@ function conversation(): ChatMessage[] {
           content: [
             courierReplyQuoteNode({
               author: "You",
-              text: QUESTION_TEXT(READY_QUOTE_EXCHANGE),
+              text: READY_QUOTE_TARGET_TEXT,
               quoted: {
                 kind: "message",
-                messageId: `message-${String(READY_QUOTE_EXCHANGE * 2)}`,
+                messageId: READY_QUOTE_TARGET_MESSAGE_ID,
               },
             }),
             {

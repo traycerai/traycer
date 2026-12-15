@@ -118,8 +118,8 @@ const NEAR_STRIP_SNIPPET = "Question 26:";
 const FAR_STRIP_SNIPPET = "Answer 2b:";
 const RETARGET_ROW = "message-46";
 const RETARGET_STRIP_SNIPPET = "Question 23:";
-const READY_QUOTE_ROW = "message-62";
-const READY_QUOTE_SNIPPET = "Question 31:";
+const READY_QUOTE_ROW = "message-66";
+const READY_QUOTE_SNIPPET = "Checking the near question just above.";
 const SHOTS_DIR = process.env.QUOTE_GLIDE_SHOTS_DIR ?? "";
 const SHOTS_PREFIX = "after-";
 /**
@@ -145,6 +145,30 @@ async function openReadyQuoteGlideFixture(page: Page): Promise<void> {
   await expect(page.locator(SCROLLER)).toBeVisible();
   await expect(page.locator(STRIP)).toHaveCount(5);
   await nextFrames(page, 4);
+}
+
+async function assertReadyQuoteStart(page: Page): Promise<number> {
+  const row = rowOf(page, READY_QUOTE_ROW);
+  await expect(row).toHaveCount(1);
+  const top = await row.evaluate((node, selector) => {
+    const scroller = node.closest(selector);
+    if (!(scroller instanceof HTMLElement)) throw new Error("no scroller");
+    return (
+      node.getBoundingClientRect().top - scroller.getBoundingClientRect().top
+    );
+  }, SCROLLER);
+  expect(top).toBeGreaterThan(350);
+  expect(top).toBeLessThan(800);
+  return scrollTopOf(page);
+}
+
+async function waitForGlideTravel(
+  page: Page,
+  startScrollTop: number,
+): Promise<void> {
+  await expect
+    .poll(async () => startScrollTop - (await scrollTopOf(page)))
+    .toBeGreaterThanOrEqual(300);
 }
 
 function stripContaining(page: Page, snippet: string): Locator {
@@ -273,7 +297,11 @@ async function startScrollSampler(
 
       const maybeTriggerMidGlide = (scrollTop: number): void => {
         if (midGlideMode === "none") return;
-        if (midGlideTriggeredAtFrame === null && consecutiveMovingFrames >= 2) {
+        if (
+          midGlideTriggeredAtFrame === null &&
+          consecutiveMovingFrames >= 2 &&
+          startScrollTop - scrollTop >= 300
+        ) {
           triggerFirstMidGlideStep(scrollTop);
           return;
         }
@@ -1094,7 +1122,7 @@ for (const layout of LAYOUTS) {
         await openReadyQuoteGlideFixture(page);
 
         const targetRow = rowOf(page, READY_QUOTE_ROW);
-        await expect(targetRow).toHaveCount(1);
+        const startTop = await assertReadyQuoteStart(page);
         const strip = stripContaining(page, READY_QUOTE_SNIPPET);
         await startScrollSampler(page, {
           targetSelector: `${SCROLLER} [data-message-id="${READY_QUOTE_ROW}"]`,
@@ -1108,8 +1136,8 @@ for (const layout of LAYOUTS) {
           "near-ready-no-instant-step",
         );
 
-        const travel = Math.abs(result.startScrollTop - result.endScrollTop);
-        expect(travel).toBeGreaterThan(0);
+        const travel = startTop - result.endScrollTop;
+        expect(travel).toBeGreaterThanOrEqual(300);
         expect(result.motion.length).toBeGreaterThan(1);
         expect(Math.abs(result.motion[1] - result.motion[0])).toBeLessThan(
           travel * 0.25,
@@ -1381,6 +1409,7 @@ test.describe("reply quote glide motion", () => {
     await openReadyQuoteGlideFixture(page);
     const firstStrip = stripContaining(page, READY_QUOTE_SNIPPET);
     const secondRow = rowOf(page, RETARGET_ROW);
+    const startTop = await assertReadyQuoteStart(page);
 
     await startScrollSampler(page, {
       targetSelector: `${SCROLLER} [data-message-id="${RETARGET_ROW}"]`,
@@ -1395,6 +1424,7 @@ test.describe("reply quote glide motion", () => {
     );
 
     expect(result.midGlideTriggeredAtFrame).not.toBeNull();
+    expect(startTop - result.endScrollTop).toBeGreaterThanOrEqual(300);
     await expect(secondRow).toHaveAttribute(
       "data-navigation-highlighted",
       "true",
@@ -1419,6 +1449,7 @@ test.describe("reply quote glide motion", () => {
     await openReadyQuoteGlideFixture(page);
     const strip = stripContaining(page, READY_QUOTE_SNIPPET);
     const targetRow = rowOf(page, READY_QUOTE_ROW);
+    const startTop = await assertReadyQuoteStart(page);
 
     await startScrollSampler(page, {
       targetSelector: `${SCROLLER} [data-message-id="${READY_QUOTE_ROW}"]`,
@@ -1433,6 +1464,7 @@ test.describe("reply quote glide motion", () => {
     );
 
     expect(result.midGlideTriggeredAtFrame).not.toBeNull();
+    expect(startTop - result.endScrollTop).toBeGreaterThanOrEqual(300);
     expect(result.midGlideTriggeredAtScrollTop).not.toBeNull();
     expect(result.midGlideStep2AtFrame).not.toBeNull();
     // The append must have fired strictly mid-flight (before arrival) and
@@ -1462,11 +1494,13 @@ test.describe("reply quote glide motion", () => {
     page,
   }) => {
     await openReadyQuoteGlideFixture(page);
+    const startTop = await assertReadyQuoteStart(page);
     const scrollerCentre = await centreOf(page.locator(SCROLLER));
     await page.mouse.move(scrollerCentre.x, scrollerCentre.y);
 
     await stripContaining(page, READY_QUOTE_SNIPPET).click();
     await waitForGlideStarted(page);
+    await waitForGlideTravel(page, startTop);
 
     await page.mouse.wheel(0, 120);
     const settledTop = await waitForScrollSettled(page, 600);
@@ -1497,14 +1531,16 @@ test.describe("reply quote glide motion", () => {
     page,
   }) => {
     await openReadyQuoteGlideFixture(page);
+    const startTop = await assertReadyQuoteStart(page);
     const scrollerCentre = await centreOf(page.locator(SCROLLER));
     await page.mouse.move(scrollerCentre.x, scrollerCentre.y);
 
     await stripContaining(page, READY_QUOTE_SNIPPET).click();
     await waitForGlideStarted(page);
+    await waitForGlideTravel(page, startTop);
 
     await page.mouse.wheel(0, 2800);
-    for (let attempt = 1; attempt < 5; attempt += 1) {
+    for (let attempt = 1; attempt < 3; attempt += 1) {
       await page.waitForTimeout(300);
       if ((await distanceFromEnd(page)) <= 2) break;
       await page.mouse.wheel(0, 2800);
@@ -1526,9 +1562,11 @@ test.describe("reply quote glide motion", () => {
     page,
   }) => {
     await openReadyQuoteGlideFixture(page);
+    const startTop = await assertReadyQuoteStart(page);
 
     await stripContaining(page, READY_QUOTE_SNIPPET).click();
     await waitForGlideStarted(page);
+    await waitForGlideTravel(page, startTop);
 
     await page.evaluate(() => {
       window.__quoteJumpProbe?.switchView(false);
@@ -1681,6 +1719,7 @@ test.describe("reply quote glide motion", () => {
     await openReadyQuoteGlideFixture(page);
     const targetRow = rowOf(page, READY_QUOTE_ROW);
     const strip = stripContaining(page, READY_QUOTE_SNIPPET);
+    const startTop = await assertReadyQuoteStart(page);
 
     await startScrollSampler(page, {
       targetSelector: `${SCROLLER} [data-message-id="${READY_QUOTE_ROW}"]`,
@@ -1689,6 +1728,7 @@ test.describe("reply quote glide motion", () => {
     });
     await strip.click();
     await waitForGlideStarted(page);
+    await waitForGlideTravel(page, startTop);
     await page.evaluate(async () => {
       window.__quoteJumpProbe?.setPaneVisible(false);
       const nextFrame = (): Promise<void> =>
