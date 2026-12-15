@@ -6,7 +6,10 @@ import { TeamReadFailed } from "@/components/settings/environment/team-read-fail
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useHostQuery } from "@/hooks/host/use-host-query";
-import { textOf } from "@/hooks/skill-store/use-skill-store-reads";
+import {
+  textOf,
+  useSkillVersionQuery,
+} from "@/hooks/skill-store/use-skill-store-reads";
 import type { HostRpcRegistry } from "@/lib/host";
 import type {
   ListedSkill,
@@ -15,6 +18,7 @@ import type {
 import { READ_SKILL_FAILED, REMOVE_DESCRIPTION } from "./skill-dialog-words";
 import { SkillDialogView } from "./skill-dialog";
 import { SkillHistoryTab } from "./skill-history-tab";
+import type { SkillListsStatus } from "./skill-list-model";
 import {
   SkillFilePane,
   SkillFilePreview,
@@ -27,6 +31,7 @@ export function BuiltInFollowingDialog(props: {
   readonly name: string;
   readonly skill: ListedSkill | null;
   readonly reviewer: boolean;
+  readonly storeStatus: SkillListsStatus;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly onClose: () => void;
   readonly onRemoved: () => void;
@@ -54,8 +59,10 @@ export function BuiltInFollowingDialog(props: {
     },
   });
   const action = following.mutation;
-  const canRead = canReadFollowing(read.data, props.skill);
+  const canRead = read.data?.outcome === "read";
+  const canChange = props.storeStatus === "ready";
   const waitingCount = props.skill?.waiting.length ?? 0;
+  const frozen = props.skill?.frozen ?? true;
   const freezing = action.isPending && action.variables !== "remove";
   return (
     <SkillDialogView
@@ -64,7 +71,7 @@ export function BuiltInFollowingDialog(props: {
       confirmRemoval={props.reviewer}
       removalBase={null}
       reviewer={props.reviewer}
-      frozen={props.skill?.frozen ?? true}
+      frozen={frozen}
       waiting={props.skill?.waiting.at(0)}
       status={
         <TooltipWrapper
@@ -78,8 +85,12 @@ export function BuiltInFollowingDialog(props: {
       }
       pending={following.writing}
       freezePending={freezing}
-      canAct={canRead}
-      canRemove={waitingCount === 0}
+      canAct={
+        props.storeStatus !== "failed" &&
+        (canRead || !frozen || waitingCount > 0)
+      }
+      canChange={canChange}
+      canRemove={canRead ? waitingCount === 0 : false}
       files={
         <FollowingFiles
           environmentId={props.environmentId}
@@ -92,6 +103,7 @@ export function BuiltInFollowingDialog(props: {
       history={followingHistory(
         props.environmentId,
         props.skill,
+        canChange,
         props.onClose,
       )}
       onClose={props.onClose}
@@ -109,25 +121,17 @@ export function BuiltInFollowingDialog(props: {
   );
 }
 
-function canReadFollowing(
-  response: EnvironmentBuiltInSkillsReadResponse | undefined,
-  skill: ListedSkill | null,
-): boolean {
-  return (
-    response?.outcome === "read" ||
-    (response?.outcome === "not_found" && (skill?.waiting.length ?? 0) > 0)
-  );
-}
-
 function followingHistory(
   environmentId: string,
   skill: ListedSkill | null,
+  canRestore: boolean,
   onClose: () => void,
 ): ReactNode | null {
   return skill === null || skill.shared === null ? null : (
     <SkillHistoryTab
       environmentId={environmentId}
       skill={skill}
+      canRestore={canRestore}
       onClose={onClose}
     />
   );
@@ -147,7 +151,7 @@ function FollowingFiles(props: {
       : null;
   if (marker !== null && marker !== undefined && props.skill !== null)
     return (
-      <SkillFilesTab
+      <FollowingMarkerFiles
         environmentId={props.environmentId}
         skillId={props.skill.skillId}
         version={marker.settled}
@@ -161,6 +165,19 @@ function FollowingFiles(props: {
       retry={props.retry}
     />
   );
+}
+
+function FollowingMarkerFiles(props: {
+  readonly environmentId: string;
+  readonly skillId: string;
+  readonly version: string;
+}): ReactNode {
+  const version = useSkillVersionQuery(
+    props.environmentId,
+    props.skillId,
+    props.version,
+  );
+  return <SkillFilesTab {...props} version={version} />;
 }
 
 function BuiltInFiles(props: {

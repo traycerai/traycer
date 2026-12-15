@@ -25,13 +25,16 @@ import type {
 } from "@/lib/skill-store/skill-store-answers";
 import { FROZEN_LOCK_TOOLTIP } from "@/lib/skill-store/skill-store-words";
 import { NeedsApproval, SkillSearch } from "./skill-list-tab";
+import type { SkillListsStatus } from "./skill-list-model";
 import type { OpenOverList } from "./skill-open-selection";
 import { BuiltInFollowingDialog } from "./built-in-following-dialog";
 
 type BuiltInTabProps = {
   readonly environmentId: string;
   readonly list: UseQueryResult<SkillList | null>;
-  readonly deleted: UseQueryResult<readonly DeletedSkill[]>;
+  readonly deleted: UseQueryResult<readonly DeletedSkill[] | null>;
+  readonly storeStatus: SkillListsStatus;
+  readonly removedHere: readonly DeletedSkill[] | undefined;
   readonly open: OpenOverList | null;
   readonly followingName: string | null;
   readonly writePending: boolean;
@@ -59,7 +62,11 @@ function builtInRows(
     if (!removed.has(skill.name))
       rows.set(skill.name, { ...skill, skill: null });
   for (const skill of skills) {
-    if (skill.builtIn === null || removed.has(skill.builtIn.name)) continue;
+    if (
+      skill.builtIn === null ||
+      (skill.inUse === null && removed.has(skill.builtIn.name))
+    )
+      continue;
     const name = skill.builtIn.name;
     const existing = rows.get(name);
     if (
@@ -91,31 +98,36 @@ export function BuiltInSkillsTab(props: BuiltInTabProps): ReactNode {
     cacheKeyIdentity: undefined,
     options: { enabled: scope.client !== null },
   });
+  const failure = (
+    <TeamReadFailed
+      message={skillsReadFailed(configuration)}
+      onRetry={() => {
+        void shipped.refetch();
+        void props.list.refetch();
+        void props.deleted.refetch();
+      }}
+    />
+  );
+  const list = props.list.data ?? undefined;
+  const storeFailure = props.storeStatus === "failed" ? failure : null;
   if (
     (scope.viewingHost !== null &&
       shipped.isError &&
       shipped.data === undefined) ||
-    props.list.data === null ||
-    (props.list.isError && props.list.data === undefined) ||
-    (props.deleted.isError && props.deleted.data === undefined)
+    (storeFailure !== null &&
+      (list === undefined || props.removedHere === undefined))
   )
     return (
       <>
         <TeamViewingHostSwitch open={picking} onOpenChange={setPicking} />
-        <TeamReadFailed
-          message={skillsReadFailed(configuration)}
-          onRetry={() => {
-            void shipped.refetch();
-            void props.list.refetch();
-            void props.deleted.refetch();
-          }}
-        />
+        {failure}
       </>
     );
   if (scope.viewingHost === null || shipped.data?.outcome === "not_served")
     return (
       <>
         <TeamViewingHostPicker open={picking} onOpenChange={setPicking} />
+        {storeFailure}
         <TeamContentNeedsHost
           content="skills"
           teamName={configuration}
@@ -125,27 +137,27 @@ export function BuiltInSkillsTab(props: BuiltInTabProps): ReactNode {
     );
   if (
     shipped.data === undefined ||
-    props.list.data === undefined ||
-    props.deleted.data === undefined
+    list === undefined ||
+    props.removedHere === undefined
   )
-    return <MutedAgentSpinner />;
+    return storeFailure ?? <MutedAgentSpinner />;
   return (
-    <BuiltInList
-      environmentId={props.environmentId}
-      list={props.list.data}
-      rows={builtInRows(
-        shipped.data.skills,
-        props.list.data.skills,
-        props.deleted.data,
-      )}
-      client={scope.client}
-      open={props.open}
-      followingName={props.followingName}
-      writePending={props.writePending}
-      onOpen={props.onOpen}
-      onOpenSkill={props.onOpenSkill}
-      onRemoved={props.onRemoved}
-    />
+    <>
+      {storeFailure}
+      <BuiltInList
+        environmentId={props.environmentId}
+        list={list}
+        rows={builtInRows(shipped.data.skills, list.skills, props.removedHere)}
+        client={scope.client}
+        storeStatus={props.storeStatus}
+        open={props.open}
+        followingName={props.followingName}
+        writePending={props.writePending}
+        onOpen={props.onOpen}
+        onOpenSkill={props.onOpenSkill}
+        onRemoved={props.onRemoved}
+      />
+    </>
   );
 }
 
@@ -154,6 +166,7 @@ function BuiltInList(props: {
   readonly list: SkillList;
   readonly rows: readonly BuiltInRow[];
   readonly client: HostClient<HostRpcRegistry> | null;
+  readonly storeStatus: SkillListsStatus;
   readonly open: OpenOverList | null;
   readonly followingName: string | null;
   readonly writePending: boolean;
@@ -230,6 +243,7 @@ function BuiltInList(props: {
           name={chosen.name}
           skill={chosen.skill}
           reviewer={props.list.reviewer}
+          storeStatus={props.storeStatus}
           client={props.client}
           onClose={() => props.onOpen(null)}
           onRemoved={props.onRemoved}

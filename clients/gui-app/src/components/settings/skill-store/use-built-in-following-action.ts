@@ -7,6 +7,7 @@ import {
   removeWrite,
   useSkillStoreWrite,
   useSkillWriteOnItsWay,
+  type SkillWriteCaller,
   type SkillWriteResult,
 } from "@/hooks/skill-store/use-skill-store-writes";
 import { skillStoreMutationKeys } from "@/lib/query-keys";
@@ -15,26 +16,19 @@ import {
   type ListedSkill,
   type SkillWritten,
 } from "@/lib/skill-store/skill-store-answers";
-import {
-  readSkillStore,
-  writeSkillStore,
-  type SkillStoreCaller,
-} from "@/lib/skill-store/skill-store-call";
+import { readSkillStore } from "@/lib/skill-store/skill-store-call";
 
 type Action = "freeze" | "unfreeze" | "remove";
 type Target = { readonly skillId: string; readonly version: string };
 
 async function targetFor(
-  caller: SkillStoreCaller,
-  skill: ListedSkill | null,
+  caller: SkillWriteCaller,
   reviewer: boolean,
   read: () => Promise<EnvironmentBuiltInSkillsReadResponse | undefined>,
 ): Promise<Target | null> {
-  if (skill !== null && skill.waiting.length > 0 && skill.shared !== null)
-    return { skillId: skill.skillId, version: skill.shared };
   const files = await read();
   if (files?.outcome !== "read") throw new Error();
-  const adopted = await writeSkillStore(caller, {
+  const adopted = await caller.write({
     kind: "adopt",
     release: files.release,
     files: files.files,
@@ -82,23 +76,21 @@ export function useBuiltInFollowingAction(input: {
         action === "remove"
           ? removeFailure(input.name)
           : freezeFailure(input.name, action === "freeze"),
-      prepare: async (caller, action) => {
-        if (
-          action === "remove" &&
-          input.skill !== null &&
-          input.skill.waiting.length > 0
-        )
-          return null;
-        const target = await targetFor(
-          caller,
-          input.skill,
-          input.reviewer,
-          input.read,
-        );
-        if (target === null) return null;
-        return action === "remove"
-          ? removeWrite({ skillId: target.skillId, base: target.version })
-          : freezeWrite(target.skillId, action === "freeze");
+      prepare: (caller, action) => {
+        if (input.skill !== null) {
+          if (action === "freeze")
+            return freezeWrite(input.skill.skillId, true);
+          if (input.skill.waiting.length > 0)
+            return action === "remove"
+              ? null
+              : freezeWrite(input.skill.skillId, false);
+        }
+        return targetFor(caller, input.reviewer, input.read).then((target) => {
+          if (target === null) return null;
+          return action === "remove"
+            ? removeWrite({ skillId: target.skillId, base: target.version })
+            : freezeWrite(target.skillId, action === "freeze");
+        });
       },
       otherSkillId: provisionalId,
       onWritten: (action, outcome) => {

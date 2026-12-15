@@ -319,23 +319,28 @@ export function useConfirmedSkillList(
   };
 }
 
-/** The Deleted tab, newest deletion first. */
+/** The Deleted tab, newest deletion first. A refusal replaces the cached rows. */
 export function useDeletedSkillsQuery(
   environmentId: string,
-): UseQueryResult<readonly DeletedSkill[]> {
+): UseQueryResult<readonly DeletedSkill[] | null> {
   return useSkillStoreRead(
     (userId) => skillStoreQueryKeys.deleted(userId, environmentId),
     async (auth, userId) => {
-      const answer = await readSkillStore(
-        { auth, environmentId, userId },
-        "deleted",
-        {},
-        deletedSkillsSchema,
-      );
-      return answer.skills;
+      try {
+        const answer = await readSkillStore(
+          { auth, environmentId, userId },
+          "deleted",
+          {},
+          deletedSkillsSchema,
+        );
+        return answer.skills;
+      } catch (error) {
+        if (error instanceof SkillStoreNotAdmittedError) return null;
+        throw error;
+      }
     },
     "changing",
-    null,
+    (answer) => answer === null,
   );
 }
 

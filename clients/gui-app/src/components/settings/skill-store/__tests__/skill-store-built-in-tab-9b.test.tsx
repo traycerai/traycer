@@ -15,6 +15,7 @@ import {
 } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   SkillStoreShell,
   ENVIRONMENT_ID,
@@ -26,6 +27,8 @@ import {
   listedSkill,
   minutesAgo,
   mountSkillsPageWithHandlers,
+  pageTab,
+  signInAsPerson,
   SIGNED_IN_USER,
   unmountSkillsPage,
   waitingChange,
@@ -57,9 +60,11 @@ const SHIPPED = [
 type BuiltInFile = { readonly path: string; readonly content: string };
 type BuiltInMountOptions = {
   readonly hosts?: readonly (typeof VIEWING_HOST)[];
+  readonly release?: string;
   readonly listNotServed?: boolean;
   readonly unsupportedRequester?: "viewing";
   readonly failRead?: { enabled: boolean };
+  readonly readBarrier?: Promise<void>;
   readonly readFiles?: (name: string) => BuiltInFile[];
 };
 
@@ -172,6 +177,19 @@ function deletedBuiltIn(fields: {
   return { ...deletedSkill(fields), builtIn: true };
 }
 
+function ordinaryRemovedSkill() {
+  return deletedSkill({
+    skillId: "ordinary-removed",
+    name: "ordinary-removed",
+    deleted: {
+      version: "ordinary-gone-v2",
+      by: { person: "Dana", bot: null, traycer: false },
+      at: minutesAgo(60),
+    },
+    restore: "ordinary-live-v1",
+  });
+}
+
 function setAdoptedCopy(
   shell: SkillStoreShell,
   adopted: {
@@ -230,15 +248,20 @@ function mountBuiltInPageWithOptions(
       }
       return options.listNotServed
         ? { outcome: "not_served" }
-        : { outcome: "listed", release: RELEASE, skills: SHIPPED };
+        : {
+            outcome: "listed",
+            release: options.release ?? RELEASE,
+            skills: SHIPPED,
+          };
     },
-    "environment.builtInSkills.read": ({ name }) => {
+    "environment.builtInSkills.read": async ({ name }) => {
+      await options.readBarrier;
       if (options.failRead?.enabled) throw new Error("Built-in read failed.");
       return name === "traycer-pending"
         ? { outcome: "not_found" }
         : {
             outcome: "read",
-            release: RELEASE,
+            release: options.release ?? RELEASE,
             files: (options.readFiles ?? builtInFiles)(name),
           };
     },
@@ -607,7 +630,7 @@ describe("the Built-in tab", () => {
     expect(harness.queryClient.isFetching()).toBe(0);
   });
 
-  it("withholds a removed built-in's waiting dot and Restore when the list read fails", async () => {
+  it("keeps a built-in Deleted row when the Skills read fails, but withholds Restore", async () => {
     const shell = shellWith();
     const removed = deletedBuiltIn({
       skillId: "copy-removed",
@@ -624,7 +647,6 @@ describe("the Built-in tab", () => {
     const harness = mountBuiltInPage(shell, false, "editor");
     const user = userEvent.setup();
     await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
-    const deleted = await screen.findByLabelText("Deleted skills");
     await waitFor(() => {
       expect(
         harness.queryClient.getQueryState(
@@ -633,10 +655,544 @@ describe("the Built-in tab", () => {
       ).toBe("error");
     });
 
-    expect(within(deleted).queryByText("A change is waiting.")).toBeNull();
+    expect(
+      await screen.findByText("Couldn't read Acme's skills."),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(await screen.findByText("traycer-removed")).toBeTruthy();
+    const deleted = await screen.findByLabelText("Deleted skills");
     expect(
       within(deleted).queryByRole("button", { name: "Restore" }),
     ).toBeNull();
+    pageTab("Deleted", 1);
+    expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
+  });
+
+  it("keeps an ordinary Deleted skill restorable when the Skills read fails", async () => {
+    const shell = shellWith();
+    shell.deleted = [ordinaryRemovedSkill()];
+    shell.failing.set("list", { kind: "no_response" });
+    shell.onWrite = () => {
+      shell.failing.delete("list");
+      shell.deleted = [];
+      shell.skills = [
+        listedSkill({
+          skillId: "ordinary-removed",
+          shared: "ordinary-restored-v3",
+          inUse: {
+            version: "ordinary-restored-v3",
+            name: "ordinary-removed",
+            description: "Restored ordinary skill.",
+            places: [{ kind: "environment" }],
+            changedAt: Date.now(),
+            usedInstead: null,
+          },
+        }),
+      ];
+      return answered({
+        outcome: "live",
+        skillId: "ordinary-removed",
+        version: "ordinary-restored-v3",
+      });
+    };
+    const harness = mountBuiltInPage(shell, false, "editor");
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
+    await waitFor(() => {
+      expect(
+        harness.queryClient.getQueryState(
+          skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
+        )?.status,
+      ).toBe("error");
+    });
+
+    expect(await screen.findByText("ordinary-removed")).toBeTruthy();
+    await user.click(await screen.findByRole("button", { name: "Restore" }));
+
+    await waitFor(() => {
+      expect(shell.writes()).toEqual([
+        {
+          kind: "restore",
+          skillId: "ordinary-removed",
+          base: "ordinary-gone-v2",
+          version: "ordinary-live-v1",
+          reason: "Restored",
+        },
+      ]);
+    });
+    expect(await screen.findByText("Nothing deleted.")).toBeTruthy();
+  });
+
+  it.each(["list", "deleted"] as const)(
+    "clears cached Deleted rows and counts when the %s read refuses admission",
+    async (route) => {
+      const shell = shellWith();
+      shell.deleted = [ordinaryRemovedSkill()];
+      const harness = mountBuiltInPage(shell, false, "editor");
+      const user = userEvent.setup();
+      await waitFor(() => {
+        expect(shell.callsTo("list")).toHaveLength(1);
+        expect(shell.callsTo("deleted")).toHaveLength(1);
+      });
+      await waitFor(() => {
+        expect(
+          harness.queryClient.getQueryState(
+            skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
+          )?.status,
+        ).toBe("success");
+        expect(
+          harness.queryClient.getQueryState(
+            skillStoreQueryKeys.deleted(SIGNED_IN_USER, ENVIRONMENT_ID),
+          )?.status,
+        ).toBe("success");
+      });
+      await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
+      expect(await screen.findByText("ordinary-removed")).toBeTruthy();
+      pageTab("Deleted", 1);
+
+      shell.failing.set(route, {
+        kind: "answered",
+        status: 403,
+        text: JSON.stringify({ code: "environment_action_forbidden" }),
+      });
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await waitFor(() => {
+        expect(shell.callsTo(route)).toHaveLength(2);
+      });
+      await waitFor(() => {
+        expect(
+          harness.queryClient.getQueryState(
+            route === "list"
+              ? skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID)
+              : skillStoreQueryKeys.deleted(SIGNED_IN_USER, ENVIRONMENT_ID),
+          )?.fetchStatus,
+        ).toBe("idle");
+      });
+
+      expect(screen.queryByText("ordinary-removed")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
+      pageTab("Skills", 0);
+      pageTab("Deleted", 0);
+    },
+  );
+
+  it("shows ordinary and built-in Deleted rows beside Retry after a Skills transport failure, with Restore only for the ordinary row", async () => {
+    const shell = shellWith();
+    shell.deleted = [
+      deletedBuiltIn({
+        skillId: "copy-removed",
+        name: "traycer-removed",
+      }),
+      ordinaryRemovedSkill(),
+    ];
+    const harness = mountBuiltInPage(shell, false, "editor");
+    const user = userEvent.setup();
+    await waitFor(() => {
+      expect(shell.callsTo("list")).toHaveLength(1);
+      expect(shell.callsTo("deleted")).toHaveLength(1);
+    });
+    await waitFor(() => {
+      expect(
+        harness.queryClient.getQueryState(
+          skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
+        )?.status,
+      ).toBe("success");
+      expect(
+        harness.queryClient.getQueryState(
+          skillStoreQueryKeys.deleted(SIGNED_IN_USER, ENVIRONMENT_ID),
+        )?.status,
+      ).toBe("success");
+    });
+    shell.failing.set("list", { kind: "no_response" });
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => {
+      expect(shell.callsTo("list")).toHaveLength(2);
+    });
+    await waitFor(() => {
+      expect(
+        harness.queryClient.getQueryState(
+          skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
+        )?.status,
+      ).toBe("error");
+    });
+
+    await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
+    expect(
+      await screen.findByText("Couldn't read Acme's skills."),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    pageTab("Deleted", 2);
+    const deleted = await screen.findByLabelText("Deleted skills");
+    expect(within(deleted).getByText("traycer-removed")).toBeTruthy();
+    expect(within(deleted).getByText("ordinary-removed")).toBeTruthy();
+    expect(
+      within(deleted).getAllByRole("button", { name: "Restore" }),
+    ).toHaveLength(1);
+    const builtInRow = within(deleted)
+      .getByText("traycer-removed")
+      .closest("div.grid");
+    if (!(builtInRow instanceof HTMLElement))
+      throw new Error("the built-in Deleted row was not rendered");
+    expect(
+      within(builtInRow).queryByRole("button", { name: "Restore" }),
+    ).toBeNull();
+  });
+
+  it("keeps ordinary Deleted rows beside Retry and omits a stale built-in that conflicts with the cached live list", async () => {
+    const shell = shellWith(changedSkill({ frozen: true }));
+    shell.deleted = [
+      deletedBuiltIn({
+        skillId: "copy-changed",
+        name: "traycer-changed",
+      }),
+      deletedSkill({
+        skillId: "ordinary-removed",
+        name: "ordinary-removed",
+        deleted: {
+          version: "ordinary-gone-v2",
+          by: { person: "Dana", bot: null, traycer: false },
+          at: minutesAgo(60),
+        },
+        restore: "ordinary-live-v1",
+      }),
+    ];
+    const harness = mountBuiltInPage(shell, false, "editor");
+    const user = userEvent.setup();
+    await waitFor(() => {
+      expect(shell.callsTo("list")).toHaveLength(1);
+      expect(shell.callsTo("deleted")).toHaveLength(1);
+    });
+    await waitFor(() => {
+      expect(
+        harness.queryClient.getQueryState(
+          skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
+        )?.status,
+      ).toBe("success");
+      expect(
+        harness.queryClient.getQueryState(
+          skillStoreQueryKeys.deleted(SIGNED_IN_USER, ENVIRONMENT_ID),
+        )?.status,
+      ).toBe("success");
+    });
+    shell.failing.set("list", { kind: "no_response" });
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => {
+      expect(shell.callsTo("list")).toHaveLength(2);
+    });
+    await waitFor(() => {
+      expect(
+        harness.queryClient.getQueryState(
+          skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
+        )?.status,
+      ).toBe("error");
+    });
+    shell.onWrite = () => {
+      shell.deleted = shell.deleted.filter(
+        (skill) => skill.skillId !== "ordinary-removed",
+      );
+      shell.skills = [
+        ...shell.skills,
+        listedSkill({
+          skillId: "ordinary-removed",
+          shared: "ordinary-restored-v3",
+          inUse: {
+            version: "ordinary-restored-v3",
+            name: "ordinary-removed",
+            description: "Restored ordinary skill.",
+            places: [{ kind: "environment" }],
+            changedAt: Date.now(),
+            usedInstead: null,
+          },
+        }),
+      ];
+      return answered({
+        outcome: "live",
+        skillId: "ordinary-removed",
+        version: "ordinary-restored-v3",
+      });
+    };
+    await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
+    expect(
+      await screen.findByText("Couldn't read Acme's skills."),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    const deleted = await screen.findByLabelText("Deleted skills");
+    expect(within(deleted).queryByText("traycer-changed")).toBeNull();
+
+    const ordinaryRow = within(deleted)
+      .getByText("ordinary-removed")
+      .closest("div.grid");
+    if (!(ordinaryRow instanceof HTMLElement))
+      throw new Error("the ordinary Deleted row was not rendered");
+    await user.click(
+      within(ordinaryRow).getByRole("button", { name: "Restore" }),
+    );
+
+    await waitFor(() => {
+      expect(shell.writes()).toEqual([
+        {
+          kind: "restore",
+          skillId: "ordinary-removed",
+          base: "ordinary-gone-v2",
+          version: "ordinary-live-v1",
+          reason: "Restored",
+        },
+      ]);
+    });
+  });
+
+  it.each([
+    { action: "Reset", menu: "Reset" },
+    { action: "Remove", menu: "Remove" },
+  ])(
+    "disables an open $action confirmation while the list refreshes",
+    async ({ action, menu }) => {
+      const shell = shellWith(changedSkill({ frozen: true }));
+      const waiting = waitingChange({
+        version: "traycer-next-v1",
+        name: "traycer-changed",
+        by: FILED_BY_TRAYCER,
+      });
+      const harness = mountBuiltInPage(shell, true, "admin");
+      const user = userEvent.setup();
+      await openBuiltIn(user);
+      const detail = await openShippedSkill(user, "traycer-changed");
+      await user.click(within(detail).getByRole("button", { name: "More" }));
+      await user.click(await screen.findByRole("menuitem", { name: menu }));
+      const confirmation = await screen.findByRole("dialog", {
+        name: `${action} traycer-changed?`,
+      });
+
+      shell.skills = [changedSkill({ frozen: true, waiting: [waiting] })];
+      const releaseList = shell.hold("list");
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await waitFor(() =>
+        expect(
+          harness.queryClient.getQueryState(
+            skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
+          )?.fetchStatus,
+        ).toBe("fetching"),
+      );
+
+      try {
+        const confirm = within(confirmation).getByRole("button", {
+          name: action,
+        });
+        expect(confirm.hasAttribute("disabled")).toBe(true);
+        await user.click(confirm);
+        expect(shell.writes()).toEqual([]);
+      } finally {
+        releaseList();
+      }
+
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("dialog", {
+            name: `${action} traycer-changed?`,
+          }),
+        ).toBeNull(),
+      );
+      expect(shell.writes()).toEqual([]);
+      expect(
+        within(
+          screen.getByRole("dialog", { name: "traycer-changed" }),
+        ).getByText("Traycer has an update."),
+      ).toBeTruthy();
+    },
+  );
+
+  it("withholds Deleted Restore while a current list refresh is still in flight", async () => {
+    const shell = shellWith();
+    const removed = deletedBuiltIn({
+      skillId: "copy-removed",
+      name: "traycer-removed",
+    });
+    shell.deleted = [
+      {
+        ...removed,
+        deleted: { ...removed.deleted, version: "gone-v1" },
+        restore: "settled-v1",
+      },
+    ];
+    const harness = mountBuiltInPage(shell, false, "editor");
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
+    const deleted = await screen.findByLabelText("Deleted skills");
+    expect(
+      await within(deleted).findByRole("button", { name: "Restore" }),
+    ).toBeTruthy();
+
+    shell.skills = [
+      listedSkill({
+        skillId: "copy-removed",
+        builtIn: { name: "traycer-removed", settled: "settled-v1" },
+        shared: "gone-v1",
+        inUse: null,
+        waiting: [
+          waitingChange({
+            version: "restore-waiting-v1",
+            name: "traycer-removed",
+            reason: "Restored",
+          }),
+        ],
+      }),
+    ];
+    const releaseList = shell.hold("list");
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() =>
+      expect(
+        harness.queryClient.getQueryState(
+          skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
+        )?.fetchStatus,
+      ).toBe("fetching"),
+    );
+    expect(
+      within(deleted).queryByRole("button", { name: "Restore" }),
+    ).toBeNull();
+    releaseList();
+
+    expect(
+      await within(deleted).findByText("A change is waiting."),
+    ).toBeTruthy();
+    expect(
+      within(deleted).queryByRole("button", { name: "Restore" }),
+    ).toBeNull();
+    expect(shell.writes()).toEqual([]);
+  });
+
+  it("shows a failed Deleted refresh beside the live built-in row and withholds stale Restore", async () => {
+    const shell = shellWith();
+    const removed = deletedBuiltIn({
+      skillId: "copy-changed",
+      name: "traycer-changed",
+    });
+    shell.deleted = [
+      {
+        ...removed,
+        deleted: { ...removed.deleted, version: "gone-v1" },
+        restore: "settled-v1",
+      },
+    ];
+    const harness = mountBuiltInPage(shell, false, "editor");
+    const user = userEvent.setup();
+    await openBuiltIn(user);
+    await waitFor(() =>
+      expect(
+        harness.queryClient.getQueryState(
+          skillStoreQueryKeys.deleted(SIGNED_IN_USER, ENVIRONMENT_ID),
+        )?.status,
+      ).toBe("success"),
+    );
+
+    shell.skills = [changedSkill({ frozen: true })];
+    shell.failing.set("deleted", { kind: "no_response" });
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => expect(shell.callsTo("deleted")).toHaveLength(2));
+    await waitFor(() =>
+      expect(
+        harness.queryClient.getQueryState(
+          skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
+        )?.fetchStatus,
+      ).toBe("idle"),
+    );
+    await waitFor(() =>
+      expect(
+        harness.queryClient.getQueryState(
+          skillStoreQueryKeys.deleted(SIGNED_IN_USER, ENVIRONMENT_ID),
+        )?.status,
+      ).toBe("error"),
+    );
+
+    expect(
+      await screen.findByRole("button", {
+        name: /traycer-changed.*Changed copy description\./,
+      }),
+    ).toBeTruthy();
+    expect(
+      await screen.findByText("Couldn't read Acme's skills."),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
+    expect(
+      await screen.findByText("Couldn't read Acme's skills."),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(screen.queryByText("traycer-changed")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
+  });
+
+  it("withholds History Restore until the list and Deleted reads are current", async () => {
+    const shell = shellWith(changedSkill(undefined));
+    shell.addVersion(
+      "earlier-v1",
+      { "SKILL.md": "Earlier copy.\n" },
+      { name: "traycer-changed" },
+    );
+    shell.histories.set("copy-changed", [
+      historyVersion({ version: "copy-v2", reason: "Current copy" }),
+      historyVersion({ version: "earlier-v1", reason: "Earlier copy" }),
+    ]);
+    const harness = mountBuiltInPage(shell, true, "admin");
+    const user = userEvent.setup();
+    await openBuiltIn(user);
+    const detail = await openShippedSkill(user, "traycer-changed");
+    await user.click(within(detail).getByRole("tab", { name: "History" }));
+    await user.click(
+      await within(detail).findByRole("button", { name: /Earlier copy/ }),
+    );
+    const restore = await within(detail).findByRole("button", {
+      name: "Restore this version",
+    });
+    const releaseList = shell.hold("list");
+    const releaseDeleted = shell.hold("deleted");
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => {
+      expect(
+        harness.queryClient.getQueryState(
+          skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
+        )?.fetchStatus,
+      ).toBe("fetching");
+      expect(
+        harness.queryClient.getQueryState(
+          skillStoreQueryKeys.deleted(SIGNED_IN_USER, ENVIRONMENT_ID),
+        )?.fetchStatus,
+      ).toBe("fetching");
+    });
+
+    try {
+      expect(restore.hasAttribute("disabled")).toBe(true);
+      expect(shell.writes()).toEqual([]);
+    } finally {
+      releaseList();
+      releaseDeleted();
+    }
+    await waitFor(() => {
+      expect(
+        harness.queryClient.getQueryState(
+          skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
+        )?.fetchStatus,
+      ).toBe("idle");
+      expect(
+        harness.queryClient.getQueryState(
+          skillStoreQueryKeys.deleted(SIGNED_IN_USER, ENVIRONMENT_ID),
+        )?.fetchStatus,
+      ).toBe("idle");
+    });
+    expect(restore.hasAttribute("disabled")).toBe(false);
   });
 
   it("opens a changed built-in's stored detail over the host-needed card", async () => {
@@ -995,6 +1551,7 @@ describe("the Built-in tab", () => {
     });
     const shell = shellWith(
       changedSkill({
+        frozen: true,
         shared: "ours-v1",
         inUse: {
           version: "ours-v1",
@@ -1016,6 +1573,11 @@ describe("the Built-in tab", () => {
     shell.addVersion(
       "ours-v1",
       { "SKILL.md": "Changed copy.\n" },
+      { name: "traycer-changed" },
+    );
+    shell.addVersion(
+      "traycer-v1",
+      { "SKILL.md": "New shipped instructions.\n" },
       { name: "traycer-changed" },
     );
     shell.addVersion(
@@ -1052,6 +1614,7 @@ describe("the Built-in tab", () => {
         ]);
         shell.skills = [
           changedSkill({
+            frozen: true,
             shared: "decline-v2",
             inUse: {
               version: "decline-v2",
@@ -1110,6 +1673,11 @@ describe("the Built-in tab", () => {
     const teamVersion = await within(detail).findByRole("button", {
       name: /Our current copy/,
     });
+    await user.click(teamVersion);
+    const teamDiff = await within(detail).findByTestId("diff-patch");
+    expect(teamDiff.textContent).toContain("-First app version.");
+    expect(teamDiff.textContent).toContain("+Changed copy.");
+    expect(teamDiff.textContent).not.toContain("New shipped instructions.");
     expect(within(teamVersion).getByText("Current")).toBeTruthy();
     const marker = await within(detail).findByRole("button", {
       name: /Traycer.*Traycer's version/,
@@ -1322,6 +1890,269 @@ describe("the Built-in tab", () => {
           .getAttribute("aria-checked"),
       ).toBe("false");
     });
+  });
+
+  it("adopts the changed shipped release before unfreezing an existing following copy", async () => {
+    const releaseBFiles = [
+      {
+        path: "SKILL.md",
+        content: btoa(
+          "---\nname: traycer-new\ndescription: Instructions for traycer-new.\n---\nRelease B instructions.\n",
+        ),
+      },
+      {
+        path: "guide.txt",
+        content: btoa("Release B guide.\n"),
+      },
+    ];
+    const shell = shellWith(
+      listedSkill({
+        skillId: "copy-new",
+        builtIn: { name: "traycer-new", settled: "release-a-v1" },
+        shared: "release-a-v1",
+        frozen: true,
+        inUse: null,
+        waiting: [],
+      }),
+    );
+    shell.addVersion(
+      "release-a-v1",
+      { "SKILL.md": "Release A instructions.\n" },
+      { name: "traycer-new" },
+    );
+    shell.onWrite = (operation) => {
+      if (operation.kind === "adopt") {
+        shell.skills = [
+          listedSkill({
+            skillId: "copy-new",
+            builtIn: { name: "traycer-new", settled: "release-b-v2" },
+            shared: "release-b-v2",
+            frozen: true,
+            inUse: null,
+            waiting: [],
+          }),
+        ];
+        shell.addVersion(
+          "release-b-v2",
+          { "SKILL.md": "Release B instructions.\n" },
+          { name: "traycer-new" },
+        );
+        return answered({
+          outcome: "adopted",
+          skillId: "copy-new",
+          version: "release-b-v2",
+        });
+      }
+      shell.skills = shell.skills.map((skill) => ({ ...skill, frozen: false }));
+      return answered({
+        outcome: "unfrozen",
+        skillId: "copy-new",
+        released: [],
+        stillWaiting: 0,
+      });
+    };
+    mountBuiltInPageWithOptions(shell, true, "admin", {
+      release: "app-v2",
+      readFiles: () => releaseBFiles,
+    });
+    const user = userEvent.setup();
+    await openBuiltIn(user);
+    const detail = await openShippedSkill(user, "traycer-new");
+    await within(detail).findByText("Follows Traycer");
+
+    await user.click(within(detail).getByRole("switch", { name: "Frozen" }));
+
+    await waitFor(() => {
+      expect(shell.writes().map((operation) => operation.kind)).toEqual([
+        "adopt",
+        "freeze",
+      ]);
+    });
+    expect(shell.writes()[0]).toMatchObject({
+      kind: "adopt",
+      release: "app-v2",
+      files: releaseBFiles,
+    });
+    expect(shell.writes()[1]).toMatchObject({
+      kind: "freeze",
+      skillId: "copy-new",
+      frozen: false,
+      reason: "Unfrozen",
+    });
+    await waitFor(() => {
+      expect(
+        within(detail)
+          .getByRole("switch", { name: "Frozen" })
+          .getAttribute("aria-checked"),
+      ).toBe("false");
+    });
+  });
+
+  it("uses the following copy's existing skill ID when it is frozen", async () => {
+    const shell = shellWith(
+      listedSkill({
+        skillId: "copy-new",
+        builtIn: { name: "traycer-new", settled: "marker-v1" },
+        shared: "marker-v1",
+        inUse: null,
+      }),
+    );
+    shell.onWrite = () => {
+      shell.skills = shell.skills.map((skill) => ({ ...skill, frozen: true }));
+      return answered({ outcome: "frozen", skillId: "copy-new", held: [] });
+    };
+    const shippedRead = Promise.withResolvers<void>();
+    const harness = mountBuiltInPageWithOptions(shell, true, "admin", {
+      readBarrier: shippedRead.promise,
+    });
+    const user = userEvent.setup();
+    await openBuiltIn(user);
+    const detail = await openShippedSkill(user, "traycer-new");
+    await waitFor(() =>
+      expect(
+        harness.messenger.calls.filter(
+          (call) => call.method === "environment.builtInSkills.read",
+        ),
+      ).toHaveLength(1),
+    );
+    const callsBeforeFreeze = shell.calls.length;
+    const freeze = within(detail).getByRole("switch", { name: "Frozen" });
+    expect(freeze.hasAttribute("disabled")).toBe(false);
+    await user.click(freeze);
+
+    await waitFor(() =>
+      expect(shell.writes()).toEqual([
+        {
+          kind: "freeze",
+          skillId: "copy-new",
+          frozen: true,
+          reason: "Frozen",
+        },
+      ]),
+    );
+    expect(
+      harness.messenger.calls.filter(
+        (call) => call.method === "environment.builtInSkills.read",
+      ),
+    ).toHaveLength(1);
+    const actionCalls = shell.calls.slice(callsBeforeFreeze);
+    const freezeCallIndex = actionCalls.findIndex(
+      (call) => call.route === "write",
+    );
+    expect(freezeCallIndex).toBeGreaterThanOrEqual(0);
+    expect(
+      actionCalls
+        .slice(0, freezeCallIndex)
+        .some((call) => call.route === "list"),
+    ).toBe(false);
+    await waitFor(() =>
+      expect(freeze.getAttribute("aria-checked")).toBe("true"),
+    );
+    shippedRead.resolve();
+    await within(detail).findByText("Shipped copy.");
+  });
+
+  it("does not finish a first Remove after the same person signs out and back in", async () => {
+    const shell = shellWith();
+    shell.onWrite = (operation) => {
+      if (operation.kind === "adopt") {
+        setAdoptedCopy(shell, {
+          name: "traycer-new",
+          skillId: "copy-new",
+          version: "copy-new-v1",
+          waiting: [],
+          frozen: true,
+        });
+        return answered({
+          outcome: "adopted",
+          skillId: "copy-new",
+          version: "copy-new-v1",
+        });
+      }
+      shell.skills = [];
+      shell.deleted = [
+        deletedBuiltIn({ skillId: "copy-new", name: "traycer-new" }),
+      ];
+      return answered({
+        outcome: "live",
+        skillId: "copy-new",
+        version: "gone-v1",
+      });
+    };
+    const harness = mountBuiltInPage(shell, true, "admin");
+    const isOriginalSignInCurrent = harness.auth.signInCurrent.bind(
+      harness.auth,
+    );
+    let signedInAgain = false;
+    vi.spyOn(harness.auth, "signInCurrent").mockImplementation((chosen) =>
+      signedInAgain ? false : isOriginalSignInCurrent(chosen),
+    );
+    const user = userEvent.setup();
+    await openBuiltIn(user);
+    const detail = await openShippedSkill(user, "traycer-new");
+    await user.click(within(detail).getByRole("button", { name: "More" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
+    const confirmation = await screen.findByRole("dialog", {
+      name: "Remove traycer-new?",
+    });
+    const releaseAdopt = shell.hold("write");
+    await user.click(
+      within(confirmation).getByRole("button", { name: "Remove" }),
+    );
+    await waitFor(() => expect(shell.callsTo("write")).toHaveLength(1));
+
+    act(() =>
+      useAuthStore.setState({
+        status: "signed-out",
+        profile: null,
+        contextMetadata: null,
+        shareableTeams: [],
+        subscriptionStatus: null,
+      }),
+    );
+    signedInAgain = true;
+    signInAsPerson(harness, shell);
+    releaseAdopt();
+
+    await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
+    expect(shell.writes().map((operation) => operation.kind)).toEqual([
+      "adopt",
+    ]);
+  });
+
+  it("reuses the open dialog's version read after returning from History", async () => {
+    const shell = shellWith(changedSkill(undefined));
+    shell.histories.set("copy-changed", [
+      historyVersion({ version: "copy-v2", reason: "Current copy" }),
+    ]);
+    const harness = mountBuiltInPage(shell, true, "admin");
+    const user = userEvent.setup();
+    await openBuiltIn(user);
+    const detail = await openShippedSkill(user, "traycer-changed");
+    await within(detail).findByText("Changed copy.");
+    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+    const versionReads = shell
+      .callsTo("version")
+      .filter((call) => call.body.version === "copy-v2").length;
+    expect(versionReads).toBe(1);
+
+    await user.click(within(detail).getByRole("tab", { name: "History" }));
+    expect(
+      await within(detail).findByRole("button", { name: /Current/ }),
+    ).toBeTruthy();
+    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+    const readsBeforeReturning = shell
+      .callsTo("version")
+      .filter((call) => call.body.version === "copy-v2").length;
+    await user.click(within(detail).getByRole("tab", { name: "Skill" }));
+    await within(detail).findByText("Changed copy.");
+    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+
+    expect(
+      shell
+        .callsTo("version")
+        .filter((call) => call.body.version === "copy-v2"),
+    ).toHaveLength(readsBeforeReturning);
   });
 
   it("adopts before the first removal, removes the built-in copy, and leaves subsequent updates out of Built-in", async () => {

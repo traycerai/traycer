@@ -51,7 +51,11 @@ import type {
   DeletedSkill,
   ListedSkill,
 } from "@/lib/skill-store/skill-store-answers";
-import { hasSkillRow, type LevelFilter } from "./skill-list-model";
+import {
+  hasSkillRow,
+  skillListsForActions,
+  type LevelFilter,
+} from "./skill-list-model";
 
 /**
  * The Skills page where settings are open for an environment: the team's
@@ -70,6 +74,15 @@ export function SkillsSettingsPage(props: {
     queryClient.getQueryState<SkillListAnswer>(listKey),
   );
   const deleted = useDeletedSkillsQuery(props.environmentId);
+  const deletedKey = skillStoreQueryKeys.deleted(userId, props.environmentId);
+  const subscribeDeleted = useQueryEntrySubscribe(deletedKey);
+  const deletedState = useSyncExternalStore(subscribeDeleted, () =>
+    queryClient.getQueryState<readonly DeletedSkill[] | null>(deletedKey),
+  );
+  const { status, removedHere, deletedView } = skillListsForActions(
+    listState,
+    deletedState,
+  );
   useRereadSkillStoreOnFocus(props.environmentId);
   // The page is keyed by the configuration, so leaving it or switching
   // configuration drops these. A trip through Deleted does not.
@@ -77,7 +90,7 @@ export function SkillsSettingsPage(props: {
   const [search, setSearch] = useState("");
   const [tab, setTab] = useState("skills");
   const { open, setOpen, shown, openSkill, clearReview, writing } =
-    usePageSelection(props.environmentId, listState, deleted.data, setTab);
+    usePageSelection(props.environmentId, listState, removedHere, setTab);
   const rowCount = list.data?.skills.filter(hasSkillRow).length;
   return (
     <SettingsPanelShell
@@ -108,7 +121,7 @@ export function SkillsSettingsPage(props: {
           <TabsTrigger value="built-in">Built-in</TabsTrigger>
           <TabsTrigger value="deleted">
             Deleted
-            <TabCount count={deleted.data?.length} />
+            <TabCount count={deletedView.rows?.length} />
           </TabsTrigger>
         </TabsList>
         <TabsContent value="skills">
@@ -127,6 +140,8 @@ export function SkillsSettingsPage(props: {
             environmentId={props.environmentId}
             list={list}
             deleted={deleted}
+            storeStatus={status}
+            removedHere={removedHere}
             open={open}
             followingName={followingName(shown)}
             writePending={writing}
@@ -141,8 +156,11 @@ export function SkillsSettingsPage(props: {
         <TabsContent value="deleted">
           <DeletedSkillsTab
             environmentId={props.environmentId}
-            list={list}
-            deleted={deleted}
+            view={deletedView}
+            onRetry={() => {
+              void list.refetch();
+              void deleted.refetch();
+            }}
           />
         </TabsContent>
       </Tabs>
@@ -151,6 +169,7 @@ export function SkillsSettingsPage(props: {
           key={shown.skill.skillId}
           environmentId={props.environmentId}
           skill={shown.skill}
+          storeStatus={status}
           onClose={() => setOpen(null)}
           onRemoved={() => {
             setOpen(null);

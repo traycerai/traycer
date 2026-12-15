@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import type { UseQueryResult } from "@tanstack/react-query";
 import { MarkdownPreview } from "@/components/markdown-edit-preview";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import {
@@ -7,11 +8,11 @@ import {
 } from "@/components/settings/panels/provider-skill-markdown";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import {
-  useSkillFileTextQuery,
-  useSkillVersionQuery,
-} from "@/hooks/skill-store/use-skill-store-reads";
-import type { SkillVersionFile } from "@/lib/skill-store/skill-store-answers";
+import { useSkillFileTextQuery } from "@/hooks/skill-store/use-skill-store-reads";
+import type {
+  SkillVersion,
+  SkillVersionFile,
+} from "@/lib/skill-store/skill-store-answers";
 import { NO_PREVIEW, READ_SKILL_FAILED } from "./skill-dialog-words";
 import { compareSkillPaths } from "./skill-files";
 
@@ -19,14 +20,10 @@ import { compareSkillPaths } from "./skill-files";
 export function SkillFilesTab(props: {
   readonly environmentId: string;
   readonly skillId: string;
-  readonly version: string;
+  readonly version: UseQueryResult<SkillVersion>;
 }): ReactNode {
   const [chosenPath, setChosenPath] = useState<string | null>(null);
-  const version = useSkillVersionQuery(
-    props.environmentId,
-    props.skillId,
-    props.version,
-  );
+  const { version } = props;
   if (version.isError) {
     return (
       <div className="px-5 py-4">

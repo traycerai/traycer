@@ -7,6 +7,7 @@ import { authorName } from "@/lib/skill-store/skill-store-words";
 /** One line of History: who made the version, why, and who approved it when an admin accepted an agent's change. */
 export type HistoryEntry = {
   readonly version: string;
+  readonly beforeVersion: string | null;
   readonly who: string;
   readonly reason: string;
   readonly at: number;
@@ -44,40 +45,43 @@ export function historyEntries(
     inUse?.settled?.took === "nothing" || inUse === undefined
       ? previousShared
       : inUse;
-  const others = versions
-    .filter(
-      (version) =>
-        version !== current &&
-        (isSharedContent(version) || version.version === markerVersion),
-    )
-    .toReversed();
-  return {
-    entries: (current === undefined ? others : [current, ...others]).map(
-      historyEntry,
-    ),
-    currentVersion: current?.version ?? null,
-  };
+  const entries: HistoryEntry[] = [];
+  let currentEntry: HistoryEntry | null = null;
+  let beforeVersion: string | null = null;
+  for (const version of versions) {
+    const shared = isSharedContent(version);
+    if (version === current)
+      currentEntry = historyEntry(version, beforeVersion);
+    else if (shared || version.version === markerVersion)
+      entries.push(historyEntry(version, beforeVersion));
+    if (shared) beforeVersion = version.version;
+  }
+  entries.reverse();
+  if (currentEntry !== null) entries.unshift(currentEntry);
+  return { entries, currentVersion: current?.version ?? null };
 }
 
 function isSharedContent(version: SkillHistoryVersion): boolean {
   return version.shared && version.settled?.took !== "nothing";
 }
 
-function historyEntry(version: SkillHistoryVersion): HistoryEntry {
+function historyEntry(
+  version: SkillHistoryVersion,
+  beforeVersion: string | null,
+): HistoryEntry {
+  const base = { version: version.version, at: version.at, beforeVersion };
   if (version.settled?.took === "request") {
     return {
-      version: version.version,
+      ...base,
       who: authorName(version.settled.by),
       reason: version.settled.reason,
-      at: version.at,
       approvedBy: authorName(version.by),
     };
   }
   return {
-    version: version.version,
+    ...base,
     who: authorName(version.by),
     reason: version.reason,
-    at: version.at,
     approvedBy: null,
   };
 }

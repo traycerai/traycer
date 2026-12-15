@@ -45,6 +45,7 @@ import {
 } from "./skill-dialog-words";
 import { SkillFilesTab } from "./skill-files-tab";
 import { SkillHistoryTab } from "./skill-history-tab";
+import type { SkillListsStatus } from "./skill-list-model";
 import { SkillHeaderPlaceChip } from "./skill-widen-menu";
 
 function focusPanelRatherThanPlaceChip(event: Event): void {
@@ -58,12 +59,14 @@ function focusPanelRatherThanPlaceChip(event: Event): void {
 export function SkillDialog(props: {
   readonly environmentId: string;
   readonly skill: SkillWithCopy;
+  readonly storeStatus: SkillListsStatus;
   readonly onClose: () => void;
   readonly onRemoved: () => void;
   readonly onReview: (change: WaitingChange) => void;
 }): ReactNode {
   const { skill } = props;
   const changeable = changeableSkill(skill);
+  const canChange = skill.builtIn === null || props.storeStatus === "ready";
   const version = useSkillVersionQuery(
     props.environmentId,
     skill.skillId,
@@ -132,7 +135,8 @@ export function SkillDialog(props: {
       status={status}
       pending={writing}
       freezePending={freeze.isPending}
-      canAct
+      canAct={skill.builtIn === null || props.storeStatus !== "failed"}
+      canChange={canChange}
       canRemove={changeable !== null}
       confirmRemoval={skill.builtIn === null || skill.reviewer}
       removalBase={target.base}
@@ -141,13 +145,14 @@ export function SkillDialog(props: {
         <SkillFilesTab
           environmentId={props.environmentId}
           skillId={skill.skillId}
-          version={skill.inUse.version}
+          version={version}
         />
       }
       history={
         <SkillHistoryTab
           environmentId={props.environmentId}
           skill={skill}
+          canRestore={canChange}
           onClose={props.onClose}
         />
       }
@@ -189,6 +194,7 @@ type SkillDialogViewProps = {
   readonly pending: boolean;
   readonly freezePending: boolean;
   readonly canAct: boolean;
+  readonly canChange: boolean;
   readonly canRemove: boolean;
   readonly confirmRemoval: boolean;
   readonly removalBase: string | null;
@@ -318,8 +324,9 @@ function SkillConfirmation(props: {
       cascadeSummary={null}
       actionLabel={props.showReset ? "Reset" : "Remove"}
       isPending={props.view.pending}
-      blockedReason={null}
+      blockedReason={props.view.canChange ? null : ""}
       onConfirm={() => {
+        if (!props.view.canChange) return;
         if (props.showReset && props.view.onReset !== null)
           props.view.onReset(props.onDismiss);
         else if (props.showRemoval && props.confirm?.kind === "remove")
@@ -345,7 +352,7 @@ function SkillDialogMenu(
       <DropdownMenuContent align="end">
         {props.onReset !== null ? (
           <DropdownMenuItem
-            disabled={props.pending || !props.canAct}
+            disabled={props.pending || !props.canAct || !props.canChange}
             onSelect={() => props.onConfirm("reset")}
           >
             Reset
@@ -353,7 +360,7 @@ function SkillDialogMenu(
         ) : null}
         <DropdownMenuItem
           variant="destructive"
-          disabled={props.pending || !props.canAct}
+          disabled={props.pending || !props.canAct || !props.canChange}
           onSelect={() => {
             if (props.confirmRemoval) props.onConfirm("remove");
             else props.remove();

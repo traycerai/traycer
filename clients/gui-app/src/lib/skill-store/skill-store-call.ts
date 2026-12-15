@@ -140,6 +140,10 @@ export async function readSkillStore<T>(
   return parsed.data;
 }
 
+export type SkillStoreWriteAnswer =
+  | { readonly kind: "written"; readonly answer: SkillWritten }
+  | { readonly kind: "stale" };
+
 /**
  * A write's answer: what was written, or `stale` when it came too late (409)
  * and nothing was written. Any other answer, an unreadable one included,
@@ -148,10 +152,7 @@ export async function readSkillStore<T>(
 export async function writeSkillStore(
   caller: SkillStoreCaller,
   operation: object,
-): Promise<
-  | { readonly kind: "written"; readonly answer: SkillWritten }
-  | { readonly kind: "stale" }
-> {
+): Promise<SkillStoreWriteAnswer> {
   const answer = await callSkillStore(caller, "write", { operation });
   if (answer.status === 409 && skillStaleSchema.safeParse(answer.body).success)
     return { kind: "stale" };

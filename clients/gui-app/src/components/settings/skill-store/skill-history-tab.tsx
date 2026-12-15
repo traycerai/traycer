@@ -20,6 +20,7 @@ import { SkillVersionComparison } from "./skill-version-comparison";
 export function SkillHistoryTab(props: {
   readonly environmentId: string;
   readonly skill: ListedSkill;
+  readonly canRestore: boolean;
   readonly onClose: () => void;
 }): ReactNode {
   const history = useSkillHistoryQuery(
@@ -52,11 +53,8 @@ export function SkillHistoryTab(props: {
     props.skill.inUse?.version ?? props.skill.shared ?? "",
     props.skill.builtIn?.settled ?? null,
   );
-  const chosenIndex = Math.max(
-    0,
-    entries.findIndex((entry) => entry.version === chosenVersion),
-  );
-  const chosen = entries.at(chosenIndex);
+  const chosen =
+    entries.find((entry) => entry.version === chosenVersion) ?? entries.at(0);
   const changeable = changeableSkill(props.skill);
   return (
     <div className="flex min-h-0 flex-1 flex-col sm:grid sm:grid-cols-10">
@@ -78,7 +76,7 @@ export function SkillHistoryTab(props: {
             key={chosen.version}
             environmentId={props.environmentId}
             skill={props.skill}
-            beforeVersion={entries.at(chosenIndex + 1)?.version ?? null}
+            beforeVersion={chosen.beforeVersion}
             version={chosen.version}
             action={
               changeable === null ||
@@ -87,6 +85,7 @@ export function SkillHistoryTab(props: {
                   environmentId={props.environmentId}
                   skill={changeable}
                   version={chosen.version}
+                  available={props.canRestore}
                   onRestored={(version) => {
                     if (props.skill.builtIn?.settled === version)
                       props.onClose();
@@ -138,7 +137,7 @@ function HistoryEntryButton(props: {
   );
 }
 
-/** What the chosen entry changed against the one below it. */
+/** What the chosen entry changed against its preceding shared version. */
 function EntryComparison(props: {
   readonly environmentId: string;
   readonly skill: ListedSkill;
@@ -172,6 +171,7 @@ function RestoreThisVersion(props: {
   readonly environmentId: string;
   readonly skill: ChangeableSkill;
   readonly version: string;
+  readonly available: boolean;
   readonly onRestored: (version: string) => void;
 }): ReactNode {
   const restore = useSkillRestore(props.environmentId, props.skill, (request) =>
@@ -183,10 +183,11 @@ function RestoreThisVersion(props: {
       type="button"
       variant="outline"
       size="sm"
-      disabled={writing}
-      onClick={() =>
-        restore.mutate({ base: props.skill.base, version: props.version })
-      }
+      disabled={writing || !props.available}
+      onClick={() => {
+        if (props.available)
+          restore.mutate({ base: props.skill.base, version: props.version });
+      }}
     >
       {restore.isPending ? <MutedAgentSpinner /> : null}
       Restore this version

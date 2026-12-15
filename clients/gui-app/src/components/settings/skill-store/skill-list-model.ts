@@ -1,11 +1,98 @@
+import type { QueryState } from "@tanstack/react-query";
 import { collapseToSingleLine } from "@/lib/text/format-single-line";
 import type {
+  DeletedSkill,
   ListedSkill,
+  SkillList,
   SkillPlace,
   SkillWithCopy,
   WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
 import { placeWords, widestPlace } from "@/lib/skill-store/skill-store-words";
+
+export type SkillListsStatus = "reading" | "ready" | "failed";
+
+export interface DeletedSkillsView {
+  readonly rows:
+    | readonly {
+        readonly skill: DeletedSkill;
+        readonly restore: string | null;
+        readonly waiting: boolean;
+      }[]
+    | undefined;
+  readonly failed: boolean;
+}
+
+/** Reconcile the two reads once for the Deleted rows, badge and write gates. */
+export function skillListsForActions(
+  list: QueryState<SkillList | null> | undefined,
+  deleted: QueryState<readonly DeletedSkill[] | null> | undefined,
+): {
+  readonly status: SkillListsStatus;
+  readonly removedHere: readonly DeletedSkill[] | undefined;
+  readonly deletedView: DeletedSkillsView;
+} {
+  const listData = list?.data;
+  const deletedData = deleted?.data;
+  if (listData === null || deletedData === null)
+    return {
+      status: "failed",
+      removedHere: undefined,
+      deletedView: { rows: undefined, failed: true },
+    };
+
+  const knownSkills = new Map(
+    listData?.skills.map((skill) => [skill.skillId, skill]),
+  );
+  let builtInConflict = false;
+  const removedHere = deletedData?.filter((row) => {
+    const known = knownSkills.get(row.skillId);
+    const matches =
+      known === undefined ||
+      (known.inUse === null && known.shared === row.deleted.version);
+    if (!matches && row.builtIn) builtInConflict = true;
+    return matches;
+  });
+  const listReady = currentSkillRead(list);
+  const deletedFailed = deleted?.status === "error";
+  const readFailed = list?.status === "error" || deletedFailed;
+  return {
+    status: skillListsStatus(listReady, deleted, readFailed || builtInConflict),
+    removedHere,
+    deletedView: {
+      failed: removedHere === undefined ? deletedFailed : readFailed,
+      rows: removedHere?.map((skill) => {
+        const hasWaiting =
+          (knownSkills.get(skill.skillId)?.waiting.length ?? 0) > 0;
+        return {
+          skill,
+          restore:
+            !skill.builtIn || (listReady && !hasWaiting) ? skill.restore : null,
+          waiting: !skill.builtIn || listReady ? hasWaiting : false,
+        };
+      }),
+    },
+  };
+}
+
+function skillListsStatus(
+  listReady: boolean,
+  deleted: QueryState | undefined,
+  failed: boolean,
+): SkillListsStatus {
+  if (failed) return "failed";
+  return listReady && currentSkillRead(deleted) ? "ready" : "reading";
+}
+
+/** These reads age out immediately for refetch-on-mount; invalidation marks an unread change. */
+function currentSkillRead(read: QueryState | undefined): boolean {
+  return (
+    read?.status === "success" &&
+    read.fetchStatus === "idle" &&
+    !read.isInvalidated &&
+    read.data !== undefined
+  );
+}
 
 /** The levels a skill can sit at, in the canvas's order. */
 export type SkillLevel = "environment" | "bots" | "tasks";

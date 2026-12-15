@@ -11,8 +11,11 @@ import { toast } from "sonner";
 import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
-  onWritePress,
+  failedOnPress,
+  pressEndedError,
+  sendOnPress,
   useWritePress,
+  writePressEnded,
   type WritePress,
 } from "@/hooks/use-write-press";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
@@ -32,6 +35,7 @@ import {
 import {
   writeSkillStore,
   type SkillStoreCaller,
+  type SkillStoreWriteAnswer,
 } from "@/lib/skill-store/skill-store-call";
 import { sayChangedWhileLooking } from "@/lib/skill-store/skill-store-words";
 import {
@@ -52,6 +56,10 @@ export type SkillWriteResult =
       readonly settles: readonly string[] | null;
     }
   | { readonly kind: "stale" };
+
+export interface SkillWriteCaller extends SkillStoreCaller {
+  readonly write: (operation: object) => Promise<SkillStoreWriteAnswer>;
+}
 
 interface SkillWrite {
   /** Sent as the store's operation, with the fixed reason it records. */
@@ -79,7 +87,7 @@ export function useSkillStoreWrite<TVariables>(
   options: {
     readonly failure: (variables: TVariables) => string;
     readonly prepare: (
-      caller: SkillStoreCaller,
+      caller: SkillWriteCaller,
       variables: TVariables,
     ) => SkillWrite | null | Promise<SkillWrite | null>;
     readonly otherSkillId: string | null;
@@ -107,20 +115,25 @@ export function useSkillStoreWrite<TVariables>(
   >(press, {
     mutationKey,
     mutationFn: (variables: TVariables, write: WritePress) => {
-      return onWritePress(
+      return failedOnPress(
         write,
         "skills.write",
         null,
         async (): Promise<SkillWriteResult> => {
+          if (writePressEnded(write))
+            throw pressEndedError(write, "skills.write", null, null);
           if (auth === null || userId === null)
             throw new Error("Sign in again.");
           const caller = { auth, environmentId, userId };
-          const prepared = prepare(caller, variables);
-          // A plain write takes its credential without yielding after the press check.
+          const send = (operation: object): Promise<SkillStoreWriteAnswer> =>
+            sendOnPress(write, "skills.write", null, () =>
+              writeSkillStore(caller, operation),
+            );
+          const prepared = prepare({ ...caller, write: send }, variables);
           const described =
             prepared instanceof Promise ? await prepared : prepared;
           if (described === null) return { kind: "stale" };
-          const result = await writeSkillStore(caller, described.operation);
+          const result = await send(described.operation);
           if (result.kind === "stale") return result;
           const notice = described.notice(result.answer);
           if (notice === null) throw new Error();
