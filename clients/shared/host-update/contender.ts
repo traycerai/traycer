@@ -10,8 +10,10 @@ import {
   commitAttemptMutation,
   commitExecutorOnlyAttemptMutation,
   discardAttemptRecordForUninstall,
+  discardCorruptAttemptRecord,
   pruneTerminalAttemptRecord,
   readUpdateAttemptRecord,
+  readUpdateAttemptRecordProvingAbsence,
   type AttemptCommitOutcome,
   type AttemptDiscardOutcome,
   type AttemptMutationIntent,
@@ -900,7 +902,10 @@ export type UpdateContenderOutcome<T> =
 export type WithUpdateExecutorCompletionSegmentOptions = Omit<
   WithUpdateContenderOptions,
   "admission"
->;
+> & {
+  /** Only a fresh update supplies this check. A stale dispatcher must refuse before removal. */
+  readonly authorizeCorruptAttemptRepair?: (() => Promise<void>) | null;
+};
 
 /**
  * The shared enforcement/shadow boundary for all current contenders.
@@ -922,6 +927,7 @@ export async function withUpdateContender<T>(
   return withUpdateContenderInternal(
     options,
     (capability, context) => run(capability, context),
+    null,
     null,
   );
 }
@@ -953,6 +959,7 @@ export async function withSupervisorRelaunchContender<T>(
     { ...options, admission: "supervisor-relaunch-maintenance" },
     (capability, context) => run(capability, context),
     options.readInstalledIdentity,
+    null,
   );
 }
 
@@ -1018,6 +1025,7 @@ export async function withLifecycleTeardownContender<T>(
     { ...options, admission: "lifecycle-teardown-maintenance" },
     (capability, context) => run(capability, context),
     options.readInstalledIdentity,
+    null,
   );
 }
 
@@ -1050,6 +1058,7 @@ export async function withUpdateExecutorCompletionSegment<T>(
       }
     },
     null,
+    options.authorizeCorruptAttemptRepair ?? null,
   );
 }
 
@@ -1157,6 +1166,7 @@ async function withUpdateContenderInternal<T>(
   // only one that consults it. `null` everywhere else, and a `null` reader can
   // only ever refuse - there is no arm where its absence widens an admission.
   readInstalledIdentity: SupervisorRelaunchIdentityReader | null,
+  authorizeCorruptAttemptRepair: (() => Promise<void>) | null,
 ): Promise<UpdateContenderOutcome<T>> {
   // The attempt lock lives directly under the canonical host home. First-run
   // install and Desktop activation legitimately contend before a legacy
@@ -1193,7 +1203,17 @@ async function withUpdateContenderInternal<T>(
     );
     if (live.kind !== "live") return { kind: "lock-not-live", verdict: live };
 
-    const record = await readUpdateAttemptRecord(options.hostHomeDir);
+    let record = await readUpdateAttemptRecord(options.hostHomeDir);
+    // Repair only at open. A fault appearing later must still stop a mutation
+    // selected against different evidence, even within this same segment.
+    if (record.kind === "corrupt" && authorizeCorruptAttemptRepair !== null) {
+      await authorizeCorruptAttemptRepair();
+      if (await discardCorruptAttemptRecord(acquisition.handle)) {
+        record = await readUpdateAttemptRecordProvingAbsence(
+          options.hostHomeDir,
+        );
+      }
+    }
     if (record.kind !== "absent" && record.kind !== "valid") {
       return {
         kind: "record-fail-closed",
