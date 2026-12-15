@@ -395,7 +395,13 @@ for (const phone of PHONES) {
       const beforeBubble = await boxOf(subject.bubble);
       const beforeRows = await visibleRowBoxes(page, rowKey);
       const beforeScroll = await scrollTopOf(page);
+      const beforeHeight = await page
+        .locator(SCROLLER)
+        .evaluate((el) => el.scrollHeight);
       await page.evaluate(() => window.__courierBubbleLineRoom?.appendSend());
+      await expect
+        .poll(() => page.locator(SCROLLER).evaluate((el) => el.scrollHeight))
+        .toBeGreaterThan(beforeHeight);
       await nextFrames(page, 10);
       expect(await boxOf(subject.bubble)).toEqual(beforeBubble);
       expect(await visibleRowBoxes(page, rowKey)).toEqual(beforeRows);
@@ -433,7 +439,13 @@ for (const phone of PHONES) {
       const beforeScroll = await scrollTopOf(page);
 
       for (let index = 0; index < 10; index += 1) {
+        const beforeHeight = await page
+          .locator(SCROLLER)
+          .evaluate((el) => el.scrollHeight);
         await page.evaluate(() => window.__courierBubbleLineRoom?.appendSend());
+        await expect
+          .poll(() => page.locator(SCROLLER).evaluate((el) => el.scrollHeight))
+          .toBeGreaterThan(beforeHeight);
         await nextFrames(page, 3);
         expect(await boxOf(subject.bubble)).toEqual(beforeBubble);
         expect(await visibleRowBoxes(page, rowKey)).toEqual(beforeRows);
@@ -555,7 +567,13 @@ for (const phone of PHONES) {
           );
         }
         await expectNoOverlay(page);
+        const beforeHeight = await page
+          .locator(SCROLLER)
+          .evaluate((el) => el.scrollHeight);
         await page.evaluate(() => window.__courierBubbleLineRoom?.appendSend());
+        await expect
+          .poll(() => page.locator(SCROLLER).evaluate((el) => el.scrollHeight))
+          .toBeGreaterThan(beforeHeight);
         await expect.poll(async () => scrollTopOf(page)).toBeGreaterThan(0);
         await expect
           .poll(async () =>
@@ -1730,6 +1748,58 @@ test.describe("phone 390 keyboard dismissal", () => {
       first.group.locator("[data-courier-touch-trigger]"),
     ).toHaveAttribute("aria-expanded", "false");
   });
+
+  test("a tap waiting for the keyboard is dropped when focus returns to the composer", async ({
+    page,
+  }) => {
+    await openTouch(page, "&react=1");
+    const subject = await subjectOf(page, "Tail");
+    const trigger = subject.group.locator("[data-courier-touch-trigger]");
+    const composer = page.getByTestId("fixture-composer");
+    await composer.focus();
+    await page.evaluate(() => {
+      document.documentElement.style.setProperty("--keyboard-inset", "336px");
+    });
+
+    const point = await bodyPointWithinVisibleList(subject);
+    await page.clock.install();
+    await page.touchscreen.tap(point.x, point.y);
+    await expect(composer).not.toBeFocused();
+    await composer.focus();
+    // Past the 600 ms cap.
+    await page.clock.runFor(700);
+    await expect(dialogOf(page)).toHaveCount(0);
+    await expect(trigger).toHaveAttribute("aria-expanded", "false");
+  });
+
+  test("a tap waiting for the keyboard opens nothing when its message leaves the list", async ({
+    page,
+  }) => {
+    await openTouch(page, "&react=1");
+    const first = await subjectOf(page, "Tail");
+    const other = await subjectOf(page, "Plain line 1");
+    const firstTrigger = first.group.locator("[data-courier-touch-trigger]");
+    await page.getByTestId("fixture-composer").focus();
+    await page.evaluate(() =>
+      document.documentElement.style.setProperty("--keyboard-inset", "336px"),
+    );
+    const point = await bodyPointWithinVisibleList(first);
+    await page.touchscreen.tap(point.x, point.y);
+    await expect(page.getByTestId("fixture-composer")).not.toBeFocused();
+    await page.evaluate(() => window.__courierBubbleLineRoom?.unbindScope());
+    await page.evaluate(() =>
+      document.documentElement.style.removeProperty("--keyboard-inset"),
+    );
+    await nextFrames(page, 12);
+    await expect(dialogOf(page)).toHaveCount(0);
+    await page.evaluate(() => window.__courierBubbleLineRoom?.bindScope());
+    await expect(firstTrigger).toHaveAttribute("aria-expanded", "false");
+    await tapBubble(other);
+    await expect(dialogOf(page)).toHaveCount(1);
+    await expect(
+      other.group.locator("[data-courier-touch-trigger]"),
+    ).toHaveAttribute("aria-expanded", "true");
+  });
 });
 
 for (const textFingerLiftsFirst of [true, false]) {
@@ -1770,6 +1840,8 @@ for (const textFingerLiftsFirst of [true, false]) {
           type: "touchEnd",
           touchPoints: [litPoint],
         });
+        await expect(dialogOf(page)).toHaveCount(1);
+        await page.keyboard.press("Escape");
         await cdp.send("Input.dispatchTouchEvent", {
           type: "touchEnd",
           touchPoints: [],
@@ -1779,6 +1851,8 @@ for (const textFingerLiftsFirst of [true, false]) {
           type: "touchEnd",
           touchPoints: [dimPoint],
         });
+        await expect(dialogOf(page)).toHaveCount(1);
+        await page.keyboard.press("Escape");
         await cdp.send("Input.dispatchTouchEvent", {
           type: "touchEnd",
           touchPoints: [],
@@ -1786,9 +1860,12 @@ for (const textFingerLiftsFirst of [true, false]) {
       }
       await cdp.detach();
 
-      await page.keyboard.press("Escape");
       await expectNoOverlay(page);
+      const beforeHeight = await scroller.evaluate((el) => el.scrollHeight);
       await page.evaluate(() => window.__courierBubbleLineRoom?.appendSend());
+      await expect
+        .poll(() => scroller.evaluate((el) => el.scrollHeight))
+        .toBeGreaterThan(beforeHeight);
       await nextFrames(page, 40);
       const gap = await scroller.evaluate(
         (el) => el.scrollHeight - el.scrollTop - el.clientHeight,
