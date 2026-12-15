@@ -40,23 +40,19 @@ import {
   type MaintainVisibleContentPositionConfig,
   type OnViewableItemsChangedInfo,
 } from "@legendapp/list/react";
-import type { PrLightItem } from "@traycer/protocol/host/pr-schemas";
 import { appLogger } from "@/lib/logger";
 import { CHAT_TRANSCRIPT_COLUMN_CLASS } from "@/components/chat/chat-transcript-column";
 import { cn } from "@/lib/utils";
 import { ChatEmptyState } from "@/components/chat/chat-empty-state";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
-import { CourierPullRequestCard } from "@/components/courier/courier-cards";
 import { CourierRowAuthor } from "@/components/courier/courier-row-author";
 import {
   CourierSkinContext,
   useCourierSkin,
 } from "@/components/courier/courier-skin-context";
 import {
-  CourierPullRequestCardsContext,
   CourierThreadContext,
   useCourierThreadMarks,
-  type CourierPullRequestCards,
 } from "@/components/courier/courier-thread-context";
 import type { CourierThreadMarks } from "@/components/courier/courier-thread-marks";
 import { useTimestampsShown } from "@/components/chat/use-timestamp-drawn";
@@ -561,8 +557,6 @@ export const ChatTimeline = memo(function ChatTimeline({
         {setupRows === null ? null : (
           <SandboxSetupSwitchRows switches={setupRows.footer} />
         )}
-        {/* While every row is a placeholder no row carries the cards. */}
-        <CourierStandalonePullRequestCards />
         {courierSkin ? null : CHAT_TIMELINE_LIST_FOOTER}
       </>
     ),
@@ -1202,55 +1196,16 @@ function courierRowPaddingClassName(
     : "pt-2.5 pb-2 [--chat-row-pad-top:0.625rem] [--chat-row-pad-bottom:0.5rem]";
 }
 
-/**
- * A transcript that draws no row: the conversation's header, and a bot
- * conversation's pull request cards on their own where the first row would
- * be (`standalone`), or the empty state when it has neither.
- */
 function ChatTimelineWithoutRows(props: {
   readonly header: ReactNode;
   readonly listHeader: ReactNode;
 }) {
-  const pullRequestCards = use(CourierPullRequestCardsContext);
-  if (
-    props.header === null &&
-    (pullRequestCards === null || pullRequestCards.standalone.length === 0)
-  ) {
+  if (props.header === null) {
     return <ChatEmptyState />;
   }
   return (
     <div className="flex h-full flex-col overflow-y-auto overscroll-y-contain">
       {props.listHeader}
-      <CourierStandalonePullRequestCards />
-    </div>
-  );
-}
-
-/**
- * A bot conversation's pull request cards while it draws no row, which the
- * provider decides (`standalone`): after the header and every row, so after
- * the placeholders of history not loaded yet, which keep their place as they
- * load. Nothing once a row is drawn, when each card goes with its row.
- */
-function CourierStandalonePullRequestCards() {
-  const pullRequestCards = use(CourierPullRequestCardsContext);
-  const readingWidth = useReadingWidthStyle();
-  if (pullRequestCards === null || pullRequestCards.standalone.length === 0) {
-    return null;
-  }
-  return (
-    <div
-      data-testid="courier-standalone-pull-requests"
-      className={cn(CHAT_TRANSCRIPT_COLUMN_CLASS, readingWidth.className)}
-      style={{ maxWidth: readingWidth.maxWidth }}
-    >
-      <CourierPullRequestCardList
-        cards={{
-          pullRequests: pullRequestCards.standalone,
-          open: pullRequestCards.open,
-        }}
-        className="pb-4.5"
-      />
     </div>
   );
 }
@@ -1301,7 +1256,6 @@ function CourierTimelineRow({
   highlightRow: boolean;
   share: ChatTimelineRowShare;
 }) {
-  const pullRequestCards = use(CourierPullRequestCardsContext);
   const readingWidth = useReadingWidthStyle();
   // A phone's runs stand closer.
   const phone = useIsMobileViewport();
@@ -1311,7 +1265,6 @@ function CourierTimelineRow({
   const cardRunTime = timesShown
     ? (marks.cardRunTime.get(rowKey) ?? null)
     : null;
-  const cards = rowPullRequestCards(pullRequestCards, message.id, part);
   const { actions } = share;
   return (
     <div
@@ -1334,10 +1287,6 @@ function CourierTimelineRow({
           {day}
         </span>
       )}
-      {cards.above === null ? null : (
-        // Earlier than the row: the gap under them is a run's end.
-        <CourierPullRequestCardList cards={cards.above} className="pb-4.5" />
-      )}
       {marks.unreadFrom === rowKey ? <CourierNewDivider /> : null}
       <CourierRowAuthor rowKey={rowKey} message={message} marks={marks}>
         <ChatMessage
@@ -1348,68 +1297,9 @@ function CourierTimelineRow({
           part={part}
         />
       </CourierRowAuthor>
-      {cards.below === null ? null : (
-        <CourierPullRequestCardList cards={cards.below} className="pt-2" />
-      )}
       {cardRunTime === null ? null : (
         <span className={COURIER_CARD_RUN_TIME_CLASSNAME}>{cardRunTime}</span>
       )}
-    </div>
-  );
-}
-
-/** Pull request cards in one place, and what their Open does. */
-interface PullRequestCardsHere {
-  readonly pullRequests: ReadonlyArray<PrLightItem>;
-  readonly open: () => void;
-}
-
-/**
- * The cards a row draws above its message, on its first part only, and at
- * its end, on its last part only; `null` where it draws none.
- */
-function rowPullRequestCards(
-  cards: CourierPullRequestCards | null,
-  messageId: string,
-  part: TranscriptRowPart | null,
-): {
-  readonly above: PullRequestCardsHere | null;
-  readonly below: PullRequestCardsHere | null;
-} {
-  if (cards === null) return { above: null, below: null };
-  const here = (
-    pullRequests: ReadonlyArray<PrLightItem> | undefined,
-    drawn: boolean,
-  ): PullRequestCardsHere | null =>
-    pullRequests === undefined || !drawn
-      ? null
-      : { pullRequests, open: cards.open };
-  return {
-    above: here(
-      cards.aboveMessageId.get(messageId),
-      part === null || part.index === 0,
-    ),
-    below: here(
-      cards.byMessageId.get(messageId),
-      part === null || part.index === part.count - 1,
-    ),
-  };
-}
-
-/** A row's pull request cards, above or below it. */
-function CourierPullRequestCardList(props: {
-  readonly cards: PullRequestCardsHere;
-  readonly className: string;
-}) {
-  return (
-    <div className={cn("flex flex-col gap-2", props.className)}>
-      {props.cards.pullRequests.map((pr) => (
-        <CourierPullRequestCard
-          key={pr.prUrl}
-          pr={pr}
-          onOpen={props.cards.open}
-        />
-      ))}
     </div>
   );
 }

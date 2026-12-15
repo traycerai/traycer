@@ -1,5 +1,8 @@
 import type { ChatLowerSurfaceTopSpacing } from "@/components/chat/chat-pinned-stack";
-import type { ChatDockSection } from "@/lib/chat/chat-dock-sections";
+import type {
+  ChatDockPanel,
+  ChatDockSection,
+} from "@/lib/chat/chat-dock-sections";
 
 /**
  * Whether the dock's Background section has anything to show. It lives here
@@ -73,7 +76,7 @@ export interface LowerSurfaceFrameInput {
   /** Sections standing as a pill right now (`useChatDockChrome`). */
   readonly folded: ReadonlySet<ChatDockSection>;
   /** The one pill whose panel is attached above the composer, or `null`. */
-  readonly openSection: ChatDockSection | null;
+  readonly openSection: ChatDockPanel | null;
   /** Whether each dock member has something to show at all. */
   readonly todoHasContent: boolean;
   readonly filesChangedHasContent: boolean;
@@ -150,6 +153,7 @@ export function lowerSurfaceFrame(
     dockBackgroundVisible,
     dockSandboxesVisible,
     topSpacing:
+      input.openSection === "pullRequests" ||
       pinnedStackVisible ||
       queueVisible ||
       dockAgentsVisible ||

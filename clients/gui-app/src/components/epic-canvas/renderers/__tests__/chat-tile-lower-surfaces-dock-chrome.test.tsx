@@ -1,3 +1,5 @@
+import { useChatDockOpenStore } from "@/stores/chats/chat-dock-open-store";
+import type { PrLightItem } from "@traycer/protocol/host/pr-schemas";
 import {
   act,
   cleanup,
@@ -229,6 +231,7 @@ import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state"
 import { QUEUED_MESSAGE_PAUSED_LABEL } from "@/components/chat/queued-message-surface";
 import {
   ChatLowerInteractionSurfaces,
+  ChatTileLowerSurfaces,
   type ChatLowerInteractionSurfacesProps,
 } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
@@ -252,6 +255,63 @@ const EPIC_ID = "epic-1";
 const TAB_ID = "tab-1";
 const CHAT_ID = "chat-1";
 const HOST_ID = "host-1";
+
+const PULL_REQUEST: PrLightItem = {
+  githubHost: "github.com",
+  base: { owner: "acme", repo: "app", prNumber: 42 },
+  prUrl: "https://github.com/acme/app/pull/42",
+  state: "open",
+  liveness: "live",
+  observedAt: 1_000,
+  isDraft: false,
+  title: "Add the thing",
+  baseRefName: "main",
+  headRefName: "feature/thing",
+  additions: 10,
+  deletions: 2,
+  checksRollup: { total: 1, failure: 0, success: 0, pending: 1 },
+  reviewDecision: null,
+  commentCount: 0,
+  updatedAt: null,
+  repoIdentifier: { owner: "acme", repo: "app" },
+  repoRole: "superproject",
+  linkGroupKey: null,
+  owners: [{ ownerId: CHAT_ID, ownerKind: "chat" }],
+};
+
+const prList = vi.hoisted(() => ({
+  items: new Array<PrLightItem>(),
+  phone: false,
+  openLink: vi.fn(),
+}));
+vi.mock("@/lib/host/stream-auth-revalidator", () => ({
+  useStreamAuthRevalidator: () => null,
+}));
+vi.mock("@/hooks/host/use-host-stream-client-for", async (original) => ({
+  ...(await original<
+    typeof import("@/hooks/host/use-host-stream-client-for")
+  >()),
+  useHostStreamClientFor: () => null,
+}));
+vi.mock("@/hooks/pr/use-pr-list-subscription", () => ({
+  usePrListSubscriptionForClient: (args: {
+    enabled: boolean;
+    hostId: string;
+    epicId: string;
+  }) => ({
+    data:
+      args.enabled && args.hostId === HOST_ID && args.epicId === EPIC_ID
+        ? { items: prList.items }
+        : null,
+  }),
+}));
+vi.mock("@/lib/links/open-link", async (original) => ({
+  ...(await original<typeof import("@/lib/links/open-link")>()),
+  useOpenLink: () => prList.openLink,
+}));
+vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
+  useIsMobileViewport: () => prList.phone,
+}));
 
 // U+2212 MINUS SIGN, not a hyphen - `DiffLineDeltas` prints deletions
 // with it, and a plain "-" would silently pass a test that checked the wrong
@@ -634,6 +694,10 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  prList.items = [];
+  prList.phone = false;
+  prList.openLink.mockClear();
+  useChatDockOpenStore.setState(useChatDockOpenStore.getInitialState(), true);
   useAuthStore.setState(useAuthStore.getInitialState(), true);
   cleanup();
   disposeManagedCommandChatSessions();
@@ -645,6 +709,96 @@ afterEach(() => {
 });
 
 describe("useChatDockChrome via ChatDockCompactStrip", () => {
+  function conversation() {
+    const props = surfacesProps({
+      restoreContext: {
+        ...EMPTY_RESTORE,
+        accumulatedFileChanges: [fileChangeRow("/repo/src/a.ts", 5, 0)],
+      },
+      queueItems: [],
+      backgroundItems: [],
+    });
+    return (
+      <EpicSessionContext.Provider value={epicHandle}>
+        <TabHostProvider hostId={HOST_ID}>
+          <TooltipProvider>
+            <CourierSkinContext value>
+              <ChatTileLowerSurfaces {...props} courierChat />
+            </CourierSkinContext>
+          </TooltipProvider>
+        </TabHostProvider>
+      </EpicSessionContext.Provider>
+    );
+  }
+
+  it("lists each associated PR once beside Files changed and updates checks in place", () => {
+    useLayoutStore.getState().setRegionValues("changedFiles", { size: "chip" });
+    const second: PrLightItem = {
+      ...PULL_REQUEST,
+      base: { owner: "acme", repo: "app", prNumber: 43 },
+      prUrl: "https://github.com/acme/app/pull/43",
+      title: "Update docs",
+      checksRollup: null,
+    };
+    prList.items = [
+      { ...second, owners: [] },
+      PULL_REQUEST,
+      PULL_REQUEST,
+      second,
+    ];
+    const { rerender } = render(conversation(), {
+      wrapper: WithTestQueryClient,
+    });
+    const chip = screen.getByRole("button", { name: "2 pull requests" });
+    const files = screen.getByTestId("chat-dock-chip-filesChanged");
+    expect(
+      files.compareDocumentPosition(chip) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(chipWorking("pullRequests")).toBe(false);
+    fireEvent.click(chip);
+    expect(screen.getByText("Checks · 1 running")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Update docs/u }));
+    expect(prList.openLink).toHaveBeenCalledWith(
+      second.prUrl,
+      "github",
+      expect.anything(),
+    );
+
+    prList.items = [
+      {
+        ...PULL_REQUEST,
+        checksRollup: { total: 1, failure: 1, success: 0, pending: 0 },
+      },
+    ];
+    rerender(conversation());
+    expect(
+      screen
+        .getByRole("button", { name: "1 pull request, checks failing" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(screen.getByText("Checks · 1 failing")).toBeTruthy();
+    prList.items = [];
+    rerender(conversation());
+    expect(screen.queryByTestId("chat-dock-chip-pullRequests")).toBeNull();
+    expect(screen.queryByTestId("pull-requests-list")).toBeNull();
+  });
+
+  it("switches from changed files to pull requests on a phone", () => {
+    useLayoutStore.getState().setRegionValues("changedFiles", { size: "chip" });
+    prList.items = [PULL_REQUEST];
+    prList.phone = true;
+    render(conversation(), { wrapper: WithTestQueryClient });
+    fireEvent.click(screen.getByTestId("chat-dock-chip-filesChanged"));
+    fireEvent.mouseDown(screen.getByRole("tab", { name: /Pull requests/u }), {
+      button: 0,
+    });
+    expect(screen.getByText("acme/app #42")).toBeTruthy();
+    fireEvent.mouseDown(screen.getByRole("tab", { name: /Files changed/u }), {
+      button: 0,
+    });
+    expect(screen.queryByTestId("pull-requests-list")).toBeNull();
+  });
+
   it("prints the files-changed chip from the accumulated line counts and names the file count in its label", () => {
     useLayoutStore.getState().setRegionValues("changedFiles", { size: "chip" });
 

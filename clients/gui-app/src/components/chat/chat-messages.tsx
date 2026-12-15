@@ -3258,13 +3258,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     ],
   );
 
-  // Which rows hold a folded old chat's old conversation, for its pull request
-  // cards; `null` while nothing is folded.
-  const oldHistoryOldMessage = useMemo(() => {
-    const cut = oldHistoryCutNow;
-    if (cut?.kind !== "fold") return null;
-    return (message: ChatMessageModel) => isOldHistoryRow(cut, message);
-  }, [oldHistoryCutNow]);
   const firstRowMount = useRef<((row: HTMLElement) => void) | null>(null);
   const foldRow = useRef<HTMLDivElement | null>(null);
   // Which rows the list draws classic, and the fold's toggle.
@@ -8609,14 +8602,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                   inert={subagentDrillIn.openId !== null}
                 >
                   {courierSkin ? (
-                    <CourierThreadProvider
-                      rows={chatRows}
-                      sourceRows={messages}
-                      isOldMessage={oldHistoryOldMessage}
-                      epicId={epicId}
-                      hostId={hostId}
-                      chatId={taskId}
-                    >
+                    <CourierThreadProvider rows={chatRows} chatId={taskId}>
                       <CourierTouchLayer holdView={holdCourierView}>
                         {timeline}
                       </CourierTouchLayer>
