@@ -234,6 +234,9 @@ function useThreadStartReasks(input: {
   const { active, entry, fetching, refused } = input;
   const attended = useWindowAttended();
   const [episode, setEpisode] = useState({ entry, asked: 0 });
+  // Every entry reached starts its own count, an entry reached again (the
+  // read off and on again, as across a reconnect) included.
+  if (episode.entry !== entry) setEpisode({ entry, asked: 0 });
   const asked = episode.entry === entry ? episode.asked : 0;
   const reask = useEffectEvent(() => {
     void input.refetch();
