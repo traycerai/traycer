@@ -215,8 +215,9 @@ export function scrollChatBlockIntoView(
 
 /**
  * The scroll offset at which `scrollChatBlockIntoView` would leave the card,
- * centered and kept within the scroller's range, or `null` while the card is
- * not mounted.
+ * centred as the browser centres it (the card's scroll margin inside the
+ * scroller's scroll padding) and kept within the scroller's range, or `null`
+ * while the card is not mounted.
  */
 export function chatBlockCenteredScrollTop(
   scroller: HTMLElement,
@@ -233,15 +234,24 @@ export function chatBlockCenteredScrollTop(
   if (blockRoot === null) return null;
   const block = blockRoot.getBoundingClientRect();
   const view = scroller.getBoundingClientRect();
+  const margin = getComputedStyle(blockRoot);
+  const padding = getComputedStyle(scroller);
+  const boxTop = block.top - pixels(margin.scrollMarginTop);
+  const boxBottom = block.bottom + pixels(margin.scrollMarginBottom);
+  const portTop = view.top + pixels(padding.scrollPaddingTop);
+  const portBottom = view.bottom - pixels(padding.scrollPaddingBottom);
   const centered =
-    scroller.scrollTop +
-    block.top +
-    block.height / 2 -
-    (view.top + view.height / 2);
+    scroller.scrollTop + (boxTop + boxBottom) / 2 - (portTop + portBottom) / 2;
   return Math.min(
     Math.max(0, centered),
     Math.max(0, scroller.scrollHeight - scroller.clientHeight),
   );
+}
+
+/** A computed length in px; `auto` and anything unparsed is 0. */
+function pixels(length: string): number {
+  const value = Number.parseFloat(length);
+  return Number.isFinite(value) ? value : 0;
 }
 
 /**

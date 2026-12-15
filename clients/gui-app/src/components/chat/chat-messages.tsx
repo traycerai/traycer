@@ -840,13 +840,9 @@ function ringsAtIssue(
   return request.kind === "message" && !glides;
 }
 
-/** The reader's own input that can move the list. */
-const READER_INPUT_EVENTS = [
-  "wheel",
-  "touchstart",
-  "pointerdown",
-  "keydown",
-] as const;
+/** The reader's own pointer input that can move the list; scroll keys end a
+ *  glide in the transcript's own key handler, which runs first. */
+const READER_INPUT_EVENTS = ["wheel", "touchstart", "pointerdown"] as const;
 
 /**
  * Calls `onInput` once, on the first reader input inside `node`, ahead of any
@@ -3690,6 +3686,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
    *  one whose glide has been issued (a show or a retry lands it again), or
    *  one the slice had to re-seat for, whose rows were not in the list. */
   const glideSpentRequestIdRef = useRef<number | null>(null);
+  /** Ends the running glide's landing as the reader's; set while one runs. */
+  const endGlideForReaderRef = useRef<(() => void) | null>(null);
   const motionEnabled = useMotionEnabled();
   const motionEnabledRef = useRef(motionEnabled);
   useLayoutEffect(() => {
@@ -4902,6 +4900,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         return;
       }
       if (!chatTimelineRef.current?.getScrollableNode()) return;
+      // A scroll key ends a running glide before it moves the list, as the
+      // reader's other input does (`watchReaderInput`).
+      endGlideForReaderRef.current?.();
       event.preventDefault();
       event.stopPropagation();
       // End is the chat's last row and Home its first, which a slice seated
@@ -6232,8 +6233,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           ? issue(index)
           : list.scrollToOffset({ offset: destination, animated: false });
       };
+      // Set once the settle loop re-issues the landing: a continuation of the
+      // first command still waiting then neither writes nor glides.
+      let glideSuperseded = false;
       const glideOver = (): boolean =>
         landingFinished ||
+        glideSuperseded ||
         !motionEnabledRef.current ||
         anchorUserScrollGenerationRef.current !== generationAtIssue;
       // Each write is reported to the follow latch as it is made, so a
@@ -6264,8 +6269,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         }
         const rowLanding = issueTarget(index);
         if (rowLanding === null) return issue(index);
-        // The side the reader comes from: below an older message.
-        const from = sideOf(scrollNode.scrollTop - rowLanding);
+        // The side the reader comes from: below an older message, judged
+        // against the laid-out destination when there is one (a tall row's
+        // card can sit on the other side of its row's top).
+        const from = sideOf(scrollNode.scrollTop - (destination ?? rowLanding));
         // Unmeasured, a card's centre is only known to lie within its row:
         // the step is taken from the row's far edge on the reader's side, so
         // once it is measured the view is never past it.
@@ -6292,8 +6299,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
             if (glideOver()) return undefined;
             const measured = glideDestination();
             // Still not laid out: no glide at all, the landing is made in
-            // one frame as without one.
-            if (measured === null) return issue(targetIndex() ?? index);
+            // one frame as without one, at the row's index now. A row the
+            // transcript no longer holds is left to the settle loop.
+            if (measured === null) {
+              const current = targetIndex();
+              return current === null ? undefined : issue(current);
+            }
             // Placed again only when the step's estimate left the view on the
             // wrong side of the measured destination, so the glide always
             // moves the way the reader is going.
@@ -6388,6 +6399,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           !lastSettleTimedOut &&
           (landedOnHydratedRow() || landedOnGlideBlock()),
         reissue: () => {
+          glideSuperseded = true;
           const index = targetIndex();
           if (index !== null) pendingScrollPromise = issueLanding(index);
         },
@@ -6399,7 +6411,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           // rang at issue and simply keeps ringing.
           if (request.kind === "message")
             showNavigationHighlight(messageId, blockId);
-          if (blockId !== null) {
+          // A glide that already left the card centred needs no reveal: the
+          // card would otherwise move once more after the glide.
+          if (blockId !== null && !landedOnGlideBlock()) {
             // Inner card centering only after the row landing is done: a
             // `scrollIntoView` during the settle window would fail the 1px
             // row-top check and be snapped back to the turn header.
@@ -6446,23 +6460,30 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         onAborted: () => cancelLanding(true, false),
         maxRetries: CHAT_TIMELINE_NAVIGATION_MAX_RETRIES,
       });
-      // Another navigation (`scrollToEnd`, find, a restore, unmount) tears
-      // this landing down through the shared cleanup without bumping the
-      // reader generation, so `isAborted` never sees it. Report `cancelled`
-      // from here instead - otherwise the request stays pending, a later
-      // hidden→visible transition re-issues the stale landing over the tail,
-      // and the tile keeps the target row's hydration hold until its TTL.
       if (glide) {
         // The reader's own input in the list ends a glide before anything
         // else hears it: no glide frame writes over their scroll (a write
         // stops the browser's smooth wheel scroll short), and the landing
         // gives the view back first, without reconciling follow against it,
         // so a scroll to the end mid-glide follows again.
-        stopWatchingReader = watchReaderInput(scrollNode, () => {
+        const endForReader = (): void => {
           cancelLandingLoop();
           cancelLanding(true, false);
-        });
+        };
+        endGlideForReaderRef.current = endForReader;
+        const stopWatching = watchReaderInput(scrollNode, endForReader);
+        stopWatchingReader = (): void => {
+          stopWatching();
+          if (endGlideForReaderRef.current === endForReader)
+            endGlideForReaderRef.current = null;
+        };
       }
+      // Another navigation (`scrollToEnd`, find, a restore, unmount) tears
+      // this landing down through the shared cleanup without bumping the
+      // reader generation, so `isAborted` never sees it. Report `cancelled`
+      // from here instead - otherwise the request stays pending, a later
+      // hidden→visible transition re-issues the stale landing over the tail,
+      // and the tile keeps the target row's hydration hold until its TTL.
       activeNavigationSettleCleanupRef.current = {
         owner: "request",
         cancel: (): void => {
@@ -8198,8 +8219,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     if (quoteGlideOutsideItsView(request, courierSkin)) {
       // A reply quote's jump belongs to the conversation it was pressed in.
       // Another view of the chat, mounted by a switch while it was on its
-      // way, keeps its own place and retires it.
-      settleScrollRequest(request.requestId, "cancelled");
+      // way, keeps its own place and retires it: it was never this list's
+      // pending landing, so the tile is told directly.
+      onScrollRequestSettledRef.current?.(request.requestId, "cancelled");
       scrollRequestRef.current = null;
       return;
     }
