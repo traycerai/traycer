@@ -45,10 +45,6 @@ function emptyServerSnapshot(client: ControlledClient): void {
   );
 }
 
-function appendLocalEntry(id: string): void {
-  pushInvitedRoomEntry(useNotificationsStore.getState().doc, id, "local");
-}
-
 describe("openNotificationsStream terminal-close reopen", () => {
   let clients: ControlledClient[];
   let reconnectEngine: HostReconnectEngine;
@@ -146,7 +142,11 @@ describe("openNotificationsStream terminal-close reopen", () => {
     // Local mutation lands while the session is terminally dead — the
     // fire-and-forget forward has nowhere to go.
     clients[0].callbacks.onConnectionStatus("closed", fatalClose("INTERNAL"));
-    appendLocalEntry("offline-entry");
+    pushInvitedRoomEntry(
+      useNotificationsStore.getState().doc,
+      "offline-entry",
+      "local",
+    );
 
     vi.advanceTimersByTime(HOST_STREAM_REOPEN_INITIAL_BACKOFF_MS);
     expect(clients).toHaveLength(2);

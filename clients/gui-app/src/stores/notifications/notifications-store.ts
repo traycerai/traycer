@@ -24,6 +24,10 @@ import {
   type HostReconnectEngine,
 } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import {
+  bodyBatchContainsProof,
+  readBodyBatchProof,
+} from "@/stores/epics/open-epic/runtime/body-update-coverage";
+import {
   EVERY_SEVERITY_COUNTED,
   notificationCountsTowardUnread,
 } from "@/lib/notifications/notification-count-gate";
@@ -61,9 +65,8 @@ interface NotificationsState {
 const LOCAL_ORIGIN = "local";
 const STREAM_ORIGIN = "stream";
 
-/** A diff can start at nonzero clocks. Only a full snapshot can supply
- * its own vector. Both carry the complete delete set, which Yjs also
- * includes in the return update even if the host has seen every delete. */
+/** Only full snapshots can supply their own vector. Preserve their original
+ * reconcile path without materializing the entire incoming struct list. */
 function missingFromHost(
   doc: Y.Doc,
   meta: NotificationsSnapshotMeta,
@@ -75,11 +78,17 @@ function missingFromHost(
       : decodeBase64(meta.hostStateVectorBase64);
   const update = Y.encodeStateAsUpdate(doc, vector);
   if (update.length === 2) return null;
-  const host = Y.createSnapshot(
-    Y.decodeUpdate(snapshot).ds,
-    Y.decodeStateVector(vector),
-  );
-  return Y.snapshotContainsUpdate(host, update) ? null : update;
+  if (meta.hostStateVectorBase64 === undefined) return update;
+
+  // The vector already excluded integrated clocks. A diff can also contain
+  // pending structs beyond a gap and deletes that no vector records. Only
+  // suppress the upload if the answer covers every remaining range.
+  return bodyBatchContainsProof(
+    readBodyBatchProof(snapshot),
+    readBodyBatchProof(update),
+  )
+    ? null
+    : update;
 }
 
 function getNotificationsArray(target: Y.Doc): NotificationRoomEntriesArray {

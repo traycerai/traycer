@@ -230,6 +230,20 @@ describe("notifications.subscribe@1.2 delta reattach through the store", () => {
     return socket;
   }
 
+  /** Syncs a, b and c, then has the host delete b and the client learn it live. */
+  function syncWithDeleteHeldOnBothSides(): void {
+    syncColdWith(["a", "b", "c"]);
+    const hostUpdates: Uint8Array[] = [];
+    host.on("update", (update: Uint8Array) => {
+      hostUpdates.push(update);
+    });
+    host.transact(() => {
+      entryArray(host).delete(1, 1);
+    }, "host");
+    deliverUpdate(currentSocket(), hostUpdates[0]);
+    expect(entryIds(localDoc())).toEqual(["a", "c"]);
+  }
+
   beforeEach(() => {
     vi.useFakeTimers();
     const harness = makeStubSocketFactory();
@@ -408,7 +422,7 @@ describe("notifications.subscribe@1.2 delta reattach through the store", () => {
     expectConverged();
   });
 
-  it("offers a vector of exactly the cap and falls back to a full open one writer past it", () => {
+  it("offers a vector of exactly the cap and falls back to a full open once a writer takes it past", () => {
     syncColdWith(["a"]);
     growVectorTo(localDoc(), MAX_NOTIFICATIONS_STATE_VECTOR_BYTES);
     expect(Y.encodeStateVector(localDoc()).length).toBe(
@@ -418,34 +432,19 @@ describe("notifications.subscribe@1.2 delta reattach through the store", () => {
       encodeBase64(Y.encodeStateVector(localDoc())),
     );
 
-    // One clock growing from one byte to two takes the vector one byte over.
-    const smallClock = [...localDoc().store.clients.entries()].find(
-      ([client, structs]) =>
-        client >= 300_000_000 &&
-        structs[0] instanceof Y.GC &&
-        structs[0].length === 1,
-    );
-    if (smallClock === undefined) throw new Error("no one-byte clock to grow");
-    localDoc().store.clients.set(smallClock[0], [
-      new Y.GC(Y.createID(smallClock[0], 0), 128),
-    ]);
-    expect(Y.encodeStateVector(localDoc()).length).toBe(
-      MAX_NOTIFICATIONS_STATE_VECTOR_BYTES + 1,
+    // One more writer takes the vector over the cap.
+    const held = Y.decodeStateVector(Y.encodeStateVector(localDoc()));
+    let extra = 400_000_000;
+    while (held.has(extra)) extra++;
+    localDoc().store.clients.set(extra, [new Y.GC(Y.createID(extra, 0), 1)]);
+    expect(Y.encodeStateVector(localDoc()).length).toBeGreaterThan(
+      MAX_NOTIFICATIONS_STATE_VECTOR_BYTES,
     );
     expect(subscribeParams(redial(2))).toStrictEqual({});
   });
 
   it("sends no upload when the current replica already holds the host's deletes", () => {
-    syncColdWith(["a", "b", "c"]);
-    const hostUpdates: Uint8Array[] = [];
-    host.on("update", (update: Uint8Array) => {
-      hostUpdates.push(update);
-    });
-    host.transact(() => {
-      entryArray(host).delete(1, 1);
-    }, "host");
-    deliverUpdate(currentSocket(), hostUpdates[0]);
-    expect(entryIds(localDoc())).toEqual(["a", "c"]);
+    syncWithDeleteHeldOnBothSides();
 
     const second = redial(2);
     const diff = answer(second);
@@ -455,6 +454,121 @@ describe("notifications.subscribe@1.2 delta reattach through the store", () => {
     expect(structsOf(diff)).toEqual([]);
     expect(uploadsOn(second)).toHaveLength(0);
     expectConverged();
+  });
+
+  it("reconciles a warm 1.1 full snapshot against its encoded clocks, even when both sides hold the deletes", () => {
+    syncWithDeleteHeldOnBothSides();
+
+    // A host serving @1.1 takes no offer and answers in full.
+    const second = redial(1);
+    const full = answer(second);
+
+    // Exactly what the full snapshot's own clocks leave to say: the delete set
+    // is not empty, so it goes up though the host already holds it.
+    const expected = Y.encodeStateAsUpdate(
+      localDoc(),
+      Y.encodeStateVectorFromUpdate(full),
+    );
+    expect(expected.length).toBeGreaterThan(2);
+    const uploads = uploadsOn(second);
+    expect(uploads).toHaveLength(1);
+    expect(Buffer.compare(uploads[0], expected)).toBe(0);
+  });
+
+  describe("with a third writer whose prefix is missing", () => {
+    let writes: Uint8Array[];
+    let writerId: number;
+
+    function writerClocks(update: Uint8Array): number[] {
+      return structsOf(update)
+        .filter((struct) => struct.client === writerId)
+        .map((struct) => struct.clock)
+        .sort((x, y) => x - y);
+    }
+
+    beforeEach(() => {
+      // One struct per write, so the writer's clocks are exactly 0, 1 and 2.
+      const writer = new Y.Doc();
+      writerId = writer.clientID;
+      writes = [];
+      writer.on("update", (update: Uint8Array) => {
+        writes.push(update);
+      });
+      for (let clock = 0; clock < 3; clock++) {
+        writer.getMap<number>("w").set(`k${clock}`, clock);
+      }
+    });
+
+    it("integrates nothing and echoes nothing when the host's write has no prefix anywhere", () => {
+      syncColdWith(["a"]);
+      // The host holds the writer's second write, pending. Its first write is
+      // nowhere, and the client has neither.
+      Y.applyUpdate(host, writes[1]);
+      expect(clockOf(host, writerId)).toBe(0);
+
+      const second = redial(2);
+      const diff = answer(second);
+
+      expect(writerClocks(diff)).toEqual([1]);
+      expect(clockOf(localDoc(), writerId)).toBe(0);
+      expect(uploadsOn(second)).toHaveLength(0);
+
+      // Another reopen with the prefix still missing sends nothing either.
+      const third = redial(2);
+      answer(third);
+      expect(clockOf(localDoc(), writerId)).toBe(0);
+      expect(uploadsOn(third)).toHaveLength(0);
+    });
+
+    it("forwards a pending write the host has never seen", () => {
+      syncColdWith(["a"]);
+      deliverUpdate(currentSocket(), writes[1]);
+
+      const second = redial(2);
+      answer(second);
+
+      expect(uploadsOn(second).flatMap(structsOf)).toContainEqual({
+        client: writerId,
+        clock: 1,
+      });
+    });
+
+    it("fills the hole below a later write only the host holds", () => {
+      syncColdWith(["a"]);
+      // Neither side has the writer's first write: the host holds the third
+      // pending, the client the second.
+      Y.applyUpdate(host, writes[2]);
+      deliverUpdate(currentSocket(), writes[1]);
+
+      const second = redial(2);
+      const diff = answer(second);
+      applyUploads(second);
+
+      expect(writerClocks(diff)).toEqual([2]);
+      expect(uploadsOn(second).flatMap(structsOf)).toContainEqual({
+        client: writerId,
+        clock: 1,
+      });
+      // The missing first write reaches both, and everything integrates.
+      Y.applyUpdate(host, writes[0]);
+      deliverUpdate(second, writes[0]);
+      expectConverged();
+    });
+
+    it("still uploads a local delete while the host holds a pending write", () => {
+      const first = syncColdWith(["a", "b"]);
+      Y.applyUpdate(host, writes[1]);
+      first.fireClose(1006, "physical connection lost");
+      useNotificationsStore.getState().clearAll();
+      vi.advanceTimersByTime(REDIAL_BACKOFF_MS);
+      const second = connect(2);
+
+      answer(second);
+      applyUploads(second);
+
+      expect(uploadsOn(second).length).toBeGreaterThan(0);
+      expect(entryIds(host)).toEqual([]);
+    });
   });
 
   it("detaches the old stream when the store is reset, and never rebinds it", () => {

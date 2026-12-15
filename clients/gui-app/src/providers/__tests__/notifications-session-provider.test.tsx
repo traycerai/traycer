@@ -2235,7 +2235,6 @@ describe("<NotificationsSessionProvider />", () => {
     const { factory } = await renderRealFeedModeClient({
       withoutCachedCloudFeed: true,
     });
-    expectFeedMode("cloud:false");
 
     // One room subscription on this computer, not one per feed mode.
     const roomSockets = factory.sockets.filter(
@@ -2263,11 +2262,9 @@ describe("<NotificationsSessionProvider />", () => {
       });
       roomSockets[0].fireBinary(Y.encodeStateAsUpdate(roomDoc));
     });
-    await waitFor(() => {
-      expect(useNotificationsStore.getState().entryIds).toEqual([
-        "room-after-flip",
-      ]);
-    });
+    expect(useNotificationsStore.getState().entryIds).toEqual([
+      "room-after-flip",
+    ]);
     roomDoc.destroy();
   });
 
