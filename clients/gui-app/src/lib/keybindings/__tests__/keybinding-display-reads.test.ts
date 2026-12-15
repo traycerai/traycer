@@ -79,5 +79,17 @@ describe("keybinding display-read census", () => {
       { unexpected, stale },
       "A new reader must use useShownChord for display, or be added to ALLOWED_RAW_READERS with a reason.",
     ).toEqual({ unexpected: [], stale: [] });
+
+    const missingReason = Object.entries(ALLOWED_RAW_READERS)
+      .filter(([, reason]) => {
+        const trimmed = reason.trim();
+        return trimmed.length < 20 || !trimmed.includes(" ");
+      })
+      .map(([file]) => file);
+
+    expect(
+      missingReason,
+      "Each ALLOWED_RAW_READERS entry must explain why the file reads raw bindings.",
+    ).toEqual([]);
   });
 });
