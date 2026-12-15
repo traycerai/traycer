@@ -6,7 +6,10 @@ import {
 } from "@/lib/persist/__tests__/desktop-state-test-bridge";
 import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
 import { persistKey, STORE_KEYS } from "@/lib/persist/keys";
-import { DEFAULT_ARRANGEMENT } from "@/lib/layout/layout-arrangement";
+import {
+  DEFAULT_ARRANGEMENT,
+  insertRailDivider,
+} from "@/lib/layout/layout-arrangement";
 import type { LayoutArrangement } from "@/lib/layout/layout-arrangement";
 import { DEFAULT_RAIL, type RailEntry } from "@/lib/layout/rail";
 
@@ -37,6 +40,20 @@ function saveLegacyLayoutChoices(): void {
     JSON.stringify({
       state: { panelVisibilityOverrideById: { comments: false } },
       version: 2,
+    }),
+  );
+}
+
+function saveUntouchedVersion11Rail(): void {
+  localStorage.setItem(
+    layoutKey,
+    JSON.stringify({
+      version: 11,
+      state: {
+        basePreset: "default",
+        overrides: {},
+        arrangement: { ...DEFAULT_ARRANGEMENT, rail: OLD_VERSION_11_RAIL },
+      },
     }),
   );
 }
@@ -72,10 +89,9 @@ it.each(["without edits", "with one edit"])(
       expect(inherited.arrangement.tabStripPlacement).toBe("top");
       expect(inherited.overrides.railComments).toEqual({ shown: "hidden" });
       expect(layout.isHomeTabEnabled()).toBe(true);
-      const arrangement =
-        scenario === "with one edit"
-          ? ({ ...inherited.arrangement, sidebarSide: "right" } as const)
-          : inherited.arrangement;
+      let arrangement = inherited.arrangement;
+      if (scenario === "with one edit")
+        arrangement = { ...inherited.arrangement, sidebarSide: "right" };
       if (scenario === "with one edit")
         layout.useLayoutStore.getState().setArrangement(arrangement);
       await main.flush();
@@ -83,11 +99,7 @@ it.each(["without edits", "with one edit"])(
       const fresh = await reopenLayout(main);
       expect(fresh.saved).toEqual({
         version: 11,
-        state: {
-          ...inherited,
-          arrangement,
-          ...(scenario === "with one edit" ? { railDefaultRevision: 1 } : {}),
-        },
+        state: { ...inherited, arrangement },
       });
       expect(fresh.layout.getLayoutSnapshot()).toEqual({
         ...inherited,
@@ -211,7 +223,7 @@ it("initializes modern defaults after Clear before a theme change", async () => 
 });
 
 it.each([1, 7, 8, 9, 10, 11])(
-  "sends the changed fields and rail revision for a saved v%s layout",
+  "sends only the edited field for a saved v%s layout",
   async (version) => {
     const main = await DesktopStateTestMain.create();
     try {
@@ -249,11 +261,6 @@ it.each([1, 7, 8, 9, 10, 11])(
               path: ["arrangement", "sidebarSide"],
               value: sidebarSide,
             },
-            {
-              kind: "set",
-              path: ["railDefaultRevision"],
-              value: 1,
-            },
           ],
         },
       ]);
@@ -262,10 +269,6 @@ it.each([1, 7, 8, 9, 10, 11])(
         ...before,
         arrangement,
       });
-      if (version === 11)
-        expect(fresh.layout.useLayoutStore.getState().railDefaultRevision).toBe(
-          1,
-        );
     } finally {
       localStorage.clear();
       await main.close();
@@ -273,19 +276,11 @@ it.each([1, 7, 8, 9, 10, 11])(
   },
 );
 
-it("saves the moved v11 rail with the next desktop write, not on read", async () => {
+it("keeps the saved v11 rail through an unrelated desktop write", async () => {
   const main = await DesktopStateTestMain.create();
   try {
     saveLegacyLayoutChoices();
-    const originalState = {
-      basePreset: "default",
-      overrides: {},
-      arrangement: { ...DEFAULT_ARRANGEMENT, rail: OLD_VERSION_11_RAIL },
-    };
-    localStorage.setItem(
-      layoutKey,
-      JSON.stringify({ version: 11, state: originalState }),
-    );
+    saveUntouchedVersion11Rail();
     const send = vi.spyOn(main.bridge, "setItem");
     const { layout } = await openLayout(main.bridge);
     const before = layout.getLayoutSnapshot();
@@ -294,20 +289,124 @@ it("saves the moved v11 rail with the next desktop write, not on read", async ()
       send.mock.calls.filter(([request]) => request.id.key === layoutKey);
     expect(layoutWrites()).toEqual([]);
 
-    const arrangement = {
-      ...before.arrangement,
-      sidebarSide: "right" as const,
-    };
+    const sidebarSide =
+      before.arrangement.sidebarSide === "left" ? "right" : "left";
+    const arrangement = { ...before.arrangement, sidebarSide };
     layout.useLayoutStore.getState().setArrangement(arrangement);
     await main.flush();
     const edits = layoutWrites().map(([request]) => request.edit);
+    expect(edits).toEqual([
+      {
+        version: 11,
+        fields: [
+          {
+            kind: "set",
+            path: ["arrangement", "sidebarSide"],
+            value: sidebarSide,
+          },
+        ],
+      },
+    ]);
+
+    const fresh = await reopenLayout(main);
+    expect(fresh.layout.getLayoutSnapshot().arrangement.rail).toEqual(
+      DEFAULT_RAIL,
+    );
+    expect(fresh.saved).toMatchObject({
+      version: 11,
+      state: { arrangement: { rail: OLD_VERSION_11_RAIL } },
+    });
+    expect(fresh.saved).not.toHaveProperty("state.railDefaultRevision");
+  } finally {
+    localStorage.clear();
+    await main.close();
+  }
+});
+
+it.each(["unstack Artifacts", "add a divider"])(
+  "keeps A's rail edit when B hides Sharing after reading the old rail: %s",
+  async (railEdit) => {
+    const main = await DesktopStateTestMain.create();
+    try {
+      saveLegacyLayoutChoices();
+      saveUntouchedVersion11Rail();
+      const bridgeA = main.bridge;
+      const bridgeB = main.openWindow("second");
+      const { layout: a } = await openLayout(bridgeA);
+      const { layout: b } = await openLayout(bridgeB);
+      const sendB = vi.spyOn(bridgeB, "setItem");
+      const before = a.getLayoutSnapshot().arrangement;
+      const arrangement =
+        railEdit === "unstack Artifacts"
+          ? {
+              ...before,
+              rail: before.rail.filter(
+                (entry) => entry.id !== "stack:railBots+railArtifacts",
+              ),
+            }
+          : insertRailDivider(before, before.rail.length);
+
+      a.useLayoutStore.getState().setArrangement(arrangement);
+      await main.flush();
+
+      b.useLayoutStore
+        .getState()
+        .setRegionValues("railSharing", { shown: "hidden" });
+      await main.flush();
+      const bWrites = sendB.mock.calls.filter(
+        ([request]) => request.id.key === layoutKey,
+      );
+      expect(bWrites).toHaveLength(1);
+      const bFields = bWrites[0]?.[0].edit?.fields ?? [];
+      expect(bFields).not.toContainEqual(
+        expect.objectContaining({ path: ["arrangement", "rail"] }),
+      );
+      expect(bFields).not.toContainEqual(
+        expect.objectContaining({ path: ["railDefaultRevision"] }),
+      );
+
+      const fresh = await reopenLayout(main);
+      expect(fresh.layout.getLayoutSnapshot().arrangement.rail).toEqual(
+        arrangement.rail,
+      );
+      expect(fresh.layout.getLayoutSnapshot().overrides.railSharing).toEqual({
+        shown: "hidden",
+      });
+      expect(fresh.saved).toMatchObject({
+        state: { railDefaultRevision: 1 },
+      });
+    } finally {
+      localStorage.clear();
+      await main.close();
+    }
+  },
+);
+
+it("keeps a deliberately recreated old stack after desktop reload", async () => {
+  const main = await DesktopStateTestMain.create();
+  try {
+    saveLegacyLayoutChoices();
+    saveUntouchedVersion11Rail();
+    const send = vi.spyOn(main.bridge, "setItem");
+    const { layout } = await openLayout(main.bridge);
+    send.mockClear();
+    const arrangement = {
+      ...layout.getLayoutSnapshot().arrangement,
+      rail: OLD_VERSION_11_RAIL,
+    };
+    layout.useLayoutStore.getState().setArrangement(arrangement);
+    await main.flush();
+
+    const edits = send.mock.calls
+      .filter(([request]) => request.id.key === layoutKey)
+      .map(([request]) => request.edit);
     expect(edits).toHaveLength(1);
     expect(edits[0]?.fields).toEqual(
       expect.arrayContaining([
         {
           kind: "set",
           path: ["arrangement", "rail"],
-          value: DEFAULT_RAIL,
+          value: OLD_VERSION_11_RAIL,
         },
         {
           kind: "set",
@@ -318,37 +417,14 @@ it("saves the moved v11 rail with the next desktop write, not on read", async ()
     );
 
     const fresh = await reopenLayout(main);
-    expect(fresh.saved).toEqual({
-      version: 11,
-      state: {
-        ...before,
-        arrangement,
-        railDefaultRevision: 1,
-      },
-    });
-  } finally {
-    localStorage.clear();
-    await main.close();
-  }
-});
-
-it("keeps a deliberately recreated old stack after desktop reload", async () => {
-  const main = await DesktopStateTestMain.create();
-  try {
-    const { layout } = await openLayout(main.bridge);
-    const arrangement = {
-      ...layout.getLayoutSnapshot().arrangement,
-      rail: OLD_VERSION_11_RAIL,
-    };
-    layout.useLayoutStore.getState().setArrangement(arrangement);
-    await main.flush();
-
-    const fresh = await reopenLayout(main);
     expect(fresh.layout.getLayoutSnapshot().arrangement.rail).toEqual(
       OLD_VERSION_11_RAIL,
     );
     expect(fresh.saved).toMatchObject({
-      state: { railDefaultRevision: 1 },
+      state: {
+        arrangement: { rail: OLD_VERSION_11_RAIL },
+        railDefaultRevision: 1,
+      },
     });
   } finally {
     localStorage.clear();

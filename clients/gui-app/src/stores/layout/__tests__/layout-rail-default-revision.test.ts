@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readRailEntries } from "@/lib/layout/arrangement-persist";
-import { DEFAULT_ARRANGEMENT } from "@/lib/layout/layout-arrangement";
+import {
+  DEFAULT_ARRANGEMENT,
+  type LayoutArrangement,
+} from "@/lib/layout/layout-arrangement";
 import { layoutChanges, resetWouldChange } from "@/lib/layout/layout-diff";
 import type { LayoutSnapshot } from "@/lib/layout/layout-snapshot";
 import { DEFAULT_RAIL, normalizeRail, type RailEntry } from "@/lib/layout/rail";
@@ -78,14 +81,12 @@ async function rehydrateStored(state: unknown, version: number): Promise<void> {
 async function reloadStore(): Promise<{
   readonly snapshot: LayoutSnapshot;
   readonly revision: number;
-  readonly railBeforeDefault: ReadonlyArray<RailEntry> | null;
 }> {
   vi.resetModules();
   const module = await import("@/stores/layout/layout-store");
   return {
     snapshot: module.getLayoutSnapshot(),
     revision: module.useLayoutStore.getState().railDefaultRevision,
-    railBeforeDefault: module.useLayoutStore.getState().railBeforeDefault,
   };
 }
 
@@ -98,7 +99,7 @@ describe("layout rail default revision", () => {
   beforeEach(reset);
   afterEach(reset);
 
-  it("moves a v11 shipped rail on read, writes the revision only on edit, and reloads", async () => {
+  it("draws an untouched v11 rail as the new default while keeping its saved rail and revision", async () => {
     const original = JSON.stringify({
       state: recordState(OLD_VERSION_11_RAIL, {}),
       version: 11,
@@ -110,9 +111,6 @@ describe("layout rail default revision", () => {
     expect(moved.arrangement.rail).toEqual(DEFAULT_RAIL);
     expect(window.localStorage.getItem(LAYOUT_KEY)).toBe(original);
     expect(useLayoutStore.getState().railDefaultRevision).toBe(0);
-    expect(useLayoutStore.getState().railBeforeDefault).toEqual(
-      OLD_VERSION_11_RAIL,
-    );
 
     expect(layoutChanges(moved).arrangement).not.toContainEqual(
       expect.objectContaining({ kind: "order", group: "rail" }),
@@ -128,18 +126,22 @@ describe("layout rail default revision", () => {
     );
     expect(resetWouldChange(old)).toBe(true);
 
-    useLayoutStore.getState().setArrangement({ ...moved.arrangement });
+    useLayoutStore
+      .getState()
+      .setRegionValues("railSharing", { shown: "hidden" });
     const saved = storedRecord();
     expect(saved.version).toBe(11);
-    expect(saved.state.railDefaultRevision).toBe(1);
+    expect(saved.state.railDefaultRevision).toBe(0);
     expect(saved.state.arrangement).toEqual(moved.arrangement);
-    expect(useLayoutStore.getState().railBeforeDefault).toBeNull();
-    expect(useLayoutStore.getState().railDefaultRevision).toBe(1);
+    expect(useLayoutStore.getState().railDefaultRevision).toBe(0);
 
     const second = await reloadStore();
-    expect(second.snapshot).toEqual(moved);
-    expect(second.revision).toBe(1);
-    expect(second.railBeforeDefault).toBeNull();
+    expect(second.snapshot).toEqual({
+      ...moved,
+      overrides: { railSharing: { shown: "hidden" } },
+    });
+    expect(second.snapshot.arrangement.rail).toEqual(DEFAULT_RAIL);
+    expect(second.revision).toBe(0);
   });
 
   it("moves the old rail even when the stored copy lists retired panels", async () => {
@@ -152,9 +154,6 @@ describe("layout rail default revision", () => {
     await rehydrateStored(recordState(legacyRail, {}), 11);
     expect(getLayoutSnapshot().arrangement.rail).toEqual(DEFAULT_RAIL);
     expect(useLayoutStore.getState().railDefaultRevision).toBe(0);
-    expect(useLayoutStore.getState().railBeforeDefault).toEqual(
-      OLD_VERSION_11_RAIL,
-    );
   });
 
   it.each([1, 2])(
@@ -166,18 +165,17 @@ describe("layout rail default revision", () => {
       );
       expect(getLayoutSnapshot().arrangement.rail).toEqual(OLD_VERSION_11_RAIL);
       expect(useLayoutStore.getState().railDefaultRevision).toBe(revision);
-      expect(useLayoutStore.getState().railBeforeDefault).toBeNull();
 
       useLayoutStore
         .getState()
         .setArrangement({ ...getLayoutSnapshot().arrangement });
       const saved = storedRecord();
       expect(saved.state.arrangement).toEqual(getLayoutSnapshot().arrangement);
-      expect(saved.state.railDefaultRevision).toBe(1);
-      expect(useLayoutStore.getState().railDefaultRevision).toBe(1);
-      expect(useLayoutStore.getState().railBeforeDefault).toBeNull();
+      expect(saved.state.railDefaultRevision).toBe(revision);
+      expect(useLayoutStore.getState().railDefaultRevision).toBe(revision);
       const second = await reloadStore();
       expect(second.snapshot.arrangement.rail).toEqual(OLD_VERSION_11_RAIL);
+      expect(second.revision).toBe(revision);
     },
   );
 
@@ -198,17 +196,18 @@ describe("layout rail default revision", () => {
       { kind: "panel", id: "railFileTree" },
       { kind: "panel", id: "railComments" },
     ];
+    const customArrangement: LayoutArrangement = {
+      ...DEFAULT_ARRANGEMENT,
+      rail: customRail,
+      dividerSeq: 3,
+      sidebarSide: "right",
+      tabStripPlacement: "top",
+    };
     const originalState = {
       ...recordState(customRail, {
         overrides: { railBrowsers: { shown: "hidden" } },
       }),
-      arrangement: {
-        ...DEFAULT_ARRANGEMENT,
-        rail: customRail,
-        dividerSeq: 3,
-        sidebarSide: "right" as const,
-        tabStripPlacement: "top" as const,
-      },
+      arrangement: customArrangement,
     };
     const expectedSnapshot: LayoutSnapshot = {
       basePreset: "default",
@@ -219,21 +218,103 @@ describe("layout rail default revision", () => {
     await rehydrateStored(originalState, 11);
     expect(getLayoutSnapshot()).toEqual(expectedSnapshot);
     expect(useLayoutStore.getState().railDefaultRevision).toBe(0);
-    expect(useLayoutStore.getState().railBeforeDefault).toBeNull();
 
     useLayoutStore
       .getState()
       .setArrangement({ ...expectedSnapshot.arrangement });
     expect(storedRecord()).toEqual({
       version: 11,
-      state: { ...originalState, railDefaultRevision: 1 },
+      state: { ...originalState, railDefaultRevision: 0 },
     });
-    expect(useLayoutStore.getState().railDefaultRevision).toBe(1);
-    expect(useLayoutStore.getState().railBeforeDefault).toBeNull();
+    expect(useLayoutStore.getState().railDefaultRevision).toBe(0);
     const second = await reloadStore();
     expect(second.snapshot).toEqual(expectedSnapshot);
+    expect(second.revision).toBe(0);
+  });
+
+  it("keeps a deliberately recreated old stack across a web reload", async () => {
+    await rehydrateStored(recordState(OLD_VERSION_11_RAIL, {}), 11);
+    expect(getLayoutSnapshot().arrangement.rail).toEqual(DEFAULT_RAIL);
+
+    useLayoutStore.getState().setArrangement({
+      ...getLayoutSnapshot().arrangement,
+      rail: OLD_VERSION_11_RAIL,
+    });
+    expect(useLayoutStore.getState().railDefaultRevision).toBe(1);
+    expect(storedRecord().state).toMatchObject({
+      arrangement: { rail: OLD_VERSION_11_RAIL },
+      railDefaultRevision: 1,
+    });
+
+    const second = await reloadStore();
+    expect(second.snapshot.arrangement.rail).toEqual(OLD_VERSION_11_RAIL);
     expect(second.revision).toBe(1);
-    expect(second.railBeforeDefault).toBeNull();
+  });
+
+  it("leaves the rail revision unchanged on preset and visibility writes", async () => {
+    await rehydrateStored(recordState(OLD_VERSION_11_RAIL, {}), 11);
+    expect(useLayoutStore.getState().railDefaultRevision).toBe(0);
+
+    useLayoutStore.getState().applyPreset("compact");
+    expect(useLayoutStore.getState().railDefaultRevision).toBe(0);
+    expect(storedRecord().state.railDefaultRevision).toBe(0);
+    expect(storedRecord().state.arrangement).toMatchObject({
+      rail: DEFAULT_RAIL,
+    });
+
+    useLayoutStore
+      .getState()
+      .setRegionValues("railSharing", { shown: "hidden" });
+    expect(useLayoutStore.getState().railDefaultRevision).toBe(0);
+    expect(storedRecord().state.railDefaultRevision).toBe(0);
+
+    useLayoutStore.getState().clearRegionValues("railSharing", ["shown"]);
+    expect(useLayoutStore.getState().railDefaultRevision).toBe(0);
+    expect(storedRecord().state.railDefaultRevision).toBe(0);
+  });
+
+  it("writes revision 1 together with a changed rail, never by itself", async () => {
+    await rehydrateStored(recordState(OLD_VERSION_11_RAIL, {}), 11);
+    const unchangedRail = getLayoutSnapshot().arrangement.rail;
+    useLayoutStore.getState().setArrangement({
+      ...getLayoutSnapshot().arrangement,
+      sidebarSide: "right",
+    });
+    expect(useLayoutStore.getState().railDefaultRevision).toBe(0);
+    expect(storedRecord().state.railDefaultRevision).toBe(0);
+    expect(storedRecord().state.arrangement).toMatchObject({
+      rail: unchangedRail,
+    });
+
+    const changedRail = DEFAULT_RAIL.filter(
+      (entry) => entry.id !== "stack:railBots+railArtifacts",
+    );
+    useLayoutStore.getState().setArrangement({
+      ...getLayoutSnapshot().arrangement,
+      rail: changedRail,
+    });
+    expect(useLayoutStore.getState().railDefaultRevision).toBe(1);
+    expect(storedRecord().state).toMatchObject({
+      arrangement: { rail: changedRail },
+      railDefaultRevision: 1,
+    });
+  });
+
+  it("replaceAll writes revision 1 with its changed rail", async () => {
+    await rehydrateStored(recordState(OLD_VERSION_11_RAIL, {}), 11);
+    const changedRail = DEFAULT_RAIL.filter(
+      (entry) => entry.id !== "stack:railBots+railArtifacts",
+    );
+    useLayoutStore.getState().replaceAll({
+      ...getLayoutSnapshot(),
+      arrangement: { ...getLayoutSnapshot().arrangement, rail: changedRail },
+    });
+
+    expect(useLayoutStore.getState().railDefaultRevision).toBe(1);
+    expect(storedRecord().state).toMatchObject({
+      arrangement: { rail: changedRail },
+      railDefaultRevision: 1,
+    });
   });
 
   const formerDefaults: Partial<

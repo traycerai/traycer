@@ -395,7 +395,7 @@ describe("upgrading a saved tab from the retired Threads panel", () => {
       LAYOUT_KEY,
       JSON.stringify({
         state: DEFAULT_LAYOUT_SNAPSHOT,
-        version: 12,
+        version: 11,
       }),
     );
     window.localStorage.setItem(
