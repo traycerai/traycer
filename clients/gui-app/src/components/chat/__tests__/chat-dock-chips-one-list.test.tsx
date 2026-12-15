@@ -209,7 +209,6 @@ function UnifiedChipDockHarness(props: {
           listId={workerListId}
           workers={WORKERS[shownWorkerList]}
           stopTargets={[]}
-          placement="frame"
         />
       ),
   };

@@ -638,6 +638,7 @@ describe("the attached panel's motion", () => {
     // other assertion in this file reads.
     const slot = screen.getByTestId("chat-dock-attached-panel-slot");
     expect(slot.getAttribute("data-panel-leaving")).toBe("true");
+    expect(slot.hasAttribute("inert")).toBe(true);
     expect(livePanelSections()).toEqual([]);
     // The collapsing copy keeps the SHAPE it had. Every panel reads the dock's
     // one context to decide whether it draws a collapsible header, so without

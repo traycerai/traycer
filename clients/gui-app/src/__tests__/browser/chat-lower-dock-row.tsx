@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactElement } from "react";
+import { useEffect, useId, useRef, useState, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -31,6 +31,17 @@ import {
   CourierSkinContext,
   CourierWorkingContext,
 } from "@/components/courier/courier-skin-context";
+import {
+  CourierWorkerList,
+  CourierWorkingLine,
+  CourierWorkingStatus,
+} from "@/components/courier/courier-working-line";
+import { courierWorkerLists } from "@/components/courier/__tests__/courier-workers-fixture";
+import { courierWorkerSections } from "@/components/courier/courier-worker-sections";
+import {
+  ChatDockRowLeadContext,
+  type ChatDockRowLead,
+} from "@/components/chat/chat-dock-compact-context";
 import {
   ChatLowerInteractionSurfaces,
   type ChatLowerInteractionSurfacesProps,
@@ -73,8 +84,13 @@ import { ThemeProvider } from "@/providers/theme-provider";
 import { __setHostAgentActivityStateForTests } from "@/stores/agent-activity-store";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
-import { setWorkerListOpen } from "@/stores/task-bots/working-agents-open-store";
+import {
+  setWorkerListOpen,
+  useWorkerListOpen,
+} from "@/stores/task-bots/working-agents-open-store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
+import { setNativeKeyboardSnapshot } from "@/lib/native-keyboard";
+import { setPhoneLayoutOnly } from "@/lib/mobile-app";
 import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import "@/lib/theme-applier";
@@ -187,6 +203,8 @@ interface LowerDockProbe {
   readonly state: () => DockState;
   /** Scrolls the transcript to its first or its last line. */
   readonly scrollTo: (end: "top" | "bottom") => void;
+  readonly dismissKeyboard: () => void;
+  readonly enterKeyboard: () => void;
 }
 
 interface ProbeWindow extends Window {
@@ -532,6 +550,9 @@ function startState(): DockState {
 
 export function LowerDockRowFixture(): ReactElement {
   const [state, setState] = useState(startState);
+  const [keyboardRow, setKeyboardRow] = useState(keyboardRowFixture);
+  const rowListId = useId();
+  const rowOpen = useWorkerListOpen(EPIC_ID, CHAT_ID);
   const binding = useHostBinding();
   const { setElement, element, height } = useMeasuredElementHeight(false);
   const transcript = useRef<HTMLDivElement | null>(null);
@@ -597,6 +618,39 @@ export function LowerDockRowFixture(): ReactElement {
       state.list === "none" ? null : state.list,
     );
   }, [state.list]);
+  const rowWorkers = courierWorkerLists({
+    working: state.agents,
+    waiting: 0,
+    failed: state.failed,
+  });
+  const rowShownList =
+    rowOpen !== null && rowWorkers[rowOpen].length > 0 ? rowOpen : null;
+  const rowLead: ChatDockRowLead = {
+    status: (
+      <CourierWorkingStatus
+        working={botWorks(state)}
+        workers={rowWorkers.working.length}
+      />
+    ),
+    workerSections: courierWorkerSections({
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      workers: rowWorkers,
+      shownList: rowShownList,
+      listId: rowListId,
+    }),
+    list:
+      rowShownList === null ? null : (
+        <CourierWorkerList
+          epicId={EPIC_ID}
+          chatId={CHAT_ID}
+          list={rowShownList}
+          listId={rowListId}
+          workers={rowWorkers[rowShownList]}
+          stopTargets={[]}
+        />
+      ),
+  };
   useEffect(() => {
     probeWindow.__lowerDock = {
       ready: true,
@@ -609,16 +663,28 @@ export function LowerDockRowFixture(): ReactElement {
         if (list === null) return;
         list.scrollTop = end === "top" ? 0 : list.scrollHeight;
       },
+      dismissKeyboard: () => {
+        setNativeKeyboardSnapshot({ open: false, transitioning: false }, 0);
+        document.documentElement.style.removeProperty("--keyboard-inset");
+        setKeyboardRow(false);
+      },
+      enterKeyboard: () => {
+        setNativeKeyboardSnapshot({ open: true, transitioning: false }, 208);
+        document.documentElement.style.setProperty("--keyboard-inset", "208px");
+        setKeyboardRow(true);
+      },
     };
-  }, [state]);
+  }, [keyboardRow, state]);
   return (
     <div
       data-testid="lower-dock-tile"
       className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-canvas text-foreground"
     >
-      <div className="border-b border-canvas-border/70 px-4 py-2 text-ui-sm font-medium">
-        Filler bot
-      </div>
+      {keyboardRow ? null : (
+        <div className="border-b border-canvas-border/70 px-4 py-2 text-ui-sm font-medium">
+          Filler bot
+        </div>
+      )}
       {new URLSearchParams(window.location.search).get("layeredSurface") ===
       "1" ? (
         <div
@@ -633,6 +699,7 @@ export function LowerDockRowFixture(): ReactElement {
       <div
         data-chat-pane=""
         className="relative flex min-h-0 flex-1 flex-col [container-type:size]"
+        style={keyboardRow ? { height: 194, flex: "none" } : undefined}
       >
         <div
           ref={transcript}
@@ -665,13 +732,41 @@ export function LowerDockRowFixture(): ReactElement {
                   ref={setElement}
                   className="group/lower-surfaces pointer-events-none absolute inset-x-0 bottom-0 z-10"
                   data-chat-lower-surfaces-overlay=""
+                  hidden={keyboardRow}
+                  inert={keyboardRow}
                 >
-                  <div className="pointer-events-none">{surfaces}</div>
+                  <ChatDockRowLeadContext value={keyboardRow ? null : rowLead}>
+                    <div className="pointer-events-none">{surfaces}</div>
+                  </ChatDockRowLeadContext>
                 </div>
               </CourierBotDoingContext>
             </CourierWorkingContext>
           </CourierSkinContext>
         )}
+        {keyboardRow ? (
+          <div
+            data-testid="keyboard-row-fallback"
+            data-chat-lower-surfaces-overlay=""
+            className="absolute inset-x-0 bottom-0 z-20 flex flex-col"
+          >
+            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-2">
+              <CourierSkinContext value={state.view === "bots"}>
+                <CourierWorkingContext value={botWorks(state)}>
+                  <CourierBotDoingContext value={state.doing}>
+                    <CourierWorkingLine
+                      epicId={EPIC_ID}
+                      chatId={CHAT_ID}
+                      workers={rowWorkers}
+                      stopTargets={[]}
+                      working={botWorks(state)}
+                    />
+                  </CourierBotDoingContext>
+                </CourierWorkingContext>
+              </CourierSkinContext>
+            </div>
+            <div data-composer-shell="" className="h-16 shrink-0" />
+          </div>
+        ) : null}
       </div>
       {restored ? (
         <CourierSkinContext value={state.view === "bots"}>
@@ -759,6 +854,15 @@ if (rootSize > 0) {
   // The app's own text-size setting, which the theme provider writes to the
   // root element: the page sizes its rems as the app does.
   useSettingsStore.getState().setUiFontSize(rootSize);
+}
+const fixtureQuery = new URLSearchParams(window.location.search);
+const keyboardRowFixture = fixtureQuery.get("keyboardRow") === "1";
+if (keyboardRowFixture || fixtureQuery.get("phoneLayout") === "1") {
+  setPhoneLayoutOnly(true);
+}
+if (keyboardRowFixture) {
+  setNativeKeyboardSnapshot({ open: true, transitioning: false }, 208);
+  document.documentElement.style.setProperty("--keyboard-inset", "208px");
 }
 
 const container = document.querySelector("#root");

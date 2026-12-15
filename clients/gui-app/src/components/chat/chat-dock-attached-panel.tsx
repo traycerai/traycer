@@ -733,6 +733,9 @@ export function ChatDockAttachedPanelSlot(props: {
       {...panelNaming(tab, sectionName)}
       data-testid="chat-dock-attached-panel-slot"
       data-panel-leaving={present ? undefined : "true"}
+      // A panel collapsing away is out of reach as a whole, its resize handle
+      // included: what is closing is neither a stop nor a region.
+      inert={!present}
       // The two decisions this component makes about motion, drawn where a
       // test can read them: jsdom lays nothing out, so the transition objects
       // themselves are invisible, but the choices behind them are the whole

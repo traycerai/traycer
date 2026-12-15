@@ -1,5 +1,11 @@
 import "../../../../__tests__/test-browser-apis";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { useId } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { domAnimation, LazyMotion } from "motion/react";
@@ -99,7 +105,10 @@ function hotspot(hasContent: boolean): DockRowHotspot {
   };
 }
 
-function dockChipModel(section: ChatDockSection): ChatDockCompactChipModel {
+function dockChipModel(
+  section: ChatDockSection,
+  pulseToken: string | null,
+): ChatDockCompactChipModel {
   return {
     section,
     glyph: section,
@@ -110,7 +119,7 @@ function dockChipModel(section: ChatDockSection): ChatDockCompactChipModel {
     awake: false,
     label: `${section} summary`,
     detail: `${section} detail`,
-    pulseToken: null,
+    pulseToken,
   };
 }
 
@@ -123,6 +132,7 @@ interface PhoneDockHarnessProps {
   readonly workingWorkers: number;
   readonly failedWorkers: number;
   readonly sections: ReadonlyArray<ChatDockSection>;
+  readonly pulseTokens?: Partial<Record<ChatDockSection, string | null>>;
 }
 
 function PhoneDockHarness(props: PhoneDockHarnessProps) {
@@ -166,7 +176,6 @@ function PhoneDockHarness(props: PhoneDockHarnessProps) {
                 listId={workerListId}
                 workers={workers[shownWorkerList]}
                 stopTargets={[]}
-                placement="frame"
               />
             ),
         }
@@ -183,7 +192,12 @@ function PhoneDockHarness(props: PhoneDockHarnessProps) {
               <ChatDockRowLeadContext value={lead}>
                 <ChatDockCompactStripProvider
                   value={{
-                    chips: props.sections.map(dockChipModel),
+                    chips: props.sections.map((section) =>
+                      dockChipModel(
+                        section,
+                        props.pulseTokens?.[section] ?? null,
+                      ),
+                    ),
                     openSection,
                     panelId: PANEL_ID,
                     onToggle: (section) => {
@@ -270,6 +284,82 @@ afterEach(() => {
 });
 
 describe("phone single chip and switcher", () => {
+  it("rings the phone chip for a later failure, not the token a chat opens with", () => {
+    viewport.mobile = true;
+    const props: PhoneDockHarnessProps = {
+      view: "detailed",
+      workingWorkers: 0,
+      failedWorkers: 0,
+      sections: ["background", "todo"],
+      pulseTokens: { background: "failed:opening" },
+    };
+    const { rerender } = render(<PhoneDockHarness {...props} />);
+    const chip = screen.getByTestId("chat-dock-chip-background");
+    expect(chip.getAttribute("data-pulse")).toBeNull();
+
+    rerender(
+      <PhoneDockHarness
+        {...props}
+        pulseTokens={{ background: "failed:arrived" }}
+      />,
+    );
+
+    expect(chip.getAttribute("data-pulse")).toBe("failure");
+  });
+
+  it("remembers a failure while its section is covered and across the phone breakpoint", () => {
+    viewport.mobile = true;
+    const props: PhoneDockHarnessProps = {
+      view: "detailed",
+      workingWorkers: 0,
+      failedWorkers: 0,
+      sections: ["background", "todo"],
+      pulseTokens: { background: "failed:background-1" },
+    };
+    const { rerender } = render(<PhoneDockHarness {...props} />);
+    const background = screen.getByTestId("chat-dock-chip-background");
+    expect(background.getAttribute("data-pulse")).toBeNull();
+
+    rerender(
+      <PhoneDockHarness
+        {...props}
+        sections={["filesChanged", "background", "todo"]}
+      />,
+    );
+    expect(
+      screen
+        .getByTestId("chat-dock-chip-filesChanged")
+        .closest("[data-dock-phone-chip]")
+        ?.getAttribute("data-dock-phone-chip"),
+    ).toBe("filesChanged");
+
+    rerender(<PhoneDockHarness {...props} />);
+    expect(
+      background
+        .closest("[data-dock-phone-chip]")
+        ?.getAttribute("data-dock-phone-chip"),
+    ).toBe("background");
+    expect(background.getAttribute("data-pulse")).toBeNull();
+
+    viewport.mobile = false;
+    rerender(<PhoneDockHarness {...props} />);
+    viewport.mobile = true;
+    rerender(<PhoneDockHarness {...props} />);
+    expect(background.getAttribute("data-pulse")).toBeNull();
+
+    rerender(
+      <PhoneDockHarness
+        {...props}
+        pulseTokens={{ background: "failed:background-2" }}
+      />,
+    );
+    expect(
+      screen
+        .getByTestId("chat-dock-chip-background")
+        .getAttribute("data-pulse"),
+    ).toBe("failure");
+  });
+
   it("shows only the failed chip with +3 and accessible name when failed, working, filesChanged and background are present", () => {
     viewport.mobile = true;
     render(
@@ -509,5 +599,64 @@ describe("phone single chip and switcher", () => {
       document.querySelectorAll('[data-worker-list="failed"]'),
     ).toHaveLength(1);
     expect(screen.queryByTestId("chat-dock-switcher")).toBeNull();
+  });
+
+  it("moves an emptied list to the nearest surviving section, preferring the following one on a tie", () => {
+    viewport.mobile = true;
+    const props: PhoneDockHarnessProps = {
+      view: "bots",
+      workingWorkers: 2,
+      failedWorkers: 0,
+      sections: ["filesChanged", "background", "todo"],
+    };
+    const { rerender } = render(<PhoneDockHarness {...props} />);
+    fireEvent.click(screen.getByTestId("courier-workers-chip"));
+    fireEvent.mouseDown(screen.getByTestId("chat-dock-switcher-filesChanged"), {
+      button: 0,
+    });
+    expect(
+      screen
+        .getByTestId("chat-dock-switcher-filesChanged")
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(
+      screen
+        .getByTestId("chat-dock-attached-panel")
+        .getAttribute("data-dock-section"),
+    ).toBe("filesChanged");
+
+    rerender(<PhoneDockHarness {...props} sections={["todo"]} />);
+    act(() => {
+      useChatDockOpenStore
+        .getState()
+        .closeSection(chatDockKey(EPIC_ID, CHAT_ID));
+    });
+
+    const workingTab = screen.getByTestId("chat-dock-switcher-working");
+    expect(workingTab.getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("tabpanel").getAttribute("data-worker-list")).toBe(
+      "working",
+    );
+
+    rerender(<PhoneDockHarness {...props} />);
+    fireEvent.mouseDown(screen.getByTestId("chat-dock-switcher-filesChanged"), {
+      button: 0,
+    });
+    expect(
+      screen
+        .getByTestId("chat-dock-attached-panel")
+        .getAttribute("data-dock-section"),
+    ).toBe("filesChanged");
+    rerender(<PhoneDockHarness {...props} sections={["background", "todo"]} />);
+    act(() => {
+      useChatDockOpenStore
+        .getState()
+        .closeSection(chatDockKey(EPIC_ID, CHAT_ID));
+    });
+    expect(
+      screen
+        .getByTestId("chat-dock-switcher-background")
+        .getAttribute("aria-selected"),
+    ).toBe("true");
   });
 });

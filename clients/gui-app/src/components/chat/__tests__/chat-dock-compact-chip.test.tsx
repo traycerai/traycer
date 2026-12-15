@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReactElement } from "react";
 import {
   ChatDockChipArrival,
+  ChatDockChipPulseMemory,
   ChatDockCompactChip,
   type ChatDockChipTooltipLines,
 } from "@/components/chat/chat-dock-compact-chip";
@@ -381,6 +382,24 @@ describe("<ChatDockCompactChip />", () => {
 
     rerenderChip(rerender, { ...props, pulseToken: "5" });
 
+    expect(screen.getByTestId("chip").getAttribute("data-pulse")).toBe("true");
+  });
+
+  it("rings the same ordinary token again after its section goes idle", () => {
+    const chip = (pulseToken: string | null): ReactElement => (
+      <TooltipProvider delayDuration={0}>
+        <ChatDockChipPulseMemory>
+          <ChatDockCompactChip {...baseProps()} pulseToken={pulseToken} />
+        </ChatDockChipPulseMemory>
+      </TooltipProvider>
+    );
+    const { rerender } = render(chip("agents:batch-1"));
+    expect(screen.getByTestId("chip").getAttribute("data-pulse")).toBe("true");
+
+    rerender(chip(null));
+    expect(screen.getByTestId("chip").getAttribute("data-pulse")).toBeNull();
+
+    rerender(chip("agents:batch-1"));
     expect(screen.getByTestId("chip").getAttribute("data-pulse")).toBe("true");
   });
 

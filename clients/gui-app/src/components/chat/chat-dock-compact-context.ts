@@ -48,6 +48,11 @@ export interface ChatDockLineSection {
   readonly open: boolean;
   /** The open list's DOM id while it is open, else `null`. */
   readonly controls: string | null;
+  /**
+   * What makes its chip ring when it changes (a failure's carries the failure
+   * prefix); `null` for a section that does not ring.
+   */
+  readonly pulseToken: string | null;
   /** Opens its list in place of whichever is open, or closes it when open. */
   readonly toggle: () => void;
 }
