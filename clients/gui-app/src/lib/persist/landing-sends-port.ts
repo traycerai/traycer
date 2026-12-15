@@ -148,11 +148,15 @@ export function installDesktopLandingSends(next: LandingSendsBridge): void {
     if (bridge === next) hearView(view, false);
   });
   const initial = callLandingRetirement({ kind: "retirement-view" });
-  if (initial.kind === "retirement-view") hearRetirements(initial.snapshot);
-  hearView(
-    initial.kind === "retirement-view" ? initial.deliveries : null,
-    true,
-  );
+  if (initial.kind === "retirement-view") {
+    hearRetirements(initial.snapshot);
+    hearView(initial.deliveries, true);
+    return;
+  }
+  // Losing the retirement reply must not prevent independent delivery
+  // reconciliation. A received null delivery view above is authoritative.
+  const list = callLandingRetirement({ kind: "list" });
+  hearView(list.kind === "listed" ? list.view : null, true);
 }
 
 /** Whether this window keeps its landing Sends in main (the desktop). */
@@ -283,7 +287,9 @@ export function desktopAllowedDraftIds(
 ): ReadonlySet<string> | null {
   if (bridge === null || ids.length < 2) return null;
   const reply = callLandingRetirement({ kind: "check-drafts", draftIds: ids });
-  return new Set(reply.kind === "drafts-checked" ? reply.allowedIds : []);
+  // A missing batch falls back to independent checks. A successful empty
+  // set rejects every row, even if a later read would give another answer.
+  return reply.kind === "drafts-checked" ? new Set(reply.allowedIds) : null;
 }
 
 export function admitDesktopDraftPublication(

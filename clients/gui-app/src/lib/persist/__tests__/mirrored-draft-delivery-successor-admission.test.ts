@@ -266,4 +266,21 @@ it("checks a composer listing in one turn and excludes a sibling retirement befo
     expect.any(String),
   ]);
   expect(calls).toHaveBeenCalledTimes(2);
+  ledger.loseNextReply("w1", "check-drafts");
+  expect(renderer.composer.applyComposerHostDocuments(offered)).toEqual([
+    null,
+    null,
+    expect.any(String),
+  ]);
+  expect(calls.mock.calls.slice(2).map(([request]) => request.kind)).toEqual([
+    "check-drafts",
+    "check-draft",
+    "check-draft",
+    "check-draft",
+  ]);
+  calls.mockClear();
+  expect(
+    renderer.composer.applyComposerHostDocuments(offered.slice(0, 2)),
+  ).toEqual([null, null]);
+  expect(calls).toHaveBeenCalledTimes(1);
 });
