@@ -208,7 +208,7 @@ describe("BrowserViewEntryFactory", () => {
     expect(deliver(contents, mouseDown("left"))).toBe(1);
     expect(deliver(contents, mouseDown("left"))).toBe(0);
     expect(handleGuestMouse).toHaveBeenCalledTimes(2);
-    expect(observed).toEqual(["mouseDown"]);
+    expect(observed).toEqual(["press"]);
   });
 
   it("does not observe an injected press as desktop input", () => {
@@ -219,7 +219,7 @@ describe("BrowserViewEntryFactory", () => {
     expect(observed).toEqual([]);
 
     deliver(contents, mouseDown("left"));
-    expect(observed).toEqual(["mouseDown"]);
+    expect(observed).toEqual(["press"]);
   });
 
   it("observes no press, wheel or touch as desktop input while the run has a DevTools port open, and still a key", () => {
@@ -229,6 +229,7 @@ describe("BrowserViewEntryFactory", () => {
     // `Input.synthesizeScrollGesture` there sends a wheel or a touch unmarked.
     contents.emit("input-event", {}, guestInput("mouseWheel", 0));
     contents.emit("input-event", {}, guestInput("touchStart", 0));
+    contents.emit("input-event", {}, guestInput("touchEnd", 0));
     expect(observed).toEqual([]);
 
     contents.emit(
@@ -259,7 +260,11 @@ describe("BrowserViewEntryFactory", () => {
     expect(observed).toEqual(["scroll"]);
 
     contents.emit("input-event", {}, guestInput("touchStart", 0));
-    expect(observed).toEqual(["scroll", "pointer"]);
+    contents.emit("input-event", {}, guestInput("touchEnd", FROM_DEBUGGER));
+    expect(observed).toEqual(["scroll", "press"]);
+    contents.emit("input-event", {}, guestInput("touchEnd", 0));
+    contents.emit("input-event", {}, guestInput("touchEnd", 0));
+    expect(observed).toEqual(["scroll", "press", "release"]);
   });
 
   it("does not observe a buttonless press as desktop input", () => {

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import type { WebContents } from "electron";
+import type { InputEvent, WebContents } from "electron";
 import {
   afterEach,
   beforeEach,
@@ -1817,6 +1817,16 @@ describe("BrowserViewManager native tab lifecycle", () => {
       );
     }
 
+    function emitTouch(
+      view: FakeWebContents,
+      type: "touchStart" | "touchEnd" | "touchCancel",
+      fromDebugger: boolean,
+    ): void {
+      const input: InputEvent = { type, modifiers: [] };
+      if (fromDebugger) Reflect.set(input, "_modifiers", FROM_DEBUGGER);
+      view.emit("input-event", {}, input);
+    }
+
     async function nativeTabWithTakeovers() {
       const harness = createHarnessWithOptions({ focusGuardWindow: true });
       const window = harness.windows.get("window-1");
@@ -1911,6 +1921,51 @@ describe("BrowserViewManager native tab lifecycle", () => {
         source.stop();
       },
     );
+
+    it("takes over at touchStart and fits only at the matching touchEnd", async () => {
+      const { harness, capability, view, takeovers, source } =
+        await nativeTabWithTakeovers();
+
+      emitTouch(view, "touchStart", false);
+      expect(takeovers).toEqual([{ key: capability, trigger: "pointer" }]);
+      emitMouse(view, "mouseUp", "left");
+      expect(harness.interactedTiles).toEqual([]);
+
+      emitTouch(view, "touchEnd", false);
+      expect(harness.interactedTiles).toEqual([BASE_TILE_KEY]);
+      expect(takeovers).toEqual([{ key: capability, trigger: "pointer" }]);
+      source.stop();
+    });
+
+    it.each(["touchCancel", "window blur"] as const)(
+      "discards a touch after %s",
+      async (cause) => {
+        const { harness, view, source, window } =
+          await nativeTabWithTakeovers();
+        const listenersBefore = window.listenerCount("blur");
+        emitTouch(view, "touchStart", false);
+        if (cause === "touchCancel") emitTouch(view, "touchCancel", false);
+        else window.emit("blur");
+        expect(window.listenerCount("blur")).toBe(listenersBefore);
+        emitTouch(view, "touchEnd", false);
+        expect(harness.interactedTiles).toEqual([]);
+        source.stop();
+      },
+    );
+
+    it("ignores a touchEnd without a touchStart, and a touch a DevTools client sent", async () => {
+      const { harness, view, takeovers, source } =
+        await nativeTabWithTakeovers();
+
+      emitTouch(view, "touchEnd", false);
+      emitTouch(view, "touchStart", true);
+      emitTouch(view, "touchEnd", true);
+      emitTouch(view, "touchEnd", false);
+
+      expect(harness.interactedTiles).toEqual([]);
+      expect(takeovers).toEqual([]);
+      source.stop();
+    });
 
     it("keeps the press across a same-document navigation", async () => {
       const { harness, view, source } = await nativeTabWithTakeovers();

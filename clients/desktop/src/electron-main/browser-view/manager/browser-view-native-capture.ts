@@ -36,8 +36,8 @@ export type BrowserViewTakeoverTrigger = "pointer" | "keyboard" | "wheel";
 
 export type BrowserViewDesktopInput =
   | BrowserViewTakeoverTrigger
-  | "mouseDown"
-  | "mouseUp";
+  | "press"
+  | "release";
 
 export interface BrowserViewNativeTakeover {
   readonly key: BrowserViewNativeTabCapability;
@@ -286,9 +286,9 @@ export class BrowserViewNativeCapture {
     const now = this.options.now();
     const paced = (at: number | null): boolean =>
       at !== null && now - at < INTERACTION_MIN_INTERVAL_MS;
-    // Take control immediately, but resizing before mouse-up can move
+    // Take control immediately, but resizing before release can move
     // the link the person pressed out from under the pointer.
-    if (trigger !== "mouseDown" && !paced(state.lastInteractionAt)) {
+    if (trigger !== "press" && !paced(state.lastInteractionAt)) {
       state.lastInteractionAt = now;
       for (const listener of Array.from(this.interactionListeners)) {
         listener(entry);
@@ -296,7 +296,7 @@ export class BrowserViewNativeCapture {
     }
     // Paced on its own: input before any capture ran took nothing over.
     if (
-      trigger === "mouseUp" ||
+      trigger === "release" ||
       !this.captures.has(entry) ||
       paced(state.lastTakeoverAt)
     ) {
@@ -305,7 +305,7 @@ export class BrowserViewNativeCapture {
     state.lastTakeoverAt = now;
     const key = captureKey(entry);
     for (const listener of Array.from(this.takeoverListeners)) {
-      listener({ key, trigger: trigger === "mouseDown" ? "pointer" : trigger });
+      listener({ key, trigger: trigger === "press" ? "pointer" : trigger });
     }
   }
 

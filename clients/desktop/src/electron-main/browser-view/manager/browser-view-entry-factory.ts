@@ -183,13 +183,24 @@ export class BrowserViewEntryFactory {
     webContents: BrowserViewWebContents,
     ownerWindow: BrowserViewFocusWindow | null,
   ): BrowserViewEntry {
-    // Only the down event tells us who pressed. An unpaired release,
-    // including one sent by an agent, cannot take Fit.
-    let pressedButton: MouseInputEvent["button"];
+    // Electron identifies mouse releases by button, but reports touch
+    // events without a contact ID. Pair only within the same input source.
+    type Press = MouseInputEvent["button"] | "touch";
+    let pressed: Press;
     const cancelPress = (): void => {
-      if (pressedButton === undefined) return;
-      pressedButton = undefined;
+      if (pressed === undefined) return;
+      pressed = undefined;
       ownerWindow?.off("blur", cancelPress);
+    };
+    const beginPress = (source: Press): void => {
+      pressed = source;
+      if (pressed !== undefined) ownerWindow?.on("blur", cancelPress);
+      this.observeDesktopInput(entry, "press");
+    };
+    const releasePress = (source: Press): void => {
+      if (pressed === undefined || pressed !== source) return;
+      cancelPress();
+      this.observeDesktopInput(entry, "release");
     };
     const entry: BrowserViewEntry = {
       surface: null,
@@ -209,28 +220,34 @@ export class BrowserViewEntryFactory {
             event.preventDefault();
             return;
           }
-          if (mouse.type === "mouseUp") {
-            if (pressedButton !== undefined && mouse.button === pressedButton) {
-              cancelPress();
-              this.observeDesktopInput(entry, "mouseUp");
-            }
-            return;
-          }
+          if (mouse.type === "mouseUp") return releasePress(mouse.button);
           if (mouse.type !== "mouseDown" || isButtonless(mouse)) return;
           const press = this.agentFocus.takePress(entry);
           if (press.person) this.userActivation.activated(entry);
           else this.userActivation.driven(entry);
-          if (press.injected) return;
-          pressedButton = mouse.button;
-          if (pressedButton !== undefined) ownerWindow?.on("blur", cancelPress);
-          this.observeDesktopInput(entry, "mouseDown");
+          if (!press.injected) beginPress(mouse.button);
         },
         "input-event": (_event: Event, input: InputEvent): void => {
           this.agentFocus.handleGuestInput(entry, input);
-          const trigger = personGesture(input);
-          if (trigger !== null) this.observeUnmarkedInput(entry, trigger);
           const phase = scrollPhase(input.type);
           if (phase !== null) this.observeGuestScroll(entry, phase);
+          switch (input.type) {
+            case "touchStart":
+              cancelPress();
+              if (!isFromDebugger(input) && !this.isRemoteDebuggingOn())
+                beginPress("touch");
+              break;
+            case "touchEnd":
+              if (!isFromDebugger(input)) releasePress("touch");
+              break;
+            case "touchCancel":
+              if (pressed === "touch") cancelPress();
+              break;
+            case "mouseWheel":
+              if (!isFromDebugger(input))
+                this.observeUnmarkedInput(entry, "wheel");
+              break;
+          }
         },
         "did-navigate": (_event: Event, url: string): void => {
           this.holdViewportZoom(entry);
@@ -614,10 +631,8 @@ export class BrowserViewEntryFactory {
   }
 
   /**
-   * Input with no debugger mark to tell who made it: a guest's unmarked wheel
-   * or touch, or what the app page took for a held guest. A tool on an open
-   * DevTools port or pipe can synthesize the first and drive the page that
-   * reports the second, so with one open it takes nothing over.
+   * An open DevTools port or pipe can synthesize unmarked gestures and
+   * drive the app page that reports input for a held guest.
    */
   observeUnmarkedInput(
     entry: BrowserViewEntry,
@@ -676,20 +691,6 @@ export function steppedEntryZoom(
 const BROWSER_ZOOM_FACTORS: readonly number[] = [
   0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2,
 ];
-
-/**
- * The takeover an unmarked wheel or touch begins (`isFromDebugger`). A touch
- * is a contact, as a press is.
- */
-function personGesture(input: InputEvent): BrowserViewTakeoverTrigger | null {
-  const trigger =
-    input.type === "mouseWheel"
-      ? "wheel"
-      : input.type === "touchStart"
-        ? "pointer"
-        : null;
-  return trigger === null || isFromDebugger(input) ? null : trigger;
-}
 
 /** A pinch moves the guest's content as a scroll does. */
 function scrollPhase(
