@@ -158,6 +158,11 @@ describe("EpicSweepMenuItem and EpicSweepMenuFlow resolve through the Epic sessi
     state.nodeHostIds = new Set([SESSION_HOST_ID]);
     renderAction();
 
+    const item = screen.getByTestId("epic-sweep-menu-item");
+    expect(
+      item.querySelector('[data-slot="dropdown-menu-shortcut"]')?.textContent,
+    ).toBe("1");
+
     // The rollup asked at all, and only ever on the session's client.
     expect(captured.metadataClients.length).toBeGreaterThan(0);
     for (const client of captured.metadataClients) {
@@ -182,6 +187,9 @@ describe("EpicSweepMenuItem and EpicSweepMenuFlow resolve through the Epic sessi
     const item = screen.getByTestId("epic-sweep-menu-item");
     expect(item.getAttribute("aria-disabled")).toBeNull();
     expect(item.textContent).toContain("Clean up worktrees");
+    expect(
+      item.querySelector('[data-slot="dropdown-menu-shortcut"]'),
+    ).toBeNull();
     fireEvent.click(item);
     // The node provenance only GATES the affordance now; the popover asks
     // each host for its own count instead of carrying a badge hint.

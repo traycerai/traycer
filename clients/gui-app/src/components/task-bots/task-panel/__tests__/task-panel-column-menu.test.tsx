@@ -6,6 +6,7 @@ import {
   render,
   screen,
   within,
+  waitFor,
   type RenderResult,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -97,18 +98,31 @@ vi.mock("@/hooks/epic/use-epic-export-artifacts-mutation", () => ({
   }),
 }));
 
-vi.mock("@/components/epic-canvas/panels/epic-usage-entry-point", () => ({
-  EpicUsageMenuItem: (props: { readonly onSelect: () => void }) => (
-    <DropdownMenuItem
-      data-testid="epic-usage-menu-item"
-      onSelect={props.onSelect}
-    >
-      Usage
-    </DropdownMenuItem>
-  ),
-  EpicUsageMenuDialog: (props: { readonly open: boolean }) =>
-    props.open ? <div data-testid="usage-dialog" /> : null,
-}));
+vi.mock("@/components/epic-canvas/panels/epic-usage-entry-point", async () => {
+  const { Dialog, DialogContent, DialogTitle } =
+    await import("@/components/ui/dialog");
+  return {
+    EpicUsageMenuItem: (props: { readonly onSelect: () => void }) => (
+      <DropdownMenuItem
+        data-testid="epic-usage-menu-item"
+        onSelect={props.onSelect}
+      >
+        Usage
+      </DropdownMenuItem>
+    ),
+    EpicUsageMenuDialog: (props: {
+      readonly open: boolean;
+      readonly onOpenChange: (open: boolean) => void;
+    }) =>
+      props.open ? (
+        <Dialog open onOpenChange={props.onOpenChange}>
+          <DialogContent data-testid="usage-dialog">
+            <DialogTitle>Usage</DialogTitle>
+          </DialogContent>
+        </Dialog>
+      ) : null,
+  };
+});
 
 vi.mock("@/components/epic-canvas/panels/epic-sweep-action", () => ({
   EpicSweepMenuItem: (props: { readonly onSelect: () => void }) => (
@@ -283,7 +297,7 @@ describe("the task menu in the desktop column's header", () => {
       .setup()
       .click(screen.getByTestId("epic-write-commands-menu-item"));
 
-    expect(screen.getByTestId("write-commands-dialog")).not.toBeNull();
+    await screen.findByTestId("write-commands-dialog");
   });
 
   it("exports the markdown artifacts from the paused Export entry", async () => {
@@ -304,18 +318,37 @@ describe("the task menu in the desktop column's header", () => {
     });
   });
 
-  it("opens the Usage dialog from Usage and starts the cleanup flow from Clean up worktrees", async () => {
+  it("opens Usage asynchronously and starts the cleanup flow from Clean up worktrees", async () => {
     renderMenu(false);
     await openMenu();
     const user = userEvent.setup();
 
     await user.click(screen.getByTestId("epic-usage-menu-item"));
-    expect(screen.getByTestId("usage-dialog")).not.toBeNull();
+    await screen.findByTestId("usage-dialog");
     expect(screen.queryByTestId("sweep-flow")).toBeNull();
 
+    await user.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(screen.queryByTestId("usage-dialog")).toBeNull(),
+    );
+    expect(document.activeElement).toBe(screen.getByTestId("task-panel-more"));
+
     await user.click(await screen.findByTestId("task-panel-more"));
+    await screen.findByRole("menu");
     await user.click(await screen.findByTestId("epic-sweep-menu-item"));
-    expect(screen.getByTestId("sweep-flow")).not.toBeNull();
+    await screen.findByTestId("sweep-flow");
+  });
+
+  it("returns focus to More after the Usage dialog closes", async () => {
+    renderMenu(false);
+    const user = userEvent.setup();
+    await openMenu();
+    await user.click(screen.getByTestId("epic-usage-menu-item"));
+
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(document.activeElement).toBe(screen.getByTestId("task-panel-more"));
   });
 });
 

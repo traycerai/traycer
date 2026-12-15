@@ -20,6 +20,7 @@ declare global {
       readonly setActivePanel: (panelId: string) => void;
       readonly setWarningStatus: (warning: boolean) => void;
       readonly setPendingChange: (present: boolean) => void;
+      readonly setWorktrees: (count: number) => Promise<void>;
       readonly setRejectedChange: (present: boolean) => void;
       readonly setReparentFailure: (present: boolean) => void;
       readonly setMusicControls: (enabled: boolean) => void;
@@ -46,6 +47,79 @@ async function setCollapsed(page: Page, collapsed: boolean): Promise<void> {
     window.__taskColumnProbe?.setCollapsed(value);
   }, collapsed);
   await nextFrames(page, 2);
+}
+
+async function chooseMenuItemWithKeyboard(
+  page: Page,
+  testId: string,
+): Promise<void> {
+  const more = page.getByTestId("task-panel-more");
+  const menu = page.getByRole("menu");
+  await more.focus();
+  await page.keyboard.press("Enter");
+  await expect(menu).toBeVisible();
+
+  const item = page.getByTestId(testId);
+  await expect(item).toBeVisible();
+  const focusedTestId = () =>
+    page.evaluate(
+      () => document.activeElement?.getAttribute("data-testid") ?? null,
+    );
+  await expect
+    .poll(() =>
+      page.evaluate(() => document.activeElement?.getAttribute("role") ?? null),
+    )
+    .toBe("menuitem");
+
+  let focused = await focusedTestId();
+  const availableItems = await page.getByRole("menuitem").count();
+  for (
+    let move = 0;
+    focused !== testId && move < availableItems + 1;
+    move += 1
+  ) {
+    await page.keyboard.press("ArrowDown");
+    await expect.poll(focusedTestId).not.toBe(focused);
+    focused = await focusedTestId();
+  }
+  await expect.poll(focusedTestId).toBe(testId);
+  await page.keyboard.press("Enter");
+}
+
+async function expectDialogSettled(page: Page): Promise<void> {
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(page.getByRole("dialog")).toBeVisible();
+  const focusIsInsideDialog = () =>
+    page.evaluate(() =>
+      Boolean(
+        document.activeElement?.closest(
+          '[role="dialog"], [role="alertdialog"]',
+        ),
+      ),
+    );
+  await expect.poll(focusIsInsideDialog).toBe(true);
+  await page.waitForFunction(() =>
+    document
+      .getAnimations()
+      .every((animation) => animation.playState !== "running"),
+  );
+  await nextFrames(page, 2);
+  await expect.poll(focusIsInsideDialog).toBe(true);
+}
+
+async function closeDialogAndRestoreMore(page: Page): Promise<void> {
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByTestId("task-panel-more")).toBeFocused();
+}
+
+async function cancelSweepDialogAndRestoreMore(page: Page): Promise<void> {
+  const dialog = page.getByTestId("sweep-worktrees-dialog");
+  const cancel = dialog.getByRole("button", { name: "Cancel", exact: true });
+  await cancel.focus();
+  await page.keyboard.press("Enter");
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByTestId("task-panel-more")).toBeFocused();
 }
 
 async function shot(page: Page, name: string): Promise<void> {
@@ -652,16 +726,10 @@ test.describe("column header menu and status dot", () => {
     ).toHaveCount(0);
     await expect(page.getByTestId("epic-sweep-icon-count")).toHaveCount(0);
 
-    // Usage opens its dialog from the menu.
-    await more.click();
-    await expect(page.getByRole("menu")).toBeVisible();
-    await page.getByTestId("epic-usage-menu-item").click();
-    const dialog = page.getByRole("dialog");
-    await expect(dialog).toBeVisible();
-    await page.keyboard.press("Escape");
-    await expect(dialog).toHaveCount(0);
-    await expect(page.getByRole("menu")).toHaveCount(0);
-    await expect(more).toBeFocused();
+    // Usage opens after the menu has closed and returned focus to More.
+    await chooseMenuItemWithKeyboard(page, "epic-usage-menu-item");
+    await expectDialogSettled(page);
+    await closeDialogAndRestoreMore(page);
 
     // Clean up worktrees is in the menu (disabled when the task has no worktrees).
     await more.click();
@@ -669,6 +737,9 @@ test.describe("column header menu and status dot", () => {
     const sweepItem = page.getByTestId("epic-sweep-menu-item");
     await expect(sweepItem).toBeVisible();
     await expect(sweepItem).toHaveAttribute("aria-disabled", "true");
+    await expect(
+      sweepItem.locator('[data-slot="dropdown-menu-shortcut"]'),
+    ).toHaveCount(0);
     await page.keyboard.press("Escape");
     await expect(page.getByRole("menu")).toHaveCount(0);
     await expect(more).toBeFocused();
@@ -676,6 +747,9 @@ test.describe("column header menu and status dot", () => {
     // Worker office opens its tile from the menu.
     await more.click();
     await expect(page.getByRole("menu")).toBeVisible();
+    await expect(
+      page.getByTestId("epic-sidebar-more-open-comm-graph"),
+    ).toBeVisible();
     await page.getByTestId("epic-sidebar-more-open-comm-graph").click();
     await expect
       .poll(() =>
@@ -687,6 +761,45 @@ test.describe("column header menu and status dot", () => {
         ),
       )
       .toBe(true);
+  });
+
+  test("opens Pending changes from the menu by keyboard and restores focus on close", async ({
+    page,
+  }) => {
+    await openColumn(page);
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setWarningStatus(false);
+      window.__taskColumnProbe?.setPendingChange(true);
+    });
+
+    await chooseMenuItemWithKeyboard(page, "epic-write-commands-menu-item");
+    await expectDialogSettled(page);
+    await closeDialogAndRestoreMore(page);
+  });
+
+  test("shows the cleanup count and restores focus after its dialog closes", async ({
+    page,
+  }) => {
+    await openColumn(page);
+    await page.evaluate(async () => {
+      window.__taskColumnProbe?.setWarningStatus(false);
+      await window.__taskColumnProbe?.setWorktrees(3);
+    });
+
+    await page.getByTestId("task-panel-more").click();
+    await expect(page.getByRole("menu")).toBeVisible();
+    const sweepItem = page.getByTestId("epic-sweep-menu-item");
+    const count = sweepItem.locator('[data-slot="dropdown-menu-shortcut"]');
+    await expect(sweepItem).toBeVisible();
+    await expect(sweepItem).not.toHaveAttribute("aria-disabled", "true");
+    await expect(count).toHaveText("3");
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await expect(page.getByTestId("task-panel-more")).toBeFocused();
+
+    await chooseMenuItemWithKeyboard(page, "epic-sweep-menu-item");
+    await expectDialogSettled(page);
+    await cancelSweepDialogAndRestoreMore(page);
   });
 
   test("shows the four dot states (none, amber, red, grey) with matching accessible names", async ({
