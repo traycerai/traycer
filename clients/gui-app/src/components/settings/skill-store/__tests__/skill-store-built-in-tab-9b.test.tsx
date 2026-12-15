@@ -1811,6 +1811,55 @@ describe("the Built-in tab", () => {
     ).toContain("traycer-changed");
   });
 
+  it("lets a reviewer remove a still-changed built-in and follows the live result to Deleted", async () => {
+    const shell = shellWith(changedSkill(undefined));
+    shell.onWrite = () => {
+      shell.skills = [];
+      shell.deleted = [
+        deletedBuiltIn({ skillId: "copy-changed", name: "traycer-changed" }),
+      ];
+      return answered({
+        outcome: "live",
+        skillId: "copy-changed",
+        version: "gone-v1",
+      });
+    };
+    mountBuiltInPage(shell, true, "admin");
+    const user = userEvent.setup();
+    await openBuiltIn(user);
+    const dialog = await openShippedSkill(user, "traycer-changed");
+    await user.click(within(dialog).getByRole("button", { name: "More" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
+    const confirmation = await screen.findByRole("dialog", {
+      name: "Remove traycer-changed?",
+    });
+
+    await user.click(
+      within(confirmation).getByRole("button", { name: "Remove" }),
+    );
+
+    await waitFor(() => expect(shell.callsTo("write")).toHaveLength(1));
+    expect(shell.callsTo("write")[0]?.body).toEqual({
+      caller: { as: "person", environmentId: ENVIRONMENT_ID },
+      operation: {
+        kind: "delete",
+        skillId: "copy-changed",
+        base: "copy-v2",
+        reason: "Removed",
+      },
+    });
+    expect(await screen.findByText("Removed")).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(
+      screen
+        .getByRole("tab", { name: /^Deleted/, hidden: true })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(
+      (await screen.findByLabelText("Deleted skills")).textContent,
+    ).toContain("traycer-changed");
+  });
+
   it("closes a reviewer's open removal confirmation when reviewer access is lost", async () => {
     const shell = shellWith(changedSkill(undefined));
     const harness = mountBuiltInPage(shell, true, "admin");

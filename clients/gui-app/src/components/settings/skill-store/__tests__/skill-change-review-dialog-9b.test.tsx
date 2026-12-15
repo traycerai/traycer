@@ -302,7 +302,12 @@ describe("Traycer's update review", () => {
   );
 
   it("keeps a built-in when its last wait settles, but drops a waiting-only ordinary skill", async () => {
-    const builtIn = builtinSkill([traycerUpdate("built-in-waiting")], {
+    const agentProposal = waitingChange({
+      version: "agent-v1",
+      name: "traycer-review",
+      by: byBot("Scribe"),
+    });
+    const builtIn = builtinSkill([agentProposal], {
       shared: "app-v0",
       inUse: null,
       frozen: true,
@@ -316,7 +321,7 @@ describe("Traycer's update review", () => {
       ],
     });
     const settledBuiltIn = builtinSkill([], {
-      builtIn: { name: "traycer-review", settled: "built-in-waiting" },
+      builtIn: { name: "traycer-review", settled: "app-v0" },
       frozen: true,
       shared: "settled-v2",
       inUse: null,
@@ -324,7 +329,7 @@ describe("Traycer's update review", () => {
     const shell = shellWith(builtIn, ordinary);
     shell.addVersion(
       "settled-v2",
-      { "SKILL.md": "built-in-waiting wording\n" },
+      { "SKILL.md": "the settled wording\n" },
       { name: "traycer-review" },
     );
     let releaseList = (): void => {
@@ -347,18 +352,27 @@ describe("Traycer's update review", () => {
     };
     const user = userEvent.setup();
     const builtInReview = await openReview(user, "traycer-review");
-    const takeTraycer = within(builtInReview).getByRole("button", {
-      name: "Take Traycer's",
+    const declineAgent = within(builtInReview).getByRole("button", {
+      name: "Decline",
     });
     await waitFor(() => {
-      if (takeTraycer.hasAttribute("disabled"))
+      if (declineAgent.hasAttribute("disabled"))
         throw new Error("Review choice is disabled");
     });
     const beforeBuiltInWrite = shell.callsTo("list").length;
-    await user.click(takeTraycer);
+    await user.click(declineAgent);
     await waitFor(() =>
       expect(shell.callsTo("list").length).toBeGreaterThan(beforeBuiltInWrite),
     );
+    await waitFor(() => expect(shell.writes()).toHaveLength(1));
+    expect(shell.writes()[0]).toEqual({
+      kind: "reconcile",
+      skillId: "traycer-review",
+      base: "app-v0",
+      replaced: ["agent-v1"],
+      result: { version: "app-v0" },
+      reason: "Declined",
+    });
 
     await waitFor(() => {
       const strip = screen.getByRole("region", { name: "Needs approval" });
@@ -372,6 +386,16 @@ describe("Traycer's update review", () => {
       name: /^traycer-review/,
     });
     expect(within(retainedBuiltIn).getByLabelText("Frozen")).toBeTruthy();
+    await user.click(retainedBuiltIn);
+    const followingDetail = await screen.findByRole("dialog", {
+      name: "traycer-review",
+    });
+    expect(
+      within(followingDetail).getByRole("tab", { name: "History" }),
+    ).toBeTruthy();
+    await user.click(
+      within(followingDetail).getByRole("button", { name: "Close" }),
+    );
     releaseList();
     await waitFor(() => {
       expect(
