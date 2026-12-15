@@ -78,6 +78,7 @@ import {
 import { useSidebarNodeRevealRequest } from "@/stores/epics/sidebar-node-reveal-store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import {
+  useTaskPanelStore,
   useTaskThreadFilter,
   type TaskThreadFilter,
 } from "@/stores/task-bots/task-panel-store";
@@ -194,6 +195,15 @@ function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
   if (reveal !== seenReveal) {
     setSeenReveal(reveal);
     if (reveal !== null) setQuery("");
+  }
+  // So does a control that opens the list itself (`clearSearch`).
+  const searchClears = useTaskPanelStore(
+    (state) => state.searchClearsByTabId[props.tabId] ?? 0,
+  );
+  const [seenClears, setSeenClears] = useState(searchClears);
+  if (searchClears !== seenClears) {
+    setSeenClears(searchClears);
+    setQuery("");
   }
   const searching = query.trim().length > 0;
   return (

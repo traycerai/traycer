@@ -141,6 +141,17 @@ export function showTaskPanel(
 }
 
 /**
+ * Shows Bots for the person's threads (the task card's Threads row): the list
+ * itself, so a query left in Bots' search box, whose results would stand in
+ * for the list, is cleared. The threads filter stays as the person set it.
+ */
+export function showTaskPanelThreads(taskId: string): void {
+  showTaskPanel(taskId, "bots", null);
+  const tabId = useEpicCanvasStore.getState().resolveTabIdForEpic(taskId);
+  if (tabId !== null) useTaskPanelStore.getState().clearSearch(tabId);
+}
+
+/**
  * Whether a control that opens `view` has somewhere to land: always in the
  * phone's drawer, which offers every view, and on desktop while one of the
  * rail panels that show it is not switched off.

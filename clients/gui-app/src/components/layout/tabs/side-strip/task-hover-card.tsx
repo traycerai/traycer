@@ -35,6 +35,7 @@ import {
 import {
   openBotTab,
   showTaskPanel,
+  showTaskPanelThreads,
   useTaskPanelViewReachable,
 } from "@/components/task-bots/task-panel/task-panel-open";
 import { PanelIconButton } from "@/components/task-bots/task-panel/task-panel-parts";
@@ -414,11 +415,15 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
   ).length;
   const addBot = addBotAction;
   const botsReachable = useTaskPanelViewReachable("bots");
-  // The threads the card counts are the person's own, which Bots lists under
-  // either filter.
   const openPanel = (): void => {
     task.onOpen();
     showTaskPanel(task.id, "bots", null);
+  };
+  // The threads the card counts are the person's own, which Bots lists under
+  // either filter, once no search stands in for its list.
+  const openThreads = (): void => {
+    task.onOpen();
+    showTaskPanelThreads(task.id);
   };
   return (
     <div className="flex flex-col py-1.5" data-testid="task-hover-card">
@@ -506,7 +511,7 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
           }
           label="Threads"
           value={`${String(unread)} unread`}
-          onClick={openPanel}
+          onClick={openThreads}
         />
       ) : null}
       <TaskCardStatus epicId={task.id} tabId={task.tabId} />

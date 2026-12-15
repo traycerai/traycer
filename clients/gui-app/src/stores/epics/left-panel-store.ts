@@ -386,7 +386,34 @@ function mergeLeftPanelPersistedState(
   return {
     ...merged,
     activePanelIdByTabId: storedActivePanelIds(merged.activePanelIdByTabId),
+    panelSectionCollapsedByPanelId: retiredThreadsOpen(
+      merged.activePanelIdByTabId,
+    )
+      ? botsSectionExpanded(merged.panelSectionCollapsedByPanelId)
+      : merged.panelSectionCollapsedByPanelId,
   };
+}
+
+/** Whether a stored tab had the retired Threads panel open. */
+function retiredThreadsOpen(stored: unknown): boolean {
+  return (
+    isRecord(stored) &&
+    Object.values(stored).some((panelId) => panelId === "threads")
+  );
+}
+
+/**
+ * The sections' folds with Bots unfolded: a tab that had Threads open now
+ * opens on Bots, whose threads it lists, so Bots must show its list even where
+ * the person had folded it in a stack. Every other section keeps its fold.
+ */
+function botsSectionExpanded(
+  collapsed: PanelSectionCollapsedByPanelId,
+): PanelSectionCollapsedByPanelId {
+  if (!isRecord(collapsed) || collapsed.bots !== true) return collapsed;
+  const next: Partial<Record<LeftPanelId, boolean>> = { ...collapsed };
+  delete next.bots;
+  return next;
 }
 
 /**

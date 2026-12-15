@@ -31,10 +31,16 @@ interface TaskPanelState {
   readonly pendingViewByEpicId: Readonly<Record<string, TaskPanelRequest>>;
   /** Each view tab's threads filter in Bots, so one task's choice stays its own. */
   readonly threadFilterByTabId: Readonly<Record<string, TaskThreadFilter>>;
+  /**
+   * How many times each view tab was asked to clear Bots' search, so a
+   * control that opens the list (not a search's results) can say so.
+   */
+  readonly searchClearsByTabId: Readonly<Record<string, number>>;
   readonly requestView: (epicId: string, request: TaskPanelRequest) => void;
   /** The pending request for `epicId`, cleared as it is read. */
   readonly takePendingView: (epicId: string) => TaskPanelRequest | null;
   readonly setThreadFilter: (tabId: string, filter: TaskThreadFilter) => void;
+  readonly clearSearch: (tabId: string) => void;
 }
 
 const DEFAULT_THREAD_FILTER: TaskThreadFilter = "mine";
@@ -42,6 +48,7 @@ const DEFAULT_THREAD_FILTER: TaskThreadFilter = "mine";
 export const useTaskPanelStore = create<TaskPanelState>()((set, get) => ({
   pendingViewByEpicId: {},
   threadFilterByTabId: {},
+  searchClearsByTabId: {},
   requestView: (epicId, request) => {
     set((state) => ({
       pendingViewByEpicId: { ...state.pendingViewByEpicId, [epicId]: request },
@@ -65,6 +72,14 @@ export const useTaskPanelStore = create<TaskPanelState>()((set, get) => ({
         threadFilterByTabId: { ...state.threadFilterByTabId, [tabId]: filter },
       };
     });
+  },
+  clearSearch: (tabId) => {
+    set((state) => ({
+      searchClearsByTabId: {
+        ...state.searchClearsByTabId,
+        [tabId]: (state.searchClearsByTabId[tabId] ?? 0) + 1,
+      },
+    }));
   },
 }));
 
