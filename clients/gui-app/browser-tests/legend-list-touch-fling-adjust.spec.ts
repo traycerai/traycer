@@ -324,7 +324,7 @@ test("a finger lifting during a hold leaves the adjustment pending", async ({
   expect(await rowTop(page, 40)).toBe(before);
 });
 
-test("releasing a hold while a finger is down leaves the adjustment pending", async ({
+test("releasing the last hold commits the adjustment while a finger is down", async ({
   page,
 }) => {
   await open(page);
@@ -344,8 +344,6 @@ test("releasing a hold while a finger is down leaves the adjustment pending", as
     ],
   });
   const hold = await takeTouchHold(page);
-  await releaseTouchHold(page, hold);
-
   await growRow(page, 38);
 
   await expect.poll(() => pendingLog(page)).toEqual([GROWTH]);
@@ -353,16 +351,19 @@ test("releasing a hold while a finger is down leaves the adjustment pending", as
   expect(await rowTop(page, 40)).toBe(before);
 
   const settled = scrollerSettled(page);
+  await releaseTouchHold(page, hold);
+  await settled;
+  expect(await writes(page)).toEqual([
+    { from: 40 * ROW, to: 40 * ROW + GROWTH },
+  ]);
+
   await cdp.send("Input.dispatchTouchEvent", {
     type: "touchEnd",
     touchPoints: [],
   });
   await cdp.detach();
-  await settled;
-
-  expect(await writes(page)).toEqual([
-    { from: 40 * ROW, to: 40 * ROW + GROWTH },
-  ]);
+  await nextFrames(page, 3);
+  expect(await writes(page)).toHaveLength(1);
   expect(await rowTop(page, 40)).toBe(before);
 });
 

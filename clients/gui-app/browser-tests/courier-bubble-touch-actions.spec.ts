@@ -97,6 +97,52 @@ async function bodyPoint(subject: Subject): Promise<{ x: number; y: number }> {
   });
 }
 
+async function bodyPointWithinVisibleList(
+  subject: Subject,
+): Promise<{ x: number; y: number }> {
+  return subject.bubble.evaluate((bubble, scrollerSelector) => {
+    const scroller = document.querySelector(scrollerSelector);
+    if (!(scroller instanceof HTMLElement)) throw new Error("scroller missing");
+    const scrollerBox = scroller.getBoundingClientRect();
+    const endInset = Number.parseFloat(
+      getComputedStyle(scroller).getPropertyValue("--transcript-end-inset"),
+    );
+    const keyboardInset = Number.parseFloat(
+      getComputedStyle(document.documentElement).getPropertyValue(
+        "--keyboard-inset",
+      ),
+    );
+    const visibleTop = Math.max(0, scrollerBox.top);
+    const visibleBottom = Math.min(
+      scrollerBox.bottom - (Number.isFinite(endInset) ? endInset : 0),
+      window.innerHeight - (Number.isFinite(keyboardInset) ? keyboardInset : 0),
+    );
+    const walker = document.createTreeWalker(bubble, NodeFilter.SHOW_TEXT);
+    let text: Text | null;
+    while ((text = walker.nextNode() as Text | null) !== null) {
+      if (!text.textContent.trim()) continue;
+      if (
+        text.parentElement?.closest("a, button, [data-courier-thread-chip]")
+      ) {
+        continue;
+      }
+      const range = document.createRange();
+      range.selectNodeContents(text);
+      for (const rect of range.getClientRects()) {
+        const top = Math.max(rect.top, visibleTop);
+        const bottom = Math.min(rect.bottom, visibleBottom);
+        const left = Math.max(rect.left, scrollerBox.left);
+        const right = Math.min(rect.right, scrollerBox.right);
+        if (bottom <= top || right <= left) continue;
+        const point = { x: (left + right) / 2, y: (top + bottom) / 2 };
+        const hit = document.elementFromPoint(point.x, point.y);
+        if (hit !== null && bubble.contains(hit)) return point;
+      }
+    }
+    throw new Error("bubble has no tappable text in the visible list band");
+  }, SCROLLER);
+}
+
 async function tapBubble(subject: Subject): Promise<void> {
   const point = await bodyPoint(subject);
   await subject.bubble.page().touchscreen.tap(point.x, point.y);
@@ -1365,6 +1411,11 @@ for (const phone of PHONES) {
       const pill = page.locator("[data-chat-scroll-pill]");
       await expect(pill).toBeVisible();
       await expect(pill).not.toHaveAttribute("aria-hidden", "true");
+      await pill.evaluate((element) =>
+        Promise.all(
+          element.getAnimations().map((animation) => animation.finished),
+        ),
+      );
       expect(
         await pill.evaluate((element) => getComputedStyle(element).opacity),
       ).toBe("1");
@@ -1374,6 +1425,280 @@ for (const phone of PHONES) {
       await openOverlay(page, subject);
 
       expect(await boxOf(pill)).toEqual(before);
+    });
+  });
+}
+
+for (const height of [204, 248]) {
+  test.describe(`phone focus in a ${String(height)}px menu viewport`, () => {
+    test.use({
+      viewport: { width: 740, height },
+      hasTouch: true,
+      isMobile: true,
+      deviceScaleFactor: 1,
+    });
+
+    test("keyboard navigation reveals the focused row without moving the transcript", async ({
+      page,
+    }) => {
+      await openTouch(page, "&react=1");
+      const subject = await subjectOf(page, "Plain line 1");
+      await subject.bubble.focus();
+      const transcript = page.locator(SCROLLER);
+      const beforeScrollTop = await transcript.evaluate((el) => el.scrollTop);
+
+      await page.keyboard.press("Enter");
+      await expect(
+        menuOf(page).getByRole("menuitem", { name: "Reply" }),
+      ).toBeFocused();
+      await page.keyboard.press("End");
+
+      const details = menuOf(page).getByRole("menuitem", {
+        name: "Message details",
+      });
+      await expect(details).toBeFocused();
+      expect(await menuOf(page).evaluate((el) => el.scrollTop)).toBeGreaterThan(
+        0,
+      );
+      expect(
+        await details.evaluate((row) => {
+          const menu = row.closest('[data-testid="courier-focus-menu"]');
+          if (menu === null) throw new Error("menu missing");
+          const rowBox = row.getBoundingClientRect();
+          const menuBox = menu.getBoundingClientRect();
+          return (
+            rowBox.top >= menuBox.top &&
+            rowBox.bottom <= menuBox.bottom &&
+            rowBox.left >= menuBox.left &&
+            rowBox.right <= menuBox.right
+          );
+        }),
+      ).toBe(true);
+
+      await page.keyboard.press("Home");
+      const reply = menuOf(page).getByRole("menuitem", { name: "Reply" });
+      await expect(reply).toBeFocused();
+      expect(
+        await reply.evaluate((row) => {
+          const menu = row.closest('[data-testid="courier-focus-menu"]');
+          if (menu === null) throw new Error("menu missing");
+          const rowBox = row.getBoundingClientRect();
+          const menuBox = menu.getBoundingClientRect();
+          return (
+            rowBox.top >= menuBox.top &&
+            rowBox.bottom <= menuBox.bottom &&
+            rowBox.left >= menuBox.left &&
+            rowBox.right <= menuBox.right
+          );
+        }),
+      ).toBe(true);
+      expect(await transcript.evaluate((el) => el.scrollTop)).toBe(
+        beforeScrollTop,
+      );
+    });
+  });
+}
+
+test.describe("phone 390 keyboard dismissal", () => {
+  test.use({
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    isMobile: true,
+    deviceScaleFactor: 1,
+  });
+
+  test("a message tap waits for the keyboard to retreat without moving the opened actions", async ({
+    page,
+  }) => {
+    await openTouch(page, "&react=1");
+    const subject = await subjectOf(page, "Tail");
+    const composer = page.getByTestId("fixture-composer");
+    await composer.focus();
+    await page.evaluate(() => {
+      const root = document.documentElement;
+      const field = document.querySelector('[data-testid="fixture-composer"]');
+      if (!(field instanceof HTMLTextAreaElement))
+        throw new Error("composer missing");
+      root.dataset.keyboardFocusout = "false";
+      root.dataset.keyboardInsetCleared = "false";
+      root.dataset.overlayOpenedBeforeInsetClear = "false";
+      const observer = new MutationObserver(() => {
+        if (
+          document.querySelector('[data-testid="courier-focus"]') !== null &&
+          root.dataset.keyboardInsetCleared !== "true"
+        ) {
+          root.dataset.overlayOpenedBeforeInsetClear = "true";
+        }
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+      field.addEventListener(
+        "focusout",
+        () => {
+          root.dataset.keyboardFocusout = "true";
+          requestAnimationFrame(() =>
+            requestAnimationFrame(() => {
+              root.style.removeProperty("--keyboard-inset");
+              root.dataset.keyboardInsetCleared = "true";
+            }),
+          );
+        },
+        { once: true },
+      );
+      root.style.setProperty("--keyboard-inset", "336px");
+    });
+
+    expect(
+      await page.evaluate(() =>
+        getComputedStyle(document.documentElement)
+          .getPropertyValue("--keyboard-inset")
+          .trim(),
+      ),
+    ).toBe("336px");
+    const scroller = page.locator(SCROLLER);
+    await scroller.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    await nextFrames(page, 4);
+
+    const point = await bodyPointWithinVisibleList(subject);
+    const hit = await subject.bubble.evaluate((bubble, target) => {
+      const rect = bubble.getBoundingClientRect();
+      const element = document.elementFromPoint(target.x, target.y);
+      return {
+        pointInsideBubbleBox:
+          target.x >= rect.left &&
+          target.x <= rect.right &&
+          target.y >= rect.top &&
+          target.y <= rect.bottom,
+        hitInsideBubble: element !== null && bubble.contains(element),
+      };
+    }, point);
+    expect(hit.pointInsideBubbleBox).toBe(true);
+    expect(hit.hitInsideBubble).toBe(true);
+    await page.touchscreen.tap(point.x, point.y);
+    await page.waitForFunction(
+      () => document.documentElement.dataset.keyboardFocusout === "true",
+    );
+    const inset = await page.evaluate(() =>
+      getComputedStyle(document.documentElement)
+        .getPropertyValue("--keyboard-inset")
+        .trim(),
+    );
+    if (inset === "336px") await expectNoOverlay(page);
+
+    await page.waitForFunction(() => {
+      const root = document.documentElement;
+      return (
+        root.dataset.keyboardInsetCleared === "true" &&
+        document.querySelector('[data-testid="courier-focus"]') !== null
+      );
+    });
+    await expect(dialogOf(page)).toHaveCount(1);
+    expect(
+      await page.evaluate(
+        () =>
+          document.documentElement.dataset.overlayOpenedBeforeInsetClear ===
+          "true",
+      ),
+    ).toBe(false);
+
+    const samples = await subject.bubble.evaluate(async (bubble) => {
+      const menu = document.querySelector('[data-testid="courier-focus-menu"]');
+      const scroller = document.querySelector(
+        '[data-testid="chat-messages-scroll"]',
+      );
+      if (!(menu instanceof HTMLElement)) throw new Error("menu missing");
+      if (!(scroller instanceof HTMLElement))
+        throw new Error("scroller missing");
+      const read = () => {
+        const { top, bottom, left, right, width, height } =
+          bubble.getBoundingClientRect();
+        return {
+          bubble: { top, bottom, left, right, width, height },
+          menuTop: menu.getBoundingClientRect().top,
+          scrollTop: scroller.scrollTop,
+        };
+      };
+      const initial = read();
+      const frames = [];
+      for (let frame = 0; frame < 20; frame += 1) {
+        await new Promise<void>((resolve) =>
+          requestAnimationFrame(() => resolve()),
+        );
+        frames.push(read());
+      }
+      return { initial, frames };
+    });
+    for (const sample of samples.frames) {
+      expect(sample.bubble).toEqual(samples.initial.bubble);
+      expect(sample.menuTop).toBe(samples.initial.menuTop);
+      expect(sample.scrollTop).toBe(samples.initial.scrollTop);
+    }
+  });
+});
+
+for (const textFingerLiftsFirst of [true, false]) {
+  test.describe(`phone 390 two-finger hold release: ${textFingerLiftsFirst ? "text first" : "dim first"}`, () => {
+    test.use({
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+      deviceScaleFactor: 1,
+    });
+
+    test("follow reaches the end after the overlay closes", async ({
+      page,
+    }) => {
+      await openTouch(page, "&react=1");
+      const scroller = page.locator(SCROLLER);
+      await scroller.evaluate((el) => {
+        el.scrollTop = el.scrollHeight;
+      });
+      await nextFrames(page, 8);
+      const subject = await subjectOf(page, "block:running-three");
+      const text = await bodyPoint(subject);
+      await openOverlay(page, subject);
+
+      const cdp = await page.context().newCDPSession(page);
+      const litPoint = { id: 1, x: text.x, y: text.y };
+      const dimPoint = { id: 2, x: 10, y: 120 };
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchStart",
+        touchPoints: [litPoint],
+      });
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchStart",
+        touchPoints: [litPoint, dimPoint],
+      });
+      if (textFingerLiftsFirst) {
+        await cdp.send("Input.dispatchTouchEvent", {
+          type: "touchEnd",
+          touchPoints: [dimPoint],
+        });
+        await cdp.send("Input.dispatchTouchEvent", {
+          type: "touchEnd",
+          touchPoints: [],
+        });
+      } else {
+        await cdp.send("Input.dispatchTouchEvent", {
+          type: "touchEnd",
+          touchPoints: [litPoint],
+        });
+        await cdp.send("Input.dispatchTouchEvent", {
+          type: "touchEnd",
+          touchPoints: [],
+        });
+      }
+      await cdp.detach();
+
+      await page.keyboard.press("Escape");
+      await expectNoOverlay(page);
+      await page.evaluate(() => window.__courierBubbleLineRoom?.appendSend());
+      await nextFrames(page, 40);
+      const gap = await scroller.evaluate(
+        (el) => el.scrollHeight - el.scrollTop - el.clientHeight,
+      );
+      expect(gap).toBeLessThanOrEqual(1);
     });
   });
 }

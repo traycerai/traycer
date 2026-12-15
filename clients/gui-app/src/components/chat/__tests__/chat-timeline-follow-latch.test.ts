@@ -12802,26 +12802,47 @@ describe("useChatTimelineFollowLatch", () => {
       expect(listRef.scrollToEnd).toHaveBeenCalledTimes(1);
     });
 
-    it("keeps a holder after a finger lifts and releases a finger after the holder", () => {
+    it("the last release ends a held touch contact regardless of release order", () => {
       const first = mountHeldFollowing();
       const releaseFirst = first.result.current.holdContact();
       fireTouch(first.node, "touchstart", 100);
-      releaseFirst();
       shim.setGeometry(first.node, { scrollHeight: 1700 });
       first.result.current.followEndIfPermitted();
       expect(first.listRef.scrollToEnd).not.toHaveBeenCalled();
+      releaseFirst();
+      expect(first.listRef.scrollToEnd).toHaveBeenCalledTimes(1);
       fireTouch(first.node, "touchend", 100);
       expect(first.listRef.scrollToEnd).toHaveBeenCalledTimes(1);
 
       const second = mountHeldFollowing();
       fireTouch(second.node, "touchstart", 100);
       const releaseSecond = second.result.current.holdContact();
-      fireTouch(second.node, "touchend", 100);
       shim.setGeometry(second.node, { scrollHeight: 1700 });
       second.result.current.followEndIfPermitted();
       expect(second.listRef.scrollToEnd).not.toHaveBeenCalled();
       releaseSecond();
       expect(second.listRef.scrollToEnd).toHaveBeenCalledTimes(1);
+      fireTouch(second.node, "touchend", 100);
+      expect(second.listRef.scrollToEnd).toHaveBeenCalledTimes(1);
+    });
+
+    it("re-arms touch hold when a still-down finger starts after the last hold releases", () => {
+      const { node, listRef, result } = mountHeldFollowing();
+      const release = result.current.holdContact();
+      fireTouch(node, "touchstart", 100);
+      shim.setGeometry(node, { scrollHeight: 1700 });
+      result.current.followEndIfPermitted();
+      expect(listRef.scrollToEnd).not.toHaveBeenCalled();
+
+      release();
+      expect(listRef.scrollToEnd).toHaveBeenCalledTimes(1);
+
+      fireTouch(node, "touchstart", 100);
+      shim.setGeometry(node, { scrollHeight: 1800 });
+      result.current.followEndIfPermitted();
+      expect(listRef.scrollToEnd).toHaveBeenCalledTimes(1);
+      fireTouch(node, "touchend", 100);
+      expect(listRef.scrollToEnd).toHaveBeenCalledTimes(2);
     });
 
     it("releases once when called repeatedly and waits for every holder", () => {
