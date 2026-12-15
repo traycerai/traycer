@@ -19,10 +19,13 @@ import {
 } from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
 import {
   transcriptListRows,
-  transcriptRowsForView,
   type TranscriptListRow,
-  type TranscriptRowView,
 } from "@/stores/chats/transcript-list-rows";
+import {
+  transcriptReadyStretches,
+  type TranscriptReadyStretch,
+  type TranscriptReadyView,
+} from "@/stores/chats/transcript-ready-rows";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 
@@ -101,6 +104,7 @@ function botsView(input: {
   readonly all: readonly ChatMessageModel[];
 }): {
   readonly full: readonly TranscriptListRow[];
+  readonly stretch: TranscriptReadyStretch;
   readonly shown: readonly TranscriptListRow[];
 } {
   const drawn = projectCourierTranscript({
@@ -108,11 +112,11 @@ function botsView(input: {
     judgingApprovalIds: new Set(),
   });
   const drawnIds = new Set(drawn.map((row) => row.id));
-  const view: TranscriptRowView = {
+  const view: TranscriptReadyView = {
     withheldRowIds: new Set(
       input.all.filter((row) => !drawnIds.has(row.id)).map((row) => row.id),
     ),
-    hidesUnloadedRow: courierHidesUnloadedRow,
+    hidesIndexedRow: courierHidesUnloadedRow,
   };
   const full = transcriptListRows({
     window: input.window,
@@ -120,7 +124,13 @@ function botsView(input: {
     splitLongTurns: false,
     oldHistory: null,
   });
-  return { full, shown: transcriptRowsForView(full, view) };
+  const stretches = transcriptReadyStretches({
+    rows: full,
+    view,
+    rowCount: input.window.rowCount,
+  });
+  const stretch = stretches[stretches.length - 1];
+  return { full, stretch, shown: stretch.rows };
 }
 
 function plan(rows: readonly TranscriptListRow[]): readonly string[] {
@@ -205,9 +215,9 @@ describe("the bots view's list leaves out the rows it hides", () => {
     expect(plan(atEnd.shown)).toEqual(["row:0"]);
   });
 
-  it("keeps the placeholder of a new bot's unloaded greeting instruction, beside the agent message it leaves out", () => {
+  it("leaves a new bot's unloaded greeting instruction undecided while omitting an agent message beside it", () => {
     const greeting = agentRecord(botGreetingMessageId("chat-1"), 2);
-    const { shown } = botsView({
+    const { stretch, shown } = botsView({
       window: windowOf({
         rowCount: 3,
         spans: [span(0, ["p-0"])],
@@ -219,48 +229,13 @@ describe("the bots view's list leaves out the rows it hides", () => {
     });
 
     // The greeting row is not drawn once loaded, but the greeting turn after
-    // it is read through it, so it loads like main; the agent's message goes.
-    expect(plan(shown)).toEqual(["row:0", "hole:1"]);
-  });
-
-  it("keeps the placeholder of an unloaded bot turn, between drawn rows and at the end", () => {
-    const { full, shown } = botsView({
-      window: windowOf({
-        rowCount: 4,
-        spans: [span(0, ["p-0"]), span(2, ["p-2"])],
-        skeleton: [
-          entryOf(P0),
-          skeletonEntry("t-1"),
-          entryOf(P2),
-          skeletonEntry("t-2"),
-        ],
-        skeletonComplete: true,
-        invalidated: false,
-      }),
-      all: [personModel("p-0"), personModel("p-2")],
-    });
-
-    expect(plan(shown)).toEqual(plan(full));
-    expect(plan(shown)).toEqual(["row:0", "hole:1", "row:2", "hole:3"]);
-  });
-
-  it("keeps the placeholder of a person's unloaded message at the end", () => {
-    const { shown } = botsView({
-      window: windowOf({
-        rowCount: 2,
-        spans: [span(0, ["p-0"])],
-        skeleton: [entryOf(P0), entryOf(personRecord("p-new", 5))],
-        skeletonComplete: true,
-        invalidated: false,
-      }),
-      all: [personModel("p-0")],
-    });
-
-    expect(plan(shown)).toEqual(["row:0", "hole:1"]);
+    // it is read through it, so it stays undecided while the agent message is omitted.
+    expect(plan(shown)).toEqual(["row:0"]);
+    expect(stretch.omittedOrdinals).toEqual([2]);
   });
 
   it("leaves no placeholder for an unloaded reaction to a send", () => {
-    const { shown } = botsView({
+    const { stretch, shown } = botsView({
       window: windowOf({
         rowCount: 2,
         spans: [span(0, ["p-0"])],
@@ -275,39 +250,7 @@ describe("the bots view's list leaves out the rows it hides", () => {
     });
 
     expect(plan(shown)).toEqual(["row:0"]);
-  });
-
-  it("keeps the placeholder of a person's unloaded message between drawn rows", () => {
-    const { shown } = botsView({
-      window: windowOf({
-        rowCount: 3,
-        spans: [span(0, ["p-0"]), span(2, ["p-2"])],
-        skeleton: [entryOf(P0), entryOf(personRecord("p-1", 2)), entryOf(P2)],
-        skeletonComplete: true,
-        invalidated: false,
-      }),
-      all: [personModel("p-0"), personModel("p-2")],
-    });
-
-    expect(plan(shown)).toEqual(["row:0", "hole:1", "row:2"]);
-  });
-
-  it("is the list itself when the view is the whole transcript", () => {
-    const window = windowOf({
-      rowCount: 2,
-      spans: [span(0, ["p-0"])],
-      skeleton: [entryOf(P0), skeletonEntry("t-1")],
-      skeletonComplete: true,
-      invalidated: false,
-    });
-    const full = transcriptListRows({
-      window,
-      rendered: [personModel("p-0")],
-      splitLongTurns: false,
-      oldHistory: null,
-    });
-
-    expect(transcriptRowsForView(full, null)).toBe(full);
+    expect(stretch.omittedOrdinals).toEqual([1]);
   });
 });
 

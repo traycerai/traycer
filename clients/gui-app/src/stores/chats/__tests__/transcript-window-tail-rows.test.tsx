@@ -36,9 +36,9 @@ import {
 } from "@/components/courier/courier-transcript-projection";
 import {
   transcriptListRows,
-  transcriptRowsForView,
   type TranscriptListRow,
 } from "@/stores/chats/transcript-list-rows";
+import { transcriptReadyStretches } from "@/stores/chats/transcript-ready-rows";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 
 const BINDING = {
@@ -182,12 +182,17 @@ function botsRows(
   });
   if (!withView) return rows;
   const drawnIds = new Set(drawn.map((row) => row.id));
-  return transcriptRowsForView(rows, {
-    withheldRowIds: new Set(
-      all.filter((row) => !drawnIds.has(row.id)).map((row) => row.id),
-    ),
-    hidesUnloadedRow: courierHidesUnloadedRow,
+  const stretches = transcriptReadyStretches({
+    rows,
+    view: {
+      withheldRowIds: new Set(
+        all.filter((row) => !drawnIds.has(row.id)).map((row) => row.id),
+      ),
+      hidesIndexedRow: courierHidesUnloadedRow,
+    },
+    rowCount: window.rowCount,
   });
+  return stretches[stretches.length - 1].rows;
 }
 
 function plan(rows: readonly TranscriptListRow[]): readonly string[] {
@@ -325,14 +330,7 @@ describe("the bots view during a void", () => {
       "placeholder:a-new",
     ]);
     const shown = botsRows(voided, true);
-    // The hidden rows draw nothing - the old one whose body the stale tier
-    // holds, and the agent's message the index marks - and the bot turn that
-    // is not loaded keeps its placeholder.
-    expect(plan(shown)).toEqual([
-      "hydrated:u-prev",
-      "hydrated:u-new",
-      "placeholder:assistant:turn-2",
-    ]);
+    expect(plan(shown)).toEqual(["hydrated:u-prev", "hydrated:u-new"]);
     expect(shown[1].ordinal).toBe(2);
   });
 
@@ -442,8 +440,8 @@ describe("the bots view during a void", () => {
         ],
         isFinal: false,
       });
-      const positions = (win: TranscriptWindow) =>
-        botsRows(win, true)
+      const positions = (win: TranscriptWindow, withView: boolean) =>
+        botsRows(win, withView)
           .filter((row) => row.key === "u-new" || row.key === "replacement")
           .map((row) => [row.key, row.kind, row.ordinal]);
       const expected = (kind: "placeholder" | "hydrated") => {
@@ -451,7 +449,8 @@ describe("the bots view during a void", () => {
         const replacement = ["replacement", kind, 2];
         return before ? [send, replacement] : [replacement, send];
       };
-      expect(positions(cold)).toEqual(expected("placeholder"));
+      expect(positions(cold, false)).toEqual(expected("placeholder"));
+      expect(positions(cold, true)).toEqual([["u-new", "hydrated", null]]);
       const warm = applyRangeResponse(
         cold,
         {
@@ -469,7 +468,7 @@ describe("the bots view during a void", () => {
         null,
         null,
       );
-      expect(positions(warm)).toEqual(expected("hydrated"));
+      expect(positions(warm, true)).toEqual(expected("hydrated"));
     },
   );
 
@@ -695,9 +694,7 @@ describe("the bots view during a void", () => {
         ).toBe(true);
         expect(plan(rows)).toEqual([
           "hydrated:u-new",
-          ...(rowCount === 3
-            ? [multi ? "hydrated:cold" : "placeholder:cold"]
-            : []),
+          ...(rowCount === 3 && multi ? ["hydrated:cold"] : []),
           "hydrated:v",
         ]);
         expect(rows[0].ordinal).toBe(0);
@@ -722,11 +719,7 @@ describe("the bots view during a void", () => {
         expect(
           records.messages.some((message) => message.messageId === "u-new"),
         ).toBe(false);
-        expect(plan(rows)).toEqual([
-          "placeholder:replacement",
-          "placeholder:cold",
-          "hydrated:v",
-        ]);
+        expect(plan(rows)).toEqual(["hydrated:v"]);
       }
     },
   );
@@ -869,12 +862,20 @@ describe("the bots view during a void", () => {
       unavailableRowIds: [key],
       unavailableRowOrdinals: [0],
     };
-    expect(plan(botsRows(refused, true))).toContain("placeholder:" + key);
+    expect(plan(botsRows(refused, false))).toContain("placeholder:" + key);
+    expect(plan(botsRows(refused, true))).toEqual([
+      "hydrated:s",
+      "hydrated:assistant:t:part:1",
+    ]);
     const otherAnchor = {
       ...win,
       skeleton: [skelAssistant("t:part:0", 999, 128), ...win.skeleton.slice(1)],
     };
-    expect(plan(botsRows(otherAnchor, true))).toContain("placeholder:" + key);
+    expect(plan(botsRows(otherAnchor, false))).toContain("placeholder:" + key);
+    expect(plan(botsRows(otherAnchor, true))).toEqual([
+      "hydrated:s",
+      "hydrated:assistant:t:part:1",
+    ]);
   });
 
   it.each(["sibling", "inline"])(
@@ -1070,12 +1071,12 @@ describe("the bots view during a void", () => {
       null,
     );
 
-    const shown = botsRows(win, true);
-
-    expect(plan(shown)).toEqual(["hydrated:u-0", "placeholder:u-1"]);
-    const sent = shown[1];
+    const full = botsRows(win, false);
+    expect(plan(full)).toEqual(["hydrated:u-0", "placeholder:u-1"]);
+    const sent = full[1];
     expect(sent.kind === "placeholder" ? sent.entry?.preview : null).toBe(
       "The message just sent",
     );
+    expect(plan(botsRows(win, true))).toEqual(["hydrated:u-0"]);
   });
 });

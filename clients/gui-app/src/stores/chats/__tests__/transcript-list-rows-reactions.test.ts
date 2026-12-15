@@ -8,9 +8,9 @@ import {
 } from "@/components/chat/chat-turn-minimap-logic";
 import {
   transcriptListRows,
-  transcriptRowsForView,
   type TranscriptListRow,
 } from "@/stores/chats/transcript-list-rows";
+import { transcriptReadyStretches } from "@/stores/chats/transcript-ready-rows";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 import {
   model,
@@ -114,10 +114,9 @@ describe("transcriptListRows while the index is void (a refresh)", () => {
     return { ...skeletonEntry(rowId), role: "user" };
   }
 
-  /** What the list, the view's filter and the minimap make of a refresh. */
+  /** What the list and the minimap make of a refresh. */
   function refreshOf(window: TranscriptWindow): {
     readonly list: string[];
-    readonly viewed: string[];
     readonly minimapKeys: string[];
   } {
     const rows = transcriptListRows({
@@ -128,7 +127,6 @@ describe("transcriptListRows while the index is void (a refresh)", () => {
     });
     return {
       list: shape(rows),
-      viewed: shape(transcriptRowsForView(rows, null)),
       minimapKeys: chatTurnMinimapItems({
         rows,
         window,
@@ -138,7 +136,7 @@ describe("transcriptListRows while the index is void (a refresh)", () => {
     };
   }
 
-  it("draws no spacer, no view row and no minimap target for a reaction the current skeleton names", () => {
+  it("draws no spacer and no minimap target for a reaction the current skeleton names", () => {
     const refresh = refreshOf(
       windowOf({
         rowCount: 4,
@@ -156,7 +154,6 @@ describe("transcriptListRows while the index is void (a refresh)", () => {
     );
 
     expect(refresh.list).toEqual(["H:u-0", "P:2", "P:3"]);
-    expect(refresh.viewed).toEqual(refresh.list);
     expect(refresh.minimapKeys).toEqual(["u-0", "u-2"]);
   });
 
@@ -179,7 +176,6 @@ describe("transcriptListRows while the index is void (a refresh)", () => {
     );
 
     expect(refresh.list).toEqual(["H:u-0", "P:2", "P:3"]);
-    expect(refresh.viewed).toEqual(refresh.list);
     expect(refresh.minimapKeys).toEqual(["u-0", "u-2"]);
   });
 
@@ -265,13 +261,19 @@ describe("a person's reaction that ends a new bot's greeting turn", () => {
     expect(shape(rows)).toEqual(["P:0", "P:1", "P:2", "P:3"]);
   });
 
-  it("stays in the bots view's list until it loads", () => {
-    const shown = transcriptRowsForView(listOf(false), {
-      withheldRowIds: new Set(),
-      hidesUnloadedRow: courierHidesUnloadedRow,
+  it("is not omitted as hidden in the bots view's ready stretch before it loads", () => {
+    const stretches = transcriptReadyStretches({
+      rows: listOf(false),
+      view: {
+        withheldRowIds: new Set(),
+        hidesIndexedRow: courierHidesUnloadedRow,
+      },
+      rowCount: SKELETON.length,
     });
+    const stretch = stretches[stretches.length - 1];
 
-    expect(shape(shown)).toEqual(["P:0", "P:1", "P:2", "P:3"]);
+    expect(stretch.rows).toEqual([]);
+    expect(stretch.omittedOrdinals).toEqual([4]);
   });
 
   it("is omitted like any other reaction when the index does not open with the greeting", () => {
