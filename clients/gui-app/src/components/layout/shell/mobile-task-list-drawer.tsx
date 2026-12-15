@@ -2,6 +2,7 @@ import { useEffect, useRef, type MouseEvent, type ReactNode } from "react";
 import { HistoryButton } from "@/components/layout/header/history-button";
 import { HistoryNavButtons } from "@/components/layout/header/history-nav-buttons";
 import { MobileNavDrawerSurface } from "@/components/layout/shell/mobile-nav-drawer-surface";
+import { useCloseOnSurfaceChange } from "@/components/layout/shell/use-close-on-surface-change";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
 import {
   ColumnCoversScreenContext,
@@ -33,9 +34,6 @@ import { cn } from "@/lib/utils";
 import { useWindowsBridgeHydrated } from "@/providers/windows-bridge-context";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-store";
-import { selectHostFocusedRef } from "@/stores/tabs/selectors";
-import { useTabsStore } from "@/stores/tabs/store";
-import { useShallow } from "zustand/react/shallow";
 
 /** Room for a row's name beside its state, with a strip of the task in sight. */
 const TASK_LIST_DRAWER_WIDTH = "w-[82%]";
@@ -88,22 +86,6 @@ export function MobileTaskListDrawer(): ReactNode {
       </SheetContent>
     </Sheet>
   );
-}
-
-/** Closes the drawer whenever the surface the window presents changes. */
-function useCloseOnSurfaceChange(): void {
-  const focusKey = useTabsStore(
-    useShallow((state) => {
-      const focused = selectHostFocusedRef(state);
-      return focused === null ? null : `${focused.kind}:${focused.id}`;
-    }),
-  );
-  const previous = useRef(focusKey);
-  useEffect(() => {
-    if (previous.current === focusKey) return;
-    previous.current = focusKey;
-    useMobileNavStore.getState().setOpen(false);
-  }, [focusKey]);
 }
 
 function MobileTaskListPanel(props: { readonly onClose: () => void }) {
