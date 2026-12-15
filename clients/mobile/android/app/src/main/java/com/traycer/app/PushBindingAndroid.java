@@ -388,7 +388,7 @@ final class PushBindingAndroid {
                         key = (SecretKey) keyStore.getKey(alias, null);
                         if (key == null) {
                             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-                                throw new PushBindingStore.BindingException("the sealing key is unavailable");
+                                throw new PushBindingStore.AmbiguousKeyException();
                             }
                             throw new PushBindingStore.UnusableSecretException("the installation key is missing");
                         }

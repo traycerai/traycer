@@ -235,6 +235,7 @@ export class MobilePushRegistration {
   private readonly registrationHandlers = new Set<() => void>();
   private providerRegistrationTimer: number | null = null;
   private registrationRevision = 0;
+  private probeOnRegister = false;
   private lastResumeRevalidationAt: number | null = null;
   /** Provider token from the plugin's `registration` event. */
   private deviceToken: string | null = null;
@@ -433,6 +434,7 @@ export class MobilePushRegistration {
 
     tokenStore.subscribe((change) => {
       if (change.present) {
+        this.probeOnRegister = true;
         void this.ensureRegistered(tokenStore);
       } else {
         this.unregisterAfterSignOut();
@@ -842,6 +844,7 @@ export class MobilePushRegistration {
   }
 
   async retryRegistration(): Promise<void> {
+    this.probeOnRegister = true;
     await this.registerIfGranted(false, "refresh");
   }
 
@@ -1357,20 +1360,30 @@ export class MobilePushRegistration {
             return;
           }
           const mutedBefore = this.nativeMuted.get(userId);
+          const probe = this.probeOnRegister;
+          this.probeOnRegister = false;
           try {
             nativeRegister = await binding.register({
               incarnation,
               generation,
               bearer,
+              ...(probe ? { probe: true } : {}),
             });
-          } catch {
+          } catch (error) {
             // Native can fail preparing the request or recording its answer.
             // Only this invocation belongs to the retry budget.
             if (stillCurrent() && this.providerHandoff === handoff) {
               nativeRetryFor = {
                 incarnation,
                 generation,
-                answer: { failure: "upload-error", terminal: false },
+                answer: {
+                  failure: "upload-error",
+                  terminal:
+                    typeof error === "object" &&
+                    error !== null &&
+                    "code" in error &&
+                    error.code === "PUSH_ITEM_READ_PAUSED",
+                },
               };
               this.setRegistrationState("failed");
             }
@@ -1653,6 +1666,7 @@ export class MobilePushRegistration {
     this.registrationRevision += 1;
     this.clearProviderRegistrationTimer();
     this.lastResumeRevalidationAt = null;
+    this.probeOnRegister = false;
     this.setRegistrationState("pending");
     this.bearerToken = null;
     this.expiredBearerHold = null;

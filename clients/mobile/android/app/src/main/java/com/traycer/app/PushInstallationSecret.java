@@ -20,6 +20,8 @@ import org.json.JSONObject;
 final class PushInstallationSecret {
     private static final ReentrantLock LOCK = new ReentrantLock(true);
     private static final int SWEEP_LIMIT = 1;
+    private static final int READ_LIMIT = 8;
+
     static final class Item {
         private final byte[] secret;
         final boolean confirmed;
@@ -89,79 +91,229 @@ final class PushInstallationSecret {
         return id;
     }
 
-    /**
-     * Reading never replaces the item or its wrapping key.
-     * UnusableSecretException requires corruption, a missing file, a key
-     * known to be missing or invalidated, or failed authentication.
-     * An ambiguous key lookup leaves the item available for a later attempt.
-     */
-    Item read(String origin, String installationId) throws PushBindingStore.BindingException {
+    static final class ReadPausedException extends PushBindingStore.BindingException {
+        final boolean repair;
+
+        ReadPausedException(boolean repair) {
+            super("installation item unavailable");
+            this.repair = repair;
+        }
+    }
+
+    /** Separate from the send counters, which a new boot or a foreground stay resets. */
+    private static final class ReadBudget {
+        final PushBindingStore.Disk disk;
+        String item;
+        int failures;
+        int ambiguous;
+        String staged;
+
+        ReadBudget(PushBindingStore.Disk disk) throws PushBindingStore.BindingException {
+            this.disk = disk;
+            try {
+                byte[] bytes = disk.read();
+                if (bytes == null || bytes.length == 0) return;
+                JSONObject status = new JSONObject(new String(bytes, StandardCharsets.UTF_8));
+                item = status.optString("item", null);
+                failures = status.getInt("failures");
+                ambiguous = status.getInt("ambiguous");
+                staged = status.optString("staged", null);
+                if (failures < 0 || failures > READ_LIMIT || ambiguous < 0 || ambiguous > failures ||
+                    (item != null && !item.matches("[0-9a-f]{32}")) ||
+                    (staged != null && (item == null || ambiguous != READ_LIMIT || !staged.matches("[0-9a-f]{32}")))) {
+                    throw new ReadPausedException(false);
+                }
+            } catch (IOException | JSONException error) {
+                throw new ReadPausedException(false);
+            }
+        }
+
+        void save() throws ReadPausedException {
+            try {
+                JSONObject status = new JSONObject();
+                status.put("item", item);
+                status.put("failures", failures);
+                status.put("ambiguous", ambiguous);
+                status.put("staged", staged);
+                disk.write(status.toString().getBytes(StandardCharsets.UTF_8));
+            } catch (IOException | JSONException error) {
+                throw new ReadPausedException(false);
+            }
+        }
+
+        void clear() throws ReadPausedException {
+            if (failures == 0) return;
+            try {
+                disk.write(new byte[0]);
+            } catch (IOException error) {
+                throw new ReadPausedException(false);
+            }
+        }
+    }
+
+    private ReadBudget reads(String scope) throws PushBindingStore.BindingException {
+        ReadBudget reads = new ReadBudget(disks.forScope("reads-" + scope));
+        // The durable pointer is the commit point. A crash can leave the previous
+        // item's exhausted budget behind after the confirmed successor went live.
+        if (reads.staged != null) {
+            String id;
+            try {
+                id = pointer(scope);
+            } catch (PushBindingStore.BindingException error) {
+                throw new ReadPausedException(false);
+            }
+            if (reads.staged.equals(id)) {
+                reads.clear();
+                return new ReadBudget(reads.disk);
+            }
+            if (!reads.item.equals(id)) throw new ReadPausedException(false);
+        }
+        return reads;
+    }
+
+    boolean paused(String origin, String installationId) {
         LOCK.lock();
         try {
-            String scope = scope(origin, installationId);
-            String id = pointer(scope);
-            if (id == null) return null;
-            byte[] bytes;
-            try {
-                bytes = disks.forScope(scope + "-" + id).read();
-            } catch (IOException error) {
-                throw new PushBindingStore.BindingException("installation item unavailable");
-            }
-            if (bytes == null) throw new PushBindingStore.UnusableSecretException("installation item is missing");
-            String plain = keys.openInstallation(installationId, scope + "-" + id, new String(bytes, StandardCharsets.UTF_8));
-            try {
-                JSONObject value = new JSONObject(plain);
-                if (!origin.equals(value.optString("origin", null)) || !installationId.equals(value.optString("installationId", null))) {
-                    throw new PushBindingStore.UnusableSecretException("installation item belongs to another scope");
-                }
-                String encoded = value.getString("secret");
-                byte[] secret = Base64.getUrlDecoder().decode(encoded);
-                if (secret.length != 32 || !Base64.getUrlEncoder().withoutPadding().encodeToString(secret).equals(encoded) ||
-                    !(value.get("confirmed") instanceof Boolean)) {
-                    throw new PushBindingStore.UnusableSecretException("installation item is corrupt");
-                }
-                return new Item(secret, value.getBoolean("confirmed"));
-            } catch (JSONException | IllegalArgumentException error) {
-                throw new PushBindingStore.UnusableSecretException("installation item is corrupt");
-            }
+            return reads(scope(origin, installationId)).failures >= READ_LIMIT;
+        } catch (PushBindingStore.BindingException error) {
+            return true;
         } finally {
             LOCK.unlock();
         }
     }
 
-    Item getOrCreate(String origin, String installationId) throws PushBindingStore.BindingException {
+    Item read(String origin, String installationId, PushBindingStore.Run run) throws PushBindingStore.BindingException {
         LOCK.lock();
         try {
-            Item current;
-            try {
-                current = read(origin, installationId);
-            } catch (PushBindingStore.UnusableSecretException error) {
-                // Only an item that can never be read is replaced, and only by
-                // the authenticated register that presents its successor. Any
-                // other failure fails that register and keeps the item and its
-                // key for the next attempt.
-                current = null;
+            String scope = scope(origin, installationId);
+            return readCurrent(origin, installationId, scope, reads(scope), run, false);
+        } finally {
+            LOCK.unlock();
+        }
+    }
+
+    private Item readCurrent(String origin, String installationId, String scope, ReadBudget reads, PushBindingStore.Run run,
+            boolean probe) throws PushBindingStore.BindingException {
+        if (reads.failures >= READ_LIMIT && (!probe || reads.staged != null)) {
+            throw new ReadPausedException(reads.ambiguous == READ_LIMIT);
+        }
+        // Eligibility, preparation and the final due check can visit the same
+        // item for several rows. Use a single failure classification per run.
+        if (run != null) {
+            PushBindingStore.BindingException prior = run.failedReads.get(scope);
+            if (prior != null) throw prior;
+        }
+        String id = null;
+        Item item;
+        try {
+            id = pointer(scope);
+            item = id == null ? null : openItem(origin, installationId, scope, id);
+        } catch (PushBindingStore.BindingException error) {
+            if (run != null) run.failedReads.put(scope, error);
+            if (id != null && reads.item != null && !id.equals(reads.item)) {
+                reads.failures = 0;
+                reads.ambiguous = 0;
             }
-            if (current != null) return current;
+            reads.item = id;
+            reads.failures = Math.min(READ_LIMIT, reads.failures + 1);
+            reads.ambiguous = error instanceof PushBindingStore.AmbiguousKeyException ?
+                Math.min(READ_LIMIT, reads.ambiguous + 1) : 0;
+            reads.save();
+            if (run == null && error instanceof PushBindingStore.UnusableSecretException) throw error;
+            if (reads.failures >= READ_LIMIT) throw new ReadPausedException(reads.ambiguous == READ_LIMIT);
+            throw error;
+        }
+        reads.clear();
+        return item;
+    }
+
+    private Item openItem(String origin, String installationId, String scope, String id) throws PushBindingStore.BindingException {
+        byte[] bytes;
+        try {
+            bytes = disks.forScope(scope + "-" + id).read();
+        } catch (IOException error) {
+            throw new PushBindingStore.BindingException("installation item unavailable");
+        }
+        if (bytes == null) throw new PushBindingStore.UnusableSecretException("installation item is missing");
+        String plain = keys.openInstallation(installationId, scope + "-" + id, new String(bytes, StandardCharsets.UTF_8));
+        try {
+            JSONObject value = new JSONObject(plain);
+            if (!origin.equals(value.optString("origin", null)) || !installationId.equals(value.optString("installationId", null))) {
+                throw new PushBindingStore.UnusableSecretException("installation item belongs to another scope");
+            }
+            String encoded = value.getString("secret");
+            byte[] secret = Base64.getUrlDecoder().decode(encoded);
+            if (secret.length != 32 || !Base64.getUrlEncoder().withoutPadding().encodeToString(secret).equals(encoded) ||
+                !(value.get("confirmed") instanceof Boolean)) {
+                throw new PushBindingStore.UnusableSecretException("installation item is corrupt");
+            }
+            return new Item(secret, value.getBoolean("confirmed"));
+        } catch (JSONException | IllegalArgumentException error) {
+            throw new PushBindingStore.UnusableSecretException("installation item is corrupt");
+        }
+    }
+
+    Item getOrCreate(String origin, String installationId, boolean probe) throws PushBindingStore.BindingException {
+        LOCK.lock();
+        try {
+            String scope = scope(origin, installationId);
+            ReadBudget reads = reads(scope);
+            if (reads.staged != null) {
+                try {
+                    return openItem(origin, installationId, scope, reads.staged);
+                } catch (PushBindingStore.UnusableSecretException lost) {
+                    // A dead candidate cannot be confirmed. Leave the live pointer
+                    // untouched and retire the candidate before stamping a new hash.
+                    reads.staged = null;
+                    reads.save();
+                }
+            }
+            boolean stage = false;
+            try {
+                Item current = readCurrent(origin, installationId, scope, reads, null, probe);
+                if (current != null) return current;
+            } catch (ReadPausedException error) {
+                if (!error.repair || reads.item == null || !reads.item.equals(pointer(scope))) throw error;
+                stage = true;
+            } catch (PushBindingStore.UnusableSecretException error) {
+                // Definite corruption or permanent loss still permits immediate replacement.
+            }
             byte[] bytes = new byte[32];
             new SecureRandom().nextBytes(bytes);
             Item fresh = new Item(bytes, false);
-            String scope = scope(origin, installationId);
-            String previous;
-            try {
-                previous = pointer(scope);
-            } catch (PushBindingStore.BindingException error) {
-                previous = null;
-            }
             String id = UUID.randomUUID().toString().replace("-", "");
             write(fresh, origin, installationId, scope, id, true);
-            try {
-                disks.forScope(scope + "-pointer").write(id.getBytes(StandardCharsets.UTF_8));
-            } catch (IOException error) {
-                throw new PushBindingStore.BindingException("installation pointer could not be saved");
+            if (stage) {
+                // Retain both candidates across a lost response. Only an exact echo moves the pointer.
+                reads.staged = id;
+                reads.save();
+            } else {
+                promote(scope, id, reads);
             }
-            if (previous != null && !previous.equals(id)) deleteCandidate(scope + "-" + previous);
             return fresh;
+        } finally {
+            LOCK.unlock();
+        }
+    }
+
+    private void promote(String scope, String id, ReadBudget reads) throws PushBindingStore.BindingException {
+        try {
+            disks.forScope(scope + "-pointer").write(id.getBytes(StandardCharsets.UTF_8));
+        } catch (IOException error) {
+            throw new PushBindingStore.BindingException("installation pointer could not be saved");
+        }
+        reads.clear();
+        if (reads.item != null && !reads.item.equals(id)) deleteCandidate(scope + "-" + reads.item);
+    }
+
+    /** Only registration can see an unconfirmed repair. Jobs still depend on the live pointer. */
+    Item registrationItem(String origin, String installationId) throws PushBindingStore.BindingException {
+        LOCK.lock();
+        try {
+            String scope = scope(origin, installationId);
+            ReadBudget reads = reads(scope);
+            return reads.staged == null ? readCurrent(origin, installationId, scope, reads, null, false) :
+                openItem(origin, installationId, scope, reads.staged);
         } finally {
             LOCK.unlock();
         }
@@ -172,13 +324,26 @@ final class PushInstallationSecret {
         LOCK.lock();
         try {
             if (sentHash == null || !sentHash.equals(echoedHash)) return false;
-            Item current = read(origin, installationId);
+            String scope = scope(origin, installationId);
+            ReadBudget reads = reads(scope);
+            Item current = reads.staged == null ? readCurrent(origin, installationId, scope, reads, null, false) :
+                openItem(origin, installationId, scope, reads.staged);
             if (current == null || !sentHash.equals(current.hash())) return false;
-            if (!current.confirmed) writeExisting(new Item(current.secret, true), origin, installationId);
+            Item confirmed = new Item(current.secret, true);
+            if (reads.staged != null) {
+                if (!current.confirmed) write(confirmed, origin, installationId, scope, reads.staged, false);
+                promote(scope, reads.staged, reads);
+            } else if (!current.confirmed) {
+                writeExisting(confirmed, origin, installationId);
+            }
             return true;
         } finally {
             LOCK.unlock();
         }
+    }
+
+    Item read(String origin, String installationId) throws PushBindingStore.BindingException {
+        return read(origin, installationId, null);
     }
 
     void unconfirm(String origin, String installationId) throws PushBindingStore.BindingException {
@@ -238,7 +403,14 @@ final class PushInstallationSecret {
                         }
                         continue;
                     }
-                    if (candidate.substring(65).equals(current)) continue;
+                    String id = candidate.substring(65);
+                    if (id.equals(current)) continue;
+                    try {
+                        if (id.equals(reads(scope).staged)) continue;
+                    } catch (PushBindingStore.BindingException error) {
+                        blockedScopes.add(scope);
+                        continue;
+                    }
                     deleteCandidate(candidate);
                 }
             } finally {
