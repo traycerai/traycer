@@ -32,10 +32,7 @@ import { showsAccountMenu, useAuthStore } from "@/stores/auth/auth-store";
 import { useHostDoorState } from "@/stores/host/host-door-state-store";
 import type { SideTabRowVariant } from "./side-tab-row";
 import { NavRowButton } from "./side-strip-nav-rows";
-import {
-  hostHealthOf,
-  type HostHealth,
-} from "./side-strip-host-health";
+import { hostHealthOf, type HostHealth } from "./side-strip-host-health";
 import {
   SIDE_STRIP_ACCOUNT_ROW_CLASS,
   SIDE_STRIP_FOOT_CLASS,
