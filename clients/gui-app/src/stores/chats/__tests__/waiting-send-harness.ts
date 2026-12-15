@@ -376,7 +376,13 @@ export function createWaitingSendHarness(): WaitingSendHarness {
       queued = held
         ? queued.map((item) =>
             item.messageId === messageId
-              ? { ...item, status, delivery, targetTurnId, updatedAt: createdAt }
+              ? {
+                  ...item,
+                  status,
+                  delivery,
+                  targetTurnId,
+                  updatedAt: createdAt,
+                }
               : item,
           )
         : [
@@ -417,8 +423,7 @@ export function createWaitingSendHarness(): WaitingSendHarness {
           epicId: EPIC_ID,
           chatId: CHAT_ID,
           runStatus: status,
-          activeTurn:
-            status === "idle" ? null : { ...runningTurn(), status },
+          activeTurn: status === "idle" ? null : { ...runningTurn(), status },
           turnInProgress: status !== "idle",
           sendWouldQueue: status !== "idle",
         });

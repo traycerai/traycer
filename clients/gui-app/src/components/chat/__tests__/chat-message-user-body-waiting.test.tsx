@@ -236,7 +236,12 @@ describe("<UserMessageBody /> host send-state paths in Focus view", () => {
     harness.open(true);
     const sent = harness.send("Steer this into the running turn");
     harness.ack(sent.clientActionId, "accepted");
-    harness.queueStatus(sent.messageId, SENT_AT, "steer_requested", "same_turn");
+    harness.queueStatus(
+      sent.messageId,
+      SENT_AT,
+      "steer_requested",
+      "same_turn",
+    );
 
     const view = render(
       <Bubble
@@ -529,7 +534,12 @@ describe("<UserMessageBody /> host send-state paths in Focus view", () => {
     ).toBe(expectedRoom);
 
     harness.ack(sent.clientActionId, "accepted");
-    harness.queueStatus(sent.messageId, SENT_AT, "steer_requested", "same_turn");
+    harness.queueStatus(
+      sent.messageId,
+      SENT_AT,
+      "steer_requested",
+      "same_turn",
+    );
     view.rerender(
       <Bubble
         hideTimes={false}
@@ -584,7 +594,12 @@ describe("<UserMessageBody /> host send-state paths in Focus view", () => {
     ).toBe(expectedRoom);
 
     harness.ack(sent.clientActionId, "accepted");
-    harness.queueStatus(sent.messageId, SENT_AT, "steer_requested", "same_turn");
+    harness.queueStatus(
+      sent.messageId,
+      SENT_AT,
+      "steer_requested",
+      "same_turn",
+    );
     view.rerender(
       <Bubble
         hideTimes
