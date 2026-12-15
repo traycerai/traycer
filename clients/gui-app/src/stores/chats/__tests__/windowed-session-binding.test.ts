@@ -21534,6 +21534,7 @@ describe("passive follow repair for hidden bot rows", () => {
             view: {
               withheldRowIds,
               hidesIndexedRow: courierHidesUnloadedRow,
+              remembersRow: () => true,
             },
             rowCount: window.rowCount,
             skeleton: window.skeleton,
@@ -22108,6 +22109,7 @@ describe("passive follow repair for hidden bot rows", () => {
               view: {
                 withheldRowIds,
                 hidesIndexedRow: courierHidesUnloadedRow,
+                remembersRow: () => true,
               },
               rowCount: window.rowCount,
               skeleton: window.skeleton,

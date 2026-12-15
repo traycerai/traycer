@@ -267,6 +267,7 @@ describe("a person's reaction that ends a new bot's greeting turn", () => {
       view: {
         withheldRowIds: new Set(),
         hidesIndexedRow: courierHidesUnloadedRow,
+        remembersRow: () => true,
       },
       rowCount: SKELETON.length,
       skeleton: SKELETON,

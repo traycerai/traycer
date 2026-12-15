@@ -189,6 +189,7 @@ function botsRows(
         all.filter((row) => !drawnIds.has(row.id)).map((row) => row.id),
       ),
       hidesIndexedRow: courierHidesUnloadedRow,
+      remembersRow: () => true,
     },
     rowCount: window.rowCount,
     skeleton: window.skeleton,

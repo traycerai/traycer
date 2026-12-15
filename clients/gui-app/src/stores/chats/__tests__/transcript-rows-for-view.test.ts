@@ -119,6 +119,7 @@ function botsView(input: {
       input.all.filter((row) => !drawnIds.has(row.id)).map((row) => row.id),
     ),
     hidesIndexedRow: courierHidesUnloadedRow,
+    remembersRow: () => true,
   };
   const full = transcriptListRows({
     window: input.window,

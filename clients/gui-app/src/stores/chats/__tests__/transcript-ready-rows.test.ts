@@ -25,7 +25,6 @@ import {
   NO_READY_EDGE_ALLOWANCE,
   READY_EDGE_HIDDEN_SCAN_BYTES,
   pickTranscriptReadyStretch,
-  readyRowSignature,
   readyStretchDemand,
   readyStretchEdges,
   transcriptReadyStretches,
@@ -42,9 +41,10 @@ import {
 const SHOW_ALL_VIEW: TranscriptReadyView = {
   withheldRowIds: new Set(),
   hidesIndexedRow: () => false,
+  remembersRow: () => true,
 };
 
-const EMPTY_REMEMBERED: ReadonlyMap<number, string> = new Map();
+const EMPTY_REMEMBERED: ReadonlyMap<number, RowSkeletonEntry> = new Map();
 
 function rowId(ordinal: number): string {
   return `r-${ordinal}`;
@@ -367,6 +367,7 @@ describe("transcriptReadyStretches", () => {
     const view: TranscriptReadyView = {
       withheldRowIds: new Set([rowId(1)]),
       hidesIndexedRow: (entry) => entry.rowId === rowId(3),
+      remembersRow: () => true,
     };
 
     const ready = transcriptReadyStretches({
@@ -496,6 +497,7 @@ describe("transcriptReadyStretches", () => {
     const view: TranscriptReadyView = {
       withheldRowIds: new Set(),
       hidesIndexedRow: courierHidesUnloadedRow,
+      remembersRow: () => true,
     };
 
     const carriedWindow = windowOf({
@@ -633,9 +635,7 @@ describe("transcriptReadyStretches", () => {
     });
     const entry5 = loadedWindow.skeleton[5];
     expect(entry5).toBeDefined();
-    expect(initial.hiddenByBody.get(5)).toBe(
-      entry5 === undefined ? undefined : readyRowSignature(entry5),
-    );
+    expect(initial.hiddenByBody.get(5)).toBe(entry5);
 
     const evictedSpans = [
       span(0, idsRange(0, 5)),
@@ -750,6 +750,106 @@ describe("transcriptReadyStretches", () => {
         loadingAbove: 5,
         loadingBelow: null,
         scannedOrdinals: [],
+        pendingOrdinals: [],
+      },
+    ]);
+  });
+
+  it("returns the identical hiddenByBody map when a second build has no changes", () => {
+    const rowCount = EAGER_TAIL_ROW_COUNT + 10;
+    const { window, rows } = buildList({
+      rowCount,
+      spans: [span(0, idsRange(0, rowCount))],
+      byteLengths: new Map(),
+      omittedRenderedIds: new Set([rowId(5), rowId(8)]),
+      unavailableOrdinals: [],
+      oldHistory: null,
+    });
+    const first = transcriptReadyStretches({
+      rows,
+      view: SHOW_ALL_VIEW,
+      rowCount,
+      skeleton: window.skeleton,
+      remembered: EMPTY_REMEMBERED,
+    });
+    const second = transcriptReadyStretches({
+      rows,
+      view: SHOW_ALL_VIEW,
+      rowCount,
+      skeleton: window.skeleton,
+      remembered: first.hiddenByBody,
+    });
+
+    expect(second.hiddenByBody).toBe(first.hiddenByBody);
+  });
+
+  it("does not remember a row with remembersRow false and cuts when its body is evicted", () => {
+    const rowCount = EAGER_TAIL_ROW_COUNT + 10;
+    const view: TranscriptReadyView = {
+      withheldRowIds: new Set(),
+      hidesIndexedRow: () => false,
+      remembersRow: (entry) => entry.rowId !== rowId(5),
+    };
+    const { window: loadedWindow, rows: loadedRows } = buildList({
+      rowCount,
+      spans: [span(0, idsRange(0, rowCount))],
+      byteLengths: new Map(),
+      omittedRenderedIds: new Set([rowId(5), rowId(7)]),
+      unavailableOrdinals: [],
+      oldHistory: null,
+    });
+    const initial = transcriptReadyStretches({
+      rows: loadedRows,
+      view,
+      rowCount,
+      skeleton: loadedWindow.skeleton,
+      remembered: EMPTY_REMEMBERED,
+    });
+
+    expect(initial.hiddenByBody.has(5)).toBe(false);
+    expect(initial.hiddenByBody.get(7)).toBe(loadedWindow.skeleton[7]);
+
+    const evictedWindow = windowOf({
+      rowCount,
+      spans: [
+        span(0, idsRange(0, 5)),
+        span(6, [rowId(6)]),
+        span(8, idsRange(8, rowCount)),
+      ],
+      skeleton: loadedWindow.skeleton,
+      skeletonComplete: true,
+      invalidated: false,
+    });
+    const evictedRows = transcriptListRows({
+      window: evictedWindow,
+      rendered: [...idsRange(0, 5), rowId(6), ...idsRange(8, rowCount)].map(
+        (id) => model(id),
+      ),
+      splitLongTurns: false,
+      oldHistory: null,
+    });
+    const afterEviction = transcriptReadyStretches({
+      rows: evictedRows,
+      view,
+      rowCount,
+      skeleton: evictedWindow.skeleton,
+      remembered: initial.hiddenByBody,
+    });
+
+    expect(afterEviction.undecidedOrdinals).toEqual([5]);
+    expect(afterEviction.stretches.map(summarizeStretch)).toEqual([
+      {
+        rows: hydratedRange(0, 5),
+        loadingAbove: null,
+        loadingBelow: 5,
+        scannedOrdinals: [],
+        pendingOrdinals: [],
+      },
+      {
+        rows: [...hydratedRange(6, 7), ...hydratedRange(8, rowCount)],
+        loadingAbove: 5,
+        loadingBelow: null,
+        scannedOrdinals: [7],
         pendingOrdinals: [],
       },
     ]);
@@ -1240,6 +1340,7 @@ describe("readyStretchEdges", () => {
       withheldRowIds: new Set(),
       hidesIndexedRow: (entry) =>
         entry.rowId !== rowId(0) && entry.rowId !== rowId(21),
+      remembersRow: () => true,
     };
     const indexHiddenReady = transcriptReadyStretches({
       rows,
@@ -1344,6 +1445,7 @@ describe("readyStretchEdges", () => {
     const view: TranscriptReadyView = {
       withheldRowIds: new Set(),
       hidesIndexedRow: (entry) => entry.rowId !== rowId(21),
+      remembersRow: () => true,
     };
     const ready = transcriptReadyStretches({
       rows,
