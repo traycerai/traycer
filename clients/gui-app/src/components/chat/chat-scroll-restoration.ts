@@ -1,11 +1,13 @@
 import { createContext } from "react";
 import type { OpenViewPage } from "@traycer/protocol/host/open-view";
+import type { AppLogFields } from "@/lib/logger";
 import {
   saveChatTabState,
   type SavedChatTabScrollState,
 } from "@/stores/chats/chat-tab-state-cache";
 import type { ChatTabPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
+import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 
 export interface OpeningChatPosition {
   readonly ordinal: number;
@@ -14,6 +16,9 @@ export interface OpeningChatPosition {
   readonly preserveSaved?: boolean;
   readonly onPaintWhen?:
     | ((target: () => HTMLElement | null) => () => void)
+    | undefined;
+  readonly registerPaintDiagnostic?:
+    | ((diagnose: () => AppLogFields) => () => void)
     | undefined;
 }
 
@@ -119,6 +124,37 @@ export function openingChatPosition(
     anchorRowKey: row.key,
     offset: position.offset,
   };
+}
+
+/**
+ * True when the settled transcript window covers `ordinal` in a hydrated span
+ * yet the active row projection (such as Courier or a closed old-history fold)
+ * omitted that ordinal from `rows`. Waiting for `row.ordinal === ordinal` can
+ * never succeed in that state.
+ */
+export function isOpeningOrdinalProjectedOut(
+  ordinal: number,
+  rows: readonly TranscriptListRow[],
+  window: TranscriptWindow | null,
+): boolean {
+  if (
+    window === null ||
+    !window.skeletonComplete ||
+    window.invalidated ||
+    window.carriedSkeleton.length > 0 ||
+    ordinal < 0 ||
+    ordinal >= window.rowCount ||
+    window.unavailableRowOrdinals.includes(ordinal)
+  ) {
+    return false;
+  }
+  const covered = window.spans.some(
+    (span) =>
+      ordinal >= span.fromOrdinal &&
+      ordinal < span.fromOrdinal + span.rowIds.length,
+  );
+  if (!covered) return false;
+  return !rows.some((row) => row.ordinal === ordinal);
 }
 
 /**

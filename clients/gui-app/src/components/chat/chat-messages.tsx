@@ -107,13 +107,17 @@ import {
 import { rememberReading } from "@/lib/perf/task-open-paint";
 import { openingEndLanded, openingRowLanded } from "@/lib/perf/task-open";
 import { queryMountedChatRowRoot } from "@/components/chat/chat-find-highlighter";
-import { visibleOpeningChatRow } from "@/components/chat/chat-opening-paint";
+import {
+  inspectOpeningChatRow,
+  visibleOpeningChatRow,
+} from "@/components/chat/chat-opening-paint";
 import type {
   OrdinalRange,
   TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 import {
   captureChatFreeScrollingOffset,
+  isOpeningOrdinalProjectedOut,
   OpeningChatPositionContext,
   savedOpeningRow,
   openingChatPosition,
@@ -216,7 +220,7 @@ import {
   useReadingWidthStyle,
   useRegionShown,
 } from "@/lib/layout-overrides";
-import { appLogger } from "@/lib/logger";
+import { appLogger, type AppLogFields } from "@/lib/logger";
 import { isThinkingShown } from "@/stores/layout/layout-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { isEpicCanvasTileInstanceLive } from "@/stores/epics/canvas/tile-instance-liveness";
@@ -944,6 +948,94 @@ function isTranscriptWindowRecovering(
   return (
     window !== null && (window.invalidated || window.carriedSkeleton.length > 0)
   );
+}
+
+function emptyProjectedTranscriptRejectReason(
+  transcript: HTMLElement,
+): string | null {
+  if (!transcript.isConnected) return "disconnected";
+  if (document.hidden) return "document-hidden";
+  if (transcript.closest('[inert], [aria-hidden="true"], [data-paint-held]'))
+    return "ancestor-hidden";
+  return null;
+}
+
+function diagnoseOpeningRowPaint(args: {
+  readonly transcript: HTMLElement;
+  readonly openRow: string;
+  readonly row: TranscriptListRow | undefined;
+  readonly follow: boolean;
+  readonly hasOpeningRestoreReceipt: boolean;
+  readonly projectedOut: boolean;
+  readonly ordinal: number;
+  readonly receiptCurrent: boolean;
+  readonly endInset: number;
+}): { readonly reason: string; readonly occludedBy: string | null } {
+  const { row } = args;
+  if (row === undefined) return { reason: "row-missing", occludedBy: null };
+  if (row.kind !== "hydrated")
+    return { reason: "row-not-hydrated", occludedBy: null };
+  if (
+    !args.follow &&
+    !args.hasOpeningRestoreReceipt &&
+    !args.projectedOut &&
+    row.ordinal !== args.ordinal
+  )
+    return { reason: "ordinal-mismatch", occludedBy: null };
+  if (!args.receiptCurrent)
+    return { reason: "receipt-not-current", occludedBy: null };
+  const inspection = inspectOpeningChatRow(
+    args.transcript,
+    args.openRow,
+    args.endInset,
+  );
+  return {
+    reason: inspection.reason ?? "ready",
+    occludedBy: inspection.occludedBy,
+  };
+}
+
+function diagnoseOpeningPaintVerdict(args: {
+  readonly hasPaintWhen: boolean;
+  readonly ordinal: number | undefined;
+  readonly visible: boolean;
+  readonly openRow: string | null | undefined;
+  readonly emptyProjectedView: boolean;
+  readonly transcript: HTMLElement | null;
+  readonly window: TranscriptWindow | null;
+  readonly row: TranscriptListRow | undefined;
+  readonly follow: boolean;
+  readonly hasOpeningRestoreReceipt: boolean;
+  readonly projectedOut: boolean;
+  readonly receiptCurrent: (key: string) => boolean;
+  readonly endInset: number;
+}): { readonly reason: string; readonly occludedBy: string | null } {
+  if (!args.hasPaintWhen) return { reason: "no-paint-when", occludedBy: null };
+  if (args.ordinal === undefined)
+    return { reason: "no-ordinal", occludedBy: null };
+  if (!args.visible) return { reason: "not-visible", occludedBy: null };
+  if (!args.openRow && !args.emptyProjectedView)
+    return { reason: "no-open-row", occludedBy: null };
+  if (!args.transcript) return { reason: "no-transcript", occludedBy: null };
+  if (isTranscriptWindowRecovering(args.window))
+    return { reason: "window-recovering", occludedBy: null };
+  if (!args.openRow) {
+    return {
+      reason: emptyProjectedTranscriptRejectReason(args.transcript) ?? "ready",
+      occludedBy: null,
+    };
+  }
+  return diagnoseOpeningRowPaint({
+    transcript: args.transcript,
+    openRow: args.openRow,
+    row: args.row,
+    follow: args.follow,
+    hasOpeningRestoreReceipt: args.hasOpeningRestoreReceipt,
+    projectedOut: args.projectedOut,
+    ordinal: args.ordinal,
+    receiptCurrent: args.receiptCurrent(args.openRow),
+    endInset: args.endInset,
+  });
 }
 
 /**
@@ -3134,6 +3226,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // state becomes the saved state for this mount, so the catch-up below is not
   // left holding the list at offset 0 for a row that cannot arrive.
   const openingPosition = use(OpeningChatPositionContext);
+  const openingOrdinalProjectedOut =
+    openingPosition !== null &&
+    isOpeningOrdinalProjectedOut(
+      openingPosition.ordinal,
+      chatRows,
+      transcriptWindow,
+    );
   const [mountRestore] = useState<{
     readonly restored: SavedChatTabScrollState;
     readonly raw: SavedChatTabScrollState | null;
@@ -3250,7 +3349,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
             (row) =>
               row.key === restoredTabState.anchorMessageId &&
               (openingPosition === null ||
-                row.ordinal === openingPosition.ordinal),
+                row.ordinal === openingPosition.ordinal ||
+                openingOrdinalProjectedOut),
           )
         : -1;
     return anchorIndex === -1
@@ -3283,7 +3383,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const index = listRows.findIndex(
         (row) =>
           row.key === restoredTabState.anchorMessageId &&
-          (openingPosition === null || row.ordinal === openingPosition.ordinal),
+          (openingPosition === null ||
+            row.ordinal === openingPosition.ordinal ||
+            openingOrdinalProjectedOut),
       );
       if (index === -1) return null;
       return { index, viewOffset: restoredTabState.offset, viewPosition: 0 };
@@ -7808,9 +7910,15 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const openRow =
     openingRestoreReceipt === null &&
     rawSavedTabState?.mode === "free-scrolling"
-      ? (restoredTabState.anchorMessageId ?? rawSavedTabState.anchorMessageId)
+      ? (restoredTabState.anchorMessageId ??
+        (openingOrdinalProjectedOut
+          ? openTail
+          : rawSavedTabState.anchorMessageId))
       : openTail;
+  const emptyProjectedView =
+    openingOrdinalProjectedOut && chatRows.length === 0;
   const paintWhen = openingPosition?.onPaintWhen;
+  const registerPaintDiagnostic = openingPosition?.registerPaintDiagnostic;
   const ordinal = openingPosition?.ordinal;
   const follow = openingPosition?.follow;
   const openingReceiptDestinationCurrent = useEffectEvent(
@@ -7852,23 +7960,79 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       openingReceiptDestinationCurrent(key)
     );
   });
+  const diagnoseOpeningPaint = useEffectEvent((): AppLogFields => {
+    const window = transcriptWindowRef.current;
+    const index =
+      openRow === undefined || openRow === null
+        ? undefined
+        : rowIndexByKeyRef.current.get(openRow);
+    const row = index === undefined ? undefined : listRowsRef.current[index];
+    const projectedOut =
+      ordinal !== undefined &&
+      isOpeningOrdinalProjectedOut(ordinal, chatRowsRef.current, window);
+    const verdict = diagnoseOpeningPaintVerdict({
+      hasPaintWhen: paintWhen !== undefined,
+      ordinal,
+      visible,
+      openRow,
+      emptyProjectedView,
+      transcript: transcriptContainerRef.current,
+      window,
+      row,
+      follow: follow === true,
+      hasOpeningRestoreReceipt: openingRestoreReceipt !== null,
+      projectedOut,
+      receiptCurrent: openingReceiptCurrent,
+      endInset,
+    });
+    return {
+      reason: verdict.reason,
+      occludedBy: verdict.occludedBy,
+      follow: follow ?? null,
+      confirmedOrdinal: ordinal ?? null,
+      rowOrdinal: row?.ordinal ?? null,
+      projectedOut,
+      emptyProjectedView,
+      hasOpenRow: openRow !== undefined && openRow !== null,
+      hasOpeningRestoreReceipt: openingRestoreReceipt !== null,
+      visible,
+      courierSkin,
+      chatRowCount: chatRowsRef.current.length,
+      listRowCount: listRowsRef.current.length,
+      endInset,
+    };
+  });
+  useEffect(() => {
+    if (!registerPaintDiagnostic) return;
+    return registerPaintDiagnostic(diagnoseOpeningPaint);
+  }, [registerPaintDiagnostic]);
   useLayoutEffect(() => {
-    if (!paintWhen || !openRow || ordinal === undefined || !visible) return;
+    if (!paintWhen || ordinal === undefined || !visible) return;
+    if (!openRow && !emptyProjectedView) return;
     return paintWhen(() => {
       const transcript = transcriptContainerRef.current;
+      const window = transcriptWindowRef.current;
+      if (!transcript || isTranscriptWindowRecovering(window)) return null;
+      if (!openRow) {
+        return chatRowsRef.current.length === 0 &&
+          isOpeningOrdinalProjectedOut(ordinal, chatRowsRef.current, window) &&
+          emptyProjectedTranscriptRejectReason(transcript) === null
+          ? transcript
+          : null;
+      }
       const index = rowIndexByKeyRef.current.get(openRow);
       const row = index === undefined ? undefined : listRowsRef.current[index];
-      if (
-        !transcript ||
-        isTranscriptWindowRecovering(transcriptWindowRef.current) ||
-        row?.kind !== "hydrated" ||
-        (!follow && openingRestoreReceipt === null && row.ordinal !== ordinal)
-      )
-        return null;
+      const ordinalAllowed =
+        follow === true ||
+        openingRestoreReceipt !== null ||
+        row?.ordinal === ordinal ||
+        isOpeningOrdinalProjectedOut(ordinal, chatRowsRef.current, window);
+      if (row?.kind !== "hydrated" || !ordinalAllowed) return null;
       if (!openingReceiptCurrent(openRow)) return null;
       return visibleOpeningChatRow(transcript, openRow, endInset);
     });
   }, [
+    emptyProjectedView,
     endInset,
     follow,
     openRow,

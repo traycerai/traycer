@@ -1,4 +1,5 @@
 import { createContext, use } from "react";
+import type { AppLogFields } from "@/lib/logger";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import type { OpenViewClient } from "@traycer-clients/shared/host-transport/open-view-client";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
@@ -69,6 +70,10 @@ export interface SelectedPaneProps<
   readonly onUnavailable?: () => void;
   /** For virtualized content, require the same visible target across a paint. */
   readonly onPaintWhen?: (target: () => HTMLElement | null) => () => void;
+  /** Lazily supplies surface-specific state if the pane stays unready past the delay threshold. */
+  readonly registerPaintDiagnostic?: (
+    diagnose: () => AppLogFields,
+  ) => () => void;
   readonly retry: () => void;
 }
 

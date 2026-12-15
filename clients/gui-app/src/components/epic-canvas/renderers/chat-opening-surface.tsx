@@ -357,7 +357,13 @@ function ConfirmedChat(props: {
 }
 
 function confirmedPosition(
-  { cut, request, phase, onPaintWhen }: SelectedPaneProps<EpicArtifactRef>,
+  {
+    cut,
+    request,
+    phase,
+    onPaintWhen,
+    registerPaintDiagnostic,
+  }: SelectedPaneProps<EpicArtifactRef>,
   preview: PreviewPosition | null,
 ) {
   const removed = cut?.anchor === JSON.stringify({ kind: "removed" });
@@ -372,6 +378,8 @@ function confirmedPosition(
       : {
           ordinal,
           onPaintWhen: phase === "confirmed" ? onPaintWhen : undefined,
+          registerPaintDiagnostic:
+            phase === "confirmed" ? registerPaintDiagnostic : undefined,
           preserveSaved: !removed && preview?.moved !== true,
           offset:
             !removed && preview !== null && preview.anchor === cut?.anchor

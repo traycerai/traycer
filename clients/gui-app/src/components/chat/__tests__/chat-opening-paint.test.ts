@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { visibleOpeningChatRow } from "../chat-opening-paint";
+import {
+  inspectOpeningChatRow,
+  visibleOpeningChatRow,
+} from "../chat-opening-paint";
 
 let transcript: HTMLDivElement;
 let row: HTMLDivElement;
@@ -126,5 +129,48 @@ describe("visibleOpeningChatRow", () => {
     box(transcript, new DOMRect(20, 730, 400, 50));
     box(row, bounds(735, 770));
     expect(visibleOpeningChatRow(transcript, "message-7", 100)).toBeNull();
+  });
+
+  it("accepts a row when only the horizontal midpoint is covered by a narrow pill", () => {
+    const pill = document.createElement("button");
+    pill.dataset.testid = "scroll-to-end-pill";
+    document.body.append(pill);
+    const elementFromPoint = vi.fn((x: number) =>
+      Math.abs(x - 220) < 10 ? pill : glyph,
+    );
+    Object.defineProperty(document, "elementFromPoint", {
+      configurable: true,
+      value: elementFromPoint,
+    });
+    expect(visibleOpeningChatRow(transcript, "message-7", 80)).toBe(row);
+    expect(elementFromPoint).toHaveBeenCalledTimes(2);
+    pill.remove();
+  });
+
+  it("reports the exact rejection reason and safe occluder descriptor via inspectOpeningChatRow", () => {
+    const composer = document.createElement("div");
+    composer.dataset.chatComposer = "";
+    document.body.append(composer);
+    hit = composer;
+    expect(inspectOpeningChatRow(transcript, "message-7", 80)).toEqual({
+      row: null,
+      reason: "occluded",
+      occludedBy: "div[data-chat-composer]",
+    });
+    composer.remove();
+
+    hit = glyph;
+    expect(inspectOpeningChatRow(transcript, "other-message", 80)).toEqual({
+      row: null,
+      reason: "open-row-mismatch",
+      occludedBy: null,
+    });
+
+    box(row, bounds(550, 610));
+    expect(inspectOpeningChatRow(transcript, "message-7", 120)).toEqual({
+      row: null,
+      reason: "clipped-or-empty-rect",
+      occludedBy: null,
+    });
   });
 });
