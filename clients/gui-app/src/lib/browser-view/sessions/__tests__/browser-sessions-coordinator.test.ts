@@ -1053,6 +1053,85 @@ describe("browser sessions coordinator registry", () => {
     await expect(retryPromise).resolves.toBeUndefined();
   });
 
+  it("shares an open and a Retry only while the crash request is outstanding", async () => {
+    const harness = createTransportHarness();
+    const { key } = acquire({
+      scope: epicScope("epic-1"),
+      openTransport: harness.openTransport,
+    });
+    const session = soleSession(soleClient(harness.clients));
+    session.negotiatedSchemaVersion = { major: 2, minor: 9 };
+    session.emit(
+      {
+        kind: "snapshot",
+        hasBinaryPayload: false,
+        sessions: [
+          sessionInfo({
+            sessionId: "session-1",
+            tabs: [tabInfo({ tabId: "tab-1", status: "crashed" })],
+          }),
+        ],
+      },
+      null,
+    );
+    const state = browserSessionsCoordinatorState(key);
+    if (state?.retryCrashedTab === undefined)
+      throw new Error("expected crash retry action");
+    const pane = {
+      sessionId: "session-1",
+      tabId: "tab-1",
+      viewerId: "viewer-1",
+      geometry: { width: 800, height: 600, dpr: 1 },
+    };
+    const retries = () =>
+      session.sentFrames.filter((frame) => frame.kind === "retryCrashedTab");
+    state.reportViewport({ ...pane, claim: false });
+    expect(retries()).toEqual([]);
+    state.reportViewport({ ...pane, claim: true });
+    const requestId = requestIdOf(sentFrameOfKind(session, "retryCrashedTab"));
+    const joined = state.retryCrashedTab(
+      pane.sessionId,
+      pane.tabId,
+      pane.viewerId,
+    );
+    expect(retries()).toEqual([
+      expect.objectContaining({
+        sessionId: pane.sessionId,
+        tabId: pane.tabId,
+        viewerId: pane.viewerId,
+      }),
+    ]);
+    session.emit(
+      {
+        kind: "actionAck",
+        hasBinaryPayload: false,
+        requestId,
+        ok: false,
+        reason: "Window unavailable",
+      },
+      null,
+    );
+    await expect(joined).rejects.toThrow("Window unavailable");
+    const next = state.retryCrashedTab(
+      pane.sessionId,
+      pane.tabId,
+      pane.viewerId,
+    );
+    const nextId = requestIdOf(retries()[1]);
+    expect(nextId).not.toBe(requestId);
+    session.emit(
+      {
+        kind: "actionAck",
+        hasBinaryPayload: false,
+        requestId: nextId,
+        ok: true,
+        reason: null,
+      },
+      null,
+    );
+    await expect(next).resolves.toBeUndefined();
+  });
+
   it("rejects retryCrashedTab with the host's actionAck refusal", async () => {
     const harness = createTransportHarness();
     const { key } = acquire({
