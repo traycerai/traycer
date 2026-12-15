@@ -114,6 +114,11 @@ interface RowEvidence {
   readonly rowId: string | null;
   /** Its current index entry; `null` for a carried or missing one. */
   readonly entry: RowSkeletonEntry | null;
+  /**
+   * The entry the list describes it by: the current one, or during a void
+   * the voided index's, which still names the body a decision was made on.
+   */
+  readonly described: RowSkeletonEntry | null;
   /** Whether the host declared the row unavailable. */
   readonly unavailable: boolean;
   /** Whether a body for it is loaded and the view drew nothing from it. */
@@ -130,8 +135,11 @@ function decide(
     return "known";
   if (row.loadedUndrawn && rowId !== null && view.hasFreshBody(ordinal, rowId))
     return "loaded";
-  const known = entry === null ? undefined : remembered.get(ordinal);
-  return known !== undefined && entry !== null && sameRowAndBody(known, entry)
+  const { described } = row;
+  const known = described === null ? undefined : remembered.get(ordinal);
+  return known !== undefined &&
+    described !== null &&
+    sameRowAndBody(known, described)
     ? "remembered"
     : "undecided";
 }
@@ -147,6 +155,7 @@ function evidenceOf(
     ordinal,
     rowId: row.entry === null ? null : row.key,
     entry: indexed,
+    described: row.entry,
     unavailable: row.unavailable === true,
     loadedUndrawn: view.withheldRowIds.has(row.key),
   };
@@ -160,9 +169,10 @@ class StretchBuilder {
   private scanned: number[] = [];
   private pending: number[] = [];
   private loadingAbove: number | null = null;
-  // Rows to remember, ascending; a map is built only when they differ from
-  // what was remembered, so a streamed update allocates none.
-  private readonly remember: number[] = [];
+  // Rows to remember with the entry their decision holds against, ascending;
+  // a map is built only when they differ from what was remembered, so a
+  // streamed update allocates none.
+  private readonly remember: [number, RowSkeletonEntry][] = [];
   private changed = false;
 
   constructor(
@@ -191,6 +201,7 @@ class StretchBuilder {
       ordinal,
       rowId: entry?.rowId ?? null,
       entry,
+      described: entry,
       unavailable: false,
       loadedUndrawn: true,
     });
@@ -199,11 +210,16 @@ class StretchBuilder {
   /** A row whose body drew nothing: kept when that body alone decides. */
   private scan(row: RowEvidence, remembered: boolean): void {
     this.scanned.push(row.ordinal);
+    const kept = this.remembered.get(row.ordinal);
+    if (remembered && kept !== undefined) {
+      this.remember.push([row.ordinal, kept]);
+      return;
+    }
     const { entry, rowId } = row;
-    if (entry === null || rowId === null) return;
-    if (!remembered && !this.view.hidesByOwnBody(rowId)) return;
-    this.remember.push(row.ordinal);
-    if (this.remembered.get(row.ordinal) !== entry) this.changed = true;
+    if (entry === null || rowId === null || !this.view.hidesByOwnBody(rowId))
+      return;
+    this.remember.push([row.ordinal, entry]);
+    if (kept !== entry) this.changed = true;
   }
 
   private undecided(ordinal: number): void {
@@ -238,12 +254,7 @@ class StretchBuilder {
   hiddenByBody(): ReadonlyMap<number, RowSkeletonEntry> {
     if (!this.changed && this.remember.length === this.remembered.size)
       return this.remembered;
-    const next = new Map<number, RowSkeletonEntry>();
-    for (const ordinal of this.remember) {
-      const entry = this.skeleton[ordinal];
-      if (entry !== undefined) next.set(ordinal, entry);
-    }
-    return next;
+    return new Map(this.remember);
   }
 }
 
