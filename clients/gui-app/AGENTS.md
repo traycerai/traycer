@@ -399,6 +399,11 @@ frame.contentWindow` (the origin is always `"null"`), armed by the loader's
   artifacts tree opens in an app tile without the confirm. The app cannot prove
   that click either, so the path must never reach anything outside the tree (no
   workspace file, no other Epic, no URL). Every other frame link keeps it.
+- **Picture-in-picture.** The bootstrap reports a video entering its
+  floating window and, when it plays on after leaving it, the leave; on
+  desktop the app then brings its window forward on the tile that holds the
+  frame. The page can send that report with no window ever floating, so it
+  must never do more than that.
 - **Fullscreen** (`lib/sandbox/overlay-owner.ts`). One TOP-LAYER SURFACE per
   window, counting both a fullscreen app and an expanded artifact
   (`components/artifacts/artifact-expansion.tsx`), so the two are mutually
