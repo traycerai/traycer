@@ -1,7 +1,23 @@
-import { useState, type ReactNode } from "react";
+import { useCallback, useState, type ReactNode } from "react";
 import { XIcon } from "lucide-react";
+import { useNavigate } from "@tanstack/react-router";
+import { usePersonalHostScope } from "@/components/settings/host-scope/use-host-scope";
+import { useHostLeases } from "@/hooks/host/use-host-lease";
+import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import { useSelectionAuthorityAttached } from "@/hooks/host/use-selection-authority-attached";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
+import { isMobileApp } from "@/lib/mobile-app";
+import { activateTabIntent, draftTabIntent } from "@/lib/tab-navigation";
+import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
+import {
+  emptyLandingDraftWorkspaceSnapshot,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { isSurfacePinDeposed } from "@/stores/host/surface-host-selection-store";
 import {
   Dialog,
   DialogClose,
@@ -52,14 +68,18 @@ export function SkillChangeReviewDialog(props: {
   readonly onClose: () => void;
 }): ReactNode {
   const age = useCompactRelativeTime(props.change.at);
+  const [traycerChanges, setTraycerChanges] = useState(false);
+  const beforeVersion = traycerChanges
+    ? (props.skill.builtIn?.settled ?? null)
+    : props.skill.shared;
   const compared = useComparedChange(
     props.environmentId,
     props.skill.skillId,
-    props.skill.shared,
+    beforeVersion,
     props.change.version,
   );
   // Readiness belongs to the shared and proposed versions that were drawn.
-  const pair = `${props.skill.shared ?? ""}:${props.change.version}`;
+  const pair = `${String(traycerChanges)}:${beforeVersion ?? ""}:${props.change.version}`;
   const [drawnPair, setDrawnPair] = useState<string | null>(null);
   const failedRead = compared.kind === "failed";
   const [failedReadSeen, setFailedReadSeen] = useState(false);
@@ -96,7 +116,10 @@ export function SkillChangeReviewDialog(props: {
             {/* A long title takes this line. The byline wraps under it whole,
                 so the age is not the part that gets cut. */}
             <span className="max-w-full text-muted-foreground wrap-anywhere">
-              {changeFrom(authorName(props.change.by))} · {age}
+              {props.change.by.traycer
+                ? "Update from Traycer"
+                : changeFrom(authorName(props.change.by))}{" "}
+              · {age}
             </span>
           </div>
           <DialogClose asChild>
@@ -111,9 +134,12 @@ export function SkillChangeReviewDialog(props: {
           </DialogClose>
         </div>
         <div className="flex shrink-0 flex-col gap-1 px-4 pb-3">
-          <p className="max-h-[20dvh] overflow-y-auto wrap-anywhere whitespace-pre-wrap">
-            {props.change.reason}
-          </p>
+          {props.change.by.traycer ? null : (
+            <p className="max-h-[20dvh] overflow-y-auto wrap-anywhere whitespace-pre-wrap">
+              {props.change.reason}
+            </p>
+          )}
+          <TraycerAlsoWaiting skill={props.skill} change={props.change} />
           {/* What a choice does, before the person makes it. Only the
               reviewer has a choice. */}
           {props.skill.reviewer ? (
@@ -125,12 +151,44 @@ export function SkillChangeReviewDialog(props: {
           ) : null}
         </div>
         <div className="flex min-h-0 flex-1 flex-col px-4 pb-4">
+          {props.change.by.traycer && props.skill.builtIn !== null ? (
+            <div role="group" aria-label="Compare" className="flex gap-2 pb-2">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                aria-pressed={!traycerChanges}
+                onClick={() => {
+                  if (traycerChanges) {
+                    setDrawnPair(null);
+                    setTraycerChanges(false);
+                  }
+                }}
+              >
+                Against yours
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                aria-pressed={traycerChanges}
+                onClick={() => {
+                  if (!traycerChanges) {
+                    setDrawnPair(null);
+                    setTraycerChanges(true);
+                  }
+                }}
+              >
+                Traycer's changes
+              </Button>
+            </div>
+          ) : null}
           <SkillVersionComparison
             key={pair}
             environmentId={props.environmentId}
             skill={props.skill}
             compared={compared}
-            headings={REVIEW_DIFF_HEADINGS}
+            headings={reviewHeadings(props.change.by.traycer, traycerChanges)}
             readFailed={READ_CHANGE_FAILED}
             action={null}
             onDrawn={() => setDrawnPair(pair)}
@@ -156,6 +214,32 @@ export function SkillChangeReviewDialog(props: {
   );
 }
 
+function reviewHeadings(
+  traycer: boolean,
+  traycerChanges: boolean,
+): typeof REVIEW_DIFF_HEADINGS {
+  if (!traycer) return REVIEW_DIFF_HEADINGS;
+  return traycerChanges
+    ? { before: "Before", after: "Now" }
+    : { before: "Yours", after: "Traycer's" };
+}
+
+function TraycerAlsoWaiting(props: {
+  readonly skill: ListedSkill;
+  readonly change: WaitingChange;
+}): ReactNode {
+  if (
+    props.change.by.traycer ||
+    !props.skill.waiting.some((change) => change.by.traycer)
+  )
+    return null;
+  return (
+    <p className="text-muted-foreground">
+      Traycer's update is also waiting on this skill. Either choice drops it.
+    </p>
+  );
+}
+
 /**
  * A decision settles every change waiting on the skill. After the comparison
  * loads, explain a removal, a restoration or an edit already in use. A
@@ -167,7 +251,10 @@ function DecisionNotes(props: {
   /** What the change does against the shared copy; null until both are read. */
   readonly compared: VersionChange | null;
 }): ReactNode {
-  const otherCount = props.skill.waiting.length - 1;
+  const traycerWaiting =
+    !props.change.by.traycer &&
+    props.skill.waiting.some((change) => change.by.traycer);
+  const otherCount = props.skill.waiting.length - 1 - (traycerWaiting ? 1 : 0);
   const { compared } = props;
   return (
     <>
@@ -213,23 +300,145 @@ function ReviewerFooter(props: {
   const pending = settle.isPending ? settle.variables.choice : null;
   return (
     <DialogFooter className="flex-row justify-end">
+      <ChoiceHint label={props.change.by.traycer ? "Keeps yours." : null}>
+        <Button
+          type="button"
+          variant="outline"
+          disabled={!props.shown || writing}
+          onClick={() => choose({ choice: "decline" })}
+        >
+          {pending === "decline" ? <MutedAgentSpinner /> : null}
+          {props.change.by.traycer ? "Keep yours" : "Decline"}
+        </Button>
+      </ChoiceHint>
+      {props.change.by.traycer ? (
+        <MergeWithAgent
+          name={skillName(props.skill)}
+          disabled={!props.shown || writing}
+          onClose={props.onClose}
+        />
+      ) : null}
+      <ChoiceHint
+        label={
+          props.change.by.traycer ? "Replaces yours with Traycer's." : null
+        }
+      >
+        <Button
+          type="button"
+          disabled={!props.shown || writing}
+          onClick={() => choose({ choice: "accept", change: props.change })}
+        >
+          {pending === "accept" ? <MutedAgentSpinner /> : null}
+          {props.change.by.traycer ? "Take Traycer's" : "Accept"}
+        </Button>
+      </ChoiceHint>
+    </DialogFooter>
+  );
+}
+
+function ChoiceHint(props: {
+  readonly label: string | null;
+  readonly children: ReactNode;
+}): ReactNode {
+  if (props.label === null) return props.children;
+  return (
+    <TooltipWrapper
+      label={props.label}
+      side="top"
+      sideOffset={undefined}
+      align="center"
+    >
+      {props.children}
+    </TooltipWrapper>
+  );
+}
+
+function MergeWithAgent(props: {
+  readonly name: string;
+  readonly disabled: boolean;
+  readonly onClose: () => void;
+}): ReactNode {
+  const { name, onClose } = props;
+  const scope = usePersonalHostScope();
+  const navigate = useNavigate();
+  const leases = useHostLeases();
+  const authorityAttached = useSelectionAuthorityAttached();
+  const computers = scope.hosts.filter(
+    (entry) => entry.kind === "personal" && entry.connectable,
+  );
+  const reachable = computers.filter((entry) =>
+    canDraftOn(entry.hostId, authorityAttached, leases),
+  );
+  const host = reachable.find((entry) => entry.isActive) ?? reachable.at(0);
+  const start = useCallback((): void => {
+    if (host === undefined) return;
+    const authority = useSelectionAuthorityStore.getState();
+    if (!canDraftOn(host.hostId, authority.attached, authority.leases)) return;
+    const draftId = allocateLandingDraftId();
+    const drafts = useLandingDraftStore.getState();
+    try {
+      drafts.installLandingDraft({
+        id: draftId,
+        content: {
+          type: "doc",
+          content: [
+            {
+              type: "paragraph",
+              content: [
+                {
+                  type: "text",
+                  text: `Traycer updated ${name}, which we changed. Merge Traycer's update into ours and show me the result before you save it.`,
+                },
+              ],
+            },
+          ],
+        },
+        selection: null,
+        lastTouchedAt: Date.now(),
+        settings: useComposerRunSettingsStore
+          .getState()
+          .getGlobalRunSettings(host.hostId),
+        workspace: emptyLandingDraftWorkspaceSnapshot(),
+        closed: false,
+        returnedSandbox: null,
+        namedHostId: host.hostId,
+        durability: "in-memory",
+      });
+    } catch {
+      // The in-memory draft remains available if storage refuses it.
+    }
+    drafts.restoreDraftWorkspaceForHost(draftId, host.hostId);
+    onClose();
+    activateTabIntent(navigate, draftTabIntent(draftId), undefined);
+  }, [host, navigate, name, onClose]);
+  if (host === undefined || isMobileApp()) return null;
+  return (
+    <TooltipWrapper
+      label="Opens a new chat with the request written."
+      side="top"
+      sideOffset={undefined}
+      align="center"
+    >
       <Button
         type="button"
         variant="outline"
-        disabled={!props.shown || writing}
-        onClick={() => choose({ choice: "decline" })}
+        disabled={props.disabled}
+        onClick={start}
       >
-        {pending === "decline" ? <MutedAgentSpinner /> : null}
-        Decline
+        Merge with an agent
       </Button>
-      <Button
-        type="button"
-        disabled={!props.shown || writing}
-        onClick={() => choose({ choice: "accept", change: props.change })}
-      >
-        {pending === "accept" ? <MutedAgentSpinner /> : null}
-        Accept
-      </Button>
-    </DialogFooter>
+    </TooltipWrapper>
+  );
+}
+
+function canDraftOn(
+  hostId: string,
+  attached: boolean,
+  leases: readonly HostLeaseSnapshot[],
+): boolean {
+  return (
+    attached &&
+    leases.some((lease) => lease.hostId === hostId) &&
+    !isSurfacePinDeposed(hostId, { authorityAttached: attached, leases })
   );
 }

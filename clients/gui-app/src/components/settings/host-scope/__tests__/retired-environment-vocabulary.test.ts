@@ -172,6 +172,14 @@ const ALLOWED_COPY: ReadonlyArray<VocabularyAllowance> = [
     file: "components/settings/skill-store/skill-list-tab.tsx",
     texts: ["Frozen"],
   },
+  {
+    file: "components/settings/skill-store/built-in-skills-tab.tsx",
+    texts: ["Frozen"],
+  },
+  {
+    file: "components/settings/skill-store/built-in-following-dialog.tsx",
+    texts: ["Frozen"],
+  },
 ];
 
 const ALL_MATCHES = [

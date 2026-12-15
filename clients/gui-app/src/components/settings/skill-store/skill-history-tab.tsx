@@ -12,14 +12,14 @@ import {
 } from "@/hooks/skill-store/use-skill-store-writes";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import { HISTORY_DIFF_HEADINGS, READ_SKILL_FAILED } from "./skill-dialog-words";
-import type { SkillWithCopy } from "@/lib/skill-store/skill-store-answers";
+import type { ListedSkill } from "@/lib/skill-store/skill-store-answers";
 import { historyEntries, type HistoryEntry } from "./skill-history-entries";
 import { useComparedChange } from "./skill-version-change";
 import { SkillVersionComparison } from "./skill-version-comparison";
 
 export function SkillHistoryTab(props: {
   readonly environmentId: string;
-  readonly skill: SkillWithCopy;
+  readonly skill: ListedSkill;
 }): ReactNode {
   const history = useSkillHistoryQuery(
     props.environmentId,
@@ -46,7 +46,10 @@ export function SkillHistoryTab(props: {
       </div>
     );
   }
-  const entries = historyEntries(history.data, props.skill.inUse.version);
+  const entries = historyEntries(
+    history.data,
+    props.skill.inUse?.version ?? props.skill.shared ?? "",
+  );
   const chosenIndex = Math.max(
     0,
     entries.findIndex((entry) => entry.version === chosenVersion),
@@ -131,7 +134,7 @@ function HistoryEntryButton(props: {
 /** What the chosen entry changed against the one below it. */
 function EntryComparison(props: {
   readonly environmentId: string;
-  readonly skill: SkillWithCopy;
+  readonly skill: ListedSkill;
   readonly beforeVersion: string | null;
   readonly version: string;
   readonly action: ReactNode;

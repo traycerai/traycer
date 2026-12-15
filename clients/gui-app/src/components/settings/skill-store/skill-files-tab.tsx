@@ -14,13 +14,12 @@ import type {
   SkillVersionFile,
 } from "@/lib/skill-store/skill-store-answers";
 import { NO_PREVIEW, READ_SKILL_FAILED } from "./skill-dialog-words";
-import type { SkillWithCopy } from "@/lib/skill-store/skill-store-answers";
 import { compareSkillPaths } from "./skill-files";
 
 /** The Skill tab: the files of the copy in use here, as the skill's dialog read it, and the chosen file's text. */
 export function SkillFilesTab(props: {
   readonly environmentId: string;
-  readonly skill: SkillWithCopy;
+  readonly skillId: string;
   readonly version: UseQueryResult<SkillVersion>;
 }): ReactNode {
   const { version } = props;
@@ -71,7 +70,7 @@ export function SkillFilesTab(props: {
           <SkillFileText
             key={chosen.path}
             environmentId={props.environmentId}
-            skillId={props.skill.skillId}
+            skillId={props.skillId}
             version={version.data.version}
             file={chosen}
           />

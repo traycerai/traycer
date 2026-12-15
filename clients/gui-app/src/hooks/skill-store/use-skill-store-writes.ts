@@ -25,7 +25,6 @@ import {
   skillName,
   type ListedSkill,
   type SkillWidening,
-  type SkillWithCopy,
   type SkillWritten,
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
@@ -60,7 +59,7 @@ interface SettlingWrite extends SkillWrite {
 }
 
 /**
- * Every action on the page goes through here, so each says that it worked or
+ * Ordinary store actions go through here, so each says that it worked or
  * why it failed in the same notices, and none of the components that offer
  * one raises a notice of its own. A write stays pending until the list,
  * Deleted and History are read again, so whatever the person sees next is
@@ -217,7 +216,7 @@ export function useSkillFreeze(
 }
 
 /** A freeze takes out of use each change that was in use where it was made. */
-function frozenNotice(answer: SkillWritten): string | null {
+export function frozenNotice(answer: SkillWritten): string | null {
   if (answer.outcome !== "frozen") return null;
   const held = answer.held.length;
   if (held === 0) return "Frozen";
@@ -226,7 +225,7 @@ function frozenNotice(answer: SkillWritten): string | null {
 }
 
 /** An unfreeze puts each waiting change into use where it was made. */
-function unfrozenNotice(answer: SkillWritten): string | null {
+export function unfrozenNotice(answer: SkillWritten): string | null {
   if (answer.outcome !== "unfrozen") return null;
   const released = answer.released.length;
   if (released === 0) return "Unfrozen";
@@ -256,8 +255,8 @@ export interface ChangeableSkill {
  * holding its own version with the same content is answered as stale, and
  * nothing is written.
  */
-export function changeableSkill(skill: SkillWithCopy): ChangeableSkill | null {
-  const base = skill.reviewer ? skill.shared : skill.inUse.version;
+export function changeableSkill(skill: ListedSkill): ChangeableSkill | null {
+  const base = skill.reviewer ? skill.shared : (skill.inUse?.version ?? null);
   if (base === null || skill.waiting.length > 0) return null;
   return { skillId: skill.skillId, name: skillName(skill), base };
 }

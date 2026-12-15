@@ -188,6 +188,7 @@ function ReviewOverEarlierList() {
       search=""
       onFilter={() => undefined}
       onSearch={() => undefined}
+      onOpenBuiltIn={() => undefined}
     />
   );
 }

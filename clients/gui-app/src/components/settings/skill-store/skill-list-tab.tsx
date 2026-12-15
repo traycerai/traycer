@@ -144,6 +144,7 @@ export function SkillListTab(props: {
   readonly search: string;
   readonly onFilter: (filter: LevelFilter) => void;
   readonly onSearch: (search: string) => void;
+  readonly onOpenBuiltIn: (name: string) => void;
 }): ReactNode {
   const { list } = props;
   const name = useConfigurationName();
@@ -166,6 +167,7 @@ export function SkillListTab(props: {
         search={props.search}
         onFilter={props.onFilter}
         onSearch={props.onSearch}
+        onOpenBuiltIn={props.onOpenBuiltIn}
       />
     );
   if (state?.data === null || state?.status === "error")
@@ -192,6 +194,7 @@ function SkillList(props: {
   readonly search: string;
   readonly onFilter: (filter: LevelFilter) => void;
   readonly onSearch: (search: string) => void;
+  readonly onOpenBuiltIn: (name: string) => void;
 }): ReactNode {
   const personal = useConfigurationIsPersonal();
   // What is open resets with this tab. The query and the level live on the
@@ -239,7 +242,14 @@ function SkillList(props: {
       <NeedsApproval
         skills={props.skills}
         personal={personal}
-        onOpenSkill={(skillId) => setOpen({ kind: "skill", skillId })}
+        onOpenSkill={(skillId) => {
+          const skill = props.skills.find((entry) => entry.skillId === skillId);
+          if (skill?.builtIn !== null && skill?.builtIn !== undefined) {
+            props.onOpenBuiltIn(skill.builtIn.name);
+          } else {
+            setOpen({ kind: "skill", skillId });
+          }
+        }}
         onOpenReview={(skillId, version) =>
           setOpen({ kind: "review", skillId, version, standIn: null })
         }
@@ -391,7 +401,7 @@ function LevelPills(props: {
  * The strip of changes waiting on the environment's skills, shown only while
  * one waits. Its reviewer reviews a change; anyone else may view it.
  */
-function NeedsApproval(props: {
+export function NeedsApproval(props: {
   readonly skills: readonly ListedSkill[];
   readonly personal: boolean;
   readonly onOpenSkill: (skillId: string) => void;
@@ -456,7 +466,7 @@ function WaitingLineRow(props: {
     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5">
       <span className="flex min-w-0 max-w-full flex-1 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
         {/* A new skill that only waits has no skill to open, only its change. */}
-        {props.skill.inUse === null ? (
+        {props.skill.inUse === null && props.skill.builtIn === null ? (
           <span className="max-w-full min-w-0 truncate font-medium">
             {name}
           </span>

@@ -18,12 +18,14 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Switch } from "@/components/ui/switch";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useSkillVersionQuery } from "@/hooks/skill-store/use-skill-store-reads";
 import {
   changeableSkill,
   useSkillFreeze,
   useSkillRemove,
+  useSkillRestore,
   useSkillWriteOnItsWay,
   type ChangeableSkill,
   type SkillWriteResult,
@@ -51,9 +53,9 @@ import { SkillHistoryTab } from "./skill-history-tab";
 import { SkillHeaderPlaceChip } from "./skill-widen-menu";
 
 /**
- * The place chip is the first tab stop, so the dialog can be opened from the
- * keyboard onto its tooltip. That open tooltip would take the Escape that
- * closes the dialog. Focus stays on the panel; Tab still reaches the chip.
+ * An ordinary skill's place chip is the first tab stop. Focusing it on open
+ * would open its tooltip, which would take the Escape that closes the dialog.
+ * Focus stays on the panel; Tab still reaches the chip.
  * A touch search, were it ever first, keeps the shared decline.
  */
 function focusPanelRatherThanPlaceChip(event: Event): void {
@@ -108,7 +110,9 @@ export function SkillDialog(props: {
         {waiting === undefined ? null : (
           <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-border/60 bg-foreground/3 py-1.5 ps-4 pe-3">
             <p className="min-w-0 flex-1 wrap-anywhere">
-              {waitingLine(authorName(waiting.by), waiting.gone)}
+              {waiting.by.traycer
+                ? "Traycer has an update."
+                : waitingLine(authorName(waiting.by), waiting.gone)}
             </p>
             {props.skill.reviewer ? (
               <Button
@@ -150,7 +154,7 @@ export function SkillDialog(props: {
           <TabsContent value="skill" className="flex min-h-0 flex-col">
             <SkillFilesTab
               environmentId={props.environmentId}
-              skill={props.skill}
+              skillId={props.skill.skillId}
               version={version}
             />
           </TabsContent>
@@ -189,13 +193,24 @@ function SkillHeader(props: {
         {!props.skill.reviewer && props.skill.frozen ? (
           <InfoTip label={FROZEN_LOCK_TOOLTIP} mark="lock" side="top" />
         ) : null}
-        <div className="max-w-full min-w-0">
-          <SkillHeaderPlaceChip
-            environmentId={props.environmentId}
-            skill={props.skill}
-            version={props.version}
-          />
-        </div>
+        {props.skill.builtIn === null ? (
+          <div className="max-w-full min-w-0">
+            <SkillHeaderPlaceChip
+              environmentId={props.environmentId}
+              skill={props.skill}
+              version={props.version}
+            />
+          </div>
+        ) : (
+          <TooltipWrapper
+            label="No longer updates with the app. Traycer's updates need approval."
+            side="top"
+            sideOffset={undefined}
+            align="center"
+          >
+            <span>Changed</span>
+          </TooltipWrapper>
+        )}
       </div>
       <div className="ms-auto flex shrink-0 items-center gap-1.5">
         {props.skill.reviewer ? (
@@ -210,6 +225,15 @@ function SkillHeader(props: {
             description={removeDescription(props.skill)}
             remove={remove}
             onRemoved={props.onClose}
+            resetVersion={
+              props.skill.reviewer
+                ? (props.skill.builtIn?.settled ?? null)
+                : null
+            }
+            environmentId={props.environmentId}
+            confirmRemoval={
+              props.skill.builtIn === null || props.skill.reviewer
+            }
           />
         )}
         <DialogClose asChild>
@@ -258,12 +282,19 @@ function RemoveMenu(props: {
   readonly description: string;
   readonly remove: UseMutationResult<SkillWriteResult, Error, string>;
   readonly onRemoved: () => void;
+  readonly resetVersion: string | null;
+  readonly environmentId: string;
+  readonly confirmRemoval: boolean;
 }): ReactNode {
   // The base the question was asked on, held while it is open: a reread can
   // move the list's base, and the confirmation must not remove a version it
   // did not show. The store answers that base as stale instead.
   const [askedBase, setAskedBase] = useState<string | null>(null);
   const writing = useSkillWriteOnItsWay(props.skill.skillId);
+  const [resetting, setResetting] = useState(false);
+  const showReset = resetting && props.resetVersion !== null;
+  const restore = useSkillRestore(props.environmentId, props.skill);
+  if (resetting && !showReset) setResetting(false);
   return (
     <>
       <DropdownMenu>
@@ -278,18 +309,51 @@ function RemoveMenu(props: {
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
+          {props.resetVersion === null ? null : (
+            <DropdownMenuItem
+              disabled={writing}
+              onSelect={() => setResetting(true)}
+            >
+              Reset
+            </DropdownMenuItem>
+          )}
           {/* The item, not the trigger, is off while a write on the skill
               is on its way: a disabled trigger cannot take back the focus
               the question returns, and the dialog would lose it. */}
           <DropdownMenuItem
             variant="destructive"
             disabled={writing}
-            onSelect={() => setAskedBase(props.skill.base)}
+            onSelect={() => {
+              if (props.confirmRemoval) setAskedBase(props.skill.base);
+              else
+                props.remove.mutate(props.skill.base, {
+                  onSuccess: (result) => {
+                    if (result.kind === "written") props.onRemoved();
+                  },
+                });
+            }}
           >
             Remove
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+      <ConfirmDestructiveDialog
+        open={showReset}
+        onOpenChange={setResetting}
+        title={`Reset ${props.skill.name}?`}
+        description="It follows Traycer again. Your changes stay in History."
+        cascadeSummary={null}
+        actionLabel="Reset"
+        isPending={restore.isPending}
+        blockedReason={null}
+        onConfirm={() => {
+          if (props.resetVersion === null) return;
+          restore.mutate(
+            { base: props.skill.base, version: props.resetVersion },
+            { onSuccess: () => setResetting(false) },
+          );
+        }}
+      />
       <ConfirmDestructiveDialog
         open={askedBase !== null}
         onOpenChange={(open) => {

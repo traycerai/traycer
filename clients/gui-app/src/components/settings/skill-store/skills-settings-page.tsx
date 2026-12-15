@@ -14,6 +14,7 @@ import {
   type SkillReviewIntent,
 } from "@/stores/tabs/settings-open-intent-store";
 import { DeletedSkillsTab } from "./deleted-skills-tab";
+import { BuiltInSkillsTab } from "./built-in-skills-tab";
 import { InfoTip } from "./info-tip";
 import { SkillListTab } from "./skill-list-tab";
 import { hasSkillRow, type LevelFilter } from "./skill-list-model";
@@ -45,9 +46,11 @@ export function SkillsSettingsPage(props: {
   useEffect(() => {
     if (askedId !== null) acknowledgeSettingsOpenIntent(askedId);
   }, [askedId]);
+  const [openBuiltIn, setOpenBuiltIn] = useState<string | null>(null);
   const chooseTab = (next: string): void => {
     setTab(next);
     if (next !== "skills") setReview(null);
+    if (next !== "built-in") setOpenBuiltIn(null);
   };
   const rowCount = list.data?.skills.filter(hasSkillRow).length;
   return (
@@ -68,6 +71,7 @@ export function SkillsSettingsPage(props: {
             Skills
             <TabCount count={rowCount} />
           </TabsTrigger>
+          <TabsTrigger value="built-in">Built-in</TabsTrigger>
           <TabsTrigger value="deleted">
             Deleted
             <TabCount count={deleted.data?.length} />
@@ -88,6 +92,19 @@ export function SkillsSettingsPage(props: {
             search={search}
             onFilter={setFilter}
             onSearch={setSearch}
+            onOpenBuiltIn={(name) => {
+              setOpenBuiltIn(name);
+              setTab("built-in");
+            }}
+          />
+        </TabsContent>
+        <TabsContent value="built-in">
+          <BuiltInSkillsTab
+            environmentId={props.environmentId}
+            list={list}
+            deleted={deleted}
+            openName={openBuiltIn}
+            onOpenName={setOpenBuiltIn}
           />
         </TabsContent>
 
