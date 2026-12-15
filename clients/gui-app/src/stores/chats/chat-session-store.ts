@@ -187,6 +187,7 @@ import {
   isTailHydrated,
   mapWindowMessages,
   hasIndexedTurnBodyFence,
+  heldTurnServe,
   indexedInterviewRows,
   planPassiveFollowBodyRefresh,
   planTranscriptHydration,
@@ -199,14 +200,18 @@ import {
   refreshSeatedRows,
   restreamBodyObservations,
   refreshDeferredTurn,
+  settledTurnAt,
   skeletonOrdinalByRowId,
   streamWindowMessage,
   touchTranscriptRange,
+  transcriptHydrationGaps,
   updateWindowMessage,
+  verifiedHeldTurnServes,
   withholdOvertakenUnavailableProof,
   updatedPositionalBodyOrdinals,
   withholdUnavailableProofForTurn,
   TRANSCRIPT_WINDOW_MAX_BYTES,
+  type HeldTurnServe,
   type InterviewSeatAuthority,
   type SnapshotInterviewSeatAuthority,
   type OrdinalRange,
@@ -468,6 +473,7 @@ import type {
 // this build knows - so the send path keeps the closed shape; only what it
 // receives is open (`OpenMessage` above).
 import type { UserMessageSender } from "@traycer/protocol/persistence/epic/schemas";
+import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import type { OpenChatSnapshot } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatRetirementHold } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { OpencodeLineHeld } from "@traycer/protocol/common/opencode-line";
@@ -6861,6 +6867,8 @@ export function createChatSessionStoreWithNotificationDependencies(
       readonly write: number;
       readonly body: number;
       readonly completeIndex: boolean;
+      /** The turns being written when the request left. */
+      readonly writers: ReadonlySet<string>;
       writtenTurns: Set<string> | null;
       partialRewrites: Set<number> | null;
       wait: HydrationRequest | null;
@@ -6872,6 +6880,17 @@ export function createChatSessionStoreWithNotificationDependencies(
     const writingTurnId = (): string | null => {
       const state = deferredWindowedSnapshotAux ?? get();
       return state.activeTurn?.turnId ?? null;
+    };
+    /** Both writers a held body must not stand in for: published and deferred. */
+    const writingTurns = (): ReadonlySet<string> => {
+      const turns = new Set<string>();
+      for (const turn of [
+        get().activeTurn?.turnId,
+        deferredWindowedSnapshotAux?.activeTurn?.turnId,
+      ]) {
+        if (turn !== undefined) turns.add(turn);
+      }
+      return turns;
     };
     const observedTurnWriteMarks = new Map<string, number>();
     interface ObservedInterviewSettlement extends RangeInterviewObservation {
@@ -7458,6 +7477,7 @@ export function createChatSessionStoreWithNotificationDependencies(
 
     const resetHydration = (interviewEpoch: number | null): void => {
       clearInFlightHydration();
+      settledTurnReads.clear();
       pendingTail = null;
       passiveFollowDemands.clear();
       for (const timer of passiveRetryTimers.values())
@@ -8079,6 +8099,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         write: activeTurnWriteMark,
         body: bodyWriteMark,
         completeIndex: get().transcriptWindow.skeletonComplete,
+        writers: writingTurns(),
         writtenTurns: null,
         partialRewrites: null,
       };
@@ -8133,34 +8154,56 @@ export function createChatSessionStoreWithNotificationDependencies(
         // accounting because these entries sit outside it.
         for (const entry of capEvicted) {
           hydrationRequestMarks.delete(entry.requestId);
+          forgetSettledTurnRead(entry.requestId);
           clearPassiveRetry(entry.requestId);
           reconsiderPassiveRead(entry);
         }
         retireObservedTurnWrites();
-        const evictedFrom = Math.min(
-          ...capEvicted.map((entry) => entry.range.fromOrdinal),
-        );
-        const evictedTo = Math.max(
-          ...capEvicted.map((entry) => entry.range.toOrdinal),
-        );
-        const widerRequestId = uuidv4();
-        recovery.openRange({
-          requestId: widerRequestId,
+        const wider: HydrationRequest = {
+          requestId: uuidv4(),
           epoch,
-          range: { fromOrdinal: evictedFrom, toOrdinal: evictedTo },
+          range: {
+            fromOrdinal: Math.min(
+              ...capEvicted.map((entry) => entry.range.fromOrdinal),
+            ),
+            toOrdinal: Math.max(
+              ...capEvicted.map((entry) => entry.range.toOrdinal),
+            ),
+          },
+          deadline: performance.now() + HYDRATION_REQUEST_TIMEOUT_MS,
+        };
+        // Starting in a settled turn whose read is still out, the replacement
+        // would ask for that turn's body again; the planner re-derives its
+        // rows once that read is delivered.
+        const window = get().transcriptWindow;
+        const widerTurn = settledTurnAt(
+          window,
+          wider.range.fromOrdinal,
+          writingTurns(),
+        );
+        if (
+          widerTurn !== null &&
+          outstandingSettledTurnRead(widerTurn, window) !== null
+        )
+          return;
+        recovery.openRange({
+          requestId: wider.requestId,
+          epoch,
+          range: wider.range,
         });
         // Dated like any other request. It replaces the evicted entries'
         // obligations, and it inherits nothing from them: it is sent NOW, so
         // what it can contain is what the current mark says.
-        hydrationRequestMarks.set(widerRequestId, {
+        hydrationRequestMarks.set(wider.requestId, {
           ...requestMark,
           wait: null,
         });
+        noteSettledTurnRead(wider);
         client.requestTranscriptRange({
-          requestId: widerRequestId,
+          requestId: wider.requestId,
           epoch,
-          fromOrdinal: evictedFrom,
-          toOrdinal: evictedTo - 1,
+          fromOrdinal: wider.range.fromOrdinal,
+          toOrdinal: wider.range.toOrdinal - 1,
           maxBytes: TRANSCRIPT_RANGE_MAX_BYTES,
         });
       }
@@ -8205,6 +8248,336 @@ export function createChatSessionStoreWithNotificationDependencies(
       }
     };
 
+    /**
+     * Assistant records a range installed whole for a turn that was not being
+     * written when the read left, while it was out, or when it landed. The
+     * fields a body digest leaves out are final once a turn settles, so only
+     * these can stand in for a later serve of the turn. Keyed by the record
+     * object, so a later rewrite of the record falls out.
+     */
+    const settledServeRecords = new WeakSet<OpenMessage>();
+
+    interface DeclinedTurnServe {
+      readonly turn: string;
+      readonly held: HeldTurnServe;
+    }
+
+    /**
+     * The last answer discarded only because an index change overtook it: a
+     * tracked answer for one settled turn that no write touched. Held outside
+     * the window, so nothing draws it before the current index verifies it.
+     */
+    let declinedTurnServe: DeclinedTurnServe | null = null;
+
+    /**
+     * Turns an interview lifecycle touched in this session, or whose served
+     * body carried an interview. A range seat reconciles an interview decision
+     * against the held and live copies and fences the body until the host
+     * confirms it; a seat from held records skips all of that, so these turns
+     * are always read from the host.
+     */
+    const interviewTurns = new Set<string>();
+
+    /**
+     * The one ordinary read out per settled turn, with the index entries it
+     * asked for. A range answers any row of such a turn with all of the turn's
+     * records, so a second read for the turn while one is out asks for the
+     * same body again.
+     */
+    const settledTurnReads = new Map<
+      string,
+      {
+        readonly request: HydrationRequest;
+        readonly asked: ReadonlyMap<number, RowSkeletonEntry>;
+      }
+    >();
+
+    const turnRecordsOf = (
+      held: HeldTurnServe,
+      turn: string,
+    ): readonly OpenMessage[] =>
+      held.messages.filter(
+        (message) =>
+          message.role === "assistant" && assistantTurnKey(message) === turn,
+      );
+
+    /** The settled turns an answer served whole under a read no write overtook. */
+    const settledServedTurns = (
+      response: OpenChatRangeResponse,
+      mark: HydrationRequestMark | undefined,
+    ): ReadonlySet<string> => {
+      const turns = new Set<string>();
+      if (
+        mark === undefined ||
+        deferredWindowedSnapshot !== null ||
+        (response.incompleteRowIds?.length ?? 0) > 0
+      )
+        return turns;
+      const writers = writingTurns();
+      for (const message of response.messages) {
+        if (message.role !== "assistant") continue;
+        const turn = assistantTurnKey(message);
+        if (
+          !writers.has(turn) &&
+          !mark.writers.has(turn) &&
+          mark.writtenTurns?.has(turn) !== true &&
+          !observedTurnWriteMarks.has(turn)
+        )
+          turns.add(turn);
+      }
+      return turns;
+    };
+
+    /** Record which installed records an answer's settled-turn serve vouches for. */
+    const noteSettledServe = (
+      response: OpenChatRangeResponse,
+      mark: HydrationRequestMark | undefined,
+      seated: TranscriptWindow,
+    ): void => {
+      const turns = settledServedTurns(response, mark);
+      if (declinedTurnServe !== null && turns.has(declinedTurnServe.turn))
+        declinedTurnServe = null;
+      for (const message of response.messages) {
+        if (message.role !== "assistant") continue;
+        if (message.blocks.some(({ type }) => type === "interview"))
+          interviewTurns.add(assistantTurnKey(message));
+        if (!turns.has(assistantTurnKey(message))) continue;
+        const installed = seated.records.messages.get(
+          message.messageId,
+        )?.record;
+        if (
+          installed !== undefined &&
+          (installed === message || jsonValuesEqual(installed, message))
+        )
+          settledServeRecords.add(installed);
+      }
+    };
+
+    /** A stale answer worth keeping: tracked, one settled turn, unwritten. */
+    const declinedServeOf = (
+      response: OpenChatRangeResponse,
+      answered: RecoveryRangeEntry | undefined,
+      mark: HydrationRequestMark | undefined,
+    ): DeclinedTurnServe | null => {
+      const served = new Set<string>();
+      for (const message of response.messages) {
+        if (message.role === "assistant") served.add(assistantTurnKey(message));
+      }
+      if (answered === undefined || served.size !== 1) return null;
+      const [turn] = served;
+      if (!settledServedTurns(response, mark).has(turn)) return null;
+      return {
+        turn,
+        held: {
+          messages: response.messages,
+          events: response.events,
+          rowContext: response.rowContext,
+        },
+      };
+    };
+
+    const noteSettledTurnRead = (request: HydrationRequest): void => {
+      const window = get().transcriptWindow;
+      const writers = writingTurns();
+      const turn = settledTurnAt(window, request.range.fromOrdinal, writers);
+      if (turn === null) return;
+      const asked = new Map<number, RowSkeletonEntry>();
+      for (
+        let ordinal = request.range.fromOrdinal;
+        ordinal < request.range.toOrdinal;
+        ordinal += 1
+      ) {
+        const entry = window.skeleton[ordinal];
+        if (
+          entry !== undefined &&
+          settledTurnAt(window, ordinal, writers) === turn
+        )
+          asked.set(ordinal, entry);
+      }
+      settledTurnReads.set(turn, { request, asked });
+    };
+
+    const forgetSettledTurnRead = (requestId: string): void => {
+      for (const [turn, read] of settledTurnReads) {
+        if (read.request.requestId === requestId) settledTurnReads.delete(turn);
+      }
+    };
+
+    /**
+     * The read out for `turn` while it can still answer: not delivered, inside
+     * its deadline, and every row it asked for indexed as when it left.
+     */
+    const outstandingSettledTurnRead = (
+      turn: string,
+      window: TranscriptWindow,
+    ): HydrationRequest | null => {
+      const read = settledTurnReads.get(turn);
+      if (read === undefined) return null;
+      const { request } = read;
+      const current =
+        request.epoch === window.epoch &&
+        request.deadline > performance.now() &&
+        recovery.range(request.requestId) !== undefined &&
+        [...read.asked].every(([ordinal, entry]) => {
+          const indexed = window.skeleton[ordinal];
+          return (
+            indexed?.rowId === entry.rowId &&
+            indexed.bodyDigest === entry.bodyDigest
+          );
+        });
+      if (current) return request;
+      settledTurnReads.delete(turn);
+      return null;
+    };
+
+    /**
+     * A read that may wait: not the tail bootstrap, and not a row a question,
+     * a jump or Find is blocked on. Those go out as soon as they are planned.
+     */
+    const readMayWait = (
+      state: ChatSessionState,
+      range: OrdinalRange,
+    ): boolean => {
+      const window = state.transcriptWindow;
+      return (
+        (range.toOrdinal !== window.rowCount || isTailHydrated(window)) &&
+        !requiredHydrationOrdinalsOf(state).blocking.includes(range.fromOrdinal)
+      );
+    };
+
+    /**
+     * After a void or a rebase, a history read waits until the replacement
+     * index names its first row: sent earlier, the entry that names the row
+     * supersedes it, and held records can stand in for a row only against its
+     * entry.
+     */
+    const awaitsReplacementIndex = (
+      state: ChatSessionState,
+      range: OrdinalRange,
+    ): boolean => {
+      const window = state.transcriptWindow;
+      return (
+        window.carriedSkeleton.length > 0 &&
+        !window.skeletonComplete &&
+        (range.fromOrdinal >= window.skeletonStreamCoveredThrough ||
+          window.skeleton[range.fromOrdinal] === undefined) &&
+        readMayWait(state, range)
+      );
+    };
+
+    /**
+     * The held copies of a settled turn a seat may use. The window's own copy
+     * counts only when a complete serve of the settled turn installed it; a
+     * declined answer counts only while the window holds no other copy of the
+     * turn's records, which the seat would otherwise prefer.
+     */
+    const heldTurnCandidates = (
+      turn: string,
+      window: TranscriptWindow,
+    ): readonly HeldTurnServe[] => {
+      if (
+        deferredWindowedSnapshot !== null ||
+        observedTurnWriteMarks.has(turn) ||
+        catchUpBudget?.turnId === turn ||
+        interviewTurns.has(turn)
+      )
+        return [];
+      const candidates: HeldTurnServe[] = [];
+      const own = heldTurnServe(window, turn);
+      if (
+        own !== null &&
+        turnRecordsOf(own, turn).every((record) =>
+          settledServeRecords.has(record),
+        )
+      )
+        candidates.push(own);
+      const declined =
+        declinedTurnServe?.turn === turn ? declinedTurnServe.held : null;
+      if (
+        declined !== null &&
+        turnRecordsOf(declined, turn).every((record) => {
+          const kept = window.records.messages.get(record.messageId)?.record;
+          return kept === undefined || kept === record;
+        })
+      )
+        candidates.push(declined);
+      return candidates;
+    };
+
+    /**
+     * Seat a settled turn's unhydrated rows from records this client holds,
+     * when the current index verifies the whole turn against them.
+     */
+    const seatHeldTurn = (turn: string, ordinal: number): boolean => {
+      const window = get().transcriptWindow;
+      for (const held of heldTurnCandidates(turn, window)) {
+        const declined = held === declinedTurnServe?.held;
+        const serves = verifiedHeldTurnServes(window, { turn, ordinal, held });
+        if (serves === null) continue;
+        let seated = window;
+        for (const serve of serves) {
+          seated = applyRangeResponse(
+            seated,
+            serve,
+            { servedOnly: true, preferHeldTurnId: null },
+            imageWitnesses,
+          );
+        }
+        if (seated.invalidated) return false;
+        const evicted = evictTranscriptWindowToBudget(
+          seated,
+          TRANSCRIPT_WINDOW_MAX_BYTES,
+          visibleTranscriptRange,
+          requiredHydrationOrdinalsOf(get()).all,
+        );
+        if (
+          transcriptHydrationGaps(evicted, {
+            fromOrdinal: ordinal,
+            toOrdinal: ordinal + 1,
+          }).length > 0
+        )
+          return false;
+        for (const record of turnRecordsOf(held, turn))
+          settledServeRecords.add(record);
+        if (declined) declinedTurnServe = null;
+        appLogger.info("[transcript] seated a settled turn from held records", {
+          epicId: options.epicId,
+          chatId: options.chatId,
+          epoch: evicted.epoch,
+          turn,
+          fromOrdinal: ordinal,
+          rows: serves.reduce((total, serve) => total + serve.rowIds.length, 0),
+          declined,
+        });
+        publishWindowedTranscript(evicted, {
+          transcriptHydrationSequence: get().transcriptHydrationSequence + 1,
+        });
+        return true;
+      }
+      return false;
+    };
+
+    /**
+     * Whether an ordinary plan goes out: `seated` when held records answered
+     * it, `wait` when the replacement index or the read already out for its
+     * turn will, `send` otherwise.
+     */
+    const admitOrdinaryRead = (
+      state: ChatSessionState,
+      range: OrdinalRange,
+    ): "seated" | "wait" | "send" => {
+      const window = state.transcriptWindow;
+      const turn = settledTurnAt(window, range.fromOrdinal, writingTurns());
+      if (turn === null)
+        return awaitsReplacementIndex(state, range) ? "wait" : "send";
+      if (!readMayWait(state, range)) return "send";
+      if (seatHeldTurn(turn, range.fromOrdinal)) return "seated";
+      const outstanding = outstandingSettledTurnRead(turn, window);
+      if (outstanding === null) return "send";
+      if (inFlightHydrationRequest !== outstanding) awaitHydration(outstanding);
+      return "wait";
+    };
+
     const requestPlannedHydration = (): void => {
       const client = streamClient;
       if (client === null) return;
@@ -8217,6 +8590,14 @@ export function createChatSessionStoreWithNotificationDependencies(
         return;
       }
       const ordinary = nextHydrationRange(state);
+      if (ordinary !== null) {
+        const admission = admitOrdinaryRead(state, ordinary);
+        if (admission === "seated") {
+          requestPlannedHydration();
+          return;
+        }
+        if (admission === "wait") return;
+      }
       const passive =
         ordinary === null ? nextPassiveFollowRange(transcriptWindow) : null;
       const next = ordinary ?? passive?.range ?? null;
@@ -8239,6 +8620,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         pendingTail = request;
       }
       awaitHydration(request);
+      if (passive === null) noteSettledTurnRead(request);
       sendHydrationRequest(client, request, passive);
     };
 
@@ -9425,6 +9807,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       observation: RangeInterviewObservation,
       awaitingBody: boolean,
     ): void => {
+      interviewTurns.add(observation.turnId);
       let settlements = observedInterviewSettlements.get(observation.messageId);
       if (settlements === undefined) {
         settlements = new Map();
@@ -9446,6 +9829,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       frame: InterviewLifecycleProjection,
       window: TranscriptWindow | null,
     ): void => {
+      interviewTurns.add(message.turnId);
       const hasRead = hydrationRequestMarks.size > 0;
       const servedAt = window?.records.messages.get(
         message.messageId,
@@ -10104,6 +10488,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       // now reports.
       windowedLine = false;
       resetHydration(null);
+      declinedTurnServe = null;
       clearStreamCompletionWatchdog();
       // Not merely unawaited: this line no longer HAS ordinals, so an answer
       // still in the air describes a coordinate space nothing here can read.
@@ -12007,6 +12392,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         // This request is answered: it can neither be superseded nor seat
         // anything again, whichever way the staleness check just went.
         const answered = recovery.closeRange(frame.range.requestId);
+        forgetSettledTurnRead(frame.range.requestId);
         clearPassiveRetry(frame.range.requestId);
         if (pendingTail?.requestId === frame.range.requestId)
           pendingTail = null;
@@ -12023,6 +12409,9 @@ export function createChatSessionStoreWithNotificationDependencies(
         // one this store has moved on from.
         if (tracked !== null) clearInFlightHydration();
         if (stale) {
+          declinedTurnServe =
+            declinedServeOf(frame.range, answered, sentUnderMark) ??
+            declinedTurnServe;
           retainDiscardedInterviewProgress(
             frame.range,
             answered,
@@ -12053,6 +12442,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           sentUnderMark,
           unconfirmedInterviewRows,
         );
+        noteSettledServe(frame.range, sentUnderMark, seated);
         setObservedInterviewEpoch(seated.epoch);
         settlePassiveFollowReply({
           request: answered,
@@ -16304,6 +16694,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         lease.unregister();
         clearBufferedDeltas();
         resetHydration(null);
+        declinedTurnServe = null;
         recovery.dropAll();
         forgetCatchUpBudget();
         clearResnapshotRequestTimer();

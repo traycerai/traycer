@@ -7883,6 +7883,304 @@ function sharedTurnContext(
   };
 }
 
+/** The serve a held turn's rows render from, with the context they came with. */
+export interface HeldTurnServe {
+  readonly messages: readonly OpenMessage[];
+  readonly events: readonly OpenChatEvent[];
+  readonly rowContext: Readonly<Record<string, TranscriptRowContext>>;
+}
+
+/** Marks a serve rebuilt from held records rather than answered by the host. */
+export const HELD_TURN_SERVE_REQUEST_ID = "held-turn";
+
+function namedByCurrentStream(
+  window: TranscriptWindow,
+  ordinal: number,
+): boolean {
+  return (
+    ordinal >= 0 &&
+    ordinal < window.skeletonStreamCoveredThrough &&
+    window.skeleton[ordinal] !== undefined
+  );
+}
+
+/**
+ * The turn of the row the CURRENT index stream names at `ordinal`, when that
+ * turn is not being written; otherwise `null`.
+ *
+ * A steer row's id names a user record, not a turn. It belongs to the turn
+ * whose slices sit on both sides of it with its anchor; the prompt before a
+ * turn has a slice on one side only, so it never counts as the turn's row.
+ */
+export function settledTurnAt(
+  window: TranscriptWindow,
+  ordinal: number,
+  writers: ReadonlySet<string>,
+): string | null {
+  if (window.invalidated || !namedByCurrentStream(window, ordinal)) return null;
+  const entry = window.skeleton[ordinal];
+  if (entry === undefined) return null;
+  const turn =
+    assistantRowTurnKey(entry.rowId) ??
+    bracketingTurn(window, ordinal, entry.createdAt);
+  return turn === null || writers.has(turn) ? null : turn;
+}
+
+function bracketingTurn(
+  window: TranscriptWindow,
+  ordinal: number,
+  anchor: number,
+): string | null {
+  const nearestSlice = (step: number): string | null => {
+    for (
+      let probe = ordinal + step;
+      namedByCurrentStream(window, probe);
+      probe += step
+    ) {
+      const entry = window.skeleton[probe];
+      if (entry?.createdAt !== anchor) return null;
+      const turn = assistantRowTurnKey(entry.rowId);
+      if (turn !== null) return turn;
+    }
+    return null;
+  };
+  const before = nearestSlice(-1);
+  return before !== null && before === nearestSlice(1) ? before : null;
+}
+
+/**
+ * The window's own serve of `turn`: every record and row context of the spans,
+ * fresh or stale, that hold one of the turn's assistant records.
+ */
+export function heldTurnServe(
+  window: TranscriptWindow,
+  turn: string,
+): HeldTurnServe | null {
+  const turnRecords = new Set<string>();
+  for (const [messageId, { record }] of window.records.messages) {
+    if (record.role === "assistant" && assistantTurnKey(record) === turn)
+      turnRecords.add(messageId);
+  }
+  if (turnRecords.size === 0) return null;
+  const messageIds = new Set<string>();
+  const eventIds = new Set<string>();
+  const rowContext: Record<string, TranscriptRowContext> = {};
+  for (const span of [...window.staleSpans, ...window.spans]) {
+    if (!span.messageIds.some((id) => turnRecords.has(id))) continue;
+    for (const id of span.messageIds) messageIds.add(id);
+    for (const id of span.eventIds) eventIds.add(id);
+    Object.assign(rowContext, span.rowContext);
+  }
+  return {
+    messages: [...messageIds].flatMap((id) => {
+      const entry = window.records.messages.get(id);
+      return entry === undefined ? [] : [entry.record];
+    }),
+    events: [...eventIds].flatMap((id) => {
+      const entry = window.records.events.get(id);
+      return entry === undefined ? [] : [entry.record];
+    }),
+    rowContext,
+  };
+}
+
+/**
+ * The rows `held` projects for `turn`, placed where the current index stream
+ * names the row at `ordinal`, with the context their serve supplied. `null`
+ * when the run leaves the stream's coverage or the index names a further
+ * slice of the turn beside it.
+ */
+function heldTurnRun(
+  window: TranscriptWindow,
+  input: {
+    readonly turn: string;
+    readonly ordinal: number;
+    readonly held: HeldTurnServe;
+  },
+): {
+  readonly fromOrdinal: number;
+  readonly rows: readonly TranscriptRowDescriptor[];
+} | null {
+  const { turn, ordinal, held } = input;
+  const rows = projectRangeRecordRows(held.messages, held.events).filter(
+    ({ source }) =>
+      (source.kind === "assistant-slice" || source.kind === "steer") &&
+      source.turnKey === turn,
+  );
+  const offset = rows.findIndex(
+    (row) => row.rowId === window.skeleton[ordinal]?.rowId,
+  );
+  if (offset < 0) return null;
+  const fromOrdinal = ordinal - offset;
+  const toOrdinal = fromOrdinal + rows.length;
+  if (
+    fromOrdinal < 0 ||
+    toOrdinal > window.rowCount ||
+    !namedByCurrentStream(window, fromOrdinal) ||
+    !namedByCurrentStream(window, toOrdinal - 1) ||
+    turnKeyAt(window, fromOrdinal - 1) === turn ||
+    turnKeyAt(window, toOrdinal) === turn
+  )
+    return null;
+  const sliceContext = rows.find(
+    (row) =>
+      row.source.kind === "assistant-slice" &&
+      Object.hasOwn(held.rowContext, row.rowId),
+  );
+  const fallback =
+    sliceContext === undefined
+      ? EMPTY_ROW_CONTEXT
+      : held.rowContext[sliceContext.rowId];
+  return {
+    fromOrdinal,
+    rows: rows.map((row) => ({
+      ...row,
+      context: Object.hasOwn(held.rowContext, row.rowId)
+        ? held.rowContext[row.rowId]
+        : fallback,
+    })),
+  };
+}
+
+/**
+ * Whether every row of the run is the one the current index names at its
+ * ordinal, with the same anchor and body digest, and carries no evidence a
+ * digest match does not settle.
+ */
+function heldRunMatchesIndex(
+  window: TranscriptWindow,
+  run: {
+    readonly fromOrdinal: number;
+    readonly rows: readonly TranscriptRowDescriptor[];
+  },
+  held: HeldTurnServe,
+): boolean {
+  const digests = transcriptRowBodyDigests(run.rows, held);
+  const anchor = window.skeleton[run.fromOrdinal]?.createdAt;
+  const unavailable = new Set(window.unavailableRowIds);
+  const unavailableOrdinals = new Set(window.unavailableRowOrdinals);
+  return run.rows.every((row, index) => {
+    const at = run.fromOrdinal + index;
+    const entry = window.skeleton[at];
+    return (
+      entry?.rowId === row.rowId &&
+      entry.createdAt === anchor &&
+      entry.bodyDigest === digests.get(row.rowId) &&
+      !unavailable.has(row.rowId) &&
+      !unavailableOrdinals.has(at) &&
+      window.positionalIndexUpdates?.has(at) !== true &&
+      !window.untrackedRetainedSiblingRows.has(row.rowId)
+    );
+  });
+}
+
+/**
+ * The records the run's rows render from, or `null` when `held` lacks one or
+ * they exceed the whole window budget: such a turn keeps independently
+ * evictable seats, as in {@link sharedTurnCandidate}.
+ */
+function heldRunRecords(
+  window: TranscriptWindow,
+  rows: readonly TranscriptRowDescriptor[],
+  held: HeldTurnServe,
+): {
+  readonly messages: OpenMessage[];
+  readonly events: OpenChatEvent[];
+} | null {
+  const needed = { messageIds: new Set<string>(), eventIds: new Set<string>() };
+  for (const row of rows) {
+    const ids = rowRecordIds(row.source);
+    for (const id of ids.messageIds) needed.messageIds.add(id);
+    for (const id of ids.eventIds) needed.eventIds.add(id);
+  }
+  const messages = held.messages.filter((message) =>
+    needed.messageIds.has(message.messageId),
+  );
+  const events = held.events.filter((event) =>
+    needed.eventIds.has(event.eventId),
+  );
+  if (
+    messages.length !== needed.messageIds.size ||
+    events.length !== needed.eventIds.size
+  )
+    return null;
+  let bytes = 0;
+  for (const message of messages) {
+    const entry = window.records.messages.get(message.messageId);
+    bytes +=
+      entry?.record === message ? entry.bytes : recordByteLength(message);
+  }
+  for (const event of events) {
+    const entry = window.records.events.get(event.eventId);
+    bytes += entry?.record === event ? entry.bytes : recordByteLength(event);
+  }
+  return bytes > TRANSCRIPT_WINDOW_MAX_BYTES ? null : { messages, events };
+}
+
+/**
+ * Serves that fill the unhydrated rows of `turn` from `held`, or `null` when
+ * `held` cannot stand in for what the host would serve now.
+ *
+ * It stands in only when every row of the turn, inside the gaps and outside
+ * them, is named by the current index stream with the id, anchor and body
+ * digest the held records project to under their served context, and the
+ * index names no further slice of the turn beside them. A digest does not
+ * cover every field a turn renders, so whether `held` came from a complete
+ * serve of the settled turn is the caller's to establish.
+ *
+ * Refused outright: an interview in the turn, a locally extended text prefix,
+ * a positional index update, and a row the host declared incomplete. Each of
+ * those carries evidence a digest match does not settle.
+ */
+export function verifiedHeldTurnServes(
+  window: TranscriptWindow,
+  input: {
+    readonly turn: string;
+    readonly ordinal: number;
+    readonly held: HeldTurnServe;
+  },
+): readonly OpenChatRangeResponse[] | null {
+  const { turn, held } = input;
+  const refused = held.messages.some(
+    (message) =>
+      message.role === "assistant" &&
+      assistantTurnKey(message) === turn &&
+      (window.retainedAssistantSiblings.has(message.messageId) ||
+        message.blocks.some((block) => block.type === "interview")),
+  );
+  if (refused) return null;
+  const run = heldTurnRun(window, input);
+  if (run === null || !heldRunMatchesIndex(window, run, held)) return null;
+  const records = heldRunRecords(window, run.rows, held);
+  if (records === null) return null;
+  const { fromOrdinal, rows } = run;
+  return transcriptHydrationGaps(window, {
+    fromOrdinal,
+    toOrdinal: fromOrdinal + rows.length,
+  }).map((gap) => {
+    const served = rows.slice(
+      gap.fromOrdinal - fromOrdinal,
+      gap.toOrdinal - fromOrdinal,
+    );
+    return {
+      requestId: HELD_TURN_SERVE_REQUEST_ID,
+      epoch: window.epoch,
+      fromOrdinal: gap.fromOrdinal,
+      rowIds: served.map((row) => row.rowId),
+      incompleteRowIds: [],
+      messages: records.messages,
+      events: records.events,
+      rowContext: Object.fromEntries(
+        served
+          .filter((row) => Object.keys(row.context).length > 0)
+          .map((row) => [row.rowId, row.context]),
+      ),
+      reachedStart: gap.fromOrdinal === 0,
+      reachedEnd: gap.toOrdinal === window.rowCount,
+    };
+  });
+}
+
 /** A repair or read started under a partial index can vouch only for served rows. */
 type RangeSeatAuthority =
   | HeldBodyAuthority
