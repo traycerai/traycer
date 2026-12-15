@@ -732,7 +732,7 @@ test("a message sent while a turn runs never mounts the queue block, whatever th
   await expect(page.getByText("ship it")).toBeVisible();
   expect(await page.evaluate(() => window.__queueBlockAppearances)).toBe(0);
 
-  // The observer is live: a paused item does mount the block, with Resume.
+  // The observer is live: a paused item does mount the block, without manual playback controls.
   await page.evaluate(() => {
     window.__followDriver?.host.queueStatus(
       "paused-check",
@@ -741,7 +741,9 @@ test("a message sent while a turn runs never mounts the queue block, whatever th
     );
   });
   await expect(page.getByTestId("queued-message-rows")).toBeVisible();
-  await expect(page.getByRole("button", { name: /Resume/ })).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: /^(Pause|Resume|Keep paused)$/ }),
+  ).toHaveCount(0);
   expect(
     await page.evaluate(() => window.__queueBlockAppearances),
   ).toBeGreaterThan(0);

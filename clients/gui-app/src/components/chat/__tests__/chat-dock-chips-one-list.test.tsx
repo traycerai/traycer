@@ -260,14 +260,10 @@ function UnifiedChipDockHarness(props: {
                     backgroundSessionStopPending={false}
                     activeTurnStatus={null}
                     canAct
-                    queueResumeRequested={false}
-                    queueKeepPausedRequested={false}
                     readOnly={false}
                     editingQueueItemId={null}
                     topSpacing="normal"
                     scrollRegionMaxHeightClass="max-h-96"
-                    onQueuePause={() => null}
-                    onQueueResume={() => null}
                     onQueueEdit={() => undefined}
                     onQueueCancel={() => undefined}
                     onQueueAbortSteer={() => undefined}
@@ -346,14 +342,10 @@ function DetailedActiveAgentsDock(props: {
                   backgroundSessionStopPending={false}
                   activeTurnStatus={null}
                   canAct
-                  queueResumeRequested={false}
-                  queueKeepPausedRequested={false}
                   readOnly={false}
                   editingQueueItemId={null}
                   topSpacing="normal"
                   scrollRegionMaxHeightClass="max-h-96"
-                  onQueuePause={() => null}
-                  onQueueResume={() => null}
                   onQueueEdit={() => undefined}
                   onQueueCancel={() => undefined}
                   onQueueAbortSteer={() => undefined}

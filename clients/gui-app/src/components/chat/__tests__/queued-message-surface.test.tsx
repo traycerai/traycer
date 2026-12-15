@@ -376,60 +376,28 @@ describe("<QueuedMessagePanel />", () => {
     },
   );
 
-  it("lets the user keep a pending queue resume paused", () => {
-    const onPause = vi.fn(() => null);
-    const onResume = vi.fn(() => null);
-    renderPanel({
-      queue: queueState([
-        queuedItem("queue-1", "First queued prompt", "paused"),
-      ]),
-      readOnly: false,
-      canAct: true,
-      resumeRequested: true,
-      onPause,
-      onResume,
-      onReorder: null,
-    });
-
-    expect(screen.getByText("Will send when ready")).not.toBeNull();
-    expect(
-      screen
-        .getByText("Queued messages will send when ready.")
-        .getAttribute("aria-live"),
-    ).toBe("polite");
-    const resume = screen.getByRole("button", { name: "Resume" });
-    const keepPaused = screen.getByRole("button", { name: "Keep paused" });
-    expect(resume.hasAttribute("disabled")).toBe(true);
-    expect(screen.getByTestId("queue-resume-spinner")).not.toBeNull();
-    expect(keepPaused.hasAttribute("disabled")).toBe(false);
-    expect(screen.queryByTestId("queue-keep-paused-spinner")).toBeNull();
-    fireEvent.click(resume);
-    fireEvent.click(keepPaused);
-    expect(onResume).not.toHaveBeenCalled();
-    expect(onPause).toHaveBeenCalledOnce();
-  });
-
-  it("confirms that the pending resume is being kept paused", () => {
-    renderPanel({
-      queue: queueState([
-        queuedItem("queue-1", "First queued prompt", "paused"),
-      ]),
-      readOnly: false,
-      canAct: true,
-      resumeRequested: true,
-      keepPausedRequested: true,
-      onReorder: null,
-    });
-
-    expect(screen.getByText("Staying paused")).not.toBeNull();
-    expect(screen.getByTestId("queue-keep-paused-spinner")).not.toBeNull();
-    expect(
-      screen.getByTestId("resume-queue-button").hasAttribute("disabled"),
-    ).toBe(true);
-    expect(
-      screen.getByTestId("keep-paused-queue-button").hasAttribute("disabled"),
-    ).toBe(true);
-  });
+  it.each(["paused", "pending"] as const)(
+    "keeps the %s queue collapsible without manual playback controls",
+    (status) => {
+      renderPanel({
+        queue:
+          status === "pending"
+            ? runningQueueState([
+                queuedItem("queue-1", "First queued prompt", status),
+              ])
+            : queueState([
+                queuedItem("queue-1", "First queued prompt", status),
+              ]),
+        readOnly: false,
+        canAct: true,
+        onReorder: null,
+      });
+      const header = screen.getByTestId("queued-message-header");
+      expect([...header.querySelectorAll("button")]).toEqual([
+        screen.getByTestId("queued-message-header-toggle"),
+      ]);
+    },
+  );
 
   it("keeps row actions in a sticky corner", () => {
     renderPanel({
@@ -1925,7 +1893,7 @@ describe("<QueuedMessagePanel />", () => {
 describe("<QueuedMessagePanel /> paused pill by pausedReason", () => {
   afterEach(cleanup);
 
-  const TOOLTIP = "Held because the last turn failed. Resume to send it.";
+  const TOOLTIP = "Waiting for the chat to recover after the last turn failed.";
 
   function pausedQueue(pausedReason: string | null | undefined) {
     const queue: ChatSessionState["queue"] = {
@@ -1958,7 +1926,8 @@ describe("<QueuedMessagePanel /> paused pill by pausedReason", () => {
     return renderPanel(heldInput(pausedReason, false));
   }
 
-  const ERROR_LITERAL = "Held because the last turn failed. Resume to send it.";
+  const ERROR_LITERAL =
+    "Waiting for the chat to recover after the last turn failed.";
   const ROUTING_LITERAL = "Held by routing after the last turn failed.";
   const LEGACY_HOLD =
     "Queue paused while the host tries a fallback for the failed turn.";
@@ -2159,7 +2128,7 @@ describe("<QueuedMessagePanel /> paused pill by pausedReason", () => {
 
       expect(
         within(row).getByText(
-          "This message was accepted but did not start before the agent closed. Resume the queue to send it.",
+          "This message was accepted but did not start before the agent closed.",
         ),
       ).not.toBeNull();
     });
@@ -2173,7 +2142,11 @@ describe("<QueuedMessagePanel /> paused pill by pausedReason", () => {
       );
 
       expect(badge().textContent).toBe(QUEUED_MESSAGE_PAUSED_LABEL);
-      expect(within(row).getByText(steerReason)).not.toBeNull();
+      expect(
+        within(row).getByText(
+          "Delivery is unconfirmed. Check the conversation before sending this message again.",
+        ),
+      ).not.toBeNull();
     });
 
     it("is absent for the queue-wide routing-hold sentence under a Paused pill", () => {
@@ -2269,11 +2242,7 @@ interface PanelInput {
   readonly queue: ChatSessionState["queue"];
   readonly readOnly: boolean;
   readonly canAct: boolean;
-  readonly resumeRequested?: boolean;
-  readonly keepPausedRequested?: boolean;
   readonly activeTurnStatus?: ChatActiveTurn["status"] | null;
-  readonly onPause?: () => string | null;
-  readonly onResume?: () => string | null;
   readonly onReorder:
     | ((item: OpenChatQueuedItem, beforeQueueItemId: string | null) => void)
     | null;
@@ -2300,16 +2269,12 @@ function StatefulQueuePanel(props: { readonly input: PanelInput }) {
           : input.activeTurnStatus
       }
       canAct={input.canAct}
-      resumeRequested={input.resumeRequested ?? false}
-      keepPausedRequested={input.keepPausedRequested ?? false}
       readOnly={input.readOnly}
       editingQueueItemId={null}
       scrollRegionMaxHeightClass="max-h-96"
       separated={false}
       open={open}
       onOpenChange={setOpen}
-      onPause={input.onPause ?? (() => null)}
-      onResume={input.onResume ?? (() => null)}
       onEdit={vi.fn()}
       onCancel={onCancelSpy}
       onAbortSteer={onAbortSteerSpy}

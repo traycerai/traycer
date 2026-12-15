@@ -727,16 +727,12 @@ function ReceivedChip(props: {
         queue={{ status: "running", items: [...props.items] }}
         activeTurnStatus="running"
         canAct
-        resumeRequested={false}
-        keepPausedRequested={false}
         readOnly={false}
         editingQueueItemId={null}
         scrollRegionMaxHeightClass="max-h-96"
         separated={false}
         open
         onOpenChange={() => undefined}
-        onPause={() => null}
-        onResume={() => null}
         onEdit={() => undefined}
         onCancel={() => undefined}
         onAbortSteer={() => undefined}

@@ -18,9 +18,7 @@ import {
   ChevronDown,
   Inbox,
   ListOrdered,
-  Pause,
   Pencil,
-  Play,
   SendHorizontal,
   Trash2,
   TriangleAlert,
@@ -76,10 +74,7 @@ import {
   useQueuedMessageRowSortable,
   type QueuedMessageDropPreview,
 } from "@/components/chat/queued-message-reorder-dnd";
-import {
-  queueItemSteerLocked,
-  useQueuePauseState,
-} from "@/components/chat/queued-message-utils";
+import { queueItemSteerLocked } from "@/lib/chat/queue-item-predicates";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import {
   MANAGED_COMMAND_OUTPUT_WINDOW_TITLE,
@@ -157,10 +152,6 @@ export interface QueuedMessagePanelProps {
   readonly queue: ChatSessionState["queue"];
   readonly activeTurnStatus: ChatActiveTurn["status"] | null;
   readonly canAct: boolean;
-  /** The resume frame was dispatched but has not reached authoritative queue state yet. */
-  readonly resumeRequested: boolean;
-  /** A pause frame was dispatched to supersede the pending resume. */
-  readonly keepPausedRequested: boolean;
   readonly readOnly: boolean;
   readonly editingQueueItemId: string | null;
   readonly scrollRegionMaxHeightClass: string;
@@ -174,8 +165,6 @@ export interface QueuedMessagePanelProps {
    */
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
-  readonly onPause: () => string | null;
-  readonly onResume: () => string | null;
   // Edit / steer are prompt-only by type: a managed-command item carries no
   // message to load into the composer and is never hand-steerable, so the
   // compiler - not a runtime guard - is what keeps it out of these paths.
@@ -237,8 +226,6 @@ export function QueuedMessagePanel(props: QueuedMessagePanelProps) {
       ),
     [actionableItems],
   );
-  const { hasPausableHumanItems, hasPausedItems } =
-    useQueuePauseState(actionableItems);
   const reorderDnd = useQueuedMessageReorderDnd({
     items: actionableItems,
     onReorder: props.onReorder,
@@ -359,14 +346,7 @@ export function QueuedMessagePanel(props: QueuedMessagePanelProps) {
         agentCount={agentCount}
         queueStatus={queueStatus}
         turnRunning={props.activeTurnStatus !== null}
-        canPauseQueue={hasPausableHumanItems}
-        canResumeQueue={hasPausedItems}
-        canAct={props.canAct}
-        resumeRequested={props.resumeRequested}
-        keepPausedRequested={props.keepPausedRequested}
         readOnly={props.readOnly}
-        onPause={props.onPause}
-        onResume={props.onResume}
       />
       <CollapsibleContent>
         <div
@@ -406,47 +386,6 @@ function queuePausedAfterErrorTooltip(
     : QUEUE_PAUSED_AFTER_ERROR_TOOLTIP;
 }
 
-function queueHeaderTooltip(input: {
-  readonly queueStatus: ChatSessionState["queue"]["status"];
-  readonly showPauseQueueButton: boolean;
-  readonly showResumeQueueButton: boolean;
-  readonly resumeRequested: boolean;
-  readonly keepPausedRequested: boolean;
-}): string | null {
-  if (input.keepPausedRequested) {
-    return "The queue will remain paused";
-  }
-  if (input.resumeRequested) {
-    return "Keep queued messages paused";
-  }
-  if (input.showResumeQueueButton) {
-    return "Resume held queued messages";
-  }
-  if (input.showPauseQueueButton) {
-    return "Pause human queued messages";
-  }
-  if (input.queueStatus === "running") {
-    return "Queued prompts run after the active turn unless a frozen row is being steered into it";
-  }
-  if (input.queueStatus === "paused") {
-    return "Resume to continue sending queued messages";
-  }
-  return null;
-}
-
-function queueHeaderAnnouncement(input: {
-  readonly resumeRequested: boolean;
-  readonly keepPausedRequested: boolean;
-}): string {
-  if (input.keepPausedRequested) {
-    return "Queue will stay paused.";
-  }
-  if (input.resumeRequested) {
-    return "Queued messages will send when ready.";
-  }
-  return "";
-}
-
 function messageCount(count: number): string {
   return count === 1 ? "1 message" : `${count} messages`;
 }
@@ -460,15 +399,7 @@ function queueHeaderSummary(input: {
   readonly count: number;
   /** How many of `count` are received agent messages. */
   readonly agentCount: number;
-  readonly resumeRequested: boolean;
-  readonly keepPausedRequested: boolean;
 }): string {
-  if (input.keepPausedRequested) {
-    return "Staying paused";
-  }
-  if (input.resumeRequested) {
-    return "Will send when ready";
-  }
   if (input.agentCount === 0) {
     return messageCount(input.count);
   }
@@ -482,142 +413,7 @@ function queueHeaderSummary(input: {
   return `${messageCount(input.count - input.agentCount)} · ${fromAgents}`;
 }
 
-function QueueResumeIcon(props: { readonly pending: boolean }) {
-  if (props.pending) {
-    return (
-      <AgentSpinningDots
-        className={undefined}
-        testId="queue-resume-spinner"
-        variant={undefined}
-      />
-    );
-  }
-  return <Play className="size-3.5" />;
-}
-
-function KeepPausedIcon(props: { readonly pending: boolean }) {
-  if (props.pending) {
-    return (
-      <AgentSpinningDots
-        className={undefined}
-        testId="queue-keep-paused-spinner"
-        variant={undefined}
-      />
-    );
-  }
-  return <Pause className="size-3.5" />;
-}
-
-/**
- * The queue's own controls: the live announcement, the viewer notice and
- * Pause / Resume / Keep paused.
- *
- * A component rather than JSX inside the header because the queue is a dock
- * member now (L-139) and can stand as a pill: while its pill is the open one
- * the panel below has no header at all, and these controls are portalled to
- * the right end of the pill row instead (L-142). One definition, two homes.
- */
-function QueuedMessageQueueControls(props: {
-  readonly canAct: boolean;
-  readonly readOnly: boolean;
-  readonly resumeRequested: boolean;
-  readonly keepPausedRequested: boolean;
-  readonly showResumeQueueButton: boolean;
-  readonly showPauseQueueButton: boolean;
-  readonly onPause: () => string | null;
-  readonly onResume: () => string | null;
-}) {
-  const {
-    canAct,
-    readOnly,
-    resumeRequested,
-    keepPausedRequested,
-    showResumeQueueButton,
-    showPauseQueueButton,
-    onPause,
-    onResume,
-  } = props;
-  const showKeepPausedButton = resumeRequested || keepPausedRequested;
-  const resumePending = resumeRequested && !keepPausedRequested;
-  const announcement = queueHeaderAnnouncement({
-    resumeRequested,
-    keepPausedRequested,
-  });
-  return (
-    <>
-      <span className="sr-only" aria-live="polite">
-        {announcement}
-      </span>
-      {readOnly ? (
-        <span className="flex shrink-0 items-center px-3 text-ui-xs text-muted-foreground">
-          Owner manages queue
-        </span>
-      ) : null}
-      {showResumeQueueButton ? (
-        <div className="flex shrink-0 items-center gap-1 pr-1.5">
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            className="h-7 shrink-0"
-            disabled={!canAct || showKeepPausedButton}
-            onClick={() => {
-              onResume();
-            }}
-            data-testid="resume-queue-button"
-          >
-            <QueueResumeIcon pending={resumePending} />
-            Resume
-          </Button>
-          {showKeepPausedButton ? (
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              className="h-7 shrink-0"
-              disabled={!canAct || keepPausedRequested}
-              onClick={() => {
-                onPause();
-              }}
-              data-testid="keep-paused-queue-button"
-            >
-              <KeepPausedIcon pending={keepPausedRequested} />
-              Keep paused
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
-      {showPauseQueueButton ? (
-        <div className="flex shrink-0 items-center pr-1.5">
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            className="h-7 shrink-0"
-            disabled={!canAct}
-            onClick={() => {
-              onPause();
-            }}
-            data-testid="pause-queue-button"
-          >
-            <Pause className="size-3.5" />
-            Pause
-          </Button>
-        </div>
-      ) : null}
-    </>
-  );
-}
-
-/**
- * The queue row's header on its own - the collapsed strip with its count, its
- * status word and its Pause/Resume controls.
- *
- * Exported for the layout editor's PICTURE of the Full-row queue, which wants
- * the header and nothing under it: mounting the whole panel there would drag a
- * `DndContext` and a sortable list into a specimen that can never be dragged.
- */
-export function QueuedMessageHeader(props: {
+function QueuedMessageHeader(props: {
   readonly open: boolean;
   readonly count: number;
   /** How many of `count` are received agent messages. */
@@ -628,52 +424,17 @@ export function QueuedMessageHeader(props: {
    * moving: its dispatch is held, as through a rate-limit wait.
    */
   readonly turnRunning: boolean;
-  readonly canPauseQueue: boolean;
-  readonly canResumeQueue: boolean;
-  readonly canAct: boolean;
-  readonly resumeRequested: boolean;
-  readonly keepPausedRequested: boolean;
   readonly readOnly: boolean;
-  readonly onPause: () => string | null;
-  readonly onResume: () => string | null;
 }) {
-  const {
-    count,
-    agentCount,
-    queueStatus,
-    turnRunning,
-    canPauseQueue,
-    canResumeQueue,
-    canAct,
-    resumeRequested,
-    keepPausedRequested,
-    readOnly,
-    onPause,
-    onResume,
-    open,
-  } = props;
-  const showResumeQueueButton = canResumeQueue && !readOnly;
-  const showPauseQueueButton =
-    !showResumeQueueButton && canPauseQueue && !readOnly;
-  const summary = queueHeaderSummary({
-    count,
-    agentCount,
-    resumeRequested,
-    keepPausedRequested,
-  });
-  const tooltip = queueHeaderTooltip({
-    queueStatus,
-    showPauseQueueButton,
-    showResumeQueueButton,
-    resumeRequested,
-    keepPausedRequested,
-  });
+  const { count, agentCount, queueStatus, turnRunning, readOnly, open } = props;
+  const summary = queueHeaderSummary({ count, agentCount });
+  const tooltip =
+    queueStatus === "paused"
+      ? "Waiting for the chat to be ready"
+      : "Queued messages run after the current turn";
 
   const header = (
     <div className="flex items-stretch" data-testid="queued-message-header">
-      {/* On the collapse trigger, not the header strip: the strip also holds
-          Resume/Pause, and a strip-wide trigger surfaced this queue-state text
-          while hovering either of those buttons. */}
       <TooltipWrapper
         label={tooltip}
         side="top"
@@ -721,16 +482,11 @@ export function QueuedMessageHeader(props: {
           </span>
         </CollapsibleTrigger>
       </TooltipWrapper>
-      <QueuedMessageQueueControls
-        canAct={canAct}
-        readOnly={readOnly}
-        resumeRequested={resumeRequested}
-        keepPausedRequested={keepPausedRequested}
-        showResumeQueueButton={showResumeQueueButton}
-        showPauseQueueButton={showPauseQueueButton}
-        onPause={onPause}
-        onResume={onResume}
-      />
+      {readOnly ? (
+        <span className="flex shrink-0 items-center px-3 text-ui-xs text-muted-foreground">
+          Owner manages queue
+        </span>
+      ) : null}
     </div>
   );
 
@@ -1199,16 +955,25 @@ const QUEUE_WIDE_PAUSE_HOST_REASONS: ReadonlySet<string> = new Set([
 // These reasons are stored verbatim so older hosts can resume the same queue.
 // Each label names the chat by its kind ("the bot closed").
 const QUEUE_ROW_REASON_LABELS: ReadonlyMap<string, (noun: string) => string> =
-  new Map([
+  new Map<string, (noun: string) => string>([
+    [
+      "The turn ended before the provider confirmed this follow-up was delivered. Resume to retry.",
+      () =>
+        "Delivery is unconfirmed. Check the conversation before sending this message again.",
+    ],
+    [
+      "Queue paused because the turn was stopped. Resume the queue to run the held messages.",
+      () => "The previous turn was stopped.",
+    ],
     [
       "Queue paused: this message's settings are not supported on the provider the chat switched to, so it was left on the previous one. Resume it to run it anyway.",
       (noun) =>
-        `Queue paused: this message's settings are not supported on the provider the ${noun} switched to, so it was left on the previous one. Resume it to run it anyway.`,
+        `This message uses settings the ${noun}’s new provider doesn’t support.`,
     ],
     [
       "This message was accepted but did not start before the chat closed. Resume the queue to send it.",
       (noun) =>
-        `This message was accepted but did not start before the ${noun} closed. Resume the queue to send it.`,
+        `This message was accepted but did not start before the ${noun} closed.`,
     ],
   ]);
 

@@ -1378,14 +1378,10 @@ export function Fixture(): ReactElement {
                     backgroundSessionStopPending={false}
                     activeTurnStatus={composerStatus}
                     canAct
-                    queueResumeRequested={false}
-                    queueKeepPausedRequested={false}
                     readOnly={false}
                     editingQueueItemId={null}
                     topSpacing="normal"
                     scrollRegionMaxHeightClass="max-h-[min(24dvh,12rem)]"
-                    onQueuePause={() => null}
-                    onQueueResume={() => null}
                     onQueueEdit={sampleNoop}
                     onQueueCancel={sampleNoop}
                     onQueueAbortSteer={sampleNoop}

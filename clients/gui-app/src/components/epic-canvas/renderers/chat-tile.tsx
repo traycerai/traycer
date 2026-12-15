@@ -6464,28 +6464,6 @@ function useChatTileSessionViewModel(
     ],
   );
 
-  // A worktree-creating send holds the host's per-chat serializer so the
-  // final workspace binding is established before later queue actions run.
-  // Keep both sides of a reversible resume visible while their action
-  // acknowledgements wait behind serialized host work. A normal pause of a
-  // running queue is not "Keep paused"; the authoritative paused rows make
-  // this specifically the superseding action for a pending resume.
-  const pendingQueueIntent = useMemo(() => {
-    const pendingActions = Object.values(state.pendingActions);
-    const resumeRequested = pendingActions.some(
-      (action) => action.action === "resumeQueue",
-    );
-    const pauseRequested = pendingActions.some(
-      (action) => action.action === "pauseQueue",
-    );
-    return {
-      resumeRequested,
-      keepPausedRequested:
-        pauseRequested &&
-        state.queue.items.some((item) => item.status === "paused"),
-    };
-  }, [state.pendingActions, state.queue.items]);
-
   // Local facts about this client's own unanswered frames, for the queue rows
   // and the line beside the composer. Derived from the pending actions, so
   // they clear on the ack or the reconnect sweep and on nothing else.
@@ -6524,10 +6502,6 @@ function useChatTileSessionViewModel(
       editChangesWorkspace: queueEditWorkspace?.changesWorkspace === true,
       editFoldersBlocked: queueEditWorkspace?.foldersBlocked === true,
       value: queueSplit.panel,
-      resumeRequested: pendingQueueIntent.resumeRequested,
-      keepPausedRequested: pendingQueueIntent.keepPausedRequested,
-      onPause: chatActions.pauseQueue,
-      onResume: chatActions.resumeQueue,
       onEdit: editQueuedItem,
       onCancel: cancelQueuedItem,
       onAbortSteer: abortSteerQueuedItem,
@@ -6543,9 +6517,6 @@ function useChatTileSessionViewModel(
       activeEditingQueueItemId,
       queueEditWorkspace,
       queueSplit.panel,
-      pendingQueueIntent,
-      chatActions.pauseQueue,
-      chatActions.resumeQueue,
       editQueuedItem,
       cancelQueuedItem,
       abortSteerQueuedItem,

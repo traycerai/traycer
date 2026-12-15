@@ -411,14 +411,10 @@ function renderAttached(section: ChatDockSection) {
               backgroundSessionStopPending={false}
               activeTurnStatus="running"
               canAct
-              queueResumeRequested={false}
-              queueKeepPausedRequested={false}
               readOnly={false}
               editingQueueItemId={null}
               topSpacing="normal"
               scrollRegionMaxHeightClass="max-h-96"
-              onQueuePause={() => null}
-              onQueueResume={() => null}
               onQueueEdit={() => undefined}
               onQueueCancel={() => undefined}
               onQueueAbortSteer={() => undefined}

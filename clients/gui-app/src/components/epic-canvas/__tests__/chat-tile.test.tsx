@@ -15874,7 +15874,7 @@ describe("<ChatTile />", () => {
       ]) {
         expect(screen.getAllByRole("button", { name })).toHaveLength(1);
       }
-      expect(screen.getByTestId("pause-queue-button")).toBeTruthy();
+      expect(screen.queryByTestId("pause-queue-button")).toBeNull();
       expect(screen.queryAllByText(/Sending/)).toHaveLength(0);
     });
 

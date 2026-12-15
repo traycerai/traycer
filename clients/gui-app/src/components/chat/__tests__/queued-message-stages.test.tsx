@@ -133,16 +133,12 @@ function renderPanelWithQueue(
         queue={queue}
         activeTurnStatus="running"
         canAct
-        resumeRequested={false}
-        keepPausedRequested={false}
         readOnly={false}
         editingQueueItemId={null}
         scrollRegionMaxHeightClass="max-h-96"
         separated={false}
         open
         onOpenChange={vi.fn()}
-        onPause={() => null}
-        onResume={() => null}
         onEdit={vi.fn()}
         onCancel={vi.fn()}
         onAbortSteer={vi.fn()}

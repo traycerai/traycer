@@ -282,8 +282,6 @@ export function SampleWorkspaceBody() {
                   backgroundSessionStopPending={false}
                   activeTurnStatus={null}
                   canAct
-                  queueResumeRequested={false}
-                  queueKeepPausedRequested={false}
                   readOnly={false}
                   editingQueueItemId={null}
                   // "normal" (`pt-4`), the same answer the real tile gives
@@ -292,8 +290,6 @@ export function SampleWorkspaceBody() {
                   // (`pt-2`) with nothing above it to be compact for.
                   topSpacing="normal"
                   scrollRegionMaxHeightClass="max-h-[min(24dvh,12rem)]"
-                  onQueuePause={sampleNoopAction}
-                  onQueueResume={sampleNoopAction}
                   onQueueEdit={sampleNoop}
                   onQueueCancel={sampleNoop}
                   onQueueAbortSteer={sampleNoop}

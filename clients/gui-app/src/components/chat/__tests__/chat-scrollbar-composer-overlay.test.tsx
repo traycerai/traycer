@@ -224,8 +224,6 @@ function renderBackgroundDock(input: {
             todo={null}
             restore={emptyRestore()}
             queue={emptyQueue()}
-            queueResumeRequested={false}
-            queueKeepPausedRequested={false}
             backgroundItems={[
               {
                 taskId: "task-1",
@@ -246,8 +244,6 @@ function renderBackgroundDock(input: {
             editingQueueItemId={null}
             topSpacing={input.topSpacing}
             scrollRegionMaxHeightClass="max-h-96"
-            onQueuePause={() => null}
-            onQueueResume={() => null}
             onQueueEdit={vi.fn()}
             onQueueCancel={vi.fn()}
             onQueueAbortSteer={vi.fn()}
@@ -662,10 +658,6 @@ function viewerSurfacesProps(): ChatLowerInteractionSurfacesProps {
     editChangesWorkspace: false,
     editFoldersBlocked: false,
     value: { status: "idle", items: [] },
-    resumeRequested: false,
-    keepPausedRequested: false,
-    onPause: () => null,
-    onResume: () => null,
     onEdit: () => undefined,
     onCancel: () => undefined,
     onAbortSteer: () => undefined,

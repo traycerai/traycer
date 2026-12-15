@@ -879,8 +879,6 @@ function dockElement(input: DockInput) {
             folded={input.folded ?? new Set()}
             dockOrder={DEFAULT_DOCK_ORDER}
             hotspots={dockHotspotsFor(input)}
-            queueResumeRequested={false}
-            queueKeepPausedRequested={false}
             backgroundItems={input.backgroundItems}
             sandboxes={input.sandboxes ?? []}
             sandboxRow={(sandbox) => <span>{sandbox.displayName}</span>}
@@ -900,8 +898,6 @@ function dockElement(input: DockInput) {
             editingQueueItemId={null}
             topSpacing="normal"
             scrollRegionMaxHeightClass="max-h-96"
-            onQueuePause={() => null}
-            onQueueResume={() => null}
             onQueueEdit={vi.fn()}
             onQueueCancel={vi.fn()}
             onQueueAbortSteer={vi.fn()}
