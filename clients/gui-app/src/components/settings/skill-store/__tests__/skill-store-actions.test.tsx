@@ -46,6 +46,16 @@ function shownAttribution(list: HTMLElement, author: string): string {
   );
 }
 
+/** One row in Deleted: the direct child of the list that names `name`. */
+function deletedRow(list: HTMLElement, name: string): HTMLElement {
+  const row = Array.from(list.children).find(
+    (entry): entry is HTMLElement =>
+      entry instanceof HTMLElement && within(entry).queryByText(name) !== null,
+  );
+  if (row === undefined) throw new Error(`no deleted row for ${name}`);
+  return row;
+}
+
 function notes(fields: Partial<ListedSkill>): ListedSkill {
   return listedSkill({
     skillId: "notes",
@@ -346,11 +356,15 @@ describe("removing and restoring", () => {
       within(list).getAllByRole("button", { name: "Restore" }),
     ).toHaveLength(1);
     expect(
-      within(list).getByText("can-restore").parentElement?.textContent,
-    ).toContain("Restore");
+      within(deletedRow(list, "can-restore")).getByRole("button", {
+        name: "Restore",
+      }),
+    ).toBeTruthy();
     expect(
-      within(list).getByText("cannot-restore").parentElement?.textContent,
-    ).not.toContain("Restore");
+      within(deletedRow(list, "cannot-restore")).queryByRole("button", {
+        name: "Restore",
+      }),
+    ).toBeNull();
   });
 
   it("says nothing is deleted when nothing is", async () => {

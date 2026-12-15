@@ -4,6 +4,7 @@ import { skillsReadFailed } from "@/components/settings/environment/mcp-skills-c
 import { useConfigurationName } from "@/components/settings/environment/team-pick-label";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   useSkillRestore,
@@ -18,9 +19,10 @@ import { authorName } from "@/lib/skill-store/skill-store-words";
 import { SkillWaitingDot } from "./skill-waiting-dot";
 
 /**
- * The Deleted tab: removed skills, newest first, with Restore where this
- * person can bring one back. A read that fails keeps the last list on screen;
- * the failure is said only when there is nothing to show.
+ * The Deleted tab: removed skills, newest first, with a Built-in mark on
+ * Traycer's own skills and Restore where this person can bring one back and
+ * nothing waits on it. A read that fails keeps the last list on screen; the
+ * failure is said only when there is nothing to show.
  */
 export function DeletedSkillsTab(props: {
   readonly environmentId: string;
@@ -63,6 +65,7 @@ export function DeletedSkillsTab(props: {
             key={skill.skillId}
             environmentId={props.environmentId}
             skill={skill}
+            listLoaded={props.skills !== undefined}
             waiting={waitingSkillIds.has(skill.skillId)}
           />
         ))
@@ -74,12 +77,16 @@ export function DeletedSkillsTab(props: {
 function DeletedSkillRow(props: {
   readonly environmentId: string;
   readonly skill: DeletedSkill;
+  readonly listLoaded: boolean;
   readonly waiting: boolean;
 }): ReactNode {
   const { skill } = props;
   const age = useCompactRelativeTime(skill.deleted.at);
   let action: ReactNode = null;
-  if (skill.restore !== null) {
+  if (
+    skill.restore !== null &&
+    (!skill.builtIn || (props.listLoaded && !props.waiting))
+  ) {
     action = (
       <RestoreButton
         environmentId={props.environmentId}
@@ -91,12 +98,13 @@ function DeletedSkillRow(props: {
     action = <SkillWaitingDot />;
   }
   return (
-    // Wide, the name column matches the Skills tab. The author truncates in
-    // its own slot; the age does not. Under 28rem that pair sits under the
-    // name, still short of Restore.
-    <div className="grid min-h-10 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-0.5 border-t border-border/60 px-3 py-1.5 text-ui-sm first:border-t-0 @min-[28rem]/deleted:grid-cols-[min(12rem,35%)_minmax(0,1fr)_auto]">
-      <span className="col-start-1 row-start-1 min-w-0 truncate font-medium">
-        {skill.name}
+    // Wide, the name column leaves room for a built-in name beside its mark.
+    // The author truncates in its own slot; the age does not. Under 28rem that
+    // pair sits under the name, still short of Restore.
+    <div className="grid min-h-10 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-0.5 border-t border-border/60 px-3 py-1.5 text-ui-sm first:border-t-0 @min-[28rem]/deleted:grid-cols-[min(16.25rem,45%)_minmax(0,1fr)_auto]">
+      <span className="col-start-1 row-start-1 flex min-w-0 items-center gap-1.5 font-medium">
+        <span className="min-w-0 truncate">{skill.name}</span>
+        {skill.builtIn ? <Badge variant="muted">Built-in</Badge> : null}
       </span>
       <span className="col-start-1 row-start-2 flex min-w-0 text-muted-foreground @min-[28rem]/deleted:col-start-2 @min-[28rem]/deleted:row-start-1">
         <span className="min-w-0 truncate">{authorName(skill.deleted.by)}</span>
