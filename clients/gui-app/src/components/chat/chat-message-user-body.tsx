@@ -1170,19 +1170,8 @@ function UserMessageStamp(props: {
       waitingQueueItemId === null
         ? undefined
         : waitingSend?.offers.get(waitingQueueItemId);
-    if (waitingSend === null || waitingQueueItemId === null) {
-      return { step: null };
-    }
+    if (waitingSend === null || offer === undefined) return { step: null };
     const { open } = waitingSend;
-    if (offer === undefined) {
-      return {
-        step: {
-          label: "Waiting",
-          pending: false,
-          onOpen: () => open(waitingQueueItemId),
-        },
-      };
-    }
     return {
       step: {
         label: WAITING_STEP_LABEL[offer.action],
