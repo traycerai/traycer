@@ -498,7 +498,7 @@ describe("<ChatLowerDock />", () => {
     expect(screen.queryByTestId("chat-lower-dock")).toBeNull();
   });
 
-  it("mounts the parent Active agents bar when awareness reports an active child", () => {
+  it("mounts the parent Workers bar when awareness reports an active child", () => {
     renderDock({
       folded: undefined,
       queue: queueState([]),
@@ -515,7 +515,7 @@ describe("<ChatLowerDock />", () => {
 
     expect(screen.getByTestId("active-agents-panel")).toBeDefined();
     expect(
-      screen.getByRole("button", { name: /Active agents.*1 running/i }),
+      screen.getByRole("button", { name: /Workers.*1 working/i }),
     ).toBeDefined();
   });
 

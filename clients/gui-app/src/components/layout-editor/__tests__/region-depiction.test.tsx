@@ -218,7 +218,7 @@ describe("what a depiction draws", () => {
   });
 
   it.each([
-    { region: "runningAgents" as const, dot: "Agents running" },
+    { region: "runningAgents" as const, dot: "Workers working" },
     { region: "background" as const, dot: "Background activity" },
     { region: "todo" as const, dot: "Todo in progress" },
   ])(

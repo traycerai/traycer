@@ -660,4 +660,40 @@ describe("phone single chip and switcher", () => {
         .getAttribute("aria-selected"),
     ).toBe("true");
   });
+
+  it("names the activeAgents phone switcher tab and attached panel Workers", () => {
+    viewport.mobile = true;
+    render(
+      <PhoneDockHarness
+        view="detailed"
+        workingWorkers={0}
+        failedWorkers={0}
+        sections={["filesChanged", "activeAgents", "todo"]}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("chat-dock-chip-activeAgents"));
+
+    const workersTab = screen.getByRole("tab", { name: /^Workers/u });
+    expect(workersTab.getAttribute("data-testid")).toBe(
+      "chat-dock-switcher-activeAgents",
+    );
+    const tabpanel = screen.getByRole("tabpanel");
+    expect(tabpanel.getAttribute("aria-labelledby")).toBe(workersTab.id);
+    cleanup();
+
+    // On desktop (no switcher), the attached panel's accessible name is Workers.
+    viewport.mobile = false;
+    render(
+      <PhoneDockHarness
+        view="detailed"
+        workingWorkers={0}
+        failedWorkers={0}
+        sections={["filesChanged", "activeAgents", "todo"]}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("chat-dock-chip-activeAgents"));
+    expect(screen.getByRole("region", { name: "Workers" })).not.toBeNull();
+  });
 });
