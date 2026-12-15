@@ -224,6 +224,8 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // Arrow, Page Up/Down, Escape, Tab and Enter control inspection, dismissal
   // and selection within the picker. None resolve a registered binding.
   "gui-app/src/components/settings/host-scope/host-choice-list.tsx": 10,
+  // Escape dismisses the sandbox card after any open select gets first use.
+  "gui-app/src/components/settings/host-scope/host-switcher-new-sandbox.tsx": 1,
   // Escape closes an open dialog while its dismiss layer is still arming: a
   // named key, not a registered chord.
   "gui-app/src/components/ui/dialog.tsx": 1,
