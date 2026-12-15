@@ -30,6 +30,7 @@ export function skillListsForActions(
 ): {
   readonly status: SkillListsStatus;
   readonly removedHere: readonly DeletedSkill[] | undefined;
+  readonly currentDeleted: readonly DeletedSkill[] | undefined;
   readonly deletedView: DeletedSkillsView;
 } {
   const listData = list?.data;
@@ -38,6 +39,7 @@ export function skillListsForActions(
     return {
       status: "failed",
       removedHere: undefined,
+      currentDeleted: undefined,
       deletedView: { rows: undefined, failed: true },
     };
 
@@ -54,11 +56,16 @@ export function skillListsForActions(
     return matches;
   });
   const listReady = currentSkillRead(list);
+  const deletedReady = currentSkillRead(deleted);
   const deletedFailed = deleted?.status === "error";
   const readFailed = list?.status === "error" || deletedFailed;
   return {
-    status: skillListsStatus(listReady, deleted, readFailed || builtInConflict),
+    status: skillListsStatus(
+      listReady && deletedReady,
+      readFailed || builtInConflict,
+    ),
     removedHere,
+    currentDeleted: deletedReady ? removedHere : undefined,
     deletedView: {
       failed: removedHere === undefined ? deletedFailed : readFailed,
       rows: removedHere?.map((skill) => {
@@ -75,13 +82,9 @@ export function skillListsForActions(
   };
 }
 
-function skillListsStatus(
-  listReady: boolean,
-  deleted: QueryState | undefined,
-  failed: boolean,
-): SkillListsStatus {
+function skillListsStatus(ready: boolean, failed: boolean): SkillListsStatus {
   if (failed) return "failed";
-  return listReady && currentSkillRead(deleted) ? "ready" : "reading";
+  return ready ? "ready" : "reading";
 }
 
 /** These reads age out immediately for refetch-on-mount; invalidation marks an unread change. */

@@ -151,11 +151,14 @@ function FollowingFiles(props: {
       : null;
   if (marker !== null && marker !== undefined && props.skill !== null)
     return (
-      <FollowingMarkerFiles
-        environmentId={props.environmentId}
-        skillId={props.skill.skillId}
-        version={marker.settled}
-      />
+      <>
+        {props.failed ? <BuiltInFilesFailure retry={props.retry} /> : null}
+        <FollowingMarkerFiles
+          environmentId={props.environmentId}
+          skillId={props.skill.skillId}
+          version={marker.settled}
+        />
+      </>
     );
   const data = props.response?.outcome === "read" ? props.response : null;
   return (
@@ -189,26 +192,35 @@ function BuiltInFiles(props: {
   readonly retry: () => void;
 }): ReactNode {
   const [chosenPath, setChosenPath] = useState<string | null>(null);
-  if (props.data === null)
-    return props.failed ? (
-      <TeamReadFailed message={READ_SKILL_FAILED} onRetry={props.retry} />
-    ) : (
-      <MutedAgentSpinner />
-    );
+  const failure = props.failed ? (
+    <BuiltInFilesFailure retry={props.retry} />
+  ) : null;
+  if (props.data === null) return failure ?? <MutedAgentSpinner />;
   return (
-    <SkillFilePane
-      files={props.data.files}
-      chosenPath={chosenPath}
-      onChoose={setChosenPath}
-      renderFile={(file) => {
-        let text: string | null = null;
-        try {
-          text = textOf(decodeBase64(file.content));
-        } catch {
-          /* Invalid encoding has no preview. */
-        }
-        return <SkillFilePreview path={file.path} text={text} />;
-      }}
-    />
+    <>
+      {failure}
+      <SkillFilePane
+        files={props.data.files}
+        chosenPath={chosenPath}
+        onChoose={setChosenPath}
+        renderFile={(file) => {
+          let text: string | null = null;
+          try {
+            text = textOf(decodeBase64(file.content));
+          } catch {
+            /* Invalid encoding has no preview. */
+          }
+          return <SkillFilePreview path={file.path} text={text} />;
+        }}
+      />
+    </>
+  );
+}
+
+function BuiltInFilesFailure(props: { readonly retry: () => void }): ReactNode {
+  return (
+    <div className="shrink-0 px-5 py-4">
+      <TeamReadFailed message={READ_SKILL_FAILED} onRetry={props.retry} />
+    </div>
   );
 }

@@ -38,7 +38,8 @@ type BuiltInTabProps = {
   readonly open: OpenOverList | null;
   readonly followingName: string | null;
   readonly writePending: boolean;
-  readonly onOpen: (selection: OpenOverList | null) => void;
+  readonly onOpen: (selection: OpenOverList) => void;
+  readonly onSelectionChange: (selection: OpenOverList | null) => void;
   readonly onOpenSkill: (skill: ListedSkill) => void;
   readonly onRemoved: () => void;
 };
@@ -109,13 +110,13 @@ export function BuiltInSkillsTab(props: BuiltInTabProps): ReactNode {
     />
   );
   const list = props.list.data ?? undefined;
-  const storeFailure = props.storeStatus === "failed" ? failure : null;
+  const hasStoreData = list !== undefined && props.removedHere !== undefined;
+  const catalogFailed = scope.viewingHost !== null && shipped.isError;
+  const readFailure =
+    catalogFailed || props.storeStatus === "failed" ? failure : null;
   if (
-    (scope.viewingHost !== null &&
-      shipped.isError &&
-      shipped.data === undefined) ||
-    (storeFailure !== null &&
-      (list === undefined || props.removedHere === undefined))
+    (catalogFailed && shipped.data === undefined) ||
+    (readFailure !== null && !hasStoreData)
   )
     return (
       <>
@@ -127,7 +128,7 @@ export function BuiltInSkillsTab(props: BuiltInTabProps): ReactNode {
     return (
       <>
         <TeamViewingHostPicker open={picking} onOpenChange={setPicking} />
-        {storeFailure}
+        {readFailure}
         <TeamContentNeedsHost
           content="skills"
           teamName={configuration}
@@ -135,15 +136,11 @@ export function BuiltInSkillsTab(props: BuiltInTabProps): ReactNode {
         />
       </>
     );
-  if (
-    shipped.data === undefined ||
-    list === undefined ||
-    props.removedHere === undefined
-  )
-    return storeFailure ?? <MutedAgentSpinner />;
+  if (shipped.data === undefined || !hasStoreData)
+    return readFailure ?? <MutedAgentSpinner />;
   return (
     <>
-      {storeFailure}
+      {readFailure}
       <BuiltInList
         environmentId={props.environmentId}
         list={list}
@@ -154,6 +151,7 @@ export function BuiltInSkillsTab(props: BuiltInTabProps): ReactNode {
         followingName={props.followingName}
         writePending={props.writePending}
         onOpen={props.onOpen}
+        onSelectionChange={props.onSelectionChange}
         onOpenSkill={props.onOpenSkill}
         onRemoved={props.onRemoved}
       />
@@ -170,7 +168,8 @@ function BuiltInList(props: {
   readonly open: OpenOverList | null;
   readonly followingName: string | null;
   readonly writePending: boolean;
-  readonly onOpen: (selection: OpenOverList | null) => void;
+  readonly onOpen: (selection: OpenOverList) => void;
+  readonly onSelectionChange: (selection: OpenOverList | null) => void;
   readonly onOpenSkill: (skill: ListedSkill) => void;
   readonly onRemoved: () => void;
 }): ReactNode {
@@ -183,18 +182,25 @@ function BuiltInList(props: {
   const openName = props.open?.kind === "built-in" ? props.open.name : null;
   const chosen = props.rows.find((row) => row.name === openName);
   const query = search.trim().toLocaleLowerCase();
-  const { onOpen, followingName, writePending } = props;
+  const { onSelectionChange, followingName, writePending } = props;
   const followingRow = props.rows.find((row) => row.name === followingName);
   // Keep the detail open across the change in which copy supplies it.
   useLayoutEffect(() => {
-    if (openName !== null && chosen === undefined) onOpen(null);
+    if (openName !== null && chosen === undefined) onSelectionChange(null);
     else if (followingName !== null) {
       if (followingRow !== undefined)
-        onOpen({ kind: "built-in", name: followingName });
-      else if (writePending) onOpen(null);
-      else onOpen({ kind: "gone" });
+        onSelectionChange({ kind: "built-in", name: followingName });
+      else if (writePending) onSelectionChange(null);
+      else onSelectionChange({ kind: "gone" });
     }
-  }, [chosen, openName, onOpen, followingName, followingRow, writePending]);
+  }, [
+    chosen,
+    openName,
+    onSelectionChange,
+    followingName,
+    followingRow,
+    writePending,
+  ]);
   return (
     <div className="flex flex-col gap-4">
       <NeedsApproval
@@ -245,7 +251,7 @@ function BuiltInList(props: {
           reviewer={props.list.reviewer}
           storeStatus={props.storeStatus}
           client={props.client}
-          onClose={() => props.onOpen(null)}
+          onClose={() => props.onSelectionChange(null)}
           onRemoved={props.onRemoved}
           onReview={(change) => {
             if (chosen.skill !== null)

@@ -20,6 +20,7 @@ import {
 import {
   SIGNED_IN_USER,
   byBot,
+  findListRow,
   listedSkill,
   mountSkillsPage,
   mountSkillsPageWithHandlers,
@@ -387,6 +388,117 @@ describe("a review opened from the bell onto the Skills page", () => {
     expect(await screen.findByText(CHANGED)).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.queryByRole("region", { name: "Needs approval" })).toBeNull();
+  });
+
+  it("keeps an ordinary skill opened while the bell confirmation is still out", async () => {
+    const user = userEvent.setup();
+    const shell = shellWith([CHANGE]);
+    const otherSkill = listedSkill({
+      skillId: "other-skill",
+      shared: "other-v1",
+      inUse: {
+        version: "other-v1",
+        name: "other-skill",
+        description: "Another skill.",
+        places: [{ kind: "environment" }],
+        changedAt: 1_000,
+        usedInstead: null,
+      },
+    });
+    shell.skills = [skillWith([CHANGE]), otherSkill];
+    shell.addVersion(
+      "other-v1",
+      { "SKILL.md": "Another skill's instructions.\n" },
+      { name: "other-skill" },
+    );
+    const mounted = mountSkillsPage(shell, "team", "admin");
+    await screen.findByRole("searchbox", { name: "Search skills" });
+    holdSnapshots(mounted.harness, shell);
+    holdLists = true;
+
+    act(() => armNotes());
+    await waitFor(() => expect(listCalls).toBe(1));
+    await user.click(await findListRow("other-skill"));
+    const otherDialog = await screen.findByRole("dialog", {
+      name: "other-skill",
+    });
+
+    await releaseGeneration(0);
+    await waitFor(() =>
+      expect(mounted.harness.queryClient.isFetching()).toBe(0),
+    );
+
+    expect(screen.getByRole("dialog", { name: "other-skill" })).toBe(
+      otherDialog,
+    );
+    expect(screen.queryByRole("dialog", { name: "notes" })).toBeNull();
+    expect(screen.queryByText(CHANGED)).toBeNull();
+  });
+
+  it("keeps a detail's review open when an earlier bell confirmation returns", async () => {
+    const user = userEvent.setup();
+    const shell = shellWith([CHANGE]);
+    const otherChange = waitingChange({
+      version: "other-w1",
+      name: "other-skill",
+      by: byBot("Scribe"),
+    });
+    const otherSkill = listedSkill({
+      skillId: "other-skill",
+      shared: "other-v1",
+      inUse: {
+        version: "other-v1",
+        name: "other-skill",
+        description: "Another skill.",
+        places: [{ kind: "environment" }],
+        changedAt: 1_000,
+        usedInstead: null,
+      },
+      waiting: [otherChange],
+    });
+    shell.skills = [skillWith([CHANGE]), otherSkill];
+    shell.addVersion(
+      "other-v1",
+      { "SKILL.md": "B's current instructions.\n" },
+      { name: "other-skill" },
+    );
+    shell.addVersion(
+      "other-w1",
+      { "SKILL.md": "B's waiting proposal.\n" },
+      { name: "other-skill" },
+    );
+    const mounted = mountSkillsPage(shell, "team", "admin");
+    await screen.findByRole("searchbox", { name: "Search skills" });
+    await user.click(await findListRow("other-skill"));
+    const detail = await screen.findByRole("dialog", {
+      name: "other-skill",
+    });
+    expect(
+      await within(detail).findByText("B's current instructions."),
+    ).toBeTruthy();
+
+    holdSnapshots(mounted.harness, shell);
+    holdLists = true;
+    act(() => armNotes());
+    await waitFor(() => expect(listCalls).toBe(1));
+
+    await user.click(within(detail).getByRole("button", { name: "Review" }));
+    const review = await screen.findByRole("dialog", { name: "other-skill" });
+    expect(await within(review).findByText("Proposed")).toBeTruthy();
+    expect(within(review).getByTestId("diff-patch").textContent).toContain(
+      "B's waiting proposal.",
+    );
+
+    await releaseGeneration(0);
+    await waitFor(() =>
+      expect(mounted.harness.queryClient.isFetching()).toBe(0),
+    );
+
+    expect(screen.getByRole("dialog", { name: "other-skill" })).toBe(review);
+    expect(within(review).getByTestId("diff-patch").textContent).toContain(
+      "B's waiting proposal.",
+    );
+    expect(screen.queryByRole("dialog", { name: "notes" })).toBeNull();
   });
 
   it("clears the page's list when the confirmation is refused, and a read from before the press cannot bring it back", async () => {

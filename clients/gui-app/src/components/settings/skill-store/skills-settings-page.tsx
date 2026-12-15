@@ -79,18 +79,23 @@ export function SkillsSettingsPage(props: {
   const deletedState = useSyncExternalStore(subscribeDeleted, () =>
     queryClient.getQueryState<readonly DeletedSkill[] | null>(deletedKey),
   );
-  const { status, removedHere, deletedView } = skillListsForActions(
-    listState,
-    deletedState,
-  );
+  const { status, removedHere, currentDeleted, deletedView } =
+    skillListsForActions(listState, deletedState);
   useRereadSkillStoreOnFocus(props.environmentId);
   // The page is keyed by the configuration, so leaving it or switching
   // configuration drops these. A trip through Deleted does not.
   const [filter, setFilter] = useState<LevelFilter>("all");
   const [search, setSearch] = useState("");
   const [tab, setTab] = useState("skills");
-  const { open, setOpen, shown, openSkill, clearReview, writing } =
-    usePageSelection(props.environmentId, listState, removedHere, setTab);
+  const {
+    open,
+    setOpen,
+    shown,
+    openSkill,
+    openManually,
+    clearReview,
+    writing,
+  } = usePageSelection(props.environmentId, listState, currentDeleted, setTab);
   const rowCount = list.data?.skills.filter(hasSkillRow).length;
   return (
     <SettingsPanelShell
@@ -132,7 +137,7 @@ export function SkillsSettingsPage(props: {
             onFilter={setFilter}
             onSearch={setSearch}
             onOpenSkill={openSkill}
-            onOpen={setOpen}
+            onOpen={openManually}
           />
         </TabsContent>
         <TabsContent value="built-in">
@@ -145,7 +150,8 @@ export function SkillsSettingsPage(props: {
             open={open}
             followingName={followingName(shown)}
             writePending={writing}
-            onOpen={setOpen}
+            onOpen={openManually}
+            onSelectionChange={setOpen}
             onOpenSkill={openSkill}
             onRemoved={() => {
               setOpen(null);
@@ -176,7 +182,7 @@ export function SkillsSettingsPage(props: {
             if (shown.skill.builtIn !== null) setTab("deleted");
           }}
           onReview={(change) =>
-            setOpen({
+            openManually({
               kind: "review",
               skillId: shown.skill.skillId,
               version: change.version,
@@ -215,13 +221,14 @@ interface SkillListState {
 function usePageSelection(
   environmentId: string,
   listState: SkillListState | undefined,
-  deleted: readonly DeletedSkill[] | undefined,
+  currentDeleted: readonly DeletedSkill[] | undefined,
   setTab: (tab: string) => void,
 ): {
   readonly open: OpenOverList | null;
   readonly setOpen: Dispatch<SetStateAction<OpenOverList | null>>;
   readonly shown: ShownOverList | null;
   readonly openSkill: (skill: ListedSkill) => void;
+  readonly openManually: (selection: OpenOverList) => void;
   readonly clearReview: () => void;
   readonly writing: boolean;
 } {
@@ -253,22 +260,31 @@ function usePageSelection(
   useEffect(() => {
     if (open?.kind === "gone") sayChangedWhileLooking();
   }, [open]);
-  const openSkill = (skill: ListedSkill): void => {
-    if (skill.builtIn === null) {
-      setOpen({ kind: "skill", skillId: skill.skillId });
-      return;
-    }
+  const openManually = (selection: OpenOverList): void => {
     clearReview();
-    setTab("built-in");
-    if (skill.inUse !== null)
-      setOpen({ kind: "skill", skillId: skill.skillId });
-    else setOpen({ kind: "built-in-waiting", skillId: skill.skillId });
+    setOpen(selection);
+  };
+  const openSkill = (skill: ListedSkill): void => {
+    const builtIn = skill.builtIn !== null;
+    if (builtIn) setTab("built-in");
+    openManually({
+      kind: builtIn && skill.inUse === null ? "built-in-waiting" : "skill",
+      skillId: skill.skillId,
+    });
   };
   const resolved =
     resolveChangedSelection(open, list) ??
-    resolveWaitingSelection(open, list, deleted);
+    resolveWaitingSelection(open, list, currentDeleted);
   if (resolved !== null) setOpen(resolved);
-  return { open, setOpen, shown, openSkill, clearReview, writing };
+  return {
+    open,
+    setOpen,
+    shown,
+    openSkill,
+    openManually,
+    clearReview,
+    writing,
+  };
 }
 
 function useBellReview(
