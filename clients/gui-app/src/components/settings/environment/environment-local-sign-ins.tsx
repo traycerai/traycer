@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { AMBIENT_PROFILE_ID_SENTINEL } from "@traycer/protocol/host/agent/shared";
+import { providerSupportsManagedProfiles } from "@traycer/protocol/host/provider-profile-inheritance";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import { AccentDot } from "@/components/providers/accent-dot";
 import { LocalProviderSignInDialog } from "@/components/settings/panels/local-provider-sign-in-dialog";
@@ -22,6 +23,7 @@ import { useProvidersSetProfileEnabledForClient } from "@/hooks/providers/use-pr
 import {
   computerProviderState,
   localSignInName,
+  type ComputerProviderState,
   type LocalSignInRow,
 } from "./environment-provider-accounts";
 import type { EnvironmentProviderComputer } from "./use-environment-provider-computers";
@@ -143,7 +145,9 @@ function EnvironmentLocalSignInRow(props: {
   );
   const enabled = state.localSignIn?.status !== "disabled";
   const toggle =
-    profile !== null && canEdit && (supportsToggle || computer.offline);
+    profile !== null &&
+    canEdit &&
+    localSignInToggleAvailable(state, supportsToggle || computer.offline);
   const toggleDisabled = setEnabled.isPending || computer.offline;
   const setLocalEnabled = (next: boolean): void => {
     if (toggleDisabled) return;
@@ -209,6 +213,20 @@ function EnvironmentLocalSignInRow(props: {
         </Button>
       ) : null}
     </div>
+  );
+}
+
+function localSignInToggleAvailable(
+  state: ComputerProviderState,
+  supportsToggle: boolean,
+): boolean {
+  if (!supportsToggle || !providerSupportsManagedProfiles(state.providerId))
+    return false;
+  // The host allows clearing a saved disablement without a managed profile.
+  if (state.localSignIn?.status === "disabled") return true;
+  // Only a row backed by this computer's registry can establish Off support.
+  return state.profiles.some(
+    (profile) => profile.kind === "managed" && profile.recordVersion === 1,
   );
 }
 
