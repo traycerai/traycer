@@ -1398,18 +1398,47 @@ for (const preset of ["compact", "default"] as const) {
         window.__lowerDock?.clearStops();
       });
 
-      // Tap inside the first worker row, 2 px below the boundary, directly
-      // underneath the Stop all button's horizontal centre.
-      const tapX = stopAllBox.x + stopAllBox.width / 2;
-      await page.touchscreen.tap(tapX, firstRowBox.y + 2);
-      await nextFrames(page, 6);
-      const stopsAfterRowTap = await page.evaluate(
-        () => window.__lowerDock?.stops() ?? [],
-      );
-      expect(stopsAfterRowTap).toEqual([]);
+      // Count clicks directly on Stop all so a tap on the first row's own
+      // Stop button is distinguished from Stop all.
+      await page.evaluate(() => {
+        const button = document.querySelector(
+          '[data-testid="courier-workers-stop-all"]',
+        );
+        if (button instanceof HTMLElement) {
+          button.dataset.stopAllClicks = "0";
+          button.addEventListener("click", () => {
+            button.dataset.stopAllClicks = String(
+              Number(button.dataset.stopAllClicks ?? "0") + 1,
+            );
+          });
+        }
+      });
 
-      // Tapping the centre of Stop all itself dispatches the stop requests.
+      // Tap inside the first worker row at 2 px and 4.5 px below its top edge,
+      // directly under Stop all's horizontal centre: neither may click Stop all.
+      const tapX = stopAllBox.x + stopAllBox.width / 2;
+      for (const offset of [2, 4.5] as const) {
+        await page.evaluate(() => {
+          window.__lowerDock?.clearStops();
+        });
+        await page.touchscreen.tap(tapX, firstRowBox.y + offset);
+        await nextFrames(page, 6);
+        await expect(stopAll).toHaveAttribute("data-stop-all-clicks", "0");
+        const stopsAfterRowTap = await page.evaluate(() =>
+          (window.__lowerDock?.stops() ?? []).map((s) => s.agentId),
+        );
+        expect(
+          stopsAfterRowTap.filter((id) => id !== "agent-lower-dock-1"),
+          `tap at firstRowBox.y + ${String(offset)} should not stop other workers`,
+        ).toEqual([]);
+      }
+
+      // Tapping the centre of Stop all itself clicks it and dispatches all 3 stops.
+      await page.evaluate(() => {
+        window.__lowerDock?.clearStops();
+      });
       await page.touchscreen.tap(tapX, stopAllBox.y + stopAllBox.height / 2);
+      await expect(stopAll).toHaveAttribute("data-stop-all-clicks", "1");
       await expect
         .poll(() =>
           page.evaluate(() =>
