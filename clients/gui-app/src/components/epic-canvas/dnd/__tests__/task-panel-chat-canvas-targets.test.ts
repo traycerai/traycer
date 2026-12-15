@@ -81,24 +81,21 @@ function hit(
 }
 
 describe("openable task chat row collision targets", () => {
-  it.each([
-    "header-tab-slot",
-    "artifact-tab",
-    "artifact-tab-strip-end",
-    "artifact-tab-group-body",
-    COMPOSER_ATTACHMENT_DROP_TARGET_TYPE,
-  ])("accepts %s", (targetKind) => {
-    expect(hit(OPEN_CHAT_ROW, targetKind)).toBe(true);
+  it("routes openable chat rows to every canvas target and composer, never reparent", () => {
+    for (const targetKind of [
+      "header-tab-slot",
+      "artifact-tab",
+      "artifact-tab-strip-end",
+      "artifact-tab-group-body",
+      COMPOSER_ATTACHMENT_DROP_TARGET_TYPE,
+    ]) {
+      expect(hit(OPEN_CHAT_ROW, targetKind)).toBe(true);
+    }
+    expect(hit(OPEN_CHAT_ROW, "sidebar-reparent-row")).toBe(false);
+    expect(hit(OPEN_CHAT_ROW, "sidebar-reparent-panel")).toBe(false);
   });
 
-  it.each(["sidebar-reparent-row", "sidebar-reparent-panel"])(
-    "rejects %s",
-    (targetKind) => {
-      expect(hit(OPEN_CHAT_ROW, targetKind)).toBe(false);
-    },
-  );
-
-  it("keeps a mention-only chat row on the composer alone", () => {
+  it("keeps mention-only rows on the composer and decodes chatRow strictly", () => {
     expect(hit(MENTION_ONLY_ROW, COMPOSER_ATTACHMENT_DROP_TARGET_TYPE)).toBe(
       true,
     );
@@ -112,9 +109,7 @@ describe("openable task chat row collision targets", () => {
     ]) {
       expect(hit(MENTION_ONLY_ROW, targetKind)).toBe(false);
     }
-  });
 
-  it("activates canvas dragging only for an openable chat row", () => {
     const { result } = renderHook(() => useEpicDndCanvasDragActive());
     act(() => {
       useEpicDndStore.setState({ activeSource: OPEN_CHAT_ROW });
@@ -124,9 +119,7 @@ describe("openable task chat row collision targets", () => {
       useEpicDndStore.setState({ activeSource: MENTION_ONLY_ROW });
     });
     expect(result.current).toBe(false);
-  });
 
-  it("decodes chatRow strictly as true", () => {
     expect(readEpicCanvasDragSourceData(OPEN_CHAT_ROW)).toMatchObject({
       chatRow: true,
     });

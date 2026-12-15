@@ -115,16 +115,13 @@ afterEach(() => {
 });
 
 describe("sourceToTileRef for task chat rows", () => {
-  it("uses the live bot identity and displayed title", () => {
+  it("uses click titles and refuses a chat whose live identity changed", () => {
     expect(sourceToTileRef(rowSource())).toMatchObject({
       type: "chat",
       id: CHAT_ID,
       hostId: HOST_ID,
       name: "Build runner",
     });
-  });
-
-  it("uses the bot and thread display titles when untitled", () => {
     const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
     if (handle === null) throw new Error("task session was not opened");
     handle.store.setState((state) => ({
@@ -145,9 +142,6 @@ describe("sourceToTileRef for task chat rows", () => {
     expect(sourceToTileRef(rowSource())).toMatchObject({
       name: displayTitle("", "thread"),
     });
-  });
-
-  it("returns null for a missing chat or a changed host or owner", () => {
     expect(sourceToTileRef(rowSource({ nodeId: "gone" }))).toBeNull();
     expect(sourceToTileRef(rowSource({ hostId: "host-other" }))).toBeNull();
     expect(
@@ -179,6 +173,7 @@ describe("sourceToTileRef for task chat rows", () => {
   });
 
   it("leaves an artifact row on the existing artifact branch", () => {
+    expect(sourceToTileRef(rowSource({ hostId: "host-other" }))).toBeNull();
     const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
     if (handle === null) throw new Error("task session was not opened");
     handle.store.setState((state) => ({
