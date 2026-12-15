@@ -427,14 +427,17 @@ function turnFor(messageId: string): ChatActiveTurn {
   };
 }
 
-function queuedItem(messageId: string, text: string): ChatQueuedPromptItem {
+function queuedItem(
+  messageId: string,
+  content: JsonContent,
+): ChatQueuedPromptItem {
   return {
     kind: "prompt",
     queueItemId: `queue-${messageId}`,
     messageId,
     message: {
       kind: "user",
-      content: promptContent(text, false),
+      content,
       browserAnnotations: [],
     },
     sender: { type: "user", userId: OWNER_ID },
@@ -452,6 +455,14 @@ function queuedItem(messageId: string, text: string): ChatQueuedPromptItem {
 }
 
 const sentTexts = new Map<string, string>();
+const sentContents = new Map<string, JsonContent>();
+
+function sentContent(messageId: string): JsonContent {
+  return (
+    sentContents.get(messageId) ??
+    promptContent(sentTexts.get(messageId) ?? "", false)
+  );
+}
 let lastSentMessageId: string | null = null;
 let stopCount = 0;
 let queued: ChatQueuedItem[] = [];
@@ -692,6 +703,7 @@ const driver: SendDriver = {
     });
     if (sent === null) throw new Error("the send was refused");
     sentTexts.set(sent.messageId, text);
+    sentContents.set(sent.messageId, promptContent(text, options.image));
     return sent.messageId;
   },
   host: {
@@ -707,7 +719,7 @@ const driver: SendDriver = {
           sender: { type: "user", userId: OWNER_ID },
           message: {
             kind: "user",
-            content: promptContent(sentTexts.get(messageId) ?? "", false),
+            content: sentContent(messageId),
             browserAnnotations: [],
           },
           timestamp: 250,
@@ -727,7 +739,7 @@ const driver: SendDriver = {
           sender: { type: "user", userId: OWNER_ID },
           message: {
             kind: "user",
-            content: promptContent(sentTexts.get(messageId) ?? "", false),
+            content: sentContent(messageId),
             browserAnnotations: [],
           },
           timestamp: Date.now(),
@@ -748,10 +760,7 @@ const driver: SendDriver = {
       });
     },
     queueAdded: (messageId) => {
-      queued = [
-        ...queued,
-        queuedItem(messageId, sentTexts.get(messageId) ?? ""),
-      ];
+      queued = [...queued, queuedItem(messageId, sentContent(messageId))];
       emitQueue();
     },
     queueRemoved: () => {
@@ -772,7 +781,7 @@ const driver: SendDriver = {
         : [
             ...queued,
             {
-              ...queuedItem(messageId, sentTexts.get(messageId) ?? ""),
+              ...queuedItem(messageId, sentContent(messageId)),
               status,
               delivery,
               targetTurnId,
@@ -1093,6 +1102,7 @@ function submitFromComposer(input: ChatComposerSubmitInput): boolean {
   });
   if (sent === null) return false;
   sentTexts.set(sent.messageId, input.contentText);
+  sentContents.set(sent.messageId, input.content);
   lastSentMessageId = sent.messageId;
   return true;
 }
