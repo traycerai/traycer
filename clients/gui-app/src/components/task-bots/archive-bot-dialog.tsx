@@ -65,6 +65,10 @@ export function ArchiveBotDialog(props: {
   readonly onArchived: () => void;
   /** The button that opened the confirmation, which closing returns focus to. */
   readonly returnFocusTo: HTMLElement | null;
+  /** Called once focus is back on `returnFocusTo` after the confirm closed. */
+  readonly onFocusReturnComplete: (() => void) | undefined;
+  /** Called when the confirm is presented on screen. */
+  readonly onPresent: (() => void) | undefined;
 }): ReactNode {
   const { epicId, bot, hostId } = props;
   const botName = displayTitle(bot.title, "bot");
@@ -225,6 +229,8 @@ export function ArchiveBotDialog(props: {
       open
       onOpenChange={props.onOpenChange}
       returnFocusTo={props.returnFocusTo}
+      onFocusReturnComplete={props.onFocusReturnComplete}
+      onPresent={props.onPresent}
       title={`Archive ${botName}?`}
       description={groupSentence(busy, threads.length + agents.length)}
       cascadeSummary={null}

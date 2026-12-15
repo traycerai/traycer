@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useEffect,
   useId,
   useMemo,
   useRef,
@@ -47,8 +48,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
-import { SET_CHAT_ARCHIVED_METHOD } from "@/hooks/epic/use-chat-archive-support";
-import { useRecordWriteServingHostId } from "@/hooks/epic/use-epic-record-mutation-client";
+import { useBotArchiveSupported } from "@/hooks/epic/use-chat-archive-support";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicSetChatAppearance } from "@/hooks/epic/use-epic-set-chat-appearance-mutation";
 import { useEpicSetChatDescription } from "@/hooks/epic/use-epic-set-chat-description-mutation";
@@ -62,6 +62,7 @@ import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { botsForPane, classifiableChat } from "@/lib/bots-in-tasks";
+import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useEpicPermissionRole } from "@/lib/epic-selectors";
 import { epicMutationKeys } from "@/lib/query-keys";
@@ -78,7 +79,8 @@ import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 
 /**
  * The bot settings dialog for the task this surface shows. Mounted once per
- * task surface; it draws while `openBotSettings` names a bot of this task.
+ * task surface; it draws while `openBotSettings` names a bot of this task, or
+ * Archive bot's or Delete bot's confirm alone while `openBotConfirm` does.
  */
 export function BotSettingsDialogMount(props: {
   readonly epicId: string;
@@ -93,6 +95,19 @@ export function BotSettingsDialogMount(props: {
     handle === null
   ) {
     return null;
+  }
+  if (target.view !== "settings") {
+    return (
+      <BotLeaveConfirm
+        key={target.opening}
+        epicId={props.epicId}
+        botChatId={target.botChatId}
+        view={target.view}
+        opening={target.opening}
+        opener={target.opener}
+        anchor={target.anchor}
+      />
+    );
   }
   return (
     <BotSettingsDialog
@@ -157,6 +172,86 @@ function BotSettingsDialog(props: {
       onClose={() => {
         closeSettingsOf(props.epicId, props.botChatId, props.opening);
       }}
+    />
+  );
+}
+
+/**
+ * Archive bot's or Delete bot's confirm, opened from the bot's row: the same
+ * confirm, with the same rules, its settings open, here without the settings.
+ * It is drawn by the task's surface, so it outlives the row; it stays only
+ * while the bot is one the person may still archive or delete (it is there,
+ * not archived or set aside, theirs, and the task is theirs to edit), and
+ * otherwise ends this opening, so a bot that comes back does not reopen it.
+ * The surface that presents it holds the row it was opened from until focus
+ * is back on its opener.
+ */
+function BotLeaveConfirm(props: {
+  readonly epicId: string;
+  readonly botChatId: string;
+  readonly view: "archive" | "delete";
+  readonly opening: number;
+  readonly opener: HTMLElement | null;
+  readonly anchor: BotSettingsAnchorLease;
+}): ReactNode {
+  const { epicId, botChatId, opening, anchor } = props;
+  const sessionHostId = useEpicSessionHostId();
+  const chat = useEpicStore((state) => chatRow(state.chats.byId, botChatId));
+  const canEditTask = isEditableRole(useEpicPermissionRole());
+  // The host the bot is read on: a row with none is the session host's, and
+  // only that host's migration says a bot is set aside.
+  const hostId = chat?.hostId ?? sessionHostId;
+  const powers = useChatRowPowers(botChatId, hostId);
+  const last = useIsLastBot(epicId, botChatId);
+  const eligible =
+    chat !== null &&
+    hostId !== null &&
+    chat.archivedAt === null &&
+    chat.ownedByViewer &&
+    canEditTask &&
+    powers !== "set-aside";
+  useEffect(() => {
+    if (!eligible) closeSettingsOf(epicId, botChatId, opening);
+  }, [eligible, epicId, botChatId, opening]);
+  const completion = useRef<(() => void) | null>(null);
+  const present = (): void => {
+    if (completion.current === null) completion.current = anchor.present();
+  };
+  const completeFocusReturn = (): void => {
+    completion.current?.();
+    completion.current = null;
+  };
+  const close = (): void => {
+    closeSettingsOf(epicId, botChatId, opening);
+  };
+  if (!eligible) return null;
+  const onOpenChange = (open: boolean): void => {
+    if (!open) close();
+  };
+  if (props.view === "delete") {
+    return (
+      <DeleteBotDialog
+        epicId={epicId}
+        bot={chat}
+        returnFocusTo={props.opener}
+        onPresent={present}
+        onFocusReturnComplete={completeFocusReturn}
+        onOpenChange={onOpenChange}
+        onDeleted={close}
+      />
+    );
+  }
+  return (
+    <ArchiveBotDialog
+      epicId={epicId}
+      bot={chat}
+      hostId={hostId}
+      last={last}
+      returnFocusTo={props.opener}
+      onPresent={present}
+      onFocusReturnComplete={completeFocusReturn}
+      onOpenChange={onOpenChange}
+      onArchived={close}
     />
   );
 }
@@ -607,6 +702,8 @@ function EditFooterActions(props: {
           epicId={epicId}
           bot={chat}
           returnFocusTo={deleteOpener}
+          onFocusReturnComplete={undefined}
+          onPresent={undefined}
           onOpenChange={(open) => {
             if (!open) setDeleteOpener(null);
           }}
@@ -620,6 +717,8 @@ function EditFooterActions(props: {
           hostId={hostId}
           last={last}
           returnFocusTo={archiveOpener}
+          onFocusReturnComplete={undefined}
+          onPresent={undefined}
           onOpenChange={(open) => {
             if (!open) setArchiveOpener(null);
           }}
@@ -975,14 +1074,6 @@ function useNameTakenByOtherBot(bot: ChatProjection, name: string): boolean {
   );
 }
 
-function useArchiveSupported(hostId: string): boolean {
-  const servingHostId = useRecordWriteServingHostId(
-    hostId,
-    "epic.setChatArchived",
-  );
-  return useHostSupportsMethod(servingHostId, SET_CHAT_ARCHIVED_METHOD);
-}
-
 function ArchiveBotButton(props: {
   readonly hostId: string;
   readonly last: boolean;
@@ -991,7 +1082,7 @@ function ArchiveBotButton(props: {
   /** Called with the button, which the confirmation returns focus to. */
   readonly onArchive: (opener: HTMLElement) => void;
 }): ReactNode {
-  const supported = useArchiveSupported(props.hostId);
+  const supported = useBotArchiveSupported(props.hostId);
   return (
     <Button
       type="button"

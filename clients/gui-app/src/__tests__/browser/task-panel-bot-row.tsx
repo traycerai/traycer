@@ -314,7 +314,7 @@ document.addEventListener(
   "click",
   (event) => {
     if (!(event.target instanceof Element)) return;
-    const control = event.target.closest("button");
+    const control = event.target.closest('button, [role="menuitem"]');
     if (control === null) return;
     clickedControls.push(
       control.getAttribute("aria-label") ?? control.textContent,
@@ -572,8 +572,8 @@ if (SURFACE !== null) {
 useDesktopDialogStore.setState({ reportIssueAvailable: true });
 
 /**
- * `?settings-dialog` also mounts the bot settings dialog the gear opens, on a
- * host that supports the writes it makes.
+ * `?settings-dialog` also mounts the bot settings dialog the menu's Edit bot
+ * opens, on a host that supports the writes it makes.
  */
 const WITH_SETTINGS_DIALOG = new URLSearchParams(window.location.search).has(
   "settings-dialog",
@@ -715,9 +715,10 @@ if (WITH_SETTINGS_DIALOG) {
   }));
 }
 
-/** The bot's fresh-thread plus shows from `epic.createChat` 1.6 on. */
+/** The menu's New thread shows from `epic.createChat` 1.6 on, Archive from `epic.setChatArchived`. */
 recordNegotiatedHostManifest(HOST_ID, {
   "epic.createChat": { major: 1, minor: 6 },
+  "epic.setChatArchived": { major: 1, minor: 1 },
   ...(WITH_SETTINGS_DIALOG
     ? {
         "epic.setChatAppearance": { major: 1, minor: 0 },
@@ -757,7 +758,7 @@ function openedChatIds(): ReadonlyArray<string> {
   return ids;
 }
 
-/** A thread the plus opens is a chat tile too, so only the bots' ids count. */
+/** A thread New thread opens is a chat tile too, so only the bots' ids count. */
 function openedBotIds(): ReadonlyArray<string> {
   return openedChatIds().filter((id) => BOT_IDS.has(id));
 }
