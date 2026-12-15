@@ -1027,6 +1027,56 @@ describe("notification desktop-pass design corrections", () => {
       ).toBeNull();
       restore();
     });
+
+    it("mounts no tooltip on a clipped notification body", async () => {
+      Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+        configurable: true,
+        get(this: HTMLElement) {
+          return this.getAttribute("data-testid") === "notification-body"
+            ? 48
+            : 0;
+        },
+      });
+      Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+        configurable: true,
+        get(this: HTMLElement) {
+          return this.getAttribute("data-testid") === "notification-body"
+            ? 32
+            : 0;
+        },
+      });
+      try {
+        applyHostSnapshot(
+          [hostDone("clipped-body", Date.now(), null, "Give/Take Control")],
+          { unreadCount: 1, attentionCount: 0 },
+        );
+        renderPopoverRouter(noopFilterMenuOpenChange);
+
+        const body = await screen.findByTestId("notification-body");
+        fireEvent.pointerMove(body);
+        fireEvent.focus(body);
+        fireEvent.mouseEnter(body);
+
+        await act(async () => {
+          await Promise.resolve();
+        });
+        expect(
+          screen.queryByRole("tooltip", { name: body.textContent }),
+        ).toBeNull();
+        expect(
+          document.querySelector('[data-slot="tooltip-content"]'),
+        ).toBeNull();
+      } finally {
+        Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+          configurable: true,
+          get: () => 0,
+        });
+        Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+          configurable: true,
+          get: () => 0,
+        });
+      }
+    });
   });
 
   describe("nested dismissal (real Radix filter menu inside the bell popover)", () => {

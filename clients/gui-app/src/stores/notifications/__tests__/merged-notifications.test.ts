@@ -1462,4 +1462,52 @@ describe("merged notifications feed", () => {
       ).toEqual({ unread: 1, attention: 0 });
     });
   });
+
+  describe("personReply preview markdown stripping", () => {
+    const markdownEntry: HostNotificationEntry = {
+      id: "reply-md-1",
+      updatedAt: 300,
+      readAt: null,
+      kind: "agent.stopped",
+      sourceRef: "agent.stopped:chat-1",
+      severity: "done",
+      outcome: "completed",
+      epicId: "epic-1",
+      chatId: "chat-1",
+      payload: {
+        kind: "chat",
+        epicId: "epic-1",
+        chatId: "chat-1",
+        agentName: "build_bot_1",
+        taskTitle: "Give/Take Control",
+        outcome: "completed",
+        personReply: {
+          count: 1,
+          preview:
+            "[#6215](https://github.com/traycerai/traycer/pull/6215) squash-merged as `c41184a3ba`. **Browser checks** are running.",
+        },
+      },
+    };
+
+    it("strips markdown from personReply preview on host rows without altering the agent name", () => {
+      const row = rowFromHostEntry(markdownEntry);
+      expect(row.body).toBe(
+        "build_bot_1 • #6215 squash-merged as c41184a3ba. Browser checks are running.",
+      );
+    });
+
+    it("strips markdown from personReply preview on cloud rows", () => {
+      const feedRow: HostNotificationsCloudFeedRowV110 = {
+        entryId: "cloud-reply-md-1",
+        originHostId: "00000000-0000-0000-0000-000000000000",
+        coalesceKey: "agent.stopped:chat-1",
+        entry: markdownEntry,
+        presentation: { epicTitle: "Give/Take Control", chatTitle: null },
+      };
+      const row = rowFromCloudFeedRow(feedRow);
+      expect(row.body).toBe(
+        "build_bot_1 • #6215 squash-merged as c41184a3ba. Browser checks are running.",
+      );
+    });
+  });
 });
