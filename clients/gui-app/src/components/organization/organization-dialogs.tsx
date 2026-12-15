@@ -59,7 +59,7 @@ import {
 } from "./organization-label-owner";
 import { captureOrganizationDialogOpener } from "./organization-dialog-focus";
 import {
-  isSystemLabelName,
+  refusesSystemLabelName,
   sendLabelCommandOnPress,
   SYSTEM_LABEL_NAME_REFUSAL,
 } from "./label-editing";
@@ -318,7 +318,10 @@ function LabelEditor(props: {
       (props.editor.kind !== "edit" ||
         l.labelId !== props.editor.label.labelId),
   );
-  const reserved = isSystemLabelName(name);
+  const reserved = refusesSystemLabelName(
+    name,
+    props.editor.kind === "edit" ? props.editor.label.name : null,
+  );
   const capturePress = useWritePress();
   const saveLabel = usePressCapturedMutation<void, Error, boolean, WritePress>(
     capturePress,

@@ -1182,10 +1182,8 @@ describe("the Labels sheet on a phone", () => {
   const sheet = {
     kind: "task-labels-sheet",
     taskId: TASK_ID,
-    canEdit: true,
-    poolLabelFallback: false,
-    rightsUnknown: false,
     title: "Fix login",
+    rights: { kind: "row", canEdit: true },
   } as const satisfies OrganizationDialog;
 
   function renderSheet(dialog: OrganizationDialog): () => void {
@@ -1365,7 +1363,7 @@ describe("the Labels sheet on a phone", () => {
   });
 
   it("is read-only for a task the person may not change", () => {
-    renderSheet({ ...sheet, canEdit: false });
+    renderSheet({ ...sheet, rights: { kind: "row", canEdit: false } });
 
     expect(
       screen.getByRole("checkbox", { name: "Bug" }).hasAttribute("disabled"),

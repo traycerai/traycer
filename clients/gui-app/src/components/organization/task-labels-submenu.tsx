@@ -15,7 +15,11 @@ import {
 import { useOrganization } from "@/hooks/organization/organization-context";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { cn } from "@/lib/utils";
-import { TaskLabelsPanel, type TaskLabelsTarget } from "./task-labels-panel";
+import {
+  TaskLabelsPanel,
+  type TaskLabelsPanelHandle,
+  type TaskLabelsTarget,
+} from "./task-labels-panel";
 import { useWideSubmenu } from "./use-wide-submenu";
 
 type TaskLabelsSubmenuProps = TaskLabelsTarget & {
@@ -48,6 +52,7 @@ function TaskLabelsPanelSubmenu(props: TaskLabelsSubmenuProps): ReactNode {
     : ContextMenuSubContent;
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLDivElement>(null);
+  const panelHandle = useRef<TaskLabelsPanelHandle>(null);
   const {
     ref: contentRef,
     className: wideClassName,
@@ -60,33 +65,39 @@ function TaskLabelsPanelSubmenu(props: TaskLabelsSubmenuProps): ReactNode {
   };
   return (
     <Sub open={open} onOpenChange={setOpen}>
-      <SubTrigger
-        ref={triggerRef}
-        // While the panel is open its search field keeps focus. Radix would
-        // give it back to this row on every pointer move over it, and hand
-        // it to the menu as the pointer leaves for the panel.
-        onPointerMove={(event) => {
-          if (open) event.preventDefault();
-        }}
-        onPointerLeave={(event) => {
-          if (open) event.preventDefault();
-        }}
-      >
+      <SubTrigger ref={triggerRef}>
         <Tag />
         Labels
       </SubTrigger>
       <SubContent
         ref={contentRef}
         className={cn(wideClassName, "min-w-56 max-w-xs")}
-        onFocusOutside={onFocusOutside}
+        onFocusOutside={(event) => {
+          onFocusOutside(event);
+          // While a label is being edited, the pointer crossing the menu
+          // beside the panel hands that menu focus but keeps the panel and
+          // its draft, as pointing away from any editor does.
+          const editor =
+            contentRef.current?.querySelector("[data-labels-panel-editor]") ??
+            null;
+          if (editor !== null) event.preventDefault();
+        }}
+        onPointerEnter={(event) => {
+          // Radix gives focus to each menu row the pointer crosses, the
+          // "Labels" row included: back in the panel, its field takes it.
+          if (!event.currentTarget.contains(document.activeElement))
+            event.currentTarget
+              .querySelector<HTMLElement>("[data-labels-panel-home]")
+              ?.focus({ preventScroll: true });
+        }}
         onEscapeKeyDown={(event) => {
           // Never the whole menu at once. Inside the panel, the panel steps
-          // back itself; anywhere else, this closes the panel.
+          // back itself; from the menu beside it, it is asked to.
           event.preventDefault();
           const inside =
             event.target instanceof Node &&
             contentRef.current?.contains(event.target) === true;
-          if (!inside) exit();
+          if (!inside) panelHandle.current?.escape();
         }}
         onFocus={(event) => {
           // The submenu itself takes focus as the keyboard opens it, and as a
@@ -105,6 +116,7 @@ function TaskLabelsPanelSubmenu(props: TaskLabelsSubmenuProps): ReactNode {
           surface={{ kind: "menu", dropdown: props.dropdown }}
           autoFocusSearch
           onExit={exit}
+          handleRef={panelHandle}
         />
       </SubContent>
     </Sub>
@@ -121,10 +133,12 @@ function TaskLabelsSheetItem(props: TaskLabelsSubmenuProps): ReactNode {
         organization?.openDialog({
           kind: "task-labels-sheet",
           taskId: props.taskId,
-          canEdit: props.canEdit,
-          poolLabelFallback: props.poolLabelFallback,
-          rightsUnknown: props.rightsUnknown,
           title: props.title,
+          // Only a tab's menu has the pool fallback, and a tab's rights can
+          // still be on their way: the sheet reads them itself.
+          rights: props.poolLabelFallback
+            ? { kind: "tab" }
+            : { kind: "row", canEdit: props.canEdit },
         })
       }
     >

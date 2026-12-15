@@ -1,4 +1,4 @@
-import { useId, useRef, type ReactNode } from "react";
+import { useId, useRef, type ReactNode, type RefObject } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Drawer,
@@ -6,12 +6,25 @@ import {
   DrawerDescription,
   DrawerTitle,
 } from "@/components/ui/drawer";
+import { useTabTaskRights } from "@/components/layout/tabs/tab-task-rights";
 import { cn } from "@/lib/utils";
 import { useResolvedTheme } from "@/providers/use-resolved-theme";
-import { TaskLabelsPanel, type TaskLabelsTarget } from "./task-labels-panel";
+import {
+  TaskLabelsPanel,
+  type TaskLabelsPanelHandle,
+} from "./task-labels-panel";
 
-export interface TaskLabelsSheetRequest extends TaskLabelsTarget {
+export interface TaskLabelsSheetRequest {
+  readonly taskId: string;
   readonly title: string | undefined;
+  /**
+   * Where the person's rights to change the task come from. A tab's are read
+   * again while the sheet is open, as its permission read can land after the
+   * sheet opened; a History row's came with the row.
+   */
+  readonly rights:
+    | { readonly kind: "tab" }
+    | { readonly kind: "row"; readonly canEdit: boolean };
 }
 
 /**
@@ -26,8 +39,9 @@ export function TaskLabelsSheet(props: {
   // The sheet portals to <body>; re-assert the theme there, as every sheet does.
   const { resolvedTheme, themePreset } = useResolvedTheme();
   const panelRef = useRef<HTMLDivElement>(null);
+  const panelHandle = useRef<TaskLabelsPanelHandle>(null);
   const descriptionId = useId();
-  const { title } = props.request;
+  const { taskId, title, rights } = props.request;
   return (
     <Drawer
       direction="bottom"
@@ -48,13 +62,13 @@ export function TaskLabelsSheet(props: {
             event.currentTarget.focus({ preventScroll: true });
         }}
         onEscapeKeyDown={(event) => {
-          // The panel steps back one level at a time and closes the sheet
-          // itself once there is nothing open inside it.
-          if (
+          // The panel steps back one level at a time, from the header too,
+          // and closes the sheet itself once nothing is open inside it.
+          event.preventDefault();
+          const inside =
             event.target instanceof Node &&
-            panelRef.current?.contains(event.target) === true
-          )
-            event.preventDefault();
+            panelRef.current?.contains(event.target) === true;
+          if (!inside) panelHandle.current?.escape();
         }}
         onCloseAutoFocus={(event) => {
           const opener = props.returnFocusTo;
@@ -80,14 +94,51 @@ export function TaskLabelsSheet(props: {
           ref={panelRef}
           className="min-h-0 flex-1 overflow-y-auto px-2 pb-safe-bottom-gutter"
         >
-          <TaskLabelsPanel
-            target={props.request}
-            surface={{ kind: "sheet", onClose: props.onClose }}
-            autoFocusSearch={false}
-            onExit={props.onClose}
-          />
+          {rights.kind === "tab" ? (
+            <TabTaskLabelsPanel
+              taskId={taskId}
+              onClose={props.onClose}
+              handleRef={panelHandle}
+            />
+          ) : (
+            <TaskLabelsPanel
+              target={{
+                taskId,
+                canEdit: rights.canEdit,
+                poolLabelFallback: false,
+                rightsUnknown: false,
+              }}
+              surface={{ kind: "sheet", onClose: props.onClose }}
+              autoFocusSearch={false}
+              onExit={props.onClose}
+              handleRef={panelHandle}
+            />
+          )}
         </div>
       </DrawerContent>
     </Drawer>
+  );
+}
+
+/** A tab's task, with the person's rights to it read as the tab's menu reads them. */
+function TabTaskLabelsPanel(props: {
+  readonly taskId: string;
+  readonly onClose: () => void;
+  readonly handleRef: RefObject<TaskLabelsPanelHandle | null>;
+}): ReactNode {
+  const rights = useTabTaskRights(props.taskId);
+  return (
+    <TaskLabelsPanel
+      target={{
+        taskId: props.taskId,
+        canEdit: rights.canEdit,
+        poolLabelFallback: true,
+        rightsUnknown: rights.rightsUnknown,
+      }}
+      surface={{ kind: "sheet", onClose: props.onClose }}
+      autoFocusSearch={false}
+      onExit={props.onClose}
+      handleRef={props.handleRef}
+    />
   );
 }

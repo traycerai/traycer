@@ -1774,10 +1774,8 @@ describe("OrganizationProvider dialogs", () => {
   const LABELS_SHEET: OrganizationDialog = {
     kind: "task-labels-sheet",
     taskId: "task-1",
-    canEdit: true,
-    poolLabelFallback: false,
-    rightsUnknown: false,
     title: "Task",
+    rights: { kind: "row", canEdit: true },
   };
 
   function OpenDialog(props: { readonly dialog: OrganizationDialog }) {

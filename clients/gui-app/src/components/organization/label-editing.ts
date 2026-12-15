@@ -22,9 +22,25 @@ const SYSTEM_LABEL_NAMES: ReadonlySet<string> = new Set([
 export const SYSTEM_LABEL_NAME_REFUSAL =
   "This name belongs to a system label. Choose another name.";
 
-export function isSystemLabelName(name: string): boolean {
-  return SYSTEM_LABEL_NAMES.has(name.trim().toLocaleLowerCase());
+/**
+ * Whether `name` gives a label a system label's name it did not have. A label
+ * that already has one keeps it through a recolour: Factory was free until
+ * the menu listed it as a system label. `currentName` is `null` for a new
+ * label.
+ */
+export function refusesSystemLabelName(
+  name: string,
+  currentName: string | null,
+): boolean {
+  const normalized = name.trim().toLocaleLowerCase();
+  return (
+    SYSTEM_LABEL_NAMES.has(normalized) &&
+    normalized !== currentName?.trim().toLocaleLowerCase()
+  );
 }
+
+/** The longest name a label may have. */
+export const LABEL_NAME_MAX_LENGTH = 80;
 
 /** Blue first, as a new label has always started on Blue; Gray last. */
 const NEW_LABEL_COLOR_ORDER = [...TAB_COLORS.slice(1), TAB_COLORS[0]].map(

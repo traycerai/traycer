@@ -219,7 +219,7 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // Tab kept inside it, Left and Right through the colours, Enter, Escape
   // one level back, and a character typed on a row sent to its search
   // field. Named keys and typed text, not registered chords.
-  "gui-app/src/components/organization/task-labels-panel.tsx": 13,
+  "gui-app/src/components/organization/task-labels-panel.tsx": 12,
   "gui-app/src/components/providers/profile-dropdown.tsx": 4,
   "gui-app/src/components/remote-folder-picker-dialog.tsx": 2,
   "gui-app/src/components/resources/resource-monitor-popover.tsx": 6,
