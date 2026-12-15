@@ -13,6 +13,10 @@ import {
 } from "@/components/chat/chat-tile-session-context";
 import { fileEditPathSummary } from "@traycer/protocol/host/agent/gui/approval-text";
 import {
+  KIND_NOUN,
+  openRequestsHeadline,
+} from "@/components/chat/open-requests-text";
+import {
   RequestPermissionCard,
   type PermissionSubject,
 } from "@/components/chat/segments/request-permission-card";
@@ -42,14 +46,6 @@ import { deriveToolInputSummary } from "@/lib/segment-summary";
 import { cn } from "@/lib/utils";
 import { useResolvedTheme } from "@/providers/use-resolved-theme";
 
-const KIND_NOUN: Readonly<
-  Record<ChatRequest["kind"], { plural: string; label: string }>
-> = {
-  input: { plural: "Questions", label: "Question" },
-  permission: { plural: "Permissions", label: "Permission" },
-  secret: { plural: "Secrets", label: "Secret" },
-};
-
 function requestTitle(
   request: ChatRequest,
   workspaceRoots: ReadonlyArray<string>,
@@ -75,10 +71,6 @@ function requestTitle(
     case "secret":
       return request.payload.name;
   }
-}
-
-function openRequestsHeadline(count: number): string {
-  return `${count} ${count === 1 ? "needs" : "need"} you`;
 }
 
 /**
