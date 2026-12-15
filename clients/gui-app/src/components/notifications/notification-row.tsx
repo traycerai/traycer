@@ -480,8 +480,6 @@ function NotificationRowBody(props: NotificationRowBodyProps): ReactNode {
   const { title, body, isRead } = props;
   const { ref: titleRef, isTruncated } =
     useIsTextTruncated<HTMLSpanElement>(title);
-  const { ref: bodyRef, isTruncated: isBodyTruncated } =
-    useIsTextTruncated<HTMLSpanElement>(body);
   return (
     <>
       <TooltipWrapper
@@ -505,20 +503,12 @@ function NotificationRowBody(props: NotificationRowBodyProps): ReactNode {
       </TooltipWrapper>
       {/* Two lines, not one: a failure row's body ends in what went wrong,
           after an agent name long enough to push it off a single line. */}
-      <TooltipWrapper
-        label={isBodyTruncated ? body : null}
-        side="bottom"
-        sideOffset={6}
-        align="start"
+      <span
+        data-testid="notification-body"
+        className="line-clamp-2 text-ui-xs wrap-anywhere text-muted-foreground"
       >
-        <span
-          ref={bodyRef}
-          data-testid="notification-body"
-          className="line-clamp-2 text-ui-xs wrap-anywhere text-muted-foreground"
-        >
-          {body}
-        </span>
-      </TooltipWrapper>
+        {body}
+      </span>
     </>
   );
 }

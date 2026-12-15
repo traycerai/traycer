@@ -128,8 +128,10 @@ import {
   type HostNotificationAgentRequestPayload,
   type HostNotificationChatSender,
   type HostNotificationChatStoppedPayload,
+  type HostNotificationCloudEntryV210,
   type HostNotificationKnownPayload,
   type HostNotificationOutcome,
+  type HostNotificationPresentation,
   type HostNotificationSeverity,
   type HostNotificationsAttentionCursor,
   type HostNotificationsChronologicalCursor,
@@ -138,6 +140,7 @@ import {
   type HostNotificationsEntityRef,
   HOST_NOTIFICATIONS_HOME_ORDER,
 } from "@traycer/protocol/host/notifications/contracts";
+import { markdownToPlainText } from "@/lib/markdown/markdown-to-plain-text";
 import type { NotificationEntry } from "@traycer/protocol/notifications/notification-entry";
 import { formatNotification } from "@traycer/protocol/notifications/notification-formatter";
 import {
@@ -2944,6 +2947,41 @@ export function rowFromHostEntry(
   return rowFromHostEntryForOrigin(entry, null, hostFeedId(entry.id));
 }
 
+/**
+ * Older hosts and already-stored feed rows can hold raw markdown in a reply's
+ * preview; strip only the preview so agent names and status prefixes stay verbatim.
+ */
+function formatHostNotificationRowPresentation(
+  entry: HostNotificationCloudEntryV210,
+  known: HostNotificationKnownPayload | null,
+): HostNotificationPresentation {
+  if (
+    entry.kind !== "agent.stopped" ||
+    entry.outcome === "errored" ||
+    known?.kind !== "chat" ||
+    known.personReply === undefined
+  ) {
+    return formatHostNotificationPresentation(entry);
+  }
+  const rawPreview = known.personReply.preview;
+  const plain = markdownToPlainText(rawPreview).replace(/\s+/g, " ").trim();
+  const preview =
+    plain.length > 0 ? plain : rawPreview.replace(/\s+/g, " ").trim();
+  if (preview === rawPreview) {
+    return formatHostNotificationPresentation(entry);
+  }
+  return formatHostNotificationPresentation({
+    ...entry,
+    payload: {
+      ...entry.payload,
+      personReply: {
+        ...known.personReply,
+        preview,
+      },
+    },
+  });
+}
+
 /** The v1 host store is scoped to the connected host. Preserve that source
  * identity in interactive row projections so approval/interview routing never
  * guesses across hosts. The legacy public formatter remains host-less for
@@ -2953,8 +2991,8 @@ function rowFromHostEntryForOrigin(
   originHostId: string | null,
   feedId: string,
 ): MergedNotificationRow {
-  const presentation = formatHostNotificationPresentation(entry);
   const known = knownPayloadOfHostEntry(entry);
+  const presentation = formatHostNotificationRowPresentation(entry, known);
   return {
     feedId,
     source: "host",
@@ -3040,8 +3078,8 @@ export function rowFromGlobalEntry(
 export function rowFromCloudFeedRow(
   row: HostNotificationsCloudFeedRowV110,
 ): MergedNotificationRow {
-  const fallback = formatHostNotificationPresentation(row.entry);
   const known = knownPayloadOfHostEntry(row.entry);
+  const fallback = formatHostNotificationRowPresentation(row.entry, known);
   const title =
     nonEmptyCloudPresentationTitle(row.presentation.epicTitle) ??
     nonEmptyCloudPresentationTitle(row.presentation.chatTitle) ??
