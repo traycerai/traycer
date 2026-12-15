@@ -137,10 +137,12 @@ export const chatSchemaV18 = lazySchema(() =>
      * (not just nullable) so an absent key still parses.
      */
     pinnedUserProviderHandle: z.string().nullable().default(null),
+    // Frozen wire field. Role delivery no longer writes it.
+    lastDeliveredRolesDigest: z.string().nullable().default(null),
   }),
 );
 export const chatSchema = lazySchema(() =>
-  chatSchemaV18.extend({
+  chatSchemaV18.omit({ lastDeliveredRolesDigest: true }).extend({
     messages: z.array(messageSchema),
     // Re-widened to the live tuple. `chatSchemaV18` pins `permissionMode`
     // pre-`auto` because `chat.subscribe@1.7`/`@1.8` embed it and both shipped in
@@ -333,8 +335,7 @@ export const chatSchemaV15 = lazySchema(() =>
 
 // Wire-freeze copy of the chat tree as `chat.subscribe@1.6` shipped it in
 // `host-v1.2.0-rc.1`: every field the live `chatSchema` carried at that tag -
-// including `pinnedUserProviderHandle`,
-// which predate the RC - with `messages` pinned to
+// including `pinnedUserProviderHandle` and `lastDeliveredRolesDigest` - with `messages` pinned to
 // `messageSchemaPreSettlement` so the RC cohort never observes canonical
 // interview settlement or answer selection evidence.
 //
@@ -365,5 +366,7 @@ export const chatSchemaV16 = lazySchema(() =>
     events: z.array(chatEventSchemaPreReasonix).default([]),
     archivedAt: z.number().nullable().default(null),
     pinnedUserProviderHandle: z.string().nullable().default(null),
+    // Frozen wire field. Role delivery no longer writes it.
+    lastDeliveredRolesDigest: z.string().nullable().default(null),
   }),
 );

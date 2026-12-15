@@ -2313,7 +2313,7 @@ describe("chat.subscribe@1.6 (image generation)", () => {
     }
     expect(toolCall.imageResults).toHaveLength(2);
     expect(parsed.snapshot.chat).toHaveProperty("pinnedUserProviderHandle");
-    expect(parsed.snapshot.chat).not.toHaveProperty("lastDeliveredRolesDigest");
+    expect(parsed.snapshot.chat.lastDeliveredRolesDigest).toBeNull();
   });
 });
 

@@ -263,6 +263,7 @@ describe("the chat.subscribe@1.6 freeze", () => {
     "events",
     "archivedAt",
     "pinnedUserProviderHandle",
+    "lastDeliveredRolesDigest",
   ].sort();
 
   it("exposes exactly the field list chat.subscribe@1.6 shipped", () => {
@@ -294,22 +295,26 @@ describe("the chat.subscribe@1.6 freeze", () => {
     "opencodeLine",
   ];
 
+  const historicalOnlyFields: readonly string[] = ["lastDeliveredRolesDigest"];
+
   it("accounts for every live chatSchema field as either frozen into 1.6 or explicitly post-1.6", () => {
     const accountedFor = [
-      ...CHAT_SCHEMA_V16_FIELDS,
+      ...CHAT_SCHEMA_V16_FIELDS.filter(
+        (key) => !historicalOnlyFields.includes(key),
+      ),
       ...CHAT_SCHEMA_FIELDS_ADDED_AFTER_V16,
     ].sort();
 
     expect(Object.keys(chatSchema.shape).sort()).toEqual(accountedFor);
   });
 
-  it("never invents a field the live chat record does not have", () => {
+  it("keeps the retired role marker only on the historical chat record", () => {
     const live = new Set(Object.keys(chatSchema.shape));
     const invented = Object.keys(chatSchemaV16.shape).filter(
       (key) => !live.has(key),
     );
 
-    expect(invented).toEqual([]);
+    expect(invented).toEqual(historicalOnlyFields);
   });
 });
 

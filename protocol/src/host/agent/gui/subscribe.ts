@@ -258,6 +258,7 @@ const jsonContentSchema = getRecordSchema(
 // The persisted head is live; every existing wire binding freezes its tuple.
 const chatSchema = lazySchema(() =>
   chatSchemaLive.extend({
+    lastDeliveredRolesDigest: chatSchemaV18.shape.lastDeliveredRolesDigest,
     settings: chatRunSettingsSchemaPreUltracode.nullable().default(null),
     messages: z.array(messageSchemaPreSlack),
     events: z.array(chatEventSchemaPreProviderSelection).default([]),
@@ -265,6 +266,7 @@ const chatSchema = lazySchema(() =>
 );
 const openChatSchema = lazySchema(() =>
   openChatSchemaLive.extend({
+    lastDeliveredRolesDigest: chatSchemaV18.shape.lastDeliveredRolesDigest,
     settings: chatRunSettingsSchemaPreUltracode.nullable().default(null),
     messages: z.array(openMessageSchemaPreSlack),
     events: z.array(openChatEventSchemaPreProviderSelection).default([]),
@@ -272,6 +274,7 @@ const openChatSchema = lazySchema(() =>
 );
 const chatRecordSchema = lazySchema(() =>
   chatRecordSchemaLive.extend({
+    lastDeliveredRolesDigest: chatSchemaV18.shape.lastDeliveredRolesDigest,
     settings: chatRunSettingsSchemaPreUltracode.nullable().default(null),
   }),
 );
@@ -9279,6 +9282,7 @@ export const chatWindowedSnapshotSchema = lazySchema(() =>
 const openChatWindowedSnapshotSchemaV141 = lazySchema(() =>
   openChatWindowedSnapshotSchemaPreUltracode.extend({
     chat: chatRecordSchemaLive.extend({
+      lastDeliveredRolesDigest: chatSchemaV18.shape.lastDeliveredRolesDigest,
       settings: chatRunSettingsSchemaPreProfileBinding.nullable().default(null),
     }),
     queue: openChatQueueStateSchemaPreSlack,
@@ -9300,7 +9304,9 @@ const openChatWindowedSnapshotSchemaPreProviderSelection = lazySchema(() =>
 );
 const openChatWindowedSnapshotSchemaPreAccountWait = lazySchema(() =>
   openChatWindowedSnapshotSchemaPreProviderSelection.extend({
-    chat: chatRecordSchemaLive,
+    chat: chatRecordSchemaLive.extend({
+      lastDeliveredRolesDigest: chatSchemaV18.shape.lastDeliveredRolesDigest,
+    }),
     queue: openChatQueueStateSchemaPreQueuedWorktreeIntent,
     ...ultracodeFallbackFields,
     tail: openChatTranscriptWindowSchemaPreFeedbackOrigin,
@@ -9324,6 +9330,7 @@ const openChatWindowedSnapshotSchemaV147 = lazySchema(() =>
 );
 export const openChatWindowedSnapshotSchema = lazySchema(() =>
   openChatWindowedSnapshotSchemaPreAccountWait.extend({
+    chat: chatRecordSchemaLive,
     tail: openChatTranscriptWindowSchema,
     queue: openChatQueueStateSchema,
     managedCommands: z.array(chatManagedCommandSchema).default([]),
