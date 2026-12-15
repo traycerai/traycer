@@ -1233,6 +1233,45 @@ describe("readyStretchEdges", () => {
       pending: null,
     });
   });
+
+  it("reports null below.hiddenRun and does not demand trailing hidden rows when a stretch reaches the end", () => {
+    const rowCount = 10;
+    const { window, rows } = buildList({
+      rowCount,
+      spans: [span(0, idsRange(0, rowCount))],
+      byteLengths: new Map(),
+      omittedRenderedIds: new Set(idsRange(8, rowCount)),
+      unavailableOrdinals: [],
+      oldHistory: null,
+    });
+    const ready = transcriptReadyStretches({
+      rows,
+      view: SHOW_ALL_VIEW,
+      rowCount,
+    });
+    const edges = readyStretchEdges(
+      window,
+      ready,
+      ready.stretches[0],
+      NO_READY_EDGE_ALLOWANCE,
+    );
+
+    expect(edges.below).toEqual({
+      state: "none",
+      page: null,
+      hiddenRun: null,
+      drawnBoundary: 7,
+    });
+
+    expect(
+      readyStretchDemand({
+        edges,
+        visible: { fromOrdinal: 5, toOrdinal: 8 },
+        atTop: false,
+        atBottom: true,
+      }),
+    ).toEqual({ fromOrdinal: 5, toOrdinal: 8 });
+  });
 });
 
 describe("readyStretchDemand", () => {
