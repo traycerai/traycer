@@ -38,11 +38,10 @@ type CacheEntry =
 
 interface Selection {
   readonly turns: ReadonlySet<string> | null;
-  readonly deadline: number;
+  readonly deadline?: number;
 }
 
 interface Declaration {
-  readonly deadline: number;
   readonly order: number;
   readonly copies: Map<string, CacheEntry>;
 }
@@ -81,23 +80,40 @@ function steeredTurns(
 export function createRangeRecordCache(maxBytes: number) {
   const entries = new Map<string, CacheEntry>();
   const pending = new Map<string, Declaration>();
+  // Cold reads still need send order to reject late whole records. They
+  // allocate no copy map and never compete with a declaration for a pin.
+  const undeclared = new Map<string, number>();
   const sizes = new WeakMap<Body, number>();
   // A response is restored before seating, but remembered against the resulting window.
   const orders = new WeakMap<OpenChatRangeResponse, number>();
   let nextOrder = 0;
   let line: number | null = null;
 
+  function release(requestId: string): void {
+    pending.delete(requestId);
+    undeclared.delete(requestId);
+  }
+
+  function releaseAll(): void {
+    pending.clear();
+    undeclared.clear();
+  }
+
   function selectLine(current: number | null): void {
     if (current === line) return;
     entries.clear();
-    pending.clear();
+    releaseAll();
     line = current;
   }
 
-  function expire(now: number): void {
-    for (const [id, request] of pending) {
-      if (request.deadline <= now) pending.delete(id);
+  function findHeld(key: string, tag: string): CacheEntry | undefined {
+    const latest = entries.get(key);
+    if (latest?.tag === tag) return latest;
+    for (const { copies } of pending.values()) {
+      const pinned = copies.get(key);
+      if (pinned?.tag === tag) return pinned;
     }
+    return undefined;
   }
 
   function sizeOf(record: Body): number {
@@ -110,9 +126,8 @@ export function createRangeRecordCache(maxBytes: number) {
 
   function settle(
     windowRecord: WindowRecordLookup,
-    now: number,
+    _now: number,
   ): RetainedValueSize {
-    expire(now);
     // A superseded body may live only in a request. Count each object once,
     // giving pins priority if a window eviction transfers ownership here.
     const retained = new Set<Body>();
@@ -212,12 +227,11 @@ export function createRangeRecordCache(maxBytes: number) {
   function declare(
     requestId: string,
     current: number | null,
-    { turns, deadline }: Selection,
+    { turns }: Selection,
   ): readonly TranscriptHeldRecord[] {
     selectLine(current);
-    const now = performance.now();
-    expire(now);
-    if (current === null || deadline <= now) return [];
+    if (current === null || pending.size >= MAX_OUTSTANDING_HYDRATION_REQUESTS)
+      return [];
     const candidates = [...entries.values()];
     const chosen =
       turns === null
@@ -231,51 +245,36 @@ export function createRangeRecordCache(maxBytes: number) {
               (a, b) => Number(a.kind === "event") - Number(b.kind === "event"),
             )
             .slice(0, TRANSCRIPT_RANGE_HELD_RECORDS_MAX);
+    if (chosen.length === 0) {
+      if (undeclared.size < MAX_OUTSTANDING_HYDRATION_REQUESTS)
+        undeclared.set(requestId, ++nextOrder);
+      return [];
+    }
     pending.set(requestId, {
-      deadline,
       order: ++nextOrder,
       copies: new Map(
         chosen.map((entry) => [keyOf(entry.kind, entry.id), entry]),
       ),
     });
-    for (const id of pending.keys()) {
-      if (pending.size <= MAX_OUTSTANDING_HYDRATION_REQUESTS) break;
-      pending.delete(id);
-    }
     return chosen.map(({ kind, id, tag }) => ({ kind, id, tag }));
   }
 
-  function refuse(copies: Iterable<TranscriptHeldRecord>): null {
-    for (const { kind, id, tag } of copies) {
-      const key = keyOf(kind, id);
-      if (entries.get(key)?.tag === tag) entries.delete(key);
-    }
-    return null;
-  }
-
-  function restore(range: OpenChatRangeResponse): OpenChatRangeResponse | null {
-    expire(performance.now());
-    const request = pending.get(range.requestId);
-    pending.delete(range.requestId);
-    orders.set(range, request?.order ?? 0);
+  function rebuild(range: OpenChatRangeResponse): OpenChatRangeResponse | null {
     const omitted = range.omitted ?? [];
     if (omitted.length === 0) return range;
-    if (request === undefined) return refuse(omitted);
-    const { copies } = request;
     const messages = [...range.messages];
     const events = [...range.events];
 
     const last = { message: -1, event: -1 };
     for (const { kind, id, tag, index } of omitted) {
-      const copy = copies.get(keyOf(kind, id));
-      if (copy?.tag !== tag || index <= last[kind])
-        return refuse(copies.values());
+      const copy = findHeld(keyOf(kind, id), tag);
+      if (copy === undefined || index <= last[kind]) return null;
       last[kind] = index;
       if (copy.kind === "message") {
-        if (index > messages.length) return refuse(copies.values());
+        if (index > messages.length) return null;
         messages.splice(index, 0, copy.record);
       } else {
-        if (index > events.length) return refuse(copies.values());
+        if (index > events.length) return null;
         events.splice(index, 0, copy.record);
       }
     }
@@ -284,9 +283,21 @@ export function createRangeRecordCache(maxBytes: number) {
         messages.length ||
       new Set(events.map((record) => record.eventId)).size !== events.length
     )
-      return refuse(copies.values());
+      return null;
     const { omitted: _omitted, ...served } = range;
     return { ...served, messages, events };
+  }
+
+  function restore(range: OpenChatRangeResponse): OpenChatRangeResponse | null {
+    const { requestId } = range;
+    const restored = rebuild(range);
+    if (restored !== null) {
+      const order =
+        pending.get(requestId)?.order ?? undeclared.get(requestId) ?? 0;
+      orders.set(restored, order);
+    }
+    release(requestId);
+    return restored;
   }
 
   return {
@@ -294,7 +305,8 @@ export function createRangeRecordCache(maxBytes: number) {
     remember,
     settle,
     restore,
-    releaseAll: (): void => pending.clear(),
+    release,
+    releaseAll,
     clear: (): void => selectLine(null),
   };
 }
