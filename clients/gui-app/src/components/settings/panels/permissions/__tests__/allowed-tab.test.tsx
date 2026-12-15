@@ -504,7 +504,7 @@ describe("<AllowedTab />", () => {
       {
         name: "a conversation with started agents",
         allow: allow({ alsoCovers: 3 }),
-        present: ["Also covers the agents it starts, now and later."],
+        present: ["Also covers the agents working with it, now and later."],
         absent: [],
       },
       {
@@ -513,7 +513,7 @@ describe("<AllowedTab />", () => {
         present: [
           "Also covers the conversation that started this agent and all its agents, now and later.",
         ],
-        absent: ["agents it starts"],
+        absent: ["agents working with it"],
       },
       {
         name: "an empty title",

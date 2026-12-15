@@ -279,8 +279,9 @@ function SettledPermissionCard(props: {
       footer={
         <PermissionChoices
           // The scopes it was offered are the live request's; once that is
-          // gone the card shows every answer there is.
-          scopes={session.live?.payload.allowScopes ?? ALL_SCOPES}
+          // gone the card shows the one every card offers, plus the answer
+          // the person took.
+          scopes={session.live?.payload.allowScopes ?? ONCE_ONLY}
           actions={null}
           chosen={chosen}
         />
@@ -725,7 +726,7 @@ function PermissionActions(props: {
 }
 
 type AllowScope = PermissionRequest["payload"]["allowScopes"][number];
-const ALL_SCOPES: ReadonlyArray<AllowScope> = ["once", "chat", "always"];
+const ONCE_ONLY: ReadonlyArray<AllowScope> = ["once"];
 
 /** What the open card's answers do; `null` on a frozen card. */
 interface PermissionChoiceActions {

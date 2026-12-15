@@ -258,7 +258,7 @@ function familyNote(allow: ChatAllow): string | null {
   // so the note names who it covers rather than how many there are now.
   return allow.fromAgentChat
     ? "Also covers the conversation that started this agent and all its agents, now and later."
-    : "Also covers the agents it starts, now and later.";
+    : "Also covers the agents working with it, now and later.";
 }
 
 /**

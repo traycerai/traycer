@@ -5128,7 +5128,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       `useChatSearchTaskTitles` (no line when unknown). A bot's chat (its
       `taskId` is a bot id) is plain text with no task line. When the allow
       also covers other chats of its family (`alsoCovers` > 0): "Also covers
-      the agents it starts, now and later." or, from an agent's chat, "Also
+      the agents working with it, now and later." or, from an agent's chat, "Also
       covers the conversation that started this agent and all its agents,
       now and later." No count: the family takes in agents started after the
       allow too. A rule row says "Every conversation in {repo}" (the

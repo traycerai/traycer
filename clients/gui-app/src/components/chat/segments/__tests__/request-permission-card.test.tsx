@@ -408,10 +408,11 @@ describe("RequestPermissionCard settled", () => {
       const footer = within(bubble)
         .getAllByRole("button")
         .filter((button) => button !== toggle);
+      // Only "Allow once" is on every card; the others show only when taken.
       expect(footer.map((button) => button.textContent)).toEqual([
         "Allow once",
-        "Allow in this chat",
-        "Always allow",
+        ...(outcome === "allowedInChat" ? ["Allow in this chat"] : []),
+        ...(outcome === "allowedAlways" ? ["Always allow"] : []),
         outcome === "denied" ? "Denied" : "Deny…",
       ]);
       for (const button of footer) {
