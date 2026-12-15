@@ -312,7 +312,7 @@ test.describe("desktop 1280x900", () => {
     await expect(subject.group.getByRole("status")).toHaveText("Copied");
   });
 
-  test("the bot's bubble is exactly min(C, max(208, C - 129)) wide and the person's min(0.86C, max(208, C - 157)), whatever shows", async ({
+  test("the bot's bubble is exactly min(C, max(208, C - 157)) wide and the person's min(0.86C, max(208, C - 157)), whatever shows", async ({
     page,
   }) => {
     await openSide(page, "");
@@ -339,7 +339,7 @@ test.describe("desktop 1280x900", () => {
       const d = await ownColumn();
       const now = await widths();
       expect(
-        Math.abs(now.bot - Math.min(c, Math.max(208, c - 129))),
+        Math.abs(now.bot - Math.min(c, Math.max(208, c - 157))),
       ).toBeLessThanOrEqual(1);
       expect(
         Math.abs(now.own - Math.min(0.86 * d, Math.max(208, d - 157))),
@@ -1674,7 +1674,7 @@ test.describe("room kept beside bubbles, a 400px pane, desktop 1280x900", () => 
     await openSide(page, "&width=400");
     const w = await capWidths(page);
     expect(
-      Math.abs(w.bot - Math.min(w.botColumn, Math.max(208, w.botColumn - 129))),
+      Math.abs(w.bot - Math.min(w.botColumn, Math.max(208, w.botColumn - 157))),
     ).toBeLessThanOrEqual(1);
     expect(w.bot).toBeLessThan(w.botColumn - 100);
     expect(
@@ -1772,4 +1772,33 @@ test.describe("Edit coming and going near the room the strip needs, desktop 1280
       ),
     ).toEqual([]);
   });
+});
+
+test.describe("capped bot bubble with React, desktop 1440x900", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  for (const width of [1440, 1024]) {
+    test(`at ${String(width)}px pane width, a capped bot bubble keeps its five-button strip with React beside it`, async ({
+      page,
+    }) => {
+      await openSide(page, `&react=1&width=${String(width)}`);
+      const subject = await subjectOf(page, "Cap bot:");
+      await hoverBubble(subject);
+
+      const reading = await readStrip(subject);
+      expectBeside(reading, false);
+      expectClearOfContent(reading);
+      await expect(subject.line.getByRole("button")).toHaveCount(5);
+      await expect(
+        subject.line.getByRole("button", { name: "React" }),
+      ).toHaveCount(1);
+
+      const columnRight = await subject.line.evaluate((el) => {
+        const holder = el instanceof HTMLElement ? el.offsetParent : null;
+        if (holder === null) throw new Error("no bubble column");
+        return holder.getBoundingClientRect().right;
+      });
+      expect(reading.line.right).toBeLessThanOrEqual(columnRight + 1);
+    });
+  }
 });

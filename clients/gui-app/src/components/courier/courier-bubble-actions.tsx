@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import type { CourierChatScope } from "@/components/courier/courier-chat-scope";
 import { COURIER_CHAT_TILE_SELECTOR } from "@/components/courier/courier-message-details";
+import { courierStripWidthPx } from "@/components/courier/courier-strip-room";
 import { CourierBubbleTouchLine } from "@/components/courier/courier-touch-actions";
 import {
   CourierActionLineContext,
@@ -351,15 +352,13 @@ function roomBeside(
   return (end ? b.left - c.left : c.right - b.right) / screenScale(column);
 }
 
-/**
- * What the strip beside the bubble needs: its 8px gap, 28px per button and,
- * between the two pairs, a 1px rule with 4px clear on each side.
- */
+/** What the strip beside the bubble needs for the buttons it holds now. */
 function stripWidthBeside(line: HTMLElement): number {
-  const rem = remPx();
-  const buttons = line.querySelectorAll("button").length;
-  const divider = line.querySelector("[data-courier-action-divider]") !== null;
-  return rem * (0.5 + 1.75 * buttons) + (divider ? rem * 0.5 + 1 : 0);
+  return courierStripWidthPx(
+    remPx(),
+    line.querySelectorAll("button").length,
+    line.querySelector("[data-courier-action-divider]") !== null,
+  );
 }
 
 /**

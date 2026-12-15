@@ -12,6 +12,11 @@ import type { ChatMessageActions } from "@/components/chat/chat-message";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
+import { NO_COURIER_REACTIONS } from "@/components/courier/courier-reaction-pairing";
+import {
+  CourierReactionsContext,
+  type CourierReactionsValue,
+} from "@/components/courier/courier-reactions-context";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import {
   SandboxSetupTranscriptContext,
@@ -152,6 +157,13 @@ const NO_SCOPE =
  */
 const TOOL_SWITCH =
   new URLSearchParams(window.location.search).get("toolswitch") === "1";
+/** `?react=1`: the person may react to the bot's messages, as on a host that takes reactions. */
+const REACT = new URLSearchParams(window.location.search).get("react") === "1";
+const REACTIONS_VALUE: CourierReactionsValue = {
+  reactions: NO_COURIER_REACTIONS,
+  viewerUserId: VIEWER_ID,
+  react: REACT ? () => undefined : null,
+};
 const TEAMMATE_ID = "courier-bubble-line-room-teammate";
 const TEAMMATE_NAME = "Dana Okafor";
 const MINUTE_MS = 60_000;
@@ -772,7 +784,7 @@ function Conversation(): ReactNode {
   ) : (
     list
   );
-  return (
+  const skinned = (
     <CourierSkinContext value>
       <div
         className="flex min-h-0 flex-1 flex-col"
@@ -798,6 +810,13 @@ function Conversation(): ReactNode {
         </TileMinimapScope>
       </div>
     </CourierSkinContext>
+  );
+  return REACT ? (
+    <CourierReactionsContext value={REACTIONS_VALUE}>
+      {skinned}
+    </CourierReactionsContext>
+  ) : (
+    skinned
   );
 }
 
