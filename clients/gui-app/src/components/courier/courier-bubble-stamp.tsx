@@ -8,6 +8,7 @@ import type { CourierBubbleTime } from "@/components/courier/courier-thread-mark
 import { courierWidestClockLabel } from "@/components/courier/courier-time-label";
 import { useTimestampsShown } from "@/components/chat/use-timestamp-drawn";
 import { hasRenderableMessageTime } from "@/lib/relative-time";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 import "./courier-bubble-stamp.css";
 
@@ -129,11 +130,20 @@ export function CourierStampedBubble(props: {
 }
 
 /**
- * A message the bot has not taken. `onOpen` asks whether to end the running
- * turn for it, or is `null` where no turn holds it, and the word is text.
+ * A message the bot has not taken. `step` is what a tap on "Waiting" leads
+ * to, or `null` where nothing can be done for it now, and the word is text.
  */
 export interface CourierBubbleWaiting {
-  readonly onOpen: (() => void) | null;
+  readonly step: CourierWaitingStep | null;
+}
+
+/** The step a tap on "Waiting" opens, named by `label`. */
+export interface CourierWaitingStep {
+  /** The button's name and tooltip, such as "Waiting. Send now". */
+  readonly label: string;
+  /** A request about the message is on its way: a tap does nothing. */
+  readonly pending: boolean;
+  readonly onOpen: () => void;
 }
 
 const WAITING_LABEL = "Waiting";
@@ -220,7 +230,7 @@ function BubbleStamp(props: {
 
 /**
  * "Waiting": hidden while the message is not waiting, its place kept; text
- * where nothing it waits for can be ended; else the button.
+ * where nothing can be done for it now; else the button.
  */
 function WaitingWord(props: {
   readonly waiting: CourierBubbleWaiting | null;
@@ -229,31 +239,46 @@ function WaitingWord(props: {
   if (waiting === null) {
     return <span className="invisible">{WAITING_LABEL}</span>;
   }
-  if (waiting.onOpen === null) {
+  if (waiting.step === null) {
     return <span data-testid="courier-waiting">{WAITING_LABEL}</span>;
   }
-  return <WaitingButton onOpen={waiting.onOpen} />;
+  return <WaitingButton step={waiting.step} />;
 }
 
 /**
  * "Waiting", in the time's own type so it fits the room kept for it, with a
- * hit area larger than the word that takes no room. It grows sideways and
- * down only: Show more sits just above the time. A tap asks whether to end
- * the running turn; it does not select the bubble.
+ * hit area larger than the word that takes no room: 44px tall on a touch
+ * screen. It grows sideways and down only: Show more sits just above the
+ * time. A tap opens the question its name says; it does not select the
+ * bubble. While a request about the message is on its way it is drawn
+ * fainter and a tap does nothing.
  */
-function WaitingButton(props: { readonly onOpen: () => void }): ReactNode {
+function WaitingButton(props: {
+  readonly step: CourierWaitingStep;
+}): ReactNode {
+  const { step } = props;
   return (
-    <button
-      type="button"
-      data-testid="courier-waiting-send"
-      aria-haspopup="dialog"
-      onClick={(event) => {
-        event.stopPropagation();
-        props.onOpen();
-      }}
-      className="relative cursor-pointer underline decoration-dotted underline-offset-2 hover:decoration-solid focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none after:absolute after:-inset-x-1.5 after:top-0 after:-bottom-2.5 after:content-['']"
-    >
-      {WAITING_LABEL}
-    </button>
+    <TooltipWrapper label={step.label} side="top" sideOffset={6} align="end">
+      <button
+        type="button"
+        data-testid="courier-waiting-send"
+        aria-haspopup="dialog"
+        aria-label={step.label}
+        aria-disabled={step.pending || undefined}
+        aria-busy={step.pending || undefined}
+        onClick={(event) => {
+          event.stopPropagation();
+          if (!step.pending) step.onOpen();
+        }}
+        className={cn(
+          "relative underline decoration-dotted underline-offset-2 focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none after:absolute after:-inset-x-1.5 after:top-0 after:-bottom-2.5 after:content-[''] pointer-coarse:after:bottom-auto pointer-coarse:after:h-11",
+          step.pending
+            ? "cursor-default opacity-55"
+            : "cursor-pointer hover:decoration-solid",
+        )}
+      >
+        {WAITING_LABEL}
+      </button>
+    </TooltipWrapper>
   );
 }

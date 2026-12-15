@@ -3078,9 +3078,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                               value={view.lower.access.sandboxesReadOnly}
                             >
                               <ChatQuoteJumpContext value={quoteJump}>
-                                <WaitingSendContext
-                                  value={view.explainWaitingSend}
-                                >
+                                <WaitingSendContext value={view.waitingSend}>
                                   <ChatSessionMessagesSurface
                                     readerSession={view.handle}
                                     oldHistory={oldHistory}
@@ -6011,7 +6009,7 @@ function useChatTileSessionViewModel(
     cancelQueueEditMode,
     reorderQueuedItem,
     steerQueuedItemNow,
-    explainWaitingSend,
+    waitingSend,
     handleComposerSettingsChange,
     steerRestart,
   } = useChatQueueActions({
@@ -6573,7 +6571,7 @@ function useChatTileSessionViewModel(
     todo: pinnedTodo,
     revertOnEdit,
     steerRestart,
-    explainWaitingSend,
+    waitingSend,
     teardownCommit: {
       open: teardownDialog !== null,
       choice: teardownDialog?.choice ?? "submit",

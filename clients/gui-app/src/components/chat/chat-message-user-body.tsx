@@ -146,7 +146,7 @@ import {
   type UserRowStatus,
 } from "./user-row-status-label";
 import { useSentMessageSelection } from "./sent-message-selection";
-import { useExplainWaitingSend } from "./waiting-send-context";
+import { useWaitingSend, type WaitingSendOffer } from "./waiting-send-context";
 import {
   createSentImageBytes,
   SentImageBytesContext,
@@ -1132,14 +1132,22 @@ function UserMessageCornerActions(props: UserMessageActionsInput): ReactNode {
   );
 }
 
+/** The name and tooltip of "Waiting", by the step a tap on it opens. */
+const WAITING_STEP_LABEL: Readonly<Record<WaitingSendOffer["action"], string>> =
+  {
+    send_now: "Waiting. Send now",
+    end_turn: "Waiting. End the turn and send",
+  };
+
 /**
  * In a bot's conversation, the bubble's content with its time in the corner,
  * drawn as a bot's bubble draws its own, from the first paint and whatever
  * the message's way to the model; the content alone anywhere else. Until the
  * host has the message its content is drawn fainter there (`faded`). While
  * the host holds it and the bot has not taken it, whatever the reason, it
- * reads "Waiting" there too; one that must wait for the running turn makes
- * the word a button that asks whether to end the turn. The word's room is
+ * reads "Waiting" there too. One that must wait for the running turn makes
+ * the word a button, named by what its question offers, where this chat can
+ * answer it now. The word's room is
  * kept from the send on, for as long as the row is drawn, so the text never
  * moves when the word comes or goes.
  */
@@ -1152,22 +1160,37 @@ function UserMessageStamp(props: {
 }): ReactNode {
   const courierSkin = useCourierSkin();
   const time = useCourierThreadMarks()?.personBubbleTime.get(props.messageId);
-  const explainWaiting = useExplainWaitingSend();
+  const waitingSend = useWaitingSend();
   const { status, waitingQueueItemId } = props;
   const [onItsWaySeen, setOnItsWaySeen] = useState(status !== null);
   if (status !== null && !onItsWaySeen) setOnItsWaySeen(true);
-  const waiting = useMemo(
-    (): CourierBubbleWaiting | null =>
-      status !== "waiting"
-        ? null
-        : {
-            onOpen:
-              waitingQueueItemId === null || explainWaiting === null
-                ? null
-                : () => explainWaiting(waitingQueueItemId),
-          },
-    [explainWaiting, status, waitingQueueItemId],
-  );
+  const waiting = useMemo((): CourierBubbleWaiting | null => {
+    if (status !== "waiting") return null;
+    const offer =
+      waitingQueueItemId === null
+        ? undefined
+        : waitingSend?.offers.get(waitingQueueItemId);
+    if (waitingSend === null || waitingQueueItemId === null) {
+      return { step: null };
+    }
+    const { open } = waitingSend;
+    if (offer === undefined) {
+      return {
+        step: {
+          label: "Waiting",
+          pending: false,
+          onOpen: () => open(waitingQueueItemId),
+        },
+      };
+    }
+    return {
+      step: {
+        label: WAITING_STEP_LABEL[offer.action],
+        pending: offer.pending,
+        onOpen: () => open(offer.queueItemId),
+      },
+    };
+  }, [status, waitingQueueItemId, waitingSend]);
   if (!courierSkin) return props.children;
   return (
     <CourierStampedBubble
