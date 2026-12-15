@@ -4,6 +4,21 @@
 # when no base ref exists (e.g. first commit). Tests run in their own workflow.
 set -euo pipefail
 
+# The merge modes are read and, under CI, left before anything runs: the
+# `static` job runs every pre-commit-stage hook with `pre-commit run
+# --all-files` and has no bun, so the merge hooks must call no program there,
+# whether or not a MERGE_HEAD file exists.
+merge_mode=""
+case "${1-}" in
+  "") ;;
+  --merge-commit) merge_mode=commit ;;
+  --auto-merge) merge_mode=auto ;;
+  *) echo "Unknown argument: $1" >&2; exit 2 ;;
+esac
+if [ -n "${merge_mode}" ] && [ -n "${CI:-}" ] && [ -n "${GITHUB_ACTIONS:-}" ]; then
+  exit 0
+fi
+
 # Resolved before the pushd: BASH_SOURCE may be relative to the caller's cwd.
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 gitroot="$(git rev-parse --show-toplevel)"
@@ -82,7 +97,7 @@ run_format_checks() {
 }
 
 run_local_lint_checks() {
-  bun scripts/lint-changed-files.mjs "$1"
+  bun scripts/lint-changed-files.mjs "$@"
 }
 
 run_compile_checks() {
@@ -144,6 +159,127 @@ run_local_affected() {
   run_compile_checks --base="${base}" "$@"
   run_local_protocol_build "${base}"
 }
+
+# pre-commit narrows every hook to a merge's conflict files, so on a merge
+# without conflicts `workspace-checks` is never launched. `merge-checks`
+# (always_run) checks the merged tree instead: bound to `pre-commit` it
+# finishes a merge made with `git commit` (MERGE_HEAD exists), bound to
+# `pre-merge-commit` it checks a merge git commits by itself.
+#
+# The checked set is what the staged merge result changes against the base.
+# nx is given a commit made from that staged tree with the base as its only
+# parent (`--base`/`--head`), so it computes the set from that diff exactly
+# as it does for an ordinary commit of the same change: a lone `--base` would
+# add the merge base with HEAD and every uncommitted and untracked file, and
+# a list of file names would make nx treat each file as wholly changed.
+# Git records the incoming parents for a merge finished with git commit.
+# The automatic hook runs earlier, so compare against HEAD.
+resolve_merge_base() {
+  local head_sha lines
+  head_sha="$(git rev-parse HEAD)"
+  merge_base="${head_sha}"
+  merge_label="first parent"
+  if [ "${merge_mode}" = commit ]; then
+    lines="$(awk 'END { print NR }' "${merge_head_file}")"
+    merge_parents=$((lines + 1))
+    if [ "${lines}" -eq 1 ]; then
+      merge_base="$(sed -n 1p "${merge_head_file}")"
+      merge_label="MERGE_HEAD"
+      merge_base_source="MERGE_HEAD"
+    else
+      merge_base_source="first parent: more than one merged-in commit"
+    fi
+    return 0
+  fi
+
+  merge_parents="unknown (not readable before the merge commit exists)"
+  merge_base_source="first parent: Git has not recorded the incoming parents"
+}
+
+# Sets merge_tree and merge_commit: a commit of the staged tree whose only
+# parent is the base. Fixed identity and dates make the same tree and base give
+# the same object, so a repeated attempt writes nothing new; no ref, reflog
+# entry or hook is involved. A failure refuses the merge: there is no second
+# way to select projects.
+make_comparison_commit() {
+  local output
+  if ! output="$(git write-tree 2>&1)"; then
+    echo "merge-checks: cannot make the comparison commit: ${output}" >&2
+    exit 1
+  fi
+  merge_tree="${output}"
+  if ! output="$(GIT_AUTHOR_NAME=merge-checks GIT_AUTHOR_EMAIL=merge-checks@localhost \
+    GIT_COMMITTER_NAME=merge-checks GIT_COMMITTER_EMAIL=merge-checks@localhost \
+    GIT_AUTHOR_DATE=1970-01-01T00:00:00Z GIT_COMMITTER_DATE=1970-01-01T00:00:00Z \
+    git commit-tree --no-gpg-sign "${merge_tree}" -p "${merge_base}" -m merge-checks 2>&1)"; then
+    echo "merge-checks: cannot make the comparison commit: ${output}" >&2
+    exit 1
+  fi
+  merge_commit="${output}"
+}
+
+run_merge_protocol_build() {
+  local affected
+  affected="$(bun x nx show projects --affected "${nx_range[@]}" \
+    --projects=@traycer/protocol --json)"
+  case "${affected}" in
+    *'"@traycer/protocol"'*) bun x nx run @traycer/protocol:build --tui=false ;;
+  esac
+}
+
+run_merge_checks() {
+  local affected names count
+  resolve_merge_base
+
+  # shellcheck disable=SC1091
+  . "${script_dir}/machine-slot.sh"
+  machine_slot_acquire commit-checks auto
+
+  make_comparison_commit
+  nx_range=(--base="${merge_base}" --head="${merge_commit}")
+  echo "merge-checks: parents=${merge_parents} base=${merge_base} (${merge_label}) tree=${merge_tree}"
+  echo "merge-checks: base source: ${merge_base_source}"
+  echo "merge-checks: changed files vs base: $(git diff --numstat --no-renames "${merge_base}" "${merge_commit}" | wc -l | tr -d ' ')"
+  affected="$(bun x nx show projects --affected "${nx_range[@]}" --json)"
+  if [ "${affected}" = "[]" ]; then
+    echo "merge-checks: affected projects: 0 (nothing to check)"
+    return 0
+  fi
+  names="$(printf '%s' "${affected}" | tr -d '[]"' | tr ',\n' '  ' | xargs)"
+  count="$(printf '%s' "${names}" | wc -w | tr -d ' ')"
+  echo "merge-checks: affected projects (${count}): ${names}"
+
+  run_local_lint_checks "${merge_base}" --exact-base "${merge_commit}"
+  run_format_checks
+  # `tee` keeps nx's own task lines in the hook's output; they are the
+  # per-project record of which compiles ran and which were replayed.
+  compile_log=""
+  trap 'rm -f "${compile_log}"' EXIT
+  compile_log="$(mktemp)"
+  run_compile_checks "${nx_range[@]}" --outputStyle=static-failures-only 2>&1 | tee "${compile_log}"
+  # nx prints no per-task lines in some environments (an agent shell with a plain
+  # `--tui=false`); a count of zero from nothing would be wrong, so say so.
+  if grep -qE 'nx run [^ ]+:compile' "${compile_log}"; then
+    echo "merge-checks: compile: ran $(grep -cE 'nx run [^ ]+:compile *$' "${compile_log}" || true), replayed $(grep -cE 'nx run [^ ]+:compile +\[(existing outputs match the cache, left as is|local cache)\]' "${compile_log}" || true)"
+  else
+    echo "merge-checks: compile: ran/replayed not determined (no per-task lines in nx output)"
+  fi
+  run_merge_protocol_build
+}
+
+merge_head_file=""
+if ! is_ci; then merge_head_file="$(git rev-parse --git-path MERGE_HEAD)"; fi
+
+if [ -n "${merge_mode}" ]; then
+  if [ "${merge_mode}" = commit ] && [ ! -f "${merge_head_file}" ]; then exit 0; fi
+  run_merge_checks
+  exit 0
+fi
+
+if [ -f "${merge_head_file}" ]; then
+  echo "workspace-checks: merge commit, handled by merge-checks"
+  exit 0
+fi
 
 if is_ci && [ -n "${NX_BASE:-}" ] && [ -n "${NX_HEAD:-}" ]; then
   echo "Affected workspace checks (${NX_BASE}..${NX_HEAD})..."
