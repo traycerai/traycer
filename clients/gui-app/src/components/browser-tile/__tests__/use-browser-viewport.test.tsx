@@ -176,6 +176,22 @@ function sessionsState(...args: SessionsStateArgs): BrowserSessionsState {
   };
 }
 
+function watcherSessions(
+  setViewport: BrowserSessionsState["setViewport"],
+  viewport: BrowserViewportState,
+): BrowserSessionsState {
+  return {
+    ...sessionsState(setViewport, viewport, () => undefined, true),
+    items: [
+      sessionInfo({
+        sessionId: "session-1",
+        hostId: "host-1",
+        tabs: [tabInfo({ tabId: "tab-1", agentDriven: true })],
+      }),
+    ],
+  };
+}
+
 function ViewportProbe(): ReactElement {
   const presentation = useBrowserViewport({
     hostId: "host-1",
@@ -1954,12 +1970,7 @@ describe("useBrowserViewport", () => {
     render(
       <QueryClientProvider client={queryClient}>
         <BrowserSessionsContext.Provider
-          value={sessionsState(
-            setViewport,
-            fixedViewportState(),
-            () => undefined,
-            true,
-          )}
+          value={watcherSessions(setViewport, fixedViewportState())}
         >
           <PreviewScaleProbe />
         </BrowserSessionsContext.Provider>
@@ -1984,6 +1995,35 @@ describe("useBrowserViewport", () => {
     expect(setViewport).not.toHaveBeenCalled();
   });
 
+  it("drops a watcher's magnification when another viewer takes the tab at the same size", () => {
+    const setViewport = vi.fn<BrowserSessionsState["setViewport"]>(() =>
+      Promise.resolve(),
+    );
+    const queryClient = new QueryClient();
+    const heldBy = (fitOwnerId: string) =>
+      watcherSessions(setViewport, { ...fixedViewportState(), fitOwnerId });
+    const tree = (fitOwnerId: string): ReactElement => (
+      <QueryClientProvider client={queryClient}>
+        <BrowserSessionsContext.Provider value={heldBy(fitOwnerId)}>
+          <PreviewScaleProbe />
+        </BrowserSessionsContext.Provider>
+      </QueryClientProvider>
+    );
+    const view = render(tree("desktop-a"));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Set 150% preview scale" }),
+    );
+    expect(screen.getByTestId("preview-scale-setting").textContent).toBe("1.5");
+
+    view.rerender(tree("desktop-a"));
+    expect(screen.getByTestId("preview-scale-setting").textContent).toBe("1.5");
+    view.rerender(tree("desktop-b"));
+    expect(screen.getByTestId("preview-scale-setting").textContent).toBe(
+      "auto",
+    );
+    expect(setViewport).not.toHaveBeenCalled();
+  });
+
   it("keeps a native pinch preview local to the tile", async () => {
     vi.useFakeTimers();
     pointerSnapshot.coarse = true;
@@ -1997,12 +2037,10 @@ describe("useBrowserViewport", () => {
     render(
       <QueryClientProvider client={new QueryClient()}>
         <BrowserSessionsContext.Provider
-          value={sessionsState(
-            setViewport,
-            fixedViewportState(),
+          value={{
+            ...watcherSessions(setViewport, fixedViewportState()),
             reportViewport,
-            true,
-          )}
+          }}
         >
           <NativeFrameProbe focusRect={null} />
         </BrowserSessionsContext.Provider>

@@ -310,7 +310,7 @@ function disabledViewport(
   if (!disabled || viewport.controller === null) return viewport;
   // A watcher can magnify the local picture without changing the host page.
   const canPinch =
-    viewport.watchOnly &&
+    viewport.takeoverRequired &&
     sessions?.lifecycle === "live" &&
     session.presentation === "live" &&
     !session.inputHeld;
