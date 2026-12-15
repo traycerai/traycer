@@ -263,6 +263,8 @@ interface LowerDockProbe {
   readonly enterKeyboard: () => void;
   readonly stops: () => ReadonlyArray<RecordedStop>;
   readonly clearStops: () => void;
+  readonly holdStops: () => void;
+  readonly releaseStops: () => void;
   readonly openedChats: () => ReadonlyArray<string>;
 }
 
@@ -832,6 +834,15 @@ export function LowerDockRowFixture(): ReactElement {
       clearStops: () => {
         recordedStops.length = 0;
       },
+      holdStops: () => {
+        stopsHeld = true;
+      },
+      releaseStops: () => {
+        stopsHeld = false;
+        while (pendingStopResolvers.length > 0) {
+          pendingStopResolvers.shift()?.();
+        }
+      },
       openedChats: () => {
         const canvas = useEpicCanvasStore.getState().canvasByTabId[EPIC_TAB_ID];
         if (canvas === undefined) return [];
@@ -983,6 +994,8 @@ const queryClient = new QueryClient({
 });
 
 const recordedStops: RecordedStop[] = [];
+let stopsHeld = false;
+const pendingStopResolvers: Array<() => void> = [];
 const runnerHost = new MockRunnerHost({
   signInUrl: "http://127.0.0.1:9/sign-in",
   authnBaseUrl: "http://127.0.0.1:9",
@@ -1012,7 +1025,13 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
           agentId: request.agentId,
           cascade: request.cascade,
         });
-        return { stoppedAgentIds: [request.agentId] };
+        const response = { stoppedAgentIds: [request.agentId] };
+        if (!stopsHeld) return response;
+        return new Promise<{ stoppedAgentIds: string[] }>((resolve) => {
+          pendingStopResolvers.push(() => {
+            resolve(response);
+          });
+        });
       },
     },
   });

@@ -1543,4 +1543,336 @@ test.describe("worker row touch hit target at 390x800", () => {
       .poll(() => page.evaluate(() => window.__lowerDock?.openedChats() ?? []))
       .toEqual(["agent-lower-dock-1"]);
   });
+
+  test("does not open or stop a second worker when tapping a held Stop again or below it inside the row", async ({
+    page,
+  }) => {
+    await open(page, {
+      working: "agents",
+      agents: 3,
+      failed: 0,
+      chips: "many",
+      list: "working",
+      view: "bots",
+    });
+
+    expect(
+      await page.evaluate(() => matchMedia("(pointer: coarse)").matches),
+      "coarse pointer premise must hold",
+    ).toBe(true);
+
+    const list = page.locator('[data-worker-list="working"]');
+    const firstRow = list.locator('[data-testid="courier-worker-row"]').first();
+    const stop = firstRow.getByRole("button", { name: "Stop" });
+    await expect(list).toBeVisible();
+    await expect(firstRow).toBeVisible();
+    await expect(stop).toBeVisible();
+
+    const rowBox = await boxOf(firstRow);
+    const stopBox = await boxOf(stop);
+    const stopPoint = {
+      x: Math.round(stopBox.x + stopBox.width / 2),
+      y: Math.round(stopBox.y + stopBox.height / 2),
+    };
+
+    await page.evaluate(() => {
+      window.__lowerDock?.clearStops();
+      window.__lowerDock?.holdStops();
+    });
+
+    await page.touchscreen.tap(stopPoint.x, stopPoint.y);
+    await expect
+      .poll(() => page.evaluate(() => window.__lowerDock?.stops() ?? []))
+      .toEqual([
+        {
+          epicId: "epic-lower-dock",
+          agentId: "agent-lower-dock-1",
+          cascade: true,
+        },
+      ]);
+    await expect(stop).toBeDisabled();
+
+    await page.touchscreen.tap(stopPoint.x, stopPoint.y);
+    await nextFrames(page, 4);
+    expect(
+      await page.evaluate(() => window.__lowerDock?.stops() ?? []),
+    ).toHaveLength(1);
+    expect(
+      await page.evaluate(() => window.__lowerDock?.openedChats() ?? []),
+    ).toEqual([]);
+    await expect(list).toBeVisible();
+
+    const belowStop = { x: stopPoint.x, y: stopPoint.y + 20 };
+    expect(belowStop.y).toBeGreaterThanOrEqual(rowBox.y);
+    expect(belowStop.y).toBeLessThanOrEqual(bottom(rowBox));
+
+    await page.touchscreen.tap(belowStop.x, belowStop.y);
+    await nextFrames(page, 4);
+    expect(
+      await page.evaluate(() => window.__lowerDock?.stops() ?? []),
+    ).toEqual([
+      {
+        epicId: "epic-lower-dock",
+        agentId: "agent-lower-dock-1",
+        cascade: true,
+      },
+    ]);
+    expect(
+      await page.evaluate(() => window.__lowerDock?.openedChats() ?? []),
+    ).toEqual([]);
+    await expect(list).toBeVisible();
+
+    await page.evaluate(() => {
+      window.__lowerDock?.releaseStops();
+    });
+  });
+});
+
+test.describe("worker row mouse press guards at desktop width", () => {
+  test("opens the worker when clicking empty space on its row", async ({
+    page,
+  }) => {
+    await open(page, {
+      working: "agents",
+      agents: 3,
+      failed: 0,
+      chips: "many",
+      list: "working",
+      view: "bots",
+    });
+
+    const list = page.locator('[data-worker-list="working"]');
+    const firstRow = list.locator('[data-testid="courier-worker-row"]').first();
+    const title = firstRow.getByRole("button", { name: "Filler agent 1" });
+    const state = firstRow.getByText("Working");
+    await expect(list).toBeVisible();
+    await expect(title).toBeVisible();
+    await expect(state).toBeVisible();
+
+    const rowBox = await boxOf(firstRow);
+    const titleBox = await boxOf(title);
+    const stateBox = await boxOf(state);
+    expect(stateBox.x - right(titleBox)).toBeGreaterThan(20);
+
+    const emptyPoint = {
+      x: Math.round((right(titleBox) + stateBox.x) / 2),
+      y: Math.round(rowBox.y + rowBox.height / 2),
+    };
+    const hitInEmptyRowSpace = await page.evaluate(
+      ([x, y]) => {
+        const hit = document.elementFromPoint(x, y);
+        return (
+          hit !== null &&
+          hit.closest('[data-testid="courier-worker-row"]') !== null &&
+          hit.closest("button, [data-row-control]") === null
+        );
+      },
+      [emptyPoint.x, emptyPoint.y] as const,
+    );
+    expect(hitInEmptyRowSpace).toBe(true);
+
+    await page.mouse.click(emptyPoint.x, emptyPoint.y);
+    await expect(list).toHaveCount(0);
+    await expect
+      .poll(() => page.evaluate(() => window.__lowerDock?.openedChats() ?? []))
+      .toEqual(["agent-lower-dock-1"]);
+  });
+
+  test("does not open or double-stop when clicking a disabled Stop button while its stop is pending", async ({
+    page,
+  }) => {
+    await open(page, {
+      working: "agents",
+      agents: 3,
+      failed: 0,
+      chips: "many",
+      list: "working",
+      view: "bots",
+    });
+
+    const list = page.locator('[data-worker-list="working"]');
+    const firstRow = list.locator('[data-testid="courier-worker-row"]').first();
+    const stop = firstRow.getByRole("button", { name: "Stop" });
+    await expect(list).toBeVisible();
+    await expect(stop).toBeVisible();
+
+    const stopBox = await boxOf(stop);
+    const stopPoint = {
+      x: Math.round(stopBox.x + stopBox.width / 2),
+      y: Math.round(stopBox.y + stopBox.height / 2),
+    };
+
+    await page.evaluate(() => {
+      window.__lowerDock?.clearStops();
+      window.__lowerDock?.holdStops();
+    });
+
+    await page.mouse.click(stopPoint.x, stopPoint.y);
+    await expect
+      .poll(() => page.evaluate(() => window.__lowerDock?.stops() ?? []))
+      .toEqual([
+        {
+          epicId: "epic-lower-dock",
+          agentId: "agent-lower-dock-1",
+          cascade: true,
+        },
+      ]);
+    await expect(stop).toBeDisabled();
+
+    await page.mouse.click(stopPoint.x, stopPoint.y);
+    await nextFrames(page, 4);
+    expect(
+      await page.evaluate(() => window.__lowerDock?.openedChats() ?? []),
+    ).toEqual([]);
+    await expect(list).toBeVisible();
+    expect(
+      await page.evaluate(() => window.__lowerDock?.stops() ?? []),
+    ).toHaveLength(1);
+
+    await page.evaluate(() => {
+      window.__lowerDock?.releaseStops();
+    });
+  });
+
+  test("does not open or stop when pressing Stop and releasing off it on the row", async ({
+    page,
+  }) => {
+    await open(page, {
+      working: "agents",
+      agents: 3,
+      failed: 0,
+      chips: "many",
+      list: "working",
+      view: "bots",
+    });
+
+    const list = page.locator('[data-worker-list="working"]');
+    const firstRow = list.locator('[data-testid="courier-worker-row"]').first();
+    const stop = firstRow.getByRole("button", { name: "Stop" });
+    await expect(list).toBeVisible();
+    await expect(stop).toBeVisible();
+
+    const stopBox = await boxOf(stop);
+    const stopPoint = {
+      x: Math.round(stopBox.x + stopBox.width / 2),
+      y: Math.round(stopBox.y + stopBox.height / 2),
+    };
+    const offStopX = Math.round(stopBox.x - 6);
+    const offStopHitsRow = await page.evaluate(
+      ([x, y]) => {
+        const hit = document.elementFromPoint(x, y);
+        return (
+          hit !== null &&
+          hit.closest('[data-testid="courier-worker-row"]') !== null &&
+          hit.closest("button, [data-row-control]") === null
+        );
+      },
+      [offStopX, stopPoint.y] as const,
+    );
+    expect(offStopHitsRow).toBe(true);
+
+    await page.evaluate(() => {
+      window.__lowerDock?.clearStops();
+    });
+
+    await page.mouse.move(stopPoint.x, stopPoint.y);
+    await page.mouse.down();
+    await page.mouse.move(offStopX, stopPoint.y);
+    await page.mouse.up();
+    await nextFrames(page, 4);
+
+    expect(
+      await page.evaluate(() => window.__lowerDock?.stops() ?? []),
+    ).toEqual([]);
+    expect(
+      await page.evaluate(() => window.__lowerDock?.openedChats() ?? []),
+    ).toEqual([]);
+    await expect(list).toBeVisible();
+  });
+
+  test("does not open when dragging across a row's state text", async ({
+    page,
+  }) => {
+    await open(page, {
+      working: "agents",
+      agents: 3,
+      failed: 0,
+      chips: "many",
+      list: "working",
+      view: "bots",
+    });
+
+    const list = page.locator('[data-worker-list="working"]');
+    const firstRow = list.locator('[data-testid="courier-worker-row"]').first();
+    const state = firstRow.getByText("Working");
+    await expect(list).toBeVisible();
+    await expect(state).toBeVisible();
+
+    const stateBox = await boxOf(state);
+    const startX = Math.round(stateBox.x + 2);
+    const midY = Math.round(stateBox.y + stateBox.height / 2);
+
+    await page.mouse.move(startX, midY);
+    await page.mouse.down();
+    await page.mouse.move(startX + 30, midY, { steps: 6 });
+    await page.mouse.up();
+    await nextFrames(page, 4);
+
+    expect(
+      await page.evaluate(() => window.__lowerDock?.openedChats() ?? []),
+    ).toEqual([]);
+    await expect(list).toBeVisible();
+  });
+
+  test("does not open the covered row when clicking an open state tooltip", async ({
+    page,
+  }) => {
+    await open(page, {
+      working: "agents",
+      agents: 3,
+      failed: 0,
+      chips: "many",
+      list: "working",
+      view: "bots",
+    });
+
+    const list = page.locator('[data-worker-list="working"]');
+    const workerRows = list.locator('[data-testid="courier-worker-row"]');
+    await expect(workerRows).toHaveCount(3);
+
+    await workerRows.nth(2).getByText("Working").hover();
+    const tooltip = page.locator('[data-slot="tooltip-content"]').first();
+    await expect(tooltip).toBeVisible();
+
+    const tooltipBox = await boxOf(tooltip);
+    const clickPoint = {
+      x: Math.round(tooltipBox.x + tooltipBox.width / 2),
+      y: Math.round(tooltipBox.y + tooltipBox.height / 2),
+    };
+
+    const rowBoxes = [
+      await boxOf(workerRows.nth(0)),
+      await boxOf(workerRows.nth(1)),
+      await boxOf(workerRows.nth(2)),
+    ];
+    const coversWorkerRow = rowBoxes.some(
+      (box) =>
+        clickPoint.x >= box.x &&
+        clickPoint.x <= right(box) &&
+        clickPoint.y >= box.y &&
+        clickPoint.y <= bottom(box),
+    );
+    expect(
+      coversWorkerRow,
+      `tooltip centre (${String(clickPoint.x)}, ${String(clickPoint.y)}) should cover a worker row`,
+    ).toBe(true);
+
+    await page.mouse.click(clickPoint.x, clickPoint.y);
+    await nextFrames(page, 4);
+
+    expect(
+      await page.evaluate(() => window.__lowerDock?.openedChats() ?? []),
+    ).toEqual([]);
+    await expect(list).toBeVisible();
+  });
 });
