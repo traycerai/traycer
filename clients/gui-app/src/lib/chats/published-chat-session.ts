@@ -386,6 +386,8 @@ export function publishedChatSessionState(
     requestTranscriptOrdinal: () => undefined,
     requestPassiveFollowBodyProof: () => undefined,
     completePassiveFollowBodyProof: () => undefined,
+    confirmTranscriptBodies: () => undefined,
+    isPassiveFollowBodyProofOpen: () => false,
     findReadOrdinal: null,
     requestFindReadOrdinal: () => undefined,
     heldReadOrdinals: [],

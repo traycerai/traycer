@@ -2439,6 +2439,17 @@ export interface ChatSessionState {
   ) => void;
   /** Retire a reader's attempt after its rendered suffix proves or the view closes. */
   completePassiveFollowBodyProof: (readerId: string) => void;
+  /**
+   * Asks for the held bodies in `range` to be confirmed current, as a follow
+   * proof does: the bots view's edge, for a row it cannot settle until then.
+   */
+  confirmTranscriptBodies: (range: OrdinalRange, readerId: string) => void;
+  /**
+   * Whether a body proof asked for under `readerId` is still being worked
+   * on: planned, awaiting its read, or with a retry left. `false` once the
+   * store has nothing more it will ask for it.
+   */
+  isPassiveFollowBodyProofOpen: (readerId: string) => boolean;
   /** See the implementation - holds a row hydrated for a surface that shows it. */
   holdTranscriptOrdinal: (ordinal: number) => () => void;
   /**
@@ -6810,6 +6821,8 @@ export function createChatSessionStoreWithNotificationDependencies(
       // Hold the outcomes until the suffix proves. Two reads can evict
       // each other's coverage under the shared budget.
       readonly reads: Map<number, PassiveFollowReadAttempt>;
+      /** Where its rows end: the transcript's end for a follow proof. */
+      toOrdinal: number | null;
       pending: {
         readonly kind: "proof" | "retry";
         readonly fromOrdinal: number;
@@ -7840,7 +7853,10 @@ export function createChatSessionStoreWithNotificationDependencies(
     ): OrdinalRange | null => {
       const planned = planPassiveFollowBodyRefresh(window, {
         fromOrdinal,
-        toOrdinal: window.rowCount,
+        toOrdinal: Math.min(
+          window.rowCount,
+          demand.toOrdinal ?? window.rowCount,
+        ),
       });
       if (planned === null) return null;
       const first = indexedPassiveAttempt(demand, window, planned.fromOrdinal);
@@ -8456,6 +8472,30 @@ export function createChatSessionStoreWithNotificationDependencies(
     const requestPlannedHydration = (): void => {
       requestOrdinaryHydration();
       if (options.opening !== undefined) requestOpeningHydration();
+    };
+    /** Asks for the held bodies from `fromOrdinal` to be confirmed current. */
+    const askBodyProof = (
+      range: {
+        readonly fromOrdinal: number;
+        readonly toOrdinal: number | null;
+      },
+      readerId: string,
+    ): void => {
+      if (disposed) return;
+      const { fromOrdinal, toOrdinal } = range;
+      const demand = passiveFollowDemands.get(readerId);
+      if (demand === undefined) {
+        passiveFollowDemands.set(readerId, {
+          proofId: Symbol(),
+          reads: new Map(),
+          toOrdinal,
+          pending: { kind: "proof", fromOrdinal },
+        });
+      } else {
+        demand.toOrdinal = toOrdinal;
+        demand.pending = { kind: "proof", fromOrdinal };
+      }
+      requestPlannedHydration();
     };
 
     /**
@@ -14775,18 +14815,10 @@ export function createChatSessionStoreWithNotificationDependencies(
       },
 
       requestPassiveFollowBodyProof: (fromOrdinal, readerId) => {
-        if (disposed) return;
-        const demand = passiveFollowDemands.get(readerId);
-        if (demand === undefined) {
-          passiveFollowDemands.set(readerId, {
-            proofId: Symbol(),
-            reads: new Map(),
-            pending: { kind: "proof", fromOrdinal },
-          });
-        } else {
-          demand.pending = { kind: "proof", fromOrdinal };
-        }
-        requestPlannedHydration();
+        askBodyProof({ fromOrdinal, toOrdinal: null }, readerId);
+      },
+      confirmTranscriptBodies: (range, readerId) => {
+        askBodyProof(range, readerId);
       },
       completePassiveFollowBodyProof: (readerId) => {
         const demand = passiveFollowDemands.get(readerId);
@@ -14794,6 +14826,20 @@ export function createChatSessionStoreWithNotificationDependencies(
         for (const { request } of demand.reads.values())
           clearPassiveRetry(request.requestId);
         passiveFollowDemands.delete(readerId);
+      },
+      isPassiveFollowBodyProofOpen: (readerId) => {
+        const demand = passiveFollowDemands.get(readerId);
+        if (demand === undefined) return false;
+        if (demand.pending !== null) return true;
+        for (const attempt of demand.reads.values()) {
+          if (
+            attempt.status === "awaiting" ||
+            (attempt.status === "retryable" &&
+              attempt.attempts < MAX_PASSIVE_READ_ATTEMPTS)
+          )
+            return true;
+        }
+        return false;
       },
 
       /**

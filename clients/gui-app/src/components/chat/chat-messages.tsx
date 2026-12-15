@@ -82,6 +82,7 @@ import {
   type ChatTranscriptRowHeightMemory,
 } from "@/components/chat/chat-transcript-row-height-memory";
 import {
+  EAGER_TAIL_ROW_COUNT,
   skeletonOrdinalByRowId,
   unhydratedRowCount,
 } from "@/stores/chats/transcript-window";
@@ -617,6 +618,92 @@ const EMPTY_ROW_INDEX_BY_KEY: ReadonlyMap<string, number> = new Map();
 /** Stable identity, so the legacy line's skeleton hand-off stays a no-op. */
 const EMPTY_ROW_SKELETON: readonly (RowSkeletonEntry | undefined)[] = [];
 const NO_LIST_ROWS: readonly TranscriptListRow[] = [];
+
+/** Whether the body held for `ordinal` still awaits confirmation. */
+function heldUnconfirmed(window: TranscriptWindow, ordinal: number): boolean {
+  const entry = window.skeleton[ordinal];
+  return (
+    entry !== undefined &&
+    window.passiveFollowBodyFences.get(ordinal) === entry.rowId
+  );
+}
+
+interface ReadyConfirmationTarget {
+  readonly ordinal: number;
+  /** The edge that shows its loading or failure. */
+  readonly side: "above" | "below";
+  /** Away from the drawn rows: toward older rows (-1) or newer ones (1). */
+  readonly step: -1 | 1;
+}
+
+/**
+ * The row the bots view cannot settle because its held body awaits
+ * confirmation, and that the reader is waiting on: a saved row it waits for,
+ * the cut at an edge the reader reached, or a pending row at the end.
+ */
+function readyConfirmationTarget(
+  window: TranscriptWindow,
+  pick: TranscriptReadyPick,
+  reach: { readonly atTop: boolean; readonly atBottom: boolean },
+): ReadyConfirmationTarget | null {
+  const held = (ordinal: number | null): ordinal is number =>
+    ordinal !== null && heldUnconfirmed(window, ordinal);
+  if (pick.kind === "waiting")
+    return held(pick.ordinal)
+      ? { ordinal: pick.ordinal, side: "above", step: -1 }
+      : null;
+  const { stretch } = pick;
+  if (reach.atTop && held(stretch.loadingAbove))
+    return { ordinal: stretch.loadingAbove, side: "above", step: -1 };
+  if (reach.atBottom && held(stretch.loadingBelow))
+    return { ordinal: stretch.loadingBelow, side: "below", step: 1 };
+  if (!reach.atBottom) return null;
+  const pending = stretch.pendingOrdinals.find((ordinal) => held(ordinal));
+  return pending === undefined
+    ? null
+    : { ordinal: pending, side: "above", step: 1 };
+}
+
+/**
+ * The bodies asked to be confirmed for `target`: it and the run of held,
+ * unconfirmed rows next to it away from the drawn rows, at most a page's
+ * worth of rows.
+ */
+function readyConfirmationRange(
+  window: TranscriptWindow,
+  target: ReadyConfirmationTarget,
+): OrdinalRange {
+  const { ordinal, step } = target;
+  let far = ordinal;
+  while (
+    Math.abs(far - ordinal) + 1 < EAGER_TAIL_ROW_COUNT &&
+    far + step >= 0 &&
+    far + step < window.rowCount &&
+    heldUnconfirmed(window, far + step)
+  )
+    far += step;
+  return {
+    fromOrdinal: Math.min(ordinal, far),
+    toOrdinal: Math.max(ordinal, far) + 1,
+  };
+}
+
+/** What a confirmation is asked once for: the row, its body and the index. */
+function readyConfirmationKey(
+  window: TranscriptWindow,
+  target: ReadyConfirmationTarget,
+): string | null {
+  const entry = window.skeleton[target.ordinal];
+  return entry === undefined
+    ? null
+    : `${window.epoch}:${target.ordinal}:${entry.bodyDigest}`;
+}
+
+/** Drops the asked keys of every index but `epoch`'s. */
+function forgetOtherEpochs(asked: Set<string>, epoch: number): void {
+  const prefix = `${epoch}:`;
+  for (const key of asked) if (!key.startsWith(prefix)) asked.delete(key);
+}
 
 /** Whether `stretch` draws the row `key` names (a row id or a part's key). */
 function stretchDrawsRow(
@@ -8006,6 +8093,75 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     readonly from: number;
     readonly to: number;
   } | null>(null);
+  // A row held with a body that awaits confirmation decides nothing, and no
+  // ordinary read asks for a row already held: the edge the reader waits at
+  // asks the store to confirm it. Once per row, body and index; when the
+  // store has nothing more to ask and the row is still unconfirmed, the edge
+  // fails with a retry instead of loading on.
+  const readyProofReaderId = `${instanceId}:ready-edge`;
+  const askedConfirmationsRef = useRef(new Set<string>());
+  const [unconfirmedEdge, setUnconfirmedEdge] = useState<{
+    readonly key: string;
+    readonly side: "above" | "below";
+  } | null>(null);
+  const askedProofKeyRef = useRef<string | null>(null);
+  const confirmReadyEdge = useCallback(
+    (reach: { readonly atTop: boolean; readonly atBottom: boolean }): void => {
+      const window = transcriptWindowRef.current;
+      const store = readerSession?.store;
+      const { pick } = readyRef.current;
+      if (window === null || store === undefined || pick === null) return;
+      const target = window.invalidated
+        ? null
+        : readyConfirmationTarget(window, pick, reach);
+      const key = target === null ? null : readyConfirmationKey(window, target);
+      const asked = askedConfirmationsRef.current;
+      forgetOtherEpochs(asked, window.epoch);
+      // A demand holds its reads until it completes: retire it once its row
+      // is confirmed or the edge waits on another, before asking again.
+      if (
+        askedProofKeyRef.current !== key &&
+        askedProofKeyRef.current !== null
+      ) {
+        store.getState().completePassiveFollowBodyProof(readyProofReaderId);
+        askedProofKeyRef.current = null;
+      }
+      if (target === null || key === null) {
+        setUnconfirmedEdge(null);
+        return;
+      }
+      if (!asked.has(key)) {
+        asked.add(key);
+        askedProofKeyRef.current = key;
+        setUnconfirmedEdge(null);
+        store
+          .getState()
+          .confirmTranscriptBodies(
+            readyConfirmationRange(window, target),
+            readyProofReaderId,
+          );
+        return;
+      }
+      // Judged on the store's window of this moment: a reply that confirmed
+      // the row has closed the proof and lifted its fence together.
+      const state = store.getState();
+      if (
+        !state.isPassiveFollowBodyProofOpen(readyProofReaderId) &&
+        readyConfirmationKey(state.transcriptWindow, target) === key &&
+        heldUnconfirmed(state.transcriptWindow, target.ordinal)
+      )
+        setUnconfirmedEdge({ key, side: target.side });
+    },
+    [readerSession, readyProofReaderId],
+  );
+  useEffect(
+    () => () => {
+      readerSession?.store
+        .getState()
+        .completePassiveFollowBodyProof(readyProofReaderId);
+    },
+    [readerSession, readyProofReaderId],
+  );
   const reportTranscriptDemand = useCallback((): void => {
     const rows = listRowsRef.current;
     const rendered = lastRenderedRowsRef.current;
@@ -8027,27 +8183,31 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           ? null
           : { fromOrdinal: pick.ordinal, toOrdinal: pick.ordinal + 1 },
       );
+      confirmReadyEdge({ atTop: true, atBottom: false });
       return;
     }
     if (edges === null) return;
     // A list with no row reports nothing: both its edges are in view.
     const empty = rows.length === 0;
     const slice = resolvedRowSliceRef.current;
+    const reach = {
+      atTop:
+        empty || (rendered !== null && slice.start === 0 && rendered.from <= 0),
+      atBottom:
+        empty ||
+        (rendered !== null &&
+          slice.end === chatRowsRef.current.length &&
+          rendered.to >= rows.length),
+    };
     onVisibleOrdinalRangeChange(
       readyStretchDemand({
         edges,
         visible: empty ? null : visibleRange,
-        atTop:
-          empty ||
-          (rendered !== null && slice.start === 0 && rendered.from <= 0),
-        atBottom:
-          empty ||
-          (rendered !== null &&
-            slice.end === chatRowsRef.current.length &&
-            rendered.to >= rows.length),
+        ...reach,
       }),
     );
-  }, [onVisibleOrdinalRangeChange]);
+    confirmReadyEdge(reach);
+  }, [confirmReadyEdge, onVisibleOrdinalRangeChange]);
   // A detached reader's row places the bot view's list, so a stretch that
   // splits under it keeps the reader's side. Moved only when the row leaves
   // what the list renders.
@@ -8421,12 +8581,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     (readyStretch?.rows.length === 0 &&
       ((readyEdges?.pending ?? null) !== null ||
         transcriptWindow?.invalidated === true));
-  const aboveEdge = stateOf(
-    waitingForReadyRow ? "loading" : readyEdges?.above.state,
-  );
-  const belowEdge = waitingForReadyRow
-    ? "none"
-    : stateOf(readyEdges?.below.state);
+  const aboveEdge =
+    unconfirmedEdge?.side === "above"
+      ? "failed"
+      : stateOf(waitingForReadyRow ? "loading" : readyEdges?.above.state);
+  let belowEdge = stateOf(readyEdges?.below.state);
+  if (waitingForReadyRow) belowEdge = "none";
+  if (unconfirmedEdge?.side === "below") belowEdge = "failed";
   const showsReadyEdges = readyPick !== null;
   const timelineEdges = useMemo(
     (): ChatTranscriptEdges | null =>
@@ -8435,7 +8596,16 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
             above: aboveEdge,
             below: belowEdge,
             onRetry: () => {
-              readerSession?.store.getState().retryFromUser();
+              if (readyConnectionDown)
+                readerSession?.store.getState().retryFromUser();
+              // A fresh demand: the exhausted one would close at once.
+              readerSession?.store
+                .getState()
+                .completePassiveFollowBodyProof(readyProofReaderId);
+              askedConfirmationsRef.current.clear();
+              askedProofKeyRef.current = null;
+              setUnconfirmedEdge(null);
+              reportTranscriptDemand();
             },
             onShowMore: (side) => {
               const at = readyRef.current.edges?.[side].drawnBoundary ?? null;
@@ -8449,7 +8619,15 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
             },
           }
         : null,
-    [aboveEdge, belowEdge, readerSession, showsReadyEdges],
+    [
+      aboveEdge,
+      belowEdge,
+      readerSession,
+      readyConnectionDown,
+      readyProofReaderId,
+      reportTranscriptDemand,
+      showsReadyEdges,
+    ],
   );
 
   const timeline = (
