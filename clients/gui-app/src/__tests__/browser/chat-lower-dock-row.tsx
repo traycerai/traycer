@@ -57,6 +57,7 @@ import { ComposerStartupTileContext } from "@/components/chat/composer/composer-
 import type { BoundRestoredChatDraft } from "@/lib/composer/restored-chat-draft";
 import type { StartupChatTile } from "@/lib/composer/startup-keys";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
+import type { AgentRow } from "@/hooks/agent/use-agent-stop-controls";
 import {
   SAMPLE_BACKGROUND_ITEMS,
   SAMPLE_NO_PENDING_STOPS,
@@ -148,6 +149,13 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
 const EPIC_ID = "epic-lower-dock";
 const CHAT_ID = "chat-lower-dock-bot";
 const HOST_ID = "host-lower-dock";
+/** The bot's own agent, which the worker list's Stop all stops. */
+const BOT_AGENT: AgentRow = {
+  id: CHAT_ID,
+  title: "Filler bot",
+  activity: "turn",
+  hostId: HOST_ID,
+};
 const RESTORED_TILE: StartupChatTile = {
   epicId: EPIC_ID,
   chatId: CHAT_ID,
@@ -680,6 +688,7 @@ export function LowerDockRowFixture(): ReactElement {
           listId={rowListId}
           workers={rowWorkers[rowShownList]}
           stopTargets={[]}
+          self={BOT_AGENT}
         />
       ),
   };
@@ -793,9 +802,11 @@ export function LowerDockRowFixture(): ReactElement {
                     <CourierWorkingLine
                       epicId={EPIC_ID}
                       chatId={CHAT_ID}
+                      self={BOT_AGENT}
                       workers={rowWorkers}
                       stopTargets={[]}
                       working={botWorks(state)}
+                      stepShown
                     />
                   </CourierBotDoingContext>
                 </CourierWorkingContext>
