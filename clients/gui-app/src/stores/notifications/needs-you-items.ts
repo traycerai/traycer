@@ -11,6 +11,7 @@ import {
 import { notificationChatOf } from "@/components/notifications/notification-chat";
 import {
   useMergedNotificationSelector,
+  sameOrderedItems,
   type MergedNotificationRow,
 } from "@/stores/notifications/merged-notifications";
 
@@ -208,12 +209,31 @@ function filedChatTitle(row: MergedNotificationRow): string | null {
   return row.filedChatTitle ?? null;
 }
 
-const filedPrompts = weakMapMemoize(
-  (rows: readonly MergedNotificationRow[]) => {
-    const items = selectNeedsYouItems(rows, filedChatTitle);
-    return { items, byEpic: groupNeedsYouByEpic(items) };
-  },
+const filedItems = weakMapMemoize(
+  (rows: readonly MergedNotificationRow[]) =>
+    selectNeedsYouItems(rows, filedChatTitle),
+  { resultEqualityCheck: sameOrderedItems },
 );
+
+// Equal task groups must have the same first item. Key by that item so a
+// departed task leaves no permanent cache entry under its id.
+const priorGroups = new WeakMap<
+  NeedsYouItem,
+  WeakRef<readonly NeedsYouItem[]>
+>();
+const filedByEpic = weakMapMemoize((items: readonly NeedsYouItem[]) => {
+  const groups = new Map<string, readonly NeedsYouItem[]>();
+  for (const [epicId, group] of groupNeedsYouByEpic(items)) {
+    const previous = priorGroups.get(group[0])?.deref();
+    if (previous !== undefined && sameOrderedItems(previous, group)) {
+      groups.set(epicId, previous);
+    } else {
+      groups.set(epicId, group);
+      priorGroups.set(group[0], new WeakRef(group));
+    }
+  }
+  return groups;
+});
 
 // Bot summaries only need the prompt and its destination. Live titles are
 // subscribed to by the surfaces that actually display them.
@@ -221,10 +241,10 @@ export function useFiledNeedsYouItems(
   epicId: string | null,
 ): readonly NeedsYouItem[] {
   return useMergedNotificationSelector((rows) => {
-    const filed = filedPrompts(rows);
+    const items = filedItems(rows);
     return epicId === null
-      ? filed.items
-      : (filed.byEpic.get(epicId) ?? NO_ITEMS);
+      ? items
+      : (filedByEpic(items).get(epicId) ?? NO_ITEMS);
   });
 }
 

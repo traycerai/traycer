@@ -1,4 +1,3 @@
-import { shallow } from "zustand/shallow";
 import { weakMapMemoize } from "reselect";
 import { useShallow } from "zustand/react/shallow";
 import { validatedFeedPayload } from "@/lib/notifications/feed-payload";
@@ -501,6 +500,12 @@ function useNotificationSnapshot<T>(read: () => T): T {
 
 const EMPTY_ROWS: readonly MergedNotificationRow[] = [];
 
+// Equal results keep one reference across readers, including a view opened
+// after a change to a different section. Order is part of the result.
+export function sameOrderedItems<T>(a: readonly T[], b: readonly T[]): boolean {
+  return a.length === b.length && a.every((item, index) => item === b[index]);
+}
+
 const roomEntriesById = weakMapMemoize(
   (entries: readonly NotificationEntry[]) =>
     new Map(entries.map((entry) => [entry.id, entry])),
@@ -563,7 +568,7 @@ const mergedRows = weakMapMemoize(
   {
     // A new copy version may admit a host delta, so always evaluate the join.
     // Keep one ordered result for every reader when only the summary changed.
-    resultEqualityCheck: shallow,
+    resultEqualityCheck: sameOrderedItems,
   },
 );
 
@@ -592,8 +597,9 @@ export function useMergedNotificationRows(): readonly MergedNotificationRow[] {
   return useMergedNotificationSelector((rows) => rows);
 }
 
-const mergedIds = weakMapMemoize((rows: readonly MergedNotificationRow[]) =>
-  rows.map((row) => row.feedId),
+const mergedIds = weakMapMemoize(
+  (rows: readonly MergedNotificationRow[]) => rows.map((row) => row.feedId),
+  { resultEqualityCheck: sameOrderedItems },
 );
 
 export function useMergedNotificationIds(): readonly string[] {
@@ -619,8 +625,10 @@ const occurrence = weakMapMemoize((row: MergedNotificationRow) => ({
   occurrenceKey: occurrenceKeyForNotification(row),
 }));
 
-const occurrences = weakMapMemoize((rows: readonly MergedNotificationRow[]) =>
-  rows.map((row) => occurrence(row)),
+const occurrences = weakMapMemoize(
+  (rows: readonly MergedNotificationRow[]) =>
+    rows.map((row) => occurrence(row)),
+  { resultEqualityCheck: sameOrderedItems },
 );
 
 /**
@@ -671,6 +679,7 @@ const attentionIds = weakMapMemoize(
       .sort(comparePartitionedAttentionOrder)
       .map((entry) => entry.row.feedId);
   },
+  { resultEqualityCheck: sameOrderedItems },
 );
 
 /**
@@ -748,6 +757,7 @@ const recentIds = weakMapMemoize(
       )
       .sort(compareRecentOrder)
       .map((row) => row.feedId),
+  { resultEqualityCheck: sameOrderedItems },
 );
 
 function rowFromLocalFeedId(input: {

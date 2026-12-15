@@ -304,6 +304,73 @@ describe("shared merged notification projection", () => {
     expect(renders.current).toBe(1);
   });
 
+  it("shares a nonempty Recent array when an attention-only row arrives", () => {
+    const recentRow = cloudRow("entry-recent", 10, "epic-1", 10);
+    act(() => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [recentRow],
+        summary: { totalCount: 1, unreadCount: 0, attentionCount: 0 },
+        version: 1,
+      });
+    });
+
+    const recent = renderHook(() => useRecentNotificationIds(), { wrapper });
+    const originalRecent = recent.result.current;
+    expect(originalRecent).toEqual([cloudNotificationFeedId("entry-recent")]);
+
+    const attentionRow = cloudRow("entry-attention", 20, "epic-1", null);
+    act(() => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [structuredClone(recentRow), attentionRow],
+        summary: { totalCount: 2, unreadCount: 1, attentionCount: 1 },
+        version: 2,
+      });
+    });
+
+    expect(recent.result.current).toBe(originalRecent);
+    const lateRecent = renderHook(() => useRecentNotificationIds(), {
+      wrapper,
+    });
+    expect(lateRecent.result.current).toBe(originalRecent);
+  });
+
+  it("shares task prompt arrays across readers and unrelated task updates", () => {
+    const first = cloudRow("entry-a", 10, "epic-1", null);
+    act(() => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [first],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
+        version: 1,
+      });
+    });
+
+    const firstReader = renderHook(() => useNeedsYouPrompts("epic-1"), {
+      wrapper,
+    });
+    const secondReader = renderHook(() => useNeedsYouPrompts("epic-1"), {
+      wrapper,
+    });
+    const originalPrompts = firstReader.result.current;
+    expect(originalPrompts).toHaveLength(1);
+    expect(secondReader.result.current).toBe(originalPrompts);
+
+    const unrelated = cloudRow("entry-b", 20, "epic-2", null);
+    act(() => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [structuredClone(first), unrelated],
+        summary: { totalCount: 2, unreadCount: 2, attentionCount: 2 },
+        version: 2,
+      });
+    });
+
+    expect(firstReader.result.current).toBe(originalPrompts);
+    expect(secondReader.result.current).toBe(originalPrompts);
+    const lateReader = renderHook(() => useNeedsYouPrompts("epic-1"), {
+      wrapper,
+    });
+    expect(lateReader.result.current).toBe(originalPrompts);
+  });
+
   it("keeps A stable when B is cleared after A's marker changes", () => {
     const first = cloudRow("entry-a", 10, "epic-1", null);
     const second = cloudRow("entry-b", 20, "epic-2", null);
