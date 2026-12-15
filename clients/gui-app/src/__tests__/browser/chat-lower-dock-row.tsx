@@ -11,6 +11,7 @@ import {
 import { LazyMotion, domAnimation } from "motion/react";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { InterviewQuestion } from "@traycer/protocol/persistence/epic/schemas";
 import type { SandboxListResponse } from "@traycer/protocol/host/sandbox-control";
@@ -591,6 +592,12 @@ export function LowerDockRowFixture(): ReactElement {
       </QueuedMessageStagesContext>
     </CourierLineContext>
   );
+  useEffect(() => {
+    if (binding === null) return;
+    binding.hostClient.setRequestContext(
+      createRendererContextFixture({ bearerToken: "fixture" }),
+    );
+  }, [binding]);
   useEffect(() => {
     if (new URLSearchParams(window.location.search).get("sandboxes") !== "1") {
       return;
