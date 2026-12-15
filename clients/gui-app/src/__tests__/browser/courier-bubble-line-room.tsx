@@ -12,7 +12,12 @@ import type { ChatMessageActions } from "@/components/chat/chat-message";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
-import { NO_COURIER_REACTIONS } from "@/components/courier/courier-reaction-pairing";
+import {
+  courierSendKey,
+  NO_COURIER_REACTIONS,
+  VIEWER_REACTION_KEY,
+  type CourierReactions,
+} from "@/components/courier/courier-reaction-pairing";
 import {
   CourierReactionsContext,
   type CourierReactionsValue,
@@ -59,7 +64,7 @@ import "@/index.css";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
 
 /**
- * A BUBBLE'S ACTIONS FLOAT ON ITS EDGE WITHOUT COVERING ANYTHING, in real Chrome.
+ * A BUBBLE'S ACTIONS AS A CORNER CAPSULE WITHOUT COVERING ANYTHING, in real Chrome.
  *
  * The real `ChatMessages` list under the bubble view's skin, in a bot's
  * conversation, over bubbles that end in each kind of content (one line, a
@@ -81,6 +86,8 @@ declare global {
       readonly setTheme: (mode: "light" | "dark") => void;
       /** Adds a send to the running turn, as the agent's next message would. */
       readonly appendSend: () => void;
+      /** Appends a bot row while the test keeps focus on a prior action. */
+      readonly appendBotMessage: () => void;
       /** The text of the reply the message box holds, or `null`. */
       readonly replyText: () => string | null;
       /** Whether a person's messages offer Edit, as one the host may change does. */
@@ -123,8 +130,15 @@ const GROUP = new URLSearchParams(window.location.search).get("group") === "1";
  */
 const MENTION =
   new URLSearchParams(window.location.search).get("mention") === "1";
-const SIDE_SCENE =
-  new URLSearchParams(window.location.search).get("scene") === "side";
+const SCENE = new URLSearchParams(window.location.search).get("scene");
+const SIDE_SCENE = SCENE === "side";
+/**
+ * `?scene=capsule`: screenshot scene for the corner capsule design, with a
+ * long bot reply, a reacted bot reply right under it, a short bot reply, an
+ * own message and a bot follow-up.
+ */
+const CAPSULE_SCENE = SCENE === "capsule";
+const HAS_PANE_CHROME = SIDE_SCENE || CAPSULE_SCENE;
 /** `?extra=1`: a one-word bot bubble and a bot bubble with a link after the first bot bubble, and a long bot bubble last. */
 const EXTRA_ROWS =
   new URLSearchParams(window.location.search).get("extra") === "1";
@@ -159,8 +173,17 @@ const TOOL_SWITCH =
   new URLSearchParams(window.location.search).get("toolswitch") === "1";
 /** `?react=1`: the person may react to the bot's messages, as on a host that takes reactions. */
 const REACT = new URLSearchParams(window.location.search).get("react") === "1";
+const CAPSULE_REACTIONS: CourierReactions = {
+  ...NO_COURIER_REACTIONS,
+  personReactionsBySend: new Map([
+    [
+      courierSendKey("record-1", "capsule-reacted"),
+      new Map([[VIEWER_REACTION_KEY, "👍"]]),
+    ],
+  ]),
+};
 const REACTIONS_VALUE: CourierReactionsValue = {
-  reactions: NO_COURIER_REACTIONS,
+  reactions: CAPSULE_SCENE ? CAPSULE_REACTIONS : NO_COURIER_REACTIONS,
   viewerUserId: VIEWER_ID,
   react: REACT ? () => undefined : null,
 };
@@ -480,8 +503,39 @@ function sideConversation(): ChatMessage[] {
   ];
 }
 
+/** The bubbles of `?scene=capsule`, in the order the list draws them. */
+function capsuleConversation(): ChatMessage[] {
+  const at = (minutes: number): number => START + minutes * MINUTE_MS;
+  return [
+    botRow(0, at(0), [
+      bubble(
+        "capsule-long",
+        at(0),
+        "I traced the missing rows to the nightly export. It skips a report when the person who created it has left the team. I changed the query to keep those reports and show \u201cFormer member\u201d in the owner column. The new test passes, and the totals now match the dashboard. I checked the CSV against last Friday\u2019s report too.",
+      ),
+    ]),
+    botRow(1, at(1), [
+      bubble(
+        "capsule-reacted",
+        at(1),
+        "The export now includes reports from former teammates. I checked the weekly file too, and the totals match.",
+      ),
+    ]),
+    botRow(2, at(2), [bubble("capsule-short", at(2), "All green.")]),
+    personRow(3, at(3), "Please check the export again before we ship."),
+    botRow(4, at(4), [
+      bubble(
+        "capsule-followup",
+        at(4),
+        "I\u2019ll check the weekly report too.",
+      ),
+    ]),
+  ];
+}
+
 function conversation(): ChatMessage[] {
   if (SIDE_SCENE) return sideConversation();
+  if (CAPSULE_SCENE) return capsuleConversation();
   const at = (minutes: number): number => START + minutes * MINUTE_MS;
   const later = START + 2 * DAY_MS;
   return [
@@ -668,8 +722,8 @@ function bindChats(): void {
 }
 if (!LATE_SCOPE) bindChats();
 
-// The side scene's bot offers Create thread once its computer takes thread creation.
-if (SIDE_SCENE) {
+// The side and capsule scenes' bot offers Create thread once its computer takes thread creation.
+if (HAS_PANE_CHROME) {
   recordNegotiatedHostManifest(HOST_ID, {
     "epic.createChat": { major: 1, minor: 6 },
   });
@@ -717,6 +771,15 @@ function Conversation(): ReactNode {
         );
       },
       setComposerInset: setInset,
+      appendBotMessage: () => {
+        const at = START + 20 * MINUTE_MS;
+        setMessages((before) => [
+          ...before,
+          botRow(20, at, [
+            bubble("appended-focus", at, "Appended after focus."),
+          ]),
+        ]);
+      },
       appendSend: () => {
         setMessages((before) =>
           before.map((message) =>
@@ -811,7 +874,7 @@ function Conversation(): ReactNode {
       </div>
     </CourierSkinContext>
   );
-  return REACT ? (
+  return REACT || CAPSULE_SCENE ? (
     <CourierReactionsContext value={REACTIONS_VALUE}>
       {skinned}
     </CourierReactionsContext>
@@ -841,7 +904,7 @@ export function CourierBubbleLineRoomFixture(): ReactNode {
           <TabHostContext value={HOST_ID}>
             <TombstonedProfileContext value={resolveRemovedProfile}>
               <div
-                data-testid={SIDE_SCENE ? "chat-tile" : undefined}
+                data-testid={HAS_PANE_CHROME ? "chat-tile" : undefined}
                 style={
                   Number.isFinite(PANE_WIDTH)
                     ? { width: PANE_WIDTH }
@@ -849,7 +912,7 @@ export function CourierBubbleLineRoomFixture(): ReactNode {
                 }
                 className="flex h-safe-dvh w-full flex-col bg-canvas text-canvas-foreground"
               >
-                {SIDE_SCENE ? (
+                {HAS_PANE_CHROME ? (
                   <div className="flex h-10 shrink-0 items-center border-b px-3">
                     <button type="button" data-testid="fixture-header-control">
                       Header
@@ -857,7 +920,7 @@ export function CourierBubbleLineRoomFixture(): ReactNode {
                   </div>
                 ) : null}
                 <Conversation />
-                {SIDE_SCENE ? (
+                {HAS_PANE_CHROME ? (
                   <div className="shrink-0 border-t p-2">
                     <textarea
                       data-testid="fixture-composer"
