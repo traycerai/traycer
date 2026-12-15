@@ -105,7 +105,7 @@ final class PushInstallationSecret {
         final PushBindingStore.Disk disk;
         String item;
         int failures;
-        int ambiguous;
+        int repairStreak;
         String staged;
 
         ReadBudget(PushBindingStore.Disk disk) throws PushBindingStore.BindingException {
@@ -116,11 +116,12 @@ final class PushInstallationSecret {
                 JSONObject status = new JSONObject(new String(bytes, StandardCharsets.UTF_8));
                 item = status.optString("item", null);
                 failures = status.getInt("failures");
-                ambiguous = status.getInt("ambiguous");
+                // Keep the stored field name so a pending repair survives an upgrade.
+                repairStreak = status.getInt("ambiguous");
                 staged = status.optString("staged", null);
-                if (failures < 0 || failures > READ_LIMIT || ambiguous < 0 || ambiguous > failures ||
+                if (failures < 0 || failures > READ_LIMIT || repairStreak < 0 || repairStreak > failures ||
                     (item != null && !item.matches("[0-9a-f]{32}")) ||
-                    (staged != null && (item == null || ambiguous != READ_LIMIT || !staged.matches("[0-9a-f]{32}")))) {
+                    (staged != null && (item == null || repairStreak != READ_LIMIT || !staged.matches("[0-9a-f]{32}")))) {
                     throw new ReadPausedException(false);
                 }
             } catch (IOException | JSONException error) {
@@ -133,7 +134,7 @@ final class PushInstallationSecret {
                 JSONObject status = new JSONObject();
                 status.put("item", item);
                 status.put("failures", failures);
-                status.put("ambiguous", ambiguous);
+                status.put("ambiguous", repairStreak);
                 status.put("staged", staged);
                 disk.write(status.toString().getBytes(StandardCharsets.UTF_8));
             } catch (IOException | JSONException error) {
@@ -195,7 +196,7 @@ final class PushInstallationSecret {
     private Item readCurrent(String origin, String installationId, String scope, ReadBudget reads, PushBindingStore.Run run,
             boolean probe) throws PushBindingStore.BindingException {
         if (reads.failures >= READ_LIMIT && (!probe || reads.staged != null)) {
-            throw new ReadPausedException(reads.ambiguous == READ_LIMIT);
+            throw new ReadPausedException(reads.repairStreak == READ_LIMIT);
         }
         // Eligibility, preparation and the final due check can visit the same
         // item for several rows. Use a single failure classification per run.
@@ -212,15 +213,16 @@ final class PushInstallationSecret {
             if (run != null) run.failedReads.put(scope, error);
             if (id != null && reads.item != null && !id.equals(reads.item)) {
                 reads.failures = 0;
-                reads.ambiguous = 0;
+                reads.repairStreak = 0;
             }
             reads.item = id;
             reads.failures = Math.min(READ_LIMIT, reads.failures + 1);
-            reads.ambiguous = error instanceof PushBindingStore.AmbiguousKeyException ?
-                Math.min(READ_LIMIT, reads.ambiguous + 1) : 0;
+            boolean qualifies = error instanceof PushBindingStore.AmbiguousKeyException ||
+                error instanceof PushBindingStore.DefinitiveKeyException;
+            reads.repairStreak = qualifies ? Math.min(READ_LIMIT, reads.repairStreak + 1) : 0;
             reads.save();
             if (run == null && error instanceof PushBindingStore.UnusableSecretException) throw error;
-            if (reads.failures >= READ_LIMIT) throw new ReadPausedException(reads.ambiguous == READ_LIMIT);
+            if (reads.failures >= READ_LIMIT) throw new ReadPausedException(reads.repairStreak == READ_LIMIT);
             throw error;
         }
         reads.clear();
@@ -262,7 +264,7 @@ final class PushInstallationSecret {
             if (stage) {
                 try {
                     return openItem(origin, installationId, scope, reads.staged);
-                } catch (PushBindingStore.UnusableSecretException lost) {
+                } catch (PushBindingStore.UnusableSecretException | PushBindingStore.DefinitiveKeyException lost) {
                     // Keep the repair pending even for an explicit probe. Replace
                     // the dead candidate's id only once its successor is durable.
                 }

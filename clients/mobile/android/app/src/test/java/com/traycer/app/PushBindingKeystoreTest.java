@@ -8,6 +8,8 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyPermanentlyInvalidatedException;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
@@ -22,6 +24,7 @@ import java.security.cert.Certificate;
 import java.security.spec.AlgorithmParameterSpec;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.Date;
 import java.util.Enumeration;
@@ -398,21 +401,67 @@ public class PushBindingKeystoreTest {
         );
     }
 
-    @Test
-    public void anUnrecoverableItemKeyFailsTheAttemptWithoutReadingTheControl() throws Exception {
+    /** The item key's failure is classified exactly as `expected`, never reads the control, and keeps everything. */
+    private void assertAnItemKeyFailureIsClassifiedAs(Class<? extends PushBindingStore.BindingException> expected, Exception failure)
+        throws Exception {
         confirmedItem();
         holdTheSigningKey();
-        store.failures.put(itemAlias(), new UnrecoverableKeyException("synthetic"));
+        store.failures.put(itemAlias(), failure);
         store.reads.clear();
 
-        Exception failure = assertThrows(PushBindingStore.BindingException.class,
+        Exception thrown = assertThrows(PushBindingStore.BindingException.class,
             () -> secrets.getOrCreate(ORIGIN, INSTALLATION_ID, false));
 
-        assertFalse(failure instanceof PushBindingStore.UnusableSecretException);
-        assertFalse(failure instanceof PushBindingStore.AmbiguousKeyException);
+        assertEquals(expected, thrown.getClass());
         assertFalse(readControl());
         assertTrue(store.deleted.isEmpty());
         assertEquals(1, disks.itemFiles(ORIGIN, INSTALLATION_ID));
+    }
+
+    private static UnrecoverableKeyException unrecoverableBecauseOf(Throwable cause) {
+        UnrecoverableKeyException error = new UnrecoverableKeyException("synthetic");
+        error.initCause(cause);
+        return error;
+    }
+
+    @Test
+    public void aBareUnrecoverableItemKeyIsDefinitive() throws Exception {
+        assertAnItemKeyFailureIsClassifiedAs(PushBindingStore.DefinitiveKeyException.class,
+            new UnrecoverableKeyException("synthetic"));
+    }
+
+    @Test
+    public void anUnrecoverableItemKeyCausedByAnInvalidationIsDefinitive() throws Exception {
+        assertAnItemKeyFailureIsClassifiedAs(PushBindingStore.DefinitiveKeyException.class,
+            unrecoverableBecauseOf(new KeyPermanentlyInvalidatedException()));
+    }
+
+    @Test
+    public void anUnrecoverableItemKeyCausedByATimeoutStaysTransient() throws Exception {
+        assertAnItemKeyFailureIsClassifiedAs(PushBindingStore.BindingException.class,
+            unrecoverableBecauseOf(new IOException("synthetic keystore timeout")));
+    }
+
+    @Test
+    public void aKeystoreServiceFailureOnTheItemKeyStaysTransient() throws Exception {
+        assertAnItemKeyFailureIsClassifiedAs(PushBindingStore.BindingException.class,
+            new IllegalStateException("synthetic keystore daemon outage"));
+    }
+
+    @Test
+    public void aChangedCiphertextFailingTheGcmTagIsDefinitiveWhileMalformedEncodingStaysUnusable() throws Exception {
+        confirmedItem();
+        String scope = itemScope();
+        String sealed = new String(disks.forIdentity(ORIGIN, INSTALLATION_ID).bytes, StandardCharsets.UTF_8);
+        int colon = sealed.indexOf(':');
+        byte[] ciphertext = Base64.getDecoder().decode(sealed.substring(colon + 1));
+        ciphertext[ciphertext.length - 1] ^= 1;
+        String flipped = sealed.substring(0, colon + 1) + Base64.getEncoder().encodeToString(ciphertext);
+
+        assertThrows(PushBindingStore.DefinitiveKeyException.class, () -> keys.openInstallation(INSTALLATION_ID, scope, flipped));
+        assertThrows(PushBindingStore.UnusableSecretException.class,
+            () -> keys.openInstallation(INSTALLATION_ID, scope, sealed.substring(0, colon + 1) + "***"));
+        assertTrue(store.deleted.isEmpty());
     }
 
     @Test

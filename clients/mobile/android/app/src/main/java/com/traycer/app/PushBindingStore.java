@@ -171,7 +171,7 @@ final class PushBindingStore {
             return sealInstallation(scope, value);
         }
 
-        /** As open, for the item of `installationId` sealed under `scope`. */
+        /** Only definitive key errors and the legacy double-null signal qualify for staged repair. */
         default String openInstallation(String installationId, String scope, String sealed) throws BindingException {
             return open(sealed);
         }
@@ -233,10 +233,17 @@ final class PushBindingStore {
         }
     }
 
-    /** Only the legacy null / readable signer / null sequence qualifies for repair. */
+    /** Legacy lookup returned null twice around a successful signing-key read. */
     static final class AmbiguousKeyException extends BindingException {
         AmbiguousKeyException() {
             super("the sealing key is unavailable");
+        }
+    }
+
+    /** The provider has established key loss or a failed authentication tag. */
+    static final class DefinitiveKeyException extends BindingException {
+        DefinitiveKeyException() {
+            super("the installation item cannot be opened");
         }
     }
 

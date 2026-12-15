@@ -5232,6 +5232,14 @@ public class PushBindingStoreTest {
         return all;
     }
 
+    private static PushBindingStore.BindingException definitive() {
+        return new PushBindingStore.DefinitiveKeyException();
+    }
+
+    private static PushBindingStore.BindingException doubleNull() {
+        return new PushBindingStore.AmbiguousKeyException();
+    }
+
     private static PushBindingStore.BindingException ordinary() {
         return new PushBindingStore.BindingException("synthetic any-cause read failure");
     }
@@ -5250,17 +5258,25 @@ public class PushBindingStoreTest {
 
     private String budgetBootId;
 
-    /** Two bearerless removes on a confirmed item; returns the incarnation of a third, open login. */
-    private long twoRetainedRemovesAndAnOpenLogin() throws Exception {
+    /** Two bearerless removes on a confirmed item, signed out. */
+    private void twoRetainedRemoves() throws Exception {
         budgetBootId = signIn();
         registerCurrentSecret();
         store.transition(budgetBootId, 2, false, null, null);
         store.transition(budgetBootId, 3, true, "user-b", "family-b");
         store.transition(budgetBootId, 4, false, null, null);
         assertEquals(2, rowCount());
-        long incarnation = store.transition(budgetBootId, 5, true, "user-c", "family-c")[0];
         transport.sent.clear();
-        return incarnation;
+    }
+
+    private long signInAgain() throws Exception {
+        return store.transition(budgetBootId, 5, true, "user-c", "family-c")[0];
+    }
+
+    /** Two bearerless removes on a confirmed item; returns the incarnation of a third, open login. */
+    private long twoRetainedRemovesAndAnOpenLogin() throws Exception {
+        twoRetainedRemoves();
+        return signInAgain();
     }
 
     private JSONObject appliedWithEcho(long incarnation, String secretHash) throws Exception {
@@ -5481,6 +5497,54 @@ public class PushBindingStoreTest {
         assertTrue(jobs.scheduled.isEmpty());
     }
 
+    @Test
+    public void definitiveAndDoubleNullEventsShareOneStreakThatRecoversOnALaterSignInByExactEcho() throws Exception {
+        Staged staged = candidateStaged(true, definitive(), doubleNull(), definitive(), definitive(),
+            doubleNull(), doubleNull(), definitive(), doubleNull());
+
+        assertTrue((Boolean) store.ack(staged.requestId, 200,
+            PushBindingStore.Answer.of(appliedWithEcho(staged.incarnation, staged.candidateHash)))[2]);
+
+        assertEquals(staged.candidateHash, currentInstallationSecret().hash());
+        assertTrue(currentInstallationSecret().confirmed);
+        transport.answer = answer("applied");
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        assertEquals(0, rowCount());
+    }
+
+    @Test
+    public void aSingleDefinitiveReadNeverReplacesTheItem() throws Exception {
+        assertRegistrationStagesNoReplacement(definitive());
+    }
+
+    @Test
+    public void aTransientReadInTheMiddleBreaksTheStreak() throws Exception {
+        assertRegistrationStagesNoReplacement(definitive(), definitive(), definitive(), definitive(),
+            ordinary(), doubleNull(), doubleNull(), doubleNull());
+    }
+
+    @Test
+    public void sevenDefinitiveReadsThenATransientOneNeverQualifyForReplacement() throws Exception {
+        PushBindingStore.BindingException[] events = repeated(READ_BUDGET, definitive());
+        events[READ_BUDGET - 1] = ordinary();
+        assertRegistrationStagesNoReplacement(events);
+    }
+
+    @Test
+    public void theStreakIsCappedAtEightSoLaterFailedRunsStillLeaveRepairAvailable() throws Exception {
+        long incarnation = twoRetainedRemovesAndAnOpenLogin();
+        long generation = store.providerToken("token-cap");
+        failedItemReadRuns(repeated(READ_BUDGET, definitive()));
+        int opens = keys.installationOpens;
+        for (int i = 0; i < 3; i++) assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        assertEquals(opens, keys.installationOpens);
+
+        assertNotNull(store.stampRegister(incarnation, generation, false));
+
+        assertEquals(2, secretDisks.itemFiles(ORIGIN, installationId()));
+        assertEquals(2, rowCount());
+    }
+
     private static final class Staged {
 
         long incarnation;
@@ -5496,13 +5560,16 @@ public class PushBindingStoreTest {
     }
 
     /** Two retained removes, eight ambiguous runs, then a register stamped on a staged candidate whose reply is lost. */
-    private Staged candidateStagedWithALostReply() throws Exception {
+    /** `failures` are the item's failed runs; the login opens before them, or only after (the later sign-in). */
+    private Staged candidateStaged(boolean signInAfterTheReads, PushBindingStore.BindingException... failures) throws Exception {
         Staged staged = new Staged();
-        staged.incarnation = twoRetainedRemovesAndAnOpenLogin();
+        if (signInAfterTheReads) twoRetainedRemoves();
+        else staged.incarnation = twoRetainedRemovesAndAnOpenLogin();
         staged.generation = store.providerToken("token-lost-reply");
         staged.oldHash = currentInstallationSecret().hash();
         staged.pointer = currentSecretPointer().bytes.clone();
-        failedItemReadRuns(repeated(READ_BUDGET, new PushBindingStore.AmbiguousKeyException()));
+        failedItemReadRuns(failures);
+        if (signInAfterTheReads) staged.incarnation = signInAgain();
         staged.requestId = store.stampRegister(staged.incarnation, staged.generation, false).getString("requestId");
         staged.candidateHash = new PushInstallationSecret(secretDisks, keys).read(ORIGIN, installationId()).hash();
         assertFalse(staged.oldHash.equals(staged.candidateHash));
@@ -5512,7 +5579,7 @@ public class PushBindingStoreTest {
 
     @Test
     public void aCrashAfterThePointerIsPromotedButBeforeTheBudgetIsClearedStillDrainsOnTheNextBoot() throws Exception {
-        Staged staged = candidateStagedWithALostReply();
+        Staged staged = candidateStaged(false, repeated(READ_BUDGET, doubleNull()));
         // The process dies as the budget is cleared, after the pointer has moved.
         readStatusDisk().duringNextWrite = () -> {
             throw new Error("synthetic crash while clearing the read budget");
@@ -5536,7 +5603,7 @@ public class PushBindingStoreTest {
 
     @Test
     public void aLostStagedCandidateIsReplacedByTheNextRegistrationAndTheOldEchoCannotPromoteIt() throws Exception {
-        Staged first = candidateStagedWithALostReply();
+        Staged first = candidateStaged(false, repeated(READ_BUDGET, doubleNull()));
         String lostId = new JSONObject(new String(readStatusDisk().bytes, StandardCharsets.UTF_8)).getString("staged");
         secretDisks.byScope.get(secretDisks.scope(ORIGIN, installationId()) + "-" + lostId).bytes = new byte[] {1, 2, 3};
         byte[] itemBefore = currentSecretDisk().bytes.clone();
