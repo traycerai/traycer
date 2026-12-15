@@ -11,14 +11,8 @@ export const settingsDetailsQueryKeys = {
     ["settings-details-export", subject] as const,
   secretCapabilities: (environmentId: string, viewerUserId: string) =>
     ["settings-secrets-capabilities", environmentId, viewerUserId] as const,
-  secretScopedList: (environmentId: string, viewerUserId: string) =>
-    ["settings-secrets-scoped-list", environmentId, viewerUserId] as const,
-  secretAccess: (
-    environmentId: string,
-    secretId: string,
-    viewerUserId: string,
-  ) =>
-    ["settings-secrets-access", environmentId, secretId, viewerUserId] as const,
+  secretAccessList: (environmentId: string, viewerUserId: string) =>
+    ["settings-secrets-access-list", environmentId, viewerUserId] as const,
 };
 
 export const settingsDetailsMutationKeys = {

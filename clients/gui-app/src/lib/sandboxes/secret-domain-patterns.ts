@@ -1,117 +1,19 @@
 /**
- * Client-side domain pattern parsing, normalization, checkbox synchronization,
- * whole-label DNS matching, and live apex preview for scoped secret access.
+ * Domain pattern syntax for a key's domain limits: parsing, normalization,
+ * the Include subdomains checkbox and each row's preview. Which domains are
+ * too broad to accept is the server's refusal to make.
  */
 
 export const MAX_SECRET_DOMAIN_PATTERNS = 16;
 
 export const INVALID_DOMAIN_PATTERN_MESSAGE =
   "Use a domain like api.example.com or *.example.com.";
-export const PUBLIC_SUFFIX_PATTERN_MESSAGE =
-  "Choose a specific domain instead of a public suffix.";
 export const DUPLICATE_DOMAIN_PATTERN_MESSAGE =
   "This domain is already listed.";
 
 const DNS_LABEL_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const ALL_DIGITS_PATTERN = /^\d+$/;
 const NUMERIC_HOST_PATTERN = /^[0-9a-fx.]+$/;
-
-/**
- * Multi-label public TLD suffixes that require at least one registrable label
- * beneath them for both exact and wildcard rules.
- */
-const MULTI_LABEL_PUBLIC_SUFFIXES: ReadonlySet<string> = new Set([
-  "ac.jp",
-  "ac.kr",
-  "ac.nz",
-  "ac.uk",
-  "ac.za",
-  "co.id",
-  "co.il",
-  "co.in",
-  "co.jp",
-  "co.kr",
-  "co.nz",
-  "co.th",
-  "co.uk",
-  "co.za",
-  "com.ar",
-  "com.au",
-  "com.br",
-  "com.cn",
-  "com.co",
-  "com.hk",
-  "com.mx",
-  "com.my",
-  "com.ng",
-  "com.pe",
-  "com.ph",
-  "com.pl",
-  "com.sa",
-  "com.sg",
-  "com.tr",
-  "com.tw",
-  "com.ua",
-  "com.vn",
-  "edu.au",
-  "edu.BR".toLowerCase(),
-  "edu.cn",
-  "edu.in",
-  "edu.mx",
-  "edu.sg",
-  "eu.org",
-  "gov.au",
-  "gov.br",
-  "gov.in",
-  "gov.uk",
-  "ltd.uk",
-  "me.uk",
-  "ne.jp",
-  "net.au",
-  "net.br",
-  "net.cn",
-  "net.in",
-  "net.nz",
-  "net.uk",
-  "or.jp",
-  "or.kr",
-  "org.au",
-  "org.br",
-  "org.cn",
-  "org.in",
-  "org.nz",
-  "org.uk",
-  "org.za",
-  "plc.uk",
-]);
-
-/**
- * Shared multi-tenant hosting domains where a wildcard rule (`*.suffix`) would
- * span unrelated tenants and is rejected on the client as well as the server.
- */
-const SHARED_MULTI_TENANT_SUFFIXES: ReadonlySet<string> = new Set([
-  "amazonaws.com",
-  "azurewebsites.net",
-  "cloudflarepages.com",
-  "cloudfront.net",
-  "firebaseapp.com",
-  "fly.dev",
-  "github.io",
-  "githubusercontent.com",
-  "herokuapp.com",
-  "netlify.app",
-  "ngrok-free.app",
-  "ngrok.app",
-  "ngrok.io",
-  "onrender.com",
-  "pages.dev",
-  "railway.app",
-  "run.app",
-  "trycloudflare.com",
-  "vercel.app",
-  "web.app",
-  "workers.dev",
-]);
 
 export interface ParsedSecretDomainPattern {
   readonly canonical: string;
@@ -125,7 +27,6 @@ export type SecretDomainPatternValidation =
       readonly includeSubdomains: boolean;
       readonly canToggleSubdomains: boolean;
       readonly previewText: "";
-      readonly errorText: null;
     }
   | {
       readonly kind: "valid";
@@ -133,14 +34,12 @@ export type SecretDomainPatternValidation =
       readonly includeSubdomains: boolean;
       readonly canToggleSubdomains: true;
       readonly previewText: string;
-      readonly errorText: null;
     }
   | {
       readonly kind: "invalid";
       readonly includeSubdomains: boolean;
       readonly canToggleSubdomains: boolean;
       readonly previewText: string;
-      readonly errorText: string;
     };
 
 export interface EvaluatedSecretDomainPatternList {
@@ -165,19 +64,6 @@ function isValidDnsHostname(domain: string): boolean {
   return labels.every((label) => DNS_LABEL_PATTERN.test(label));
 }
 
-function isRejectedPublicOrSharedSuffix(
-  baseDomain: string,
-  includeSubdomains: boolean,
-): boolean {
-  if (MULTI_LABEL_PUBLIC_SUFFIXES.has(baseDomain)) {
-    return true;
-  }
-  if (includeSubdomains && SHARED_MULTI_TENANT_SUFFIXES.has(baseDomain)) {
-    return true;
-  }
-  return false;
-}
-
 function secretDomainPatternPreview(parsed: ParsedSecretDomainPattern): string {
   return parsed.includeSubdomains
     ? `Matches ${parsed.baseDomain} and all its subdomains.`
@@ -194,45 +80,18 @@ export function validateSingleSecretDomainPattern(
       includeSubdomains: false,
       canToggleSubdomains: false,
       previewText: "",
-      errorText: null,
     };
   }
   const includeSubdomains = trimmed.startsWith("*.");
-  const rawBase = includeSubdomains ? trimmed.slice(2) : trimmed;
-  if (
-    rawBase.includes("*") ||
-    rawBase.includes("/") ||
-    rawBase.includes(":") ||
-    rawBase.includes("?") ||
-    rawBase.includes("#") ||
-    rawBase.includes("@") ||
-    rawBase.includes(" ")
-  ) {
-    return {
-      kind: "invalid",
-      includeSubdomains,
-      canToggleSubdomains: includeSubdomains,
-      previewText: INVALID_DOMAIN_PATTERN_MESSAGE,
-      errorText: INVALID_DOMAIN_PATTERN_MESSAGE,
-    };
-  }
-  const baseDomain = stripSingleTrailingDot(rawBase);
+  const baseDomain = stripSingleTrailingDot(
+    includeSubdomains ? trimmed.slice(2) : trimmed,
+  );
   if (!isValidDnsHostname(baseDomain)) {
     return {
       kind: "invalid",
       includeSubdomains,
       canToggleSubdomains: includeSubdomains,
       previewText: INVALID_DOMAIN_PATTERN_MESSAGE,
-      errorText: INVALID_DOMAIN_PATTERN_MESSAGE,
-    };
-  }
-  if (isRejectedPublicOrSharedSuffix(baseDomain, includeSubdomains)) {
-    return {
-      kind: "invalid",
-      includeSubdomains,
-      canToggleSubdomains: true,
-      previewText: PUBLIC_SUFFIX_PATTERN_MESSAGE,
-      errorText: PUBLIC_SUFFIX_PATTERN_MESSAGE,
     };
   }
   const parsed: ParsedSecretDomainPattern = {
@@ -246,7 +105,6 @@ export function validateSingleSecretDomainPattern(
     includeSubdomains,
     canToggleSubdomains: true,
     previewText: secretDomainPatternPreview(parsed),
-    errorText: null,
   };
 }
 
@@ -290,7 +148,6 @@ export function evaluateSecretDomainPatterns(
         includeSubdomains: parsed.includeSubdomains,
         canToggleSubdomains: true,
         previewText: DUPLICATE_DOMAIN_PATTERN_MESSAGE,
-        errorText: DUPLICATE_DOMAIN_PATTERN_MESSAGE,
       });
       continue;
     }

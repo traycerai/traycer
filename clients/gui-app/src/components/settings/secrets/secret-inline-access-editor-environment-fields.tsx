@@ -1,41 +1,29 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import type { EnvironmentSecretsNetworkPolicyView } from "@/hooks/environment/team/use-environment-secret-access";
+import type {
+  DomainPatternRow,
+  DomainPatternRowsDraft,
+} from "@/components/settings/secrets/secret-inline-editor-environment-draft";
 import {
-  environmentRestrictionHint,
-  type SecretInlineAccessEnvironmentContext,
-} from "@/components/settings/secrets/secret-inline-access-editor-environment.model";
-import { describePreviewSecretDomainReach } from "@/lib/sandboxes/secret-domain-reach";
-import { secretEnvironmentWidenDisclosureLine } from "@/lib/sandboxes/secrets-page-copy";
+  MAX_SECRET_DOMAIN_PATTERNS,
+  type SecretDomainPatternValidation,
+} from "@/lib/sandboxes/secret-domain-patterns";
+import { environmentNetworkPolicyAllowListNote } from "@/lib/sandboxes/secrets-page-copy";
+import { cn } from "@/lib/utils";
 
 function AllowedDomainsBody(props: {
   readonly environmentLabel: string;
-  readonly capabilitiesLoaded: boolean;
-  readonly isLoadingAccess: boolean;
-  readonly allowList: readonly string[] | null;
-  readonly policyMode: "warn" | "enforce" | null;
+  readonly networkPolicy: EnvironmentSecretsNetworkPolicyView | null;
 }): ReactNode {
-  if (props.isLoadingAccess && !props.capabilitiesLoaded) {
+  if (props.networkPolicy === null) {
     return (
-      <p className="text-ui-xs text-muted-foreground">
-        Loading this environment&apos;s network policy…
-      </p>
-    );
-  }
-  if (!props.capabilitiesLoaded || props.allowList === null) {
-    return (
-      <p
-        className="text-ui-xs text-muted-foreground"
-        data-testid="secret-access-allowed-domains-unavailable"
-      >
+      <p data-testid="secret-allowed-domains-unavailable">
         This environment&apos;s network policy is unavailable right now.
-      </p>
-    );
-  }
-  if (props.allowList.length === 0) {
-    return (
-      <p className="text-ui-xs text-muted-foreground">
-        {props.environmentLabel} has no published permitted destinations to
-        show.
       </p>
     );
   }
@@ -48,104 +36,188 @@ function AllowedDomainsBody(props: {
         These are the domains this environment can reach. A limit on a key can
         only narrow this list.
       </p>
-      {props.policyMode === "warn" ? (
+      <p className="pt-1">
+        {environmentNetworkPolicyAllowListNote(props.networkPolicy.mode)}
+      </p>
+      {props.networkPolicy.allow.length === 0 ? (
         <p className="pt-1">
-          Warn mode: this list is not exhaustive. Other destinations may still
-          be permitted.
+          {props.environmentLabel} has no published permitted destinations to
+          show.
         </p>
-      ) : null}
-      <ul className="mt-2 flex max-h-40 flex-col gap-0.5 overflow-y-auto font-mono text-foreground">
-        {props.allowList.map((entry) => (
-          <li key={entry}>{entry}</li>
-        ))}
-      </ul>
+      ) : (
+        <ul className="mt-2 flex max-h-40 flex-col gap-0.5 overflow-y-auto font-mono text-foreground">
+          {props.networkPolicy.allow.map((entry) => (
+            <li key={entry}>{entry}</li>
+          ))}
+        </ul>
+      )}
     </>
   );
 }
 
-export function EnvironmentAccessPolicyFields(props: {
-  readonly environment: SecretInlineAccessEnvironmentContext;
-  readonly draftPatterns: readonly string[];
-  readonly isLoadingAccess: boolean;
+/** "View allowed domains": the environment's network policy, which a limit only narrows. */
+export function AllowedDomainsDisclosure(props: {
+  readonly environmentLabel: string;
+  readonly networkPolicy: EnvironmentSecretsNetworkPolicyView | null;
   readonly disabled: boolean;
 }): ReactNode {
-  const [showAllowed, setShowAllowed] = useState(false);
-  const reachSummary = describePreviewSecretDomainReach({
-    patterns: props.draftPatterns,
-    environmentLabel: props.environment.environmentLabel,
-    networkPolicy: props.environment.networkPolicy,
-    capabilitiesLoaded: props.environment.capabilitiesLoaded,
-  });
-  const allowList = props.environment.networkPolicy?.allow ?? null;
-  const policyMode = props.environment.networkPolicy?.mode ?? null;
+  const [open, setOpen] = useState(false);
+  return (
+    <div data-testid="secret-view-allowed-domains">
+      <Button
+        type="button"
+        variant="link"
+        size="inline-xs"
+        aria-expanded={open}
+        disabled={props.disabled}
+        onClick={() => setOpen((prior) => !prior)}
+      >
+        View allowed domains
+      </Button>
+      {open ? (
+        <div
+          className="mt-2 rounded-md bg-foreground/6 px-2.5 py-2 text-ui-xs text-muted-foreground"
+          data-testid="secret-allowed-domains-body"
+        >
+          <AllowedDomainsBody
+            environmentLabel={props.environmentLabel}
+            networkPolicy={props.networkPolicy}
+          />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function DomainPatternRowItem(props: {
+  readonly row: DomainPatternRow;
+  readonly validation: SecretDomainPatternValidation;
+  readonly baseId: string;
+  readonly disabled: boolean;
+  readonly shouldFocus: boolean;
+  readonly onChangeValue: (id: number, value: string) => void;
+  readonly onToggleSubdomains: (id: number, checked: boolean) => void;
+  readonly onRemove: (id: number) => void;
+}): ReactNode {
+  const { row, validation } = props;
+  const inputId = `${props.baseId}-pattern-${row.id}`;
+  const checkboxId = `${props.baseId}-subdomains-${row.id}`;
+  const previewId = `${props.baseId}-coverage-${row.id}`;
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const isInvalid = validation.kind === "invalid";
+
+  useEffect(() => {
+    if (props.shouldFocus) inputRef.current?.focus({ preventScroll: true });
+  }, [props.shouldFocus]);
 
   return (
-    <div className="flex flex-col gap-2.5">
-      <p
-        className="text-ui-xs text-muted-foreground"
-        data-testid="secret-access-restriction-hint"
-      >
-        {environmentRestrictionHint(props.environment.environmentLabel)}
-      </p>
-      <div data-testid="secret-access-view-allowed-domains">
+    <div
+      className="flex flex-col gap-1 border-b border-border/40 pb-2.5 last:border-b-0 last:pb-0"
+      data-testid="secret-access-pattern-row"
+    >
+      <Label htmlFor={inputId} size="xs">
+        Domain pattern
+      </Label>
+      <div className="flex items-center gap-1.5">
+        <Input
+          id={inputId}
+          ref={inputRef}
+          font="mono"
+          type="text"
+          autoComplete="off"
+          autoCapitalize="off"
+          autoCorrect="off"
+          spellCheck={false}
+          placeholder="e.g. api.example.com"
+          value={row.value}
+          disabled={props.disabled}
+          aria-invalid={isInvalid ? true : undefined}
+          aria-describedby={previewId}
+          onChange={(event) =>
+            props.onChangeValue(row.id, event.currentTarget.value)
+          }
+          data-testid="secret-access-pattern-input"
+        />
         <Button
           type="button"
-          variant="link"
-          size="inline-xs"
+          variant="muted-destructive"
+          size="icon-sm-touch"
           disabled={props.disabled}
-          onClick={() => setShowAllowed((open) => !open)}
+          aria-label="Remove pattern"
+          onClick={() => props.onRemove(row.id)}
+          data-testid="secret-access-pattern-remove"
         >
-          View allowed domains
+          <Trash2 className="size-4" aria-hidden />
         </Button>
-        {showAllowed ? (
-          <div
-            className="mt-2 rounded-md bg-foreground/6 px-2.5 py-2 text-ui-xs text-muted-foreground"
-            data-testid="secret-access-allowed-domains-body"
-          >
-            <AllowedDomainsBody
-              environmentLabel={props.environment.environmentLabel}
-              capabilitiesLoaded={props.environment.capabilitiesLoaded}
-              isLoadingAccess={props.isLoadingAccess}
-              allowList={allowList}
-              policyMode={policyMode}
-            />
-          </div>
-        ) : null}
+      </div>
+      <div className="flex items-center gap-2 pt-1">
+        <Checkbox
+          id={checkboxId}
+          checked={validation.includeSubdomains}
+          disabled={props.disabled || !validation.canToggleSubdomains}
+          aria-describedby={previewId}
+          onCheckedChange={(checked) =>
+            props.onToggleSubdomains(row.id, checked === true)
+          }
+          data-testid="secret-access-include-subdomains"
+        />
+        <Label htmlFor={checkboxId} variant="option" size="xs">
+          Include subdomains
+        </Label>
       </div>
       <p
-        className="text-ui-xs text-muted-foreground"
-        data-testid="secret-access-environment-scope"
+        id={previewId}
+        aria-live="polite"
+        className={cn(
+          "min-h-4 text-ui-xs",
+          isInvalid ? "text-destructive" : "text-muted-foreground",
+        )}
+        data-testid="secret-access-pattern-preview"
       >
-        {reachSummary}
+        {validation.previewText}
       </p>
     </div>
   );
 }
 
-export function EnvironmentAccessWidenPanel(props: {
-  readonly configurationName: string;
+/** The drafted pattern rows and Add pattern, with `trailing` beside it. */
+export function DomainPatternFields(props: {
+  readonly draft: DomainPatternRowsDraft;
   readonly disabled: boolean;
-  readonly onConfirm: () => void;
+  readonly trailing: ReactNode;
 }): ReactNode {
+  const baseId = useId();
+  const { draft } = props;
   return (
-    <div
-      className="flex flex-col gap-2 rounded-md border border-border/60 bg-muted/20 px-3 py-2"
-      data-testid="secret-access-widen-disclosure"
-    >
-      <p className="text-ui-xs text-muted-foreground">
-        {secretEnvironmentWidenDisclosureLine(props.configurationName)}
-      </p>
-      <div className="flex justify-end">
-        <Button
-          type="button"
-          variant="default"
-          size="sm"
+    <div className="flex flex-col gap-2.5">
+      {draft.rows.map((row, index) => (
+        <DomainPatternRowItem
+          key={row.id}
+          row={row}
+          validation={draft.evaluated.rows[index]}
+          baseId={baseId}
           disabled={props.disabled}
-          onClick={props.onConfirm}
-          data-testid="secret-access-widen-confirm"
-        >
-          Widen access
-        </Button>
+          shouldFocus={draft.focusRowId === row.id}
+          onChangeValue={draft.change}
+          onToggleSubdomains={draft.toggleSubdomains}
+          onRemove={draft.remove}
+        />
+      ))}
+      <div className="flex flex-wrap items-center gap-2">
+        {draft.rows.length < MAX_SECRET_DOMAIN_PATTERNS ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={props.disabled}
+            onClick={draft.add}
+            data-testid="secret-access-add-pattern"
+          >
+            <Plus className="size-3.5" aria-hidden />
+            Add pattern
+          </Button>
+        ) : null}
+        {props.trailing}
       </div>
     </div>
   );

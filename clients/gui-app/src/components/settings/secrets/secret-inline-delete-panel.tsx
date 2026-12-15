@@ -17,8 +17,6 @@ export interface SecretUsedByNotice {
 export interface SecretInlineDeletePanelProps {
   readonly secretName: string;
   readonly impactLine: string;
-  /** Names every sandbox that loses access when the summary is a count. */
-  readonly impactHolderLabels: readonly string[] | null;
   readonly usedBy: SecretUsedByNotice | null;
   readonly blockedReason: string | null;
   readonly errorText: string | null;
@@ -78,19 +76,6 @@ export function SecretInlineDeletePanel(
         >
           {props.impactLine}
         </p>
-        {props.impactHolderLabels !== null &&
-        props.impactHolderLabels.length > 1 ? (
-          <details className="text-ui-xs text-muted-foreground">
-            <summary className="cursor-pointer" onKeyDown={handleKeyDown}>
-              Which sandboxes
-            </summary>
-            <ul className="mt-1 list-inside list-disc">
-              {props.impactHolderLabels.map((label) => (
-                <li key={label}>{label}</li>
-              ))}
-            </ul>
-          </details>
-        ) : null}
         {props.usedBy !== null ? (
           <p
             className="text-ui-xs text-muted-foreground"

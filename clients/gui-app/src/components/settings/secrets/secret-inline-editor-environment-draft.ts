@@ -1,5 +1,4 @@
-import { useRef, useState } from "react";
-import type { EnvironmentSecretsNetworkPolicyView } from "@/hooks/environment/team/use-secret-scoped-access";
+import { useCallback, useState } from "react";
 import {
   MAX_SECRET_DOMAIN_PATTERNS,
   evaluateSecretDomainPatterns,
@@ -7,148 +6,101 @@ import {
   type EvaluatedSecretDomainPatternList,
 } from "@/lib/sandboxes/secret-domain-patterns";
 
-export interface SecretInlineEditorEnvironmentCreateContext {
-  readonly environmentLabel: string;
-  readonly networkPolicy: EnvironmentSecretsNetworkPolicyView | null;
-}
-
-export interface SecretInlineEnvironmentPatternRow {
+export interface DomainPatternRow {
   readonly id: number;
   readonly value: string;
 }
 
-export interface SecretInlineEnvironmentCreateDraft {
-  readonly showEnvironmentCreate: boolean;
-  readonly limitExpanded: boolean;
-  readonly limitsEngaged: boolean;
-  readonly patternRows: readonly SecretInlineEnvironmentPatternRow[];
-  readonly evaluatedPatterns: EvaluatedSecretDomainPatternList;
-  readonly resolvedPatterns: readonly string[];
-  readonly limitsInvalid: boolean;
-  readonly toggleLimitDomains: () => void;
-  readonly removeLimits: () => void;
-  readonly addPatternRow: () => void;
-  readonly changePatternValue: (id: number, value: string) => void;
-  readonly togglePatternSubdomains: (id: number, checked: boolean) => void;
-  readonly removePatternRow: (id: number) => void;
-  readonly resetEnvironmentDraft: () => void;
-  readonly environmentHasDraft: boolean;
+/** A key's domain limits while they are typed, for Add and for Domain limits. */
+export interface DomainPatternRowsDraft {
+  readonly rows: readonly DomainPatternRow[];
+  readonly evaluated: EvaluatedSecretDomainPatternList;
+  /** A row is empty or invalid, so the limits cannot be saved yet. */
+  readonly incomplete: boolean;
+  readonly focusRowId: number | null;
+  readonly add: () => void;
+  readonly remove: (id: number) => void;
+  readonly change: (id: number, value: string) => void;
+  readonly toggleSubdomains: (id: number, checked: boolean) => void;
+  readonly reset: (values: readonly string[]) => void;
+}
+
+interface DomainPatternRowsState {
+  /** Ids only grow, so a removed row's id is never handed to another row. */
+  readonly nextId: number;
+  readonly rows: readonly DomainPatternRow[];
   readonly focusRowId: number | null;
 }
 
-function buildInitialPatternRows(): readonly SecretInlineEnvironmentPatternRow[] {
-  return [{ id: 1, value: "" }];
+function editRow(
+  state: DomainPatternRowsState,
+  id: number,
+  next: (value: string) => string,
+): DomainPatternRowsState {
+  return {
+    ...state,
+    rows: state.rows.map((row) =>
+      row.id === id ? { id, value: next(row.value) } : row,
+    ),
+  };
 }
 
-export function useSecretInlineEnvironmentCreateDraft(
-  environment: SecretInlineEditorEnvironmentCreateContext | null,
-): SecretInlineEnvironmentCreateDraft {
-  const [limitExpanded, setLimitExpanded] = useState(false);
-  const [limitsEngaged, setLimitsEngaged] = useState(false);
-  const [rows, setRows] = useState<
-    readonly SecretInlineEnvironmentPatternRow[]
-  >(buildInitialPatternRows);
-  const nextIdRef = useRef(2);
-  const [focusRowId, setFocusRowId] = useState<number | null>(null);
-
-  const showEnvironmentCreate = environment !== null;
-  const rowValues = rows.map((row) => row.value);
-  const evaluatedPatterns = evaluateSecretDomainPatterns(rowValues);
-  const resolvedPatterns =
-    showEnvironmentCreate && limitsEngaged
-      ? evaluatedPatterns.canonicalPatterns
-      : [];
-
-  const limitsInvalid =
-    limitsEngaged &&
-    (evaluatedPatterns.hasErrors ||
-      evaluatedPatterns.canonicalPatterns.length === 0);
-
-  const environmentHasDraft =
-    limitsEngaged || rowValues.some((v) => v.trim() !== "");
-
-  const resetEnvironmentDraft = (): void => {
-    setLimitExpanded(false);
-    setLimitsEngaged(false);
-    setRows(buildInitialPatternRows());
-    nextIdRef.current = 2;
-    setFocusRowId(null);
-  };
-
-  const toggleLimitDomains = (): void => {
-    setLimitExpanded((open) => {
-      const nextOpen = !open;
-      if (nextOpen) {
-        setLimitsEngaged(true);
-        setFocusRowId(rows[0]?.id ?? 1);
-      }
-      return nextOpen;
-    });
-  };
-
-  const removeLimits = (): void => {
-    setLimitExpanded(false);
-    setLimitsEngaged(false);
-    setRows(buildInitialPatternRows());
-    nextIdRef.current = 2;
-    setFocusRowId(null);
-  };
-
-  const addPatternRow = (): void => {
-    if (rows.length >= MAX_SECRET_DOMAIN_PATTERNS) return;
-    setLimitsEngaged(true);
-    const id = nextIdRef.current;
-    nextIdRef.current += 1;
-    setRows((prev) => [...prev, { id, value: "" }]);
-    setFocusRowId(id);
-  };
-
-  const changePatternValue = (id: number, value: string): void => {
-    if (value.trim().length > 0) {
-      setLimitsEngaged(true);
-    }
-    setRows((prev) =>
-      prev.map((row) => (row.id === id ? { ...row, value } : row)),
+/** Each action only updates state, so it keeps its identity across renders. */
+export function useDomainPatternRows(
+  initial: readonly string[],
+): DomainPatternRowsDraft {
+  const [state, setState] = useState<DomainPatternRowsState>(() => ({
+    nextId: initial.length + 1,
+    rows: initial.map((value, index) => ({ id: index + 1, value })),
+    focusRowId: null,
+  }));
+  const add = useCallback((): void => {
+    setState((prior) =>
+      prior.rows.length >= MAX_SECRET_DOMAIN_PATTERNS
+        ? prior
+        : {
+            nextId: prior.nextId + 1,
+            rows: [...prior.rows, { id: prior.nextId, value: "" }],
+            focusRowId: prior.nextId,
+          },
     );
-  };
-
-  const togglePatternSubdomains = (id: number, checked: boolean): void => {
-    setLimitsEngaged(true);
-    setRows((prev) =>
-      prev.map((row) =>
-        row.id === id
-          ? {
-              ...row,
-              value: toggleSecretDomainPatternSubdomains(row.value, checked),
-            }
-          : row,
+  }, []);
+  const remove = useCallback((id: number): void => {
+    setState((prior) => ({
+      ...prior,
+      rows: prior.rows.filter((row) => row.id !== id),
+      focusRowId: null,
+    }));
+  }, []);
+  const change = useCallback((id: number, value: string): void => {
+    setState((prior) => editRow(prior, id, () => value));
+  }, []);
+  const toggleSubdomains = useCallback((id: number, checked: boolean): void => {
+    setState((prior) =>
+      editRow(prior, id, (value) =>
+        toggleSecretDomainPatternSubdomains(value, checked),
       ),
     );
-  };
-
-  const removePatternRow = (id: number): void => {
-    setRows((prev) => {
-      if (prev.length <= 1) return buildInitialPatternRows();
-      return prev.filter((row) => row.id !== id);
-    });
-  };
-
+  }, []);
+  const reset = useCallback((values: readonly string[]): void => {
+    setState((prior) => ({
+      nextId: prior.nextId + values.length,
+      rows: values.map((value, index) => ({ id: prior.nextId + index, value })),
+      focusRowId: null,
+    }));
+  }, []);
+  const evaluated = evaluateSecretDomainPatterns(
+    state.rows.map((row) => row.value),
+  );
   return {
-    showEnvironmentCreate,
-    limitExpanded,
-    limitsEngaged,
-    patternRows: rows,
-    evaluatedPatterns,
-    resolvedPatterns,
-    limitsInvalid,
-    toggleLimitDomains,
-    removeLimits,
-    addPatternRow,
-    changePatternValue,
-    togglePatternSubdomains,
-    removePatternRow,
-    resetEnvironmentDraft,
-    environmentHasDraft,
-    focusRowId,
+    rows: state.rows,
+    evaluated,
+    incomplete: evaluated.hasErrors || evaluated.hasEmptyRows,
+    focusRowId: state.focusRowId,
+    add,
+    remove,
+    change,
+    toggleSubdomains,
+    reset,
   };
 }

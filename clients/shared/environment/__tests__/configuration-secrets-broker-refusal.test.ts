@@ -1,266 +1,175 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createSecretValue,
+  listSecrets,
   putSecretAccess,
-  readSecretAccess,
-  environmentSecretsWriteEnabled,
-  isSandboxSecretsCapabilitiesV2,
-  readSecretsCapabilitiesIfPresent,
+  readSecretsCapabilities,
 } from "../configuration-secrets-broker";
 import { createEnvironmentCloud } from "./environment-cloud-test-support";
 
 const SYNTH_BEARER = "SYNTH_BROKER_BEARER_a1b2c3";
 const SYNTH_VALUE = "SYNTH_BROKER_VALUE_d4e5f6";
+const SECRET_ID = "00000000-0000-4000-8000-000000000010";
+const VERSION_ID = "00000000-0000-4000-8000-000000000011";
 const GENERIC_REFUSED = "Your environment did not accept this change.";
+const CREATE = { name: "API_KEY", value: SYNTH_VALUE, destinationPatterns: [] };
+const PUT = {
+  versionId: VERSION_ID,
+  accessRevision: 1,
+  destinationPatterns: [],
+};
+const ACCESS = {
+  secretId: SECRET_ID,
+  name: "API_KEY",
+  versionId: VERSION_ID,
+  accessMode: "environment",
+  accessRevision: 2,
+  editable: true,
+  destinationPatterns: [],
+};
+const cloud = createEnvironmentCloud(SYNTH_BEARER);
+
+function answer(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+function respond(status: number, body: unknown) {
+  return vi.spyOn(globalThis, "fetch").mockResolvedValue(answer(status, body));
+}
 
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
 describe("configuration-secrets-broker environment wire", () => {
-  it("detects v2 capabilities with environmentSecrets", () => {
-    const v2 = {
-      version: 2 as const,
-      canWrite: true,
-      values: true,
-      scopedAccess: true,
-      domainPatterns: true,
-      environmentSecrets: true,
-      networkPolicy: null,
-      rules: [],
-    };
-    expect(isSandboxSecretsCapabilitiesV2(v2)).toBe(true);
-    expect(environmentSecretsWriteEnabled(v2)).toBe(true);
+  it.each([404, 501])(
+    "reads capabilities as null on %i, with no version query",
+    async (status) => {
+      const fetchMock = respond(status, {});
+      expect(await readSecretsCapabilities(cloud, "env-a")).toBeNull();
+      const url = String(fetchMock.mock.calls[0]?.[0]);
+      expect(url).toMatch(/\/secrets\/capabilities$/);
+    },
+  );
+
+  it("parses capabilities and lists secrets with ?include=access", async () => {
+    const caps = { environmentSecretsWrite: true, networkPolicy: null };
+    respond(200, caps);
+    expect(await readSecretsCapabilities(cloud, "env-a")).toEqual(caps);
+
+    const fetchMock = respond(200, { secrets: [], removed: [] });
+    expect(await listSecrets(cloud, "env-a")).toEqual({
+      secrets: [],
+      removed: [],
+    });
+    const url = new URL(String(fetchMock.mock.calls.at(-1)?.[0]));
+    expect(url.pathname).toMatch(/\/secrets\/?$/);
+    expect(url.searchParams.get("include")).toBe("access");
   });
 
-  it("accepts environment value create and parses environment response", async () => {
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          secretId: "00000000-0000-4000-8000-000000000010",
-          name: "API_KEY",
-          versionId: "00000000-0000-4000-8000-000000000011",
-          accessMode: "environment",
-          accessRevision: 1,
-          status: "active",
-          hostId: null,
-          hostName: null,
-          patterns: [],
-          replayed: false,
-        }),
-        { status: 201, headers: { "Content-Type": "application/json" } },
-      ),
-    );
+  it("creates a value and answers name_taken on a 409 conflict", async () => {
+    respond(201, {
+      secretId: SECRET_ID,
+      name: "API_KEY",
+      versionId: VERSION_ID,
+      accessRevision: 1,
+      destinationPatterns: [],
+      delivery: { sandboxes: 2, failed: 0 },
+    });
+    const created = await createSecretValue(cloud, "env-a", CREATE);
+    expect(created).toMatchObject({
+      outcome: "created",
+      body: { secretId: SECRET_ID, delivery: { sandboxes: 2, failed: 0 } },
+    });
 
-    const result = await createSecretValue(
-      createEnvironmentCloud(SYNTH_BEARER),
-      "env-a",
+    const fetchMock = respond(409, {
+      code: "secret_name_taken",
+      message: "taken",
+      secretId: SECRET_ID,
+      name: "API_KEY",
+      versionId: VERSION_ID,
+      accessMode: "environment",
+    });
+    expect(await createSecretValue(cloud, "env-a", CREATE)).toMatchObject({
+      outcome: "name_taken",
+      body: { secretId: SECRET_ID },
+    });
+    expect(String(fetchMock.mock.calls.at(-1)?.[0])).toMatch(
+      /\/secrets\/values$/,
+    );
+  });
+
+  it("puts access, answering stale on a 409 conflict", async () => {
+    respond(200, { access: ACCESS, delivery: { sandboxes: 0, failed: 0 } });
+    expect(await putSecretAccess(cloud, "env-a", SECRET_ID, PUT)).toMatchObject(
       {
-        accessMode: "environment",
-        name: "API_KEY",
-        value: SYNTH_VALUE,
-        operationId: "00000000-0000-4000-8000-000000000020",
-        patterns: [],
+        outcome: "saved",
       },
     );
 
-    expect(result.outcome).toBe("created");
-    if (result.outcome === "created") {
-      expect(result.body.accessMode).toBe("environment");
-      expect(result.body.hostId).toBeNull();
-    }
-    const init = fetchMock.mock.calls[0]?.[1];
-    expect(init?.body).toContain("environment");
-  });
-
-  it("passes environment access PUT with hostId null and empty patterns", async () => {
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          access: {
-            secretId: "00000000-0000-4000-8000-000000000010",
-            name: "API_KEY",
-            versionId: "00000000-0000-4000-8000-000000000011",
-            accessMode: "environment",
-            accessRevision: 2,
-            editable: true,
-            status: "active",
-            hostId: null,
-            hostName: null,
-            patterns: [],
-            hosts: [],
-            heldBy: [],
-          },
-          replayed: false,
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      ),
-    );
-
-    const result = await putSecretAccess(
-      createEnvironmentCloud(SYNTH_BEARER),
-      "env-a",
-      "sec-1",
+    respond(409, {
+      code: "secret_access_stale",
+      message: "stale",
+      access: ACCESS,
+    });
+    expect(await putSecretAccess(cloud, "env-a", SECRET_ID, PUT)).toMatchObject(
       {
-        accessMode: "environment",
-        operationId: "00000000-0000-4000-8000-000000000021",
-        versionId: "00000000-0000-4000-8000-000000000011",
-        accessRevision: 1,
-        hostId: null,
-        patterns: [],
+        outcome: "stale",
+        body: { code: "secret_access_stale" },
       },
     );
-
-    expect(result.outcome).toBe("saved");
-    const body = fetchMock.mock.calls[0]?.[1]?.body;
-    expect(typeof body).toBe("string");
-    expect(body).toContain('"accessMode":"environment"');
-  });
-
-  it("requests capabilities with ?version=2 for negotiated reads", async () => {
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          version: 2,
-          canWrite: true,
-          values: true,
-          scopedAccess: true,
-          domainPatterns: true,
-          environmentSecrets: true,
-          networkPolicy: null,
-          rules: [],
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      ),
-    );
-
-    const caps = await readSecretsCapabilitiesIfPresent(
-      createEnvironmentCloud(SYNTH_BEARER),
-      "env-a",
-    );
-    expect(caps?.version).toBe(2);
-    const url = String(fetchMock.mock.calls[0]?.[0]);
-    expect(url).toContain("capabilities?version=2");
-  });
-
-  it("accepts strict v1 body from versioned GET on legacy servers", async () => {
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          version: 1,
-          canWrite: false,
-          values: false,
-          scopedAccess: false,
-          domainPatterns: false,
-          rules: [],
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      ),
-    );
-
-    const caps = await readSecretsCapabilitiesIfPresent(
-      createEnvironmentCloud(SYNTH_BEARER),
-      "env-a",
-    );
-    expect(caps?.version).toBe(1);
-    expect(environmentSecretsWriteEnabled(caps!)).toBe(false);
-    const url = String(fetchMock.mock.calls[0]?.[0]);
-    expect(url).toContain("capabilities?version=2");
   });
 });
 
 describe("configuration-secrets-broker refusal mapping", () => {
-  it("withholds bearer and submitted value from a 422 error body", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          error: `echo ${SYNTH_BEARER} then ${SYNTH_VALUE}`,
-        }),
-        { status: 422, headers: { "Content-Type": "application/json" } },
-      ),
-    );
+  it("maps 401, 403 and 5xx to their error kinds", async () => {
+    for (const [status, kind] of [
+      [401, "unauthorized"],
+      [403, "forbidden"],
+      [503, "unavailable"],
+    ] as const) {
+      respond(status, { error: "x" });
+      await expect(listSecrets(cloud, "env-a")).rejects.toMatchObject({
+        kind,
+      });
+    }
+  });
 
+  it("maps a malformed 2xx body to unavailable", async () => {
+    respond(200, { secrets: "nope" });
+    await expect(listSecrets(cloud, "env-a")).rejects.toMatchObject({
+      kind: "unavailable",
+    });
+  });
+
+  it("withholds the bearer and the submitted value from a 422 refusal", async () => {
+    respond(422, { error: `echo ${SYNTH_BEARER} then ${SYNTH_VALUE}` });
     await expect(
-      createSecretValue(createEnvironmentCloud(SYNTH_BEARER), "env-a", {
-        name: "API_KEY",
-        value: SYNTH_VALUE,
-        operationId: "00000000-0000-4000-8000-000000000001",
-      }),
+      createSecretValue(cloud, "env-a", CREATE),
     ).rejects.toMatchObject({
       kind: "invalid",
       message: GENERIC_REFUSED,
     });
   });
 
-  it("keeps authn words when they do not echo bearer or value", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(
-        JSON.stringify({ error: "The role cannot make this change." }),
-        { status: 422, headers: { "Content-Type": "application/json" } },
-      ),
-    );
-
+  it("keeps a refusal that echoes neither", async () => {
+    respond(422, { error: "The role cannot make this change." });
     await expect(
-      createSecretValue(createEnvironmentCloud(SYNTH_BEARER), "env-a", {
-        name: "API_KEY",
-        value: SYNTH_VALUE,
-        operationId: "00000000-0000-4000-8000-000000000002",
-      }),
+      createSecretValue(cloud, "env-a", CREATE),
     ).rejects.toMatchObject({
       kind: "invalid",
       message: "The role cannot make this change.",
     });
   });
 
-  it("maps 403 on access read to forbidden with permission copy", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(JSON.stringify({ error: "forbidden" }), { status: 403 }),
-    );
-
+  it("refuses an empty value before anything is sent", async () => {
+    const fetchMock = respond(201, {});
     await expect(
-      readSecretAccess(createEnvironmentCloud(SYNTH_BEARER), "env-a", "sec-1"),
-    ).rejects.toMatchObject({
-      kind: "forbidden",
-      message: "This change needs permission.",
-    });
-  });
-
-  it("withholds bearer from scoped access PUT 422 bodies", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(JSON.stringify({ error: `token ${SYNTH_BEARER}` }), {
-        status: 422,
-        headers: { "Content-Type": "application/json" },
-      }),
-    );
-
-    await expect(
-      putSecretAccess(createEnvironmentCloud(SYNTH_BEARER), "env-a", "sec-1", {
-        operationId: "00000000-0000-4000-8000-000000000004",
-        versionId: "00000000-0000-4000-8000-000000000005",
-        accessRevision: 0,
-        hostId: "44444444-4444-4444-8444-444444444444",
-        patterns: ["api.example.com"],
-      }),
-    ).rejects.toMatchObject({
-      kind: "invalid",
-      message: GENERIC_REFUSED,
-    });
-  });
-
-  it("maps 403 to forbidden, not unauthorized", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(JSON.stringify({ error: "forbidden" }), { status: 403 }),
-    );
-
-    await expect(
-      createSecretValue(createEnvironmentCloud(SYNTH_BEARER), "env-a", {
-        name: "API_KEY",
-        value: SYNTH_VALUE,
-        operationId: "00000000-0000-4000-8000-000000000003",
-      }),
-    ).rejects.toMatchObject({
-      kind: "forbidden",
-      message: "This change needs permission.",
-    });
+      createSecretValue(cloud, "env-a", { ...CREATE, value: "" }),
+    ).rejects.toMatchObject({ kind: "invalid", message: GENERIC_REFUSED });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
