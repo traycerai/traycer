@@ -1753,7 +1753,15 @@ function sessionForDraft(draftId: string): DraftMirrorSession | null {
   return sessions.get(hostId)?.session ?? null;
 }
 
-function routeLocalEdit(draftId: string): void {
+function routeLocalEdit(
+  draftId: string,
+  admission: "check" | "admitted",
+): void {
+  if (admission === "admitted") {
+    if (!composerSubmittedDraftDeleteIsPending(draftId))
+      sessionForDraft(draftId)?.noteAdmittedEdit(draftId);
+    return;
+  }
   const landing = useLandingDraftStore
     .getState()
     .drafts.find((draft) => draft.id === draftId);

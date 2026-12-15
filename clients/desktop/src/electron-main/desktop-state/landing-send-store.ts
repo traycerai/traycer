@@ -881,8 +881,10 @@ export class LandingSendStore {
     if (this.retirementReady()) this.servedComposerIds.add(draftId);
   }
 
-  private canUseComposerDraft(draftId: string): boolean {
-    const admission = this.retiredState(draftId);
+  private canUseComposerDraft(
+    draftId: string,
+    admission: LandingDraftRetiredState,
+  ): boolean {
     return (
       admission === "live" ||
       (admission === "unknown" &&
@@ -1000,13 +1002,26 @@ export class LandingSendStore {
     windowId: string | null,
     copies: LandingDraftCopies,
   ): LandingSendsAnswer {
-    if (request.kind === "author-draft") {
-      const { edit, accountId } = request;
+    if (
+      request.kind === "author-draft" ||
+      request.kind === "author-composer-draft"
+    ) {
+      // Check the input ID before slot admission. A sibling send can redirect
+      // authorship to another ID without authorizing the submitted one.
+      const { accountId } = request;
+      const identity =
+        request.edit.draftId === null
+          ? this.allocateDraft()
+          : { draftId: request.edit.draftId, heldRevision: null };
+      const edit = { ...request.edit, draftId: identity.draftId };
+      const admission = this.retiredState(edit.draftId);
+      const maySchedule =
+        admission === "live" && !this.supersededDraftIds.has(edit.draftId);
       const authored =
         !this.isCurrentDraftAccount(accountId) ||
         this.isRetiredAccount(accountId) ||
-        (this.retiredState(edit.draftId) !== "retired" &&
-          !this.canUseComposerDraft(edit.draftId))
+        (admission !== "retired" &&
+          !this.canUseComposerDraft(edit.draftId, admission))
           ? null
           : this.options.ledger.admitDraftAuthorEdit?.(edit);
       let changed = false;
@@ -1026,6 +1041,17 @@ export class LandingSendStore {
           );
         }
       }
+      if (request.kind === "author-composer-draft")
+        return {
+          response: {
+            kind: "composer-draft-authored",
+            ...identity,
+            maySchedule,
+            admittedId: authored?.draftId ?? null,
+          },
+          changed,
+          delivered: null,
+        };
       return {
         response:
           authored == null
@@ -1081,22 +1107,8 @@ export class LandingSendStore {
         kind: "retirement-view",
         snapshot: this.retirementView,
       });
-    if (request.kind === "allocate-draft") {
-      const draftId = randomUUID();
-      this.unpublishedDraftIds.add(draftId);
-      if (this.unpublishedDraftIds.size > UNPUBLISHED_DRAFT_ID_CAP) {
-        const oldest = this.unpublishedDraftIds.values().next();
-        if (!oldest.done) this.unpublishedDraftIds.delete(oldest.value);
-      }
-      if (!this.retirementReady()) {
-        this.freshDraftIds.add(draftId);
-        this.emitRetirementChange();
-      }
-      const heldRevision = this.retirementReady()
-        ? null
-        : this.retirementView.revision;
-      return unchanged({ kind: "draft-allocated", draftId, heldRevision });
-    }
+    if (request.kind === "allocate-draft")
+      return unchanged({ kind: "draft-allocated", ...this.allocateDraft() });
     if (request.kind === "check-draft") {
       const state = this.retiredState(request.draftId);
       if (state === "live" && this.supersededDraftIds.has(request.draftId))
@@ -1186,6 +1198,23 @@ export class LandingSendStore {
     }
   }
 
+  private allocateDraft(): { draftId: string; heldRevision: number | null } {
+    const draftId = randomUUID();
+    this.unpublishedDraftIds.add(draftId);
+    if (this.unpublishedDraftIds.size > UNPUBLISHED_DRAFT_ID_CAP) {
+      const oldest = this.unpublishedDraftIds.values().next();
+      if (!oldest.done) this.unpublishedDraftIds.delete(oldest.value);
+    }
+    if (!this.retirementReady()) {
+      this.freshDraftIds.add(draftId);
+      this.emitRetirementChange();
+    }
+    const heldRevision = this.retirementReady()
+      ? null
+      : this.retirementView.revision;
+    return { draftId, heldRevision };
+  }
+
   private trackChatDraftSend(send: ChatDraftSend): LandingSendsAnswer {
     const sandboxSendId = send.drafts.find(
       ({ sandboxSendId }) => sandboxSendId !== undefined,
@@ -1266,7 +1295,13 @@ export class LandingSendStore {
           send.accountId,
         );
         const take = this.options.ledger.prepareChatDraftTake?.(source);
-        if (take == null || !this.canUseComposerDraft(take.draftId))
+        if (
+          take == null ||
+          !this.canUseComposerDraft(
+            take.draftId,
+            this.retiredState(take.draftId),
+          )
+        )
           return unchanged({
             kind: "unavailable",
             reason: "draft take refused",

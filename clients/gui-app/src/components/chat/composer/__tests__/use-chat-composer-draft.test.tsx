@@ -122,12 +122,9 @@ function ChatDraftWithAttachHarness(props: {
         hasPastedImageBytes={null}
         ingestPastedComposerImages={null}
         stabilizeImageAttachmentCaret={false}
-        onDocumentChange={(content, selection) => {
-          authority.noteEdit();
-          draft.handleDocumentChange(content, selection);
-        }}
-        onAuthoredDocumentChange={() => {
-          recordComposerAuthoredEdit(epic1Chat(chatId));
+        onDocumentChange={(content, selection, authored) => {
+          if (!authored) authority.noteEdit();
+          draft.handleDocumentChange(content, selection, authored);
         }}
         onSelectionChange={(selection, documentChanged) => {
           draft.handleSelectionChange(selection, documentChanged);
@@ -841,11 +838,14 @@ describe("same-owner host refresh while the restored edit is provisional", () =>
 
     act(() => {
       fixture.setContent(doc("local words"), { from: 12, to: 12 });
-      result.current.handleDocumentChange(doc("local words"), {
-        from: 12,
-        to: 12,
-      });
-      recordComposerAuthoredEdit(address);
+      result.current.handleDocumentChange(
+        doc("local words"),
+        {
+          from: 12,
+          to: 12,
+        },
+        true,
+      );
     });
     await act(async () => {
       await applyIncomingDraftDocument(newer);
@@ -1197,10 +1197,14 @@ describe("useChatComposerDraft render count", () => {
     );
     const type = (content: JsonContent, caret: number) => {
       act(() => {
-        view.result.current.handleDocumentChange(content, {
-          from: caret,
-          to: caret,
-        });
+        view.result.current.handleDocumentChange(
+          content,
+          {
+            from: caret,
+            to: caret,
+          },
+          true,
+        );
       });
     };
     return { view, type, commits: () => commits };
@@ -1316,7 +1320,11 @@ describe("useChatComposerDraft facts across chats", () => {
 
     for (const text of ["a", "ab", "abc"]) {
       act(() => {
-        a.result.current.handleDocumentChange(doc(text), { from: 1, to: 1 });
+        a.result.current.handleDocumentChange(
+          doc(text),
+          { from: 1, to: 1 },
+          true,
+        );
       });
     }
 

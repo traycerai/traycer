@@ -14,6 +14,7 @@ import {
   type DraftState,
   EMPTY_COMPOSER_SELECTION,
   readComposerDraftSnapshot,
+  setAuthoredComposerSnapshot,
   selectComposerDraft,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
@@ -107,13 +108,21 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   const draftHasImages = draftHasImageAtoms || draftAnnotationCount > 0;
 
   const handleDocumentChange = useCallback(
-    (content: JsonContent, selection: { from: number; to: number }) => {
+    (
+      content: JsonContent,
+      selection: { from: number; to: number },
+      authored: boolean,
+    ) => {
       if (awaitingRestoredChat === true) return;
+      if (authored) {
+        setAuthoredComposerSnapshot(args.address, hostId, content, selection);
+        return;
+      }
       useComposerDraftStore
         .getState()
         .setSnapshot(args.address, content, selection);
     },
-    [args.address, awaitingRestoredChat],
+    [args.address, awaitingRestoredChat, hostId],
   );
 
   // A caret moved by a document change is saved with that change, which

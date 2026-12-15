@@ -365,6 +365,12 @@ export class DraftMirrorSession {
     this.schedule(draftId);
   }
 
+  /** Main checked retirement with the edit. Publication still rechecks at dispatch. */
+  noteAdmittedEdit(draftId: string): void {
+    if (this.isAbandoned() || this.retiredDraftIds.has(draftId)) return;
+    this.schedule(draftId);
+  }
+
   /** Capture writes a host may still apply before close clears the chain. */
   pendingWrites(): readonly (readonly [string, Promise<void>])[] {
     return [...this.sendChain].map(([id, pending]) => [id, pending.promise]);

@@ -357,6 +357,12 @@ vi.mock("@/stores/composer/composer-draft-store", async (importOriginal) => {
     >();
   return {
     ...actual,
+    setAuthoredComposerSnapshot: (
+      ...args: Parameters<typeof actual.setAuthoredComposerSnapshot>
+    ) => {
+      answers.authoredEdits.push(args[0]);
+      actual.setAuthoredComposerSnapshot(...args);
+    },
     recordComposerAuthoredEdit: (
       address: Parameters<typeof actual.recordComposerAuthoredEdit>[0],
     ) => {

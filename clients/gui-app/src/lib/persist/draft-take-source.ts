@@ -8,6 +8,7 @@ import { authoredDraftEditId } from "@traycer-clients/shared/draft-take-operatio
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   authorDesktopDraft,
+  authorDesktopComposerDraft,
   desktopLandingSends,
   occupyDesktopDraftSlot,
   releaseDesktopDraftSlot,
@@ -112,6 +113,45 @@ export function releaseDeletedDraftSlot(
     );
 }
 
+export function authorComposerSnapshot(
+  address: DraftTakeAddress,
+  draftId: string | null,
+  row: Readonly<Record<string, unknown>>,
+) {
+  const accountId = useAuthStore.getState().profile?.userId;
+  if (!desktopLandingSends() || accountId === undefined) return null;
+  const input = createEdit(address, row);
+  const answer = authorDesktopComposerDraft({ ...input, draftId }, accountId);
+  const edit = {
+    ...input,
+    draftId: answer.draftId,
+    row:
+      draftId === null
+        ? JSON.stringify({ ...row, draftId: answer.draftId })
+        : input.row,
+  };
+  return {
+    draftId: answer.draftId,
+    draftEditId: rememberEdit(edit, answer.admittedId, row),
+    maySchedule: answer.maySchedule,
+  };
+}
+
+function createEdit(
+  address: DraftTakeAddress,
+  row: Readonly<Record<string, unknown>>,
+) {
+  editorId ??= uuid();
+  nextEdit += 1;
+  return {
+    address,
+    editorId,
+    sequence: nextEdit,
+    clearRevision: preferenceStorage.editClearRevision(),
+    row: JSON.stringify(row),
+  };
+}
+
 /** Publish user authorship independently of deferred preference writes. */
 export function authoredDesktopDraft(
   address: DraftTakeAddress,
@@ -121,23 +161,21 @@ export function authoredDesktopDraft(
   if (draftId === null || !desktopLandingSends()) return null;
   const accountId = useAuthStore.getState().profile?.userId;
   if (accountId === undefined) return null;
-  editorId ??= uuid();
-  nextEdit += 1;
-  const edit = {
-    address,
-    draftId,
-    editorId,
-    sequence: nextEdit,
-    clearRevision: preferenceStorage.editClearRevision(),
-    row: JSON.stringify(row),
-  };
-  const admittedId = authorDesktopDraft(edit, accountId);
-  lastEdits.set(JSON.stringify(address), {
+  const edit = { ...createEdit(address, row), draftId };
+  return rememberEdit(edit, authorDesktopDraft(edit, accountId), row);
+}
+
+function rememberEdit(
+  edit: AuthoredDraftEdit,
+  admittedId: string | null,
+  row: Readonly<Record<string, unknown>>,
+): string | null {
+  lastEdits.set(JSON.stringify(edit.address), {
     edit,
     admittedId,
     baseEditId: typeof row.draftEditId === "string" ? row.draftEditId : null,
   });
-  return admittedId === draftId ? authoredDraftEditId(edit) : null;
+  return admittedId === edit.draftId ? authoredDraftEditId(edit) : null;
 }
 
 /** Name the input the editor actually submitted and the edit it saw. */

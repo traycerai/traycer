@@ -150,6 +150,11 @@ export type ConfirmedLandingDraftSource = z.infer<
 export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("list") }),
   z.strictObject({
+    kind: z.literal("author-composer-draft"),
+    edit: authoredDraftEditSchema.extend({ draftId: idSchema.nullable() }),
+    accountId: idSchema,
+  }),
+  z.strictObject({
     kind: z.literal("author-draft"),
     edit: authoredDraftEditSchema,
     accountId: idSchema,
@@ -332,6 +337,15 @@ export interface LandingDraftRetirementSnapshot {
 }
 
 export type LandingSendsResponse =
+  | {
+      readonly kind: "composer-draft-authored";
+      /** The input identity, including a first edit main allocated. */
+      readonly draftId: string;
+      readonly heldRevision: number | null;
+      /** Admission to schedule the input ID, independent of slot remapping. */
+      readonly maySchedule: boolean;
+      readonly admittedId: string | null;
+    }
   | { readonly kind: "draft-authored"; readonly draftId: string }
   | {
       readonly kind: "chat-draft-takes";

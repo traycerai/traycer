@@ -387,6 +387,7 @@ export interface ComposerPromptEditorProps {
   readonly onDocumentChange: (
     content: JsonContent,
     selection: { readonly from: number; readonly to: number },
+    authored: boolean,
   ) => void;
   /**
    * Input in the focused editor, or unfocused dictation; reports whether the
@@ -671,10 +672,14 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
         const authored =
           !applyingContentRef.current &&
           isAuthoredComposerUpdate(updatedEditor, transaction);
-        onDocumentChange(updatedEditor.getJSON(), {
-          from: updatedEditor.state.selection.from,
-          to: updatedEditor.state.selection.to,
-        });
+        onDocumentChange(
+          updatedEditor.getJSON(),
+          {
+            from: updatedEditor.state.selection.from,
+            to: updatedEditor.state.selection.to,
+          },
+          authored,
+        );
         if (authored) onAuthoredDocumentChange?.();
       },
       onSelectionUpdate({ editor: updatedEditor, transaction }) {

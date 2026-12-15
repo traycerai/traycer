@@ -1280,12 +1280,12 @@ function ChatComposerImpl(props: ChatComposerProps) {
   // The first edit of a draft this host does not own forks it underneath
   // (a fresh id, same content) before the keystroke lands; the editor is
   // never held for it.
-  const handleAuthoredDocumentChange = useCallback(() => {
-    if (restoredDraft !== undefined) return;
-    recordComposerAuthoredEdit(draftAddress);
-  }, [draftAddress, restoredDraft]);
   const handleDocumentChangeNotingEdit = useCallback(
-    (content: JsonContent, selection: { from: number; to: number }): void => {
+    (
+      content: JsonContent,
+      selection: { from: number; to: number },
+      authored: boolean,
+    ): void => {
       if (restoredDraft?.mayEdit() === false) return;
       if (restoredDraft !== undefined) {
         const editor = editorRef.current;
@@ -1311,8 +1311,8 @@ function ChatComposerImpl(props: ChatComposerProps) {
         );
         deferredPrestartChatId.current = taskId;
       } else {
-        authority.noteEdit();
-        handleDocumentChange(content, selection);
+        if (!authored) authority.noteEdit();
+        handleDocumentChange(content, selection, authored);
       }
       // The document is the queue, and mount-time re-entry cannot see a node
       // that did not exist at mount. The browser-preview screenshot the mention
@@ -1621,7 +1621,6 @@ function ChatComposerImpl(props: ChatComposerProps) {
                         isActive={focused}
                         disabled={false}
                         onDocumentChange={handleDocumentChangeNotingEdit}
-                        onAuthoredDocumentChange={handleAuthoredDocumentChange}
                         onUserInput={handleUserInput}
                         onSelectionChange={saveEditorSelection}
                         onSubmit={handleSubmitDraft}

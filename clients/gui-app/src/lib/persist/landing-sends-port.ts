@@ -292,6 +292,14 @@ export function allocateLandingDraftId(): string {
   const answer = bridge.call({ kind: "allocate-draft" });
   if (answer.kind !== "draft-allocated")
     throw new Error("main could not allocate a landing draft ID");
+  rememberAllocation(answer);
+  return answer.draftId;
+}
+
+function rememberAllocation(answer: {
+  draftId: string;
+  heldRevision: number | null;
+}): void {
   const state = useLandingDraftRetirements.getState();
   if (answer.heldRevision !== null && answer.heldRevision >= state.revision)
     useLandingDraftRetirements.setState({
@@ -300,7 +308,24 @@ export function allocateLandingDraftId(): string {
         answer.heldRevision,
       ),
     });
-  return answer.draftId;
+}
+
+export function authorDesktopComposerDraft(
+  edit: Omit<AuthoredDraftEdit, "draftId"> & { draftId: string | null },
+  accountId: string,
+) {
+  const answer = callLandingRetirement({
+    kind: "author-composer-draft",
+    edit,
+    accountId,
+  });
+  if (answer.kind !== "composer-draft-authored") {
+    if (edit.draftId === null)
+      throw new Error("main could not allocate a landing draft ID");
+    return { draftId: edit.draftId, admittedId: null, maySchedule: false };
+  }
+  if (edit.draftId === null) rememberAllocation(answer);
+  return answer;
 }
 
 export function landingDraftClearApplied(revision: number): void {

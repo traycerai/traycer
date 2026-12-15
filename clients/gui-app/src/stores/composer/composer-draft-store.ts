@@ -1,5 +1,6 @@
 import {
   authoredDesktopDraft,
+  authorComposerSnapshot,
   desktopDraftTakeSource,
   releaseDeletedDraftSlot,
   staleOwnDraftProjection,
@@ -39,7 +40,10 @@ import {
   mintDraftId,
   mintSendableComposerDraftId,
 } from "@/lib/drafts/draft-ids";
-import { notifyDraftLocalEdit } from "@/lib/drafts/draft-local-edits";
+import {
+  notifyDraftLocalEdit,
+  notifyAdmittedComposerEdit,
+} from "@/lib/drafts/draft-local-edits";
 import { sameDraftHostContent } from "@/stores/home/landing-draft-content";
 import {
   chatDraftAddressFromKey,
@@ -651,29 +655,11 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         // sweep skips a row with no id and the edit listener routes by id, so
         // a detach that left `draftId` null would keep the content local
         // until the user typed again.
-        const previousId = ensureDraft(get().drafts, key).draftId;
-        if (previousId === null) return;
-        const draftId = mintDraftId();
-        set((state) => {
-          const current = ensureDraft(state.drafts, key);
-          return {
-            drafts: {
-              ...state.drafts,
-              [key]: {
-                ...current,
-                draftId,
-                draftEditId: undefined,
-                hostRevision: 0,
-                ownerHostId: null,
-                origin: null,
-                supersedes: previousId,
-                publication: null,
-                generation: current.generation + 1,
-              },
-            },
-          };
-        });
-        notifyDraftLocalEdit(draftId);
+        const current = ensureDraft(get().drafts, key);
+        if (current.draftId === null) return;
+        const fork = forkComposerDraft(current, current.draftId);
+        set((state) => ({ drafts: { ...state.drafts, [key]: fork } }));
+        notifyDraftLocalEdit(fork.draftId);
       },
       fenceAndDetachSubmittedDraft: (address, draftId, hostId) => {
         const key = writableChatDraftKey(address);
@@ -1220,6 +1206,68 @@ export function restoreComposerDraftIdentity(
     },
   }));
   notifyDraftLocalEdit(original.draftId);
+}
+
+function forkComposerDraft(current: DraftState, previousId: string) {
+  return {
+    ...current,
+    draftId: mintDraftId(),
+    draftEditId: undefined,
+    hostRevision: 0,
+    ownerHostId: null,
+    origin: null,
+    supersedes: previousId,
+    publication: null,
+    generation: current.generation + 1,
+  };
+}
+
+/** Record the input and its authorship together. An empty slot gets its ID
+ * from main in the same turn that checks admission and installs the edit. */
+export function setAuthoredComposerSnapshot(
+  address: ChatDraftAddress,
+  hostId: string,
+  content: JsonContent,
+  selection: DraftSelection,
+): void {
+  const key = writableChatDraftKey(address);
+  if (key === null) return;
+  const state = useComposerDraftStore.getState();
+  const current = ensureDraft(state.drafts, key);
+  const foreign =
+    current.draftId !== null && composerDraftRowIsForeign(current, hostId);
+  const base = foreign ? forkComposerDraft(current, current.draftId) : current;
+  const draft = {
+    ...base,
+    content,
+    selection,
+    lastTouchedAt: Date.now(),
+    generation: base.generation + 1,
+    revision: base.revision + 1,
+  };
+  const { returnedDraftDeliveries: _debts, ...row } = persistedDraftRow(draft);
+  const answer = authorComposerSnapshot(
+    { kind: "chat-composer", key },
+    draft.draftId,
+    row,
+  );
+  if (answer === null) {
+    if (foreign) state.detachDraftIdentity(address);
+    state.setSnapshot(address, content, selection);
+    return;
+  }
+  const { draftId, draftEditId, maySchedule } = answer;
+  useComposerDraftStore.setState((latest) => ({
+    drafts: {
+      ...latest.drafts,
+      [key]: {
+        ...draft,
+        draftId,
+        ...(draftEditId === null ? {} : { draftEditId }),
+      },
+    },
+  }));
+  if (maySchedule) notifyAdmittedComposerEdit(draftId);
 }
 
 function touchLocalComposerDraft(
