@@ -60,13 +60,6 @@ const terminalSessions = vi.hoisted<{
     | ReadonlyArray<{ sessionId: string; status: string; sessionKind: string }>
     | undefined;
 }>(() => ({ value: undefined }));
-// The tab-scoped client. It stands in for "the tab host resolved", and it
-// carries `getActiveHostId` because the card CALLS it: Retry on a provision
-// failure resumes the queue that failure paused, and it resolves the chat's
-// live session through (epicId, ownerId, hostId). An opaque `{}` sentinel used
-// to be enough and is exactly the shape that hides a newly-read member until
-// run time - so the stub names what the card reads. Set to `null` to model the
-// unresolved-directory window.
 const tabClient = vi.hoisted<{
   value: { readonly getActiveHostId: () => string | null } | null;
 }>(() => ({ value: { getActiveHostId: () => "host-1" } }));
@@ -74,42 +67,6 @@ const tabClient = vi.hoisted<{
 // so a test can assert Retry routes through the SAME tab client as the others.
 const retryClientArg = vi.hoisted<{ value: object | null | "unset" }>(() => ({
   value: "unset",
-}));
-
-// The chat session the provision-failure Retry resumes. That arm chains
-// `queue.resume` after a successful `worktree.create`, reaching the queue
-// through the registry. Like `tabClient` above, the stub NAMES the members the
-// card reads (`queue.status`, `resumeQueue`) instead of being a partial cast -
-// the shape that hides a newly-read member until run time. `value: null` models
-// a chat with no live session (the tile was closed).
-const resumeQueue = vi.hoisted(() => vi.fn());
-const sessionAuthorization = vi.hoisted(() => ({
-  canAct: true,
-  connectionStatus: "open",
-}));
-const peekedSession = vi.hoisted<{
-  value: {
-    readonly store: {
-      readonly getState: () => {
-        readonly queue: { readonly status: string };
-        readonly resumeQueue: () => void;
-        readonly access: { readonly canAct: boolean };
-        readonly connectionStatus: string;
-      };
-    };
-  } | null;
-}>(() => ({ value: null }));
-const peekArgs = vi.hoisted<{ value: readonly unknown[] | null }>(() => ({
-  value: null,
-}));
-
-vi.mock("@/lib/registries/chat-session-registry", () => ({
-  getChatSessionRegistry: () => ({
-    peek: (...args: readonly unknown[]) => {
-      peekArgs.value = args;
-      return peekedSession.value;
-    },
-  }),
 }));
 
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
@@ -229,22 +186,6 @@ beforeEach(() => {
   terminalSessions.value = undefined;
   tabClient.value = { getActiveHostId: () => "host-1" };
   retryClientArg.value = "unset";
-  resumeQueue.mockReset();
-  sessionAuthorization.canAct = true;
-  sessionAuthorization.connectionStatus = "open";
-  peekArgs.value = null;
-  // Paused by default: that is the state a provision failure leaves the queue
-  // in, and it is the case the resume exists for.
-  peekedSession.value = {
-    store: {
-      getState: () => ({
-        queue: { status: "paused" },
-        resumeQueue,
-        access: { canAct: sessionAuthorization.canAct },
-        connectionStatus: sessionAuthorization.connectionStatus,
-      }),
-    },
-  };
 });
 
 afterEach(() => {
@@ -558,17 +499,6 @@ describe("<SetupCardSegment /> single-repo dropdown (two steps)", () => {
     );
   });
 
-  /**
-   * The provision failure PAUSED the queue, so re-provisioning without
-   * resuming leaves the seeded prompt parked behind a failure that no longer
-   * exists - one gesture that only half works. The resume is scoped to this arm
-   * on purpose: a `retrySetup` pause is the user's own, and a queue that is not
-   * paused is never touched.
-   */
-  function renderProvisionFailure(): void {
-    renderCard(provisionFailureModel());
-  }
-
   function renderProvisionFailureWithDispatch(dispatch: PaneDispatch): void {
     renderCardWithDispatch(provisionFailureModel(), dispatch);
   }
@@ -620,41 +550,7 @@ describe("<SetupCardSegment /> single-repo dropdown (two steps)", () => {
     ],
   };
 
-  it("resumes the paused queue once after a successful re-provision, for the chat session it names", () => {
-    renderProvisionFailure();
-    clickRetryCreation();
-    // Not before the RPC resolves - a resume on click would restart the turn
-    // against a worktree that still does not exist.
-    expect(resumeQueue).not.toHaveBeenCalled();
-
-    createMutate.mock.calls[0][1]?.onSuccess(ALL_OK_RESPONSE);
-    expect(resumeQueue).toHaveBeenCalledTimes(1);
-    // Resolved through (epicId, ownerId, tab hostId), not a default host.
-    expect(peekArgs.value).toEqual([EPIC_ID, OWNER_ID, "host-1"]);
-  });
-
-  it("does not resume if the chat handle is no longer registered when Retry completes", () => {
-    renderProvisionFailure();
-    clickRetryCreation();
-    peekedSession.value = null;
-
-    createMutate.mock.calls[0][1]?.onSuccess(ALL_OK_RESPONSE);
-
-    expect(peekArgs.value).toEqual([EPIC_ID, OWNER_ID, "host-1"]);
-    expect(resumeQueue).not.toHaveBeenCalled();
-  });
-
-  it("does not resume if the chat loses write authorization before Retry completes", () => {
-    renderProvisionFailure();
-    clickRetryCreation();
-    sessionAuthorization.canAct = false;
-
-    createMutate.mock.calls[0][1]?.onSuccess(ALL_OK_RESPONSE);
-
-    expect(resumeQueue).not.toHaveBeenCalled();
-  });
-
-  it("resumes a successful bound chat without a registry lookup", () => {
+  it("leaves the bound queue to the host after successful worktree creation", () => {
     const handle = createChatSessionStore({
       environment: CHAT_STORE_TEST_ENVIRONMENT,
       hostId: "host-1",
@@ -704,72 +600,26 @@ describe("<SetupCardSegment /> single-repo dropdown (two steps)", () => {
     clickRetryCreation();
     act(() => createMutate.mock.calls[0][1]?.onSuccess(ALL_OK_RESPONSE));
 
-    expect(peekArgs.value).toBeNull();
-    expect(resume).toHaveBeenCalledTimes(1);
+    expect(createMutate).toHaveBeenCalledTimes(1);
+    expect(resume).not.toHaveBeenCalled();
   });
 
-  it("does not resume when the pane revokes the retry gesture before completion", () => {
-    const gesture = Symbol("retry gesture");
-    let allowed = true;
+  it("skips creation when the pane refuses the retry gesture", () => {
     renderProvisionFailureWithDispatch({
-      begin: () => gesture,
-      allows: (candidate) => allowed && candidate === gesture,
+      begin: () => null,
+      allows: () => false,
     });
     clickRetryCreation();
-    allowed = false;
-
-    createMutate.mock.calls[0][1]?.onSuccess(ALL_OK_RESPONSE);
-
-    expect(resumeQueue).not.toHaveBeenCalled();
+    expect(createMutate).not.toHaveBeenCalled();
   });
 
-  it("does not resume when the re-provision came back with a failed entry", () => {
-    renderProvisionFailure();
-    clickRetryCreation();
-
-    createMutate.mock.calls[0][1]?.onSuccess({
-      binding: { entries: [] },
-      perEntry: [
-        {
-          workspacePath: "/repo",
-          ok: false,
-          worktreePath: null,
-          branch: "traycer/fresh-fox",
-          errorMessage:
-            "traycer/fresh-fox is already checked out in /elsewhere",
-        },
-      ],
-    });
-    expect(errorToast).toHaveBeenCalled();
-    expect(resumeQueue).not.toHaveBeenCalled();
-  });
-
-  it("leaves a queue that is not paused alone", () => {
-    peekedSession.value = {
-      store: {
-        getState: () => ({
-          queue: { status: "idle" },
-          resumeQueue,
-          access: { canAct: true },
-          connectionStatus: "open",
-        }),
-      },
-    };
-    renderProvisionFailure();
-    clickRetryCreation();
-
-    createMutate.mock.calls[0][1]?.onSuccess(ALL_OK_RESPONSE);
-    expect(resumeQueue).not.toHaveBeenCalled();
-  });
-
-  it("never resumes on the script-failure retrySetup arm", () => {
+  it("retries a setup script without creating another worktree", () => {
     renderCard(viewModel("cancelled", [workspace({ state: "cancelled" })]));
     expand();
     fireEvent.click(screen.getByRole("button", { name: "Retry setup" }));
 
     expect(retryMutate).toHaveBeenCalledTimes(1);
     expect(createMutate).not.toHaveBeenCalled();
-    expect(resumeQueue).not.toHaveBeenCalled();
   });
 
   it("renders the provision failure reason on the failed card", () => {

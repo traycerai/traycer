@@ -30,10 +30,6 @@ import {
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { usePaneDispatch } from "@/components/epic-canvas/opening/selected-pane";
-import {
-  peekChatSessionForTile,
-  useChatTileSession,
-} from "@/components/chat/chat-tile-session-context";
 import { useHostCannotTakeWrite } from "@/hooks/host/use-host-cannot-take-write";
 import { useTerminalListFor } from "@/hooks/terminal/use-terminal-list-for-query";
 import { useWorktreeRetrySetupFor } from "@/hooks/worktree/use-worktree-retry-setup-mutation";
@@ -41,7 +37,6 @@ import { useWorktreeCreateForClient } from "@/hooks/worktree/use-worktree-create
 import { worktreeCreateEntries } from "@/lib/worktree/worktree-create-request";
 import { DEFAULT_EPIC_NODE_NAMES } from "@/lib/artifacts/node-display";
 import { isVisibleRawTerminalSession } from "@/lib/terminals/terminal-session-filters";
-import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import { cn } from "@/lib/utils";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import { ChatStatusReadOnlyContext } from "@/components/chat/chat-status-capabilities";
@@ -165,7 +160,6 @@ export function SetupCardSegment(props: {
   // `useFocusEpicTerminalSession` already scopes to the tab host.
   const focusTerminal = useFocusEpicTerminalSession(viewTabId);
   const tabClient = useTabHostClient();
-  const scope = useChatTileSession();
   const dispatch = usePaneDispatch();
   // Retry is shown disabled while the tab's computer cannot take it, rather
   // than sending a retry nothing receives.
@@ -198,49 +192,6 @@ export function SetupCardSegment(props: {
     return livenessKnown ? "ended" : "live";
   };
 
-  /**
-   * Release the queue a PROVISION failure paused, once Retry has made the
-   * worktree.
-   *
-   * The pause on this arm is not the user's: a failed materialization pauses
-   * the queue from the host side and every item with it, and a paused queue is
-   * not runnable - so without this the message the user already sent would sit
-   * there after a successful Retry, needing a second gesture to run work they
-   * never withdrew.
-   *
-   * The queue carries no pause REASON on the wire (`status` is the whole of it),
-   * so this cannot distinguish a host-side provision pause from one the user
-   * asked for. It resumes whenever there is a paused queue to resume, which is
-   * the trade this arm accepts: a user who paused deliberately AND then hit
-   * Retry on a provision failure gets their queue running. The script-failure
-   * arm below touches nothing.
-   *
-   * Capture the retrying chat before provisioning. A replacement session
-   * cannot inherit permission to resume its queue from the original click.
-   */
-  const prepareQueueResume = (gesture: symbol | null) => {
-    if (aggregate.ownerKind !== "chat") return null;
-    const currentHandle = () =>
-      peekChatSessionForTile(getChatSessionRegistry(), scope, {
-        epicId: aggregate.epicId,
-        chat: aggregate.ownerId,
-        hostId: tabClient?.getActiveHostId() ?? null,
-      });
-    const handle = currentHandle();
-    if (handle === null || handle.readOnlyPool === true) return null;
-    return () => {
-      if (dispatch !== null && !dispatch.allows(gesture)) return;
-      if (currentHandle() !== handle) return;
-      const state = handle.store.getState();
-      if (
-        state.connectionStatus === "open" &&
-        state.access?.canAct === true &&
-        state.queue.status === "paused"
-      )
-        state.resumeQueue();
-    };
-  };
-
   const handleRetry = (workspace: SetupCardWorkspace): void => {
     const gesture = dispatch?.begin() ?? null;
     if (dispatch !== null && gesture === null) return;
@@ -250,7 +201,8 @@ export function SetupCardSegment(props: {
     // Script failures keep the in-place `retrySetup` path: the worktree
     // exists and only its setup script needs to re-run.
     if (workspace.retryFolderIntent !== null) {
-      const resumeQueue = prepareQueueResume(gesture);
+      // The host wakes work waiting for the new binding. A queue-wide
+      // resume here could also release unrelated messages.
       worktreeCreate.mutate(
         {
           epicId: aggregate.epicId,
@@ -281,7 +233,6 @@ export function SetupCardSegment(props: {
               );
               return;
             }
-            resumeQueue?.();
           },
         },
       );
