@@ -23,8 +23,8 @@ test("a missing legacy whole-row anchor falls back to the latest, not row zero",
     });
     window.__chatScrollProbe.mountNow();
   });
-  // Geometry can stay still while the missing anchor's passive replay waits
-  // for the tail. Check stability only after the reader resumes following.
+  // Geometry can stay still before the missing anchor is retired. Check
+  // stability only after the reader resumes following.
   await page.waitForFunction(
     () => {
       const probe = window.__chatScrollProbe;

@@ -1,6 +1,6 @@
 import { supportsAntigravityUsage } from "@/lib/rate-limits/antigravity-usage-capability";
 import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo } from "react";
 import { DEFAULT_ACCOUNT_CONTEXT } from "@traycer/protocol/common/schemas";
 import type {
   ProviderId,
@@ -14,7 +14,7 @@ import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-
 import { PASSIVE_PROVIDER_RATE_LIMIT_OPTIONS } from "@/hooks/rate-limits/use-configured-rate-limit-providers";
 import { useRunTargetHost } from "@/hooks/rate-limits/use-run-target-host";
 import type { HostRpcRegistry } from "@/lib/host";
-import { startVisibleInterval } from "@/lib/dom/visible-interval";
+import { useSampledNow } from "@/lib/relative-time";
 import {
   isRateLimitCapableProvider,
   isRateLimitProfileFetchEligible,
@@ -115,18 +115,8 @@ export function useProfileUsageComparison({
       : resolveRateLimitFetchEligibility(provider);
   }, [providerId, providersQuery.data]);
 
-  // Re-derived on a coarse interval (not read via `Date.now()` inline during
-  // render, which the render-purity rule forbids) so a long-open picker's
-  // fresh/stale classification keeps advancing rather than staying pinned to
-  // this hook's mount time. Mirrors `useTrayEpicsSource`'s `nowMs` pattern.
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    return startVisibleInterval({
-      tick: () => setNow(Date.now()),
-      intervalMs: 60_000,
-      fireOnShow: true,
-    });
-  }, []);
+  // Match the presentation's freshness labels on the same visible minute clock.
+  const now = useSampledNow();
 
   const requests = useMemo(() => {
     if (rateLimitProviderId === null) return EMPTY_RATE_LIMIT_REQUESTS;

@@ -68,8 +68,8 @@ const REFUSAL_ROWS: Readonly<Record<SandboxEgressRefusalCode, RefusalRow>> = {
     headline: "No grant for this destination",
     describe: (subject) =>
       subject.secret === null
-        ? `This sandbox has no secret granted for ${destinationOf(subject)}. The agent can ask you for one, or you can grant it in Secrets.`
-        : `The secret ${subject.secret} is not granted to this sandbox for ${destinationOf(subject)}. The agent can ask you for it, or you can grant it in Secrets.`,
+        ? `This sandbox has no secret granted for ${destinationOf(subject)}. Check that the key is saved in Secrets and, if it has domain limits, that they include this domain.`
+        : `The secret ${subject.secret} is not granted to this sandbox for ${destinationOf(subject)}. Check that it is saved in Secrets and, if it has domain limits, that they include this domain.`,
     asksForGrant: true,
   },
   sandbox_not_awake: {
@@ -142,6 +142,12 @@ const REFUSAL_ROWS: Readonly<Record<SandboxEgressRefusalCode, RefusalRow>> = {
     headline: "Destination answers HTTP/3 only",
     describe: (subject) =>
       `${destinationOf(subject)} answers HTTP/3 only, which the way ${secretOf(subject)} is bound cannot carry. Bind it as an HTTP/3 destination in Secrets.`,
+    asksForGrant: false,
+  },
+  placeholder_in_query: {
+    headline: "Key in a URL",
+    describe: () =>
+      "This request put a key in its URL. Keys work only in request headers.",
     asksForGrant: false,
   },
   SANDBOX_GUEST_NOT_CONFIGURED: {

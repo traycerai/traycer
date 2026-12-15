@@ -151,6 +151,7 @@ function renderPage(host: SecretsHost): QueryClient {
             hostId={HOST_ID}
             emptyText={SECRETS_EMPTY_TEXT}
             hostName={() => "dev-box"}
+            onHeaderActionChange={() => undefined}
           />
         </RunnerHostContext.Provider>
       </QueryClientProvider>
