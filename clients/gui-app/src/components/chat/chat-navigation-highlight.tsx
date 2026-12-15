@@ -189,21 +189,33 @@ export function useReplayNavigationHighlight(
 
 export type ChatBlockScrollAttempt = "scrolled" | "row-absent" | "block-absent";
 
+// A split turn can have several mounted parts. An outgoing part can still
+// be in the DOM when a glide frame or a deferred reveal runs.
+function indexedChatBlock(
+  scroller: HTMLElement,
+  messageId: string,
+  blockId: string,
+  index: ReadonlyMap<string, number>,
+): HTMLElement | "row-absent" | "block-absent" {
+  let mounted = false;
+  for (const root of queryMountedChatMessageRoots(scroller, messageId)) {
+    const key = root.dataset.rowKey;
+    if (key === undefined || !index.has(key)) continue;
+    mounted = true;
+    const block = queryMountedChatBlock(root, blockId);
+    if (block !== null) return block;
+  }
+  return mounted ? "block-absent" : "row-absent";
+}
+
 export function scrollChatBlockIntoView(
   scroller: HTMLElement,
   messageId: string,
   blockId: string,
+  index: ReadonlyMap<string, number>,
 ): ChatBlockScrollAttempt {
-  // Across every mounted part of the turn: a split turn draws its blocks over
-  // several list items, and the one holding this block is not necessarily the
-  // first mounted.
-  const messageRoots = queryMountedChatMessageRoots(scroller, messageId);
-  if (messageRoots.length === 0) return "row-absent";
-  const blockRoot = messageRoots.reduce<HTMLElement | null>(
-    (found, root) => found ?? queryMountedChatBlock(root, blockId),
-    null,
-  );
-  if (blockRoot === null) return "block-absent";
+  const blockRoot = indexedChatBlock(scroller, messageId, blockId, index);
+  if (typeof blockRoot === "string") return blockRoot;
   announceChatTimelineReveal(blockRoot);
   blockRoot.scrollIntoView({
     block: "center",
@@ -223,15 +235,10 @@ export function chatBlockCenteredScrollTop(
   scroller: HTMLElement,
   messageId: string,
   blockId: string,
+  index: ReadonlyMap<string, number>,
 ): number | null {
-  const blockRoot = queryMountedChatMessageRoots(
-    scroller,
-    messageId,
-  ).reduce<HTMLElement | null>(
-    (found, root) => found ?? queryMountedChatBlock(root, blockId),
-    null,
-  );
-  if (blockRoot === null) return null;
+  const blockRoot = indexedChatBlock(scroller, messageId, blockId, index);
+  if (typeof blockRoot === "string") return null;
   const block = blockRoot.getBoundingClientRect();
   const view = scroller.getBoundingClientRect();
   const margin = getComputedStyle(blockRoot);
@@ -262,13 +269,14 @@ function pixels(length: string): number {
  * deadline — a late `setOpen` must still be able to center the card.
  */
 export function useChatNavigationBlockReveal(args: {
+  readonly rowIndexByKeyRef: RefObject<ReadonlyMap<string, number>>;
   readonly getScroller: () => HTMLElement | null;
 }): {
   readonly requestReveal: (messageId: string, blockId: string) => void;
   readonly clearReveal: () => void;
   readonly onRowMount: (messageId: string) => void;
 } {
-  const { getScroller } = args;
+  const { getScroller, rowIndexByKeyRef } = args;
   const pendingRef = useRef<{
     readonly messageId: string;
     readonly blockId: string;
@@ -291,39 +299,43 @@ export function useChatNavigationBlockReveal(args: {
 
   const attemptRef = useRef<(generation: number) => void>(() => undefined);
 
-  const attempt = useCallback((generation: number): void => {
-    const pending = pendingRef.current;
-    if (pending === null || pending.generation !== generation) return;
-    if (Date.now() >= pending.expiresAt) {
-      pendingRef.current = null;
-      return;
-    }
-    const scroller = getScrollerRef.current();
-    if (scroller === null) {
-      // Keep `pending` so `onRowMount` can revive; do not spin.
-      return;
-    }
-    const result = scrollChatBlockIntoView(
-      scroller,
-      pending.messageId,
-      pending.blockId,
-    );
-    if (result === "scrolled") {
-      if (pendingRef.current?.generation === generation) {
+  const attempt = useCallback(
+    (generation: number): void => {
+      const pending = pendingRef.current;
+      if (pending === null || pending.generation !== generation) return;
+      if (Date.now() >= pending.expiresAt) {
         pendingRef.current = null;
+        return;
       }
-      return;
-    }
-    // Row not mounted: leave pending for `onRowMount`. Do not reschedule —
-    // Find returns the same way.
-    if (result === "row-absent") {
-      return;
-    }
-    frameRef.current = window.requestAnimationFrame(() => {
-      frameRef.current = null;
-      attemptRef.current(generation);
-    });
-  }, []);
+      const scroller = getScrollerRef.current();
+      if (scroller === null) {
+        // Keep `pending` so `onRowMount` can revive; do not spin.
+        return;
+      }
+      const result = scrollChatBlockIntoView(
+        scroller,
+        pending.messageId,
+        pending.blockId,
+        rowIndexByKeyRef.current,
+      );
+      if (result === "scrolled") {
+        if (pendingRef.current?.generation === generation) {
+          pendingRef.current = null;
+        }
+        return;
+      }
+      // Row not mounted: leave pending for `onRowMount`. Do not reschedule —
+      // Find returns the same way.
+      if (result === "row-absent") {
+        return;
+      }
+      frameRef.current = window.requestAnimationFrame(() => {
+        frameRef.current = null;
+        attemptRef.current(generation);
+      });
+    },
+    [rowIndexByKeyRef],
+  );
 
   useLayoutEffect(() => {
     attemptRef.current = attempt;
