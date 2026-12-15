@@ -3,12 +3,14 @@ import type { EnvironmentSecretRemovalV12 } from "@traycer/protocol/host/environ
 import { failedHostsText } from "@/components/settings/secrets/secret-removal-lines";
 import { Button } from "@/components/ui/button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { cn } from "@/lib/utils";
 
 /**
- * A removal still under way, collapsed to one line on the secret's row. While
- * cleanup is automatic the row names the removed key's progress and needs no
- * action. Retry is offered only after a host reports it could not delete its
- * copy; it re-attempts cleanup and cannot restore the value.
+ * A removal still under way, collapsed to one line on the secret's row. The
+ * three stages it passes through (access revoked, cleanup requested,
+ * destroyed) are Details' to show; the row says only that the value is no
+ * longer usable and which hosts still hold a copy, naming first a host that
+ * couldn't delete its copy.
  */
 export function SecretRemovalStatus(props: {
   readonly removal: EnvironmentSecretRemovalV12;
@@ -16,19 +18,32 @@ export function SecretRemovalStatus(props: {
   readonly hostName: (hostId: string) => string;
   readonly pending: boolean;
   readonly onRetry: () => void;
+  /**
+   * The environment page's removed list, where cleanup runs on its own: the
+   * line says no action is needed, and Retry appears only once a host reports
+   * it couldn't delete its copy.
+   */
+  readonly automaticCleanup: boolean;
 }): ReactNode {
-  const line = removalRowLine(props.removal, props.hostName);
-  const retryableFailure = removalHasRetryableFailure(props.removal);
-  const cleanupInProgress =
-    props.removal.outcome !== "destroyed" && !retryableFailure;
+  const nameOf = (target: RemovalTarget) =>
+    target.hostName ??
+    (target.hostId === null ? null : props.hostName(target.hostId)) ??
+    "your host";
+  const failed = failedHostsText(props.removal, nameOf);
+  const destroyed = props.removal.outcome === "destroyed";
+  const cleaning = props.automaticCleanup && !destroyed && failed === null;
+  const retry = !destroyed && (!props.automaticCleanup || failed !== null);
   return (
     <p
       role="status"
-      className="flex flex-wrap items-center gap-x-1 text-ui-xs text-muted-foreground"
+      className={cn(
+        "text-ui-xs text-muted-foreground",
+        props.automaticCleanup && "flex flex-wrap items-center gap-x-1",
+      )}
       data-testid="secret-removal-status"
     >
-      <span>{line}</span>
-      {cleanupInProgress ? (
+      {removalRowLine(props.removal, nameOf, failed, cleaning)}
+      {cleaning ? (
         <AgentSpinningDots
           className={undefined}
           testId={undefined}
@@ -36,9 +51,9 @@ export function SecretRemovalStatus(props: {
           tone="muted"
         />
       ) : null}
-      {retryableFailure ? (
+      {retry ? (
         <>
-          <span aria-hidden>·</span>
+          {" · "}
           <Button
             type="button"
             variant="link"
@@ -62,40 +77,26 @@ export function SecretRemovalStatus(props: {
   );
 }
 
-function removalHasRetryableFailure(
-  removal: EnvironmentSecretRemovalV12,
-): boolean {
-  if (removal.outcome === "destroyed") return false;
-  return removal.targets.some(
-    (target) =>
-      target.target === "host" &&
-      target.state === "requested" &&
-      target.failedAt !== null,
-  );
-}
+type RemovalTarget = EnvironmentSecretRemovalV12["targets"][number];
 
 function removalRowLine(
   removal: EnvironmentSecretRemovalV12,
-  hostName: (hostId: string) => string,
+  nameOf: (target: RemovalTarget) => string,
+  failed: string | null,
+  cleaning: boolean,
 ): string {
-  const nameOf = (target: EnvironmentSecretRemovalV12["targets"][number]) =>
-    target.hostName ??
-    (target.hostId === null ? null : hostName(target.hostId)) ??
-    "your host";
-  const failed = failedHostsText(removal, nameOf);
-  if (failed !== null) {
-    return `Removing · no longer usable · ${failed}`;
-  }
+  if (failed !== null) return `Removing · no longer usable · ${failed}`;
+  const noAction = cleaning ? " · no action needed" : "";
   const waiting = removal.targets.filter(
     (target) => target.target === "host" && target.state === "requested",
   );
   if (waiting.length === 1) {
-    return `Removing · no longer usable · waiting for ${nameOf(waiting[0])} to delete its copy · no action needed`;
+    return `Removing · no longer usable · waiting for ${nameOf(waiting[0])} to delete its copy${noAction}`;
   }
   if (waiting.length > 1) {
-    return `Removing · no longer usable · waiting for ${waiting.length} hosts to delete their copies · no action needed`;
+    return `Removing · no longer usable · waiting for ${waiting.length} hosts to delete their copies${noAction}`;
   }
-  if (removal.outcome !== "destroyed") {
+  if (cleaning) {
     return "Removing · no longer usable · cleanup in progress · no action needed";
   }
   return "Removing · no longer usable";

@@ -72,6 +72,33 @@ function readFailureText(personal: boolean, configurationName: string): string {
   return `Couldn't read ${configurationName}'s secrets.`;
 }
 
+/**
+ * Whom the page's lines name. A Local pick reads this computer's own settings
+ * through the window's host: the same Personal page, and no team, so its
+ * lines never name one.
+ */
+function useSecretsAudience(): {
+  readonly personal: boolean;
+  readonly name: string;
+} {
+  const configurationName = useConfigurationName();
+  const source = useConfigurationSource();
+  const pick = useEnvironmentPick();
+  const personal = pick.kind === "personal" || source.kind === "host";
+  return { personal, name: personal ? "Personal" : configurationName };
+}
+
+/** The list's ids and update stamps: a limits edit moves its key's stamp too. */
+function secretsListStamp(secrets: SecretsList["secrets"] | null): string {
+  if (secrets === null) return "";
+  return secrets
+    .map(
+      (secret) =>
+        `${secret.secretId}:${secret.updatedAt}:${secret.currentVersionId ?? ""}:${secret.revoked}`,
+    )
+    .join("|");
+}
+
 function SecretsReadFailureBanner(props: {
   readonly failed: boolean;
   readonly text: string;
@@ -113,7 +140,14 @@ export function SecretsPage(props: {
   const configurationClient = usePoolTierHostClient(props.client);
   const list = useEnvironmentSecretsQuery(configurationClient);
   const canEdit = useCanEditConfiguration();
-  const environment = useEnvironmentSecretsForm(configurationClient, canEdit);
+  // Keep the last answer beside a refetch error instead of replacing its rows
+  // with an empty claim while their completion is still unknown.
+  const { secrets, removing } = secretRows(list.data);
+  const environment = useEnvironmentSecretsForm(
+    configurationClient,
+    canEdit,
+    secretsListStamp(secrets),
+  );
   const { enabled: environmentForm, refreshAccess } = environment;
   // Retry first asks again for what naming the environment needed.
   const { retry: retryEnvironment } =
@@ -138,8 +172,7 @@ export function SecretsPage(props: {
     isError: list.isError || environment.accessFailed,
     refetch,
   });
-  const configurationName = useConfigurationName();
-  const source = useConfigurationSource();
+  const audience = useSecretsAudience();
   const configurationKey = useConfigurationKey();
   const viewerId = useCloudChatViewerId();
 
@@ -158,17 +191,10 @@ export function SecretsPage(props: {
     }
   }, [queryClient, hostId]);
 
-  // Keep the last answer beside a refetch error instead of replacing its rows
-  // with an empty claim while their completion is still unknown.
-  const { secrets, removing } = secretRows(list.data);
-  const pick = useEnvironmentPick();
-  // A Local pick reads this computer's own settings through the window's
-  // host: the same Personal page, and no team, so its lines never name one.
-  const personal = pick.kind === "personal" || source.kind === "host";
   const readFailure = (
     <SecretsReadFailureBanner
       failed={read.failed}
-      text={readFailureText(personal, configurationName)}
+      text={readFailureText(audience.personal, audience.name)}
       onRetry={read.retry}
     />
   );
@@ -178,15 +204,14 @@ export function SecretsPage(props: {
         client={configurationClient}
         hostId={props.hostId}
         hostName={props.hostName}
-        configurationName={configurationName}
+        configurationName={audience.name}
         networkPolicy={environment.networkPolicy}
         secrets={secrets}
         removing={removing}
         accessById={environment.accessById}
-        accessFetching={environment.accessFetching}
+        accessStale={environment.accessStale}
         onRefreshAccess={refreshAccess}
         readFailure={readFailure}
-        dialogKey={`${viewerId}:${configurationKey}`}
         onChanged={reread}
         onHeaderActionChange={props.onHeaderActionChange}
       />
@@ -243,6 +268,7 @@ export function SecretsPage(props: {
               client={configurationClient}
               hostId={props.hostId}
               hostName={props.hostName}
+              automaticCleanup={false}
               onChanged={reread}
             />
           ))}

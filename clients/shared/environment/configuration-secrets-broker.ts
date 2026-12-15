@@ -8,7 +8,7 @@ import {
   sandboxSecretValueCreateRequestSchema,
   sandboxSecretValueCreateResponseSchema,
   sandboxSecretsCapabilitiesResponseSchema,
-  sandboxSecretsListResponseSchema,
+  sandboxSecretsAccessListSchema,
   type SandboxSecretAccessConflict,
   type SandboxSecretAccessPutRequest,
   type SandboxSecretAccessPutResponse,
@@ -16,7 +16,7 @@ import {
   type SandboxSecretValueCreateRequest,
   type SandboxSecretValueCreateResponse,
   type SandboxSecretsCapabilitiesResponse,
-  type SandboxSecretsListResponse,
+  type SandboxSecretsAccessList,
 } from "@traycer/protocol/host/sandbox-secrets-human-routes";
 import {
   CLOUD_UNAVAILABLE_MESSAGE,
@@ -99,6 +99,23 @@ function accept<T>(answer: SecretsAnswer, schema: z.ZodType<T>): T {
   return parsed.data;
 }
 
+/**
+ * A typed `409` body, or null for any other answer. Its message is withheld
+ * like any other refusal's.
+ */
+function conflictAs<T extends { message: string }>(
+  answer: SecretsAnswer,
+  schema: z.ZodType<T>,
+): T | null {
+  if (answer.status !== 409) return null;
+  const parsed = schema.safeParse(answer.body);
+  if (!parsed.success) return null;
+  return {
+    ...parsed.data,
+    message: refusalMessageWithout(answer.body, answer.withheld),
+  };
+}
+
 function checked<T>(schema: z.ZodType<T>, request: T): T {
   const parsed = schema.safeParse(request);
   if (!parsed.success) {
@@ -120,13 +137,13 @@ export async function readSecretsCapabilities(
   return accept(answer, sandboxSecretsCapabilitiesResponseSchema);
 }
 
-/** Every secret with its `accessMode`, `destinationPatterns` and `accessRevision`. */
+/** Every live secret's `accessMode`, `destinationPatterns` and `accessRevision`. */
 export async function listSecrets(
   cloud: EnvironmentCloud,
   environmentId: string,
-): Promise<SandboxSecretsListResponse> {
+): Promise<SandboxSecretsAccessList> {
   const answer = await get(cloud, environmentId, "?include=access");
-  return accept(answer, sandboxSecretsListResponseSchema);
+  return accept(answer, sandboxSecretsAccessListSchema);
 }
 
 export async function createSecretValue(
@@ -138,10 +155,8 @@ export async function createSecretValue(
   const answer = await send(cloud, environmentId, "POST", "/values", sent, [
     sent.value,
   ]);
-  if (answer.status === 409) {
-    const taken = sandboxSecretNameTakenConflictSchema.safeParse(answer.body);
-    if (taken.success) return { outcome: "name_taken", body: taken.data };
-  }
+  const taken = conflictAs(answer, sandboxSecretNameTakenConflictSchema);
+  if (taken !== null) return { outcome: "name_taken", body: taken };
   return {
     outcome: "created",
     body: accept(answer, sandboxSecretValueCreateResponseSchema),
@@ -157,10 +172,8 @@ export async function putSecretAccess(
   const path = `/${encodeURIComponent(secretId)}/access`;
   const body = checked(sandboxSecretAccessPutRequestSchema, request);
   const answer = await send(cloud, environmentId, "PUT", path, body, []);
-  if (answer.status === 409) {
-    const stale = sandboxSecretAccessConflictSchema.safeParse(answer.body);
-    if (stale.success) return { outcome: "stale", body: stale.data };
-  }
+  const stale = conflictAs(answer, sandboxSecretAccessConflictSchema);
+  if (stale !== null) return { outcome: "stale", body: stale };
   return {
     outcome: "saved",
     body: accept(answer, sandboxSecretAccessPutResponseSchema),

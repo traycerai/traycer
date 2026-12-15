@@ -1,45 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
+  SANDBOX_SECRET_ACCESS_CONFLICT_CODES,
+  sandboxSecretAccessConflictSchema,
   sandboxSecretAccessPutRequestSchema,
   sandboxSecretAccessPutResponseSchema,
+  sandboxSecretNameTakenConflictSchema,
+  sandboxSecretsAccessListSchema,
   sandboxSecretsCapabilitiesResponseSchema,
-  sandboxSecretsListResponseSchema,
   sandboxSecretValueCreateRequestSchema,
   sandboxSecretValueCreateResponseSchema,
 } from "@traycer/protocol/host/sandbox-secrets-human-routes";
 
 const SECRET_ID = "11111111-1111-4111-8111-111111111111";
 const VERSION_ID = "22222222-2222-4222-8222-222222222222";
-
-const access = {
-  secretId: SECRET_ID,
-  name: "API_KEY",
-  versionId: VERSION_ID,
-  accessMode: "environment",
-  accessRevision: 2,
-  editable: true,
-  destinationPatterns: ["*.example.com"],
-};
-
-const row = {
-  id: SECRET_ID,
-  name: "API_KEY",
-  kind: "api_key",
-  protocol: "https",
-  hosts: [],
-  port: null,
-  connector: null,
-  identity: null,
-  database: null,
-  variables: [],
-  sandboxesByDefault: true,
-  plaintextConsent: false,
-  currentVersionId: VERSION_ID,
-  heldBy: [],
-  defaultGrantedBy: null,
-  createdAt: 1,
-  updatedAt: 2,
-};
 
 describe("environment secrets human routes", () => {
   describe("create request", () => {
@@ -107,45 +80,59 @@ describe("environment secrets human routes", () => {
     ).toBe(false);
   });
 
-  it("accepts an empty destinationPatterns list in a PUT access request", () => {
-    expect(
-      sandboxSecretAccessPutRequestSchema.safeParse({
-        versionId: VERSION_ID,
-        accessRevision: 2,
-        destinationPatterns: [],
-      }).success,
-    ).toBe(true);
+  describe("PUT access request", () => {
+    const put = { accessRevision: 2, destinationPatterns: [] };
+
+    it("accepts an empty destinationPatterns list", () => {
+      expect(sandboxSecretAccessPutRequestSchema.safeParse(put).success).toBe(
+        true,
+      );
+    });
+
+    it("is strict { accessRevision, destinationPatterns }: a versionId is refused", () => {
+      expect(
+        sandboxSecretAccessPutRequestSchema.safeParse({
+          ...put,
+          versionId: VERSION_ID,
+        }).success,
+      ).toBe(false);
+      expect(
+        sandboxSecretAccessPutRequestSchema.safeParse({
+          destinationPatterns: [],
+        }).success,
+      ).toBe(false);
+    });
   });
 
   describe("delivery", () => {
     const create = {
       secretId: SECRET_ID,
-      name: "API_KEY",
-      versionId: VERSION_ID,
-      accessRevision: 1,
-      destinationPatterns: [],
       delivery: { sandboxes: 3, failed: 1 },
     };
 
-    it("is required on the create response and on the PUT response", () => {
+    it("is required on the create response { secretId, delivery } and on the PUT response { delivery }", () => {
       expect(
         sandboxSecretValueCreateResponseSchema.safeParse(create).success,
       ).toBe(true);
       expect(
         sandboxSecretValueCreateResponseSchema.safeParse({
+          secretId: SECRET_ID,
+        }).success,
+      ).toBe(false);
+      expect(
+        sandboxSecretValueCreateResponseSchema.safeParse({
           ...create,
-          delivery: undefined,
+          name: "API_KEY",
         }).success,
       ).toBe(false);
       expect(
         sandboxSecretAccessPutResponseSchema.safeParse({
-          access,
           delivery: { sandboxes: 0, failed: 0 },
         }).success,
       ).toBe(true);
-      expect(
-        sandboxSecretAccessPutResponseSchema.safeParse({ access }).success,
-      ).toBe(false);
+      expect(sandboxSecretAccessPutResponseSchema.safeParse({}).success).toBe(
+        false,
+      );
     });
 
     it("refuses more failed sandboxes than delivered to", () => {
@@ -157,36 +144,120 @@ describe("environment secrets human routes", () => {
         }).success,
       ).toBe(false);
       expect(
-        sandboxSecretAccessPutResponseSchema.safeParse({ access, delivery })
-          .success,
+        sandboxSecretAccessPutResponseSchema.safeParse({ delivery }).success,
       ).toBe(false);
     });
   });
 
-  describe("list row", () => {
-    it("parses without the three access fields", () => {
+  describe("name-taken conflict", () => {
+    const fixed = {
+      code: "secret_name_taken",
+      message: "taken",
+      accessMode: "fixed",
+    };
+    const environment = {
+      code: "secret_name_taken",
+      message: "taken",
+      accessMode: "environment",
+      secretId: SECRET_ID,
+      versionId: VERSION_ID,
+    };
+
+    it("identifies only an environment key", () => {
       expect(
-        sandboxSecretsListResponseSchema.parse({ secrets: [row], removed: [] })
-          .secrets[0]?.destinationPatterns,
-      ).toBeUndefined();
+        sandboxSecretNameTakenConflictSchema.safeParse(fixed).success,
+      ).toBe(true);
+      expect(
+        sandboxSecretNameTakenConflictSchema.safeParse(environment).success,
+      ).toBe(true);
     });
 
-    it("refuses a non-canonical destinationPatterns entry", () => {
-      const withPatterns = (destinationPatterns: string[]) =>
-        sandboxSecretsListResponseSchema.safeParse({
-          secrets: [
-            {
-              ...row,
-              accessMode: "environment",
-              accessRevision: 1,
-              destinationPatterns,
-            },
-          ],
-          removed: [],
-        }).success;
-      expect(withPatterns(["*.example.com", "api.example.com"])).toBe(true);
-      expect(withPatterns(["API.Example.com"])).toBe(false);
-      expect(withPatterns(["localhost"])).toBe(false);
+    it("refuses a fixed body that names a secret and an environment body that does not", () => {
+      expect(
+        sandboxSecretNameTakenConflictSchema.safeParse({
+          ...fixed,
+          secretId: SECRET_ID,
+        }).success,
+      ).toBe(false);
+      expect(
+        sandboxSecretNameTakenConflictSchema.safeParse({
+          ...environment,
+          secretId: undefined,
+        }).success,
+      ).toBe(false);
+    });
+  });
+
+  describe("limits conflict", () => {
+    const conflict = {
+      code: "secret_access_stale",
+      message: "stale",
+      accessRevision: 3,
+      versionId: VERSION_ID,
+    };
+
+    it("is { code, message, accessRevision, versionId } with two codes", () => {
+      expect(SANDBOX_SECRET_ACCESS_CONFLICT_CODES).toEqual([
+        "secret_access_stale",
+        "access_mode_fixed",
+      ]);
+      for (const code of SANDBOX_SECRET_ACCESS_CONFLICT_CODES) {
+        expect(
+          sandboxSecretAccessConflictSchema.safeParse({ ...conflict, code })
+            .success,
+        ).toBe(true);
+      }
+    });
+
+    it("refuses the retired version-stale code and a missing revision", () => {
+      expect(
+        sandboxSecretAccessConflictSchema.safeParse({
+          ...conflict,
+          code: "secret_version_stale",
+        }).success,
+      ).toBe(false);
+      expect(
+        sandboxSecretAccessConflictSchema.safeParse({
+          code: "secret_access_stale",
+          message: "stale",
+          versionId: VERSION_ID,
+        }).success,
+      ).toBe(false);
+    });
+  });
+
+  describe("access list", () => {
+    it("is not strict: a full row with extra keys parses and the extras are dropped", () => {
+      const parsed = sandboxSecretsAccessListSchema.parse({
+        secrets: [
+          {
+            id: SECRET_ID,
+            name: "API_KEY",
+            kind: "api_key",
+            hosts: [],
+            accessMode: "environment",
+            destinationPatterns: ["*.example.com"],
+            accessRevision: 3,
+          },
+        ],
+        extra: true,
+      });
+      expect(parsed).toEqual({
+        secrets: [
+          {
+            id: SECRET_ID,
+            accessMode: "environment",
+            destinationPatterns: ["*.example.com"],
+            accessRevision: 3,
+          },
+        ],
+      });
+    });
+
+    it("parses a bare row with only an id", () => {
+      expect(
+        sandboxSecretsAccessListSchema.parse({ secrets: [{ id: SECRET_ID }] }),
+      ).toEqual({ secrets: [{ id: SECRET_ID }] });
     });
   });
 });

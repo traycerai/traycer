@@ -13,7 +13,7 @@ import {
   MAX_SECRET_DOMAIN_PATTERNS,
   type SecretDomainPatternValidation,
 } from "@/lib/sandboxes/secret-domain-patterns";
-import { environmentNetworkPolicyAllowListNote } from "@/lib/sandboxes/secrets-page-copy";
+import { environmentNetworkPolicyReachLine } from "@/lib/sandboxes/secrets-page-copy";
 import { cn } from "@/lib/utils";
 
 function AllowedDomainsBody(props: {
@@ -27,26 +27,22 @@ function AllowedDomainsBody(props: {
       </p>
     );
   }
+  const { mode, allow } = props.networkPolicy;
   return (
     <>
       <p className="font-semibold text-foreground">
         {props.environmentLabel} · Network policy
       </p>
-      <p className="pt-1">
-        These are the domains this environment can reach. A limit on a key can
-        only narrow this list.
+      <p className="pt-1" data-testid="secret-allowed-domains-reach">
+        {environmentNetworkPolicyReachLine(
+          props.environmentLabel,
+          mode,
+          allow.length > 0,
+        )}
       </p>
-      <p className="pt-1">
-        {environmentNetworkPolicyAllowListNote(props.networkPolicy.mode)}
-      </p>
-      {props.networkPolicy.allow.length === 0 ? (
-        <p className="pt-1">
-          {props.environmentLabel} has no published permitted destinations to
-          show.
-        </p>
-      ) : (
+      {allow.length === 0 ? null : (
         <ul className="mt-2 flex max-h-40 flex-col gap-0.5 overflow-y-auto font-mono text-foreground">
-          {props.networkPolicy.allow.map((entry) => (
+          {allow.map((entry) => (
             <li key={entry}>{entry}</li>
           ))}
         </ul>
@@ -55,7 +51,7 @@ function AllowedDomainsBody(props: {
   );
 }
 
-/** "View allowed domains": the environment's network policy, which a limit only narrows. */
+/** "View allowed domains": what the environment's network policy lets sandboxes reach. */
 export function AllowedDomainsDisclosure(props: {
   readonly environmentLabel: string;
   readonly networkPolicy: EnvironmentSecretsNetworkPolicyView | null;

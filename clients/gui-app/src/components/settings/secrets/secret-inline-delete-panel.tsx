@@ -8,21 +8,13 @@ import {
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 
-export interface SecretUsedByNotice {
-  readonly before: string;
-  readonly link: string;
-  readonly after: string;
-}
-
 export interface SecretInlineDeletePanelProps {
   readonly secretName: string;
   readonly impactLine: string;
-  readonly usedBy: SecretUsedByNotice | null;
   readonly blockedReason: string | null;
   readonly errorText: string | null;
   readonly isPending: boolean;
   readonly autoFocusCancel: boolean;
-  readonly onNavigateConnectors: (() => void) | null;
   readonly onCancel: () => void;
   readonly onConfirm: () => void;
 }
@@ -76,28 +68,6 @@ export function SecretInlineDeletePanel(
         >
           {props.impactLine}
         </p>
-        {props.usedBy !== null ? (
-          <p
-            className="text-ui-xs text-muted-foreground"
-            data-testid="secret-remove-used-by"
-          >
-            {props.usedBy.before}
-            {props.onNavigateConnectors !== null ? (
-              <Button
-                type="button"
-                variant="link"
-                size="inline-xs"
-                onClick={props.onNavigateConnectors}
-                onKeyDown={handleKeyDown}
-              >
-                {props.usedBy.link}
-              </Button>
-            ) : (
-              <span>{props.usedBy.link}</span>
-            )}
-            {props.usedBy.after}
-          </p>
-        ) : null}
         {props.blockedReason !== null ? (
           <p className="text-ui-xs text-muted-foreground">
             {props.blockedReason}

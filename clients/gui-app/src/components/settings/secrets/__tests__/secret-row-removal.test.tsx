@@ -264,19 +264,6 @@ function mountPersonalRowAtDestroy10(
   return harness;
 }
 
-function removalWithHostFailure(
-  outcome: EnvironmentSecretRemovalV12["outcome"],
-): EnvironmentSecretRemovalV12 {
-  const failedAt = AT;
-  const base = removal(outcome);
-  return {
-    ...base,
-    targets: base.targets.map((target) =>
-      target.state === "requested" ? { ...target, failedAt } : target,
-    ),
-  };
-}
-
 function freshHost(overrides: Partial<Host>): Host {
   return {
     removal: null,
@@ -415,10 +402,9 @@ describe("Remove on a team secret", () => {
       environmentId: "env-a",
     });
     const status = await screen.findByTestId("secret-removal-status");
-    expect(status.textContent).toContain(
-      "Removing · no longer usable · waiting for dev-box to delete its copy · no action needed",
+    expect(status.textContent).toBe(
+      "Removing · no longer usable · waiting for dev-box to delete its copy · Retry",
     );
-    expect(within(status).queryByRole("button", { name: "Retry" })).toBeNull();
     expect(screen.getByTestId("secret-row")).toBeTruthy();
     expect(screen.queryByTestId("secret-row-remove")).toBeNull();
     expect(screen.queryByTestId("secret-row-verify")).toBeNull();
@@ -520,24 +506,20 @@ describe("Remove on Personal", () => {
 
 describe("a secret with a removal", () => {
   it.each(["revoked", "cleanup_requested"] as const)(
-    "keeps a %s row with a retryable host failure and destroys the same current version on Retry",
+    "keeps a %s row and offers Retry, which destroys the same current version while authn still reports it pending",
     async (outcome) => {
-      const failed = removalWithHostFailure(outcome);
       const host = freshHost({
-        secrets: [],
-        removed: [{ id: "sec-1", name: "STRIPE_KEY", removal: failed }],
-        removal: failed,
+        removal: removal(outcome),
         finishesOnDestroy: true,
       });
       const harness = mountRow(host);
       const user = userEvent.setup();
 
-      const row = await screen.findByTestId("removed-secret-row");
-      const status = within(row).getByTestId("secret-removal-status");
-      expect(status.textContent).toContain("dev-box couldn't delete its copy");
-      expect(
-        within(status).getByRole("button", { name: "Retry" }),
-      ).toBeTruthy();
+      const status = await screen.findByTestId("secret-removal-status");
+      expect(status.textContent).toBe(
+        "Removing · no longer usable · waiting for dev-box to delete its copy · Retry",
+      );
+      expect(screen.getByTestId("secret-row")).toBeTruthy();
 
       await user.click(within(status).getByRole("button", { name: "Retry" }));
 
@@ -560,18 +542,13 @@ describe("a secret with a removal", () => {
       // Destroyed is the one outcome that takes the row out of the list: the
       // next versions read carries that answer.
       await waitFor(() => {
-        expect(screen.queryByTestId("removed-secret-row")).toBeNull();
+        expect(screen.queryByTestId("secret-row")).toBeNull();
       });
     },
   );
 
   it("sends no destroy when Retry is pressed after authn already finished the removal", async () => {
-    const failed = removalWithHostFailure("cleanup_requested");
-    const host = freshHost({
-      secrets: [],
-      removed: [{ id: "sec-1", name: "STRIPE_KEY", removal: failed }],
-      removal: failed,
-    });
+    const host = freshHost({ removal: removal("cleanup_requested") });
     const harness = mountRow(host);
     const user = userEvent.setup();
     const status = await screen.findByTestId("secret-removal-status");
@@ -582,7 +559,7 @@ describe("a secret with a removal", () => {
     await user.click(within(status).getByRole("button", { name: "Retry" }));
 
     await waitFor(() => {
-      expect(screen.queryByTestId("removed-secret-row")).toBeNull();
+      expect(screen.queryByTestId("secret-row")).toBeNull();
     });
     expect(destroyCalls(harness)).toEqual([]);
     expect(toastCall).not.toHaveBeenCalled();
@@ -609,29 +586,23 @@ describe("a secret with a removal", () => {
       }),
     );
 
-    const multiHostStatus = await screen.findByTestId("secret-removal-status");
-    expect(multiHostStatus.textContent).toContain(
-      "Removing · no longer usable · waiting for 2 hosts to delete their copies · no action needed",
-    );
     expect(
-      within(multiHostStatus).queryByRole("button", { name: "Retry" }),
-    ).toBeNull();
+      (await screen.findByTestId("secret-removal-status")).textContent,
+    ).toBe(
+      "Removing · no longer usable · waiting for 2 hosts to delete their copies · Retry",
+    );
   });
 
-  it("names cleanup in progress when no host target is pending, without Retry", async () => {
+  it("drops the waiting clause when no host is pending, keeping Retry", async () => {
     mountRow(
       freshHost({
         removal: { ...removal("revoked"), targets: [] },
       }),
     );
 
-    const cleanupStatus = await screen.findByTestId("secret-removal-status");
-    expect(cleanupStatus.textContent).toContain(
-      "Removing · no longer usable · cleanup in progress · no action needed",
-    );
     expect(
-      within(cleanupStatus).queryByRole("button", { name: "Retry" }),
-    ).toBeNull();
+      (await screen.findByTestId("secret-removal-status")).textContent,
+    ).toBe("Removing · no longer usable · Retry");
   });
 
   it("removes the row once the removal is destroyed, though the list still names it", async () => {
@@ -699,9 +670,7 @@ describe("the Versions list", () => {
   it("polls a pending removal's versions every few seconds, and stops once the host answers Destroyed", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
-      const host = freshHost({
-        removal: removalWithHostFailure("cleanup_requested"),
-      });
+      const host = freshHost({ removal: removal("cleanup_requested") });
       const harness = mountRow(host);
       await screen.findByTestId("secret-removal-status");
       const reads = (): number =>
@@ -786,12 +755,9 @@ describe("a removed secret the list has moved to removed", () => {
     expect(row.getAttribute("data-secret-name")).toBe("STRIPE_KEY");
     // The versions read settles first, then the status drops its spinner.
     await waitFor(() => {
-      expect(
-        within(row).getByTestId("secret-removal-status").textContent,
-      ).toContain(
-        "Removing · no longer usable · waiting for dev-box to delete its copy · no action needed",
+      expect(within(row).getByTestId("secret-removal-status").textContent).toBe(
+        "Removing · no longer usable · waiting for dev-box to delete its copy · Retry",
       );
-      expect(within(row).queryByRole("button", { name: "Retry" })).toBeNull();
     });
     expect(screen.queryByTestId("secrets-empty")).toBeNull();
   });
@@ -873,10 +839,9 @@ describe("a removed secret the list has moved to removed", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByTestId("secret-removal-status").textContent).toContain(
-        "Removing · no longer usable · waiting for 2 hosts to delete their copies · no action needed",
+      expect(screen.getByTestId("secret-removal-status").textContent).toBe(
+        "Removing · no longer usable · waiting for 2 hosts to delete their copies · Retry",
       );
-      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     });
   });
 
@@ -888,7 +853,7 @@ describe("a removed secret the list has moved to removed", () => {
   });
 
   it("keeps the confirmation read on the sign-in that chose the version", async () => {
-    const host = removedHost(removalWithHostFailure("cleanup_requested"));
+    const host = removedHost(removal("cleanup_requested"));
     const harness = mountRow(host);
     const user = userEvent.setup();
 
@@ -980,7 +945,7 @@ describe("a removed secret the list has moved to removed", () => {
   });
 
   it("does not send destroy or confirmation on a sign-in that replaced the held versions read", async () => {
-    const host = removedHost(removalWithHostFailure("cleanup_requested"));
+    const host = removedHost(removal("cleanup_requested"));
     const harness = mountRow(host);
     const status = await screen.findByTestId("secret-removal-status");
     await waitFor(() => {
@@ -1051,7 +1016,7 @@ describe("a removed secret the list has moved to removed", () => {
   });
 
   it("uses the shared removal retry's refusal line for a removed row", async () => {
-    const host = removedHost(removalWithHostFailure("cleanup_requested"));
+    const host = removedHost(removal("cleanup_requested"));
     host.destroyAnswer = { outcome: "refused", code: "version_current" };
     const harness = mountRow(host);
     const user = userEvent.setup();
@@ -1067,15 +1032,17 @@ describe("a removed secret the list has moved to removed", () => {
 });
 
 describe("Retry on a removal still waiting for a host", () => {
+  const WAITING =
+    "Still waiting for e2e-sbx-t1. It deletes its copy the next time it's reachable.";
+
   function waitingOn(...names: string[]): EnvironmentSecretRemovalV12 {
-    const template = removalWithHostFailure("cleanup_requested").targets[0];
+    const [first] = removal("cleanup_requested").targets;
     return {
-      ...removalWithHostFailure("cleanup_requested"),
+      ...removal("cleanup_requested"),
       targets: names.map((name) => ({
-        ...template,
+        ...first,
         hostId: `host-${name}`,
         hostName: name,
-        failedAt: AT,
       })),
     };
   }
@@ -1088,23 +1055,16 @@ describe("Retry on a removal still waiting for a host", () => {
   }
 
   it("says the unchanged host is still waited on, after re-reading the versions the destroy left", async () => {
-    const waiting = waitingOn("e2e-sbx-t1");
-    const host = freshHost({
-      secrets: [],
-      removed: [{ id: "sec-1", name: "STRIPE_KEY", removal: waiting }],
-      removal: waiting,
-    });
+    const host = freshHost({ removal: waitingOn("e2e-sbx-t1") });
     const harness = mountRow(host);
 
     await retry();
 
     await waitFor(() => {
-      expect(destroyCalls(harness)).toHaveLength(1);
+      expect(toastCall).toHaveBeenCalledTimes(1);
     });
-    expect(toastCall).not.toHaveBeenCalled();
-    expect(screen.getByTestId("secret-removal-status").textContent).toContain(
-      "couldn't delete its copy",
-    );
+    expect(toastCall).toHaveBeenCalledWith(WAITING);
+    expect(destroyCalls(harness)).toHaveLength(1);
     const order = removalRequestOrder(harness, 0);
     expect(order.lastIndexOf("environment.secrets.versions")).toBeGreaterThan(
       order.indexOf("environment.secrets.destroy"),
@@ -1114,7 +1074,7 @@ describe("Retry on a removal still waiting for a host", () => {
 
   it("keeps the same sentence for the same host on a removed row", async () => {
     const waiting = waitingOn("e2e-sbx-t1");
-    const harness = mountRow(
+    mountRow(
       freshHost({
         secrets: [],
         removed: [{ id: "sec-1", name: "STRIPE_KEY", removal: waiting }],
@@ -1125,34 +1085,19 @@ describe("Retry on a removal still waiting for a host", () => {
     await retry();
 
     await waitFor(() => {
-      expect(destroyCalls(harness)).toHaveLength(1);
+      expect(toastCall).toHaveBeenCalledWith(WAITING);
     });
-    expect(toastCall).not.toHaveBeenCalled();
-    expect(screen.getByTestId("secret-removal-status").textContent).toContain(
-      "e2e-sbx-t1 couldn't delete its copy",
-    );
   });
 
   it("says nothing stale when the retry completed the removal", async () => {
     const harness = mountRow(
-      freshHost({
-        secrets: [],
-        removed: [
-          {
-            id: "sec-1",
-            name: "STRIPE_KEY",
-            removal: waitingOn("e2e-sbx-t1"),
-          },
-        ],
-        removal: waitingOn("e2e-sbx-t1"),
-        finishesOnDestroy: true,
-      }),
+      freshHost({ removal: waitingOn("e2e-sbx-t1"), finishesOnDestroy: true }),
     );
 
     await retry();
 
     await waitFor(() => {
-      expect(screen.queryByTestId("removed-secret-row")).toBeNull();
+      expect(screen.queryByTestId("secret-row")).toBeNull();
     });
     expect(destroyCalls(harness)).toHaveLength(1);
     await waitFor(() => {
@@ -1162,12 +1107,7 @@ describe("Retry on a removal still waiting for a host", () => {
   });
 
   it("says nothing stale when the set of hosts waited on changed", async () => {
-    const waiting = waitingOn("e2e-sbx-t1", "laptop");
-    const host = freshHost({
-      secrets: [],
-      removed: [{ id: "sec-1", name: "STRIPE_KEY", removal: waiting }],
-      removal: waiting,
-    });
+    const host = freshHost({ removal: waitingOn("e2e-sbx-t1", "laptop") });
     host.onDestroy = () => {
       host.removal = waitingOn("e2e-sbx-t1");
     };
@@ -1190,14 +1130,6 @@ describe("Retry on a removal still waiting for a host", () => {
   it("keeps a refusal as the row's error and shows no waiting message", async () => {
     const harness = mountRow(
       freshHost({
-        secrets: [],
-        removed: [
-          {
-            id: "sec-1",
-            name: "STRIPE_KEY",
-            removal: waitingOn("e2e-sbx-t1"),
-          },
-        ],
         removal: waitingOn("e2e-sbx-t1"),
         destroyAnswer: { outcome: "refused", code: "version_current" },
       }),
@@ -1213,12 +1145,7 @@ describe("Retry on a removal still waiting for a host", () => {
   });
 
   it("re-reads the secret after a destroy even when the follow-up versions read fails, with no error for a destroy that went through", async () => {
-    const waiting = waitingOn("e2e-sbx-t1");
-    const host = freshHost({
-      secrets: [],
-      removed: [{ id: "sec-1", name: "STRIPE_KEY", removal: waiting }],
-      removal: waiting,
-    });
+    const host = freshHost({ removal: waitingOn("e2e-sbx-t1") });
     host.onDestroy = () => {
       host.versionsFail = true;
     };
@@ -1273,28 +1200,15 @@ describe("Retry on a removal still waiting for a host", () => {
   });
 
   it("counts the hosts when more than one is unchanged", async () => {
-    const harness = mountRow(
-      freshHost({
-        secrets: [],
-        removed: [
-          {
-            id: "sec-1",
-            name: "STRIPE_KEY",
-            removal: waitingOn("e2e-sbx-t1", "laptop"),
-          },
-        ],
-        removal: waitingOn("e2e-sbx-t1", "laptop"),
-      }),
-    );
+    mountRow(freshHost({ removal: waitingOn("e2e-sbx-t1", "laptop") }));
 
     await retry();
 
     await waitFor(() => {
-      expect(destroyCalls(harness)).toHaveLength(1);
+      expect(toastCall).toHaveBeenCalledTimes(1);
     });
-    expect(toastCall).not.toHaveBeenCalled();
-    expect(screen.getByTestId("secret-removal-status").textContent).toContain(
-      "2 hosts couldn't delete their copies",
+    expect(toastCall).toHaveBeenCalledWith(
+      "Still waiting for 2 hosts. They delete their copies the next time they're reachable.",
     );
   });
 });

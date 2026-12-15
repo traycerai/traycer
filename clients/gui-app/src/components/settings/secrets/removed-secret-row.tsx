@@ -12,9 +12,10 @@ import type { HostRpcRegistry } from "@/lib/host";
 /**
  * A removed secret on its way to Destroyed. The list moves a secret out of
  * its rows the moment Remove revokes it (`removed`), so without this row it
- * would vanish while a host still holds a copy. It names the key, shows
- * automatic cleanup progress under it, and offers Retry only after a host
- * reports it could not delete its copy. Retry cannot restore the value.
+ * would vanish while a host still holds a copy. It reads "STRIPE_KEY ·
+ * Removing · no longer usable · waiting for dev-box to delete its copy ·
+ * Retry" (or "dev-box couldn't delete its copy") with Details, and leaves
+ * the list at Destroyed. Retry uses the same removal action as Details.
  */
 export function RemovedSecretRow(props: {
   readonly removed: {
@@ -26,6 +27,8 @@ export function RemovedSecretRow(props: {
   readonly hostId: string | null;
   readonly hostName: (hostId: string) => string;
   readonly onChanged: () => void;
+  /** See `SecretRemovalStatus`: the environment page's removed list only. */
+  readonly automaticCleanup: boolean;
 }): ReactNode {
   const { removed } = props;
   const actions = useSecretRowActions({
@@ -71,6 +74,7 @@ export function RemovedSecretRow(props: {
         removal={removal}
         hostName={props.hostName}
         pending={retry.pending || environmentId === null}
+        automaticCleanup={props.automaticCleanup}
         onRetry={() => {
           if (environmentId === null) return;
           retry.onRetry({ environmentId, kind: "secret", key: removed.id });

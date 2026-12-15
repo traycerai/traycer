@@ -22,12 +22,10 @@ import {
 import { Label } from "@/components/ui/label";
 import type { EnvironmentSecretsNetworkPolicyView } from "@/hooks/environment/team/use-environment-secret-access";
 import {
-  SECRET_DATABASE_URL_MESSAGE,
   SECRET_DUPLICATE_NAME_MESSAGE,
   SECRET_NAME_GRAMMAR_MESSAGE,
   SECRET_VALUE_REQUIRED_MESSAGE,
   isValidSecretVariableName,
-  looksLikeDatabaseConnectionUrl,
   parseSecretNamePaste,
 } from "@/lib/sandboxes/secret-value-editor-model";
 import { secretReplaceImpactLine } from "@/lib/sandboxes/secrets-page-copy";
@@ -59,10 +57,6 @@ export type SecretEditorProblem =
       readonly kind: "duplicate";
       readonly message: string;
       readonly existing: ExistingSecretLookupEntry;
-    }
-  | {
-      readonly kind: "database_url";
-      readonly message: string;
     };
 
 export interface SecretReplaceSubmission {
@@ -87,9 +81,6 @@ export interface SecretInlineEditorProps {
   }) => void;
   readonly onReplaceValue: (input: SecretReplaceSubmission) => void;
   readonly onSwitchToReplace: (entry: ExistingSecretLookupEntry) => void;
-  readonly onOpenDatabaseConnections:
-    | ((prefill: { readonly name: string; readonly value: string }) => void)
-    | null;
   readonly onCancel: () => void;
   /** On an empty page the editor stays open: Clear empties it instead. */
   readonly pageEmptyList: boolean;
@@ -99,8 +90,7 @@ function problemField(
   problem: SecretEditorProblem | null,
 ): "name" | "value" | null {
   if (problem === null) return null;
-  if (problem.kind === "validation") return problem.field;
-  return problem.kind === "duplicate" ? "name" : "value";
+  return problem.kind === "validation" ? problem.field : "name";
 }
 
 function addProblem(
@@ -130,9 +120,6 @@ function addProblem(
       existing,
     };
   }
-  if (looksLikeDatabaseConnectionUrl(value)) {
-    return { kind: "database_url", message: SECRET_DATABASE_URL_MESSAGE };
-  }
   return null;
 }
 
@@ -157,12 +144,16 @@ function replaceProblem(
   return null;
 }
 
+const PATTERNS_PROBLEM: SecretEditorProblem = {
+  kind: "validation",
+  field: null,
+  message: "Fix the domain patterns before saving.",
+};
+
 function ProblemAlert(props: {
   readonly problem: SecretEditorProblem | null;
   readonly messageId: string;
-  readonly canOpenDatabase: boolean;
   readonly onReplaceInstead: (existing: ExistingSecretLookupEntry) => void;
-  readonly onOpenDatabase: () => void;
 }): ReactNode {
   const { problem } = props;
   if (problem === null) return null;
@@ -182,17 +173,6 @@ function ProblemAlert(props: {
           data-testid="secret-editor-replace-instead"
         >
           Replace its value
-        </Button>
-      ) : null}
-      {problem.kind === "database_url" && props.canOpenDatabase ? (
-        <Button
-          type="button"
-          variant="link"
-          size="inline-xs"
-          onClick={props.onOpenDatabase}
-          data-testid="secret-editor-open-database"
-        >
-          Database connections
         </Button>
       ) : null}
     </div>
@@ -377,6 +357,8 @@ export function SecretInlineEditor(props: SecretInlineEditorProps): ReactNode {
   const [localProblem, setLocalProblem] = useState<SecretEditorProblem | null>(
     null,
   );
+  // Set by a save the drafted patterns blocked; it goes once they are whole.
+  const [patternsBlocked, setPatternsBlocked] = useState(false);
   const formRef = useRef<HTMLFormElement | null>(null);
   const nameRef = useRef<HTMLInputElement | null>(null);
   const valueRef = useRef<HTMLInputElement | null>(null);
@@ -411,12 +393,17 @@ export function SecretInlineEditor(props: SecretInlineEditorProps): ReactNode {
     return () => window.removeEventListener("pagehide", clearOnHide);
   }, []);
 
-  const activeProblem = localProblem ?? props.externalProblem;
+  if (patternsBlocked && !patterns.incomplete) setPatternsBlocked(false);
+  const activeProblem =
+    localProblem ??
+    (patternsBlocked ? PATTERNS_PROBLEM : null) ??
+    props.externalProblem;
   const emptyPageClear = props.pageEmptyList && !replacing;
   const trimmedName = name.trim();
 
   const clearProblems = (): void => {
     if (localProblem !== null) setLocalProblem(null);
+    if (patternsBlocked) setPatternsBlocked(false);
     if (props.externalProblem !== null) props.onClearExternalProblem();
   };
 
@@ -479,6 +466,7 @@ export function SecretInlineEditor(props: SecretInlineEditorProps): ReactNode {
         valueRef.current?.focus({ preventScroll: true });
         return;
       }
+      setLocalProblem(null);
       props.onReplaceValue({
         secretId: mode.secretId,
         secretName: mode.secretName,
@@ -490,17 +478,14 @@ export function SecretInlineEditor(props: SecretInlineEditorProps): ReactNode {
     const problem = addProblem(trimmedName, value, props.existingSecrets);
     if (problem !== null) {
       setLocalProblem(problem);
-      (problem.kind === "database_url" ? valueRef : nameRef).current?.focus({
+      (problemField(problem) === "value" ? valueRef : nameRef).current?.focus({
         preventScroll: true,
       });
       return;
     }
-    if (patterns.rows.length > 0 && patterns.incomplete) {
-      setLocalProblem({
-        kind: "validation",
-        field: null,
-        message: "Fix the domain patterns before saving.",
-      });
+    setLocalProblem(null);
+    if (patterns.incomplete) {
+      setPatternsBlocked(true);
       return;
     }
     props.onCreateValue({
@@ -508,15 +493,6 @@ export function SecretInlineEditor(props: SecretInlineEditorProps): ReactNode {
       value,
       destinationPatterns: patterns.evaluated.canonicalPatterns,
     });
-  };
-
-  const openDatabaseIntake = (): void => {
-    const open = props.onOpenDatabaseConnections;
-    if (open === null) return;
-    setValue("");
-    setRevealed(false);
-    clearProblems();
-    open({ name: trimmedName, value: "" });
   };
 
   return (
@@ -561,13 +537,11 @@ export function SecretInlineEditor(props: SecretInlineEditorProps): ReactNode {
       <ProblemAlert
         problem={activeProblem}
         messageId={`${baseId}-problem`}
-        canOpenDatabase={props.onOpenDatabaseConnections !== null}
         onReplaceInstead={(existing) => {
           clearProblems();
           setRevealed(false);
           props.onSwitchToReplace(existing);
         }}
-        onOpenDatabase={openDatabaseIntake}
       />
       <EditorActionBar
         replacing={replacing}

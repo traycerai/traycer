@@ -1,18 +1,8 @@
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { KeyRound, Plus } from "lucide-react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { SandboxSecretDelivery } from "@traycer/protocol/host/sandbox-secrets-human-routes";
-import {
-  AddSecretDialog,
-  type SecretPrefill,
-} from "@/components/settings/secrets/add-secret-dialog";
 import { RemovedSecretRow } from "@/components/settings/secrets/removed-secret-row";
 import { SecretEnvironmentRow } from "@/components/settings/secrets/secret-environment-row";
 import { SecretRow } from "@/components/settings/secrets/secret-row";
@@ -31,13 +21,17 @@ import {
   type SecretValueCreateOutcome,
 } from "@/hooks/environment/team/use-environment-secret-access";
 import { useInlineSecretReplace } from "@/components/settings/secrets/use-inline-secret-replace";
+import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
 import type { HostRpcRegistry } from "@/lib/host";
+import { SECRET_DUPLICATE_NAME_MESSAGE } from "@/lib/sandboxes/secret-value-editor-model";
 import {
   REMOVED_SECRETS_NOTE,
   SECRETS_INLINE_ADD_LABEL,
   SECRET_APPLYING_LABEL,
   removedSecretsSummary,
   secretCreateUnconfirmedMessage,
+  secretNameTakenByRowMessage,
+  secretNameTakenMessage,
   secretReplacedNotice,
   secretSavedNotice,
 } from "@/lib/sandboxes/secrets-page-copy";
@@ -47,10 +41,13 @@ type SecretsList = ResponseOfMethod<
   "environment.secrets.list"
 >;
 
+/** A write's success line on its row, until the next write on the page starts. */
 interface RowNotice {
   readonly secretId: string;
   readonly text: string;
 }
+
+const SUBMITTED_VALUE_GONE = "The value was cleared before it was sent.";
 
 /** `prior` itself when membership is unchanged, so an unchanged set renders nothing. */
 function withMember(
@@ -65,21 +62,36 @@ function withMember(
   return next;
 }
 
+/**
+ * Only a taken environment key is offered for Replace here, pinned to the
+ * version the answer named. A fixed key is changed from its own row; any
+ * other taken name is not identified.
+ */
 function createProblem(
   outcome: Exclude<SecretValueCreateOutcome, { readonly kind: "created" }>,
   name: string,
+  listed: boolean,
 ): SecretEditorProblem {
   if (outcome.kind === "refused") {
     return { kind: "validation", field: null, message: outcome.message };
   }
+  if (outcome.environmentKey !== null) {
+    return {
+      kind: "duplicate",
+      message: SECRET_DUPLICATE_NAME_MESSAGE,
+      existing: {
+        secretId: outcome.environmentKey.secretId,
+        name,
+        currentVersionId: outcome.environmentKey.versionId,
+      },
+    };
+  }
   return {
-    kind: "duplicate",
-    message: outcome.message,
-    existing: {
-      secretId: outcome.existingSecretId,
-      name,
-      currentVersionId: outcome.existingVersionId,
-    },
+    kind: "validation",
+    field: "name",
+    message: listed
+      ? secretNameTakenByRowMessage(name)
+      : secretNameTakenMessage(name),
   };
 }
 
@@ -87,22 +99,27 @@ function createProblem(
 function ProvisionalSecretRow(props: { readonly name: string }): ReactNode {
   return (
     <li
-      className="flex items-center gap-2 border-b border-border/60 px-3 py-2 last:border-b-0"
+      className="flex flex-col gap-1.5 border-b border-border/60 py-3 last:border-b-0"
       data-testid="secret-provisional-row"
     >
-      <KeyRound className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-      <span className="min-w-0 flex-1 truncate font-mono text-ui-sm text-foreground">
-        {props.name}
-      </span>
-      <span className="flex shrink-0 items-center gap-1 text-ui-xs text-muted-foreground">
-        {SECRET_APPLYING_LABEL}
-        <AgentSpinningDots
-          className={undefined}
-          testId={undefined}
-          variant={undefined}
-          tone="muted"
+      <div className="flex min-w-0 items-center gap-2">
+        <KeyRound
+          className="size-4 shrink-0 text-muted-foreground"
+          aria-hidden
         />
-      </span>
+        <span className="min-w-0 flex-1 truncate font-mono text-ui-sm text-foreground">
+          {props.name}
+        </span>
+        <span className="flex shrink-0 items-center gap-1 text-ui-xs text-muted-foreground">
+          {SECRET_APPLYING_LABEL}
+          <AgentSpinningDots
+            className={undefined}
+            testId={undefined}
+            variant={undefined}
+            tone="muted"
+          />
+        </span>
+      </div>
     </li>
   );
 }
@@ -133,6 +150,7 @@ function RemovedSecretsDisclosure(props: {
             client={props.client}
             hostId={props.hostId}
             hostName={props.hostName}
+            automaticCleanup
             onChanged={props.onChanged}
           />
         ))}
@@ -141,18 +159,13 @@ function RemovedSecretsDisclosure(props: {
   );
 }
 
-function AddSecretButton(props: {
-  readonly variant: "default" | "secondary";
-  readonly disabled: boolean;
-  readonly onClick: () => void;
-}): ReactNode {
+function AddSecretButton(props: { readonly onClick: () => void }): ReactNode {
   return (
     <Button
       type="button"
       size="sm"
-      variant={props.variant}
+      variant="default"
       className="self-start"
-      disabled={props.disabled}
       onClick={props.onClick}
       data-testid="secrets-add"
     >
@@ -171,14 +184,14 @@ function SavedSecretsList(props: {
   return (
     <section className="flex flex-col" aria-label="Saved secrets">
       <div
-        className="hidden px-1 pb-1 text-ui-xs text-muted-foreground sm:grid sm:grid-cols-[minmax(0,1fr)_auto_minmax(7ch,max-content)_auto] sm:gap-x-4"
+        className="hidden pb-1 text-ui-xs text-muted-foreground sm:grid sm:grid-cols-[minmax(0,1fr)_auto_minmax(7ch,max-content)_auto] sm:gap-x-4"
         aria-hidden
         data-testid="secrets-list-header"
       >
         <span>Secret name</span>
         <span />
         <span className="justify-self-end">Updated</span>
-        <span />
+        <span className="w-8" />
       </div>
       <ul className="flex flex-col" data-testid="secrets-list">
         {props.pendingName === null ? null : (
@@ -190,30 +203,12 @@ function SavedSecretsList(props: {
   );
 }
 
-/** Add secret below the list, where no panel header carries it. */
-function FooterAddSecret(props: {
-  readonly shown: boolean;
-  readonly emptyList: boolean;
-  readonly inlineAddOpen: boolean;
-  readonly rowPanelsOpen: number;
-  readonly onClick: () => void;
-}): ReactNode {
-  if (!props.shown || props.emptyList) return null;
-  return (
-    <AddSecretButton
-      variant="secondary"
-      disabled={props.inlineAddOpen || props.rowPanelsOpen > 0}
-      onClick={props.onClick}
-    />
-  );
-}
-
 /**
  * Settings › Secrets where the environment takes keys by name and value:
  * every current and future sandbox in it can use each one. Rows, removals and
- * the read failure come from the page's released list read; each row's
- * access comes from the list's `include=access` read. A fixed key keeps the
- * released row and every action it has.
+ * the read failure come from the page's released list read; each row's mode
+ * and limits come from the `include=access` read. A key that read confirms as
+ * fixed keeps the released row; a key it does not cover yet is neutral.
  */
 export function EnvironmentSecretsPage(props: {
   readonly client: HostClient<HostRpcRegistry>;
@@ -223,15 +218,25 @@ export function EnvironmentSecretsPage(props: {
   readonly networkPolicy: EnvironmentSecretsNetworkPolicyView | null;
   readonly secrets: SecretsList["secrets"] | null;
   readonly removing: SecretsList["removed"];
-  readonly accessById: ReadonlyMap<string, SecretAccessFields> | undefined;
-  readonly accessFetching: boolean;
+  readonly accessById: ReadonlyMap<string, SecretAccessFields> | null;
+  readonly accessStale: boolean;
   readonly onRefreshAccess: () => void;
   readonly readFailure: ReactNode;
-  readonly dialogKey: string;
   readonly onChanged: () => void;
   readonly onHeaderActionChange: ((action: ReactNode) => void) | undefined;
 }): ReactNode {
-  const [inlineAdding, setInlineAdding] = useState(false);
+  const secrets = props.secrets ?? [];
+  const listed = props.secrets !== null;
+  const emptyList =
+    listed && secrets.length === 0 && props.removing.length === 0;
+  // An empty list opens Add. The form then stays until Cancel or a save, so a
+  // list refresh never takes a draft or a conflict away.
+  const [inlineAdding, setInlineAdding] = useState(emptyList);
+  const [listWasEmpty, setListWasEmpty] = useState(emptyList);
+  if (listWasEmpty !== emptyList) {
+    setListWasEmpty(emptyList);
+    if (emptyList) setInlineAdding(true);
+  }
   const [editorKey, setEditorKey] = useState(0);
   const [editorMode, setEditorMode] = useState<SecretInlineEditorMode>({
     kind: "add",
@@ -245,28 +250,28 @@ export function EnvironmentSecretsPage(props: {
   const [rowPanelsOpen, setRowPanelsOpen] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
-  const [intakePrefill, setIntakePrefill] = useState<SecretPrefill | null>(
-    null,
-  );
-  const createValueRef = useRef("");
+  const submittedValue = useSubmittedSecretInput<string>(SUBMITTED_VALUE_GONE);
   const valueCreate = useEnvironmentSecretValueCreateMutation(
     props.client,
-    () => createValueRef.current,
+    submittedValue.read,
   );
   const inlineReplace = useInlineSecretReplace(props.client, props.onChanged);
 
-  const secrets = props.secrets ?? [];
-  const listed = props.secrets !== null;
-  const emptyList =
-    listed && secrets.length === 0 && props.removing.length === 0;
-  const showInlineAdd = listed && (emptyList || inlineAdding);
-  const showHeaderAdd = listed && !showInlineAdd && rowPanelsOpen.size === 0;
+  const showHeaderAdd = listed && !inlineAdding && rowPanelsOpen.size === 0;
   const pendingName = valueCreate.isPending ? valueCreate.variables.name : null;
-  const existingSecrets = secrets.map((secret): ExistingSecretLookupEntry => ({
-    secretId: secret.secretId,
-    name: secret.name,
-    currentVersionId: secret.currentVersionId,
-  }));
+  // Only a key known to be an environment key can be replaced from Add.
+  const existingSecrets = secrets.flatMap(
+    (secret): ExistingSecretLookupEntry[] =>
+      props.accessById?.get(secret.secretId)?.accessMode === "environment"
+        ? [
+            {
+              secretId: secret.secretId,
+              name: secret.name,
+              currentVersionId: secret.currentVersionId,
+            },
+          ]
+        : [],
+  );
 
   const recordDelivery = useCallback(
     (secretId: string, delivery: SandboxSecretDelivery): void => {
@@ -276,12 +281,19 @@ export function EnvironmentSecretsPage(props: {
     },
     [],
   );
+  const clearDeliveryFailed = useCallback((secretId: string): void => {
+    setFailedDeliveries((prior) => withMember(prior, secretId, false));
+  }, []);
   const onRowPanelOpenChange = useCallback(
     (secretId: string, open: boolean): void => {
       setRowPanelsOpen((prior) => withMember(prior, secretId, open));
     },
     [],
   );
+  const showNotice = useCallback((secretId: string, text: string): void => {
+    setNotice({ secretId, text });
+  }, []);
+  const dismissNotice = useCallback((): void => setNotice(null), []);
 
   const { clearProblem: clearReplaceProblem } = inlineReplace;
   const openInlineAdd = useCallback((): void => {
@@ -303,13 +315,7 @@ export function EnvironmentSecretsPage(props: {
   useEffect(() => {
     if (onHeaderActionChange === undefined) return;
     onHeaderActionChange(
-      showHeaderAdd ? (
-        <AddSecretButton
-          variant="default"
-          disabled={false}
-          onClick={openInlineAdd}
-        />
-      ) : null,
+      showHeaderAdd ? <AddSecretButton onClick={openInlineAdd} /> : null,
     );
     return () => onHeaderActionChange(null);
   }, [onHeaderActionChange, openInlineAdd, showHeaderAdd]);
@@ -319,7 +325,8 @@ export function EnvironmentSecretsPage(props: {
     readonly value: string;
     readonly destinationPatterns: readonly string[];
   }): Promise<void> => {
-    createValueRef.current = input.value;
+    setNotice(null);
+    submittedValue.set(input.value);
     let outcome: SecretValueCreateOutcome;
     try {
       outcome = await valueCreate.mutateAsync({
@@ -334,28 +341,27 @@ export function EnvironmentSecretsPage(props: {
         field: null,
         message: secretCreateUnconfirmedMessage(input.name),
       });
-      props.onChanged();
       return;
     } finally {
-      createValueRef.current = "";
+      submittedValue.clear();
     }
     if (outcome.kind !== "created") {
-      setEditorProblem(createProblem(outcome, input.name));
+      const listedName = secrets.some((secret) => secret.name === input.name);
+      setEditorProblem(createProblem(outcome, input.name, listedName));
       return;
     }
     closeInlineAdd();
     recordDelivery(outcome.secretId, outcome.delivery);
-    setNotice({
-      secretId: outcome.secretId,
-      text: secretSavedNotice(input.name, props.configurationName),
-    });
-    props.onChanged();
+    showNotice(
+      outcome.secretId,
+      secretSavedNotice(input.name, props.configurationName),
+    );
   };
 
   return (
     <section className="flex flex-col gap-3" data-testid="secrets-page">
       {props.readFailure}
-      {showInlineAdd ? (
+      {inlineAdding ? (
         <div data-testid="secrets-inline-add">
           <SecretInlineEditor
             key={editorKey}
@@ -370,18 +376,19 @@ export function EnvironmentSecretsPage(props: {
               clearReplaceProblem();
             }}
             onCreateValue={(input) => void createValue(input)}
-            onReplaceValue={(input) =>
+            onReplaceValue={(input) => {
+              setNotice(null);
               inlineReplace.replace(input, () => {
                 closeInlineAdd();
-                setNotice({
-                  secretId: input.secretId,
-                  text: secretReplacedNotice(
+                showNotice(
+                  input.secretId,
+                  secretReplacedNotice(
                     input.secretName,
                     props.configurationName,
                   ),
-                });
-              })
-            }
+                );
+              });
+            }}
             onSwitchToReplace={(entry) => {
               setEditorProblem(null);
               setEditorMode({
@@ -391,7 +398,6 @@ export function EnvironmentSecretsPage(props: {
                 expectedVersionId: entry.currentVersionId,
               });
             }}
-            onOpenDatabaseConnections={setIntakePrefill}
             onCancel={closeInlineAdd}
             pageEmptyList={emptyList}
           />
@@ -414,16 +420,17 @@ export function EnvironmentSecretsPage(props: {
               key={secret.secretId}
               secret={secret}
               access={access}
-              accessFetching={props.accessFetching}
+              accessStale={props.accessStale}
               onRefreshAccess={props.onRefreshAccess}
               client={props.client}
               configurationName={props.configurationName}
               networkPolicy={props.networkPolicy}
               notice={notice?.secretId === secret.secretId ? notice.text : null}
               deliveryFailed={failedDeliveries.has(secret.secretId)}
-              onNotice={(secretId, text) => setNotice({ secretId, text })}
-              onDismissNotice={() => setNotice(null)}
+              onNotice={showNotice}
+              onDismissNotice={dismissNotice}
               onDelivery={recordDelivery}
+              onDeliverySuperseded={clearDeliveryFailed}
               onChanged={props.onChanged}
               onRowPanelOpenChange={onRowPanelOpenChange}
             />
@@ -439,23 +446,6 @@ export function EnvironmentSecretsPage(props: {
           onChanged={props.onChanged}
         />
       ) : null}
-      <FooterAddSecret
-        shown={props.onHeaderActionChange === undefined && listed}
-        emptyList={emptyList}
-        inlineAddOpen={showInlineAdd}
-        rowPanelsOpen={rowPanelsOpen.size}
-        onClick={openInlineAdd}
-      />
-      <AddSecretDialog
-        key={`${props.dialogKey}:intake`}
-        open={intakePrefill !== null}
-        initialKind="database"
-        prefill={intakePrefill}
-        client={props.client}
-        onOpenChange={(open) => {
-          if (!open) setIntakePrefill(null);
-        }}
-      />
     </section>
   );
 }

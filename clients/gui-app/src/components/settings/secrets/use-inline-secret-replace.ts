@@ -1,10 +1,11 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useState } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
   SecretEditorProblem,
   SecretReplaceSubmission,
 } from "@/components/settings/secrets/secret-inline-editor";
 import { useEnvironmentSecretsReplaceValueMutation } from "@/hooks/environment/team/use-secret-value-mutations";
+import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
 import type { HostRpcRegistry } from "@/lib/host";
 import { replaceOutcome } from "@/lib/sandboxes/secret-replace-outcome";
 import { SECRET_REPLACE_UNCONFIRMED } from "@/lib/sandboxes/secrets-page-copy";
@@ -20,19 +21,24 @@ export interface InlineSecretReplace {
 }
 
 /**
- * Replace from an inline editor; the value is read at dispatch. A thrown
- * answer may have landed: the editor keeps its pinned version, so a retry
- * answers stale instead of writing again. `clearProblem` never changes, and
- * `replace` changes only with `onChanged`.
+ * Replace from an inline editor. The submitted value is read once at
+ * dispatch and dropped when the request settles or the editor's owner
+ * unmounts. A thrown answer may have landed: the editor keeps its pinned
+ * version, so a retry answers stale instead of writing again. `clearProblem`
+ * never changes, and `replace` changes only with `onChanged`.
  */
 export function useInlineSecretReplace(
   client: HostClient<HostRpcRegistry>,
   onChanged: () => void,
 ): InlineSecretReplace {
-  const draftRef = useRef("");
+  const {
+    set: submitValue,
+    read: readSubmittedValue,
+    clear: clearSubmittedValue,
+  } = useSubmittedSecretInput<string>(SECRET_REPLACE_UNCONFIRMED);
   const { isPending, mutateAsync } = useEnvironmentSecretsReplaceValueMutation(
     client,
-    () => draftRef.current,
+    readSubmittedValue,
   );
   const [problem, setProblem] = useState<SecretEditorProblem | null>(null);
   const clearProblem = useCallback(() => setProblem(null), []);
@@ -41,7 +47,7 @@ export function useInlineSecretReplace(
       const fail = (message: string): void =>
         setProblem({ kind: "validation", field: null, message });
       const run = async (): Promise<void> => {
-        draftRef.current = input.value;
+        submitValue(input.value);
         try {
           const resolved = replaceOutcome(
             await mutateAsync({
@@ -61,12 +67,12 @@ export function useInlineSecretReplace(
           fail(SECRET_REPLACE_UNCONFIRMED);
           onChanged();
         } finally {
-          draftRef.current = "";
+          clearSubmittedValue();
         }
       };
       void run();
     },
-    [mutateAsync, onChanged],
+    [clearSubmittedValue, mutateAsync, onChanged, submitValue],
   );
   return { isPending, problem, clearProblem, replace };
 }

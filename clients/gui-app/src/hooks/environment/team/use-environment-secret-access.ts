@@ -1,9 +1,8 @@
-import { useCallback } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import {
   queryOptions,
   useQuery,
   useQueryClient,
-  type QueryClient,
   type UseMutationResult,
   type UseQueryResult,
 } from "@tanstack/react-query";
@@ -14,7 +13,8 @@ import {
   readSecretsCapabilities,
 } from "@traycer-clients/shared/environment/configuration-secrets-broker";
 import type {
-  SandboxSecretAccessResponse,
+  SandboxSecretAccessConflict,
+  SandboxSecretAccessMode,
   SandboxSecretDelivery,
   SandboxSecretsCapabilitiesResponse,
 } from "@traycer/protocol/host/sandbox-secrets-human-routes";
@@ -39,6 +39,7 @@ import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
 import { usePoolTierHostClient } from "@/hooks/host/use-pool-tier";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
+import { ignoreError } from "@/lib/browser-view/ignore-error";
 import { SECRET_READS } from "@/lib/environment/delta-fed-reads";
 import { environmentCloudHostError } from "@/lib/environment/environment-cloud-calls";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
@@ -60,7 +61,7 @@ export type EnvironmentSecretsNetworkPolicyView = NonNullable<
 
 /** A row's access as the list's `include=access` read gives it. */
 export interface SecretAccessFields {
-  readonly accessMode: SandboxSecretAccessResponse["accessMode"];
+  readonly accessMode: SandboxSecretAccessMode;
   readonly destinationPatterns: readonly string[];
   readonly accessRevision: number;
 }
@@ -82,23 +83,27 @@ export type SecretValueCreateOutcome =
       readonly delivery: SandboxSecretDelivery;
     }
   | {
-      readonly kind: "duplicate";
-      readonly message: string;
-      readonly existingSecretId: string;
-      readonly existingVersionId: string;
+      /** Only an environment key is identified, so only it can be replaced here. */
+      readonly kind: "taken";
+      readonly environmentKey: {
+        readonly secretId: string;
+        readonly versionId: string;
+      } | null;
     }
   | SecretRefused;
 
 export interface SecretAccessSaveInput {
   readonly secretId: string;
-  readonly versionId: string;
   readonly accessRevision: number;
   readonly destinationPatterns: readonly string[];
 }
 
 export type SecretAccessSaveOutcome =
   | { readonly kind: "saved"; readonly delivery: SandboxSecretDelivery }
-  | { readonly kind: "conflict"; readonly message: string }
+  | {
+      readonly kind: "conflict";
+      readonly conflict: SandboxSecretAccessConflict;
+    }
   | SecretRefused;
 
 const SECRETS_READ_METHOD = "environment.secrets.list";
@@ -124,21 +129,31 @@ async function refusedWhenInvalid<T>(
   }
 }
 
+/**
+ * Only a row with all three access fields is covered. An older server that
+ * ignores `include=access` answers bare rows, whose mode stays unknown.
+ */
 async function readAccessFields(
   cloud: EnvironmentCloud,
   environmentId: string,
 ): Promise<ReadonlyMap<string, SecretAccessFields>> {
   const list = await listSecrets(cloud, environmentId);
-  return new Map(
-    list.secrets.map((row): [string, SecretAccessFields] => [
-      row.id,
-      {
-        accessMode: row.accessMode ?? "fixed",
-        destinationPatterns: row.destinationPatterns ?? [],
-        accessRevision: row.accessRevision ?? 0,
-      },
-    ]),
-  );
+  const covered = new Map<string, SecretAccessFields>();
+  for (const row of list.secrets) {
+    if (
+      row.accessMode === undefined ||
+      row.destinationPatterns === undefined ||
+      row.accessRevision === undefined
+    ) {
+      continue;
+    }
+    covered.set(row.id, {
+      accessMode: row.accessMode,
+      destinationPatterns: row.destinationPatterns,
+      accessRevision: row.accessRevision,
+    });
+  }
+  return covered;
 }
 
 function useSecretsCloudQuery<T>(input: {
@@ -195,77 +210,100 @@ function useSecretsCloudQuery<T>(input: {
   );
 }
 
-async function invalidateSecretAccessReads(
-  queryClient: QueryClient,
-): Promise<void> {
-  await Promise.all([
-    invalidateEnvironmentReads(queryClient, SECRET_READS),
-    queryClient.invalidateQueries({
-      predicate: (query) =>
-        query.queryKey[0] === "settings-secrets-access-list",
-    }),
-  ]);
+export interface EnvironmentSecretsWriter {
+  /** The environment takes keys by name and value, and this viewer may add them. */
+  readonly enabled: boolean;
+  readonly networkPolicy: EnvironmentSecretsNetworkPolicyView | null;
 }
 
-function useEnvironmentSecretsCapabilitiesQuery(
+/**
+ * Only a capabilities read that succeeded turns the form on: a failed read,
+ * or a failed refresh of a cached answer, keeps the released form, as does a
+ * server with no capabilities read.
+ */
+export function useEnvironmentSecretsWriter(
   client: HostClient<HostRpcRegistry>,
-): UseQueryResult<SandboxSecretsCapabilitiesResponse | null, HostRpcError> {
-  return useSecretsCloudQuery({
+  canEdit: boolean,
+): EnvironmentSecretsWriter {
+  const capabilities = useSecretsCloudQuery({
     client,
     keyOf: settingsDetailsQueryKeys.secretCapabilities,
     read: readSecretsCapabilities,
     enabled: true,
   });
+  const answer = capabilities.status === "success" ? capabilities.data : null;
+  return {
+    enabled: canEdit && answer?.environmentSecretsWrite === true,
+    networkPolicy: answer?.networkPolicy ?? null,
+  };
 }
 
-function useEnvironmentSecretAccessListQuery(
-  client: HostClient<HostRpcRegistry>,
-  enabled: boolean,
-): UseQueryResult<ReadonlyMap<string, SecretAccessFields>, HostRpcError> {
-  return useSecretsCloudQuery({
-    client,
-    keyOf: settingsDetailsQueryKeys.secretAccessList,
-    read: readAccessFields,
-    enabled,
-  });
-}
-
-export interface EnvironmentSecretsForm {
-  /** The environment takes keys by name and value, and this viewer may add them. */
-  readonly enabled: boolean;
-  readonly networkPolicy: EnvironmentSecretsNetworkPolicyView | null;
-  readonly accessById: ReadonlyMap<string, SecretAccessFields> | undefined;
+export interface EnvironmentSecretsForm extends EnvironmentSecretsWriter {
+  /**
+   * Each key's access from the last read that succeeded, kept through a later
+   * failure because a key's mode never changes; `null` until a read succeeds.
+   * A key with no entry has no known mode.
+   */
+  readonly accessById: ReadonlyMap<string, SecretAccessFields> | null;
   readonly accessFailed: boolean;
-  /** Domain limits stays disabled while this is true, so it never drafts stale limits. */
-  readonly accessFetching: boolean;
+  /**
+   * A read is in flight or the latest one failed: limits and revisions may be
+   * stale, so Domain limits cannot be saved or retried until a read succeeds.
+   */
+  readonly accessStale: boolean;
   /** Keeps its identity across renders: effects and rows may depend on it. */
   readonly refreshAccess: () => void;
 }
 
-/** An older server has no capabilities read, so it keeps the released form. */
+/**
+ * `listStamp` names the released list's ids and update stamps. When it moves
+ * (a create through either form, a limits edit, a replace or a removal, here
+ * or by another editor) the access read is asked again. A read remembers the
+ * stamp it started under: one the list overtook while it ran (TanStack joins
+ * a first read that has no data yet) is followed by one more read.
+ */
 export function useEnvironmentSecretsForm(
   client: HostClient<HostRpcRegistry>,
   canEdit: boolean,
+  listStamp: string,
 ): EnvironmentSecretsForm {
-  const capabilities = useEnvironmentSecretsCapabilitiesQuery(client).data;
-  const enabled = canEdit && capabilities?.environmentSecretsWrite === true;
-  const accessList = useEnvironmentSecretAccessListQuery(client, enabled);
+  const writer = useEnvironmentSecretsWriter(client, canEdit);
+  const latestStamp = useRef(listStamp);
+  const readStamp = useRef<string | null>(null);
+  const accessList = useSecretsCloudQuery({
+    client,
+    keyOf: settingsDetailsQueryKeys.secretAccessList,
+    read: (cloud, environmentId) => {
+      readStamp.current = latestStamp.current;
+      return readAccessFields(cloud, environmentId);
+    },
+    enabled: writer.enabled,
+  });
   // TanStack binds `refetch` once per observer, so this never changes.
-  const { refetch } = accessList;
+  const { refetch, isFetching } = accessList;
   const refreshAccess = useCallback((): void => {
     void refetch();
   }, [refetch]);
+  useEffect(() => {
+    latestStamp.current = listStamp;
+    if (writer.enabled && !isFetching && readStamp.current !== listStamp) {
+      refreshAccess();
+    }
+  }, [isFetching, listStamp, refreshAccess, writer.enabled]);
   return {
-    enabled,
-    networkPolicy: capabilities?.networkPolicy ?? null,
-    accessById: accessList.data,
-    accessFailed: enabled && accessList.isError,
-    accessFetching: accessList.isFetching,
+    ...writer,
+    accessById: accessList.data ?? null,
+    accessFailed: writer.enabled && accessList.isError,
+    accessStale: accessList.isFetching || accessList.isError,
     refreshAccess,
   };
 }
 
-/** A Secrets press: its own sign-in, an `invalid` refusal as an outcome, then reads settle. */
+/**
+ * A Secrets press: its own sign-in and an `invalid` refusal as an outcome. The
+ * answer settles the press; the computers and the list catch up after it, so
+ * a slow or failed refresh never holds Applying or touches the answer.
+ */
 function useSecretsCloudWrite<TInput, TOutcome>(input: {
   readonly client: HostClient<HostRpcRegistry>;
   readonly mutationKey: readonly unknown[];
@@ -300,9 +338,8 @@ function useSecretsCloudWrite<TInput, TOutcome>(input: {
             throw hostClientUnavailableError("environment.secrets.create");
           }
           const envId = requireEnvironmentId(environmentId);
-          let outcome: TOutcome | SecretRefused;
           try {
-            outcome = await refusedWhenInvalid(() =>
+            return await refusedWhenInvalid(() =>
               input.write(cloud, envId, variables),
             );
           } catch (error) {
@@ -310,12 +347,21 @@ function useSecretsCloudWrite<TInput, TOutcome>(input: {
               "environment.secrets.create",
               error,
             );
+          } finally {
+            // The fresh access read starts with the answer, so limits and
+            // Retry wait for it rather than send what the write replaced.
+            void queryClient
+              .invalidateQueries({
+                queryKey: settingsDetailsQueryKeys.secretAccessLists(),
+              })
+              .catch(ignoreError);
+            void handOver(envId)
+              .catch(ignoreError)
+              .then(() => invalidateEnvironmentReads(queryClient, SECRET_READS))
+              .catch(ignoreError);
           }
-          await handOver(envId);
-          return outcome;
         },
       ),
-    onSettled: () => invalidateSecretAccessReads(queryClient),
   });
 }
 
@@ -342,18 +388,20 @@ export function useEnvironmentSecretValueCreateMutation(
         value: readValue(),
         destinationPatterns: [...input.destinationPatterns],
       });
-      if (result.outcome === "name_taken") {
+      if (result.outcome === "created") {
         return {
-          kind: "duplicate",
-          message: result.body.message,
-          existingSecretId: result.body.secretId,
-          existingVersionId: result.body.versionId,
+          kind: "created",
+          secretId: result.body.secretId,
+          delivery: result.body.delivery,
         };
       }
+      const taken = result.body;
       return {
-        kind: "created",
-        secretId: result.body.secretId,
-        delivery: result.body.delivery,
+        kind: "taken",
+        environmentKey:
+          taken.accessMode === "environment"
+            ? { secretId: taken.secretId, versionId: taken.versionId }
+            : null,
       };
     },
   });
@@ -376,12 +424,11 @@ export function useEnvironmentSecretAccessSaveMutation(
       input: SecretAccessSaveInput,
     ): Promise<SecretAccessSaveOutcome> => {
       const result = await putSecretAccess(cloud, envId, input.secretId, {
-        versionId: input.versionId,
         accessRevision: input.accessRevision,
         destinationPatterns: [...input.destinationPatterns],
       });
       return result.outcome === "stale"
-        ? { kind: "conflict", message: result.body.message }
+        ? { kind: "conflict", conflict: result.body }
         : { kind: "saved", delivery: result.body.delivery };
     },
   });

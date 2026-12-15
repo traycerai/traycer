@@ -4,6 +4,7 @@
  * travels by.
  */
 
+import type { SandboxSecretAccessConflict } from "@traycer/protocol/host/sandbox-secrets-human-routes";
 import {
   formatSettingsDate,
   onSettingsDate,
@@ -164,6 +165,16 @@ export function secretCreateUnconfirmedMessage(name: string): string {
 export const SECRET_REPLACE_UNCONFIRMED =
   "Couldn't confirm the new value was saved. Try again.";
 
+/** A name the page already shows as a fixed key's row. */
+export function secretNameTakenByRowMessage(name: string): string {
+  return `${name} is already saved here. Use its row to replace or remove it.`;
+}
+
+/** A name in use by a key this page doesn't list. */
+export function secretNameTakenMessage(name: string): string {
+  return `${name} is already in use. Choose another name.`;
+}
+
 /** Which domains can receive a key: any its environment allows, or its limit's. */
 export function secretDomainReachLine(
   limited: boolean,
@@ -174,13 +185,22 @@ export function secretDomainReachLine(
     : `Any domain ${environment} allows can receive this key.`;
 }
 
-/** Under the environment's allowed domains: whether the list is the whole of it. */
-export function environmentNetworkPolicyAllowListNote(
+/**
+ * Under the environment's allowed domains: what its sandboxes can reach, said
+ * once. A warn list only names examples; an enforced list is the whole of it.
+ */
+export function environmentNetworkPolicyReachLine(
+  environment: string,
   mode: "warn" | "enforce",
+  listed: boolean,
 ): string {
-  return mode === "warn"
-    ? "Warn mode: this list is not exhaustive. Other eligible destinations may still be permitted."
-    : "Enforce mode: sandboxes may not reach destinations outside this list.";
+  if (mode === "warn") {
+    const reach = `Sandboxes in ${environment} can reach any public domain.`;
+    return listed ? `${reach} Some examples:` : reach;
+  }
+  return listed
+    ? `Sandboxes in ${environment} can reach only these domains:`
+    : `Sandboxes in ${environment} can't reach any domain.`;
 }
 
 function domainPhrase(pattern: string): string {
@@ -228,6 +248,23 @@ export function secretReplaceImpactLine(environment: string): string {
 export function secretRemoveImpactLine(environment: string): string {
   return `All sandboxes in ${environment} will lose access. This can’t be undone here.`;
 }
+
+/** Remove found a newer value than the one the person confirmed. */
+export const SECRET_REMOVE_VERSION_CHANGED =
+  "This key's value changed while you were confirming. Remove it again to remove the current value.";
+
+/** Remove reached an older value, not the current one; the key stays. */
+export const SECRET_REMOVE_NOT_CURRENT =
+  "Only an older value was deleted. This key is still saved; remove it again.";
+
+/** A limits save answered by a newer state of the key, by its code. */
+export const SECRET_ACCESS_CONFLICT_MESSAGE: Readonly<
+  Record<SandboxSecretAccessConflict["code"], string>
+> = {
+  secret_access_stale:
+    "These limits changed somewhere else. Review them and save again.",
+  access_mode_fixed: "Domain limits don't apply to this key.",
+};
 
 /** A save or a limits edit while its push to running sandboxes is in flight. */
 export const SECRET_APPLYING_LABEL = "Applying";

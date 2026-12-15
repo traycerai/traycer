@@ -7,14 +7,12 @@ import {
   ShieldCheck,
   Trash2,
 } from "lucide-react";
+import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { SandboxSecretDelivery } from "@traycer/protocol/host/sandbox-secrets-human-routes";
 import type { EnvironmentSecret } from "@traycer/protocol/host/environment-schemas";
 import { SecretInlineAccessEditor } from "@/components/settings/secrets/secret-inline-access-editor";
-import {
-  SecretInlineDeletePanel,
-  type SecretUsedByNotice,
-} from "@/components/settings/secrets/secret-inline-delete-panel";
+import { SecretInlineDeletePanel } from "@/components/settings/secrets/secret-inline-delete-panel";
 import { SecretInlineEditor } from "@/components/settings/secrets/secret-inline-editor";
 import { SecretRotationStatus } from "@/components/settings/secrets/secret-rotation-status";
 import { useInlineSecretReplace } from "@/components/settings/secrets/use-inline-secret-replace";
@@ -33,36 +31,112 @@ import {
   type EnvironmentSecretsNetworkPolicyView,
   type SecretAccessFields,
 } from "@/hooks/environment/team/use-environment-secret-access";
-import { useSecretMcpServerNames } from "@/hooks/environment/team/use-mcp-servers";
 import type { HostRpcRegistry } from "@/lib/host";
-import { navigateToSettingsSection } from "@/lib/settings-navigation";
+import { secretChangeRefusalLine } from "@/lib/sandboxes/secret-change-refusal-copy";
 import {
+  SECRET_ACCESS_CONFLICT_MESSAGE,
   SECRET_APPLYING_LABEL,
   SECRET_DELIVERY_FAILED_LINE,
+  SECRET_REMOVE_NOT_CURRENT,
+  SECRET_REMOVE_VERSION_CHANGED,
   SECRET_REVOKED_LABEL,
   formatSecretUpdatedDate,
   secretLimitsSavedNotice,
   secretRemoveImpactLine,
   secretReplacedNotice,
   secretRowUsageLine,
-  secretUsedByLine,
 } from "@/lib/sandboxes/secrets-page-copy";
 import { cn } from "@/lib/utils";
 
 type RowPanel = null | "access" | "replace" | "delete";
 
-const NO_CURRENT_VERSION = "Couldn't read this secret's current version.";
+interface SecretEnvironmentRowProps {
+  readonly secret: EnvironmentSecret;
+  /**
+   * Null while no successful read names this key's mode. Never a fixed key's:
+   * the page renders the released row for those.
+   */
+  readonly access: SecretAccessFields | null;
+  /** A read is in flight or the latest failed: limits may be stale. */
+  readonly accessStale: boolean;
+  readonly onRefreshAccess: () => void;
+  readonly client: HostClient<HostRpcRegistry>;
+  readonly configurationName: string;
+  readonly networkPolicy: EnvironmentSecretsNetworkPolicyView | null;
+  readonly notice: string | null;
+  readonly deliveryFailed: boolean;
+  readonly onNotice: (secretId: string, text: string) => void;
+  readonly onDismissNotice: () => void;
+  readonly onDelivery: (
+    secretId: string,
+    delivery: SandboxSecretDelivery,
+  ) => void;
+  /** The limits a failed push carried are no longer current: drop its Failed line. */
+  readonly onDeliverySuperseded: (secretId: string) => void;
+  readonly onChanged: () => void;
+  readonly onRowPanelOpenChange: (secretId: string, open: boolean) => void;
+}
 
-function removeBlockedMessage(input: {
-  readonly versionsError: string | undefined;
-  readonly versionsFetching: boolean;
-  readonly pinnedVersionId: string | null;
-}): string | null {
-  if (input.versionsError !== undefined) return input.versionsError;
-  if (input.pinnedVersionId !== null) return null;
-  return input.versionsFetching
-    ? "Checking the current version."
-    : "There is no current version to remove.";
+interface RowMenuItem {
+  readonly testId: string;
+  readonly label: string;
+  readonly icon: ReactNode;
+  readonly onSelect: () => void;
+}
+
+/** The released `SecretRow`'s item spacing and divider, so both rows share one list. */
+const ROW_ITEM_CLASS =
+  "flex flex-col gap-1.5 border-b border-border/60 py-3 last:border-b-0";
+
+type SecretVersionsAnswer = ResponseOfMethod<
+  HostRpcRegistry,
+  "environment.secrets.versions"
+>;
+
+function currentVersionId(
+  answer: SecretVersionsAnswer | undefined,
+): string | null {
+  return answer?.versions.find((version) => version.current)?.versionId ?? null;
+}
+
+function removeBlockedReason(
+  error: Error | null,
+  fetching: boolean,
+  pinnedVersionId: string | null,
+): string | null {
+  if (error !== null) return error.message;
+  if (fetching) return "Checking the current version.";
+  return pinnedVersionId === null
+    ? "There is no current version to remove."
+    : null;
+}
+
+/** Only `revoked` removed the key: an older value's deletion leaves it saved. */
+function removeErrorText(
+  answer:
+    | ResponseOfMethod<HostRpcRegistry, "environment.secrets.destroy">
+    | undefined,
+  error: Error | null,
+): string | null {
+  if (error !== null) return error.message;
+  if (answer?.outcome === "refused") {
+    return (
+      secretChangeRefusalLine("destroy", answer.code) ??
+      "That didn't go through."
+    );
+  }
+  return answer?.outcome === "destroyed" ? SECRET_REMOVE_NOT_CURRENT : null;
+}
+
+function useRowPanelReport(
+  report: (secretId: string, open: boolean) => void,
+  secretId: string,
+  open: boolean,
+): void {
+  useEffect(() => {
+    report(secretId, open);
+    return () => report(secretId, false);
+  }, [report, secretId, open]);
 }
 
 function RowNotice(props: {
@@ -89,16 +163,36 @@ function RowNotice(props: {
   );
 }
 
+function RowFrame(props: {
+  readonly secret: EnvironmentSecret;
+  readonly mode: "unknown" | "environment";
+  readonly notice: string | null;
+  readonly onDismissNotice: () => void;
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <li
+      className={ROW_ITEM_CLASS}
+      data-testid="secret-environment-row"
+      data-secret-name={props.secret.name}
+      data-secret-mode={props.mode}
+    >
+      {props.notice === null ? null : (
+        <RowNotice text={props.notice} onDismiss={props.onDismissNotice} />
+      )}
+      {props.children}
+    </li>
+  );
+}
+
 function RowPrimaryLine(props: {
   readonly secret: EnvironmentSecret;
-  readonly access: SecretAccessFields | null;
+  readonly expandable: boolean;
   readonly expanded: boolean;
   readonly applying: boolean;
-  readonly removePending: boolean;
+  readonly menuDisabled: boolean;
+  readonly menuItems: readonly RowMenuItem[];
   readonly onToggleExpanded: () => void;
-  readonly onOpenAccess: () => void;
-  readonly onOpenReplace: () => void;
-  readonly onOpenRemove: () => void;
 }): ReactNode {
   const { secret } = props;
   return (
@@ -107,8 +201,9 @@ function RowPrimaryLine(props: {
         <Button
           type="button"
           variant="ghost"
-          size="sm"
+          size="inline"
           className="min-w-0 flex-1 justify-start"
+          disabled={!props.expandable}
           aria-expanded={props.expanded}
           aria-label={`Details for ${secret.name}`}
           onClick={props.onToggleExpanded}
@@ -164,6 +259,7 @@ function RowPrimaryLine(props: {
                 variant="ghost"
                 size="icon"
                 className="size-8 shrink-0"
+                disabled={props.menuDisabled}
                 aria-label={`Actions for ${secret.name}`}
                 data-testid="secret-row-menu"
               >
@@ -171,31 +267,16 @@ function RowPrimaryLine(props: {
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-max">
-              {secret.currentVersionId === null ? null : (
+              {props.menuItems.map((item) => (
                 <DropdownMenuItem
-                  onSelect={props.onOpenReplace}
-                  data-testid="secret-row-replace"
+                  key={item.testId}
+                  onSelect={item.onSelect}
+                  data-testid={item.testId}
                 >
-                  <RefreshCw className="size-3.5" aria-hidden />
-                  Replace value
+                  {item.icon}
+                  {item.label}
                 </DropdownMenuItem>
-              )}
-              <DropdownMenuItem
-                disabled={props.access === null}
-                onSelect={props.onOpenAccess}
-                data-testid="secret-row-domain-limits"
-              >
-                <ShieldCheck className="size-3.5" aria-hidden />
-                Domain limits
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                disabled={props.removePending}
-                onSelect={props.onOpenRemove}
-                data-testid="secret-row-remove"
-              >
-                <Trash2 className="size-3.5" aria-hidden />
-                Remove
-              </DropdownMenuItem>
+              ))}
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
@@ -204,46 +285,21 @@ function RowPrimaryLine(props: {
   );
 }
 
-function RowExpanded(props: {
-  readonly access: SecretAccessFields | null;
-  readonly revoked: boolean;
-  readonly configurationName: string;
-  readonly onOpenAccess: () => void;
-}): ReactNode {
-  const { access } = props;
-  if (access === null) return null;
+function RowExpanded(props: { readonly line: string }): ReactNode {
   return (
-    <div
-      className="flex flex-col gap-1 pb-1 pl-1"
-      data-testid="secret-row-expanded"
-    >
+    <div className="flex flex-col gap-1 pb-1" data-testid="secret-row-expanded">
       <p
-        className="max-w-[72ch] text-ui-xs text-muted-foreground"
+        className="max-w-[72ch] wrap-anywhere text-ui-xs text-muted-foreground"
         data-testid="secret-row-usage"
       >
-        {secretRowUsageLine(
-          props.configurationName,
-          access.destinationPatterns,
-        )}
+        {props.line}
       </p>
-      {props.revoked ? null : (
-        <Button
-          type="button"
-          variant="link"
-          size="inline-xs"
-          className="self-start"
-          onClick={props.onOpenAccess}
-          data-testid="secret-row-expanded-domain-limits"
-        >
-          Domain limits
-        </Button>
-      )}
     </div>
   );
 }
 
 function DeliveryFailedLine(props: {
-  readonly retrying: boolean;
+  readonly retryDisabled: boolean;
   readonly onRetry: () => void;
 }): ReactNode {
   return (
@@ -257,7 +313,7 @@ function DeliveryFailedLine(props: {
         type="button"
         variant="link"
         size="inline-xs"
-        disabled={props.retrying}
+        disabled={props.retryDisabled}
         onClick={props.onRetry}
         data-testid="secret-row-delivery-retry"
       >
@@ -267,75 +323,49 @@ function DeliveryFailedLine(props: {
   );
 }
 
-function RowRemovePanel(props: {
-  readonly secretName: string;
-  readonly configurationName: string;
-  readonly usedBy: SecretUsedByNotice | null;
-  readonly remove: {
-    readonly error: Error | null;
-    readonly data: { readonly outcome: string } | undefined;
-    readonly isPending: boolean;
-  };
-  readonly versions: {
-    readonly error: Error | null;
-    readonly isFetching: boolean;
-  };
-  readonly pinnedVersionId: string | null;
-  readonly onClose: () => void;
-  readonly onConfirm: () => void;
+/**
+ * No successful read names this key's mode: its name, a failed delivery that
+ * must stay visible, and nothing to act on until a read succeeds.
+ */
+function UnknownModeRow(props: {
+  readonly row: SecretEnvironmentRowProps;
 }): ReactNode {
-  const { remove, versions } = props;
-  const refused = remove.data?.outcome === "refused";
+  const { row } = props;
   return (
-    <SecretInlineDeletePanel
-      secretName={props.secretName}
-      impactLine={secretRemoveImpactLine(props.configurationName)}
-      usedBy={props.usedBy}
-      blockedReason={removeBlockedMessage({
-        versionsError: versions.error?.message,
-        versionsFetching: versions.isFetching,
-        pinnedVersionId: props.pinnedVersionId,
-      })}
-      errorText={
-        remove.error?.message ?? (refused ? "That didn't go through." : null)
-      }
-      isPending={remove.isPending}
-      autoFocusCancel
-      onNavigateConnectors={() => {
-        props.onClose();
-        navigateToSettingsSection("mcp-servers");
-      }}
-      onCancel={props.onClose}
-      onConfirm={props.onConfirm}
-    />
+    <RowFrame
+      secret={row.secret}
+      mode="unknown"
+      notice={row.notice}
+      onDismissNotice={row.onDismissNotice}
+    >
+      <RowPrimaryLine
+        secret={row.secret}
+        expandable={false}
+        expanded={false}
+        applying={false}
+        menuDisabled
+        menuItems={[]}
+        onToggleExpanded={() => undefined}
+      />
+      {row.deliveryFailed ? (
+        <DeliveryFailedLine retryDisabled onRetry={() => undefined} />
+      ) : null}
+    </RowFrame>
   );
 }
 
 /**
- * One environment key: its name, Applying while its save is in flight, its
- * limits when expanded, and Replace, Domain limits and Remove in place. Until
- * the list's access read answers, it shows no limits and Domain limits waits.
+ * An environment key: Applying while its write is in flight, its limits when
+ * expanded, and Replace, Domain limits and Remove in place. The menu waits
+ * while any write on the row is in flight, so a settling write never closes
+ * a panel it did not open.
  */
-export function SecretEnvironmentRow(props: {
-  readonly secret: EnvironmentSecret;
-  readonly access: SecretAccessFields | null;
-  readonly accessFetching: boolean;
-  readonly onRefreshAccess: () => void;
-  readonly client: HostClient<HostRpcRegistry>;
-  readonly configurationName: string;
-  readonly networkPolicy: EnvironmentSecretsNetworkPolicyView | null;
-  readonly notice: string | null;
-  readonly deliveryFailed: boolean;
-  readonly onNotice: (secretId: string, text: string) => void;
-  readonly onDismissNotice: () => void;
-  readonly onDelivery: (
-    secretId: string,
-    delivery: SandboxSecretDelivery,
-  ) => void;
-  readonly onChanged: () => void;
-  readonly onRowPanelOpenChange: (secretId: string, open: boolean) => void;
+function EnvironmentKeyRow(props: {
+  readonly row: SecretEnvironmentRowProps;
+  readonly access: SecretAccessFields;
 }): ReactNode {
-  const { secret, access } = props;
+  const { row, access } = props;
+  const { secret } = row;
   const [panel, setPanel] = useState<RowPanel>(null);
   const [expanded, setExpanded] = useState(false);
   const [replacements, setReplacements] = useState(0);
@@ -346,29 +376,26 @@ export function SecretEnvironmentRow(props: {
     string | null
   >(null);
   const [accessError, setAccessError] = useState<string | null>(null);
+  // A conflict remounts the editor, so it drafts from the server's limits.
+  const [accessDrafts, setAccessDrafts] = useState(0);
+  const [removeNote, setRemoveNote] = useState<string | null>(null);
+  const [removeChecking, setRemoveChecking] = useState(false);
   const actions = useSecretRowActions({
-    client: props.client,
+    client: row.client,
     secret,
-    removing: secret.revoked || panel === "delete",
-    onChanged: props.onChanged,
+    removing: secret.revoked,
+    onChanged: row.onChanged,
   });
-  const usedBy = secretUsedByLine(
-    useSecretMcpServerNames(secret.secretId, secret.revoked),
-  );
-  const accessSave = useEnvironmentSecretAccessSaveMutation(props.client);
-  const inlineReplace = useInlineSecretReplace(props.client, props.onChanged);
-
-  const { onRowPanelOpenChange } = props;
-  useEffect(() => {
-    onRowPanelOpenChange(secret.secretId, panel !== null);
-    return () => onRowPanelOpenChange(secret.secretId, false);
-  }, [onRowPanelOpenChange, panel, secret.secretId]);
+  const accessSave = useEnvironmentSecretAccessSaveMutation(row.client);
+  const inlineReplace = useInlineSecretReplace(row.client, row.onChanged);
+  useRowPanelReport(row.onRowPanelOpenChange, secret.secretId, panel !== null);
 
   const closePanel = (): void => {
     setPanel(null);
     setPinnedRemoveVersionId(null);
     setPinnedReplaceVersionId(null);
     setAccessError(null);
+    setRemoveNote(null);
     inlineReplace.clearProblem();
     actions.remove.reset();
   };
@@ -377,46 +404,64 @@ export function SecretEnvironmentRow(props: {
     closePanel();
     setPanel(next);
     setExpanded(false);
-    props.onDismissNotice();
+    row.onDismissNotice();
   };
 
   /** Domain limits drafts from the access read's next answer, never an older one. */
   const openAccess = (): void => {
-    props.onRefreshAccess();
+    row.onRefreshAccess();
     openPanel("access");
   };
 
-  /** A limits edit from the editor, or Retry: the same PUT pushes again. */
+  /** Remove confirms the value a fresh versions read names current. */
+  const openRemove = (): void => {
+    openPanel("delete");
+    void actions.versions.refetch().then((result) => {
+      setPinnedRemoveVersionId(currentVersionId(result.data));
+    });
+  };
+
+  /**
+   * A limits edit from the editor, or Retry: the same PUT pushes again. A
+   * Retry answered 409 retried limits that are no longer current, so the row
+   * re-reads them and drops its Failed line instead of warning a closed editor.
+   */
   const saveLimits = (
-    current: SecretAccessFields,
     patterns: readonly string[],
     fromEditor: boolean,
   ): void => {
-    const versionId = secret.currentVersionId;
-    if (versionId === null) {
-      setAccessError(NO_CURRENT_VERSION);
-      return;
-    }
+    row.onDismissNotice();
     setAccessError(null);
     accessSave.mutate(
       {
         secretId: secret.secretId,
-        versionId,
-        accessRevision: current.accessRevision,
+        accessRevision: access.accessRevision,
         destinationPatterns: patterns,
       },
       {
         onSuccess: (outcome) => {
+          if (outcome.kind === "conflict") {
+            row.onRefreshAccess();
+            if (!fromEditor) {
+              row.onDeliverySuperseded(secret.secretId);
+              return;
+            }
+            setAccessError(
+              SECRET_ACCESS_CONFLICT_MESSAGE[outcome.conflict.code],
+            );
+            setAccessDrafts((count) => count + 1);
+            return;
+          }
           if (outcome.kind !== "saved") {
             setAccessError(outcome.message);
             return;
           }
-          props.onDelivery(secret.secretId, outcome.delivery);
+          row.onDelivery(secret.secretId, outcome.delivery);
           if (!fromEditor) return;
           closePanel();
-          props.onNotice(
+          row.onNotice(
             secret.secretId,
-            secretLimitsSavedNotice(props.configurationName, patterns),
+            secretLimitsSavedNotice(row.configurationName, patterns),
           );
         },
         onError: () => setAccessError("Couldn't save domain limits."),
@@ -424,39 +469,63 @@ export function SecretEnvironmentRow(props: {
     );
   };
 
+  /**
+   * Re-reads the versions first: a value replaced since the pin is never
+   * sent, and the person confirms again. Only `revoked` ends the removal.
+   */
   const confirmRemove = (): void => {
-    if (pinnedRemoveVersionId === null) return;
-    actions.remove.mutate(
-      {
-        secretId: secret.secretId,
-        versionId: pinnedRemoveVersionId,
-        environmentId: actions.environmentId,
-      },
-      {
-        onSuccess: (answer) => {
-          if (answer.outcome === "refused") return;
-          closePanel();
-          props.onChanged();
+    const pinned = pinnedRemoveVersionId;
+    if (pinned === null) return;
+    row.onDismissNotice();
+    setRemoveNote(null);
+    setRemoveChecking(true);
+    void actions.versions.refetch().then((result) => {
+      setRemoveChecking(false);
+      const current = currentVersionId(result.data);
+      if (result.isError || current === null) return;
+      if (current !== pinned) {
+        setPinnedRemoveVersionId(current);
+        setRemoveNote(SECRET_REMOVE_VERSION_CHANGED);
+        return;
+      }
+      actions.remove.mutate(
+        {
+          secretId: secret.secretId,
+          versionId: current,
+          environmentId: actions.environmentId,
         },
-      },
-    );
+        {
+          onSuccess: (answer) => {
+            if (answer.outcome === "revoked") closePanel();
+          },
+        },
+      );
+    });
   };
 
   if (panel === "delete") {
     return (
       <li
-        className="border-b border-border/60 py-3 last:border-b-0"
+        className={ROW_ITEM_CLASS}
         data-testid="secret-environment-row"
         data-secret-name={secret.name}
+        data-secret-mode="environment"
       >
-        <RowRemovePanel
+        <SecretInlineDeletePanel
           secretName={secret.name}
-          configurationName={props.configurationName}
-          usedBy={usedBy}
-          remove={actions.remove}
-          versions={actions.versions}
-          pinnedVersionId={pinnedRemoveVersionId}
-          onClose={closePanel}
+          impactLine={secretRemoveImpactLine(row.configurationName)}
+          blockedReason={removeBlockedReason(
+            actions.versions.error,
+            actions.versions.isFetching,
+            pinnedRemoveVersionId,
+          )}
+          errorText={
+            removeNote ??
+            removeErrorText(actions.remove.data, actions.remove.error)
+          }
+          isPending={actions.remove.isPending || removeChecking}
+          autoFocusCancel
+          onCancel={closePanel}
           onConfirm={confirmRemove}
         />
       </li>
@@ -464,61 +533,81 @@ export function SecretEnvironmentRow(props: {
   }
 
   return (
-    <li
-      className="flex flex-col gap-2 border-b border-border/60 py-2 last:border-b-0"
-      data-testid="secret-environment-row"
-      data-secret-name={secret.name}
+    <RowFrame
+      secret={secret}
+      mode="environment"
+      notice={row.notice}
+      onDismissNotice={row.onDismissNotice}
     >
-      {props.notice === null ? null : (
-        <RowNotice text={props.notice} onDismiss={props.onDismissNotice} />
-      )}
       <RowPrimaryLine
         secret={secret}
-        access={access}
+        expandable
         expanded={expanded}
         applying={accessSave.isPending}
-        removePending={actions.remove.isPending}
+        menuDisabled={
+          accessSave.isPending ||
+          inlineReplace.isPending ||
+          actions.remove.isPending
+        }
+        menuItems={[
+          // Replace needs a current value to replace.
+          ...(secret.currentVersionId === null
+            ? []
+            : [
+                {
+                  testId: "secret-row-replace",
+                  label: "Replace value",
+                  icon: <RefreshCw className="size-3.5" aria-hidden />,
+                  onSelect: () => {
+                    openPanel("replace");
+                    setPinnedReplaceVersionId(secret.currentVersionId);
+                  },
+                },
+              ]),
+          {
+            testId: "secret-row-domain-limits",
+            label: "Domain limits",
+            icon: <ShieldCheck className="size-3.5" aria-hidden />,
+            onSelect: openAccess,
+          },
+          {
+            testId: "secret-row-remove",
+            label: "Remove",
+            icon: <Trash2 className="size-3.5" aria-hidden />,
+            onSelect: openRemove,
+          },
+        ]}
         onToggleExpanded={() => setExpanded((open) => !open)}
-        onOpenAccess={openAccess}
-        onOpenReplace={() => {
-          openPanel("replace");
-          setPinnedReplaceVersionId(secret.currentVersionId);
-        }}
-        onOpenRemove={() => {
-          openPanel("delete");
-          setPinnedRemoveVersionId(
-            actions.currentVersionId ?? secret.currentVersionId,
-          );
-        }}
       />
-      {props.deliveryFailed && access !== null ? (
+      {row.deliveryFailed ? (
         <DeliveryFailedLine
-          retrying={accessSave.isPending || props.accessFetching}
-          onRetry={() => saveLimits(access, access.destinationPatterns, false)}
+          retryDisabled={accessSave.isPending || row.accessStale}
+          onRetry={() => saveLimits(access.destinationPatterns, false)}
         />
       ) : null}
       {expanded ? (
         <RowExpanded
-          access={access}
-          revoked={secret.revoked}
-          configurationName={props.configurationName}
-          onOpenAccess={openAccess}
+          line={secretRowUsageLine(
+            row.configurationName,
+            access.destinationPatterns,
+          )}
         />
       ) : null}
-      {panel === "access" && access !== null ? (
+      {panel === "access" ? (
         <div
           className="rounded-lg border border-border/60 bg-card/40 px-3 py-3"
           data-testid="secret-row-access-panel"
         >
           <SecretInlineAccessEditor
+            key={accessDrafts}
             secretName={secret.name}
-            configurationName={props.configurationName}
-            networkPolicy={props.networkPolicy}
+            configurationName={row.configurationName}
+            networkPolicy={row.networkPolicy}
             savedPatterns={access.destinationPatterns}
-            isLoadingAccess={props.accessFetching}
+            isLoadingAccess={row.accessStale}
             isSaving={accessSave.isPending}
             errorText={accessError}
-            onSave={(patterns) => saveLimits(access, patterns, true)}
+            onSave={(patterns) => saveLimits(patterns, true)}
             onCancel={closePanel}
           />
         </div>
@@ -531,25 +620,25 @@ export function SecretEnvironmentRow(props: {
             secretName: secret.name,
             expectedVersionId: pinnedReplaceVersionId,
           }}
-          configurationName={props.configurationName}
-          networkPolicy={props.networkPolicy}
+          configurationName={row.configurationName}
+          networkPolicy={row.networkPolicy}
           existingSecrets={[]}
           isPending={inlineReplace.isPending}
           externalProblem={inlineReplace.problem}
           onClearExternalProblem={inlineReplace.clearProblem}
           onCreateValue={() => undefined}
-          onReplaceValue={(input) =>
+          onReplaceValue={(input) => {
+            row.onDismissNotice();
             inlineReplace.replace(input, () => {
               setReplacements((count) => count + 1);
               closePanel();
-              props.onNotice(
+              row.onNotice(
                 secret.secretId,
-                secretReplacedNotice(secret.name, props.configurationName),
+                secretReplacedNotice(secret.name, row.configurationName),
               );
-            })
-          }
+            });
+          }}
           onSwitchToReplace={() => undefined}
-          onOpenDatabaseConnections={null}
           onCancel={closePanel}
           pageEmptyList={false}
         />
@@ -557,11 +646,26 @@ export function SecretEnvironmentRow(props: {
       {replacements > 0 ? (
         <SecretRotationStatus
           key={replacements}
-          client={props.client}
+          client={row.client}
           secretId={secret.secretId}
           kind={secret.kind}
         />
       ) : null}
-    </li>
+    </RowFrame>
+  );
+}
+
+/**
+ * One key on the environment's Secrets page that is not a confirmed fixed key.
+ * Its mode never changes; until a read names it, the row is neutral.
+ */
+export function SecretEnvironmentRow(
+  props: SecretEnvironmentRowProps,
+): ReactNode {
+  const { access } = props;
+  return access === null ? (
+    <UnknownModeRow row={props} />
+  ) : (
+    <EnvironmentKeyRow row={props} access={access} />
   );
 }

@@ -1,7 +1,6 @@
 /**
  * Domain pattern syntax for a key's domain limits: parsing, normalization,
- * the Include subdomains checkbox and each row's preview. Which domains are
- * too broad to accept is the server's refusal to make.
+ * the Include subdomains checkbox and each row's preview.
  */
 
 export const MAX_SECRET_DOMAIN_PATTERNS = 16;
@@ -12,8 +11,9 @@ export const DUPLICATE_DOMAIN_PATTERN_MESSAGE =
   "This domain is already listed.";
 
 const DNS_LABEL_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
-const ALL_DIGITS_PATTERN = /^\d+$/;
-const NUMERIC_HOST_PATTERN = /^[0-9a-fx.]+$/;
+const HAS_ASCII_LETTER = /[a-z]/;
+const DOTTED_IPV4 = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+const NUMERIC_OR_HEX_LABEL = /^(?:0x[0-9a-f]+|\d+)$/;
 
 export interface ParsedSecretDomainPattern {
   readonly canonical: string;
@@ -54,13 +54,20 @@ function stripSingleTrailingDot(value: string): string {
   return value.endsWith(".") ? value.slice(0, -1) : value;
 }
 
+/**
+ * The server's address rule: every label a decimal or 0x number, or four
+ * leading labels that spell a dotted IPv4 address.
+ */
+function spellsNumericAddress(labels: readonly string[]): boolean {
+  if (labels.every((label) => NUMERIC_OR_HEX_LABEL.test(label))) return true;
+  return labels.length >= 4 && DOTTED_IPV4.test(labels.slice(0, 4).join("."));
+}
+
 function isValidDnsHostname(domain: string): boolean {
   if (domain.length === 0 || domain.length > 253) return false;
-  if (NUMERIC_HOST_PATTERN.test(domain)) return false;
   const labels = domain.split(".");
-  if (labels.length < 2) return false;
-  const tld = labels.at(-1);
-  if (tld === undefined || ALL_DIGITS_PATTERN.test(tld)) return false;
+  if (labels.length < 2 || spellsNumericAddress(labels)) return false;
+  if (!HAS_ASCII_LETTER.test(labels.at(-1) ?? "")) return false;
   return labels.every((label) => DNS_LABEL_PATTERN.test(label));
 }
 

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import {
   createSecretValue,
   listSecrets,
@@ -13,20 +13,7 @@ const SECRET_ID = "00000000-0000-4000-8000-000000000010";
 const VERSION_ID = "00000000-0000-4000-8000-000000000011";
 const GENERIC_REFUSED = "Your environment did not accept this change.";
 const CREATE = { name: "API_KEY", value: SYNTH_VALUE, destinationPatterns: [] };
-const PUT = {
-  versionId: VERSION_ID,
-  accessRevision: 1,
-  destinationPatterns: [],
-};
-const ACCESS = {
-  secretId: SECRET_ID,
-  name: "API_KEY",
-  versionId: VERSION_ID,
-  accessMode: "environment",
-  accessRevision: 2,
-  editable: true,
-  destinationPatterns: [],
-};
+const PUT = { accessRevision: 1, destinationPatterns: [] };
 const cloud = createEnvironmentCloud(SYNTH_BEARER);
 
 function answer(status: number, body: unknown): Response {
@@ -44,6 +31,25 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+function sentBody(fetchMock: MockInstance<typeof fetch>): unknown {
+  const init = fetchMock.mock.calls.at(-1)?.[1];
+  return JSON.parse(String(init?.body));
+}
+
+const TAKEN = {
+  code: "secret_name_taken",
+  message: "taken",
+  accessMode: "environment",
+  secretId: SECRET_ID,
+  versionId: VERSION_ID,
+};
+const STALE = {
+  code: "secret_access_stale",
+  message: "stale",
+  accessRevision: 2,
+  versionId: VERSION_ID,
+};
+
 describe("configuration-secrets-broker environment wire", () => {
   it.each([404, 501])(
     "reads capabilities as null on %i, with no version query",
@@ -55,72 +61,107 @@ describe("configuration-secrets-broker environment wire", () => {
     },
   );
 
-  it("parses capabilities and lists secrets with ?include=access", async () => {
+  it("parses capabilities", async () => {
     const caps = { environmentSecretsWrite: true, networkPolicy: null };
     respond(200, caps);
     expect(await readSecretsCapabilities(cloud, "env-a")).toEqual(caps);
+  });
 
-    const fetchMock = respond(200, { secrets: [], removed: [] });
-    expect(await listSecrets(cloud, "env-a")).toEqual({
-      secrets: [],
+  it("lists with ?include=access and ignores keys beyond the access fields", async () => {
+    const fetchMock = respond(200, {
+      secrets: [
+        {
+          id: SECRET_ID,
+          name: "API_KEY",
+          hosts: [],
+          accessMode: "environment",
+          destinationPatterns: ["*.example.com"],
+          accessRevision: 2,
+        },
+      ],
       removed: [],
+    });
+    expect(await listSecrets(cloud, "env-a")).toEqual({
+      secrets: [
+        {
+          id: SECRET_ID,
+          accessMode: "environment",
+          destinationPatterns: ["*.example.com"],
+          accessRevision: 2,
+        },
+      ],
     });
     const url = new URL(String(fetchMock.mock.calls.at(-1)?.[0]));
     expect(url.pathname).toMatch(/\/secrets\/?$/);
     expect(url.searchParams.get("include")).toBe("access");
   });
 
-  it("creates a value and answers name_taken on a 409 conflict", async () => {
-    respond(201, {
+  it("creates a value as { secretId, delivery }", async () => {
+    const fetchMock = respond(201, {
       secretId: SECRET_ID,
-      name: "API_KEY",
-      versionId: VERSION_ID,
-      accessRevision: 1,
-      destinationPatterns: [],
       delivery: { sandboxes: 2, failed: 0 },
     });
-    const created = await createSecretValue(cloud, "env-a", CREATE);
-    expect(created).toMatchObject({
+    expect(await createSecretValue(cloud, "env-a", CREATE)).toEqual({
       outcome: "created",
       body: { secretId: SECRET_ID, delivery: { sandboxes: 2, failed: 0 } },
-    });
-
-    const fetchMock = respond(409, {
-      code: "secret_name_taken",
-      message: "taken",
-      secretId: SECRET_ID,
-      name: "API_KEY",
-      versionId: VERSION_ID,
-      accessMode: "environment",
-    });
-    expect(await createSecretValue(cloud, "env-a", CREATE)).toMatchObject({
-      outcome: "name_taken",
-      body: { secretId: SECRET_ID },
     });
     expect(String(fetchMock.mock.calls.at(-1)?.[0])).toMatch(
       /\/secrets\/values$/,
     );
   });
 
-  it("puts access, answering stale on a 409 conflict", async () => {
-    respond(200, { access: ACCESS, delivery: { sandboxes: 0, failed: 0 } });
-    expect(await putSecretAccess(cloud, "env-a", SECRET_ID, PUT)).toMatchObject(
-      {
-        outcome: "saved",
-      },
-    );
-
-    respond(409, {
-      code: "secret_access_stale",
-      message: "stale",
-      access: ACCESS,
+  it("answers name_taken on a 409 and passes a clean message through", async () => {
+    respond(409, TAKEN);
+    expect(await createSecretValue(cloud, "env-a", CREATE)).toEqual({
+      outcome: "name_taken",
+      body: TAKEN,
     });
-    expect(await putSecretAccess(cloud, "env-a", SECRET_ID, PUT)).toMatchObject(
-      {
-        outcome: "stale",
-        body: { code: "secret_access_stale" },
-      },
-    );
+  });
+
+  it.each([
+    ["the submitted value", SYNTH_VALUE],
+    ["the bearer", SYNTH_BEARER],
+  ])(
+    "answers name_taken without a message that echoes %s",
+    async (_label, echoed) => {
+      respond(409, { ...TAKEN, message: `name held, got ${echoed}` });
+      const result = await createSecretValue(cloud, "env-a", CREATE);
+      expect(result).toMatchObject({
+        outcome: "name_taken",
+        body: { secretId: SECRET_ID },
+      });
+      const message =
+        result.outcome === "name_taken" ? result.body.message : "";
+      expect(message).toBe(GENERIC_REFUSED);
+      expect(message).not.toContain(echoed);
+    },
+  );
+
+  it("puts only { accessRevision, destinationPatterns } and answers saved", async () => {
+    const fetchMock = respond(200, { delivery: { sandboxes: 0, failed: 0 } });
+    expect(await putSecretAccess(cloud, "env-a", SECRET_ID, PUT)).toEqual({
+      outcome: "saved",
+      body: { delivery: { sandboxes: 0, failed: 0 } },
+    });
+    expect(sentBody(fetchMock)).toEqual(PUT);
+  });
+
+  it("answers stale on a 409 limits conflict, without a bearer the message echoes", async () => {
+    respond(409, STALE);
+    expect(await putSecretAccess(cloud, "env-a", SECRET_ID, PUT)).toEqual({
+      outcome: "stale",
+      body: STALE,
+    });
+
+    respond(409, { ...STALE, message: `stale for ${SYNTH_BEARER}` });
+    const result = await putSecretAccess(cloud, "env-a", SECRET_ID, PUT);
+    expect(result).toMatchObject({
+      outcome: "stale",
+      body: { accessRevision: 2 },
+    });
+    const message = result.outcome === "stale" ? result.body.message : "";
+    expect(message).toBe(GENERIC_REFUSED);
+    expect(message).not.toContain(SYNTH_BEARER);
   });
 });
 

@@ -13,12 +13,8 @@ export const SECRET_DUPLICATE_NAME_MESSAGE =
 export const SECRET_PASTE_SINGLE_LINE_MESSAGE = "Paste one secret at a time.";
 export const SECRET_PASTE_INVALID_KEY_MESSAGE =
   "Enter a secret name here. Paste the token in Value.";
-export const SECRET_DATABASE_URL_MESSAGE =
-  "This looks like a database URL. Review it in Database connections before saving.";
 
 const LOOSE_ENV_KEY_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,127}$/;
-const DATABASE_URL_SCHEME_PATTERN =
-  /^(?:postgres(?:ql)?|mysql|rediss?|mongodb(?:\+srv)?|clickhouse|mssql|snowflake):\/\//i;
 
 export type SecretNamePasteOutcome =
   | { readonly kind: "plain" }
@@ -62,8 +58,4 @@ export function parseSecretNamePaste(rawText: string): SecretNamePasteOutcome {
 
 export function isValidSecretVariableName(name: string): boolean {
   return SANDBOX_SECRET_NAME_PATTERN.test(name);
-}
-
-export function looksLikeDatabaseConnectionUrl(rawValue: string): boolean {
-  return DATABASE_URL_SCHEME_PATTERN.test(rawValue.trimStart());
 }

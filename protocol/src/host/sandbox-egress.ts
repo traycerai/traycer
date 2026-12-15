@@ -52,6 +52,7 @@ export const SANDBOX_EGRESS_REFUSAL_CODES = [
   "port_not_supported",
   "endpoint_unavailable",
   "h3_only_destination",
+  "placeholder_in_query",
   "SANDBOX_GUEST_NOT_CONFIGURED",
 ] as const;
 
