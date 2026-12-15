@@ -102,6 +102,13 @@ export interface EpicCanvasSidebarNodeDragData {
   readonly hostId: string;
   readonly nodeId: string;
   /**
+   * The owner of the chat the row stood for at drag start, `null` for an
+   * artifact or a row that names none. With `hostId` it tells the dragged
+   * chat from another person's chat under the same id (a fork keeps its
+   * source's id).
+   */
+  readonly ownerUserId: string | null;
+  /**
    * The row can only be mentioned: a bot or thread row of the task panel,
    * whose only drop is a message box, where it becomes the chip the box's
    * @-menu gives for that chat.
@@ -644,6 +651,7 @@ function readSidebarNodeSource(
     ...scope,
     hostId: value.hostId,
     nodeId: value.nodeId,
+    ownerUserId: isNonEmptyString(value.ownerUserId) ? value.ownerUserId : null,
     mentionOnly: value.mentionOnly === true,
   };
 }

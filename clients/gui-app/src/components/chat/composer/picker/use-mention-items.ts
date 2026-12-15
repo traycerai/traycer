@@ -41,7 +41,6 @@ import type {
   ArtifactProjection,
   ArtifactsSlice,
   ChatProjection,
-  ChatsSlice,
 } from "@/stores/epics/open-epic/types";
 import { isSubsequence } from "@traycer/protocol/utils/text/fuzzy";
 import type { EpicMentionArtifactSuggestion } from "@traycer/protocol/host/epic/unary-schemas";
@@ -90,8 +89,10 @@ import { useTaskHomeDirectory } from "@/hooks/terminal/use-task-home-directory";
 import {
   NO_TASK_BOT_MENTION_ENTRIES,
   chatMentionEntry,
+  chatMentionableInBox,
   taskBotMentionEntries,
   type TaskBotMentionEntries,
+  type TaskChatsState,
 } from "./task-bot-mention-entries";
 import type { CanonicalTerminalSessionInfo } from "@traycer/protocol/host/terminal/unary-schemas";
 
@@ -201,15 +202,16 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     }
     const state = handle.store.getState();
     return epicAgentMentionEntriesFromEpic(
-      state.chats,
+      state,
       currentEpicId,
       state.epic.title,
+      currentChatId,
     );
     // Snapshot the Agent list when the picker opens (`active` flips). The query
     // filters this list downstream, so it does not need to re-pull per keystroke;
     // the list only changes if an Agent is added/removed while the picker is
     // open, which re-snapshots on the next open.
-  }, [active, handle, currentEpicId]);
+  }, [active, handle, currentEpicId, currentChatId]);
   // The task's bots and threads, named and ordered as the task panel lists
   // them, snapshot on open like the Agent list above.
   const taskBotEntries = useMemo<TaskBotMentionEntries>(() => {
@@ -1006,13 +1008,16 @@ function buildChatMentionEntry(
  * Extracted so the picker can source the list live at query time (see
  * `useMentionItems`) instead of having it threaded in as an eager prop - which
  * re-rendered the whole composer on every streaming `updatedAt` bump.
- * Every projected record is referenceable.
+ * Every projected record is referenceable, but the box's own chat and its
+ * own bot (`chatMentionableInBox`), as in every other category.
  */
 export function epicAgentMentionEntriesFromEpic(
-  chats: ChatsSlice,
+  state: TaskChatsState,
   epicId: string,
   rawEpicTitle: string,
+  currentChatId: string | null,
 ): ReadonlyArray<EpicChatMentionEntry> {
+  const chats = state.chats;
   if (chats.allIds.length === 0) return EMPTY_AGENT_ENTRIES;
   const epicTitle = taskMentionTitle(rawEpicTitle);
   // The task's artifacts are not read here; the panel's own reading of a chat
@@ -1024,6 +1029,7 @@ export function epicAgentMentionEntriesFromEpic(
   });
   const entries = chats.allIds.flatMap((id) => {
     if (!Object.hasOwn(chats.byId, id)) return [];
+    if (!chatMentionableInBox(state, id, currentChatId)) return [];
     return [buildChatMentionEntry(chats.byId[id], epicId, epicTitle, census)];
   });
   return entries.length === 0 ? EMPTY_AGENT_ENTRIES : entries;

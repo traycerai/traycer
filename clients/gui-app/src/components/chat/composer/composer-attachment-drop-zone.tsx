@@ -15,6 +15,11 @@ import {
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import { ComposerDropOverlay } from "@/components/home/composer/composer-shell";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 
 export function ComposerAttachmentDropZone(props: {
   readonly viewTabId: string | null;
@@ -86,26 +91,41 @@ export function ComposerAttachmentDropZone(props: {
         />
       ) : null}
       {refusal === null ? null : <ComposerDropRefusal reason={refusal} />}
+      {/* Mounted empty and filled as a refused drag enters, so a screen
+          reader announces the change. */}
+      <p role="status" className="sr-only">
+        {refusal ?? ""}
+      </p>
     </div>
   );
 }
 
 /**
- * A dragged chat the box will not mention, over the box: one line naming it.
- * It takes the pointer for the drag's not-allowed cursor, and goes with the
- * drag's leaving the box or ending.
+ * A dragged chat the box will not mention, over the box: the box dims under
+ * the not-allowed cursor, and one line naming the chat stands above the box's
+ * top edge, clear of the dragged chip at the pointer. It is portalled, since
+ * the box's own surface clips what stands above it, and goes with the drag's
+ * leaving the box or ending.
  */
 function ComposerDropRefusal(props: { readonly reason: string }) {
   return (
-    <div
-      role="status"
-      data-testid="composer-drop-refusal"
-      className="absolute inset-0 z-20 flex cursor-not-allowed items-center justify-center gap-2 rounded-lg border-2 border-dashed border-muted-foreground/50 bg-card/90 px-4"
-    >
-      <Ban className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-      <p className="min-w-0 truncate text-ui-sm text-foreground">
-        {props.reason}
-      </p>
-    </div>
+    <Tooltip open>
+      <TooltipTrigger asChild>
+        <div
+          aria-hidden
+          data-testid="composer-drop-refusal-frame"
+          className="absolute inset-0 z-20 cursor-not-allowed rounded-lg border-2 border-dashed border-muted-foreground/50 bg-card/60"
+        />
+      </TooltipTrigger>
+      <TooltipContent side="top" sideOffset={8}>
+        <span
+          data-testid="composer-drop-refusal"
+          className="flex items-center gap-2"
+        >
+          <Ban className="size-3.5 shrink-0" aria-hidden />
+          <span className="min-w-0">{props.reason}</span>
+        </span>
+      </TooltipContent>
+    </Tooltip>
   );
 }

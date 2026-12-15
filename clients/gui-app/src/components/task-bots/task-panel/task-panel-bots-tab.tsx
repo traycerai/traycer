@@ -1269,10 +1269,13 @@ function TaskThreadRow(props: {
     chat: thread.chat,
     rowKind: "thread",
   });
-  // Set aside: it does not open, and Report is all it offers.
+  // Set aside: it does not open, and Report is all it offers. It still drags
+  // onto a message box, as the @-menu still offers it.
   if (powers === "set-aside") {
     return (
       <div
+        ref={dragRef}
+        onPointerDown={onPointerDown}
         data-testid="task-panel-thread-row"
         data-chat-powers={powers}
         className={cn(
@@ -1280,18 +1283,22 @@ function TaskThreadRow(props: {
           props.first && THREAD_FIRST_CLASS,
           THREAD_ROW_BODY_CLASS,
           "text-foreground/75",
+          cursorClass,
+          isDragging && "opacity-60",
         )}
       >
         <ThreadMark className="size-3.5" />
         <Lock className="size-3 shrink-0" aria-hidden />
         {externalMark}
         <ThreadRowTitle title={title} powers={powers} shown={inDrawer} />
-        <ReportIssueAction
-          context={SET_ASIDE_REPORT_CONTEXT}
-          presentation="icon"
-          variant="muted"
-          className={undefined}
-        />
+        <span className="contents" onPointerDown={stopRowDrag}>
+          <ReportIssueAction
+            context={SET_ASIDE_REPORT_CONTEXT}
+            presentation="icon"
+            variant="muted"
+            className={undefined}
+          />
+        </span>
       </div>
     );
   }
