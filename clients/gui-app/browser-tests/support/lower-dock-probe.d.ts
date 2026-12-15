@@ -18,6 +18,12 @@ export interface DockState {
   readonly view: ViewState;
   readonly chat: ChatMode;
   readonly question: boolean;
+  /** Open question requests the chat holds. */
+  readonly requests: number;
+  /** Open permission requests a child agent of the chat holds. */
+  readonly childRequests: number;
+  /** The tile's width cap in pixels, or `null` for none. */
+  readonly pane: number | null;
   readonly queue: boolean;
   readonly reconnecting: boolean;
   readonly tintTranscript: boolean;
@@ -36,6 +42,7 @@ export interface LowerDockProbe {
   readonly scrollTo: (end: "top" | "bottom") => void;
   readonly dismissKeyboard: () => void;
   readonly enterKeyboard: () => void;
+  readonly setNativeKeyboard: (open: boolean, insetPx: number) => void;
   readonly stops: () => ReadonlyArray<RecordedStop>;
   readonly clearStops: () => void;
   readonly holdStops: () => void;

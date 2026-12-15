@@ -189,7 +189,10 @@ function ChatDockChipTooltip(props: {
 interface ChatDockCompactChipProps {
   /** Icon only - the sentence a screen reader gets is `label`. */
   readonly icon: ReactNode;
-  /** The short form: `3`, `2 · 1`. Never a sentence. */
+  /**
+   * The short form: `3`, `2 · 1`. Never a sentence. Empty for a chip whose
+   * `icon` already carries its words in place of the count.
+   */
   readonly text: string;
   /**
    * True while this section has something in flight. Here it tones the number
@@ -203,9 +206,10 @@ interface ChatDockCompactChipProps {
   readonly working: boolean;
   /**
    * `failure` for a chip that counts failures: its count, its frame and its
-   * pressed state in the destructive role. Its icon is the caller's to tone.
+   * pressed state in the destructive role. `attention` for requests that wait
+   * on the person, in the warning role. Its icon is the caller's to tone.
    */
-  readonly tone: "default" | "failure";
+  readonly tone: "default" | "failure" | "attention";
   /**
    * Added and removed lines to print after the short form, in the same tones
    * the accumulated-changes panel gives them, or `null` for a chip that counts
@@ -325,6 +329,7 @@ function chipPillClass(
     expanded && "border-foreground/25 bg-accent text-foreground",
     tone === "failure" && "border-destructive/40",
     tone === "failure" && expanded && "border-destructive/60",
+    tone === "attention" && "border-warning/40",
   );
 }
 
@@ -422,21 +427,24 @@ export function ChatDockCompactChip(props: ChatDockCompactChipProps) {
         )}
       >
         {props.icon}
-        <span
-          data-chip-count
-          className={cn(
-            // The number is the chip's content, so it takes the foreground
-            // while the glyph and the frame stay muted (`.dc-n`, A.1).
-            "font-mono text-code-xs tabular-nums text-foreground",
-            props.working && "text-primary",
-            props.tone === "failure" && "text-destructive",
-          )}
-        >
-          {/* The tone is on this span and never on the rolling number, which
+        {props.text === "" ? null : (
+          <span
+            data-chip-count
+            className={cn(
+              // The number is the chip's content, so it takes the foreground
+              // while the glyph and the frame stay muted (`.dc-n`, A.1).
+              "font-mono text-code-xs tabular-nums text-foreground",
+              props.working && "text-primary",
+              props.tone === "failure" && "text-destructive",
+              props.tone === "attention" && "text-warning-foreground",
+            )}
+          >
+            {/* The tone is on this span and never on the rolling number, which
               carries no colour of its own: `color` inherits, and it inherits
               across the shadow boundary the animated element draws inside. */}
-          <ChipCounts text={props.text} />
-        </span>
+            <ChipCounts text={props.text} />
+          </span>
+        )}
         {/* Gated here rather than inside the component: the panel's header
             and rows keep an empty counts span so their row geometry does not
             twitch as summaries land, but on a chip it would be a bare `gap-1`

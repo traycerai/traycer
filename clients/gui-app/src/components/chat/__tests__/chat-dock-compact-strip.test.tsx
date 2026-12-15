@@ -124,7 +124,9 @@ function stripValue(
 function pillBox(section: string): HTMLElement {
   const strip = screen.getByTestId("chat-dock-compact-strip");
   const chip = screen.getByTestId(`chat-dock-chip-${section}`);
-  const box = [...strip.children].find((child) => child.contains(chip));
+  // The dock's own sections run in the pill's scrolling run.
+  const run = strip.querySelector("[data-pill-run]") ?? strip;
+  const box = [...run.children].find((child) => child.contains(chip));
   if (!(box instanceof HTMLElement)) throw new Error(`no pill box: ${section}`);
   return box;
 }
