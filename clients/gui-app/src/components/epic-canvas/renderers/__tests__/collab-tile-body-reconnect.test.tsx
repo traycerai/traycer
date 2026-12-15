@@ -482,7 +482,6 @@ function stateSnapshot(): EpicStateSnapshotFrame {
         ]
       : [],
     deletedArtifacts: [],
-    roleClaims: { revision: 0, claims: [] },
     commentThreads: [],
   });
   if (parsed.kind !== "snapshot") {

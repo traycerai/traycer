@@ -8,6 +8,7 @@ import { ChatTilePreContent } from "../renderers/chat-tile-runtime-gate";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import {
   useCallback,
+  useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
@@ -15,6 +16,7 @@ import {
   type ReactNode,
   type SyntheticEvent,
 } from "react";
+import { appLogger, type AppLogFields } from "@/lib/logger";
 import { useRouter } from "@tanstack/react-router";
 import { goBack } from "@/lib/commands/actions/history-navigation";
 import { useHistoryNavState } from "@/lib/history-navigation/use-history-nav-state";
@@ -79,13 +81,17 @@ export function OpeningProgress(props: {
   readonly kind: PaneInputs["node"]["type"] | null;
   readonly hasContent: boolean;
   readonly retry: () => void;
+  readonly onDelayed?: () => void;
 }) {
-  const { startedAt } = props;
+  const { startedAt, onDelayed } = props;
   const [progress, setProgress] = useState<{
     readonly startedAt: number;
     readonly delay: "checking" | "delayed";
   } | null>(null);
   const delay = progress?.startedAt === startedAt ? progress.delay : "short";
+  const reportDelayed = useEffectEvent(() => {
+    onDelayed?.();
+  });
   useLayoutEffect(() => {
     const elapsed = performance.now() - startedAt;
     const checking = setTimeout(
@@ -93,7 +99,10 @@ export function OpeningProgress(props: {
       Math.max(0, 300 - elapsed),
     );
     const recovery = setTimeout(
-      () => setProgress({ startedAt, delay: "delayed" }),
+      () => {
+        setProgress({ startedAt, delay: "delayed" });
+        reportDelayed();
+      },
       Math.max(0, 2000 - elapsed),
     );
     return () => {
@@ -253,21 +262,91 @@ export function OpeningSlot(props: OpeningSlotProps) {
   const [initial] = useState(() => props.input);
   const { prepare } = props;
   const [client, setClient] = useState(initial.client);
+  const attemptDiagnoseRef = useRef<(() => AppLogFields) | null>(null);
+  const paintDiagnoseRef = useRef<(() => AppLogFields) | null>(null);
+  const surfaceDiagnoseRef = useRef<(() => AppLogFields) | null>(null);
+  const registerAttemptDiagnostics = useCallback(
+    (diagnose: () => AppLogFields) => {
+      attemptDiagnoseRef.current = diagnose;
+      return () => {
+        if (attemptDiagnoseRef.current === diagnose) {
+          attemptDiagnoseRef.current = null;
+        }
+      };
+    },
+    [],
+  );
+  const registerPaintState = useCallback((diagnose: () => AppLogFields) => {
+    paintDiagnoseRef.current = diagnose;
+    return () => {
+      if (paintDiagnoseRef.current === diagnose) {
+        paintDiagnoseRef.current = null;
+      }
+    };
+  }, []);
+  const registerSurfaceDiagnostic = useCallback(
+    (diagnose: () => AppLogFields) => {
+      surfaceDiagnoseRef.current = diagnose;
+      return () => {
+        if (surfaceDiagnoseRef.current === diagnose) {
+          surfaceDiagnoseRef.current = null;
+        }
+      };
+    },
+    [],
+  );
   if (client !== props.input.client) {
     setClient(props.input.client);
     setSnapshot(CHECKING);
   }
   useLayoutEffect(() => {
     try {
-      return openPaneAttempt({ ...initial, client }, prepare, setSnapshot);
+      return openPaneAttempt(
+        {
+          ...initial,
+          client,
+          registerDiagnostics: registerAttemptDiagnostics,
+        },
+        prepare,
+        setSnapshot,
+      );
     } catch {
       const report = setTimeout(() => {
         setSnapshot({ status: "unavailable", surface: null });
       }, 0);
       return () => clearTimeout(report);
     }
-  }, [initial, prepare, client]);
+  }, [initial, prepare, client, registerAttemptDiagnostics]);
   const surface = snapshot.surface;
+  const hasContent = surface !== null && surface.phase !== "waiting";
+  const onDelayed = useCallback(() => {
+    let chatId: string | null = null;
+    if (initial.node.type === "chat") chatId = initial.node.id;
+    else if (initial.node.type === "published-chat")
+      chatId = initial.node.chatId;
+    appLogger.warn("[opening] delayed", {
+      epicId: initial.epicId,
+      hostId: props.hostId,
+      paneId: initial.node.instanceId,
+      nodeType: initial.node.type,
+      chatId,
+      status: snapshot.status,
+      phase: surface?.phase ?? null,
+      hasContent,
+      elapsedMs: Math.round(performance.now() - props.startedAt),
+      attempt: attemptDiagnoseRef.current?.() ?? null,
+      paint: paintDiagnoseRef.current?.() ?? null,
+      surface: surfaceDiagnoseRef.current?.() ?? null,
+    });
+  }, [
+    hasContent,
+    initial.epicId,
+    initial.node,
+    props.hostId,
+    props.startedAt,
+    snapshot.status,
+    surface?.phase,
+  ]);
   const update = chatHostUpdate(snapshot, initial, props);
   if (update) return update;
   if (
@@ -301,6 +380,8 @@ export function OpeningSlot(props: OpeningSlotProps) {
               isActive={props.input.isActive}
               render={props.render}
               retry={props.retry}
+              registerPaintState={registerPaintState}
+              registerPaintDiagnostic={registerSurfaceDiagnostic}
             />
           </PaneDispatchContext>
         </TabHostContext>
@@ -318,8 +399,9 @@ export function OpeningSlot(props: OpeningSlotProps) {
             />
           }
           kind={initial.node.type}
-          hasContent={surface !== null && surface.phase !== "waiting"}
+          hasContent={hasContent}
           retry={props.retry}
+          onDelayed={onDelayed}
         />
       )}
       {canNavigate ? (
@@ -368,12 +450,21 @@ function PresentedPane(
     readonly surface: NonNullable<PaneSnapshot["surface"]>;
     readonly node: PaneInputs["node"];
     readonly isActive: boolean;
+    readonly registerPaintState: (diagnose: () => AppLogFields) => () => void;
+    readonly registerPaintDiagnostic: (
+      diagnose: () => AppLogFields,
+    ) => () => void;
   },
 ) {
-  const { surface, render: RenderSurface } = props;
+  const { surface, render: RenderSurface, registerPaintState } = props;
   const { signal, dispatch, onPaint, onUnavailable } = surface;
   const element = useRef<HTMLDivElement>(null);
   const frame = useRef<number | null>(null);
+  const paintState = useRef<{
+    scheduled: boolean;
+    frames: number;
+    lastRootReject: string | null;
+  }>({ scheduled: false, frames: 0, lastRootReject: null });
   const pointer = useRef<symbol | null>(null);
   const drag = useRef<{ gesture: symbol | null; depth: number } | null>(null);
   const keyboard = useRef<symbol | null | undefined>(undefined);
@@ -382,6 +473,15 @@ function PresentedPane(
     if (frame.current !== null) cancelAnimationFrame(frame.current);
     frame.current = null;
   }, []);
+  useLayoutEffect(
+    () =>
+      registerPaintState(() => ({
+        scheduled: paintState.current.scheduled,
+        frames: paintState.current.frames,
+        lastRootReject: paintState.current.lastRootReject,
+      })),
+    [registerPaintState],
+  );
   useLayoutEffect(() => {
     const root = element.current;
     if (root === null) return;
@@ -402,25 +502,54 @@ function PresentedPane(
   const schedulePaint = useCallback(
     (target: (() => HTMLElement | null) | null, acknowledge: () => void) => {
       cancel();
-      if (signal.aborted) return cancel;
+      if (signal.aborted) {
+        paintState.current = {
+          scheduled: true,
+          frames: 0,
+          lastRootReject: "aborted",
+        };
+        return cancel;
+      }
+      paintState.current = {
+        scheduled: true,
+        frames: 0,
+        lastRootReject: null,
+      };
       let previous: HTMLElement | null = null;
       const sample = () => {
         frame.current = null;
+        paintState.current.frames += 1;
         const root = element.current;
-        if (root === null || !root.isConnected || signal.aborted) return;
+        if (root === null) {
+          paintState.current.lastRootReject = "no-root";
+          return;
+        }
+        if (!root.isConnected) {
+          paintState.current.lastRootReject = "disconnected";
+          return;
+        }
+        if (signal.aborted) {
+          paintState.current.lastRootReject = "aborted";
+          return;
+        }
         const current = target === null ? root : target();
-        if (
-          current !== null &&
-          current === previous &&
-          root.contains(current) &&
-          !document.hidden &&
-          !root.closest('[inert],[aria-hidden="true"]') &&
-          root.getClientRects().length > 0 &&
-          getComputedStyle(root).visibility === "visible"
-        ) {
+        let rejectReason: string | null = null;
+        if (current === null) rejectReason = "target-null";
+        else if (current !== previous) rejectReason = "target-changed";
+        else if (!root.contains(current)) rejectReason = "not-contained";
+        else if (document.hidden) rejectReason = "document-hidden";
+        else if (root.closest('[inert],[aria-hidden="true"]'))
+          rejectReason = "ancestor-hidden";
+        else if (root.getClientRects().length === 0)
+          rejectReason = "no-client-rects";
+        else if (getComputedStyle(root).visibility !== "visible")
+          rejectReason = "visibility-hidden";
+        if (rejectReason === null) {
+          paintState.current.lastRootReject = "acknowledged";
           acknowledge();
           return;
         }
+        paintState.current.lastRootReject = rejectReason;
         // Only a guarded handoff can still be waiting for layout or a recycled
         // row. Ordinary surfaces retain their single two-frame opportunity.
         if (target === null && previous !== null) return;
@@ -578,6 +707,7 @@ function PresentedPane(
         onPaint={painted}
         onUnavailable={unavailable}
         onPaintWhen={paintWhen}
+        registerPaintDiagnostic={props.registerPaintDiagnostic}
         retry={props.retry}
       />
     </div>

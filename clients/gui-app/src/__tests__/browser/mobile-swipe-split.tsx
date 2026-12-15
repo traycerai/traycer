@@ -12,7 +12,9 @@ import {
   setMobileAppPlatform,
   setPhoneLayoutOnly,
 } from "@/lib/mobile-app";
+import { setRailVisibilityOverride } from "@/lib/layout/rail-view";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { useMobileSwitcherStore } from "@/stores/epics/mobile-switcher-store";
@@ -158,6 +160,11 @@ useEpicCanvasStore.setState({
 useEpicCanvasStore
   .getState()
   .setMobileSecondaryTile(TAB_ID, { instanceId: "second", transient: false });
+const shownPanel = new URLSearchParams(window.location.search).get("shown");
+if (shownPanel === "git-diff") {
+  setRailVisibilityOverride("git-diff", false);
+  useLeftPanelStore.getState().setActivePanelId(TAB_ID, "git-diff");
+}
 const history = createMemoryHistory({ initialEntries: ["/"] });
 const router = createRouter({
   routeTree: createRootRoute({ component: () => null }),

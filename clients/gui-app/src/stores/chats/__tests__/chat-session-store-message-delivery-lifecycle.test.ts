@@ -136,7 +136,6 @@ function emitSnapshot(
     events: [],
     archivedAt: null,
     pinnedUserProviderHandle: null,
-    lastDeliveredRolesDigest: null,
   };
   callbacks.onSnapshot({
     kind: "snapshot",

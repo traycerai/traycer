@@ -9,8 +9,6 @@ export const AGENT_REFERENCE_TIE_NOTICE =
   "More than one agent matches this reference.";
 export const AGENT_REFERENCE_OWNER_UNKNOWN_NOTICE =
   "This reference doesn’t say whose agent to open.";
-export const AGENT_ROLE_UNASSIGNED_NOTICE =
-  "No agent is assigned to this role.";
 export const AGENT_OCCUPIED_ADDRESS_NOTICE =
   "A different agent with the same ID is already open in this task.";
 

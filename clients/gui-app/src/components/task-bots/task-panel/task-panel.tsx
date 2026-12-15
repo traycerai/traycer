@@ -5,7 +5,6 @@ import {
 import {
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -45,7 +44,6 @@ import { NoGitWorktreesActionContext } from "@/components/epic-canvas/git-diff/e
 import {
   shownCategory,
   switcherCategories,
-  type SwitcherCategories,
 } from "@/components/epic-canvas/mobile/switcher-categories";
 import { SwitcherBrowsersList } from "@/components/epic-canvas/mobile/switcher-browsers-list";
 import { SwitcherCategoryTabs } from "@/components/epic-canvas/mobile/switcher-category-tabs";
@@ -90,11 +88,8 @@ import {
   useTaskPanelDrawerClose,
   useTaskPanelDrawerFrontItems,
 } from "./task-panel-drawer-context";
-import { PanelFooter } from "./task-panel-parts";
-import { useTaskPanelFooterText } from "./task-panel-footer-text";
 import { TaskPanelSection } from "./task-panel-sections";
 import { useAddFolderAction } from "./use-add-folder-action";
-import { TaskPanelThreadsTab } from "./task-panel-threads-tab";
 import { TaskPanelArtifactsTreeTab } from "./task-panel-tree-tabs";
 import {
   TeammateTaskBotsContext,
@@ -127,7 +122,7 @@ export function TaskPanel(props: {
   );
 }
 
-/** The drawer lists every rail panel, Bots and Threads included. */
+/** The drawer lists every rail panel, Bots included. */
 function listEveryPanel(): boolean {
   return true;
 }
@@ -170,7 +165,6 @@ function TaskPanelBody(props: {
   );
   const tabRow = useRef<HTMLDivElement>(null);
   useFocusFollowsPanel(tabRow, panelId);
-  useShownTabInView(tabRow, panelId, categories);
   const bots = useOpenTaskBots(epicId);
   const teammateBots = useTeammateTaskBots(epicId);
   const frontBotId = useFrontBotChatId(tabId);
@@ -235,15 +229,14 @@ function TaskPanelBody(props: {
             ))}
           </Tabs>
         </NoGitWorktreesActionContext>
-        {panelId === "threads" ? <TaskPanelFooter tabId={tabId} /> : null}
       </LinkTargetProvider>
     </TaskPanelFrame>
   );
 }
 
-/** The bots-era lists, which scroll as a whole under the row. */
+/** The bots-era list, which scrolls as a whole under the row. */
 function scrollsAsList(panelId: RailPanelId): boolean {
-  return panelId === "bots" || panelId === "threads";
+  return panelId === "bots";
 }
 
 function TaskPanelPanelContent(props: {
@@ -272,7 +265,7 @@ function TaskPanelPanelContent(props: {
 }
 
 /**
- * One rail panel's body: the bots-era lists for Bots and Threads, the
+ * One rail panel's body: the bots-era list for Bots, the
  * desktop column's tree for Artifacts, the phone's own lists for
  * Browsers and Comments, and every other panel's desktop body under its
  * header.
@@ -298,8 +291,6 @@ function TaskPanelPanelBody(props: {
           frontBotId={frontBotId}
         />
       );
-    case "threads":
-      return <TaskPanelThreadsTab epicId={epicId} tabId={tabId} bots={bots} />;
     case "artifacts":
       return <TaskPanelArtifactsTreeTab epicId={epicId} tabId={tabId} />;
     // The phone's own lists, as its tab switcher drew them: Browsers with its
@@ -353,7 +344,7 @@ function TaskPanelFrame(props: {
 }): ReactNode {
   return (
     <div
-      className="group/task-panel flex h-full min-h-0 w-full flex-col"
+      className="flex h-full min-h-0 w-full flex-col"
       data-testid="task-panel"
       data-epic-id={props.epicId}
       data-session-ready={props.sessionReady ? "true" : "false"}
@@ -810,13 +801,6 @@ function TaskColumnStatusDot(props: {
   );
 }
 
-/** The line under the Threads list that says what it holds. */
-function TaskPanelFooter(props: { readonly tabId: string }): ReactNode {
-  const text = useTaskPanelFooterText(props.tabId, "threads");
-  if (text === null) return null;
-  return <PanelFooter>{text}</PanelFooter>;
-}
-
 /**
  * The row's tabs show what they are focused on, so its focus is always on the
  * shown tab. A panel chosen from outside the row (a reveal, a menu, the
@@ -834,41 +818,4 @@ function useFocusFollowsPanel(
       .querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
       ?.focus();
   }, [panelId, tabRow]);
-}
-
-/**
- * The row scrolls sideways and opens at its start, and only its tab names a
- * panel. A panel chosen from outside the row (the drawer opened on it, a
- * reveal, the menu) could sit past the row's edge, named nowhere on screen,
- * so the shown tab is brought into the row's view as the header's tab strip
- * brings its active tab. The focus stays where it is.
- *
- * The row or its tabs can change width after the first layout (the web font
- * arriving widens every label), which would leave a tab brought to the row's
- * end partly cut off again, so the shown tab is brought back whenever one of
- * them is resized, and whenever the rail reorders or hides the tabs.
- */
-function useShownTabInView(
-  tabRow: RefObject<HTMLDivElement | null>,
-  panelId: RailPanelId | null,
-  categories: SwitcherCategories<RailPanelId>,
-): void {
-  useLayoutEffect(() => {
-    const row = tabRow.current;
-    if (row === null) return;
-    const reveal = () => {
-      row
-        .querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
-        ?.scrollIntoView({ block: "nearest", inline: "nearest" });
-    };
-    reveal();
-    const observer = new ResizeObserver(reveal);
-    observer.observe(row);
-    for (const tab of row.querySelectorAll('[role="tab"]')) {
-      observer.observe(tab);
-    }
-    return () => {
-      observer.disconnect();
-    };
-  }, [categories, panelId, tabRow]);
 }

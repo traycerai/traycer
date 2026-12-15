@@ -4,10 +4,11 @@ import { fixture } from "./support/fixtures.ts";
 
 // The real chat tile of a thread
 // (`src/__tests__/browser/courier-old-chat-eye.tsx?thread=1`): the header row
-// holds no eye, no bell and no menu, and the thread's view eye is in the row
-// under its composer, as a bot's own chat's is.
+// holds no eye, no bell and no menu, and the thread's view eye floats at the
+// top right of the conversation, as a bot's own chat's does.
 
 const HEADER = '[data-testid="courier-thread-header"]';
+const FLOATING = '[data-testid="courier-floating-eye"]';
 const EYE = '[data-testid="courier-detailed-view-toggle"]';
 const EDITOR = '[contenteditable="true"]';
 
@@ -19,14 +20,23 @@ async function openTile(page: Page, thread: boolean): Promise<void> {
   await expect(page.locator(EYE)).toBeVisible();
 }
 
-/** The eye is the only one, under the composer's editor, not in any header. */
-async function expectEyeUnderComposer(page: Page): Promise<void> {
+/** The eye is the only one, floating at the top right of the conversation, not in any header or composer. */
+async function expectEyeFloatingTopRight(page: Page): Promise<void> {
   await expect(page.locator(EYE)).toHaveCount(1);
+  await expect(page.locator(FLOATING).locator(EYE)).toHaveCount(1);
   await expect(page.locator(HEADER).locator(EYE)).toHaveCount(0);
   const eye = await page.locator(EYE).boundingBox();
   const editor = await page.locator(EDITOR).first().boundingBox();
-  if (eye === null || editor === null) throw new Error("no boxes");
-  expect(eye.y).toBeGreaterThanOrEqual(editor.y + editor.height - 1);
+  const transcript = await page
+    .locator("[data-chat-transcript]")
+    .first()
+    .boundingBox();
+  if (eye === null || editor === null || transcript === null) {
+    throw new Error("no boxes");
+  }
+  expect(eye.y + eye.height).toBeLessThanOrEqual(editor.y + 1);
+  expect(eye.y).toBeGreaterThanOrEqual(transcript.y - 1);
+  expect(eye.y).toBeLessThanOrEqual(transcript.y + 40);
 }
 
 async function checkThreadTile(page: Page): Promise<void> {
@@ -34,7 +44,7 @@ async function checkThreadTile(page: Page): Promise<void> {
   await expect(page.locator(HEADER)).toHaveCount(1);
   await expect(page.getByTestId("courier-thread-follow")).toHaveCount(0);
   await expect(page.getByTestId("courier-thread-more")).toHaveCount(0);
-  await expectEyeUnderComposer(page);
+  await expectEyeFloatingTopRight(page);
   const eye = page.locator(EYE);
   await expect(eye).toHaveAttribute("aria-label", "Detailed view");
 
@@ -69,20 +79,20 @@ test.describe("desktop", () => {
     viewport: { width: 1280, height: 800 },
   });
 
-  test("a thread's header has no eye, bell or menu, and its eye is under the composer", async ({
+  test("a thread's header has no eye, bell or menu, and its eye floats at the top right of the conversation", async ({
     page,
   }) => {
     await checkThreadTile(page);
   });
 
-  test("a bot's eye is under the composer, with no thread header", async ({
+  test("a bot's eye floats at the top right of the conversation, with no thread header", async ({
     page,
   }) => {
     await openTile(page, false);
 
     await expect(page.locator(HEADER)).toHaveCount(0);
-    await expectEyeUnderComposer(page);
-    await expect(page.locator(EYE)).not.toHaveClass(/absolute/);
+    await expectEyeFloatingTopRight(page);
+    await expect(page.locator(FLOATING)).toHaveClass(/\babsolute\b/);
   });
 
   test("the keyboard switches the view and keeps the focus on the eye", async ({
@@ -101,19 +111,19 @@ test.describe("phone 390 wide", () => {
     hasTouch: true,
   });
 
-  test("a thread's header has no eye, bell or menu, and its eye is under the composer", async ({
+  test("a thread's header has no eye, bell or menu, and its eye floats at the top right of the conversation", async ({
     page,
   }) => {
     await checkThreadTile(page);
   });
 
-  test("a bot's eye is under the composer, with no thread header", async ({
+  test("a bot's eye floats at the top right of the conversation, with no thread header", async ({
     page,
   }) => {
     await openTile(page, false);
 
     await expect(page.locator(HEADER)).toHaveCount(0);
-    await expectEyeUnderComposer(page);
+    await expectEyeFloatingTopRight(page);
   });
 
   test("the keyboard switches the view and keeps the focus on the eye", async ({

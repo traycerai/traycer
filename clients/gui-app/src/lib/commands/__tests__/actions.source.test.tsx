@@ -360,6 +360,26 @@ describe("actionsSource", () => {
     expect(item?.shortcut).toBeNull();
   });
 
+  it("hides browser-reserved shortcuts in a browser tab while keeping non-reserved chords", () => {
+    const items = captureItems();
+    const byId = (id: string): CommandItem | undefined =>
+      items.find((row) => row.id === id);
+
+    expect(byId("action:epic.new")?.shortcut).toBeNull();
+    expect(byId("action:tab.new")?.shortcut).toBeNull();
+    expect(byId("action:app.history.open")?.shortcut).toBe("mod+y");
+  });
+
+  it("keeps browser-reserved shortcuts on desktop", () => {
+    (window as { runnerHost?: unknown }).runnerHost = {};
+    try {
+      const item = captureItems().find((row) => row.id === "action:epic.new");
+      expect(item?.shortcut).toBe("mod+n");
+    } finally {
+      delete (window as { runnerHost?: unknown }).runnerHost;
+    }
+  });
+
   // The strip's drawer was renamed from "Inbox" to "Notifications"; "inbox"
   // stays a findable synonym so a person who still thinks of it that way
   // isn't stranded by the rename.

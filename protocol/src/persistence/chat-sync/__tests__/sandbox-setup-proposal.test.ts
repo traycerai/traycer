@@ -164,7 +164,6 @@ describe("sandbox setup proposal stamp in chat-sync", () => {
             events: [],
             archivedAt: null,
             pinnedUserProviderHandle: null,
-            lastDeliveredRolesDigest: null,
           },
           access: { role: "owner", ownerUserId: "user-1", canAct: true },
           queue: { status: "idle", items: [] },

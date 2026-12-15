@@ -43,7 +43,7 @@ export interface TabStripContextMenuProps {
   /**
    * The task panel row a chat tab's reveal lands on; `null` for every other
    * tab. A tab offers the reveal only while the panel has a row for its chat:
-   * a bot, or a thread while Threads can be shown. No panel lists a worker.
+   * a bot, or a thread, under its bot. No panel lists a worker.
    */
   readonly revealRow: PanelRowRef | null;
   /** Copies the absolute path for workspace-file tabs; absent for other kinds. */

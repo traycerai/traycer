@@ -1,4 +1,5 @@
 import { purgeOpeningDrafts } from "@/lib/persist/opening-chat-drafts";
+import type { AppLogFields } from "@/lib/logger";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import {
   OpenViewClient,
@@ -20,7 +21,10 @@ type Offer = Extract<OpenViewEvent, { kind: "offer" }>;
 export type PaneInputs = Pick<
   PanePreparation,
   "request" | "client" | "node" | "epicId" | "tileId" | "viewTabId" | "isActive"
-> & { readonly task?: TaskAdmission };
+> & {
+  readonly task?: TaskAdmission;
+  readonly registerDiagnostics?: (diagnose: () => AppLogFields) => () => void;
+};
 
 export type PaneStatus =
   | "checking"
@@ -54,6 +58,32 @@ function sameCut(a: OpenViewCut, b: OpenViewCut) {
     a.window === b.window &&
     a.empty === b.empty
   );
+}
+
+function cutAnchorKind(cut: OpenViewCut | null): string | null {
+  if (cut === null) return null;
+  try {
+    const parsed: unknown = JSON.parse(cut.anchor);
+    if (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      "kind" in parsed &&
+      typeof parsed.kind === "string"
+    ) {
+      return parsed.kind;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function cutDiagnosticFields(cut: OpenViewCut | null): AppLogFields {
+  return {
+    cutEmpty: cut === null ? null : cut.empty,
+    cutAnchorOrdinal: cut?.anchorOrdinal ?? null,
+    cutAnchorKind: cutAnchorKind(cut),
+  };
 }
 
 function usesViewportPaint(
@@ -97,6 +127,33 @@ export function openPaneAttempt(
   let disposed = false;
   const token = Symbol();
   const { task } = input;
+  const unregisterDiagnostics = input.registerDiagnostics?.(
+    (): AppLogFields => {
+      const activeCut = confirmed?.cut ?? barrier?.cut ?? applied?.cut ?? null;
+      const binding = reservation?.binding ?? null;
+      return {
+        reserved: reservation !== null,
+        granted: grant !== null,
+        attemptId: binding === null ? null : binding.attemptId,
+        viewId: binding === null ? null : binding.viewId,
+        hasOffer: offer !== null,
+        offerInstalled: installed,
+        hasPendingRead: pendingRead !== null,
+        hasApplied: applied !== null,
+        hasBarrier: barrier !== null,
+        hasConfirmed: confirmed !== null,
+        painted,
+        ready,
+        unavailable,
+        expectedWindow,
+        appliedWindow: applied === null ? null : applied.cut.window,
+        barrierWindow: barrier === null ? null : barrier.cut.window,
+        pendingPage,
+        hasPendingAnchor: pendingAnchor !== null,
+        ...cutDiagnosticFields(activeCut),
+      };
+    },
+  );
   const canRead = () =>
     !disposed &&
     grant !== null &&
@@ -114,6 +171,7 @@ export function openPaneAttempt(
   ) {
     if (disposed) return;
     disposed = true;
+    unregisterDiagnostics?.();
     if (
       reason === "withdrawn" &&
       reservation === null &&

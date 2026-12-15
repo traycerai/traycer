@@ -1731,7 +1731,6 @@ function chatRecord(
     claudePendingWakes: [],
     archivedAt: null,
     pinnedUserProviderHandle: null,
-    lastDeliveredRolesDigest: null,
   };
 }
 

@@ -67,7 +67,7 @@ import type { EpicArtifactRoomAvailability } from "../types";
  *
  * Class `"records"` in the taxonomy even though the `@1` arm delivers them as
  * CRDT bytes: what the projector builds out of this doc is the artifact index,
- * the chat and terminal rows, the role claims and the epic header - server
+ * the chat and terminal rows and the epic header - server
  * arbitrated rows, every one. The doc is the transport for them on this line,
  * not the application state model, which is exactly why it can become an
  * adapter-internal detail later without the projection layer noticing.

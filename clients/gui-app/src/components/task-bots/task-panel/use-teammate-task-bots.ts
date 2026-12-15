@@ -1,4 +1,4 @@
-import { createContext, use, useMemo } from "react";
+import { createContext, useMemo } from "react";
 import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useEpicStore } from "@/hooks/use-epic-store";
@@ -54,14 +54,9 @@ export function useTaskArtifactIds(): ReadonlyArray<string> | null {
 }
 
 /**
- * The open task's teammates' bots, given by the panel to its Bots and Threads
- * tabs. Empty where no panel gives it.
+ * The open task's teammates' bots, given by the panel to its Bots list.
+ * Empty where no panel gives it.
  */
 export const TeammateTaskBotsContext = createContext<
   ReadonlyArray<TeammateTaskBot>
 >([]);
-
-/** Whether any teammate's bot in the task has a thread to list. */
-export function useTeammateThreadsListed(): boolean {
-  return use(TeammateTaskBotsContext).some((bot) => bot.threads.length > 0);
-}

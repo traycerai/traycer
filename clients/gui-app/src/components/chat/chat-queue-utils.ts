@@ -49,7 +49,7 @@ export function isManagedCommandQueueItem(
 /**
  * Whether an item is still parked in the queue as paused. A prompt carried
  * across the queue-to-turn handoff (`isDrainingQueueItem`) has already left
- * the host's queue even if its last-seen status before Resume was `"paused"`.
+ * the host's queue even if its last-seen status before handoff was `"paused"`.
  */
 function isPausedQueueItem(item: OpenChatQueuedItem): boolean {
   return item.status === "paused" && !isDrainingQueueItem(item);
@@ -60,8 +60,8 @@ function isPausedQueueItem(item: OpenChatQueuedItem): boolean {
  * turn ran, waiting for a safe point or the next turn, being steered,
  * injected before the persisted row arrives, or draining into its turn. In a
  * bot's or a thread's chat it is drawn as a sent message in the transcript,
- * not as a queue row (`splitWaitingPersonSends`). Not one that is paused
- * (Stop, a sign-out or a restart parked it; its queue row keeps Resume).
+ * not as a queue row (`splitWaitingPersonSends`). A paused message keeps
+ * its queue row until the host releases it.
  */
 export function isWaitingPersonSend(
   item: OpenChatQueuedItem,
@@ -149,8 +149,8 @@ export function queuedPromptMessageIds(
  *
  * A paused row is not that handoff. A start can persist the user message,
  * fail before the provider turn exists, and put the same id back on a paused
- * queue. That row is Resume and Cancel. Dropping it because the id is already
- * in the transcript hides those controls while the host queue stays paused.
+ * queue. Keep the row visible so the owner can still cancel it even when
+ * the same id appears in the transcript.
  *
  * Display only. Setup, pause, and cancel keep reading the session queue.
  */

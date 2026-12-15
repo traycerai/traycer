@@ -420,14 +420,15 @@ describe("showTaskPanel", () => {
     expect(useMobileTaskPanelStore.getState().openTabId).toBeNull();
   });
 
-  it("on the desktop sets the Threads filter it was given", () => {
+  it("on the desktop sets the threads filter it was given on Bots", () => {
     const tabId = openTaskTab();
+    useLeftPanelStore.getState().setActivePanelIdAndExpand(tabId, "artifacts");
 
-    showTaskPanel(TASK_ID, "threads", "all");
+    showTaskPanel(TASK_ID, "bots", "all");
 
     expect(useTaskPanelStore.getState().threadFilterByTabId[tabId]).toBe("all");
     expect(useLeftPanelStore.getState().activePanelIdByTabId[tabId]).toBe(
-      "threads",
+      "bots",
     );
   });
 

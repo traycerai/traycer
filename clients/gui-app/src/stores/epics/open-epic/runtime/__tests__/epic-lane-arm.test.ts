@@ -185,7 +185,6 @@ function stateSnapshotFrame(authorityEpoch: string): EpicStateSnapshotFrame {
     epicMeta: { revision: 0, meta: { title: "Epic Title", updatedAt: 1000 } },
     artifactRecords: [],
     deletedArtifacts: [],
-    roleClaims: { revision: 0, claims: [] },
     commentThreads: [],
   });
   if (parsed.kind !== "snapshot") throw new Error("fixture drift: snapshot");
@@ -226,7 +225,6 @@ function stateDeltaFrame(
     commentThreadUpserts: [],
     commentThreadRemovals: [],
     epicMeta: null,
-    roleClaims: null,
   });
   if (parsed.kind !== "delta") throw new Error("fixture drift: delta");
   return parsed;

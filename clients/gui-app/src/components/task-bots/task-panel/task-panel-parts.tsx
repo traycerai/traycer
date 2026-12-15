@@ -207,27 +207,11 @@ export function PanelRow(props: {
 }
 
 /**
- * The panel's last line, under the shown tab. A list with no rows says what it
- * holds under its own heading (`PanelEmpty`), so the footer steps aside while
- * one shows.
- */
-export function PanelFooter(props: {
-  readonly children: ReactNode;
-}): ReactNode {
-  return (
-    <p className="shrink-0 border-t border-border/60 px-3.5 py-2.5 text-ui-xs text-muted-foreground group-has-[[data-panel-empty]]/task-panel:hidden">
-      {props.children}
-    </p>
-  );
-}
-
-/**
  * What a list says, directly under its heading, while it has no rows: what
  * the list holds, and the action that adds to it when there is one. Until the
  * task's records answer, it cannot say the list is empty, so it draws rows on
- * their way instead. Either way it marks itself so the panel's footer, which
- * explains a list that has rows, steps aside while it shows. A list with no
- * `text` says nothing once its records answer: its heading's count is enough.
+ * their way instead. A list with no `text` says nothing once its records
+ * answer: its heading's count is enough.
  */
 export function PanelEmpty(props: {
   readonly text: string | null;
@@ -237,10 +221,7 @@ export function PanelEmpty(props: {
   if (!loaded) return <PanelLoadingRows />;
   if (props.text === null) return null;
   return (
-    <div
-      className="flex flex-col items-start gap-2 px-2 py-3"
-      data-panel-empty=""
-    >
+    <div className="flex flex-col items-start gap-2 px-2 py-3">
       <p className="text-ui-xs text-muted-foreground">{props.text}</p>
       {props.action}
     </div>
@@ -251,11 +232,7 @@ const LOADING_ROWS = ["first", "second", "third"] as const;
 
 function PanelLoadingRows(): ReactNode {
   return (
-    <div
-      aria-busy="true"
-      className="flex flex-col gap-1 px-2 py-1.5"
-      data-panel-empty=""
-    >
+    <div aria-busy="true" className="flex flex-col gap-1 px-2 py-1.5">
       <span className="sr-only">Loading</span>
       {LOADING_ROWS.map((row) => (
         <div key={row} className="flex items-center gap-2.5 py-1.5">

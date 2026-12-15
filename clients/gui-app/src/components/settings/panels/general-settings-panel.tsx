@@ -31,7 +31,6 @@ import {
 import { useSettingsAvailabilityContext } from "@/hooks/settings/use-settings-availability-context";
 import { useRunnerFeatureSettingsQuery } from "@/hooks/runner/use-runner-feature-settings-query";
 import { useRunnerAgentFeedbackSet } from "@/hooks/runner/use-runner-agent-feedback-set-mutation";
-import { useRunnerAgentRolesSet } from "@/hooks/runner/use-runner-agent-roles-set-mutation";
 
 function trackGeneralSetting(setting: AnalyticsSetting): void {
   trackSettingChanged("general", setting);
@@ -52,11 +51,10 @@ export function GeneralSettingsPanel() {
   );
   const compact = useSettingsDensity() === "compact";
   const featureSettings = useRunnerFeatureSettingsQuery();
-  const setAgentRoles = useRunnerAgentRolesSet();
   const setAgentFeedback = useRunnerAgentFeedbackSet();
   const availability = useSettingsAvailabilityContext();
-  const agentRolesAvailable =
-    GENERAL.definitions.agentRoles.availableWhen(availability);
+  const agentFeedbackAvailable =
+    GENERAL.definitions.agentFeedback.availableWhen(availability);
 
   return (
     <SettingsPanelShell
@@ -127,30 +125,7 @@ export function GeneralSettingsPanel() {
           <PreventSleepSettingsSection />
           <HostLifecycleSettingsRow />
           <WorktreeBranchPrefixSection />
-          {agentRolesAvailable ? (
-            <SettingsRow
-              row={GENERAL.definitions.agentRoles}
-              status={
-                featureSettings.isError
-                  ? "Couldn't read feature settings. Repair Traycer's config.json, or back it up before resetting it, then reopen Settings."
-                  : undefined
-              }
-              control={
-                <Switch
-                  checked={featureSettings.data?.agentRoles === true}
-                  disabled={
-                    featureSettings.data === undefined ||
-                    setAgentRoles.isPending
-                  }
-                  onCheckedChange={(enabled) => {
-                    setAgentRoles.mutate(enabled);
-                  }}
-                  aria-label="Agent roles"
-                />
-              }
-            />
-          ) : null}
-          {agentRolesAvailable ? (
+          {agentFeedbackAvailable ? (
             <SettingsRow
               row={GENERAL.definitions.agentFeedback}
               status={

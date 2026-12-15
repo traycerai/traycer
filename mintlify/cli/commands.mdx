@@ -423,16 +423,6 @@ The new agent's parent is the calling agent. Settings you leave out are inherite
   `agent configure` does not keep the agent's current optional settings. Any of these options you leave out is reset, so pass every one you want to keep.
 </Warning>
 
-### Agent Roles
-
-These commands exist only when **Agent roles** is turned on in [Settings › General](/settings/general), under **Agents**.
-
-| Command | Purpose |
-| --- | --- |
-| `traycer agent role claim --role <name> --scope <scope>` | Claim a named role in the Task, so other agents can see who owns what. |
-| `traycer agent role list` | List the roles your account's live agents hold in the Task. |
-| `traycer agent role relinquish --claim-id <id>` | Give up a role. `agent role list` shows the claim id. |
-
 ## Agent Context
 
 Traycer sets two environment variables for every agent it launches:
@@ -440,13 +430,12 @@ Traycer sets two environment variables for every agent it launches:
 - `TRAYCER_EPIC_ID` is the Task the agent belongs to.
 - `TRAYCER_AGENT_ID` is the agent itself.
 
-There is no flag for the Task. Commands that need these values read them from the environment, and a few accept `--agent-id` in place of `TRAYCER_AGENT_ID`:
+There is no flag for the Task. Commands that need these values read them from the environment:
 
 | Needs | Commands |
 | --- | --- |
-| `TRAYCER_EPIC_ID` | `workspace list`, `terminal list`, `terminal output`, `comments list`, `comments set-status`, `agent stop`, `agent archive`, `agent transcript`, and `agent role list` |
+| `TRAYCER_EPIC_ID` | `workspace list`, `terminal list`, `terminal output`, `comments list`, `comments set-status`, `agent stop`, `agent archive`, and `agent transcript` |
 | `TRAYCER_EPIC_ID` and `TRAYCER_AGENT_ID` | `agent list`, `create`, `fork`, `configure`, `rename`, `send`, `selection-guide`, `list-profiles`, and `profile-rate-limits` |
-| `TRAYCER_EPIC_ID`, and `TRAYCER_AGENT_ID` or `--agent-id` | `agent role claim` and `agent role relinquish` |
 | Neither | `agent list-harnesses` and `agent list-harness-models` |
 | Neither, and refused when either is set | `task create` |
 

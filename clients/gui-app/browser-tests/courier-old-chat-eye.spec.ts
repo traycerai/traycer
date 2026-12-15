@@ -9,19 +9,6 @@ import { fixture } from "./support/fixtures.ts";
 // view, so the chat offers no switch; her first message folds it and the eye
 // comes. Each step keeps a full screenshot in the test's output.
 
-declare global {
-  interface Window {
-    __eyeProbe?: {
-      readonly ready: boolean;
-      readonly hostRecordsSend: (text: string) => void;
-      readonly chooseView: (detailed: boolean) => void;
-      readonly beginLayoutSession: () => void;
-      readonly endLayoutSession: () => void;
-      readonly setTileHidden: (hidden: boolean) => void;
-    };
-  }
-}
-
 test.use({
   colorScheme: "light",
   deviceScaleFactor: 1,
@@ -178,7 +165,7 @@ test("folded: the eye is there", async ({ page }, testInfo) => {
   await shot(page, testInfo, "folded-default");
 });
 
-test("folded, in the tile the phone's header is for: the eye is in the footer row and there is no top inset", async ({
+test("folded, in the tile the phone's header is for: the eye floats over the conversation and there is no top inset", async ({
   page,
 }, testInfo) => {
   await openOldChat(page, "folded", NEW_ROW, "&header=bot");

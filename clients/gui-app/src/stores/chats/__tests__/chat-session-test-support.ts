@@ -94,7 +94,6 @@ function emptyChat(identity: ChatSessionTestIdentity): Chat {
     events: [],
     archivedAt: null,
     pinnedUserProviderHandle: null,
-    lastDeliveredRolesDigest: null,
   };
 }
 

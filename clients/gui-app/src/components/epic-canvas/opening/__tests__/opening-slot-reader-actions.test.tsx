@@ -48,6 +48,7 @@ import type { PanePreparation, SelectedPaneProps } from "../selected-pane";
 import type { PaneInputs } from "../pane-attempt";
 import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
 import { visibleOpeningChatRow } from "@/components/chat/chat-opening-paint";
+import { appLogger } from "@/lib/logger";
 
 const EPIC_ID = "epic-reader-actions";
 const HOST_ID = "host-reader-actions";
@@ -1105,6 +1106,134 @@ describe("OpeningSlot reader actions", () => {
       restoreGeometry();
       warn.mockRestore();
       localStorage.removeItem("traycer:perf:telemetry");
+      vi.useRealTimers();
+    }
+  });
+
+  it("logs attempt, paint, and surface diagnostics once when a confirmed pane stays unready past 2000 ms", async () => {
+    vi.useFakeTimers();
+    const warnSpy = vi.spyOn(appLogger, "warn").mockImplementation(() => {});
+    try {
+      const client = new FakeStreamClient(true);
+      const preparations: PanePreparation[] = [];
+      const paneInput: PaneInputs = {
+        request: request(),
+        client,
+        node: fileNode(),
+        epicId: EPIC_ID,
+        tileId: "tile-delayed-diag",
+        viewTabId: "tab-delayed-diag",
+        isActive: true,
+      };
+      function StalledPaintSurface(props: SelectedPaneProps): ReactNode {
+        const { onPaintWhen, registerPaintDiagnostic, phase } = props;
+        useLayoutEffect(() => {
+          if (phase !== "confirmed" || !onPaintWhen) return;
+          return onPaintWhen(() => null);
+        }, [onPaintWhen, phase]);
+        useLayoutEffect(() => {
+          if (phase !== "confirmed" || !registerPaintDiagnostic) return;
+          return registerPaintDiagnostic(() => ({
+            reason: "occluded",
+            occludedBy: "div[data-chat-composer]",
+          }));
+        }, [phase, registerPaintDiagnostic]);
+        return <div data-testid="stalled-surface">Confirmed content</div>;
+      }
+
+      const view = render(
+        <QueryClientProvider client={new QueryClient()}>
+          <OpeningSlot
+            startedAt={performance.now()}
+            journey={1}
+            input={paneInput}
+            hostId={HOST_ID}
+            prepare={(pane) => preparations.push(pane)}
+            render={StalledPaintSurface}
+            retry={vi.fn()}
+          />
+        </QueryClientProvider>,
+      );
+
+      const session = client.sessions[0];
+      session.negotiatedSchemaVersion = { major: 1, minor: 0 };
+      const confirmedCut = { ...cut(), anchorOrdinal: 1960 };
+      act(() => {
+        session.emit(
+          {
+            kind: "reserved",
+            hasBinaryPayload: false,
+            binding: BINDING,
+            subscriberId: SUBSCRIBER_ID,
+            readId: null,
+            preview: null,
+          },
+          null,
+        );
+        session.emit(
+          {
+            kind: "granted",
+            hasBinaryPayload: false,
+            binding: BINDING,
+            sequence: 0,
+            remainingMs: 10_000,
+            canDraft: false,
+            home: { kind: "local", hostId: HOST_ID, generation: 1 },
+            environmentId: null,
+          },
+          null,
+        );
+      });
+      act(() => {
+        preparations[0].apply(SUBSCRIBER_ID, confirmedCut, { kind: "live" });
+        preparations[0].opening.confirm({
+          ...confirmation(),
+          cut: confirmedCut,
+        });
+      });
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_999);
+      });
+      expect(
+        warnSpy.mock.calls.filter(([msg]) => msg === "[opening] delayed"),
+      ).toHaveLength(0);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      const delayedCalls = warnSpy.mock.calls.filter(
+        ([msg]) => msg === "[opening] delayed",
+      );
+      expect(delayedCalls).toHaveLength(1);
+      expect(delayedCalls[0][1]).toMatchObject({
+        epicId: EPIC_ID,
+        hostId: HOST_ID,
+        paneId: INSTANCE_ID,
+        status: "granted",
+        phase: "confirmed",
+        hasContent: true,
+        attempt: {
+          reserved: true,
+          granted: true,
+          hasApplied: true,
+          hasConfirmed: true,
+          painted: false,
+          ready: false,
+          cutAnchorOrdinal: 1960,
+        },
+        paint: {
+          scheduled: true,
+          lastRootReject: "target-null",
+        },
+        surface: {
+          reason: "occluded",
+          occludedBy: "div[data-chat-composer]",
+        },
+      });
+      view.unmount();
+    } finally {
+      warnSpy.mockRestore();
       vi.useRealTimers();
     }
   });

@@ -442,7 +442,6 @@ describe("a second window's rendered comment list", () => {
           artifactId: SECOND_ARTIFACT_ID,
         },
       ],
-      roleClaims: { revision: 1, claims: [] },
       epicMeta: { revision: 1, meta: { title: "Epic", updatedAt: 1 } },
     });
     if (snapshot.kind !== "snapshot")
@@ -475,7 +474,6 @@ describe("a second window's rendered comment list", () => {
         stateBackedThread("live-thread", "Live thread", 1),
       ],
       commentThreadRemovals: [],
-      roleClaims: null,
       epicMeta: null,
     });
     if (added.kind !== "delta") throw new Error("expected state delta");
@@ -509,7 +507,6 @@ describe("a second window's rendered comment list", () => {
         },
       ],
       commentThreadRemovals: [],
-      roleClaims: null,
       epicMeta: null,
     });
     if (replied.kind !== "delta") throw new Error("expected state delta");
@@ -544,7 +541,6 @@ describe("a second window's rendered comment list", () => {
           revision: 2,
         },
       ],
-      roleClaims: null,
       epicMeta: null,
     });
     if (removed.kind !== "delta") throw new Error("expected state delta");
@@ -571,7 +567,6 @@ describe("a second window's rendered comment list", () => {
         },
       ],
       commentThreadRemovals: [],
-      roleClaims: null,
       epicMeta: null,
     });
     if (beforeReplacement.kind !== "delta") {
@@ -629,7 +624,6 @@ describe("a second window's rendered comment list", () => {
       ],
       deletedArtifacts: [],
       commentThreads: [],
-      roleClaims: { revision: 1, claims: [] },
       epicMeta: { revision: 1, meta: { title: "Epic", updatedAt: 2 } },
     });
     if (replacement.kind !== "snapshot") {
@@ -687,7 +681,6 @@ describe("a second window's rendered comment list", () => {
       ],
       deletedArtifacts: [],
       commentThreads: [],
-      roleClaims: { revision: 1, claims: [] },
       epicMeta: { revision: 1, meta: { title: "Epic", updatedAt: 1 } },
     });
     if (snapshot.kind !== "snapshot") {
@@ -725,7 +718,6 @@ describe("a second window's rendered comment list", () => {
         stateBackedThread("deleted-thread", "Deleted lane thread", 1),
       ],
       commentThreadRemovals: [],
-      roleClaims: null,
       epicMeta: null,
     });
     if (laneUpdate.kind !== "delta") {
@@ -746,7 +738,6 @@ describe("a second window's rendered comment list", () => {
       commentThreadRemovals: [
         { artifactId: ARTIFACT_ID, threadId: "deleted-thread", revision: 2 },
       ],
-      roleClaims: null,
       epicMeta: null,
     });
     if (laneRemoval.kind !== "delta") {
@@ -842,7 +833,6 @@ describe("a second window's rendered comment list", () => {
         stateBackedThread("delete-target", "Target lane-only wording", 1),
         stateBackedThread("unrelated-lane", "Unrelated retained wording", 1),
       ],
-      roleClaims: { revision: 1, claims: [] },
       epicMeta: { revision: 1, meta: { title: "Epic", updatedAt: 1 } },
     });
     if (snapshot.kind !== "snapshot") {
@@ -1042,7 +1032,6 @@ describe("a second window's rendered comment list", () => {
       ],
       deletedArtifacts: [],
       commentThreads: [],
-      roleClaims: { revision: 1, claims: [] },
       epicMeta: { revision: 1, meta: { title: "Epic", updatedAt: 1 } },
     });
     if (coldSnapshot.kind !== "snapshot") {
@@ -1068,7 +1057,6 @@ describe("a second window's rendered comment list", () => {
         stateBackedThread("unread-delete", "Delayed old lane row", 1),
       ],
       commentThreadRemovals: [],
-      roleClaims: null,
       epicMeta: null,
     });
     if (delayedOldRow.kind !== "delta") {
@@ -1117,7 +1105,6 @@ describe("a second window's rendered comment list", () => {
       commentThreads: [
         stateBackedThread("unread-delete", "Replacement lane row", 1),
       ],
-      roleClaims: { revision: 1, claims: [] },
       epicMeta: { revision: 1, meta: { title: "Epic", updatedAt: 2 } },
     });
     if (replacement.kind !== "snapshot") {
@@ -1171,7 +1158,6 @@ describe("a second window's rendered comment list", () => {
       commentThreads: [
         stateBackedThread("known-lane-row", "Known lane row A", 1),
       ],
-      roleClaims: { revision: 1, claims: [] },
       epicMeta: { revision: 1, meta: { title: "Epic", updatedAt: 1 } },
     });
     if (snapshot.kind !== "snapshot") {
@@ -1245,7 +1231,6 @@ describe("a second window's rendered comment list", () => {
         },
       ],
       commentThreadRemovals: [],
-      roleClaims: null,
       epicMeta: null,
     });
     if (otherArtifactChanged.kind !== "delta") {
@@ -1280,7 +1265,6 @@ describe("a second window's rendered comment list", () => {
         stateBackedThread("unseen-delete", "Delayed lane row B", 1),
       ],
       commentThreadRemovals: [],
-      roleClaims: null,
       epicMeta: null,
     });
     if (delayedB.kind !== "delta") {
@@ -1330,7 +1314,6 @@ describe("a second window's rendered comment list", () => {
       commentThreads: [
         stateBackedThread("binding-delete", "Original binding row", 1),
       ],
-      roleClaims: { revision: 1, claims: [] },
       epicMeta: { revision: 1, meta: { title: "Epic", updatedAt: 1 } },
     });
     if (initialSnapshot.kind !== "snapshot") {
@@ -1429,7 +1412,6 @@ describe("a second window's rendered comment list", () => {
       commentThreads: [
         stateBackedThread("binding-delete", "New binding lane row", 1),
       ],
-      roleClaims: { revision: 1, claims: [] },
       epicMeta: { revision: 1, meta: { title: "Epic", updatedAt: 2 } },
     });
     if (replacement.kind !== "snapshot") {

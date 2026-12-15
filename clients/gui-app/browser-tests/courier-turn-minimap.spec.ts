@@ -418,17 +418,18 @@ function assertRailClearOfBubbles(
     strip.right - strip.left,
     `${context}: hit strip width`,
   ).toBeGreaterThan(0);
-  for (const bubble of geometry.bubbles) {
-    expect(
-      intersect(strip, bubble),
-      `${context}: hit strip overlaps bubble`,
-    ).toBe(false);
-    for (const tick of geometry.ticks) {
-      expect(intersect(tick, bubble), `${context}: tick overlaps bubble`).toBe(
-        false,
-      );
-    }
-  }
+  // Playwright records each assertion as a step. Report the first collision
+  // per pane instead of recording a passing step for every tick/bubble pair.
+  expect(
+    geometry.bubbles.find((bubble) => intersect(strip, bubble)),
+    `${context}: hit strip overlaps bubble`,
+  ).toBeUndefined();
+  expect(
+    geometry.ticks.find((tick) =>
+      geometry.bubbles.some((bubble) => intersect(tick, bubble)),
+    ),
+    `${context}: tick overlaps bubble`,
+  ).toBeUndefined();
 }
 
 test.describe("narrowed desktop pane, 1280", () => {

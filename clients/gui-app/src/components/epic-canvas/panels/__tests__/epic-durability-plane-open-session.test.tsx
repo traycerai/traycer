@@ -369,7 +369,6 @@ function stateSnapshot(
           ],
     deletedArtifacts: [],
     commentThreads: [],
-    roleClaims: { revision: 1, claims: [] },
     epicMeta: {
       revision: 1,
       meta: { title: INITIAL_TITLE, updatedAt: 1000 },
@@ -416,7 +415,6 @@ function titleDelta(
     commentThreadUpserts: [],
     commentThreadRemovals: [],
     epicMeta: { revision: 2, meta: { title, updatedAt: 2000 } },
-    roleClaims: null,
   });
   if (parsed.kind !== "delta") {
     throw new Error("expected an epic title delta");

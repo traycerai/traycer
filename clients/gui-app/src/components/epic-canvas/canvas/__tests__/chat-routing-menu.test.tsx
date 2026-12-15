@@ -69,7 +69,6 @@ const CHAT_RECORD = {
   events: [],
   archivedAt: null,
   pinnedUserProviderHandle: null,
-  lastDeliveredRolesDigest: null,
 };
 
 describe("the routing choice a chat carries", () => {

@@ -16,6 +16,7 @@ const TREE_ROW: EpicCanvasSidebarNodeDragData = {
   viewTabId: "view-1",
   hostId: "host-1",
   nodeId: "chat-1",
+  ownerUserId: null,
   mentionOnly: false,
 };
 

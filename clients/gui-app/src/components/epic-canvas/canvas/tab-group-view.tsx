@@ -183,7 +183,7 @@ import { TabStrip } from "@/components/epic-canvas/canvas/tab-strip";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   revealChatInTaskPanel,
-  revealedChatIdOf,
+  revealedPanelRowOf,
 } from "@/components/task-bots/task-panel/task-panel-reveal";
 import { useRenameCanvasTab } from "@/components/epic-canvas/canvas/use-rename-canvas-tab";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
@@ -491,10 +491,10 @@ export const TabGroupView = memo(function TabGroupView(
           filePath: tab.filePath,
         });
       }
-      const chatId = tab === undefined ? null : revealedChatIdOf(tab);
-      if (chatId !== null) {
+      const chatRow = tab === undefined ? null : revealedPanelRowOf(tab);
+      if (chatRow !== null) {
         if (epicHandle !== null) {
-          revealChatInTaskPanel(epicHandle, tabId, chatId);
+          revealChatInTaskPanel(epicHandle, tabId, chatRow);
         }
         return;
       }

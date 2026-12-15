@@ -18,9 +18,14 @@ import type { SandboxListResponse } from "@traycer/protocol/host/sandbox-control
 import {
   type BackgroundItem,
   type ChatQueuedPromptItem,
+  type ChatRequest,
   type ChatRunSettings,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  ChatAttachmentScopeContext,
+  type ChatAttachmentScopeValue,
+} from "@/components/chat/chat-attachment-scope-context";
 import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
 import {
   NO_QUEUED_MESSAGE_STAGES,
@@ -77,6 +82,7 @@ import {
   type MessengerFactory,
 } from "@/lib/host";
 import { WORKSPACE_COMPOSER_READY } from "@/lib/composer/workspace-composer-availability";
+import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import {
   EpicSessionContext,
   getOpenEpicRegistry,
@@ -86,14 +92,32 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { __setHostAgentActivityStateForTests } from "@/stores/agent-activity-store";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
+import {
+  useHostNotificationsStore,
+  type HostNotificationFeedEntry,
+} from "@/stores/notifications/host-notifications-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
   setWorkerListOpen,
   useWorkerListOpen,
 } from "@/stores/task-bots/working-agents-open-store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { isPublishedChatTileRef } from "@/stores/epics/canvas/types";
 import { setNativeKeyboardSnapshot } from "@/lib/native-keyboard";
 import { setPhoneLayoutOnly } from "@/lib/mobile-app";
+import {
+  createChatSessionStore,
+  type ChatSessionStoreHandle,
+} from "@/stores/chats/chat-session-store";
+import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
+import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
+import {
+  choiceField,
+  inputRequest,
+  permissionRequest,
+  questionInput,
+} from "@/stores/chats/__tests__/request-test-support";
 import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import "@/lib/theme-applier";
@@ -137,6 +161,12 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  *   `agent` (not a bot's chat: no working line, skin off, Workers chip);
  * - `preset`: `compact` (default) or `default` (only as a query parameter);
  * - `question`: a pending question, which the working line gives way to;
+ * - `requests`: how many open question requests the chat session holds
+ *   (default 0), so the open-requests bar renders above the message box;
+ * - `childRequests`: how many open permission requests a child agent under
+ *   the chat holds (default 0), so the child-request card stack renders;
+ * - `pane`: caps the tile's width in pixels (default none), like a narrow
+ *   split pane in the app while keeping the desktop viewport;
  * - `queue`: a message queued behind the running turn;
  * - `tintTranscript`: the transcript turns into one flat magenta ground, its
  *   lines hidden, so a screenshot's pixel tells whether the transcript shows
@@ -149,6 +179,8 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
 const EPIC_ID = "epic-lower-dock";
 const CHAT_ID = "chat-lower-dock-bot";
 const HOST_ID = "host-lower-dock";
+const CHILD_REQUEST_CHAT_ID = "child-request-lower-dock";
+const CHILD_HOST_ID = "host-lower-dock-child";
 /** The bot's own agent, which the worker list's Stop all stops. */
 const BOT_AGENT: AgentRow = {
   id: CHAT_ID,
@@ -169,6 +201,20 @@ const RESTORED_BINDING: BoundRestoredChatDraft = {
   mayConfirm: () => true,
   mayEdit: () => true,
 };
+const ATTACHMENT_SCOPE: ChatAttachmentScopeValue = {
+  epicId: EPIC_ID,
+  chatId: CHAT_ID,
+  hostId: HOST_ID,
+  servingHostId: HOST_ID,
+  computerOutOfReach: false,
+  hostVersion: null,
+  client: null,
+};
+const OPEN_REQUEST_TITLES = [
+  "Which currency should the report use?",
+  "Ship to which region?",
+  "Which account pays?",
+] as const;
 const NOW = Date.now();
 
 type WorkingState = "none" | "plain" | "agents" | "waiting";
@@ -209,6 +255,9 @@ interface DockState {
   readonly view: ViewState;
   readonly chat: ChatMode;
   readonly question: boolean;
+  readonly requests: number;
+  readonly childRequests: number;
+  readonly pane: number | null;
   readonly queue: boolean;
   readonly reconnecting: boolean;
   readonly tintTranscript: boolean;
@@ -228,8 +277,13 @@ interface LowerDockProbe {
   readonly scrollTo: (end: "top" | "bottom") => void;
   readonly dismissKeyboard: () => void;
   readonly enterKeyboard: () => void;
+  /** Drives the real native keyboard snapshot without switching to the fallback row. */
+  readonly setNativeKeyboard: (open: boolean, insetPx: number) => void;
   readonly stops: () => ReadonlyArray<RecordedStop>;
   readonly clearStops: () => void;
+  readonly holdStops: () => void;
+  readonly releaseStops: () => void;
+  readonly openedChats: () => ReadonlyArray<string>;
 }
 
 interface ProbeWindow extends Window {
@@ -332,8 +386,16 @@ function agentSettings(index: number, mixed: boolean): ChatRunSettings | null {
 }
 
 /** The bot's chat (or an agent's chat when `chat === "agent"`) and the agents it started. */
-function seedTask(count: number, failed: number, chat: ChatMode): void {
-  const ids = [...agentIds(count), ...failedIds(failed)];
+function seedTask(
+  count: number,
+  failed: number,
+  chat: ChatMode,
+  withChildRequests: boolean,
+): void {
+  const workerIds = [...agentIds(count), ...failedIds(failed)];
+  const ids = withChildRequests
+    ? [...workerIds, CHILD_REQUEST_CHAT_ID]
+    : workerIds;
   const mixed =
     new URLSearchParams(window.location.search).get("titles") === "mixed";
   const chats = [
@@ -344,7 +406,7 @@ function seedTask(count: number, failed: number, chat: ChatMode): void {
       userId: "owner-lower-dock",
       createdAt: NOW - 600_000,
     }),
-    ...ids.map((id, index) =>
+    ...workerIds.map((id, index) =>
       chatProjection(id, {
         title: agentTitle(index, mixed),
         // A mix of harnesses, so a row's icon is seen.
@@ -356,6 +418,19 @@ function seedTask(count: number, failed: number, chat: ChatMode): void {
         createdAt: NOW - 500_000 + index,
       }),
     ),
+    ...(withChildRequests
+      ? [
+          chatProjection(CHILD_REQUEST_CHAT_ID, {
+            title: "Builder",
+            settings: SETTINGS,
+            parentId: CHAT_ID,
+            chatKind: "agent",
+            hostId: CHILD_HOST_ID,
+            userId: "owner-lower-dock",
+            createdAt: NOW - 400_000,
+          }),
+        ]
+      : []),
   ];
   EPIC_SESSION.store.setState({
     chats: {
@@ -402,6 +477,185 @@ function reportWorking(count: number, background: number): void {
     "local",
     null,
   );
+}
+
+function nonNegativeInt(value: number): number {
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+}
+
+function queryNonNegativeInt(query: URLSearchParams, name: string): number {
+  return nonNegativeInt(Number(query.get(name)));
+}
+
+function positiveInt(value: number | null): number | null {
+  return value !== null && Number.isFinite(value) && value > 0
+    ? Math.floor(value)
+    : null;
+}
+
+function queryPositiveInt(query: URLSearchParams, name: string): number | null {
+  const raw = query.get(name);
+  return raw === null ? null : positiveInt(Number(raw));
+}
+
+function applyNativeKeyboard(open: boolean, insetPx: number): void {
+  setNativeKeyboardSnapshot({ open, transitioning: false }, insetPx);
+  if (open && insetPx > 0) {
+    document.documentElement.style.setProperty(
+      "--keyboard-inset",
+      `${String(insetPx)}px`,
+    );
+    return;
+  }
+  document.documentElement.style.removeProperty("--keyboard-inset");
+}
+
+function paneStyleFor(
+  width: number | null,
+):
+  | { readonly width: number; readonly maxWidth: string; readonly flex: string }
+  | undefined {
+  return width === null ? undefined : { width, maxWidth: "100%", flex: "none" };
+}
+
+function attachmentScopeFor(count: number): ChatAttachmentScopeValue | null {
+  return count > 0 ? ATTACHMENT_SCOPE : null;
+}
+
+function openQuestionRequests(count: number): ReadonlyArray<ChatRequest> {
+  return Array.from({ length: count }, (_, index) => {
+    const id = `open-request-${String(index + 1)}`;
+    const title = OPEN_REQUEST_TITLES[index % OPEN_REQUEST_TITLES.length];
+    return inputRequest(
+      id,
+      questionInput(title, [
+        choiceField(`field-${String(index + 1)}`, { label: title }),
+      ]),
+      {},
+    );
+  });
+}
+
+function acquireFixtureChatSession(
+  chatId: string,
+  hostId: string,
+): ChatSessionStoreHandle {
+  const registry = getChatSessionRegistry();
+  return (
+    registry.peek(EPIC_ID, chatId, hostId) ??
+    registry.acquire(
+      {
+        epicId: EPIC_ID,
+        chatId,
+        hostId,
+        scopeKey: "lower-dock-fixture",
+      },
+      (epicId, id) =>
+        createChatSessionStore({
+          environment: CHAT_STORE_TEST_ENVIRONMENT,
+          hostId,
+          epicId,
+          chatId: id,
+          userId: "owner-lower-dock",
+          onAuthError: null,
+          onProviderAuthError: null,
+          wakeTransport: null,
+          streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
+          streamClientFactory: () => ({
+            sendAction: () => undefined,
+            sameTurnSteeringProtocolSupported: () => true,
+            draftBlobBridgeSupported: () => false,
+            requestsProtocolSupported: () => true,
+            requestTranscriptRange: () => undefined,
+            requestResnapshot: () => undefined,
+            close: () => undefined,
+          }),
+        }),
+    )
+  );
+}
+
+function seedOpenRequests(count: number): void {
+  const existing = getChatSessionRegistry().peek(EPIC_ID, CHAT_ID, HOST_ID);
+  if (count <= 0) {
+    existing?.store.setState({ pendingRequests: [] });
+    return;
+  }
+  const handle = acquireFixtureChatSession(CHAT_ID, HOST_ID);
+  handle.store.setState({
+    snapshotLoaded: true,
+    connectionStatus: "open",
+    access: { role: "owner", canAct: true, ownerUserId: "owner-lower-dock" },
+    requestsProtocolSupported: true,
+    pendingRequests: [...openQuestionRequests(count)],
+  });
+}
+
+let childNotificationSeeded = false;
+
+function childRequestNotification(): HostNotificationFeedEntry {
+  const id = `row-${CHILD_REQUEST_CHAT_ID}-permission-${EPIC_ID}`;
+  return {
+    id,
+    updatedAt: 10,
+    readAt: null,
+    kind: "request.opened",
+    sourceRef: id,
+    severity: "needs_action",
+    outcome: null,
+    resolvedAt: null,
+    epicId: EPIC_ID,
+    chatId: CHILD_REQUEST_CHAT_ID,
+    payload: {
+      kind: "agent_request",
+      epicId: EPIC_ID,
+      chatId: CHILD_REQUEST_CHAT_ID,
+      chatTitle: "Builder",
+      taskTitle: "Filler task",
+      requestId: "child-perm-1",
+      requestKind: "permission",
+    },
+  };
+}
+
+function seedChildRequests(count: number): void {
+  const existing = getChatSessionRegistry().peek(
+    EPIC_ID,
+    CHILD_REQUEST_CHAT_ID,
+    CHILD_HOST_ID,
+  );
+  if (count <= 0) {
+    existing?.store.setState({ pendingRequests: [] });
+    if (childNotificationSeeded) {
+      childNotificationSeeded = false;
+      useHostNotificationsStore.getState().applySnapshot({
+        attention: { entries: [], nextCursor: null },
+        recent: { entries: [], nextCursor: null },
+        summary: { unreadCount: 0, attentionCount: 0 },
+      });
+    }
+    return;
+  }
+  const handle = acquireFixtureChatSession(
+    CHILD_REQUEST_CHAT_ID,
+    CHILD_HOST_ID,
+  );
+  const requests = Array.from({ length: count }, (_, index) =>
+    permissionRequest(`child-perm-${String(index + 1)}`, {}),
+  );
+  handle.store.setState({
+    snapshotLoaded: true,
+    connectionStatus: "open",
+    access: { role: "owner", canAct: true, ownerUserId: "owner-lower-dock" },
+    requestsProtocolSupported: true,
+    pendingRequests: requests,
+  });
+  childNotificationSeeded = true;
+  useHostNotificationsStore.getState().applySnapshot({
+    attention: { entries: [], nextCursor: null },
+    recent: { entries: [childRequestNotification()], nextCursor: null },
+    summary: { unreadCount: 1, attentionCount: 0 },
+  });
 }
 
 /** Whether the bot's own turn runs, as opposed to only its workers. */
@@ -565,6 +819,9 @@ function startState(): DockState {
     view: view === "detailed" ? "detailed" : "bots",
     chat: chat === "agent" ? "agent" : "bot",
     question: query.get("question") === "1",
+    requests: queryNonNegativeInt(query, "requests"),
+    childRequests: queryNonNegativeInt(query, "childRequests"),
+    pane: queryPositiveInt(query, "pane"),
     queue: query.get("queue") === "1",
     reconnecting: query.get("reconnecting") === "1",
     tintTranscript: query.get("tintTranscript") === "1",
@@ -585,16 +842,23 @@ export function LowerDockRowFixture(): ReactElement {
     ? { ...NO_QUEUED_MESSAGE_STAGES, streamReconnecting: true }
     : NO_QUEUED_MESSAGE_STAGES;
   const isBotChat = state.chat === "bot";
+  const requestCount = nonNegativeInt(state.requests);
+  const childRequestCount = nonNegativeInt(state.childRequests);
+  const paneWidth = positiveInt(state.pane);
   // The conversation skin is a bot chat's, in its conversation view.
   const skin = isBotChat && state.view === "bots";
   // A bot's chat in either view, as the tile says of one; an agent's chat has
   // neither the courier line nor the skin.
   const surfaces = (
-    <CourierLineContext value={isBotChat}>
-      <QueuedMessageStagesContext value={queueStages}>
-        <ChatLowerInteractionSurfaces {...surfaceProps(state)} />
-      </QueuedMessageStagesContext>
-    </CourierLineContext>
+    <ChatAttachmentScopeContext
+      value={attachmentScopeFor(requestCount + childRequestCount)}
+    >
+      <CourierLineContext value={isBotChat}>
+        <QueuedMessageStagesContext value={queueStages}>
+          <ChatLowerInteractionSurfaces {...surfaceProps(state)} />
+        </QueuedMessageStagesContext>
+      </CourierLineContext>
+    </ChatAttachmentScopeContext>
   );
   useEffect(() => {
     if (binding === null) return;
@@ -621,14 +885,27 @@ export function LowerDockRowFixture(): ReactElement {
     );
   }, [binding]);
   useEffect(() => {
-    seedTask(state.agents, state.failed, state.chat);
+    seedOpenRequests(requestCount);
+  }, [requestCount]);
+  useEffect(() => {
+    seedChildRequests(childRequestCount);
+  }, [childRequestCount]);
+  useEffect(() => {
+    seedTask(state.agents, state.failed, state.chat, childRequestCount > 0);
     reportWorking(
       state.working === "agents" || state.working === "waiting"
         ? state.agents
         : 0,
       state.background,
     );
-  }, [state.agents, state.background, state.chat, state.failed, state.working]);
+  }, [
+    childRequestCount,
+    state.agents,
+    state.background,
+    state.chat,
+    state.failed,
+    state.working,
+  ]);
   useEffect(() => {
     // An unread failure this app had on each failed worker's chat.
     const local = useAppLocalNotificationsStore.getState();
@@ -710,9 +987,33 @@ export function LowerDockRowFixture(): ReactElement {
         document.documentElement.style.setProperty("--keyboard-inset", "208px");
         setKeyboardRow(true);
       },
+      setNativeKeyboard: applyNativeKeyboard,
       stops: () => [...recordedStops],
       clearStops: () => {
         recordedStops.length = 0;
+      },
+      holdStops: () => {
+        stopsHeld = true;
+      },
+      releaseStops: () => {
+        stopsHeld = false;
+        while (pendingStopResolvers.length > 0) {
+          pendingStopResolvers.shift()?.();
+        }
+      },
+      openedChats: () => {
+        const canvas = useEpicCanvasStore.getState().canvasByTabId[EPIC_TAB_ID];
+        if (canvas === undefined) return [];
+        const opened: string[] = [];
+        for (const tile of Object.values(canvas.tilesByInstanceId)) {
+          if (tile === undefined) continue;
+          if (isPublishedChatTileRef(tile)) {
+            opened.push(tile.chatId);
+          } else if (tile.type === "chat") {
+            opened.push(tile.id);
+          }
+        }
+        return opened;
       },
     };
   }, [keyboardRow, state]);
@@ -721,6 +1022,7 @@ export function LowerDockRowFixture(): ReactElement {
       data-testid="lower-dock-tile"
       data-mobile-shell-touch-scope=""
       className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-canvas text-foreground"
+      style={paneStyleFor(paneWidth)}
     >
       {keyboardRow ? null : (
         <div className="border-b border-canvas-border/70 px-4 py-2 text-ui-sm font-medium">
@@ -851,6 +1153,8 @@ const queryClient = new QueryClient({
 });
 
 const recordedStops: RecordedStop[] = [];
+let stopsHeld = false;
+const pendingStopResolvers: Array<() => void> = [];
 const runnerHost = new MockRunnerHost({
   signInUrl: "http://127.0.0.1:9/sign-in",
   authnBaseUrl: "http://127.0.0.1:9",
@@ -880,7 +1184,13 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
           agentId: request.agentId,
           cascade: request.cascade,
         });
-        return { stoppedAgentIds: [request.agentId] };
+        const response = { stoppedAgentIds: [request.agentId] };
+        if (!stopsHeld) return response;
+        return new Promise<{ stoppedAgentIds: string[] }>((resolve) => {
+          pendingStopResolvers.push(() => {
+            resolve(response);
+          });
+        });
       },
     },
   });
@@ -904,6 +1214,9 @@ const EPIC_SESSION = openStoreForTest({
   writeCommand: null,
 });
 getOpenEpicRegistry().acquire(EPIC_ID, () => EPIC_SESSION);
+const EPIC_TAB_ID = useEpicCanvasStore
+  .getState()
+  .openEpicTab(EPIC_ID, "Filler task");
 const preset = new URLSearchParams(window.location.search).get("preset");
 useLayoutStore
   .getState()

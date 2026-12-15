@@ -56,7 +56,6 @@ function sourceWithRooms(
       artifacts: 0,
       chats: 0,
       deletedArtifacts: 0,
-      roleClaims: 0,
       treeNodes: 0,
     }),
   };
@@ -169,7 +168,6 @@ function recordingSource(): {
         artifacts: 0,
         chats: 0,
         deletedArtifacts: 0,
-        roleClaims: 0,
         treeNodes: 0,
       }),
     },

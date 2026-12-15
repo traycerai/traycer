@@ -371,7 +371,6 @@ function openRunningStream(callbacks: ChatStreamCallbacks): void {
         events: [],
         archivedAt: null,
         pinnedUserProviderHandle: null,
-        lastDeliveredRolesDigest: null,
       },
       access: { role: "owner", ownerUserId: "user-1", canAct: true },
       queue: { status: "idle", items: [queuedRow()] },

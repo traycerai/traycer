@@ -21,11 +21,12 @@ import {
 import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
 
 /**
- * The view eye's own behaviour, the same control in a chat's footer row and in
- * the New task row: when its slot has room (or outside any slot) it renders
- * its inline words opened by hover/focus-visible styles alone and keeps the
- * tooltip shut; when its slot does not have room it omits the words and uses
- * the standard tooltip.
+ * The view eye's own behaviour, the same control floating over a chat's
+ * conversation and in the New task row: when its slot has room (or outside any
+ * slot) it renders its inline words opened by hover/focus-visible styles alone
+ * and keeps the tooltip shut; when its slot does not have room it omits the
+ * words and uses the standard tooltip. On a touch screen a tap shows the new
+ * view's words (or tooltip in a narrow slot) for two seconds.
  */
 
 beforeEach(() => {
@@ -38,9 +39,15 @@ afterEach(() => {
   DeliverableResizeObserver.instances.clear();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  vi.useRealTimers();
   setNewBotsDetailedView(false);
   useThemeLibraryStore.setState({ panelAnimations: true });
 });
+
+function tap(element: HTMLElement): void {
+  fireEvent.pointerDown(element, { pointerType: "touch" });
+  fireEvent.click(element, { detail: 1 });
+}
 
 function Default(): string {
   return useNewBotsDetailedView() ? "detailed" : "focused";
@@ -224,5 +231,81 @@ describe("the view eye inside a ViewEyeSlot", () => {
       button.focus();
     });
     expect(screen.getByRole("tooltip").textContent).toBe("Focused view");
+  });
+});
+
+describe("the view eye on touch, mouse, and keyboard presses", () => {
+  it("shows the new view's words for two seconds on a touch tap (even with a fine primary pointer), and a second tap restarts the timer", () => {
+    expect(window.matchMedia("(pointer: coarse)").matches).toBe(false);
+    vi.useFakeTimers();
+    mount();
+
+    expect(words().classList.contains("grid-cols-[1fr]")).toBe(false);
+
+    tap(eye());
+    expect(words().textContent).toBe("Detailed view");
+    expect(words().classList.contains("grid-cols-[1fr]")).toBe(true);
+
+    act(() => {
+      vi.advanceTimersByTime(1500);
+    });
+    expect(words().classList.contains("grid-cols-[1fr]")).toBe(true);
+
+    tap(eye());
+    expect(words().textContent).toBe("Focused view");
+    expect(words().classList.contains("grid-cols-[1fr]")).toBe(true);
+
+    act(() => {
+      vi.advanceTimersByTime(1500);
+    });
+    expect(words().classList.contains("grid-cols-[1fr]")).toBe(true);
+
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+    expect(words().classList.contains("grid-cols-[1fr]")).toBe(false);
+    expect(words().classList.contains("grid-cols-[0fr]")).toBe(true);
+  });
+
+  it("opens the tooltip for two seconds on a touch tap in a narrow ViewEyeSlot", () => {
+    vi.useFakeTimers();
+    const { button } = mountInSlot(100);
+
+    expect(queryWords()).toBeNull();
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    tap(button);
+    expect(screen.getByRole("tooltip").textContent).toBe("Detailed view");
+
+    act(() => {
+      vi.advanceTimersByTime(1999);
+    });
+    expect(screen.getByRole("tooltip").textContent).toBe("Detailed view");
+
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("does not open the words or narrow-slot tooltip on a mouse press", () => {
+    mount();
+
+    fireEvent.pointerDown(eye(), { pointerType: "mouse" });
+    fireEvent.click(eye(), { detail: 1 });
+    expect(words().classList.contains("grid-cols-[1fr]")).toBe(false);
+    cleanup();
+
+    const { button } = mountInSlot(100);
+    fireEvent.pointerDown(button, { pointerType: "mouse" });
+    fireEvent.click(button, { detail: 1 });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("does not open the words on a keyboard activation (click with detail 0)", () => {
+    mount();
+
+    fireEvent.click(eye(), { detail: 0 });
+    expect(words().classList.contains("grid-cols-[1fr]")).toBe(false);
   });
 });

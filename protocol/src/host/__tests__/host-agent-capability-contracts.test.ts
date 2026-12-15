@@ -615,7 +615,6 @@ describe("host-agent capability contracts", () => {
         archiveChangedAt: null,
         runSettingsSummary: null,
         metadataUpdatedAt: 1_700_000_000_500,
-        roleClaims: [],
         head: null,
       } as const;
       const V11 = { major: 1, minor: 1 } as const;

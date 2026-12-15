@@ -56,7 +56,7 @@ import { formatChordForDisplay } from "@/lib/keybindings/chord";
 import { ignoreError } from "@/lib/browser-view/ignore-error";
 import { useOpenLink } from "@/lib/links/open-link";
 import { isMobileApp } from "@/lib/mobile-app";
-import { useBindingForAction } from "@/stores/settings/keybinding-store";
+import { useShownChord } from "@/stores/settings/keybinding-store";
 
 export interface UserMenuProps {
   readonly userName: string;
@@ -97,7 +97,7 @@ export function UserMenu(props: UserMenuProps) {
   const placement = useColumnOverlayPlacement("foot");
   const openLink = useOpenLink();
   const [open, setOpen] = useState<boolean>(false);
-  const settingsChord = useBindingForAction("app.settings.open");
+  const settingsChord = useShownChord("app.settings.open");
   const manageSubscriptionUrl = usePlatformBillingUrl();
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>

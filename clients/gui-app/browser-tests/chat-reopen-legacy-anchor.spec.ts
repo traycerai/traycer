@@ -23,11 +23,23 @@ test("a missing legacy whole-row anchor falls back to the latest, not row zero",
     });
     window.__chatScrollProbe.mountNow();
   });
+  // Geometry can stay still while the missing anchor's passive replay waits
+  // for the tail. Check stability only after the reader resumes following.
   await page.waitForFunction(
-    () => window.__chatScrollProbe.geometry() !== null,
+    () => {
+      const probe = window.__chatScrollProbe;
+      return (
+        probe.geometry() !== null &&
+        probe.pendingRestore() === null &&
+        probe.mode() === "following-end"
+      );
+    },
+    undefined,
+    { timeout: 10_000 },
   );
   const view = await settle(page, 20);
   expect(view.mode).toBe("following-end");
+  expect(view.scrollTop).toBeGreaterThan(0);
   expect(view.fromEnd).toBeLessThanOrEqual(1);
 });
 

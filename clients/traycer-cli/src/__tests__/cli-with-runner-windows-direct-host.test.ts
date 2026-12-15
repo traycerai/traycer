@@ -8,7 +8,7 @@ import {
   type MockInstance,
 } from "vitest";
 import { Command } from "commander";
-import { buildProgramWithAgentRoles } from "../index";
+import { buildProgram } from "../index";
 import * as hostUpdateModule from "../commands/host-update";
 import * as serviceUninstallModule from "../commands/service-uninstall";
 import * as processRunnerModule from "../service/process-runner";
@@ -119,7 +119,7 @@ describe("withRunner - a host's own dispatch on Windows", () => {
 
   async function run(argv: readonly string[]): Promise<void> {
     process.argv = ["node", "traycer", ...argv];
-    const program = buildProgramWithAgentRoles(false);
+    const program = buildProgram();
     routeExits(program);
     await program.parseAsync([...argv], { from: "user" });
   }

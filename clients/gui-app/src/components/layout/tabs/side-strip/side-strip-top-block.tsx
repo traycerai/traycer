@@ -24,7 +24,7 @@ import { formatChordForDisplay } from "@/lib/keybindings/chord";
 import { shortcutHintsVisible } from "@/lib/keybindings/shortcut-hints";
 import type { EdgeSide } from "@/lib/layout/layout-arrangement";
 import { cn } from "@/lib/utils";
-import { useBindingForAction } from "@/stores/settings/keybinding-store";
+import { useShownChord } from "@/stores/settings/keybinding-store";
 import { SideHomeRow, type SideHomeRowAlign } from "./side-home-row";
 import {
   SideStripNavRows,
@@ -860,7 +860,7 @@ function SideStripCollapseToggle(props: {
 }): ReactNode {
   const placement = useColumnOverlayPlacement("top");
   const label = collapseLabel(props.collapsed, props.openTabRows);
-  const chord = useBindingForAction("app.tabs.vertical.collapse");
+  const chord = useShownChord("app.tabs.vertical.collapse");
   const tooltip =
     chord === null || !shortcutHintsVisible()
       ? label

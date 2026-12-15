@@ -8,7 +8,6 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { toast } from "sonner";
 import {
   afterEach,
   beforeEach,
@@ -23,7 +22,7 @@ import { GeneralSettingsPanel } from "@/components/settings/panels/general-setti
 import { GENERAL } from "@/components/settings/panels/general-settings.definitions";
 import { setMobileApp } from "@/lib/mobile-app";
 import {
-  isAgentRolesRowAvailable,
+  isAgentFeedbackRowAvailable,
   isPreventSleepRowAvailable,
   isVoiceInputRowAvailable,
   type SettingsAvailabilityContext,
@@ -115,16 +114,12 @@ const windowsBridgeMock = vi.hoisted(
 
 interface TestFeatureSettingsBridge {
   readonly get: Mock<() => Promise<TestFeatureSettings>>;
-  readonly setAgentRolesEnabled: Mock<
-    (enabled: boolean) => Promise<TestFeatureSettings>
-  >;
   readonly setAgentFeedbackEnabled: Mock<
     (enabled: boolean) => Promise<TestFeatureSettings>
   >;
 }
 
 interface TestFeatureSettings {
-  readonly agentRoles: boolean;
   readonly agentFeedback: boolean;
 }
 
@@ -299,47 +294,11 @@ describe("GeneralSettingsPanel", () => {
     delete (globalThis as { runnerHost?: unknown }).runnerHost;
   });
 
-  it("hydrates and updates Agent roles", async () => {
-    let agentRoles = false;
-    const bridge: TestFeatureSettingsBridge = {
-      get: vi.fn(() => Promise.resolve({ agentRoles, agentFeedback: true })),
-      setAgentRolesEnabled: vi.fn((enabled) => {
-        agentRoles = enabled;
-        return Promise.resolve({ agentRoles, agentFeedback: true });
-      }),
-      setAgentFeedbackEnabled: vi.fn((enabled) =>
-        Promise.resolve({ agentRoles, agentFeedback: enabled }),
-      ),
-    };
-    (globalThis as { runnerHost?: unknown }).runnerHost = {
-      platform: { featureSettings: bridge },
-    };
-
-    renderPanel();
-
-    const toggle = screen.getByRole("switch", { name: "Agent roles" });
-    await waitFor(() => expect(toggle.hasAttribute("disabled")).toBe(false));
-    expect(toggle.getAttribute("aria-checked")).toBe("false");
-    fireEvent.click(toggle);
-    await waitFor(() =>
-      expect(bridge.setAgentRolesEnabled).toHaveBeenCalledWith(true),
-    );
-    await waitFor(() =>
-      expect(toggle.getAttribute("aria-checked")).toBe("true"),
-    );
-    await waitFor(() => expect(bridge.get).toHaveBeenCalledTimes(2));
-  });
-
   it("reflects Agent feedback and calls setAgentFeedbackEnabled when toggled", async () => {
     const bridge: TestFeatureSettingsBridge = {
-      get: vi.fn(() =>
-        Promise.resolve({ agentRoles: false, agentFeedback: true }),
-      ),
-      setAgentRolesEnabled: vi.fn((enabled) =>
-        Promise.resolve({ agentRoles: enabled, agentFeedback: true }),
-      ),
+      get: vi.fn(() => Promise.resolve({ agentFeedback: true })),
       setAgentFeedbackEnabled: vi.fn((enabled) =>
-        Promise.resolve({ agentRoles: false, agentFeedback: enabled }),
+        Promise.resolve({ agentFeedback: enabled }),
       ),
     };
     (globalThis as { runnerHost?: unknown }).runnerHost = {
@@ -357,17 +316,13 @@ describe("GeneralSettingsPanel", () => {
     await waitFor(() =>
       expect(bridge.setAgentFeedbackEnabled).toHaveBeenCalledWith(false),
     );
-    expect(bridge.setAgentRolesEnabled).not.toHaveBeenCalled();
   });
 
-  it("surfaces feature-settings read failures and keeps Agent roles disabled", async () => {
+  it("surfaces feature-settings read failures and keeps agent feedback disabled", async () => {
     const bridge: TestFeatureSettingsBridge = {
       get: vi.fn(() => Promise.reject(new Error("invalid config"))),
-      setAgentRolesEnabled: vi.fn((enabled) =>
-        Promise.resolve({ agentRoles: enabled, agentFeedback: true }),
-      ),
       setAgentFeedbackEnabled: vi.fn((enabled) =>
-        Promise.resolve({ agentRoles: false, agentFeedback: enabled }),
+        Promise.resolve({ agentFeedback: enabled }),
       ),
     };
     (globalThis as { runnerHost?: unknown }).runnerHost = {
@@ -381,45 +336,14 @@ describe("GeneralSettingsPanel", () => {
     ).toBeGreaterThan(0);
     expect(
       screen
-        .getByRole("switch", { name: "Agent roles" })
+        .getByRole("switch", {
+          name: "Let agents draft feedback for you to review",
+        })
         .hasAttribute("disabled"),
     ).toBe(true);
-    expect(bridge.setAgentRolesEnabled).not.toHaveBeenCalled();
+    expect(bridge.setAgentFeedbackEnabled).not.toHaveBeenCalled();
   });
 
-  it("preserves the Agent roles value when the settings write fails", async () => {
-    const bridge: TestFeatureSettingsBridge = {
-      get: vi.fn(() =>
-        Promise.resolve({ agentRoles: false, agentFeedback: true }),
-      ),
-      setAgentRolesEnabled: vi.fn(() =>
-        Promise.reject(new Error("write failed")),
-      ),
-      setAgentFeedbackEnabled: vi.fn(() =>
-        Promise.reject(new Error("write failed")),
-      ),
-    };
-    (globalThis as { runnerHost?: unknown }).runnerHost = {
-      platform: { featureSettings: bridge },
-    };
-
-    renderPanel();
-
-    const toggle = screen.getByRole("switch", { name: "Agent roles" });
-    await waitFor(() => expect(toggle.hasAttribute("disabled")).toBe(false));
-    fireEvent.click(toggle);
-    await waitFor(() =>
-      expect(bridge.setAgentRolesEnabled).toHaveBeenCalledWith(true),
-    );
-    await waitFor(() => expect(toast.error).toHaveBeenCalled());
-    expect(toggle.getAttribute("aria-checked")).toBe("false");
-  });
-
-  // The pinned context breakdown, the two resource-visibility rows and the
-  // Home tab switch now live on Settings > Layout, beside the rest of the
-  // chrome placement controls. Their `settings-store` keys did not move, so
-  // only the rendering did - which is why this asserts on the rows and the
-  // group heading rather than on the store.
   it("no longer renders the rows that moved to the Layout page", () => {
     renderPanel();
 
@@ -756,16 +680,11 @@ describe("GeneralSettingsPanel", () => {
     screen.getByText("Worktree branch prefix");
   });
 
-  it("puts the four Agents rows in order and draws no old group headings or radios", () => {
+  it("puts the Agents rows in order and draws no old group headings or radios", () => {
     const featureSettings: TestFeatureSettingsBridge = {
-      get: vi.fn(() =>
-        Promise.resolve({ agentRoles: false, agentFeedback: true }),
-      ),
-      setAgentRolesEnabled: vi.fn((enabled: boolean) =>
-        Promise.resolve({ agentRoles: enabled, agentFeedback: true }),
-      ),
+      get: vi.fn(() => Promise.resolve({ agentFeedback: true })),
       setAgentFeedbackEnabled: vi.fn((enabled) =>
-        Promise.resolve({ agentRoles: false, agentFeedback: enabled }),
+        Promise.resolve({ agentFeedback: enabled }),
       ),
     };
     const view = lifecycleView();
@@ -808,19 +727,10 @@ describe("GeneralSettingsPanel", () => {
     );
     const lifecycle = within(agents).getByText("When you quit Traycer");
     const prefix = within(agents).getByText("Worktree branch prefix");
-    const agentRolesRow = agents.querySelector(
-      `[data-settings-anchor="${GENERAL.definitions.agentRoles.anchor}"]`,
-    );
-    expect(agentRolesRow instanceof HTMLElement).toBe(true);
-    if (!(agentRolesRow instanceof HTMLElement)) return;
-    expect(
-      within(agentRolesRow).getByRole("switch", { name: "Agent roles" }),
-    ).not.toBeNull();
-    expect(within(agentRolesRow).queryByText("Experimental")).toBeNull();
+    expect(within(agents).queryByText("Agent roles")).toBeNull();
 
     expect(documentPosition(preventSleep, lifecycle)).toBe("before");
     expect(documentPosition(lifecycle, prefix)).toBe("before");
-    expect(documentPosition(prefix, agentRolesRow)).toBe("before");
 
     expect(
       screen.queryByRole("heading", { name: "Running agents" }),
@@ -855,7 +765,7 @@ describe("GeneralSettingsPanel", () => {
         soundtrackSetPiecesOffered: false,
         soundtrackOn: false,
       };
-      expect(isAgentRolesRowAvailable(context)).toBe(false);
+      expect(isAgentFeedbackRowAvailable(context)).toBe(false);
       const { container } = render(panelTree());
 
       assertSettingsSearchTargets("general", context, container);
@@ -863,14 +773,9 @@ describe("GeneralSettingsPanel", () => {
 
     it("matches the index with only the feature-settings bridge", () => {
       const featureSettings: TestFeatureSettingsBridge = {
-        get: vi.fn(() =>
-          Promise.resolve({ agentRoles: false, agentFeedback: true }),
-        ),
-        setAgentRolesEnabled: vi.fn((enabled: boolean) =>
-          Promise.resolve({ agentRoles: enabled, agentFeedback: true }),
-        ),
+        get: vi.fn(() => Promise.resolve({ agentFeedback: true })),
         setAgentFeedbackEnabled: vi.fn((enabled) =>
-          Promise.resolve({ agentRoles: false, agentFeedback: enabled }),
+          Promise.resolve({ agentFeedback: enabled }),
         ),
       };
       (globalThis as { runnerHost?: unknown }).runnerHost = {
@@ -886,7 +791,7 @@ describe("GeneralSettingsPanel", () => {
         soundtrackSetPiecesOffered: false,
         soundtrackOn: false,
       };
-      expect(isAgentRolesRowAvailable(context)).toBe(true);
+      expect(isAgentFeedbackRowAvailable(context)).toBe(true);
       const { container } = render(panelTree());
 
       assertSettingsSearchTargets("general", context, container);

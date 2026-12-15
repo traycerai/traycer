@@ -58,7 +58,7 @@ import {
   CHAT_ARCHIVE_VISIBILITY,
   useChatArchiveVisibility,
 } from "@/stores/epics/left-panel-store";
-import { useBindingForAction } from "@/stores/settings/keybinding-store";
+import { useShownChord } from "@/stores/settings/keybinding-store";
 import type { TaskBotSummary, TaskChatRow } from "./task-bots-model";
 import {
   titleOf,
@@ -503,7 +503,7 @@ function KeyboardSpacer(): ReactNode {
 /** Hands the query to the search dialog, which searches every task. */
 function AllTasksLink(props: { readonly query: string }): ReactNode {
   const openWith = useChatSearchStore((state) => state.openWith);
-  const chord = useBindingForAction("app.chat-search.open");
+  const chord = useShownChord("app.chat-search.open");
   // A phone has no keyboard to press the shortcut on.
   const phone = useIsMobileViewport();
   return (

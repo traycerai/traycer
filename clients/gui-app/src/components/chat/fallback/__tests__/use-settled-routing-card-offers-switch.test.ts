@@ -52,7 +52,6 @@ function chatWithSettings(
     claudePendingWakes: [],
     archivedAt: null,
     pinnedUserProviderHandle: null,
-    lastDeliveredRolesDigest: null,
   };
 }
 

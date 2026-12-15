@@ -342,7 +342,6 @@ function samplePanelDefinition(panelId: RailPanelId): LeftPanelDefinition {
  */
 const SAMPLE_PANEL_BODIES: Readonly<Record<RailPanelId, () => ReactNode>> = {
   bots: SampleAgentsBody,
-  threads: sampleEmptyBody("threads"),
   artifacts: SampleArtifactsBody,
   terminals: sampleEmptyBody("terminals"),
   browsers: sampleEmptyBody("browsers"),

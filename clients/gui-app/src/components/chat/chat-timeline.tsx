@@ -45,10 +45,6 @@ import { appLogger } from "@/lib/logger";
 import { CHAT_TRANSCRIPT_COLUMN_CLASS } from "@/components/chat/chat-transcript-column";
 import { cn } from "@/lib/utils";
 import { ChatEmptyState } from "@/components/chat/chat-empty-state";
-import {
-  ChatTranscriptEdge,
-  type ChatTranscriptEdges,
-} from "@/components/chat/chat-transcript-edge";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
 import { CourierPullRequestCard } from "@/components/courier/courier-cards";
 import { CourierRowAuthor } from "@/components/courier/courier-row-author";
@@ -74,7 +70,8 @@ import {
   COURIER_NAVIGATION_HIGHLIGHT_CLASSNAME,
   NavigationHighlightStoreContext,
   useNavigationHighlightStore,
-  useRowNavigationHighlight,
+  useReplayNavigationHighlight,
+  useRowNavigationHighlightGeneration,
 } from "@/components/chat/chat-navigation-highlight";
 import type { NextStepActionHandler } from "@/components/chat/segments/next-steps-action-group";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
@@ -280,11 +277,6 @@ export interface ChatTimelineProps {
    * then: the list's bottom is not the chat's.
    */
   readonly isTailOutsideList?: () => boolean;
-  /**
-   * What lies past the first and the last of `rows` when they are not the
-   * conversation's own ends, drawn above and below them.
-   */
-  readonly edges?: ChatTranscriptEdges | null | undefined;
   readonly isFollowTailRowCurrent?: (row: TranscriptListRow) => boolean;
   readonly onFollowProofComplete?: (() => void) | undefined;
   readonly followIndexedRowCount?: number | undefined;
@@ -313,6 +305,8 @@ export interface ChatTimelineProps {
    * and event rows.
    */
   readonly navigationHighlightedBlockId?: string | null;
+  /** Monotonic landing counter so repeated jumps to the same target replay the highlight animation. */
+  readonly navigationHighlightedGeneration?: number;
   /**
    * Where this transcript's measured row heights are kept, so a placeholder for
    * a row the list has already drawn stands at the height that row really
@@ -369,7 +363,6 @@ export const ChatTimeline = memo(function ChatTimeline({
   resolveSuppressedEndLanding,
   isReattachSuppressed,
   isTailOutsideList,
-  edges = null,
   isFollowTailRowCurrent,
   onFollowProofComplete,
   followIndexedRowCount,
@@ -381,6 +374,7 @@ export const ChatTimeline = memo(function ChatTimeline({
   isTranscriptWindowInvalidated,
   navigationHighlightedMessageId,
   navigationHighlightedBlockId,
+  navigationHighlightedGeneration,
   rowHeightMemory = null,
   onItemSizeChanged,
   onRowMount,
@@ -511,6 +505,7 @@ export const ChatTimeline = memo(function ChatTimeline({
   const navigationHighlightStore = useNavigationHighlightStore(
     navigationHighlightedMessageId,
     navigationHighlightedBlockId,
+    navigationHighlightedGeneration,
   );
 
   const header = use(ChatTimelineHeaderContext);
@@ -543,19 +538,13 @@ export const ChatTimeline = memo(function ChatTimeline({
         {CHAT_TIMELINE_LIST_HEADER}
         {header}
         {setupHeader}
-        {edges === null ? null : (
-          <ChatTranscriptEdge edges={edges} edge="above" />
-        )}
       </>
     ),
-    [edges, header, setupHeader],
+    [header, setupHeader],
   );
   const listFooter = useMemo(
     () => (
       <>
-        {edges === null ? null : (
-          <ChatTranscriptEdge edges={edges} edge="below" />
-        )}
         {setupRows === null ? null : (
           <SandboxSetupSwitchRows switches={setupRows.footer} />
         )}
@@ -564,7 +553,7 @@ export const ChatTimeline = memo(function ChatTimeline({
         {courierSkin ? null : CHAT_TIMELINE_LIST_FOOTER}
       </>
     ),
-    [courierSkin, edges, setupRows],
+    [courierSkin, setupRows],
   );
 
   const sharedState = useMemo<ChatTimelineRowSharedState>(
@@ -904,13 +893,7 @@ export const ChatTimeline = memo(function ChatTimeline({
   }, [listRef]);
 
   if (rows.length === 0) {
-    return (
-      <ChatTimelineWithoutRows
-        header={header}
-        listHeader={listHeader}
-        edges={edges}
-      />
-    );
+    return <ChatTimelineWithoutRows header={header} listHeader={listHeader} />;
   }
 
   return (
@@ -1044,7 +1027,7 @@ function chatTimelineRowBottomPaddingClassName(
   part: TranscriptRowPart | null,
 ): string {
   if (part !== null && part.index < part.count - 1) return "pb-0";
-  return "pb-6";
+  return "pb-6 [--chat-row-pad-bottom:1.5rem]";
 }
 
 /** The assistant estimate (14rem) is tuned for
@@ -1213,13 +1196,15 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
   const share = useChatTimelineRowShare(sharedStore, message);
   const readingWidth = useReadingWidthStyle();
   const marks = useCourierThreadMarks();
+  const rowRef = useRef<HTMLDivElement | null>(null);
   const highlightStore = use(NavigationHighlightStoreContext);
-  const navigationHighlight = useRowNavigationHighlight(
+  const highlightGeneration = useRowNavigationHighlightGeneration(
     highlightStore,
     message.id,
   );
+  useReplayNavigationHighlight(highlightGeneration, rowRef);
   const { onRowMount } = share;
-  const highlightRow = navigationHighlight === "row";
+  const highlightRow = highlightGeneration > 0;
 
   // LegendList's size callback is not a mount callback: a recycled row whose
   // cached height is unchanged does not report a size delta. Find needs this
@@ -1233,7 +1218,7 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
     // tall as the row, and without what the list draws beside the row in the
     // same item, such as a sandbox tools update.
     return (
-      <div data-courier-row-box="">
+      <div ref={rowRef} data-courier-row-box="">
         <CourierTimelineRow
           rowKey={rowKey}
           message={message}
@@ -1248,6 +1233,7 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
 
   return (
     <div
+      ref={rowRef}
       data-message-id={message.id}
       data-row-key={rowKey}
       data-follow-stamp={renderedRowStamp(message)}
@@ -1256,7 +1242,7 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
         // The message box's column, as a bot's row has it
         // (`chat-transcript-column.ts`).
         CHAT_TRANSCRIPT_COLUMN_CLASS,
-        "rounded-lg transition-[background-color,box-shadow] duration-300 [contain:layout_paint_style] [.traycer-panel-resizing_&:not([data-panel-resize-visible])]:[content-visibility:hidden]",
+        "rounded-lg [contain:layout_paint_style] [.traycer-panel-resizing_&:not([data-panel-resize-visible])]:[content-visibility:hidden]",
         // The gap BELOW a row, which a split turn's inner boundaries must not
         // have: each part's own `py-1` meets its neighbour's for exactly the
         // `gap-2` the turn has between items when it is drawn whole.
@@ -1291,26 +1277,24 @@ function courierRowPaddingClassName(
   afterRunEnd: boolean,
   phone: boolean,
 ): string {
-  if (!afterRunEnd) return "pb-2";
-  return phone ? "pt-1.75 pb-2" : "pt-2.5 pb-2";
+  if (!afterRunEnd) return "pb-2 [--chat-row-pad-bottom:0.5rem]";
+  return phone
+    ? "pt-1.75 pb-2 [--chat-row-pad-top:0.4375rem] [--chat-row-pad-bottom:0.5rem]"
+    : "pt-2.5 pb-2 [--chat-row-pad-top:0.625rem] [--chat-row-pad-bottom:0.5rem]";
 }
 
 /**
- * A transcript that draws no row: the conversation's header, its edges while
- * the rows past them load, and a bot conversation's pull request cards on
- * their own where the first row would be (`standalone`), or the empty state
- * when it has none of them.
+ * A transcript that draws no row: the conversation's header, and a bot
+ * conversation's pull request cards on their own where the first row would
+ * be (`standalone`), or the empty state when it has neither.
  */
 function ChatTimelineWithoutRows(props: {
   readonly header: ReactNode;
   readonly listHeader: ReactNode;
-  readonly edges: ChatTranscriptEdges | null;
 }) {
   const pullRequestCards = use(CourierPullRequestCardsContext);
-  const { edges } = props;
   if (
     props.header === null &&
-    (edges === null || (edges.above === "none" && edges.below === "none")) &&
     (pullRequestCards === null || pullRequestCards.standalone.length === 0)
   ) {
     return <ChatEmptyState />;
@@ -1318,9 +1302,6 @@ function ChatTimelineWithoutRows(props: {
   return (
     <div className="flex h-full flex-col overflow-y-auto overscroll-y-contain">
       {props.listHeader}
-      {edges === null ? null : (
-        <ChatTranscriptEdge edges={edges} edge="below" />
-      )}
       <CourierStandalonePullRequestCards />
     </div>
   );
@@ -1421,7 +1402,7 @@ function CourierTimelineRow({
       data-navigation-highlighted={highlightRow ? "true" : undefined}
       className={cn(
         CHAT_TRANSCRIPT_COLUMN_CLASS,
-        "flex flex-col rounded-lg transition-[background-color,box-shadow] duration-300 [contain:layout_paint_style] [.traycer-panel-resizing_&:not([data-panel-resize-visible])]:[content-visibility:hidden]",
+        "flex flex-col rounded-lg [contain:layout_paint_style] [.traycer-panel-resizing_&:not([data-panel-resize-visible])]:[content-visibility:hidden]",
         courierRowPaddingClassName(marks.afterRunEnd.has(rowKey), phone),
         readingWidth.className,
         highlightRow && COURIER_NAVIGATION_HIGHLIGHT_CLASSNAME,

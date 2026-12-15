@@ -173,7 +173,6 @@ function emitOwnerSnapshot(callbacks: ChatStreamCallbacks): void {
     events: [],
     archivedAt: null,
     pinnedUserProviderHandle: null,
-    lastDeliveredRolesDigest: null,
   };
   callbacks.onSnapshot({
     kind: "snapshot",

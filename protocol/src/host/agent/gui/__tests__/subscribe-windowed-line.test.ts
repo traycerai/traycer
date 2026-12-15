@@ -244,8 +244,7 @@ describe("the chat.subscribe@1.6 freeze", () => {
 
   // The stronger guarantee: `chatSchemaV16` is a HAND-FROZEN copy, not a
   // reference to the live `chatSchema`. If it were a reference, any later
-  // field added to `chatSchema` (as `pinnedUserProviderHandle` and
-  // `lastDeliveredRolesDigest` were) would silently reach this released wire
+  // field added to `chatSchema` (as `pinnedUserProviderHandle` was) would silently reach this released wire
   // shape. Written out literally so a future field addition to `chatSchema`
   // must be a DELIBERATE decision about this file, not an accident.
   const CHAT_SCHEMA_V16_FIELDS = [
@@ -264,7 +263,6 @@ describe("the chat.subscribe@1.6 freeze", () => {
     "events",
     "archivedAt",
     "pinnedUserProviderHandle",
-    "lastDeliveredRolesDigest",
   ].sort();
 
   it("exposes exactly the field list chat.subscribe@1.6 shipped", () => {

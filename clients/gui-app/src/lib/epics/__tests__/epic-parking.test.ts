@@ -425,7 +425,6 @@ function emitOwnerChatSnapshot(
     events: [],
     archivedAt: null,
     pinnedUserProviderHandle: null,
-    lastDeliveredRolesDigest: null,
   };
   callbacks().onSnapshot({
     kind: "snapshot",
@@ -726,7 +725,6 @@ function emitOwnerChatSnapshotWithQueue(
     events: [...events],
     archivedAt: null,
     pinnedUserProviderHandle: null,
-    lastDeliveredRolesDigest: null,
   };
   callbacks().onSnapshot({
     kind: "snapshot",
@@ -782,7 +780,6 @@ function emitOwnerWindowedChatSnapshot(
         isTitleEditedByUser: false,
         settings: null,
         archivedAt: null,
-        lastDeliveredRolesDigest: null,
         activeSessionChain: null,
         claudePendingWakes: [],
         pinnedUserProviderHandle: null,
