@@ -71,6 +71,38 @@ interface ChatFollowDriver {
   };
 }
 
+interface DockOverlayProbe {
+  readonly inset: () => number;
+  readonly setWorkers: (count: number) => void;
+  readonly switchChat: (chatId: string) => void;
+  readonly setMenuOpen: (open: boolean) => void;
+}
+
+interface OverlayFrameSample {
+  readonly t: number;
+  readonly scrollerTop: number;
+  readonly scrollerHeight: number;
+  readonly scrollTop: number;
+  readonly lastRowTop: number | null;
+  readonly inset: number;
+  readonly rowHeights: Record<string, number>;
+}
+
+interface OverlayFrameBaseline {
+  readonly scrollerTop: number;
+  readonly scrollerHeight: number;
+  readonly scrollTop: number;
+  readonly lastRowKey: string;
+  readonly lastRowTop: number;
+  readonly inset: number;
+  readonly rowHeights: Record<string, number>;
+}
+
+interface OverlayRecorderResult {
+  readonly baseline: OverlayFrameBaseline;
+  readonly samples: ReadonlyArray<OverlayFrameSample>;
+}
+
 interface Window {
   __followDriver?: ChatFollowDriver;
   __followFrames?: ChatFollowFrame[];
@@ -84,4 +116,8 @@ interface Window {
     readonly steered: string[];
     readonly opened: string[];
   };
+  /** `?dock=overlay`: controls and inset reading for the dock list overlay spec. */
+  __dockOverlay?: DockOverlayProbe;
+  /** Frame recorder stop hook for `chat-dock-list-overlay.spec.ts`. */
+  __overlayFrameStop?: () => OverlayRecorderResult;
 }
