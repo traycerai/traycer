@@ -14,10 +14,8 @@ import type { Command } from "commander";
 // drift is caught even if the production assert's own wiring were the thing
 // that broke.
 //
-// HOME is redirected to a private temp dir before anything reads it. Building
-// the program should touch nothing under `~/.traycer` - `readFeatureSettingsSync`
-// is the one call in `buildProgram()` that resolves a path off `homedir()` -
-// but this suite proves that rather than assuming it.
+// Agent command registration reads worktree policy during buildProgram().
+// Redirect HOME before that read to keep the suite independent of local config.
 const osHome = vi.hoisted(() => ({ current: "" }));
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
