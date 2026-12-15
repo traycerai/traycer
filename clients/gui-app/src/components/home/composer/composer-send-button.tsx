@@ -9,6 +9,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import type { ChatActiveTurn } from "@traycer/protocol/host/agent/gui/subscribe";
+import { useComposerTileId } from "@/components/home/composer/composer-tile-hooks";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { cn } from "@/lib/utils";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -48,8 +49,8 @@ const TOUCH_SLOP_CLASS_NAME =
 
 /**
  * Widens the toolbar's gap-1 to the mic on the left to 12px, so the slop's
- * 6px past the border never reaches it. The right needs nothing: the button is last, inside
- * the row's padding.
+ * 6px past the border never reaches it. The right needs nothing: the button
+ * is last, inside the row's padding.
  */
 const TOUCH_SLOP_CLEARANCE_CLASS_NAME = "ml-2 inline-flex";
 
@@ -59,29 +60,31 @@ const TOUCH_SLOP_CLEARANCE_CLASS_NAME = "ml-2 inline-flex";
  * second tap of a double tap must not end the turn the first tap fed.
  *
  * Module state, not component state: ending a queued-message edit remounts
- * the composer, and the hold must outlive that. A phone shows one composer at
- * a time, so one hold serves every chat.
+ * the composer, and the hold must outlive that. Keyed by the composer's chat
+ * (`useComposerTileId`), so a send in one chat never holds another chat's
+ * Stop, and opening another chat does not inherit the hold.
  */
 const STOP_HOLD_AFTER_SEND_MS = 500;
-let stopHeld = false;
-let stopHoldTimer: number | null = null;
+/** Chat id → the timer that ends its hold. */
+const stopHoldTimers = new Map<string, number>();
 const stopHoldListeners = new Set<() => void>();
 
 function notifyStopHold(): void {
   for (const listener of stopHoldListeners) listener();
 }
 
-/** Starts the hold, or restarts it from now on a second send. */
-function holdStopAfterSend(): void {
-  if (stopHoldTimer !== null) window.clearTimeout(stopHoldTimer);
-  stopHoldTimer = window.setTimeout(() => {
-    stopHoldTimer = null;
-    stopHeld = false;
-    notifyStopHold();
-  }, STOP_HOLD_AFTER_SEND_MS);
-  if (stopHeld) return;
-  stopHeld = true;
-  notifyStopHold();
+/** Starts this chat's hold, or restarts it from now on a second send. */
+function holdStopAfterSend(chatId: string): void {
+  const running = stopHoldTimers.get(chatId);
+  if (running !== undefined) window.clearTimeout(running);
+  stopHoldTimers.set(
+    chatId,
+    window.setTimeout(() => {
+      stopHoldTimers.delete(chatId);
+      notifyStopHold();
+    }, STOP_HOLD_AFTER_SEND_MS),
+  );
+  if (running === undefined) notifyStopHold();
 }
 
 function subscribeStopHold(listener: () => void): () => void {
@@ -89,10 +92,6 @@ function subscribeStopHold(listener: () => void): () => void {
   return () => {
     stopHoldListeners.delete(listener);
   };
-}
-
-function readStopHold(): boolean {
-  return stopHeld;
 }
 
 function ComposerSendButtonImpl(props: ComposerSendButtonProps) {
@@ -109,16 +108,18 @@ function ComposerSendButtonImpl(props: ComposerSendButtonProps) {
   // so this button is the only way to queue a message mid-turn. Same VIEWPORT
   // signal as the keymap, so the two can never disagree.
   const phone = useIsMobileViewport();
+  const chatId = useComposerTileId();
   // One button in one place: a phone turns Stop into Send while the draft can
   // be sent, and back into Stop when it is cleared. Whenever nothing can be
   // sent - the turn is stopping, an approval is pending, an attachment is
   // still being prepared - Stop shows, as it does on desktop, so Stop is never
   // out of reach during a turn.
   const sendsMidTurn = phone && activeTurnStatus !== "stopping" && canSubmit;
+  const readStopHeld = (): boolean => stopHoldTimers.has(chatId);
   const stopHeldNow = useSyncExternalStore(
     subscribeStopHold,
-    readStopHold,
-    readStopHold,
+    readStopHeld,
+    readStopHeld,
   );
   const touchSlop = phone && activeTurnStatus !== null;
 
@@ -129,7 +130,7 @@ function ComposerSendButtonImpl(props: ComposerSendButtonProps) {
         attachmentPending={attachmentPending}
         onPress={() => {
           onSubmit();
-          if (phone) holdStopAfterSend();
+          if (phone) holdStopAfterSend(chatId);
         }}
         disabledHint={disabledHint}
         queueing={activeTurnStatus !== null}
