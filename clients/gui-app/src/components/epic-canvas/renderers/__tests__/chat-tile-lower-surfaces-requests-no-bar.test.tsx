@@ -1,8 +1,10 @@
 /**
- * Pins that open-request side effects (the screen-reader announcer, the
- * child-session holders, and the fullscreen hold) run only where the
- * open-requests bar is mounted, and that an empty chat's lower-surface body
- * does not re-render on unrelated notification or session updates.
+ * Pins that open-request side effects (the dock's requests chip, the
+ * screen-reader announcer, the child-session holders, and the fullscreen hold)
+ * run only where `OpenRequestsReader` is mounted (the normal composer path, a
+ * pending interview, and a bot's question card while `messageInput` is true),
+ * stay off everywhere else, and that `ChatLowerInteractionSurfacesBody` does
+ * not re-render on unrelated notification or session updates.
  */
 import {
   act,
@@ -23,9 +25,28 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/components/chat/composer/chat-composer", () => ({
   ChatComposer: () => <div data-testid="composer-stub" />,
 }));
-vi.mock("@/components/chat/chat-lower-dock", () => ({
-  ChatLowerDock: () => <div data-testid="dock-stub" />,
-}));
+vi.mock("@/components/chat/chat-lower-dock", async () => {
+  const { useOpenRequestsShown } =
+    await import("@/components/chat/open-requests-shown");
+  return {
+    ChatLowerDock: () => {
+      const shown = useOpenRequestsShown();
+      return (
+        <div data-testid="dock-stub">
+          {shown === null ? null : (
+            <button
+              type="button"
+              data-testid={shown.line.section.testId}
+              aria-label={shown.line.section.label}
+            >
+              {shown.line.section.text}
+            </button>
+          )}
+        </div>
+      );
+    },
+  };
+});
 vi.mock("@/components/chat/chat-stop-children-dialog", () => ({
   StopChildrenDialog: () => null,
 }));
@@ -84,6 +105,7 @@ import {
 } from "@/components/chat/__tests__/child-request-support";
 import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
 import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
+import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import {
   ChatSandboxFooterBlocksComposerContext,
   ChatStateLineContext,
@@ -291,6 +313,7 @@ function renderSurfaces(
   context: Partial<{
     readonly stateLine: ChatStateLine | null;
     readonly footerBlocksComposer: boolean;
+    readonly courierSkin: boolean;
   }>,
 ) {
   return testingRender(
@@ -301,15 +324,17 @@ function renderSurfaces(
         <TooltipProvider delayDuration={0}>
           <LazyMotion features={domAnimation}>
             <EpicSession>
-              <ChatAttachmentScopeContext.Provider value={SCOPE}>
-                <ChatStateLineContext value={context.stateLine ?? null}>
-                  <ChatSandboxFooterBlocksComposerContext
-                    value={context.footerBlocksComposer ?? false}
-                  >
-                    {ui}
-                  </ChatSandboxFooterBlocksComposerContext>
-                </ChatStateLineContext>
-              </ChatAttachmentScopeContext.Provider>
+              <CourierSkinContext value={context.courierSkin ?? false}>
+                <ChatAttachmentScopeContext.Provider value={SCOPE}>
+                  <ChatStateLineContext value={context.stateLine ?? null}>
+                    <ChatSandboxFooterBlocksComposerContext
+                      value={context.footerBlocksComposer ?? false}
+                    >
+                      {ui}
+                    </ChatSandboxFooterBlocksComposerContext>
+                  </ChatStateLineContext>
+                </ChatAttachmentScopeContext.Provider>
+              </CourierSkinContext>
             </EpicSession>
           </LazyMotion>
         </TooltipProvider>
@@ -371,15 +396,15 @@ afterEach(() => {
   useSelectionAuthorityStore.getState().reset();
 });
 
-describe("ChatLowerInteractionSurfaces open-request side effects when no bar is drawn", () => {
-  it("control: when the bar is drawn, announces 1 needs you, blocks fullscreen, and holds the asking child session", () => {
+describe("ChatLowerInteractionSurfaces open-request side effects with the requests chip", () => {
+  it("control: on the normal composer path, shows the requests chip, announces 1 needs you, blocks fullscreen, and holds the asking child session", () => {
     seedRows([asking("child", EPIC)]);
     holdSession(PARENT, "host-a", [OWN_QUESTION]);
     holdSession("child", "host-b", []);
 
     renderSurfaces(<ChatLowerInteractionSurfaces {...surfaceProps({})} />, {});
 
-    expect(screen.getByTestId("open-requests-bar")).toBeDefined();
+    expect(screen.getByTestId("chat-dock-requests-chip")).toBeDefined();
     expect(statusTexts()).toContain("1 needs you");
     expect(mocks.acquired).toContainEqual(["child", "host-b", true]);
 
@@ -388,7 +413,7 @@ describe("ChatLowerInteractionSurfaces open-request side effects when no bar is 
     expect(claimFullscreen(claim)).toBe(false);
   });
 
-  it("viewer: draws no bar, announces nothing, holds no child session, and does not block fullscreen", () => {
+  it("viewer: draws no chip, announces nothing, holds no child session, and does not block fullscreen", () => {
     seedOwnAndChildRequests();
 
     renderSurfaces(
@@ -400,26 +425,26 @@ describe("ChatLowerInteractionSurfaces open-request side effects when no bar is 
       {},
     );
 
-    expect(screen.queryByTestId("open-requests-bar")).toBeNull();
+    expect(screen.queryByTestId("chat-dock-requests-chip")).toBeNull();
     expect(statusTexts().some((text) => /needs? you/i.test(text))).toBe(false);
     expect(mocks.acquired).toEqual([]);
     assertFullscreenNotBlocked();
   });
 
-  it("state line: draws no bar, announces nothing, holds no child session, and does not block fullscreen", () => {
+  it("state line: draws no chip, announces nothing, holds no child session, and does not block fullscreen", () => {
     seedOwnAndChildRequests();
 
     renderSurfaces(<ChatLowerInteractionSurfaces {...surfaceProps({})} />, {
       stateLine: STATE_LINE,
     });
 
-    expect(screen.queryByTestId("open-requests-bar")).toBeNull();
+    expect(screen.queryByTestId("chat-dock-requests-chip")).toBeNull();
     expect(statusTexts().some((text) => /needs? you/i.test(text))).toBe(false);
     expect(mocks.acquired).toEqual([]);
     assertFullscreenNotBlocked();
   });
 
-  it("footer blocks composer: draws no bar, announces nothing, holds no child session, and does not block fullscreen", () => {
+  it("footer blocks composer: draws no chip, announces nothing, holds no child session, and does not block fullscreen", () => {
     seedOwnAndChildRequests();
     mountTestSelectionAuthority({ hosts: [] }).openPool();
 
@@ -427,27 +452,29 @@ describe("ChatLowerInteractionSurfaces open-request side effects when no bar is 
       footerBlocksComposer: true,
     });
 
-    expect(screen.queryByTestId("open-requests-bar")).toBeNull();
+    expect(screen.queryByTestId("chat-dock-requests-chip")).toBeNull();
     expect(statusTexts().some((text) => /needs? you/i.test(text))).toBe(false);
     expect(mocks.acquired).toEqual([]);
     assertFullscreenNotBlocked();
   });
 
-  it("pool actions replace composer: draws no bar, announces nothing, holds no child session, and does not block fullscreen", () => {
+  it("pool actions replace composer: draws no chip, announces nothing, holds no child session, and does not block fullscreen", () => {
     seedOwnAndChildRequests();
     mountTestSelectionAuthority({ hosts: [] }).openPool();
 
     renderSurfaces(<ChatLowerInteractionSurfaces {...surfaceProps({})} />, {});
 
     expect(screen.getByTestId("pool-actions-stub")).toBeDefined();
-    expect(screen.queryByTestId("open-requests-bar")).toBeNull();
+    expect(screen.queryByTestId("chat-dock-requests-chip")).toBeNull();
     expect(statusTexts().some((text) => /needs? you/i.test(text))).toBe(false);
     expect(mocks.acquired).toEqual([]);
     assertFullscreenNotBlocked();
   });
 
-  it("pending interview: draws no bar, announces nothing, and holds no child session", () => {
-    seedOwnAndChildRequests();
+  it("pending interview: keeps the requests chip, announces 1 needs you, and holds the asking child session", () => {
+    seedRows([asking("child", EPIC)]);
+    holdSession(PARENT, "host-a", [OWN_QUESTION]);
+    holdSession("child", "host-b", []);
 
     renderSurfaces(
       <ChatLowerInteractionSurfaces
@@ -458,12 +485,31 @@ describe("ChatLowerInteractionSurfaces open-request side effects when no bar is 
       {},
     );
 
-    expect(screen.queryByTestId("open-requests-bar")).toBeNull();
-    expect(statusTexts().some((text) => /needs? you/i.test(text))).toBe(false);
-    expect(mocks.acquired).toEqual([]);
+    expect(screen.getByTestId("chat-dock-requests-chip")).toBeDefined();
+    expect(statusTexts()).toContain("1 needs you");
+    expect(mocks.acquired).toContainEqual(["child", "host-b", true]);
   });
 
-  it("does not re-render ChatLowerInteractionSurfacesBody on another epic's notification or an unrelated session update", () => {
+  it("bot question card: keeps the requests chip, announces 1 needs you, and holds the asking child session", () => {
+    seedRows([asking("child", EPIC)]);
+    holdSession(PARENT, "host-a", [OWN_QUESTION]);
+    holdSession("child", "host-b", []);
+
+    renderSurfaces(
+      <ChatLowerInteractionSurfaces
+        {...surfaceProps({
+          interview: interviewState({ pending: ANSWERABLE_CARD }),
+        })}
+      />,
+      { courierSkin: true },
+    );
+
+    expect(screen.getByTestId("chat-dock-requests-chip")).toBeDefined();
+    expect(statusTexts()).toContain("1 needs you");
+    expect(mocks.acquired).toContainEqual(["child", "host-b", true]);
+  });
+
+  it("empty chat: does not re-render ChatLowerInteractionSurfacesBody on another epic's notification or an unrelated session update", () => {
     const parent = holdSession(PARENT, "host-a", []);
 
     renderSurfaces(<ChatLowerInteractionSurfaces {...surfaceProps({})} />, {});
@@ -475,6 +521,20 @@ describe("ChatLowerInteractionSurfaces open-request side effects when no bar is 
     act(() => {
       parent.store.setState({ connectionStatus: "reconnecting" });
     });
+
+    expect(mocks.bodyRenders).toBe(rendersBefore);
+  });
+
+  it("with one open request: does not re-render ChatLowerInteractionSurfacesBody when another epic's notification arrives", () => {
+    holdSession(PARENT, "host-a", [OWN_QUESTION]);
+
+    renderSurfaces(<ChatLowerInteractionSurfaces {...surfaceProps({})} />, {});
+
+    expect(screen.getByTestId("chat-dock-requests-chip")).toBeDefined();
+    const rendersBefore = mocks.bodyRenders;
+    expect(rendersBefore).toBeGreaterThan(0);
+
+    seedRows([asking("other-chat", "epic-other")]);
 
     expect(mocks.bodyRenders).toBe(rendersBefore);
   });

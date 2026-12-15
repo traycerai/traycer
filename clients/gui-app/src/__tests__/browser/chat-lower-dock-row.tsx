@@ -92,6 +92,10 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { __setHostAgentActivityStateForTests } from "@/stores/agent-activity-store";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
+import {
+  useHostNotificationsStore,
+  type HostNotificationFeedEntry,
+} from "@/stores/notifications/host-notifications-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
   setWorkerListOpen,
@@ -102,12 +106,16 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { isPublishedChatTileRef } from "@/stores/epics/canvas/types";
 import { setNativeKeyboardSnapshot } from "@/lib/native-keyboard";
 import { setPhoneLayoutOnly } from "@/lib/mobile-app";
-import { createChatSessionStore } from "@/stores/chats/chat-session-store";
+import {
+  createChatSessionStore,
+  type ChatSessionStoreHandle,
+} from "@/stores/chats/chat-session-store";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import {
   choiceField,
   inputRequest,
+  permissionRequest,
   questionInput,
 } from "@/stores/chats/__tests__/request-test-support";
 import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
@@ -155,6 +163,10 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * - `question`: a pending question, which the working line gives way to;
  * - `requests`: how many open question requests the chat session holds
  *   (default 0), so the open-requests bar renders above the message box;
+ * - `childRequests`: how many open permission requests a child agent under
+ *   the chat holds (default 0), so the child-request card stack renders;
+ * - `pane`: caps the tile's width in pixels (default none), like a narrow
+ *   split pane in the app while keeping the desktop viewport;
  * - `queue`: a message queued behind the running turn;
  * - `tintTranscript`: the transcript turns into one flat magenta ground, its
  *   lines hidden, so a screenshot's pixel tells whether the transcript shows
@@ -167,6 +179,8 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
 const EPIC_ID = "epic-lower-dock";
 const CHAT_ID = "chat-lower-dock-bot";
 const HOST_ID = "host-lower-dock";
+const CHILD_REQUEST_CHAT_ID = "child-request-lower-dock";
+const CHILD_HOST_ID = "host-lower-dock-child";
 /** The bot's own agent, which the worker list's Stop all stops. */
 const BOT_AGENT: AgentRow = {
   id: CHAT_ID,
@@ -242,6 +256,8 @@ interface DockState {
   readonly chat: ChatMode;
   readonly question: boolean;
   readonly requests: number;
+  readonly childRequests: number;
+  readonly pane: number | null;
   readonly queue: boolean;
   readonly reconnecting: boolean;
   readonly tintTranscript: boolean;
@@ -368,8 +384,16 @@ function agentSettings(index: number, mixed: boolean): ChatRunSettings | null {
 }
 
 /** The bot's chat (or an agent's chat when `chat === "agent"`) and the agents it started. */
-function seedTask(count: number, failed: number, chat: ChatMode): void {
-  const ids = [...agentIds(count), ...failedIds(failed)];
+function seedTask(
+  count: number,
+  failed: number,
+  chat: ChatMode,
+  withChildRequests: boolean,
+): void {
+  const workerIds = [...agentIds(count), ...failedIds(failed)];
+  const ids = withChildRequests
+    ? [...workerIds, CHILD_REQUEST_CHAT_ID]
+    : workerIds;
   const mixed =
     new URLSearchParams(window.location.search).get("titles") === "mixed";
   const chats = [
@@ -380,7 +404,7 @@ function seedTask(count: number, failed: number, chat: ChatMode): void {
       userId: "owner-lower-dock",
       createdAt: NOW - 600_000,
     }),
-    ...ids.map((id, index) =>
+    ...workerIds.map((id, index) =>
       chatProjection(id, {
         title: agentTitle(index, mixed),
         // A mix of harnesses, so a row's icon is seen.
@@ -392,6 +416,19 @@ function seedTask(count: number, failed: number, chat: ChatMode): void {
         createdAt: NOW - 500_000 + index,
       }),
     ),
+    ...(withChildRequests
+      ? [
+          chatProjection(CHILD_REQUEST_CHAT_ID, {
+            title: "Builder",
+            settings: SETTINGS,
+            parentId: CHAT_ID,
+            chatKind: "agent",
+            hostId: CHILD_HOST_ID,
+            userId: "owner-lower-dock",
+            createdAt: NOW - 400_000,
+          }),
+        ]
+      : []),
   ];
   EPIC_SESSION.store.setState({
     chats: {
@@ -448,6 +485,25 @@ function queryNonNegativeInt(query: URLSearchParams, name: string): number {
   return nonNegativeInt(Number(query.get(name)));
 }
 
+function positiveInt(value: number | null): number | null {
+  return value !== null && Number.isFinite(value) && value > 0
+    ? Math.floor(value)
+    : null;
+}
+
+function queryPositiveInt(query: URLSearchParams, name: string): number | null {
+  const raw = query.get(name);
+  return raw === null ? null : positiveInt(Number(raw));
+}
+
+function paneStyleFor(
+  width: number | null,
+):
+  | { readonly width: number; readonly maxWidth: string; readonly flex: string }
+  | undefined {
+  return width === null ? undefined : { width, maxWidth: "100%", flex: "none" };
+}
+
 function attachmentScopeFor(count: number): ChatAttachmentScopeValue | null {
   return count > 0 ? ATTACHMENT_SCOPE : null;
 }
@@ -466,28 +522,26 @@ function openQuestionRequests(count: number): ReadonlyArray<ChatRequest> {
   });
 }
 
-function seedOpenRequests(count: number): void {
+function acquireFixtureChatSession(
+  chatId: string,
+  hostId: string,
+): ChatSessionStoreHandle {
   const registry = getChatSessionRegistry();
-  const existing = registry.peek(EPIC_ID, CHAT_ID, HOST_ID);
-  if (count <= 0) {
-    existing?.store.setState({ pendingRequests: [] });
-    return;
-  }
-  const handle =
-    existing ??
+  return (
+    registry.peek(EPIC_ID, chatId, hostId) ??
     registry.acquire(
       {
         epicId: EPIC_ID,
-        chatId: CHAT_ID,
-        hostId: HOST_ID,
+        chatId,
+        hostId,
         scopeKey: "lower-dock-fixture",
       },
-      (epicId, chatId) =>
+      (epicId, id) =>
         createChatSessionStore({
           environment: CHAT_STORE_TEST_ENVIRONMENT,
-          hostId: HOST_ID,
+          hostId,
           epicId,
-          chatId,
+          chatId: id,
           userId: "owner-lower-dock",
           onAuthError: null,
           onProviderAuthError: null,
@@ -503,13 +557,90 @@ function seedOpenRequests(count: number): void {
             close: () => undefined,
           }),
         }),
-    );
+    )
+  );
+}
+
+function seedOpenRequests(count: number): void {
+  const existing = getChatSessionRegistry().peek(EPIC_ID, CHAT_ID, HOST_ID);
+  if (count <= 0) {
+    existing?.store.setState({ pendingRequests: [] });
+    return;
+  }
+  const handle = acquireFixtureChatSession(CHAT_ID, HOST_ID);
   handle.store.setState({
     snapshotLoaded: true,
     connectionStatus: "open",
     access: { role: "owner", canAct: true, ownerUserId: "owner-lower-dock" },
     requestsProtocolSupported: true,
     pendingRequests: [...openQuestionRequests(count)],
+  });
+}
+
+let childNotificationSeeded = false;
+
+function childRequestNotification(): HostNotificationFeedEntry {
+  const id = `row-${CHILD_REQUEST_CHAT_ID}-permission-${EPIC_ID}`;
+  return {
+    id,
+    updatedAt: 10,
+    readAt: null,
+    kind: "request.opened",
+    sourceRef: id,
+    severity: "needs_action",
+    outcome: null,
+    resolvedAt: null,
+    epicId: EPIC_ID,
+    chatId: CHILD_REQUEST_CHAT_ID,
+    payload: {
+      kind: "agent_request",
+      epicId: EPIC_ID,
+      chatId: CHILD_REQUEST_CHAT_ID,
+      chatTitle: "Builder",
+      taskTitle: "Filler task",
+      requestId: "child-perm-1",
+      requestKind: "permission",
+    },
+  };
+}
+
+function seedChildRequests(count: number): void {
+  const existing = getChatSessionRegistry().peek(
+    EPIC_ID,
+    CHILD_REQUEST_CHAT_ID,
+    CHILD_HOST_ID,
+  );
+  if (count <= 0) {
+    existing?.store.setState({ pendingRequests: [] });
+    if (childNotificationSeeded) {
+      childNotificationSeeded = false;
+      useHostNotificationsStore.getState().applySnapshot({
+        attention: { entries: [], nextCursor: null },
+        recent: { entries: [], nextCursor: null },
+        summary: { unreadCount: 0, attentionCount: 0 },
+      });
+    }
+    return;
+  }
+  const handle = acquireFixtureChatSession(
+    CHILD_REQUEST_CHAT_ID,
+    CHILD_HOST_ID,
+  );
+  const requests = Array.from({ length: count }, (_, index) =>
+    permissionRequest(`child-perm-${String(index + 1)}`, {}),
+  );
+  handle.store.setState({
+    snapshotLoaded: true,
+    connectionStatus: "open",
+    access: { role: "owner", canAct: true, ownerUserId: "owner-lower-dock" },
+    requestsProtocolSupported: true,
+    pendingRequests: requests,
+  });
+  childNotificationSeeded = true;
+  useHostNotificationsStore.getState().applySnapshot({
+    attention: { entries: [], nextCursor: null },
+    recent: { entries: [childRequestNotification()], nextCursor: null },
+    summary: { unreadCount: 1, attentionCount: 0 },
   });
 }
 
@@ -679,6 +810,8 @@ function startState(): DockState {
     chat: chat === "agent" ? "agent" : "bot",
     question: query.get("question") === "1",
     requests: queryNonNegativeInt(query, "requests"),
+    childRequests: queryNonNegativeInt(query, "childRequests"),
+    pane: queryPositiveInt(query, "pane"),
     queue: query.get("queue") === "1",
     reconnecting: query.get("reconnecting") === "1",
     tintTranscript: query.get("tintTranscript") === "1",
@@ -700,12 +833,16 @@ export function LowerDockRowFixture(): ReactElement {
     : NO_QUEUED_MESSAGE_STAGES;
   const isBotChat = state.chat === "bot";
   const requestCount = nonNegativeInt(state.requests);
+  const childRequestCount = nonNegativeInt(state.childRequests);
+  const paneWidth = positiveInt(state.pane);
   // The conversation skin is a bot chat's, in its conversation view.
   const skin = isBotChat && state.view === "bots";
   // A bot's chat in either view, as the tile says of one; an agent's chat has
   // neither the courier line nor the skin.
   const surfaces = (
-    <ChatAttachmentScopeContext value={attachmentScopeFor(requestCount)}>
+    <ChatAttachmentScopeContext
+      value={attachmentScopeFor(requestCount + childRequestCount)}
+    >
       <CourierLineContext value={isBotChat}>
         <QueuedMessageStagesContext value={queueStages}>
           <ChatLowerInteractionSurfaces {...surfaceProps(state)} />
@@ -741,14 +878,24 @@ export function LowerDockRowFixture(): ReactElement {
     seedOpenRequests(requestCount);
   }, [requestCount]);
   useEffect(() => {
-    seedTask(state.agents, state.failed, state.chat);
+    seedChildRequests(childRequestCount);
+  }, [childRequestCount]);
+  useEffect(() => {
+    seedTask(state.agents, state.failed, state.chat, childRequestCount > 0);
     reportWorking(
       state.working === "agents" || state.working === "waiting"
         ? state.agents
         : 0,
       state.background,
     );
-  }, [state.agents, state.background, state.chat, state.failed, state.working]);
+  }, [
+    childRequestCount,
+    state.agents,
+    state.background,
+    state.chat,
+    state.failed,
+    state.working,
+  ]);
   useEffect(() => {
     // An unread failure this app had on each failed worker's chat.
     const local = useAppLocalNotificationsStore.getState();
@@ -864,6 +1011,7 @@ export function LowerDockRowFixture(): ReactElement {
       data-testid="lower-dock-tile"
       data-mobile-shell-touch-scope=""
       className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-canvas text-foreground"
+      style={paneStyleFor(paneWidth)}
     >
       {keyboardRow ? null : (
         <div className="border-b border-canvas-border/70 px-4 py-2 text-ui-sm font-medium">
