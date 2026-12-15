@@ -1,8 +1,6 @@
 import {
   sandboxGrantsSummarySchema,
-  secretRequestDecideBodySchema,
   type SandboxGrantsSummary,
-  type SecretRequestDecision,
 } from "@traycer/protocol/host/sandbox-secrets";
 import { z } from "zod";
 import { composeRequestAbort, untilAborted } from "../auth/request-abort";
@@ -13,25 +11,24 @@ import {
 } from "../environment/expected-host";
 
 /**
- * The two calls a client makes to the secrets broker (authn) with the user's
- * bearer: the grants summary a sandbox's card shows, and the decision on an
- * agent's grant request. Everything else about a secret is the Secrets
- * page's.
+ * The calls a client makes to the secrets broker (authn) with the user's
+ * bearer, such as the grants summary a sandbox's card shows. Everything else
+ * about a secret is the Secrets page's.
  *
- * Both go to authn directly, never through the sandbox host: a sandbox holds
- * no user bearer, and its own credential is refused by these routes. Both are
- * rooted at the environment the sandbox or request belongs to; a caller that
+ * They go to authn directly, never through the sandbox host: a sandbox holds
+ * no user bearer, and its own credential is refused by these routes. A grants
+ * read is rooted at the environment the sandbox belongs to; a caller that
  * does not know it (a server or host that predates environments) passes
  * `null`, which resolves the person's Personal environment first.
  */
 
-/** Bounds either call; both are single reads or writes of one row. */
+/** Bounds each call; each is a single read or write of one row. */
 export const SANDBOX_SECRETS_FETCH_TIMEOUT_MS = 15_000;
 
 /**
  * A non-`ok` answer:
  *  - `unauthorized`  - the bearer was rejected (401/403).
- *  - `not-found`     - no such host or request for this user (404). The
+ *  - `not-found`     - no such host for this user (404). The
  *                      broker answers a foreign id the same way.
  *  - `network-error` - transport or timeout, a status with no meaning here, a
  *                      body this build cannot parse, or an id that is not one
@@ -45,27 +42,6 @@ export type SandboxSecretsFailure =
 
 export type SandboxGrantsFetchResult =
   | { readonly kind: "ok"; readonly summary: SandboxGrantsSummary }
-  | SandboxSecretsFailure;
-
-/**
- * `ok` is the `200`: the request now stands at `status` (repeating a decision
- * answers the same). `conflict` is the `409`: it stands at `status` and this
- * decision did not change it - decided otherwise, expired, or `code` names
- * what is missing (`secret_required`).
- */
-export type SecretRequestDecideFetchResult =
-  | {
-      readonly kind: "ok";
-      readonly status: string;
-      readonly decidedBy: string | null;
-    }
-  | {
-      readonly kind: "conflict";
-      readonly status: string;
-      readonly code: string | null;
-      /** Who settled it, when another answer got there first. */
-      readonly decidedBy: string | null;
-    }
   | SandboxSecretsFailure;
 
 /**
@@ -299,64 +275,6 @@ export async function fetchSandboxGrantsViaHttp(
     };
   }
   return { kind: "ok", summary: parsed.data };
-}
-
-/**
- * `POST /api/v3/environments/:environmentId/secrets/requests/:id/decide`: the
- * user's answer to an agent's grant request.
- */
-export async function decideSecretRequestViaHttp(
-  authnBaseUrl: string,
-  bearerToken: string,
-  environmentId: string | null,
-  requestId: string,
-  decision: SecretRequestDecision,
-): Promise<SecretRequestDecideFetchResult> {
-  if (!PATH_ID_PATTERN.test(requestId)) return INVALID_ID;
-  const environment = await environmentOf(
-    authnBaseUrl,
-    bearerToken,
-    environmentId,
-  );
-  if (environment.kind !== "ok") return environment;
-  const raw = await call(
-    secretsUrl(
-      authnBaseUrl,
-      environment.environmentId,
-      `requests/${requestId}/decide`,
-    ),
-    "POST",
-    JSON.stringify({ decision }),
-    bearerToken,
-  );
-  if (raw.kind === "network-error") return raw;
-  const failure = sharedFailureOf(raw.status);
-  if (failure !== null) return failure;
-  if (raw.status !== 200 && raw.status !== 409) {
-    return {
-      kind: "network-error",
-      detail: `the broker answered HTTP ${raw.status}`,
-    };
-  }
-  const parsed = secretRequestDecideBodySchema.safeParse(raw.body);
-  if (!parsed.success) {
-    return {
-      kind: "network-error",
-      detail: "the decision's answer did not match the contract",
-    };
-  }
-  return raw.status === 200
-    ? {
-        kind: "ok",
-        status: parsed.data.status,
-        decidedBy: parsed.data.decidedBy,
-      }
-    : {
-        kind: "conflict",
-        status: parsed.data.status,
-        code: parsed.data.code,
-        decidedBy: parsed.data.decidedBy,
-      };
 }
 
 /**

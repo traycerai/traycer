@@ -491,6 +491,7 @@ function SecretRowRemoval(props: {
         removal={props.removal}
         hostName={props.hostName}
         pending={retry.pending || props.pending || props.environmentId === null}
+        automaticCleanup={false}
         onRetry={() => {
           if (props.environmentId === null) return;
           retry.onRetry({

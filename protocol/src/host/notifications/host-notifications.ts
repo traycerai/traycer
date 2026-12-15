@@ -289,16 +289,7 @@ export type HostNotificationEntryV22 = z.infer<
   typeof hostNotificationEntrySchemaV22
 >;
 
-/**
- * An agent on a sandbox asked for a secret the sandbox has no grant for
- * (`traycer_secret_request`): the secret, the destination and protocol it
- * would be bound to, and the agent's reason. Only the user can decide, so the
- * row carries the approval card and the agent's tool long-polls the decision.
- *
- * Shaped exactly like the released `needs_action` arms (`outcome: null` plus a
- * `resolvedAt` lifecycle), as `browser.human.needed` is: the generic prompt
- * branch already carries it, and recording the decision resolves it.
- */
+/** `secret.grant.requested`: The server no longer writes this kind; readers drop it. */
 const secretGrantRequestedEntryArm = lazySchema(() =>
   z.object({
     ...hostNotificationEntryBaseFields,
@@ -810,7 +801,6 @@ export const HOST_NOTIFICATION_PENDING_PROMPT_KINDS: readonly HostNotificationKi
     "approval.requested",
     "interview.requested",
     "browser.human.needed",
-    "secret.grant.requested",
     "feedback.drafted",
     "request.opened",
   ];
@@ -1090,6 +1080,7 @@ export const RETIRED_HOST_NOTIFICATION_KINDS: readonly HostNotificationKind[] =
     "team.installing_admin.gone",
     "team.plan.unlinked",
     "team.host.returned",
+    "secret.grant.requested",
     "secret.export.minted",
     "secret.rotated",
     "secret.removed",

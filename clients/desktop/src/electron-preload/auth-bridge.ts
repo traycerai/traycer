@@ -62,8 +62,6 @@ import type {
   SandboxVerbFetchResult,
   SandboxVerbGesture,
   SandboxVersionPolicyFetchResult,
-  SecretRequestDecideFetchResult,
-  SecretRequestDecision,
   UpdateHostVersionPolicyFetchResult,
   UpdateHostVersionPolicyInput,
   VoiceAvailabilityFetchResult,
@@ -314,12 +312,6 @@ export interface AuthBridgeSurface {
     bearerToken: string,
     environmentId: string,
   ): Promise<EnvironmentProvidersFetchResult>;
-  decideSecretRequest(
-    bearerToken: string,
-    environmentId: string | null,
-    requestId: string,
-    decision: SecretRequestDecision,
-  ): Promise<SecretRequestDecideFetchResult>;
   beginAuthAttempt(): void;
   onAuthCallback(handler: Listener<void>): Disposable;
 
@@ -663,15 +655,6 @@ export function buildAuthBridge(): AuthBridgeSurface {
         bearerToken,
         environmentId,
       ) as Promise<EnvironmentProvidersFetchResult>,
-
-    decideSecretRequest: (bearerToken, environmentId, requestId, decision) =>
-      invokeRunnerHost(
-        RunnerHostInvoke.decideSecretRequest,
-        bearerToken,
-        environmentId,
-        requestId,
-        decision,
-      ) as Promise<SecretRequestDecideFetchResult>,
 
     // Desktop does not dedupe browser-return signals on URL identity, so the
     // attempt-boundary hook is a renderer-local no-op. It still exists to

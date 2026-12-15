@@ -136,7 +136,7 @@ export const sandboxQueryKeys = {
   ],
   // The broker's grants summary for one sandbox host. Not under
   // `registeredHostsAll`: it is a read of authn's grant set, refreshed on
-  // focus and after a grant decision, never on the directory's liveness tick.
+  // focus, never on the directory's liveness tick.
   grants: (
     authService: object,
     userId: string | null,
@@ -150,7 +150,6 @@ export const sandboxQueryKeys = {
     environmentId,
     hostId,
   ],
-  grantsAll: (): readonly unknown[] => ["auth", "sandbox-grants"],
   // A team's environment id: fixed once created, so read once per team per
   // session, and only for a team the person picked.
   teamEnvironment: (
@@ -223,9 +222,6 @@ export const sandboxMutationKeys = {
       environmentId,
       sandboxId,
     ] as const,
-  // Per request, so two approval cards never share a pending state.
-  decideSecretRequest: (requestId: string) =>
-    ["auth", "sandbox", "secret-request", "decide", requestId] as const,
   // A host RPC, not a control-plane call: the sandbox host repairs itself.
   repairGuestConfiguration: () =>
     ["host.sandbox.repairGuestConfiguration"] as const,
