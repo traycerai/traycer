@@ -1,4 +1,5 @@
 import {
+  use,
   useEffect,
   useEffectEvent,
   useRef,
@@ -20,6 +21,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { HostChoiceFooterCardContext } from "./host-choice-footer-card";
 import { HostInfoFacts } from "./host-choice-info-content";
 import type { HostSwitcherNewRow } from "./host-switcher-new-rows";
 import { HOST_SWITCHER_LIST_ATTRIBUTE } from "./host-switcher-portal";
@@ -168,23 +170,24 @@ function NewSandboxTerms(props: {
   const open = shown !== null;
   const closeOnEscape = useEffectEvent((event: KeyboardEvent): void => {
     if (event.key !== "Escape" || event.isComposing) return;
-    // A host's card or an open select sits above this one and goes first.
-    if (
-      document.querySelector(
-        '[data-slot="host-choice-card"], [data-slot="select-content"]',
-      )
-    )
-      return;
+    // An open select sits above the card and takes Escape first.
+    if (document.querySelector('[data-slot="select-content"]')) return;
     event.stopPropagation();
     close();
   });
+  const cards = use(HostChoiceFooterCardContext);
   useEffect(() => {
     if (!open) return;
+    const shut = (): void => setShown(null);
+    cards?.opened(shut);
     // The list answers Escape for everything inside it, wherever focus is;
     // the card is the layer on top while it is shown.
     window.addEventListener("keydown", closeOnEscape, true);
-    return () => window.removeEventListener("keydown", closeOnEscape, true);
-  }, [open]);
+    return () => {
+      cards?.closed(shut);
+      window.removeEventListener("keydown", closeOnEscape, true);
+    };
+  }, [open, cards]);
   return (
     <Popover
       open={open}

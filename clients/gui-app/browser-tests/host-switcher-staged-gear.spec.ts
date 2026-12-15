@@ -308,6 +308,19 @@ test("the new-sandbox offer is one line and its terms open from the info button"
   await expect(popup).toBeVisible();
   await expect(search).toBeFocused();
 
+  // A host's card and this one are never open together.
+  await host.hover();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowRight");
+  const hostCard = page.locator('[data-slot="host-choice-card"]');
+  await expect(hostCard).toBeVisible();
+  await info.hover();
+  await expect(terms).toBeVisible();
+  await expect(hostCard).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(terms).toHaveCount(0);
+  await expect(popup).toBeVisible();
+
   // A press on a hovered card keeps it; leaving no longer closes it.
   await host.hover();
   await info.hover();

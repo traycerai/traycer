@@ -33,6 +33,10 @@ import {
   HOST_PICKER_ACTION_ROW,
 } from "./host-picker-action-row";
 import { sameChoice, useHostChoiceGestures } from "./use-host-choice-gestures";
+import {
+  HostChoiceFooterCardContext,
+  type HostChoiceFooterCard,
+} from "./host-choice-footer-card";
 import { useHostChoiceInfo } from "./use-host-choice-info";
 import { useHostChoiceRows } from "./use-host-choice-rows";
 
@@ -347,14 +351,25 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
     const details = new Map(rows.map((row) => [row, getRowDetails(row)]));
     return (row: HostChoice) => details.get(row) ?? null;
   }, [rows, getRowDetails]);
+  const closeFooterCard = useRef<(() => void) | null>(null);
   const info = useHostChoiceInfo({
     rows,
     getRowDetails: readDetails,
     onInspect: () => {
+      closeFooterCard.current?.();
       gestures.clearIntent();
       setReview(null);
     },
   });
+  const footerCard: HostChoiceFooterCard = {
+    opened: (close) => {
+      info.dismiss();
+      closeFooterCard.current = close;
+    },
+    closed: (close) => {
+      if (closeFooterCard.current === close) closeFooterCard.current = null;
+    },
+  };
   const { active } = gestures;
   const activeId = active && optionId(active.hostId);
 
@@ -662,7 +677,9 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
         ) : null}
         {props.footer !== null && (
           <div className="max-h-48 shrink-0 overflow-y-auto overscroll-contain border-t p-1 empty:hidden">
-            {props.footer}
+            <HostChoiceFooterCardContext value={footerCard}>
+              {props.footer}
+            </HostChoiceFooterCardContext>
           </div>
         )}
         {props.heading ? (
