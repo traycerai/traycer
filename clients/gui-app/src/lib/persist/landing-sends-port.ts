@@ -312,10 +312,12 @@ function rememberAllocation(answer: {
 
 export function authorDesktopComposerDraft(
   edit: Omit<AuthoredDraftEdit, "draftId"> & { draftId: string | null },
-  accountId: string,
+  accountId: string | null,
+  fork: boolean,
 ) {
   const answer = callLandingRetirement({
     kind: "author-composer-draft",
+    fork,
     edit,
     accountId,
   });

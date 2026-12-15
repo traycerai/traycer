@@ -1250,6 +1250,7 @@ export function setAuthoredComposerSnapshot(
     { kind: "chat-composer", key },
     draft.draftId,
     row,
+    foreign,
   );
   if (answer === null) {
     if (foreign) state.detachDraftIdentity(address);

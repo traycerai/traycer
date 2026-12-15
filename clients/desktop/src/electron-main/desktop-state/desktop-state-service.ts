@@ -4334,7 +4334,10 @@ export class DesktopStateService {
     return { ...record, value: visible };
   }
 
-  admitDraftAuthorEdit(edit: AuthoredDraftEdit): DraftTakeSlot | null {
+  admitDraftAuthorEdit(
+    edit: AuthoredDraftEdit,
+    fork: boolean,
+  ): DraftTakeSlot | null {
     if (edit.clearRevision !== this.clearRevision) return null;
     const { address } = edit;
     const held = this.draftTakeSlot(address);
@@ -4354,7 +4357,11 @@ export class DesktopStateService {
       this.landingStagingRetirements?.retiredState(edit.draftId) === "retired"
     )
       return null;
-    const slot = admitAuthoredDraftEdit(edit, current);
+    const slot = admitAuthoredDraftEdit(
+      edit,
+      current,
+      fork && taken === undefined,
+    );
     if (slot === null) return null;
     if (slot.draftId !== edit.draftId)
       this.takenDraftAddresses.set(edit.draftId, address);
@@ -4429,7 +4436,9 @@ export class DesktopStateService {
     )
       return null;
     const admitted =
-      pendingEdit === undefined ? null : this.admitDraftAuthorEdit(pendingEdit);
+      pendingEdit === undefined
+        ? null
+        : this.admitDraftAuthorEdit(pendingEdit, false);
     const current = this.draftTakeSlot(source.address);
     const observed =
       admitted === null
@@ -4499,8 +4508,10 @@ export class DesktopStateService {
     const leases = asRecordValue(state?.draftSlotsByAddress ?? null);
     const lease = asRecordValue(leases?.[address.key] ?? null);
     const leasedId = typeof lease?.draftId === "string" ? lease.draftId : null;
-    const row = serializedDraftRow(
-      rows?.[address.key],
+    const raw = rows?.[address.key];
+    const parsed = parseMirroredDraftRow(raw);
+    const row = normalizedDraftRow(
+      parsed,
       mirroredComposerChatId(unit, address.key),
     );
     return row === null
@@ -4515,7 +4526,12 @@ export class DesktopStateService {
           }
       : {
           draftId: row.draftId,
-          row: JSON.stringify(row),
+          // Reading the prior slot is on the typing path. Only a migrated
+          // ID needs the payload to be encoded again.
+          row:
+            typeof raw === "string" && parsed?.draftId === row.draftId
+              ? raw
+              : JSON.stringify(row),
           editId: typeof row.draftEditId === "string" ? row.draftEditId : null,
           used: true,
           leased: leasedId === row.draftId,
@@ -5123,7 +5139,13 @@ function serializedDraftRow(
   raw: JsonValue | undefined,
   composerChatId: string | undefined,
 ): SerializedMirroredDraftRow | null {
-  const row = parseMirroredDraftRow(raw);
+  return normalizedDraftRow(parseMirroredDraftRow(raw), composerChatId);
+}
+
+function normalizedDraftRow(
+  row: Record<string, unknown> | null,
+  composerChatId: string | undefined,
+): SerializedMirroredDraftRow | null {
   if (row === null) return null;
   const draftId =
     composerChatId === undefined

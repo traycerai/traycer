@@ -196,6 +196,7 @@ type StoreStatus =
 export interface LandingSendsLedger {
   admitDraftAuthorEdit?(
     edit: AuthoredDraftEdit,
+    fork: boolean,
   ): { readonly draftId: string } | null;
   occupyDraftSlot?(address: DraftTakeAddress, clearRevision: number): void;
   releaseDraftSlot?(
@@ -1018,14 +1019,18 @@ export class LandingSendStore {
       const maySchedule =
         admission === "live" && !this.supersededDraftIds.has(edit.draftId);
       const authored =
+        accountId === null ||
         !this.isCurrentDraftAccount(accountId) ||
         this.isRetiredAccount(accountId) ||
         (admission !== "retired" &&
           !this.canUseComposerDraft(edit.draftId, admission))
           ? null
-          : this.options.ledger.admitDraftAuthorEdit?.(edit);
+          : this.options.ledger.admitDraftAuthorEdit?.(
+              edit,
+              request.kind === "author-composer-draft" && request.fork,
+            );
       let changed = false;
-      if (authored != null) {
+      if (authored != null && accountId !== null) {
         this.admittedComposerIds.add(authored.draftId);
         // The owner lookup reads every mirrored draft, so only a remap pays
         // it, never a keystroke. Admission writes the slot's row in a later

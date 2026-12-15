@@ -17,6 +17,7 @@ import { ManualSendsClock } from "./undelivered-sends-test-main";
 import {
   address,
   createMirroredDraftDeliveryHarness,
+  mountEchoHost,
   identity,
   type Renderer,
 } from "./mirrored-draft-delivery-test-support";
@@ -127,8 +128,11 @@ async function openTypingWindow(
   const renderer = await openRenderer(main, ledger, TYPING_WINDOW);
   const calls = vi.spyOn(renderer.landingSends, "call");
   const authoredEdits = () =>
-    calls.mock.calls.filter(([request]) => request.kind === "author-draft")
-      .length;
+    calls.mock.calls.filter(
+      ([request]) =>
+        request.kind === "author-draft" ||
+        request.kind === "author-composer-draft",
+    ).length;
   await main.flush();
   composerWrites.length = 0;
   return { renderer, composerWrites, authoredEdits, publishes };
@@ -199,6 +203,95 @@ it("sends one authored edit and a record write for a typed character, and main k
   const saved = await savedComposerRecord(main);
   expect(saved).toContain("typed");
   expect(saved).toContain(String(row.draftEditId));
+});
+
+it("can use the first typed ID during a ledger hold even before its retirement notice arrives", async () => {
+  const { main, ledger, renderer, authoredEdits } =
+    await openAuthedTypingWindow();
+  const composer = await mountComposer(renderer);
+  const read = vi.spyOn(ledger.fs, "readFile").mockImplementation(() => {
+    throw new Error("unreadable ledger");
+  });
+  try {
+    ledger.store.load();
+    expect(ledger.store.retirementReady()).toBe(false);
+    ledger.hold(TYPING_WINDOW);
+    composer.type("first");
+    expect(authoredEdits()).toBe(1);
+    const { draftId, draftEditId } = composer.row();
+    if (draftId === null) throw new Error("expected first ID");
+    expect(draftEditId).toEqual(expect.any(String));
+    expect(ledger.store.retiredState(draftId)).toBe("live");
+    expect(
+      renderer.port.desktopLandingDraftPresentation(draftId, undefined),
+    ).toBe("allowed");
+    expect(
+      renderer.port.desktopLandingDraftPresentation("unseen", undefined),
+    ).toBe("unavailable");
+  } finally {
+    read.mockRestore();
+    ledger.deliver(TYPING_WINDOW);
+    ledger.store.load();
+  }
+  expect(await savedComposerRecord(main)).toContain("first");
+});
+
+it("keeps the fork of a persisted replica in main and mirrors it under the new ID", async () => {
+  const { main, renderer, authoredEdits } = await openAuthedTypingWindow();
+  const host = mountEchoHost(renderer, identity.hostId);
+  harness.cleanup.push(() =>
+    renderer.mirror.releaseDraftMirrorSession(identity.hostId),
+  );
+  await host.subscribed;
+  const ancestor = "replica-at-b";
+  expect(
+    renderer.composer.applyComposerHostDocument({
+      draftId: ancestor,
+      kind: "chat-composer",
+      target: { ...address, blockId: null },
+      revision: 2,
+      lastTouchedAt: 1,
+      workspace: null,
+      supersedes: null,
+      ownerHostId: "host-b",
+      origin: "replica",
+      adoption: { state: "adopted", hostId: "host-b" },
+      publication: {
+        status: "current",
+        lastPublishedAt: 1,
+        publishedRevision: 2,
+        halted: null,
+      },
+      portable: {
+        content: typed("original"),
+        selection: null,
+        runSettings: null,
+        composerMode: "chat",
+        blobHashes: [],
+        closed: false,
+      },
+    }),
+  ).toBe(true);
+  expect(await savedComposerRecord(main)).toContain(ancestor);
+  const composer = await mountComposer(renderer);
+  composer.type("forked");
+  const row = composer.row();
+  expect(authoredEdits()).toBe(1);
+  expect(row.draftId).not.toBe(ancestor);
+  expect(row.draftEditId).toEqual(expect.any(String));
+  expect(row.supersedes).toBe(ancestor);
+  const saved = await savedComposerRecord(main);
+  expect(saved).toContain(String(row.draftId));
+  expect(saved).toContain(String(row.draftEditId));
+  expect(saved).toContain("forked");
+  await act(() => host.session.flush(null));
+  expect(host.upserts).toMatchObject([
+    {
+      draftId: row.draftId,
+      supersedes: ancestor,
+      portable: { content: row.content },
+    },
+  ]);
 });
 
 it("keeps the typed content when the window closes right after the keystroke", async () => {

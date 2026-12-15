@@ -95,8 +95,12 @@ it.each(["caret movement", "authored edit"])(
     if (change === "caret movement") {
       store.setSelection(address, { from: 2, to: 2 }, target.hostId);
     } else {
-      store.replaceDraft(address, lateContent, null);
-      stale.composer.recordComposerAuthoredEdit(address);
+      stale.composer.setAuthoredComposerSnapshot(
+        address,
+        target.hostId,
+        lateContent,
+        { from: 1, to: 1 },
+      );
     }
     await main.flush();
     const reopened = await openRenderer(main, ledger, "w3");
