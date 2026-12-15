@@ -153,10 +153,7 @@ import {
   OpenRequestsAnnouncer,
   OpenRequestsBar,
 } from "@/components/chat/open-requests-bar";
-import {
-  useChildChatRequests,
-  useOpenChatRequests,
-} from "@/components/chat/use-open-chat-requests";
+import { useOpenRequests } from "@/components/chat/use-open-requests";
 import type { AutoModeRuleDraftWorkspace } from "@/lib/auto-mode/auto-mode-rule-copy";
 import type { TabHostSettingsOpts } from "@/stores/tabs/system-overlay-types";
 import { ComposerSlotFileEditApprovalQueue } from "@/components/chat/segments/composer-slot-file-edit-approval-queue";
@@ -1729,22 +1726,16 @@ function ComposerWithOpenRequestsBar(props: {
     underDock: boolean,
   ) => ReactNode;
 }): ReactNode {
-  const openRequests = useOpenChatRequests();
-  const children = useChildChatRequests();
-  const count = openRequests.length + children.requests.length;
+  const { asking, requests, childRequests } = useOpenRequests();
+  const count = requests.length + childRequests.length;
   const shown = count > 0;
-  // No MCP App may stay fullscreen over a request the person has to answer.
-  useFullscreenBlocker(shown);
   return (
     <>
-      <ChildRequestSessions chats={children.asking} />
+      <ChildRequestSessions chats={asking} />
       <OpenRequestsAnnouncer count={count} />
       {shown ? (
         <ComposerSlotShell topSpacing={props.topSpacing} bottomSpacing="none">
-          <OpenRequestsBar
-            requests={openRequests}
-            childRequests={children.requests}
-          />
+          <OpenRequestsBar requests={requests} childRequests={childRequests} />
         </ComposerSlotShell>
       ) : null}
       {props.renderComposer(shown ? "connected" : props.topSpacing, !shown)}

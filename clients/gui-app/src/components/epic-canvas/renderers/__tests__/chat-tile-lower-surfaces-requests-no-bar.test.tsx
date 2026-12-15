@@ -1,0 +1,481 @@
+/**
+ * Pins that open-request side effects (the screen-reader announcer, the
+ * child-session holders, and the fullscreen hold) run only where the
+ * open-requests bar is mounted, and that an empty chat's lower-surface body
+ * does not re-render on unrelated notification or session updates.
+ */
+import {
+  act,
+  cleanup,
+  render as testingRender,
+  screen,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { domAnimation, LazyMotion } from "motion/react";
+import type { ReactElement } from "react";
+import type { InterviewQuestion } from "@traycer/protocol/persistence/epic/schemas";
+
+const mocks = vi.hoisted(() => ({
+  bodyRenders: 0,
+  acquired: [] as Array<readonly [string, string, boolean]>,
+}));
+
+vi.mock("@/components/chat/composer/chat-composer", () => ({
+  ChatComposer: () => <div data-testid="composer-stub" />,
+}));
+vi.mock("@/components/chat/chat-lower-dock", () => ({
+  ChatLowerDock: () => <div data-testid="dock-stub" />,
+}));
+vi.mock("@/components/chat/chat-stop-children-dialog", () => ({
+  StopChildrenDialog: () => null,
+}));
+vi.mock("@/components/composer/pool-composer-actions", () => ({
+  PoolComposerActions: () => <div data-testid="pool-actions-stub" />,
+}));
+vi.mock("@/hooks/agent/use-agent-stop-controls", () => ({
+  useAgentStopControls: () => {
+    mocks.bodyRenders += 1;
+    return { self: null, descendants: [] };
+  },
+}));
+vi.mock("@/hooks/agent/use-stop-agent-mutation", () => ({
+  useAgentStop: () => ({ mutate: () => undefined }),
+}));
+vi.mock("@/hooks/host/use-tab-host-client", () => ({
+  useTabHostClient: () => null,
+}));
+vi.mock("@/lib/registries/chat-session-registry", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/registries/chat-session-registry")
+  >()),
+  useChatSessionHandle: (chatId: string, hostId: string, enabled: boolean) => {
+    mocks.acquired.push([chatId, hostId, enabled]);
+    return null;
+  },
+}));
+vi.mock("@/lib/bots-in-tasks/use-set-aside-chat", () => ({
+  useSetAsideChat: () => false,
+}));
+vi.mock("@/components/chat/segments/use-approval-settings-reach", () => ({
+  useApprovalSettingsReach: () => ({ canOpenJudge: true, canDraftRule: true }),
+}));
+vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
+  useEpicTileNavigation: () => ({ openTile: () => undefined }),
+}));
+vi.mock("@/hooks/epic/use-epic-agent-open-ref", () => ({
+  useEpicAgentOpenRef: () => () => ({}),
+}));
+vi.mock("@/hooks/epics/use-collaborator-display-name", () => ({
+  useCollaboratorDisplayName: () => "Priya",
+}));
+vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
+  useSystemTabModalActions: () => ({ openSettings: () => undefined }),
+}));
+
+import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
+import {
+  EPIC,
+  EpicSession,
+  holdSession,
+  PARENT,
+  requestRow,
+  seedRows,
+  warmTree,
+} from "@/components/chat/__tests__/child-request-support";
+import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
+import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
+import {
+  ChatSandboxFooterBlocksComposerContext,
+  ChatStateLineContext,
+  type ChatStateLine,
+} from "@/components/epic-canvas/renderers/chat-state-line";
+import {
+  ChatLowerInteractionSurfaces,
+  type ChatLowerAccessState,
+  type ChatLowerInteractionSurfacesProps,
+  type ChatLowerInterviewState,
+} from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
+import type { PendingInterviewView } from "@/components/epic-canvas/renderers/chat-tile-types";
+import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
+import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { WORKSPACE_COMPOSER_READY } from "@/lib/composer/workspace-composer-availability";
+import { disposeAllChatSessions } from "@/lib/registries/chat-session-registry";
+import {
+  claimFullscreen,
+  isFullscreenBlocked,
+  releaseFullscreen,
+  type FullscreenClaim,
+} from "@/lib/sandbox/overlay-owner";
+import { DEFAULT_THEME_PRESET } from "@/lib/theme-presets";
+import { ResolvedThemeContext } from "@/providers/use-resolved-theme";
+import {
+  choiceField,
+  inputRequest,
+  permissionRequest,
+  questionInput,
+} from "@/stores/chats/__tests__/request-test-support";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { __resetHostNotificationsStoreForTests } from "@/stores/notifications/host-notifications-store";
+import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
+
+const EMPTY_BACKGROUND_STOP_TASK_IDS: ReadonlySet<string> = new Set();
+
+const SCOPE = {
+  epicId: EPIC,
+  chatId: PARENT,
+  hostId: "host-a",
+  servingHostId: "host-a",
+  computerOutOfReach: false,
+  hostVersion: null,
+  client: null,
+};
+
+const RESTORE_CONTEXT: ChatRestoreContextValue = {
+  accessRole: "owner",
+  activeHostId: "host-a",
+  activeTurnStatus: null,
+  localSnapshotsClearedAt: null,
+  restore: null,
+  restoreActionPending: false,
+  restoreCheckpoint: () => null,
+  accumulatedFileChanges: [],
+  undeliveredChangeCount: 0,
+  accumulatedSetComplete: true,
+  revertFileChanges: () => null,
+};
+
+const OWNER_ACCESS_PROPS: ChatLowerAccessState = {
+  isViewer: false,
+  sandboxesReadOnly: false,
+  isCopy: false,
+  canAct: true,
+  readOnlyNotice: null,
+  messageInput: true,
+};
+
+const OWN_QUESTION = inputRequest(
+  "own-question",
+  questionInput("Region", [choiceField("r", {})]),
+  {},
+);
+
+const INTERVIEW_QUESTION: InterviewQuestion = {
+  questionId: "q-1",
+  question: "Which one?",
+  header: null,
+  options: [{ label: "A", description: null, preview: null }],
+  multiSelect: false,
+  allowsCustomAnswer: null,
+};
+
+const ANSWERABLE_CARD: PendingInterviewView = {
+  blockId: "interview-block",
+  questions: [INTERVIEW_QUESTION],
+  assistantMessageId: null,
+};
+
+const STATE_LINE: ChatStateLine = {
+  allowsPoolActions: false,
+  line: "Sandbox paused",
+  actions: null,
+};
+
+function interviewState(
+  overrides: Partial<ChatLowerInterviewState>,
+): ChatLowerInterviewState {
+  return {
+    pending: null,
+    isBusy: false,
+    unanswerable: [],
+    unanswerableBusy: false,
+    onAnswer: () => null,
+    onSkip: () => null,
+    onFork: null,
+    highlightedBlockId: null,
+    ...overrides,
+  };
+}
+
+function surfaceProps(
+  overrides: Partial<{
+    readonly access: ChatLowerAccessState;
+    readonly interview: ChatLowerInterviewState;
+  }>,
+): ChatLowerInteractionSurfacesProps {
+  return {
+    epicId: EPIC,
+    viewTabId: "tab-1",
+    chatId: PARENT,
+    hostId: "host-a",
+    runtime: { snapshotLoaded: true },
+    access: overrides.access ?? OWNER_ACCESS_PROPS,
+    turn: {
+      activeTurnStatus: null,
+      steerCapable: false,
+      steerProtocolSupported: true,
+      autoPermissionModeProtocolSupported: null,
+      ultracodeProtocolSupported: false,
+      getDraftBlobBridgeSupported: () => false,
+      getActiveTurnForSteer: () => null,
+      getStopConfirmationTarget: () => ({
+        turnId: null,
+        revision: 0,
+        connectionEpoch: 0,
+      }),
+      stopDisabled: true,
+      onStopTurn: () => null,
+    },
+    interview: overrides.interview ?? interviewState({}),
+    approvals: {
+      pendingFileEditApprovals: [],
+      pendingApprovals: [],
+      onFileEditDecision: () => undefined,
+      onApprovalDecision: () => undefined,
+      highlightedApprovalId: null,
+      ruleDraftWorkspace: { remote: null, branch: null },
+      onOpenSettings: () => undefined,
+    },
+    queue: {
+      editingItem: null,
+      editingItemId: null,
+      editChangesWorkspace: false,
+      editFoldersBlocked: false,
+      value: { status: "idle", items: [] },
+      resumeRequested: false,
+      keepPausedRequested: false,
+      onPause: () => null,
+      onResume: () => null,
+      onEdit: () => undefined,
+      onCancel: () => undefined,
+      onAbortSteer: () => undefined,
+      onCancelEdit: () => undefined,
+      onStopBackgroundItem: () => null,
+      onStopAllBackgroundItems: () => null,
+      onStopBackgroundSession: () => null,
+      onReorder: () => undefined,
+      onSteerNow: () => undefined,
+    },
+    composer: {
+      sessionSettingsSeed: null,
+      fallbackSettingsSeed: null,
+      nodeId: PARENT,
+      isActive: true,
+      mentionRoots: [],
+      runWorkingDirectory: null,
+      fallbackToGlobalMentionRoots: true,
+      currentEpicId: EPIC,
+      onSubmitMessage: () => false,
+      onSideChat: () => false,
+      onSettingsChange: null,
+      workspaceControls: null,
+      workspaceAvailability: WORKSPACE_COMPOSER_READY,
+      onClone: () => undefined,
+      onContinueOnTeamHosts: () => undefined,
+    },
+    todo: null,
+    restoreContext: RESTORE_CONTEXT,
+    providerFallback: NO_PROVIDER_FALLBACK,
+    backgroundItems: undefined,
+    backgroundStopPendingTaskIds: EMPTY_BACKGROUND_STOP_TASK_IDS,
+    backgroundStopAllPending: false,
+    backgroundSessionStopPending: false,
+    onBackgroundItemClick: () => undefined,
+    subagentView: null,
+  };
+}
+
+function renderSurfaces(
+  ui: ReactElement,
+  context: Partial<{
+    readonly stateLine: ChatStateLine | null;
+    readonly footerBlocksComposer: boolean;
+  }>,
+) {
+  return testingRender(
+    <ResolvedThemeContext.Provider
+      value={{ resolvedTheme: "light", themePreset: DEFAULT_THEME_PRESET }}
+    >
+      <TabHostProvider hostId="host-a">
+        <TooltipProvider delayDuration={0}>
+          <LazyMotion features={domAnimation}>
+            <EpicSession>
+              <ChatAttachmentScopeContext.Provider value={SCOPE}>
+                <ChatStateLineContext value={context.stateLine ?? null}>
+                  <ChatSandboxFooterBlocksComposerContext
+                    value={context.footerBlocksComposer ?? false}
+                  >
+                    {ui}
+                  </ChatSandboxFooterBlocksComposerContext>
+                </ChatStateLineContext>
+              </ChatAttachmentScopeContext.Provider>
+            </EpicSession>
+          </LazyMotion>
+        </TooltipProvider>
+      </TabHostProvider>
+    </ResolvedThemeContext.Provider>,
+    { wrapper: WithTestQueryClient },
+  );
+}
+
+function asking(chatId: string, epicId: string) {
+  return requestRow({
+    chatId,
+    requestKind: "permission",
+    epicId,
+    resolvedAt: null,
+  });
+}
+
+function seedOwnAndChildRequests(): void {
+  seedRows([asking("child", EPIC)]);
+  holdSession(PARENT, "host-a", [OWN_QUESTION]);
+  holdSession("child", "host-b", [permissionRequest("child-perm", {})]);
+}
+
+function statusTexts(): string[] {
+  return screen.queryAllByRole("status").map((node) => node.textContent);
+}
+
+function makeFullscreenClaim(): FullscreenClaim {
+  return {
+    exit: () => undefined,
+    pinnedRowKey: null,
+    surface: null,
+  };
+}
+
+function assertFullscreenNotBlocked(): void {
+  const claim = makeFullscreenClaim();
+  try {
+    expect(isFullscreenBlocked()).toBe(false);
+    expect(claimFullscreen(claim)).toBe(true);
+  } finally {
+    releaseFullscreen(claim);
+  }
+}
+
+beforeEach(() => {
+  warmTree();
+  mocks.bodyRenders = 0;
+  mocks.acquired.length = 0;
+  useSelectionAuthorityStore.getState().reset();
+});
+
+afterEach(() => {
+  cleanup();
+  disposeAllChatSessions();
+  coolAllEpics();
+  __resetHostNotificationsStoreForTests();
+  useSelectionAuthorityStore.getState().reset();
+});
+
+describe("ChatLowerInteractionSurfaces open-request side effects when no bar is drawn", () => {
+  it("control: when the bar is drawn, announces 1 needs you, blocks fullscreen, and holds the asking child session", () => {
+    seedRows([asking("child", EPIC)]);
+    holdSession(PARENT, "host-a", [OWN_QUESTION]);
+    holdSession("child", "host-b", []);
+
+    renderSurfaces(<ChatLowerInteractionSurfaces {...surfaceProps({})} />, {});
+
+    expect(screen.getByTestId("open-requests-bar")).toBeDefined();
+    expect(statusTexts()).toContain("1 needs you");
+    expect(mocks.acquired).toContainEqual(["child", "host-b", true]);
+
+    const claim = makeFullscreenClaim();
+    expect(isFullscreenBlocked()).toBe(true);
+    expect(claimFullscreen(claim)).toBe(false);
+  });
+
+  it("viewer: draws no bar, announces nothing, holds no child session, and does not block fullscreen", () => {
+    seedOwnAndChildRequests();
+
+    renderSurfaces(
+      <ChatLowerInteractionSurfaces
+        {...surfaceProps({
+          access: { ...OWNER_ACCESS_PROPS, isViewer: true, canAct: false },
+        })}
+      />,
+      {},
+    );
+
+    expect(screen.queryByTestId("open-requests-bar")).toBeNull();
+    expect(statusTexts().some((text) => /needs? you/i.test(text))).toBe(false);
+    expect(mocks.acquired).toEqual([]);
+    assertFullscreenNotBlocked();
+  });
+
+  it("state line: draws no bar, announces nothing, holds no child session, and does not block fullscreen", () => {
+    seedOwnAndChildRequests();
+
+    renderSurfaces(<ChatLowerInteractionSurfaces {...surfaceProps({})} />, {
+      stateLine: STATE_LINE,
+    });
+
+    expect(screen.queryByTestId("open-requests-bar")).toBeNull();
+    expect(statusTexts().some((text) => /needs? you/i.test(text))).toBe(false);
+    expect(mocks.acquired).toEqual([]);
+    assertFullscreenNotBlocked();
+  });
+
+  it("footer blocks composer: draws no bar, announces nothing, holds no child session, and does not block fullscreen", () => {
+    seedOwnAndChildRequests();
+    mountTestSelectionAuthority({ hosts: [] }).openPool();
+
+    renderSurfaces(<ChatLowerInteractionSurfaces {...surfaceProps({})} />, {
+      footerBlocksComposer: true,
+    });
+
+    expect(screen.queryByTestId("open-requests-bar")).toBeNull();
+    expect(statusTexts().some((text) => /needs? you/i.test(text))).toBe(false);
+    expect(mocks.acquired).toEqual([]);
+    assertFullscreenNotBlocked();
+  });
+
+  it("pool actions replace composer: draws no bar, announces nothing, holds no child session, and does not block fullscreen", () => {
+    seedOwnAndChildRequests();
+    mountTestSelectionAuthority({ hosts: [] }).openPool();
+
+    renderSurfaces(<ChatLowerInteractionSurfaces {...surfaceProps({})} />, {});
+
+    expect(screen.getByTestId("pool-actions-stub")).toBeDefined();
+    expect(screen.queryByTestId("open-requests-bar")).toBeNull();
+    expect(statusTexts().some((text) => /needs? you/i.test(text))).toBe(false);
+    expect(mocks.acquired).toEqual([]);
+    assertFullscreenNotBlocked();
+  });
+
+  it("pending interview: draws no bar, announces nothing, and holds no child session", () => {
+    seedOwnAndChildRequests();
+
+    renderSurfaces(
+      <ChatLowerInteractionSurfaces
+        {...surfaceProps({
+          interview: interviewState({ pending: ANSWERABLE_CARD }),
+        })}
+      />,
+      {},
+    );
+
+    expect(screen.queryByTestId("open-requests-bar")).toBeNull();
+    expect(statusTexts().some((text) => /needs? you/i.test(text))).toBe(false);
+    expect(mocks.acquired).toEqual([]);
+  });
+
+  it("does not re-render ChatLowerInteractionSurfacesBody on another epic's notification or an unrelated session update", () => {
+    const parent = holdSession(PARENT, "host-a", []);
+
+    renderSurfaces(<ChatLowerInteractionSurfaces {...surfaceProps({})} />, {});
+
+    const rendersBefore = mocks.bodyRenders;
+    expect(rendersBefore).toBeGreaterThan(0);
+
+    seedRows([asking("other-chat", "epic-other")]);
+    act(() => {
+      parent.store.setState({ connectionStatus: "reconnecting" });
+    });
+
+    expect(mocks.bodyRenders).toBe(rendersBefore);
+  });
+});

@@ -18,9 +18,14 @@ import type { SandboxListResponse } from "@traycer/protocol/host/sandbox-control
 import {
   type BackgroundItem,
   type ChatQueuedPromptItem,
+  type ChatRequest,
   type ChatRunSettings,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  ChatAttachmentScopeContext,
+  type ChatAttachmentScopeValue,
+} from "@/components/chat/chat-attachment-scope-context";
 import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
 import {
   NO_QUEUED_MESSAGE_STAGES,
@@ -77,6 +82,7 @@ import {
   type MessengerFactory,
 } from "@/lib/host";
 import { WORKSPACE_COMPOSER_READY } from "@/lib/composer/workspace-composer-availability";
+import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import {
   EpicSessionContext,
   getOpenEpicRegistry,
@@ -94,6 +100,14 @@ import {
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import { setNativeKeyboardSnapshot } from "@/lib/native-keyboard";
 import { setPhoneLayoutOnly } from "@/lib/mobile-app";
+import { createChatSessionStore } from "@/stores/chats/chat-session-store";
+import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
+import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
+import {
+  choiceField,
+  inputRequest,
+  questionInput,
+} from "@/stores/chats/__tests__/request-test-support";
 import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import "@/lib/theme-applier";
@@ -137,6 +151,8 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  *   `agent` (not a bot's chat: no working line, skin off, Workers chip);
  * - `preset`: `compact` (default) or `default` (only as a query parameter);
  * - `question`: a pending question, which the working line gives way to;
+ * - `requests`: how many open question requests the chat session holds
+ *   (default 0), so the open-requests bar renders above the message box;
  * - `queue`: a message queued behind the running turn;
  * - `tintTranscript`: the transcript turns into one flat magenta ground, its
  *   lines hidden, so a screenshot's pixel tells whether the transcript shows
@@ -169,6 +185,20 @@ const RESTORED_BINDING: BoundRestoredChatDraft = {
   mayConfirm: () => true,
   mayEdit: () => true,
 };
+const ATTACHMENT_SCOPE: ChatAttachmentScopeValue = {
+  epicId: EPIC_ID,
+  chatId: CHAT_ID,
+  hostId: HOST_ID,
+  servingHostId: HOST_ID,
+  computerOutOfReach: false,
+  hostVersion: null,
+  client: null,
+};
+const OPEN_REQUEST_TITLES = [
+  "Which currency should the report use?",
+  "Ship to which region?",
+  "Which account pays?",
+] as const;
 const NOW = Date.now();
 
 type WorkingState = "none" | "plain" | "agents" | "waiting";
@@ -209,6 +239,7 @@ interface DockState {
   readonly view: ViewState;
   readonly chat: ChatMode;
   readonly question: boolean;
+  readonly requests: number;
   readonly queue: boolean;
   readonly reconnecting: boolean;
   readonly tintTranscript: boolean;
@@ -404,6 +435,79 @@ function reportWorking(count: number, background: number): void {
   );
 }
 
+function nonNegativeInt(value: number): number {
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+}
+
+function queryNonNegativeInt(query: URLSearchParams, name: string): number {
+  return nonNegativeInt(Number(query.get(name)));
+}
+
+function attachmentScopeFor(count: number): ChatAttachmentScopeValue | null {
+  return count > 0 ? ATTACHMENT_SCOPE : null;
+}
+
+function openQuestionRequests(count: number): ReadonlyArray<ChatRequest> {
+  return Array.from({ length: count }, (_, index) => {
+    const id = `open-request-${String(index + 1)}`;
+    const title = OPEN_REQUEST_TITLES[index % OPEN_REQUEST_TITLES.length];
+    return inputRequest(
+      id,
+      questionInput(title, [
+        choiceField(`field-${String(index + 1)}`, { label: title }),
+      ]),
+      {},
+    );
+  });
+}
+
+function seedOpenRequests(count: number): void {
+  const registry = getChatSessionRegistry();
+  const existing = registry.peek(EPIC_ID, CHAT_ID, HOST_ID);
+  if (count <= 0) {
+    existing?.store.setState({ pendingRequests: [] });
+    return;
+  }
+  const handle =
+    existing ??
+    registry.acquire(
+      {
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        hostId: HOST_ID,
+        scopeKey: "lower-dock-fixture",
+      },
+      (epicId, chatId) =>
+        createChatSessionStore({
+          environment: CHAT_STORE_TEST_ENVIRONMENT,
+          hostId: HOST_ID,
+          epicId,
+          chatId,
+          userId: "owner-lower-dock",
+          onAuthError: null,
+          onProviderAuthError: null,
+          wakeTransport: null,
+          streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
+          streamClientFactory: () => ({
+            sendAction: () => undefined,
+            sameTurnSteeringProtocolSupported: () => true,
+            draftBlobBridgeSupported: () => false,
+            requestsProtocolSupported: () => true,
+            requestTranscriptRange: () => undefined,
+            requestResnapshot: () => undefined,
+            close: () => undefined,
+          }),
+        }),
+    );
+  handle.store.setState({
+    snapshotLoaded: true,
+    connectionStatus: "open",
+    access: { role: "owner", canAct: true, ownerUserId: "owner-lower-dock" },
+    requestsProtocolSupported: true,
+    pendingRequests: [...openQuestionRequests(count)],
+  });
+}
+
 /** Whether the bot's own turn runs, as opposed to only its workers. */
 function botWorks(state: DockState): boolean {
   return state.working === "plain" || state.working === "agents";
@@ -569,6 +673,7 @@ function startState(): DockState {
     view: view === "detailed" ? "detailed" : "bots",
     chat: chat === "agent" ? "agent" : "bot",
     question: query.get("question") === "1",
+    requests: queryNonNegativeInt(query, "requests"),
     queue: query.get("queue") === "1",
     reconnecting: query.get("reconnecting") === "1",
     tintTranscript: query.get("tintTranscript") === "1",
@@ -589,16 +694,19 @@ export function LowerDockRowFixture(): ReactElement {
     ? { ...NO_QUEUED_MESSAGE_STAGES, streamReconnecting: true }
     : NO_QUEUED_MESSAGE_STAGES;
   const isBotChat = state.chat === "bot";
+  const requestCount = nonNegativeInt(state.requests);
   // The conversation skin is a bot chat's, in its conversation view.
   const skin = isBotChat && state.view === "bots";
   // A bot's chat in either view, as the tile says of one; an agent's chat has
   // neither the courier line nor the skin.
   const surfaces = (
-    <CourierLineContext value={isBotChat}>
-      <QueuedMessageStagesContext value={queueStages}>
-        <ChatLowerInteractionSurfaces {...surfaceProps(state)} />
-      </QueuedMessageStagesContext>
-    </CourierLineContext>
+    <ChatAttachmentScopeContext value={attachmentScopeFor(requestCount)}>
+      <CourierLineContext value={isBotChat}>
+        <QueuedMessageStagesContext value={queueStages}>
+          <ChatLowerInteractionSurfaces {...surfaceProps(state)} />
+        </QueuedMessageStagesContext>
+      </CourierLineContext>
+    </ChatAttachmentScopeContext>
   );
   useEffect(() => {
     if (binding === null) return;
@@ -624,6 +732,9 @@ export function LowerDockRowFixture(): ReactElement {
       response,
     );
   }, [binding]);
+  useEffect(() => {
+    seedOpenRequests(requestCount);
+  }, [requestCount]);
   useEffect(() => {
     seedTask(state.agents, state.failed, state.chat);
     reportWorking(
