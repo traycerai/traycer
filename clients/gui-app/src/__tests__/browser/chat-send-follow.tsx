@@ -813,7 +813,10 @@ const driver: SendDriver = {
       queued = [
         ...queued,
         {
-          ...queuedItem(messageId, "A note from another agent"),
+          ...queuedItem(
+            messageId,
+            promptContent("A note from another agent", false),
+          ),
           sender: {
             type: "agent",
             harnessId: "claude",
