@@ -1,4 +1,5 @@
 import { weakMapMemoize } from "reselect";
+import { useShallow } from "zustand/react/shallow";
 import { useEffect, useRef } from "react";
 import {
   useMergedNotificationSelector,
@@ -55,9 +56,10 @@ export function useConsumeBrowserAttention(
   active: boolean,
 ): void {
   const key = active ? browserKey(target) : null;
-  const rows = useMergedNotificationSelector((rows) =>
+  const matchingRows = useShallow((rows: readonly MergedNotificationRow[]) =>
     key === null ? NO_ATTENTION : (byBrowser(rows).get(key) ?? NO_ATTENTION),
   );
+  const rows = useMergedNotificationSelector(matchingRows);
   const { markAsRead } = useNotificationReadActions();
   const { epicId, hostId, sessionId, tabId } = target;
   const consumed = useRef(new Set<string>());

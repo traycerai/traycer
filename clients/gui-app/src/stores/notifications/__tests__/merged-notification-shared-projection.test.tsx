@@ -334,6 +334,48 @@ describe("shared merged notification projection", () => {
     expect(lateRecent.result.current).toBe(originalRecent);
   });
 
+  it("keeps occurrence identity on a read marker and replaces it for a new source reference", () => {
+    const first = cloudRow("entry-a", 10, "epic-1", null);
+    act(() => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [first],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
+        version: 1,
+      });
+    });
+
+    const { result } = renderHook(
+      () => useMergedNotificationOccurrenceEntries(),
+      { wrapper },
+    );
+    const originalOccurrences = result.current;
+    const originalOccurrenceKey = originalOccurrences[0]?.occurrenceKey;
+    expect(originalOccurrences).toHaveLength(1);
+
+    act(() => {
+      useCloudNotificationsStore.getState().markReadLocally("entry-a", 42);
+    });
+
+    expect(result.current).toBe(originalOccurrences);
+    expect(result.current[0]?.occurrenceKey).toBe(originalOccurrenceKey);
+
+    const reopened: HostNotificationsCloudFeedRowV110 = {
+      ...first,
+      entry: { ...first.entry, sourceRef: "same-tick-reopen" },
+    };
+    act(() => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [reopened],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
+        version: 2,
+      });
+    });
+
+    expect(result.current).not.toBe(originalOccurrences);
+    expect(result.current[0]?.feedId).toBe(cloudNotificationFeedId("entry-a"));
+    expect(result.current[0]?.occurrenceKey).not.toBe(originalOccurrenceKey);
+  });
+
   it("shares task prompt arrays across readers and unrelated task updates", () => {
     const first = cloudRow("entry-a", 10, "epic-1", null);
     act(() => {

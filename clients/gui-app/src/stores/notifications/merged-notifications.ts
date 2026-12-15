@@ -1,5 +1,6 @@
 import { weakMapMemoize } from "reselect";
 import { useShallow } from "zustand/react/shallow";
+import { shallow } from "zustand/shallow";
 import { validatedFeedPayload } from "@/lib/notifications/feed-payload";
 import {
   useSyncExternalStore,
@@ -572,13 +573,15 @@ const mergedRows = weakMapMemoize(
   },
 );
 
+// Select a stable value. Shared projections compare their result once, so
+// React can compare references without walking the list in every subscriber.
 export function useMergedNotificationSelector<T>(
   select: (rows: readonly MergedNotificationRow[]) => T,
 ): T {
   const mode = useNotificationFeedMode();
   // File the host rows under the host that served them, never the active tab.
   const hostId = useNotificationResolveHostId();
-  return useNotificationSnapshot(() => {
+  const read = () => {
     if (mode === "upgrade-required") return select(EMPTY_ROWS);
     const app = useAppLocalNotificationsStore.getState();
     const room = useNotificationsStore.getState();
@@ -590,7 +593,8 @@ export function useMergedNotificationSelector<T>(
         hostId,
       ),
     );
-  });
+  };
+  return useSyncExternalStore(subscribeNotifications, read, read);
 }
 
 export function useMergedNotificationRows(): readonly MergedNotificationRow[] {
@@ -628,7 +632,15 @@ const occurrence = weakMapMemoize((row: MergedNotificationRow) => ({
 const occurrences = weakMapMemoize(
   (rows: readonly MergedNotificationRow[]) =>
     rows.map((row) => occurrence(row)),
-  { resultEqualityCheck: sameOrderedItems },
+  {
+    // Read and resolution markers change the row without creating a new
+    // arrival. The occurrence key includes feed id, timestamp and source ref.
+    resultEqualityCheck: (previous, next) =>
+      previous.length === next.length &&
+      previous.every(
+        (entry, index) => entry.occurrenceKey === next[index].occurrenceKey,
+      ),
+  },
 );
 
 /**
@@ -1029,6 +1041,7 @@ const listedCounts = weakMapMemoize(
     }
     return counts;
   },
+  { resultEqualityCheck: shallow },
 );
 
 /**
