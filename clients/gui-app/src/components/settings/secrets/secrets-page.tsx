@@ -9,6 +9,8 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import { AddSecretDialog } from "@/components/settings/secrets/add-secret-dialog";
 import { RemovedSecretRow } from "@/components/settings/secrets/removed-secret-row";
 import { SecretRow } from "@/components/settings/secrets/secret-row";
+import { EnvironmentSecretsPage } from "@/components/settings/secrets/secrets-page-environment";
+import { useEnvironmentSecretsForm } from "@/hooks/environment/team/use-environment-secret-access";
 import { isListedSecret } from "@/components/settings/secrets/listed-secrets";
 import { Button } from "@/components/ui/button";
 import { useEnvironmentSecretsQuery } from "@/hooks/environment/team/use-secrets-query";
@@ -70,10 +72,31 @@ function readFailureText(personal: boolean, configurationName: string): string {
   return `Couldn't read ${configurationName}'s secrets.`;
 }
 
+function SecretsReadFailureBanner(props: {
+  readonly failed: boolean;
+  readonly text: string;
+  readonly onRetry: () => void;
+}): ReactNode {
+  if (!props.failed) return null;
+  return (
+    <div
+      role="status"
+      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-ui-sm text-warning-foreground"
+      data-testid="secrets-page-error"
+    >
+      <span className="min-w-0 max-w-[72ch]">{props.text}</span>
+      <Button type="button" size="sm" variant="ghost" onClick={props.onRetry}>
+        Retry
+      </Button>
+    </div>
+  );
+}
+
 /**
  * The configuration's secrets, read through the serving tier, with Add a
  * secret and each row's Verify for editors. No value is ever read back;
- * refusals stay beside the action that caused them.
+ * refusals stay beside the action that caused them. Where the environment
+ * takes keys by name and value, its editors get that form instead.
  */
 export function SecretsPage(props: {
   readonly client: HostClient<HostRpcRegistry>;
@@ -82,11 +105,16 @@ export function SecretsPage(props: {
   readonly emptyText: string;
   /** A host's name by its id, for a removal's per-host lines. */
   readonly hostName: (hostId: string) => string;
+  /** Where the environment form puts Add secret; without it, below the list. */
+  readonly onHeaderActionChange?: (action: ReactNode) => void;
 }): ReactNode {
   const queryClient = useQueryClient();
   const [adding, setAdding] = useState(false);
   const configurationClient = usePoolTierHostClient(props.client);
   const list = useEnvironmentSecretsQuery(configurationClient);
+  const canEdit = useCanEditConfiguration();
+  const environment = useEnvironmentSecretsForm(configurationClient, canEdit);
+  const { enabled: environmentForm, refreshAccess } = environment;
   // Retry first asks again for what naming the environment needed.
   const { retry: retryEnvironment } =
     useSecretsEnvironment(configurationClient);
@@ -96,31 +124,39 @@ export function SecretsPage(props: {
   const refetch = useCallback(() => {
     if (servingHostId !== null) redialHostForRetry(servingHostId);
     retryEnvironment();
+    if (environmentForm) refreshAccess();
     return refetchList();
-  }, [servingHostId, retryEnvironment, refetchList]);
+  }, [
+    servingHostId,
+    retryEnvironment,
+    environmentForm,
+    refreshAccess,
+    refetchList,
+  ]);
   const read = useBoundedRead({
     isPending: list.isPending,
-    isError: list.isError,
+    isError: list.isError || environment.accessFailed,
     refetch,
   });
   const configurationName = useConfigurationName();
-  const canEdit = useCanEditConfiguration();
   const source = useConfigurationSource();
   const configurationKey = useConfigurationKey();
   const viewerId = useCloudChatViewerId();
 
-  const reread = (): void => {
+  // Stable, so the inline replace that closes over it keeps its identity.
+  const { hostId } = props;
+  const reread = useCallback((): void => {
     for (const method of SECRET_READS) {
       void queryClient
         .invalidateQueries({
           queryKey: hostQueryKeys.methodScope(
-            readServingTierHostId(method, props.hostId, null, null),
+            readServingTierHostId(method, hostId, null, null),
             method,
           ),
         })
         .catch(ignoreError);
     }
-  };
+  }, [queryClient, hostId]);
 
   // Keep the last answer beside a refetch error instead of replacing its rows
   // with an empty claim while their completion is still unknown.
@@ -129,22 +165,36 @@ export function SecretsPage(props: {
   // A Local pick reads this computer's own settings through the window's
   // host: the same Personal page, and no team, so its lines never name one.
   const personal = pick.kind === "personal" || source.kind === "host";
+  const readFailure = (
+    <SecretsReadFailureBanner
+      failed={read.failed}
+      text={readFailureText(personal, configurationName)}
+      onRetry={read.retry}
+    />
+  );
+  if (environmentForm) {
+    return (
+      <EnvironmentSecretsPage
+        client={configurationClient}
+        hostId={props.hostId}
+        hostName={props.hostName}
+        configurationName={configurationName}
+        networkPolicy={environment.networkPolicy}
+        secrets={secrets}
+        removing={removing}
+        accessById={environment.accessById}
+        accessFetching={environment.accessFetching}
+        onRefreshAccess={refreshAccess}
+        readFailure={readFailure}
+        dialogKey={`${viewerId}:${configurationKey}`}
+        onChanged={reread}
+        onHeaderActionChange={props.onHeaderActionChange}
+      />
+    );
+  }
   return (
     <section className="flex flex-col gap-3" data-testid="secrets-page">
-      {read.failed ? (
-        <div
-          role="status"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-ui-sm text-warning-foreground"
-          data-testid="secrets-page-error"
-        >
-          <span className="min-w-0 max-w-[72ch]">
-            {readFailureText(personal, configurationName)}
-          </span>
-          <Button type="button" size="sm" variant="ghost" onClick={read.retry}>
-            Retry
-          </Button>
-        </div>
-      ) : null}
+      {readFailure}
       {canEdit &&
       secrets !== null &&
       secrets.length === 0 &&

@@ -33,6 +33,7 @@ const RETIRED_KINDS = [
   "secret.export.minted",
   "secret.rotated",
   "secret.removed",
+  "secret.grant.requested",
   "notification.hooks.removed",
 ] as const satisfies readonly HostNotificationKind[];
 

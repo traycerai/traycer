@@ -152,3 +152,100 @@ export function secretAddedClause(createdAt: number, byYou: boolean): string {
 
 export const SECRET_RECOVERY_FALLBACK =
   "If Traycer can't be reached, finish or stop running agent turns and shells before stopping the sandbox to end its sessions.";
+
+export const SECRETS_INLINE_ADD_LABEL = "Add secret";
+
+/** A create whose answer never arrived may still have been saved. */
+export function secretCreateUnconfirmedMessage(name: string): string {
+  return `Couldn't confirm ${name} was saved. Try again.`;
+}
+
+/** A replacement whose answer never arrived may still have been saved. */
+export const SECRET_REPLACE_UNCONFIRMED =
+  "Couldn't confirm the new value was saved. Try again.";
+
+/** Which domains can receive a key: any its environment allows, or its limit's. */
+export function secretDomainReachLine(
+  limited: boolean,
+  environment: string,
+): string {
+  return limited
+    ? "Only matching domains can receive this key."
+    : `Any domain ${environment} allows can receive this key.`;
+}
+
+/** Under the environment's allowed domains: whether the list is the whole of it. */
+export function environmentNetworkPolicyAllowListNote(
+  mode: "warn" | "enforce",
+): string {
+  return mode === "warn"
+    ? "Warn mode: this list is not exhaustive. Other eligible destinations may still be permitted."
+    : "Enforce mode: sandboxes may not reach destinations outside this list.";
+}
+
+function domainPhrase(pattern: string): string {
+  return pattern.startsWith("*.")
+    ? `${pattern.slice(2)} and its subdomains`
+    : pattern;
+}
+
+/** A row's audience and limit: "All sandboxes in Personal · Only api.stripe.com". */
+export function secretRowUsageLine(
+  environment: string,
+  patterns: readonly string[],
+): string {
+  const limit =
+    patterns.length === 0
+      ? `Any domain allowed by ${environment}`
+      : `Only ${patterns.map(domainPhrase).join(", ")}`;
+  return `All sandboxes in ${environment} · ${limit}`;
+}
+
+export function secretSavedNotice(name: string, environment: string): string {
+  return `${name} saved for all ${environment} sandboxes.`;
+}
+
+export function secretReplacedNotice(
+  name: string,
+  environment: string,
+): string {
+  return `${name} updated for all ${environment} sandboxes.`;
+}
+
+export function secretLimitsSavedNotice(
+  environment: string,
+  patterns: readonly string[],
+): string {
+  return patterns.length > 0
+    ? `Domain limits updated for all ${environment} sandboxes.`
+    : `Domain limits removed. ${secretDomainReachLine(false, environment)}`;
+}
+
+export function secretReplaceImpactLine(environment: string): string {
+  return `All ${environment} sandboxes will use the new value. Domain limits stay the same.`;
+}
+
+export function secretRemoveImpactLine(environment: string): string {
+  return `All sandboxes in ${environment} will lose access. This can’t be undone here.`;
+}
+
+/** A save or a limits edit while its push to running sandboxes is in flight. */
+export const SECRET_APPLYING_LABEL = "Applying";
+
+/** The push reached some running sandboxes, not all; Retry pushes again. */
+export const SECRET_DELIVERY_FAILED_LINE =
+  "Some running sandboxes didn't get this change yet.";
+
+export function removedSecretsSummary(count: number): string {
+  const keys = count === 1 ? "1 removed key" : `${count} removed keys`;
+  return `${keys} · Cleanup in progress`;
+}
+
+export const REMOVED_SECRETS_NOTE =
+  "Removed keys can’t be restored here. Retrying cleanup only deletes the remaining copies.";
+
+export function formatSecretUpdatedDate(updatedAtMs: number): string {
+  if (!Number.isFinite(updatedAtMs) || updatedAtMs <= 0) return "Recently";
+  if (Math.abs(Date.now() - updatedAtMs) < 60_000) return "Just now";
+  return formatSettingsDate(updatedAtMs, false);
+}

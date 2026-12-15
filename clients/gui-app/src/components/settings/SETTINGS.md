@@ -1197,12 +1197,13 @@ that cannot load reads "Couldn't load details." with Retry. **Add a secret**
 offers API key and database login, with "Provider keys are set on each
 provider's page, under Providers." where Providers opens that page
 (`lib/sandboxes/secret-intake-form.ts`: server address, port, login, database,
-variables, mode, "Every sandbox gets it", the database's plaintext lines and
-their disclosure version). The server address's hint is "Where this key is sent,
-e.g. api.stripe.com. Separate several with commas."; the mode is "Agents use it
-without seeing it (recommended)" or "Agents can read it", the second with its
-warning. A kind none of whose protocols is brokered is greyed with the
-catalogue's own line. The form and Save's confirmation carry "Stored encrypted
+variables, mode, the database's plaintext lines and their disclosure
+version; a create always sends `sandboxesByDefault: true`). The server
+address's hint is "Where this key is sent, e.g. api.stripe.com. Separate
+several with commas."; the mode is "Agents use it without seeing it
+(recommended)" or "Agents can read it", the second with its warning. A kind
+none of whose protocols is brokered is greyed with the catalogue's own line.
+The form and Save's confirmation carry "Stored encrypted
 in Traycer's cloud. Sandboxes use it without seeing it." and How Traycer
 handles this, and nothing else before Save. A team's provider key opens it
 with the key's name filled in (`prefill`). The typed value is sent by a direct `client.request`, never through
