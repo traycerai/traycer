@@ -19,10 +19,11 @@ interface InterviewForkActionsProps {
 export function InterviewForkActions(props: InterviewForkActionsProps) {
   const iconOnly = props.display === "icons";
   const kind = useTileChatTitleKind();
-  // A bot's or a thread's Cross Question asks in a thread of the bot.
+  // A bot's or a thread's Cross Question asks in a thread of the bot, or
+  // forks where `/side` would: said so it holds either way.
   const crossQuestionLabel =
     kind === "bot" || kind === "thread"
-      ? "Ask about this question in a thread"
+      ? "Ask about this question"
       : `Fork on this ${chatNoun(kind)}'s folder from this Q&A checkpoint`;
   return (
     <div className="flex shrink-0 items-center gap-1">

@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { holdsOnlyCrossQuestion } from "@/lib/chats/cross-question-prefill";
 import type { RefObject } from "react";
 import type {
   ChatActiveTurn,
@@ -640,7 +641,9 @@ export function useChatComposerSubmit(
             contentText,
             editorContent,
             annotationRecords,
-          })
+          }) ||
+          (annotationRecords.length === 0 &&
+            holdsOnlyCrossQuestion(draftAddress, editorContent))
         ) {
           return null;
         }

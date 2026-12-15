@@ -22,8 +22,10 @@ import { crossQuestionQuote } from "@/lib/chats/cross-question-quote";
  *
  * Answers whether it handled the press: `false` where `/side` would fork (no
  * live task, not a live bot of the viewer's, another computer, a host that
- * cannot make threads), for the caller's fork dialog; `true` once it started
- * or opened a thread, or said why the bot cannot take one.
+ * cannot make threads), and where the card's block is not in the transcript
+ * this tile holds, since a thread without the question would know nothing of
+ * it: the caller's fork dialog carries the conversation instead. `true` once
+ * it started or opened a thread, or said why the bot cannot take one.
  */
 export function crossQuestionInThread(input: {
   readonly taskId: string;
@@ -32,27 +34,50 @@ export function crossQuestionInThread(input: {
   readonly messages: ReadonlyArray<OpenMessage>;
   readonly interviewBlockId: string;
 }): boolean {
+  const block = interviewBlockIn(input.messages, input.interviewBlockId);
+  if (block === null) return false;
   const side = sideConversationOf(input.taskId, input.chatId, input.hostId);
   if (side.kind === "fork") return false;
   if (side.kind === "refused") {
     toast.error(side.message);
     return true;
   }
-  const block = interviewBlockIn(input.messages, input.interviewBlockId);
-  const draft =
-    block === null ? null : crossQuestionQuote(block.questions, block.answers);
+  const draft = crossQuestionQuote({
+    blockId: block.blockId,
+    status: block.status,
+    questions: block.questions,
+    answers: block.answers,
+    draftAnswers: block.draftAnswers,
+    outcome: block.outcome,
+    settlement: block.settlement,
+    error: block.error,
+    delivery: block.delivery,
+    forkedWithoutAnswer: block.metadata?.["forkedWithoutAnswer"] === true,
+  });
   const anchor =
     side.botChatId === input.chatId
       ? {
           messageId: input.interviewBlockId,
-          at: block === null ? null : block.timestamp,
-          text:
-            block === null ? "" : (interviewAnchorText(block.questions) ?? ""),
+          at: block.timestamp,
+          text: interviewAnchorText(askedQuestions(block)) ?? "",
         }
       : null;
   if (draft === null) createBotThread(input.taskId, side.botChatId, anchor);
   else createBotThreadWithDraft(input.taskId, side.botChatId, anchor, draft);
   return true;
+}
+
+/**
+ * The questions a card asked: its own, or for a card resumed without them,
+ * the questions its answers name.
+ */
+function askedQuestions(
+  block: InterviewBlock,
+): ReadonlyArray<{ readonly question: string }> {
+  if (block.questions.length > 0) return block.questions;
+  return block.answers.flatMap((answer) =>
+    answer.question === null ? [] : [{ question: answer.question }],
+  );
 }
 
 type InterviewBlock = Extract<

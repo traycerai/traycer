@@ -1,112 +1,205 @@
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import type {
-  InterviewAnswer,
-  InterviewQuestion,
-} from "@traycer/protocol/persistence/epic/schemas";
+import {
+  deriveInterviewReviewModel,
+  type InterviewReviewInput,
+  type InterviewReviewPage,
+} from "@traycer/protocol/host/agent/gui/interview-review-model";
+import type { InterviewQuestion } from "@traycer/protocol/persistence/epic/schemas";
 import { buildQuoteBlockquote } from "@/components/chat/quote/append-quote-to-draft";
 
 /** Options listed for one question; the rest are counted. */
 export const CROSS_QUESTION_MAX_OPTIONS = 6;
+/** Characters of one option's label. */
+export const CROSS_QUESTION_MAX_LABEL_CHARS = 80;
 /** Characters of one option's description. */
 export const CROSS_QUESTION_MAX_DESCRIPTION_CHARS = 120;
+/** Characters of one line of a question or an answer. */
+export const CROSS_QUESTION_MAX_LINE_CHARS = 400;
 /** Characters of the whole quote, cut at a line. */
 export const CROSS_QUESTION_MAX_CHARS = 2000;
+
+const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+/** What a question contributes: its lines, its options, then its answer. */
+interface QuotedQuestion {
+  readonly question: ReadonlyArray<string>;
+  readonly options: ReadonlyArray<string>;
+  readonly answer: ReadonlyArray<string>;
+}
 
 /**
  * What Cross Question quotes into the thread it opens: a thread starts with
  * none of its bot's conversation, so the question it is about rides in the
- * person's first message. Each question with its header, its options (label
- * and description) and the answer recorded for it, if any; questions are
- * separated by a blank line. Long descriptions, long option lists and a long
- * card are cut, so the quote stays readable in the message box.
+ * person's first message.
+ *
+ * Read through the card's own review model (`deriveInterviewReviewModel`), so
+ * the quote says what the card shows and nothing it does not: each question
+ * with its header, its options and the answer the card places on it; a
+ * skipped card's questions as skipped; answers the card cannot place on one
+ * question (two questions worded alike, a card resumed without its
+ * questions), once each, apart; never an unsent draft.
+ *
+ * The questions and answers are kept first: options fill what room is left
+ * under `CROSS_QUESTION_MAX_CHARS`, so a card with long options still quotes
+ * every question. Lines are cut between graphemes.
  */
-export function crossQuestionQuoteText(
-  questions: ReadonlyArray<InterviewQuestion>,
-  answers: ReadonlyArray<InterviewAnswer>,
-): string {
-  const parts = questions.map((question, index) =>
-    questionLines(question, answerFor(question, index, questions, answers)),
-  );
-  return capLines(
-    parts.flatMap((lines, index) => (index === 0 ? lines : ["", ...lines])),
-  );
+export function crossQuestionQuoteText(input: InterviewReviewInput): string {
+  const model = deriveInterviewReviewModel(input);
+  const skipped = model.outcome === "skipped";
+  const questions = model.pages.map((page) => quotedPage(page, skipped));
+  const placed = model.fallbackAnswers
+    .filter((answer) => !answer.draft)
+    .map((answer) => ({
+      question: answer.question === null ? [] : questionText(answer.question),
+      options: [],
+      answer: answerLines(answer.values, answer.notes),
+    }));
+  const unplaced =
+    placed.length > 0 && questions.length > 0
+      ? [
+          {
+            question: ["Other answers on this card:"],
+            options: [],
+            answer: [],
+          },
+          ...placed,
+        ]
+      : placed;
+  return capLines(withOptionsThatFit([...questions, ...unplaced]));
 }
 
-/** The quote as the blockquote a selection quote makes, or `null` for no questions. */
+/** The quote as the blockquote a selection quote makes, or `null` for none. */
 export function crossQuestionQuote(
-  questions: ReadonlyArray<InterviewQuestion>,
-  answers: ReadonlyArray<InterviewAnswer>,
+  input: InterviewReviewInput,
 ): JsonContent | null {
-  const text = crossQuestionQuoteText(questions, answers);
+  const text = crossQuestionQuoteText(input);
   if (text.trim().length === 0) return null;
   return buildQuoteBlockquote({ text, fenceLanguage: null });
 }
 
-function questionLines(
-  question: InterviewQuestion,
-  answer: InterviewAnswer | null,
-): string[] {
+function quotedPage(
+  page: InterviewReviewPage,
+  skipped: boolean,
+): QuotedQuestion {
+  return {
+    question: questionLines(page.question),
+    options: optionLines(page.question),
+    answer: pageAnswer(page, skipped),
+  };
+}
+
+function pageAnswer(
+  page: InterviewReviewPage,
+  skipped: boolean,
+): ReadonlyArray<string> {
+  if (page.fidelity === "draft" || page.fidelity === "no-answer") {
+    return skipped ? ["Skipped"] : [];
+  }
+  return answerLines(page.values, page.notes);
+}
+
+function questionLines(question: InterviewQuestion): ReadonlyArray<string> {
   const header = oneLine(question.header ?? "");
-  const text = oneLine(question.question);
-  const lines = [
-    header.length === 0 || header === text ? text : `${header}: ${text}`,
-  ];
-  const shown = question.options.slice(0, CROSS_QUESTION_MAX_OPTIONS);
-  for (const option of shown) {
+  const [first = "", ...rest] = questionText(question.question);
+  if (header.length === 0 || header === first) return [first, ...rest];
+  return [`${header}: ${first}`, ...rest];
+}
+
+/** A question's own lines, its indentation kept, cut to a line's width. */
+function questionText(text: string): ReadonlyArray<string> {
+  const lines = text.split(/\r\n?|\n/).map((line) => line.trimEnd());
+  while (lines.length > 1 && lines[0].trim().length === 0) lines.shift();
+  while (lines.length > 1 && lines[lines.length - 1].trim().length === 0) {
+    lines.pop();
+  }
+  return lines.map((line) => cut(line, CROSS_QUESTION_MAX_LINE_CHARS));
+}
+
+function optionLines(question: InterviewQuestion): ReadonlyArray<string> {
+  return question.options.map((option) => {
+    const label = cut(oneLine(option.label), CROSS_QUESTION_MAX_LABEL_CHARS);
     const description = cut(
       oneLine(option.description ?? ""),
       CROSS_QUESTION_MAX_DESCRIPTION_CHARS,
     );
-    const label = oneLine(option.label);
-    lines.push(
-      description.length === 0 ? `- ${label}` : `- ${label}: ${description}`,
-    );
-  }
-  const hidden = question.options.length - shown.length;
-  if (hidden > 0) lines.push(`- …and ${String(hidden)} more`);
-  if (answer !== null) {
-    const values = answer.values.map(oneLine).filter((v) => v.length > 0);
-    const notes = oneLine(answer.notes ?? "");
-    const said = values.join(", ");
-    if (said.length > 0 && notes.length > 0) {
-      lines.push(`Answer: ${said} (${notes})`);
-    } else if (said.length > 0 || notes.length > 0) {
-      lines.push(`Answer: ${said}${notes}`);
-    }
-  }
-  return lines;
+    return description.length === 0
+      ? `- ${label}`
+      : `- ${label}: ${description}`;
+  });
+}
+
+function answerLines(
+  values: ReadonlyArray<string>,
+  notes: ReadonlyArray<string>,
+): ReadonlyArray<string> {
+  const said = values
+    .map(oneLine)
+    .filter((value) => value.length > 0)
+    .join(", ");
+  const noted = notes
+    .map(oneLine)
+    .filter((note) => note.length > 0)
+    .join("; ");
+  const lines: string[] = [];
+  if (said.length > 0) lines.push(`Answer: ${said}`);
+  if (noted.length > 0) lines.push(`Note: ${noted}`);
+  return lines.map((line) => cut(line, CROSS_QUESTION_MAX_LINE_CHARS));
 }
 
 /**
- * The recorded answer to the question at `index`: by its id when both carry
- * one, else by its text, else by position when the card answered every
- * question in order with no ids or texts to go by.
+ * Each question's lines and answer, with as many of its options (up to
+ * `CROSS_QUESTION_MAX_OPTIONS`) as the room the questions and answers leave
+ * holds, and a count of the rest; questions apart by a blank line.
  */
-function answerFor(
-  question: InterviewQuestion,
-  index: number,
-  questions: ReadonlyArray<InterviewQuestion>,
-  answers: ReadonlyArray<InterviewAnswer>,
-): InterviewAnswer | null {
-  if (question.questionId !== null) {
-    const byId = answers.find((a) => a.questionId === question.questionId);
-    if (byId !== undefined) return byId;
-  }
-  const byText = answers.find((a) => a.question === question.question);
-  if (byText !== undefined) return byText;
-  if (answers.length !== questions.length) return null;
-  const positional = answers[index];
-  return positional.questionId === null && positional.question === null
-    ? positional
-    : null;
+function withOptionsThatFit(
+  quoted: ReadonlyArray<QuotedQuestion>,
+): ReadonlyArray<string> {
+  const fixed = quoted.flatMap((entry, index) => [
+    ...(index === 0 ? [] : [""]),
+    ...entry.question,
+    ...entry.answer,
+  ]);
+  let room = CROSS_QUESTION_MAX_CHARS - lengthOf(fixed);
+  return quoted.flatMap((entry, index) => {
+    const shown: string[] = [];
+    for (const line of entry.options.slice(0, CROSS_QUESTION_MAX_OPTIONS)) {
+      // Room is kept for the count line after it.
+      if (line.length + 1 > room - 24) break;
+      shown.push(line);
+      room -= line.length + 1;
+    }
+    const hidden = entry.options.length - shown.length;
+    if (hidden > 0) {
+      const more = `- …and ${String(hidden)} more`;
+      shown.push(more);
+      room -= more.length + 1;
+    }
+    return [
+      ...(index === 0 ? [] : [""]),
+      ...entry.question,
+      ...shown,
+      ...entry.answer,
+    ];
+  });
+}
+
+function lengthOf(lines: ReadonlyArray<string>): number {
+  return lines.reduce((total, line) => total + line.length + 1, 0);
 }
 
 function oneLine(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
 
+/** `text` cut to `max` UTF-16 units with "…", never inside a grapheme. */
 function cut(text: string, max: number): string {
-  return text.length <= max ? text : `${text.slice(0, max - 1).trimEnd()}…`;
+  if (text.length <= max) return text;
+  let end = 0;
+  for (const { index, segment } of GRAPHEMES.segment(text)) {
+    if (index + segment.length > max - 1) break;
+    end = index + segment.length;
+  }
+  return `${text.slice(0, end).trimEnd()}…`;
 }
 
 /** The lines joined, ending at the last whole line that fits, then "…". */
