@@ -60,7 +60,7 @@ import { ChatDiffTargetContext } from "@/components/chat/chat-diff-target";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { ChatLowerDock } from "@/components/chat/chat-lower-dock";
 import {
-  queuedPromptMessageIds,
+  localSendHiddenPromptIds,
   queueWithoutPersistedPrompts,
   splitWaitingPersonSends,
 } from "@/components/chat/chat-queue-utils";
@@ -1206,9 +1206,7 @@ export function Fixture(): ReactElement {
     COURIER,
   );
   const queue = queueWithoutPersistedPrompts(queueSplit.panel, state.messages);
-  const queuedPromptIds = queuedPromptMessageIds(
-    queueWithDrainingPrompts(state).items,
-  );
+  const queuedPromptIds = localSendHiddenPromptIds(state);
   const unansweredSendIds = useMemo(
     () => unansweredActionIds(state.pendingActions, state.hashOnlyRecoveries),
     [state.pendingActions, state.hashOnlyRecoveries],

@@ -9,7 +9,7 @@ import type {
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import {
-  queuedPromptMessageIds,
+  localSendHiddenPromptIds,
   splitWaitingPersonSends,
 } from "@/components/chat/chat-queue-utils";
 import {
@@ -212,9 +212,7 @@ export function createWaitingSendHarness(): WaitingSendHarness {
         pendingUserMessages: state.pendingUserMessages,
         pendingTurn: state.pendingTurn,
         turnObservedAt: state.turnObservedAt,
-        queuedPromptMessageIds: queuedPromptMessageIds(
-          queueWithDrainingPrompts(state).items,
-        ),
+        queuedPromptMessageIds: localSendHiddenPromptIds(state),
         unansweredSendIds: unansweredActionIds(
           state.pendingActions,
           state.hashOnlyRecoveries,
