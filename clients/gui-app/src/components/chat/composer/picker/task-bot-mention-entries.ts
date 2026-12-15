@@ -22,8 +22,8 @@ export interface TaskBotMentionEntries {
   /** As the Bots tab lists them: live bots, in the order they were added. */
   readonly bots: ReadonlyArray<EpicChatMentionEntry>;
   /**
-   * As the Threads tab lists them: grouped under their bot in the Bots tab's
-   * order, newest first within a bot.
+   * As the Bots tab lists them under All threads: grouped under their bot in
+   * the Bots tab's order, newest first within a bot.
    */
   readonly threads: ReadonlyArray<EpicChatMentionEntry>;
 }
@@ -185,7 +185,7 @@ export function owningBotId(
 }
 
 /**
- * The Threads tab lists a thread someone has written in: one is made untitled
+ * The Bots tab lists a thread someone has written in: one is made untitled
  * and its first message titles it, unless it branched from a message.
  */
 function threadWasWritten(chat: ChatProjection): boolean {

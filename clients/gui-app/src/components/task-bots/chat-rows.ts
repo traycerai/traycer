@@ -70,7 +70,7 @@ export function taskChatRole(
 
 /**
  * What a chat is to the task panel: a bot, listed in Bots; a thread, listed
- * in Threads; an agent, which no panel lists. Any other chat (an artifact's
+ * under its bot in Bots; an agent, which no panel lists. Any other chat (an artifact's
  * chat, an archived chat) is none of these.
  */
 export type TaskPanelChatList = "bots" | "threads" | "agents" | null;
@@ -89,12 +89,12 @@ export function taskPanelChatList(
     case "bot":
       return "bots";
     case "thread": {
-      // Threads groups threads under the task's listed bots alone: live and
+      // Bots lists threads under the task's listed bots alone: live and
       // settled, not one the host is still moving, and held by the same
       // host and owner where both are known (`threadListedUnderBot`, the
-      // Bots list's own rule). The parent is read directly, never through
-      // this function, so a record whose thread parent points back at
-      // itself, or round a loop, ends here.
+      // list's own rule). The parent is read directly, never through this
+      // function, so a record whose thread parent points back at itself, or
+      // round a loop, ends here.
       const botId = threadParentId(chat);
       const bot = botId === null ? null : chatRow(state.chats.byId, botId);
       return bot !== null &&
@@ -148,11 +148,11 @@ export interface PanelRowRef extends ChatIdentity {
 /**
  * Whether a chat has a task panel row a reveal can land on: a bot, which Bots
  * lists; a thread someone has written in or that branched from a message,
- * which Threads lists and Bots lists under its bot (every thread under All
- * threads), unless it is set aside (`threadSetAside`): its row offers Report
- * alone and carries no node a reveal finds. No panel lists a worker. The row
- * must be the one the tile shows (`row`): another person's chat under the
- * same id, a fork of the person's own, has no row here.
+ * which Bots lists under its bot (every thread under All threads), unless
+ * it is set aside (`threadSetAside`): its row offers Report alone and carries
+ * no node a reveal finds. No panel lists a worker. The row must be the one
+ * the tile shows (`row`): another person's chat under the same id, a fork of
+ * the person's own, has no row here.
  */
 export function revealableTaskChat(
   state: Pick<

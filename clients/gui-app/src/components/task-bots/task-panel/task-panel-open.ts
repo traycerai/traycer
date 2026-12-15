@@ -104,8 +104,8 @@ export function openBotWithDraft(
 }
 
 /**
- * Shows `view` in the task's panel, opening the panel, with Threads set to
- * `threadFilter` when it is not null. The desktop column opens the rail panel
+ * Shows `view` in the task's panel, opening the panel, with Bots' threads
+ * filter set to `threadFilter` when it is not null. The desktop column opens the rail panel
  * that shows it (`railPanelForTaskPanelView`), or only opens when the person
  * switched every such panel off, which hides the controls that call this
  * (`useTaskPanelViewReachable`); the phone's drawer shows the view.

@@ -391,7 +391,8 @@ function mergeLeftPanelPersistedState(
 
 /**
  * A stored tab-to-panel map as this build draws it: a panel it no longer has
- * on the rail (`chats`, the Workers panel) reads as the default, Bots, and an
+ * on the rail (`chats`, the Workers panel, and `threads`, the Threads panel,
+ * whose threads Bots lists under each bot) reads as the default, Bots, and an
  * id it does not know, or a map that is not one, is dropped.
  */
 function storedActivePanelIds(stored: unknown): Record<string, RailPanelId> {
@@ -400,7 +401,8 @@ function storedActivePanelIds(stored: unknown): Record<string, RailPanelId> {
   for (const [tabId, panelId] of Object.entries(stored)) {
     if (isRailPanelId(panelId) && panelId !== "comments")
       byTabId[tabId] = panelId;
-    else if (panelId === "chats") byTabId[tabId] = DEFAULT_LEFT_PANEL_ID;
+    else if (panelId === "chats" || panelId === "threads")
+      byTabId[tabId] = DEFAULT_LEFT_PANEL_ID;
   }
   return byTabId;
 }

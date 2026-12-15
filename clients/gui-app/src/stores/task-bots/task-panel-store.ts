@@ -9,7 +9,6 @@ import type { RailPanelId } from "@/lib/left-panel-ids";
 export type TaskPanelView =
   | "bots"
   | "artifacts"
-  | "threads"
   | "changes"
   | "open"
   | "files"
@@ -18,7 +17,10 @@ export type TaskPanelView =
 
 export type TaskThreadFilter = "mine" | "all";
 
-/** A view asked for, with the Threads filter it needs; null keeps the tab's. */
+/**
+ * A view asked for, with the threads filter (My threads or All threads) Bots
+ * needs for it; null keeps the tab's.
+ */
 export interface TaskPanelRequest {
   readonly view: TaskPanelView;
   readonly threadFilter: TaskThreadFilter | null;
@@ -27,7 +29,7 @@ export interface TaskPanelRequest {
 interface TaskPanelState {
   /** A view asked for a task before its view tab existed, applied once it mounts. */
   readonly pendingViewByEpicId: Readonly<Record<string, TaskPanelRequest>>;
-  /** Each view tab's Threads filter, so one task's choice stays its own. */
+  /** Each view tab's threads filter in Bots, so one task's choice stays its own. */
   readonly threadFilterByTabId: Readonly<Record<string, TaskThreadFilter>>;
   readonly requestView: (epicId: string, request: TaskPanelRequest) => void;
   /** The pending request for `epicId`, cleared as it is read. */
@@ -74,16 +76,13 @@ export function useTaskThreadFilter(tabId: string): TaskThreadFilter {
 
 /**
  * The rail panels that show a panel view on desktop, in order of preference:
- * Changes is Git Diff's stack, Open is Terminals', and Bots, which is always
- * on the rail, stands in for Threads, with the threads the person follows,
- * while Threads is switched off.
+ * Changes is Git Diff's stack, and Open is Terminals'.
  */
 const RAIL_PANELS_FOR_VIEW: Readonly<
   Record<TaskPanelView, readonly [RailPanelId, ...RailPanelId[]]>
 > = {
   bots: ["bots"],
   artifacts: ["artifacts"],
-  threads: ["threads", "bots"],
   changes: ["git-diff", "pull-requests"],
   open: ["terminals", "browsers", "simulators"],
   files: ["file-tree"],

@@ -189,12 +189,7 @@ function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
   const tabId = useEpicViewTabId() ?? "";
   const activePanel = useActiveLeftPanelId(tabId);
   const pendingReveal = useSidebarNodeRevealRequest(tabId);
-  const reveal =
-    activePanel === "bots" &&
-    (pendingReveal?.destination === undefined ||
-      pendingReveal.destination === "bots")
-      ? pendingReveal
-      : null;
+  const reveal = activePanel === "bots" ? pendingReveal : null;
   const [seenReveal, setSeenReveal] = useState(reveal);
   if (reveal !== seenReveal) {
     setSeenReveal(reveal);

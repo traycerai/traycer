@@ -551,7 +551,7 @@ export function getChatArtifactDragId(occurrenceKey: string): string {
 
 /**
  * Keyed by the mounted row's occurrence, like an active-agent row: the same
- * bot can have a row in the Bots and in the Threads list at once.
+ * chat can have a row in more than one mounted list at once.
  */
 export function getTaskPanelChatDragId(occurrenceId: string): string {
   return `task-panel-chat:${occurrenceId}`;
