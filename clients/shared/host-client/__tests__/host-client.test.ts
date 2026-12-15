@@ -1,3 +1,4 @@
+import { getEventListeners } from "node:events";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
 import {
   afterEach,
@@ -907,6 +908,48 @@ describe("HostClient", () => {
       return requester.requestAsVersion("host.ping", {}, keyedOptions);
     };
     expectTypeOf(keyedCall).returns.toEqualTypeOf<Promise<{ pong: true }>>();
+  });
+
+  it("cleans up binding, context, and dispatch abort listeners after each request", async () => {
+    const { client, requester, messenger } = buildHostClientWithMock();
+    const context = makeContext("user-1", "tok-1");
+    client.setRequestContext(context);
+    const binding = client
+      .getAuthorityRegistry()
+      .capture(mockLocalHostEntry, mockLocalHostEntry);
+    const dispatch = new AbortController();
+    const signals = [binding.abortSignal, context.abortSignal, dispatch.signal];
+    const listenerCounts = () =>
+      signals.map((signal) => getEventListeners(signal, "abort").length);
+    const baseline = listenerCounts();
+    const options = {
+      idempotencyKey: null,
+      responseTimeoutMs: null,
+      requiredHostMethodVersion: null,
+      signal: undefined,
+      dispatchSignal: dispatch.signal,
+    };
+
+    await requester.requestWithOptions("host.ping", {}, options);
+    // Wait for the next dispatch. The preceding waiter resolves before its
+    // job's finally block drains the queue.
+    const started = Promise.withResolvers<void>();
+    messenger.setHandlers({
+      "host.ping": () => {
+        started.resolve();
+        return new Promise<never>(() => {});
+      },
+    });
+    const active = requester.requestWithOptions("host.ping", {}, options);
+    await started.promise;
+    expect(listenerCounts()).toEqual(baseline.map((count) => count + 1));
+
+    dispatch.abort("cleared");
+    expect(messenger.calls.at(-1)?.authority.abortSignal.reason).toBe(
+      "cleared",
+    );
+    expect(listenerCounts()).toEqual(baseline);
+    await expect(active).rejects.toBeInstanceOf(HostRequestAbortedError);
   });
 
   it("drops a canceled dispatch still waiting for its turn in a FIFO", async () => {
