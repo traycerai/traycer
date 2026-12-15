@@ -139,6 +139,59 @@ async function assertListFitsSplitPane(
   expect(metrics.after).toBeGreaterThan(metrics.before);
 }
 
+async function assertChipLineStaysInsidePaneAcrossFrames(
+  page: Page,
+  click: () => Promise<void>,
+): Promise<void> {
+  await page.evaluate(
+    ([paneSelector, chipRowSelector]) => {
+      const recorder = document.createElement("span");
+      recorder.hidden = true;
+      recorder.setAttribute("data-dock-line-frame-recorder", "");
+      document.body.append(recorder);
+      const gaps: number[] = [];
+      const sample = (): void => {
+        const pane = document.querySelector<HTMLElement>(paneSelector);
+        const chipRow = document.querySelector<HTMLElement>(chipRowSelector);
+        if (pane === null || chipRow === null) {
+          throw new Error("missing pane or dock chip row during animation");
+        }
+        gaps.push(
+          chipRow.getBoundingClientRect().top -
+            pane.getBoundingClientRect().top,
+        );
+        const clickCompletedAt = Number(recorder.dataset.clickCompletedAt);
+        if (
+          Number.isFinite(clickCompletedAt) &&
+          performance.now() - clickCompletedAt >= 400
+        ) {
+          recorder.dataset.minimumGap = String(Math.min(...gaps));
+          recorder.dataset.frameCount = String(gaps.length);
+          recorder.dataset.complete = "true";
+          return;
+        }
+        requestAnimationFrame(sample);
+      };
+      sample();
+    },
+    [PANE, CHIP_ROW] as const,
+  );
+
+  await click();
+  const recorder = page.locator("[data-dock-line-frame-recorder]");
+  await recorder.evaluate((element) => {
+    element.setAttribute("data-click-completed-at", String(performance.now()));
+  });
+  await expect(recorder).toHaveAttribute("data-complete", "true");
+  const result = await recorder.evaluate((element) => ({
+    minimumGap: Number(element.getAttribute("data-minimum-gap")),
+    frameCount: Number(element.getAttribute("data-frame-count")),
+  }));
+  await recorder.evaluate((element) => element.remove());
+  expect(result.frameCount).toBeGreaterThan(5);
+  expect(result.minimumGap).toBeGreaterThanOrEqual(0);
+}
+
 async function scrollUpAsReader(page: Page): Promise<void> {
   await page.evaluate((selector) => {
     const node = document.querySelector<HTMLElement>(selector);
@@ -555,17 +608,19 @@ test.describe("short pane 1000x360: list stays inside pane and scrolls", () => {
   });
 });
 
-test.describe("tall window with a short split pane: lists fit and scroll in place", () => {
+test.describe("tall window with a short split pane: lists fit through every switch", () => {
   test.use({ viewport: { width: 1000, height: 960 }, deviceScaleFactor: 1 });
 
-  test("Workers and Files changed fit above the pane edge without changing the expanded queue", async ({
+  test("Workers, Files changed and Needs you stay inside the pane with a 14-message queue", async ({
     page,
   }) => {
     await openLowerDockFixture(page, {
       paneHeight: "600",
       queueCount: "14",
       longFiles: "1",
+      requests: "14",
     });
+    await expect(page.locator(REQUESTS_CHIP)).toBeVisible();
     const queue = page.locator(QUEUE_LIST);
     await expect(queue).toBeVisible();
     const queueHeight = await queue.evaluate(
@@ -573,34 +628,38 @@ test.describe("tall window with a short split pane: lists fit and scroll in plac
     );
     expect(queueHeight).toBeGreaterThan(250);
 
-    await page.locator(WORKERS_CHIP).click();
+    await assertChipLineStaysInsidePaneAcrossFrames(page, () =>
+      page.locator(WORKERS_CHIP).click(),
+    );
     await waitForStableHeight(page, page.locator(WORKER_LIST));
     await assertListFitsSplitPane(page, page.locator(WORKER_LIST), WORKER_LIST);
     expect(
       await queue.evaluate((element) => element.getBoundingClientRect().height),
     ).toBe(queueHeight);
 
-    await page.locator(FILES_CHIP).click();
+    await assertChipLineStaysInsidePaneAcrossFrames(page, () =>
+      page.locator(FILES_CHIP).click(),
+    );
     await waitForStableHeight(page, page.locator(ATTACHED_PANEL));
     await assertListFitsSplitPane(page, page.locator(FILES_LIST), FILES_LIST);
     expect(
       await queue.evaluate((element) => element.getBoundingClientRect().height),
     ).toBe(queueHeight);
-  });
 
-  test("Needs you list fits above the pane edge and scrolls in place", async ({
-    page,
-  }) => {
-    await openLowerDockFixture(page, {
-      paneHeight: "600",
-      requests: "14",
-    });
     const chip = page.locator(REQUESTS_CHIP);
-    await expect(chip).toBeVisible();
-    await chip.click();
+    await assertChipLineStaysInsidePaneAcrossFrames(page, () => chip.click());
     const list = page.locator(REQUESTS_LIST);
     await waitForStableHeight(page, list);
     await assertListFitsSplitPane(page, list, REQUESTS_LIST);
+
+    await assertChipLineStaysInsidePaneAcrossFrames(page, () =>
+      page.locator(WORKERS_CHIP).click(),
+    );
+    await waitForStableHeight(page, page.locator(WORKER_LIST));
+    await assertListFitsSplitPane(page, page.locator(WORKER_LIST), WORKER_LIST);
+    expect(
+      await queue.evaluate((element) => element.getBoundingClientRect().height),
+    ).toBe(queueHeight);
   });
 });
 

@@ -815,10 +815,7 @@ function surfaceProps(state: DockState): ChatLowerInteractionSurfacesProps {
       onContinueOnTeamHosts: sampleNoop,
     },
     todo: state.chips === "many" ? longTodo : null,
-    restoreContext:
-      state.chips === "none"
-        ? { ...SAMPLE_RESTORE, accumulatedFileChanges: [] }
-        : SAMPLE_RESTORE,
+    restoreContext: fixtureRestoreContext(state.chips),
     providerFallback: NO_PROVIDER_FALLBACK,
     backgroundItems: state.chips === "many" ? BACKGROUND : [],
     backgroundStopPendingTaskIds: SAMPLE_NO_PENDING_STOPS,
@@ -879,6 +876,24 @@ const DOCK_PANE_HEIGHT = queryPositiveInt(
   new URLSearchParams(window.location.search),
   "paneHeight",
 );
+const DOCK_LONG_FILES =
+  new URLSearchParams(window.location.search).get("longFiles") === "1";
+
+function fixtureRestoreContext(chips: ChipsState): typeof SAMPLE_RESTORE {
+  if (chips === "none") {
+    return { ...SAMPLE_RESTORE, accumulatedFileChanges: [] };
+  }
+  if (!DOCK_LONG_FILES) return SAMPLE_RESTORE;
+  const template = SAMPLE_RESTORE.accumulatedFileChanges[0];
+  if (template === undefined) return SAMPLE_RESTORE;
+  return {
+    ...SAMPLE_RESTORE,
+    accumulatedFileChanges: Array.from({ length: 48 }, (_, index) => ({
+      ...template,
+      filePath: `src/overlay-fit-file-${String(index + 1)}.ts`,
+    })),
+  };
+}
 
 function fixturePaneStyle(
   keyboardRow: boolean,
