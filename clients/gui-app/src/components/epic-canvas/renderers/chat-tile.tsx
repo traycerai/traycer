@@ -101,6 +101,11 @@ import { queuedPromptHasBegun } from "@/stores/chats/chat-effective-queue";
 import { useFallbackProfileLabels } from "@/components/chat/fallback/fallback-identity";
 import { ChatSandboxDestroyedLine } from "@/components/chat/chat-sandbox-destroyed-line";
 import {
+  TranscriptEnterFadeContext,
+  type TranscriptEnterFade,
+} from "@/components/chat/transcript-enter-fade";
+import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
+import {
   use,
   useCallback,
   useEffect,
@@ -6902,6 +6907,7 @@ export function ChatSessionMessagesSurface(
   props: ChatSessionMessagesSurfaceProps,
 ): ReactNode {
   const courierSkin = useCourierSkin();
+  const enterFade = useViewSwitchFade(courierSkin);
   // Find works on the classic view only. An old chat with nothing new yet is
   // drawn classic, so it keeps it; the provider stays either way, so the list
   // under it is never remounted when the old part folds.
@@ -6941,7 +6947,7 @@ export function ChatSessionMessagesSurface(
       />
     );
   }
-  const messagesView = (
+  const transcript = (
     <CourierOldHistoryContext value={props.oldHistory}>
       <ChatMessages
         // The conversation and the full transcript list different rows, so a
@@ -6976,6 +6982,11 @@ export function ChatSessionMessagesSurface(
         subagentDrillIn={props.subagentDrillIn}
       />
     </CourierOldHistoryContext>
+  );
+  const messagesView = (
+    <TranscriptEnterFadeContext value={enterFade}>
+      {transcript}
+    </TranscriptEnterFadeContext>
   );
   return (
     <ChatRestoreProvider value={props.restoreContext}>
@@ -7023,6 +7034,27 @@ export function ChatSessionMessagesSurface(
       </ChatPlanActionsContext.Provider>
     </ChatRestoreProvider>
   );
+}
+
+/**
+ * The fade the transcript plays on the mount right after a switch between a
+ * bot's conversation and its Detailed view (`TranscriptEnterFade`): 150 ms,
+ * and none at all where motion is off (the system's reduced motion, the app's
+ * own switch, a pane that cannot paint). A first open never fades.
+ */
+function useViewSwitchFade(courierSkin: boolean): TranscriptEnterFade | null {
+  const motionEnabled = useMotionEnabled();
+  const [shownSkin, setShownSkin] = useState(courierSkin);
+  const [fading, setFading] = useState(false);
+  if (shownSkin !== courierSkin) {
+    setShownSkin(courierSkin);
+    setFading(motionEnabled);
+  }
+  const onEnd = useCallback(() => {
+    setFading(false);
+  }, []);
+  const fade = useMemo(() => ({ onEnd }), [onEnd]);
+  return fading ? fade : null;
 }
 
 function useChatTileComposerSettingsSeeds(input: {
