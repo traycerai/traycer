@@ -157,11 +157,9 @@ test.describe("phone", () => {
               document.querySelectorAll<HTMLElement>(
                 '[data-slot="tooltip-content"]:not([data-state="closed"])',
               ),
-            ).find((element) =>
-              element.textContent?.includes("Jump to latest"),
-            );
+            ).find((element) => element.textContent.includes("Jump to latest"));
             samples.push(
-              tooltip !== null &&
+              tooltip !== undefined &&
                 getComputedStyle(tooltip).display !== "none" &&
                 Number.parseFloat(getComputedStyle(tooltip).opacity) > 0 &&
                 tooltip.getBoundingClientRect().width > 0,
