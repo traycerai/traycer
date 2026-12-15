@@ -47,6 +47,7 @@ import {
   useCourierSkin,
 } from "@/components/courier/courier-skin-context";
 import { courierBotDoing } from "@/components/courier/courier-bot-doing";
+import { withHeldReplyQuote } from "@/components/courier/courier-reply-quote";
 import {
   useCourierChatSkin,
   useIsCourierChat,
@@ -118,7 +119,7 @@ import {
 import { chatOpencodeLine } from "@/lib/chat/opencode-line";
 import { ChatRetirementHoldContext } from "@/components/chat/composer/chat-retirement-hold-context";
 import type { SetupCardWindowIdentity } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
-import { useMeasuredElementHeight } from "@/hooks/ui/use-measured-element-height";
+import { useLowerSurfacesInsetHeight } from "@/components/chat/chat-dock-overlay-list";
 import {
   FORK_ON_SOURCE_HOST,
   useChatMessageActions,
@@ -150,7 +151,7 @@ import {
   type ChatTranscriptLayoutHandle,
 } from "@/components/chat/chat-messages";
 import {
-  queuedPromptMessageIds,
+  localSendHiddenPromptIds,
   queueWithoutPersistedPrompts,
   splitWaitingPersonSends,
 } from "@/components/chat/chat-queue-utils";
@@ -341,6 +342,7 @@ import {
   chatTranscriptJumpForTile,
   chatTranscriptJumpKey,
   useChatTranscriptJumpStore,
+  type ChatTranscriptJumpRequest,
   type ChatTranscriptJumpTarget,
 } from "@/stores/chats/chat-transcript-jump-store";
 import { useSubagentOpenStore } from "@/stores/chats/subagent-open-store";
@@ -2001,6 +2003,48 @@ function resolveBackgroundClickTarget(
   };
 }
 
+/** A scroll request's glide (`ChatMessageScrollRequest`): none, or a reply
+ *  quote's. */
+type QuoteGlide = Pick<
+  Extract<ChatMessageScrollRequest, { readonly kind: "message" }>,
+  "glide"
+>;
+const NO_GLIDE: QuoteGlide = {};
+
+/**
+ * The parked jump this view takes. A reply quote's jump belongs to the
+ * conversation it was pressed in: another view of the chat never takes it,
+ * and `retire` drops it there, so a switch while its row was being fetched
+ * does not carry it across.
+ */
+function useQuoteJumpForView(
+  parked: ChatTranscriptJumpRequest | undefined,
+  courierSkin: boolean,
+  retire: (requestId: number) => void,
+): ChatTranscriptJumpRequest | undefined {
+  const foreignId =
+    parked !== undefined && parked.glide === true && !courierSkin
+      ? parked.requestId
+      : null;
+  const retireRef = useRef(retire);
+  useLayoutEffect(() => {
+    retireRef.current = retire;
+  });
+  useEffect(() => {
+    if (foreignId !== null) retireRef.current(foreignId);
+  }, [foreignId]);
+  return foreignId === null ? parked : undefined;
+}
+
+/** The glide a parked jump lands with: a reply quote's, unless it was held
+ *  for its row to be fetched (`held`), which lands in one frame as before. */
+function quoteGlideOf(
+  request: ChatTranscriptJumpRequest,
+  held: boolean,
+): QuoteGlide {
+  return request.glide === true && !held ? { glide: true } : NO_GLIDE;
+}
+
 /**
  * Which open-store a cross-tile block jump should expand. A block that names a
  * live background item follows that item's card kind; anything else (a settled
@@ -2382,23 +2426,24 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
   // so its reply stream can flow visually behind it. Measuring the whole
   // overlay as one unit (rather than composer/queued-surface separately) is
   // a deliberate scope narrowing: the composer and queued surface are not
-  // measured separately. `useMeasuredElementHeight` (extracted so this
+  // measured separately. `useLowerSurfacesInsetHeight` (extracted so this
   // measurement -> prop contract is directly testable)
   // owns the ResizeObserver plumbing. A concealed tile holds the height
   // against its composer's focused-only banners, which drop when it is
   // concealed and return when it is shown; anything else the dock gains or
-  // loses while concealed still moves it.
+  // loses while concealed still moves it. A list a chip opens is left out of
+  // the reading: it lies over the conversation rather than moving it.
   const {
     setElement: setLowerSurfacesElement,
     element: lowerSurfacesElement,
     height: lowerSurfacesHeight,
-  } = useMeasuredElementHeight(!view.surfaceVisible);
+  } = useLowerSurfacesInsetHeight(!view.surfaceVisible);
   // Shared transcript jump: resolve the owning message, expand the card via its
   // open-store, and bump the scroll request the messages surface watches. Both
   // the Background panel rows and the autonomous-resume marker route through
   // here so the two navigations behave identically.
   const scrollToBlock = useCallback(
-    (blockId: string, card: ChatScrollCardKind): void => {
+    (blockId: string, card: ChatScrollCardKind, glide: QuoteGlide): void => {
       if (
         pendingComposerInterviewBlockId === blockId ||
         isStreamingInterviewBlock(view.messages, blockId)
@@ -2425,6 +2470,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
         messageId,
         blockId,
         requestId: backgroundScrollRequestIdRef.current,
+        ...glide,
       });
     },
     [
@@ -2435,13 +2481,19 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
       view.messages,
     ],
   );
+  const scrollToTranscriptBlock = useCallback(
+    (blockId: string, card: ChatScrollCardKind): void => {
+      scrollToBlock(blockId, card, NO_GLIDE);
+    },
+    [scrollToBlock],
+  );
   const scrollToBackgroundItem = useCallback(
     (item: BackgroundItem): void => {
       const target = resolveBackgroundClickTarget(
         item,
         view.lower.backgroundItems ?? [],
       );
-      scrollToBlock(target.blockId, target.card);
+      scrollToBlock(target.blockId, target.card, NO_GLIDE);
     },
     [scrollToBlock, view.lower.backgroundItems],
   );
@@ -2449,7 +2501,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
   // wants a message id either way; `blockId: null` says "there is no card to
   // expand here", which is the shape a delivered A2A message has.
   const scrollToMessage = useCallback(
-    (messageId: string): void => {
+    (messageId: string, glide: QuoteGlide): void => {
       clearComposerHighlight();
       backgroundScrollRequestIdRef.current += 1;
       setBackgroundScrollRequest({
@@ -2457,6 +2509,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
         messageId,
         blockId: null,
         requestId: backgroundScrollRequestIdRef.current,
+        ...glide,
       });
     },
     [clearComposerHighlight],
@@ -2501,7 +2554,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     restoredInlineEditMessageIdRef.current = pendingInlineEditMessageId;
     // A rejected send keeps the original row and reopens its editor. Return
     // there after the speculative move to the tail so the draft stays visible.
-    scrollToMessage(reopenedInlineEditTargetMessageId);
+    scrollToMessage(reopenedInlineEditTargetMessageId, NO_GLIDE);
   }, [
     pendingInlineEditMessageId,
     reopenedInlineEditTargetMessageId,
@@ -2511,7 +2564,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
   // Parked in a store rather than called directly because the jump is issued
   // from another tile, possibly before this one exists - `openTile`
   // mounts it and the request is waiting here when it renders.
-  const transcriptJump = useChatTranscriptJumpStore((s) =>
+  const parkedTranscriptJump = useChatTranscriptJumpStore((s) =>
     chatTranscriptJumpForTile(
       s.requestsByChatId[chatTranscriptJumpKey(hostId, props.node.id)],
       props.node.instanceId,
@@ -2528,6 +2581,16 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     viewHandle.store,
     (s) => s.requestTranscriptOrdinal,
   );
+  const transcriptJump = useQuoteJumpForView(
+    parkedTranscriptJump,
+    courierSkin,
+    (requestId) => {
+      consumeTranscriptJump(hostId, props.node.id, requestId);
+      requestTranscriptOrdinal(null);
+    },
+  );
+  /** The parked jump last held back for its row to be fetched. */
+  const heldTranscriptJumpIdRef = useRef<number | null>(null);
   // The ordinal a jump named stays REQUIRED (protected from window eviction)
   // until the messages surface reports how the landing ended, not until the
   // jump is consumed: the rows that hydrate while the viewport moves can push
@@ -2669,7 +2732,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
         return;
       }
       queueMicrotask(() => {
-        scrollToBlock(landing.blockId, "plan");
+        scrollToBlock(landing.blockId, "plan", NO_GLIDE);
       });
       // The ordinal is released by `onScrollRequestSettled` once the plan
       // card's row has landed, not here.
@@ -2750,8 +2813,13 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
       requestTranscriptOrdinal(
         coldJumpOrdinal(view.transcriptWindow, target, locatedOrdinal),
       );
+      heldTranscriptJumpIdRef.current = transcriptJump.requestId;
       return;
     }
+    const glide = quoteGlideOf(
+      transcriptJump,
+      heldTranscriptJumpIdRef.current === transcriptJump.requestId,
+    );
     if (landingBlockId !== null) {
       queueMicrotask(() => {
         scrollToBlock(
@@ -2760,12 +2828,13 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
             landingBlockId,
             view.lower.backgroundItems ?? [],
           ),
+          glide,
         );
       });
     } else {
       // Row-landing kinds: delivered A2A, user prompts, events, first-message.
       queueMicrotask(() => {
-        scrollToMessage(messageId);
+        scrollToMessage(messageId, glide);
       });
     }
     consumeTranscriptJump(hostId, props.node.id, transcriptJump.requestId);
@@ -2969,12 +3038,15 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
   // takes the reader to the message it answers through this tile's own
   // transcript jump, keyed as the tile consumes it, so the jump lands here and
   // nowhere else the chat is open. The Detailed view draws quotes as written.
-  const requestTileJump = useChatTranscriptJumpStore((s) => s.requestTileJump);
+  // The landing scrolls visibly there, so the reader sees which way they went.
+  const requestTileGlideJump = useChatTranscriptJumpStore(
+    (s) => s.requestTileGlideJump,
+  );
   const quoteJumpTarget = useCallback(
     (target: ChatTranscriptJumpTarget) => {
-      requestTileJump(hostId, view.node.id, view.node.instanceId, target);
+      requestTileGlideJump(hostId, view.node.id, view.node.instanceId, target);
     },
-    [hostId, requestTileJump, view.node.id, view.node.instanceId],
+    [hostId, requestTileGlideJump, view.node.id, view.node.instanceId],
   );
   const quoteJump = useChatQuoteJumpValue({
     enabled: courierSkin,
@@ -3008,7 +3080,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     <ChatAttachmentScopeContext.Provider value={attachmentScope}>
       <ChatDiffTargetContext.Provider value={diffOpener}>
         {restoredVerdict}
-        <ChatScrollToBlockContext.Provider value={scrollToBlock}>
+        <ChatScrollToBlockContext.Provider value={scrollToTranscriptBlock}>
           <SubagentContinueAsChatContext.Provider
             value={subagentContinueAsChat}
           >
@@ -3079,9 +3151,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                               value={view.lower.access.sandboxesReadOnly}
                             >
                               <ChatQuoteJumpContext value={quoteJump}>
-                                <WaitingSendContext
-                                  value={view.explainWaitingSend}
-                                >
+                                <WaitingSendContext value={view.waitingSend}>
                                   <ChatSessionMessagesSurface
                                     readerSession={view.handle}
                                     oldHistory={oldHistory}
@@ -4078,11 +4148,15 @@ function useChatTileSessionViewModel(
     () => splitWaitingPersonSends(projectedQueue, steerByDefault),
     [projectedQueue, steerByDefault],
   );
-  // The raw queue, including a row a pending cancel has hidden from the panel.
-  // The optimistic chat row yields to any host queue item for the same prompt.
+  // The optimistic chat row yields to any host queue item for the same
+  // prompt, and to its copy while it drains.
   const queuedPromptIds = useMemo(
-    () => queuedPromptMessageIds(state.queue.items),
-    [state.queue],
+    () =>
+      localSendHiddenPromptIds({
+        queue: state.queue,
+        drainingQueueItems: state.drainingQueueItems,
+      }),
+    [state.queue, state.drainingQueueItems],
   );
   const unansweredSendIds = useMemo(
     () => unansweredActionIds(state.pendingActions, state.hashOnlyRecoveries),
@@ -5506,14 +5580,29 @@ function useChatTileSessionViewModel(
         // message's own folders. Cancelling leaves the edit open, its text and
         // picks untouched.
         const queueItemId = activeEditingQueueItemId;
+        const replyQuote = uiState.queueEditReplyQuote;
         return submitThroughRebindGate({
           submit: input,
           dispatch: (message) => {
             const actionId = chatActions.submitQueueEdit({
               queueItemId,
               editSessionId,
-              content: message.content,
-              restore: message.restore,
+              content:
+                replyQuote === null
+                  ? message.content
+                  : withHeldReplyQuote(replyQuote, message.content),
+              // A save the host refuses hands this back to the person, a
+              // reply's held quote in front as in the queued message.
+              restore:
+                replyQuote === null
+                  ? message.restore
+                  : {
+                      ...message.restore,
+                      content: withHeldReplyQuote(
+                        replyQuote,
+                        message.restore.content,
+                      ),
+                    },
               settings: message.settings,
               intent:
                 message.deliveryPolicy === "after_safe_point"
@@ -5554,6 +5643,7 @@ function useChatTileSessionViewModel(
     [
       activeEditingQueueItemId,
       activeEditingMessageId,
+      uiState.queueEditReplyQuote,
       uiState.queueEditSessionId,
       props.restingSandbox,
       submitBoundSandboxMessage,
@@ -6014,7 +6104,7 @@ function useChatTileSessionViewModel(
     cancelQueueEditMode,
     reorderQueuedItem,
     steerQueuedItemNow,
-    explainWaitingSend,
+    waitingSend,
     handleComposerSettingsChange,
     steerRestart,
   } = useChatQueueActions({
@@ -6576,7 +6666,7 @@ function useChatTileSessionViewModel(
     todo: pinnedTodo,
     revertOnEdit,
     steerRestart,
-    explainWaitingSend,
+    waitingSend,
     teardownCommit: {
       open: teardownDialog !== null,
       choice: teardownDialog?.choice ?? "submit",

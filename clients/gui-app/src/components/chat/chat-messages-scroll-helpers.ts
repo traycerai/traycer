@@ -113,6 +113,35 @@ export function chatTimelineRowKeyForBlock(
   );
 }
 
+/**
+ * A quote glide checks its target every frame. Its block can move to another
+ * part when the messages change, but moving the list slice alone only changes
+ * the position. Keep the key for one landing and read the live index.
+ */
+export function createLandingRowLookup(
+  messageId: string,
+  blockId: string | null,
+  splitLongTurns: boolean,
+): (
+  messages: readonly ChatMessageModel[],
+  listIndex: ReadonlyMap<string, number>,
+) => { rowKey: string; index: number | undefined } {
+  let previous: readonly ChatMessageModel[] | null = null;
+  let rowKey = messageId;
+  return (messages, listIndex) => {
+    if (blockId !== null && messages !== previous) {
+      rowKey = chatTimelineRowKeyForBlock(
+        messages,
+        messageId,
+        blockId,
+        splitLongTurns,
+      );
+      previous = messages;
+    }
+    return { rowKey, index: listIndex.get(rowKey) };
+  };
+}
+
 export function chatTimelineLocationForMessage(
   messageId: string,
   messageIndexById: ReadonlyMap<string, number>,

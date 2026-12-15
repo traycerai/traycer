@@ -117,6 +117,9 @@ export interface LandingRecoveryReceiptCandidate {
   readonly upgrade?: true;
 }
 
+/** A confirmation may prove absence across an unrelated save. Recovery waits for the file. */
+export type LandingReturnFile = "settled-file" | "busy-file";
+
 export type PendingLandingReturnLookup =
   | { readonly kind: "held" }
   | { readonly kind: "absent" }
@@ -272,7 +275,11 @@ export class DesktopStateStore {
   private pendingLandingClaims: PendingLandingClaim[] = [];
   private landingClaimOwner: (() => string | null) | null = null;
   private durableLandingSections: DesktopStatePayload["landingByAccount"] = {};
-  private writingLandingSections: DesktopStatePayload["landingByAccount"] = {};
+  /** The landing sections and Clear generation captured for the write in progress. */
+  private writingLanding: {
+    readonly sections: DesktopStatePayload["landingByAccount"];
+    readonly clearGeneration: number;
+  } | null = null;
   /** Set while the file on disk holds windows this process could not read. */
   private unread: UnreadChanges | null = null;
   private durableText: string | null = null;
@@ -1160,7 +1167,7 @@ export class DesktopStateStore {
       [...(this.heldLanding?.windows.values() ?? [])],
       this.payload.landingByAccount,
       this.durableLandingSections,
-      this.writingLandingSections,
+      this.writingLanding?.sections,
     ];
   }
 
@@ -1273,11 +1280,35 @@ export class DesktopStateStore {
     accountId: string,
     draftId: string,
   ): PendingLandingReturnLookup {
+    return this.lookupLandingReturn(accountId, draftId, "settled-file");
+  }
+
+  /**
+   * The same lookup for a retired staged source that an active retirement or
+   * confirmation proves. While an unrelated window write is queued or
+   * running, the source is absent only if no state the file holds or can
+   * reach has it; anything else waits for the file to settle.
+   */
+  lookupRetiredLandingSource(
+    accountId: string,
+    draftId: string,
+  ): PendingLandingReturnLookup {
+    return this.lookupLandingReturn(accountId, draftId, "busy-file");
+  }
+
+  private lookupLandingReturn(
+    accountId: string,
+    draftId: string,
+    file: LandingReturnFile,
+  ): PendingLandingReturnLookup {
     const owner = credentialAccountHash(accountId);
     const mounted = this.durableWindowSnapshots();
     const fence = this.clearFence?.clearFence();
     if (
-      mounted === null ||
+      (mounted === null &&
+        (file === "settled-file" ||
+          fence == null ||
+          !this.busyFileKnown(fence.generation))) ||
       !this.landingSweepReady() ||
       !this.accountEvidenceReady() ||
       this.landingOwner !== owner ||
@@ -1301,6 +1332,10 @@ export class DesktopStateStore {
       return { kind: "held" };
 
     const saved = locateLandingDraft(section?.windows ?? {}, draftId);
+    if (mounted === null)
+      return saved === null && this.absentFromBusyFile(owner, draftId)
+        ? { kind: "absent" }
+        : { kind: "held" };
     const live = locateLandingDraft(mounted, draftId);
     if (saved === null && live === null) return { kind: "absent" };
     if (
@@ -1317,6 +1352,49 @@ export class DesktopStateStore {
       saved: saved.draft,
       live: live.draft,
     };
+  }
+
+  /**
+   * While a window write is queued or running, the file holds the saved rows
+   * or the captured batch in flight, and each later batch is built from the
+   * live rows. A failed or unsynced write, a Clear in motion or a claim
+   * leaves the file's next state open.
+   */
+  private busyFileKnown(clearGeneration: number): boolean {
+    return (
+      this.landingIsolated &&
+      this.retryAttempt === 0 &&
+      this.renamedText === null &&
+      this.unreadable === null &&
+      this.pendingLandingClaims.length === 0 &&
+      this.durableLandingGeneration === clearGeneration &&
+      (this.payload.landingClearGeneration ?? 0) === clearGeneration &&
+      (this.inFlight === null ||
+        this.writingLanding?.clearGeneration === clearGeneration)
+    );
+  }
+
+  /**
+   * Whether no live row, no row in the batch in flight and no pending row or
+   * lineage write names `draftId`, and that batch saves it retired.
+   */
+  private absentFromBusyFile(owner: string, draftId: string): boolean {
+    const writing = this.writingLanding?.sections?.[owner];
+    return (
+      locateLandingDraft(this.payload.windows, draftId) === null &&
+      !Object.hasOwn(
+        this.durableLandingSections?.[owner]?.pendingLineageWrites ?? {},
+        draftId,
+      ) &&
+      (this.inFlight === null ||
+        writing?.lineage[draftId]?.status === "retired") &&
+      [this.payload.landingByAccount?.[owner], writing].every(
+        (section) =>
+          locateLandingDraft(section?.windows ?? {}, draftId) === null &&
+          !Object.hasOwn(section?.pendingLandingWrites ?? {}, draftId) &&
+          !Object.hasOwn(section?.pendingLineageWrites ?? {}, draftId),
+      )
+    );
   }
 
   bindLandingRecoveryWrites(
@@ -2024,14 +2102,17 @@ export class DesktopStateStore {
       await ledger.savePendingIndexWrite(this.indexWriteId);
       this.savedIndexWriteIds.add(this.indexWriteId);
     }
-    this.writingLandingSections = written.landingByAccount;
+    this.writingLanding = {
+      sections: written.landingByAccount,
+      clearGeneration: written.landingClearGeneration ?? 0,
+    };
     try {
       await this.writeWindowFile(
         this.filePath,
         JSON.stringify(written, null, 2),
       );
     } finally {
-      this.writingLandingSections = {};
+      this.writingLanding = null;
     }
     const previousSections = this.durableLandingSections;
     const previousGeneration = this.durableLandingGeneration;

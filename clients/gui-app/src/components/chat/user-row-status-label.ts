@@ -45,10 +45,10 @@ export function userRowStatus(
 /**
  * What a user row's status reads: on the Detailed view's sender line, where
  * its time would be, and in the row's hidden live region. A bot's
- * conversation draws no status on the bubble, only a thin bar while the
- * message is on its way. `waitingFor` names the bot a waiting row waits for
- * in a bot's or a thread's conversation; `null` elsewhere, where a waiting
- * row still reads "Sending".
+ * conversation draws a thin bar on the bubble while the message is on its
+ * way, and "Waiting" in its corner while it is `waiting`. `waitingFor` names
+ * the bot a waiting row waits for in a bot's or a thread's conversation;
+ * `null` elsewhere, where a waiting row still reads "Sending".
  */
 export function userRowStatusLabel(
   message: ChatMessageModel,
