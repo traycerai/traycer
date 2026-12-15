@@ -243,7 +243,7 @@ function NewSandboxTerms(props: {
         ref={panel}
         side="right"
         align="start"
-        className="w-64"
+        className="w-[min(16rem,var(--radix-popover-content-available-width))]"
         aria-label={`Details for ${row.label}`}
         data-testid="host-switcher-new-sandbox-terms"
         onOpenAutoFocus={(event) => event.preventDefault()}
