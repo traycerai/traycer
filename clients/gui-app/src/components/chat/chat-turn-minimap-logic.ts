@@ -500,7 +500,7 @@ function rememberedTurnItem(
   const text = chatTurnMinimapLabelText(row);
   const sender = chatTurnMinimapLabelSender(row, memory.senderFirst);
   const memo = memory.turns.get(row.key);
-  if (memo === undefined || memo.text !== text || memo.sender !== sender) {
+  if (memo === undefined) {
     const item = turnItem(
       row.key,
       chatTurnMinimapLabel(text, sender),
@@ -509,6 +509,16 @@ function rememberedTurnItem(
     );
     memory.turns.set(row.key, { text, sender, item, seen: memory.derives });
     return item;
+  }
+  if (memo.text !== text || memo.sender !== sender) {
+    // A text that compacts to the same label (a whitespace-only edit, or a
+    // loaded body whose preview matches its cold row's) keeps the item.
+    const label = chatTurnMinimapLabel(text, sender);
+    memo.text = text;
+    memo.sender = sender;
+    if (label !== memo.item.label) {
+      memo.item = turnItem(row.key, label, rowIndex, endRowIndex);
+    }
   }
   if (
     memo.item.rowIndex !== rowIndex ||
