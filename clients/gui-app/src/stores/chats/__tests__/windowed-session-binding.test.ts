@@ -6259,6 +6259,115 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
     }
   });
 
+  it.each([
+    "epoch-changed",
+    "reindexed",
+    "reset",
+    "evicted",
+    "untracked",
+    "finished-turn",
+    "indexed-record",
+    "partial-rewrite",
+  ] as const)(
+    "logs the original range age and rejection reason (%s)",
+    (reason) => {
+      vi.useFakeTimers({ toFake: ["performance"] });
+      const warn = vi.spyOn(appLogger, "warn").mockImplementation(() => {});
+      const harness = createWindowedHarness();
+      try {
+        const cb = harness.callbacks();
+        const store = harness.handle.store;
+        const read = (fromOrdinal: number) =>
+          store.getState().reportVisibleTranscriptRange({
+            fromOrdinal,
+            toOrdinal: fromOrdinal + 1,
+          });
+        cb.onWindowedSnapshot(
+          windowedSnapshot({
+            epoch: 1,
+            rowCount: 40,
+            tailFromOrdinal: 20,
+            tailMessages: [userMessage("row-20", 20)],
+            accumulatedFileChangeCount: 0,
+            indexRevision: 0,
+          }),
+        );
+        if (reason === "finished-turn") raiseActiveTurn(cb, "t-9");
+        read(10);
+        const requestId = harness.lastRangeRequestId();
+        vi.advanceTimersByTime(40);
+        let rowId = assistantRowId("t-9");
+        if (reason === "epoch-changed" || reason === "reindexed") {
+          cb.onIndexChanged(
+            indexChangedFrame({
+              epoch: reason === "epoch-changed" ? 2 : 1,
+              rowCount: 40,
+              indexRevision: 1,
+              changes: [{ type: "reindexed" }],
+            }),
+          );
+        } else if (reason === "reset") {
+          seatedTail(harness);
+        } else if (reason === "evicted" || reason === "untracked") {
+          // The ninth read retires the two oldest. Four more pairs also
+          // displace the original send time from the eight-entry history.
+          const reads = reason === "evicted" ? 8 : 12;
+          for (let i = 0; i < reads; i++) read(i < 10 ? i : i + 1);
+        } else if (reason === "finished-turn") {
+          streamTextDelta(harness, " newer");
+          completeActiveTurn(cb);
+        } else {
+          // The sibling is unknown when the update arrives. Only an
+          // assistant update records a revision against the turn key.
+          const skeleton = splitTurnSkeleton();
+          const entries = skeleton.chunk.entries;
+          rowId = entries[10].rowId;
+          const ordinal = reason === "indexed-record" ? 12 : 11;
+          const entry: RowSkeletonEntry = {
+            ...entries[ordinal],
+            role: ordinal === 12 ? "assistant" : "user",
+            createdAt: 10,
+          };
+          entries[ordinal] = entry;
+          cb.onIndexChanged(
+            indexChangedFrame({
+              epoch: 1,
+              rowCount: 40,
+              indexRevision: 1,
+              changes: [{ type: "updated", entries: [{ ordinal, entry }] }],
+            }),
+          );
+          cb.onSkeletonChunk(skeleton);
+          expect(store.getState().transcriptWindow.skeletonComplete).toBe(true);
+        }
+        vi.advanceTimersByTime(31);
+        cb.onRange(
+          rangeFrame({
+            requestId,
+            epoch: 1,
+            fromOrdinal: 10,
+            rowIds: [rowId],
+            messages: [versionlessTurnBody("before")],
+          }),
+        );
+        expect(publishedTurnText(harness)).toBeUndefined();
+        expect(warn).toHaveBeenCalledWith(
+          "[transcript] discarded a range answer as stale",
+          expect.objectContaining({
+            requestId,
+            reason,
+            rows: 1,
+            sendToAnswerMs: reason === "untracked" ? null : 71,
+          }),
+        );
+      } finally {
+        harness.handle.dispose();
+        warn.mockRestore();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("logs every discarded range answer", () => {
     // A discarded answer has no other trace on screen or in the desktop log;
     // the placeholder it would have filled looks like one nothing has asked
@@ -6320,6 +6429,7 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
           fromOrdinal: 10,
           rows: 1,
           awaited: true,
+          reason: "updated",
         }),
       );
 
