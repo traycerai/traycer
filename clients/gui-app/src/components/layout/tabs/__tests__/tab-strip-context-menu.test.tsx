@@ -251,7 +251,46 @@ describe("TabContextMenuContent preserved-orphan pin guard", () => {
     expect(onSetTaskPinned).not.toHaveBeenCalled();
   });
 
-  it("renders live non-Mac binding labels for reopen and duplicate actions", () => {
+  it("renders live non-Mac binding labels for reopen and duplicate actions on desktop", () => {
+    (window as { runnerHost?: unknown }).runnerHost = {};
+    try {
+      setMobileApp(false);
+      renderWithQueryClient(
+        <ContextMenu open>
+          <ContextMenuTrigger>Open menu</ContextMenuTrigger>
+          <TabContextMenuContent
+            tab={DUPLICATABLE_TAB}
+            canClose
+            canCloseOtherTabs
+            canOpenInNewWindow={false}
+            canEditTitle={false}
+            taskPinnedState={null}
+            isTaskPinPending={false}
+            onClose={() => undefined}
+            onCloseOtherTabs={() => undefined}
+            onDuplicateTab={() => undefined}
+            onOpenInNewWindow={() => undefined}
+            onSplitCommand={() => undefined}
+            onEditTitle={() => undefined}
+            onSetTaskPinned={() => undefined}
+          />
+        </ContextMenu>,
+      );
+
+      expect(
+        screen.getByText(formatChordForDisplay("mod+shift+t")),
+      ).not.toBeNull();
+      expect(
+        screen.getByText(formatChordForDisplay("mod+shift+k")),
+      ).not.toBeNull();
+      expect(screen.getByText("Reopen Closed Tab")).not.toBeNull();
+      expect(screen.getByText("Duplicate Tab")).not.toBeNull();
+    } finally {
+      delete (window as { runnerHost?: unknown }).runnerHost;
+    }
+  });
+
+  it("hides browser-reserved Close Tab and Reopen Closed Tab chords in a browser tab", async () => {
     setMobileApp(false);
     renderWithQueryClient(
       <ContextMenu open>
@@ -275,14 +314,17 @@ describe("TabContextMenuContent preserved-orphan pin guard", () => {
       </ContextMenu>,
     );
 
-    expect(
-      screen.getByText(formatChordForDisplay("mod+shift+t")),
-    ).not.toBeNull();
+    const close = await screen.findByRole("menuitem", {
+      name: /^Close Tab(?!s)/,
+    });
+    const reopen = screen.getByRole("menuitem", {
+      name: /^Reopen Closed Tab/,
+    });
+    expect(close.textContent).toBe("Close Tab");
+    expect(reopen.textContent).toBe("Reopen Closed Tab");
     expect(
       screen.getByText(formatChordForDisplay("mod+shift+k")),
     ).not.toBeNull();
-    expect(screen.getByText("Reopen Closed Tab")).not.toBeNull();
-    expect(screen.getByText("Duplicate Tab")).not.toBeNull();
   });
 
   it("updates a duplicate hint when rebound, then hides it when cleared while keeping the action", () => {
@@ -557,25 +599,30 @@ describe("the Close Tab item", () => {
     );
   }
 
-  it("sits right before Close Other Tabs, shows the strip tab's chord, and closes the menu's tab", async () => {
-    const onClose = vi.fn<(tab: HeaderTab) => void>();
-    renderCloseMenu(true, onClose);
+  it("sits right before Close Other Tabs, shows the strip tab's chord on desktop, and closes the menu's tab", async () => {
+    (window as { runnerHost?: unknown }).runnerHost = {};
+    try {
+      const onClose = vi.fn<(tab: HeaderTab) => void>();
+      renderCloseMenu(true, onClose);
 
-    const close = await screen.findByRole("menuitem", {
-      name: /^Close Tab(?!s)/,
-    });
-    const closeOthers = screen.getByRole("menuitem", {
-      name: "Close Other Tabs",
-    });
-    expect(close.nextElementSibling).toBe(closeOthers);
-    // The chord is `epic.close`, the strip tab's own. `tab.close` (⌘W) closes
-    // the active tile inside the task, which is not what this item does.
-    expect(close.textContent).toContain(formatChordForDisplay("mod+shift+w"));
-    expect(close.textContent).not.toContain(formatChordForDisplay("mod+w"));
+      const close = await screen.findByRole("menuitem", {
+        name: /^Close Tab(?!s)/,
+      });
+      const closeOthers = screen.getByRole("menuitem", {
+        name: "Close Other Tabs",
+      });
+      expect(close.nextElementSibling).toBe(closeOthers);
+      // The chord is `epic.close`, the strip tab's own. `tab.close` (⌘W) closes
+      // the active tile inside the task, which is not what this item does.
+      expect(close.textContent).toContain(formatChordForDisplay("mod+shift+w"));
+      expect(close.textContent).not.toContain(formatChordForDisplay("mod+w"));
 
-    fireEvent.click(close);
+      fireEvent.click(close);
 
-    expect(onClose).toHaveBeenCalledWith(EPIC_TAB);
+      expect(onClose).toHaveBeenCalledWith(EPIC_TAB);
+    } finally {
+      delete (window as { runnerHost?: unknown }).runnerHost;
+    }
   });
 
   it("is disabled for a tab the strip cannot close", async () => {

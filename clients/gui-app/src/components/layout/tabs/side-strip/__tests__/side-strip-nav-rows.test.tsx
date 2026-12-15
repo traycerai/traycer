@@ -38,6 +38,7 @@ import {
 } from "@/components/layout/tabs/mobile-strip-form-context";
 import { SideTabStrip } from "@/components/layout/tabs/side-strip/side-tab-strip";
 import { visibleSpinnerFrames } from "@/components/ui/__tests__/visible-spinner-frames";
+import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   hostRpcRegistry,
@@ -720,19 +721,41 @@ describe("SideStripNewTask in the Activity view (always primary)", () => {
   });
 
   describe("in the phone shell's expanded strip", () => {
-    it("expanded: New Task stays the solid primary button with its label and shortcut", async () => {
+    it("expanded: New Task stays the solid primary button with its label and shortcut on desktop", async () => {
+      (window as { runnerHost?: unknown }).runnerHost = {};
+      try {
+        renderStrip("left");
+        await screen.findByTestId("side-tab-strip");
+
+        const newTask = screen.getByTestId("side-strip-new-task");
+        expect(restingFillClasses(newTask)).toEqual(["bg-primary"]);
+        expect(newTask.classList.contains("text-primary-foreground")).toBe(
+          true,
+        );
+        expect(
+          screen.getByTestId("side-strip-new-task-label").textContent,
+        ).toBe("New Task");
+        const chord = useKeybindingStore.getState().bindings["epic.new"];
+        if (chord === null) throw new Error("expected a default binding");
+        expect(newTask.textContent).toContain(formatChordForDisplay(chord));
+      } finally {
+        delete (window as { runnerHost?: unknown }).runnerHost;
+      }
+    });
+
+    it("web: hides the reserved New Task shortcut in both the expanded row and the collapsed tooltip", async () => {
       renderStrip("left");
       await screen.findByTestId("side-tab-strip");
 
-      const newTask = screen.getByTestId("side-strip-new-task");
-      expect(restingFillClasses(newTask)).toEqual(["bg-primary"]);
-      expect(newTask.classList.contains("text-primary-foreground")).toBe(true);
-      expect(screen.getByTestId("side-strip-new-task-label").textContent).toBe(
-        "New Task",
-      );
-      const chord = useKeybindingStore.getState().bindings["epic.new"];
-      if (chord === null) throw new Error("expected a default binding");
-      expect(newTask.textContent).toContain(formatChordForDisplay(chord));
+      const expandedNewTask = screen.getByTestId("side-strip-new-task");
+      expect(expandedNewTask.textContent).toBe("New Task");
+
+      act(() => {
+        useSideTabStripStore.setState({ collapsed: true });
+      });
+
+      const collapsedNewTask = screen.getByTestId("side-strip-new-task");
+      expect(tooltipTextNear(collapsedNewTask)).toBe("New Task");
     });
   });
 });
