@@ -27,6 +27,8 @@ import { TaskPanelDrawerContext } from "@/components/task-bots/task-panel/task-p
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { teammateTaskBots } from "@/components/task-bots/task-panel/teammate-task-chats";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
+import { persistKey, STORE_KEYS } from "@/lib/persist";
 import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
@@ -74,12 +76,6 @@ vi.mock(
     }),
   }),
 );
-
-// The footer line names the task in the task list, which needs a host
-// runtime; the lists' headings do not.
-vi.mock("@/components/task-bots/task-panel/task-panel-footer-text", () => ({
-  useTaskPanelFooterText: () => null,
-}));
 
 // The column asks the task's cloud list for teammates' bots; the case that
 // needs one hands them over here, and every other case has none.
@@ -197,11 +193,11 @@ function renderColumnPanel(panelId: "bots"): HTMLElement {
   return screen.getByTestId(`epic-left-panel-section-${panelId}`);
 }
 
-/** Bots and Threads as one stack, so the Bots section can fold. */
-function renderBotsThreadsStack(): void {
+/** Bots and Sharing as one stack, so the Bots section can fold. */
+function renderBotsSharingStack(): void {
   act(() => {
     applyRail(
-      stackRailPanels(currentLayoutArrangement(), "threads", "bots", "stack")
+      stackRailPanels(currentLayoutArrangement(), "sharing", "bots", "stack")
         .rail,
     );
   });
@@ -237,7 +233,10 @@ afterEach(() => {
   cleanup();
   coolAllEpics();
   queryClient.clear();
+  window.localStorage.clear();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  useLeftPanelStore.setState(useLeftPanelStore.getInitialState(), true);
+  useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT, overrides: {} });
 });
 
 describe("the task column's Bots panel", () => {
@@ -357,7 +356,7 @@ describe("the task column's Bots panel", () => {
 describe("a folded section in the task column", () => {
   // Folding reparents the section, so each check reads the live page.
   it("keeps its count and drops its add button from the tab order until it is expanded", () => {
-    renderBotsThreadsStack();
+    renderBotsSharingStack();
 
     fireEvent.click(screen.getByRole("button", { name: "Collapse Bots" }));
     expect(
@@ -368,6 +367,101 @@ describe("a folded section in the task column", () => {
     fireEvent.click(screen.getByRole("button", { name: "Expand Bots" }));
     expect(screen.getAllByRole("button", { name: "Add a bot" })).toHaveLength(
       1,
+    );
+  });
+});
+
+describe("upgrading a saved tab from the retired Threads panel", () => {
+  const LAYOUT_KEY = persistKey(STORE_KEYS.layout);
+  const LEFT_PANEL_KEY = persistKey(STORE_KEYS.leftPanel);
+
+  function renderLiveSidebar(): void {
+    render(
+      <SnapshotLoadingProvider
+        value={{ snapshotLoaded: true, snapshotFetchError: null }}
+      >
+        <SidebarProvider>
+          <TaskRailScope epicId={EPIC_ID} tabId={tabId}>
+            <EpicLeftPanelHost epicId={EPIC_ID} tabId={tabId} />
+          </TaskRailScope>
+        </SidebarProvider>
+      </SnapshotLoadingProvider>,
+      { wrapper: Providers },
+    );
+  }
+
+  async function seedAndRehydrate(activePanel: string): Promise<void> {
+    window.localStorage.setItem(
+      LAYOUT_KEY,
+      JSON.stringify({
+        state: DEFAULT_LAYOUT_SNAPSHOT,
+        version: 11,
+      }),
+    );
+    window.localStorage.setItem(
+      LEFT_PANEL_KEY,
+      JSON.stringify({
+        state: {
+          activePanelIdByTabId: { [tabId]: activePanel },
+          mainCollapsedByTabId: { "other-tab": true },
+          panelSectionCollapsedByPanelId: { bots: true, sharing: true },
+          panelSectionWeightsByPanelId: { bots: 40, artifacts: 60 },
+        },
+        version: 4,
+      }),
+    );
+    await useLayoutStore.persist.rehydrate();
+    await useLeftPanelStore.persist.rehydrate();
+  }
+
+  it("unfolds Bots and renders its bot rows when a saved tab had Threads open, keeping other folds, weights and column collapse", async () => {
+    await seedAndRehydrate("threads");
+
+    const state = useLeftPanelStore.getState();
+    expect(state.activePanelIdByTabId[tabId]).toBe("bots");
+    expect(state.panelSectionCollapsedByPanelId.bots).not.toBe(true);
+    expect(state.panelSectionCollapsedByPanelId.sharing).toBe(true);
+    expect(state.panelSectionWeightsByPanelId).toEqual({
+      bots: 40,
+      artifacts: 60,
+    });
+    expect(state.mainCollapsedByTabId["other-tab"]).toBe(true);
+
+    renderLiveSidebar();
+
+    const botsSection = screen.getByTestId("epic-left-panel-section-bots");
+    expect(
+      within(botsSection).getByRole("button", { name: "Collapse Bots" }),
+    ).toBeTruthy();
+    expect(
+      within(botsSection).getAllByTestId("task-panel-bot-row"),
+    ).toHaveLength(1);
+    expect(within(botsSection).getByText("Release helper")).toBeTruthy();
+    const artifactsSection = screen.getByTestId(
+      "epic-left-panel-section-artifacts",
+    );
+    expect(
+      within(artifactsSection).getByRole("button", {
+        name: "Collapse Artifacts",
+      }),
+    ).toBeTruthy();
+  });
+
+  it("keeps Bots folded when the saved tab had Artifacts open", async () => {
+    await seedAndRehydrate("artifacts");
+
+    expect(
+      useLeftPanelStore.getState().panelSectionCollapsedByPanelId.bots,
+    ).toBe(true);
+
+    renderLiveSidebar();
+
+    const botsSection = screen.getByTestId("epic-left-panel-section-bots");
+    expect(
+      within(botsSection).getByRole("button", { name: "Expand Bots" }),
+    ).toBeTruthy();
+    expect(within(botsSection).queryAllByTestId("task-panel-bot-row")).toEqual(
+      [],
     );
   });
 });

@@ -78,6 +78,7 @@ import {
 import { useSidebarNodeRevealRequest } from "@/stores/epics/sidebar-node-reveal-store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import {
+  useTaskPanelStore,
   useTaskThreadFilter,
   type TaskThreadFilter,
 } from "@/stores/task-bots/task-panel-store";
@@ -189,16 +190,20 @@ function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
   const tabId = useEpicViewTabId() ?? "";
   const activePanel = useActiveLeftPanelId(tabId);
   const pendingReveal = useSidebarNodeRevealRequest(tabId);
-  const reveal =
-    activePanel === "bots" &&
-    (pendingReveal?.destination === undefined ||
-      pendingReveal.destination === "bots")
-      ? pendingReveal
-      : null;
+  const reveal = activePanel === "bots" ? pendingReveal : null;
   const [seenReveal, setSeenReveal] = useState(reveal);
   if (reveal !== seenReveal) {
     setSeenReveal(reveal);
     if (reveal !== null) setQuery("");
+  }
+  // So does a control that opens the list itself (`clearSearch`).
+  const searchClears = useTaskPanelStore(
+    (state) => state.searchClearsByTabId[props.tabId] ?? 0,
+  );
+  const [seenClears, setSeenClears] = useState(searchClears);
+  if (searchClears !== seenClears) {
+    setSeenClears(searchClears);
+    setQuery("");
   }
   const searching = query.trim().length > 0;
   return (

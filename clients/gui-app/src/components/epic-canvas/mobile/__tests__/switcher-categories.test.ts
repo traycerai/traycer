@@ -39,7 +39,7 @@ describe("switcherCategories", () => {
     const result = ids(switcherCategories(DEFAULT_RAIL, {}, listedInSheet));
     expect(result.bar).toEqual(
       visibleRailPanelIds(DEFAULT_RAIL, () => true).filter(
-        (id) => !["bots", "threads"].includes(id),
+        (id) => id !== "bots",
       ),
     );
     expect(result.bar).toContain("pull-requests");
@@ -53,9 +53,7 @@ describe("switcherCategories", () => {
     const result = ids(
       switcherCategories(railFromPanelIdOrder(reversed), {}, listedInSheet),
     );
-    expect(result.bar).toEqual(
-      reversed.filter((id) => !["bots", "threads"].includes(id)),
-    );
+    expect(result.bar).toEqual(reversed.filter((id) => id !== "bots"));
   });
 
   it("moves only a panel explicitly turned off into More, in rail order", () => {
@@ -111,7 +109,7 @@ describe("switcherCategories", () => {
     ]);
     expect(result.more).toEqual(["pull-requests"]);
     expect([...result.bar, ...result.more]).toHaveLength(
-      RAIL_PANEL_IDS.length - 2,
+      RAIL_PANEL_IDS.length - 1,
     );
   });
 
@@ -124,18 +122,17 @@ describe("switcherCategories", () => {
         switcherCategories(DEFAULT_RAIL, overrides, listedInSheet),
       );
       expect([...result.bar, ...result.more].sort()).toEqual(
-        RAIL_PANEL_IDS.filter(
-          (panelId) => !["bots", "threads"].includes(panelId),
-        ).sort(),
+        RAIL_PANEL_IDS.filter((panelId) => panelId !== "bots").sort(),
       );
     }
   });
 
-  it("lists Bots and Threads too when the caller keeps every panel, as the phone's drawer does", () => {
+  it("lists Bots and no Threads tab when the caller keeps every panel, as the phone's drawer does", () => {
     const result = ids(switcherCategories(DEFAULT_RAIL, {}, () => true));
 
     expect(result.bar).toEqual(visibleRailPanelIds(DEFAULT_RAIL, () => true));
-    expect(result.bar).toEqual(expect.arrayContaining(["bots", "threads"]));
+    expect(result.bar).toContain("bots");
+    expect(result.bar).not.toContain("threads");
   });
 
   it("reuses the registry's identity rather than forking the copy", () => {
@@ -162,12 +159,9 @@ describe("switcherCategories", () => {
       expect(shownCategory(drawer, "sharing")).toBe("sharing");
     });
 
-    it.each(["bots", "threads"] as const)(
-      "falls back to the sheet's first panel for %s, which the sheet has no tab for",
-      (chosen) => {
-        expect(shownCategory(sheet, chosen)).toBe(ids(sheet).bar[0]);
-      },
-    );
+    it("falls back to the sheet's first panel for bots, which the sheet has no tab for", () => {
+      expect(shownCategory(sheet, "bots")).toBe(ids(sheet).bar[0]);
+    });
 
     it("falls back to the list's first panel when none is chosen", () => {
       expect(shownCategory(sheet, null)).toBe(ids(sheet).bar[0]);

@@ -190,24 +190,6 @@ const SURFACES: readonly Surface[] = [
     desktop: { width: null, height: 28 },
   },
   {
-    name: "a one-line panel row (a thread in the Threads tab)",
-    kind: "height",
-    open: async (page, phone) => {
-      await page.goto(
-        `${fixture("task-panel-bot-row")}?drawer=${phone ? "1" : "0"}`,
-      );
-      await expect(
-        page.getByText("Old question", { exact: true }).last(),
-      ).toBeVisible();
-    },
-    target: (page) =>
-      page
-        .getByText("Old question", { exact: true })
-        .last()
-        .locator("xpath=ancestor::button[1]"),
-    desktop: { width: null, height: 32 },
-  },
-  {
     name: "the panel's Add a bot (a panel icon button)",
     kind: "box",
     open: async (page, phone) => {

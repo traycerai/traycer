@@ -5,11 +5,7 @@ import { Button } from "@/components/ui/button";
 import { PanelSectionFoldedContext } from "@/components/epic-canvas/sidebar/panel-section-folded";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useEpicSnapshotLoaded } from "@/lib/epic-selectors";
-import type { TaskPanelView } from "@/stores/task-bots/task-panel-store";
-import { useTaskPanelFooterText } from "./task-panel-footer-text";
-import { PanelFooter } from "./task-panel-parts";
 import { TaskPanelBotsTab } from "./task-panel-bots-tab";
-import { TaskPanelThreadsTab } from "./task-panel-threads-tab";
 import {
   ListNamedByPanelHeaderContext,
   TaskBotsSearchingContext,
@@ -32,31 +28,17 @@ interface RailBodyProps {
   readonly tabId: string;
 }
 
-/** The Bots rail panel: the task's bots with the threads the person started. */
+/** The Bots rail panel: the task's bots with their threads under them. */
 export function BotsRailBody(props: RailBodyProps): ReactNode {
   const { bots, frontBotId, sessionHostId } = useTaskRailBots();
   return (
-    <RailBodyFrame tabId={props.tabId} view="bots">
+    <RailBodyFrame>
       <TaskPanelBotsTab
         epicId={props.epicId}
         tabId={props.tabId}
         sessionHostId={sessionHostId}
         bots={bots}
         frontBotId={frontBotId}
-      />
-    </RailBodyFrame>
-  );
-}
-
-/** The Threads rail panel: the task's threads, grouped by bot. */
-export function ThreadsRailBody(props: RailBodyProps): ReactNode {
-  const { bots } = useTaskRailBots();
-  return (
-    <RailBodyFrame tabId={props.tabId} view="threads">
-      <TaskPanelThreadsTab
-        epicId={props.epicId}
-        tabId={props.tabId}
-        bots={bots}
       />
     </RailBodyFrame>
   );
@@ -138,21 +120,14 @@ function RailHeaderAdd(props: {
 /**
  * A bots-era list under the rail's panel header, which names the list and
  * carries its count and add control, so the list draws no heading of its
- * own. The list scrolls, and its footer line stays at the section's foot,
- * stepping aside while the list is empty (`PanelFooter` reads the
- * `task-panel` group for that).
+ * own. The list scrolls.
  */
-function RailBodyFrame(props: {
-  readonly tabId: string;
-  readonly view: TaskPanelView;
-  readonly children: ReactNode;
-}): ReactNode {
-  const footer = useTaskPanelFooterText(props.tabId, props.view);
+function RailBodyFrame(props: { readonly children: ReactNode }): ReactNode {
   // State, not a ref: a list drawn as a window of its rows needs the scroller
   // in its first layout pass.
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
   return (
-    <div className="group/task-panel flex min-h-0 flex-1 flex-col">
+    <div className="flex min-h-0 flex-1 flex-col">
       <div
         ref={setScroller}
         className="min-h-0 flex-1 overflow-y-auto px-2 pb-2"
@@ -163,7 +138,6 @@ function RailBodyFrame(props: {
           </ListNamedByPanelHeaderContext>
         </TaskPanelScrollerContext>
       </div>
-      {footer === null ? null : <PanelFooter>{footer}</PanelFooter>}
     </div>
   );
 }

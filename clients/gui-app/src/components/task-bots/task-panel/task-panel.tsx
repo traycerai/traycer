@@ -88,11 +88,8 @@ import {
   useTaskPanelDrawerClose,
   useTaskPanelDrawerFrontItems,
 } from "./task-panel-drawer-context";
-import { PanelFooter } from "./task-panel-parts";
-import { useTaskPanelFooterText } from "./task-panel-footer-text";
 import { TaskPanelSection } from "./task-panel-sections";
 import { useAddFolderAction } from "./use-add-folder-action";
-import { TaskPanelThreadsTab } from "./task-panel-threads-tab";
 import { TaskPanelArtifactsTreeTab } from "./task-panel-tree-tabs";
 import {
   TeammateTaskBotsContext,
@@ -125,7 +122,7 @@ export function TaskPanel(props: {
   );
 }
 
-/** The drawer lists every rail panel, Bots and Threads included. */
+/** The drawer lists every rail panel, Bots included. */
 function listEveryPanel(): boolean {
   return true;
 }
@@ -232,15 +229,14 @@ function TaskPanelBody(props: {
             ))}
           </Tabs>
         </NoGitWorktreesActionContext>
-        {panelId === "threads" ? <TaskPanelFooter tabId={tabId} /> : null}
       </LinkTargetProvider>
     </TaskPanelFrame>
   );
 }
 
-/** The bots-era lists, which scroll as a whole under the row. */
+/** The bots-era list, which scrolls as a whole under the row. */
 function scrollsAsList(panelId: RailPanelId): boolean {
-  return panelId === "bots" || panelId === "threads";
+  return panelId === "bots";
 }
 
 function TaskPanelPanelContent(props: {
@@ -269,7 +265,7 @@ function TaskPanelPanelContent(props: {
 }
 
 /**
- * One rail panel's body: the bots-era lists for Bots and Threads, the
+ * One rail panel's body: the bots-era list for Bots, the
  * desktop column's tree for Artifacts, the phone's own lists for
  * Browsers and Comments, and every other panel's desktop body under its
  * header.
@@ -295,8 +291,6 @@ function TaskPanelPanelBody(props: {
           frontBotId={frontBotId}
         />
       );
-    case "threads":
-      return <TaskPanelThreadsTab epicId={epicId} tabId={tabId} bots={bots} />;
     case "artifacts":
       return <TaskPanelArtifactsTreeTab epicId={epicId} tabId={tabId} />;
     // The phone's own lists, as its tab switcher drew them: Browsers with its
@@ -350,7 +344,7 @@ function TaskPanelFrame(props: {
 }): ReactNode {
   return (
     <div
-      className="group/task-panel flex h-full min-h-0 w-full flex-col"
+      className="flex h-full min-h-0 w-full flex-col"
       data-testid="task-panel"
       data-epic-id={props.epicId}
       data-session-ready={props.sessionReady ? "true" : "false"}
@@ -805,13 +799,6 @@ function TaskColumnStatusDot(props: {
       </PopoverContent>
     </Popover>
   );
-}
-
-/** The line under the Threads list that says what it holds. */
-function TaskPanelFooter(props: { readonly tabId: string }): ReactNode {
-  const text = useTaskPanelFooterText(props.tabId, "threads");
-  if (text === null) return null;
-  return <PanelFooter>{text}</PanelFooter>;
 }
 
 /**

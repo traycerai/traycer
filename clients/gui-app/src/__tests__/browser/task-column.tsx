@@ -34,6 +34,7 @@ import {
 import type { RailPanelId } from "@/lib/left-panel-ids";
 import {
   RAIL_REGION_IDS,
+  railDividerId,
   railStackId,
   type RailEntry,
 } from "@/lib/layout/rail";
@@ -379,17 +380,30 @@ export function Column(): ReactNode {
         showEveryRailRegion();
       },
       showOverflowWithTrailingStack: () => {
+        const dividerAfter = new Map<string, number>([
+          ["railBots", 1],
+          ["railTerminals", 2],
+          ["railGitDiff", 3],
+        ]);
         const entries: RailEntry[] = RAIL_REGION_IDS.flatMap(
-          (id): ReadonlyArray<RailEntry> =>
-            id === "railSharing"
-              ? [
+          (id): ReadonlyArray<RailEntry> => {
+            if (id === "railSharing") {
+              return [
+                { kind: "panel", id },
+                {
+                  kind: "stack",
+                  id: railStackId(["railSharing", "railComments"]),
+                },
+              ];
+            }
+            const dividerSeq = dividerAfter.get(id);
+            return dividerSeq === undefined
+              ? [{ kind: "panel", id }]
+              : [
                   { kind: "panel", id },
-                  {
-                    kind: "stack",
-                    id: railStackId(["railSharing", "railComments"]),
-                  },
-                ]
-              : [{ kind: "panel", id }],
+                  { kind: "divider", id: railDividerId(dividerSeq) },
+                ];
+          },
         );
         applyRail(entries);
         showEveryRailRegion();

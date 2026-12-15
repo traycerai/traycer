@@ -219,7 +219,7 @@ describe("useLeftPanelStore", () => {
     expect(Object.hasOwn(records, "tab-d")).toBe(false);
   });
 
-  it("reads a stored active Workers panel as Bots and drops an id it does not know", async () => {
+  it("reads stored active Workers and Threads panels as Bots and drops an id it does not know", async () => {
     useLeftPanelStore.getState().setActivePanelId("tab-b", "artifacts");
     const stored = readPersistedLeftPanelState();
     window.localStorage.setItem(
@@ -230,6 +230,7 @@ describe("useLeftPanelStore", () => {
           ...stored.state,
           activePanelIdByTabId: {
             "tab-a": "chats",
+            "tab-threads": "threads",
             "tab-b": "artifacts",
             "tab-c": "not-a-panel",
           },
@@ -241,6 +242,7 @@ describe("useLeftPanelStore", () => {
 
     expect(useLeftPanelStore.getState().activePanelIdByTabId).toEqual({
       "tab-a": "bots",
+      "tab-threads": "bots",
       "tab-b": "artifacts",
     });
     expect(useLeftPanelStore.getState().getActivePanelId("tab-c")).toBe("bots");
@@ -662,14 +664,13 @@ describe("useLeftPanelStore", () => {
   });
 
   it("keeps rail order global instead of scoping layout by tab", () => {
-    movePanelBeside("artifacts", "threads", false);
+    movePanelBeside("artifacts", "terminals", false);
     useLeftPanelStore.getState().setActivePanelId("tab-a", "artifacts");
     useLeftPanelStore.getState().setActivePanelId("tab-b", "file-tree");
 
     expect(railPanelIds(currentRail())).toEqual([
       "bots",
       "artifacts",
-      "threads",
       "terminals",
       "browsers",
       "simulators",
@@ -713,7 +714,6 @@ describe("useLeftPanelStore", () => {
     expect(railPanelIds(currentRail())).toEqual([
       "bots",
       "artifacts",
-      "threads",
       "terminals",
       "browsers",
       "simulators",
@@ -726,14 +726,14 @@ describe("useLeftPanelStore", () => {
   });
 
   it("writes nothing on a no-op rail move", () => {
-    movePanelBeside("artifacts", "threads", false);
+    movePanelBeside("artifacts", "terminals", false);
     const before = useLayoutStore.getState().arrangement.rail;
-    movePanelBeside("artifacts", "threads", false);
+    movePanelBeside("artifacts", "terminals", false);
     expect(useLayoutStore.getState().arrangement.rail).toBe(before);
   });
 
   it("keeps the rail hook snapshot stable across unrelated writes", () => {
-    movePanelBeside("artifacts", "threads", false);
+    movePanelBeside("artifacts", "terminals", false);
     const hook = renderHook(() => useLayoutRail());
     const before = hook.result.current;
 

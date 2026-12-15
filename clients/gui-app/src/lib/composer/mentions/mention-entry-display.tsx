@@ -229,7 +229,7 @@ export function hostCategoryIcon(): ReactElement {
   return <Monitor className={MENU_ICON_CLASS} aria-hidden />;
 }
 
-/** Icon for the **Threads** mention category: the Threads tab icon. */
+/** Icon for the **Threads** mention category. */
 export function threadCategoryIcon(): ReactElement {
   return <MessagesSquare className={MENU_ICON_CLASS} aria-hidden />;
 }

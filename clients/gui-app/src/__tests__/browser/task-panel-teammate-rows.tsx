@@ -9,7 +9,6 @@ import type {
   TaskChatRow,
 } from "@/components/task-bots/task-panel/task-bots-model";
 import { TaskPanelBotsTab } from "@/components/task-bots/task-panel/task-panel-bots-tab";
-import { TaskPanelThreadsTab } from "@/components/task-bots/task-panel/task-panel-threads-tab";
 import { teammateTaskBots } from "@/components/task-bots/task-panel/teammate-task-chats";
 import { TeammateTaskBotsContext } from "@/components/task-bots/task-panel/use-teammate-task-bots";
 import {
@@ -34,7 +33,7 @@ import "@/index.css";
 /**
  * A TEAMMATE'S BOT AND THREAD IN THE TASK PANEL, in real Chrome.
  *
- * The real `TaskPanelBotsTab` and `TaskPanelThreadsTab` in a phone-width
+ * The real `TaskPanelBotsTab` in a phone-width
  * column, over one bot of the viewer's own and the rows a task's
  * `epic.listCloudChats` answer holds for a teammate: a bot and a thread of it,
  * each stating its kind. The teammate list is the product's own model
@@ -237,13 +236,6 @@ export function TeammateRowsFixture(): ReactNode {
                   sessionHostId={HOST_ID}
                   bots={BOTS}
                   frontBotId={null}
-                />
-              </div>
-              <div className="mt-4 w-80">
-                <TaskPanelThreadsTab
-                  epicId={EPIC_ID}
-                  tabId={VIEW_TAB_ID}
-                  bots={BOTS}
                 />
               </div>
             </div>

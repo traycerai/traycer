@@ -281,12 +281,12 @@ for (const form of [
 test.describe("a reveal in the phone drawer, 390", () => {
   test.use({ viewport: { width: 390, height: 844 }, colorScheme: "dark" });
 
-  test("highlights the bot in Bots on the first try, from the Threads panel", async ({
+  test("highlights the bot in Bots on the first try, from the Artifacts panel", async ({
     page,
   }) => {
     await open(page, "?drawer=1");
-    await page.getByRole("tab", { name: /Threads/ }).click();
-    await expect(page.getByTestId("task-panel-view-threads")).toBeVisible();
+    await page.getByRole("tab", { name: /Artifacts/ }).click();
+    await expect(page.getByTestId("task-panel-view-artifacts")).toBeVisible();
 
     await page.evaluate(() => window.__botsPanelProbe?.reveal("wp-docs-bot"));
 
