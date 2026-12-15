@@ -145,6 +145,16 @@ export function OpenRequestsList(props: {
   const [currentId, setCurrentId] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  // The row landed on (and the card it opens) is brought into the list's
+  // view, so Previous and Next never land on a row below its scroll.
+  useEffect(() => {
+    const list = listRef.current;
+    if (list === null || currentId === null) return;
+    const row = list.querySelector<HTMLElement>(
+      `[data-request-row="${CSS.escape(currentId)}"]`,
+    );
+    if (row !== null) revealInList(list, row);
+  }, [currentId, expandedId]);
   useChatDockListFit(listRef, CHAT_DOCK_LIST_MAX_HEIGHT_CSS);
   const current = entries.findIndex((entry) => entry.request.id === currentId);
   const land = (entry: OpenRequestEntry): void => {
@@ -234,6 +244,18 @@ export function OpenRequestsList(props: {
 }
 
 /**
+ * Scrolls `list` so `row` stands at its top when any of the row is outside
+ * the list's view; nothing when it is all in view. The list only: the page
+ * and the panes around it never move.
+ */
+function revealInList(list: HTMLElement, row: HTMLElement): void {
+  const box = list.getBoundingClientRect();
+  const edge = row.getBoundingClientRect();
+  if (edge.top >= box.top && edge.bottom <= box.bottom) return;
+  list.scrollTop += edge.top - box.top;
+}
+
+/**
  * The rows of the open requests, in the list and in the phone's sheet: each
  * its kind, the child it is for and its title. A child's row whose card is
  * expanded draws that card under it.
@@ -251,6 +273,7 @@ function OpenRequestRows(props: {
     <Fragment key={entry.request.id}>
       <button
         type="button"
+        data-request-row={entry.request.id}
         aria-current={props.current === at ? "true" : undefined}
         aria-expanded={
           entry.child === null
