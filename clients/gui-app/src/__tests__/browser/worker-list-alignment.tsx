@@ -255,6 +255,12 @@ export function WorkerListAlignmentFixture(): ReactNode {
                   <CourierWorkingLine
                     epicId={EPIC_ID}
                     chatId={BOT_ID}
+                    self={{
+                      id: BOT_ID,
+                      title: "Bot",
+                      activity: BOT_WORKS ? "turn" : false,
+                      hostId: HOST_ID,
+                    }}
                     working={BOT_WORKS}
                     stepShown
                     stopTargets={STOPPABLE.map((id) => ({

@@ -18,10 +18,6 @@ import { courierWorkerLists } from "./courier-workers-fixture";
 vi.mock("@/components/chat/agent-stop-button", () => ({
   AgentStopButton: () => null,
 }));
-vi.mock("@/components/courier/courier-worker-stop", () => ({
-  useWorkerStopRoots: () => [],
-  useStopWorkers: () => ({ mutate: vi.fn(), isPending: false }),
-}));
 
 const EPIC_ID = "epic-working-line";
 const CHAT_ID = "chat-working-line";
@@ -49,6 +45,12 @@ function line(input: {
         <CourierWorkingLine
           epicId={EPIC_ID}
           chatId={CHAT_ID}
+          self={{
+            id: CHAT_ID,
+            title: "Bot",
+            activity: input.working ? "turn" : false,
+            hostId: "host-1",
+          }}
           workers={courierWorkerLists({
             working: input.count,
             waiting: 0,

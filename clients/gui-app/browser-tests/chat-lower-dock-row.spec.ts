@@ -1428,27 +1428,26 @@ for (const preset of ["compact", "default"] as const) {
           (window.__lowerDock?.stops() ?? []).map((s) => s.agentId),
         );
         expect(
-          stopsAfterRowTap.filter((id) => id !== "agent-lower-dock-1"),
-          `tap at firstRowBox.y + ${String(offset)} should not stop other workers`,
-        ).toEqual([]);
+          stopsAfterRowTap.includes("chat-lower-dock-bot"),
+          `tap at firstRowBox.y + ${String(offset)} should not stop the bot`,
+        ).toBe(false);
       }
 
-      // Tapping the centre of Stop all itself clicks it and dispatches all 3 stops.
+      // Tapping the centre of Stop all itself clicks it and dispatches one
+      // cascading stop for the bot itself.
       await page.evaluate(() => {
         window.__lowerDock?.clearStops();
       });
       await page.touchscreen.tap(tapX, stopAllBox.y + stopAllBox.height / 2);
       await expect(stopAll).toHaveAttribute("data-stop-all-clicks", "1");
       await expect
-        .poll(() =>
-          page.evaluate(() =>
-            (window.__lowerDock?.stops() ?? []).map((s) => s.agentId).sort(),
-          ),
-        )
+        .poll(() => page.evaluate(() => window.__lowerDock?.stops() ?? []))
         .toEqual([
-          "agent-lower-dock-1",
-          "agent-lower-dock-2",
-          "agent-lower-dock-3",
+          {
+            epicId: "epic-lower-dock",
+            agentId: "chat-lower-dock-bot",
+            cascade: true,
+          },
         ]);
     });
   });

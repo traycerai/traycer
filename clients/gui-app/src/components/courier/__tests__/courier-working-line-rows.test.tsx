@@ -13,7 +13,6 @@ import type {
   CourierWorkerLists,
 } from "@/components/courier/courier-worker-lists";
 import type { AgentRow } from "@/hooks/agent/use-agent-stop-controls";
-import type { WorkerStopRoot } from "@/components/courier/courier-worker-stop";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { setWorkerListOpen } from "@/stores/task-bots/working-agents-open-store";
@@ -25,28 +24,21 @@ vi.mock("@/components/task-bots/task-panel/task-panel-open", () => ({
   openTaskChat,
 }));
 
-const stopWorkerState = vi.hoisted(() => ({
-  roots: [] as ReadonlyArray<WorkerStopRoot>,
-  mutate: vi.fn(),
-}));
-vi.mock("@/components/courier/courier-worker-stop", () => ({
-  useWorkerStopRoots: () => stopWorkerState.roots,
-  useStopWorkers: () => ({ mutate: stopWorkerState.mutate, isPending: false }),
-}));
-
 // Stopping is the host's call; the rows only say where it would go.
 vi.mock("@/components/chat/agent-stop-button", () => ({
   AgentStopButton: (props: {
     readonly agentId: string;
     readonly hostId: string;
+    readonly label: string;
+    readonly testId: string | undefined;
   }) => (
     <button
       type="button"
-      data-testid="stop"
+      data-testid={props.testId ?? "stop"}
       data-agent={props.agentId}
       data-host={props.hostId}
     >
-      Stop
+      {props.label}
     </button>
   ),
 }));
@@ -72,16 +64,18 @@ function showWithTargets(
   workers: CourierWorkerLists,
   stopTargets: ReadonlyArray<AgentRow>,
 ): void {
-  stopWorkerState.roots = stopTargets.map((target) => ({
-    agentId: target.id,
-    hostId: target.hostId,
-  }));
   render(
     <TabHostProvider hostId="host-1">
       <TooltipProvider>
         <CourierWorkingLine
           epicId={EPIC_ID}
           chatId={CHAT_ID}
+          self={{
+            id: CHAT_ID,
+            title: "Bot",
+            activity: "turn",
+            hostId: "host-1",
+          }}
           workers={workers}
           stopTargets={stopTargets}
           working
@@ -98,8 +92,6 @@ function rows(): ReadonlyArray<HTMLElement> {
 
 beforeEach(() => {
   openTaskChat.mockClear();
-  stopWorkerState.roots = [];
-  stopWorkerState.mutate.mockClear();
 });
 
 afterEach(() => {
@@ -141,14 +133,22 @@ describe("the working list's rows", () => {
     expect(
       stops.map((stop) => [stop.dataset.agent, stop.dataset.host]),
     ).toEqual([["turn-1", "host-of-record"]]);
-    expect(screen.getByTestId("courier-workers-stop-all")).not.toBeNull();
+    const stopAll = screen.getByTestId("courier-workers-stop-all");
+    expect([stopAll.dataset.agent, stopAll.dataset.host]).toEqual([
+      CHAT_ID,
+      "host-1",
+    ]);
   });
 
-  it("omits Stop all when no listed working worker is a stop target", () => {
+  it("still shows Stop all for the chat itself when no listed working worker has a row stop", () => {
     setWorkerListOpen(EPIC_ID, CHAT_ID, "working");
     showWithTargets(lists, []);
 
-    expect(screen.queryByTestId("courier-workers-stop-all")).toBeNull();
+    const stopAll = screen.getByTestId("courier-workers-stop-all");
+    expect([stopAll.dataset.agent, stopAll.dataset.host]).toEqual([
+      CHAT_ID,
+      "host-1",
+    ]);
   });
 });
 

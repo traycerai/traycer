@@ -94,10 +94,6 @@ vi.mock("@/components/chat/agent-stop-button", () => ({
     <button type="button">{props.label}</button>
   ),
 }));
-vi.mock("@/components/courier/courier-worker-stop", () => ({
-  useWorkerStopRoots: () => [],
-  useStopWorkers: () => ({ mutate: vi.fn(), isPending: false }),
-}));
 
 vi.mock(
   "@/hooks/managed-command/use-managed-command-lifecycle-mutations",
@@ -209,6 +205,7 @@ function UnifiedChipDockHarness(props: {
         <CourierWorkerList
           epicId={props.epicId}
           chatId={props.chatId}
+          self={SAMPLE_SELF_AGENT}
           list={shownWorkerList}
           listId={workerListId}
           workers={WORKERS[shownWorkerList]}
