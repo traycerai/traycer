@@ -111,7 +111,7 @@ function tileForInstance(tabId: string, instanceId: string): EpicCanvasTileRef {
 }
 
 function firstChatRef(tabId: string): EpicCanvasTileRef {
-  const ref = chatRefs(tabId)[0];
+  const ref = chatRefs(tabId).at(0);
   if (ref === undefined) throw new Error(`chat ref missing for ${tabId}`);
   return ref;
 }
