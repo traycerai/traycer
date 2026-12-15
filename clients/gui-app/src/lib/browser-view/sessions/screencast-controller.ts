@@ -4538,6 +4538,9 @@ export function createScreencastController(options: {
     },
     cancelTouchForPinch,
     afterPressReachesHost: (run) => {
+      // A first wheel must leave against the pictured layout before Fit.
+      const wheel = wheelInput.take();
+      if (wheel !== null) sendWheel(wheel, "input-reliable");
       pressWaiters.push(run);
       settlePressWaiters();
     },

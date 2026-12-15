@@ -742,25 +742,26 @@ describe("ElectronTabSurface", () => {
     expect(bindSurface).not.toHaveBeenCalled();
   });
 
-  it("blocks Start Page navigation while the native viewport is watch-only", () => {
-    renderStartPage(null);
+  it.each([
+    { holder: "nobody", fitOwnerId: null },
+    {
+      holder: "this viewer",
+      fitOwnerId: JSON.stringify(["window-a", NODE.instanceId]),
+    },
+  ])(
+    "allows Start Page navigation on a personal tab held by $holder",
+    ({ fitOwnerId }) => {
+      renderStartPage(fitOwnerId);
 
-    fireEvent.click(screen.getByRole("button", { name: "Open local server" }));
+      fireEvent.click(
+        screen.getByRole("button", { name: "Open local server" }),
+      );
 
-    expect(state.navigateToUrl).not.toHaveBeenCalled();
-    expect(state.viewportReports.filter((input) => input.claim)).toEqual([]);
-  });
-
-  it("allows Start Page navigation when this viewer owns the native viewport", () => {
-    const viewerId = JSON.stringify(["window-a", NODE.instanceId]);
-    renderStartPage(viewerId);
-
-    fireEvent.click(screen.getByRole("button", { name: "Open local server" }));
-
-    expect(state.navigateToUrl).toHaveBeenCalledExactlyOnceWith(
-      "http://server.example/",
-    );
-  });
+      expect(state.navigateToUrl).toHaveBeenCalledExactlyOnceWith(
+        "http://server.example/",
+      );
+    },
+  );
 
   /**
    * An annotation is captured into a chat in an epic, so a placement that names
@@ -838,6 +839,7 @@ describe("ElectronTabSurface", () => {
   it("claims the viewport on interaction from this tile only", () => {
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
+    state.sessions = startPageSessions("other-viewer");
     renderTile(createRecordingBinding());
     state.viewportReports.length = 0;
 
