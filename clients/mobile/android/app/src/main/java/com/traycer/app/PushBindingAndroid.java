@@ -383,14 +383,17 @@ final class PushBindingAndroid {
                 SecretKey key;
                 if (installation) {
                     key = (SecretKey) keyStore.getKey(alias, null);
-                    // On API 26–30 a failed lookup can return null. A readable
-                    // signing key between two null item reads rules out some
-                    // outages, but two item-specific failures can still cause
-                    // replacement of an intact item.
                     if (key == null) {
                         if (!reads(keyStore, control)) throw new PushBindingStore.BindingException("the sealing key is unavailable");
                         key = (SecretKey) keyStore.getKey(alias, null);
-                        if (key == null) throw new PushBindingStore.UnusableSecretException("the installation key could not be read after a successful control read");
+                        if (key == null) {
+                            // Before Keystore 2.0 a failed lookup can look like
+                            // a missing key even when the signing key reads fine.
+                            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                                throw new PushBindingStore.BindingException("the sealing key is unavailable");
+                            }
+                            throw new PushBindingStore.UnusableSecretException("the installation key is missing");
+                        }
                     }
                 } else {
                     // A missing alias may also mean Keystore is unavailable.
