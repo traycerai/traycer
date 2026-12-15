@@ -29,8 +29,6 @@ declare global {
 }
 
 const SHOTS_DIR = process.env.SHOTS_DIR;
-const EMPTY_THREADS =
-  "No threads yet. Start one with New thread in a bot's menu, or hover a message and choose Create thread.";
 
 test.use({ viewport: { width: 1280, height: 800 } });
 
@@ -65,11 +63,12 @@ test("expanded: the task's name row heads the column over the rail, with its men
   const rail = page.getByTestId("epic-sidebar-rail");
   await expect(rail).toHaveAttribute("data-orientation", "horizontal");
   // A stack shows as its top member's icon, named for all its members.
-  for (const name of [/^Bots/, /^Threads$/, /^Terminals/, /^Git Diff/]) {
+  for (const name of [/^Bots/, /^Terminals/, /^Git Diff/]) {
     await expect(rail.getByRole("button", { name })).toBeVisible();
   }
-  // The workers are listed under their bots, so the rail has no icon of its own.
+  // Workers and Threads have no rail icons of their own.
   await expect(rail.getByRole("button", { name: /^Workers/ })).toHaveCount(0);
+  await expect(rail.getByRole("button", { name: /^Threads$/ })).toHaveCount(0);
   await expect(panel(page)).toHaveAttribute("data-left-panel-id", "bots");
   await expect(page.getByTestId("epic-sidebar-task-header")).toContainText(
     "Task",
@@ -538,13 +537,6 @@ test("the Bots search bar leaves the first bot's top edge, and its focus ring, u
     });
   });
   expect(bandCoveredByBar).toBe(false);
-});
-
-test("the Threads panel says hover", async ({ page }) => {
-  await openColumn(page);
-
-  await page.getByTestId("epic-rail-threads").click();
-  await expect(page.getByText(EMPTY_THREADS)).toBeVisible();
 });
 
 test("Artifacts: a nested artifact sits inside its parent's group, one level down", async ({

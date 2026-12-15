@@ -1,12 +1,4 @@
 import { appLogger } from "@/lib/logger";
-import { OpeningSlot } from "@/components/epic-canvas/opening/opening-slot";
-import type { PanePreparation } from "@/components/epic-canvas/opening/selected-pane";
-import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
-import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
-import type {
-  OpenViewCut,
-  OpenViewServerFrame,
-} from "@traycer/protocol/host/open-view";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { currentWindowCanProveRow } from "@/components/chat/chat-follow-window-proof";
 import * as followLatchModule from "@/components/chat/chat-timeline-follow-latch";
@@ -29,12 +21,6 @@ import {
   buildTranscriptRecordLookup,
   sliceTranscriptRange,
 } from "@traycer/protocol/persistence/chat-transcript/read-range";
-import * as taskOpenPaint from "@/lib/perf/task-open-paint";
-import {
-  abandonTaskOpen,
-  commitOpeningPane,
-  selectRoute,
-} from "@/lib/perf/task-open";
 import * as mobileViewport from "@/hooks/ui/use-mobile-viewport";
 import { ConcealmentKeepsBoxContext } from "@/components/epic-canvas/surface-host/concealment-keeps-box-context";
 import {
@@ -86,12 +72,7 @@ import { CHAT_TIMELINE_NAVIGATION_VIEW_OFFSET_PX } from "@/components/chat/chat-
 import { ElementHeightCapOverrideContext } from "@/components/chat/element-height-cap";
 import { ScrollToTopRequestEvent } from "@/lib/dom/scroll-to-top-request";
 import { holdTranscriptRow } from "@/lib/sandbox/overlay-owner";
-import {
-  captureChatFreeScrollingOffset,
-  OpeningChatPositionContext,
-  type OpeningChatPosition,
-} from "@/components/chat/chat-scroll-restoration";
-import * as openingPaint from "@/components/chat/chat-opening-paint";
+import { captureChatFreeScrollingOffset } from "@/components/chat/chat-scroll-restoration";
 import {
   evictChatTabState,
   evictChatTabStateForChat,
@@ -1079,10 +1060,6 @@ async function selectLastChatTurnMinimapItem(): Promise<void> {
 }
 
 interface RenderChatMessagesOptions {
-  readonly openingPosition?: OpeningChatPosition;
-  readonly insideOpening?: (
-    content: (position: OpeningChatPosition | null) => ReactNode,
-  ) => ReactNode;
   readonly messages: ReadonlyArray<ChatMessageModel>;
   /**
    * Tab-key half of the dual-key identity. Prefer this over a
@@ -1270,7 +1247,7 @@ function renderChatMessages(options: RenderChatMessagesOptions) {
     return <div data-group-id={hostedPaneId}>{button}</div>;
   }
 
-  const content = (openingPosition: OpeningChatPosition | null): ReactNode => (
+  const content = (): ReactNode => (
     <div
       data-group-id={hostedPaneId === undefined ? groupId : undefined}
       style={{ height: VIEWPORT_HEIGHT_PX, width: VIEWPORT_WIDTH_PX }}
@@ -1281,46 +1258,42 @@ function renderChatMessages(options: RenderChatMessagesOptions) {
         {...scopeAttributes}
         style={{ height: VIEWPORT_HEIGHT_PX, width: VIEWPORT_WIDTH_PX }}
       >
-        <OpeningChatPositionContext value={openingPosition}>
-          <ElementHeightCapOverrideContext value={options.heightCap ?? null}>
-            <ChatMessagesWithDrillIn
-              taskTitle={state.taskTitle}
-              taskId={taskId}
-              epicId={epicId}
-              hostId={hostId}
-              readerSession={state.readerSession}
-              payerHostId={null}
-              messages={state.messages}
-              baselineEpoch={state.baselineEpoch}
-              hydrationSequence={state.hydrationSequence}
-              backgroundItems={state.backgroundItems}
-              getMessageActions={() => null}
-              nextStepActions={null}
-              instanceId={instanceId}
-              visible={state.visible}
-              systemOverlayActive={state.systemOverlayActive}
-              scrollRequest={state.scrollRequest}
-              onScrollRequestSettled={state.onScrollRequestSettled}
-              onReaderMoved={null}
-              layoutHandleRef={layoutHandleRef}
-              composerOverlayHeight={state.composerOverlayHeight}
-              transcriptWindow={state.transcriptWindow}
-              holdTranscriptOrdinal={options.holdTranscriptOrdinal}
-              transcriptJumpPending={state.transcriptJumpPending}
-              onVisibleOrdinalRangeChange={state.onVisibleOrdinalRangeChange}
-              onFindReadOrdinalChange={noOpOnFindReadOrdinalChange}
-              coldRewrittenMessageIds={state.coldRewrittenMessageIds}
-            />
-          </ElementHeightCapOverrideContext>
-        </OpeningChatPositionContext>
+        <ElementHeightCapOverrideContext value={options.heightCap ?? null}>
+          <ChatMessagesWithDrillIn
+            taskTitle={state.taskTitle}
+            taskId={taskId}
+            epicId={epicId}
+            hostId={hostId}
+            readerSession={state.readerSession}
+            payerHostId={null}
+            messages={state.messages}
+            baselineEpoch={state.baselineEpoch}
+            hydrationSequence={state.hydrationSequence}
+            backgroundItems={state.backgroundItems}
+            getMessageActions={() => null}
+            nextStepActions={null}
+            instanceId={instanceId}
+            visible={state.visible}
+            systemOverlayActive={state.systemOverlayActive}
+            scrollRequest={state.scrollRequest}
+            onScrollRequestSettled={state.onScrollRequestSettled}
+            onReaderMoved={null}
+            layoutHandleRef={layoutHandleRef}
+            composerOverlayHeight={state.composerOverlayHeight}
+            transcriptWindow={state.transcriptWindow}
+            holdTranscriptOrdinal={options.holdTranscriptOrdinal}
+            transcriptJumpPending={state.transcriptJumpPending}
+            onVisibleOrdinalRangeChange={state.onVisibleOrdinalRangeChange}
+            onFindReadOrdinalChange={noOpOnFindReadOrdinalChange}
+            coldRewrittenMessageIds={state.coldRewrittenMessageIds}
+          />
+        </ElementHeightCapOverrideContext>
       </div>
       {options.withSiblingChrome === true ? siblingChrome() : null}
     </div>
   );
   const contentWithFindContext = (): ReactNode => {
-    const rendered =
-      options.insideOpening?.(content) ??
-      content(options.openingPosition ?? null);
+    const rendered = content();
     if (options.tileFindContext === undefined) return rendered;
     return (
       <TileFindContext.Provider value={options.tileFindContext}>
@@ -10101,301 +10074,96 @@ describe("ChatMessages scroll policy", () => {
       },
     );
 
-    it.each(["callback", "confirmed to live"] as const)(
-      "follows a missing saved part when the destination is already current (%s)",
-      async (mode) => {
-        const rows = makeCompletedTranscript(24);
-        const owner = rows[1];
-        const last = rows.length - 1;
-        const tail = rows[last];
-        const instanceId = `saved-part-current-destination-${mode}`;
-        const identity = makeDefaultTestIdentity(instanceId);
-        saveChatTabState({
-          identity,
-          mode: "free-scrolling",
-          anchorMessageId: `${owner.id}#missing-segment`,
-          anchorRowKey: owner.id,
-          anchorIndex: 1,
-          offset: -24,
+    it("follows a missing saved part when the destination is already current", async () => {
+      const rows = makeCompletedTranscript(24);
+      const owner = rows[1];
+      const last = rows.length - 1;
+      const tail = rows[last];
+      const instanceId = "saved-part-current-destination";
+      const identity = makeDefaultTestIdentity(instanceId);
+      saveChatTabState({
+        identity,
+        mode: "free-scrolling",
+        anchorMessageId: `${owner.id}#missing-segment`,
+        anchorRowKey: owner.id,
+        anchorIndex: 1,
+        offset: -24,
+      });
+      setLegendListScrollContainerScrollHeightOverride(
+        LEGEND_LIST_HEADER_PX + rows.length * TICKET_13_ROW_HEIGHT_PX + 40,
+      );
+      tileLiveness.live = true;
+      const requests: ChatLoadRangeRequest[] = [];
+      const handle = createChatSessionStore({
+        environment: CHAT_STORE_TEST_ENVIRONMENT,
+        hostId: "proof-host",
+        epicId: "epic-1",
+        chatId: "task-1",
+        userId: "proof-reader",
+        onAuthError: null,
+        onProviderAuthError: null,
+        wakeTransport: null,
+        streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
+        streamClientFactory: () => ({
+          sendAction: () => undefined,
+          sameTurnSteeringProtocolSupported: () => true,
+          draftBlobBridgeSupported: () => true,
+          requestTranscriptRange: (request) => requests.push(request),
+          requestResnapshot: () => undefined,
+          close: () => undefined,
+        }),
+      });
+      const registry = vi
+        .spyOn(chatSessionRegistry, "useExistingChatSessionHandle")
+        .mockReturnValue(handle);
+      const complete = vi.spyOn(
+        handle.store.getState(),
+        "completePassiveFollowBodyProof",
+      );
+      try {
+        const span = (ordinal: number, id: string) => ({
+          fromOrdinal: ordinal,
+          rowIds: [id],
+          rowContext: {},
+          messageIds: [],
+          eventIds: [],
+          contextBytes: 0,
         });
-        setLegendListScrollContainerScrollHeightOverride(
-          LEGEND_LIST_HEADER_PX + rows.length * TICKET_13_ROW_HEIGHT_PX + 40,
-        );
-        tileLiveness.live = true;
-        const requests: ChatLoadRangeRequest[] = [];
-        const handle = createChatSessionStore({
-          environment: CHAT_STORE_TEST_ENVIRONMENT,
-          hostId: "proof-host",
-          epicId: "epic-1",
-          chatId: "task-1",
-          userId: "proof-reader",
-          onAuthError: null,
-          onProviderAuthError: null,
-          wakeTransport: null,
-          streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
-          streamClientFactory: () => ({
-            sendAction: () => undefined,
-            sameTurnSteeringProtocolSupported: () => true,
-            draftBlobBridgeSupported: () => true,
-            requestTranscriptRange: (request) => requests.push(request),
-            requestResnapshot: () => undefined,
-            close: () => undefined,
-          }),
+        const base = {
+          ...completeWindow(rows),
+          spans: [span(1, owner.id), span(last, tail.id)],
+        };
+        const fenced = base;
+        handle.store.setState({
+          transcriptWindow: fenced,
+          connectionStatus: "open",
+          snapshotLoaded: true,
+          connectionEpoch: 0,
+          transcriptBaselineEpoch: 0,
         });
-        const registry = vi
-          .spyOn(chatSessionRegistry, "useExistingChatSessionHandle")
-          .mockReturnValue(handle);
-        const complete = vi.spyOn(
-          handle.store.getState(),
-          "completePassiveFollowBodyProof",
-        );
-        const paintTarget = createRef<() => HTMLElement | null>();
-        let tailVisible = mode === "callback";
-        const position = {
-          ordinal: 1,
-          offset: -24,
-          follow: false,
-          preserveSaved: true,
-        };
-        const client = new FakeStreamClient(true);
-        const preparations: PanePreparation[] = [];
-        const binding = {
-          attemptId: "restore-attempt",
-          viewId: "restore-view",
-        };
-        const cut: OpenViewCut = {
-          revision: "restore-revision",
-          anchor: owner.id,
-          anchorOrdinal: 1,
-          window: 0,
-          empty: false,
-        };
-        const subscription = "restore-subscriber";
-        const home = {
-          kind: "local",
-          hostId: "proof-host",
-          generation: 1,
-        } as const;
-
-        const paint = vi
-          .spyOn(openingPaint, "visibleOpeningChatRow")
-          .mockImplementation((container, key) =>
-            tailVisible && key === tail.id
-              ? ([
-                  ...container.querySelectorAll<HTMLElement>("[data-row-key]"),
-                ].find((row) => row.dataset.rowKey === key) ?? null)
-              : null,
-          );
-        try {
-          const span = (ordinal: number, id: string) => ({
-            fromOrdinal: ordinal,
-            rowIds: [id],
-            rowContext: {},
-            messageIds: [],
-            eventIds: [],
-            contextBytes: 0,
-          });
-          const base = {
-            ...completeWindow(rows),
-            spans: [span(1, owner.id), span(last, tail.id)],
-          };
-          const fenced = base;
-          handle.store.setState({
-            transcriptWindow: fenced,
-            connectionStatus: "open",
-            snapshotLoaded: true,
-            connectionEpoch: 0,
-            transcriptBaselineEpoch: 0,
-          });
-          const view = renderChatMessages({
-            messages: [owner, tail],
-            instanceId,
-            transcriptWindow: fenced,
-            baselineEpoch: 0,
-            ...(mode === "callback"
-              ? {
-                  openingPosition: {
-                    ...position,
-                    onPaintWhen: (target: () => HTMLElement | null) => {
-                      paintTarget.current = target;
-                      return () => {
-                        paintTarget.current = null;
-                      };
-                    },
-                  },
-                }
-              : {
-                  insideOpening: (
-                    content: (
-                      position: OpeningChatPosition | null,
-                    ) => ReactNode,
-                  ) => (
-                    <OpeningSlot
-                      startedAt={performance.now()}
-                      journey={1}
-                      input={{
-                        client,
-                        epicId: identity.epicId,
-                        tileId: instanceId,
-                        viewTabId: "restore-tab",
-                        isActive: true,
-                        node: makeOpenableNodeRef({
-                          id: identity.chatId,
-                          instanceId,
-                          type: "chat",
-                          name: "Opening chat",
-                          hostId: home.hostId,
-                        }),
-                        request: {
-                          epicId: identity.epicId,
-                          environmentId: null,
-                          hostId: home.hostId,
-                          home,
-                          windowId: "restore-window",
-                          paneId: instanceId,
-                          generation: 1,
-                          preview: null,
-                          resource: {
-                            kind: "chat",
-                            chatId: identity.chatId,
-                            ownerUserId: "proof-reader",
-                            publicId: null,
-                            target: { kind: "message", messageId: owner.id },
-                          },
-                        },
-                      }}
-                      hostId={home.hostId}
-                      prepare={(preparation) => preparations.push(preparation)}
-                      render={(pane) =>
-                        pane.cut === null ? null : (
-                          <div
-                            data-testid="saved-part-opening-phase"
-                            data-phase={pane.phase}
-                          >
-                            {content({
-                              ...position,
-                              onPaintWhen: pane.onPaintWhen,
-                            })}
-                          </div>
-                        )
-                      }
-                      retry={vi.fn()}
-                    />
-                  ),
-                }),
-          });
-          const session = client.sessions[0];
-          const emit = (frame: OpenViewServerFrame) =>
-            session.emit(frame, null);
-          if (mode === "confirmed to live") {
-            session.negotiatedSchemaVersion = { major: 1, minor: 0 };
-            act(() => {
-              emit({
-                kind: "reserved",
-                hasBinaryPayload: false,
-                binding,
-                subscriberId: subscription,
-                readId: null,
-                preview: null,
-              });
-              emit({
-                kind: "granted",
-                hasBinaryPayload: false,
-                binding,
-                sequence: 0,
-                remainingMs: 10_000,
-                canDraft: false,
-                home,
-                environmentId: null,
-              });
-              const preparation = preparations[0];
-              preparation.apply(subscription, cut, handle);
-              preparation.opening.confirm({
-                kind: "openViewConfirmed",
-                hasBinaryPayload: false,
-                binding,
-                subscriberId: subscription,
-                confirmationId: "restore-confirmed",
-                readId: null,
-                cut,
-              });
-            });
-            const presentation = view.container.querySelector<HTMLElement>(
-              "[data-open-confirmed]",
-            );
-            if (presentation === null)
-              throw new Error("Expected a confirmed pane");
-            presentation.style.visibility = "visible";
-            Object.defineProperty(presentation, "getClientRects", {
-              configurable: true,
-              value: () => [
-                new DOMRect(0, 0, VIEWPORT_WIDTH_PX, VIEWPORT_HEIGHT_PX),
-              ],
-            });
-            expect(
-              screen.getByTestId("saved-part-opening-phase").dataset.phase,
-            ).toBe("confirmed");
-          }
-          await waitForNavigationSettle();
-          expect(getScrollNode().dataset.scrollMode).toBe("following-end");
-          expect(pendingHydrationRestore(identity)).toBeNull();
-          expect(requests).toHaveLength(0);
-          if (mode === "confirmed to live") {
-            const scroller = getScrollNode();
-            expect(
-              Math.abs(
-                scroller.scrollHeight -
-                  scroller.clientHeight -
-                  scroller.scrollTop,
-              ),
-            ).toBeLessThanOrEqual(1);
-            expect(session.framesOfKind("painted")).toHaveLength(0);
-            tailVisible = true;
-            await advanceLegendListFrames(1);
-            expect(session.framesOfKind("painted")).toHaveLength(0);
-            await advanceLegendListFrames(1);
-            expect(session.framesOfKind("painted")).toHaveLength(1);
-            expect(
-              screen.getByTestId("saved-part-opening-phase").dataset.phase,
-            ).toBe("confirmed");
-            act(() =>
-              emit({
-                kind: "ready",
-                hasBinaryPayload: false,
-                binding,
-                confirmationId: "restore-confirmed",
-                canWrite: true,
-              }),
-            );
-            expect(
-              screen.getByTestId("saved-part-opening-phase").dataset.phase,
-            ).toBe("live");
-            await advanceLegendListFrames(2);
-            expect(session.framesOfKind("painted")).toHaveLength(1);
-            view.unmount();
-            return;
-          }
-          expect(
-            screen.getByTestId("chat-transcript-container").dataset.openRow,
-          ).toBe(tail.id);
-          const sample = paintTarget.current;
-          expect(sample?.()).not.toBeNull();
-          if (sample === null)
-            throw new Error("Expected an opening paint target");
-          act(() => handle.store.setState({ connectionEpoch: 1 }));
-          expect(sample()).toBeNull();
-          act(() => handle.store.setState({ connectionEpoch: 0 }));
-          view.rerenderWith({ transcriptJumpPending: true });
-          expect(sample()).toBeNull();
-          view.unmount();
-        } finally {
-          paint.mockRestore();
-          complete.mockRestore();
-          registry.mockRestore();
-          handle.dispose();
-        }
-      },
-    );
+        const view = renderChatMessages({
+          messages: [owner, tail],
+          instanceId,
+          transcriptWindow: fenced,
+          baselineEpoch: 0,
+        });
+        await waitForNavigationSettle();
+        expect(getScrollNode().dataset.scrollMode).toBe("following-end");
+        expect(pendingHydrationRestore(identity)).toBeNull();
+        expect(requests).toHaveLength(0);
+        const scroller = getScrollNode();
+        expect(
+          Math.abs(
+            scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop,
+          ),
+        ).toBeLessThanOrEqual(1);
+        view.unmount();
+      } finally {
+        complete.mockRestore();
+        registry.mockRestore();
+        handle.dispose();
+      }
+    });
 
     it.each([
       "declared absence",
@@ -12375,58 +12143,6 @@ describe("ChatMessages scroll policy", () => {
       expect(getScrollNode().scrollTop).toBe(beforeHide);
       expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
       second.unmount();
-    });
-
-    it("retains the real chat reading evidence across hide and reveal without crediting an unpainted pane", async () => {
-      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-      const remember = vi.spyOn(taskOpenPaint, "rememberReading");
-      localStorage.setItem("traycer:perf:telemetry", "1");
-      let dispose: (() => void) | undefined;
-      try {
-        const messages = makeCompletedTranscript(200);
-        const key = "measurement-warm-reading";
-        const view = renderChatMessages({ messages, scrollStateKey: key });
-        await settleLegendList();
-        await enterFreeScrollingAwayFromEnd();
-        await fireScrollTopAndFlush(1800);
-        await settleLegendList();
-        const transcript = screen.getByTestId("chat-transcript-container");
-        const scope = transcript.parentElement;
-        if (!scope) throw new Error("Expected transcript scope");
-        scope.dataset.active = "true";
-        selectRoute(
-          {
-            epicId: "epic-1",
-            tabId: "measure-tab",
-            resource: "measure-chat",
-            instance: key,
-          },
-          "link",
-        );
-        dispose = commitOpeningPane({
-          element: scope,
-          epicId: "epic-1",
-          tabId: "measure-tab",
-          node: { id: "measure-chat", instanceId: key, type: "chat" },
-        });
-        await hideWithCollapsedScrollBox(view.rerenderWith);
-        expect(remember).toHaveBeenCalledWith(
-          transcript,
-          expect.objectContaining({ mode: "free-scrolling" }),
-        );
-        view.rerenderWith({ visible: true });
-        await settleLegendList();
-        expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
-        expect(
-          warn.mock.calls.map(([line]) => String(line)).join("\n"),
-        ).not.toContain('"stage":"useful-paint"');
-      } finally {
-        dispose?.();
-        abandonTaskOpen();
-        localStorage.removeItem("traycer:perf:telemetry");
-        remember.mockRestore();
-        warn.mockRestore();
-      }
     });
 
     it("a free-reading position survives a visibility hide/show cycle", async () => {

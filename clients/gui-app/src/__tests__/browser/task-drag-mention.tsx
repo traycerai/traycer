@@ -92,14 +92,20 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
+import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
+import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
+import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
+import type {
+  ArtifactProjection,
+  ChatProjection,
+} from "@/stores/epics/open-epic/types";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
   createFixtureMessengerFactory,
   createFixtureRunnerHost,
   createFixtureSessionHostClient,
   mountFixturePage,
-  openFixtureSession,
+  openFixtureSessionAtHost,
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
 import "@/index.css";
@@ -136,12 +142,26 @@ interface TaskDragProbe {
   readonly select: (chatId: string) => void;
   /** The canvas's panes, left to right, as the names of their tabs. */
   readonly panes: () => ReadonlyArray<ReadonlyArray<string>>;
+  /** Patches Build runner's chat record in the task store; `reset` restores it. */
+  readonly patchOtherBot: (patch: OtherBotPatch) => void;
+  /** Marks the thread set aside and shows All threads; `reset` restores it. */
+  readonly setThreadSetAside: (setAside: boolean) => void;
+  /** The open report-issue dialog's context code, or `null` if closed. */
+  readonly reportIssueCode: () => string | null;
   /** Whether a drag is in flight in the root provider. */
   readonly dragging: () => boolean;
   /** Whether the composer's chat draws as a bot's conversation. */
   readonly courierSkin: () => boolean;
   readonly reset: () => void;
 }
+
+type OtherBotPatch = Partial<{
+  readonly ownedByViewer: boolean;
+  readonly hostId: string | null;
+  readonly userId: string | null;
+  readonly title: string;
+  readonly chatKind: "bot" | "thread" | "agent" | null;
+}>;
 
 interface ChipSummary {
   readonly contextType: string;
@@ -236,12 +256,15 @@ function makeMeta(): SnapshotMetaEpic {
   };
 }
 
-const SESSION = openFixtureSession({
-  epicId: EPIC_ID,
-  userId: null,
-  meta: makeMeta(),
-  seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
-});
+const SESSION = openFixtureSessionAtHost(
+  {
+    epicId: EPIC_ID,
+    userId: null,
+    meta: makeMeta(),
+    seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
+  },
+  HOST_ID,
+);
 handleHostIds.set(SESSION, HOST_ID);
 
 function artifact(input: {
@@ -380,6 +403,79 @@ function childIdsOf(parentId: string | null): ReadonlyArray<string> {
   );
 }
 
+function seedChats(): void {
+  SESSION.store.setState({
+    chats: {
+      allIds: CHATS.map((chat) => chat.id),
+      byId: Object.fromEntries(CHATS.map((chat) => [chat.id, chat])),
+    },
+  });
+}
+
+function patchOtherBot(patch: OtherBotPatch): void {
+  SESSION.store.setState((state) => {
+    if (!Object.hasOwn(state.chats.byId, OTHER_BOT_ID)) return state;
+    const current = state.chats.byId[OTHER_BOT_ID];
+    const next: ChatProjection = {
+      ...current,
+      ...(patch.ownedByViewer !== undefined
+        ? { ownedByViewer: patch.ownedByViewer }
+        : {}),
+      ...(patch.hostId !== undefined ? { hostId: patch.hostId } : {}),
+      ...(patch.userId !== undefined ? { userId: patch.userId } : {}),
+      ...(patch.title !== undefined ? { title: patch.title } : {}),
+      ...(patch.chatKind !== undefined
+        ? { chatKind: patch.chatKind ?? undefined }
+        : {}),
+    };
+    return {
+      chats: {
+        ...state.chats,
+        byId: {
+          ...state.chats.byId,
+          [OTHER_BOT_ID]: next,
+        },
+      },
+    };
+  });
+}
+
+function setThreadSetAside(setAside: boolean): void {
+  useDesktopDialogStore.getState().setReportIssueAvailable(true);
+  useTaskPanelStore
+    .getState()
+    .setThreadFilter(VIEW_TAB_ID, setAside ? "all" : "mine");
+  SESSION.store.setState({
+    chatMigration: setAside
+      ? {
+          generation: "task-drag-set-aside",
+          seq: 1,
+          lastFinished: null,
+          result: {
+            runId: 1,
+            quiet: false,
+            outcome: "done",
+            reason: null,
+            kindlessAreUpdating: false,
+            exemptChatIds: [],
+            uncheckedChatIds: [],
+            setAsideChatIds: [
+              { ownerUserId: OWNER_ID, chatId: "task-drag-thread" },
+            ],
+            counts: { labelled: 0, unchecked: 0, setAside: 1, waiting: 0 },
+          },
+        }
+      : EMPTY_CHAT_MIGRATION_SLICE,
+  });
+}
+
+function reportIssueCode(): string | null {
+  const state = useDesktopDialogStore.getState();
+  return state.activeDialog === "report-issue"
+    ? (state.reportIssueContext?.code ?? null)
+    : null;
+}
+
 SESSION.store.setState({
   tree: {
     rootIds: childIdsOf(null),
@@ -396,11 +492,8 @@ SESSION.store.setState({
     allIds: ARTIFACTS.map((entry) => entry.id),
     byId: Object.fromEntries(ARTIFACTS.map((entry) => [entry.id, entry])),
   },
-  chats: {
-    allIds: CHATS.map((chat) => chat.id),
-    byId: Object.fromEntries(CHATS.map((chat) => [chat.id, chat])),
-  },
 });
+seedChats();
 
 // One open browser, so the Browsers panel has something to search: the header's
 // search button waits for a row.
@@ -842,7 +935,6 @@ function chatRecord(chatId: string, title: string): Chat {
     events: [],
     archivedAt: null,
     pinnedUserProviderHandle: null,
-    lastDeliveredRolesDigest: null,
   };
 }
 
@@ -1318,6 +1410,9 @@ export function Column(): ReactNode {
       focusedTile: focusedTileInstanceId,
       select: selectTab,
       panes: paneTabNames,
+      patchOtherBot,
+      setThreadSetAside,
+      reportIssueCode,
       dragging: () => useEpicDndStore.getState().activeSource !== null,
       courierSkin: () => courierSkinNow,
       reset: () => {
@@ -1326,6 +1421,14 @@ export function Column(): ReactNode {
             .getState()
             .clearDraft({ epicId: EPIC_ID, chatId });
         }
+        setThreadSetAside(false);
+        useDesktopDialogStore.setState({
+          activeDialog: null,
+          reportIssueContext: null,
+          reportIssueDraftContext: null,
+          lastConfirmedReport: null,
+        });
+        seedChats();
         seedCanvas();
         remount();
       },

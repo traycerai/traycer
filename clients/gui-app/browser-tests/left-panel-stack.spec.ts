@@ -4,8 +4,7 @@ import { centreOf, fixture, nextFrames, type Point } from "./support/fixtures";
 /**
  * The sidebar stack's drag gestures (L-166, L-181) on the real rail and the
  * real body, with real mouse input. The fixture seeds a stack of four -
- * Bots, Artifacts, Sharing, Git Diff - with every other panel standing alone,
- * and Threads after the stack.
+ * Bots, Artifacts, Sharing, Git Diff - with every other panel standing alone.
  */
 const STACK = fixture("left-panel-stack");
 
@@ -66,7 +65,6 @@ test("stacks a fifth panel dragged off the rail onto the open body", async ({
       "railSharing",
       "railGitDiff",
       "railTerminals",
-      "railThreads",
       "railBrowsers",
       "railSimulators",
       "railPullRequests",
@@ -109,7 +107,6 @@ test("reorders a stacked section dropped by its header past the next section", a
       "railSharing",
       "railArtifacts",
       "railGitDiff",
-      "railThreads",
       "railTerminals",
       "railBrowsers",
       "railSimulators",
@@ -140,7 +137,6 @@ test("takes a stacked section out to the rail when its header is dropped there",
       ["railBots", "railArtifacts", "railGitDiff"],
       "railArtifacts",
       "railGitDiff",
-      "railThreads",
       "railTerminals",
       "railBrowsers",
       "railSimulators",

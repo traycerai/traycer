@@ -1,14 +1,3 @@
-import {
-  afterVisibleFrame,
-  type PaintedFrame,
-  type ReusableJpeg,
-} from "@/lib/browser-view/sessions/frame-paint";
-import type { BrowserScreencastStreamCallbacks } from "@traycer-clients/shared/host-transport/browser-screencast-stream-client";
-import {
-  noteJpegArrival,
-  noteJpegPresented,
-  noteSurfaceFrame,
-} from "@/lib/perf/task-open-paint";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import {
   useCallback,
@@ -104,7 +93,6 @@ function showsDecodedJpeg(
     !element.hidden &&
     element.complete &&
     element.naturalWidth > 0 &&
-    element.naturalHeight > 0 &&
     element.currentSrc === image.src
   );
 }
@@ -141,7 +129,6 @@ type ScreencastViewportInput = Omit<
 >;
 
 export interface ScreencastImage extends ScreencastPresentedFrame {
-  readonly reusable?: ReusableJpeg;
   readonly src: string;
 }
 
@@ -275,18 +262,7 @@ type ScreencastStatePatch =
   | Partial<ScreencastRenderState>
   | ((base: ScreencastRenderState) => Partial<ScreencastRenderState>);
 
-export interface BoundBrowserViewer {
-  readonly mediaId: string;
-  readonly attach: (
-    callbacks: BrowserScreencastStreamCallbacks,
-  ) => BrowserScreencastStreamClient;
-  readonly painted: PaintedFrame;
-  readonly reset: () => void;
-  readonly signal: AbortSignal;
-}
-
 export interface ScreencastSessionOptions {
-  readonly viewer?: BoundBrowserViewer | undefined;
   readonly client: ScreencastHostClient | null;
   /**
    * The subscription's authorization scope: the epic whose canvas this tab is
@@ -436,8 +412,7 @@ function transportContinuity(
 export function useScreencastSession(
   options: ScreencastSessionOptions,
 ): ScreencastSession {
-  const { client, hostId, sessionId, tabId, visible, viewerId, viewer } =
-    options;
+  const { client, hostId, sessionId, tabId, visible, viewerId } = options;
   const appliedTouchRef = useAppliedNativeTouch(tabId);
   const runnerHost = useRunnerHostOrNull();
   const [networkGeneration, setNetworkGeneration] = useState(0);
@@ -718,56 +693,6 @@ export function useScreencastSession(
     freshJpegReceipts.current = null;
     notify();
   }, []);
-  const boundPainted = useRef(false);
-  const nextJpeg = useRef<ScreencastImage | null>(null);
-  const pendingPaint = useRef<(() => void) | null>(null);
-  const cancelPaint = useCallback(() => {
-    pendingPaint.current?.();
-    pendingPaint.current = null;
-    nextJpeg.current = null;
-    boundPainted.current = false;
-  }, []);
-  useLayoutEffect(() => cancelPaint, [viewer, cancelPaint]);
-  const verifyPaint = useCallback(
-    (image: ScreencastImage) => {
-      if (
-        viewer !== undefined &&
-        (!boundPainted.current || image.reusable !== undefined)
-      ) {
-        const element = imageRef.current;
-        if (
-          element === null ||
-          !showsDecodedJpeg(element, image) ||
-          viewer.signal.aborted
-        )
-          return;
-        pendingPaint.current?.();
-        pendingPaint.current = afterVisibleFrame(
-          element,
-          () =>
-            !viewer.signal.aborted &&
-            imageRef.current === element &&
-            showsDecodedJpeg(element, image),
-          (visible) => {
-            pendingPaint.current = null;
-            const next = nextJpeg.current;
-            nextJpeg.current = null;
-            if (viewer.signal.aborted) return;
-            if (visible) {
-              boundPainted.current = true;
-              viewer.painted(
-                image.reusable ?? null,
-                element.naturalWidth,
-                element.naturalHeight,
-              );
-            }
-            if (next !== null) patchStreamState({ image: next });
-          },
-        );
-      }
-    },
-    [patchStreamState, viewer],
-  );
   const notePresented = useCallback(
     (image: ScreencastImage) => {
       if (
@@ -783,8 +708,6 @@ export function useScreencastSession(
       ) {
         notifyFreshPixels();
       }
-      verifyPaint(image);
-      noteJpegPresented(image, imageRef.current, overlayButtonRef.current);
       hostSilenceRef.current?.noteJpegPresented(image);
       onJpegPresentedRef.current?.(image);
       setHasPainted(true);
@@ -795,7 +718,7 @@ export function useScreencastSession(
           : withLivePixels(base, "jpeg"),
       );
     },
-    [controller, patchStreamState, notifyFreshPixels, verifyPaint],
+    [controller, patchStreamState, notifyFreshPixels],
   );
 
   // Input held for a stream that has not opened outlives a replaced
@@ -856,11 +779,7 @@ export function useScreencastSession(
     // reply channel is this stream, and the host re-attaches (and re-offers)
     // on the next subscribe.
     const media = acquireBrowserMediaEntry({
-      key: {
-        hostId,
-        sessionId: viewer === undefined ? sessionId : viewer.mediaId,
-        tabId,
-      },
+      key: { hostId, sessionId, tabId },
       createPeer: createBrowserMediaPeer,
     });
     const captureVideo = (): void => {
@@ -1068,18 +987,7 @@ export function useScreencastSession(
       // Ack at arrival so the host can send its next frame before paint.
       const run = controller.noteFrameArrived(frame.sequence, frame.metadata);
       if (binaryPayload === null) return;
-      const provenance = "provenance" in frame ? frame.provenance : null;
-      if (
-        viewer !== undefined &&
-        (provenance === null || provenance.replaySeed)
-      )
-        return;
       const image: ScreencastImage = {
-        ...(viewer !== undefined &&
-        provenance !== null &&
-        provenance.reuse !== null
-          ? { reusable: { reuse: provenance.reuse, bytes: binaryPayload } }
-          : {}),
         src: `data:image/jpeg;base64,${bytesToBase64(binaryPayload)}`,
         sequence: frame.sequence,
         run,
@@ -1090,12 +998,8 @@ export function useScreencastSession(
         }
         freshJpegReceipts.current.add(image);
       }
-      noteJpegArrival(image);
       hostSilence.noteJpegReceived(image);
-      // Keep the decoded source stable through its paint opportunity. A
-      // continuous stream otherwise replaces it before either RAF can verify it.
-      if (pendingPaint.current !== null) nextJpeg.current = image;
-      else patchStreamState({ image });
+      patchStreamState({ image });
     };
 
     const onCaptureMode = (mode: BrowserScreencastCaptureMode): void => {
@@ -1153,23 +1057,10 @@ export function useScreencastSession(
       }));
     };
 
-    const onSessionControlFrame = (
+    const onKeyboardStateFrame = (
       frame: BrowserScreencastServerFrame,
     ): boolean => {
       switch (frame.kind) {
-        case "frameInvalidated":
-          if (viewer === undefined) return true;
-          cancelPaint();
-          controller.retirePresentedFrame();
-          controller.setInputEnabled(false);
-          imageRef.current?.removeAttribute("src");
-          patchStreamState({
-            image: null,
-            heldPresentation: null,
-            lifecycle: "waiting",
-          });
-          viewer.reset();
-          return true;
         case "textFieldReady":
           controller.noteTextFieldReady(frame.supported);
           return true;
@@ -1198,7 +1089,7 @@ export function useScreencastSession(
       binaryPayload: Uint8Array | null,
     ): void => {
       if (stream !== null && !isCurrent()) return;
-      if (onSessionControlFrame(frame)) return;
+      if (onKeyboardStateFrame(frame)) return;
       // A fresh capture the client has not presented yet: the ack-tracking
       // sequence resets so the ended plane's stale one cannot linger.
       if (PRESENTED_SEQUENCE_RESET_KINDS.has(frame.kind)) {
@@ -1296,31 +1187,28 @@ export function useScreencastSession(
       });
     };
 
-    stream =
-      viewer !== undefined
-        ? viewer.attach({ onServerFrame, onConnectionStatus })
-        : new BrowserScreencastStreamClient({
-            wsStreamClient: client,
-            scope,
-            sessionId,
-            tabId,
-            viewerId: viewerId ?? null,
-            maxWidth: profile.maxWidth,
-            maxHeight: profile.maxHeight,
-            quality: profile.quality,
-            format: "jpeg",
-            // Every shell drives the tab it shows: phone, web and desktop alike.
-            // The host still honours `"viewer"` from older builds that declare it.
-            role: "tile",
-            // Read at subscribe time rather than held as a value: in the common
-            // order the open that minted it resolved before this tile could mount.
-            // `handoffTokenGeneration` in the deps covers the other order - a token
-            // recorded after this stream opened re-runs the effect, so the opener
-            // presents it instead of leaving the host's claim held until some
-            // unrelated re-subscribe. A spent token presented again is inert there.
-            handoffToken: handoffTokenFor({ hostId, sessionId, tabId }),
-            callbacks: { onServerFrame, onConnectionStatus },
-          });
+    stream = new BrowserScreencastStreamClient({
+      wsStreamClient: client,
+      scope,
+      sessionId,
+      tabId,
+      viewerId: viewerId ?? null,
+      maxWidth: profile.maxWidth,
+      maxHeight: profile.maxHeight,
+      quality: profile.quality,
+      format: "jpeg",
+      // Every shell drives the tab it shows: phone, web and desktop alike.
+      // The host still honours `"viewer"` from older builds that declare it.
+      role: "tile",
+      // Read at subscribe time rather than held as a value: in the common
+      // order the open that minted it resolved before this tile could mount.
+      // `handoffTokenGeneration` in the deps covers the other order - a token
+      // recorded after this stream opened re-runs the effect, so the opener
+      // presents it instead of leaving the host's claim held until some
+      // unrelated re-subscribe. A spent token presented again is inert there.
+      handoffToken: handoffTokenFor({ hostId, sessionId, tabId }),
+      callbacks: { onServerFrame, onConnectionStatus },
+    });
     streamRef.current = stream;
     if (construction.opened) noteNegotiatedInput();
     const opened = stream;
@@ -1367,12 +1255,11 @@ export function useScreencastSession(
       setVideoStats(null);
       controller.noteStreamLost(true);
       controller.noteStreamDetached();
-      if (viewer === undefined) opened.close();
+      opened.close();
     };
   }, [
     client,
     controller,
-    cancelPaint,
     scope,
     handoffTokenGeneration,
     hostId,
@@ -1386,7 +1273,6 @@ export function useScreencastSession(
     sessionId,
     tabId,
     viewerId,
-    viewer,
     visible,
   ]);
 
@@ -1474,8 +1360,6 @@ export function useScreencastSession(
           videoGeometryRef.current = size;
           patchStreamState({ paintedSize: size });
         }
-        if (metadata !== null)
-          noteSurfaceFrame(element, overlayButtonRef.current);
         hostSilenceRef.current?.noteVideoPresented(media);
         if (awaitingVideoFrameRef.current) {
           awaitingVideoFrameRef.current = false;

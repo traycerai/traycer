@@ -161,7 +161,6 @@ function emitOwnerSnapshot(callbacks: ChatStreamCallbacks): void {
         events: [],
         archivedAt: null,
         pinnedUserProviderHandle: null,
-        lastDeliveredRolesDigest: null,
       },
       access: {
         role: "owner",

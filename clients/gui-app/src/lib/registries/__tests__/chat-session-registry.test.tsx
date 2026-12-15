@@ -65,14 +65,7 @@ import {
   type ChatOpenAddress,
 } from "@/lib/chats/chat-open-expectations";
 import type { ChatOpenExpectation } from "@traycer/protocol/host/agent/gui/subscribe";
-import {
-  readBoundChatSessions,
-  readChatTileSurfaceOwner,
-  readMountedChatTileBinding,
-  useChatTileLiveSurface,
-  type ChatTileOpening,
-} from "@/lib/chats/chat-tile-surface-owner";
-import { mountLiveSurface } from "@/lib/chats/__tests__/mounted-surface-fixtures";
+import { useChatTileLiveSurface } from "@/lib/chats/chat-tile-surface-owner";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import {
   MANUAL_TILE_OPEN,
@@ -3047,116 +3040,5 @@ describe("the registry watches the canvas for its tile session record from the f
     expect(addresses.map((address) => address.current)).toEqual(
       instances.map(() => null),
     );
-  });
-});
-
-describe("mounted chat opening owner proof", () => {
-  const EPIC_ID = "mounted-opening-epic";
-  const CHAT_ID = "mounted-opening-chat";
-  const HOST_ID = "mounted-opening-host";
-  const INSTANCE_ID = "mounted-opening-tile";
-  const OWNER_ID = "mounted-opening-owner";
-  const ADDRESS = { epicId: EPIC_ID, chatId: CHAT_ID, hostId: HOST_ID };
-
-  afterEach(() => {
-    cleanup();
-    __resetChatOpenExpectationsForTests();
-    useAuthStore.setState({ profile: null, status: "signed-out" });
-  });
-
-  function mountOpening(overrides: {
-    readonly openingOwnerId?: string;
-    readonly expectationToken?: string | null;
-    readonly permits?: () => boolean;
-  }) {
-    signInTo(useAuthStore);
-    const filed = installChatOpenExpectation(
-      ADDRESS,
-      { ownerUserId: OWNER_ID, publicId: "agt-public-1" },
-      "agt-public-1",
-    );
-    if (filed.kind !== "filed" && filed.kind !== "joined") {
-      throw new Error("the mounted opening expectation was not filed");
-    }
-    const opening: ChatTileOpening = {
-      hostId: HOST_ID,
-      instanceId: INSTANCE_ID,
-      ownerUserId: overrides.openingOwnerId ?? OWNER_ID,
-      expectationToken: overrides.expectationToken ?? filed.token,
-      permits: overrides.permits ?? (() => true),
-      canAct: () => true,
-    };
-    return mountLiveSurface({
-      epicId: EPIC_ID,
-      chatId: CHAT_ID,
-      hostId: HOST_ID,
-      instanceId: INSTANCE_ID,
-      ownerTag: OWNER_ID,
-      shownOwnerUserId: OWNER_ID,
-      viewerUserId: CHAT_PROFILE_USER_ID,
-      opening,
-    });
-  }
-
-  const ownerQuery = {
-    epicId: EPIC_ID,
-    chatId: CHAT_ID,
-    hostId: HOST_ID,
-    instanceId: INSTANCE_ID,
-    ownerUserId: OWNER_ID,
-  };
-
-  it("admits the currently mounted, stamped owner surface without a registry lease", () => {
-    const mounted = mountOpening({});
-    const binding = readMountedChatTileBinding(INSTANCE_ID);
-
-    expect(binding).not.toBeNull();
-    expect(binding?.opening?.ownerUserId).toBe(OWNER_ID);
-    expect(readChatTileSurfaceOwner(ownerQuery)).toBe(OWNER_ID);
-    expect(
-      readBoundChatSessions({
-        epicId: EPIC_ID,
-        chatId: CHAT_ID,
-        hostId: HOST_ID,
-        ownerUserId: OWNER_ID,
-      }),
-    ).toMatchObject([{ handle: binding?.handle }]);
-    expect(getChatSessionRegistry().peek(EPIC_ID, CHAT_ID, HOST_ID)).toBeNull();
-
-    mounted.unmount();
-  });
-
-  it.each([
-    ["owner", { openingOwnerId: "different-owner" }],
-    ["expectation", { expectationToken: "stale-expectation" }],
-  ] as const)(
-    "rejects a mounted opening with a mismatched %s",
-    (_name, overrides) => {
-      const mounted = mountOpening(overrides);
-
-      expect(readChatTileSurfaceOwner(ownerQuery)).toBeNull();
-      expect(
-        readBoundChatSessions({
-          epicId: EPIC_ID,
-          chatId: CHAT_ID,
-          hostId: HOST_ID,
-          ownerUserId: OWNER_ID,
-        }),
-      ).toEqual([]);
-
-      mounted.unmount();
-    },
-  );
-
-  it("rechecks opening permission and retracts proof after its mount ends", () => {
-    let permitted = true;
-    const mounted = mountOpening({ permits: () => permitted });
-    expect(readChatTileSurfaceOwner(ownerQuery)).toBe(OWNER_ID);
-
-    permitted = false;
-    expect(readChatTileSurfaceOwner(ownerQuery)).toBeNull();
-    mounted.unmount();
-    expect(readMountedChatTileBinding(INSTANCE_ID)).toBeNull();
-    expect(readChatTileSurfaceOwner(ownerQuery)).toBeNull();
   });
 });

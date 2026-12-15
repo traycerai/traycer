@@ -5,6 +5,7 @@ import { EMPTY_PROJECTED_SLICES } from "@/stores/epics/open-epic/types";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { epicAgentMentionEntriesFromEpic } from "../use-mention-items";
 import {
+  chatMentionableInBox,
   chatMentionEntry,
   NO_TASK_BOT_MENTION_ENTRIES,
   taskBotMentionEntries,
@@ -401,9 +402,10 @@ describe("taskChatMentionEntry", () => {
 
   it("names a worker as the Agents category does", () => {
     const row = epicAgentMentionEntriesFromEpic(
-      stateOf(ALL).chats,
+      stateOf(ALL),
       EPIC_ID,
       EPIC_TITLE,
+      null,
     ).find((entry) => entry.chatId === "agent-a");
     expect(row).toBeDefined();
     expect(entryFor("agent-a", null)).toEqual(row);
@@ -429,5 +431,35 @@ describe("taskChatMentionEntry", () => {
 
   it("offers nothing for a chat the task does not hold", () => {
     expect(entryFor("elsewhere", null)).toBeNull();
+  });
+});
+
+describe("chatMentionableInBox", () => {
+  it("allows any chat when the box has no chat yet", () => {
+    const state = stateOf(ALL);
+    expect(chatMentionableInBox(state, "bot-a", null)).toBe(true);
+    expect(chatMentionableInBox(state, "thread-b", null)).toBe(true);
+    expect(chatMentionableInBox(state, "agent-a", null)).toBe(true);
+  });
+
+  it("forbids the box's own chat and its own bot (including from a thread or worker)", () => {
+    const state = stateOf(ALL);
+    expect(chatMentionableInBox(state, "bot-a", "bot-a")).toBe(false);
+    expect(chatMentionableInBox(state, "thread-b", "thread-b")).toBe(false);
+    expect(chatMentionableInBox(state, "agent-a", "agent-a")).toBe(false);
+    expect(chatMentionableInBox(state, "bot-b", "thread-b")).toBe(false);
+    expect(chatMentionableInBox(state, "bot-a", "agent-a")).toBe(false);
+    expect(chatMentionableInBox(state, "bot-a", "agent-a2")).toBe(false);
+    expect(chatMentionableInBox(state, "bot-b", "agent-t")).toBe(false);
+  });
+
+  it("allows other chats, including a thread or worker in its bot's box, and handles an unloaded parent chain", () => {
+    const orphan = chat("orphan", "Orphan", { parentId: "not-arrived" });
+    const state = stateOf([...ALL, orphan]);
+    expect(chatMentionableInBox(state, "thread-b", "bot-b")).toBe(true);
+    expect(chatMentionableInBox(state, "agent-a", "bot-a")).toBe(true);
+    expect(chatMentionableInBox(state, "bot-a", "bot-b")).toBe(true);
+    expect(chatMentionableInBox(state, "bot-a", "orphan")).toBe(true);
+    expect(chatMentionableInBox(state, "orphan", "orphan")).toBe(false);
   });
 });

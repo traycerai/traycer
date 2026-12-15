@@ -3,8 +3,8 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
 // The line over a thread: the thread's bot (a button that opens the bot's
-// chat) and the thread's title, with no eye: the view eye is under the
-// composer. A bot named by its generated title can be long: its name
+// chat) and the thread's title, with no eye: the view eye floats over the
+// conversation. A bot named by its generated title can be long: its name
 // truncates, capped at half the row, and the title keeps room. Widths are the
 // claim, so a real browser.
 

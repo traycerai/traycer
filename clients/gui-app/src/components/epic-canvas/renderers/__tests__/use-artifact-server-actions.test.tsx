@@ -60,7 +60,6 @@ describe("action admission on an authoritative deletion", () => {
       commentThreadUpserts: [],
       commentThreadRemovals: [],
       epicMeta: null,
-      roleClaims: null,
     });
     if (deleted.kind !== "delta")
       throw new Error("Expected deletion transition");

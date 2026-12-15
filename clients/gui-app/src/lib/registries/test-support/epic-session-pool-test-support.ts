@@ -529,7 +529,6 @@ export function poolStateLaneSnapshot(authorityEpoch: string, title: string) {
     epicMeta: { revision: 0, meta: { title, updatedAt: 1000 } },
     artifactRecords: [],
     deletedArtifacts: [],
-    roleClaims: { revision: 0, claims: [] },
     commentThreads: [],
   });
   if (frame.kind !== "snapshot") throw new Error("expected state snapshot");

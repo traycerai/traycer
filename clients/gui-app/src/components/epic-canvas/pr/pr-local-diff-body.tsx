@@ -8,13 +8,13 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import {
-  ReviewOpeningContext,
-  useReviewUnavailable,
-} from "@/components/epic-canvas/opening/review-opening-context";
 import { FileWarning } from "lucide-react";
 import { Virtuoso } from "react-virtuoso";
-import type { PrLocalDiffUnavailableReason } from "@traycer/protocol/host/pr-schemas";
+import type {
+  PrGetLocalDiffResponse,
+  PrGetLocalDiffSummaryResponseV11,
+  PrLocalDiffUnavailableReason,
+} from "@traycer/protocol/host/pr-schemas";
 import { DEFAULT_PR_LOCAL_FILE_DIFF_BYTE_BUDGET } from "@traycer/protocol/host/pr-schemas";
 import { Button } from "@/components/ui/button";
 import { BundleDiffFindRegistrationProvider } from "@/components/diff/bundle-diff-find-registration";
@@ -43,8 +43,6 @@ import {
 import {
   isHostUnsupportedError,
   usePrLocalFileDiffQuery,
-  type PrLocalDiffResult,
-  type PrLocalDiffSummaryResult,
   type PrLocalDiffTarget,
 } from "@/hooks/pr/use-pr-local-diff";
 import { useBundleDiffScrollRestoration } from "@/hooks/scroll/use-bundle-diff-scroll-restoration";
@@ -52,7 +50,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { PrDiffTileRef } from "@/stores/epics/canvas/types";
 
 type PrLocalDiffSummarySuccess = Extract<
-  PrLocalDiffSummaryResult,
+  PrGetLocalDiffSummaryResponseV11,
   { kind: "summary" }
 >;
 
@@ -220,9 +218,9 @@ export function PrLocalDiffBody(props: {
   readonly viewTabId: string;
   readonly target: PrLocalDiffTarget | null;
   /** The summary response, when the host supports the split methods. */
-  readonly summary: PrLocalDiffSummaryResult | null;
+  readonly summary: PrGetLocalDiffSummaryResponseV11 | null;
   /** The monolith response, only in `E_HOST_UNSUPPORTED` fallback mode. */
-  readonly monolith: PrLocalDiffResult | null;
+  readonly monolith: PrGetLocalDiffResponse | null;
   /** Bounded range-drift recovery - see the tile's `handleRangeDrift`. */
   readonly onRangeDrift: () => void;
   readonly prUrl: string | null;
@@ -315,10 +313,9 @@ export function PrLocalDiffBody(props: {
 
   return (
     <PrLocalDiffUnavailable
-      sentence={unavailableSentence(
-        props.summary ?? props.monolith,
-        props.target,
-      )}
+      summary={props.summary}
+      monolith={props.monolith}
+      hasTarget={props.target !== null}
       prUrl={props.prUrl}
     />
   );
@@ -330,28 +327,32 @@ export function PrLocalDiffBody(props: {
  * real `unavailable` frame; none can name a specific cause, so they get the
  * "no checkout" line rather than a guess.
  */
-function unavailableSentence(
-  result: PrLocalDiffSummaryResult | PrLocalDiffResult | null,
-  target: PrLocalDiffTarget | null,
-): string {
-  if (target && result?.kind === "unavailable")
-    return UNAVAILABLE_SENTENCE[result.reason];
-  if (result?.kind === "drift" && target?.headRefOid && target.baseRefOid) {
-    const headChanged = result.localHeadOid !== target.headRefOid;
-    const baseChanged = result.baseOid !== target.baseRefOid;
-    if (headChanged && baseChanged)
-      return "Both local branches differ from this pull request. Sync both branches with GitHub, then refresh the diff.";
-    if (headChanged)
-      return `Your local branch is at ${result.localHeadOid.slice(0, 7)}, but this pull request is at ${target.headRefOid.slice(0, 7)}. Sync the branch with GitHub, then refresh the diff.`;
-    return `Your local base branch is at ${result.baseOid.slice(0, 7)}, but this pull request uses ${target.baseRefOid.slice(0, 7)}. Fetch the base branch, then refresh the diff.`;
-  }
-  return UNAVAILABLE_SENTENCE["no-local-checkout"];
+function unavailableReason(
+  summary: PrGetLocalDiffSummaryResponseV11 | null,
+  monolith: PrGetLocalDiffResponse | null,
+): PrLocalDiffUnavailableReason | null {
+  if (summary?.kind === "unavailable") return summary.reason;
+  if (monolith?.kind === "unavailable") return monolith.reason;
+  return null;
 }
 
+// No error-shaped variant on purpose: a transport failure has no `unavailable`
+// frame, so it lands here with `reason === null` and renders the same
+// "no checkout" line the pre-split view rendered for it - errors and genuine
+// misses have never been told apart on this surface, and the per-file error
+// blocks (split mode) are where a transient failure actually surfaces now.
 function PrLocalDiffUnavailable(props: {
-  readonly sentence: string;
+  readonly summary: PrGetLocalDiffSummaryResponseV11 | null;
+  readonly monolith: PrGetLocalDiffResponse | null;
+  readonly hasTarget: boolean;
   readonly prUrl: string | null;
 }): ReactNode {
+  const reason = unavailableReason(props.summary, props.monolith);
+  const sentence =
+    reason !== null && props.hasTarget
+      ? UNAVAILABLE_SENTENCE[reason]
+      : UNAVAILABLE_SENTENCE["no-local-checkout"];
+
   return (
     <div
       className="flex h-full min-h-0 flex-col items-center justify-center gap-3 px-6 text-center"
@@ -361,9 +362,7 @@ function PrLocalDiffUnavailable(props: {
         className="size-5 shrink-0 text-muted-foreground"
         aria-hidden
       />
-      <p className="max-w-prose text-ui-sm text-muted-foreground">
-        {props.sentence}
-      </p>
+      <p className="max-w-prose text-ui-sm text-muted-foreground">{sentence}</p>
       {props.prUrl !== null ? (
         <PrExternalGitHubLink
           href={`${props.prUrl}/files`}
@@ -417,7 +416,6 @@ function PrLocalDiffFilesView(props: {
   // Same lifetime as the find session above, on purpose - see the type's doc.
   const loadApprovals = usePrSectionLoadApprovalsState();
 
-  useReviewUnavailable(props.files.length === 0);
   if (props.files.length === 0) {
     return (
       <div
@@ -523,7 +521,6 @@ function PrLocalDiffFileSection(props: {
     node.view.collapsedFileKeys,
     file,
   );
-  useReviewUnavailable(collapsed);
   const { viewTabId } = props;
   const toggle = useCallback((): void => {
     toggleCollapsed(viewTabId, node.id, fileKey);
@@ -557,7 +554,6 @@ function PrLocalDiffFileSection(props: {
     >
       <button
         type="button"
-        data-pane-read=""
         onClick={toggle}
         aria-expanded={!collapsed}
         data-testid="pr-diff-file"
@@ -845,7 +841,6 @@ function PrLocalFileDiffContent(props: {
     responseFailed,
   ]);
 
-  useReviewUnavailable(query.error !== null);
   if (query.isPending) {
     return (
       <DiffContentLoadingSkeleton
@@ -923,7 +918,6 @@ function PrPatchContent(props: {
   readonly preferences: DiffViewerPreferences;
 }): ReactNode {
   const bundleFindRegistration = useBundleDiffFindRegistrationContext();
-  const opening = use(ReviewOpeningContext);
   const { cacheKey, fileId, isTruncated } = props.find;
   // Registered BEFORE the hunk check on purpose: a header-only change has no
   // rows to search, but leaving it unregistered would count it as "unloaded"
@@ -948,7 +942,6 @@ function PrPatchContent(props: {
   }
   return (
     <DiffContentPrimitive
-      onDrawn={opening?.onPaint}
       patch={props.patch}
       cacheScope={props.cacheScope}
       mode={props.preferences.mode}
@@ -971,7 +964,6 @@ function PrLargeDiffPlaceholder(props: {
   readonly path: string;
   readonly onLoad: () => void;
 }): ReactNode {
-  useReviewUnavailable(true);
   return (
     <div className="p-4">
       <div className="flex items-center justify-between gap-3 rounded-md border border-border/70 bg-muted/30 p-3">
@@ -985,7 +977,6 @@ function PrLargeDiffPlaceholder(props: {
           type="button"
           variant="outline"
           size="sm"
-          data-pane-read=""
           onClick={props.onLoad}
         >
           Load diff
@@ -996,7 +987,6 @@ function PrLargeDiffPlaceholder(props: {
 }
 
 function PrLocalDiffNote(props: { readonly children: ReactNode }): ReactNode {
-  useReviewUnavailable(true);
   return (
     <p className="px-3 py-4 text-ui-xs text-muted-foreground/70">
       {props.children}

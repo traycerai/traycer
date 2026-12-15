@@ -686,16 +686,6 @@ vi.mock(
   },
 );
 
-vi.mock(
-  "@/hooks/runner/use-runner-feature-settings-query",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@/hooks/runner/use-runner-feature-settings-query")
-    >()),
-    useAgentRolesEnabled: () => false,
-  }),
-);
-
 vi.mock("@/hooks/host/use-host-directory-entry", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/host/use-host-directory-entry")
@@ -1027,7 +1017,6 @@ vi.mock("@/lib/epic-selectors", async () => {
     useChildIds: (parentId: string) =>
       testState.tree.childrenByParent[parentId] ?? [],
     useEpicActiveAgentIds: () => testState.activeAgentIds,
-    useEpicAgentRoleClaims: () => [],
     // Awareness reports a tier per working agent. An agent whose host did not
     // classify it reads as "turn", so tests that only set `activeAgentIds` keep
     // their pre-tier behaviour.

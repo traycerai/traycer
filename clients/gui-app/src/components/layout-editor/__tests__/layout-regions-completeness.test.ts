@@ -117,7 +117,6 @@ const EVERY_REGION_HIDDEN: LayoutOverrides = {
   // hidden.
   mic: { shown: "hidden" },
   railBots: { shown: "hidden" },
-  railThreads: { shown: "hidden" },
   railTerminals: { shown: "hidden" },
   railBrowsers: { shown: "hidden" },
   railSimulators: { shown: "hidden" },
@@ -175,9 +174,9 @@ function keysReachableFromRows(region: RegionId): ReadonlyArray<string> {
 }
 
 describe("the region registry covers every region", () => {
-  it("lists all twenty-eight regions, grouped by surface", () => {
-    expect(LAYOUT_REGION_IDS).toHaveLength(28);
-    expect(new Set(LAYOUT_REGION_IDS).size).toBe(28);
+  it("lists all twenty-seven regions, grouped by surface", () => {
+    expect(LAYOUT_REGION_IDS).toHaveLength(27);
+    expect(new Set(LAYOUT_REGION_IDS).size).toBe(27);
     const surfaceOrder = LAYOUT_REGION_IDS.map(
       (id) => regionFacts(id).surface,
     ).map((surface) =>
@@ -532,5 +531,12 @@ describe("the Position row against the default arrangement (L-57)", () => {
     expect(back.resourceSide).toBe(DEFAULT_ARRANGEMENT.resourceSide);
     expect(back.usageHost).toBe("header");
     expect(back.usageSide).toBe("right");
+  });
+
+  it("exposes no Threads region in the layout editor", () => {
+    expect(LAYOUT_REGION_IDS).not.toContain("railThreads");
+    expect(
+      Object.values(LAYOUT_REGIONS).map((region) => region.name),
+    ).not.toContain("Threads");
   });
 });

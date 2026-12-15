@@ -3,13 +3,7 @@
  * per-test lifecycle hooks, and fixtures shared across sibling test files.
  */
 import { mountLiveSurface } from "@/lib/chats/__tests__/mounted-surface-fixtures";
-import {
-  StrictMode,
-  createElement,
-  useEffect,
-  useSyncExternalStore,
-  type ReactNode,
-} from "react";
+import { StrictMode, createElement, useEffect, type ReactNode } from "react";
 import {
   act,
   cleanup,
@@ -22,7 +16,6 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { afterEach, beforeEach, expect, onTestFinished, vi } from "vitest";
-import type { RoleClaim } from "@traycer/protocol/persistence/epic/role-claims";
 import { CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
   recordNegotiatedHostMethods,
@@ -70,7 +63,6 @@ import {
 import { PoolChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { handleHostIds } from "@/lib/registries/epic-session-registry";
-import { AgentRolesEnabledContext } from "@/hooks/runner/use-runner-feature-settings-query";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
@@ -86,7 +78,6 @@ export const PUBLIC_A = AGENT_ID;
 export const CHAT_A_ID = "b1c2d3e4-1111-4222-8333-444455556666";
 export const CHAT_B_ID = "c7d8e9f0-aaaa-4bbb-8ccc-ddddeeeeffff";
 export const CHAT_C_ID = "d3e4f5a6-1111-4222-8333-444455556666";
-export const CLAIM_SUFFIX = "-aaaa-4bbb-8ccc-ddddeeeeffff";
 
 const hoistedMocks = vi.hoisted(() => {
   const request =
@@ -126,12 +117,6 @@ const hoistedMocks = vi.hoisted(() => {
       // The peer the click asks to look the agent up.
       hostId: "host-test",
       listeners: new Set<() => void>(),
-    },
-    agentRoles: { enabled: true, listeners: new Set<() => void>() },
-    drawLegacyAgent: false,
-    freezeDrawnClaim: false,
-    roleClaims: {
-      current: {},
     },
   };
 });
@@ -183,18 +168,6 @@ export const serving = hoistedServing;
 export function setHostReady(ready: boolean): void {
   mocks.readiness.ready = ready;
   for (const listener of mocks.readiness.listeners) listener();
-}
-
-export function setAgentRolesEnabled(enabled: boolean): void {
-  mocks.agentRoles.enabled = enabled;
-  for (const listener of mocks.agentRoles.listeners) listener();
-}
-
-function subscribeAgentRoles(listener: () => void): () => void {
-  mocks.agentRoles.listeners.add(listener);
-  return () => {
-    mocks.agentRoles.listeners.delete(listener);
-  };
 }
 
 // The directory entry a tile's serving reader sees for the chat's host: the
@@ -302,42 +275,6 @@ vi.mock("@/lib/tab-navigation", async (importOriginal) => ({
   navigateToTabIntent: hoistedMocks.navigateToTabIntent,
 }));
 
-vi.mock(
-  "@/components/chat/agent-reference-resolution",
-  async (importOriginal) => {
-    const actual =
-      await importOriginal<
-        typeof import("@/components/chat/agent-reference-resolution")
-      >();
-    return {
-      ...actual,
-      resolveAgentReference: (
-        input: Parameters<typeof actual.resolveAgentReference>[0],
-      ) => {
-        if (!hoistedMocks.drawLegacyAgent)
-          return actual.resolveAgentReference(input);
-        const legacy = actual.resolveLegacyAgentReference(input);
-        return legacy === null
-          ? { kind: "none" }
-          : { ...legacy, kind: "legacy" };
-      },
-    };
-  },
-);
-
-vi.mock("@/lib/epic-selectors", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/epic-selectors")>();
-  return {
-    ...actual,
-    useEpicAgentRoleClaimsByAgentId: () => {
-      const claims = actual.useEpicAgentRoleClaimsByAgentId();
-      return hoistedMocks.freezeDrawnClaim
-        ? hoistedMocks.roleClaims.current
-        : claims;
-    },
-  };
-});
-
 vi.mock("@/hooks/epic/use-epic-tile-navigation", async (importOriginal) => {
   const actual =
     await importOriginal<
@@ -393,10 +330,6 @@ export function getQueryClient(): QueryClient {
 }
 
 function Providers(props: { readonly children: ReactNode }): ReactNode {
-  const agentRolesEnabled = useSyncExternalStore(
-    subscribeAgentRoles,
-    () => mocks.agentRoles.enabled,
-  );
   return createElement(
     StrictMode,
     null,
@@ -404,13 +337,9 @@ function Providers(props: { readonly children: ReactNode }): ReactNode {
       QueryClientProvider,
       { client: queryClient },
       createElement(
-        AgentRolesEnabledContext,
-        { value: agentRolesEnabled },
-        createElement(
-          ChatServingWitnessContext.Provider,
-          { value: serving.witness },
-          createElement(TooltipProvider, null, props.children),
-        ),
+        ChatServingWitnessContext.Provider,
+        { value: serving.witness },
+        createElement(TooltipProvider, null, props.children),
       ),
     ),
   );
@@ -420,11 +349,6 @@ export function messageIn(
   handle: OpenEpicStoreHandle,
   markdown: string,
 ): ReactNode {
-  // The role claims the test names are the store's, which the chip's draw and
-  // the legacy lookup at the click both read.
-  handle.store.setState({
-    agentRoles: { byAgentId: mocks.roleClaims.current },
-  });
   return createElement(
     EpicSessionContext,
     { value: handle },
@@ -463,17 +387,6 @@ export function statePublicIds(
       }),
     ),
   );
-}
-
-export function roleClaim(claimId: string, agentId: string): RoleClaim {
-  return {
-    claimId,
-    agentId,
-    userId: "user-1",
-    role: "reviewer",
-    scope: "the change",
-    claimedAt: 1_700_000_000_000,
-  };
 }
 
 export function addressOf(chatId: string) {
@@ -925,10 +838,6 @@ beforeEach(() => {
   });
   mocks.readiness.ready = true;
   mocks.readiness.hostId = "host-test";
-  mocks.agentRoles.enabled = true;
-  mocks.roleClaims.current = {};
-  mocks.freezeDrawnClaim = false;
-  mocks.drawLegacyAgent = false;
   mocks.settleAttempt.mockReset();
   // Unless a test says otherwise, the attempt reaches a peer at the line.
   mocks.settleAttempt.mockImplementation((hostId) => {

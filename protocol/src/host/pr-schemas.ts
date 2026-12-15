@@ -702,19 +702,6 @@ export type PrSubscribeDetailServerFrame = z.infer<
   typeof prSubscribeDetailServerFrameSchema
 >;
 
-export const prSubscribeDetailServerFrameSchemaV11 = lazySchema(() => {
-  const [snapshot, updated, error] = prSubscribeDetailServerFrameSchema.options;
-  const baseOid = z
-    .string()
-    .regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u)
-    .optional();
-  return z.discriminatedUnion("kind", [
-    snapshot.extend({ baseOid }),
-    updated.extend({ baseOid }),
-    error,
-  ]);
-});
-
 // ---- Shared client frame --------------------------------------------------- //
 
 /**

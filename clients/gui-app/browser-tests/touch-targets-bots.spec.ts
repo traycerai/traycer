@@ -80,7 +80,7 @@ const SURFACES: readonly Surface[] = [
     desktop: { width: null, height: 32 },
   },
   {
-    name: "the view eye under the composer",
+    name: "the view eye",
     kind: "hit",
     open: async (page) => {
       await page.goto(fixture("courier-detailed-view-eye"));
@@ -188,24 +188,6 @@ const SURFACES: readonly Surface[] = [
         .first()
         .locator("xpath=ancestor::*[@data-testid='task-panel-thread-row'][1]"),
     desktop: { width: null, height: 28 },
-  },
-  {
-    name: "a one-line panel row (a thread in the Threads tab)",
-    kind: "height",
-    open: async (page, phone) => {
-      await page.goto(
-        `${fixture("task-panel-bot-row")}?drawer=${phone ? "1" : "0"}`,
-      );
-      await expect(
-        page.getByText("Old question", { exact: true }).last(),
-      ).toBeVisible();
-    },
-    target: (page) =>
-      page
-        .getByText("Old question", { exact: true })
-        .last()
-        .locator("xpath=ancestor::button[1]"),
-    desktop: { width: null, height: 32 },
   },
   {
     name: "the panel's Add a bot (a panel icon button)",

@@ -1,4 +1,3 @@
-import { startTaskLink } from "@/lib/perf/task-open";
 import { useQueryClient } from "@tanstack/react-query";
 import { invalidateTaskChatRecords } from "@/hooks/chats/use-epic-chat-records";
 import { useNavigate } from "@tanstack/react-router";
@@ -338,7 +337,6 @@ export function useAgentAddressOpen(args: {
         })
       )
         return;
-      const resume = startTaskLink(shown.identity.taskId);
       const click = new AbortController();
       // The tile instance this click placed: the serving state the open was
       // decided on is parked for it until it reads.
@@ -515,17 +513,15 @@ export function useAgentAddressOpen(args: {
         )
           return false;
         const held = heldExpectationAt(shown);
-        resume(() =>
-          openHere(
-            {
-              kind: "open-here",
-              agent: shown,
-              expected: null,
-              joinsHeldExpectation: held !== null,
-              ...(held === null ? {} : { heldToken: held.token }),
-            },
-            true,
-          ),
+        openHere(
+          {
+            kind: "open-here",
+            agent: shown,
+            expected: null,
+            joinsHeldExpectation: held !== null,
+            ...(held === null ? {} : { heldToken: held.token }),
+          },
+          true,
         );
         return true;
       };
@@ -540,26 +536,24 @@ export function useAgentAddressOpen(args: {
               raiseNotice(noticeAndRefreshMissingList(unavailableOpenNotice));
             return;
           case "open-here":
-            resume(() => openHere(verdict, false));
+            openHere(verdict, false);
             return;
           case "open-elsewhere":
             // The request names the public id and never the address: the task
             // it lands on asks again and opens by what it is told.
-            resume(() =>
-              navigateToTabIntent(
-                navigate,
-                openOrFocusEpicIntent({
-                  epicId: verdict.agent.identity.taskId,
-                  focus: {
-                    focusedAt: Date.now(),
-                    focusArtifactId: undefined,
-                    focusAgentPublicId: verdict.publicId,
-                    focusThreadId: undefined,
-                    migrationSource: undefined,
-                  },
-                }),
-                undefined,
-              ),
+            navigateToTabIntent(
+              navigate,
+              openOrFocusEpicIntent({
+                epicId: verdict.agent.identity.taskId,
+                focus: {
+                  focusedAt: Date.now(),
+                  focusArtifactId: undefined,
+                  focusAgentPublicId: verdict.publicId,
+                  focusThreadId: undefined,
+                  migrationSource: undefined,
+                },
+              }),
+              undefined,
             );
             return;
         }

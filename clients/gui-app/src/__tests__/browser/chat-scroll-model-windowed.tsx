@@ -20,7 +20,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { useStore } from "zustand";
-import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import { requestAnswerMessageId } from "@/components/chat/segments/use-request-session";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -640,7 +640,6 @@ class WindowedHostDouble {
           isTitleEditedByUser: false,
           settings: null,
           archivedAt: null,
-          lastDeliveredRolesDigest: null,
           activeSessionChain: null,
           claudePendingWakes: [],
           pinnedUserProviderHandle: null,

@@ -13,14 +13,7 @@ import {
   type PublishedFeedbackDraft,
 } from "@/components/chat/segments/published-feedback-draft-context";
 import { useChatSandboxState } from "@/hooks/sandboxes/use-chat-sandbox-state";
-import {
-  use,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useState,
-  type ReactNode,
-} from "react";
+import { use, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { createStore, useStore } from "zustand";
 import type {
@@ -54,7 +47,6 @@ import {
   type HostReachability,
 } from "@/hooks/agent/use-host-reachability";
 import {
-  type StagedPublishedChat,
   useCloudChatTranscript,
   type CloudChatTranscriptState,
 } from "@/hooks/chats/use-cloud-chat-transcript";
@@ -85,7 +77,6 @@ import {
 } from "./chat-state-line";
 import { useChatTileHostLabel } from "./use-chat-tile-host-label";
 import { PublishedChatNotice } from "./published-chat-notice";
-import type { PublishedChatSource } from "@/lib/chats/published-chat-source";
 import { PublishedChatSourceProvider } from "@/lib/chats/published-chat-source-provider";
 import {
   publishedChatLockReason,
@@ -873,96 +864,14 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
   }
 
   return (
-    <PublishedChatContent
-      {...props}
-      source={publishedSource}
-      owner={owner}
-      applied={applied}
-      matchingCloudChat={matchingCloudChat}
-      state={state}
-      chatKind={chatKind}
-      live
-    />
-  );
-}
-
-export function ConfirmedPublishedChatTile(
-  props: PublishedChatTileProps & {
-    readonly staged: StagedPublishedChat;
-    readonly live: boolean;
-    readonly onPaint: () => void;
-  },
-): ReactNode {
-  const { node, epicId, staged, onPaint } = props;
-  const { state, conversion } = staged;
-  const row = state.read.chat;
-  const client = useTabHostClient();
-  const owner = usePublishedChatOwner(node, epicId, row);
-  const chatKind = useChatTitleKind(node.chatId);
-  const setAside = usePublishedChatSetAside(node);
-  const applied = useAppliedPublishedCopy({ state, conversion, epicId, node });
-  useLayoutEffect(() => {
-    if (applied !== null && !setAside) onPaint();
-  }, [applied, onPaint, setAside]);
-  if (setAside)
-    return (
-      <ChatTileSetAside
-        chatId={node.chatId}
-        testId={`published-chat-tile-set-aside-${node.id}`}
-      />
-    );
-  if (applied === null || row === null) return null;
-  return (
-    <PublishedChatContent
-      {...props}
-      source={{ identity: row.identity, client }}
-      owner={owner}
-      applied={applied}
-      matchingCloudChat={row}
-      state={state}
-      chatKind={chatKind}
-      live={props.live && row.isOwnedByViewer ? !row.isArchived : false}
-    />
-  );
-}
-
-function PublishedChatContent(
-  props: PublishedChatTileProps & {
-    readonly applied: AppliedPublishedCopy;
-    readonly matchingCloudChat: CloudChatSummary | null;
-    readonly source: PublishedChatSource;
-    readonly state: CloudChatTranscriptState;
-    readonly chatKind: ChatTitleKind;
-    readonly owner: PublishedChatOwner;
-    readonly live: boolean;
-  },
-): ReactNode {
-  const {
-    node,
-    applied,
-    owner,
-    matchingCloudChat,
-    state,
-    chatKind,
-    source: publishedSource,
-  } = props;
-  return (
     <div className="flex h-full min-h-0 flex-col" data-node-id={node.id}>
-      <PublishedChatDeadTileBanner
-        node={node}
-        epicId={props.epicId}
-        tabId={props.viewTabId}
-        owner={owner}
-        showsPublishedCopy
-      />
+      {deadTileBanner(true)}
       {/* Heavy content named by this copy is fetched through its publication. */}
-      {props.live ? (
-        <PendingSandboxSendForChat
-          epicId={props.epicId}
-          chatId={node.chatId}
-          tabId={props.viewTabId}
-        />
-      ) : null}
+      <PendingSandboxSendForChat
+        epicId={props.epicId}
+        chatId={node.chatId}
+        tabId={props.viewTabId}
+      />
       <PublishedChatSourceProvider source={publishedSource}>
         <PublishedSandboxStateLine
           node={node}
@@ -970,11 +879,8 @@ function PublishedChatContent(
           tabId={props.viewTabId}
           owner={owner}
         >
-          <PublishedFeedbackDraftContext
-            value={props.live ? publishedFeedbackDraft(owner) : null}
-          >
+          <PublishedFeedbackDraftContext value={publishedFeedbackDraft(owner)}>
             <ChatTileSessionView
-              openingReadOnly={!props.live}
               cloudChat={matchingCloudChat ?? undefined}
               ownerHostId={node.ownerHostId}
               ownerUserId={node.ownerUserId}
@@ -990,28 +896,24 @@ function PublishedChatContent(
               tileId={props.tileId}
               isActive={props.isActive}
               currentEpicId={props.epicId}
-              restingSandbox={props.live ? wakeOf(owner.sandbox) : undefined}
-              readOnlyNotice={
-                !props.live
-                  ? "Read only"
-                  : copyReadOnlyNotice(
-                      owner,
-                      publishedChatLockReason({
-                        ...owner.lockFacts,
-                        unreadableCount: applied.unreadableCount,
-                        fidelityNotice: applied.fidelityNotice,
-                        // A refresh has not changed the copy currently on screen.
-                        publishedAt: applied.publishedAt,
-                        refresh: publishedCopyRefresh(state, chatKind),
-                        chatKind,
-                      }),
-                    )
-              }
+              restingSandbox={wakeOf(owner.sandbox)}
+              readOnlyNotice={copyReadOnlyNotice(
+                owner,
+                publishedChatLockReason({
+                  ...owner.lockFacts,
+                  unreadableCount: applied.unreadableCount,
+                  fidelityNotice: applied.fidelityNotice,
+                  // A refresh has not changed the copy currently on screen.
+                  publishedAt: applied.publishedAt,
+                  refresh: publishedCopyRefresh(state, chatKind),
+                  chatKind,
+                }),
+              )}
             />
           </PublishedFeedbackDraftContext>
         </PublishedSandboxStateLine>
       </PublishedChatSourceProvider>
-      {props.live ? <ChatSandboxFooter line={owner.sandbox.line} /> : null}
+      <ChatSandboxFooter line={owner.sandbox.line} />
     </div>
   );
 }

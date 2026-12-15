@@ -1,5 +1,5 @@
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
-import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import { lexer, type MarkedToken, type Token, type Tokens } from "marked";
 import { segmentsShownInTranscript } from "@/stores/chats/hidden-transcript-notices";
 import {

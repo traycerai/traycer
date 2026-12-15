@@ -12,14 +12,6 @@
  * separately served major.
  */
 import { z } from "zod";
-import {
-  openViewBindingSchema,
-  openViewConfirmationSchema,
-} from "@traycer/protocol/host/open-view";
-import {
-  frameInvalidatedSchema,
-  frameProvenanceSchema,
-} from "@traycer/protocol/host/frame-provenance";
 import { defineRpcContract } from "@traycer/protocol/framework/index";
 import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
@@ -3946,24 +3938,9 @@ export const browserScreencastServerFrameSchema = lazySchema(() =>
       .strict(),
   ]),
 );
-export const BROWSER_SCREENCAST_FRAME_MINOR = 7;
-export const browserScreencastServerFrameV27Schema = lazySchema(() => {
-  const [started, image, ...rest] = browserScreencastServerFrameSchema.options;
-  return z.discriminatedUnion("kind", [
-    started,
-    image.extend({ provenance: frameProvenanceSchema }),
-    ...rest,
-    frameInvalidatedSchema.extend({
-      // Only an established viewer may continue on the same stream, after a
-      // fresh paint. An invalidation without a cause always ends the grant.
-      cause: z.enum(["navigation", "pause"]).optional(),
-    }),
-    openViewConfirmationSchema,
-  ]);
-});
-export type BrowserScreencastServerFrame =
-  | z.infer<typeof browserScreencastServerFrameSchema>
-  | z.infer<typeof browserScreencastServerFrameV27Schema>;
+export type BrowserScreencastServerFrame = z.infer<
+  typeof browserScreencastServerFrameSchema
+>;
 
 const browserScreencastControlIdentitySchema = {
   armEpoch: lazySchema(() => z.number().int().nonnegative()),
@@ -4503,18 +4480,5 @@ export const browserScreencastV26 = defineStreamRpcContract({
   } as const,
   openRequestSchema: browserScreencastOpenRequestSchema,
   serverFrameSchema: browserScreencastServerFrameSchema,
-  clientFrameSchema: browserScreencastClientFrameSchema,
-});
-
-export const browserScreencastOpenRequestV27Schema = lazySchema(() =>
-  browserScreencastOpenRequestSchema.extend({
-    opening: openViewBindingSchema.optional(),
-  }),
-);
-export const browserScreencastV27 = defineStreamRpcContract({
-  method: "browser.screencast",
-  schemaVersion: { major: 2, minor: BROWSER_SCREENCAST_FRAME_MINOR } as const,
-  openRequestSchema: browserScreencastOpenRequestV27Schema,
-  serverFrameSchema: browserScreencastServerFrameV27Schema,
   clientFrameSchema: browserScreencastClientFrameSchema,
 });

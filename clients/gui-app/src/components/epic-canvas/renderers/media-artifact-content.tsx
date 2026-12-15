@@ -283,7 +283,6 @@ function MediaElement({
           Couldn't play this file. Retry, or save it to open it.
         </p>
         <Button
-          data-pane-navigation=""
           variant="outline"
           size="sm"
           disabled={retrying}
@@ -316,10 +315,7 @@ function MediaElement({
     },
   };
   return (
-    <div
-      data-pane-navigation=""
-      className="flex min-h-0 flex-1 items-center justify-center"
-    >
+    <div className="flex min-h-0 flex-1 items-center justify-center">
       {kind === "video" ? (
         <video {...mediaProps} className="max-h-full max-w-full">
           <track kind="captions" />

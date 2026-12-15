@@ -1441,7 +1441,6 @@ function windowedChatRecord(): Record<string, unknown> {
     sessionRef: null,
     settings: null,
     archivedAt: null,
-    lastDeliveredRolesDigest: null,
   };
 }
 

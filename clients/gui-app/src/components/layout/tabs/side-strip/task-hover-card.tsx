@@ -35,6 +35,7 @@ import {
 import {
   openBotTab,
   showTaskPanel,
+  showTaskPanelThreads,
   useTaskPanelViewReachable,
 } from "@/components/task-bots/task-panel/task-panel-open";
 import { PanelIconButton } from "@/components/task-bots/task-panel/task-panel-parts";
@@ -414,10 +415,15 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
   ).length;
   const addBot = addBotAction;
   const botsReachable = useTaskPanelViewReachable("bots");
-  const threadsReachable = useTaskPanelViewReachable("threads");
-  const openPanel = (view: "bots" | "threads"): void => {
+  const openPanel = (): void => {
     task.onOpen();
-    showTaskPanel(task.id, view, null);
+    showTaskPanel(task.id, "bots", null);
+  };
+  // The threads the card counts are the person's own, which Bots lists under
+  // either filter, once no search stands in for its list.
+  const openThreads = (): void => {
+    task.onOpen();
+    showTaskPanelThreads(task.id);
   };
   return (
     <div className="flex flex-col py-1.5" data-testid="task-hover-card">
@@ -439,12 +445,7 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
           </PanelIconButton>
         )}
         {botsReachable ? (
-          <PanelIconButton
-            label="Open the full panel"
-            onClick={() => {
-              openPanel("bots");
-            }}
-          >
+          <PanelIconButton label="Open the full panel" onClick={openPanel}>
             <Maximize2 />
           </PanelIconButton>
         ) : null}
@@ -496,13 +497,11 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
           }
           label={`${String(more)} more ${more === 1 ? "bot" : "bots"}`}
           value={null}
-          onClick={() => {
-            openPanel("bots");
-          }}
+          onClick={openPanel}
         />
       ) : null}
       {/* A thread waiting on the person already reads Needs you on its bot's row. */}
-      {unread > 0 && threadsReachable ? (
+      {unread > 0 && botsReachable ? (
         <CardLinkRow
           icon={
             <MessagesSquare
@@ -512,9 +511,7 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
           }
           label="Threads"
           value={`${String(unread)} unread`}
-          onClick={() => {
-            openPanel("threads");
-          }}
+          onClick={openThreads}
         />
       ) : null}
       <TaskCardStatus epicId={task.id} tabId={task.tabId} />

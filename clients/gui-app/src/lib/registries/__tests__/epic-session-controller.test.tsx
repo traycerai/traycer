@@ -613,7 +613,6 @@ function poolWriteEchoDelta(
     commentThreadUpserts: [],
     commentThreadRemovals: [],
     epicMeta,
-    roleClaims: null,
   });
   if (frame.kind !== "delta") throw new Error("expected a write echo delta");
   return frame;
@@ -647,7 +646,6 @@ function poolWritePrefixEchoDelta(authorityEpoch: string) {
       revision: 2,
       meta: { title: "Synthetic abandoned title", updatedAt: 2000 },
     },
-    roleClaims: null,
   });
   if (frame.kind !== "delta") {
     throw new Error("expected a carried-prefix records delta");
@@ -3434,7 +3432,6 @@ function poolStateSnapshotWithArtifact(
         ]
       : [artifactRecord, ...additionalArtifactRecords],
     deletedArtifacts: [],
-    roleClaims: { revision: 0, claims: [] },
     commentThreads: [],
   });
   if (frame.kind !== "snapshot") throw new Error("expected state snapshot");

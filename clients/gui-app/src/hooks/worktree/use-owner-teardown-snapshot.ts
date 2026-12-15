@@ -1,10 +1,5 @@
 import { useCallback } from "react";
 import type { WorktreeBindingOwnerKind } from "@traycer/protocol/host/worktree-schemas";
-import {
-  peekChatSessionForTile,
-  useChatTileSession,
-} from "@/components/chat/chat-tile-session-context";
-import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import {
   snapshotOwnerTeardown,
@@ -31,49 +26,77 @@ export function useOwnerTeardownSnapshot(
 ): (droppedRunDirectories: readonly string[]) => OwnerTeardownSnapshot {
   const { epicId, hostId, ownerKind, ownerId, ownerLabel, hasActiveTurn } =
     args;
-  const scope = useChatTileSession();
   return useCallback(
-    (droppedRunDirectories: readonly string[]) => {
-      const state =
-        ownerKind === "chat"
-          ? peekChatSessionForTile(getChatSessionRegistry(), scope, {
-              epicId,
-              chat: ownerId,
-              hostId,
-            })?.store.getState()
-          : undefined;
-      return snapshotOwnerTeardown({
+    (droppedRunDirectories: readonly string[]) =>
+      snapshotOwnerTeardown({
         ownerRef: { epicId, ownerKind, ownerId },
         ownerLabel,
         hasActiveTurn,
-        shells: collectOwnerShells(state?.managedCommands ?? [], hostId),
+        shells: collectOwnerShells({
+          epicId,
+          hostId,
+          ownerKind,
+          ownerId,
+          ownerLabel,
+          hasActiveTurn,
+        }),
         droppedRunDirectories,
-        queuedMessageCount: state?.queue.items.length ?? 0,
-        backgroundItemCount: state?.backgroundItems?.length ?? 0,
-      });
-    },
-    [epicId, hasActiveTurn, hostId, ownerId, ownerKind, ownerLabel, scope],
+        ...collectOwnerAgentStopEvidence({
+          epicId,
+          hostId,
+          ownerKind,
+          ownerId,
+          ownerLabel,
+          hasActiveTurn,
+        }),
+      }),
+    [epicId, hasActiveTurn, hostId, ownerId, ownerKind, ownerLabel],
   );
 }
 
 function collectOwnerShells(
-  commands: ChatSessionState["managedCommands"],
-  hostId: string,
+  args: OwnerTeardownSnapshotArgs,
 ): readonly OwnerTeardownShell[] {
   const byId = new Map<string, OwnerTeardownShell>();
-  for (const command of commands) {
-    // A shell on another host holds nothing in this host's worktree.
-    if ((command.hostId ?? hostId) !== hostId) continue;
-    const live =
-      command.status.state === "running" ||
-      command.status.state === "interrupted";
-    byId.set(command.id, {
-      id: command.id,
-      description: command.description,
-      command: command.command,
-      cwd: command.cwd,
-      live,
-    });
+  if (args.ownerKind === "chat") {
+    const handle = getChatSessionRegistry().peek(
+      args.epicId,
+      args.ownerId,
+      args.hostId,
+    );
+    for (const command of handle?.store.getState().managedCommands ?? []) {
+      // A shell on another host holds nothing in this host's worktree.
+      if ((command.hostId ?? args.hostId) !== args.hostId) continue;
+      const live =
+        command.status.state === "running" ||
+        command.status.state === "interrupted";
+      byId.set(command.id, {
+        id: command.id,
+        description: command.description,
+        command: command.command,
+        cwd: command.cwd,
+        live,
+      });
+    }
   }
   return [...byId.values()];
+}
+
+function collectOwnerAgentStopEvidence(args: OwnerTeardownSnapshotArgs): {
+  readonly queuedMessageCount: number;
+  readonly backgroundItemCount: number;
+} {
+  if (args.ownerKind !== "chat") {
+    return { queuedMessageCount: 0, backgroundItemCount: 0 };
+  }
+  const handle = getChatSessionRegistry().peek(
+    args.epicId,
+    args.ownerId,
+    args.hostId,
+  );
+  const state = handle?.store.getState();
+  return {
+    queuedMessageCount: state?.queue.items.length ?? 0,
+    backgroundItemCount: state?.backgroundItems?.length ?? 0,
+  };
 }

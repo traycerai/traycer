@@ -162,8 +162,7 @@ export function listedChatAtClick(input: {
 }
 
 /**
- * Whether the app's old combined lookup (chats by storage id and role claims
- * in one pool) names this chat for the text, read from the
+ * Whether the storage id lookup names this chat in the
  * store as it stands now. The unpinned open stands on it, so it is asked at
  * the open, never kept from the draw.
  */
@@ -171,19 +170,14 @@ export function legacyWinnerAt(input: {
   readonly state: OpenEpicState;
   readonly text: string;
   readonly chatId: string;
-  readonly roleClaimsEnabled: boolean;
 }): boolean {
   const { state } = input;
   const legacy = resolveLegacyAgentReference({
     referenceId: input.text,
     records: chatTreeRecordsOf(state),
-    roleClaimsByAgentId: input.roleClaimsEnabled
-      ? state.agentRoles.byAgentId
-      : {},
   });
   return (
     legacy !== null &&
-    legacy.roleClaim === null &&
     legacy.agent.id === input.chatId &&
     !listedOwnersOf(state, input.chatId).some((row) => row.pendingMove)
   );
@@ -199,16 +193,11 @@ export function listedChipStillNamedAt(input: {
   readonly text: string;
   readonly chatId: string;
   readonly ownerUserId: string | null;
-  readonly roleClaimsEnabled: boolean;
 }): boolean {
   const { state } = input;
   const records = chatTreeRecordsOf(state);
   const resolution = resolveAgentReference({
     referenceId: input.text,
-    records,
-    roleClaimsByAgentId: input.roleClaimsEnabled
-      ? state.agentRoles.byAgentId
-      : {},
     chats: listedChatRows(
       state.chatRecordRefs.byKey,
       state.chats.byId,

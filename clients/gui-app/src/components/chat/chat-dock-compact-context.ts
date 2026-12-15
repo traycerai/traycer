@@ -36,7 +36,15 @@ export interface ChatDockLineSection {
   readonly name: string;
   /** The count, as the segment prints it. */
   readonly text: string;
-  readonly tone: "default" | "failure";
+  /**
+   * What its segment, or the phone's one chip while it stands for this
+   * section, prints in place of the count while the pill has room for it on
+   * the line (`ChatDockCompactStrip`); `null` for a section that only ever
+   * prints its count.
+   */
+  readonly words: ReactNode;
+  /** `attention` is the requests that wait on the person, in the warning role. */
+  readonly tone: "default" | "failure" | "attention";
   readonly working: boolean;
   readonly lineDeltas: DiffLineCounts | null;
   readonly awake: boolean;
@@ -78,6 +86,17 @@ export interface ChatDockRowLead {
 export const ChatDockRowLeadContext = createContext<ChatDockRowLead | null>(
   null,
 );
+
+/**
+ * The chat's open requests as the line's first section, and their list, which
+ * opens where a pill's list opens; `null` while none is open or the chat takes
+ * no message from the person.
+ */
+export interface ChatDockRequestsLine {
+  readonly section: ChatDockLineSection;
+  /** `null` while the list is closed. */
+  readonly list: ReactNode;
+}
 
 /**
  * The line on a phone, where one chip stands for every section and the open

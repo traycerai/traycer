@@ -1169,18 +1169,7 @@ export function readFeatureSettingsSync(): FeatureSettings {
   } catch {
     // Feature gates must remain safe even when config cannot be read.
   }
-  return { agentRoles: false, artifactVersioning: false };
-}
-
-/** Enables or disables agent roles while preserving the rest of the config. */
-export async function setAgentRolesEnabled(enabled: boolean): Promise<void> {
-  await updateCliConfig((current) => ({
-    next: {
-      ...current,
-      features: { ...current.features, agentRoles: enabled },
-    },
-    result: undefined,
-  }));
+  return { artifactVersioning: false };
 }
 
 /**

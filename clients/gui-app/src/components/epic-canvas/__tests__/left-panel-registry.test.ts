@@ -1,4 +1,4 @@
-import { Bot, MessagesSquare } from "lucide-react";
+import { Bot } from "lucide-react";
 import { describe, expect, it } from "vitest";
 import {
   isLeftPanelVisible,
@@ -53,15 +53,13 @@ function isVisible(
 }
 
 describe("epic left panel registry", () => {
-  it("gives Bots the bot icon and Threads the messages icon", () => {
+  it("gives Bots the bot icon", () => {
     expect(definition("bots").icon).toBe(Bot);
-    expect(definition("threads").icon).toBe(MessagesSquare);
   });
 
-  it("keeps Bots as the default first panel, with no panel for the Workers tree", () => {
+  it("keeps Bots as the default first panel, with no Workers or Threads panel", () => {
     expect(LEFT_PANEL_DEFINITIONS.map((entry) => entry.id)).toEqual([
       "bots",
-      "threads",
       "terminals",
       "browsers",
       "simulators",
@@ -73,6 +71,7 @@ describe("epic left panel registry", () => {
       "comments",
     ]);
     expect(LEFT_PANEL_DEFINITIONS[0]?.id).toBe(DEFAULT_LEFT_PANEL_ID);
+    expect(DEFAULT_LEFT_PANEL_ID).toBe("bots");
   });
 
   it("always exposes non-contextual panels", () => {
@@ -82,7 +81,6 @@ describe("epic left panel registry", () => {
     // from the always-visible set.
     const alwaysVisiblePanelIds: ReadonlyArray<RailPanelId> = [
       "bots",
-      "threads",
       "terminals",
       "browsers",
       "artifacts",
@@ -225,10 +223,10 @@ describe("epic left panel registry", () => {
       // Every panel before Pull Requests is hidden, so the body lands on PRs
       // even though nothing selected it.
       const retained = retainDisplayedPrPanel(
-        railOf(["threads", "pull-requests"]),
+        railOf(["sharing", "pull-requests"]),
         "terminals",
         context({
-          visibilityOverrideById: { threads: false, terminals: false },
+          visibilityOverrideById: { sharing: false, terminals: false },
         }),
       );
 

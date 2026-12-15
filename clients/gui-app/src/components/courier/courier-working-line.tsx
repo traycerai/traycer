@@ -5,6 +5,8 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type MouseEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
 import { Hourglass } from "lucide-react";
@@ -123,10 +125,14 @@ export function CourierWorkingLine(props: {
         <span className={chatDockPillClass("none")}>
           {/* On a phone, one chip here too. */}
           {phone ? (
-            <ChatDockPhoneChip sections={sections} />
+            <ChatDockPhoneChip sections={sections} wordsShown={false} />
           ) : (
             sections.map((section) => (
-              <ChatDockLineSegment key={section.key} section={section} />
+              <ChatDockLineSegment
+                key={section.key}
+                section={section}
+                wordsShown={false}
+              />
             ))
           )}
         </span>
@@ -475,6 +481,7 @@ function CourierWorkerRow(props: {
 }) {
   const { epicId, worker, list, stopTarget } = props;
   const name = displayTitle(worker.title, "agent");
+  const press = useRowPress();
   return (
     // A row of the list's shared columns. Every cell is at least the row's
     // height and centres its content in it, and the row aligns them at the
@@ -485,10 +492,30 @@ function CourierWorkerRow(props: {
     // and its first line sits in the middle of that, so the 44px a finger gets
     // around its title and its Stop stays inside it: a tap never reaches the
     // next row's worker.
+    //
+    // A press on the row's open area (anything but its title and Stop) opens
+    // the worker, as its title does: see `useRowPress` for what counts as one.
+    // It is a pointer's shortcut to the title: the title stays the row's one
+    // control for the keyboard and a screen reader, which is why the row
+    // itself takes no role, and while the title holds keyboard focus the row
+    // lights up as it does under the pointer.
     <div
-      className="group/agent-row col-span-full grid grid-cols-subgrid items-start rounded-md pr-1 pl-2.5 hover:bg-foreground/5"
+      role="presentation"
+      className={cn(
+        "group/agent-row col-span-full grid grid-cols-subgrid items-start rounded-md pr-1 pl-2.5 hover:bg-foreground/5 has-[[data-worker-open]:focus-visible]:bg-foreground/5",
+        worker.pendingMove ? undefined : "cursor-pointer",
+      )}
       data-testid="courier-worker-row"
       data-worker-state={workerState(worker, list)}
+      onPointerDown={press.onPointerDown}
+      onPointerUp={press.onPointerUp}
+      onPointerCancel={press.onPointerCancel}
+      onClick={(event) => {
+        if (!press.isRowPress(event)) return;
+        // A worker whose chat is still being moved cannot be opened yet.
+        if (worker.pendingMove) return;
+        props.onOpenWorker(worker);
+      }}
     >
       <span className={ROW_CELL}>
         <WorkerHarnessIcon harnessId={worker.harnessId} />
@@ -538,23 +565,39 @@ function CourierWorkerRow(props: {
       </span>
       <WorkerStateText worker={worker} list={list} doing={props.doing} />
       {list === "working" ? (
-        <span className={ROW_CELL}>
-          {stopTarget === null ? null : (
-            <span className="flex opacity-0 transition-opacity group-hover/agent-row:opacity-100 group-focus-within/agent-row:opacity-100 pointer-coarse:opacity-100">
-              <AgentStopButton
-                epicId={epicId}
-                agentId={stopTarget.id}
-                hostId={stopTarget.hostId}
-                label="Stop"
-                iconOnly
-                scope={null}
-                testId={undefined}
-              />
-            </span>
-          )}
-        </span>
+        <WorkerStopCell epicId={epicId} stopTarget={stopTarget} />
       ) : null}
     </div>
+  );
+}
+
+/**
+ * The working list's last cell: the worker's Stop, or nothing where this chat
+ * could not always stop it. Stop's cell is Stop's, at its full height, also
+ * while Stop is disabled waiting on its reply (a disabled button takes no
+ * pointer, so a second press would land here): a press in it never opens the
+ * worker.
+ */
+function WorkerStopCell(props: {
+  readonly epicId: string;
+  readonly stopTarget: AgentRow | null;
+}): ReactNode {
+  const { stopTarget } = props;
+  if (stopTarget === null) return <span className={ROW_CELL} />;
+  return (
+    <span className={ROW_CELL} data-row-control="">
+      <span className="flex opacity-0 transition-opacity group-hover/agent-row:opacity-100 group-focus-within/agent-row:opacity-100 pointer-coarse:opacity-100">
+        <AgentStopButton
+          epicId={props.epicId}
+          agentId={stopTarget.id}
+          hostId={stopTarget.hostId}
+          label="Stop"
+          iconOnly
+          scope={null}
+          testId={undefined}
+        />
+      </span>
+    </span>
   );
 }
 
@@ -576,12 +619,99 @@ function workerTitleButton(
       className="max-w-full min-w-0 shrink justify-start pointer-coarse:text-left"
       disabled={disabled}
       onClick={onOpen}
+      data-worker-open=""
     >
       <span className="truncate pointer-coarse:line-clamp-2 pointer-coarse:whitespace-normal">
         {name}
       </span>
     </Button>
   );
+}
+
+/** What a press on a worker's row is not the row's own on. */
+const ROW_CONTROL_SELECTOR =
+  "button, a, input, [role='button'], [data-row-control]";
+
+/**
+ * How far a mouse or a pen may move between press and release and still
+ * click a row.
+ */
+const ROW_PRESS_SLOP_PX = 4;
+
+/**
+ * Whether a pointer event on a worker's row is on the row's open area: inside
+ * the row's own DOM (not bubbled through React from something portalled out
+ * of it), not on a control or Stop's cell, and not under an open tooltip. The
+ * app lets a click through a tooltip to what it covers, and a tooltip hangs
+ * over the row above; a press aimed at the hint does not open that row.
+ */
+function onRowOpenArea(event: ReactPointerEvent<HTMLDivElement>): boolean {
+  const { target } = event;
+  if (!(target instanceof Element)) return false;
+  if (!event.currentTarget.contains(target)) return false;
+  if (target.closest(ROW_CONTROL_SELECTOR) !== null) return false;
+  return !underOpenTooltip(target.ownerDocument, event.clientX, event.clientY);
+}
+
+function underOpenTooltip(doc: Document, x: number, y: number): boolean {
+  for (const tooltip of doc.querySelectorAll('[data-slot="tooltip-content"]')) {
+    const box = tooltip.getBoundingClientRect();
+    if (x >= box.left && x <= box.right && y >= box.top && y <= box.bottom) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Decides a row's open on the press, not on the click: a click lands on the
+ * nearest element both its press and its release were in, so a press that
+ * began on Stop and was let go of on the row, or a drag across the row's
+ * text, would otherwise arrive as a click on the row. The row opens only for
+ * a primary press that began on its open area and was let go of there, with
+ * a mouse that stayed within {@link ROW_PRESS_SLOP_PX} (a finger that moves
+ * further is a scroll, which the browser cancels). A click with no press of
+ * its own (the keyboard, on the title) is never the row's.
+ */
+function useRowPress(): {
+  readonly onPointerDown: (event: ReactPointerEvent<HTMLDivElement>) => void;
+  readonly onPointerUp: (event: ReactPointerEvent<HTMLDivElement>) => void;
+  readonly onPointerCancel: () => void;
+  readonly isRowPress: (event: MouseEvent<HTMLDivElement>) => boolean;
+} {
+  const pressRef = useRef<{
+    readonly x: number;
+    readonly y: number;
+    readonly mouse: boolean;
+  } | null>(null);
+  return {
+    onPointerDown: (event) => {
+      pressRef.current =
+        event.button === 0 && onRowOpenArea(event)
+          ? {
+              x: event.clientX,
+              y: event.clientY,
+              mouse: event.pointerType !== "touch",
+            }
+          : null;
+    },
+    onPointerUp: (event) => {
+      if (!onRowOpenArea(event)) pressRef.current = null;
+    },
+    onPointerCancel: () => {
+      pressRef.current = null;
+    },
+    isRowPress: (event) => {
+      const press = pressRef.current;
+      pressRef.current = null;
+      if (press === null) return false;
+      if (!press.mouse) return true;
+      return (
+        Math.hypot(event.clientX - press.x, event.clientY - press.y) <=
+        ROW_PRESS_SLOP_PX
+      );
+    },
+  };
 }
 
 /**

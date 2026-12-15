@@ -46,7 +46,7 @@ import {
 import { useResetCountdown } from "@/lib/relative-time";
 import { registerDynamicActionHandler } from "@/lib/keybindings/dispatch";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
-import { useBindingForAction } from "@/stores/settings/keybinding-store";
+import { useShownChord } from "@/stores/settings/keybinding-store";
 
 const EMPTY_BAR_KEYS = ["primary", "secondary"] as const;
 
@@ -128,7 +128,7 @@ function ScopedRateLimitIconButton({
 }): ReactNode {
   const placement = useColumnOverlayPlacement("foot");
   const [open, setOpen] = useState(false);
-  const chord = useBindingForAction("app.rate-limits.open");
+  const chord = useShownChord("app.rate-limits.open");
   useEffect(
     () =>
       registerDynamicActionHandler("app.rate-limits.open", () => {

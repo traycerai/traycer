@@ -244,7 +244,6 @@ function chatRecord(withEarlier: boolean): Chat {
     events: [],
     archivedAt: null,
     pinnedUserProviderHandle: null,
-    lastDeliveredRolesDigest: null,
   };
 }
 

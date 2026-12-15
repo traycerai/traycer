@@ -42,7 +42,6 @@
  * bytes inside it and calls `projectFull()` after.
  */
 import * as Y from "yjs";
-import type { RoleClaim } from "@traycer/protocol/persistence/epic/role-claims";
 import type { ProjectionSink } from "@traycer-clients/shared/replica-runtime";
 import {
   arrayShallowEq,
@@ -58,7 +57,6 @@ import {
   getDeletedArtifactsMap,
   getEpicMap,
   projectArtifact,
-  projectAgentRolesSlice,
   projectChat,
   projectDeletedArtifact,
   projectFullState,
@@ -81,7 +79,6 @@ import type {
   PendingOverlayAuthoritativeState,
 } from "../pending-metadata-overlay";
 import type {
-  AgentRolesSlice,
   ArtifactsSlice,
   ChatProjection,
   ChatsSlice,
@@ -144,7 +141,6 @@ interface ProjectorPatches {
   artifactsContainerReseeded: boolean;
   deletedArtifactsContainerReseeded: boolean;
   chatsContainerReseeded: boolean;
-  roleClaimsChanged: boolean;
 }
 
 function emptyPatches(): ProjectorPatches {
@@ -163,7 +159,6 @@ function emptyPatches(): ProjectorPatches {
     artifactsContainerReseeded: false,
     deletedArtifactsContainerReseeded: false,
     chatsContainerReseeded: false,
-    roleClaimsChanged: false,
   };
 }
 
@@ -187,8 +182,7 @@ function patchFlagsEmpty(p: ProjectorPatches): boolean {
     !p.structuralTreeDirty &&
     !p.artifactsContainerReseeded &&
     !p.deletedArtifactsContainerReseeded &&
-    !p.chatsContainerReseeded &&
-    !p.roleClaimsChanged
+    !p.chatsContainerReseeded
   );
 }
 
@@ -429,7 +423,6 @@ export function createEpicProjector(
       attached.sink.read(),
       composeEpicProjection(
         readAttachedRaw(attached, currentUserId),
-        currentUserId,
         currentInputs(),
       ),
     );
@@ -451,11 +444,10 @@ export function createEpicProjector(
     detachInternal();
     attached = { kind: "lane", readRaw, sink };
     if (ingesting) return;
-    const currentUserId = getCurrentUserId();
     sink.publish(
       stabilizeProjectedSlices(
         sink.read(),
-        composeEpicProjection(readRaw(), currentUserId, currentInputs()),
+        composeEpicProjection(readRaw(), currentInputs()),
       ),
     );
   }
@@ -553,8 +545,6 @@ function classifyEpicRoot(
     } else if (key === "chats") {
       patches.chatsContainerReseeded = true;
       patches.structuralTreeDirty = true;
-    } else if (key === "roleClaims") {
-      patches.roleClaimsChanged = true;
     }
   }
 }
@@ -679,11 +669,6 @@ function classifyEvent(
 ): void {
   const path = pathOfEvent(event);
 
-  if (path[0] === "roleClaims") {
-    patches.roleClaimsChanged = true;
-    return;
-  }
-
   // Y.Map "epic" root: title / artifacts / chats. Container additions
   // are uncommon (lazy `ensureMap`) but handled defensively.
   if (path.length === 0 && event instanceof Y.YMapEvent) {
@@ -750,58 +735,8 @@ type MutableProjectedPatch = {
   deletedArtifacts?: DeletedArtifactsSlice;
   docChats?: ChatsSlice;
   chats?: ChatsSlice;
-  agentRoles?: AgentRolesSlice;
   tree?: TreeSlice;
 };
-
-function roleClaimsEq(
-  left: readonly RoleClaim[],
-  right: readonly RoleClaim[],
-): boolean {
-  if (left.length !== right.length) return false;
-  return left.every((claim, index) => {
-    const other = right[index];
-    return (
-      claim.claimId === other.claimId &&
-      claim.agentId === other.agentId &&
-      claim.userId === other.userId &&
-      claim.role === other.role &&
-      claim.scope === other.scope &&
-      claim.claimedAt === other.claimedAt
-    );
-  });
-}
-
-function applyAgentRolesSlice(args: {
-  readonly state: EpicProjectedSlices;
-  readonly doc: Y.Doc;
-  readonly patches: ProjectorPatches;
-  readonly chats: ChatsSlice;
-  readonly currentUserId: string | null;
-  readonly next: MutableProjectedPatch;
-}): void {
-  const { state, doc, patches, chats, currentUserId, next } = args;
-  const liveMembershipChanged = chats.allIds !== state.chats.allIds;
-  if (!patches.roleClaimsChanged && !liveMembershipChanged) return;
-  const projected = projectAgentRolesSlice(doc, currentUserId, chats);
-  const byAgentId: Record<string, readonly RoleClaim[]> = {};
-  const nextAgentIds = Object.keys(projected.byAgentId);
-  let identical =
-    nextAgentIds.length === Object.keys(state.agentRoles.byAgentId).length;
-  for (const agentId of nextAgentIds) {
-    const claims = projected.byAgentId[agentId];
-    if (
-      Object.hasOwn(state.agentRoles.byAgentId, agentId) &&
-      roleClaimsEq(state.agentRoles.byAgentId[agentId], claims)
-    ) {
-      byAgentId[agentId] = state.agentRoles.byAgentId[agentId];
-    } else {
-      byAgentId[agentId] = claims;
-      identical = false;
-    }
-  }
-  if (!identical) next.agentRoles = { byAgentId };
-}
 
 function applyEpicHeader(
   state: EpicProjectedSlices,
@@ -1068,7 +1003,7 @@ function applyChatsSlice(args: ApplyChatsArgs): ChatsSlice {
 /**
  * Publishes the union of a doc slice and the record slice, writing `chats` only
  * when the result differs from what the store already holds. Returns the slice
- * the tree and role-claim projections must be built from.
+ * the tree projection must be built from.
  *
  * The gate is STRUCTURAL ({@link chatSlicesEq}, reference fast path included),
  * not per-entry reference equality: `unionChatsSlice` builds a fresh MERGED
@@ -1213,28 +1148,6 @@ function spliceIdSlice<T>(
   return { byId, allIds };
 }
 
-function spliceAgentRoles(
-  next: AgentRolesSlice,
-  prev: AgentRolesSlice,
-): AgentRolesSlice {
-  const nextKeys = Object.keys(next.byAgentId);
-  let identical = nextKeys.length === Object.keys(prev.byAgentId).length;
-  const byAgentId: Record<string, readonly RoleClaim[]> = {};
-  for (const key of nextKeys) {
-    const claims = next.byAgentId[key];
-    if (
-      Object.hasOwn(prev.byAgentId, key) &&
-      roleClaimsEq(prev.byAgentId[key], claims)
-    ) {
-      byAgentId[key] = prev.byAgentId[key];
-    } else {
-      byAgentId[key] = claims;
-      identical = false;
-    }
-  }
-  return identical ? prev : { byAgentId };
-}
-
 function stabilizeTree(next: TreeSlice, prev: TreeSlice): TreeSlice {
   const rootIds = arrayShallowEq(next.rootIds, prev.rootIds)
     ? prev.rootIds
@@ -1311,7 +1224,6 @@ function stabilizeProjectedSlices(
     ),
     docChats,
     chats,
-    agentRoles: spliceAgentRoles(next.agentRoles, prev.agentRoles),
     tree: stabilizeTree(next.tree, prev.tree),
   };
 }
@@ -1345,14 +1257,6 @@ function applyPatches(args: ApplyPatchesArgs): Partial<EpicProjectedSlices> {
   if (nextChats.allIds !== state.chats.allIds) {
     patches.structuralTreeDirty = true;
   }
-  applyAgentRolesSlice({
-    state,
-    doc,
-    patches,
-    chats: nextChats,
-    currentUserId,
-    next,
-  });
   applyTreeSlice({
     state,
     patches,

@@ -194,7 +194,6 @@ function stateSnapshot(
     artifactRecords: [],
     deletedArtifacts: [],
     commentThreads: [],
-    roleClaims: { revision: 1, claims: [] },
     epicMeta: {
       revision: 1,
       meta: { title: "Grant follows proof", updatedAt: 1000 },

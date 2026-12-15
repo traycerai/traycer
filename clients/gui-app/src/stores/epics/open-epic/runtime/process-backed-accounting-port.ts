@@ -104,7 +104,6 @@ export function createProcessBackedAccountingPort(
             artifacts: 0,
             chats: 0,
             deletedArtifacts: 0,
-            roleClaims: 0,
             treeNodes: 0,
           },
       });

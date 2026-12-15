@@ -1331,7 +1331,6 @@ export function createEpicReplicaRuntime(
         artifacts: projection.artifacts.allIds.length,
         chats: projection.chats.allIds.length,
         deletedArtifacts: projection.deletedArtifacts.allIds.length,
-        roleClaims: Object.keys(projection.agentRoles.byAgentId).length,
         treeNodes: Object.keys(projection.tree.nodeById).length,
       };
     },
@@ -1492,13 +1491,10 @@ export function createEpicReplicaRuntime(
           // half. Split across the two lanes because the two facts arrive on
           // two subscriptions - which is exactly why neither could be left
           // implicit in a call the way `@1` leaves both.
-          onStateLeadSnapshot: (authorityEpoch, position) => {
+          onStateLeadSnapshot: (authorityEpoch) => {
             if (taskFenced) return;
             delivery.batch(() => {
               records.publishLaneSnapshotLoaded();
-              delivery.publish({
-                taskOpeningRevision: JSON.stringify([authorityEpoch, position]),
-              });
               poolRecordsAuthority = authorityEpoch;
               if (onPool && poolOpenStatus === "failed") {
                 fenceTask("failed");

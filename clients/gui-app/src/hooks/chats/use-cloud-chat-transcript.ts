@@ -1,18 +1,7 @@
-import type {
-  OpenViewRead,
-  OpenViewMaterial,
-} from "@traycer/protocol/host/open-view";
-import type { PublishedChatTileRef } from "@/stores/epics/canvas/types";
-import {
-  convertPublishedChat,
-  type PublishedChatConversion,
-} from "@/lib/chats/published-chat-session";
 import { useMemo } from "react";
 import {
-  readPublishedChatMaterial,
   type UseCloudChatReadArgs,
   useCloudChatHasCloudAuthorization,
-  useCloudChatViewerId,
   useCloudChatPayloadList,
   useCloudChatRead,
 } from "@/hooks/chats/use-cloud-chat-queries";
@@ -43,20 +32,12 @@ export function useCloudChatTranscript(
   // property of either result. The hook is the wiring, so the wiring answers
   // it - the same split the file's doc already describes.
   const cloudAuthorized = useCloudChatHasCloudAuthorization();
-  const viewer = useCloudChatViewerId();
 
-  // Disabled observers can still hold a successful result from an older grant.
-  const enabled =
-    args.enabled &&
-    viewer.length > 0 &&
-    args.client !== null &&
-    args.identity !== null &&
-    cloudAuthorized;
-  const readData = enabled ? read.data : undefined;
-  const readError = enabled ? read.error : null;
-  const payloadsOutcome = enabled ? payloads.data?.outcome : undefined;
+  const readData = read.data;
+  const readError = read.error;
+  const payloadsOutcome = payloads.data?.outcome;
   // Settled, not successful: a FAILED payload list is a settled answer too.
-  const payloadsSettled = enabled && (payloads.isSuccess || payloads.isError);
+  const payloadsSettled = payloads.isSuccess || payloads.isError;
 
   return useMemo(() => {
     const composed = composeCloudChatTranscriptState({
@@ -65,6 +46,12 @@ export function useCloudChatTranscript(
       payloadsOutcome,
       payloadsSettled,
     });
+    // ONLY in place of `loading`, which is what makes this honest rather than
+    // a blanket gate: a withheld read that still has cached data composes to
+    // `ready` (or `refused`, or `failed`) off that data, and none of those is
+    // improved by being told the session is unverified. The one state the
+    // withholding actually produces is a `loading` that can never settle,
+    // because neither query will ever dispatch.
     if (composed.kind === "loading" && !cloudAuthorized) {
       return { kind: "unauthorized" };
     }
@@ -73,45 +60,3 @@ export function useCloudChatTranscript(
 }
 
 export type { CloudChatTranscriptState } from "@/lib/chats/cloud-chat-transcript-state";
-
-/** Kept offscreen until the source confirms this precise read. */
-export class StagedPublishedChat {
-  private constructor(
-    readonly read: OpenViewRead,
-    readonly state: Extract<CloudChatTranscriptState, { kind: "ready" }>,
-    readonly conversion: PublishedChatConversion,
-  ) {}
-
-  static async stage(
-    node: PublishedChatTileRef,
-    read: OpenViewRead,
-    material: OpenViewMaterial,
-    signal: AbortSignal,
-  ): Promise<StagedPublishedChat | null> {
-    const verified = await readPublishedChatMaterial(
-      node,
-      read,
-      material,
-      signal,
-    );
-    if (verified === null || signal.aborted) return null;
-    const state = composeCloudChatTranscriptState({
-      ...verified,
-      readError: null,
-      payloadsSettled: true,
-    });
-    if (state.kind !== "ready") return null;
-    const conversion = convertPublishedChat(state.presented);
-    const empty =
-      conversion.messages.length === 0 && conversion.events.length === 0;
-    // A future block gets the ordinary placeholder and fidelity notice.
-    // Dropping an entire message or event cannot acknowledge a complete copy.
-    if (
-      empty !== read.cut.empty ||
-      conversion.messages.length !== state.presented.messages.length ||
-      conversion.events.length !== state.presented.events.length
-    )
-      return null;
-    return new StagedPublishedChat(read, state, conversion);
-  }
-}

@@ -10,6 +10,14 @@ import {
   ROOT_MENTION_STEP,
 } from "../providers";
 import type { EpicChatMentionEntry } from "@/lib/composer/types";
+import { chatProjection } from "@/components/chat/__tests__/agent-reference-chip-support";
+import { taskBotMentionEntries } from "@/components/chat/composer/picker/task-bot-mention-entries";
+import { epicAgentMentionEntriesFromEpic } from "@/components/chat/composer/picker/use-mention-items";
+import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
+import {
+  EMPTY_PROJECTED_SLICES,
+  type ChatProjection,
+} from "@/stores/epics/open-epic/types";
 
 function context(
   overrides: Partial<ComposerMentionProviderContext>,
@@ -312,13 +320,120 @@ describe("root search with Bots and Threads", () => {
     expect(labels(result.entries)).toContain("Fix cache agent");
   });
 
-  it("keeps an agent that a bot left out of the Bots list, such as the own bot", () => {
-    // The own bot is not in botEntries, so Agents still offers it.
-    const result = searched({
-      botEntries: [],
-      agentEntries: [BOT_ENTRY],
+  it("excludes the box's own bot and own chat from root search and the Agents step", () => {
+    const ownBot: ChatProjection = {
+      ...chatProjection("bot-a", "Fix auth bot"),
+      chatKind: "bot",
+      createdAt: 1,
+      updatedAt: 90,
+    };
+    const otherBot: ChatProjection = {
+      ...chatProjection("bot-b", "Fix build bot"),
+      chatKind: "bot",
+      createdAt: 2,
+      updatedAt: 80,
+    };
+    const ownThread: ChatProjection = {
+      ...chatProjection("thread-1", "Fix auth thread"),
+      chatKind: "thread",
+      threadOf: "bot-a",
+      createdAt: 3,
+      updatedAt: 70,
+    };
+    const state = {
+      chats: {
+        byId: {
+          [ownBot.id]: ownBot,
+          [otherBot.id]: otherBot,
+          [ownThread.id]: ownThread,
+        },
+        allIds: [ownBot.id, otherBot.id, ownThread.id],
+      },
+      artifacts: EMPTY_PROJECTED_SLICES.artifacts,
+      deletedArtifacts: EMPTY_PROJECTED_SLICES.deletedArtifacts,
+      chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
+    };
+
+    for (const currentChatId of ["bot-a", "thread-1"]) {
+      const { bots, threads } = taskBotMentionEntries({
+        state,
+        epicId: "epic-1",
+        epicTitle: "Auth epic",
+        currentChatId,
+      });
+      const agents = epicAgentMentionEntriesFromEpic(
+        state,
+        "epic-1",
+        "Auth epic",
+        currentChatId,
+      );
+      const root = searched({
+        botEntries: bots,
+        threadEntries: threads,
+        agentEntries: agents,
+      });
+      const step = mentionProviderRegistry.entries(
+        stepFor("chat"),
+        context({
+          botEntries: bots,
+          threadEntries: threads,
+          agentEntries: agents,
+        }),
+      );
+      expect(ids(root.entries)).not.toContain("chat:epic-1:bot-a");
+      expect(ids(step)).not.toContain("chat:epic-1:bot-a");
+      expect(ids(root.entries)).not.toContain(`chat:epic-1:${currentChatId}`);
+      expect(ids(step)).not.toContain(`chat:epic-1:${currentChatId}`);
+      expect(ids(root.entries)).toContain("chat:epic-1:bot-b");
+    }
+  });
+
+  it("keeps a chat that Bots and Threads omit when Agents still offers it (archived thread)", () => {
+    const bot: ChatProjection = {
+      ...chatProjection("bot-a", "Fix auth bot"),
+      chatKind: "bot",
+      createdAt: 1,
+      updatedAt: 90,
+    };
+    const archivedThread: ChatProjection = {
+      ...chatProjection("thread-old", "Fix archived thread"),
+      chatKind: "thread",
+      threadOf: "bot-a",
+      createdAt: 2,
+      updatedAt: 50,
+      archivedAt: 100,
+    };
+    const state = {
+      chats: {
+        byId: { [bot.id]: bot, [archivedThread.id]: archivedThread },
+        allIds: [bot.id, archivedThread.id],
+      },
+      artifacts: EMPTY_PROJECTED_SLICES.artifacts,
+      deletedArtifacts: EMPTY_PROJECTED_SLICES.deletedArtifacts,
+      chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
+    };
+    const { bots, threads } = taskBotMentionEntries({
+      state,
+      epicId: "epic-1",
+      epicTitle: "Auth epic",
+      currentChatId: null,
     });
-    expect(ids(result.entries)).toEqual(["chat:epic-1:bot-a"]);
+    const agents = epicAgentMentionEntriesFromEpic(
+      state,
+      "epic-1",
+      "Auth epic",
+      null,
+    );
+    expect(threads).toEqual([]);
+    const result = searched({
+      botEntries: bots,
+      threadEntries: threads,
+      agentEntries: agents,
+    });
+    expect(ids(result.entries).toSorted()).toEqual([
+      "chat:epic-1:bot-a",
+      "chat:epic-1:thread-old",
+    ]);
   });
 
   it("returns every agent in the Agents step regardless of Bots and Threads", () => {

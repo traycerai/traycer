@@ -38,10 +38,7 @@ export function DocumentSearchBar({
     if (event.key === "Escape") onClose();
   };
   return (
-    <div
-      data-pane-navigation=""
-      className="flex h-8 shrink-0 items-center gap-1 border-b border-canvas-border/70 px-2"
-    >
+    <div className="flex h-8 shrink-0 items-center gap-1 border-b border-canvas-border/70 px-2">
       <Input
         ref={inputRef}
         value={query}

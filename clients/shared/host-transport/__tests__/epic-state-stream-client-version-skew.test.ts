@@ -19,7 +19,6 @@ const SNAPSHOT_V11 = {
   epicMeta: { revision: 0, meta: { title: "An epic", updatedAt: 1 } },
   artifactRecords: [],
   deletedArtifacts: [],
-  roleClaims: { revision: 0, claims: [] },
   commentThreads: [],
   hasBinaryPayload: false,
 };
@@ -54,8 +53,7 @@ const DELTA_V11 = {
   artifactTombstones: [],
   commentThreadUpserts: [],
   commentThreadRemovals: [],
-  epicMeta: null,
-  roleClaims: { revision: 1, claims: [] },
+  epicMeta: { revision: 1, meta: { title: "Updated" } },
   hasBinaryPayload: false,
 };
 
@@ -110,12 +108,12 @@ describe("the epic state stream client across host minors", () => {
   it("discards a delta whose only change was the files arm, and keeps one that changes something else", () => {
     const client = open();
 
-    client.emit({ ...DELTA_V11, roleClaims: null, files: FILES });
+    client.emit({ ...DELTA_V11, epicMeta: null, files: FILES });
     expect(client.deltas).toEqual([]);
 
     client.emit({ ...DELTA_V11, files: FILES });
     expect(client.deltas).toHaveLength(1);
-    expect(client.deltas[0]?.roleClaims).toEqual(DELTA_V11.roleClaims);
+    expect(client.deltas[0]?.epicMeta).toEqual(DELTA_V11.epicMeta);
     expect(client.deltas[0]).not.toHaveProperty("files");
   });
 
@@ -172,7 +170,6 @@ describe("the epic state stream client across host minors", () => {
     });
     client.emit({
       ...DELTA_V11,
-      roleClaims: null,
       artifactUpserts: [specRow, htmlRow],
       artifactTombstones: [fileTombstone],
     });
@@ -220,7 +217,6 @@ describe("the epic state stream client across host minors", () => {
     client.emit({ ...SNAPSHOT_V11, commentThreads: [anchoredThread] });
     client.emit({
       ...DELTA_V11,
-      roleClaims: null,
       commentThreadUpserts: [anchoredThread],
     });
 
@@ -265,7 +261,6 @@ describe("the epic state stream client across host minors", () => {
     client.emit({ ...SNAPSHOT_V11, artifactRecords: [specRow] });
     client.emit({
       ...DELTA_V11,
-      roleClaims: null,
       artifactUpserts: [specRow],
     });
 
@@ -326,7 +321,6 @@ describe("the epic state stream client across host minors", () => {
     });
     client.emit({
       ...DELTA_V11,
-      roleClaims: null,
       artifactUpserts: [ticketRow],
       artifactTombstones: [ticketTombstone],
     });

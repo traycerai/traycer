@@ -123,7 +123,7 @@ import type {
 } from "@/components/home/pickers/harness-model-picker-footers";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 import { useRegisterActiveModelPicker } from "@/hooks/command-palette/use-register-active-model-picker";
-import { useBindingForAction } from "@/stores/settings/keybinding-store";
+import { useShownChord } from "@/stores/settings/keybinding-store";
 import {
   formatChordForDisplay,
   type ChordString,
@@ -1487,7 +1487,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   // command. `registerActivation` keeps fork / add-node dialog pickers out; the
   // registration hook ref-parks the controller, so per-render identity churn is
   // harmless.
-  const modelPickerChord = useBindingForAction("composer.model-picker.toggle");
+  const modelPickerChord = useShownChord("composer.model-picker.toggle");
   const stagedSurfaceKey = use(ComposerStagedSurfaceKeyContext);
   const activationController = useMemo(
     () => ({

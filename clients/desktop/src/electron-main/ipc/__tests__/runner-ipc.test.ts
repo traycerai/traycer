@@ -114,7 +114,6 @@ const liveWindows = vi.hoisted(
   } => ({ current: [] }),
 );
 const featureSettings = vi.hoisted(() => ({
-  agentRoles: false,
   agentFeedback: true,
 }));
 const recordedMainLoggerCalls = vi.hoisted(() => ({
@@ -247,19 +246,8 @@ vi.mock(
 const appEventState = vi.hoisted(() => ({
   listeners: new Map<string, Set<(...args: unknown[]) => void>>(),
 }));
-const readFeatureSettingsMock = vi.hoisted(() =>
-  vi.fn(async () => ({
-    agentRoles: featureSettings.agentRoles,
-    artifactVersioning: false,
-  })),
-);
 const readAgentFeedbackConfigMock = vi.hoisted(() =>
   vi.fn(() => ({ enabled: featureSettings.agentFeedback })),
-);
-const setAgentRolesEnabledMock = vi.hoisted(() =>
-  vi.fn(async (enabled: boolean) => {
-    featureSettings.agentRoles = enabled;
-  }),
 );
 const setAgentFeedbackEnabledMock = vi.hoisted(() =>
   vi.fn(async (enabled: boolean) => {
@@ -268,9 +256,7 @@ const setAgentFeedbackEnabledMock = vi.hoisted(() =>
 );
 vi.mock("@traycer/protocol/config/store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@traycer/protocol/config/store")>()),
-  readFeatureSettings: readFeatureSettingsMock,
   readAgentFeedbackConfigSync: readAgentFeedbackConfigMock,
-  setAgentRolesEnabled: setAgentRolesEnabledMock,
   setAgentFeedbackEnabled: setAgentFeedbackEnabledMock,
 }));
 
@@ -919,10 +905,7 @@ beforeEach(() => {
   recordedMainLoggerCalls.entries.length = 0;
   liveWindows.current = [];
   vi.unstubAllGlobals();
-  featureSettings.agentRoles = false;
   featureSettings.agentFeedback = true;
-  readFeatureSettingsMock.mockClear();
-  setAgentRolesEnabledMock.mockClear();
   setAgentFeedbackEnabledMock.mockClear();
 });
 
@@ -1229,7 +1212,6 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.logLevelsGet,
           RunnerHostInvoke.logLevelsSet,
           RunnerHostInvoke.featureSettingsGet,
-          RunnerHostInvoke.agentRolesEnabledSet,
           RunnerHostInvoke.agentFeedbackEnabledSet,
           RunnerHostInvoke.fontsList,
           RunnerHostInvoke.zoomGet,
@@ -1252,7 +1234,6 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.browserViewPagePromptAnswer,
           RunnerHostInvoke.browserViewPasskeyPickerAnswer,
           RunnerHostInvoke.browserViewAgentFocusReport,
-          RunnerHostInvoke.browserViewWaitForGuestFrame,
           RunnerHostInvoke.browserViewAttachSurface,
           RunnerHostInvoke.browserViewDetachSurface,
           RunnerHostInvoke.browserViewControlElectronTab,
@@ -1799,50 +1780,6 @@ describe("RunnerIpcBridge", () => {
     bridge.dispose();
   });
 
-  it("gets and sets agent roles through typed IPC, rejecting non-boolean payloads", async () => {
-    const mod = await import("../register-runner-ipc");
-    const bridge = new mod.RunnerIpcBridge({
-      host: new FakeHost(),
-      hostController: new FakeHostController(),
-      authnBaseUrl: "http://localhost:5005",
-      authRedirectUri: null,
-      tray: null,
-      zoomController: undefined,
-      authTokenStore: undefined,
-      window: buildWindow(),
-    });
-    bridge.install();
-
-    const getHandler = ipcMainState.handlers.get(
-      RunnerHostInvoke.featureSettingsGet,
-    );
-    const setHandler = ipcMainState.handlers.get(
-      RunnerHostInvoke.agentRolesEnabledSet,
-    );
-    if (getHandler === undefined || setHandler === undefined) {
-      throw new Error("feature-settings IPC handlers were not registered");
-    }
-
-    await expect(getHandler(bareEvent())).resolves.toEqual({
-      agentRoles: false,
-      agentFeedback: true,
-    });
-    await expect(setHandler(bareEvent(), true)).resolves.toEqual({
-      agentRoles: true,
-      agentFeedback: true,
-    });
-    expect(setAgentRolesEnabledMock).toHaveBeenCalledWith(true);
-    await expect(getHandler(bareEvent())).resolves.toEqual({
-      agentRoles: true,
-      agentFeedback: true,
-    });
-    await expect(setHandler(bareEvent(), "yes")).resolves.toMatchObject(
-      INVOKE_FAILURE,
-    );
-    expect(setAgentRolesEnabledMock).toHaveBeenCalledTimes(1);
-    bridge.dispose();
-  });
-
   it("updates agent feedback through the feature-settings IPC channel", async () => {
     const mod = await import("../register-runner-ipc");
     const bridge = new mod.RunnerIpcBridge({
@@ -1865,7 +1802,6 @@ describe("RunnerIpcBridge", () => {
     }
 
     await expect(setHandler(bareEvent(), false)).resolves.toEqual({
-      agentRoles: false,
       agentFeedback: false,
     });
     expect(setAgentFeedbackEnabledMock).toHaveBeenCalledWith(false);

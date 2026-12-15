@@ -1,7 +1,7 @@
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  CourierRowEye,
+  CourierFloatingEye,
   CourierViewEyeScope,
 } from "@/components/courier/courier-detailed-view-toggle";
 import {
@@ -65,7 +65,7 @@ function viewOf(
         <Probe chatId={chatId} />
       ) : (
         <CourierViewEyeScope chatId={chatId} loaded hasMessages>
-          <CourierRowEye />
+          <CourierFloatingEye hidden={false} dock={null} />
         </CourierViewEyeScope>
       )}
     </EpicSessionContext>,

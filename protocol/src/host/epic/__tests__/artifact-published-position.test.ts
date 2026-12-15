@@ -11,7 +11,6 @@ import {
   artifactSubscribeV14,
   artifactSubscribeV15,
   artifactSubscribeV16,
-  artifactSubscribeV17,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/index";
 
@@ -230,8 +229,7 @@ describe("artifact.subscribe@1.6 minimum position", () => {
       hasBinaryPayload: false,
     };
     const registry = hostStreamRpcRegistry["artifact.subscribe"][1];
-    expect(registry.latestMinor).toBe(7);
-    expect(registry.versions[7].contract).toBe(artifactSubscribeV17);
+    expect(registry.latestMinor).toBe(6);
     expect(registry.versions[6].contract).toBe(artifactSubscribeV16);
     expect(artifactSubscribeV16.clientFrameSchema.parse(frame)).toEqual(frame);
     expect(
@@ -285,10 +283,7 @@ describe("artifact.subscribe@1.6 minimum published sequence", () => {
       major: 1,
       minor: 6,
     });
-    expect(line.latestMinor).toBe(7);
-    expect(line.versions[7].contract.clientFrameSchema.parse(request)).toEqual(
-      request,
-    );
+    expect(line.latestMinor).toBe(6);
     expect(
       contract.openRequestSchema.parse({
         epicId: "epic-1",

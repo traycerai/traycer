@@ -29,7 +29,7 @@ import {
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { WINDOW_TRAILING_INSET_CLASS } from "@/components/layout/header/title-bar-drag";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
-import { useBindingForAction } from "@/stores/settings/keybinding-store";
+import { useShownChord } from "@/stores/settings/keybinding-store";
 import { cn } from "@/lib/utils";
 import { RelayRow } from "@/components/layout-editor/inspector/relay-row";
 import { SessionChangesRow } from "@/components/layout-editor/inspector/session-changes";
@@ -226,7 +226,7 @@ function DoneButton(props: {
   const [confirming, setConfirming] = useState(false);
   // Done's chord is whatever Close tab is bound to: that binding is what the
   // editor intercepts as Done (`closeLayoutEditorForCloseTabChord`).
-  const closeChord = useBindingForAction("tab.close");
+  const closeChord = useShownChord("tab.close");
   return (
     <>
       <ButtonGroup className="ml-1.5">

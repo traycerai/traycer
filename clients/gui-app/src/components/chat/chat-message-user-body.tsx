@@ -12,7 +12,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import { useSampledNow } from "@/lib/relative-time";
 import { CourierQuoteStrip } from "@/components/courier/courier-quote-strip";
 import {
@@ -37,6 +37,7 @@ import {
   useRef,
   useState,
   type ChangeEvent,
+  type CSSProperties,
   type ReactNode,
 } from "react";
 import type { KeyboardEvent } from "react";
@@ -80,7 +81,7 @@ import {
   omitImageAtomsByHash,
 } from "@/lib/composer/image-atoms";
 import { useA2AMessagePeer } from "@/hooks/agent/use-a2a-message-peer";
-import { openWithTranscriptJump } from "@/stores/chats/chat-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { cn } from "@/lib/utils";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import { useCourierOtherPerson } from "@/components/courier/courier-other-person";
@@ -97,6 +98,7 @@ import {
   useCourierTouchLine,
 } from "@/components/courier/use-courier-touch-line";
 import { COURIER_PERSON_BUBBLE_WIDTH } from "@/components/courier/courier-cards";
+import { COURIER_STRIP_ROOM } from "@/components/courier/courier-strip-room";
 import { CourierStampedBubble } from "@/components/courier/courier-bubble-stamp";
 import { CourierMessageDetailsButton } from "@/components/courier/courier-message-details";
 import { useCourierThreadMarks } from "@/components/courier/courier-thread-context";
@@ -583,17 +585,22 @@ function AgentMessageDisplayView({
   const expectReply =
     agentMessage?.reply.expectsReply ?? agentSenderInfo.expectReply;
 
+  const requestJump = useChatTranscriptJumpStore((s) => s.requestJump);
   const openSenderTab = useCallback(() => {
     if (sender === null) return;
-    const open = () => openPeer(sender, senderName);
-    if (sender.surface !== "gui") return open();
-    // The receiver's message ID is the receipt on the sender's tool card.
-    openWithTranscriptJump(
-      { hostId: sender.hostId, chatId: sender.agentId, tileId: undefined },
-      { kind: "receipt", messageId },
-      open,
-    );
-  }, [messageId, sender, openPeer, senderName]);
+    openPeer(sender, senderName);
+    // Mirror of the sent card's receiver link: park a jump for the sender's
+    // tile, which picks it up whether it is already mounted or is being
+    // opened by the call above. This row's own id IS the receipt the sender's
+    // harness stamped on its send block, so the landing is the exact "Sent
+    // message" card. A sender reported as a terminal has no transcript, and a send
+    // persisted before receipts existed just leaves the tile open at rest.
+    if (sender.surface !== "gui") return;
+    requestJump(sender.hostId, sender.agentId, {
+      kind: "receipt",
+      messageId,
+    });
+  }, [messageId, sender, openPeer, requestJump, senderName]);
 
   // Same shape as the sent card's header (`A2ASendToolSegment`): the sender
   // name is the only element allowed to shrink, so the direction words are
@@ -626,10 +633,7 @@ function AgentMessageDisplayView({
   );
 
   const preview = (
-    <p
-      data-chat-message-preview=""
-      className="m-0 line-clamp-2 text-ui-sm leading-6 text-foreground/85"
-    >
+    <p className="m-0 line-clamp-2 text-ui-sm leading-6 text-foreground/85">
       {/* Uncapped: `line-clamp-2` cuts it at two lines of the card's width. */}
       {collapseToSingleLine(messageText)}
     </p>
@@ -946,6 +950,7 @@ function UserMessageDisplayView({
           copyText,
           touch,
         })}
+        style={{ "--courier-strip-room": COURIER_STRIP_ROOM } as CSSProperties}
         className={userBubbleFrameClass(courierSkin, besideActions)}
       >
         <UserMessageBubble onItsWay={status !== null}>

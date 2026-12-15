@@ -311,7 +311,6 @@ export type DocSeedMode =
 
 export interface DocSnapshotEvent {
   readonly kind: "doc-snapshot";
-  readonly boundOpening?: true;
   readonly readOnly?: true;
   /** The epic replica generation this body was served under. */
   readonly authorityEpoch: string;

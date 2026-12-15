@@ -32,6 +32,7 @@ import {
 import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
 import { EpicSidebarColumn } from "@/components/epic-canvas/sidebar/epic-sidebar-column";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import { chatRow } from "@/components/task-bots/chat-rows";
 import { revealChatInTaskPanel } from "@/components/task-bots/task-panel/task-panel-reveal";
 import { useAgentActivityStore } from "@/stores/agent-activity-store";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -613,7 +614,14 @@ export function Column(): ReactNode {
         INDICATORS.setState(indicatorState(), true);
       },
       reveal: (chatId) => {
-        revealChatInTaskPanel(SESSION, VIEW_TAB_ID, chatId);
+        const chat = chatRow(SESSION.store.getState().chats.byId, chatId);
+        revealChatInTaskPanel(SESSION, VIEW_TAB_ID, {
+          kind: "chat",
+          id: chatId,
+          hostId: chat?.hostId ?? SESSION.hostId,
+          userId: chat?.userId ?? null,
+          published: false,
+        });
       },
       openedChatIds: () =>
         Object.values(

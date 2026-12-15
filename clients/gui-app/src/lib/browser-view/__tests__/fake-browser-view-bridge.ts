@@ -364,10 +364,6 @@ export class FakeBrowserViewBridge implements BrowserViewBridge {
   /** Attaches and detaches in ONE list: their ORDER is what main enforces. */
   readonly surfaceCalls: string[] = [];
 
-  waitForGuestFrame(): Promise<boolean> {
-    return Promise.resolve(false);
-  }
-
   attachSurface(input: BrowserViewAttachSurface): Promise<void> {
     this.surfaceCalls.push(`attach:${input.bindingId}`);
     return Promise.resolve();

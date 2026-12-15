@@ -19,19 +19,36 @@ export interface WorkerListEntry {
   readonly shown: boolean;
 }
 
+/** The chat's open requests, listed from the line's "needs you" segment. */
+export interface RequestsListEntry {
+  readonly requests: true;
+}
+
 /**
- * The one list a chat has open from the chip row above its message box: either
- * one of the five dock sections or one of the two worker lists.
+ * The one list a chat has open from the chip row above its message box: one
+ * of the five dock sections, one of the two worker lists, or the open
+ * requests.
  *
  * Stored as one value per `(epicId, chatId)` so opening any chip closes
  * whichever list was open in a single store update.
  */
-export type ChatDockOpenEntry = ChatDockSection | WorkerListEntry;
+export type ChatDockOpenEntry =
+  | ChatDockSection
+  | WorkerListEntry
+  | RequestsListEntry;
+
+const REQUESTS_LIST: RequestsListEntry = { requests: true };
 
 export function isWorkerListEntry(
   entry: ChatDockOpenEntry | undefined,
 ): entry is WorkerListEntry {
-  return typeof entry === "object";
+  return typeof entry === "object" && "list" in entry;
+}
+
+function isRequestsListEntry(
+  entry: ChatDockOpenEntry | undefined,
+): entry is RequestsListEntry {
+  return typeof entry === "object" && "requests" in entry;
 }
 
 function isDockSection(
@@ -95,6 +112,11 @@ interface ChatDockOpenState {
     chatId: string,
     entry: WorkerListEntry | null,
   ) => void;
+  /**
+   * Opens the open-requests list for `chatKey` (closing any other list), or
+   * closes it without disturbing another list.
+   */
+  readonly setRequestsList: (chatKey: string, open: boolean) => void;
   /**
    * Host, task and chat keys (`queueFoldKey`) whose Message queue the user
    * folded; absent means open.
@@ -168,6 +190,25 @@ export const useChatDockOpenStore = create<ChatDockOpenState>((set) => ({
       };
     });
   },
+  setRequestsList: (chatKey, open) => {
+    set((state) => {
+      const current = state.openByChat.get(chatKey);
+      if (open) {
+        if (isRequestsListEntry(current)) return state;
+        return {
+          openByChat: withBoundedEntry(
+            state.openByChat,
+            chatKey,
+            REQUESTS_LIST,
+          ),
+        };
+      }
+      if (!isRequestsListEntry(current)) return state;
+      const next = new Map(state.openByChat);
+      next.delete(chatKey);
+      return { openByChat: next };
+    });
+  },
   queueCollapsedByHostChat: new Map<string, boolean>(),
   setQueueCollapsed: (hostId, epicId, chatId, collapsed) => {
     const key = queueFoldKey(hostId, epicId, chatId);
@@ -217,12 +258,24 @@ export function useChatDockOpenSection(
   });
 }
 
-export function useChatDockWorkerListOpen(
+/**
+ * Whether the chat's open list is one of the line's own, a worker list or
+ * the open requests, rather than a dock section's.
+ */
+export function useChatDockLineListOpen(
   epicId: string,
   chatId: string,
 ): boolean {
   return useChatDockOpenStore(
-    (state) => selectWorkerListEntry(state.openByChat, epicId, chatId) !== null,
+    (state) =>
+      typeof state.openByChat.get(chatDockKey(epicId, chatId)) === "object",
+  );
+}
+
+/** Whether the chat's open requests are the list open above its box. */
+export function useChatDockRequestsListOpen(chatKey: string): boolean {
+  return useChatDockOpenStore((state) =>
+    isRequestsListEntry(state.openByChat.get(chatKey)),
   );
 }
 

@@ -15,6 +15,7 @@ import {
 } from "@/lib/keybindings/actions";
 import type { ChordString } from "@/lib/keybindings/chord";
 import { isMac } from "@/lib/keybindings/platform";
+import { advertisedChord } from "@/lib/keybindings/shortcut-hints";
 
 /**
  * User-configured keyboard shortcuts. `bindings[id] === null` means the
@@ -185,6 +186,20 @@ function mergePersistedKeybindings(
   };
 }
 
+/**
+ * The action's live binding as stored: what the keybinding registry matches
+ * and Settings edits. Never format it for display; use `useShownChord`.
+ */
 export function useBindingForAction(id: ActionId): ChordString | null {
   return useKeybindingStore((s) => s.bindings[id]);
+}
+
+/**
+ * The chord to SHOW for an action - tooltips, menu and palette shortcut text,
+ * key caps: its live binding, or `null` when unbound or when this shell cannot
+ * deliver it (`advertisedChord`). Every display path reads this, never the raw
+ * binding; `keybinding-display-reads.test.ts` holds that.
+ */
+export function useShownChord(id: ActionId): ChordString | null {
+  return advertisedChord(useBindingForAction(id));
 }

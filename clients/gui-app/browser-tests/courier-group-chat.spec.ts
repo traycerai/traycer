@@ -484,8 +484,8 @@ for (const layout of WRAP_LAYOUTS) {
         .boundingBox();
       if (column === null || bubble === null) throw new Error("no layout box");
       // On a touch screen the bubble reaches the column's edge; with a mouse
-      // it leaves 129px beside it for its actions.
-      const room = layout.touch ? 0 : 129;
+      // it leaves 157px beside it for its actions.
+      const room = layout.touch ? 0 : 157;
       expect(
         Math.abs(column.x + column.width - (bubble.x + bubble.width) - room),
       ).toBeLessThanOrEqual(1);

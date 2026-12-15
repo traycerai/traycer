@@ -122,7 +122,6 @@ import { commandOwesWork } from "@traycer-clients/shared/replica-runtime";
 import { basePersistOptions, openEpicKey } from "@/lib/persist";
 import {
   hasUnprovenArtifactBody,
-  type AgentRolesSlice,
   type ArtifactsSlice,
   type ArtifactRoomsSlice,
   type ChatsSlice,
@@ -650,7 +649,6 @@ export interface OpenEpicState {
   /** Projected - see `EpicRecordsProjection.recordStandIns`. */
   readonly recordStandIns: RecordStandIns;
   readonly chats: ChatsSlice;
-  readonly agentRoles: AgentRolesSlice;
   /**
    * Comment threads the RECORDS LANE has served, grouped by artifact. Empty on
    * every legacy connection - that arm's wire carries no comment records - so
@@ -811,8 +809,6 @@ export interface OpenEpicState {
    */
   readonly epicDeleted: EpicDeletedAttribution | null;
   readonly snapshotLoaded: boolean;
-  readonly taskOpeningRevision?: string;
-  readonly taskAttemptId?: string;
   /**
    * Live major-migration state for this epic, mirrored from `epic.subscribe@1.0`
    * `migrationStarted` and `migrationProgress` frames. `idle` is the default
@@ -2407,10 +2403,9 @@ export function createOpenEpicStore(
 
   const isDisposed = (): boolean => disposed;
 
-  // The handle factory checks and removes the source attempt before delivery.
   type StoreProjection = Omit<
     EpicRuntimeProjection,
-    "bindingEpoch" | "externalFactsEpoch" | "taskSourceAttemptId"
+    "bindingEpoch" | "externalFactsEpoch"
   >;
 
   function applyAcknowledgedCommentDeletions(

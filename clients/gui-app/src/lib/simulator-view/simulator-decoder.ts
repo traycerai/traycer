@@ -1,4 +1,3 @@
-import { afterVisibleFrame } from "@/lib/browser-view/sessions/frame-paint";
 import type { SimulatorPlatform } from "@traycer/protocol/host/simulator/schemas";
 import type { SimulatorVideoUnit } from "@traycer/protocol/host/simulator/stream-contracts";
 import type { FrameSize } from "@/lib/simulator-view/simulator-input-encoding";
@@ -32,12 +31,6 @@ export interface SimulatorFrameSink {
   ) => boolean;
   /** One MJPEG frame for the `<img>` plane; false when no image is mounted. */
   readonly presentJpeg: (bytes: Uint8Array) => boolean;
-  /** Bound viewers wait for this surface's visible paint, including JPEG decode. */
-  readonly afterPaint?: (
-    plane: "image" | "canvas",
-    painted: (size: FrameSize) => void,
-  ) => void;
-  readonly clear?: () => void;
 }
 
 export type KeyframeNeededReason =
@@ -149,63 +142,7 @@ export function createCanvasFrameSink(
   image: HTMLImageElement | null,
 ): CanvasFrameSink {
   let objectUrl: string | null = null;
-  let cancel: (() => void) | null = null;
-  let decoding: string | null = null;
-  const clear = (): void => {
-    cancel?.();
-    cancel = null;
-    decoding = null;
-    if (objectUrl !== null) {
-      image?.removeAttribute("src");
-      URL.revokeObjectURL(objectUrl);
-      objectUrl = null;
-    }
-    canvas.width = 0;
-  };
   return {
-    clear,
-    afterPaint(plane, painted) {
-      if (cancel !== null || decoding !== null) return;
-      if (plane === "canvas") {
-        cancel = afterVisibleFrame(
-          canvas,
-          () => canvas.width > 0 && canvas.height > 0,
-          (visible) => {
-            cancel = null;
-            if (visible)
-              painted({ width: canvas.width, height: canvas.height });
-          },
-        );
-        return;
-      }
-      const url = objectUrl;
-      if (url === null || image === null || typeof image.decode !== "function")
-        return;
-      decoding = url;
-      void image.decode().then(
-        () => {
-          if (decoding !== url || objectUrl !== url) return;
-          const current = () =>
-            objectUrl === url &&
-            image.currentSrc === url &&
-            image.complete &&
-            image.naturalWidth > 0 &&
-            image.naturalHeight > 0;
-          cancel = afterVisibleFrame(image, current, (visible) => {
-            cancel = null;
-            decoding = null;
-            if (visible)
-              painted({
-                width: image.naturalWidth,
-                height: image.naturalHeight,
-              });
-          });
-        },
-        () => {
-          if (decoding === url) decoding = null;
-        },
-      );
-    },
     present(source, width, height) {
       const context = canvas.getContext("2d");
       if (context === null) return false;
@@ -217,7 +154,7 @@ export function createCanvasFrameSink(
       return true;
     },
     presentJpeg(bytes) {
-      if (image === null || decoding !== null) return false;
+      if (image === null) return false;
       const next = URL.createObjectURL(
         new Blob([bytes.slice().buffer], { type: "image/jpeg" }),
       );
@@ -227,7 +164,10 @@ export function createCanvasFrameSink(
       if (previous !== null) URL.revokeObjectURL(previous);
       return true;
     },
-    dispose: clear,
+    dispose() {
+      if (objectUrl !== null) URL.revokeObjectURL(objectUrl);
+      objectUrl = null;
+    },
   };
 }
 
@@ -304,7 +244,6 @@ export function createSimulatorDecoder(args: {
   readonly sink: SimulatorFrameSink;
   readonly events: SimulatorDecoderEvents;
   readonly runtime: SimulatorDecoderRuntime;
-  readonly liveOnly?: boolean;
 }): SimulatorDecoder {
   const { platform, sink, events, runtime } = args;
   let closed = false;
@@ -504,7 +443,7 @@ export function createSimulatorDecoder(args: {
           decode(false, bytes, null);
           return;
         case "seed":
-          if (args.liveOnly !== true) paintSeed(bytes);
+          paintSeed(bytes);
           return;
         case "packet":
           feedPacket(bytes);

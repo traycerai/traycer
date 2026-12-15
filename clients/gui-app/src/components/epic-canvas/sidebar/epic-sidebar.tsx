@@ -10,7 +10,6 @@ import {
   BotsRailAdd,
   BotsRailBody,
   BotsRailCount,
-  ThreadsRailBody,
 } from "@/components/task-bots/task-panel/task-rail-bodies";
 /**
  * This is the main orchestrator that composes extracted sub-components:
@@ -551,8 +550,8 @@ const emptyLoadingSlots = (
 });
 
 /**
- * Bots and Threads draw the task's bots lists, which read what the
- * column computes for them once (`TaskRailBotsContext`). Their header carries
+ * Bots draws the task's bots list, which reads what the column computes for
+ * it once (`TaskRailBotsContext`). Its header carries
  * the list's count and add control, so the list draws no heading of its own.
  * Before the session opens they load like any panel.
  */
@@ -563,9 +562,9 @@ const botsRailSlots = (
   loading: emptyLoadingSlots(GenericLoadingPanelBody),
 });
 
-/** The Bots header's filter: workers, working ones, archived ones. */
+/** The Bots header's filter: whose threads, and archived bots. */
 function BotsPanelActions(props: LeftPanelHeaderSlotProps) {
-  return <BotsRailFilter epicId={props.epicId} />;
+  return <BotsRailFilter epicId={props.epicId} tabId={props.tabId} />;
 }
 
 const PANEL_SLOTS_BY_ID: Readonly<Record<RailPanelId, LeftPanelModeSlots>> = {
@@ -574,12 +573,6 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<RailPanelId, LeftPanelModeSlots>> = {
     Count: BotsRailCount,
     Add: BotsRailAdd,
     Actions: BotsPanelActions,
-  }),
-  threads: botsRailSlots({
-    Body: ThreadsRailBody,
-    Count: null,
-    Add: null,
-    Actions: null,
   }),
   terminals: {
     live: {

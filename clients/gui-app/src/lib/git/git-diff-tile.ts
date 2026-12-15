@@ -142,11 +142,9 @@ function gitRevisionSideKey(
 export function gitImageDiffRevisionKey(
   file: GitChangedFile,
   headSha: string,
-  pathVersion: number | undefined,
 ): string {
   return JSON.stringify([
     headSha,
-    ...(pathVersion === undefined ? [] : [pathVersion]),
     gitRevisionSideKey(file.stagedOid, file),
     gitRevisionSideKey(file.worktreeOid, file),
   ]);

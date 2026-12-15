@@ -40,6 +40,7 @@ import {
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes, findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import { requestPanelChatReveal } from "@/stores/epics/sidebar-node-reveal-store";
+import { chatRow } from "../../chat-rows";
 import { revealChatInTaskPanel } from "../task-panel-reveal";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
@@ -836,18 +837,13 @@ describe("TaskPanelBotsTab task search", () => {
     await user.type(searchInput(), "Needle");
     await screen.findByTestId("task-panel-bots-search-result");
     act(() => {
-      useLeftPanelStore.getState().setActivePanelId(tabId, "bots");
-      requestPanelChatReveal(tabId, BOT_ID, "threads");
-    });
-    expect(searchInput().value).toBe("Needle");
-    act(() => {
-      useLeftPanelStore.getState().setActivePanelId(tabId, "threads");
-      requestPanelChatReveal(tabId, BOT_ID, "bots");
+      useLeftPanelStore.getState().setActivePanelId(tabId, "artifacts");
+      requestPanelChatReveal(tabId, BOT_ID);
     });
     expect(searchInput().value).toBe("Needle");
     act(() => {
       useLeftPanelStore.getState().setActivePanelId(tabId, "bots");
-      requestPanelChatReveal(tabId, BOT_ID, "bots");
+      requestPanelChatReveal(tabId, BOT_ID);
     });
     expect(searchInput().value).toBe("");
     expect(screen.getByTestId("task-panel-bot-row").textContent).toContain(
@@ -868,7 +864,16 @@ describe("TaskPanelBotsTab task search", () => {
     const teammate = screen.getByTestId("task-panel-teammate-bot-row");
     const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
     if (handle === null) throw new Error("the task is not open");
-    act(() => revealChatInTaskPanel(handle, tabId, BOT_ID));
+    act(() => {
+      const chat = chatRow(handle.store.getState().chats.byId, BOT_ID);
+      revealChatInTaskPanel(handle, tabId, {
+        kind: "chat",
+        id: BOT_ID,
+        hostId: chat?.hostId ?? handle.hostId,
+        userId: chat?.userId ?? null,
+        published: false,
+      });
+    });
     expect(own.getAttribute("data-sidebar-reveal-highlighted")).toBe("true");
     expect(teammate.getAttribute("data-sidebar-reveal-highlighted")).toBeNull();
   });

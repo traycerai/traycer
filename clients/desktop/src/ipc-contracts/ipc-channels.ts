@@ -316,7 +316,6 @@ export const RunnerHostInvoke = {
   // The person's choices kept in files by the main process
   // (`desktop-state-types.ts`): one invoke per operation. Each operation
   // that changes state runs whole, file work included, in arrival order.
-  desktopStateOpeningDraft: "runnerHost:desktopState:openingDraft",
   desktopStateOpen: "runnerHost:desktopState:open",
   desktopStateSetItem: "runnerHost:desktopState:setItem",
   desktopStateRemoveItem: "runnerHost:desktopState:removeItem",
@@ -385,7 +384,6 @@ export const RunnerHostInvoke = {
   hostQuitListening: "runnerHost:hostQuit:listening",
   hostQuitAcknowledge: "runnerHost:hostQuit:acknowledge",
   featureSettingsGet: "runnerHost:featureSettings:get",
-  agentRolesEnabledSet: "runnerHost:featureSettings:agentRoles:set",
   agentFeedbackEnabledSet: "runnerHost:featureSettings:agentFeedback:set",
   // Enumerates fonts installed on this machine for the Appearance font
   // pickers (Settings → Appearance → UI/Code/Terminal font).
@@ -489,8 +487,6 @@ export const RunnerHostInvoke = {
   browserViewSessionsOpen: "runnerHost:browserView:sessions:open",
   browserViewSessionsClose: "runnerHost:browserView:sessions:close",
   browserViewSessionsSend: "runnerHost:browserView:sessions:send",
-  browserViewWaitForGuestFrame:
-    "runnerHost:browserView:nativeTab:waitForGuestFrame",
   browserViewAttachSurface: "runnerHost:browserView:nativeTab:attachSurface",
   browserViewDetachSurface: "runnerHost:browserView:nativeTab:detachSurface",
   browserViewControlElectronTab: "runnerHost:browserView:nativeTab:control",

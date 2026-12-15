@@ -291,7 +291,6 @@ export function emitChatSnapshot(
         updatedAt: 0,
         archivedAt: null,
         pinnedUserProviderHandle: null,
-        lastDeliveredRolesDigest: null,
         isTitleEditedByUser: false,
         settings: QUEUED_SETTINGS,
         activeSessionChain: null,

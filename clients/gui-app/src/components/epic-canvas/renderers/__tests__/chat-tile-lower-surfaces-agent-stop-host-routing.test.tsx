@@ -119,7 +119,11 @@ vi.mock("@/components/chat/chat-lower-dock", async () => {
         <>
           {lead.status}
           {lead.workerSections.map((section) => (
-            <ChatDockLineSegment key={section.key} section={section} />
+            <ChatDockLineSegment
+              key={section.key}
+              section={section}
+              wordsShown={false}
+            />
           ))}
           {lead.list}
         </>

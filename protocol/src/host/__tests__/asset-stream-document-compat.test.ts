@@ -35,7 +35,6 @@ import {
   workspaceStreamAssetV10,
   workspaceStreamAssetV11,
   workspaceStreamAssetV12,
-  workspaceStreamAssetV13,
 } from "@traycer/protocol/host/workspace/asset-stream";
 import {
   gitStreamFileAssetV10,
@@ -223,35 +222,11 @@ describe("asset stream 1.2 media-type widening", () => {
 });
 
 describe("asset stream registry wiring", () => {
-  it("advertises checked opening for workspace assets", () => {
-    const workspace = hostStreamRpcRegistry["workspace.streamAsset"][1];
-    expect(workspace.versions[workspace.latestMinor].contract).toBe(
-      workspaceStreamAssetV13,
+  it("advertises latestMinor 2 on both methods", () => {
+    expect(hostStreamRpcRegistry["workspace.streamAsset"][1].latestMinor).toBe(
+      2,
     );
     expect(hostStreamRpcRegistry["git.streamFileAsset"][1].latestMinor).toBe(2);
-  });
-
-  it("carries the subscriber binding and ordered cut only on the new workspace minor", () => {
-    const opening = { attemptId: "attempt-a", viewId: "view-a" };
-    const request = { workspacePath: "/repo", filePath: "readme.pdf", opening };
-    const frame = {
-      kind: "openViewConfirmed",
-      hasBinaryPayload: false,
-      binding: opening,
-      confirmationId: "confirmation-a",
-      subscriberId: "subscriber-a",
-      readId: null,
-      cut: { anchor: "asset", revision: "sha256", window: 0, empty: false },
-    };
-    expect(workspaceStreamAssetV13.openRequestSchema.parse(request)).toEqual(
-      request,
-    );
-    expect(workspaceStreamAssetV13.serverFrameSchema.parse(frame)).toEqual(
-      frame,
-    );
-    expect(
-      workspaceStreamAssetV12.serverFrameSchema.safeParse(frame).success,
-    ).toBe(false);
   });
 
   it("registers the per-version frame schemas on the right minors", () => {

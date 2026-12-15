@@ -376,41 +376,6 @@ test("a set-aside thread opens nothing when pressed, and offers Report alone", a
   ).not.toContain(SET_ASIDE_THREAD_ID);
 });
 
-test("in the Threads tab, a thread under a bot that could not be checked says nothing of it and opens", async () => {
-  const page = getPage();
-  const row = threadsTabRowOf(page, "Old question");
-  await expect(row).toBeVisible();
-  await expect(row.getByText("Couldn't be checked")).toHaveCount(0);
-
-  const point = await centreOf(row);
-  await page.mouse.click(point.x, point.y);
-
-  await expect
-    .poll(() => page.evaluate(() => window.__botRowProbe?.openedChatIds()))
-    .toEqual([UNCHECKED_THREAD_ID]);
-});
-
-test("in the Threads tab, a set-aside thread opens nothing when pressed, and offers Report alone", async () => {
-  const page = getPage();
-  const row = threadsTabRowOf(page, "Older question");
-  await expect(row.getByRole("button")).toHaveCount(1);
-  await expect(row.getByRole("button")).toHaveAccessibleName("Report issue");
-
-  const point = await centreOf(
-    row.getByText("Older question", { exact: true }),
-  );
-  await page.mouse.click(point.x, point.y);
-  await nextFrames(page, 2);
-
-  expect(
-    await page.evaluate(() => window.__botRowProbe?.openedChatIds()),
-  ).not.toContain(SET_ASIDE_THREAD_ID);
-});
-
-function threadsTabRowOf(page: Page, title: string): Locator {
-  return page.getByTestId("task-panel-threads-row").filter({ hasText: title });
-}
-
 function threadRowOf(page: Page, powers: "full" | "set-aside"): Locator {
   return page.locator(
     `[data-testid="task-panel-thread-row"][data-chat-powers="${powers}"]`,

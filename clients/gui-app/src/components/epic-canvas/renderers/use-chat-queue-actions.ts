@@ -3,8 +3,7 @@ import {
   type ChatDraftAddress,
 } from "@/lib/drafts/chat-draft-address";
 import { occupyComposerDraft } from "@/lib/persist/draft-take-source";
-import { use, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { RestoredComposerContext } from "@/components/chat/composer/restored-chat-composer-context";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
 import { v4 as uuidv4 } from "uuid";
 import type {
@@ -371,15 +370,10 @@ export function useChatQueueActions(
     onEditedRowLeftQueue,
     personWriteRefusal,
   } = input;
-  // Queue edits save and restore the same row as this tile's live composer.
-  const owner = use(RestoredComposerContext);
-  const scoped =
-    owner?.binding.tile.tileInstanceId === tileInstanceId
-      ? owner.draftAddress
-      : undefined;
+  // The draft row is this chat's in this task.
   const draftAddress = useMemo(
-    () => scoped ?? { epicId: currentEpicId, chatId: nodeId },
-    [currentEpicId, nodeId, scoped],
+    () => ({ epicId: currentEpicId, chatId: nodeId }),
+    [currentEpicId, nodeId],
   );
 
   // Set when steering a queued prompt needs a turn-start-baked setting the

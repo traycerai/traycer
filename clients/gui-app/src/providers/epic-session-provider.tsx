@@ -1,10 +1,6 @@
-import { TaskPresentationContext } from "@/lib/registries/task-presentation";
-import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
-import { retryTaskOpen } from "@/lib/perf/task-open";
 import {
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useSyncExternalStore,
   type ReactNode,
@@ -28,7 +24,6 @@ import { useImportedUnseenStore } from "@/stores/session-import/imported-unseen-
 interface EpicSessionProviderProps {
   readonly epicId: string;
   readonly tabId: string;
-  readonly handoffs?: ReactNode;
   readonly children: ReactNode;
 }
 
@@ -54,7 +49,12 @@ export function EpicSessionProvider(
 ): ReactNode {
   const { epicId, tabId, children } = props;
   const controller = getEpicSessionController();
-  const visible = usePaneVisible();
+
+  // Opening the task is what retires its imported-unseen dot, and every open
+  // path - list click, palette, deep link - mounts this provider.
+  useEffect(() => {
+    useImportedUnseenStore.getState().markSeen(epicId);
+  }, [epicId]);
 
   const navigate = useNavigate();
 
@@ -68,18 +68,11 @@ export function EpicSessionProvider(
   );
   const snapshot = useSyncExternalStore(subscribe, readSnapshot);
 
-  // Opening the task is what retires its imported-unseen dot, and every open
-  // path - list click, palette, deep link - mounts this provider.
-  useEffect(() => {
-    if (visible && snapshot.handle !== null)
-      useImportedUnseenStore.getState().markSeen(epicId);
-  }, [epicId, visible, snapshot.handle]);
-
   // A pane is showing this tab. Residency, not intent: detaching leaves the
   // session warm for the cap and parking to decide, as unmounting always did.
-  useLayoutEffect(
-    () => (visible ? controller.attachSurface(epicId, tabId) : undefined),
-    [controller, epicId, tabId, visible],
+  useEffect(
+    () => controller.attachSurface(epicId, tabId),
+    [controller, epicId, tabId],
   );
 
   // Another window owns this TAB, so the controller has discarded it here.
@@ -94,7 +87,6 @@ export function EpicSessionProvider(
   );
 
   const retry = useCallback(() => {
-    retryTaskOpen(epicId, null);
     controller.retry(epicId);
   }, [controller, epicId]);
   const openOnOriginalHost = useCallback(() => {
@@ -116,10 +108,7 @@ export function EpicSessionProvider(
     <EpicSessionContext.Provider value={handle}>
       <EpicSessionPresentationContext.Provider value={sessionPresentation}>
         <EpicSessionHostClientContext.Provider value={sessionHostClient}>
-          <TaskPresentationContext value={snapshot.opening}>
-            {visible ? children : null}
-            {props.handoffs}
-          </TaskPresentationContext>
+          {children}
         </EpicSessionHostClientContext.Provider>
       </EpicSessionPresentationContext.Provider>
     </EpicSessionContext.Provider>

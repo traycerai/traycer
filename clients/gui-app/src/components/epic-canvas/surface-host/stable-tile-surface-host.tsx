@@ -101,6 +101,7 @@ import { resolveHostedTileOwnership } from "@/components/epic-canvas/surface-hos
 import { claimHostedPaneActivation } from "@/components/epic-canvas/pane-activation";
 import { useChatTileComposing } from "@/components/chat/composer/composer-composition";
 import { isChatRemoteDeleted } from "@/components/epic-canvas/surface-host/remote-deleted-chat-registry";
+import { useRestoredWindowChat } from "@/providers/windows-bridge-context";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { subscribeAccountPreferences } from "@/lib/persist/preference-storage";
 import { HostRuntimeContext } from "@/lib/host/runtime";
@@ -116,49 +117,32 @@ export interface StableTileSurfaceHostProps {
   ) => ReactNode;
 }
 
-function useRestoredRecordPin(claimed: BoundRestoredChatDraft | null) {
+function useRestoredRecordPin(
+  claimedInstanceId: string | undefined,
+  closedInstanceId: string | null,
+) {
   const [restore, setRestore] = useState<{
-    readonly tile: BoundRestoredChatDraft["tile"];
+    readonly instanceId: string;
     readonly settled: boolean;
   } | null>(null);
-  // Parking can temporarily drop the claim. Retain only the tile address
-  // for ordering and close detection. The record checks live draft ownership.
-  const restoredTile = restore?.tile;
-  const restoredInstanceId = useEpicCanvasStore((state) => {
-    if (restoredTile === undefined) return null;
-    const { epicId, viewTabId, tileInstanceId, chatId } = restoredTile;
-    const tile =
-      state.canvasByTabId[viewTabId]?.tilesByInstanceId[tileInstanceId];
-    return state.openTabOrder.includes(viewTabId) &&
-      state.tabsById[viewTabId]?.epicId === epicId &&
-      tile?.type === "chat" &&
-      tile.id === chatId
-      ? tileInstanceId
-      : null;
-  });
-  if (
-    claimed !== null &&
-    claimed.tile.tileInstanceId !== restoredTile?.tileInstanceId
-  ) {
-    setRestore({ tile: claimed.tile, settled: false });
+  if (restore?.settled === false && restore.instanceId === closedInstanceId) {
+    setRestore({ instanceId: restore.instanceId, settled: true });
   } else if (
-    restore?.settled === false &&
-    (restoredInstanceId === null || isChatRemoteDeleted(restoredInstanceId))
+    claimedInstanceId !== undefined &&
+    restore?.instanceId !== claimedInstanceId
   ) {
-    setRestore({ ...restore, settled: true });
+    setRestore({ instanceId: claimedInstanceId, settled: false });
   }
   const settle = useCallback((instanceId: string) => {
     setRestore((current) => {
-      if (current?.tile.tileInstanceId !== instanceId || current.settled)
-        return current;
-      return { ...current, settled: true };
+      if (current?.instanceId !== instanceId || current.settled) return current;
+      return { instanceId, settled: true };
     });
   }, []);
   return {
     settle,
-    restoredInstanceId,
-    pendingId: restore?.settled === false ? restore.tile.tileInstanceId : null,
-    settledId: restore?.settled === true ? restore.tile.tileInstanceId : null,
+    pendingId: restore?.settled === false ? restore.instanceId : null,
+    settledId: restore?.settled === true ? restore.instanceId : null,
   };
 }
 
@@ -171,12 +155,35 @@ export function StableTileSurfaceHost(
     getTileSurfaceMembership,
     getTileSurfaceMembership,
   );
-  // After settlement the record follows normal membership, keeping its
-  // order if it is still hosted so React does not move the editor's DOM node.
-  const restoredPin = useRestoredRecordPin(restored);
+  const restoredTile = useRestoredWindowChat()?.tile;
+  // A pending draft can outlive a parked or repointing hosted body. After
+  // settlement the record follows normal membership, keeping its order if
+  // it is still hosted so React does not move the editor's DOM node.
+  const restoredInstanceId = useEpicCanvasStore((state) => {
+    if (restoredTile === undefined) return null;
+    const { epicId, viewTabId, tileInstanceId, chatId } = restoredTile;
+    const tile =
+      state.canvasByTabId[viewTabId]?.tilesByInstanceId[tileInstanceId];
+    return state.openTabOrder.includes(viewTabId) &&
+      state.tabsById[viewTabId]?.epicId === epicId &&
+      tile?.type === "chat" &&
+      tile.id === chatId
+      ? tileInstanceId
+      : null;
+  });
+  const closedRestoreId =
+    restoredTile !== undefined &&
+    (restoredInstanceId === null ||
+      isChatRemoteDeleted(restoredTile.tileInstanceId))
+      ? restoredTile.tileInstanceId
+      : null;
+  const restoredPin = useRestoredRecordPin(
+    restored?.tile.tileInstanceId,
+    closedRestoreId,
+  );
   const recordInstanceIds = restoredRecordOrder(
     memberInstanceIds,
-    restoredPin.restoredInstanceId,
+    restoredInstanceId,
     restoredPin.pendingId,
   );
   const registerHostElement = useCallback(

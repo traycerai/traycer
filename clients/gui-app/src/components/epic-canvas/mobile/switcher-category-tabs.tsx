@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { MoreHorizontal } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -55,6 +61,45 @@ function useHorizontalScrollEdges(
   return edges;
 }
 
+/**
+ * The row scrolls sideways and opens at its start, and only its tab names a
+ * panel. A panel chosen from outside the row (the list opened on it, a
+ * reveal, the menu) - or one picked from More, whose tab is added at the
+ * row's end - could sit past the row's edge, named nowhere on screen, so the
+ * shown tab is brought into the row's view as the header's tab strip brings
+ * its active tab. The focus stays where it is, and the scroll is instant, so
+ * it never animates against the sheet sliding in.
+ *
+ * The row or its tabs can change width after the first layout (the web font
+ * arriving widens every label), which would leave a tab brought to the row's
+ * end partly cut off again, so the shown tab is brought back whenever one of
+ * them is resized, and whenever the rail reorders or hides the tabs.
+ */
+function useShownTabInView(
+  ref: React.RefObject<HTMLDivElement | null>,
+  activeCategory: RailPanelId | null,
+  categories: SwitcherCategories<RailPanelId>,
+): void {
+  useLayoutEffect(() => {
+    const row = ref.current;
+    if (row === null) return;
+    const reveal = () => {
+      row
+        .querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+        ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    };
+    reveal();
+    const observer = new ResizeObserver(reveal);
+    observer.observe(row);
+    for (const tab of row.querySelectorAll('[role="tab"]')) {
+      observer.observe(tab);
+    }
+    return () => {
+      observer.disconnect();
+    };
+  }, [activeCategory, categories, ref]);
+}
+
 const FADE_BOTH =
   "[-webkit-mask-image:linear-gradient(to_right,transparent,black_1.5rem,black_calc(100%-1.5rem),transparent)] [mask-image:linear-gradient(to_right,transparent,black_1.5rem,black_calc(100%-1.5rem),transparent)]";
 const FADE_LEFT =
@@ -78,7 +123,8 @@ function fadeClassForEdges(edges: ScrollEdges): string | null {
  * flows through Radix; a More pick goes through `onSelect`, the same handler.
  * A panel picked from More gets its chip at the end of the bar while it is
  * shown, so the shown panel is always a selected tab, named on screen and
- * naming its body. `trailing` ends the row past More, pinned like it.
+ * naming its body; the row scrolls to it. `trailing` ends the row past More,
+ * pinned like it.
  */
 export function SwitcherCategoryTabs(props: {
   readonly categories: SwitcherCategories<RailPanelId>;
@@ -89,6 +135,7 @@ export function SwitcherCategoryTabs(props: {
   const { categories, activeCategory, onSelect, trailing } = props;
   const listRef = useRef<HTMLDivElement>(null);
   const edges = useHorizontalScrollEdges(listRef);
+  useShownTabInView(listRef, activeCategory, categories);
   const shownFromMore =
     categories.more.find((definition) => definition.id === activeCategory) ??
     null;

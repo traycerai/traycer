@@ -125,7 +125,6 @@ export function openPoolWriteAdoptionFixture(
       ),
       deletedArtifacts: [],
       commentThreads: [],
-      roleClaims: { revision: 1, claims: [] },
       epicMeta: { revision: 1, meta: { title, updatedAt: 20 } },
     });
     if (frame.kind !== "snapshot")
@@ -175,7 +174,6 @@ export function openPoolWriteAdoptionFixture(
         commentThreadUpserts: [],
         commentThreadRemovals: [],
         epicMeta: { revision: 2, meta: { title, updatedAt: 21 } },
-        roleClaims: null,
       });
       if (frame.kind !== "delta") throw new Error("Expected a records delta");
       stateStream().onDelta(frame);

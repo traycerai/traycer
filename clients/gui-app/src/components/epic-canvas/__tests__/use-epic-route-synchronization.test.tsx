@@ -1,10 +1,5 @@
 import type { ReactNode } from "react";
 import {
-  abandonTaskOpen,
-  commitOpeningPane,
-  selectRoute,
-} from "@/lib/perf/task-open";
-import {
   act,
   fireEvent,
   render,
@@ -1926,72 +1921,6 @@ describe("useEpicRouteSynchronization", () => {
         "seededOpener",
       );
     });
-  });
-
-  it("does not credit a seeded landing while the real landing waits for a late chat", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    localStorage.setItem("traycer:perf:telemetry", "1");
-    try {
-      await withRealCanvas(
-        "Pending landing",
-        async ({ store, tabId, mount }) => {
-          testState.records = [];
-          testState.chatRecordListAuthoritative = false;
-          act(() => store.getState().ensureEmptyPaneInTab(tabId));
-          const group = activePaneIdOf(store, tabId);
-          selectRoute({ epicId: EPIC_ID, tabId }, "link");
-          const opener = document.createElement("div");
-          opener.dataset.confirmedOpener = "true";
-          opener.innerHTML = '<button data-slot="command-item">Open</button>';
-          document.body.append(opener);
-          const disposeOpener = commitOpeningPane({
-            element: opener,
-            epicId: EPIC_ID,
-            tabId,
-            seeded: true,
-            node: { id: group, instanceId: group, type: "blank" },
-          });
-          const hook = mount(routeIntent(tabId, group, undefined));
-          const stages = () =>
-            warn.mock.calls.map(([line]) => String(line)).join("\n");
-          expect(stages()).not.toContain('"stage":"shell"');
-          expect(stages()).not.toContain('"stage":"useful-paint"');
-
-          testState.records = [{ id: "chat-1" }];
-          testState.autoOpenTarget = {
-            id: "chat-1",
-            type: "chat",
-            name: "First chat",
-          };
-          testState.chatRecordListAuthoritative = true;
-          hook.rerender(routeIntent(tabId, group, undefined));
-          await waitFor(() =>
-            expect(openedTileRefs()).toMatchObject([
-              { id: "chat-1", type: "chat" },
-            ]),
-          );
-          expect(stages()).not.toContain('"stage":"useful-paint"');
-          disposeOpener?.();
-          const chat = document.createElement("div");
-          document.body.append(chat);
-          const disposeChat = commitOpeningPane({
-            element: chat,
-            epicId: EPIC_ID,
-            tabId,
-            node: { id: "chat-1", instanceId: "chat-slot", type: "chat" },
-          });
-          expect(stages()).toContain('"stage":"shell"');
-          expect(stages()).not.toContain('"stage":"useful-paint"');
-          disposeChat?.();
-          opener.remove();
-          chat.remove();
-        },
-      );
-    } finally {
-      abandonTaskOpen();
-      localStorage.removeItem("traycer:perf:telemetry");
-      warn.mockRestore();
-    }
   });
 
   it("opens the chat that arrives after a first batch the landing could not choose from", async () => {

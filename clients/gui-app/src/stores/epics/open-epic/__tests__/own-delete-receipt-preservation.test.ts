@@ -193,7 +193,6 @@ function openRig(
       artifactUpserts: upserts,
       artifactTombstones: tombstones,
       epicMeta: null,
-      roleClaims: null,
       commentThreadUpserts: [],
       commentThreadRemovals: [],
     });
@@ -219,7 +218,6 @@ function openRig(
           revision: 1,
           meta: { title: "Synthetic task", updatedAt: 1000 },
         },
-        roleClaims: { revision: 1, claims: [] },
         artifactRecords: [
           artifact(rootId, null, 1, {}),
           ...(withChild

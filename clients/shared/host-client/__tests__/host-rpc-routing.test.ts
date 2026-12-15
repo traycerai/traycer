@@ -336,7 +336,7 @@ describe("host RPC routing table", () => {
     expect(hostRpcRouteOf("not.a.method")).toBeNull();
   });
 
-  it("routes exactly the five pool-only streams to the pool", () => {
+  it("routes exactly the four pool-only streams to the pool", () => {
     const poolOnly = [
       ...Object.entries(HOST_UNARY_RPC_ROUTES),
       ...Object.entries(HOST_STREAM_RPC_ROUTES),
@@ -345,7 +345,6 @@ describe("host RPC routing table", () => {
       .map(([name]) => name)
       .sort();
     expect(poolOnly).toEqual([
-      "chat.boundAtRest",
       "chat.serving.subscribe",
       "environment.chats.subscribe",
       "environment.communicationGraph.subscribe",
@@ -361,12 +360,6 @@ describe("host RPC routing table", () => {
 
   it("reads the local History contribution from the host that holds it", () => {
     expect(hostRpcRouteOf("epic.localHistory.read")).toBe("target-host");
-  });
-
-  it("routes the opening control to its addressed peer and task watches to the target host", () => {
-    expect(hostRpcRouteOf("epic.openView")).toBe("addressed-peer");
-    expect(hostRpcRouteOf("chat.boundAtRest")).toBe("pool-only");
-    expect(hostRpcRouteOf("host.taskAccess.watch")).toBe("target-host");
   });
 
   it("keeps environment.host.read on the target host for good", () => {

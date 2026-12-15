@@ -364,20 +364,26 @@ function isHumanUserRow(row: TranscriptListRow): boolean {
 }
 
 /**
- * A row's rail label. With `senderFirst` (a bot's channel or thread, where
- * several people post) a hydrated row leads with its sender's name; a cold row
- * keeps the preview alone, because the skeleton carries no sender.
+ * What a row's rail label is made of. With `senderFirst` (a bot's channel or
+ * thread, where several people post) a hydrated row leads with its sender's
+ * name; a cold row keeps the preview alone, because the skeleton carries no
+ * sender.
  */
-function chatTurnMinimapRowLabel(
+function chatTurnMinimapLabelText(row: TranscriptListRow): string {
+  if (row.kind === "hydrated") return row.model.content;
+  if (row.kind === "placeholder") return row.entry?.preview ?? "";
+  return "";
+}
+
+function chatTurnMinimapLabelSender(
   row: TranscriptListRow,
   senderFirst: boolean,
-): string {
-  let text = "";
-  if (row.kind === "hydrated") text = row.model.content;
-  else if (row.kind === "placeholder") text = row.entry?.preview ?? "";
+): string | null {
+  return senderFirst && row.kind === "hydrated" ? row.model.senderLabel : null;
+}
+
+function chatTurnMinimapLabel(text: string, sender: string | null): string {
   const preview = compactChatTurnMinimapPreview(text) ?? "Untitled message";
-  const sender =
-    senderFirst && row.kind === "hydrated" ? row.model.senderLabel : null;
   return sender === null ? preview : `${sender}: ${preview}`;
 }
 
@@ -396,33 +402,141 @@ interface ChatTurnMinimapDerive {
   readonly senders: ChatTurnMinimapSenders;
 }
 
+/**
+ * One turn as the last derive left it: the inputs its label was made from,
+ * and the item. `seen` is the derive that last listed the turn, so turns that
+ * left the rows can be dropped.
+ */
+interface ChatTurnMinimapTurnMemo {
+  text: string;
+  sender: string | null;
+  item: ChatTurnMinimapItem;
+  seen: number;
+}
+
+/**
+ * What one rail remembers between derives, per label mode. A new window
+ * re-runs the derive, but most turns in it are the ones the last window had:
+ * the same text, the same sender, often the same list indexes. A label costs
+ * a whitespace-collapsing pass and a new string per turn, so rebuilding every
+ * label for every window made each range answer and each version of a
+ * streamed reply cost the whole history. Here an unchanged turn keeps its
+ * label, its item object when its indexes hold too, and an unchanged list
+ * keeps its array.
+ */
+interface ChatTurnMinimapTurnMemory {
+  /** The label mode this memory serves: each mode keeps its own. */
+  readonly senderFirst: boolean;
+  readonly turns: Map<string, ChatTurnMinimapTurnMemo>;
+  items: ReadonlyArray<ChatTurnMinimapItem>;
+  derives: number;
+}
+
 function deriveChatTurnMinimapItems(
   rows: ReadonlyArray<TranscriptListRow>,
-  senderFirst: boolean,
+  memory: ChatTurnMinimapTurnMemory,
 ): ChatTurnMinimapDerive {
-  const humanRows: number[] = [];
+  memory.derives += 1;
+  const derive = memory.derives;
+  const previous = memory.items;
+  // Stays `null` while every item so far is the previous array's item at the
+  // same position, so an unchanged list allocates no array.
+  let items: ChatTurnMinimapItem[] | null = null;
+  let count = 0;
   const senders: Array<{ rowIndex: number; sender: string | null }> = [];
-  for (let index = 0; index < rows.length; index += 1) {
-    const row = rows[index];
-    if (!isHumanUserRow(row)) continue;
-    humanRows.push(index);
-    if (senderFirst && row.kind === "hydrated") {
-      senders.push({ rowIndex: index, sender: row.model.senderLabel });
+
+  // A turn's span ends where the next one starts.
+  let rowIndex = nextHumanRowIndex(rows, 0);
+  while (rowIndex !== -1) {
+    const next = nextHumanRowIndex(rows, rowIndex + 1);
+    const row = rows[rowIndex];
+    const endRowIndex = (next === -1 ? rows.length : next) - 1;
+    // Positional, not an options object: this runs once per turn per window,
+    // and the point of it is to allocate nothing for a turn that held still.
+    const item = rememberedTurnItem(memory, row, rowIndex, endRowIndex);
+    if (memory.senderFirst && row.kind === "hydrated") {
+      senders.push({ rowIndex, sender: row.model.senderLabel });
     }
+    if (items === null && previous[count] !== item) {
+      items = previous.slice(0, count);
+    }
+    items?.push(item);
+    count += 1;
+    rowIndex = next;
   }
 
-  const items = humanRows.map((rowIndex, index): ChatTurnMinimapItem => {
-    const row = rows[rowIndex];
-    return {
-      key: row.key,
-      label: chatTurnMinimapRowLabel(row, senderFirst),
-      level: 1,
-      messageId: row.key,
+  if (memory.turns.size > count) {
+    for (const [key, memo] of memory.turns) {
+      if (memo.seen !== derive) memory.turns.delete(key);
+    }
+  }
+  const result: ReadonlyArray<ChatTurnMinimapItem> =
+    items ?? (count === previous.length ? previous : previous.slice(0, count));
+  memory.items = result;
+  return { items: result, senders };
+}
+
+function nextHumanRowIndex(
+  rows: ReadonlyArray<TranscriptListRow>,
+  from: number,
+): number {
+  for (let index = from; index < rows.length; index += 1) {
+    if (isHumanUserRow(rows[index])) return index;
+  }
+  return -1;
+}
+
+/**
+ * A turn's item, built only when what it shows moved: a new label only when
+ * its text or sender changed, a new item only when the label or its row span
+ * did. Marks the turn as listed by this derive.
+ */
+function rememberedTurnItem(
+  memory: ChatTurnMinimapTurnMemory,
+  row: TranscriptListRow,
+  rowIndex: number,
+  endRowIndex: number,
+): ChatTurnMinimapItem {
+  const text = chatTurnMinimapLabelText(row);
+  const sender = chatTurnMinimapLabelSender(row, memory.senderFirst);
+  const memo = memory.turns.get(row.key);
+  if (memo === undefined) {
+    const item = turnItem(
+      row.key,
+      chatTurnMinimapLabel(text, sender),
       rowIndex,
-      endRowIndex: (humanRows[index + 1] ?? rows.length) - 1,
-    };
-  });
-  return { items, senders };
+      endRowIndex,
+    );
+    memory.turns.set(row.key, { text, sender, item, seen: memory.derives });
+    return item;
+  }
+  if (memo.text !== text || memo.sender !== sender) {
+    // A text that compacts to the same label (a whitespace-only edit, or a
+    // loaded body whose preview matches its cold row's) keeps the item.
+    const label = chatTurnMinimapLabel(text, sender);
+    memo.text = text;
+    memo.sender = sender;
+    if (label !== memo.item.label) {
+      memo.item = turnItem(row.key, label, rowIndex, endRowIndex);
+    }
+  }
+  if (
+    memo.item.rowIndex !== rowIndex ||
+    memo.item.endRowIndex !== endRowIndex
+  ) {
+    memo.item = turnItem(row.key, memo.item.label, rowIndex, endRowIndex);
+  }
+  memo.seen = memory.derives;
+  return memo.item;
+}
+
+function turnItem(
+  key: string,
+  label: string,
+  rowIndex: number,
+  endRowIndex: number,
+): ChatTurnMinimapItem {
+  return { key, label, level: 1, messageId: key, rowIndex, endRowIndex };
 }
 
 /**
@@ -512,6 +626,8 @@ interface ChatTurnMinimapDeriveCaches {
     { readonly key: string; readonly derive: ChatTurnMinimapDerive }
   >;
   readonly byRows: WeakMap<object, ReadonlyArray<ChatTurnMinimapItem>>;
+  /** What a miss derives against, so it rebuilds only the turns that moved. */
+  readonly memory: ChatTurnMinimapTurnMemory;
 }
 
 /**
@@ -526,10 +642,12 @@ export interface ChatTurnMinimapItemsCache {
 }
 
 export function createChatTurnMinimapItemsCache(): ChatTurnMinimapItemsCache {
-  return {
-    preview: { byWindow: new WeakMap(), byRows: new WeakMap() },
-    senderFirst: { byWindow: new WeakMap(), byRows: new WeakMap() },
-  };
+  const caches = (senderFirst: boolean): ChatTurnMinimapDeriveCaches => ({
+    byWindow: new WeakMap(),
+    byRows: new WeakMap(),
+    memory: { senderFirst, turns: new Map(), items: [], derives: 0 },
+  });
+  return { preview: caches(false), senderFirst: caches(true) };
 }
 
 /**
@@ -579,8 +697,17 @@ export function createChatTurnMinimapItemsCache(): ChatTurnMinimapItemsCache {
  * itself - which is exactly the memo this replaced, and bounded there because
  * that line hydrates the whole transcript anyway.
  *
+ * ## What a re-derive costs
+ *
+ * Each range answer makes a new window, and so can each version of a reply
+ * while it streams, so a re-derive is frequent too. It walks the rows without
+ * allocating and rebuilds only what moved, against the rail's
+ * `ChatTurnMinimapTurnMemory`: a label when its turn's text or sender changed,
+ * an item when its label or row span did, the array when an item did. A
+ * window that changed one turn costs one label, not one per turn in the chat.
+ *
  * `senderFirst` labels each item `<sender>: <preview>` (see
- * `chatTurnMinimapRowLabel`).
+ * `chatTurnMinimapLabel`).
  */
 export function chatTurnMinimapItems(input: {
   readonly rows: ReadonlyArray<TranscriptListRow>;
@@ -593,7 +720,7 @@ export function chatTurnMinimapItems(input: {
   if (window === null) {
     const cached = caches.byRows.get(rows);
     if (cached !== undefined) return cached;
-    const { items } = deriveChatTurnMinimapItems(rows, senderFirst);
+    const { items } = deriveChatTurnMinimapItems(rows, caches.memory);
     caches.byRows.set(rows, items);
     return items;
   }
@@ -606,7 +733,7 @@ export function chatTurnMinimapItems(input: {
   ) {
     return cached.derive.items;
   }
-  const derive = deriveChatTurnMinimapItems(rows, senderFirst);
+  const derive = deriveChatTurnMinimapItems(rows, caches.memory);
   caches.byWindow.set(window, { key, derive });
   return derive.items;
 }

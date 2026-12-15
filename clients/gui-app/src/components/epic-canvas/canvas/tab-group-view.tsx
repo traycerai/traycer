@@ -1,5 +1,3 @@
-import { OpeningTargets } from "../opening/selected-pane";
-import { OpeningTarget } from "../opening/opening-target";
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import { useChatTileComposing } from "@/components/chat/composer/composer-composition";
 import { useServingPeerHostId } from "@/lib/host/serving-decision";
@@ -183,7 +181,7 @@ import { TabStrip } from "@/components/epic-canvas/canvas/tab-strip";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   revealChatInTaskPanel,
-  revealedChatIdOf,
+  revealedPanelRowOf,
 } from "@/components/task-bots/task-panel/task-panel-reveal";
 import { useRenameCanvasTab } from "@/components/epic-canvas/canvas/use-rename-canvas-tab";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
@@ -262,7 +260,6 @@ export const TabGroupView = memo(function TabGroupView(
   props: TabGroupViewProps,
 ) {
   const { epicId, tabId, pane } = props;
-  const openingTargets = use(OpeningTargets);
   const presentation = use(EpicSessionPresentationContext);
   const readOnly =
     presentation?.kind === "establishing" || presentation?.kind === "failed";
@@ -491,10 +488,10 @@ export const TabGroupView = memo(function TabGroupView(
           filePath: tab.filePath,
         });
       }
-      const chatId = tab === undefined ? null : revealedChatIdOf(tab);
-      if (chatId !== null) {
+      const chatRow = tab === undefined ? null : revealedPanelRowOf(tab);
+      if (chatRow !== null) {
         if (epicHandle !== null) {
-          revealChatInTaskPanel(epicHandle, tabId, chatId);
+          revealChatInTaskPanel(epicHandle, tabId, chatRow);
         }
         return;
       }
@@ -625,16 +622,12 @@ export const TabGroupView = memo(function TabGroupView(
             >
               {activeTab === null ? (
                 <div inert={readOnly} className="flex min-h-0 flex-1">
-                  {openingTargets ? (
-                    <OpeningTarget instanceId={`empty:${pane.id}`} />
-                  ) : (
-                    <PaneOpener
-                      epicId={epicId}
-                      tabId={tabId}
-                      groupId={pane.id}
-                      active={globallyActive}
-                    />
-                  )}
+                  <PaneOpener
+                    epicId={epicId}
+                    tabId={tabId}
+                    groupId={pane.id}
+                    active={globallyActive}
+                  />
                 </div>
               ) : null}
               {activeTab !== null
@@ -2408,14 +2401,6 @@ function useTabRetraction(
  * `role && selected && globallyActive` derivation.
  */
 export function ActiveTabBody(props: ActiveTabBodyProps) {
-  if (use(OpeningTargets) !== null)
-    return props.selected ? (
-      <OpeningTarget instanceId={props.activeTab.instanceId} />
-    ) : null;
-  return <InlineTabBody {...props} />;
-}
-
-function InlineTabBody(props: ActiveTabBodyProps) {
   const { activeTab, epicId, groupId, tabId } = props;
   const navigateNested = useEpicNestedFocusNavigation();
   const prepareCloseCanvasTabFocusTarget = useEpicCanvasStore(

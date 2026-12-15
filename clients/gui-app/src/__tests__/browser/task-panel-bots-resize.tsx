@@ -10,6 +10,7 @@ import { QueryClient } from "@tanstack/react-query";
 import * as Y from "yjs";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { TaskPanelBotsTab } from "@/components/task-bots/task-panel/task-panel-bots-tab";
+import { chatRow } from "@/components/task-bots/chat-rows";
 import { revealChatInTaskPanel } from "@/components/task-bots/task-panel/task-panel-reveal";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { useOpenTaskBots } from "@/components/task-bots/task-panel/use-task-bots";
@@ -224,8 +225,16 @@ export function TaskPanelBotsResizeFixture(): ReactNode {
       resume: () => setSuspended(false),
     };
     if (LIVE) window.__botsResizeFailure = liveProbe;
-    window.__botsResizeReveal = (chatId) =>
-      revealChatInTaskPanel(SESSION, TAB_ID, chatId);
+    window.__botsResizeReveal = (chatId) => {
+      const chat = chatRow(SESSION.store.getState().chats.byId, chatId);
+      revealChatInTaskPanel(SESSION, TAB_ID, {
+        kind: "chat",
+        id: chatId,
+        hostId: chat?.hostId ?? SESSION.hostId,
+        userId: chat?.userId ?? null,
+        published: false,
+      });
+    };
     return () => {
       delete window.__botsResizeSuspense;
       delete window.__botsResizeFailure;

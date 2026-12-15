@@ -1,9 +1,4 @@
 import {
-  openViewConfirmationSchema,
-  type OpenViewConfirmation,
-} from "@traycer/protocol/host/open-view";
-import type { OpenViewClient } from "./open-view-client";
-import {
   chatSubscribeFullSnapshotSchemaVersion,
   chatSubscribeServerFrameSchema,
   chatSubscribeSnapshotServerFrameShallowSchema,
@@ -18,7 +13,6 @@ import {
   CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR,
   type ChatOpenExpectation,
 } from "@traycer/protocol/host/agent/gui/subscribe";
-import type { TranscriptWireFingerprints } from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
 import type { ChatSkeletonResume } from "@traycer/protocol/persistence/chat-transcript/skeleton-resume";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
@@ -54,7 +48,6 @@ import type { IStreamClient, StreamParamsProvider } from "./i-stream-client";
  * these directly into Zustand so raw stream envelopes do not leak into React.
  */
 export interface ChatStreamCallbacks {
-  readonly onOpeningConfirmed?: (frame: OpenViewConfirmation) => void;
   readonly onSnapshot: (
     frame: Extract<ChatSubscribeServerFrame, { readonly kind: "snapshot" }>,
   ) => void;
@@ -340,10 +333,9 @@ function carriesSkeletonResume(version: SchemaVersion | null): boolean {
 function openChatSubscribeSession(
   client: IStreamClient<HostStreamRpcRegistry>,
   pinned: boolean,
-  bound: boolean,
   paramsProvider: StreamParamsProvider<HostStreamRpcRegistry, "chat.subscribe">,
 ): IStreamSession {
-  if (!pinned && !bound) {
+  if (!pinned) {
     return client.subscribeWithParamsProvider("chat.subscribe", paramsProvider);
   }
   if (client.subscribeWithParamsProviderAtVersion === undefined) {
@@ -351,7 +343,7 @@ function openChatSubscribeSession(
   }
   return client.subscribeWithParamsProviderAtVersion(
     "chat.subscribe",
-    { major: 1, minor: bound ? 59 : CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR },
+    { major: 1, minor: CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR },
     paramsProvider,
   );
 }
@@ -382,8 +374,6 @@ export type ChatStreamClientOptions = {
   readonly epicId: string;
   readonly chatId: string;
   readonly callbacks: ChatStreamCallbacks;
-  readonly opening?: OpenViewClient;
-  readonly openingBodyFingerprints?: TranscriptWireFingerprints;
 } & (
   | ChatStreamOpenExpectation
   | {
@@ -438,10 +428,6 @@ export class PoolChatHandshakeChanged extends Error {}
 export class ChatStreamClient {
   private readonly session: IStreamSession;
   private readonly callbacks: ChatStreamCallbacks;
-  private readonly opening: OpenViewClient | undefined;
-  private readonly openingBodyFingerprints:
-    | TranscriptWireFingerprints
-    | undefined;
   private readonly epicId: string;
   private readonly chatId: string;
   private closed: boolean;
@@ -465,11 +451,6 @@ export class ChatStreamClient {
         throw new PoolChatHandshakeChanged();
       }
     }
-    const { opening } = options;
-    this.opening = opening;
-    this.openingBodyFingerprints = options.openingBodyFingerprints;
-    const binding = opening?.binding;
-    if (opening && !binding) throw new Error("Missing opening reservation");
     this.callbacks = options.callbacks;
     this.epicId = options.epicId;
     this.chatId = options.chatId;
@@ -483,51 +464,21 @@ export class ChatStreamClient {
     const paramsProvider = (onWireVersion: SchemaVersion | null) => ({
       epicId: options.epicId,
       chatId: options.chatId,
-      ...(binding ? { opening: binding } : {}),
-      resume:
-        !binding && carriesSkeletonResume(onWireVersion)
-          ? this.callbacks.readSkeletonResume()
-          : null,
+      resume: carriesSkeletonResume(onWireVersion)
+        ? this.callbacks.readSkeletonResume()
+        : null,
       expected: expectation.expected,
     });
     const { pinned } = expectation;
     this.session = openChatSubscribeSession(
       options.wsStreamClient,
       pinned,
-      Boolean(binding),
       paramsProvider,
     );
     // The serving peer checks the expectation before it sends anything, so a
     // pinned session's first frame is the acceptance.
     let acceptanceReported = !pinned;
     this.session.onServerFrame((envelope, binaryPayload) => {
-      if (opening) {
-        const version = this.session.getNegotiatedSchemaVersion();
-        if (this.closed || !opening.permits()) return;
-        if (
-          version?.major !== 1 ||
-          version.minor !== 59 ||
-          binaryPayload !== null ||
-          ("chatId" in envelope && envelope.chatId !== this.chatId) ||
-          ("epicId" in envelope && envelope.epicId !== this.epicId)
-        )
-          return opening.close();
-        if (envelope.kind === "openViewConfirmed") {
-          const parsed = openViewConfirmationSchema.safeParse(envelope);
-          if (
-            !parsed.success ||
-            parsed.data.readId !== null ||
-            parsed.data.binding.attemptId !== binding?.attemptId ||
-            parsed.data.binding.viewId !== binding.viewId
-          )
-            return opening.close();
-          opening.confirmApplied(
-            parsed.data,
-            this.callbacks.onOpeningConfirmed,
-          );
-          return;
-        }
-      }
       if (!acceptanceReported) {
         acceptanceReported = true;
         expectation.onChecked();
@@ -536,10 +487,6 @@ export class ChatStreamClient {
     });
     let awaitingRecoveryOpen = requiredPoolStreamHandshake !== undefined;
     this.session.onStatusChange((status, reason, retryCause, continuity) => {
-      if (opening && (status === "closed" || status === "reconnecting")) {
-        opening.disconnected(reason, "chat.subscribe");
-        this.close();
-      }
       const handshake = this.session.getPoolStreamHandshake?.();
       if (handshake !== null && handshake !== undefined) {
         this.callbacks.onPoolStreamHandshake?.(handshake);
@@ -566,13 +513,7 @@ export class ChatStreamClient {
    * exactly what a pre-`1.7` peer receives.
    */
   sendAction(frame: ChatSubscribeClientFrame): void {
-    const opening = this.opening;
-    if (
-      this.closed ||
-      !hostDispatchIsCurrent(frame) ||
-      (opening && !opening.canAct())
-    )
-      return;
+    if (this.closed || !hostDispatchIsCurrent(frame)) return;
     let projected: ProjectedChatSubscribeClientFrame;
     try {
       projected = projectChatClientFrameForVersion(
@@ -583,15 +524,9 @@ export class ChatStreamClient {
       return;
     }
     this.session.sendClientFrame(
-      opening
-        ? guardHostDispatch(
-            { ...projected },
-            () =>
-              !this.closed && opening.canAct() && hostDispatchIsCurrent(frame),
-          )
-        : projected === frame
-          ? projected
-          : guardHostDispatch(projected, () => hostDispatchIsCurrent(frame)),
+      projected === frame
+        ? projected
+        : guardHostDispatch(projected, () => hostDispatchIsCurrent(frame)),
       null,
     );
   }
@@ -734,24 +669,15 @@ export class ChatStreamClient {
    * looking at.
    */
   requestTranscriptRange(request: ChatLoadRangeRequest): void {
-    if (
-      this.closed ||
-      (this.opening && !this.opening.permits()) ||
-      !this.isOnWindowedLine()
-    )
-      return;
-    const frame = {
-      kind: "loadRange",
-      hasBinaryPayload: false,
-      epicId: this.epicId,
-      chatId: this.chatId,
-      request,
-    } as const;
-    const opening = this.opening;
+    if (this.closed || !this.isOnWindowedLine()) return;
     this.session.sendClientFrame(
-      opening
-        ? guardHostDispatch(frame, () => !this.closed && opening.permits())
-        : frame,
+      {
+        kind: "loadRange",
+        hasBinaryPayload: false,
+        epicId: this.epicId,
+        chatId: this.chatId,
+        request,
+      },
       null,
     );
   }
@@ -766,23 +692,14 @@ export class ChatStreamClient {
    * against a coordinate space the client has already left.
    */
   requestResnapshot(): void {
-    if (
-      this.closed ||
-      (this.opening && !this.opening.permits()) ||
-      !this.isOnWindowedLine()
-    )
-      return;
-    const frame = {
-      kind: "resnapshot",
-      hasBinaryPayload: false,
-      epicId: this.epicId,
-      chatId: this.chatId,
-    } as const;
-    const opening = this.opening;
+    if (this.closed || !this.isOnWindowedLine()) return;
     this.session.sendClientFrame(
-      opening
-        ? guardHostDispatch(frame, () => !this.closed && opening.permits())
-        : frame,
+      {
+        kind: "resnapshot",
+        hasBinaryPayload: false,
+        epicId: this.epicId,
+        chatId: this.chatId,
+      },
       null,
     );
   }
@@ -838,29 +755,6 @@ export class ChatStreamClient {
    * builds both unions' members. Only the five transcript frames are new, and
    * only the `snapshot` differs in shape between the lines.
    */
-  private rememberOpeningBody(
-    frame: OpenChatSubscribeWindowedServerFrame,
-    envelope: StreamFrameEnvelope,
-  ): void {
-    const { opening, openingBodyFingerprints } = this;
-    if (
-      openingBodyFingerprints === undefined ||
-      !opening?.permits() ||
-      opening.hasPainted()
-    )
-      return;
-    if (frame.kind === "range") {
-      openingBodyFingerprints.remember(frame.range, envelope.range);
-    } else if (frame.kind === "snapshot") {
-      const snapshot = envelope.snapshot;
-      if (typeof snapshot === "object" && snapshot !== null)
-        openingBodyFingerprints.remember(
-          frame.snapshot.tail,
-          Reflect.get(snapshot, "tail"),
-        );
-    }
-  }
-
   private handleWindowedFrame(envelope: StreamFrameEnvelope): void {
     const parsed =
       openChatSubscribeWindowedServerFrameSchema.safeParse(envelope);
@@ -875,12 +769,10 @@ export class ChatStreamClient {
       // frame, but it is unvalidated wire data and this reporter's whole rule
       // is that nothing off the envelope reaches the log - the issue paths
       // identify the frame shape without taking that trade.
-      this.opening?.close();
       warnDroppedFrame("windowed frame", parsed.error.issues);
       return;
     }
     const frame: OpenChatSubscribeWindowedServerFrame = parsed.data;
-    this.rememberOpeningBody(frame, envelope);
     switch (frame.kind) {
       case "snapshot": {
         this.callbacks.onWindowedSnapshot(frame);

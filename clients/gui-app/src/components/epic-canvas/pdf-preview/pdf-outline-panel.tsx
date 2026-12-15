@@ -121,7 +121,6 @@ export function PdfOutlinePanel(props: {
   return (
     <nav
       aria-label="Document outline"
-      data-pane-navigation=""
       className="h-full overflow-y-auto border-r border-canvas-border/70 py-1 pr-1"
       data-testid="pdf-outline-panel"
     >

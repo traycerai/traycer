@@ -98,7 +98,11 @@ import {
   type Mock,
 } from "vitest";
 
-import { anyTooltipHasText } from "@/components/ui/__tests__/tooltip-probe";
+import {
+  anyTooltipHasText,
+  tooltipTextNear,
+} from "@/components/ui/__tests__/tooltip-probe";
+import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import { TASK_PIN_VIEWER } from "./task-pin-host-fixture";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 
@@ -2414,21 +2418,49 @@ describe("<TabStrip />", () => {
     });
   });
 
-  it("shows the New task shortcut on the trailing button", async () => {
-    openEpicFixture(EPIC_A);
-    const router = buildRouter("/epics/e-a/e-a");
-    render(<RouterProvider router={router} />);
+  it("shows the New task shortcut on the trailing button on desktop", async () => {
+    (window as { runnerHost?: unknown }).runnerHost = {};
+    try {
+      openEpicFixture(EPIC_A);
+      const router = buildRouter("/epics/e-a/e-a");
+      render(<RouterProvider router={router} />);
 
-    const newTaskButton = await screen.findByRole("button", {
-      name: "New task",
-    });
-    expect(
-      anyTooltipHasText(`New task (${formatChordForDisplay("mod+n")})`),
-    ).toBe(true);
-    expect(
-      anyTooltipHasText(`New task (${formatChordForDisplay("mod+t")})`),
-    ).toBe(false);
-    expect(newTaskButton).toBeDefined();
+      const newTaskButton = await screen.findByRole("button", {
+        name: "New task",
+      });
+      expect(
+        anyTooltipHasText(`New task (${formatChordForDisplay("mod+n")})`),
+      ).toBe(true);
+      expect(
+        anyTooltipHasText(`New task (${formatChordForDisplay("mod+t")})`),
+      ).toBe(false);
+      expect(newTaskButton).toBeDefined();
+    } finally {
+      delete (window as { runnerHost?: unknown }).runnerHost;
+    }
+  });
+
+  it("hides the reserved New task shortcut in a browser tab and shows it once rebound to a free chord", async () => {
+    try {
+      openEpicFixture(EPIC_A);
+      const router = buildRouter("/epics/e-a/e-a");
+      render(<RouterProvider router={router} />);
+
+      const newTaskButton = await screen.findByRole("button", {
+        name: "New task",
+      });
+      expect(tooltipTextNear(newTaskButton)).toBe("New task");
+
+      act(() => {
+        useKeybindingStore.getState().setBinding("epic.new", "mod+shift+e");
+      });
+
+      expect(tooltipTextNear(newTaskButton)).toBe(
+        `New task (${formatChordForDisplay("mod+shift+e")})`,
+      );
+    } finally {
+      useKeybindingStore.getState().resetAll();
+    }
   });
 
   /**

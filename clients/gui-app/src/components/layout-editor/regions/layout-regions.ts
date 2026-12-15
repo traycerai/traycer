@@ -27,7 +27,6 @@ import {
   RAIL_PULL_REQUESTS_REGION,
   RAIL_SHARING_REGION,
   RAIL_TERMINALS_REGION,
-  RAIL_THREADS_REGION,
 } from "@/components/layout-editor/regions/rail-regions";
 import type { LayoutRegion } from "@/components/layout-editor/regions/region-grammar";
 import {
@@ -76,7 +75,6 @@ export const LAYOUT_REGIONS: {
   model: MODEL_REGION,
   mic: MIC_REGION,
   railBots: RAIL_BOTS_REGION,
-  railThreads: RAIL_THREADS_REGION,
   railTerminals: RAIL_TERMINALS_REGION,
   railBrowsers: RAIL_BROWSERS_REGION,
   railSimulators: RAIL_SIMULATORS_REGION,

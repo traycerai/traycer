@@ -857,7 +857,6 @@ function buildFakeBridge(
       onChange: (_handler) => ({ dispose: () => undefined }),
     },
     browserView: {
-      waitForGuestFrame: async () => false,
       attachSurface: async () => undefined,
       detachSurface: async () => undefined,
       controlElectronTab: async () => undefined,
