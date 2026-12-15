@@ -18,6 +18,8 @@ import {
   createChatSessionStore,
   type ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
+import { BUDGET_PLANE_IDS } from "@traycer-clients/shared/replica-runtime";
+import { getProcessMemoryRuntime } from "@/stores/replica-memory/process-memory-accountant";
 import {
   useRenderedMessages,
   type RenderedMessagesDisplayContext,
@@ -936,5 +938,237 @@ describe("a new bot's greeting, then a peer's message the bots view hides, then 
         opened.handle.dispose();
       },
     );
+  });
+});
+
+describe("evictor and index-hidden probes over the real store", () => {
+  function heavySilentTurn(
+    turnId: string,
+    timestamp: number,
+    bodySize: number,
+  ): Message {
+    const base = silentTurn(turnId, timestamp);
+    if (base.role !== "assistant") throw new Error("expected an assistant row");
+    return {
+      ...base,
+      blocks: [
+        {
+          type: "text",
+          blockId: `text-${turnId}`,
+          status: "completed",
+          timestamp,
+          text: "x".repeat(bodySize),
+          providerNotice: null,
+        },
+      ],
+    };
+  }
+
+  function agentSentMessage(messageId: string, timestamp: number): Message {
+    return {
+      role: "user",
+      messageId,
+      sender: {
+        type: "agent",
+        harnessId: "claude",
+        agentId: "worker-1",
+        displayName: "Worker",
+        reply: { expectsReply: false },
+        inReplyTo: null,
+      },
+      message: {
+        kind: "agent",
+        content: doc(messageId),
+        fromAgentId: "worker-1",
+        senderTitle: null,
+        senderHarnessId: null,
+        reply: { expectsReply: false },
+      },
+      timestamp,
+      sessionAnchor: null,
+    };
+  }
+
+  it("keeps row 0 drawn without pausing or re-asking for evicted hidden bot work across repeated budget evictions", async () => {
+    const rowCount = 25;
+    const bodyBytes = 380_000;
+    const opened = openStore();
+    const callbacks = opened.callbacks();
+    const hiddenRecords = Array.from({ length: rowCount - 1 }, (_, index) => {
+      const ordinal = index + 1;
+      return {
+        ordinal,
+        rowId: `assistant:work-${String(ordinal)}`,
+        record: heavySilentTurn(
+          `work-${String(ordinal)}`,
+          ordinal + 1,
+          bodyBytes,
+        ),
+      };
+    });
+    const skeleton: RowSkeletonEntry[] = [
+      personEntry("p-0", 1, {}),
+      ...hiddenRecords.map(({ ordinal }) => ({
+        ...turnEntry(
+          `work-${String(ordinal)}`,
+          ordinal + 1,
+          `d-work-${String(ordinal)}`,
+        ),
+        byteLength: bodyBytes,
+      })),
+    ];
+    const accountant = getProcessMemoryRuntime().accountant;
+    const planeId = BUDGET_PLANE_IDS.chatWindows;
+    const pressureId = "bots-ready-evictor-probe";
+    try {
+      callbacks.onConnectionStatus("open", null, null, null);
+      callbacks.onWindowedSnapshot(
+        snapshot({
+          rowCount,
+          tailFromOrdinal: 0,
+          tail: [person("p-0", 1)],
+        }),
+      );
+      callbacks.onSkeletonChunk(skeletonChunk(skeleton));
+      const refresh = mountOverStore(opened);
+      await refresh();
+
+      // Fulfill range requests in ~2-row chunks until all 1..24 hidden rows
+      // have been loaded and decided once.
+      const servedIds = new Set<string>();
+      for (let step = 0; step < 20; step += 1) {
+        const pending = opened.requests.find(
+          (request) =>
+            !servedIds.has(request.requestId) && request.toOrdinal >= 1,
+        );
+        if (pending === undefined) break;
+        servedIds.add(pending.requestId);
+        const from = Math.max(1, pending.fromOrdinal);
+        const to = Math.min(rowCount - 1, Math.max(from, from + 1));
+        const slice = hiddenRecords.filter(
+          ({ ordinal }) => ordinal >= from && ordinal <= to,
+        );
+        answer(
+          opened,
+          pending,
+          slice.map(({ rowId }) => rowId),
+          slice.map(({ record }) => record),
+        );
+        await refresh();
+      }
+
+      expect(document.querySelector('[data-message-id="p-0"]')).not.toBeNull();
+      const spansBefore =
+        opened.handle.store.getState().transcriptWindow.spans.length;
+      expect(spansBefore).toBeGreaterThan(1);
+      const plane = accountant
+        .snapshot()
+        .planes.find((entry) => entry.planeId === planeId);
+      if (plane === undefined) throw new Error("missing chat-windows budget");
+
+      const mark = opened.requests.length;
+      for (let round = 0; round < 3; round += 1) {
+        act(() => {
+          accountant.settle(planeId, pressureId, plane.softLimitBytes);
+          accountant.reconcile(planeId);
+        });
+        await refresh();
+        expect(
+          opened.handle.store.getState().transcriptWindow.spans.length,
+        ).toBeLessThan(spansBefore);
+        expect(
+          document.querySelector('[data-message-id="p-0"]'),
+        ).not.toBeNull();
+        expect(
+          document.querySelector(
+            '[data-testid="chat-transcript-edge-above"][data-state="paused"]',
+          ),
+        ).toBeNull();
+        expect(
+          requestsSince(opened, mark).filter(
+            (request) => request.fromOrdinal <= 24 && request.toOrdinal >= 1,
+          ),
+        ).toEqual([]);
+      }
+    } finally {
+      accountant.release(planeId, pressureId);
+      opened.handle.dispose();
+    }
+  });
+
+  it("keeps the top edge loading rather than paused across 20 MiB of held index-hidden rows above a drawn row", async () => {
+    const rowCount = 22;
+    const oneMiB = 1024 * 1024;
+    const opened = openStore();
+    const callbacks = opened.callbacks();
+    const agentRecords = Array.from({ length: 20 }, (_, index) =>
+      agentSentMessage(`a-${String(index + 1)}`, index + 2),
+    );
+    const skeleton: RowSkeletonEntry[] = [
+      personEntry("p-0", 1, {}),
+      ...agentRecords.map((record, index) =>
+        personEntry(record.messageId, index + 2, {
+          sentByAgent: true,
+          byteLength: oneMiB,
+        }),
+      ),
+      personEntry("p-21", 22, {}),
+    ];
+    try {
+      callbacks.onConnectionStatus("open", null, null, null);
+      callbacks.onWindowedSnapshot(
+        snapshot({
+          rowCount,
+          tailFromOrdinal: 1,
+          tail: [...agentRecords, person("p-21", 22)],
+        }),
+      );
+      callbacks.onSkeletonChunk(skeletonChunk(skeleton));
+      const refresh = mountOverStore(opened);
+      await refresh();
+
+      expect(document.querySelector('[data-message-id="p-21"]')).not.toBeNull();
+      expect(
+        screen
+          .getByTestId("chat-transcript-edge-above")
+          .getAttribute("data-state"),
+      ).toBe("loading");
+    } finally {
+      opened.handle.dispose();
+    }
+  });
+
+  it("never asks the host for a cold index-hidden prefix above a drawn row", async () => {
+    const rowCount = 22;
+    const opened = openStore();
+    const callbacks = opened.callbacks();
+    const skeleton: RowSkeletonEntry[] = [
+      ...Array.from({ length: 21 }, (_, ordinal) =>
+        personEntry(`a-${String(ordinal)}`, ordinal + 1, {
+          sentByAgent: true,
+        }),
+      ),
+      personEntry("p-21", 22, {}),
+    ];
+    try {
+      callbacks.onConnectionStatus("open", null, null, null);
+      callbacks.onWindowedSnapshot(
+        snapshot({
+          rowCount,
+          tailFromOrdinal: 21,
+          tail: [person("p-21", 22)],
+        }),
+      );
+      callbacks.onSkeletonChunk(skeletonChunk(skeleton));
+      const refresh = mountOverStore(opened);
+      await refresh();
+
+      expect(document.querySelector('[data-message-id="p-21"]')).not.toBeNull();
+      expect(
+        opened.requests.filter((request) => request.fromOrdinal <= 20),
+      ).toEqual([]);
+    } finally {
+      opened.handle.dispose();
+    }
   });
 });
