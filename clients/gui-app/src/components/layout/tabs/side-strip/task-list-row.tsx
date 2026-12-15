@@ -237,11 +237,9 @@ function RowTitle(props: {
   const ref = useRef<HTMLSpanElement | null>(null);
   // The name keeps a readable floor beside the marks, which fold to their
   // glyphs before it gives any of it up; a rename input keeps none.
-  const floor = useNameFloor(
-    ref,
-    typeof props.title === "string" ? props.title : "",
-  );
-  const kept = floor !== null && typeof props.title === "string";
+  const slotRef = useRef<HTMLSpanElement | null>(null);
+  const title = typeof props.title === "string" ? props.title : null;
+  useNameFloor(ref, title, slotRef, "--task-name-floor");
   return (
     <>
       {props.row.kind === "factory" ? (
@@ -249,18 +247,12 @@ function RowTitle(props: {
       ) : null}
       <span
         data-testid="task-list-row-name"
-        style={
-          kept
-            ? ({
-                "--task-name-floor": `${String(floor)}px`,
-                "--task-name-shrink": NAME_FLOOR_SHRINK,
-              } as CSSProperties)
-            : undefined
-        }
+        ref={slotRef}
+        style={title === null ? undefined : NAME_FLOOR_STYLE}
         className={cn(
           SIDE_TAB_TITLE_CLASS,
           "flex min-w-0 flex-1 items-center truncate",
-          kept && NAME_FLOOR_CLASS,
+          title !== null && NAME_FLOOR_CLASS,
           props.className,
         )}
       >
@@ -290,8 +282,8 @@ function RowTitle(props: {
  * `flex-1`'s, which a basis beside it must not drop.
  */
 const NAME_FLOOR_CLASS =
-  "grow basis-(--task-name-floor) shrink-(--task-name-shrink)";
-const NAME_FLOOR_SHRINK = "0.001";
+  "grow basis-[var(--task-name-floor,0%)] shrink-(--task-name-shrink)";
+const NAME_FLOOR_STYLE = { "--task-name-shrink": "0.001" } as CSSProperties;
 
 /** Whether a row's card is shut, opened by the pointer or focus, or opened by its opener. */
 type RowCardState = "shut" | "hover" | "opener";

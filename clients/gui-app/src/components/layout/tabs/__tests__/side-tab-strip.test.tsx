@@ -47,6 +47,7 @@ import {
   MobileStripFormContext,
 } from "@/components/layout/tabs/mobile-strip-form-context";
 import { SheetJoinScope } from "@/components/layout/tabs/sheet-join";
+import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
 import {
   SIDE_STRIP_RAIL_WIDTH_PX,
   SIDE_STRIP_SNAP_TO_RAIL_BELOW_PX,
@@ -836,6 +837,8 @@ function expectTopBlockAndFoot(): void {
 
 interface RevealShim {
   readonly scrolled: () => number;
+  readonly reads: () => number;
+  readonly resetReads: () => void;
   readonly restore: () => void;
 }
 
@@ -861,14 +864,18 @@ function installRevealGeometry(
     node !== null && node.hasAttribute("data-layout-passive-members");
   const isSection = (node: Element | null): boolean =>
     node !== null && node.hasAttribute("data-strip-section");
+  let reads = 0;
   HTMLElement.prototype.getBoundingClientRect = function boxFor(
     this: HTMLElement,
   ): DOMRect {
-    if (isScroller(this)) return new DOMRect(0, 0, 200, 300);
+    if (isScroller(this)) {
+      return new DOMRect(0, 0, 200, 300);
+    }
     const holdsSelection =
       this.querySelector('[aria-selected="true"]') !== null ||
       this.getAttribute("aria-selected") === "true";
     if (!holdsSelection) return new DOMRect(0, 0, 0, 0);
+    if (this.hasAttribute("data-strip-item-id") || isSection(this)) reads += 1;
     const box = memberBox();
     if (isSection(this)) return new DOMRect(0, 0, 200, box.bottom + 200);
     if (!isScroller(this.parentElement) && !isSection(this.parentElement)) {
@@ -886,6 +893,10 @@ function installRevealGeometry(
   });
   return {
     scrolled: () => scrolled,
+    reads: () => reads,
+    resetReads: () => {
+      reads = 0;
+    },
     restore: () => {
       // jsdom defines the method on `Element`, so without an own descriptor
       // the override is the one own property to remove.
@@ -1282,22 +1293,33 @@ describe("<SideTabStrip />", () => {
     const refs = openEpicTabs(["Alpha", "Beta"]);
     let selected = { top: 0, bottom: 32 };
     const geometry = installRevealGeometry(() => selected);
+    DeliverableResizeObserver.instances.clear();
+    vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
     try {
       await renderStrip("/elsewhere", LEFT_STRIP);
       await screen.findByTestId("tab-epic-e-beta");
       expect(geometry.scrolled()).toBe(0);
+      expect(geometry.reads()).toBe(0);
+      act(() => DeliverableResizeObserver.deliver());
 
       // Beta's row sits 100px past the scroller's 300px bottom edge.
       selected = { top: 368, bottom: 400 };
       const beta = refs.at(1);
       if (beta === undefined) throw new Error("expected two tabs");
+      geometry.resetReads();
       act(() => {
         useTabsStore.setState({ activeItemId: tabItemId(beta) });
       });
+      expect(geometry.reads()).toBe(0);
+      expect(geometry.scrolled()).toBe(0);
 
+      act(() => DeliverableResizeObserver.deliver());
       expect(geometry.scrolled()).toBe(100);
+      expect(geometry.reads()).toBeGreaterThan(0);
     } finally {
       geometry.restore();
+      DeliverableResizeObserver.instances.clear();
+      vi.unstubAllGlobals();
     }
   });
 

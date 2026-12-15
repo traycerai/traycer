@@ -1,7 +1,15 @@
 import { StrictMode, type ReactNode } from "react";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
 import type { ListTaskLight } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostNotificationsIndicatorStateResponse } from "@traycer/protocol/host/notifications/contracts";
@@ -24,6 +32,7 @@ import {
 import { TaskListInDrawerContext } from "../task-list-in-drawer";
 import { TaskList } from "../task-list";
 import { HEADER_STRIP_SCROLL_TEST_ID } from "../../header-strip-geometry";
+import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
 import type { TabStripController } from "../../tab-strip-controller";
 import { cloudRow, HANDLERS } from "./strip-sections-fixture";
 import { chatProjection, coolAllEpics, warmEpic } from "./warm-epic-fixture";
@@ -659,6 +668,78 @@ describe("the selected row", () => {
 
     expect(marksOf(row)).toEqual([]);
     expect(row.textContent).toMatch(/Idle/);
+  });
+});
+
+describe("a task name floor", () => {
+  it("waits for ResizeObserver to measure, caps at six rem, and drops a longer name on rename", async () => {
+    const draftId = "draft-one";
+    const originalFontSize = document.documentElement.style.fontSize;
+    document.documentElement.style.fontSize = "16px";
+    let naturalWidth = 240;
+    let reads = 0;
+    DeliverableResizeObserver.instances.clear();
+    vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
+    const scrollWidth = vi
+      .spyOn(HTMLElement.prototype, "scrollWidth", "get")
+      .mockImplementation(function (this: HTMLElement): number {
+        if (
+          this.matches("[data-task-row-name-text]") &&
+          this.closest(`[data-task-list-row="${draftId}"]`) !== null
+        ) {
+          reads += 1;
+          return naturalWidth;
+        }
+        return 0;
+      });
+    onTestFinished(() => {
+      document.documentElement.style.fontSize = originalFontSize;
+      scrollWidth.mockRestore();
+      vi.unstubAllGlobals();
+      DeliverableResizeObserver.instances.clear();
+    });
+
+    seedTabs([
+      epicTab(SELECTED),
+      epicTab(OTHER),
+      { ...draftTab(draftId), name: "A draft title longer than six rem" },
+    ]);
+    const view = render(<Mount />);
+    await screen.findByTestId(HEADER_STRIP_SCROLL_TEST_ID);
+    const nameSlot = (): HTMLElement => {
+      const slot = currentRow(draftId).querySelector<HTMLElement>(
+        '[data-testid="task-list-row-name"]',
+      );
+      if (slot === null) throw new Error("draft name slot is missing");
+      return slot;
+    };
+
+    expect(reads).toBe(0);
+    expect(nameSlot().style.getPropertyValue("--task-name-floor")).toBe("");
+
+    act(() => DeliverableResizeObserver.deliver());
+
+    expect(reads).toBe(1);
+    expect(nameSlot().style.getPropertyValue("--task-name-floor")).toBe("96px");
+    const readsAfterLongName = reads;
+
+    naturalWidth = 32;
+    act(() => {
+      seedTabs([
+        epicTab(SELECTED),
+        epicTab(OTHER),
+        { ...draftTab(draftId), name: "Short" },
+      ]);
+      view.rerender(<Mount />);
+    });
+
+    expect(reads).toBe(readsAfterLongName);
+    expect(nameSlot().style.getPropertyValue("--task-name-floor")).toBe("");
+
+    act(() => DeliverableResizeObserver.deliver());
+
+    expect(reads).toBeGreaterThan(readsAfterLongName);
+    expect(nameSlot().style.getPropertyValue("--task-name-floor")).toBe("32px");
   });
 });
 

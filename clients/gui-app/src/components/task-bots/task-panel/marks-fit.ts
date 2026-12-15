@@ -132,41 +132,36 @@ export function nameFloorFor(natural: number): number {
 }
 
 /**
- * The least of 6rem and the full width of `ref`'s text, read again whenever
- * the element changes size; `null` until it is laid out.
+ * Set the name's floor after layout and before paint. The initial observer
+ * delivery handles both a new row and a new title. Only the slot's style
+ * depends on the measurement, so it needs no second React render.
  */
 export function useNameFloor(
-  ref: RefObject<HTMLSpanElement | null>,
-  title: string,
-): number | null {
-  // The floor is kept with the title it was read for: a new title draws with
-  // none until it is read, so a shorter name is measured free of the old
-  // name's floor rather than inside it.
-  const [read, setRead] = useState<{
-    readonly title: string;
-    readonly floor: number;
-  } | null>(null);
+  textRef: RefObject<HTMLSpanElement | null>,
+  title: string | null,
+  slotRef: RefObject<HTMLSpanElement | null>,
+  property: "min-width" | "--task-name-floor",
+): void {
   useLayoutEffect(() => {
-    const element = ref.current;
-    if (element === null || typeof ResizeObserver === "undefined") {
+    const text = textRef.current;
+    const slot = slotRef.current;
+    if (
+      text === null ||
+      slot === null ||
+      typeof ResizeObserver === "undefined"
+    ) {
       return undefined;
     }
-    const update = (): void => {
-      const natural = element.scrollWidth;
+    const observer = new ResizeObserver(() => {
+      const natural = text.scrollWidth;
       if (natural === 0) return;
-      const next = nameFloorFor(natural);
-      setRead((previous) =>
-        previous !== null && previous.title === title && previous.floor === next
-          ? previous
-          : { title, floor: next },
-      );
-    };
-    update();
-    const observer = new ResizeObserver(update);
-    observer.observe(element);
+      slot.style.setProperty(property, String(nameFloorFor(natural)) + "px");
+    });
+    observer.observe(text);
     return () => {
       observer.disconnect();
+      // Let a shorter title measure without the last one's minimum width.
+      slot.style.removeProperty(property);
     };
-  }, [ref, title]);
-  return read !== null && read.title === title ? read.floor : null;
+  }, [textRef, title, slotRef, property]);
 }

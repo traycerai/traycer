@@ -195,13 +195,12 @@ export function BotNameBesideMarks(props: {
   readonly className: string | undefined;
 }): ReactNode {
   const ref = useRef<HTMLSpanElement | null>(null);
-  const floor = useNameFloor(ref, props.title);
+  useNameFloor(ref, props.title, ref, "min-width");
   return (
     <span
       ref={ref}
       data-testid="bot-name-beside-marks"
       className={cn("min-w-0 shrink truncate", props.className)}
-      style={floor === null ? undefined : { minWidth: floor }}
     >
       {props.title}
     </span>

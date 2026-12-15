@@ -65,30 +65,26 @@ export function useStripScroller(input: {
     const scroller = scrollerRef.current;
     if (scroller !== null) revealSelectedMember(scroller, axis);
   }, [axis]);
-  // On the activation CHANGE, and in a layout effect so the reveal lands in
-  // the same paint as the newly active tab. Deliberately NOT on every render:
-  // the strip is a scroller the user also drives by hand, and a per-commit
-  // reveal would haul their position back on every unrelated re-render. The
-  // item count rides along because opening or closing a tab moves the active
-  // one without changing which tab it is.
   useLayoutEffect(() => {
-    revealActiveMember();
-  }, [activeItemId, itemCount, revealActiveMember]);
-  // The other way a whole tab becomes a clipped one, with no activation to key
-  // on: the strip shrinks under it - a window resize, a panel opening beside
-  // it, a collapse. Writing the scroll offset changes no box, so this cannot
-  // re-enter.
-  useEffect(() => {
-    const scroller = scrollerRef.current;
-    if (scroller === null) return;
-    const observer = new ResizeObserver(() => {
+    // The top strip plans its selection slide later in this layout pass.
+    // It needs the scroll settled before checking whether both tabs fit.
+    if (axis.id === "x") {
       revealActiveMember();
-    });
-    observer.observe(scroller);
-    return () => {
-      observer.disconnect();
-    };
-  }, [revealActiveMember]);
+      return;
+    }
+    // Side strips can reveal after layout, before paint. Re-arm on selection
+    // and membership changes so an unchanged box gets an initial delivery.
+    // Unrelated renders leave a manual scroll alone.
+    return observeStripSize(scrollerRef.current, revealActiveMember);
+  }, [axis.id, activeItemId, itemCount, revealActiveMember]);
+  useEffect(() => {
+    // Keep the top strip's resize subscription stable across closes. A new
+    // observer would reveal against temporary exit spacers after the close
+    // animation has already chosen the final scroll position.
+    if (axis.id === "x")
+      return observeStripSize(scrollerRef.current, revealActiveMember);
+    return undefined;
+  }, [axis.id, revealActiveMember]);
   // Trailing slot: the strip's empty space after the last item accepts drops
   // at index `itemCount` (both reorder and tear-off).
   const trailingSlotData = useMemo<HeaderTabSlotDropData>(
@@ -115,6 +111,15 @@ export function useStripScroller(input: {
     },
     [trailingSlotRef, extraRef],
   );
+}
+
+function observeStripSize(scroller: HTMLElement | null, reveal: () => void) {
+  if (scroller === null) return;
+  const observer = new ResizeObserver(reveal);
+  observer.observe(scroller);
+  return () => {
+    observer.disconnect();
+  };
 }
 
 /**
