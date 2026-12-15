@@ -70,6 +70,7 @@ import {
   currentFollowOmittedOrdinals,
   currentWindowCanProveRow,
   currentWindowCanProveUnavailable,
+  hasCurrentUnavailableDeclaration,
 } from "../chat-follow-window-proof";
 import {
   renderedRowStamp,
@@ -1960,7 +1961,15 @@ describe("passive proof during mixed setup hydration", () => {
             currentFollowIndexGapCanBeOmitted(
               window,
               ordinal,
-              hidesIndexedRow,
+              view === undefined
+                ? undefined
+                : (entry) =>
+                    view.hidesIndexedRow(entry) ||
+                    hasCurrentUnavailableDeclaration(
+                      window,
+                      ordinal,
+                      entry.rowId,
+                    ),
               () => {},
             ),
           isCurrent: (row, element) => {
@@ -3681,10 +3690,50 @@ describe("passive proof during mixed setup hydration", () => {
       );
       expect(shown.map(({ key }) => key)).toEqual([readerId, latestId]);
       expect(measuredViewTailIsCurrent(window, shown, readerId, rowView)).toBe(
-        stable,
+        true,
       );
     },
   );
+
+  it("refuses to count an unavailable bot omission whose declaration proof is withheld", () => {
+    const reader = user("bot-reader", 5, "A request");
+    const hidden = {
+      ...assistant(10),
+      blocks: [textBlock("hidden-prose", 10, "Only internal prose")],
+    };
+    if (hidden.turnId === null) throw new Error("expected turn id");
+    const latest = user("bot-latest", 15, "Another request");
+    const view = publication([reader, hidden, latest], []);
+    const [readerId, hiddenId, latestId] = view.entries.map(
+      ({ rowId }) => rowId,
+    );
+    expect(courierHidesUnloadedRow(view.entries[1])).toBe(false);
+    const partial = rangeReply(
+      view.rows,
+      buildTranscriptRecordLookup([reader, latest], []),
+      0,
+      2,
+    );
+    expect(partial.incompleteRowIds).toEqual([hiddenId]);
+    const window = withholdUnavailableProofForTurn(
+      applyRangeResponse(indexedWithoutBodies(view), partial, null, null),
+      hidden.turnId,
+    );
+    expect(hasCurrentUnavailableDeclaration(window, 1, hiddenId)).toBe(false);
+    const rowView: TranscriptReadyView = {
+      withheldRowIds: new Set<string>(),
+      hidesIndexedRow: () => false,
+    };
+    const shown = readyTailRows(
+      setupTranscriptRows(window, []),
+      rowView,
+      window.rowCount,
+    );
+    expect(shown.map(({ key }) => key)).toEqual([readerId, latestId]);
+    expect(measuredViewTailIsCurrent(window, shown, readerId, rowView)).toBe(
+      false,
+    );
+  });
 
   it("proves the bot bottom when the unloaded final ordinal is structurally hidden", () => {
     const reader = user("last-visible", 5, "The visible tail");
