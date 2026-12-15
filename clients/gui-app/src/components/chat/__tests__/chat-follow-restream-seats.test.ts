@@ -1908,9 +1908,15 @@ describe("passive proof during mixed setup hydration", () => {
   function readyTailRows(
     rows: readonly TranscriptListRow[],
     view: TranscriptReadyView,
-    rowCount: number,
+    window: TranscriptWindow,
   ): readonly TranscriptListRow[] {
-    const { stretches } = transcriptReadyStretches({ rows, view, rowCount });
+    const { stretches } = transcriptReadyStretches({
+      rows,
+      view,
+      rowCount: window.rowCount,
+      skeleton: window.skeleton,
+      remembered: new Map(),
+    });
     return stretches[stretches.length - 1].rows;
   }
 
@@ -3499,7 +3505,7 @@ describe("passive proof during mixed setup hydration", () => {
       withheldRowIds,
       hidesIndexedRow: courierHidesUnloadedRow,
     };
-    const rows = readyTailRows(list, rowView, window.rowCount);
+    const rows = readyTailRows(list, rowView, window);
     expect(rows.map((row) => [row.key, row.ordinal])).toEqual([
       [readerId, 0],
       [latestId, 2],
@@ -3528,7 +3534,7 @@ describe("passive proof during mixed setup hydration", () => {
         oldHistory: null,
       }),
       rowView,
-      withoutAnswer.rowCount,
+      withoutAnswer,
     );
     expect(incomplete.map((row) => row.key)).toEqual([readerId, latestId]);
     expect(
@@ -3686,7 +3692,7 @@ describe("passive proof during mixed setup hydration", () => {
       const shown = readyTailRows(
         setupTranscriptRows(window, []),
         rowView,
-        window.rowCount,
+        window,
       );
       expect(shown.map(({ key }) => key)).toEqual([readerId, latestId]);
       expect(measuredViewTailIsCurrent(window, shown, readerId, rowView)).toBe(
@@ -3749,11 +3755,7 @@ describe("passive proof during mixed setup hydration", () => {
       withheldRowIds: new Set<string>(),
       hidesIndexedRow: courierHidesUnloadedRow,
     };
-    const rows = readyTailRows(
-      setupTranscriptRows(ready, []),
-      rowView,
-      ready.rowCount,
-    );
+    const rows = readyTailRows(setupTranscriptRows(ready, []), rowView, ready);
     expect(rows.map(({ key }) => key)).toEqual([reader.messageId]);
     expect(
       measuredViewTailIsCurrent(ready, rows, reader.messageId, rowView),
@@ -3857,7 +3859,7 @@ describe("passive proof during mixed setup hydration", () => {
         oldHistory: null,
       }),
       rowView,
-      window.rowCount,
+      window,
     );
     expect(rows.map(({ key }) => key)).toEqual([readerId, latestId]);
     expect(

@@ -21536,6 +21536,8 @@ describe("passive follow repair for hidden bot rows", () => {
               hidesIndexedRow: courierHidesUnloadedRow,
             },
             rowCount: window.rowCount,
+            skeleton: window.skeleton,
+            remembered: new Map(),
           });
           const rows = stretches[stretches.length - 1].rows;
           expect(rows.map(({ key }) => key)).toEqual([reader.messageId]);
@@ -22108,6 +22110,8 @@ describe("passive follow repair for hidden bot rows", () => {
                 hidesIndexedRow: courierHidesUnloadedRow,
               },
               rowCount: window.rowCount,
+              skeleton: window.skeleton,
+              remembered: new Map(),
             });
             const listRows = stretches[stretches.length - 1].rows;
             expect(listRows.map(({ key }) => key)).toEqual([reader.messageId]);

@@ -191,6 +191,8 @@ function botsRows(
       hidesIndexedRow: courierHidesUnloadedRow,
     },
     rowCount: window.rowCount,
+    skeleton: window.skeleton,
+    remembered: new Map(),
   });
   return stretches[stretches.length - 1].rows;
 }

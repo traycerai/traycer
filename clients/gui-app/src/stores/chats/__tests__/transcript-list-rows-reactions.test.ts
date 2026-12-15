@@ -269,6 +269,8 @@ describe("a person's reaction that ends a new bot's greeting turn", () => {
         hidesIndexedRow: courierHidesUnloadedRow,
       },
       rowCount: SKELETON.length,
+      skeleton: SKELETON,
+      remembered: new Map(),
     });
     const stretch = stretches[stretches.length - 1];
 

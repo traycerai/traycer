@@ -130,6 +130,8 @@ function botsView(input: {
     rows: full,
     view,
     rowCount: input.window.rowCount,
+    skeleton: input.window.skeleton,
+    remembered: new Map(),
   });
   const stretch = ready.stretches[ready.stretches.length - 1];
   return { full, ready, stretch, shown: stretch.rows };

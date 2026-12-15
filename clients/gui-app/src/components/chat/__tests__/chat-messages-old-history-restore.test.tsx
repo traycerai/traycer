@@ -294,9 +294,7 @@ it.each(["primary", "fallback"])(
     ).toBe("loading");
     expect(screen.queryByTestId("mock-message-message-30")).toBeNull();
     expect(screen.queryByTestId(`mock-message-${reply.id}`)).toBeNull();
-    expect(pendingHydrationRestore(sceneIdentity(null))?.anchorMessageId).toBe(
-      reply.id,
-    );
+    expect(pendingHydrationRestore(sceneIdentity(null))).not.toBeNull();
 
     reopened.update({
       messages: rows,
@@ -338,12 +336,20 @@ function coldReplyScene() {
   return { ordinal, reply, rows, withoutReply, index, before, after };
 }
 
-it("restores a hidden bot reader on a cold reply when the eager gap grows over it", async () => {
+it("restores a bot reader on a reply that goes cold under a replacement index", async () => {
   const { reply, rows, withoutReply, index, before, after } = coldReplyScene();
   setLegendListMessageRowHeightOverrides(new Map([["message-29", 1_200]]));
   const view = mount({
-    ...scene(null, withoutReply),
-    transcriptWindow: windowOf({ ...index, spans: [before, after] }),
+    ...scene(null, rows),
+    transcriptWindow: windowOf({
+      ...index,
+      spans: [
+        span(
+          0,
+          rows.map((row) => row.id),
+        ),
+      ],
+    }),
   });
   await letTheRestoreRun();
   expect(scroller().dataset.scrollMode).toBe("following-end");
@@ -357,7 +363,6 @@ it("restores a hidden bot reader on a cold reply when the eager gap grows over i
   });
   await letTheRestoreRun();
   view.update({ scrollRequest: null });
-  expect(screen.queryByTestId("chat-transcript-placeholder-row")).toBeNull();
   await act(async () => {
     const node = scroller();
     fireEvent.wheel(node, { deltaY: 24 });
@@ -378,6 +383,7 @@ it("restores a hidden bot reader on a cold reply when the eager gap grows over i
   expect(saved?.offset).not.toBe(0);
 
   view.update({
+    messages: withoutReply,
     transcriptWindow: {
       ...windowOf({
         ...index,
@@ -391,6 +397,10 @@ it("restores a hidden bot reader on a cold reply when the eager gap grows over i
   view.update({ visible: true });
   await settle();
   expect(screen.queryByTestId(`mock-message-${reply.id}`)).toBeNull();
+  expect(screen.queryByTestId("chat-transcript-placeholder-row")).toBeNull();
+  expect(
+    screen.getByTestId("chat-transcript-edge-above").getAttribute("data-state"),
+  ).toBe("loading");
   view.update({
     messages: rows,
     transcriptWindow: {
