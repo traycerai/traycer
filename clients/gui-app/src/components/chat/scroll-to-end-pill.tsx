@@ -1,9 +1,16 @@
-import { ChevronDown } from "lucide-react";
-import type { MouseEvent } from "react";
+import { ArrowDown, ChevronDown } from "lucide-react";
+import { useState, type MouseEvent } from "react";
 
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 import type { ScrollToEndPillState } from "@/components/chat/chat-scroll-to-end-pill-state";
+
+/**
+ * Whether the arrow carries a dot while a reply arrived below the reader.
+ * Turn it off here and the arrow looks the same in every state.
+ */
+const SHOW_NEW_REPLY_DOT: boolean = true;
 
 function scrollToEndPillLabel(state: ScrollToEndPillState): string {
   switch (state.kind) {
@@ -17,63 +24,120 @@ function scrollToEndPillLabel(state: ScrollToEndPillState): string {
   }
 }
 
+/** What the arrow does, said in words: its name and its tooltip. */
+function scrollToEndArrowName(state: ScrollToEndPillState): string {
+  return state.kind === "new-reply"
+    ? "New reply, jump to latest"
+    : "Jump to latest";
+}
+
 interface ScrollToEndPillProps {
   readonly state: ScrollToEndPillState;
   readonly onClick: () => void;
   /** Pixel offset from the container's bottom edge - keeps the pill clear of
    *  the overlaid composer/queue dock (`endInset + 4`). */
   readonly bottomOffsetPx: number;
+  /** `words`: a pill saying what is happening below. `arrow`: a round button
+   *  with only a down arrow, for a bot's conversation, whose working line
+   *  above the message box already says what the bot is doing. */
+  readonly variant: "words" | "arrow";
 }
 
 /**
  * Floating "scroll to end" pill. Sibling of the scroll container, absolute-
  * positioned bottom-center so its geometry is decoupled from the scroller's
  * content. It fades in/out via opacity + pointer-events so it never traps
- * focus or clicks while hidden. The accessible name stays fixed to the pill's
- * action across every state; the visible label communicates live work or a
- * completed reply.
+ * focus or clicks while hidden. In the `words` variant the accessible name
+ * stays fixed to the pill's action across every state and the visible label
+ * communicates live work or a completed reply; the `arrow` variant says both
+ * in its name and its tooltip instead.
  */
 export function ScrollToEndPill({
   state,
   onClick,
   bottomOffsetPx,
+  variant,
 }: ScrollToEndPillProps) {
   const visible = state.kind !== "hidden";
+  const arrow = variant === "arrow";
+  // Held here so a label open when the arrow hides (the reader reached the
+  // end under a resting pointer) closes with it.
+  const [tooltipOpen, setTooltipOpen] = useState(false);
   const handleClick = (event: MouseEvent<HTMLButtonElement>): void => {
     event.currentTarget.blur();
     onClick();
   };
-  return (
+  const arrowName = scrollToEndArrowName(state);
+  const button = (
     <button
       type="button"
       aria-hidden={visible ? undefined : true}
       data-chat-scroll-pill=""
-      aria-label="Scroll to end"
+      data-chat-scroll-pill-state={state.kind}
+      aria-label={arrow ? arrowName : "Scroll to end"}
       onClick={visible ? handleClick : undefined}
       tabIndex={visible ? 0 : -1}
       style={{ bottom: bottomOffsetPx }}
       className={cn(
-        "pointer-events-auto absolute left-1/2 z-10 flex h-8 -translate-x-1/2 select-none items-center justify-center gap-1.5 whitespace-nowrap rounded-full bg-popover/95 ps-3 pe-2.5 font-medium text-popover-foreground text-ui-sm shadow-md ring-1 ring-foreground/10",
+        "pointer-events-auto absolute left-1/2 z-10 flex -translate-x-1/2 select-none items-center justify-center rounded-full bg-popover/95 text-popover-foreground shadow-md ring-1 ring-foreground/10",
+        arrow
+          ? // A 32 px circle, 44 px under a finger; a pointer's target
+            // reaches 44 px around the smaller one.
+            "size-8 before:absolute before:-inset-1.5 before:rounded-full before:content-[''] pointer-coarse:size-11 pointer-coarse:before:inset-0"
+          : "h-8 gap-1.5 whitespace-nowrap ps-3 pe-2.5 font-medium text-ui-sm",
         "outline-none transition-[opacity,scale,background-color,box-shadow,color] duration-150 ease-out hover:bg-popover hover:shadow-lg hover:ring-foreground/15 active:scale-96 focus-visible:ring-2 focus-visible:ring-ring/70",
         "motion-reduce:transition-none motion-reduce:active:scale-100",
         "[.traycer-panel-resizing_&]:pointer-events-none [.traycer-panel-resizing_&]:opacity-0",
         visible ? "opacity-100" : "pointer-events-none opacity-0",
       )}
     >
-      {state.kind === "streaming" ? (
-        <AgentSpinningDots
-          className={undefined}
-          testId="scroll-to-end-pill-spinner"
-          variant={undefined}
-        />
-      ) : null}
-      <span>{scrollToEndPillLabel(state)}</span>
-      <ChevronDown
-        className="size-4 shrink-0 opacity-70"
-        strokeWidth={2}
-        aria-hidden
-        data-testid="scroll-to-end-pill-chevron"
-      />
+      {arrow ? (
+        <>
+          <ArrowDown
+            className="size-4 shrink-0 pointer-coarse:size-5"
+            strokeWidth={2}
+            aria-hidden
+            data-testid="scroll-to-end-pill-arrow"
+          />
+          {SHOW_NEW_REPLY_DOT && state.kind === "new-reply" ? (
+            <span
+              aria-hidden
+              data-testid="scroll-to-end-pill-new-reply-dot"
+              className="absolute end-0 top-0 size-2 rounded-full bg-primary ring-2 ring-popover pointer-coarse:end-0.5 pointer-coarse:top-0.5 pointer-coarse:size-2.5"
+            />
+          ) : null}
+        </>
+      ) : (
+        <>
+          {state.kind === "streaming" ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId="scroll-to-end-pill-spinner"
+              variant={undefined}
+            />
+          ) : null}
+          <span>{scrollToEndPillLabel(state)}</span>
+          <ChevronDown
+            className="size-4 shrink-0 opacity-70"
+            strokeWidth={2}
+            aria-hidden
+            data-testid="scroll-to-end-pill-chevron"
+          />
+        </>
+      )}
     </button>
+  );
+  if (!arrow) return button;
+  return (
+    <TooltipWrapper
+      label={arrowName}
+      side="top"
+      sideOffset={6}
+      align={undefined}
+      open={visible && tooltipOpen}
+      onOpenChange={setTooltipOpen}
+    >
+      {button}
+    </TooltipWrapper>
   );
 }
