@@ -1,6 +1,9 @@
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import { cancelActiveDockPanelResize } from "@/components/chat/chat-dock-panel-resize";
-import { CHAT_DOCK_OVERLAY_LIST_ATTRIBUTE } from "@/components/chat/chat-dock-overlay-list";
+import {
+  CHAT_DOCK_LIST_CHROME_ATTRIBUTE,
+  CHAT_DOCK_OVERLAY_LIST_ATTRIBUTE,
+} from "@/components/chat/chat-dock-overlay-list";
 import {
   isDockHidden,
   useOutsidePressCloses,
@@ -956,7 +959,10 @@ export function ChatDockPhoneSwitcher(): ReactNode {
         sections.find((section) => section.key === key)?.toggle();
       }}
       // The top of the open list, over the conversation with it.
-      {...{ [CHAT_DOCK_OVERLAY_LIST_ATTRIBUTE]: "" }}
+      {...{
+        [CHAT_DOCK_OVERLAY_LIST_ATTRIBUTE]: "",
+        [CHAT_DOCK_LIST_CHROME_ATTRIBUTE]: "",
+      }}
       className="gap-0"
     >
       <div

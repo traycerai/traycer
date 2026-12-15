@@ -21,10 +21,7 @@ import {
   cancelActiveDockPanelResize,
   registerDockPanelResize,
 } from "@/components/chat/chat-dock-panel-resize";
-import {
-  CHAT_DOCK_OVERLAY_LIST_ATTRIBUTE,
-  useChatDockListFit,
-} from "@/components/chat/chat-dock-overlay-list";
+import { CHAT_DOCK_OVERLAY_LIST_ATTRIBUTE } from "@/components/chat/chat-dock-overlay-list";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 import {
   CHAT_DOCK_SECTION_NAME,
@@ -217,9 +214,6 @@ const PANEL_CONTENT_EXIT_INSTANT = {
   transition: INSTANT_TRANSITION,
 } as const;
 
-/** The body's own cap: the share of the pane the slot's handle sets. */
-const PANEL_BODY_CAP = "var(--chat-dock-panel-height)";
-
 /** The marker a panel body carries, so the slot can find the one being DRAWN. */
 const PANEL_BODY_ATTRIBUTE = "data-dock-panel-body";
 /** The marker on the wrapper of a copy that is fading out. */
@@ -280,9 +274,19 @@ function usePanelBox(): {
   useLayoutEffect(() => {
     if (element === null) return;
     const read = (): void => {
-      const measured = Math.ceil(element.getBoundingClientRect().height);
+      const drawn = element.getBoundingClientRect().height;
+      const measured = Math.ceil(drawn);
       const body = livePanelBody(element);
       const scrollable = body !== null && body.scrollHeight > body.clientHeight;
+      // What the slot draws besides the body (its grip, its actions, its
+      // rule), which the body's room is reduced by.
+      if (body !== null && drawn > 0) {
+        const chrome = drawn - body.getBoundingClientRect().height;
+        element.style.setProperty(
+          "--chat-dock-slot-chrome",
+          `${String(Math.max(0, Math.ceil(chrome)))}px`,
+        );
+      }
       setBox((current) => {
         const height = measured > 0 ? measured : current.height;
         if (current.height === height && current.scrollable === scrollable) {
@@ -363,10 +367,6 @@ export function ChatDockAttachedPanelBody(props: {
   // reason to learn about ghosts.
   const leaving = useContext(ChatDockPanelLeavingContext);
   const suffix = leaving ? "-leaving" : "";
-  // Never taller than the room above the message box either, so the chip
-  // that opened it stays in the pane however much the dock holds below it.
-  const bodyRef = useRef<HTMLDivElement | null>(null);
-  useChatDockListFit(bodyRef, PANEL_BODY_CAP);
   return (
     <div
       data-testid={`chat-dock-attached-panel${suffix}`}
@@ -374,11 +374,13 @@ export function ChatDockAttachedPanelBody(props: {
       className="@container flex min-w-0 flex-col"
     >
       <div
-        ref={bodyRef}
         data-testid={`${props.testId}${suffix}`}
         {...{ [PANEL_BODY_ATTRIBUTE]: "" }}
         data-native-scrollbar="true"
-        className="max-h-[var(--chat-dock-panel-height)] min-h-0 w-full overflow-y-auto"
+        // Its own cap (the share the handle sets), and never more than the
+        // room the dock has left less the slot's own chrome above it (grip,
+        // actions), so the whole slot fits the room and only this scrolls.
+        className="max-h-[min(var(--chat-dock-panel-height),calc(var(--chat-dock-list-room,100vh)-var(--chat-dock-slot-chrome,0px)))] min-h-0 w-full overflow-y-auto"
       >
         {props.children}
       </div>
@@ -759,8 +761,10 @@ export function ChatDockAttachedPanelSlot(props: {
       data-panel-exit={motionEnabled ? "ease" : "instant"}
       style={capStyle}
       // `overflow-hidden` because the animated height is a CLIP: the content
-      // inside keeps its own size throughout and is revealed by it.
-      className="flex min-w-0 flex-col overflow-hidden"
+      // inside keeps its own size throughout and is revealed by it. Never
+      // taller than the room the dock has left, in any frame of an ease or a
+      // swap, so the chip that opened it stays in the pane.
+      className="flex max-h-(--chat-dock-list-room) min-w-0 flex-col overflow-hidden"
       initial={motionEnabled && props.settled ? PANEL_COLLAPSED : false}
       animate={height > 0 ? { height, opacity: 1 } : PANEL_SHOWN_UNMEASURED}
       exit={motionEnabled ? PANEL_EXIT : PANEL_EXIT_INSTANT}

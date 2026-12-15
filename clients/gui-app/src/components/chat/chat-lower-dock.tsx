@@ -40,7 +40,10 @@ import {
   ChatDockPhoneSwitcher,
 } from "@/components/chat/chat-dock-compact-strip";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import { CHAT_DOCK_OVERLAY_LIST_ATTRIBUTE } from "@/components/chat/chat-dock-overlay-list";
+import {
+  CHAT_DOCK_OVERLAY_LIST_ATTRIBUTE,
+  useChatDockListRoom,
+} from "@/components/chat/chat-dock-overlay-list";
 import {
   ChatDockAttachedPanelSlot,
   ChatDockPillActionsHostProvider,
@@ -249,6 +252,9 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
   // State rather than a ref: the phone's line reads the dock's box to tell a
   // tap outside it and to find its controls.
   const [dock, setDock] = useState<HTMLDivElement | null>(null);
+  // The room an open list may take, for every list's box to read from its
+  // first frame.
+  useChatDockListRoom(dock);
   const lineListOpen = useChatDockLineListOpen(props.epicId, props.chatId);
   // The node an open pill's actions are portalled into. State rather than a
   // ref because the panels that fill it render in the same commit and must

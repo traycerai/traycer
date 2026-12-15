@@ -13,9 +13,7 @@ import { Hourglass } from "lucide-react";
 import { AgentStopButton } from "@/components/chat/agent-stop-button";
 import {
   CHAT_DOCK_LIST_MAX_HEIGHT_CLASS,
-  CHAT_DOCK_LIST_MAX_HEIGHT_CSS,
   CHAT_DOCK_OVERLAY_LIST_ATTRIBUTE,
-  useChatDockListFit,
 } from "@/components/chat/chat-dock-overlay-list";
 import {
   ChatDockLineSegment,
@@ -314,9 +312,6 @@ export function CourierWorkerList(props: {
   const tab = phoneLine === null ? null : phoneLine.tab;
   const { doing } = useEpicAgentActivity(epicId);
   const listRef = useRef<HTMLDivElement | null>(null);
-  // In the dock, never taller than the room above the message box, so its
-  // chip stays in the pane; the card drawn where the dock is not fits itself.
-  useChatDockListFit(listRef, CHAT_DOCK_LIST_MAX_HEIGHT_CSS);
   useEffect(() => {
     const listNode = listRef.current;
     if (listNode === null) return undefined;
@@ -360,7 +355,8 @@ export function CourierWorkerList(props: {
       // area.
       data-mobile-shell-touch-scope=""
       // Capped, so a long list leaves the conversation and the message box
-      // in view and scrolls on its own, and never taller than half the pane.
+      // in view and scrolls on its own: never taller than half the pane, nor
+      // than the room the dock has left above the message box.
       // One grid whose columns every row shares (each row is a subgrid of
       // it): the harness icon; the title, taking what is left; the state, as wide as the widest state up to
       // 40% of the row, so every state starts at one x; and, in the working
