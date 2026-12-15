@@ -1274,7 +1274,7 @@ function userMessageCourierLineActions(
   if (props.unstored) {
     return more.length > 0 ? <CourierBubbleMore entries={more} /> : null;
   }
-  const actions = (
+  return (
     <CourierBubbleActions
       scope={scope}
       author={props.author}
@@ -1285,6 +1285,11 @@ function userMessageCourierLineActions(
       }}
       quoted={{ kind: "message", messageId: props.messageId }}
       react={null}
+      edit={
+        props.onEdit === null ? null : (
+          <CourierUserMessageEditButton onEdit={props.onEdit} />
+        )
+      }
       details={
         <CourierMessageDetailsButton
           details={{
@@ -1298,13 +1303,6 @@ function userMessageCourierLineActions(
       }
       more={more}
     />
-  );
-  if (props.onEdit === null) return actions;
-  return (
-    <>
-      {actions}
-      <CourierUserMessageEditButton onEdit={props.onEdit} />
-    </>
   );
 }
 
