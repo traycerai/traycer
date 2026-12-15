@@ -317,7 +317,9 @@ export function CourierFocusOverlay(props: {
     let focused = focusedAction(root, document.activeElement);
     const onRootFocus = (event: FocusEvent): void => {
       focused = focusedAction(root, event.target);
+      revealInMenu(event.target);
     };
+    revealInMenu(document.activeElement);
     const actions = new MutationObserver(() => {
       const active = document.activeElement;
       if (focused === null) return;
@@ -654,6 +656,26 @@ function changesWords(record: MutationRecord): boolean {
       node instanceof Element &&
       (node.matches(WORDS) || node.querySelector(WORDS) !== null),
   );
+}
+
+/**
+ * A menu shorter than its rows scrolls: the row focus moved to is brought
+ * into it by the menu's own scroll alone. Focus moves with `preventScroll`,
+ * so nothing else on the page moves for it.
+ */
+function revealInMenu(target: EventTarget | null): void {
+  if (!(target instanceof HTMLElement)) return;
+  const menu = target.closest<HTMLElement>("[role=menu]");
+  if (menu === null || menu.scrollHeight <= menu.clientHeight) return;
+  const row = target.getBoundingClientRect();
+  const view = menu.getBoundingClientRect();
+  const parsed = Number.parseFloat(getComputedStyle(menu).paddingTop);
+  const padding = Number.isFinite(parsed) ? parsed : 0;
+  if (row.top < view.top + padding) {
+    menu.scrollTop -= view.top + padding - row.top;
+  } else if (row.bottom > view.bottom - padding) {
+    menu.scrollTop += row.bottom - (view.bottom - padding);
+  }
 }
 
 /** The action the person's focus was on: its group, its name and its place. */
