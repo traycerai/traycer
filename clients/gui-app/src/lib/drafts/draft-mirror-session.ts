@@ -187,6 +187,7 @@ export interface DraftMirrorSessionOptions {
 }
 
 type PendingFlush = {
+  unconfirmed?: boolean;
   readonly draftId: string;
   timer: TimerHandle | null;
   firstScheduledAt: number;
@@ -365,10 +366,13 @@ export class DraftMirrorSession {
     this.schedule(draftId);
   }
 
-  /** Main checked retirement with the edit. Publication still rechecks at dispatch. */
-  noteAdmittedEdit(draftId: string): void {
+  /** An indeterminate reply cannot authorize a host write or flush frame. */
+  noteComposerEdit(
+    draftId: string,
+    admission: "admitted" | "unconfirmed",
+  ): void {
     if (this.isAbandoned() || this.retiredDraftIds.has(draftId)) return;
-    this.schedule(draftId);
+    this.schedule(draftId).unconfirmed = admission === "unconfirmed";
   }
 
   /** Capture writes a host may still apply before close clears the chain. */
@@ -388,7 +392,9 @@ export class DraftMirrorSession {
   async flush(draftIds: ReadonlyArray<string> | null): Promise<void> {
     if (this.closed || this.capabilityMissing) return;
     const signal = draftMirrorWriteSignal();
-    const ids = draftIds === null ? [...this.pending.keys()] : [...draftIds];
+    const requested =
+      draftIds === null ? [...this.pending.keys()] : [...draftIds];
+    const ids = requested.filter((id) => this.canFlush(id));
     for (const draftId of ids) {
       this.clearTimer(draftId);
     }
@@ -815,7 +821,17 @@ export class DraftMirrorSession {
     );
   }
 
-  private schedule(draftId: string): void {
+  private canFlush(draftId: string): boolean {
+    if (
+      !this.pending.get(draftId)?.unconfirmed ||
+      !this.writeIsRetired(draftId)
+    )
+      return true;
+    this.clearTimer(draftId);
+    return false;
+  }
+
+  private schedule(draftId: string): PendingFlush {
     const existing = this.pending.get(draftId);
     const now = this.now();
     if (existing === undefined) {
@@ -827,10 +843,11 @@ export class DraftMirrorSession {
       };
       this.pending.set(draftId, entry);
       this.armTimer(entry);
-      return;
+      return entry;
     }
     existing.retryCount = 0;
     this.armTimer(existing);
+    return existing;
   }
 
   private rememberIncomingSynced(document: DraftDocument): void {
@@ -875,6 +892,7 @@ export class DraftMirrorSession {
     const signal = draftMirrorWriteSignal();
     entry.timer = setTimeout(() => {
       entry.timer = null;
+      if (!this.canFlush(entry.draftId)) return;
       entry.firstScheduledAt = this.now();
       void this.upsertDirty([entry.draftId], signal);
     }, wait);

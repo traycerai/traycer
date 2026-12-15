@@ -236,6 +236,27 @@ it("can use the first typed ID during a ledger hold even before its retirement n
   expect(await savedComposerRecord(main)).toContain("first");
 });
 
+it("mirrors the final edit after main accepts it but its reply is lost", async () => {
+  const { main, ledger, renderer } = await openAuthedTypingWindow();
+  const host = mountEchoHost(renderer, identity.hostId);
+  harness.cleanup.push(() =>
+    renderer.mirror.releaseDraftMirrorSession(identity.hostId),
+  );
+  await host.subscribed;
+  const composer = await mountComposer(renderer);
+  composer.type("a");
+  await act(() => host.session.flush(null));
+  await main.flush();
+  ledger.loseNextReply(TYPING_WINDOW, "author-composer-draft");
+  composer.type("b");
+  await main.flush();
+  await act(() => host.session.flush(null));
+  expect(host.upserts.at(-1)).toMatchObject({
+    draftId: composer.row().draftId,
+    portable: { content: typed("ab") },
+  });
+});
+
 it("keeps the fork of a persisted replica in main and mirrors it under the new ID", async () => {
   const { main, renderer, authoredEdits } = await openAuthedTypingWindow();
   const host = mountEchoHost(renderer, identity.hostId);

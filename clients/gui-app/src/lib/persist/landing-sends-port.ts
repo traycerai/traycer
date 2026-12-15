@@ -324,7 +324,9 @@ export function authorDesktopComposerDraft(
   if (answer.kind !== "composer-draft-authored") {
     if (edit.draftId === null)
       throw new Error("main could not allocate a landing draft ID");
-    return { draftId: edit.draftId, admittedId: null, maySchedule: false };
+    // Main may have accepted this edit. Preserve the existing ID and
+    // check retirement at the next flush before doing any host work.
+    return { draftId: edit.draftId, admittedId: null, maySchedule: null };
   }
   if (edit.draftId === null) rememberAllocation(answer);
   return answer;

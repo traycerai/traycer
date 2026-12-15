@@ -21,6 +21,7 @@ import {
   address,
   createMirroredDraftDeliveryHarness,
   identity,
+  mountEchoHost,
   type Renderer,
 } from "./mirrored-draft-delivery-test-support";
 import { openChatWithMainAuth } from "./chat-draft-send-recovery.fixture";
@@ -350,4 +351,93 @@ it("keeps a never-typed row on disk while the ledger cannot say its id is live",
   await harness.openRenderer(main, ledger, "w2");
 
   expect(await savedKeys(main)).toEqual([key("idle")]);
+});
+
+it("does not publish the hidden row when the first key gets a fresh ID", async () => {
+  const { main, ledger } = await launchOverSeededFile(
+    {
+      drafts: {
+        [key(identity.chatId)]: typedRow(identity.chatId, "hidden text"),
+      },
+      pendingSubmittedDraftDeletes: NO_FENCES,
+      draftSlotsByAddress: NO_FENCES,
+    },
+    "not a ledger file",
+  );
+  const sibling = await harness.openRenderer(main, ledger, "w2");
+  const editor = await harness.openRenderer(main, ledger, "w3");
+  const projections: string[] = [];
+  harness.cleanup.push(
+    main.service.onChange((change) => {
+      if (change.kind === "record" && change.id.key === COMPOSER_KEY)
+        projections.push(JSON.stringify(change));
+    }),
+  );
+  expect(windowKeys(sibling)).toEqual([]);
+  expect(windowKeys(editor)).toEqual([]);
+  const hidden = "draft-" + identity.chatId;
+  expect(ledger.store.retiredState(hidden)).toBe("unknown");
+  editor.composer.setAuthoredComposerSnapshot(
+    address,
+    identity.hostId,
+    typedDocument("new text"),
+    { from: 9, to: 9 },
+  );
+  const fresh = editor.composer.readComposerDraftSnapshot(address).draftId;
+  expect(fresh).toEqual(expect.any(String));
+  expect(fresh).not.toBe(hidden);
+  await main.flush();
+  expect(ledger.store.retiredState(hidden)).toBe("unknown");
+  expect(projections.join("")).not.toContain("hidden text");
+  expect(projections.join("")).toContain("new text");
+  expect(sibling.composer.readComposerDraftSnapshot(address)).toMatchObject({
+    draftId: fresh,
+    content: typedDocument("new text"),
+  });
+});
+
+it("forks a replica over a used lease restored from disk without transferring the lease", async () => {
+  const id = "draft-" + identity.chatId;
+  const slot = key(identity.chatId);
+  const { main, ledger } = await launchOverSeededFile(
+    {
+      drafts: {
+        [slot]: caretOnlyRow(identity.chatId, {
+          content: typedDocument("replica"),
+          revision: 1,
+          origin: "replica",
+          ownerHostId: "other-host",
+          hostRevision: 2,
+          syncedGeneration: 1,
+        }),
+      },
+      pendingSubmittedDraftDeletes: NO_FENCES,
+      draftSlotsByAddress: { [slot]: { draftId: id, used: true } },
+    },
+    null,
+  );
+  const renderer = await harness.openRenderer(main, ledger, "w2");
+  const host = mountEchoHost(renderer, identity.hostId);
+  harness.cleanup.push(() =>
+    renderer.mirror.releaseDraftMirrorSession(identity.hostId),
+  );
+  await host.subscribed;
+  renderer.mirror.bindComposerDraftHost(address, identity.hostId);
+  harness.cleanup.push(() =>
+    renderer.mirror.unbindComposerDraftHost(address, identity.hostId),
+  );
+  renderer.composer.setAuthoredComposerSnapshot(
+    address,
+    identity.hostId,
+    typedDocument("local"),
+    { from: 6, to: 6 },
+  );
+  const fresh = renderer.composer.readComposerDraftSnapshot(address).draftId;
+  expect(fresh).not.toBe(id);
+  await main.flush();
+  const saved = await readFile(join(main.directory, COMPOSER_FILE), "utf8");
+  expect(saved).toContain(String(fresh));
+  expect(saved).toContain("local");
+  await act(() => host.session.flush(null));
+  expect(host.upserts).toMatchObject([{ draftId: fresh, supersedes: id }]);
 });

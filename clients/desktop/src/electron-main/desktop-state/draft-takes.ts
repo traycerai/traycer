@@ -87,14 +87,13 @@ export function admitAuthoredDraftEdit(
     edit.address.kind === "chat-composer" &&
     current !== null &&
     current.row !== null &&
-    !current.leased &&
     row.supersedes === current.draftId;
   const draftId = detach ? edit.draftId : (current?.draftId ?? edit.draftId);
   return {
     draftId,
     editId: authoredDraftEditId(edit),
     used: true,
-    leased: current?.leased === true,
+    leased: !detach && current?.leased === true,
     row:
       draftId === edit.draftId
         ? row.draftId === draftId

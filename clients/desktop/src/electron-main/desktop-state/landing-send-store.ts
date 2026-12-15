@@ -196,7 +196,7 @@ type StoreStatus =
 export interface LandingSendsLedger {
   admitDraftAuthorEdit?(
     edit: AuthoredDraftEdit,
-    fork: boolean,
+    input: "first" | "fork" | "edit",
   ): { readonly draftId: string } | null;
   occupyDraftSlot?(address: DraftTakeAddress, clearRevision: number): void;
   releaseDraftSlot?(
@@ -1010,11 +1010,18 @@ export class LandingSendStore {
       // Check the input ID before slot admission. A sibling send can redirect
       // authorship to another ID without authorizing the submitted one.
       const { accountId } = request;
-      const identity =
-        request.edit.draftId === null
-          ? this.allocateDraft()
-          : { draftId: request.edit.draftId, heldRevision: null };
-      const edit = { ...request.edit, draftId: identity.draftId };
+      let draftId = request.edit.draftId;
+      let heldRevision: number | null = null;
+      if (draftId === null) {
+        const allocation = this.call(
+          { kind: "allocate-draft" },
+          windowId,
+          copies,
+        );
+        if (allocation.response.kind !== "draft-allocated") return allocation;
+        ({ draftId, heldRevision } = allocation.response);
+      }
+      const edit = { ...request.edit, draftId };
       const admission = this.retiredState(edit.draftId);
       const maySchedule =
         admission === "live" && !this.supersededDraftIds.has(edit.draftId);
@@ -1027,7 +1034,11 @@ export class LandingSendStore {
           ? null
           : this.options.ledger.admitDraftAuthorEdit?.(
               edit,
-              request.kind === "author-composer-draft" && request.fork,
+              request.edit.draftId === null
+                ? "first"
+                : request.kind === "author-composer-draft" && request.fork
+                  ? "fork"
+                  : "edit",
             );
       let changed = false;
       if (authored != null && accountId !== null) {
@@ -1050,7 +1061,8 @@ export class LandingSendStore {
         return {
           response: {
             kind: "composer-draft-authored",
-            ...identity,
+            draftId,
+            heldRevision,
             maySchedule,
             admittedId: authored?.draftId ?? null,
           },
@@ -1112,8 +1124,22 @@ export class LandingSendStore {
         kind: "retirement-view",
         snapshot: this.retirementView,
       });
-    if (request.kind === "allocate-draft")
-      return unchanged({ kind: "draft-allocated", ...this.allocateDraft() });
+    if (request.kind === "allocate-draft") {
+      const draftId = randomUUID();
+      this.unpublishedDraftIds.add(draftId);
+      if (this.unpublishedDraftIds.size > UNPUBLISHED_DRAFT_ID_CAP) {
+        const oldest = this.unpublishedDraftIds.values().next();
+        if (!oldest.done) this.unpublishedDraftIds.delete(oldest.value);
+      }
+      if (!this.retirementReady()) {
+        this.freshDraftIds.add(draftId);
+        this.emitRetirementChange();
+      }
+      const heldRevision = this.retirementReady()
+        ? null
+        : this.retirementView.revision;
+      return unchanged({ kind: "draft-allocated", draftId, heldRevision });
+    }
     if (request.kind === "check-draft") {
       const state = this.retiredState(request.draftId);
       if (state === "live" && this.supersededDraftIds.has(request.draftId))
@@ -1201,23 +1227,6 @@ export class LandingSendStore {
       case "confirm-delete":
         return this.confirmDelete(request, state);
     }
-  }
-
-  private allocateDraft(): { draftId: string; heldRevision: number | null } {
-    const draftId = randomUUID();
-    this.unpublishedDraftIds.add(draftId);
-    if (this.unpublishedDraftIds.size > UNPUBLISHED_DRAFT_ID_CAP) {
-      const oldest = this.unpublishedDraftIds.values().next();
-      if (!oldest.done) this.unpublishedDraftIds.delete(oldest.value);
-    }
-    if (!this.retirementReady()) {
-      this.freshDraftIds.add(draftId);
-      this.emitRetirementChange();
-    }
-    const heldRevision = this.retirementReady()
-      ? null
-      : this.retirementView.revision;
-    return { draftId, heldRevision };
   }
 
   private trackChatDraftSend(send: ChatDraftSend): LandingSendsAnswer {

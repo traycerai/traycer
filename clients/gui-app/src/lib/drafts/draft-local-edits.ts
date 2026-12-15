@@ -2,7 +2,7 @@ import type { WritePress } from "@/hooks/use-write-press";
 
 type DraftLocalEditListener = (
   draftId: string,
-  admission: "check" | "admitted",
+  admission: "check" | "admitted" | "unconfirmed",
 ) => void;
 type DraftLocalDeleteListener = (
   draftId: string,
@@ -55,9 +55,12 @@ export function notifyDraftLocalEdit(draftId: string): void {
   editListener?.(draftId, "check");
 }
 
-/** Only for the ID main just checked in this edit's synchronous reply. */
-export function notifyAdmittedComposerEdit(draftId: string): void {
-  editListener?.(draftId, "admitted");
+/** For a composer edit that already asked main about retirement. */
+export function notifyComposerEdit(
+  draftId: string,
+  admission: "admitted" | "unconfirmed",
+): void {
+  editListener?.(draftId, admission);
 }
 
 export function notifyDraftLocalDelete(

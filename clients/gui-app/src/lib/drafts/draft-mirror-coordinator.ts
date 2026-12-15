@@ -1755,11 +1755,11 @@ function sessionForDraft(draftId: string): DraftMirrorSession | null {
 
 function routeLocalEdit(
   draftId: string,
-  admission: "check" | "admitted",
+  admission: "check" | "admitted" | "unconfirmed",
 ): void {
-  if (admission === "admitted") {
+  if (admission !== "check") {
     if (!composerSubmittedDraftDeleteIsPending(draftId))
-      sessionForDraft(draftId)?.noteAdmittedEdit(draftId);
+      sessionForDraft(draftId)?.noteComposerEdit(draftId, admission);
     return;
   }
   const landing = useLandingDraftStore

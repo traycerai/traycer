@@ -4336,7 +4336,7 @@ export class DesktopStateService {
 
   admitDraftAuthorEdit(
     edit: AuthoredDraftEdit,
-    fork: boolean,
+    input: "first" | "fork" | "edit",
   ): DraftTakeSlot | null {
     if (edit.clearRevision !== this.clearRevision) return null;
     const { address } = edit;
@@ -4360,11 +4360,24 @@ export class DesktopStateService {
     // A detach used to arrive as a preference write before authorship.
     // Like that write it cannot replace a slot main has already admitted:
     // another window can still send its observed version of that ID.
-    const mayDetach =
-      fork &&
+    const mayReplace =
+      input !== "edit" &&
       taken === undefined &&
       !this.draftTakeSlots.has(draftTakeSlotKey(address));
-    const slot = admitAuthoredDraftEdit(edit, current, mayDetach);
+    // The served record omits unverified rows. Never grant a hidden row
+    // the fresh ID's rights by remapping a first keystroke onto it. An
+    // empty successor from a send still owns the address.
+    const hidden =
+      mayReplace &&
+      input === "first" &&
+      current !== null &&
+      current.row !== null &&
+      this.landingStagingRetirements?.retiredState(current.draftId) !== "live";
+    const slot = admitAuthoredDraftEdit(
+      edit,
+      hidden ? null : current,
+      mayReplace && input === "fork",
+    );
     if (slot === null) return null;
     if (slot.draftId !== edit.draftId)
       this.takenDraftAddresses.set(edit.draftId, address);
@@ -4441,7 +4454,7 @@ export class DesktopStateService {
     const admitted =
       pendingEdit === undefined
         ? null
-        : this.admitDraftAuthorEdit(pendingEdit, false);
+        : this.admitDraftAuthorEdit(pendingEdit, "edit");
     const current = this.draftTakeSlot(source.address);
     const observed =
       admitted === null

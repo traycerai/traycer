@@ -42,7 +42,7 @@ import {
 } from "@/lib/drafts/draft-ids";
 import {
   notifyDraftLocalEdit,
-  notifyAdmittedComposerEdit,
+  notifyComposerEdit,
 } from "@/lib/drafts/draft-local-edits";
 import { sameDraftHostContent } from "@/stores/home/landing-draft-content";
 import {
@@ -1268,7 +1268,11 @@ export function setAuthoredComposerSnapshot(
       },
     },
   }));
-  if (maySchedule) notifyAdmittedComposerEdit(draftId);
+  if (maySchedule !== false)
+    notifyComposerEdit(
+      draftId,
+      maySchedule === null ? "unconfirmed" : "admitted",
+    );
 }
 
 function touchLocalComposerDraft(
