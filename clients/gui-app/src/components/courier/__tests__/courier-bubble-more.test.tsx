@@ -45,6 +45,11 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 
+/** The conversation's view needs no holding here: nothing follows its end. */
+function noHold(): () => void {
+  return () => undefined;
+}
+
 /**
  * A bubble's More with one entry is a Copy button, not a menu of one; with
  * two or more it is the three-dots menu; with none it is nothing.
@@ -269,7 +274,7 @@ function TappableBubble(): ReactNode {
     setBubble(el);
   };
   return (
-    <CourierTouchLayer>
+    <CourierTouchLayer holdView={noHold}>
       <div ref={setColumn}>
         <div ref={bindBubble} data-courier-bubble-box="">
           hello

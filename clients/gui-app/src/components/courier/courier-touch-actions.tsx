@@ -3,6 +3,7 @@ import {
   use,
   useId,
   useLayoutEffect,
+  useMemo,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -89,8 +90,15 @@ function createCourierTouchSelection(): CourierTouchSelection {
   };
 }
 
-const CourierTouchSelectionContext =
-  createContext<CourierTouchSelection | null>(null);
+interface CourierTouchLayerValue {
+  readonly selection: CourierTouchSelection;
+  /** Holds the conversation's view still; returns the release. */
+  readonly holdView: () => () => void;
+}
+
+const CourierTouchLayerContext = createContext<CourierTouchLayerValue | null>(
+  null,
+);
 
 /** The bubble's own box, the part a tap selects the message from. */
 const BUBBLE_BOX = "[data-courier-bubble-box]";
@@ -112,9 +120,17 @@ const LONG_PRESS_MS = 500;
  * so does a click with no press before it (a screen reader's, or a switch's).
  */
 export function CourierTouchLayer(props: {
+  /**
+   * Holds the conversation's view still as a finger resting on it does, and
+   * returns the release: held while a message's actions are open, so a
+   * running turn or a new message does not move the message under them.
+   */
+  readonly holdView: () => () => void;
   readonly children: ReactNode;
 }): ReactNode {
   const [selection] = useState(createCourierTouchSelection);
+  const { holdView } = props;
+  const value = useMemo(() => ({ selection, holdView }), [holdView, selection]);
   // Marks where the conversation is: its parent holds the list.
   const [marker, setMarker] = useState<HTMLSpanElement | null>(null);
   useLayoutEffect(() => {
@@ -167,10 +183,10 @@ export function CourierTouchLayer(props: {
     };
   }, [marker, selection]);
   return (
-    <CourierTouchSelectionContext value={selection}>
+    <CourierTouchLayerContext value={value}>
       {props.children}
       <span ref={setMarker} hidden />
-    </CourierTouchSelectionContext>
+    </CourierTouchLayerContext>
   );
 }
 
@@ -199,14 +215,15 @@ export function CourierBubbleTouchLine(props: {
   readonly actions: ReactNode;
   readonly bubble: HTMLElement | null;
 }): ReactNode {
-  const selection = use(CourierTouchSelectionContext);
-  if (selection === null) return null;
+  const layer = use(CourierTouchLayerContext);
+  if (layer === null) return null;
   return (
     <TouchLine
       align={props.align}
       actions={props.actions}
       bubble={props.bubble}
-      selection={selection}
+      selection={layer.selection}
+      holdView={layer.holdView}
     />
   );
 }
@@ -216,8 +233,9 @@ function TouchLine(props: {
   readonly actions: ReactNode;
   readonly bubble: HTMLElement | null;
   readonly selection: CourierTouchSelection;
+  readonly holdView: () => () => void;
 }): ReactNode {
-  const { bubble, selection } = props;
+  const { bubble, selection, holdView } = props;
   const key = useId();
   const selected = useSyncExternalStore(
     (listener) => selection.subscribe(key, listener),
@@ -238,6 +256,13 @@ function TouchLine(props: {
       selection.release(key, "now");
     };
   }, [bubble, key, selection]);
+
+  // The view holds still under the open actions, and is let go however they
+  // close: the release runs on every path out, unmounting included.
+  useLayoutEffect(() => {
+    if (!selected || bubble === null) return;
+    return holdView();
+  }, [bubble, holdView, selected]);
 
   // Let go by a tap, an action or Escape it fades out; gone from the screen
   // it is gone at once, and so is one still fading when another message is

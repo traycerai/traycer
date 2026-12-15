@@ -3543,6 +3543,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // reactive: the height memory has to be told, and nothing else would.
   const uiFontSize = useSettingsStore((state) => state.uiFontSize);
   const followLatchRef = useRef<ChatTimelineFollowLatch | null>(null);
+  // A bot conversation's tapped message holds the view still, as a finger
+  // resting on the transcript does, while its actions are open over it.
+  const holdCourierView = useCallback(
+    (): (() => void) =>
+      followLatchRef.current?.holdContact() ?? (() => undefined),
+    [],
+  );
   const [readerAnchorSource, setReaderAnchorSource] = useState<
     ChatTimelineFollowLatch["readerAnchor"] | null
   >(null);
@@ -8535,7 +8542,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                       hostId={hostId}
                       chatId={taskId}
                     >
-                      <CourierTouchLayer>{timeline}</CourierTouchLayer>
+                      <CourierTouchLayer holdView={holdCourierView}>
+                        {timeline}
+                      </CourierTouchLayer>
                     </CourierThreadProvider>
                   ) : (
                     timeline
