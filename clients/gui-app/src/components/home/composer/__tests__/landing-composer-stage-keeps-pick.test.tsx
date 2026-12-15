@@ -105,6 +105,8 @@ const host = vi.hoisted(() => ({
   renderPicker: false,
   /** Whether the directory has a row for the composer's host. */
   directoryNamesHost: true,
+  /** A remote computer the host list shows beside the local one. */
+  remoteComputer: null as "team" | "teamDirectoryOnly" | "personal" | null,
   /** The host's Traycer list, by slug and chip label. */
   traycerHostModels: [{ slug: "traycer-default", label: "traycer-default" }],
   submittedHost: vi.fn<(hostId: string | null) => void>(),
@@ -397,19 +399,49 @@ vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
   useSandboxAgentGate: () => ({ blocked: false, hint: null, notice: null }),
 }));
 vi.mock("@/components/settings/host-scope/use-host-options", async () => {
-  const { hostOptionsFixture, hostScopeOptionFixture } =
-    await import("@/components/settings/host-scope/host-scope-fixture");
-  const named = hostOptionsFixture({
-    hosts: [
-      hostScopeOptionFixture({
-        hostId: "host-test",
-        name: "Hardiks-MacBook-Pro---Traycer.local",
-        isLocalMachine: true,
-      }),
-    ],
+  const {
+    hostOptionsFixture,
+    hostScopeOptionFixture,
+    teamComputerOptionFixture,
+  } = await import("@/components/settings/host-scope/host-scope-fixture");
+  const { hostListItemToDirectoryEntry } =
+    await import("@traycer-clients/shared/host-client/remote-fetcher");
+  const local = hostScopeOptionFixture({
+    hostId: "host-test",
+    name: "Hardiks-MacBook-Pro---Traycer.local",
+    isLocalMachine: true,
   });
+  const team = teamComputerOptionFixture("host-remote", false);
+  const personal = {
+    ...team,
+    item: team.item && {
+      ...team.item,
+      owner: { kind: "user", id: "user-a" } as const,
+    },
+  };
+  const teamDirectoryOnly = {
+    ...team,
+    registered: false,
+    item: null,
+    entry:
+      team.item && hostListItemToDirectoryEntry(team.item, "wss://relay.test"),
+  };
+  const named = hostOptionsFixture({ hosts: [local] });
+  const withRemote = {
+    team: hostOptionsFixture({ hosts: [local, team] }),
+    teamDirectoryOnly: hostOptionsFixture({
+      hosts: [local, teamDirectoryOnly],
+    }),
+    personal: hostOptionsFixture({ hosts: [local, personal] }),
+  };
   const unlisted = hostOptionsFixture({ hosts: [] });
-  return { useHostOptions: () => (host.directoryNamesHost ? named : unlisted) };
+  return {
+    useHostOptions: () => {
+      if (!host.directoryNamesHost) return unlisted;
+      if (host.remoteComputer === null) return named;
+      return withRemote[host.remoteComputer];
+    },
+  };
 });
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHostOrNull: () => null,
@@ -817,6 +849,7 @@ beforeEach(() => {
   host.cloudModels = undefined;
   host.cloudFetching = false;
   host.directoryNamesHost = true;
+  host.remoteComputer = null;
   host.renderPicker = false;
   host.traycerHostModels = [
     { slug: "traycer-default", label: "traycer-default" },
@@ -1456,6 +1489,82 @@ describe("a landing composer with a sandbox staged", () => {
       "new",
     );
     expect(readStagedSandbox(SURFACE)).toBeNull();
+  });
+
+  it.each([
+    { listing: "the registry", remoteComputer: "team" },
+    { listing: "the directory alone", remoteComputer: "teamDirectoryOnly" },
+  ] as const)(
+    "suggests a new sandbox while only a team's remote computer, listed by $listing, holds a ready lease",
+    async ({ remoteComputer }) => {
+      const { authority } = await prepareCloudLanding();
+      host.remoteComputer = remoteComputer;
+      act(() => {
+        authority.publishFleet(
+          [
+            {
+              hostId: "host-remote",
+              kind: "remote",
+              teamOwned: true,
+              route: "relay",
+            },
+          ],
+          null,
+        );
+        authority.publishRegistry(["host-remote"]);
+        authority.connectComputer("host-remote");
+      });
+      expect(authority.snapshot().servingPeer?.kind).toBe("pool");
+      expect(authority.snapshot().leases).toContainEqual(
+        expect.objectContaining({ hostId: "host-remote", status: "ready" }),
+      );
+      const id = useLandingDraftStore.getState().createDraft(TRAYCER_PICK);
+      mount(id, TRAYCER_PICK);
+      await waitFor(() =>
+        expect(readStagedSandbox(SURFACE)?.target.kind).toBe("new"),
+      );
+    },
+  );
+
+  it("suggests no sandbox while a returning personal computer holds a ready lease under damping", async () => {
+    const { authority } = await prepareCloudLanding();
+    host.remoteComputer = "personal";
+    const previous = {
+      hostId: "previous",
+      kind: "remote",
+      teamOwned: false,
+      route: "relay",
+    } as const;
+    const returning = { ...previous, hostId: "host-remote" };
+    act(() => {
+      authority.publishFleet([previous], null);
+      authority.connectComputer(previous.hostId);
+      authority.succeedDial(previous.hostId);
+      authority.goCold(previous.hostId);
+      authority.publishFleet([returning, previous], null);
+      authority.publishRegistry([returning.hostId, previous.hostId]);
+      authority.connectComputer(returning.hostId);
+    });
+    expect(authority.snapshot().servingPeer?.kind).toBe("pool");
+    expect(authority.snapshot().leases).toContainEqual(
+      expect.objectContaining({ hostId: "host-remote", status: "ready" }),
+    );
+    const id = useLandingDraftStore.getState().createDraft(TRAYCER_PICK);
+    mount(id, TRAYCER_PICK);
+    act(() => {
+      host.installEditor?.();
+      host.snapshot?.();
+    });
+    expect(readStagedSandbox(SURFACE)).toBeNull();
+    expect(readStagedSandbox(landingDraftOwnSurfaceKey(id))).toBeNull();
+    act(() => {
+      authority.goCold(returning.hostId);
+    });
+    await waitFor(() =>
+      expect(
+        readStagedSandbox(landingDraftOwnSurfaceKey(id))?.target.kind,
+      ).toBe("new"),
+    );
   });
 
   it.each([
