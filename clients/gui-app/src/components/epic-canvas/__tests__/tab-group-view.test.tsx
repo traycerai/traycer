@@ -4090,7 +4090,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
     it.each([
       { whose: "the person's own thread", userId: "user-1" },
       { whose: "a thread someone else started", userId: "teammate-user" },
-    ])("offers no Reveal in Sidebar for $whose on desktop", ({ userId }) => {
+    ])("still offers Reveal in Sidebar for $whose on desktop", ({ userId }) => {
       renderTabMenu(
         [
           BOT,
@@ -4103,7 +4103,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
         CHAT,
       );
 
-      expect(revealItem()).toBeNull();
+      expect(revealItem()).not.toBeNull();
     });
 
     it("still offers Reveal in Sidebar for a bot on desktop", () => {

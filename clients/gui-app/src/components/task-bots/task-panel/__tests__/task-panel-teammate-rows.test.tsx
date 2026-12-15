@@ -478,6 +478,37 @@ describe("a teammate's bot in the Bots list", () => {
     expect(screen.queryByTestId("task-panel-teammate-bot-row")).toBeNull();
     expect(screen.getAllByTestId("task-panel-bot-row")).toHaveLength(1);
   });
+
+  it("lists a teammate's thread under their bot only under All threads, locked and read-only", () => {
+    renderTab("bots", [THEIR_BOT, THEIR_THREAD]);
+
+    expect(screen.queryByTestId("task-panel-teammate-thread-row")).toBeNull();
+
+    act(() => {
+      useTaskPanelStore.getState().setThreadFilter(TAB, "all");
+    });
+
+    const theirBot = screen.getByTestId("task-panel-teammate-bot-row");
+    const theirThread = screen.getByTestId("task-panel-teammate-thread-row");
+    expect(
+      theirBot.compareDocumentPosition(theirThread) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      within(theirThread).getByText("Title of their-thread"),
+    ).not.toBeNull();
+    expect(within(theirThread).getByText(LOCK_LINE)).not.toBeNull();
+    expect(theirThread.querySelector("svg.lucide-lock")).not.toBeNull();
+
+    fireEvent.click(theirThread);
+    expect(opened.inSidePane).toEqual([
+      {
+        epicId: EPIC_ID,
+        ref: { kind: "published-copy", chatId: "their-thread" },
+      },
+    ]);
+    expect(opened.inBotsPane).toEqual([]);
+  });
 });
 
 describe("a teammate's chat its computer has not labelled yet, in the Bots list", () => {

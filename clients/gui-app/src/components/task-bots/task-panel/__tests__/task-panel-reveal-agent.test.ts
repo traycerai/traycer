@@ -21,7 +21,7 @@ import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
-import { taskPanelChatList } from "../../chat-rows";
+import { revealableTaskChat, taskPanelChatList } from "../../chat-rows";
 import { revealChatInTaskPanel } from "../task-panel-reveal";
 
 const viewport = vi.hoisted(() => ({ mobile: false }));
@@ -251,6 +251,21 @@ describe("taskPanelChatList", () => {
   });
 });
 
+describe("revealableTaskChat", () => {
+  it("accepts bots and titled or anchored threads without a threadsShown flag, rejecting workers, blank threads, and set-aside threads", () => {
+    const state = handleOf().store.getState();
+
+    expect(revealableTaskChat(state, "bot-1", () => false)).toBe(true);
+    expect(revealableTaskChat(state, "thread-1", () => false)).toBe(true);
+    expect(revealableTaskChat(state, "thread-anchored", () => false)).toBe(
+      true,
+    );
+    expect(revealableTaskChat(state, "thread-1", () => true)).toBe(false);
+    expect(revealableTaskChat(state, "thread-blank", () => false)).toBe(false);
+    expect(revealableTaskChat(state, "agent-1", () => false)).toBe(false);
+  });
+});
+
 describe("revealChatInTaskPanel on the desktop column", () => {
   it("opens the Bots panel for a bot and asks it to reveal the row", () => {
     useLeftPanelStore.getState().setMainCollapsed(TAB, true);
@@ -285,17 +300,40 @@ describe("revealChatInTaskPanel on the desktop column", () => {
     expect(useTaskPanelStore.getState().threadFilterByTabId[TAB]).toBe("mine");
   });
 
-  it.each(["thread-1", "thread-not-started", "thread-started-by-other"])(
-    "makes no request for %s while Threads is switched off, which leaves no row to land on",
+  it("opens Bots for a thread the person started while Threads is switched off, keeping the filter on mine", () => {
+    switchOff("railThreads");
+    useTaskPanelStore.getState().setThreadFilter(TAB, "mine");
+
+    revealChatInTaskPanel(handleOf(), TAB, "thread-1");
+
+    expect(activePanel()).toBe("bots");
+    expect(useTaskPanelStore.getState().threadFilterByTabId[TAB]).toBe("mine");
+    expect(
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB],
+    ).toMatchObject({
+      nodeId: "thread-1",
+      localChat: true,
+      destination: "bots",
+    });
+  });
+
+  it.each(["thread-not-started", "thread-started-by-other"])(
+    "opens Bots for %s while Threads is switched off, switching the filter to all",
     (chatId) => {
       switchOff("railThreads");
+      useTaskPanelStore.getState().setThreadFilter(TAB, "mine");
 
       revealChatInTaskPanel(handleOf(), TAB, chatId);
 
-      expect(activePanel()).toBe("artifacts");
+      expect(activePanel()).toBe("bots");
+      expect(useTaskPanelStore.getState().threadFilterByTabId[TAB]).toBe("all");
       expect(
         useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB],
-      ).toBeUndefined();
+      ).toMatchObject({
+        nodeId: chatId,
+        localChat: true,
+        destination: "bots",
+      });
     },
   );
 

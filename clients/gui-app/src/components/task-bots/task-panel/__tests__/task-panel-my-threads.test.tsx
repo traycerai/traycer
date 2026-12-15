@@ -307,4 +307,27 @@ describe("the threads under each bot in the Bots tab", () => {
     setStarters({});
     expect(listed("Started by me")).toBe(true);
   });
+
+  it("lists every thread under All threads and keeps a bot row listed even with no thread shown", () => {
+    setStarters({
+      [chatRecordKey(ME, "started")]: OTHER,
+      [chatRecordKey(ME, "replied")]: OTHER,
+      [chatRecordKey(ME, "system")]: "system",
+    });
+    renderTab("bots");
+
+    expect(listed("Release helper")).toBe(true);
+    expect(listed("Started by me")).toBe(false);
+    expect(listed("Replied in, started by a teammate")).toBe(false);
+    expect(listed("Started by the system")).toBe(false);
+
+    act(() => {
+      useTaskPanelStore.getState().setThreadFilter(TAB, "all");
+    });
+
+    expect(listed("Release helper")).toBe(true);
+    expect(listed("Started by me")).toBe(true);
+    expect(listed("Replied in, started by a teammate")).toBe(true);
+    expect(listed("Started by the system")).toBe(true);
+  });
 });
