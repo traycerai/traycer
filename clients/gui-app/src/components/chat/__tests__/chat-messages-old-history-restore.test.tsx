@@ -294,7 +294,12 @@ it.each(["primary", "fallback"])(
     ).toBe("loading");
     expect(screen.queryByTestId("mock-message-message-30")).toBeNull();
     expect(screen.queryByTestId(`mock-message-${reply.id}`)).toBeNull();
-    expect(pendingHydrationRestore(sceneIdentity(null))).not.toBeNull();
+    // While waiting for a cold fallback row, the pending restore keeps the
+    // saved primary key ("removed-message") and resolves to the fallback once
+    // the row loads.
+    expect(pendingHydrationRestore(sceneIdentity(null))?.anchorMessageId).toBe(
+      anchor === "primary" ? reply.id : "removed-message",
+    );
 
     reopened.update({
       messages: rows,
