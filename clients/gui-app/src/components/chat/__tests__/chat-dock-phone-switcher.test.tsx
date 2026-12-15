@@ -307,6 +307,59 @@ describe("phone single chip and switcher", () => {
     expect(chip.getAttribute("data-pulse")).toBe("failure");
   });
 
+  it("remembers a failure while its section is covered and across the phone breakpoint", () => {
+    viewport.mobile = true;
+    const props: PhoneDockHarnessProps = {
+      view: "detailed",
+      workingWorkers: 0,
+      failedWorkers: 0,
+      sections: ["background", "todo"],
+      pulseTokens: { background: "failed:background-1" },
+    };
+    const { rerender } = render(<PhoneDockHarness {...props} />);
+    const background = screen.getByTestId("chat-dock-chip-background");
+    expect(background.getAttribute("data-pulse")).toBeNull();
+
+    rerender(
+      <PhoneDockHarness
+        {...props}
+        sections={["filesChanged", "background", "todo"]}
+      />,
+    );
+    expect(
+      screen
+        .getByTestId("chat-dock-chip-filesChanged")
+        .closest("[data-dock-phone-chip]")
+        ?.getAttribute("data-dock-phone-chip"),
+    ).toBe("filesChanged");
+
+    rerender(<PhoneDockHarness {...props} />);
+    expect(
+      background
+        .closest("[data-dock-phone-chip]")
+        ?.getAttribute("data-dock-phone-chip"),
+    ).toBe("background");
+    expect(background.getAttribute("data-pulse")).toBeNull();
+
+    viewport.mobile = false;
+    rerender(<PhoneDockHarness {...props} />);
+    viewport.mobile = true;
+    rerender(<PhoneDockHarness {...props} />);
+    expect(background.getAttribute("data-pulse")).toBeNull();
+
+    rerender(
+      <PhoneDockHarness
+        {...props}
+        pulseTokens={{ background: "failed:background-2" }}
+      />,
+    );
+    expect(
+      screen
+        .getByTestId("chat-dock-chip-background")
+        .getAttribute("data-pulse"),
+    ).toBe("failure");
+  });
+
   it("shows only the failed chip with +3 and accessible name when failed, working, filesChanged and background are present", () => {
     viewport.mobile = true;
     render(

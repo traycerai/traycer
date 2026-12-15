@@ -44,6 +44,24 @@ async function openDock(
   await nextFrames(page, 4);
 }
 
+async function openKeyboardRow(
+  page: Page,
+  params: Record<string, string>,
+): Promise<void> {
+  const query = new URLSearchParams({
+    theme: "dark",
+    doing: "thinking",
+    keyboardRow: "1",
+    ...params,
+  });
+  await page.goto(`${fixture("chat-lower-dock-row")}?${query.toString()}`);
+  await page.waitForFunction(() => window.__lowerDock?.ready === true);
+  await expect(
+    page.locator('[data-testid="keyboard-row-fallback"]'),
+  ).toBeVisible();
+  await nextFrames(page, 4);
+}
+
 async function setDockState(
   page: Page,
   patch: {
@@ -704,15 +722,160 @@ test.describe("phone outside taps close the open list", () => {
 
     const dock = page.locator(DOCK);
     await dock.evaluate((node) => {
+      if (!(node instanceof HTMLElement)) {
+        throw new Error("the dock is not an HTML element");
+      }
       node.style.display = "none";
+      node.inert = true;
     });
     await page.touchscreen.tap(60, 110);
     await dock.evaluate((node) => {
+      if (!(node instanceof HTMLElement)) {
+        throw new Error("the dock is not an HTML element");
+      }
       node.style.display = "";
+      node.inert = false;
     });
 
     await expect(page.locator(SWITCHER)).toBeVisible();
     await expect(page.locator('[data-worker-list="failed"]')).toBeVisible();
+  });
+});
+
+test.describe("keyboard fallback row fits the phone pane", () => {
+  test.use({
+    viewport: { width: 874, height: 402 },
+    deviceScaleFactor: 1,
+    hasTouch: true,
+  });
+
+  test("keeps the phone chip and both worker tabs tappable while either long list scrolls inside its card", async ({
+    page,
+  }) => {
+    await openKeyboardRow(page, {
+      working: "agents",
+      agents: "12",
+      failed: "4",
+      chips: "many",
+      view: "bots",
+    });
+
+    const row = page.locator('[data-testid="keyboard-row-fallback"]');
+    const chip = row.locator(`${PHONE_CHIP} button`);
+    await expect(row.locator(PHONE_CHIP)).toHaveAttribute(
+      "data-dock-phone-chip",
+      "failed",
+    );
+    await chip.tap();
+
+    const assertPhoneControlsFit = async (): Promise<void> => {
+      const result = await page.evaluate(() => {
+        const pane = document.querySelector("[data-chat-pane]");
+        const row = document.querySelector(
+          '[data-testid="keyboard-row-fallback"]',
+        );
+        const chipButton = row?.querySelector<HTMLElement>(
+          "[data-dock-phone-chip] button",
+        );
+        if (
+          !(pane instanceof HTMLElement) ||
+          row === null ||
+          !(chipButton instanceof HTMLElement)
+        ) {
+          throw new Error("keyboard row pane or phone chip is missing");
+        }
+        const paneBox = pane.getBoundingClientRect();
+        const controls = [
+          chipButton,
+          ...row.querySelectorAll<HTMLElement>(
+            '[data-testid="chat-dock-switcher"] [role="tab"]',
+          ),
+        ];
+        return controls.map((control) => {
+          const box = control.getBoundingClientRect();
+          const x = box.left + box.width / 2;
+          const y = box.top + box.height / 2;
+          const hit = document.elementFromPoint(x, y);
+          return {
+            top: box.top,
+            bottom: box.bottom,
+            paneTop: paneBox.top,
+            paneBottom: paneBox.bottom,
+            hit: hit === control || (hit !== null && control.contains(hit)),
+          };
+        });
+      });
+      expect(result).toHaveLength(3);
+      for (const control of result) {
+        expect(control.top).toBeGreaterThanOrEqual(0);
+        expect(control.top).toBeGreaterThanOrEqual(control.paneTop);
+        expect(control.bottom).toBeLessThanOrEqual(control.paneBottom);
+        expect(control.hit).toBe(true);
+      }
+    };
+
+    const failed = row.locator('[data-worker-list="failed"]');
+    await expect(failed).toBeVisible();
+    await assertPhoneControlsFit();
+    const failedHasScroll = await failed.evaluate((list) => {
+      if (list.scrollHeight <= list.clientHeight) return false;
+      list.scrollTop = list.scrollHeight;
+      return list.scrollTop > 0;
+    });
+    expect(failedHasScroll).toBe(true);
+
+    await row.locator('[data-testid="chat-dock-switcher-working"]').tap();
+    const working = row.locator('[data-worker-list="working"]');
+    await expect(working).toBeVisible();
+    await assertPhoneControlsFit();
+    const workingHasScroll = await working.evaluate((list) => {
+      if (list.scrollHeight <= list.clientHeight) return false;
+      list.scrollTop = list.scrollHeight;
+      return list.scrollTop > 0;
+    });
+    expect(workingHasScroll).toBe(true);
+  });
+
+  test("does not open another dock list when the hidden row list closes on Escape", async ({
+    page,
+  }) => {
+    await openDock(page, {
+      working: "agents",
+      agents: "12",
+      failed: "4",
+      chips: "many",
+      view: "bots",
+      phoneLayout: "1",
+    });
+
+    const chip = page.locator(`${PHONE_CHIP} button`);
+    await expect(page.locator(PHONE_CHIP)).toHaveAttribute(
+      "data-dock-phone-chip",
+      "failed",
+    );
+    await chip.tap();
+    await expect(page.locator(SWITCHER)).toBeVisible();
+    await page.evaluate(() => window.__lowerDock?.enterKeyboard());
+    const row = page.locator('[data-testid="keyboard-row-fallback"]');
+    await expect(row).toBeVisible();
+    await expect(row.locator('[data-worker-list="failed"]')).toBeVisible();
+    const selectedTab = row.locator(
+      '[data-testid="chat-dock-switcher-failed"]',
+    );
+    await selectedTab.focus();
+    await page.keyboard.press("Escape");
+    await expect(row.locator('[data-worker-list="failed"]')).toHaveCount(0);
+
+    await page.evaluate(() => window.__lowerDock?.dismissKeyboard());
+    await nextFrames(page, 4);
+    await expect(
+      page.locator('[data-testid="chat-dock-attached-panel"]'),
+    ).toHaveCount(0);
+    await expect(page.locator("[data-worker-list]")).toHaveCount(0);
+    await expect(page.locator(`${PHONE_CHIP} button`)).toHaveAttribute(
+      "aria-label",
+      /Files changed/,
+    );
   });
 });
 
