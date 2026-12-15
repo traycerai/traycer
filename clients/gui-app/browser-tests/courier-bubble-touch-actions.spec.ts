@@ -485,86 +485,78 @@ for (const phone of PHONES) {
       await expectNoOverlay(page);
     });
 
-    test("closing through each path releases the chat hold", async ({
-      page,
-    }) => {
-      const paths = [
-        "dim",
-        "escape",
-        "close",
-        "reply",
-        "emoji",
-        "details",
-        "hidden",
-        "words",
-        "unmount",
-      ] as const;
-      for (const path of paths) {
-        try {
-          await openTouch(page, "&react=1");
-          const subject = await subjectOf(page, "block:running-three");
-          await page.locator(SCROLLER).evaluate((el) => {
-            el.scrollTop = el.scrollHeight;
+    const closePaths = [
+      "dim",
+      "escape",
+      "close",
+      "reply",
+      "emoji",
+      "details",
+      "hidden",
+      "words",
+      "unmount",
+    ] as const;
+    for (const path of closePaths) {
+      test(`closing by ${path} releases the chat hold`, async ({ page }) => {
+        await openTouch(page, "&react=1");
+        const subject = await subjectOf(page, "block:running-three");
+        await page.locator(SCROLLER).evaluate((el) => {
+          el.scrollTop = el.scrollHeight;
+        });
+        await nextFrames(page, 6);
+        await openOverlay(page, subject);
+        if (path === "dim") {
+          const bounds = await page
+            .getByTestId("courier-focus-dim")
+            .boundingBox();
+          if (bounds === null) throw new Error("dim has no bounds");
+          await page.touchscreen.tap(14, Math.max(16, bounds.y + 16));
+        } else if (path === "escape") {
+          await page.keyboard.press("Escape");
+        } else if (path === "close") {
+          const close = page.getByRole("button", { name: "Close" });
+          await close.focus();
+          await page.keyboard.press("Enter");
+        } else if (path === "reply") {
+          await menuOf(page).getByRole("menuitem", { name: "Reply" }).tap();
+        } else if (path === "emoji") {
+          await reactionsOf(page)
+            .getByRole("button", { name: "Thumbs up" })
+            .tap();
+        } else if (path === "details") {
+          await menuOf(page)
+            .getByRole("menuitem", { name: "Message details" })
+            .tap();
+          await page.keyboard.press("Escape");
+        } else if (path === "hidden") {
+          await page.evaluate(() => {
+            const tile = document.querySelector('[data-testid="chat-tile"]');
+            if (!(tile instanceof HTMLElement))
+              throw new Error("chat tile missing");
+            tile.classList.add("invisible", "opacity-0");
+            tile.setAttribute("aria-hidden", "true");
+            tile.setAttribute("inert", "");
           });
-          await nextFrames(page, 6);
-          await openOverlay(page, subject);
-          if (path === "dim") {
-            const bounds = await page
-              .getByTestId("courier-focus-dim")
-              .boundingBox();
-            if (bounds === null) throw new Error("dim has no bounds");
-            await page.touchscreen.tap(14, Math.max(16, bounds.y + 16));
-          } else if (path === "escape") {
-            await page.keyboard.press("Escape");
-          } else if (path === "close") {
-            const close = page.getByRole("button", { name: "Close" });
-            await close.focus();
-            await page.keyboard.press("Enter");
-          } else if (path === "reply") {
-            await menuOf(page).getByRole("menuitem", { name: "Reply" }).tap();
-          } else if (path === "emoji") {
-            await reactionsOf(page)
-              .getByRole("button", { name: "Thumbs up" })
-              .tap();
-          } else if (path === "details") {
-            await menuOf(page)
-              .getByRole("menuitem", { name: "Message details" })
-              .tap();
-            await page.keyboard.press("Escape");
-          } else if (path === "hidden") {
-            await page.evaluate(() => {
-              const tile = document.querySelector('[data-testid="chat-tile"]');
-              if (!(tile instanceof HTMLElement))
-                throw new Error("chat tile missing");
-              tile.classList.add("invisible", "opacity-0");
-              tile.setAttribute("aria-hidden", "true");
-              tile.setAttribute("inert", "");
-            });
-          } else if (path === "words") {
-            await tapBubble(subject);
-          } else {
-            await page.goto("about:blank");
-            await openTouch(page, "&react=1");
-          }
-          await expectNoOverlay(page);
-          await page.evaluate(() =>
-            window.__courierBubbleLineRoom?.appendSend(),
-          );
-          await expect.poll(async () => scrollTopOf(page)).toBeGreaterThan(0);
-          await expect
-            .poll(async () =>
-              page
-                .locator(SCROLLER)
-                .evaluate(
-                  (el) => el.scrollHeight - el.scrollTop - el.clientHeight,
-                ),
-            )
-            .toBeLessThanOrEqual(1);
-        } catch (error) {
-          throw new Error(`${path}: ${String(error)}`);
+        } else if (path === "words") {
+          await tapBubble(subject);
+        } else {
+          await page.goto("about:blank");
+          await openTouch(page, "&react=1");
         }
-      }
-    });
+        await expectNoOverlay(page);
+        await page.evaluate(() => window.__courierBubbleLineRoom?.appendSend());
+        await expect.poll(async () => scrollTopOf(page)).toBeGreaterThan(0);
+        await expect
+          .poll(async () =>
+            page
+              .locator(SCROLLER)
+              .evaluate(
+                (el) => el.scrollHeight - el.scrollTop - el.clientHeight,
+              ),
+          )
+          .toBeLessThanOrEqual(1);
+      });
+    }
 
     test("the background is hidden to assistive technology and Tab dismisses after using the bubble link", async ({
       page,
