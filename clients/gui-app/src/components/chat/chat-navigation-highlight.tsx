@@ -23,23 +23,24 @@ import { cn } from "@/lib/utils";
 export { queryMountedChatBlock };
 
 /**
- * Temporary flash painted on an external-navigation landing: a whole transcript
- * row when the jump names a message, or a single card when it names a block.
- * Find uses a different highlighter; the minimap does not flash.
+ * Temporary highlight painted on an external-navigation landing: a whole
+ * transcript row when the jump names a message, or a single card/bubble when
+ * it names a block. Styled via a `::after` overlay in `index.css` so text
+ * keeps full contrast while the chrome fades in, holds, and dissolves. Find
+ * uses a different highlighter; the minimap does not flash.
  */
-export const CHAT_NAVIGATION_HIGHLIGHT_CLASSNAME =
-  "bg-primary/15 ring-2 ring-inset ring-primary/80 motion-safe:animate-pulse";
+export const CHAT_NAVIGATION_HIGHLIGHT_CLASSNAME = "chat-navigation-highlight";
 
 /**
- * The same flash in a bot's conversation, in the info role: there the row's
- * text stands on the chat's bare ground, and the info foreground holds 3:1 as a
- * ring and 4.5:1 for the text under its tint in every preset, where
+ * The same highlight in a bot's conversation, in the info role: there the
+ * row's text stands on the chat's bare ground, and the info foreground holds
+ * 3:1 as a ring and 4.5:1 for the text under its tint in every preset, where
  * `--primary` does not.
  */
 export const COURIER_NAVIGATION_HIGHLIGHT_CLASSNAME =
-  "bg-info/6 ring-2 ring-inset ring-info-foreground/80 motion-safe:animate-pulse";
+  "courier-navigation-highlight";
 
-export const CHAT_NAVIGATION_HIGHLIGHT_DURATION_MS = 3_000;
+export const CHAT_NAVIGATION_HIGHLIGHT_DURATION_MS = 2_200;
 
 /**
  * The landing on a pending card in the composer slot (an approval or an
@@ -301,6 +302,7 @@ export function useChatNavigationBlockReveal(args: {
  */
 export function ChatBlockNavigationAnchor(props: {
   readonly blockId: string;
+  readonly className?: string;
   readonly children: ReactNode;
 }): ReactElement {
   const highlighted = useIsNavigationHighlightedBlock(props.blockId);
@@ -312,8 +314,8 @@ export function ChatBlockNavigationAnchor(props: {
       className={cn(
         // A block that draws nothing (a setup card before setup reads as on)
         // takes no gap in the turn's column.
-        "rounded-md transition-[background-color,box-shadow] duration-300 empty:hidden",
-        "min-w-0",
+        "min-w-0 rounded-md empty:hidden",
+        props.className,
         highlighted &&
           (courierSkin
             ? COURIER_NAVIGATION_HIGHLIGHT_CLASSNAME

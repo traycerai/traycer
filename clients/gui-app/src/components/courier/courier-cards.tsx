@@ -82,7 +82,7 @@ export const COURIER_PERSON_FILL = "bg-foreground/6 dark:bg-foreground/12";
  * hold (`COURIER_STRIP_MOST_BUTTONS`), whether the message offers React or
  * Edit at the moment or not.
  */
-const COURIER_BOT_BUBBLE_WIDTH =
+export const COURIER_BOT_BUBBLE_WIDTH =
   "max-w-[min(100%,max(13rem,calc(100%_-_var(--courier-strip-room))))]";
 export const COURIER_PERSON_BUBBLE_WIDTH =
   "max-w-[min(86%,max(13rem,calc(100%_-_var(--courier-strip-room))))]";
@@ -112,11 +112,12 @@ export function CourierBotBubble(props: {
     <div
       ref={ref}
       data-courier-bubble=""
+      data-courier-highlight-surface=""
       data-courier-bubble-box={focusable ? "" : undefined}
       tabIndex={focusable ? courierBubbleTabIndex(touch) : undefined}
       style={{ "--courier-strip-room": COURIER_STRIP_ROOM } as CSSProperties}
       className={cn(
-        "w-fit min-w-0 outline-none [--md-block-measure:none] [overflow-wrap:anywhere] [&_.prose]:leading-normal [&_.prose_:is(p,ul,ol)]:my-2",
+        "relative w-fit min-w-0 outline-none [--md-block-measure:none] [overflow-wrap:anywhere] [&_.prose]:leading-normal [&_.prose_:is(p,ul,ol)]:my-2",
         besideActions ? COURIER_BOT_BUBBLE_WIDTH : "max-w-full",
         COURIER_BOT_BUBBLE,
         // The outline brightens while the bubble's actions show, as

@@ -75,9 +75,9 @@ const CODE = matchSource(
   "the bubble's inline-code color-mix background",
 );
 const HIGHLIGHT = matchSource(
-  "components/chat/chat-navigation-highlight.tsx",
-  /COURIER_NAVIGATION_HIGHLIGHT_CLASSNAME\s*=\s*"bg-([a-z-]+)\/(\d+) ring-2 ring-inset ring-([a-z-]+)\/(\d+)/,
-  "the reveal highlight's bg-<token>/<alpha> and ring-<token>/<alpha>",
+  "index.css",
+  /\.courier-navigation-highlight::after[^{]*\{\s*background-color:\s*color-mix\(in srgb, var\(--color-([a-z-]+)\) (\d+)%, transparent\);\s*box-shadow:\s*inset 0 0 0 [\d.]+px\s*color-mix\(in srgb, var\(--color-([a-z-]+)\) (\d+)%, transparent\);/,
+  "the courier navigation highlight overlay's tint and ring tokens",
 );
 const DIVIDER = matchSource(
   "components/chat/chat-timeline.tsx",

@@ -1022,7 +1022,7 @@ function chatTimelineRowBottomPaddingClassName(
   part: TranscriptRowPart | null,
 ): string {
   if (part !== null && part.index < part.count - 1) return "pb-0";
-  return "pb-6";
+  return "pb-6 [--chat-row-pad-bottom:1.5rem]";
 }
 
 /** The assistant estimate (14rem) is tuned for
@@ -1234,7 +1234,7 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
         // The message box's column, as a bot's row has it
         // (`chat-transcript-column.ts`).
         CHAT_TRANSCRIPT_COLUMN_CLASS,
-        "rounded-lg transition-[background-color,box-shadow] duration-300 [contain:layout_paint_style] [.traycer-panel-resizing_&:not([data-panel-resize-visible])]:[content-visibility:hidden]",
+        "rounded-lg [contain:layout_paint_style] [.traycer-panel-resizing_&:not([data-panel-resize-visible])]:[content-visibility:hidden]",
         // The gap BELOW a row, which a split turn's inner boundaries must not
         // have: each part's own `py-1` meets its neighbour's for exactly the
         // `gap-2` the turn has between items when it is drawn whole.
@@ -1269,8 +1269,10 @@ function courierRowPaddingClassName(
   afterRunEnd: boolean,
   phone: boolean,
 ): string {
-  if (!afterRunEnd) return "pb-2";
-  return phone ? "pt-1.75 pb-2" : "pt-2.5 pb-2";
+  if (!afterRunEnd) return "pb-2 [--chat-row-pad-bottom:0.5rem]";
+  return phone
+    ? "pt-1.75 pb-2 [--chat-row-pad-top:0.4375rem] [--chat-row-pad-bottom:0.5rem]"
+    : "pt-2.5 pb-2 [--chat-row-pad-top:0.625rem] [--chat-row-pad-bottom:0.5rem]";
 }
 
 /**
@@ -1392,7 +1394,7 @@ function CourierTimelineRow({
       data-navigation-highlighted={highlightRow ? "true" : undefined}
       className={cn(
         CHAT_TRANSCRIPT_COLUMN_CLASS,
-        "flex flex-col rounded-lg transition-[background-color,box-shadow] duration-300 [contain:layout_paint_style] [.traycer-panel-resizing_&:not([data-panel-resize-visible])]:[content-visibility:hidden]",
+        "flex flex-col rounded-lg [contain:layout_paint_style] [.traycer-panel-resizing_&:not([data-panel-resize-visible])]:[content-visibility:hidden]",
         courierRowPaddingClassName(marks.afterRunEnd.has(rowKey), phone),
         readingWidth.className,
         highlightRow && COURIER_NAVIGATION_HIGHLIGHT_CLASSNAME,

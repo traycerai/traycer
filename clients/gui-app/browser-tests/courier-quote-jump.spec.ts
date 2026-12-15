@@ -48,16 +48,10 @@ const BOT_STRIP_TEXT = "You";
 const PERSON_QUESTION_ROW = "message-6";
 const PERSON_QUESTION_TEXT = /^Question 3:/u;
 /**
- * The flash's classes, as `COURIER_NAVIGATION_HIGHLIGHT_CLASSNAME` spells them
+ * The flash's class, as `COURIER_NAVIGATION_HIGHLIGHT_CLASSNAME` spells it
  * (`chat-navigation-highlight.tsx`, which this project's specs cannot import).
  */
-const FLASH_CLASSES = [
-  "bg-info/6",
-  "ring-2",
-  "ring-inset",
-  "ring-info-foreground/80",
-  "motion-safe:animate-pulse",
-];
+const FLASH_CLASSES = ["courier-navigation-highlight"];
 const SETTLE_FRAMES = 40;
 /** About a second of frames, the reader's wait before judging where they are. */
 const HOLD_FRAMES = 60;
@@ -256,7 +250,27 @@ for (const layout of LAYOUTS) {
       await press(page, stripOf(page, PERSON_STRIP_TEXT), layout.touch);
 
       await expect(page.getByText(MIDDLE_TEXT).first()).toBeVisible();
-      await expectLandedAndHeld(page, blockOf(page, MIDDLE_SEND_ID));
+      const targetBlock = blockOf(page, MIDDLE_SEND_ID);
+      await expectLandedAndHeld(page, targetBlock);
+      // The highlight hugs the bubble itself rather than stretching into the
+      // empty beside-action strip lane, and keeps the message text at full
+      // opacity instead of dimming it.
+      const [blockBox, bubbleBox] = await Promise.all([
+        targetBlock.boundingBox(),
+        targetBlock.locator("[data-courier-bubble-box]").boundingBox(),
+      ]);
+      if (blockBox === null || bubbleBox === null) {
+        throw new Error(
+          "expected layout boxes for highlighted block and bubble",
+        );
+      }
+      expect(Math.abs(blockBox.width - bubbleBox.width)).toBeLessThanOrEqual(1);
+      expect(
+        Math.abs(blockBox.x + blockBox.width - (bubbleBox.x + bubbleBox.width)),
+      ).toBeLessThanOrEqual(1);
+      expect(
+        await targetBlock.evaluate((node) => getComputedStyle(node).opacity),
+      ).toBe("1");
       // Not the first message of the turn it is in.
       await expect(blockOf(page, FIRST_SEND_ID)).not.toHaveAttribute(
         "data-navigation-highlighted",

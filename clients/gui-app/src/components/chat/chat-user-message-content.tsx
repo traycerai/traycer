@@ -370,6 +370,7 @@ export function UserMessageBubble({
   if (courierSkin) {
     return (
       <div
+        data-courier-highlight-surface=""
         className={cn(
           // The transparent line sets its text in by as much as the bot's.
           // Positioned for the bar; everything inside sits in the stamp's

@@ -46,6 +46,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type ReactNode,
 } from "react";
 import { useTaskRecordRequester } from "@/hooks/epic/use-task-record-requester";
@@ -88,9 +89,11 @@ import {
 } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import {
+  COURIER_BOT_BUBBLE_WIDTH,
   CourierBotBubble,
   CourierPullRequestCard,
 } from "@/components/courier/courier-cards";
+import { COURIER_STRIP_ROOM } from "@/components/courier/courier-strip-room";
 import {
   CourierBotReactionCallLine,
   CourierSendReactPicker,
@@ -578,7 +581,11 @@ export function AssistantMessageBody({
           }
           if (courierSkin && item.segment.kind === "interview") {
             return (
-              <ChatBlockNavigationAnchor key={key} blockId={item.id}>
+              <ChatBlockNavigationAnchor
+                key={key}
+                blockId={item.id}
+                className="rounded-4xl"
+              >
                 <CourierAnsweredQuestionCard segment={item.segment} />
               </ChatBlockNavigationAnchor>
             );
@@ -767,16 +774,27 @@ function CourierTextItem({
       data-courier-bubble-group=""
       className="group/courier-bubble flex w-full min-w-0 flex-col items-start"
     >
-      {/* Stretched, not start-aligned: the bubble's width cap is a share of
-          this column, so the anchor around it must be as wide as the column. */}
       <div className="flex w-full min-w-0 flex-col gap-2">
-        {/* Holds just the bubble, as wide as the column: the line stands
-            beside the bubble in it, or on the bubble's edge. */}
-        <div ref={setColumn} className="relative">
-          <ChatBlockNavigationAnchor blockId={id}>
+        {/* Holds the bubble and its beside-strip in the column's full width;
+            the anchor takes the bubble's own fit/max-width cap so a highlight
+            hugs the bubble rather than extending into the empty strip lane. */}
+        <div
+          ref={setColumn}
+          className="relative"
+          style={
+            { "--courier-strip-room": COURIER_STRIP_ROOM } as CSSProperties
+          }
+        >
+          <ChatBlockNavigationAnchor
+            blockId={id}
+            className={cn(
+              "w-fit rounded-4xl",
+              besideActions ? COURIER_BOT_BUBBLE_WIDTH : "max-w-full",
+            )}
+          >
             <CourierBotBubble
               focusable={actions !== null}
-              besideActions={besideActions}
+              besideActions={false}
               ref={setBubble}
             >
               <CourierStampedBubble
