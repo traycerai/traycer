@@ -43,7 +43,11 @@ import type { QueueEditFollowUpReplacement } from "@/stores/chats/queue-edit-cus
 import { queuedPromptHasBegun } from "@/stores/chats/chat-effective-queue";
 import { sameJsonContent } from "@/stores/home/landing-draft-content";
 import { appendBelow } from "@/components/chat/quote/append-quote-to-draft";
-import { heldReplyQuoteOf } from "@/components/courier/courier-reply-quote";
+import {
+  heldReplyQuoteOf,
+  withHeldReplyQuote,
+  type HeldReplyQuote,
+} from "@/components/courier/courier-reply-quote";
 import { toast } from "sonner";
 import type {
   WaitingSend,
@@ -317,6 +321,8 @@ interface QueuedEditDraftSnapshot {
   readonly loaded: {
     readonly messageId: string;
     readonly content: JsonContent;
+    /** The reply quote held out of `content`, put back with kept text. */
+    readonly replyQuote: HeldReplyQuote | null;
   };
 }
 
@@ -653,6 +659,7 @@ export function useChatQueueActions(
       const loaded = {
         messageId: item.messageId,
         content: replyQuote?.quote.rest ?? item.message.content,
+        replyQuote,
       };
       const current = queuedEditRestoreDraftRef.current;
       if (current === null) {
@@ -722,13 +729,19 @@ export function useChatQueueActions(
       }
       // The host-held claim stays: the kept text still names the queued
       // prompt's images. The saved draft's own images change custody as on
-      // restore, written into the row before the hold is released.
+      // restore, written into the row before the hold is released. A reply's
+      // held quote goes back in front of the kept text, as it was loaded.
+      const { replyQuote } = snapshot.loaded;
+      const kept =
+        replyQuote === null ? edited : withHeldReplyQuote(replyQuote, edited);
       if (snapshot.hadDraft) {
         replaceDraftContent(
           draftAddress,
-          appendBelow(edited, snapshot.content.content ?? []),
+          appendBelow(kept, snapshot.content.content ?? []),
           null,
         );
+      } else if (kept !== edited) {
+        replaceDraftContent(draftAddress, kept, null);
       }
       dropQueuedEditSnapshot();
       toast(

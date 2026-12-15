@@ -5587,7 +5587,18 @@ function useChatTileSessionViewModel(
                 replyQuote === null
                   ? message.content
                   : withHeldReplyQuote(replyQuote, message.content),
-              restore: message.restore,
+              // A save the host refuses hands this back to the person, a
+              // reply's held quote in front as in the queued message.
+              restore:
+                replyQuote === null
+                  ? message.restore
+                  : {
+                      ...message.restore,
+                      content: withHeldReplyQuote(
+                        replyQuote,
+                        message.restore.content,
+                      ),
+                    },
               settings: message.settings,
               intent:
                 message.deliveryPolicy === "after_safe_point"
