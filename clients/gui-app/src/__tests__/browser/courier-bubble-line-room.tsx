@@ -45,6 +45,7 @@ import { readCourierReply } from "@/stores/courier/courier-reply-store";
 import { encodeBase64 } from "@/stores/epics/open-epic/runtime/dirty-watermark";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { WAITING_STATUS_LABEL } from "@/stores/composer/chat-store";
 import type {
   ApprovalSegment,
@@ -106,8 +107,10 @@ declare global {
        * copy (the host has not stored it), the four actions, or those and Edit.
        */
       readonly setOwnActions: (mode: OwnActions) => void;
+      readonly setOwnText: (text: string) => void;
       /** The height the message box takes over the list's foot (`--transcript-end-inset`). */
       readonly setComposerInset: (px: number) => void;
+      readonly hasThreadTab: () => boolean;
     };
   }
 }
@@ -410,6 +413,16 @@ const SVG =
   btoa(
     '<svg xmlns="http://www.w3.org/2000/svg" width="240" height="90"><rect width="240" height="90" fill="#88a"/></svg>',
   );
+const IMAGE_ATTACHMENT = {
+  kind: "image",
+  hash: null,
+  mediaType: "image/svg+xml",
+  dataUrl: SVG,
+  name: "chart",
+  size: 100,
+} as const;
+const INTERACTIVE_IMAGE =
+  new URLSearchParams(window.location.search).get("interactive-image") === "1";
 const LONG = Array.from(
   { length: 30 },
   (_, i) => `Line ${String(i)} of a long message the person pasted in.`,
@@ -494,6 +507,12 @@ function sideConversation(): ChatMessage[] {
               "Linkline: see [the page](https://example.com/page)",
             ),
           ]),
+          botRow(26, at(1), [
+            bubble("side-image", at(1), `Image: the chart\n\n![chart](${SVG})`),
+          ]),
+          botRow(27, at(1), [
+            quoted("side-quote", at(1), "Quote: yes, that one is checked."),
+          ]),
         ]
       : []),
     {
@@ -514,6 +533,7 @@ function sideConversation(): ChatMessage[] {
           // Plain text above the last bubble, so no control sits next to it.
           botRow(11, at(9), [bubble("plain", at(9), lines("Plain", 3))]),
           botRow(10, at(9), [bubble("tail", at(9), long("Tail"))]),
+          runningRow(at(10), 3),
         ]
       : []),
     ...(GROUP ? groupRows(at(8)) : []),
@@ -646,6 +666,14 @@ function conversation(): ChatMessage[] {
       statusLabel: WAITING_STATUS_LABEL,
     },
     ...(GROUP ? groupRows(later + 6 * MINUTE_MS) : []),
+    ...(INTERACTIVE_IMAGE
+      ? [
+          {
+            ...personRow(29, later + 7 * MINUTE_MS, "Interactive image: chart"),
+            attachments: [IMAGE_ATTACHMENT],
+          },
+        ]
+      : []),
   ];
 }
 
@@ -742,6 +770,19 @@ function bindChats(): void {
 }
 if (!LATE_SCOPE) bindChats();
 
+if (SIDE_SCENE) {
+  const tabId = useEpicCanvasStore
+    .getState()
+    .resolveTargetTabForEpic(EPIC_ID, "Release task");
+  useEpicCanvasStore.getState().openBotsPaneTileInTab(tabId, {
+    id: CHAT_ID,
+    instanceId: INSTANCE_ID,
+    type: "chat",
+    name: BOT_NAME,
+    hostId: HOST_ID,
+  });
+}
+
 // The side and capsule scenes' bot offers Create thread once its computer takes thread creation.
 if (HAS_PANE_CHROME) {
   recordNegotiatedHostManifest(HOST_ID, {
@@ -791,6 +832,18 @@ function Conversation(): ReactNode {
           ),
         );
       },
+      setOwnText: (text) => {
+        setMessages((before) =>
+          before.map((message) =>
+            message.persistentMessageId === OWN_TWELVE_RECORD
+              ? {
+                  ...message,
+                  content: text,
+                }
+              : message,
+          ),
+        );
+      },
       setComposerInset: setInset,
       appendBotMessage: () => {
         const at = START + 20 * MINUTE_MS;
@@ -800,6 +853,14 @@ function Conversation(): ReactNode {
             bubble("appended-focus", at, "Appended after focus."),
           ]),
         ]);
+      },
+      hasThreadTab: () => {
+        const store = useEpicCanvasStore.getState();
+        return Object.values(store.canvasByTabId).some((canvas) =>
+          Object.values(canvas.tilesByInstanceId).some(
+            (tile) => tile?.type === "chat" && tile.id === THREAD_CHAT_ID,
+          ),
+        );
       },
       appendSend: () => {
         setMessages((before) =>

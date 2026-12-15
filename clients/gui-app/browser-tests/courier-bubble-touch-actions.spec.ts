@@ -33,9 +33,6 @@ interface Subject {
   readonly bubble: Locator;
 }
 
-/** Where a tap lands on a bubble: on its words, clear of its time and links. */
-const WORDS = { x: 24, y: 12 } as const;
-
 async function openTouchWith(page: Page, query: string): Promise<void> {
   await page.goto(
     `${fixture("courier-bubble-line-room")}?scene=side&extra=1${query}`,
@@ -54,6 +51,15 @@ async function openTouch(page: Page, query: string): Promise<void> {
   ).toBe(true);
 }
 
+async function openFullTouch(page: Page, query: string): Promise<void> {
+  await page.goto(`${fixture("courier-bubble-line-room")}?extra=1${query}`);
+  await page.waitForFunction(
+    () => window.__courierBubbleLineRoom?.ready === true,
+  );
+  await expect(page.locator("[data-courier-bubble]").first()).toBeVisible();
+  await nextFrames(page, 10);
+}
+
 async function subjectOf(page: Page, text: string): Promise<Subject> {
   return settledBubble(page, text);
 }
@@ -70,8 +76,31 @@ function reactionsOf(page: Page): Locator {
   return page.getByTestId("courier-focus-reactions");
 }
 
+async function bodyPoint(subject: Subject): Promise<{ x: number; y: number }> {
+  return subject.bubble.evaluate((bubble) => {
+    const walker = document.createTreeWalker(bubble, NodeFilter.SHOW_TEXT);
+    let text: Text | null;
+    while ((text = walker.nextNode() as Text | null) !== null) {
+      if (!text.textContent?.trim()) continue;
+      if (
+        text.parentElement?.closest("a, button, [data-courier-thread-chip]")
+      ) {
+        continue;
+      }
+      const range = document.createRange();
+      range.selectNodeContents(text);
+      const rect = range.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+      }
+    }
+    throw new Error("bubble has no tappable body text");
+  });
+}
+
 async function tapBubble(subject: Subject): Promise<void> {
-  await subject.bubble.tap({ position: WORDS });
+  const point = await bodyPoint(subject);
+  await subject.bubble.page().touchscreen.tap(point.x, point.y);
 }
 
 /** Taps the message and waits for the overlay to open and settle its opening animation. */
@@ -90,6 +119,34 @@ async function expectNoOverlay(page: Page): Promise<void> {
 
 async function scrollTopOf(page: Page): Promise<number> {
   return page.locator(SCROLLER).evaluate((el) => el.scrollTop);
+}
+
+async function hitIsIn(
+  locator: Locator,
+  x: number,
+  y: number,
+): Promise<boolean> {
+  return locator.evaluate(
+    (element, point) =>
+      element.contains(document.elementFromPoint(point.x, point.y)),
+    { x, y },
+  );
+}
+
+async function visibleRowBoxes(page: Page): Promise<Record<string, string>> {
+  return page.evaluate((scrollerSelector) => {
+    const scroller = document.querySelector(scrollerSelector);
+    if (!(scroller instanceof HTMLElement)) throw new Error("no scroller");
+    const view = scroller.getBoundingClientRect();
+    const boxes: Record<string, string> = {};
+    for (const row of document.querySelectorAll("[data-row-key]")) {
+      const rect = row.getBoundingClientRect();
+      if (rect.bottom <= view.top || rect.top >= view.bottom) continue;
+      boxes[row.getAttribute("data-row-key") ?? ""] =
+        `${String(rect.top)}+${String(rect.height)}`;
+    }
+    return boxes;
+  }, SCROLLER);
 }
 
 /** The part of the list in view: above the message box over the list's foot. */
@@ -163,8 +220,12 @@ for (const phone of PHONES) {
       await openTouch(page, "&react=1");
       const subject = await subjectOf(page, "Bot one:");
       await nextFrames(page, 10);
-      const beforeRows = await rowBoxes(page);
+      const beforeRows = await visibleRowBoxes(page);
+      const beforeBubble = await boxOf(subject.bubble);
       const beforeScroll = await scrollTopOf(page);
+      const beforeHeight = await page
+        .locator(SCROLLER)
+        .evaluate((el) => el.scrollHeight);
 
       await tapBubble(subject);
       const frames = await page.evaluate(async (scroller) => {
@@ -179,8 +240,17 @@ for (const phone of PHONES) {
             });
           });
           const rows: Record<string, string> = {};
+          const viewport = document
+            .querySelector(scroller)
+            ?.getBoundingClientRect();
           for (const row of document.querySelectorAll("[data-row-key]")) {
-            const { top, height } = row.getBoundingClientRect();
+            const { top, bottom, height } = row.getBoundingClientRect();
+            if (
+              viewport === undefined ||
+              bottom <= viewport.top ||
+              top >= viewport.bottom
+            )
+              continue;
             rows[row.getAttribute("data-row-key") ?? ""] =
               `${String(top)}+${String(height)}`;
           }
@@ -200,13 +270,387 @@ for (const phone of PHONES) {
 
       await expect(dialogOf(page)).toHaveCount(1);
       await nextFrames(page, 10);
-      expect(await rowBoxes(page)).toEqual(beforeRows);
+      expect(await visibleRowBoxes(page)).toEqual(beforeRows);
+      expect(await boxOf(subject.bubble)).toEqual(beforeBubble);
       expect(await scrollTopOf(page)).toBe(beforeScroll);
+      expect(
+        await page.locator(SCROLLER).evaluate((el) => el.scrollHeight),
+      ).toBe(beforeHeight);
 
       await page.keyboard.press("Escape");
-      await expectNoOverlay(page);
-      expect(await rowBoxes(page)).toEqual(beforeRows);
+      const closing = await page.evaluate(async (scroller) => {
+        const frames: Array<{
+          dialog: boolean;
+          rows: Record<string, string>;
+          scrollTop: number;
+        }> = [];
+        for (let frame = 0; frame < 12; frame += 1) {
+          await new Promise<void>((resolve) =>
+            requestAnimationFrame(() => resolve()),
+          );
+          const rows: Record<string, string> = {};
+          const viewport = document
+            .querySelector(scroller)
+            ?.getBoundingClientRect();
+          for (const row of document.querySelectorAll("[data-row-key]")) {
+            const { top, bottom, height } = row.getBoundingClientRect();
+            if (
+              viewport === undefined ||
+              bottom <= viewport.top ||
+              top >= viewport.bottom
+            )
+              continue;
+            rows[row.getAttribute("data-row-key") ?? ""] =
+              `${String(top)}+${String(height)}`;
+          }
+          frames.push({
+            dialog:
+              document.querySelector('[data-testid="courier-focus"]') !== null,
+            rows,
+            scrollTop:
+              document.querySelector(scroller)?.scrollTop ?? Number.NaN,
+          });
+        }
+        return {
+          frames,
+          scrollTop: document.querySelector(scroller)?.scrollTop ?? Number.NaN,
+        };
+      }, SCROLLER);
+      expect(closing.frames.some((frame) => !frame.dialog)).toBe(true);
+      for (const frame of closing.frames) {
+        expect(frame.rows).toEqual(beforeRows);
+        expect(frame.scrollTop).toBe(beforeScroll);
+      }
+      expect(closing.scrollTop).toBe(beforeScroll);
+    });
+
+    test("a running turn holds the chat still while a send is appended, then follows after dismissal", async ({
+      page,
+    }) => {
+      await openTouch(page, "");
+      const subject = await subjectOf(page, "block:running-three");
+      await page.locator(SCROLLER).evaluate((el) => {
+        el.scrollTop = el.scrollHeight;
+      });
+      await nextFrames(page, 8);
+      await openOverlay(page, subject);
+      const beforeBubble = await boxOf(subject.bubble);
+      const beforeRows = await visibleRowBoxes(page);
+      const beforeScroll = await scrollTopOf(page);
+      await page.evaluate(() => window.__courierBubbleLineRoom?.appendSend());
+      await nextFrames(page, 10);
+      expect(await boxOf(subject.bubble)).toEqual(beforeBubble);
+      expect(await visibleRowBoxes(page)).toEqual(beforeRows);
       expect(await scrollTopOf(page)).toBe(beforeScroll);
+      await expect(dialogOf(page)).toHaveCount(1);
+      await page.keyboard.press("Escape");
+      await expect
+        .poll(async () => {
+          const node = page.locator(SCROLLER);
+          return node.evaluate(
+            (el) => el.scrollHeight - el.scrollTop - el.clientHeight,
+          );
+        })
+        .toBeLessThanOrEqual(1);
+    });
+
+    test("same-message word edits close the overlay while action-only updates keep it open", async ({
+      page,
+    }) => {
+      await openTouch(page, "");
+      const subject = await subjectOf(page, "Own twelve");
+      await page.evaluate(() =>
+        window.__courierBubbleLineRoom?.setOwnActions("five"),
+      );
+      await openOverlay(page, subject);
+      await page.evaluate(() =>
+        window.__courierBubbleLineRoom?.setOwnActions("four"),
+      );
+      await expect(dialogOf(page)).toHaveCount(1);
+      await page.evaluate(() =>
+        window.__courierBubbleLineRoom?.setOwnText("Own twelve edited"),
+      );
+      await expectNoOverlay(page);
+    });
+
+    test("a retained hidden chat closes its overlay", async ({ page }) => {
+      await openTouch(page, "");
+      const subject = await subjectOf(page, "Bot one:");
+      await openOverlay(page, subject);
+      await page.evaluate(() => {
+        const tile = document.querySelector('[data-testid="chat-tile"]');
+        if (!(tile instanceof HTMLElement))
+          throw new Error("chat tile missing");
+        tile.classList.add("invisible", "opacity-0");
+        tile.setAttribute("aria-hidden", "true");
+        tile.setAttribute("inert", "");
+      });
+      await expectNoOverlay(page);
+    });
+
+    test("closing through each path releases the chat hold", async ({
+      page,
+    }) => {
+      const paths = [
+        "dim",
+        "escape",
+        "close",
+        "reply",
+        "emoji",
+        "details",
+        "hidden",
+        "words",
+        "unmount",
+      ] as const;
+      for (const path of paths) {
+        try {
+          await openTouch(page, "&react=1");
+          const subject = await subjectOf(page, "block:running-three");
+          await page.locator(SCROLLER).evaluate((el) => {
+            el.scrollTop = el.scrollHeight;
+          });
+          await nextFrames(page, 6);
+          await openOverlay(page, subject);
+          if (path === "dim") {
+            const bounds = await page
+              .getByTestId("courier-focus-dim")
+              .boundingBox();
+            if (bounds === null) throw new Error("dim has no bounds");
+            await page.touchscreen.tap(14, Math.max(16, bounds.y + 16));
+          } else if (path === "escape") {
+            await page.keyboard.press("Escape");
+          } else if (path === "close") {
+            const close = page.getByRole("button", { name: "Close" });
+            await close.focus();
+            await page.keyboard.press("Enter");
+          } else if (path === "reply") {
+            await menuOf(page).getByRole("menuitem", { name: "Reply" }).tap();
+          } else if (path === "emoji") {
+            await reactionsOf(page)
+              .getByRole("button", { name: "Thumbs up" })
+              .tap();
+          } else if (path === "details") {
+            await menuOf(page)
+              .getByRole("menuitem", { name: "Message details" })
+              .tap();
+            await page.keyboard.press("Escape");
+          } else if (path === "hidden") {
+            await page.evaluate(() => {
+              const tile = document.querySelector('[data-testid="chat-tile"]');
+              if (!(tile instanceof HTMLElement))
+                throw new Error("chat tile missing");
+              tile.classList.add("invisible", "opacity-0");
+              tile.setAttribute("aria-hidden", "true");
+              tile.setAttribute("inert", "");
+            });
+          } else if (path === "words") {
+            await tapBubble(subject);
+          } else {
+            await page.goto("about:blank");
+            await openTouch(page, "&react=1");
+          }
+          await expectNoOverlay(page);
+          await page.evaluate(() =>
+            window.__courierBubbleLineRoom?.appendSend(),
+          );
+          await expect.poll(async () => scrollTopOf(page)).toBeGreaterThan(0);
+          await expect
+            .poll(async () =>
+              page
+                .locator(SCROLLER)
+                .evaluate(
+                  (el) => el.scrollHeight - el.scrollTop - el.clientHeight,
+                ),
+            )
+            .toBeLessThanOrEqual(1);
+        } catch (error) {
+          throw new Error(`${path}: ${String(error)}`);
+        }
+      }
+    });
+
+    test("the background is hidden to assistive technology and Tab dismisses after using the bubble link", async ({
+      page,
+    }) => {
+      await openTouch(page, "");
+      const subject = await subjectOf(page, "Linked:");
+      await openOverlay(page, subject);
+      await expect(page.locator("#root")).toHaveAttribute(
+        "aria-hidden",
+        "true",
+      );
+      const link = subject.group.getByRole("link", { name: "the notes" });
+      await page.evaluate(() => {
+        document.addEventListener("click", (event) => event.preventDefault(), {
+          capture: true,
+          once: true,
+        });
+      });
+      const linkBox = await boxOf(link);
+      await page.touchscreen.tap(
+        (linkBox.left + linkBox.right) / 2,
+        (linkBox.top + linkBox.bottom) / 2,
+      );
+      await page.keyboard.press("Tab");
+      await expectNoOverlay(page);
+    });
+
+    test("an intermediate landscape placement keeps every action reachable", async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 844, height: 390 });
+      await openTouch(page, "&react=1");
+      const subject = await subjectOf(page, "Plain line 1");
+      await openOverlay(page, subject);
+      const viewport = page.viewportSize();
+      if (viewport === null) throw new Error("viewport unavailable");
+      for (const item of await menuOf(page).getByRole("menuitem").all()) {
+        const box = await boxOf(item);
+        expect(box.top).toBeGreaterThanOrEqual(0);
+        expect(box.bottom).toBeLessThanOrEqual(viewport.height);
+      }
+      await menuOf(page)
+        .getByRole("menuitem", { name: "Message details" })
+        .tap();
+      await expect(page.getByTestId("courier-message-details")).toBeVisible();
+    });
+
+    test("the non-interactive quote strip and bare image fallback open actions", async ({
+      page,
+    }) => {
+      await openTouch(page, "");
+      for (const label of ["Quote: yes", "Image: the chart"]) {
+        const subject = await subjectOf(page, label);
+        await tapBubble(subject);
+        await expect(dialogOf(page)).toHaveCount(1);
+        await page.keyboard.press("Escape");
+        await expectNoOverlay(page);
+      }
+    });
+
+    test("opening near the keyboard keeps the menu and pill above its inset and repositions when it retreats", async ({
+      page,
+    }) => {
+      await openTouch(page, "&react=1");
+      const subject = await subjectOf(page, "Plain line 1");
+      await page.evaluate(() =>
+        document.documentElement.style.setProperty("--keyboard-inset", "336px"),
+      );
+      await nextFrames(page, 4);
+      const initialBubble = await boxOf(subject.bubble);
+      await page.locator(SCROLLER).evaluate((el, delta) => {
+        el.scrollBy({ top: delta });
+      }, initialBubble.top - 299);
+      await nextFrames(page, 4);
+      await tapBubble(subject);
+      await nextFrames(page, 2);
+      const geometry = await page.evaluate(() => {
+        const rect = (selector: string) => {
+          const element = document.querySelector(selector);
+          if (!(element instanceof HTMLElement)) return null;
+          const { top, bottom, left, right } = element.getBoundingClientRect();
+          return { top, bottom, left, right };
+        };
+        return {
+          inset: getComputedStyle(document.documentElement)
+            .getPropertyValue("--keyboard-inset")
+            .trim(),
+          pill: rect('[data-testid="courier-focus-reactions"]'),
+          menu: rect('[data-testid="courier-focus-menu"]'),
+        };
+      });
+      console.log(
+        "keyboard focus placement",
+        JSON.stringify({
+          ...geometry,
+          bubble: await boxOf(subject.bubble).catch(() => null),
+        }),
+      );
+      await expect(dialogOf(page)).toHaveCount(1);
+      await expect(menuOf(page)).toBeVisible();
+      const limit = 844 - 336;
+      for (const row of await menuOf(page).getByRole("menuitem").all()) {
+        expect((await boxOf(row)).bottom).toBeLessThanOrEqual(limit + 1);
+      }
+      for (const emoji of await reactionsOf(page).getByRole("button").all()) {
+        expect((await boxOf(emoji)).bottom).toBeLessThanOrEqual(limit + 1);
+      }
+      await page.evaluate(() =>
+        document.documentElement.style.removeProperty("--keyboard-inset"),
+      );
+      await nextFrames(page, 6);
+      await expect(dialogOf(page)).toHaveCount(1);
+      const frame = await page.locator(SCROLLER).boundingBox();
+      const menuBox = await boxOf(menuOf(page));
+      if (frame === null) throw new Error("scroller has no bounds");
+      expect(menuBox.bottom).toBeLessThanOrEqual(frame.y + frame.height + 1);
+    });
+
+    test("host action changes retain focus on the replacement row or its surviving neighbor", async ({
+      page,
+    }) => {
+      await openTouch(page, "");
+      const subject = await subjectOf(page, "Own twelve");
+      await page.evaluate(() =>
+        window.__courierBubbleLineRoom?.setOwnActions("copy-only"),
+      );
+      await subject.bubble.focus();
+      await page.keyboard.press("Enter");
+      await expect(
+        menuOf(page).getByRole("menuitem", { name: "Copy text" }),
+      ).toBeFocused();
+      await page.evaluate(() =>
+        window.__courierBubbleLineRoom?.setOwnActions("four"),
+      );
+      await expect(
+        menuOf(page).getByRole("menuitem", { name: "Copy text" }),
+      ).toBeFocused();
+
+      await page.evaluate(() =>
+        window.__courierBubbleLineRoom?.setOwnActions("five"),
+      );
+      await page.keyboard.press("Escape");
+      await subject.bubble.focus();
+      await page.keyboard.press("Enter");
+      await expect(
+        menuOf(page).getByRole("menuitem", { name: "Reply" }),
+      ).toBeFocused();
+      await page.keyboard.press("ArrowDown");
+      await page.keyboard.press("ArrowDown");
+      await expect(
+        menuOf(page).getByRole("menuitem", { name: "Edit" }),
+      ).toBeFocused();
+      await page.evaluate(() =>
+        window.__courierBubbleLineRoom?.setOwnActions("four"),
+      );
+      await expect(
+        menuOf(page).getByRole("menuitem", { name: "Message details" }),
+      ).toBeFocused();
+    });
+
+    test("the dim shield catches a second tap during its closing fade", async ({
+      page,
+    }) => {
+      await openTouch(page, "");
+      const header = page.getByText("Header", { exact: true });
+      await expect(header).toBeVisible();
+      await page.evaluate(() => {
+        window.__touchClicks = [];
+        document
+          .querySelector("header")
+          ?.addEventListener("click", () =>
+            window.__touchClicks?.push("header"),
+          );
+      });
+      const subject = await subjectOf(page, "Bot one:");
+      await openOverlay(page, subject);
+      const dim = page.getByTestId("courier-focus-dim");
+      const bounds = await dim.boundingBox();
+      if (bounds === null) throw new Error("dim has no bounds");
+      await page.touchscreen.tap(bounds.x + bounds.width - 20, 20);
+      await page.touchscreen.tap(bounds.x + bounds.width - 20, 20);
+      await nextFrames(page, 10);
+      expect(await page.evaluate(() => window.__touchClicks)).toEqual([]);
     });
 
     test("a person's own message shows no reaction buttons and aligns the menu's right edge with the bubble", async ({
@@ -412,19 +856,55 @@ for (const phone of PHONES) {
       await expectNoOverlay(page);
     });
 
+    test("an image attachment opens its own viewer instead of message actions", async ({
+      page,
+    }) => {
+      await openFullTouch(page, "&interactive-image=1");
+      const subject = await subjectOf(page, "Interactive image: chart");
+      const trigger = page.getByRole("button", { name: /chart/ });
+      await expect(trigger).toBeVisible();
+      await trigger.locator("img").tap();
+      await expect(page.getByRole("dialog", { name: "chart" })).toBeVisible();
+      await expectNoOverlay(page);
+    });
+
+    test("the code block copy button keeps its own action", async ({
+      page,
+    }) => {
+      await openFullTouch(page, "");
+      const subject = await subjectOf(page, "Code: run this");
+      const copy = subject.group.getByRole("button", { name: /copy code/i });
+      await expect(copy).toBeVisible();
+      await copy.tap();
+      await expectNoOverlay(page);
+    });
+
+    test("a task mention opens its own destination", async ({ page }) => {
+      await openTouchWith(page, "&mention=1");
+      const subject = await subjectOf(page, "Mention short:");
+      const mention = subject.group.getByRole("button", {
+        name: "Release task",
+      });
+      await expect(mention).toBeVisible();
+      const mentionBox = await boxOf(mention);
+      await page.touchscreen.tap(
+        (mentionBox.left + mentionBox.right) / 2,
+        (mentionBox.top + mentionBox.bottom) / 2,
+      );
+      await expectNoOverlay(page);
+    });
+
     test("a long press over 500ms on the words opens nothing", async ({
       page,
     }) => {
       await openTouch(page, "");
       const subject = await subjectOf(page, "Bot one:");
-      const box = await boxOf(subject.bubble);
-      const x = box.left + WORDS.x;
-      const y = box.top + WORDS.y;
+      const point = await bodyPoint(subject);
       const client = await page.context().newCDPSession(page);
 
       await client.send("Input.dispatchTouchEvent", {
         type: "touchStart",
-        touchPoints: [{ x, y }],
+        touchPoints: [{ x: point.x, y: point.y }],
       });
       await page.waitForTimeout(600);
       await client.send("Input.dispatchTouchEvent", {
@@ -465,6 +945,43 @@ for (const phone of PHONES) {
       await page.keyboard.press("Escape");
       await expectNoOverlay(page);
       await expect(subject.bubble).toBeFocused();
+    });
+
+    test("Space opens the overlay, and Enter explicitly reopens it after Escape", async ({
+      page,
+    }) => {
+      await openTouch(page, "");
+      const subject = await subjectOf(page, "Bot one:");
+      await subject.bubble.focus();
+      await page.keyboard.press("Space");
+      await expect(
+        menuOf(page).getByRole("menuitem", { name: "Reply" }),
+      ).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expectNoOverlay(page);
+      await subject.bubble.focus();
+      await page.keyboard.press("Enter");
+      await expect(
+        menuOf(page).getByRole("menuitem", { name: "Reply" }),
+      ).toBeFocused();
+    });
+
+    test("Home and End move through the menu and reverse arrow navigation wraps", async ({
+      page,
+    }) => {
+      await openTouch(page, "");
+      const subject = await subjectOf(page, "Bot one:");
+      await subject.bubble.focus();
+      await page.keyboard.press("Enter");
+      const items = menuOf(page).getByRole("menuitem");
+      await page.keyboard.press("End");
+      await expect(items.last()).toBeFocused();
+      await page.keyboard.press("ArrowDown");
+      await expect(items.first()).toBeFocused();
+      await page.keyboard.press("Home");
+      await expect(items.first()).toBeFocused();
+      await page.keyboard.press("ArrowUp");
+      await expect(items.last()).toBeFocused();
     });
 
     test("holding Enter opens the overlay once and repeats do not trigger Reply", async ({
@@ -518,6 +1035,157 @@ for (const phone of PHONES) {
 
       await expect(dialogOf(page)).toHaveCount(1);
       await expect(menuOf(page).getByRole("menuitem").first()).toBeFocused();
+    });
+
+    test("the person's screen-reader Message actions button opens the overlay", async ({
+      page,
+    }) => {
+      await openTouch(page, "");
+      const subject = await subjectOf(page, "Own one:");
+      const trigger = subject.group.locator("[data-courier-touch-trigger]");
+      await expect(trigger).toHaveAccessibleName("Message actions");
+      await trigger.focus();
+      await page.keyboard.press("Enter");
+      await expect(dialogOf(page)).toHaveCount(1);
+      await expect(menuOf(page).getByRole("menuitem").first()).toBeFocused();
+    });
+
+    test("rapid reselection keeps one overlay mounted", async ({ page }) => {
+      await openTouch(page, "");
+      const subject = await subjectOf(page, "Bot one:");
+      await tapBubble(subject);
+      await expect(dialogOf(page)).toHaveCount(1);
+      await tapBubble(subject);
+      await tapBubble(subject);
+      await expect(dialogOf(page)).toHaveCount(1);
+      await nextFrames(page, 12);
+      await expect(dialogOf(page)).toHaveCount(1);
+    });
+
+    test("message taps and keys are delegated instead of installed on every bubble", async ({
+      page,
+    }) => {
+      await openTouch(page, "");
+      const client = await page.context().newCDPSession(page);
+      const bubbles = await page.evaluate(
+        () =>
+          document.querySelectorAll(
+            "[data-courier-bubble], [data-user-message-display] > [tabindex]",
+          ).length,
+      );
+      expect(bubbles).toBeGreaterThan(3);
+      const listeners: string[] = [];
+      for (let index = 0; index < bubbles; index += 1) {
+        const { result } = await client.send("Runtime.evaluate", {
+          expression: `document.querySelectorAll('[data-courier-bubble], [data-user-message-display] > [tabindex]')[${String(index)}]`,
+        });
+        if (result.objectId === undefined) continue;
+        const { listeners: attached } = await client.send(
+          "DOMDebugger.getEventListeners",
+          {
+            objectId: result.objectId,
+          },
+        );
+        for (const listener of attached) {
+          if (["click", "pointerdown", "keydown"].includes(listener.type)) {
+            listeners.push(`${String(index)}:${listener.type}`);
+          }
+        }
+      }
+      expect(listeners).toEqual([]);
+    });
+
+    test("a person message with no conversation or no text has no bubble tab stop", async ({
+      page,
+    }) => {
+      await openTouchWith(page, "&scope=none&blank=1");
+      const frames = page.locator(
+        "[data-user-message-display] [data-courier-bubble-box]",
+      );
+      expect(await frames.count()).toBeGreaterThan(0);
+      expect(
+        await frames.evaluateAll(
+          (elements) =>
+            elements.filter((element) => element.hasAttribute("tabindex"))
+              .length,
+        ),
+      ).toBe(0);
+    });
+
+    test("composer growth, a shorter viewport, and larger root text keep the overlay available", async ({
+      page,
+    }) => {
+      await openTouch(page, "");
+      const subject = await subjectOf(page, "Bot one:");
+      await openOverlay(page, subject);
+      await page.evaluate(() =>
+        window.__courierBubbleLineRoom?.setComposerInset(160),
+      );
+      await nextFrames(page, 6);
+      await expect(menuOf(page)).toBeVisible();
+      await page.setViewportSize({ width: 390, height: 600 });
+      await nextFrames(page, 6);
+      await expect(dialogOf(page)).toHaveCount(1);
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = "20px";
+      });
+      await nextFrames(page, 6);
+      await expect(menuOf(page)).toBeVisible();
+      await page.evaluate(() => {
+        document.documentElement.style.removeProperty("font-size");
+        window.__courierBubbleLineRoom?.setComposerInset(0);
+      });
+    });
+
+    test("short and clipped messages keep every menu row hittable", async ({
+      page,
+    }) => {
+      await openTouch(page, "");
+      for (const text of ["Own one:", "Bot twelve line 1"]) {
+        const subject = await subjectOf(page, text);
+        if (text === "Plain line 1") {
+          const view = await visibleTranscript(page);
+          const bubble = await boxOf(subject.bubble);
+          await page.locator(SCROLLER).evaluate(
+            (el, amount) => {
+              el.scrollBy({ top: amount });
+            },
+            bubble.top - view.top + 8,
+          );
+          await nextFrames(page, 8);
+        }
+        await openOverlay(page, subject);
+        for (const row of await menuOf(page).getByRole("menuitem").all()) {
+          const box = await boxOf(row);
+          expect(
+            await hitIsIn(
+              row,
+              (box.left + box.right) / 2,
+              (box.top + box.bottom) / 2,
+            ),
+          ).toBe(true);
+        }
+        await page.keyboard.press("Escape");
+        await expectNoOverlay(page);
+      }
+    });
+
+    test("the existing-thread row opens its thread", async ({ page }) => {
+      await openTouch(page, "");
+      const subject = await subjectOf(page, "Threaded:");
+      await openOverlay(page, subject);
+      expect(
+        await page.evaluate(() =>
+          window.__courierBubbleLineRoom?.hasThreadTab(),
+        ),
+      ).toBe(false);
+      await menuOf(page).getByRole("menuitem", { name: "Open thread" }).tap();
+      await expectNoOverlay(page);
+      await expect
+        .poll(() =>
+          page.evaluate(() => window.__courierBubbleLineRoom?.hasThreadTab()),
+        )
+        .toBe(true);
     });
 
     test("the menu follows a 40px scroll on the next frame and closes when the bubble scrolls out of view", async ({
@@ -587,10 +1255,42 @@ for (const phone of PHONES) {
       page,
     }) => {
       await openTouch(page, "");
-      await page.locator(SCROLLER).evaluate((el) => el.scrollTo({ top: 0 }));
-      await nextFrames(page, 12);
-      const pill = page.getByRole("button", { name: "Scroll to end" });
+      const scroller = page.locator(SCROLLER);
+      const bounds = await scroller.boundingBox();
+      if (bounds === null) throw new Error("scroller has no bounds");
+      await scroller.evaluate((el) => {
+        el.scrollTop = el.scrollHeight;
+      });
+      await nextFrames(page, 4);
+      const startTop = await scrollTopOf(page);
+      const maxTop = await scroller.evaluate(
+        (el) => el.scrollHeight - el.clientHeight,
+      );
+      expect(startTop).toBe(maxTop);
+      const client = await page.context().newCDPSession(page);
+      const x = bounds.x + bounds.width / 2;
+      const startY = bounds.y + 80;
+      await client.send("Input.dispatchTouchEvent", {
+        type: "touchStart",
+        touchPoints: [{ x, y: startY }],
+      });
+      for (let step = 1; step <= 8; step += 1) {
+        await client.send("Input.dispatchTouchEvent", {
+          type: "touchMove",
+          touchPoints: [{ x, y: startY + step * 24 }],
+        });
+      }
+      await client.send("Input.dispatchTouchEvent", {
+        type: "touchEnd",
+        touchPoints: [],
+      });
+      await expect.poll(() => scrollTopOf(page)).toBeLessThan(startTop);
+      const pill = page.locator("[data-chat-scroll-pill]");
       await expect(pill).toBeVisible();
+      await expect(pill).not.toHaveAttribute("aria-hidden", "true");
+      expect(
+        await pill.evaluate((element) => getComputedStyle(element).opacity),
+      ).toBe("1");
       const before = await boxOf(pill);
       const subject = await subjectOf(page, "Bot one:");
 
@@ -611,8 +1311,26 @@ test.describe("a narrow window with a mouse", () => {
     ).toBe(false);
     const subject = await subjectOf(page, "Bot one:");
 
-    await subject.bubble.click({ position: WORDS });
+    const point = await bodyPoint(subject);
+    await page.mouse.click(point.x, point.y);
 
+    await expect(dialogOf(page)).toHaveCount(1);
+    await expect(menuOf(page)).toBeVisible();
+  });
+});
+
+test.describe("a coarse-primary tablet with mouse input", () => {
+  test.use({
+    viewport: { width: 820, height: 1180 },
+    hasTouch: true,
+    isMobile: false,
+  });
+
+  test("a mouse click on a bubble opens the overlay", async ({ page }) => {
+    await openTouchWith(page, "");
+    const subject = await subjectOf(page, "Bot one:");
+    const point = await bodyPoint(subject);
+    await page.mouse.click(point.x, point.y);
     await expect(dialogOf(page)).toHaveCount(1);
     await expect(menuOf(page)).toBeVisible();
   });

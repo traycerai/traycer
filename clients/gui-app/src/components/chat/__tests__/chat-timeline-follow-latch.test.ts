@@ -12786,4 +12786,56 @@ describe("useChatTimelineFollowLatch", () => {
       expect(captureOf(result)).not.toBeNull();
     });
   });
+
+  describe("contact holders", () => {
+    it("holds follow independently of a finger and resumes it when released", () => {
+      const { node, listRef, result } = mountHeldFollowing();
+      const release = result.current.holdContact();
+
+      shim.setGeometry(node, { scrollHeight: 1700 });
+      result.current.followEndIfPermitted();
+      fireTouch(node, "touchstart", 100);
+      fireTouch(node, "touchend", 100);
+      expect(listRef.scrollToEnd).not.toHaveBeenCalled();
+
+      release();
+      expect(listRef.scrollToEnd).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps a holder after a finger lifts and releases a finger after the holder", () => {
+      const first = mountHeldFollowing();
+      const releaseFirst = first.result.current.holdContact();
+      fireTouch(first.node, "touchstart", 100);
+      releaseFirst();
+      shim.setGeometry(first.node, { scrollHeight: 1700 });
+      first.result.current.followEndIfPermitted();
+      expect(first.listRef.scrollToEnd).not.toHaveBeenCalled();
+      fireTouch(first.node, "touchend", 100);
+      expect(first.listRef.scrollToEnd).toHaveBeenCalledTimes(1);
+
+      const second = mountHeldFollowing();
+      fireTouch(second.node, "touchstart", 100);
+      const releaseSecond = second.result.current.holdContact();
+      fireTouch(second.node, "touchend", 100);
+      shim.setGeometry(second.node, { scrollHeight: 1700 });
+      second.result.current.followEndIfPermitted();
+      expect(second.listRef.scrollToEnd).not.toHaveBeenCalled();
+      releaseSecond();
+      expect(second.listRef.scrollToEnd).toHaveBeenCalledTimes(1);
+    });
+
+    it("releases once when called repeatedly and waits for every holder", () => {
+      const { node, listRef, result } = mountHeldFollowing();
+      const releaseFirst = result.current.holdContact();
+      const releaseSecond = result.current.holdContact();
+      shim.setGeometry(node, { scrollHeight: 1700 });
+      result.current.followEndIfPermitted();
+
+      releaseFirst();
+      releaseFirst();
+      expect(listRef.scrollToEnd).not.toHaveBeenCalled();
+      releaseSecond();
+      expect(listRef.scrollToEnd).toHaveBeenCalledTimes(1);
+    });
+  });
 });

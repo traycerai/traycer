@@ -1107,6 +1107,28 @@ test.describe("phone 390x844", () => {
     await expect(trigger).toHaveAttribute("aria-expanded", "true");
     await expect(focusOverlay(page)).toHaveCount(0);
   });
+
+  test("a dim tap over an answered card dismisses without opening it", async ({
+    page,
+  }, testInfo) => {
+    await openFixture(page);
+    const subject = await subjectOf(page, ANSWERED_CASE);
+    const toggle = nextOf(subject).locator("button[aria-expanded]").first();
+    await openLine(page, subject);
+    const box = await boxOf(toggle);
+    const menu = await boxOf(focusMenu(page));
+    const x = Math.max(box.left + 30, menu.right + 8);
+    const y = box.top + 2;
+    expect(x).toBeLessThan(box.right);
+    expect(await hitIsIn(page.getByTestId("courier-focus-dim"), x, y)).toBe(
+      true,
+    );
+    const events = await touchAt(page, x, y, testInfo);
+
+    expect(events.every((event) => !event.includes(":BUTTON:"))).toBe(true);
+    await expect(focusOverlay(page)).toHaveCount(0);
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  });
 });
 
 test.describe("phone 390x844, a message with a card right under it", () => {
@@ -1176,6 +1198,31 @@ test.describe("tablet 820x1180, touch", () => {
     expect(await rowBoxes(page)).toEqual(rowsBefore);
   });
 
+  test("a dim tap over an approval dismisses without opening it", async ({
+    page,
+  }, testInfo) => {
+    await openFixture(page);
+    const subject = await subjectOf(page, APPROVAL_CASE);
+    const approval = nextOf(subject).locator("button").first();
+    await approval.evaluate((element) => {
+      element.style.transform = "translateX(260px)";
+    });
+    await openLine(page, subject);
+    const box = await boxOf(approval);
+    const menu = await boxOf(focusMenu(page));
+    const x = Math.max(box.left + 30, menu.right + 8);
+    const y = box.top + 2;
+    expect(x).toBeLessThan(box.right);
+    expect(await hitIsIn(page.getByTestId("courier-focus-dim"), x, y)).toBe(
+      true,
+    );
+    const events = await touchAt(page, x, y, testInfo);
+
+    expect(events.every((event) => !event.includes(":BUTTON:"))).toBe(true);
+    await expect(focusOverlay(page)).toHaveCount(0);
+    await expect(approval).toHaveAttribute("aria-expanded", "false");
+  });
+
   test("after closing the overlay, a tap on the decided approval opens the approval, not the overlay", async ({
     page,
   }, testInfo) => {
@@ -1233,7 +1280,9 @@ test.describe("tablet 820x1180, touch", () => {
   }, testInfo) => {
     await openFixture(page);
     const subject = await subjectOf(page, LINK_CASE);
-    const link = subject.group.getByRole("link", { name: "the release notes" });
+    const link = subject.group
+      .locator("a")
+      .filter({ hasText: "the release notes" });
     await openLine(page, subject);
     await page.evaluate(() => {
       window.__linkTaps = [];

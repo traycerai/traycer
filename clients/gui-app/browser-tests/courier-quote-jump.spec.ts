@@ -861,6 +861,7 @@ async function press(
   if (touch) {
     const at = await centreOf(strip);
     await page.touchscreen.tap(at.x, at.y);
+    await expect(page.getByTestId("courier-focus")).toHaveCount(0);
   } else {
     await strip.click();
   }
@@ -919,17 +920,11 @@ async function expectFocusLandedOn(
 
   if (touch) {
     // On a phone its actions open in the focus menu over the list: Reply is first.
-    const onReply = await page.evaluate(() => {
-      const active = document.activeElement;
-      return (
-        active?.getAttribute("role") === "menuitem" &&
-        active.textContent.trim() === "Reply" &&
-        document
-          .querySelector('[data-testid="courier-focus-menu"]')
-          ?.contains(active) === true
-      );
-    });
-    expect(onReply).toBe(true);
+    await expect(
+      page
+        .getByTestId("courier-focus-menu")
+        .getByRole("menuitem", { name: "Reply" }),
+    ).toBeFocused();
     expect(Math.abs((await scrollTopOf(page)) - before)).toBeLessThanOrEqual(1);
     return;
   }

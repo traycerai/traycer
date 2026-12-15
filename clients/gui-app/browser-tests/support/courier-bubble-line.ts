@@ -20,7 +20,9 @@ declare global {
       readonly setEditable: (editable: boolean) => void;
       readonly bindScope: () => void;
       readonly setOwnActions: (mode: "copy-only" | "four" | "five") => void;
+      readonly setOwnText: (text: string) => void;
       readonly setComposerInset: (px: number) => void;
+      readonly hasThreadTab: () => boolean;
     };
   }
 }
