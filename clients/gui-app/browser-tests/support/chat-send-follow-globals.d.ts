@@ -121,4 +121,6 @@ interface Window {
   /** Frame recorder completion hooks for `chat-dock-list-overlay.spec.ts`. */
   __overlayFrameStop?: () => void;
   __overlayFrameResult?: OverlayRecorderResult;
+  /** Aborts the temporary bare-ground click counter after its assertion. */
+  __minimapGroundCounter?: AbortController;
 }
