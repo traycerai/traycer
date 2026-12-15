@@ -37,9 +37,10 @@ export interface ChatDockLineSection {
   /** The count, as the segment prints it. */
   readonly text: string;
   /**
-   * What its segment prints in place of the count while the pill has room
-   * for it on the line (`ChatDockCompactStrip`); `null` for a section that
-   * only ever prints its count. Never on the phone's single chip.
+   * What its segment, or the phone's one chip while it stands for this
+   * section, prints in place of the count while the pill has room for it on
+   * the line (`ChatDockCompactStrip`); `null` for a section that only ever
+   * prints its count.
    */
   readonly words: ReactNode;
   /** `attention` is the requests that wait on the person, in the warning role. */

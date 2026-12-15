@@ -505,14 +505,16 @@ function phoneChipLabel(
 }
 
 /**
- * The phone's ONE chip: the most urgent section's icon, number and colour,
- * with a quiet `+N` for the others that also have something. Pressed, it
+ * The phone's ONE chip: the most urgent section's icon, number and colour
+ * (its words in place of the number while `wordsShown`), with a quiet `+N`
+ * for the others that also have something. Pressed, it
  * opens that section's list with the switcher above it; pressed while any
  * list is open, or Escape, closes that list. Where the dock is not drawn it
  * stands for the worker lists alone.
  */
 export function ChatDockPhoneChip(props: {
   readonly sections: ReadonlyArray<ChatDockLineSection>;
+  readonly wordsShown: boolean;
 }): ReactNode {
   const ref = useRef<HTMLSpanElement | null>(null);
   const open = props.sections.find((section) => section.open) ?? null;
@@ -533,7 +535,7 @@ export function ChatDockPhoneChip(props: {
     >
       {lineSectionChip(top, {
         label: phoneChipLabel(top, others),
-        words: null,
+        words: props.wordsShown ? top.words : null,
         expanded: open !== null,
         controls: open === null ? null : open.controls,
         more: others.length,
@@ -1200,10 +1202,14 @@ export function ChatDockCompactStrip(props: {
     onSettled();
   }, [snapshotLoaded, hasChips, onSettled]);
   const [pill, setPill] = useState<HTMLDivElement | null>(null);
+  // On a phone only the one chip's section, the most urgent, can print its
+  // words; the rule for whether they fit is the same.
   const wordsShown = useWordsFit(
     pill,
-    phoneLine === null &&
-      props.workerSections.some((section) => section.words !== null),
+    (phoneLine === null
+      ? props.workerSections
+      : phoneLine.sections.slice(0, 1)
+    ).some((section) => section.words !== null),
   );
   const empty =
     phoneLine === null
@@ -1228,7 +1234,10 @@ export function ChatDockCompactStrip(props: {
           // The chip rings for its section as a segment would, and not for
           // what a chat opens with.
           <ChatDockChipArrival suppressed={!settled}>
-            <ChatDockPhoneChip sections={phoneLine.sections} />
+            <ChatDockPhoneChip
+              sections={phoneLine.sections}
+              wordsShown={wordsShown}
+            />
           </ChatDockChipArrival>
         ) : (
           <>

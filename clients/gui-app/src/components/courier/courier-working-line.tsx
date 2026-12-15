@@ -125,7 +125,7 @@ export function CourierWorkingLine(props: {
         <span className={chatDockPillClass("none")}>
           {/* On a phone, one chip here too. */}
           {phone ? (
-            <ChatDockPhoneChip sections={sections} />
+            <ChatDockPhoneChip sections={sections} wordsShown={false} />
           ) : (
             sections.map((section) => (
               <ChatDockLineSegment
