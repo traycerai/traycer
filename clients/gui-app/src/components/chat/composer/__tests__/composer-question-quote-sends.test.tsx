@@ -16,13 +16,9 @@ import {
   readComposerDraftSnapshot,
 } from "@/stores/composer/composer-draft-store";
 import {
-  buildQuoteBlockquote,
   appendQuoteToDraft,
+  buildQuoteBlockquote,
 } from "@/components/chat/quote/append-quote-to-draft";
-import {
-  seedCrossQuestionDraft,
-  withdrawCrossQuestionDraft,
-} from "@/lib/chats/cross-question-prefill";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import type { ChatComposerSubmitInput } from "@/components/chat/composer/chat-composer";
 
@@ -34,12 +30,8 @@ const quote = buildQuoteBlockquote({
   text: "Question: Enable caching?",
   fenceLanguage: null,
 });
-const emptyDoc: JsonContent = { type: "doc", content: [{ type: "paragraph" }] };
-function setup(withPrefill: boolean) {
-  if (withPrefill) seedCrossQuestionDraft(address, quote);
-  const content = withPrefill
-    ? readComposerDraftSnapshot(address).content
-    : emptyDoc;
+function setup() {
+  const content = readComposerDraftSnapshot(address).content;
   const fakeEditor = createFakeComposerPromptEditorHandle({
     ready: true,
     content,
@@ -54,7 +46,7 @@ function setup(withPrefill: boolean) {
   const toolbarStore = createComposerToolbarStore({
     purpose: "run",
     reasoningFallback: "model-default",
-    seedKey: `cross-question-submit-${String(withPrefill)}`,
+    seedKey: "cross-question-submit",
     values: {
       ultracode: false,
       permission: "supervised",
@@ -129,25 +121,24 @@ function typeBelowQuote(
 
 afterEach(() => {
   cleanup();
-  withdrawCrossQuestionDraft(address);
   useComposerDraftStore.setState({ drafts: {} });
 });
 
-describe("a Cross Question quote in the composer", () => {
-  it("does not submit on Enter while the seeded quote is alone", () => {
-    const { result, onSubmitMessage } = setup(true);
-    expect(result.current.draft.draftHasText).toBe(false);
+describe("a question quote in the composer", () => {
+  it("sends on Enter when the quote is the only content", () => {
+    appendQuoteToDraft(address, quote);
+    const { result, onSubmitMessage } = setup();
+    expect(result.current.draft.draftHasText).toBe(true);
     act(() => result.current.submit.submitDraft("enter"));
-    expect(onSubmitMessage).not.toHaveBeenCalled();
+    expect(onSubmitMessage).toHaveBeenCalledTimes(1);
+    expect(onSubmitMessage.mock.calls[0]?.[0].contentText).toContain(
+      "Enable caching?",
+    );
   });
 
-  it("keeps the send button's text gate closed while only the quote is present", () => {
-    const { result } = setup(true);
-    expect(result.current.draft.draftHasText).toBe(false);
-  });
-
-  it("submits the quote with text typed below it", () => {
-    const { result, fakeEditor, onSubmitMessage } = setup(true);
+  it("sends the quote with text typed below it", () => {
+    appendQuoteToDraft(address, quote);
+    const { result, fakeEditor, onSubmitMessage } = setup();
     const typed = typeBelowQuote(fakeEditor, "Why?");
     act(() => result.current.submit.submitDraft("enter"));
     expect(onSubmitMessage).toHaveBeenCalledTimes(1);
@@ -156,81 +147,5 @@ describe("a Cross Question quote in the composer", () => {
       "Enable caching?",
     );
     expect(onSubmitMessage.mock.calls[0]?.[0].contentText).toContain("Why?");
-  });
-
-  it("does not submit after typed text is cleared", () => {
-    const { result, fakeEditor, onSubmitMessage } = setup(true);
-    typeBelowQuote(fakeEditor, "Why?");
-    fakeEditor.setContent(emptyDoc, null);
-    useComposerDraftStore.getState().replaceDraft(address, emptyDoc, null);
-    act(() => result.current.submit.submitDraft("enter"));
-    expect(onSubmitMessage).not.toHaveBeenCalled();
-  });
-
-  it("keeps a normal quote sendable", () => {
-    appendQuoteToDraft(address, quote);
-    const content = readComposerDraftSnapshot(address).content;
-    const fakeEditor = createFakeComposerPromptEditorHandle({
-      ready: true,
-      content,
-      selection: null,
-      isEmpty: false,
-      onFocus: null,
-      onClear: null,
-    });
-    const editorRef = createRef<ComposerPromptEditorHandle | null>();
-    editorRef.current = fakeEditor.handle;
-    const onSubmitMessage = vi.fn((_input: ChatComposerSubmitInput) => true);
-    const pickerStore = createComposerPickerStore();
-    const toolbarStore = createComposerToolbarStore({
-      purpose: "run",
-      reasoningFallback: "model-default",
-      seedKey: "cross-question-normal-quote",
-      values: {
-        ultracode: false,
-        permission: "supervised",
-        selection: {
-          harnessId: "claude",
-          modelSlug: "claude-sonnet",
-          profileId: null,
-        },
-        reasoning: "medium",
-        serviceTier: "",
-      },
-      onSettingsChange: null,
-      chatLineCarriesAutoMode: null,
-      ultracodeCarried: false,
-      hostId: null,
-    });
-    const { result } = renderHook(() =>
-      useChatComposerSubmit({
-        taskId: address.epicId,
-        draftAddress: address,
-        editorRef,
-        pickerStore,
-        toolbarStore,
-        activeTurnStatus: null,
-        steerCapable: false,
-        steerEnabled: true,
-        steerProtocolSupported: true,
-        getActiveTurnForSteer: () => null,
-        hasPendingApprovals: false,
-        sendDisabled: false,
-        sendDisabledHint: null,
-        workspaceBlocked: false,
-        imagesUnsupported: false,
-        attachmentPreparationPending: false,
-        onSubmitMessage,
-        onSideChat: null,
-        targetHostId: null,
-        queueEditTargetId: null,
-        getDraftBlobBridgeSupported: () => false,
-      }),
-    );
-    act(() => result.current.submitDraft("enter"));
-    expect(onSubmitMessage).toHaveBeenCalledTimes(1);
-    expect(onSubmitMessage.mock.calls[0]?.[0].contentText).toContain(
-      "Enable caching?",
-    );
   });
 });

@@ -136,6 +136,23 @@ const reviewCases: ReadonlyArray<{
     expected: "Other?\nAnswer: Custom text\nNote: Extra context",
   },
   {
+    name: "prints notes from a submitted answer with no selected values",
+    input: review({
+      questions: [question({ question: "Rollout?" })],
+      answers: [
+        answer({
+          question: "Rollout?",
+          values: [],
+          notes: "Depends on the rollout",
+        }),
+      ],
+      draftAnswers: [],
+      outcome: "answered",
+      status: "completed",
+    }),
+    expected: "Rollout?\nNote: Depends on the rollout",
+  },
+  {
     name: "marks skipped questions without quoting draft answers",
     input: review({
       questions: [
