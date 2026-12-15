@@ -1,5 +1,3 @@
-import type { CSSProperties } from "react";
-
 /**
  * The strip of a bubble's actions beside it, off a touch screen: 8px from the
  * bubble, 28px per button and, between its conversation actions (Reply,
@@ -35,12 +33,10 @@ export function courierStripWidthPx(
 }
 
 /**
- * The room a bubble keeps free in its column for the widest strip, as
- * `--courier-strip-room`, which the bubble's width cap subtracts
+ * The room a bubble keeps free in its column for the widest strip, as CSS:
+ * the bubble sets it as `--courier-strip-room`, which its width cap subtracts
  * (`COURIER_BOT_BUBBLE_WIDTH`, `COURIER_PERSON_BUBBLE_WIDTH`).
  */
-export const COURIER_STRIP_ROOM_STYLE = {
-  "--courier-strip-room": `calc(${String(
-    GAP_REM + BUTTON_REM * COURIER_STRIP_MOST_BUTTONS + DIVIDER_CLEAR_REM,
-  )}rem + ${String(DIVIDER_RULE_PX)}px)`,
-} as CSSProperties;
+export const COURIER_STRIP_ROOM = `calc(${String(
+  GAP_REM + BUTTON_REM * COURIER_STRIP_MOST_BUTTONS + DIVIDER_CLEAR_REM,
+)}rem + ${String(DIVIDER_RULE_PX)}px)`;

@@ -37,6 +37,7 @@ import {
   useRef,
   useState,
   type ChangeEvent,
+  type CSSProperties,
   type ReactNode,
 } from "react";
 import type { KeyboardEvent } from "react";
@@ -97,7 +98,7 @@ import {
   useCourierTouchLine,
 } from "@/components/courier/use-courier-touch-line";
 import { COURIER_PERSON_BUBBLE_WIDTH } from "@/components/courier/courier-cards";
-import { COURIER_STRIP_ROOM_STYLE } from "@/components/courier/courier-strip-room";
+import { COURIER_STRIP_ROOM } from "@/components/courier/courier-strip-room";
 import { CourierStampedBubble } from "@/components/courier/courier-bubble-stamp";
 import { CourierMessageDetailsButton } from "@/components/courier/courier-message-details";
 import { useCourierThreadMarks } from "@/components/courier/courier-thread-context";
@@ -947,7 +948,7 @@ function UserMessageDisplayView({
           copyText,
           touch,
         })}
-        style={besideActions ? COURIER_STRIP_ROOM_STYLE : undefined}
+        style={{ "--courier-strip-room": COURIER_STRIP_ROOM } as CSSProperties}
         className={userBubbleFrameClass(courierSkin, besideActions)}
       >
         <UserMessageBubble onItsWay={status !== null}>

@@ -18,7 +18,7 @@ import { CourierMessageDetailsButton } from "@/components/courier/courier-messag
 import { CourierReactionPicker } from "@/components/courier/courier-reaction-marks";
 import {
   COURIER_STRIP_MOST_BUTTONS,
-  COURIER_STRIP_ROOM_STYLE,
+  COURIER_STRIP_ROOM,
   courierStripWidthPx,
 } from "@/components/courier/courier-strip-room";
 import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
@@ -131,24 +131,15 @@ describe("courier strip room", () => {
     expect(labels.length).toBeLessThanOrEqual(COURIER_STRIP_MOST_BUTTONS);
   });
 
-  it("matches the CSS strip-room custom property to the measured width at 16px rem", () => {
+  it("keeps as much room in CSS as the widest strip measures, at a 16px rem", () => {
     const measured = courierStripWidthPx(16, COURIER_STRIP_MOST_BUTTONS, true);
     expect(measured).toBe(157);
 
-    const cssValue = Object.entries(COURIER_STRIP_ROOM_STYLE).find(
-      ([key]) => key === "--courier-strip-room",
-    )?.[1];
-    expect(typeof cssValue).toBe("string");
-    if (typeof cssValue !== "string") {
-      throw new Error("missing --courier-strip-room");
-    }
-
-    const match = /^calc\(\s*([\d.]+)rem\s*\+\s*([\d.]+)px\s*\)$/.exec(
-      cssValue,
+    const match = /^calc\(([\d.]+)rem \+ ([\d.]+)px\)$/.exec(
+      COURIER_STRIP_ROOM,
     );
-    expect(match).not.toBeNull();
     if (match === null) {
-      throw new Error(`unexpected --courier-strip-room: ${cssValue}`);
+      throw new Error(`unexpected strip room: ${COURIER_STRIP_ROOM}`);
     }
     const cssPx = Number(match[1]) * 16 + Number(match[2]);
     expect(cssPx).toBe(measured);

@@ -1,11 +1,11 @@
-import type { ReactNode, Ref } from "react";
+import type { CSSProperties, ReactNode, Ref } from "react";
 import { FileText } from "lucide-react";
 import type {
   PrChecksRollup,
   PrLightItem,
 } from "@traycer/protocol/host/pr-schemas";
 import { Button } from "@/components/ui/button";
-import { COURIER_STRIP_ROOM_STYLE } from "@/components/courier/courier-strip-room";
+import { COURIER_STRIP_ROOM } from "@/components/courier/courier-strip-room";
 import { useCourierTouchLine } from "@/components/courier/use-courier-touch-line";
 import { cn } from "@/lib/utils";
 import {
@@ -74,8 +74,8 @@ export const COURIER_PERSON_FILL = "bg-foreground/6 dark:bg-foreground/12";
 
 /**
  * A bubble's widest, off a touch screen, where its actions stand beside it:
- * the room the widest strip needs (`--courier-strip-room`, set by
- * `COURIER_STRIP_ROOM_STYLE` on the bubble) is kept free in its column, down
+ * the room the widest strip needs (`--courier-strip-room`, set from
+ * `COURIER_STRIP_ROOM` on the bubble) is kept free in its column, down
  * to a 13rem reading width, and the bubble never exceeds its own cap (a share
  * of the column). It is the same from the first paint whatever shows, so the
  * actions showing never moves anything: room for every button a strip may
@@ -114,7 +114,7 @@ export function CourierBotBubble(props: {
       data-courier-bubble=""
       data-courier-bubble-box={focusable ? "" : undefined}
       tabIndex={focusable ? courierBubbleTabIndex(touch) : undefined}
-      style={besideActions ? COURIER_STRIP_ROOM_STYLE : undefined}
+      style={{ "--courier-strip-room": COURIER_STRIP_ROOM } as CSSProperties}
       className={cn(
         "w-fit min-w-0 outline-none [--md-block-measure:none] [overflow-wrap:anywhere] [&_.prose]:leading-normal [&_.prose_:is(p,ul,ol)]:my-2",
         besideActions ? COURIER_BOT_BUBBLE_WIDTH : "max-w-full",
