@@ -150,8 +150,10 @@ export function installDesktopLandingSends(next: LandingSendsBridge): void {
   const initial = callLandingRetirement({ kind: "retirement-view" });
   if (initial.kind === "retirement-view") {
     hearRetirements(initial.snapshot);
-    hearView(initial.deliveries, true);
-    return;
+    if (initial.deliveries !== undefined) {
+      hearView(initial.deliveries, true);
+      return;
+    }
   }
   // Losing the retirement reply must not prevent independent delivery
   // reconciliation. A received null delivery view above is authoritative.

@@ -367,7 +367,8 @@ export type LandingSendsResponse =
   | {
       readonly kind: "retirement-view";
       readonly snapshot: LandingDraftRetirementSnapshot;
-      readonly deliveries: LandingSendsView | null;
+      /** Absent when the dev renderer reloads against an older main. */
+      readonly deliveries?: LandingSendsView | null;
     }
   | { readonly kind: "drafts-checked"; readonly allowedIds: readonly string[] }
   | { readonly kind: "draft-checked"; readonly delivered: boolean }

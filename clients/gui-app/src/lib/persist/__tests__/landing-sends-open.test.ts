@@ -6,9 +6,9 @@ import {
   useLandingSendStamps,
 } from "../landing-sends-port";
 
-it.each([false, true])(
-  "opens delivery state before hydration with lost retirement reply = %s",
-  async (lost) => {
+it.each(["combined", "lost", "snapshot only", "held"])(
+  "opens delivery state before hydration with a %s retirement reply",
+  async (mode) => {
     const main = await LandingSendsTestMain.start(null);
     onTestFinished(() => main.remove());
     const first = main.openWindow("writer").landingSends;
@@ -21,17 +21,31 @@ it.each([false, true])(
       deleteTarget: { accountId: "person", hostId: "host" },
     });
     const reader = main.openWindow("reader").landingSends;
+    const call = reader.call.bind(reader);
     const calls = vi.spyOn(reader, "call");
-    if (lost) main.loseNextReply("reader", "retirement-view");
+    if (mode === "snapshot only" || mode === "held")
+      calls.mockImplementationOnce((request) => {
+        const answer = call(request);
+        if (answer.kind !== "retirement-view")
+          throw new Error("expected snapshot");
+        if (mode === "held") return { ...answer, deliveries: null };
+        return { kind: answer.kind, snapshot: answer.snapshot };
+      });
+    if (mode === "lost") main.loseNextReply("reader", "retirement-view");
     installDesktopLandingSends(reader);
     expect(desktopLandingDraftPresentation(draftId, undefined)).toBe(
-      lost ? "unavailable" : "retired",
+      mode === "lost" ? "unavailable" : "retired",
     );
-    expect(useLandingSendStamps.getState().view?.deliveries).toContainEqual(
-      expect.objectContaining({ draftId }),
-    );
+    if (mode === "held")
+      expect(useLandingSendStamps.getState().view).toBeNull();
+    else
+      expect(useLandingSendStamps.getState().view?.deliveries).toContainEqual(
+        expect.objectContaining({ draftId }),
+      );
     expect(calls.mock.calls.map(([request]) => request.kind)).toEqual(
-      lost ? ["retirement-view", "list"] : ["retirement-view"],
+      mode === "lost" || mode === "snapshot only"
+        ? ["retirement-view", "list"]
+        : ["retirement-view"],
     );
   },
 );
