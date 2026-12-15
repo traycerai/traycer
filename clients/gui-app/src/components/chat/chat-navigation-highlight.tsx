@@ -214,6 +214,47 @@ export function scrollChatBlockIntoView(
 }
 
 /**
+ * The scroll offset at which `scrollChatBlockIntoView` would leave the card,
+ * centred as the browser centres it (the card's scroll margin inside the
+ * scroller's scroll padding) and kept within the scroller's range, or `null`
+ * while the card is not mounted.
+ */
+export function chatBlockCenteredScrollTop(
+  scroller: HTMLElement,
+  messageId: string,
+  blockId: string,
+): number | null {
+  const blockRoot = queryMountedChatMessageRoots(
+    scroller,
+    messageId,
+  ).reduce<HTMLElement | null>(
+    (found, root) => found ?? queryMountedChatBlock(root, blockId),
+    null,
+  );
+  if (blockRoot === null) return null;
+  const block = blockRoot.getBoundingClientRect();
+  const view = scroller.getBoundingClientRect();
+  const margin = getComputedStyle(blockRoot);
+  const padding = getComputedStyle(scroller);
+  const boxTop = block.top - pixels(margin.scrollMarginTop);
+  const boxBottom = block.bottom + pixels(margin.scrollMarginBottom);
+  const portTop = view.top + pixels(padding.scrollPaddingTop);
+  const portBottom = view.bottom - pixels(padding.scrollPaddingBottom);
+  const centered =
+    scroller.scrollTop + (boxTop + boxBottom) / 2 - (portTop + portBottom) / 2;
+  return Math.min(
+    Math.max(0, centered),
+    Math.max(0, scroller.scrollHeight - scroller.clientHeight),
+  );
+}
+
+/** A computed length in px; `auto` and anything unparsed is 0. */
+function pixels(length: string): number {
+  const value = Number.parseFloat(length);
+  return Number.isFinite(value) ? value : 0;
+}
+
+/**
  * After a row-level `scrollToIndex` has settled, the named card may still be
  * off-screen inside a tall assistant turn, or not mounted until an activity
  * group opens. If the scroller or row is absent, stop and wait for

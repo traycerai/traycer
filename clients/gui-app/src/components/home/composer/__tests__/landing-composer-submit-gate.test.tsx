@@ -1252,7 +1252,6 @@ function StagedHostChip(): ReactElement {
     <HostSwitcher
       hosts={CHIP_HOSTS}
       selected={CHIP_HOST}
-      activeHostId="host-test"
       onSelect={() => undefined}
       action={null}
       surface="inline"

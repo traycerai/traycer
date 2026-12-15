@@ -304,7 +304,7 @@ describe("<AppStatusBar />", () => {
     resourceProjection.value = null;
   });
 
-  it("renders the live resource surface while following the active host", () => {
+  it("renders live resources when following the serving computer", () => {
     render(<AppStatusBar />);
 
     expect(screen.getByTestId("app-status-bar")).not.toBeNull();
@@ -345,7 +345,7 @@ describe("<AppStatusBar />", () => {
     // when they are wanted. Nothing leaks by staying mounted: the popover
     // opens no stream under an unresolved pick (its own `streamBoundToScope`
     // gate - see `resource-monitor-popover.test.tsx`), and the segment reads
-    // dashes rather than the active host's numbers (the test right below).
+    // dashes to avoid showing the serving computer's numbers for a different pick.
     useWatchHostStore.setState({ scopedHostId: "host-b" });
     scope = hostScopeFixture({
       hosts: [HOST_A, HOST_B],
@@ -370,8 +370,7 @@ describe("<AppStatusBar />", () => {
   });
 
   it("draws no numbers from the ambient projection under an unresolved pick", () => {
-    // The registry publishes ONE projection for the window - the active
-    // host's, since the picked host cannot serve a stream of its own here.
+    // The only projection in the registry belongs to the serving computer.
     // Attribution strips it before the segment ever reads a number: real
     // data, a foreign host id, dashes on screen - never Office Linux wearing
     // Host A's readings.
@@ -412,7 +411,7 @@ describe("<AppStatusBar />", () => {
     ).not.toBeNull();
   });
 
-  it("returns to the active host from the notice", () => {
+  it("returns to the serving computer from the notice", () => {
     useWatchHostStore.setState({ scopedHostId: "host-b" });
     scope = hostScopeFixture({
       hosts: [HOST_A, HOST_B],
@@ -430,7 +429,7 @@ describe("<AppStatusBar />", () => {
     expect(useWatchHostStore.getState().scopedHostId).toBeNull();
   });
 
-  it("offers no return from the notice when the app has no active host", () => {
+  it("offers no return action when no computer serves the app", () => {
     useWatchHostStore.setState({ scopedHostId: "host-b" });
     scope = hostScopeFixture({
       hosts: [HOST_B],
@@ -466,10 +465,8 @@ describe("<AppStatusBar />", () => {
     expect(screen.queryByTestId("status-bar-host-return-to-active")).toBeNull();
   });
 
-  it("keeps the segments live for an unreachable ACTIVE host, with no pick", () => {
-    // Without a pick there is no second host to confuse this one with, and an
-    // `unreachable` active host is the routine blip the stream rides out.
-    // Blanking here would cost every single-host user a working strip.
+  it("keeps the resource segments live when the serving computer appears unreachable and there is no pick", () => {
+    // Without a pick, a temporary outage cannot mix up two computers' readings.
     scope = hostScopeFixture({ status: "unreachable" });
 
     render(<AppStatusBar />);

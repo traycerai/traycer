@@ -501,7 +501,7 @@ describe("<RemoteFolderPickerDialog />", () => {
 
   it("browses every level through exactly the requester's client", async () => {
     // The dialog is globally mounted, but a pick can start from a tab bound
-    // to a different host than the app-wide active one. The query must
+    // to a different host from the serving computer. The query must
     // receive the client handed to requestPick - never resolve its own.
     const requesterClient = makeClient();
     render(<RemoteFolderPickerDialog />);

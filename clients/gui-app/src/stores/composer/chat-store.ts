@@ -1084,8 +1084,8 @@ export interface ChatMessage {
   /**
    * The host's queue item of a person's message that must wait for the
    * running turn to end: held for the next turn, not steered into this one.
-   * Its bubble says "Waiting" and offers to end the turn. Absent on every
-   * other row, including a steer on its way.
+   * Its bubble's "Waiting" is a button that offers to end the turn. Absent on
+   * every other row, including a steer on its way, whose "Waiting" is text.
    */
   waitingForTurn?: { readonly queueItemId: string };
 }

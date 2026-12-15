@@ -238,7 +238,6 @@ function installAuthFetch(): () => void {
 function setEffectiveHost(hostId: string, revision: number): void {
   useSelectionAuthorityStore.getState().applyKernelSnapshot({
     attached: true,
-    preferredHostId: hostId,
     targetHostId: hostId,
     effectiveHostId: hostId,
     servingPeer: { kind: "computer", hostId },

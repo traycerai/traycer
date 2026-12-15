@@ -184,7 +184,7 @@ vi.mock("@/hooks/epics/use-epic-collaborators-query", () => ({
   }),
 }));
 
-/** Traycer cloud serves while a registered computer is the saved pick but offline. */
+/** Traycer cloud serves while the only registered computer is offline. */
 function serveFromCloudWithOfflineComputer(): void {
   mountTestSelectionAuthority({
     hosts: [
@@ -195,7 +195,6 @@ function serveFromCloudWithOfflineComputer(): void {
         route: "relay-refused",
       },
     ],
-    savedPick: "computer-offline",
   });
 }
 

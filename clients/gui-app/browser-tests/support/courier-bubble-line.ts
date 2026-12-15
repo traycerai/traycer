@@ -8,6 +8,11 @@ declare global {
     __courierBubbleLineRoom?: {
       readonly ready: true;
       readonly setTheme: (mode: "light" | "dark") => void;
+      readonly reactions: () => ReadonlyArray<{
+        readonly onMessageId: string;
+        readonly onBlockId: string;
+        readonly emoji: string | null;
+      }>;
       readonly appendSend: () => void;
       /** Appends a bot row while the test keeps focus on a prior action. */
       readonly appendBotMessage: () => void;

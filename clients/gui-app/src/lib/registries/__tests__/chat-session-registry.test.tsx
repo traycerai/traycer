@@ -509,7 +509,6 @@ function localEntry(
 function publishLease(lease: HostLeaseSnapshot): void {
   useSelectionAuthorityStore.getState().applyKernelSnapshot({
     attached: true,
-    preferredHostId: lease.hostId,
     targetHostId: lease.hostId,
     effectiveHostId: lease.hostId,
     servingPeer: { kind: "computer", hostId: lease.hostId },

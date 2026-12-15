@@ -30,11 +30,7 @@ interface HostSectionProps {
   readonly canPickAtDispatch?: (hostId: string) => boolean;
   /** The owner's existing task or surface identity. A missing key uses mounted history. */
   readonly historyKey?: string | null;
-  /**
-   * `bind` for the composer (window rebind). `pin` for git-diff / file-tree /
-   * new-terminal (surface-local RPC scope). Both keep undialable rows inert
-   * and omit the Active chip.
-   */
+  /** Both window and surface choices keep undialable rows inert. */
   readonly intent: Extract<HostPickIntent, "bind" | "pin">;
   /**
    * Per-host reasons THIS surface cannot use a host — the chat fork dialog's
@@ -83,7 +79,6 @@ export function WorkspaceHostSwitcher(
     <HostSwitcher
       hosts={props.hosts}
       selected={findHostOption(props.hosts, props.activeHostId)}
-      activeHostId={props.activeHostId}
       onSelect={props.onSelect}
       readHostAtDispatch={
         readHosts === undefined

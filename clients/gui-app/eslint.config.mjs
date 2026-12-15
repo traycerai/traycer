@@ -2315,8 +2315,7 @@ export default tseslint.config(
     },
   },
   {
-    // D12 write path, upper half: only Settings ▸ Activate and the bridge's
-    // composition root may reach the preferred-write API.
+    // Only the runtime provider binds the window's kernel and selection bridge.
     files: selectionAuthorityWriteAllowlist,
     rules: {
       "no-restricted-syntax": syntaxRestrictions({

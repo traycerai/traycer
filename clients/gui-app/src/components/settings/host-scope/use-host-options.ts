@@ -62,8 +62,6 @@ export interface HostOptions {
   readonly hosts: readonly HostScopeOption[];
   /** Rebuild the offered rows from the current sources at a gesture edge. */
   readonly readHosts: () => readonly HostScopeOption[];
-  /** The app-wide active host — where new work lands and the bell reads from. */
-  readonly activeHostId: string | null;
   /**
    * A host list is still on its first read, or the sandbox list is and is
    * withholding a sandbox row from the pickers (`sandboxSummariesPending`).
@@ -418,7 +416,6 @@ export function useHostOptions(): HostOptions {
         nowMs,
       });
     },
-    activeHostId,
     isLoading:
       directoryQuery.isLoading || registryQuery.isLoading || sandboxesPending,
     directoryResolved: directory !== undefined || directoryQuery.isError,

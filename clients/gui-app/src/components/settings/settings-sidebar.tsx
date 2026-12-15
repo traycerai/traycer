@@ -258,7 +258,6 @@ function SettingsSidebarHostPicker(props: {
       hosts={hosts}
       selected={scope.host}
       readHostAtDispatch={scope.readHostAtDispatch}
-      activeHostId={scope.activeHostId}
       onSelect={scope.setHostId}
       onAccepted={recordAccepted}
       recentIds={recentIds}

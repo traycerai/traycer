@@ -221,7 +221,7 @@ describe("<SwitcherAgentIcon /> owner-host scoping", () => {
   // `useEpicArtifactRecords()` row resolves legacy null ownership to a session
   // fallback, so the icon deliberately reads the projection rather than the
   // openable record.
-  it("reads status under the chat's own host, not the active one", () => {
+  it("reads status from the host named by the chat projection", () => {
     state.ownerHostId = "host-A";
     state.gui = "claude";
     render(

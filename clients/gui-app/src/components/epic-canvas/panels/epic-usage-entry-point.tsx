@@ -27,12 +27,9 @@ import {
  * overview. Mounted once per open task; the task's own Usage opens from its
  * menu ({@link EpicUsageMenuItem}).
  *
- * Resolves against the EPIC SESSION's host, not `useTabHostId` and not the
- * app-wide effective host: activation or failover can move the effective
- * host while `EpicSessionProvider` still renders its retained session, and
- * asking that other host for this task's usage would show another machine's
- * figures, or an error. With no session host, the dialog gets a null client
- * rather than the effective host the client hook falls back to.
+ * Read usage from the task's session host. During failover the retained
+ * session may still belong to another computer. Until the session has a
+ * host, keep the dialog's client null to avoid showing unrelated figures.
  */
 export function EpicUsageRequestDialog(props: {
   readonly epicId: string;

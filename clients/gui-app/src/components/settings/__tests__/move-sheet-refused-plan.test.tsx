@@ -120,7 +120,6 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
         name: "Old laptop",
       }),
     ],
-    activeHostId: "8f0c2a4e-5b1d-4c3e-9a7f-1e2d3c4b5a60",
   });
   return { useHostOptions: () => options };
 });

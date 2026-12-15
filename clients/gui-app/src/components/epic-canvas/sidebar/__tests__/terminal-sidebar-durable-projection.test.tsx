@@ -200,7 +200,7 @@ describe("terminal sidebar durable projection rows", () => {
     cleanup();
   });
 
-  it("renders outside TabHostProvider from the active host's durable stream", () => {
+  it("renders outside TabHostProvider from the epic session host's durable stream", () => {
     const { getByTestId, queryByTestId } = render(
       wrapper(<TerminalsPanelBody epicId={EPIC_ID} tabId={TAB_ID} />),
     );

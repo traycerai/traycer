@@ -174,16 +174,12 @@ async function startSignedInHoldingToken(
     expect(env.runnerHost.hostTokens.current(USER_ID, COMPUTER)).not.toBeNull();
   }
 
-  const authority = mountTestSelectionAuthority({
+  mountTestSelectionAuthority({
     hosts: [
       { hostId: COMPUTER, kind: "local", teamOwned: false, route: "relay" },
     ],
     localHostId: COMPUTER,
-    savedPick: COMPUTER,
     readyComputers: [COMPUTER],
-  });
-  await act(async () => {
-    expect(await authority.activate(COMPUTER)).toEqual({ ok: true });
   });
   expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe(COMPUTER);
   render(<AccessCheckNotice />);

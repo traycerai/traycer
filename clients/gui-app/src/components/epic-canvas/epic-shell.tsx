@@ -9,7 +9,8 @@
 import { EpicUsageRequestDialog } from "@/components/epic-canvas/panels/epic-usage-entry-point";
 import { useCloseRealTabsWhenNotEditable } from "@/hooks/browser/use-close-real-tabs-when-not-editable";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { use, useEffect, useMemo, useState } from "react";
+import { use, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { displayTaskStore } from "@/lib/perf/open-timing";
 import {
   RestoredCanvasGeometry,
   TileCanvas,
@@ -76,7 +77,11 @@ interface EpicShellProps {
  */
 export function EpicShell(props: EpicShellProps) {
   const { epicId, tabId, active } = props;
-  const sessionReady = useMaybeOpenEpicHandle() !== null;
+  const handle = useMaybeOpenEpicHandle();
+  const sessionReady = handle !== null;
+  useLayoutEffect(() => {
+    if (active && handle !== null) return displayTaskStore(tabId, handle.store);
+  }, [active, handle, tabId]);
   const presentation = use(EpicSessionPresentationContext);
   const { failure, successor, readOnly } = epicShellPresentation(presentation);
   // A restart can take the entire canvas out through the session gate.

@@ -118,6 +118,7 @@ function composerMode(
 ): HostSwitcherComposerMode {
   return {
     viewerUserId: VIEWER,
+    showConnectComputer: false,
     inThisTask: null,
     subLinesFor: () => [],
     tagFor: () => null,
@@ -163,7 +164,6 @@ function picker(props: {
       inertExceptHostId={null}
       hosts={props.hosts}
       selected={props.selected ?? LAPTOP}
-      activeHostId={LAPTOP.hostId}
       onSelect={props.onSelect ?? onSelect}
       readHostAtDispatch={props.readHostAtDispatch}
       onAccepted={onAccepted}

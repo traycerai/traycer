@@ -27,7 +27,7 @@ describe("the pool dial an unserved card waits on", () => {
     const { authority, endpoint, presentationKind } =
       await servedTasksLoseTheirPoolFloor(
         POOL_KEEPS_MISSING_THE_FLOOR,
-        { computers: [computer], savedPick: computer.hostId },
+        { computers: [computer] },
         [FIRST_TASK],
       );
     act(() => {

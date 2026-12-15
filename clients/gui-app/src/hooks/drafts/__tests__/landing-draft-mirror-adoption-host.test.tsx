@@ -31,11 +31,10 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
     hostId === null ? null : {},
 }));
 
-// Traycer cloud serves while the saved pick is still connecting.
-function cloudServesWhilePickConnects(): void {
+function cloudServesWhileLocalConnects(): void {
   const authority = mountTestSelectionAuthority({
     hosts: [
-      { hostId: "pick-host", kind: "remote", teamOwned: false, route: "relay" },
+      { hostId: "local-host", kind: "local", teamOwned: false, route: "relay" },
       {
         hostId: "pinned-host",
         kind: "remote",
@@ -43,21 +42,19 @@ function cloudServesWhilePickConnects(): void {
         route: "relay",
       },
     ],
-    savedPick: "pick-host",
+    localHostId: "local-host",
     pool: "ready",
   });
   expect(authority.snapshot()).toMatchObject({
-    effectiveHostId: "pick-host",
+    effectiveHostId: "local-host",
     servingPeer: { kind: "pool" },
   });
 }
 
-// Another ready computer serves while the saved pick is still connecting: the
-// connect window a pick goes through when a computer can serve.
-function computerServesWhilePickConnects(): void {
+function computerServesWhileLocalConnects(): void {
   const authority = mountTestSelectionAuthority({
     hosts: [
-      { hostId: "pick-host", kind: "remote", teamOwned: false, route: "relay" },
+      { hostId: "local-host", kind: "local", teamOwned: false, route: "relay" },
       {
         hostId: "serving-host",
         kind: "remote",
@@ -65,12 +62,12 @@ function computerServesWhilePickConnects(): void {
         route: "relay",
       },
     ],
-    savedPick: "pick-host",
+    localHostId: "local-host",
     readyComputers: ["serving-host"],
     pool: "ready",
   });
   expect(authority.snapshot()).toMatchObject({
-    effectiveHostId: "pick-host",
+    effectiveHostId: "local-host",
     servingPeer: { kind: "computer", hostId: "serving-host" },
   });
 }
@@ -85,28 +82,28 @@ describe("landing draft adoption host", () => {
     useSurfaceHostSelectionStore.setState({ selections: {} });
   });
 
-  it("stays on the pick while Traycer cloud serves and the pick connects", () => {
-    cloudServesWhilePickConnects();
+  it("stays local while Traycer cloud serves and the local computer connects", () => {
+    cloudServesWhileLocalConnects();
     render(<LandingDraftMirrorMount />);
 
-    expect(landingPlacementHostId()).toBe("pick-host");
+    expect(landingPlacementHostId()).toBe("local-host");
     expect(
-      landingRowIsForeign({ origin: "own", adoption: adoptedOn("pick-host") }),
+      landingRowIsForeign({ origin: "own", adoption: adoptedOn("local-host") }),
     ).toBe(false);
   });
 
-  it("stays on the pick while another computer serves and the pick connects", () => {
-    computerServesWhilePickConnects();
+  it("stays local while another computer serves and the local computer connects", () => {
+    computerServesWhileLocalConnects();
     render(<LandingDraftMirrorMount />);
 
-    expect(landingPlacementHostId()).toBe("pick-host");
+    expect(landingPlacementHostId()).toBe("local-host");
     expect(
-      landingRowIsForeign({ origin: "own", adoption: adoptedOn("pick-host") }),
+      landingRowIsForeign({ origin: "own", adoption: adoptedOn("local-host") }),
     ).toBe(false);
   });
 
-  it("follows an honoured composer pin over the pick", () => {
-    cloudServesWhilePickConnects();
+  it("follows an honoured composer pin over the local computer", () => {
+    cloudServesWhileLocalConnects();
     useSurfaceHostSelectionStore.setState({
       selections: { [composerSurfaceKey(browserTabId())]: "pinned-host" },
     });

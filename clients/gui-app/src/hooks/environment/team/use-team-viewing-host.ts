@@ -26,7 +26,7 @@ interface ViewingHostState {
   readonly visit: (viewerId: string, hostId: string) => void;
 }
 
-/** Window-local viewing choices never activate or wake a host. */
+/** Viewing a host in this window leaves it asleep and preserves the serving peer. */
 const useViewingHosts = create<ViewingHostState>((set) => ({
   picks: {},
   recent: {},

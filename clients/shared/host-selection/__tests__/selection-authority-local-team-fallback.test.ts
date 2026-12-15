@@ -44,34 +44,29 @@ function proveReady(
 }
 
 describe("SelectionAuthorityEngine local team fallback", () => {
-  it("skips a previously effective remote team host in MRU order", async () => {
+  it("skips a previously effective remote host in MRU order once it becomes team-owned", () => {
     const authority = createTestAuthority({
       initialFleet: {
         identityGeneration: 0,
         localHostId: null,
-        hosts: [remoteHost("team", false), fleetHost("personal", "remote")],
+        hosts: [remoteHost("a-team", false), fleetHost("b-personal", "remote")],
       },
       initialIdentityKey: identityKey,
       clock: createFakeAuthorityClock(0),
     });
-    const { engine, fleet, preferredStore } = authority;
+    const { engine, fleet } = authority;
     const incarnationId = attachReporter(engine);
 
-    await expect(
-      engine.activate(reporterId, incarnationId, "team"),
-    ).resolves.toEqual({ ok: true });
-    expect(engine.snapshot().effectiveHostId).toBe("team");
-    proveReady(authority, incarnationId, "team");
-    proveReady(authority, incarnationId, "personal");
+    expect(engine.snapshot().effectiveHostId).toBe("a-team");
+    proveReady(authority, incarnationId, "a-team");
+    proveReady(authority, incarnationId, "b-personal");
 
     fleet.publish(0, null, [
-      remoteHost("team", true),
-      fleetHost("personal", "remote"),
+      remoteHost("a-team", true),
+      fleetHost("b-personal", "remote"),
     ]);
 
-    expect(engine.snapshot().preferredHostId).toBeNull();
-    expect(preferredStore.load(identityKey)).toBeNull();
-    expect(engine.snapshot().effectiveHostId).toBe("personal");
+    expect(engine.snapshot().effectiveHostId).toBe("b-personal");
     authority.dispose();
   });
 
@@ -93,7 +88,6 @@ describe("SelectionAuthorityEngine local team fallback", () => {
       fleetHost("personal-second", "remote"),
     ]);
 
-    expect(authority.engine.snapshot().preferredHostId).toBeNull();
     expect(
       authority.engine
         .snapshot()

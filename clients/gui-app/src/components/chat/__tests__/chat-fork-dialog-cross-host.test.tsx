@@ -1980,7 +1980,6 @@ describe("ChatForkDialog cross-host routing", () => {
             route: "relay" as const,
           },
         ],
-        savedPick: TAB_HOST_ID,
         readyComputers: [OTHER_HOST_ID],
       });
       renderDialog(
@@ -2033,7 +2032,6 @@ describe("ChatForkDialog cross-host routing", () => {
             route: "relay" as const,
           },
         ],
-        savedPick: TAB_HOST_ID,
         readyComputers: [OTHER_HOST_ID],
       });
       const target = forkTarget({

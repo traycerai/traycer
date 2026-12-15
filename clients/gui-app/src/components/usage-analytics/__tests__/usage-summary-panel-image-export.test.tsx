@@ -200,10 +200,8 @@ function renderPanel(
   handler: (request: UsageSummaryRequest) => UsageSummaryResponse,
   initial: UsageOwnerControl,
 ): { readonly setControl: (control: UsageOwnerControl) => void } {
-  // A client no longer binds an active host of its own: the host row lives in
-  // `host-connection-registry` and a consumer addresses one host through a
-  // REQUESTER, which is a routing view over this spine rather than a second
-  // client. Matches `usage-summary-panel-host-scope.test.tsx`.
+  // The connection registry owns the host row. The requester routes calls
+  // to that host through the shared client.
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     schedulingPolicy: hostRpcSchedulingPolicy,

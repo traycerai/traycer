@@ -206,7 +206,7 @@ describe("actionsSource", () => {
       hosts: [
         { hostId: "h1", kind: "local", teamOwned: false, route: "relay" },
       ],
-      savedPick: "h1",
+      localHostId: "h1",
       readyComputers: ["h1"],
     });
     useLandingNewTabAvailability.setState({
