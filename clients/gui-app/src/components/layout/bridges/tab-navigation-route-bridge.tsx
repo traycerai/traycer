@@ -255,6 +255,9 @@ function hrefWithSystemModal(
 ): string {
   if (!overlay.settingsOverlay && !overlay.historyOverlay) return href;
   const url = new URL(href, "http://restored.invalid");
+  // Only the modal open now: one the restored route carried is not reopened.
+  url.searchParams.delete("settingsOverlay");
+  url.searchParams.delete("historyOverlay");
   url.searchParams.set(
     overlay.settingsOverlay ? "settingsOverlay" : "historyOverlay",
     "true",
