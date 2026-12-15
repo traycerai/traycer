@@ -106,7 +106,7 @@ function Strip(props: {
   const setScrollExtras = useCallback((node: HTMLDivElement | null) => {
     scrollerRef.current = node;
   }, []);
-  const { setScrollerNode: setScrollerRef } = useStripScroller({
+  const setScrollerRef = useStripScroller({
     axis: HORIZONTAL_STRIP_AXIS,
     activeItemId: props.activeItemId,
     itemCount: props.items.length,
@@ -256,6 +256,13 @@ beforeEach(() => {
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(
     function (this: HTMLElement): number {
       return this.dataset.stripAxis === "x" ? scrollerWidth : SCROLLER_WIDTH;
+    },
+  );
+  vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockImplementation(
+    function (this: HTMLElement): number {
+      if (this.dataset.stripAxis !== "x") return SCROLLER_WIDTH;
+      const count = this.querySelectorAll("[data-strip-item-id]").length;
+      return Math.max(scrollerWidth, count * SLOT_WIDTH);
     },
   );
   // The shim answers every media query but a px width with `false`, and the

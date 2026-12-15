@@ -1299,7 +1299,6 @@ describe("<SideTabStrip />", () => {
       await renderStrip("/elsewhere", LEFT_STRIP);
       await screen.findByTestId("tab-epic-e-beta");
       expect(geometry.scrolled()).toBe(0);
-      expect(geometry.reads()).toBe(0);
       act(() => DeliverableResizeObserver.deliver());
 
       // Beta's row sits 100px past the scroller's 300px bottom edge.
@@ -1310,12 +1309,80 @@ describe("<SideTabStrip />", () => {
       act(() => {
         useTabsStore.setState({ activeItemId: tabItemId(beta) });
       });
+      expect(geometry.reads()).toBeGreaterThan(0);
+      expect(geometry.scrolled()).toBe(100);
+
+      geometry.resetReads();
+      act(() => DeliverableResizeObserver.deliver());
+      expect(geometry.reads()).toBe(0);
+      expect(geometry.scrolled()).toBe(100);
+    } finally {
+      geometry.restore();
+      DeliverableResizeObserver.instances.clear();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("skips selected geometry when an activated row fits in the scroller", async () => {
+    const refs = openEpicTabs(["Alpha", "Beta"]);
+    const selected = { top: 40, bottom: 72 };
+    const geometry = installRevealGeometry(() => selected);
+    DeliverableResizeObserver.instances.clear();
+    vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
+    try {
+      await renderStrip("/elsewhere", LEFT_STRIP);
+      const scroller = screen.getByTestId("header-tab-strip-scroll");
+      Object.defineProperties(scroller, {
+        clientHeight: { configurable: true, value: 300 },
+        scrollHeight: { configurable: true, value: 300 },
+      });
+      const beta = refs.at(1);
+      if (beta === undefined) throw new Error("expected two tabs");
+      geometry.resetReads();
+
+      act(() => {
+        useTabsStore.setState({ activeItemId: tabItemId(beta) });
+      });
+
       expect(geometry.reads()).toBe(0);
       expect(geometry.scrolled()).toBe(0);
+    } finally {
+      geometry.restore();
+      DeliverableResizeObserver.instances.clear();
+      vi.unstubAllGlobals();
+    }
+  });
 
-      act(() => DeliverableResizeObserver.deliver());
-      expect(geometry.scrolled()).toBe(100);
-      expect(geometry.reads()).toBeGreaterThan(0);
+  it("keeps the reveal position across two activations before observer delivery", async () => {
+    const refs = openEpicTabs(["Alpha", "Beta"]);
+    const alpha = refs.at(0);
+    const beta = refs.at(1);
+    if (alpha === undefined || beta === undefined)
+      throw new Error("expected two tabs");
+    const geometry = installRevealGeometry(() =>
+      useTabsStore.getState().activeItemId === tabItemId(alpha)
+        ? { top: 260, bottom: 292 }
+        : { top: 292, bottom: 324 },
+    );
+    DeliverableResizeObserver.instances.clear();
+    vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
+    try {
+      await renderStrip("/elsewhere", LEFT_STRIP);
+      const scroller = screen.getByTestId("header-tab-strip-scroll");
+      Object.defineProperties(scroller, {
+        clientHeight: { configurable: true, value: 300 },
+        scrollHeight: { configurable: true, value: 600 },
+      });
+
+      act(() => {
+        useTabsStore.setState({ activeItemId: tabItemId(beta) });
+      });
+      expect(geometry.scrolled()).toBe(24);
+
+      act(() => {
+        useTabsStore.setState({ activeItemId: tabItemId(alpha) });
+      });
+      expect(geometry.scrolled()).toBe(24);
     } finally {
       geometry.restore();
       DeliverableResizeObserver.instances.clear();

@@ -90,7 +90,7 @@ export function SideStripRowList(props: {
   );
   const handlers = useSideStripHandlers(controller);
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
-  const { setScrollerNode } = useStripScroller({
+  const setScrollerNode = useStripScroller({
     axis: VERTICAL_STRIP_AXIS,
     activeItemId,
     itemCount: headerItemIds.length,

@@ -230,13 +230,13 @@ export function TaskList(props: {
   }, [activeEpicId, activeTabId, columnDrawn, panelShown]);
   const handlers = useSideStripHandlers(controller);
   const [listNode, setListNode] = useState<HTMLDivElement | null>(null);
-  const { setScrollerNode, flushPendingReveal } = useStripScroller({
+  const setScrollerNode = useStripScroller({
     axis: VERTICAL_STRIP_AXIS,
     activeItemId: controller.activeItemId,
     itemCount: controller.headerItemIds.length,
     extraRef: setListNode,
   });
-  useSectionFocusKept(listNode, drawn, flushPendingReveal);
+  useSectionFocusKept(listNode, drawn);
   const draggedItemId = useActiveHeaderTab()?.stripItemId ?? null;
   const context: RowContext = {
     controller,
@@ -388,7 +388,6 @@ interface FocusedSectionControl {
 function useSectionFocusKept(
   list: HTMLElement | null,
   drawn: readonly DrawnSection[],
-  flushPendingReveal: () => void,
 ): void {
   const last = useRef<FocusedSectionControl | null>(null);
   useEffect(() => {
@@ -416,14 +415,9 @@ function useSectionFocusKept(
       const active = list.ownerDocument.activeElement;
       if (active !== null && active !== list.ownerDocument.body) return;
       last.current = null;
-      const replacement = replacementOf(focusRootOf(list), control);
-      if (replacement === null) return;
-      // The selected row can be far from the control that inherits focus.
-      // Let focus scroll last, even on a switch that kept the same row count.
-      flushPendingReveal();
-      replacement.focus();
+      replacementOf(focusRootOf(list), control)?.focus();
     });
-  }, [list, drawn, flushPendingReveal]);
+  }, [list, drawn]);
 }
 
 /** What holds the list and the switcher's row: the strip, or the phone's drawer. */

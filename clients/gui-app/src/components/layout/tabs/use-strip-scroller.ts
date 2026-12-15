@@ -22,18 +22,15 @@ import {
 /**
  * The DOM mechanics every tab strip's scroller shares, along the strip's own
  * axis: the commit re-base over every strip item, keeping the active member
- * in view (L-146), and the trailing drop slot. The callback ref shares the
- * scrolling element with `extraRef`.
+ * in view (L-146), and the trailing drop slot. Returns the callback ref for
+ * the scrolling element; `extraRef` also receives it.
  */
 export function useStripScroller(input: {
   readonly axis: StripAxis;
   readonly activeItemId: string | null;
   readonly itemCount: number;
   readonly extraRef: ((node: HTMLDivElement | null) => void) | null;
-}): {
-  readonly setScrollerNode: (node: HTMLDivElement | null) => void;
-  readonly flushPendingReveal: () => void;
-} {
+}): (node: HTMLDivElement | null) => void {
   const { axis, activeItemId, itemCount, extraRef } = input;
   // Parent layout effects run AFTER every child's, so by here every strip item
   // has registered and published its current target. Driving the re-base from
@@ -68,54 +65,30 @@ export function useStripScroller(input: {
     const scroller = scrollerRef.current;
     if (scroller !== null) revealSelectedMember(scroller, axis);
   }, [axis]);
-  const pendingReveal = useRef<(() => void) | null>(null);
-  const flushPendingReveal = useCallback(() => {
-    const reveal = pendingReveal.current;
-    pendingReveal.current = null;
-    reveal?.();
-  }, []);
+  // On the activation CHANGE, and in a layout effect so the reveal lands in
+  // the same paint as the newly active tab. Deliberately NOT on every render:
+  // the strip is a scroller the user also drives by hand, and a per-commit
+  // reveal would haul their position back on every unrelated re-render. The
+  // item count rides along because opening or closing a tab moves the active
+  // one without changing which tab it is.
   useLayoutEffect(() => {
-    // The top strip plans its selection slide later in this layout pass.
-    // It needs the scroll settled before checking whether both tabs fit.
-    if (axis.id === "x") {
-      revealActiveMember();
-      return;
-    }
+    revealActiveMember();
+  }, [activeItemId, itemCount, revealActiveMember]);
+  // The other way a whole tab becomes a clipped one, with no activation to key
+  // on: the strip shrinks under it - a window resize, a panel opening beside
+  // it, a collapse. Writing the scroll offset changes no box, so this cannot
+  // re-enter.
+  useEffect(() => {
     const scroller = scrollerRef.current;
     if (scroller === null) return;
-    // Re-observe on a side-strip activation or membership change. The
-    // initial delivery reveals after layout and before paint, unless focus
-    // recovery needed that reveal first. Later resizes always reveal.
-    pendingReveal.current = revealActiveMember;
-    let initial = true;
     const observer = new ResizeObserver(() => {
-      if (initial) {
-        initial = false;
-        flushPendingReveal();
-      } else {
-        revealActiveMember();
-      }
+      revealActiveMember();
     });
     observer.observe(scroller);
     return () => {
       observer.disconnect();
-      pendingReveal.current = null;
     };
-  }, [
-    axis.id,
-    activeItemId,
-    itemCount,
-    revealActiveMember,
-    flushPendingReveal,
-  ]);
-  useEffect(() => {
-    // Keep the top strip's resize subscription stable across closes. A new
-    // observer would reveal against temporary exit spacers after the close
-    // animation has already chosen the final scroll position.
-    if (axis.id === "x")
-      return observeStripSize(scrollerRef.current, revealActiveMember);
-    return undefined;
-  }, [axis.id, revealActiveMember]);
+  }, [revealActiveMember]);
   // Trailing slot: the strip's empty space after the last item accepts drops
   // at index `itemCount` (both reorder and tear-off).
   const trailingSlotData = useMemo<HeaderTabSlotDropData>(
@@ -134,7 +107,7 @@ export function useStripScroller(input: {
   // every render detaches and re-attaches the node on every owner every
   // commit - which for dnd-kit means the drop slot is momentarily
   // unregistered mid-drag.
-  const setScrollerNode = useCallback(
+  return useCallback(
     (node: HTMLDivElement | null): void => {
       trailingSlotRef(node);
       scrollerRef.current = node;
@@ -142,16 +115,6 @@ export function useStripScroller(input: {
     },
     [trailingSlotRef, extraRef],
   );
-  return { setScrollerNode, flushPendingReveal };
-}
-
-function observeStripSize(scroller: HTMLElement | null, reveal: () => void) {
-  if (scroller === null) return;
-  const observer = new ResizeObserver(reveal);
-  observer.observe(scroller);
-  return () => {
-    observer.disconnect();
-  };
 }
 
 /**
@@ -201,7 +164,16 @@ export function revealSelectedMember(
   axis: StripAxis,
 ): void {
   const member = selectedStripMember(scroller);
-  if (member !== null) {
-    revealMemberAlongAxis(scroller, member, axis, readTranslate(member, axis));
-  }
+  if (member === null) return;
+  // Each activation can change the scroll position inherited by the next,
+  // even when both happen before paint. Keep that ordering, but skip the
+  // transform and both rectangles when the strip has no room to scroll.
+  const horizontal = axis.id === "x";
+  const extent = horizontal ? scroller.clientWidth : scroller.clientHeight;
+  if (
+    extent > 0 &&
+    (horizontal ? scroller.scrollWidth : scroller.scrollHeight) <= extent
+  )
+    return;
+  revealMemberAlongAxis(scroller, member, axis, readTranslate(member, axis));
 }
