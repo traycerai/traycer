@@ -110,9 +110,9 @@ import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-st
 import { getProcessMemoryRuntime } from "@/stores/replica-memory/process-memory-accountant";
 import {
   transcriptListRows,
-  transcriptRowsForView,
   visibleOrdinalRange,
 } from "@/stores/chats/transcript-list-rows";
+import { transcriptReadyStretches } from "@/stores/chats/transcript-ready-rows";
 import {
   renderedRowStamp,
   renderedTailIsCurrent,
@@ -21524,15 +21524,20 @@ describe("passive follow repair for hidden bot rows", () => {
           expect(withheldRowIds.has(first.rowId)).toBe(true);
           // With a hydrated tail and no greeting or history cut, the production
           // view keeps every undecided placeholder and masks withheld models.
-          const rows = transcriptRowsForView(
-            transcriptListRows({
+          const stretches = transcriptReadyStretches({
+            rows: transcriptListRows({
               window,
               rendered: drawn,
               splitLongTurns: false,
               oldHistory: null,
             }),
-            { withheldRowIds, hidesUnloadedRow: courierHidesUnloadedRow },
-          );
+            view: {
+              withheldRowIds,
+              hidesIndexedRow: courierHidesUnloadedRow,
+            },
+            rowCount: window.rowCount,
+          });
+          const rows = stretches[stretches.length - 1].rows;
           expect(rows.map(({ key }) => key)).toEqual([reader.messageId]);
           expect(visibleOrdinalRange(rows, 0, rows.length)).toEqual({
             fromOrdinal: 0,
@@ -22091,15 +22096,20 @@ describe("passive follow repair for hidden bot rows", () => {
               withheldRowIds.has(first.rowId) &&
                 withheldRowIds.has(second.rowId),
             ).toBe(true);
-            const listRows = transcriptRowsForView(
-              transcriptListRows({
+            const stretches = transcriptReadyStretches({
+              rows: transcriptListRows({
                 window,
                 rendered: visible,
                 splitLongTurns: false,
                 oldHistory: null,
               }),
-              { withheldRowIds, hidesUnloadedRow: courierHidesUnloadedRow },
-            );
+              view: {
+                withheldRowIds,
+                hidesIndexedRow: courierHidesUnloadedRow,
+              },
+              rowCount: window.rowCount,
+            });
+            const listRows = stretches[stretches.length - 1].rows;
             expect(listRows.map(({ key }) => key)).toEqual([reader.messageId]);
             return renderedTailIsCurrent(
               {

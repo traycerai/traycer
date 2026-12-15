@@ -39,10 +39,12 @@ import {
 } from "@/stores/chats/setup-card-rows";
 import {
   transcriptListRows,
-  transcriptRowsForView,
   type TranscriptListRow,
-  type TranscriptRowView,
 } from "@/stores/chats/transcript-list-rows";
+import {
+  transcriptReadyStretches,
+  type TranscriptReadyView,
+} from "@/stores/chats/transcript-ready-rows";
 import { createRecoveryLedger } from "@/stores/chats/recovery-ledger";
 import {
   applyIndexChange,
@@ -1902,13 +1904,20 @@ describe("passive proof during mixed setup hydration", () => {
     return measuredViewTailIsCurrent(window, rows, readerId, undefined);
   }
 
+  function readyTailRows(
+    rows: readonly TranscriptListRow[],
+    view: TranscriptReadyView,
+    rowCount: number,
+  ): readonly TranscriptListRow[] {
+    const stretches = transcriptReadyStretches({ rows, view, rowCount });
+    return stretches[stretches.length - 1].rows;
+  }
+
   function measuredViewTailIsCurrent(
     window: TranscriptWindow,
     rows: readonly TranscriptListRow[],
     readerId: string,
-    view:
-      | Pick<TranscriptRowView, "withheldRowIds" | "hidesIndexedRow">
-      | undefined,
+    view: TranscriptReadyView | undefined,
   ): boolean {
     const withheldRowIds = view?.withheldRowIds;
     const hidesIndexedRow = view?.hidesIndexedRow;
@@ -3477,11 +3486,11 @@ describe("passive proof during mixed setup hydration", () => {
         .filter((message) => !drawn.some(({ id }) => id === message.id))
         .map(({ id }) => id),
     );
-    const rowView = {
+    const rowView: TranscriptReadyView = {
       withheldRowIds,
-      hidesUnloadedRow: courierHidesUnloadedRow,
+      hidesIndexedRow: courierHidesUnloadedRow,
     };
-    const rows = transcriptRowsForView(list, rowView);
+    const rows = readyTailRows(list, rowView, window.rowCount);
     expect(rows.map((row) => [row.key, row.ordinal])).toEqual([
       [readerId, 0],
       [latestId, 2],
@@ -3502,7 +3511,7 @@ describe("passive proof during mixed setup hydration", () => {
       null,
       null,
     );
-    const incomplete = transcriptRowsForView(
+    const incomplete = readyTailRows(
       transcriptListRows({
         window: withoutAnswer,
         rendered: drawn,
@@ -3510,6 +3519,7 @@ describe("passive proof during mixed setup hydration", () => {
         oldHistory: null,
       }),
       rowView,
+      withoutAnswer.rowCount,
     );
     expect(incomplete.map((row) => row.key)).toEqual([readerId, latestId]);
     expect(
@@ -3660,16 +3670,14 @@ describe("passive proof during mixed setup hydration", () => {
       expect(
         planTranscriptHydration(window, { fromOrdinal: 0, toOrdinal: 3 }, []),
       ).toBeNull();
-      const rowView = {
+      const rowView: TranscriptReadyView = {
         withheldRowIds: new Set<string>(),
-        hidesIndexedRow: stable ? courierHidesUnloadedRow : undefined,
-        hidesUnloadedRow: stable
-          ? courierHidesUnloadedRow
-          : (_entry: RowSkeletonEntry | null, ordinal: number) => ordinal === 1,
+        hidesIndexedRow: stable ? courierHidesUnloadedRow : () => false,
       };
-      const shown = transcriptRowsForView(
+      const shown = readyTailRows(
         setupTranscriptRows(window, []),
         rowView,
+        window.rowCount,
       );
       expect(shown.map(({ key }) => key)).toEqual([readerId, latestId]);
       expect(measuredViewTailIsCurrent(window, shown, readerId, rowView)).toBe(
@@ -3688,12 +3696,15 @@ describe("passive proof during mixed setup hydration", () => {
       null,
       null,
     );
-    const rowView = {
+    const rowView: TranscriptReadyView = {
       withheldRowIds: new Set<string>(),
       hidesIndexedRow: courierHidesUnloadedRow,
-      hidesUnloadedRow: courierHidesUnloadedRow,
     };
-    const rows = transcriptRowsForView(setupTranscriptRows(ready, []), rowView);
+    const rows = readyTailRows(
+      setupTranscriptRows(ready, []),
+      rowView,
+      ready.rowCount,
+    );
     expect(rows.map(({ key }) => key)).toEqual([reader.messageId]);
     expect(
       measuredViewTailIsCurrent(ready, rows, reader.messageId, rowView),
@@ -3785,11 +3796,11 @@ describe("passive proof during mixed setup hydration", () => {
       messages: raw,
       judgingApprovalIds: new Set(),
     });
-    const rowView = {
+    const rowView: TranscriptReadyView = {
       withheldRowIds: new Set([hiddenId]),
-      hidesUnloadedRow: courierHidesUnloadedRow,
+      hidesIndexedRow: courierHidesUnloadedRow,
     };
-    const rows = transcriptRowsForView(
+    const rows = readyTailRows(
       transcriptListRows({
         window,
         rendered: projected,
@@ -3797,6 +3808,7 @@ describe("passive proof during mixed setup hydration", () => {
         oldHistory: null,
       }),
       rowView,
+      window.rowCount,
     );
     expect(rows.map(({ key }) => key)).toEqual([readerId, latestId]);
     expect(
