@@ -171,7 +171,7 @@ describe("validateVersionedStreamRpcRegistry", () => {
     );
     expect(
       hostStreamRpcRegistry["notifications.subscribe"][1].latestMinor,
-    ).toBe(1);
+    ).toBe(2);
     // The host feed's @1.9 carries copy deltas, @1.10 per-severity summaries
     // and @1.11 `request.opened`; cloudFeed @1.10 adds `request.opened`, @1.9
     // collaboration notices, @1.8 its read-only retirement widening and @1.7
