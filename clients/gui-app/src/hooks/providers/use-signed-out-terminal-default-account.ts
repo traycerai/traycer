@@ -8,11 +8,11 @@ import type {
 import type { ProvidersListResponse } from "@traycer/protocol/host/provider-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
-  defaultProfileForSignedOutTerminal,
+  firstUsableNamedProfileId,
   isDefinitiveProviderAuthStatus,
   isHarnessRowSignedOut,
   isProviderAmbientAuthenticated,
-  soleSignedInProfileFromRows,
+  isProviderAmbientSignedOut,
   usableNamedProfileId,
 } from "@traycer-clients/shared/providers/provider-ambient-auth";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
@@ -59,16 +59,13 @@ function defaultProfileId(
   const saved = usableNamedProfileId(provider, seededProfileId);
   const remembered =
     explicit === null ? null : usableNamedProfileId(provider, local);
+  const signedOut =
+    isProviderAmbientSignedOut(provider) ||
+    (catalogSignedOut && provider.localSignIn?.status !== "disabled");
   return (
     saved ??
     remembered ??
-    defaultProfileForSignedOutTerminal(provider, null) ??
-    (catalogSignedOut && provider.localSignIn?.status !== "disabled"
-      ? soleSignedInProfileFromRows({
-          profiles: provider.profiles,
-          ambientSignedOut: true,
-        })
-      : null)
+    (signedOut ? firstUsableNamedProfileId(provider) : null)
   );
 }
 
@@ -220,17 +217,15 @@ export function useSignedOutTerminalDefaultAccount(
     pin?.kind === "removed" ||
     (pin?.kind === "row" &&
       !isDefinitiveProviderAuthStatus(pin.profile.auth.status));
+  const evidence: AccountCatalogEvidence = {
+    harnesses: catalog.data?.harnesses,
+    catalogUpdatedAt: catalog.dataUpdatedAt,
+    providerUpdatedAt,
+  };
   const profileId = useComposerDefaultProfileId(
     hostId,
     harnessId,
-    {
-      provider,
-      evidence: {
-        harnesses: catalog.data?.harnesses,
-        catalogUpdatedAt: catalog.dataUpdatedAt,
-        providerUpdatedAt,
-      },
-    },
+    { provider, evidence },
     seededProfileId,
   );
   const explicitLocalPin = useComposerHarnessMemoryStore(
@@ -241,6 +236,7 @@ export function useSignedOutTerminalDefaultAccount(
     profileId,
     explicitLocalPin,
     holdSeed,
+    catalogSignedOut: newerCatalogReportsLocalSignOut(evidence, harnessId),
   });
 
   // Synchronize the imperative Send source before the picker paints.
@@ -263,8 +259,10 @@ function defaultAccountForComposer(input: {
   readonly profileId: string | null;
   readonly explicitLocalPin: boolean;
   readonly holdSeed: boolean;
+  readonly catalogSignedOut: boolean;
 }): string | null | undefined {
-  const { provider, profileId, explicitLocalPin, holdSeed } = input;
+  const { provider, profileId, explicitLocalPin, holdSeed, catalogSignedOut } =
+    input;
   if (holdSeed) return undefined;
   if (
     provider !== undefined &&
@@ -273,7 +271,9 @@ function defaultAccountForComposer(input: {
   )
     return null;
   if (profileId !== null) return profileId;
-  return provider !== undefined && isProviderAmbientAuthenticated(provider)
+  return provider !== undefined &&
+    !catalogSignedOut &&
+    isProviderAmbientAuthenticated(provider)
     ? null
     : undefined;
 }
