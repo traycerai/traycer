@@ -64,7 +64,6 @@ export function useProvidersStartTerminalLoginForClient<Captured>(
     | undefined,
   dispatch: {
     readonly admitDispatch?: (() => Promise<HostDispatchAdmission>) | undefined;
-    readonly dispatchSignalFor?: (() => AbortSignal) | undefined;
   },
 ): StartTerminalLoginMutationResult<Captured> {
   return useHostScopedMutationForClient(client, {
@@ -75,6 +74,5 @@ export function useProvidersStartTerminalLoginForClient<Captured>(
     invalidateMethods: ["terminal.list"],
     onSuccess,
     captureContext,
-    dispatchSignalFor: dispatch.dispatchSignalFor,
   });
 }

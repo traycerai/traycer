@@ -18,7 +18,6 @@ import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtur
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import type { HostRpcRegistry } from "@/lib/host";
 import { gitQueryKeys } from "@/lib/query-keys/git-query-keys";
-import { ReviewOpeningContext } from "@/components/epic-canvas/opening/review-opening-context";
 import { useGitGetFileDiffQuery } from "../use-git-get-file-diff-query";
 
 // The client is an ARGUMENT now, not an ambient read. The hook used to call
@@ -119,76 +118,6 @@ describe("useGitGetFileDiffQuery", () => {
     return ({ children }: { children: ReactNode }) =>
       createElement(QueryClientProvider, { client: queryClient }, children);
   }
-
-  it.each(["staged", "unstaged", "untracked"] as const)(
-    "uses the checked %s patch when status omitted OIDs and drops it on the next path version",
-    async (stage) => {
-      const filePath = "src/file.ts";
-      const headSha = "a".repeat(40);
-      let version = 1;
-      const onFileDiff = vi.fn(() => ({
-        ...diffResponse("version " + version),
-        headSha,
-        stagedOid: stage === "untracked" ? null : "b".repeat(40),
-        worktreeOid: stage === "staged" ? null : "c".repeat(40),
-      }));
-      const client = buildClient({ entry: mockLocalHostEntry, onFileDiff });
-      const signal = new AbortController().signal;
-      function wrapper({ children }: { children: ReactNode }) {
-        return createElement(
-          QueryClientProvider,
-          { client: queryClient },
-          createElement(
-            ReviewOpeningContext.Provider,
-            {
-              value: {
-                signal,
-                gitPathVersions: new Map([[filePath, version]]),
-                permits: () => true,
-                canAct: () => false,
-                dispatch: { begin: () => null, allows: () => false },
-                onPaint: vi.fn(),
-              },
-            },
-            children,
-          ),
-        );
-      }
-      const { result, rerender } = renderHook(
-        () =>
-          useGitGetFileDiffQuery({
-            client,
-            filePath,
-            stage,
-            headSha,
-            fileStatus: stage === "untracked" ? "untracked" : "modified",
-            hostId: mockLocalHostEntry.hostId,
-            runningDir: "/repo",
-            previousPath: null,
-            stagedOid: null,
-            worktreeOid: null,
-            ignoreWhitespace: false,
-            byteBudget: DEFAULT_GIT_FILE_DIFF_BYTE_BUDGET,
-            enabled: true,
-          }),
-        { wrapper },
-      );
-      await waitFor(() => expect(result.current.data?.patch).toBe("version 1"));
-      version++;
-      rerender();
-      expect(result.current.data).toBeUndefined();
-      await waitFor(() => expect(result.current.data?.patch).toBe("version 2"));
-      expect(onFileDiff).toHaveBeenCalledTimes(2);
-      version++;
-      onFileDiff.mockReturnValueOnce({
-        ...diffResponse("wrong HEAD"),
-        headSha: "d".repeat(40),
-      });
-      rerender();
-      await waitFor(() => expect(result.current.isError).toBe(true));
-      expect(result.current.data).toBeUndefined();
-    },
-  );
 
   it("creates query with OID-bearing key", () => {
     const hostId = "host-1";

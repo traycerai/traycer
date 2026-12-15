@@ -7,13 +7,11 @@ import { useChatRunSettingsBatch } from "@/hooks/chats/use-chat-run-settings-que
 import { useEpicUpdateChatProfile } from "@/hooks/epic/use-epic-chat-mutations";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
-import { readBoundChatSessions } from "@/lib/chats/chat-tile-surface-owner";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { ChatsSlice } from "@/stores/epics/open-epic/types";
 
 interface AffectedTaskChat {
   readonly chatId: string;
-  readonly ownerUserId: string | null;
   readonly settings: ChatRunSettings;
 }
 
@@ -160,14 +158,12 @@ export function useTaskProfileRateLimitSwitch(input: {
       ) {
         return [];
       }
-      const ownerUserId = chatRecords?.byId[candidateChatId]?.userId ?? null;
-      return [{ chatId: candidateChatId, ownerUserId, settings }];
+      return [{ chatId: candidateChatId, settings }];
     });
   }, [
     enabled,
     epicId,
     candidateChatIds,
-    chatRecords,
     hostChatIds,
     settingsQueries,
     harnessId,
@@ -218,44 +214,9 @@ export function useTaskProfileRateLimitSwitch(input: {
           ...chat.settings,
           profileId: nextProfileId,
         });
-        // Each bound sibling has its own composer. Keep any newer local
-        // choices, and never write into a read-only or differently owned view.
-        for (const { handle, opening } of readBoundChatSessions({
-          epicId,
-          chatId: chat.chatId,
-          hostId: tabHostId,
-          ownerUserId: chat.ownerUserId,
-        })) {
-          const state = handle.store.getState();
-          const settings = state.currentComposerSettings ?? chat.settings;
-          if (
-            handle.servingHostId === tabHostId &&
-            handle.readOnlyPool !== true &&
-            state.access?.canAct === true &&
-            opening.canAct() &&
-            taskChatInheritsProfileSwitch(settings, {
-              harnessId,
-              profileId,
-              selectedModelSlug,
-            })
-          )
-            state.setCurrentComposerSettings({
-              ...settings,
-              profileId: nextProfileId,
-            });
-        }
       }
     },
-    [
-      affected,
-      chatId,
-      epicId,
-      tabHostId,
-      updateChatProfileMutate,
-      harnessId,
-      profileId,
-      selectedModelSlug,
-    ],
+    [affected, chatId, epicId, tabHostId, updateChatProfileMutate],
   );
 
   return { affectedChatCount, switchOtherTaskChats };

@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { TestRouterProvider } from "@/__tests__/with-test-router";
 import * as Y from "yjs";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
@@ -30,7 +29,6 @@ import {
 } from "@/lib/registries/epic-runtime-worker-factory-slot";
 import { SelectedRestoredChatDraftContext } from "@/lib/composer/restored-chat-draft";
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
-import { useSnapshotLoading } from "@/components/epic-canvas/snapshots/snapshot-loading-context-value";
 import { TileSurfaceSlot } from "@/components/epic-canvas/surface-host/tile-surface-slot";
 import { resetTileSurfaceEnvironmentRegistryForTesting } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
 import { resetTileSurfaceMembershipForTesting } from "@/components/epic-canvas/surface-host/tile-surface-membership";
@@ -58,12 +56,13 @@ vi.mock("@/components/chat/composer/chat-composer", () => ({
   ChatComposer: () => <input aria-label="Restored draft" />,
 }));
 
-const chatPrewarmMount = vi.hoisted(() => vi.fn());
 vi.mock("@/components/epic-canvas/chat-stream-prewarm", () => ({
-  ChatStreamPrewarm: () => {
-    chatPrewarmMount();
-    return null;
-  },
+  ChatStreamPrewarm: (props: { readonly snapshotLoaded: boolean }) => (
+    <div
+      data-testid="chat-stream-prewarm"
+      data-snapshot-loaded={String(props.snapshotLoaded)}
+    />
+  ),
 }));
 
 const hostClient = {
@@ -143,15 +142,11 @@ vi.mock(
       readonly epicId: string;
       readonly tabId: string;
     }) => {
-      const { snapshotLoaded } = useSnapshotLoading();
       const tiles = useEpicCanvasStore(
         (state) => state.canvasByTabId[props.tabId]?.tilesByInstanceId ?? null,
       );
       return (
-        <div
-          data-testid="tile-canvas-stub"
-          data-snapshot-loaded={String(snapshotLoaded)}
-        >
+        <div data-testid="tile-canvas-stub">
           {Object.values(tiles ?? {}).map((node) => {
             if (node === undefined) return null;
             return (
@@ -319,17 +314,15 @@ function renderShellWithPresentation(
   presentation: EpicSessionPresentation,
 ) {
   return render(
-    <TestRouterProvider>
-      <QueryClientProvider client={queryClient}>
-        <TooltipProvider>
-          <TestEpicSessionTab epicId={EPIC_ID} tabId={TAB_ID}>
-            <EpicSessionPresentationContext.Provider value={presentation}>
-              <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />
-            </EpicSessionPresentationContext.Provider>
-          </TestEpicSessionTab>
-        </TooltipProvider>
-      </QueryClientProvider>
-    </TestRouterProvider>,
+    <QueryClientProvider client={queryClient}>
+      <TooltipProvider>
+        <TestEpicSessionTab epicId={EPIC_ID} tabId={TAB_ID}>
+          <EpicSessionPresentationContext.Provider value={presentation}>
+            <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />
+          </EpicSessionPresentationContext.Provider>
+        </TestEpicSessionTab>
+      </TooltipProvider>
+    </QueryClientProvider>,
   );
 }
 
@@ -383,7 +376,6 @@ function canvasFrame(): HTMLElement {
 describe("<EpicShell />", () => {
   beforeEach(() => {
     window.localStorage.clear();
-    chatPrewarmMount.mockClear();
     __getOpenEpicRegistryForTests().disposeAll();
     useLayoutStore.setState({ arrangement: DEFAULT_ARRANGEMENT });
   });
@@ -430,7 +422,6 @@ describe("<EpicShell />", () => {
     expect(canvas.className).not.toMatch(/\bborder\b/);
     expect(screen.queryByTestId("epic-session-loading")).toBeNull();
     expect(screen.queryByTestId("chat-stream-prewarm")).toBeNull();
-    expect(chatPrewarmMount).not.toHaveBeenCalled();
   });
 
   it("starts the canvas at the top of its column, with no row above it", () => {
@@ -458,10 +449,9 @@ describe("<EpicShell />", () => {
     });
     await waitFor(() => {
       expect(
-        screen.getByTestId("tile-canvas-stub").dataset.snapshotLoaded,
+        screen.getByTestId("chat-stream-prewarm").dataset.snapshotLoaded,
       ).toBe("true");
     });
-    expect(chatPrewarmMount).not.toHaveBeenCalled();
 
     expect(screen.queryByTestId("epic-shell-status-row")).toBeNull();
     const frame = screen
@@ -504,10 +494,9 @@ describe("<EpicShell />", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByTestId("tile-canvas-stub").dataset.snapshotLoaded,
+        screen.getByTestId("chat-stream-prewarm").dataset.snapshotLoaded,
       ).toBe("true");
     });
-    expect(chatPrewarmMount).not.toHaveBeenCalled();
     expect(screen.queryByTestId("epic-shell-title")).toBeNull();
     expect(screen.queryByText("Live Epic")).toBeNull();
 
@@ -542,7 +531,7 @@ describe("<EpicShell />", () => {
     queryClient.clear();
   });
 
-  it("keeps the shell body mounted through the snapshot without chat stream prewarm", async () => {
+  it("keeps chat stream prewarm mounted through the snapshot for tile handoff", async () => {
     const controlled = installControlledFactory();
     const queryClient = new QueryClient({
       defaultOptions: {
@@ -557,7 +546,7 @@ describe("<EpicShell />", () => {
     renderShell(queryClient);
     await waitFor(() => {
       expect(
-        screen.getByTestId("tile-canvas-stub").dataset.snapshotLoaded,
+        screen.getByTestId("chat-stream-prewarm").dataset.snapshotLoaded,
       ).toBe("false");
     });
 
@@ -573,11 +562,10 @@ describe("<EpicShell />", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByTestId("tile-canvas-stub").dataset.snapshotLoaded,
+        screen.getByTestId("chat-stream-prewarm").dataset.snapshotLoaded,
       ).toBe("true");
     });
     expect(screen.getByTestId("tile-canvas-stub")).not.toBeNull();
-    expect(chatPrewarmMount).not.toHaveBeenCalled();
 
     queryClient.clear();
   });
@@ -608,7 +596,7 @@ describe("<EpicShell />", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByTestId("tile-canvas-stub").dataset.snapshotLoaded,
+        screen.getByTestId("chat-stream-prewarm").dataset.snapshotLoaded,
       ).toBe("true");
     });
     expect(screen.queryByTestId("epic-open-button")).toBeNull();
@@ -641,7 +629,7 @@ describe("<EpicShell />", () => {
       );
     await waitFor(() => {
       expect(
-        screen.getByTestId("tile-canvas-stub").dataset.snapshotLoaded,
+        screen.getByTestId("chat-stream-prewarm").dataset.snapshotLoaded,
       ).toBe("true");
     });
 

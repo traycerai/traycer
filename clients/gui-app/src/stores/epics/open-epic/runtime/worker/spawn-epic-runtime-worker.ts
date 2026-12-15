@@ -23,7 +23,6 @@
  * keeps `new Worker(...)` out of every module a test imports, since jsdom has
  * no `Worker` at all.
  */
-import { taskOpenStage } from "@/lib/perf/task-open";
 import type { IStreamClient } from "@traycer-clients/shared/host-transport/i-stream-client";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import {
@@ -509,15 +508,6 @@ export function spawnEpicRuntimeWorker<TProjection>(
     surfaceFatal(message, null);
   });
 
-  function noteTaskRequest(epicId: string, event: WorkerToMainEvent): void {
-    if (
-      event.kind === "stream/open" &&
-      (event.open.method === "epic.status.subscribe" ||
-        event.open.method === "epic.subscribe")
-    )
-      taskOpenStage(epicId, "task-request");
-  }
-
   const unsubscribeEvents = bridge.onEvent((event: WorkerToMainEvent) => {
     // The stream-proxy family, recognised as ONE thing, and peeled here rather
     // than given five labels in the switch below: `complexity` counts case
@@ -534,7 +524,6 @@ export function spawnEpicRuntimeWorker<TProjection>(
       // Every unknown id is dropped inside the host, silently and on purpose:
       // a frame can be in flight when a session closes, and a throw here is an
       // unhandled error in a `message` listener with no route back.
-      noteTaskRequest(options.epicId, event);
       proxy?.handle(event);
       return;
     }

@@ -104,25 +104,12 @@ import {
   useChatNavigationBlockReveal,
   type ChatNavigationHighlightTarget,
 } from "@/components/chat/chat-navigation-highlight";
-import { rememberReading } from "@/lib/perf/task-open-paint";
-import { openingEndLanded, openingRowLanded } from "@/lib/perf/task-open";
 import { queryMountedChatRowRoot } from "@/components/chat/chat-find-highlighter";
-import {
-  inspectOpeningChatRow,
-  visibleOpeningChatRow,
-} from "@/components/chat/chat-opening-paint";
 import type {
   OrdinalRange,
   TranscriptWindow,
 } from "@/stores/chats/transcript-window";
-import {
-  captureChatFreeScrollingOffset,
-  isOpeningOrdinalProjectedOut,
-  OpeningChatPositionContext,
-  savedOpeningRow,
-  openingChatPosition,
-} from "@/components/chat/chat-scroll-restoration";
-import { useChatTileSession } from "@/components/chat/chat-tile-session-context";
+import { captureChatFreeScrollingOffset } from "@/components/chat/chat-scroll-restoration";
 import {
   commitChatTabStateToDurable,
   peekSavedChatTabState,
@@ -220,7 +207,7 @@ import {
   useReadingWidthStyle,
   useRegionShown,
 } from "@/lib/layout-overrides";
-import { appLogger, type AppLogFields } from "@/lib/logger";
+import { appLogger } from "@/lib/logger";
 import { isThinkingShown } from "@/stores/layout/layout-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { isEpicCanvasTileInstanceLive } from "@/stores/epics/canvas/tile-instance-liveness";
@@ -948,141 +935,6 @@ function isTranscriptWindowRecovering(
   return (
     window !== null && (window.invalidated || window.carriedSkeleton.length > 0)
   );
-}
-
-function emptyProjectedTranscriptRejectReason(
-  transcript: HTMLElement,
-): string | null {
-  if (!transcript.isConnected) return "disconnected";
-  if (document.hidden) return "document-hidden";
-  if (transcript.closest('[inert], [aria-hidden="true"], [data-paint-held]'))
-    return "ancestor-hidden";
-  return null;
-}
-
-function isPaintableOpeningRow(
-  row: TranscriptListRow | undefined,
-  opensOnFold: boolean,
-  projectedOut: boolean,
-): boolean {
-  if (row === undefined) return false;
-  if (row.kind === "hydrated") return true;
-  return opensOnFold && projectedOut && row.kind === "fold";
-}
-
-function resolveProjectedOutFallbackRowKey(
-  opensOnFold: boolean,
-  chatRows: readonly TranscriptListRow[],
-  recovering: boolean,
-  openTail: string | undefined,
-): string | undefined {
-  if (!opensOnFold) return openTail;
-  if (recovering) return undefined;
-  const first = chatRows.at(0);
-  return first?.kind === "fold" ? first.key : undefined;
-}
-
-function resolveOpeningTargetRowKey(args: {
-  readonly hasOpeningRestoreReceipt: boolean;
-  readonly rawSavedTabState: SavedChatTabScrollState | null;
-  readonly restoredAnchorMessageId: string | null;
-  readonly openingOrdinalProjectedOut: boolean;
-  readonly projectedOutFallbackRow: string | undefined;
-  readonly openTail: string | undefined;
-}): string | null | undefined {
-  if (
-    args.hasOpeningRestoreReceipt ||
-    args.rawSavedTabState?.mode !== "free-scrolling"
-  ) {
-    return args.openTail;
-  }
-  if (args.restoredAnchorMessageId !== null) {
-    return args.restoredAnchorMessageId;
-  }
-  return args.openingOrdinalProjectedOut
-    ? args.projectedOutFallbackRow
-    : args.rawSavedTabState.anchorMessageId;
-}
-
-function diagnoseOpeningRowPaint(args: {
-  readonly transcript: HTMLElement;
-  readonly openRow: string;
-  readonly row: TranscriptListRow | undefined;
-  readonly follow: boolean;
-  readonly hasOpeningRestoreReceipt: boolean;
-  readonly opensOnFold: boolean;
-  readonly projectedOut: boolean;
-  readonly ordinal: number;
-  readonly receiptCurrent: boolean;
-  readonly endInset: number;
-}): { readonly reason: string; readonly occludedBy: string | null } {
-  const { row } = args;
-  if (row === undefined) return { reason: "row-missing", occludedBy: null };
-  if (!isPaintableOpeningRow(row, args.opensOnFold, args.projectedOut))
-    return { reason: "row-not-hydrated", occludedBy: null };
-  if (
-    !args.follow &&
-    !args.hasOpeningRestoreReceipt &&
-    !args.projectedOut &&
-    row.ordinal !== args.ordinal
-  )
-    return { reason: "ordinal-mismatch", occludedBy: null };
-  if (!args.receiptCurrent)
-    return { reason: "receipt-not-current", occludedBy: null };
-  const inspection = inspectOpeningChatRow(
-    args.transcript,
-    args.openRow,
-    args.endInset,
-  );
-  return {
-    reason: inspection.reason ?? "ready",
-    occludedBy: inspection.occludedBy,
-  };
-}
-
-function diagnoseOpeningPaintVerdict(args: {
-  readonly hasPaintWhen: boolean;
-  readonly ordinal: number | undefined;
-  readonly visible: boolean;
-  readonly openRow: string | null | undefined;
-  readonly emptyProjectedView: boolean;
-  readonly transcript: HTMLElement | null;
-  readonly window: TranscriptWindow | null;
-  readonly row: TranscriptListRow | undefined;
-  readonly follow: boolean;
-  readonly hasOpeningRestoreReceipt: boolean;
-  readonly opensOnFold: boolean;
-  readonly projectedOut: boolean;
-  readonly receiptCurrent: (key: string) => boolean;
-  readonly endInset: number;
-}): { readonly reason: string; readonly occludedBy: string | null } {
-  if (!args.hasPaintWhen) return { reason: "no-paint-when", occludedBy: null };
-  if (args.ordinal === undefined)
-    return { reason: "no-ordinal", occludedBy: null };
-  if (!args.visible) return { reason: "not-visible", occludedBy: null };
-  if (!args.openRow && !args.emptyProjectedView)
-    return { reason: "no-open-row", occludedBy: null };
-  if (!args.transcript) return { reason: "no-transcript", occludedBy: null };
-  if (isTranscriptWindowRecovering(args.window))
-    return { reason: "window-recovering", occludedBy: null };
-  if (!args.openRow) {
-    return {
-      reason: emptyProjectedTranscriptRejectReason(args.transcript) ?? "ready",
-      occludedBy: null,
-    };
-  }
-  return diagnoseOpeningRowPaint({
-    transcript: args.transcript,
-    openRow: args.openRow,
-    row: args.row,
-    follow: args.follow,
-    hasOpeningRestoreReceipt: args.hasOpeningRestoreReceipt,
-    opensOnFold: args.opensOnFold,
-    projectedOut: args.projectedOut,
-    ordinal: args.ordinal,
-    receiptCurrent: args.receiptCurrent(args.openRow),
-    endInset: args.endInset,
-  });
 }
 
 /**
@@ -1922,19 +1774,13 @@ export function ChatMessages(props: ChatMessagesProps) {
   // saved positions live under their own keys; the tile remounts this when it
   // switches between the two.
   const courierSkin = useCourierSkin();
-  const tile = useChatTileSession();
   const [identity] = useState<ChatTabPersistenceIdentity>(() => {
     const prefix = courierSkin ? COURIER_KEY_PREFIX : "";
-    const selectedChat =
-      tile?.boundHandle !== undefined &&
-      tile.epicId === props.epicId &&
-      typeof tile.address !== "string" &&
-      tile.address.tileInstanceId === props.instanceId;
     return {
       tileInstanceId: prefix + props.instanceId,
       epicId: props.epicId,
       chatId: prefix + props.taskId,
-      hostId: selectedChat ? tile.hostId : props.hostId,
+      hostId: props.hostId,
     };
   });
   // The transcript's own chat, for segments that ask its live session whether
@@ -3272,14 +3118,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // once every slice is drawn and none does. In the settled cases the restored
   // state becomes the saved state for this mount, so the catch-up below is not
   // left holding the list at offset 0 for a row that cannot arrive.
-  const openingPosition = use(OpeningChatPositionContext);
-  const openingOrdinalProjectedOut =
-    openingPosition !== null &&
-    isOpeningOrdinalProjectedOut(
-      openingPosition.ordinal,
-      chatRows,
-      transcriptWindow,
-    );
   const [mountRestore] = useState<{
     readonly restored: SavedChatTabScrollState;
     readonly raw: SavedChatTabScrollState | null;
@@ -3287,19 +3125,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     readonly savedMode: SavedChatTabScrollState["mode"] | null;
   }>(() => {
     const rowKeys = chatRows.map((row) => row.key);
-    if (
-      openingPosition !== null &&
-      !savedOpeningRow(openingPosition, chatRows, savedForView)
-    ) {
-      const position = openingChatPosition(openingPosition, chatRows);
-      if (position !== null)
-        return {
-          restored: position,
-          raw: position,
-          splitSettled: false,
-          savedMode: position.mode,
-        };
-    }
     const raw = savedForView;
     const restored = restoreChatTabStateForMount(identity, rowKeys);
     if (phoneRestore && canParkSavedRow(raw, restored, chatRows, rowKeys)) {
@@ -3393,11 +3218,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       restoredTabState.mode === "free-scrolling" &&
       restoredTabState.anchorMessageId !== null
         ? chatRows.findIndex(
-            (row) =>
-              row.key === restoredTabState.anchorMessageId &&
-              (openingPosition === null ||
-                row.ordinal === openingPosition.ordinal ||
-                openingOrdinalProjectedOut),
+            (row) => row.key === restoredTabState.anchorMessageId,
           )
         : -1;
     return anchorIndex === -1
@@ -3428,11 +3249,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         return null;
       }
       const index = listRows.findIndex(
-        (row) =>
-          row.key === restoredTabState.anchorMessageId &&
-          (openingPosition === null ||
-            row.ordinal === openingPosition.ordinal ||
-            openingOrdinalProjectedOut),
+        (row) => row.key === restoredTabState.anchorMessageId,
       );
       if (index === -1) return null;
       return { index, viewOffset: restoredTabState.offset, viewPosition: 0 };
@@ -4426,15 +4243,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // synchronously; this is purely a render-time mirror of it.
   const [scrollMode, setScrollMode] =
     useState<ChatTimelineScrollMode>(initialScrollMode);
-  type OpeningRestoreReceipt = {
-    store: NonNullable<typeof readerSession>["store"] | undefined;
-    baselineEpoch: number;
-    readerGeneration: number;
-    navigationGeneration: number;
-    terminalKey: string | undefined;
-  };
-  const [openingRestoreReceipt, setOpeningRestoreReceipt] =
-    useState<OpeningRestoreReceipt | null>(null);
   useLayoutEffect(() => {
     if (visible && scrollMode === "free-scrolling")
       return holdChatNotificationPresence(instanceId);
@@ -4650,7 +4458,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   );
   const cancelTimelineLiveFollowForUserNavigation = useCallback(
     (intent: ChatTimelineReaderGestureIntent): void => {
-      if (intent.publishesReaderPosition) setOpeningRestoreReceipt(null);
       const followLatch = followLatchRef.current;
       if (followLatch) {
         followLatch.noteReaderGesture(intent);
@@ -4724,11 +4531,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // explicit supersession, so the pending
   // hydration id is cleared above and the gate always releases.
   const scrollListToEnd = useCallback(
-    (
-      animated: boolean,
-      cause: ChatEndNavigationCause,
-      receipt: OpeningRestoreReceipt | undefined,
-    ): void => {
+    (animated: boolean, cause: ChatEndNavigationCause): void => {
       logEndNavigation(cause);
       releaseParkedRow();
       navigationRestoreRecoveryRef.current = null;
@@ -4776,9 +4579,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           releaseSettle();
           finishImperativeScrollOperation(imperativeScrollGeneration);
           followLatchRef.current?.completeOwnedEndNavigation(true);
-          if (receipt !== undefined) setOpeningRestoreReceipt(receipt);
-          if (cause === "end-request")
-            openingEndLanded(transcriptContainerRef.current);
           // Completion cancels the owned correction; a tail that has stopped
           // growing short of the landing is reached by maintenance instead.
           followLatchRef.current?.followEndIfPermitted();
@@ -4822,18 +4622,17 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       animated: boolean,
       cause: ChatEndNavigationCause,
       isCurrent: (() => boolean) | undefined,
-      receipt: OpeningRestoreReceipt | undefined,
     ): boolean => {
       cancelUnissuedScrollRequest();
       const placement = revealChatEnd(
         "tail",
         () => {
-          if (isCurrent?.() !== false) scrollListToEnd(false, cause, receipt);
+          if (isCurrent?.() !== false) scrollListToEnd(false, cause);
         },
         null,
       );
       if (placement === "in-slice" && isCurrent?.() !== false)
-        scrollListToEnd(animated, cause, receipt);
+        scrollListToEnd(animated, cause);
       return placement !== "blocked";
     },
     [cancelUnissuedScrollRequest, revealChatEnd, scrollListToEnd],
@@ -4931,7 +4730,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         scrollAction === "bottom" &&
         !resolvedRowSliceRef.current.touchesTail
       ) {
-        scrollToEnd(false, "end-key", undefined, undefined);
+        scrollToEnd(false, "end-key", undefined);
         return;
       }
       const towardEnd =
@@ -5550,8 +5349,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     const followLatest = (): void => {
       if (!canFollowLatest()) return;
       const placeAtTail = (): void => {
-        if (canFollowLatest())
-          scrollListToEnd(false, "saved-restore-failed", undefined);
+        if (canFollowLatest()) scrollListToEnd(false, "saved-restore-failed");
       };
       const placement = revealChatEnd(
         "tail",
@@ -6293,12 +6091,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
             // row-top check and be snapped back to the turn header.
             blockReveal.requestReveal(messageId, blockId);
           }
-          openingRowLanded(
-            transcriptContainerRef.current,
-            messageId,
-            blockId,
-            rowKey,
-          );
           settleScrollRequest(requestId, "landed");
         },
         onSettledInvalid: () => {
@@ -6328,12 +6120,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
             if (request.kind === "message")
               showNavigationHighlight(messageId, blockId);
             if (blockId !== null) blockReveal.requestReveal(messageId, blockId);
-            openingRowLanded(
-              transcriptContainerRef.current,
-              messageId,
-              blockId,
-              rowKey,
-            );
             settleScrollRequest(requestId, "landed");
             return;
           }
@@ -6917,7 +6703,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const snapshot = lastVisibleScrollSnapshotRef.current;
       if (snapshot !== null) {
         saveChatTabState({ identity, ...snapshot });
-        rememberReading(transcriptContainerRef.current, snapshot);
         // A concealed tab stays mounted. Keep its latest reading row in the
         // list even if a later index update widens the pending tail over it.
         if (courierSkin) {
@@ -6976,7 +6761,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       identity,
       chatRowsRef.current.map((row) => row.key),
     );
-    rememberReading(transcriptContainerRef.current, replay);
     if (replayEndIfNeeded(replay.mode)) return;
     if (replay.anchorMessageId === null) return;
     rememberVisibilityReplaySource();
@@ -7050,7 +6834,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // release, no freeze: the navigation's own scroll (issued right after, via
   // issueFreeTimelineNavigation) takes over immediately regardless.
   const releaseForExplicitNavigation = useCallback((): void => {
-    setOpeningRestoreReceipt(null);
     releaseParkedRow();
     cancelUnissuedScrollRequest();
     forgetPendingHydrationRestore(identity);
@@ -7346,13 +7129,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         // to preserve. A current absence permits its owned fallback; a reader
         // gesture or newer jump still wins through the generation checks.
         if (parkedRestoreOwnsEnd) {
-          const receipt: OpeningRestoreReceipt = {
-            ...restoreAuthorityRef.current,
-            readerGeneration,
-            navigationGeneration,
-            terminalKey: chatRowsRef.current.at(-1)?.key,
-          };
-          scrollToEnd(false, "saved-anchor-gone", isCurrent, receipt);
+          scrollToEnd(false, "saved-anchor-gone", isCurrent);
           return;
         }
         pendingHydrationRestoreAnchorIdRef.current = null;
@@ -7375,7 +7152,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           "saved-anchor-gone",
           fallbackIsCurrent,
           () => {
-            scrollToEnd(false, "saved-anchor-gone", undefined, undefined);
+            scrollToEnd(false, "saved-anchor-gone", undefined);
           },
         );
       });
@@ -7953,165 +7730,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     onTimelineItemSizeChanged();
   }, [onTimelineItemSizeChanged]);
 
-  // A hole in the projected window is not the end. Use the timeline's
-  // occurrence key (split turns may have several rows with one message id).
-  const tail = chatRows.at(-1);
-  const windowRecovering = isTranscriptWindowRecovering(transcriptWindow);
-  const openTail =
-    tail?.kind === "hydrated" && !windowRecovering ? tail.key : undefined;
-  const projectedOutFallbackRow = resolveProjectedOutFallbackRowKey(
-    opensOnFold,
-    chatRows,
-    windowRecovering,
-    openTail,
-  );
-  const openRow = resolveOpeningTargetRowKey({
-    hasOpeningRestoreReceipt: openingRestoreReceipt !== null,
-    rawSavedTabState,
-    restoredAnchorMessageId: restoredTabState.anchorMessageId,
-    openingOrdinalProjectedOut,
-    projectedOutFallbackRow,
-    openTail,
-  });
-  const emptyProjectedView =
-    openingOrdinalProjectedOut && chatRows.length === 0;
-  const paintWhen = openingPosition?.onPaintWhen;
-  const registerPaintDiagnostic = openingPosition?.registerPaintDiagnostic;
-  const ordinal = openingPosition?.ordinal;
-  const follow = openingPosition?.follow;
-  const openingReceiptDestinationCurrent = useEffectEvent(
-    (key: string): boolean => {
-      if (openingRestoreReceipt === null) return true;
-      const {
-        store,
-        baselineEpoch: receiptEpoch,
-        terminalKey,
-      } = openingRestoreReceipt;
-      const window = transcriptWindowRef.current;
-      return (
-        store !== undefined &&
-        window !== null &&
-        store.getState().transcriptWindow === window &&
-        hasCurrentFollowBaseline(store.getState(), receiptEpoch) &&
-        currentRestoreDestination(window, chatRowsRef.current) &&
-        terminalKey === key &&
-        chatRowsRef.current.at(-1)?.key === key &&
-        followLatchRef.current?.isAtStrictEnd() === true
-      );
-    },
-  );
-  const openingReceiptCurrent = useEffectEvent((key: string): boolean => {
-    if (openingRestoreReceipt === null) return true;
-    const {
-      store,
-      baselineEpoch: receiptEpoch,
-      readerGeneration,
-      navigationGeneration,
-    } = openingRestoreReceipt;
-    return (
-      restoreAuthorityRef.current.store === store &&
-      restoreAuthorityRef.current.baselineEpoch === receiptEpoch &&
-      readerPositionGenerationRef.current === readerGeneration &&
-      anchorUserScrollGenerationRef.current === navigationGeneration &&
-      !pendingTranscriptJumpRef.current &&
-      pendingScrollRequestLandingRef.current === null &&
-      openingReceiptDestinationCurrent(key)
-    );
-  });
-  const diagnoseOpeningPaint = useEffectEvent((): AppLogFields => {
-    const window = transcriptWindowRef.current;
-    const index =
-      openRow === undefined || openRow === null
-        ? undefined
-        : rowIndexByKeyRef.current.get(openRow);
-    const row = index === undefined ? undefined : listRowsRef.current[index];
-    const projectedOut =
-      ordinal !== undefined &&
-      isOpeningOrdinalProjectedOut(ordinal, chatRowsRef.current, window);
-    const verdict = diagnoseOpeningPaintVerdict({
-      hasPaintWhen: paintWhen !== undefined,
-      ordinal,
-      visible,
-      openRow,
-      emptyProjectedView,
-      transcript: transcriptContainerRef.current,
-      window,
-      row,
-      follow: follow === true,
-      hasOpeningRestoreReceipt: openingRestoreReceipt !== null,
-      opensOnFold,
-      projectedOut,
-      receiptCurrent: openingReceiptCurrent,
-      endInset,
-    });
-    return {
-      reason: verdict.reason,
-      occludedBy: verdict.occludedBy,
-      follow: follow ?? null,
-      confirmedOrdinal: ordinal ?? null,
-      rowOrdinal: row?.ordinal ?? null,
-      opensOnFold,
-      projectedOut,
-      emptyProjectedView,
-      hasOpenRow: openRow !== undefined && openRow !== null,
-      hasOpeningRestoreReceipt: openingRestoreReceipt !== null,
-      visible,
-      courierSkin,
-      chatRowCount: chatRowsRef.current.length,
-      listRowCount: listRowsRef.current.length,
-      endInset,
-    };
-  });
-  useEffect(() => {
-    if (!registerPaintDiagnostic) return;
-    return registerPaintDiagnostic(diagnoseOpeningPaint);
-  }, [registerPaintDiagnostic]);
-  useLayoutEffect(() => {
-    if (!paintWhen || ordinal === undefined || !visible) return;
-    if (!openRow && !emptyProjectedView) return;
-    return paintWhen(() => {
-      const transcript = transcriptContainerRef.current;
-      const window = transcriptWindowRef.current;
-      if (!transcript || isTranscriptWindowRecovering(window)) return null;
-      if (!openRow) {
-        return chatRowsRef.current.length === 0 &&
-          isOpeningOrdinalProjectedOut(ordinal, chatRowsRef.current, window) &&
-          emptyProjectedTranscriptRejectReason(transcript) === null
-          ? transcript
-          : null;
-      }
-      const index = rowIndexByKeyRef.current.get(openRow);
-      const row = index === undefined ? undefined : listRowsRef.current[index];
-      const projectedOut = isOpeningOrdinalProjectedOut(
-        ordinal,
-        chatRowsRef.current,
-        window,
-      );
-      const ordinalAllowed =
-        follow === true ||
-        openingRestoreReceipt !== null ||
-        row?.ordinal === ordinal ||
-        projectedOut;
-      if (
-        !isPaintableOpeningRow(row, opensOnFold, projectedOut) ||
-        !ordinalAllowed
-      )
-        return null;
-      if (!openingReceiptCurrent(openRow)) return null;
-      return visibleOpeningChatRow(transcript, openRow, endInset);
-    });
-  }, [
-    emptyProjectedView,
-    endInset,
-    follow,
-    openRow,
-    openingRestoreReceipt,
-    opensOnFold,
-    ordinal,
-    paintWhen,
-    visible,
-  ]);
-
   const onChatTimelineRowMount = useCallback(
     (messageId: string): void => {
       scheduleChatFindMountedHighlightSync();
@@ -8150,12 +7768,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const superseded = pendingScrollRequestLandingRef.current;
       if (superseded !== null)
         settleScrollRequest(superseded.requestId, "cancelled");
-      scrollToEnd(
-        request.animated ?? true,
-        "end-request",
-        undefined,
-        undefined,
-      );
+      scrollToEnd(request.animated ?? true, "end-request", undefined);
       scrollRequestRef.current = null;
       return;
     }
@@ -8412,13 +8025,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                         "--chat-column-max": readingWidth.maxWidth,
                       } as CSSProperties)
                 }
-                data-open-row={
-                  subagentDrillIn.openId === null &&
-                  !transcriptWindow?.invalidated
-                    ? (openRow ?? "")
-                    : undefined
-                }
-                data-open-tail={openTail}
               >
                 {/* What an open-as-chat view covers is inert while it is open:
                   covering it is visual only, so without this Shift+Tab walks
@@ -8474,9 +8080,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                   {hasContent ? (
                     <ScrollToEndPill
                       state={scrollToEndPillState}
-                      onClick={() =>
-                        scrollToEnd(true, "pill", undefined, undefined)
-                      }
+                      onClick={() => scrollToEnd(true, "pill", undefined)}
                       bottomOffsetPx={endInset + 4}
                     />
                   ) : null}

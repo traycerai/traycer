@@ -15,10 +15,6 @@ import {
   ChatAttachmentScopeContext,
   useChatAttachmentScope,
 } from "@/components/chat/chat-attachment-scope-context";
-import {
-  ChatTileSessionContext,
-  useChatTileSession,
-} from "@/components/chat/chat-tile-session-context";
 import { fileEditPathSummary } from "@traycer/protocol/host/agent/gui/approval-text";
 import { ChatDockPhoneLineContext } from "@/components/chat/chat-dock-compact-context";
 import { ChatDockCompactChip } from "@/components/chat/chat-dock-compact-chip";
@@ -339,19 +335,6 @@ function ChildRequestCard(props: {
   const { request, chat } = props.entry;
   const scope = useChatAttachmentScope();
   const epicId = scope?.epicId ?? "";
-  const parent = useChatTileSession();
-  // ChildRequestSessions holds the child's ordinary lease. Keep the pane's
-  // pre-live gate, then read only that lease under the child's address.
-  const waiting = parent?.boundHandle === null;
-  const childSession = useMemo(
-    () => ({
-      epicId,
-      address: chat.id,
-      hostId: chat.hostId,
-      ...(waiting ? { boundHandle: null } : {}),
-    }),
-    [epicId, chat.id, chat.hostId, waiting],
-  );
   const { openTile } = useEpicTileNavigation();
   const buildOpenRef = useEpicAgentOpenRef({
     epicId,
@@ -397,36 +380,34 @@ function ChildRequestCard(props: {
           },
         };
   return (
-    <ChatTileSessionContext value={childSession}>
-      <ChatAttachmentScopeContext.Provider value={childScope}>
-        <RequestPermissionCard
-          subject={subject}
-          stamp={{
-            requestId: request.id,
-            input: null,
-            secret: null,
-            settlement: null,
-          }}
-          forChild={{
-            name: chat.name,
-            onOpen: (event) => {
-              openTile(
-                {
-                  node: buildOpenRef(),
-                  target: { epicId },
-                  gesture: "explicit",
-                  modifiers: modifiersFromMouseEvent(event),
-                  placement: null,
-                  dedupe: true,
-                  source: "direct_ui",
-                },
-                "user",
-              );
-            },
-          }}
-        />
-      </ChatAttachmentScopeContext.Provider>
-    </ChatTileSessionContext>
+    <ChatAttachmentScopeContext.Provider value={childScope}>
+      <RequestPermissionCard
+        subject={subject}
+        stamp={{
+          requestId: request.id,
+          input: null,
+          secret: null,
+          settlement: null,
+        }}
+        forChild={{
+          name: chat.name,
+          onOpen: (event) => {
+            openTile(
+              {
+                node: buildOpenRef(),
+                target: { epicId },
+                gesture: "explicit",
+                modifiers: modifiersFromMouseEvent(event),
+                placement: null,
+                dedupe: true,
+                source: "direct_ui",
+              },
+              "user",
+            );
+          },
+        }}
+      />
+    </ChatAttachmentScopeContext.Provider>
   );
 }
 

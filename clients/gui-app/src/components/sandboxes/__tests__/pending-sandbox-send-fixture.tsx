@@ -144,6 +144,16 @@ vi.mock("@dnd-kit/core", async (importOriginal) => ({
   useDroppable: () => ({ setNodeRef: () => undefined }),
 }));
 
+vi.mock(
+  "@/components/epic-canvas/snapshots/snapshot-loading-context-value",
+  () => ({
+    useSnapshotLoading: () => ({
+      snapshotLoaded: true,
+      snapshotFetchError: null,
+    }),
+  }),
+);
+
 vi.mock("@/lib/commands/registry", () => ({ getOpenerItems: () => [] }));
 
 vi.mock("@/hooks/epic/use-epic-session-host-id", () => ({

@@ -8,10 +8,7 @@ import {
   HostRpcError,
   withHostRpcErrorBoundary,
 } from "@traycer-clients/shared/host-transport/host-messenger";
-import type {
-  RequestOfMethod,
-  ResponseOfMethod,
-} from "@traycer-clients/shared/host-transport/host-messenger";
+import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { IHostDirectoryService } from "@traycer-clients/shared/host-client/host-runtime";
@@ -62,37 +59,12 @@ import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
  * nothing to invalidate on success.
  */
 export interface ManagedCommandLifecycleVariables {
-  readonly dispatchSignal?: AbortSignal;
   readonly hostId: string;
   readonly epicId: string;
   readonly commandId: string;
 }
 
 type LifecycleMethod = "managedCommand.start" | "managedCommand.delete";
-
-// A delayed lifecycle press is valid only while the same pane can act.
-// Keep the local signal off the wire and leave unbound calls untouched.
-function sendShellAction<
-  Method extends
-    | LifecycleMethod
-    | "managedCommand.stop"
-    | "managedCommand.configure"
-    | "managedCommand.stopRemote",
->(
-  client: HostClient<HostRpcRegistry>,
-  dispatchSignal: AbortSignal | undefined,
-  method: Method,
-  params: RequestOfMethod<HostRpcRegistry, Method>,
-) {
-  if (!dispatchSignal) return client.request(method, params);
-  return client.requestWithOptions(method, params, {
-    idempotencyKey: null,
-    responseTimeoutMs: null,
-    requiredHostMethodVersion: null,
-    signal: undefined,
-    dispatchSignal,
-  });
-}
 
 /**
  * Resolve the per-command host client from an already-looked-up directory
@@ -159,15 +131,10 @@ export function useManagedCommandStart(): UseMutationResult<
     managedCommandMutationKeys.start(),
     "Couldn't start it.",
     (client, variables) =>
-      sendShellAction(
-        client,
-        variables.dispatchSignal,
-        "managedCommand.start",
-        {
-          epicId: variables.epicId,
-          commandId: variables.commandId,
-        },
-      ),
+      client.request("managedCommand.start", {
+        epicId: variables.epicId,
+        commandId: variables.commandId,
+      }),
   );
 }
 
@@ -195,7 +162,6 @@ export interface ManagedCommandStopVariables extends ManagedCommandLifecycleVari
  * Both legs go out only while the press's sign-in is current.
  */
 async function stopManagedCommandOnItsHost(args: {
-  readonly dispatchSignal?: AbortSignal | undefined;
   readonly defaultClient: HostClient<HostRpcRegistry>;
   readonly directory: IHostDirectoryService;
   readonly press: WritePress;
@@ -220,23 +186,17 @@ async function stopManagedCommandOnItsHost(args: {
     "managedCommand.stopRemote",
     null,
     () =>
-      sendShellAction(
-        chatClient,
-        args.dispatchSignal,
-        "managedCommand.stopRemote",
-        {
-          epicId: args.epicId,
-          chatId: chat.chatId,
-          commandId: args.commandId,
-        },
-      ),
+      chatClient.request("managedCommand.stopRemote", {
+        epicId: args.epicId,
+        chatId: chat.chatId,
+        commandId: args.commandId,
+      }),
   ).catch(() => null);
   if (held === null || held.status === "not-found") throw failure.error;
 }
 
 /** `null` when the shell's host took the stop. */
 async function stopOnShellHost(args: {
-  readonly dispatchSignal?: AbortSignal | undefined;
   readonly defaultClient: HostClient<HostRpcRegistry>;
   readonly directory: IHostDirectoryService;
   readonly press: WritePress;
@@ -260,7 +220,7 @@ async function stopOnShellHost(args: {
   try {
     await withHostRpcErrorBoundary("managedCommand.stop", () =>
       sendOnPress(args.press, "managedCommand.stop", null, () =>
-        sendShellAction(client, args.dispatchSignal, "managedCommand.stop", {
+        client.request("managedCommand.stop", {
           epicId: args.epicId,
           commandId: args.commandId,
         }),
@@ -297,7 +257,6 @@ export function useManagedCommandStop(): UseMutationResult<
       withHostRpcErrorBoundary("managedCommand.stop", () =>
         failedOnPress(write, "managedCommand.stop", null, () =>
           stopManagedCommandOnItsHost({
-            dispatchSignal: variables.dispatchSignal,
             defaultClient,
             directory,
             press: write,
@@ -579,16 +538,11 @@ export function useManagedCommandConfigure(
               hostClientUnavailableError("managedCommand.configure"),
             );
           }
-          return sendShellAction(
-            client,
-            variables.dispatchSignal,
-            "managedCommand.configure",
-            {
-              epicId: variables.epicId,
-              commandId: variables.commandId,
-              relaunchOnHostRestart: variables.relaunchOnHostRestart,
-            },
-          );
+          return client.request("managedCommand.configure", {
+            epicId: variables.epicId,
+            commandId: variables.commandId,
+            relaunchOnHostRestart: variables.relaunchOnHostRestart,
+          });
         }),
       ),
   });
@@ -604,15 +558,10 @@ export function useManagedCommandDelete(): UseMutationResult<
     managedCommandMutationKeys.delete(),
     "Couldn't delete it.",
     (client, variables) =>
-      sendShellAction(
-        client,
-        variables.dispatchSignal,
-        "managedCommand.delete",
-        {
-          epicId: variables.epicId,
-          commandId: variables.commandId,
-        },
-      ),
+      client.request("managedCommand.delete", {
+        epicId: variables.epicId,
+        commandId: variables.commandId,
+      }),
   );
 }
 

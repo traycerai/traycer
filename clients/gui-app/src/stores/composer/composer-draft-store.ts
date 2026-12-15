@@ -81,7 +81,6 @@ export interface DraftSelection {
 export const COMPOSER_HOST_REFRESH_EPOCH = Symbol("composerHostRefreshEpoch");
 
 export interface DraftState {
-  readonly draftDestinationId?: string | undefined;
   readonly [COMPOSER_HOST_REFRESH_EPOCH]?: number | undefined;
   readonly draftEditId?: string | undefined;
   readonly returnedDraftDeliveries?:
@@ -517,7 +516,6 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         const draftId = touchLocalComposerDraft(key, {
           content,
           selection,
-          draftDestinationId: address.destination?.id,
           bumpRevision: true,
           bumpResetEpoch: false,
         });
@@ -858,7 +856,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         for (const [key, annotations] of Object.entries(windowAnnotations)) {
           if (annotations === undefined || annotations.length === 0) continue;
           if (held[key] !== undefined) continue;
-          if (storedComposerAddress(key) === null) continue;
+          if (chatDraftAddressFromKey(key) === null) continue;
           const draft = drafts[key] ?? EMPTY_COMPOSER_DRAFT;
           drafts[key] = {
             ...draft,
@@ -1037,25 +1035,12 @@ function savedFences(persistedState: unknown): {
   return { pendingSubmittedDraftDeletes, movedFences };
 }
 
-/** Only the composer store rehydrates an isolated device slot. */
-function storedComposerAddress(key: string): ChatDraftAddress | null {
-  const ordinary = chatDraftAddressFromKey(key);
-  if (ordinary !== null) return ordinary;
-  const separator = key.lastIndexOf(":");
-  const id = key.slice(separator + 1);
-  if (!/^[0-9a-f]{64}$/.test(id)) return null;
-  const address = chatDraftAddressFromKey(key.slice(0, separator));
-  return address === null
-    ? null
-    : { ...address, destination: { id, isolated: true } };
-}
-
 function parsePersistedComposerDrafts(
   savedDrafts: Record<string, unknown>,
 ): Partial<Record<string, DraftState>> {
   const drafts: Partial<Record<string, DraftState>> = {};
   for (const [key, value] of Object.entries(savedDrafts)) {
-    const address = storedComposerAddress(key);
+    const address = chatDraftAddressFromKey(key);
     if (address === null) continue;
     if (!isRecord(value)) continue;
     if (!isJsonContent(value.content, 0)) continue;
@@ -1070,8 +1055,6 @@ function parsePersistedComposerDrafts(
       savedGeneration === value.generation &&
       savedGeneration === value.syncedGeneration;
     drafts[key] = {
-      draftDestinationId:
-        normalizedNullableId(value.draftDestinationId) ?? undefined,
       content: value.content,
       selection: value.selection,
       browserAnnotations: parseBrowserAnnotationRecords(
@@ -1242,7 +1225,6 @@ export function restoreComposerDraftIdentity(
 function touchLocalComposerDraft(
   key: string,
   patch: {
-    readonly draftDestinationId?: string | undefined;
     readonly content: JsonContent;
     readonly selection: DraftSelection | null;
     readonly bumpRevision: boolean;
@@ -1258,8 +1240,6 @@ function touchLocalComposerDraft(
         ...state.drafts,
         [key]: {
           ...current,
-          draftDestinationId:
-            patch.draftDestinationId ?? current.draftDestinationId,
           content: patch.content,
           selection: patch.selection,
           draftId,
@@ -1536,27 +1516,20 @@ function draftsWithHostDocument(
       }),
     };
   }
-  const sameLine =
-    current.draftId === document.draftId
-      ? {
-          draftDestinationId: current.draftDestinationId,
-          [COMPOSER_HOST_REFRESH_EPOCH]: current.resetEpoch + 1,
-        }
-      : {
-          draftDestinationId: undefined,
-          [COMPOSER_HOST_REFRESH_EPOCH]: undefined,
-        };
   return {
     key,
     drafts: withRowAt(drafts, key, {
       ...current,
-      ...sameLine,
       content: document.portable.content,
       selection: document.portable.selection,
       draftId: document.draftId,
       hostRevision: document.revision,
       lastTouchedAt: document.lastTouchedAt,
       resetEpoch: current.resetEpoch + 1,
+      [COMPOSER_HOST_REFRESH_EPOCH]:
+        current.draftId === document.draftId
+          ? current.resetEpoch + 1
+          : undefined,
       revision: current.revision + 1,
       generation: current.generation,
       syncedGeneration: current.generation,

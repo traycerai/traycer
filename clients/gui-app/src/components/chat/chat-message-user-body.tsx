@@ -81,7 +81,7 @@ import {
   omitImageAtomsByHash,
 } from "@/lib/composer/image-atoms";
 import { useA2AMessagePeer } from "@/hooks/agent/use-a2a-message-peer";
-import { openWithTranscriptJump } from "@/stores/chats/chat-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { cn } from "@/lib/utils";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import { useCourierOtherPerson } from "@/components/courier/courier-other-person";
@@ -585,17 +585,22 @@ function AgentMessageDisplayView({
   const expectReply =
     agentMessage?.reply.expectsReply ?? agentSenderInfo.expectReply;
 
+  const requestJump = useChatTranscriptJumpStore((s) => s.requestJump);
   const openSenderTab = useCallback(() => {
     if (sender === null) return;
-    const open = () => openPeer(sender, senderName);
-    if (sender.surface !== "gui") return open();
-    // The receiver's message ID is the receipt on the sender's tool card.
-    openWithTranscriptJump(
-      { hostId: sender.hostId, chatId: sender.agentId, tileId: undefined },
-      { kind: "receipt", messageId },
-      open,
-    );
-  }, [messageId, sender, openPeer, senderName]);
+    openPeer(sender, senderName);
+    // Mirror of the sent card's receiver link: park a jump for the sender's
+    // tile, which picks it up whether it is already mounted or is being
+    // opened by the call above. This row's own id IS the receipt the sender's
+    // harness stamped on its send block, so the landing is the exact "Sent
+    // message" card. A sender reported as a terminal has no transcript, and a send
+    // persisted before receipts existed just leaves the tile open at rest.
+    if (sender.surface !== "gui") return;
+    requestJump(sender.hostId, sender.agentId, {
+      kind: "receipt",
+      messageId,
+    });
+  }, [messageId, sender, openPeer, requestJump, senderName]);
 
   // Same shape as the sent card's header (`A2ASendToolSegment`): the sender
   // name is the only element allowed to shrink, so the direction words are
@@ -628,10 +633,7 @@ function AgentMessageDisplayView({
   );
 
   const preview = (
-    <p
-      data-chat-message-preview=""
-      className="m-0 line-clamp-2 text-ui-sm leading-6 text-foreground/85"
-    >
+    <p className="m-0 line-clamp-2 text-ui-sm leading-6 text-foreground/85">
       {/* Uncapped: `line-clamp-2` cuts it at two lines of the card's width. */}
       {collapseToSingleLine(messageText)}
     </p>

@@ -97,7 +97,6 @@ export function HtmlArtifactDownloadMenuItem(props: HtmlArtifactDownloadProps) {
   const action = useHtmlArtifactDownloadAction(props);
   return (
     <DropdownMenuItem
-      data-pane-navigation=""
       aria-busy={action.pending}
       disabled={!action.available || action.pending}
       onSelect={(event) => {

@@ -253,7 +253,6 @@ import {
   readStagedSandbox,
   useStagedSandbox,
   useStagedSandboxStore,
-  modalHandoffPending,
   type StagedSandbox,
 } from "@/stores/composer/staged-sandbox-store";
 import {
@@ -861,6 +860,24 @@ function closeRequestOwnedBy(
 /** A send hands its message to the task, so the modal resubmits nothing. */
 function refuseSandboxResubmit(): StagedResubmit {
   return false;
+}
+
+/**
+ * Whether this tab's modal owns a staged sandbox's handoff that has not
+ * settled yet. Phase 2 runs from the body, so the body is kept while this
+ * holds; a failure, a cancel or a clear ends it.
+ */
+function modalHandoffPending(
+  stage: StagedSandbox | undefined,
+  tabId: string,
+): boolean {
+  return (
+    stage !== undefined &&
+    stage.sendTaken &&
+    stage.ownerId === tabId &&
+    stage.phase !== "staged" &&
+    stage.failure === null
+  );
 }
 
 /**

@@ -110,9 +110,6 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // the letter the key types, whatever the layout, as the native menu reads
   // its accelerators. A platform convention, not a registered chord.
   "desktop/src/electron-main/browser-view/manager/browser-view-chords.ts": 4,
-  // Held input ignores a modifier pressed alone. Browser zoom follows the
-  // typed symbol after the physical chord matcher has declined the key.
-  "desktop/src/electron-main/browser-view/manager/browser-view-entry-factory.ts": 2,
   // A key held while focus was in an agent's tab is sent on as the key that
   // was typed: its `key` and the character it types go to Chromium as they
   // came, and macOS's standard key bindings are looked up by that character,
@@ -168,9 +165,6 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/epic-canvas/canvas/tab-strip.tsx": 2,
   "gui-app/src/components/epic-canvas/comm-graph/office/comm-graph-office-canvas.tsx": 1,
   "gui-app/src/components/epic-canvas/document-preview/document-search-bar.tsx": 2,
-  // The read-only pane lets named navigation keys and native Copy reach
-  // the browser while ordinary actions are still blocked.
-  "gui-app/src/components/epic-canvas/opening/opening-slot.tsx": 2,
   "gui-app/src/components/epic-canvas/pip/agent-browser-pip.tsx": 6,
   "gui-app/src/components/epic-canvas/renderers/managed-command-output-tile.tsx": 3,
   "gui-app/src/components/epic-canvas/renderers/terminal-tile-xterm.tsx": 5,
@@ -327,10 +321,6 @@ const PRINTABLE_CHARACTER_MATCHES: Readonly<
   "gui-app/src/components/epic-canvas/tile-select-all-bridge.tsx": {
     chars: ["A", "a"],
     why: "platform mod+A select-all convention",
-  },
-  "gui-app/src/components/epic-canvas/opening/opening-slot.tsx": {
-    chars: ["c"],
-    why: "native Copy follows the C produced by the reader's keyboard layout",
   },
   "gui-app/src/lib/browser-view/sessions/screencast-input-encoding.ts": {
     chars: ["v", "y"],

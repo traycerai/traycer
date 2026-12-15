@@ -16,12 +16,6 @@
  * because `requestId` advances.
  */
 import { create } from "zustand";
-import { telemetryEnabled } from "@/lib/perf/perf-telemetry";
-import {
-  noteParkedTranscriptJump,
-  withTaskInput,
-  type ChatAnchor,
-} from "@/lib/perf/task-open";
 
 export type ChatTranscriptJumpTarget =
   /** The current end of the transcript. */
@@ -160,7 +154,6 @@ export const useChatTranscriptJumpStore = create<ChatTranscriptJumpStore>(
         tileInstanceId,
       };
       const key = chatTranscriptJumpKey(hostId, chatId);
-      noteParkedTranscriptJump(hostId, chatId, request.requestId);
       set((state) => ({
         requestsByChatId: { ...state.requestsByChatId, [key]: request },
       }));
@@ -193,28 +186,3 @@ export const useChatTranscriptJumpStore = create<ChatTranscriptJumpStore>(
     };
   },
 );
-
-// Start measuring the open before placement. The store binds the actual
-// parked request, even when the resolved row is still cold.
-export function openWithTranscriptJump(
-  destination: { hostId: string; chatId: string; tileId: string | undefined },
-  target: ChatTranscriptJumpTarget,
-  open: () => void,
-): void {
-  const { hostId, chatId, tileId } = destination;
-  const openAndPark = (): void => {
-    open();
-    useChatTranscriptJumpStore.getState().requestJump(hostId, chatId, target);
-  };
-  if (!telemetryEnabled()) return openAndPark();
-  const anchor: ChatAnchor =
-    target.kind === "end"
-      ? { kind: "end" }
-      : { kind: "jump", chatId, hostId, requestId: null };
-  withTaskInput(
-    "selection",
-    { id: tileId ?? chatId, hostId },
-    anchor,
-    openAndPark,
-  );
-}

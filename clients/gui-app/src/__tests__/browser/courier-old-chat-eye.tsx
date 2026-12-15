@@ -717,7 +717,6 @@ const rootRoute = createRootRoute({
                                 instanceId: TILE_INSTANCE_ID,
                                 type: "chat",
                               }}
-                              boundHostId={HOST_ID}
                               viewTabId="tab-old-chat-eye"
                               tileId="pane-old-chat-eye"
                               epicId={EPIC_ID}

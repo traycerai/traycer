@@ -1,7 +1,5 @@
 import {
-  use,
   useCallback,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -11,10 +9,6 @@ import {
 } from "react";
 import type { ReactZoomPanPinchRef } from "react-zoom-pan-pinch";
 import { FileMinus, FilePlus } from "lucide-react";
-import {
-  ReviewOpeningContext,
-  useReviewUnavailable,
-} from "@/components/epic-canvas/opening/review-opening-context";
 import { Badge } from "@/components/ui/badge";
 import { BinaryPlaceholder } from "@/components/epic-canvas/binary-placeholder";
 import { ZoomControls } from "@/components/epic-canvas/zoom-controls/zoom-controls";
@@ -353,12 +347,6 @@ export function ImageDiffView(props: ImageDiffViewProps): ReactNode {
 
   const oldAsset = useFileAsset(oldRequest);
   const newAsset = useFileAsset(newRequest);
-  const { decoded, onOldPaint, onNewPaint } = useImageDiffPaint(
-    oldIsImageSide,
-    newIsImageSide,
-    oldAsset,
-    newAsset,
-  );
 
   // "The git stage is non-null" (`oldSideExists` above) is NOT "this side
   // currently has a mounted, reporting `ImagePreview`" - a non-image side
@@ -520,7 +508,6 @@ export function ImageDiffView(props: ImageDiffViewProps): ReactNode {
   return (
     <div
       className={cn("flex min-h-0 w-full flex-col", rootSizing.className)}
-      data-review-decoded={decoded ? "" : undefined}
       style={rootSizing.style}
       // The shared toolbar drives both pannable sides and sits beside them,
       // so their own markers cannot reach it.
@@ -529,7 +516,6 @@ export function ImageDiffView(props: ImageDiffViewProps): ReactNode {
       {props.compact ? null : (
         <div
           role="toolbar"
-          data-pane-read=""
           aria-label="Image diff controls"
           className="relative z-10 flex h-8 shrink-0 items-center justify-between gap-1 border-b border-canvas-border/70 px-2"
         >
@@ -564,7 +550,6 @@ export function ImageDiffView(props: ImageDiffViewProps): ReactNode {
             sideExists={oldSideExists}
             isImageSide={oldIsImageSide}
             effectivePath={oldEffectivePath}
-            onPaint={onOldPaint}
             asset={oldAsset}
             emptyLabel="Added"
             compact={props.compact}
@@ -580,7 +565,6 @@ export function ImageDiffView(props: ImageDiffViewProps): ReactNode {
             sideExists={newSideExists}
             isImageSide={newIsImageSide}
             effectivePath={newEffectivePath}
-            onPaint={onNewPaint}
             asset={newAsset}
             emptyLabel="Deleted"
             compact={props.compact}
@@ -668,41 +652,6 @@ function mirrorTransform(
   }
 }
 
-function useImageDiffPaint(
-  oldIsImageSide: boolean,
-  newIsImageSide: boolean,
-  oldAsset: UseFileAssetResult,
-  newAsset: UseFileAssetResult,
-) {
-  const opening = use(ReviewOpeningContext);
-  const onPaint = opening?.onPaint;
-  // Key the decode receipts by URL as well as the revision. Refocusing a
-  // worktree-backed image can replace a blob without remounting the view.
-  const [oldDecoded, setOldDecoded] = useState<string | null>(null);
-  const [newDecoded, setNewDecoded] = useState<string | null>(null);
-  const onOldPaint = useCallback(
-    () => setOldDecoded(oldAsset.url),
-    [oldAsset.url],
-  );
-  const onNewPaint = useCallback(
-    () => setNewDecoded(newAsset.url),
-    [newAsset.url],
-  );
-  const decoded =
-    (!oldIsImageSide || (oldDecoded !== null && oldDecoded === oldAsset.url)) &&
-    (!newIsImageSide || (newDecoded !== null && newDecoded === newAsset.url)) &&
-    (oldIsImageSide || newIsImageSide);
-  useLayoutEffect(() => {
-    if (decoded) onPaint?.();
-  }, [decoded, onPaint]);
-  useReviewUnavailable(
-    (oldIsImageSide && oldAsset.status === "fallback") ||
-      (newIsImageSide && newAsset.status === "fallback"),
-  );
-
-  return { decoded, onOldPaint, onNewPaint };
-}
-
 function ImageDiffSide(props: {
   /** Whether this side has a fetchable identity at all (its `stage` is non-null) - `false` renders the Added/Deleted empty state, never a fetch. */
   readonly sideExists: boolean;
@@ -710,7 +659,6 @@ function ImageDiffSide(props: {
   readonly isImageSide: boolean;
   readonly effectivePath: string;
   readonly asset: UseFileAssetResult;
-  readonly onPaint: () => void;
   readonly emptyLabel: "Added" | "Deleted";
   readonly compact: boolean;
   readonly transformRef: RefObject<ReactZoomPanPinchRef | null>;
@@ -782,7 +730,6 @@ function ImageDiffSide(props: {
       transformRef={props.compact ? null : props.transformRef}
       onTransformChange={props.compact ? null : props.onTransformChange}
       doubleClickOverride={props.doubleClickOverride}
-      onPaint={props.onPaint}
       onDecodeError={handleDecodeError}
       toolbarActions={null}
       toolbarLabel={null}

@@ -10,8 +10,6 @@ import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek
 import { afterEach, beforeEach, vi } from "vitest";
 import {
   CURRENT_SCREENCAST_LINE,
-  emitJpegFrame,
-  JPEG_METADATA,
   FakeStreamClient,
   hostDirectoryEntryModule,
   hostStreamClientForModule,
@@ -305,7 +303,23 @@ export function paintPage(sequence: number): void {
       },
       null,
     );
-    emitJpegFrame(stream, sequence, new Uint8Array([1, 2, 3]), JPEG_METADATA);
+    stream.emit(
+      {
+        kind: "frame",
+        hasBinaryPayload: true,
+        sequence,
+        metadata: {
+          offsetTop: 0,
+          pageScaleFactor: 1,
+          deviceWidth: 800,
+          deviceHeight: 600,
+          scrollOffsetX: 0,
+          scrollOffsetY: 0,
+          timestamp: 1,
+        },
+      },
+      new Uint8Array([1, 2, 3]),
+    );
   });
   const image = screen.getByAltText<HTMLImageElement>("Browser screencast");
   image.getBoundingClientRect = () => new DOMRect(0, 0, 800, 600);

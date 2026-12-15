@@ -823,12 +823,6 @@ function get2dContext(
   }
 }
 
-function noteOfficeCanvasDrawn(canvas: HTMLCanvasElement): void {
-  if (canvas.dataset.officeDrawn === undefined) {
-    canvas.dataset.officeDrawn = "";
-  }
-}
-
 function clampZoom(zoom: number): number {
   return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom));
 }
@@ -3971,7 +3965,6 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
         vehicleArt: OFFICE_VEHICLE_ART[officeView.id],
         ...frameChrome(layout, synced, scene),
       });
-      noteOfficeCanvasDrawn(canvas);
       raf = requestAnimationFrame(step);
     };
 

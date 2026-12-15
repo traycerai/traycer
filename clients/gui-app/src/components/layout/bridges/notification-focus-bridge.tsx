@@ -1,4 +1,3 @@
-import { resumeNotificationClick } from "@/lib/perf/task-open";
 import { useEffect, useMemo, useRef } from "react";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
@@ -141,15 +140,13 @@ export function NotificationFocusBridge(): null {
         useNotificationsPopoverStore.getState().setOpen(true);
         return;
       }
-      resumeNotificationClick(notificationEvent, () =>
-        activate({
-          payload: parsed.payload,
-          receivedAt: notificationEvent.receivedAt,
-          feedId: null,
-          originHostId: null,
-          onResult: null,
-        }),
-      );
+      activate({
+        payload: parsed.payload,
+        receivedAt: notificationEvent.receivedAt,
+        feedId: null,
+        originHostId: null,
+        onResult: null,
+      });
       return;
     }
 
@@ -181,24 +178,20 @@ export function NotificationFocusBridge(): null {
       envelope.feed,
       notificationEvent.userId,
     );
-    resumeNotificationClick(notificationEvent, () =>
-      activate({
-        payload: envelope.route,
-        receivedAt: notificationEvent.receivedAt,
+    activate({
+      payload: envelope.route,
+      receivedAt: notificationEvent.receivedAt,
+      feedId,
+      originHostId: envelope.originHostId,
+      onResult: activationResultHandler({
+        row: candidateRow,
         feedId,
-        originHostId: envelope.originHostId,
-        onResult: activationResultHandler({
-          row: candidateRow,
-          feedId,
-          surface: "native",
-          markAsRead:
-            occurrenceRead === null
-              ? actions.markAsRead
-              : leaveToOccurrenceQueue,
-          onSuccess: occurrenceRead,
-        }),
+        surface: "native",
+        markAsRead:
+          occurrenceRead === null ? actions.markAsRead : leaveToOccurrenceQueue,
+        onSuccess: occurrenceRead,
       }),
-    );
+    });
   }, [
     notificationEvent,
     parsed,

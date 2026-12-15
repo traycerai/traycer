@@ -11,10 +11,6 @@ import type { SelectionAuthoritySnapshot } from "@traycer-clients/shared/host-se
 import { accountPreferenceOperationSchema } from "@traycer-clients/shared/account-preference-operations";
 import { devicePreferenceOperationSchema } from "@traycer-clients/shared/device-preference-operations";
 import { legacyImportRequestSchema } from "@traycer-clients/shared/legacy-import";
-import {
-  openingDraftRequestSchema,
-  openingDraftPurgeSchema,
-} from "@traycer-clients/shared/opening-chat-draft";
 import { randomUUID } from "node:crypto";
 import type { IpcMainInvokeEvent } from "electron";
 import { z } from "zod";
@@ -373,47 +369,6 @@ export function registerDesktopStateIpc(
     const importReport: DesktopStateImportReport = request.importReport;
     return service.open({ requestId: request.requestId, importReport });
   });
-
-  bridge.handleInvoke(
-    RunnerHostInvoke.desktopStateOpeningDraft,
-    (event, raw) => {
-      const admission = {
-        admissionId: z.number().int().positive(),
-        clearRevision: revisionSchema,
-      };
-      const request = z
-        .union([
-          openingDraftRequestSchema.extend(admission),
-          openingDraftPurgeSchema.extend(admission),
-        ])
-        .parse(raw);
-      const windowId = windowOf(event);
-      if (windowId === null) throw new Error("Unknown draft window");
-      const senderId = event.sender.id;
-      const lifetime = accounts.windowLifetime(windowId);
-      return service.openingDraft(
-        "purge" in request
-          ? request
-          : {
-              ...request,
-              writer: JSON.stringify([windowId, request.writer]),
-            },
-        () =>
-          lifetime !== undefined &&
-          bridge.windowRegistry.getRecordByWebContentsId(senderId)?.windowId ===
-            windowId &&
-          accounts.windowLifetime(windowId) === lifetime &&
-          accounts.canWrite(
-            windowId,
-            request.scope.accountId,
-            request.admissionId,
-          ),
-        // Account binding runs in the desktop state lane. A window that
-        // holds an earlier projection must be excluded before the rename.
-        () => accounts.boundWindows().every((id) => id === windowId),
-      );
-    },
-  );
 
   bridge.handleInvoke(RunnerHostInvoke.desktopStateSetItem, (event, raw) => {
     const request = writeSchema.parse(raw);

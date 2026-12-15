@@ -24,7 +24,6 @@ import type {
 
 /** Shared geometry keeps native guests and streamed previews in the same frame. */
 export function BrowserViewportFrame({
-  waitingForPaint,
   viewport,
   surfaceRef,
   children,
@@ -33,7 +32,6 @@ export function BrowserViewportFrame({
   onPinchStart,
   registrationId,
 }: {
-  readonly waitingForPaint?: boolean;
   readonly viewport: BrowserViewportPresentation;
   readonly surfaceRef: RefObject<HTMLDivElement | null> | null;
   readonly children: ReactNode;
@@ -48,7 +46,6 @@ export function BrowserViewportFrame({
   readonly registrationId?: string | null;
 }) {
   const { areaRef, scrollRef, controller, paintedSize } = viewport;
-  const locked = isViewportFrameLocked(waitingForPaint, viewport.locked);
   const { expanded, origin, width, height } = viewportFrameGeometry(viewport);
   const previousOrigin = useRef<BrowserViewportOrigin | null>(null);
   const takingPressRef = useRef<{
@@ -67,14 +64,6 @@ export function BrowserViewportFrame({
   const pinchedRef = useRef(false);
   const frameRef = useRef<HTMLDivElement | null>(null);
   const lastTap = useRef<{ x: number; y: number } | null>(null);
-  useLayoutEffect(() => {
-    if (!locked) return;
-    takingPressRef.current = null;
-    fingers.current.clear();
-    pinch.current = null;
-    pinchedRef.current = false;
-    lastTap.current = null;
-  }, [locked]);
   useLayoutEffect(() => {
     const scroll = scrollRef.current;
     if (scroll === null) return;
@@ -126,8 +115,7 @@ export function BrowserViewportFrame({
         });
       }}
       onPointerDownCapture={(event) => {
-        if (!allowsTouchPinch(locked, viewport.nativeShape, event.pointerType))
-          return;
+        if (!viewport.nativeShape || event.pointerType !== "touch") return;
         // A new primary can arrive after capture was lost outside this frame.
         if (event.isPrimary) {
           fingers.current.clear();
@@ -175,7 +163,7 @@ export function BrowserViewportFrame({
         };
       }}
       onPointerMoveCapture={(event) => {
-        if (locked || !fingers.current.has(event.pointerId)) return;
+        if (!fingers.current.has(event.pointerId)) return;
         fingers.current.set(event.pointerId, {
           x: event.clientX,
           y: event.clientY,
@@ -236,27 +224,24 @@ export function BrowserViewportFrame({
               if (surfaceRef !== null) surfaceRef.current = element;
             }}
             className={cn(
-              "relative min-h-0 shrink-0",
-              !waitingForPaint && "bg-background",
+              "relative min-h-0 shrink-0 bg-background",
               paintedSize === null && "h-full w-full",
               expanded && "ring-1 ring-border",
             )}
             style={frameStyle(paintedSize, origin)}
           >
             <BrowserViewportHandles
-              controller={locked ? null : controller}
+              controller={controller}
               scrollRef={scrollRef}
             />
             {children}
-            {!locked && (
-              <ViewportGate
-                viewport={viewport}
-                registrationId={registrationId ?? null}
-                scrollRef={scrollRef}
-                takingPressRef={takingPressRef}
-                pinchedRef={pinchedRef}
-              />
-            )}
+            <ViewportGate
+              viewport={viewport}
+              registrationId={registrationId ?? null}
+              scrollRef={scrollRef}
+              takingPressRef={takingPressRef}
+              pinchedRef={pinchedRef}
+            />
           </div>
         </div>
         <div aria-hidden="true" style={{ height: keyboardPanInset }} />
@@ -313,12 +298,6 @@ function ViewportGate({
       return () => gate.removeEventListener("wheel", pan);
     },
     [registrationId, scrollRef],
-  );
-  useLayoutEffect(
-    () => () => {
-      takingPressRef.current = null;
-    },
-    [takingPressRef],
   );
   return (
     <ViewportGateLayer registrationId={registrationId}>
@@ -394,21 +373,6 @@ function ViewportGate({
       ) : null}
     </ViewportGateLayer>
   );
-}
-
-function isViewportFrameLocked(
-  waitingForPaint: boolean | undefined,
-  viewportLocked: boolean | undefined,
-): boolean {
-  return waitingForPaint === true || viewportLocked === true;
-}
-
-function allowsTouchPinch(
-  locked: boolean,
-  nativeShape: boolean,
-  pointerType: string,
-): boolean {
-  return !locked && nativeShape && pointerType === "touch";
 }
 
 function viewportFrameGeometry(viewport: BrowserViewportPresentation): {
