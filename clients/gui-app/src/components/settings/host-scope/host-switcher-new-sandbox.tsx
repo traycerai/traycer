@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { Box, Check, Info, Plus, Settings } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { HOVER_CARD_OPEN_DELAY_MS } from "@/components/ui/hover-card";
@@ -150,23 +156,32 @@ function NewSandboxTerms(props: {
     if (timer.current !== null) window.clearTimeout(timer.current);
     timer.current = null;
   };
+  const trigger = useRef<HTMLButtonElement | null>(null);
   const close = (): void => {
     cancel();
+    // Only a card that took focus hands it back; a hovered one never had it.
+    if (panel.current?.contains(document.activeElement))
+      trigger.current?.focus({ preventScroll: true });
     setShown(null);
   };
   useEffect(() => cancel, []);
   const open = shown !== null;
+  const closeOnEscape = useEffectEvent((event: KeyboardEvent): void => {
+    if (event.key !== "Escape" || event.isComposing) return;
+    // A host's card or an open select sits above this one and goes first.
+    if (
+      document.querySelector(
+        '[data-slot="host-choice-card"], [data-slot="select-content"]',
+      )
+    )
+      return;
+    event.stopPropagation();
+    close();
+  });
   useEffect(() => {
     if (!open) return;
     // The list answers Escape for everything inside it, wherever focus is;
     // the card is the layer on top while it is shown.
-    const closeOnEscape = (event: KeyboardEvent): void => {
-      if (event.key !== "Escape" || event.isComposing) return;
-      event.stopPropagation();
-      if (timer.current !== null) window.clearTimeout(timer.current);
-      timer.current = null;
-      setShown(null);
-    };
     window.addEventListener("keydown", closeOnEscape, true);
     return () => window.removeEventListener("keydown", closeOnEscape, true);
   }, [open]);
@@ -183,6 +198,7 @@ function NewSandboxTerms(props: {
           variant="ghost"
           size="icon-xs"
           aria-label={`Details for ${row.label}`}
+          ref={trigger}
           data-testid="host-switcher-new-sandbox-info"
           onPointerEnter={(event) => {
             if (event.pointerType !== "mouse" || shown !== null) return;
@@ -223,6 +239,7 @@ function NewSandboxTerms(props: {
         aria-label={`Details for ${row.label}`}
         data-testid="host-switcher-new-sandbox-terms"
         onOpenAutoFocus={(event) => event.preventDefault()}
+        onCloseAutoFocus={(event) => event.preventDefault()}
         {...{ [HOST_SWITCHER_LIST_ATTRIBUTE]: "true" }}
       >
         <h2 className="flex min-h-5 min-w-0 items-center gap-2 text-ui-sm font-semibold wrap-anywhere">
