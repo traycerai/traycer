@@ -1646,6 +1646,38 @@ html[data-chips-as-twins]
   --radius-4xl: calc(var(--radius) * 2.6667);
 }
 
+/*
+ * A transcript row's column (`chat-transcript-column.ts`). The gutter each
+ * side is 1rem, or half of what the reading width leaves when that is more:
+ * what `mx-auto box-content w-[calc(100%-2rem)] px-4` under the reading width
+ * gave. The side the turn minimap's rail is on keeps the rail's room
+ * (`--chat-rail-room-<side>`, set on the transcript only while the rail
+ * draws), so only that edge steps in. `--chat-column-max` is the wide reading
+ * width, set on the transcript; the comfortable one is `max-w-3xl`'s.
+ */
+@utility chat-transcript-column {
+  --chat-column-side: max(
+    1rem,
+    calc((100% - var(--chat-column-max, var(--container-3xl))) / 2)
+  );
+  --chat-column-extra-left: max(
+    0px,
+    calc(var(--chat-rail-room-left, 0px) - var(--chat-column-side))
+  );
+  --chat-column-extra-right: max(
+    0px,
+    calc(var(--chat-rail-room-right, 0px) - var(--chat-column-side))
+  );
+  box-sizing: content-box;
+  width: calc(
+    100% - 2 * var(--chat-column-side) - var(--chat-column-extra-left) -
+      var(--chat-column-extra-right)
+  );
+  margin-inline: calc(var(--chat-column-side) - 1rem);
+  padding-left: calc(1rem + var(--chat-column-extra-left));
+  padding-right: calc(1rem + var(--chat-column-extra-right));
+}
+
 @utility no-scrollbar {
   scrollbar-width: none;
   &::-webkit-scrollbar {
