@@ -38,6 +38,9 @@ export interface LowerDockProbe {
   readonly enterKeyboard: () => void;
   readonly stops: () => ReadonlyArray<RecordedStop>;
   readonly clearStops: () => void;
+  readonly holdStops: () => void;
+  readonly releaseStops: () => void;
+  readonly openedChats: () => ReadonlyArray<string>;
 }
 
 declare global {

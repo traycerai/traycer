@@ -98,6 +98,8 @@ import {
   useWorkerListOpen,
 } from "@/stores/task-bots/working-agents-open-store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { isPublishedChatTileRef } from "@/stores/epics/canvas/types";
 import { setNativeKeyboardSnapshot } from "@/lib/native-keyboard";
 import { setPhoneLayoutOnly } from "@/lib/mobile-app";
 import { createChatSessionStore } from "@/stores/chats/chat-session-store";
@@ -261,6 +263,9 @@ interface LowerDockProbe {
   readonly enterKeyboard: () => void;
   readonly stops: () => ReadonlyArray<RecordedStop>;
   readonly clearStops: () => void;
+  readonly holdStops: () => void;
+  readonly releaseStops: () => void;
+  readonly openedChats: () => ReadonlyArray<string>;
 }
 
 interface ProbeWindow extends Window {
@@ -829,6 +834,29 @@ export function LowerDockRowFixture(): ReactElement {
       clearStops: () => {
         recordedStops.length = 0;
       },
+      holdStops: () => {
+        stopsHeld = true;
+      },
+      releaseStops: () => {
+        stopsHeld = false;
+        while (pendingStopResolvers.length > 0) {
+          pendingStopResolvers.shift()?.();
+        }
+      },
+      openedChats: () => {
+        const canvas = useEpicCanvasStore.getState().canvasByTabId[EPIC_TAB_ID];
+        if (canvas === undefined) return [];
+        const opened: string[] = [];
+        for (const tile of Object.values(canvas.tilesByInstanceId)) {
+          if (tile === undefined) continue;
+          if (isPublishedChatTileRef(tile)) {
+            opened.push(tile.chatId);
+          } else if (tile.type === "chat") {
+            opened.push(tile.id);
+          }
+        }
+        return opened;
+      },
     };
   }, [keyboardRow, state]);
   return (
@@ -966,6 +994,8 @@ const queryClient = new QueryClient({
 });
 
 const recordedStops: RecordedStop[] = [];
+let stopsHeld = false;
+const pendingStopResolvers: Array<() => void> = [];
 const runnerHost = new MockRunnerHost({
   signInUrl: "http://127.0.0.1:9/sign-in",
   authnBaseUrl: "http://127.0.0.1:9",
@@ -995,7 +1025,13 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
           agentId: request.agentId,
           cascade: request.cascade,
         });
-        return { stoppedAgentIds: [request.agentId] };
+        const response = { stoppedAgentIds: [request.agentId] };
+        if (!stopsHeld) return response;
+        return new Promise<{ stoppedAgentIds: string[] }>((resolve) => {
+          pendingStopResolvers.push(() => {
+            resolve(response);
+          });
+        });
       },
     },
   });
@@ -1019,6 +1055,9 @@ const EPIC_SESSION = openStoreForTest({
   writeCommand: null,
 });
 getOpenEpicRegistry().acquire(EPIC_ID, () => EPIC_SESSION);
+const EPIC_TAB_ID = useEpicCanvasStore
+  .getState()
+  .openEpicTab(EPIC_ID, "Filler task");
 const preset = new URLSearchParams(window.location.search).get("preset");
 useLayoutStore
   .getState()
