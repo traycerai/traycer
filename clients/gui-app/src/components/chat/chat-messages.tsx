@@ -1,3 +1,5 @@
+import { openingFor } from "@/stores/home/opening-registry";
+import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { holdChatNotificationPresence } from "@/lib/notifications/notification-presence";
 import { CourierTouchLayer } from "@/components/courier/courier-touch-actions";
 import { QuoteArea } from "@/components/chat/quote/quote-area";
@@ -3051,6 +3053,7 @@ const subscribeToNoReaderAnchor = () => () => undefined;
 
 // eslint-disable-next-line complexity
 function ChatMessagesInner(props: ChatMessagesInnerProps) {
+  const openingTabId = useEpicViewTabId();
   const {
     getMessageActions,
     backgroundItems,
@@ -8219,10 +8222,17 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const onChatTimelineRowMount = useCallback(
     (messageId: string, row: HTMLElement | null): void => {
       if (row) firstRowMount.current?.(row);
+      openingFor(openingTabId, epicId, taskId)?.rowMounted(messageId, row);
       scheduleChatFindMountedHighlightSync();
       blockReveal.onRowMount(messageId);
     },
-    [blockReveal, scheduleChatFindMountedHighlightSync],
+    [
+      blockReveal,
+      scheduleChatFindMountedHighlightSync,
+      openingTabId,
+      epicId,
+      taskId,
+    ],
   );
 
   // The controller does not diff message arrays to decide scrolling - append,

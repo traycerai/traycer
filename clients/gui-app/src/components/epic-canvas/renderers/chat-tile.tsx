@@ -1,3 +1,7 @@
+import {
+  openingFor,
+  openingConversations,
+} from "@/stores/home/opening-registry";
 import { cn } from "@/lib/utils";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { chatPowersNotice } from "@/lib/bots-in-tasks/chat-powers";
@@ -1433,6 +1437,37 @@ function LiveChatTile(props: ChatTileProps) {
     ) : null,
   );
 
+  const opening = useStore(openingConversations, (entries) => {
+    const entry = entries.get(viewTabId);
+    return entry?.destination.chatId === node.id &&
+      entry.destination.epicId === epicId
+      ? entry
+      : undefined;
+  });
+  useLayoutEffect(() => {
+    if (!opening) return;
+    if (
+      identityMismatch ||
+      stateLine !== null ||
+      opening.destination.hostId !== tabHostId
+    ) {
+      opening.finish();
+      return;
+    }
+    if (handle === null) return;
+    const checkDelivery = () => {
+      const state = handle.store.getState();
+      if (
+        state.failedSendRestoration !== null ||
+        withdrawnMessageDeliveryId(state.messageDelivery) ===
+          opening.destination.messageId
+      )
+        opening.finish();
+    };
+    checkDelivery();
+    return handle.store.subscribe(checkDelivery);
+  }, [handle, identityMismatch, opening, stateLine, tabHostId]);
+
   if (identityMismatch) {
     const outcome = {
       kind: "ambiguous-identity",
@@ -1455,6 +1490,7 @@ function LiveChatTile(props: ChatTileProps) {
     return (
       <div
         ref={surfaceRef}
+        aria-hidden={opening !== undefined}
         data-testid="chat-tile"
         data-node-id={node.id}
         className="flex h-full min-h-0 flex-col"
@@ -1480,6 +1516,7 @@ function LiveChatTile(props: ChatTileProps) {
   return (
     <div
       ref={surfaceRef}
+      aria-hidden={opening !== undefined}
       className="flex h-full min-h-0 flex-col"
       data-node-id={node.id}
     >
@@ -2266,6 +2303,22 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     composerHighlightBlockId,
     composerHighlightGeneration,
   );
+  useLayoutEffect(() => {
+    if (
+      view.snapshotLoaded &&
+      !view.lower.access.messageInput &&
+      view.lower.readOnlyReason !== "unknown" &&
+      view.lower.readOnlyReason !== "unknown-elsewhere"
+    )
+      openingFor(view.viewTabId, view.currentEpicId, view.node.id)?.finish();
+  }, [
+    view.snapshotLoaded,
+    view.lower.access.messageInput,
+    view.lower.readOnlyReason,
+    view.viewTabId,
+    view.currentEpicId,
+    view.node.id,
+  ]);
   const courierSkin = useCourierChatSkin(view.node.id);
   // The line above the message box says what the bot is doing in both views.
   const courierChat = useIsCourierChat(view.node.id);

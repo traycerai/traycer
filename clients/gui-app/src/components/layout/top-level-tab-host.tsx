@@ -1,3 +1,11 @@
+import { useAnySystemOverlayActive } from "@/stores/tabs/use-system-tab-modal";
+import { useStore } from "zustand";
+import { pendingTasks } from "@/stores/home/pending-task";
+import {
+  openingConversations,
+  PendingTaskHosted,
+} from "@/stores/home/opening-registry";
+import { PendingTaskSurface } from "@/components/home/pending-task-surface";
 import { SoundtrackPlaybackControls } from "@/components/soundtrack/soundtrack-playback-controls";
 import {
   Suspense,
@@ -234,6 +242,7 @@ export function TopLevelTabHost() {
           surfaceFocusIntents={surfaceFocusIntents}
         />
       ) : null}
+      <OpeningPanes mounts={mounts} />
       {renderedActiveItem?.kind === "split" ? (
         <>
           <FillableSplitSlots item={renderedActiveItem} />
@@ -399,6 +408,50 @@ interface MountedTopLevelSurface {
   };
 }
 
+// Keep the follow-up editor under the same React key while the tab changes
+// from a draft to a task. The live tile mounts and measures behind its pane.
+function OpeningPanes({
+  mounts,
+}: {
+  readonly mounts: readonly MountedTopLevelSurface[];
+}) {
+  const modal = useAnySystemOverlayActive();
+  const drafts = useStore(pendingTasks);
+  const openings = useStore(openingConversations);
+  useLayoutEffect(() => {
+    for (const [id, opening] of openings) {
+      if (
+        !mounts.some(
+          ({ tab, activity }) =>
+            tab.kind === "epic" && tab.id === id && activity.visible,
+        )
+      )
+        opening.finish();
+    }
+  }, [mounts, openings]);
+  return mounts.map(({ tab, placement, activity }) => {
+    if (!activity.visible) return null;
+    const opening = tab.kind === "epic" ? openings.get(tab.id) : undefined;
+    const task = tab.kind === "draft" ? drafts.get(tab.id) : opening;
+    if (!task) return null;
+    const focused = activity.focused && !modal;
+    return (
+      <div
+        key={opening?.destination.draftId ?? tab.id}
+        className={cn(
+          surfaceClassName(placement),
+          "z-10 task-ground-scope canvas-token-scope bg-canvas",
+        )}
+        style={surfaceStyle(placement)}
+        data-visible="true"
+        data-primary-focus-scope="true"
+      >
+        <PendingTaskSurface task={task} focused={focused} />
+      </div>
+    );
+  });
+}
+
 function TopLevelSurfaceMount(props: {
   readonly mount: MountedTopLevelSurface;
   readonly activateSurface: TopLevelSurfaceActivator | null;
@@ -414,6 +467,10 @@ function TopLevelSurfaceMount(props: {
     active: mount.activity.focused,
     activate,
   });
+  const covered = useStore(
+    openingConversations,
+    (entries) => mount.tab.kind === "epic" && entries.has(mount.tab.id),
+  );
   const surfaceKey = tabRefKey(mount.tab);
   const { focusIntent } = paneActivation;
   useLayoutEffect(() => {
@@ -427,7 +484,7 @@ function TopLevelSurfaceMount(props: {
   return (
     <PaneActivationFocusIntentContext.Provider value={focusIntent}>
       <div
-        aria-hidden={!mount.activity.visible}
+        aria-hidden={!mount.activity.visible || covered}
         className={cn(
           surfaceClassName(mount.placement),
           mount.tab.kind === "epic" && "task-ground-scope canvas-token-scope",
@@ -467,7 +524,9 @@ function TopLevelSurfaceMount(props: {
                   mount.activity.visible ? <DelayedRoutePendingScreen /> : null
                 }
               >
-                <TabSurface tab={mount.tab} />
+                <PendingTaskHosted value={mount.tab.kind === "draft"}>
+                  <TabSurface tab={mount.tab} />
+                </PendingTaskHosted>
               </Suspense>
             </SurfacePresentationBoundary>
           </TabSurfaceActivityProvider>

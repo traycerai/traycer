@@ -2560,6 +2560,11 @@ function ComputerLandingComposer(
           editorRef.current.getJSON(),
           resolvedHostId,
           useAccountContextStore.getState().accountContext,
+          {
+            model: chipModelName(toolbarStore.getState()),
+            host: hostLabelFromDirectory(resolvedHostId),
+            folder: resolvedWorkspace.folders[0]?.name,
+          },
         );
         return sendWithDeadline(null, true, authority).finally(() => {
           task.cancelAdmission();
@@ -2593,6 +2598,9 @@ function ComputerLandingComposer(
     submitDraft,
     resolvedHostId,
     runtime,
+    hostLabelFromDirectory,
+    resolvedWorkspace.folders,
+    toolbarStore,
   ]);
 
   useLayoutEffect(() => {

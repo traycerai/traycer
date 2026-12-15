@@ -13,7 +13,15 @@ import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import type { DraftSubmissionAttempt } from "./draft-runtime-registry";
 
+interface OpeningToolbar {
+  readonly model: string;
+  readonly host: string;
+  readonly folder: string | undefined;
+}
+
 export interface PendingTaskView {
+  readonly toolbar: OpeningToolbar;
+  readonly sentAt: number;
   readonly content: JsonContent;
   readonly hostId: string;
   readonly failed: boolean;
@@ -85,12 +93,19 @@ export class PendingTask {
     else this.retryPress();
   }
 
-  begin(content: JsonContent, hostId: string, account: AccountContext): void {
+  begin(
+    content: JsonContent,
+    hostId: string,
+    account: AccountContext,
+    toolbar: OpeningToolbar,
+  ): void {
     const previous = this.view.getState();
     this.billing = account;
     this.view.setState(
       {
         content,
+        toolbar,
+        sentAt: previous?.sentAt ?? Date.now(),
         hostId,
         failed: false,
         uploading: new Set<string>(),

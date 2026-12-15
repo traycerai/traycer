@@ -1,3 +1,4 @@
+import { OpeningConversation } from "@/stores/home/opening-conversation";
 import type { PendingTaskView } from "@/stores/home/pending-task";
 import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
 import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
@@ -1209,10 +1210,7 @@ export function useLandingComposerActions(
           )
             activateCreatedEpic();
         };
-        // A create reply and a successful deadline lookup must use the same placement.
-        const placeLandedEpic = (
-          settlement: DraftSubmissionSettlement,
-        ): void => {
+        const handOffConversation = (asSent: boolean): void => {
           const pending = runtime.pendingTask.landed(attempt);
           if (
             pending !== null &&
@@ -1224,13 +1222,30 @@ export function useLandingComposerActions(
               messageId,
               pending,
             );
+            if (
+              asSent &&
+              userId !== null &&
+              draftOwnsFocusedRoute(attempt.draftId)
+            ) {
+              new OpeningConversation(
+                {
+                  draftId: attempt.draftId,
+                  tabId,
+                  epicId,
+                  chatId,
+                  messageId,
+                  userId,
+                  hostId: activeHostId,
+                },
+                pending,
+              ).show();
+            }
           }
-          rememberTaskEnvironment(
-            userId,
-            epicId,
-            activeHostId,
-            taskEnvironmentAtDispatch,
-          );
+        };
+        // A create reply and a successful deadline lookup must use the same placement.
+        const placeLandedEpic = (
+          settlement: DraftSubmissionSettlement,
+        ): void => {
           // The draft goes with the epic only while it holds what was sent,
           // its text and its marker: one marked anew since is still a new
           // task, and stays a draft with its newer marker. A draft
@@ -1239,6 +1254,13 @@ export function useLandingComposerActions(
           const asSent =
             settlement.kind === "current" &&
             introDraftMarkedAs(attempt.draftId, introAtSend);
+          handOffConversation(asSent);
+          rememberTaskEnvironment(
+            userId,
+            epicId,
+            activeHostId,
+            taskEnvironmentAtDispatch,
+          );
           if (
             (asSent || settlement.kind === "closed") &&
             workspaceContext.lifetime.accountId !== null &&

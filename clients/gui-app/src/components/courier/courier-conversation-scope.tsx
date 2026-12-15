@@ -1,3 +1,8 @@
+import { CourierReserveActions } from "./use-courier-touch-line";
+import {
+  isNewTaskBotPending,
+  useNewTaskBotsVersion,
+} from "@/lib/bots-in-tasks/new-task-bot";
 import { useMemo, type ReactNode } from "react";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
 import { CourierChatScopeContext } from "@/components/courier/courier-chat-scope";
@@ -34,6 +39,9 @@ export function CourierConversationScope(props: {
     sessionHostId,
     props.messageInput,
   );
+  useNewTaskBotsVersion();
+  const reserve =
+    scope === null && isNewTaskBotPending(sessionHostId, taskId, chatId);
   const isThread = scope !== null && scope.botChatId !== chatId;
   const ownerHostId = useEpicStore((s) =>
     Object.hasOwn(s.chats.byId, chatId) ? s.chats.byId[chatId].hostId : null,
@@ -66,10 +74,12 @@ export function CourierConversationScope(props: {
     [chatId, hasMessages, isThread, sessionHostId, taskId],
   );
   return (
-    <CourierChatScopeContext value={scope}>
-      <ChatTimelineHeaderContext value={threadStart}>
-        {props.children}
-      </ChatTimelineHeaderContext>
-    </CourierChatScopeContext>
+    <CourierReserveActions value={reserve}>
+      <CourierChatScopeContext value={scope}>
+        <ChatTimelineHeaderContext value={threadStart}>
+          {props.children}
+        </ChatTimelineHeaderContext>
+      </CourierChatScopeContext>
+    </CourierReserveActions>
   );
 }

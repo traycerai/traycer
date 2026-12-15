@@ -13,6 +13,7 @@ import {
 } from "@/stores/composer/composer-toolbar-store";
 import { readStagedWorktreeIntent } from "@/stores/worktree/worktree-intent-staging-store";
 import { useCourierChatSkin } from "@/components/courier/use-courier-chat";
+import { openingFor } from "@/stores/home/opening-registry";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import {
   memo,
@@ -905,6 +906,31 @@ function ChatComposerImpl(props: ChatComposerProps) {
   const handleComposerFocus = useCallback(() => {
     recordFocusedChat(currentEpicId, taskId);
   }, [currentEpicId, taskId]);
+  // The first chat can deliver its message before the task snapshot. In
+  // that order, consuming the send withdraws the early canvas until the
+  // snapshot arrives. Don't hand focus to that hidden editor.
+  const taskLoaded = useMaybeEpicStore((s) => s.snapshotLoaded, false);
+  useLayoutEffect(() => {
+    const opening = openingFor(viewTabId, currentEpicId, taskId);
+    if (
+      !opening ||
+      opening.destination.hostId !== tabHostId ||
+      !isActive ||
+      !taskLoaded ||
+      editorReadyTick === 0
+    )
+      return;
+    opening.editorMounted(editorRef.current);
+    return () => opening.editorMounted(null);
+  }, [
+    currentEpicId,
+    editorReadyTick,
+    isActive,
+    tabHostId,
+    taskId,
+    viewTabId,
+    taskLoaded,
+  ]);
   const [pickerStore] = useState(() => createComposerPickerStore());
   // The mention/slash menu renders through a body portal. It belongs to the
   // one focused canvas tile, not merely every visible split member, so close

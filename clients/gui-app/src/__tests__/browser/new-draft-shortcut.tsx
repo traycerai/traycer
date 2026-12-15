@@ -64,6 +64,16 @@ import { useTabsStore } from "@/stores/tabs/store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { useWorkspaceFoldersStore } from "@/stores/workspace/workspace-folders-store";
 import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import { __setChatStreamClientFactoryForTests } from "@/lib/registries/chat-session-registry";
+import {
+  getOpenEpicRegistry,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
+import { openStoreForTestAtHost } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+
+import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { BRANCH_COMPUTER_METHODS } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
+import { EpicSessionControllerBridge } from "@/providers/epic-session-controller-bridge";
 import "@/index.css";
 
 /**
@@ -196,6 +206,12 @@ if (ownerTeam) {
 }
 const heldOwnershipReads: Array<(result: HostOwnershipResult) => void> = [];
 let createRequests = 0;
+const openingMode = new URLSearchParams(window.location.search).has("opening");
+const created = Promise.withResolvers<void>();
+const taskSnapshot = Promise.withResolvers<void>();
+const transcript = Promise.withResolvers<void>();
+const listed = Promise.withResolvers<void>();
+let subscribed = false;
 
 const pendingMode =
   new URLSearchParams(window.location.search).get("pending") === "1";
@@ -208,11 +224,21 @@ declare global {
       readonly uploads: () => number;
       readonly released: () => boolean;
       readonly release: () => void;
+      readonly create: () => void;
+      readonly subscribed: () => boolean;
+      readonly showTask: () => void;
+      readonly showMessage: () => void;
+      readonly listBot: () => void;
     };
   }
 }
 if (pendingMode) {
   window.__instantTaskSend = {
+    create: () => created.resolve(),
+    subscribed: () => subscribed,
+    showTask: () => taskSnapshot.resolve(),
+    showMessage: () => transcript.resolve(),
+    listBot: () => listed.resolve(),
     uploads: () => uploadCount,
     released: () => uploadReleased,
     release: () => {
@@ -261,9 +287,144 @@ const handlers: MockHandlerMap<HostRpcRegistry> = {
   }),
   "epic.getTaskContexts": () => ({ tasks: {} }),
   "terminal.list": () => ({ sessions: [], homeCwd: "/home/fixture" }),
-  "epic.create": () => {
+  "epic.create": async ({ epic, chat }) => {
     createRequests += 1;
-    return new Promise<never>(() => undefined);
+    if (!openingMode) return new Promise<never>(() => undefined);
+    const initial = chat?.initialMessage;
+    if (!chat || !initial) throw new Error("Missing first message");
+    await created.promise;
+    const { chatId, hostId } = chat;
+    const userId = FIXTURE_USER_ID;
+    const at = Date.now();
+    const session = openStoreForTestAtHost(
+      {
+        epicId: epic.id,
+        userId,
+        writeCommand: null,
+        factories: {
+          laneSelection: null,
+          streamClientFactory: () => ({
+            applyUpdate: () => undefined,
+            awareness: () => undefined,
+            applyArtifactRoomUpdate: () => undefined,
+            artifactRoomAwareness: () => undefined,
+            retryMigration: () => undefined,
+            close: () => undefined,
+          }),
+        },
+      },
+      hostId,
+    );
+    handleHostIds.set(session, hostId);
+    getOpenEpicRegistry().acquire(epic.id, () => session);
+    recordNegotiatedHostMethods(hostId, BRANCH_COMPUTER_METHODS);
+    void listed.promise.then(() => {
+      session.store.getState().applyChatRecords(
+        [
+          {
+            chatId,
+            ownerUserId: userId,
+            originHostId: hostId,
+            title: "Release bot",
+            isTitleEditedByUser: false,
+            parentChatId: null,
+            createdAt: at,
+            updatedAt: at,
+            archived: false,
+            archivedAt: null,
+            runSettingsSummary: null,
+            revision: 1,
+            visibility: "private",
+            origin: "own",
+            docResident: false,
+            head: null,
+            evicted: false,
+            pendingMove: false,
+            chatKind: "bot",
+          },
+        ],
+        null,
+      );
+    });
+    void taskSnapshot.promise.then(() => {
+      session.store.setState({
+        permissionRole: "owner",
+        snapshotLoaded: true,
+        connectionStatus: "open",
+      });
+    });
+    __setChatStreamClientFactoryForTests((epicId, id, callbacks) => {
+      if (id !== chatId || epicId !== epic.id)
+        throw new Error("Unexpected subscription");
+      callbacks.onConnectionStatus("open", null, null, null);
+      subscribed = true;
+      void transcript.promise.then(() => {
+        callbacks.onSnapshot({
+          kind: "snapshot",
+          hasBinaryPayload: false,
+          epicId,
+          chatId,
+          snapshot: {
+            chat: {
+              id: chatId,
+              parentId: null,
+              userId,
+              hostId,
+              title: "Release bot",
+              createdAt: at,
+              updatedAt: at,
+              isTitleEditedByUser: false,
+              settings: null,
+              activeSessionChain: null,
+              claudePendingWakes: [],
+              events: [],
+              archivedAt: null,
+              pinnedUserProviderHandle: null,
+              messages: [
+                {
+                  role: "user",
+                  messageId: initial.messageId,
+                  sender: { type: "user", userId },
+                  timestamp: at,
+                  sessionAnchor: null,
+                  message: {
+                    kind: "user",
+                    content: initial.content,
+                    browserAnnotations: [],
+                  },
+                },
+              ],
+            },
+            access: { role: "owner", ownerUserId: userId, canAct: true },
+            queue: { status: "idle", items: [] },
+            runStatus: "running",
+            turnInProgress: true,
+            sendWouldQueue: false,
+            activeTurn: null,
+            pendingRequests: [],
+            pendingApprovals: [],
+            pendingInterviews: [],
+            worktreeBinding: null,
+            missingWorktreePaths: [],
+            pendingFileEditApprovals: [],
+            accumulatedFileChanges: [],
+            managedCommands: [],
+            heldUpdates: [],
+            portForwards: [],
+          },
+        });
+      });
+      return {
+        sendAction: () => undefined,
+        sameTurnSteeringProtocolSupported: () => true,
+        queuedWorktreeIntentProtocolSupported: () => true,
+        draftBlobBridgeSupported: () => false,
+        requestTranscriptRange: () => undefined,
+        requestResnapshot: () => undefined,
+        close: () => undefined,
+      };
+    });
+    return { roomInfo: null, initialTurnStarted: true };
   },
 };
 
@@ -565,6 +726,7 @@ function buildRouter() {
                 >
                   <WindowsBridgeContext.Provider value={windowsBridgeValue}>
                     <SignedIn>
+                      {openingMode ? <EpicSessionControllerBridge /> : null}
                       <TabNavigationRouteBridge />
                       <NewTaskActionHost />
                       <OwnershipAnswer>
@@ -590,8 +752,13 @@ function buildRouter() {
     path: "/draft/$draftId",
     component: () => null,
   });
+  const epicRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/epics/$epicId/$tabId",
+    component: () => null,
+  });
   return createRouter({
-    routeTree: rootRoute.addChildren([indexRoute, draftRoute]),
+    routeTree: rootRoute.addChildren([indexRoute, draftRoute, epicRoute]),
     history: createMemoryHistory({
       initialEntries: [`/draft/${firstDraftId}`],
     }),

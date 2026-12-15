@@ -1,3 +1,4 @@
+import { openingConversations } from "@/stores/home/opening-registry";
 /**
  * Canvas-only since the sidebar hoist: the left sidebar is ONE app-level
  * instance mounted by the `/epics` layout route (`epic-sidebar-column.tsx`),
@@ -100,6 +101,10 @@ export function EpicShell(props: EpicShellProps) {
     selectHasActiveInitialChatHandoffForEpic(state, epicId, userId),
   );
   const openingHostId = useOpeningLocalHost(sessionReady, presentation);
+  useLayoutEffect(() => {
+    if (snapshotFailed || failure !== null)
+      openingConversations.getState().get(tabId)?.finish();
+  }, [snapshotFailed, failure, tabId]);
   const showPrewarm =
     !snapshotFailed &&
     failure === null &&

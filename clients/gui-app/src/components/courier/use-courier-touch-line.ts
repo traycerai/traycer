@@ -15,6 +15,8 @@ export function useCourierTouchLine(): boolean {
   return phone || coarse;
 }
 
+export const CourierReserveActions = createContext(false);
+
 /**
  * Whether a bot's conversation keeps room beside its bubbles for their
  * actions: off a touch screen, in a conversation whose bubbles draw actions
@@ -24,7 +26,8 @@ export function useCourierTouchLine(): boolean {
 export function useCourierBesideActions(): boolean {
   const touch = useCourierTouchLine();
   const scope = useCourierChatScope();
-  return !touch && scope !== null;
+  const reserve = use(CourierReserveActions);
+  return !touch && (scope !== null || reserve);
 }
 
 /**

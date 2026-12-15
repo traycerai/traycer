@@ -20,6 +20,7 @@ const textareaVariants = cva(
         default: "px-2.5 py-2 text-ui md:text-ui-sm",
         sm: "px-2.5 py-2 text-ui-sm",
         xs: "px-2 py-1.5 text-ui-xs",
+        composer: "min-h-9 max-h-[3.5lh] p-0 text-ui leading-relaxed",
         /**
          * The CODE type scale, which tracks the user's Appearance ▸ Code font
          * size (`--text-code-sm` is `var(--code-font-size, 12px)`).

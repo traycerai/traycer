@@ -1,5 +1,7 @@
+import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
+import { openingConversations } from "@/stores/home/opening-registry";
 import { CHAT_SET_ASIDE_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
-import { useContext, type ReactNode } from "react";
+import { useContext, useLayoutEffect, type ReactNode } from "react";
 import { AlertTriangle } from "lucide-react";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
@@ -86,6 +88,17 @@ export function ChatTilePreContent(props: {
   const { input, tabHostId, waitBeganAt, sandboxEnded } =
     useChatPreContentInput(props.chatId, frame, session);
   const stateLine = useContext(ChatStateLineContext);
+  const tabId = useEpicViewTabId();
+  const view = describeChatPreContent(input);
+  const release =
+    view.settled ||
+    input.elapsed !== "early" ||
+    (session !== null && session.fatalClose !== null);
+  useLayoutEffect(() => {
+    if (tabId === null || !release) return;
+    const opening = openingConversations.getState().get(tabId);
+    if (opening?.destination.chatId === props.chatId) opening.finish();
+  }, [tabId, release, props.chatId]);
   // A sandbox's state precedes the wait: its line is the body, and a resting
   // or unreachable one leaves the body to its footer. Neither is an offline
   // host or a failed load.
@@ -115,7 +128,6 @@ export function ChatTilePreContent(props: {
   if (closed === "sandbox-ended") return null;
   if (closed === "set-aside")
     return <ChatTileSetAside chatId={props.chatId} testId={props.testId} />;
-  const view = describeChatPreContent(input);
   const onTryAgain = view.offersTryAgain
     ? chatPreContentRetry(frame, session)
     : null;
