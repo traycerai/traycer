@@ -126,17 +126,18 @@ export function createLandingRowLookup(
   messages: readonly ChatMessageModel[],
   listIndex: ReadonlyMap<string, number>,
 ) => { rowKey: string; index: number | undefined } {
-  let previous: readonly ChatMessageModel[] | null = null;
-  let rowKey = messageId;
+  // The installed cancel callback can outlive a settled landing.
+  const keys = new WeakMap<readonly ChatMessageModel[], string>();
   return (messages, listIndex) => {
-    if (blockId !== null && messages !== previous) {
+    let rowKey = keys.get(messages);
+    if (rowKey === undefined) {
       rowKey = chatTimelineRowKeyForBlock(
         messages,
         messageId,
         blockId,
         splitLongTurns,
       );
-      previous = messages;
+      keys.set(messages, rowKey);
     }
     return { rowKey, index: listIndex.get(rowKey) };
   };
