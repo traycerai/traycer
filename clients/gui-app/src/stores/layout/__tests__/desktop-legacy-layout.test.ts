@@ -291,7 +291,10 @@ it("keeps the saved v11 rail through an unrelated desktop write", async () => {
 
     const sidebarSide =
       before.arrangement.sidebarSide === "left" ? "right" : "left";
-    const arrangement = { ...before.arrangement, sidebarSide };
+    const arrangement: LayoutArrangement = {
+      ...before.arrangement,
+      sidebarSide,
+    };
     layout.useLayoutStore.getState().setArrangement(arrangement);
     await main.flush();
     const edits = layoutWrites().map(([request]) => request.edit);
