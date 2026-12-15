@@ -298,7 +298,6 @@ describe("<EnvironmentSheetsHost /> inventory links", () => {
       openHistory: () => undefined,
       close: () => undefined,
       setSection: () => undefined,
-      promoteToTab: () => undefined,
       isOverlayActive: () => false,
     });
     renderHost();

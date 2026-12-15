@@ -287,7 +287,6 @@ function VersionMenuSurface(): ReactNode {
           contentClassName="h-[80vh] w-[80vw] max-w-[min(95vw,80rem)]"
           dataAttributes={{}}
           headerActions={null}
-          promote={null}
           closeTestId="fixture-settings-close"
           onClose={() => undefined}
           onEscapeKeyDown={() => undefined}

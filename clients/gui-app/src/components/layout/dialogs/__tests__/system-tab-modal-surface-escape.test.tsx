@@ -44,7 +44,6 @@ function OpenModal(props: {
           active={{ kind: props.kind, section: null }}
           editingTheme={false}
           onClose={() => setOpen(false)}
-          onPromote={() => undefined}
         />
       ) : null}
     </DialogPrimitive.Root>
@@ -144,7 +143,6 @@ describe("<SystemTabModalSurface /> title bar", () => {
           active={{ kind: "settings", section: null }}
           editingTheme={false}
           onClose={() => undefined}
-          onPromote={() => undefined}
         />
       </DialogPrimitive.Root>,
     );
@@ -164,7 +162,6 @@ describe("<SystemTabModalSurface /> title bar", () => {
           active={{ kind: "history", section: null }}
           editingTheme={false}
           onClose={() => undefined}
-          onPromote={() => undefined}
         />
       </DialogPrimitive.Root>,
     );

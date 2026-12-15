@@ -15,20 +15,17 @@ import { hrefPathname } from "@/lib/routes";
 import { useTabsStore } from "@/stores/tabs/store";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import { armSettingsOpenIntent } from "@/stores/tabs/settings-open-intent-store";
-import { resolveHistoryTabIntent } from "@/lib/commands/actions/open-system-tab";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
   isSettingsPath,
   settingsRouteOptions,
 } from "@/stores/tabs/kinds/settings";
 import {
-  activateTabIntent,
   dropSystemTab,
   prepareSystemPageModal,
   systemModalReplacesPath,
   systemModalsShowAsModals,
   tabNavigationController,
-  type TabNavigationIntent,
 } from "@/lib/tab-navigation";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import { useSystemModalsAvailable } from "@/stores/tabs/system-tab-modal-bridge";
@@ -42,11 +39,7 @@ import {
   type SystemTabOverlayView,
 } from "@/lib/system-tab-overlay-search";
 import type { SettingsSectionId } from "@/lib/settings-sections";
-import { historyScopeToParams } from "@/lib/history-scope";
-import {
-  armHistoryModalScope,
-  consumeHistoryScopeForPromotion,
-} from "@/lib/history-scope-handoff";
+import { armHistoryModalScope } from "@/lib/history-scope-handoff";
 import { historySearchToParams, isHistoryPath } from "@/lib/history-search";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
 import {
@@ -68,12 +61,6 @@ export interface SystemTabModalApi {
   readonly openHistory: () => void;
   readonly close: () => void;
   readonly setSection: (section: SettingsSectionId) => void;
-  /**
-   * Promotes the open History modal into its strip tab (Settings has none).
-   * `onRejected` runs when the tab navigation is refused, leaving the modal
-   * open (`SystemOverlayPromotion.abandon`).
-   */
-  readonly promoteToTab: (onRejected: () => void) => void;
   /** Returns `true` when the modal is currently open for `kind`. */
   readonly isOverlayActive: (kind: SystemOverlayKind) => boolean;
 }
@@ -88,8 +75,6 @@ export interface SystemTabModalActions {
 export interface SystemTabModalState {
   readonly active: SystemModalActive | null;
 }
-
-type TabActivationSource = "focus-existing" | "promote-modal";
 
 /**
  * Command-only API for surfaces that open or close system overlays.
@@ -231,25 +216,12 @@ export function useSystemTabModalState(): SystemTabModalState {
 }
 
 /**
- * Host-level controller: state + actions + promote behavior. Trigger surfaces
+ * Host-level controller: state + actions. Trigger surfaces
  * should use `useSystemTabModalActions` / `useSystemOverlayActive` instead.
  */
 export function useSystemTabModalController(): SystemTabModalApi {
   const { active } = useSystemTabModalState();
   const actions = useSystemTabModalActions();
-  const navigateToTabClearingOverlay = useNavigateToTabClearingOverlay();
-
-  const promoteToTab = useCallback(
-    (onRejected: () => void) => {
-      if (active?.kind !== "history") return;
-      navigateToTabClearingOverlay(
-        resolveHistoryTabIntent(),
-        "promote-modal",
-        onRejected,
-      );
-    },
-    [active, navigateToTabClearingOverlay],
-  );
 
   const isOverlayActive = useCallback(
     (kind: SystemOverlayKind): boolean => active?.kind === kind,
@@ -263,7 +235,6 @@ export function useSystemTabModalController(): SystemTabModalApi {
       openHistory: actions.openHistory,
       close: actions.close,
       setSection: actions.setSection,
-      promoteToTab,
       isOverlayActive,
     }),
     [
@@ -272,44 +243,8 @@ export function useSystemTabModalController(): SystemTabModalApi {
       actions.openHistory,
       actions.close,
       actions.setSection,
-      promoteToTab,
       isOverlayActive,
     ],
-  );
-}
-
-function useNavigateToTabClearingOverlay(): (
-  target: TabNavigationIntent,
-  source: TabActivationSource,
-  onRejected: (() => void) | null,
-) => void {
-  const router = useRouter();
-  return useCallback(
-    (
-      target: TabNavigationIntent,
-      source: TabActivationSource,
-      onRejected: (() => void) | null,
-    ): void => {
-      // Promotion carries the modal's visible state regardless of whether a
-      // History tab already exists. Ordinary header activation intentionally
-      // omits it so the navigation controller can restore the tab-owned route
-      // snapshot instead.
-      const historySearch =
-        target.kind === "history" && source === "promote-modal"
-          ? {
-              ...historySearchToParams(useHistorySearchStore.getState().search),
-              ...historyScopeToParams(consumeHistoryScopeForPromotion()),
-            }
-          : null;
-      activateTabIntent(router.navigate, target, {
-        search: (prev) => ({
-          ...withOverlayCleared(prev),
-          ...(historySearch ?? {}),
-        }),
-        ...(onRejected === null ? {} : { onRejected }),
-      });
-    },
-    [router],
   );
 }
 
