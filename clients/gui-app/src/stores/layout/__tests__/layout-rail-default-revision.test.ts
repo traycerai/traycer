@@ -42,7 +42,7 @@ function recordState(
       readonly railBrowsers?: { readonly shown: "hidden" };
     };
     readonly railDefaultRevision?: number;
-  } = {},
+  },
 ) {
   return {
     basePreset: "default",
@@ -70,7 +70,7 @@ function storedRecord(): { version: number; state: Record<string, unknown> } {
   return { version: parsed.version, state: parsed.state };
 }
 
-async function rehydrateStored(state: unknown, version = 11): Promise<void> {
+async function rehydrateStored(state: unknown, version: number): Promise<void> {
   writeLayoutRecordAtVersion(state, version);
   await useLayoutStore.persist.rehydrate();
 }
@@ -100,7 +100,7 @@ describe("layout rail default revision", () => {
 
   it("moves a v11 shipped rail on read, writes the revision only on edit, and reloads", async () => {
     const original = JSON.stringify({
-      state: recordState(OLD_VERSION_11_RAIL),
+      state: recordState(OLD_VERSION_11_RAIL, {}),
       version: 11,
     });
     window.localStorage.setItem(LAYOUT_KEY, original);
@@ -149,7 +149,7 @@ describe("layout rail default revision", () => {
       { kind: "panel", id: "railThreads" },
       { kind: "panel", id: "railSkills" },
     ];
-    await rehydrateStored(recordState(legacyRail));
+    await rehydrateStored(recordState(legacyRail, {}), 11);
     expect(getLayoutSnapshot().arrangement.rail).toEqual(DEFAULT_RAIL);
     expect(useLayoutStore.getState().railDefaultRevision).toBe(0);
     expect(useLayoutStore.getState().railBeforeDefault).toEqual(
@@ -162,6 +162,7 @@ describe("layout rail default revision", () => {
     async (revision) => {
       await rehydrateStored(
         recordState(OLD_VERSION_11_RAIL, { railDefaultRevision: revision }),
+        11,
       );
       expect(getLayoutSnapshot().arrangement.rail).toEqual(OLD_VERSION_11_RAIL);
       expect(useLayoutStore.getState().railDefaultRevision).toBe(revision);
@@ -215,7 +216,7 @@ describe("layout rail default revision", () => {
       arrangement: originalState.arrangement,
     };
 
-    await rehydrateStored(originalState);
+    await rehydrateStored(originalState, 11);
     expect(getLayoutSnapshot()).toEqual(expectedSnapshot);
     expect(useLayoutStore.getState().railDefaultRevision).toBe(0);
     expect(useLayoutStore.getState().railBeforeDefault).toBeNull();
@@ -235,8 +236,8 @@ describe("layout rail default revision", () => {
     expect(second.railBeforeDefault).toBeNull();
   });
 
-  const formerDefaults: Readonly<
-    Record<number, ReadonlyArray<StoredRailEntry>>
+  const formerDefaults: Partial<
+    Readonly<Record<number, ReadonlyArray<StoredRailEntry>>>
   > = {
     7: [
       { kind: "panel", id: "railAgents" },
@@ -300,13 +301,13 @@ describe("layout rail default revision", () => {
     async (version) => {
       const formerDefault = formerDefaults[version];
       if (formerDefault === undefined) throw new Error("Missing former rail");
-      await rehydrateStored(recordState(formerDefault), version);
+      await rehydrateStored(recordState(formerDefault, {}), version);
       expect(getLayoutSnapshot().arrangement.rail).toEqual(DEFAULT_RAIL);
 
       const arranged = [...formerDefault, { kind: "divider", id: "divider:3" }];
       await rehydrateStored(
         {
-          ...recordState(arranged),
+          ...recordState(arranged, {}),
           arrangement: {
             ...DEFAULT_ARRANGEMENT,
             rail: arranged,

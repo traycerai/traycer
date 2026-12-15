@@ -347,7 +347,9 @@ it("keeps a deliberately recreated old stack after desktop reload", async () => 
     expect(fresh.layout.getLayoutSnapshot().arrangement.rail).toEqual(
       OLD_VERSION_11_RAIL,
     );
-    expect(fresh.saved?.state.railDefaultRevision).toBe(1);
+    expect(fresh.saved).toMatchObject({
+      state: { railDefaultRevision: 1 },
+    });
   } finally {
     localStorage.clear();
     await main.close();
