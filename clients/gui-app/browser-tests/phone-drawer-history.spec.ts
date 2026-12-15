@@ -14,12 +14,8 @@ async function openNavDrawer(
   page: Page,
   theme: "dark" | "light",
 ): Promise<{ readonly drawer: Locator; readonly rows: Locator }> {
-  await page.goto(
-    `${fixture("mobile-task-list-drawer")}?history=1&drawer=nav&theme=${theme}`,
-  );
-  await page.waitForFunction(
-    "window.__mobileTaskListDrawerProbe?.ready === true",
-  );
+  await page.goto(`${fixture("phone-drawer")}?history=1&theme=${theme}`);
+  await page.waitForFunction("window.__phoneDrawerProbe?.ready === true");
   const drawer = page.getByTestId("mobile-nav-drawer");
   await expect(drawer).toBeVisible();
   const rows = drawer.getByTestId("mobile-nav-task-row");

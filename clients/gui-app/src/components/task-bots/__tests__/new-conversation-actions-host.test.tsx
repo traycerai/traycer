@@ -14,6 +14,7 @@ import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import type { TaskListEnvironmentOption } from "@/components/layout/tabs/side-strip/task-list-grouping";
+import { hostQueryKeys } from "@/lib/query-keys";
 
 const PERSONAL: TaskListEnvironmentOption = {
   id: "personal",
@@ -669,5 +670,33 @@ describe("NewTaskActionHost", () => {
     startNewTask({ replace: false, environmentId: null });
 
     expect(openedIntro()?.environment.id).toBe("env-acme");
+  });
+
+  it("re-reads the environment list on window focus without the switcher mounted", () => {
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false, gcTime: Infinity },
+      },
+    });
+    const envListKey = hostQueryKeys.method(
+      "cloud-env",
+      "environment.list",
+      {},
+    );
+    queryClient.setQueryData(envListKey, { environments: [] });
+    expect(queryClient.getQueryState(envListKey)?.isInvalidated).toBe(false);
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <NewTaskActionHost />
+      </QueryClientProvider>,
+    );
+
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+
+    expect(queryClient.getQueryState(envListKey)?.isInvalidated).toBe(true);
+    queryClient.clear();
   });
 });

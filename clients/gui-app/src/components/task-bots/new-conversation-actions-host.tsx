@@ -7,6 +7,7 @@ import {
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { tickedEnvironmentIds } from "@/components/layout/tabs/side-strip/task-list-grouping";
 import { useTaskListEnvironmentsRead } from "@/components/layout/tabs/side-strip/use-task-list-environments";
+import { useRereadEnvironmentListOnFocus } from "@/hooks/environment/use-reread-environment-list-on-focus";
 import { useComposerSurfaceHostPin } from "@/hooks/host/use-composer-surface-host-pin";
 import { useHostOwner } from "@/hooks/sandboxes/use-on-team-sandbox";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -59,11 +60,14 @@ export function NewConversationActionsHost(props: {
  *
  * A new task never waits for the environment directory: before it answers
  * the target says so (`answered`), and a task opened meanwhile on the first
- * ticked environment takes the answered first ticked one once it does.
+ * ticked environment takes the answered first ticked one once it does. The
+ * directory is read again whenever the window comes back to the front, so a
+ * team made elsewhere is there with or without the switcher on screen.
  */
 export function NewTaskActionHost(): ReactNode {
   const navigate = useNavigate();
   const { environments, answered } = useTaskListEnvironmentsRead();
+  useRereadEnvironmentListOnFocus(true);
   const excludedEnvironmentIds = useSideTabStripStore(
     (state) => state.excludedEnvironmentIds,
   );
