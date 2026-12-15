@@ -1,3 +1,4 @@
+import { callLandingSends } from "./call-landing-sends";
 import { ipcRenderer } from "electron";
 import type {
   LandingSendsView,
@@ -20,16 +21,14 @@ export interface LandingSendsBridge {
 
 export function buildLandingSendsBridge(): LandingSendsBridge {
   return {
-    call: (request) => {
-      const answer: unknown = ipcRenderer.sendSync(
-        RunnerHostSync.landingSends,
-        request,
-      );
-      // Main answers `null` to a sender it does not trust or a failed handler.
-      return typeof answer === "object" && answer !== null && "kind" in answer
-        ? (answer as LandingSendsResponse)
-        : { kind: "unavailable", reason: "main did not answer" };
-    },
+    call: (request) =>
+      callLandingSends(request, (allocationId) =>
+        ipcRenderer.sendSync(
+          RunnerHostSync.landingSends,
+          request,
+          allocationId,
+        ),
+      ),
     onRetirementsChange: (handler) =>
       subscribe<LandingDraftRetirementSnapshot>(
         RunnerHostEvent.landingDraftRetirementsChange,

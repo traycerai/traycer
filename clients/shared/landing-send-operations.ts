@@ -343,7 +343,7 @@ export type LandingSendsResponse =
       readonly draftId: string;
       readonly heldRevision: number | null;
       /** Admission to schedule the input ID, independent of slot remapping. */
-      readonly maySchedule: boolean;
+      readonly maySchedule: boolean | null;
       readonly admittedId: string | null;
     }
   | { readonly kind: "draft-authored"; readonly draftId: string }

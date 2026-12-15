@@ -222,6 +222,8 @@ export interface LandingSendsLedger {
 
 /** What a call needs to know of main's copies of the landing drafts. */
 export interface LandingDraftCopies {
+  /** First-edit UUID supplied only by the isolated preload for this call. */
+  readonly allocationId?: string | undefined;
   canRetireConfirmed?(
     draftId: string,
     accountId: string,
@@ -1121,7 +1123,7 @@ export class LandingSendStore {
         snapshot: this.retirementView,
       });
     if (request.kind === "allocate-draft") {
-      const draftId = randomUUID();
+      const draftId = copies.allocationId ?? randomUUID();
       this.unpublishedDraftIds.add(draftId);
       if (this.unpublishedDraftIds.size > UNPUBLISHED_DRAFT_ID_CAP) {
         const oldest = this.unpublishedDraftIds.values().next();

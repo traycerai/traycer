@@ -17,6 +17,7 @@ import { ManualSendsClock } from "./undelivered-sends-test-main";
 import {
   address,
   createMirroredDraftDeliveryHarness,
+  dispatchCaptured,
   mountEchoHost,
   identity,
   type Renderer,
@@ -469,4 +470,29 @@ it("keeps what was typed over an older saved record while main could not read it
       reopened.composer.readComposerDraftSnapshot(address).content,
     ),
   ).toContain("newer typed text");
+});
+
+it("takes the first edit on immediate Send even if its reply and projection are missing", async () => {
+  const { main, ledger, renderer, publishes, authoredEdits } =
+    await openAuthedTypingWindow();
+  const composer = await mountComposer(renderer);
+  publishes.arm();
+  ledger.loseNextReply(TYPING_WINDOW, "author-composer-draft");
+  composer.type("send immediately");
+  const { draftId } = composer.row();
+  if (draftId === null) throw new Error("missing first ID");
+  expect(authoredEdits()).toBe(1);
+  act(() => {
+    dispatchCaptured(renderer);
+  });
+  expect(renderer.session.sent.some((action) => action.kind === "send")).toBe(
+    true,
+  );
+  await main.flush();
+  expect(ledger.store.retiredState(draftId)).toBe("retired");
+  publishes.release();
+  const sibling = await openRenderer(main, ledger, "reopened");
+  expect(
+    sibling.composer.readComposerDraftSnapshot(address).draftId,
+  ).toBeNull();
 });

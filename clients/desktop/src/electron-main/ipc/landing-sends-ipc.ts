@@ -1,3 +1,4 @@
+import { z } from "zod";
 import {
   landingSendsRequestSchema,
   type LandingSendsResponse,
@@ -99,7 +100,7 @@ export function registerLandingSendsIpc(
   store.onRetirementRetryCommitted(removeDraft);
   bridge.handleSync(
     RunnerHostSync.landingSends,
-    (event, raw): LandingSendsResponse => {
+    (event, raw, allocationId): LandingSendsResponse => {
       const request = landingSendsRequestSchema.safeParse(raw);
       if (!request.success)
         return { kind: "unavailable", reason: "not a request" };
@@ -109,7 +110,14 @@ export function registerLandingSendsIpc(
       if (windowId === null)
         return { kind: "unavailable", reason: "not a window" };
       observeDocument(event.sender, windowId);
+      const first =
+        request.data.kind === "author-composer-draft" &&
+        request.data.edit.draftId === null;
+      const issued = first ? z.uuidv4().safeParse(allocationId) : null;
+      if (issued !== null && !issued.success)
+        return { kind: "unavailable", reason: "missing first draft ID" };
       const copies: LandingDraftCopies = {
+        allocationId: issued?.data,
         canRetireConfirmed: (draftId, accountId, source) =>
           windows.canRetireConfirmedLandingDraft(
             windowId,

@@ -1,3 +1,4 @@
+import { callLandingSends } from "../../../../../desktop/src/electron-preload/call-landing-sends";
 import type { DesktopStateAdmissionSession } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-admissions";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -27,7 +28,6 @@ import {
 import type {
   LandingDraftRetirementSnapshot,
   LandingSendsRequest,
-  LandingSendsResponse,
   LandingSendsView,
 } from "@traycer-clients/shared/landing-send-operations";
 import {
@@ -345,19 +345,21 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
     return {
       document: window.contents,
       landingSends: {
-        call: (request) => {
-          if (this.compute === null)
-            return { kind: "unavailable", reason: "main stopped" };
-          const answer: unknown = this.compute(
-            { sender: window.contents },
-            request,
-          );
-          if (window.loseNextReply === request.kind) {
-            window.loseNextReply = null;
-            return { kind: "unavailable", reason: "main did not answer" };
-          }
-          return answer as LandingSendsResponse;
-        },
+        call: (request) =>
+          callLandingSends(request, (allocationId) => {
+            if (this.compute === null)
+              return { kind: "unavailable", reason: "main stopped" };
+            const answer: unknown = this.compute(
+              { sender: window.contents },
+              request,
+              allocationId,
+            );
+            if (window.loseNextReply === request.kind) {
+              window.loseNextReply = null;
+              return null;
+            }
+            return answer;
+          }),
         onRetirementsChange: (handler) => {
           window.retirementHandlers.add(handler);
           return {

@@ -47,6 +47,32 @@ function isEarlierOwnEdit(
   return sequence > 0 && sequence < edit.sequence;
 }
 
+function holdsInput(
+  current: DraftProjectionIdentity,
+  latest: LatestEdit,
+): boolean {
+  return (
+    current.draftId === latest.edit.draftId &&
+    (current.draftEditId ?? null) === latest.baseEditId
+  );
+}
+
+// A remap strips pending image nodes for persistence. Accept the new
+// identity without replacing the live editor with its own stripped copy.
+function isOwnComposerRemap(
+  current: DraftProjectionIdentity,
+  projected: DraftProjectionIdentity,
+  latest: LatestEdit,
+): boolean {
+  return (
+    latest.edit.address.kind === "chat-composer" &&
+    holdsInput(current, latest) &&
+    projected.draftId !== current.draftId &&
+    projected.draftEditId === authoredDraftEditId(latest.edit) &&
+    (latest.admittedId === null || latest.admittedId === projected.draftId)
+  );
+}
+
 /**
  * Recognizes a delayed projection of an earlier edit from this window while
  * this window still holds its newer authored edit for the same slot, so
@@ -70,14 +96,15 @@ export function staleOwnDraftProjection(
   )
     return null;
   const targetDraftId = latest.admittedId ?? latest.edit.draftId;
-  if (projected.draftId !== targetDraftId) return null;
   const latestEditId = authoredDraftEditId(latest.edit);
+  if (isOwnComposerRemap(current, projected, latest))
+    return { draftId: projected.draftId, draftEditId: latestEditId };
+  if (projected.draftId !== targetDraftId) return null;
   const currentHoldsLatest =
     (latest.admittedId !== null &&
       current.draftId === latest.admittedId &&
       current.draftEditId === latestEditId) ||
-    (current.draftId === latest.edit.draftId &&
-      (current.draftEditId ?? null) === latest.baseEditId);
+    holdsInput(current, latest);
   if (!currentHoldsLatest) return null;
   if (!isEarlierOwnEdit(projected.draftEditId, latest.edit)) return null;
   return latest.admittedId === null
