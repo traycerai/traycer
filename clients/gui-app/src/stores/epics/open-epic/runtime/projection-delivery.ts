@@ -143,6 +143,15 @@ export function deliverInto<TProjection extends Partial<EpicRuntimeProjection>>(
     // Nothing actually moved. The sink flushed because ITS revision advanced,
     // which is a fact about the sink rather than about the read model.
     if (Object.keys(next).length === 0) return;
+    // Only a false -> true transition crosses this diff. Stamp the already
+    // applied snapshot on the way out, without publishing extra state.
+    if (next.snapshotLoaded) {
+      delivery.publish({
+        ...next,
+        snapshotAppliedAt: performance.timeOrigin + performance.now(),
+      });
+      return;
+    }
     delivery.publish(next);
   };
 }

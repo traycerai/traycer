@@ -5,9 +5,6 @@ import {
   type HostRpcRegistry,
   type HostStreamRpcRegistry,
 } from "@traycer/protocol/host/registry";
-import { QosClass } from "@traycer/protocol/host-transport/mux";
-import { RECONNECT_INITIAL_BACKOFF_MS } from "@traycer/protocol/host-transport/remote/config";
-import { HostRequestAbortedError } from "@traycer/protocol/host-transport/remote/rpc-types";
 import {
   countWebCrypto,
   settleNoise,
@@ -20,13 +17,12 @@ import { hostDialGate, type DialTicket } from "../../ws-dial-gate";
 import type { IStreamWebSocketFactory } from "../../ws-stream-factory";
 import {
   acquireRemoteSession,
-  holdSelectedRemoteDial,
   retireAllRemoteSessions,
 } from "../active-remote-sessions";
 import type { RemoteDialInterest } from "../remote-dial-demand";
 import { RemoteSession } from "../remote-session";
 import { RemoteStreamClient } from "../remote-stream-client";
-import { FakeRelayHost, subscribeOf } from "./fake-relay-host";
+import { FakeRelayHost } from "./fake-relay-host";
 
 class FeedInterest implements RemoteDialInterest {
   private state: "background" | "waiting" = "background";
@@ -183,142 +179,6 @@ describe("feed demand on shared remote sessions", () => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
-  });
-
-  async function fillBackgroundSlots(): Promise<void> {
-    for (let i = 0; i < 3; i++)
-      holders.push(hostDialGate.acquire("background", () => undefined));
-    await Promise.all(holders.map((holder) => holder.granted));
-  }
-
-  it("yields a queued first dial when the last observer leaves it lingering", async () => {
-    await fillBackgroundSlots();
-    const foreground = Array.from({ length: 3 }, () =>
-      hostDialGate.acquire("interactive", () => undefined),
-    );
-    holders.push(...foreground);
-    await Promise.all(foreground.map((holder) => holder.granted));
-    const view = acquire("lingering", undefined, null, "a");
-    const stream = view.subscribe("chat.subscribe", {
-      epicId: "task",
-      chatId: "chat",
-    });
-    const dial = await signals.queued("lingering");
-    // A view can be released before its stream cleanup. A foreground
-    // ticket would take this next release synchronously.
-    view.close();
-    foreground[0].release();
-    expect(hostDialGate.stats().queued).toBe(1);
-    holders[0].release();
-    await dial.started;
-    expect(hostDialGate.stats().connectingBackground).toBe(3);
-    stream.close();
-  });
-
-  it("promotes a retained chat's queued retry only while selected, without a new subscription", async () => {
-    await fillBackgroundSlots();
-    const view = acquire("retained", undefined, null, "a");
-    const stream = view.subscribe("chat.subscribe", {
-      epicId: "task",
-      chatId: "chat",
-    });
-    await (
-      await signals.queued("retained")
-    ).started;
-    const first = FakeNativeWebSocket.instances[0];
-    if (!first) throw new Error("missing initial chat dial");
-    first.fireClose(1006, "network");
-    await vi.advanceTimersByTimeAsync(RECONNECT_INITIAL_BACKOFF_MS);
-    const retry = await signals.queued("retained");
-    expect(hostDialGate.stats().queued).toBe(1);
-    expect(
-      holdSelectedRemoteDial("retained", "another-viewer"),
-    ).toBeUndefined();
-
-    const release = holdSelectedRemoteDial("retained", "feed-test");
-    await retry.started;
-    expect(hostDialGate.stats().connectingInteractive).toBe(1);
-    expect(grants.get("retained")).toBe(2);
-    release?.();
-    const second = FakeNativeWebSocket.instances[1];
-    if (!second) throw new Error("missing promoted retry");
-    second.fireClose(1006, "network");
-    await vi.advanceTimersByTimeAsync(2 * RECONNECT_INITIAL_BACKOFF_MS);
-    const hidden = await signals.queued("retained");
-    expect(hostDialGate.stats().queued).toBe(1);
-    holders[0]?.release();
-    await hidden.started;
-    expect(hostDialGate.stats().connectingBackground).toBe(3);
-    stream.close();
-    view.close();
-  });
-
-  it("restores an unselected chat and delivers frames on its background leg", async () => {
-    const relay = new FakeRelayHost();
-    relay.floorRpcManifest = { "host.status": { major: 1, minor: 12 } };
-    relay.streamManifest = { "chat.subscribe": { major: 1, minor: 8 } };
-    const dials = vi.spyOn(relay.factory, "create");
-    const view = acquire("restore", undefined, relay, "a");
-    const stream = view.subscribe("chat.subscribe", {
-      epicId: "task",
-      chatId: "chat",
-    });
-    await relay.received.next(subscribeOf(stream));
-    const restored = relay.received.next(subscribeOf(stream));
-    relay.dropCurrentConnection();
-    await vi.advanceTimersByTimeAsync(0);
-    await restored;
-    expect(dials.mock.calls.map(([, priority]) => priority)).toEqual([
-      "interactive",
-      "background",
-    ]);
-    const id = relay.subscribeStreamIds.at(-1);
-    if (id === undefined) throw new Error("missing restored subscription");
-    const delivered = Promise.withResolvers<string>();
-    stream.onServerFrame((frame) => delivered.resolve(frame.kind));
-    await relay.sendStreamFrame(
-      id,
-      { kind: "pong", hasBinaryPayload: false },
-      null,
-      QosClass.INTERACTIVE,
-    );
-    expect(await delivered.promise).toBe("pong");
-    stream.close();
-    view.close();
-  });
-
-  it("withdraws an aborted interactive unary's promotion of an ordinary prefetch", async () => {
-    await fillBackgroundSlots();
-    const view = acquire("prefetch", undefined, null, "a");
-    const stream = view.subscribe(
-      "host.notifications.feed.subscribe",
-      feedParams,
-    );
-    const dial = await signals.queued("prefetch");
-    const read = (controller: AbortController) =>
-      view.sendUnary(
-        "epic.getWorkspaceContext",
-        { epicId: "task" },
-        null,
-        controller.signal,
-        null,
-        undefined,
-        false,
-        null,
-      );
-    const cancelled = new AbortController();
-    const abandoned = read(cancelled);
-    cancelled.abort();
-    await expect(abandoned).rejects.toBeInstanceOf(HostRequestAbortedError);
-    expect(hostDialGate.stats().queued).toBe(1);
-    const selected = new AbortController();
-    const pending = read(selected);
-    await dial.started;
-    expect(hostDialGate.stats().connectingInteractive).toBe(1);
-    selected.abort();
-    await expect(pending).rejects.toBeInstanceOf(HostRequestAbortedError);
-    stream.close();
-    view.close();
   });
 
   it("stops retrying while admission is withdrawn and after the last feed releases", async () => {

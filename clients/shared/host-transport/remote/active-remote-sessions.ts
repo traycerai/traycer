@@ -678,7 +678,6 @@ export function acquireRemoteSession<
       entry.session.close();
       notifyReadinessChanged();
     }, REMOTE_SESSION_LINGER_MS);
-    entry.session.updateQueuedDialPriority?.();
     // BORROWABILITY changed (1 -> 0 consumers, linger now armed): this entry
     // has just become a zero-consumer lingering session, which
     // {@link tryAcquireReadyRemoteSession} refuses. `hasReadyRemoteSession`
@@ -1272,28 +1271,6 @@ export function redialRemoteSessionsFor(hostId: string, reason: string): void {
     }
     entry.session.redialIfWaiting(reason);
   }
-}
-
-/** Selecting a retained chat creates no new subscribe. Promote only its live
- * durable relay entry, without acquiring a reference or waking the session. */
-export function holdSelectedRemoteDial(
-  hostId: string,
-  userId: string,
-): (() => void) | undefined {
-  for (const entry of entriesByKey.values()) {
-    if (
-      entry.identity.openAuth === "session-grant-or-sign-in" &&
-      entry.identity.hostId === hostId &&
-      entry.identity.userId === userId &&
-      entry.identity.authRecovery === "revalidate" &&
-      entry.proactiveWakeEligible &&
-      entry.refCount > 0 &&
-      !entry.superseded &&
-      !entry.session.isClosed()
-    )
-      return entry.session.holdInteractiveDial?.();
-  }
-  return undefined;
 }
 
 /**

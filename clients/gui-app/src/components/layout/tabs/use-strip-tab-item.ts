@@ -35,7 +35,6 @@ import {
 import type { TaskPinnedState } from "@/hooks/epic/use-epic-task-pinned-states-query";
 import { useEpicWaitingReason } from "@/hooks/epic/use-epic-activity-status";
 import { isEditableRole } from "@/lib/epic-permissions";
-import { selectOpen } from "@/lib/perf/open-timing";
 import {
   getEpicSessionHandleHostClient,
   getOpenEpicRegistry,
@@ -419,9 +418,8 @@ export function useStripTabItem(input: StripTabItemInput): StripTabItem {
 
   const activateTab = useCallback(() => {
     if (rename.isEditing) return;
-    if (!isActive) selectOpen(tabEpicId, null);
     navigateToTabIntent(navigate, tabResolveIntent(tab), undefined);
-  }, [isActive, navigate, rename.isEditing, tab, tabEpicId]);
+  }, [navigate, rename.isEditing, tab]);
   // Chrome selects a tab the moment a drag picks it up, not on release - the
   // tab travelling under the pointer must be the active one. Click activation
   // cannot cover this: a completed drag suppresses the click. Runs only on the

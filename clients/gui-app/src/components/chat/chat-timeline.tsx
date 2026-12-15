@@ -317,7 +317,7 @@ export interface ChatTimelineProps {
   /** Notifies presentational consumers after LegendList remeasures any row. */
   readonly onItemSizeChanged?: () => void;
   /** Fires for every mounted virtual row, including cached equal-size rows. */
-  readonly onRowMount?: (messageId: string) => void;
+  readonly onRowMount?: (messageId: string, row: HTMLElement | null) => void;
   /**
    * The list's measured space above its first row: its header, as the list
    * pads nothing above its rows. The free-scrolling save path needs it as the top-offset adjustment that
@@ -1210,7 +1210,7 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
   // cached height is unchanged does not report a size delta. Find needs this
   // commit-boundary signal to resume a pending reveal for every real row mount.
   useLayoutEffect(() => {
-    onRowMount?.(message.id);
+    onRowMount?.(message.id, rowRef.current);
   }, [message.id, onRowMount]);
 
   if (marks !== null) {

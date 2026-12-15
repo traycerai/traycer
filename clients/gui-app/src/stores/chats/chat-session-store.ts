@@ -37,6 +37,10 @@ import {
   chatRecoveryDraftId,
   parseMirroredDraftRow,
 } from "@traycer-clients/shared/landing-send-operations";
+import {
+  timeOpenStream,
+  type OpenStreamMark,
+} from "@traycer-clients/shared/host-transport/open-timing";
 import { PoolChatHandshakeChanged } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import {
   isPoolChatCopyFallbackClose,
@@ -5331,6 +5335,13 @@ export function createChatSessionStoreWithNotificationDependencies(
   };
 
   const store = create<ChatSessionState>()((rawSet, get) => {
+    let openTiming: OpenStreamMark | undefined;
+    const finishOpen = (outcome: "snapshot" | "failed"): void => {
+      if (!openTiming) return;
+      if (outcome === "snapshot") openTiming.receive(outcome);
+      else openTiming.failed();
+      openTiming = undefined;
+    };
     // Keep send custody and its presentation in the same publication. Host
     // frames can move a prompt between surfaces before the action ack arrives.
     const set: SendActionInput["set"] = (update) => {
@@ -11599,6 +11610,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           return;
         }
         if (!acceptPoolSnapshot(frame.snapshot)) return;
+        finishOpen("snapshot");
         noteSendSnapshot(frame.snapshot.tail.messages, frame.snapshot.queue);
         windowedLine = true;
         // NEITHER the dedup slot nor the ledger is cleared here, and both
@@ -13855,6 +13867,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           reason.details.retryable !== true &&
           fatalCloseNotificationGeneration !== streamGeneration
         ) {
+          finishOpen("failed");
           fatalCloseNotificationGeneration = streamGeneration;
           fatalCloseTurnId = get().activeTurn?.turnId ?? null;
           if (
@@ -13878,6 +13891,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         callbacks.applyStatus(event, poolCopyRefusal);
       };
       return {
+        onOpenStream: openTiming?.bind,
         ...(requiredHandshake === undefined
           ? {}
           : { requiredPoolStreamHandshake: requiredHandshake }),
@@ -13891,6 +13905,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           if (!streamGuard.isCurrent(streamGeneration)) return;
           if (matchesChat(options, frame.epicId, frame.chatId)) {
             if (!acceptPoolSnapshot(frame.snapshot)) return;
+            finishOpen("snapshot");
             noteSendSnapshot(
               frame.snapshot.chat.messages,
               frame.snapshot.queue,
@@ -14014,6 +14029,8 @@ export function createChatSessionStoreWithNotificationDependencies(
         open: false,
         mayNotify: !background,
       };
+      // Zustand hands this same getState function to each consuming tile.
+      openTiming = timeOpenStream?.(options.epicId, options.chatId, get);
       const client = options.streamClientFactory(
         options.epicId,
         options.chatId,

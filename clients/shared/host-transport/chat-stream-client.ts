@@ -42,13 +42,14 @@ import type {
   StreamFrameEnvelope,
 } from "./i-stream-session";
 import type { IStreamClient, StreamParamsProvider } from "./i-stream-client";
-import { timeOpenStream } from "./open-timing";
 
 /**
  * Typed handlers for a `chat.subscribe@1.1` session. The GUI chat store binds
  * these directly into Zustand so raw stream envelopes do not leak into React.
  */
 export interface ChatStreamCallbacks {
+  /** Local observation only. The store decides which snapshot was accepted. */
+  readonly onOpenStream?: ((stream: IStreamSession) => void) | undefined;
   readonly onSnapshot: (
     frame: Extract<ChatSubscribeServerFrame, { readonly kind: "snapshot" }>,
   ) => void;
@@ -471,18 +472,16 @@ export class ChatStreamClient {
       expected: expectation.expected,
     });
     const { pinned } = expectation;
-    const timed = timeOpenStream(options.epicId, options.chatId, () =>
-      openChatSubscribeSession(options.wsStreamClient, pinned, paramsProvider),
+    this.session = openChatSubscribeSession(
+      options.wsStreamClient,
+      pinned,
+      paramsProvider,
     );
-    this.session = timed.session;
+    options.callbacks.onOpenStream?.(this.session);
     // The serving peer checks the expectation before it sends anything, so a
     // pinned session's first frame is the acceptance.
     let acceptanceReported = !pinned;
     this.session.onServerFrame((envelope, binaryPayload) => {
-      if (timed.mark && envelope.kind === "snapshot") {
-        timed.mark("snapshot");
-        timed.mark = undefined;
-      }
       if (!acceptanceReported) {
         acceptanceReported = true;
         expectation.onChecked();
@@ -491,7 +490,6 @@ export class ChatStreamClient {
     });
     let awaitingRecoveryOpen = requiredPoolStreamHandshake !== undefined;
     this.session.onStatusChange((status, reason, retryCause, continuity) => {
-      if (reason?.kind === "fatalError") timed.mark?.("failed");
       const handshake = this.session.getPoolStreamHandshake?.();
       if (handshake !== null && handshake !== undefined) {
         this.callbacks.onPoolStreamHandshake?.(handshake);

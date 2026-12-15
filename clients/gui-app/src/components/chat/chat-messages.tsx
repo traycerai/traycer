@@ -208,7 +208,11 @@ import {
   useRegionShown,
 } from "@/lib/layout-overrides";
 import { appLogger } from "@/lib/logger";
-import { visibleChatOpen } from "@/lib/perf/open-timing";
+import { watchOpenSurface } from "@/lib/perf/open-timing";
+import {
+  isTileSurfacePaintHeld,
+  subscribeTileSurfacePaintHold,
+} from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
 import { isThinkingShown } from "@/stores/layout/layout-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { isEpicCanvasTileInstanceLive } from "@/stores/epics/canvas/tile-instance-liveness";
@@ -7731,36 +7735,93 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     onTimelineItemSizeChanged();
   }, [onTimelineItemSizeChanged]);
 
-  // ChatMessages mounts after the snapshot. A retained list already has
-  // rows on reveal; a fresh list can mount them in a later layout pass.
-  const firstRowMount = useRef<(() => void) | null>(null);
+  const firstRowMount = useRef<((row: HTMLElement) => void) | null>(null);
   const empty =
     messages.length === 0 && (transcriptWindow?.rowCount ?? 0) === 0;
   useLayoutEffect(() => {
     if (!visible || systemOverlayActive) return;
-    const finish = visibleChatOpen(epicId, taskId);
-    if (!finish) return;
-    if (empty) {
-      finish("empty");
-      return;
-    }
-    let cancel: (() => void) | undefined;
-    const schedule = (): void => {
-      firstRowMount.current = null;
-      cancel = scheduleChatTimelineDoubleRaf(() => finish("painted"));
-    };
-    if (getScroller()?.querySelector("[data-message-id][data-row-key]"))
-      schedule();
-    else firstRowMount.current = schedule;
-    return () => {
-      firstRowMount.current = null;
-      cancel?.();
-    };
-  }, [empty, epicId, getScroller, systemOverlayActive, taskId, visible]);
+    return watchOpenSurface(instanceId, epicId, taskId, (finish) => {
+      let cancel: (() => void) | undefined;
+      let stopped = false;
+      const rows = new Set<Element>();
+      const check = (): void => {
+        if (stopped) return;
+        if (isTileSurfacePaintHeld(instanceId) || (!empty && !rows.size)) {
+          cancel?.();
+          cancel = undefined;
+          return;
+        }
+        if (cancel) return;
+        cancel = scheduleChatTimelineDoubleRaf(() => {
+          cancel = undefined;
+          if (stopped || isTileSurfacePaintHeld(instanceId)) return;
+          if (empty) return finish("empty");
+          const viewport = getScroller()?.getBoundingClientRect();
+          if (!viewport) return;
+          for (const row of rows) {
+            const box = row.getBoundingClientRect();
+            if (
+              row.isConnected &&
+              box.height > 0 &&
+              box.width > 0 &&
+              box.bottom > viewport.top &&
+              box.top < viewport.bottom &&
+              box.right > viewport.left &&
+              box.left < viewport.right
+            ) {
+              finish("painted");
+              return;
+            }
+          }
+        });
+      };
+      // LegendList mounts buffered rows too. Let the browser intersect actual
+      // message elements with all clipping ancestors, including the scroller.
+      const observer = new IntersectionObserver((entries) => {
+        for (const entry of entries) {
+          if (
+            entry.isIntersecting &&
+            entry.intersectionRect.height > 0 &&
+            entry.intersectionRect.width > 0
+          )
+            rows.add(entry.target);
+          else rows.delete(entry.target);
+        }
+        check();
+      });
+      const unsubscribe = subscribeTileSurfacePaintHold(instanceId, check);
+      const selector = "[data-message-id][data-row-key]";
+      firstRowMount.current = (element) => {
+        const row = element.matches(selector)
+          ? element
+          : element.querySelector(selector);
+        if (row) observer.observe(row);
+      };
+      getScroller()
+        ?.querySelectorAll(selector)
+        .forEach((row) => observer.observe(row));
+      if (empty) check();
+      return () => {
+        stopped = true;
+        firstRowMount.current = null;
+        unsubscribe();
+        observer.disconnect();
+        cancel?.();
+      };
+    });
+  }, [
+    empty,
+    epicId,
+    getScroller,
+    instanceId,
+    systemOverlayActive,
+    taskId,
+    visible,
+  ]);
 
   const onChatTimelineRowMount = useCallback(
-    (messageId: string): void => {
-      firstRowMount.current?.();
+    (messageId: string, row: HTMLElement | null): void => {
+      if (row) firstRowMount.current?.(row);
       scheduleChatFindMountedHighlightSync();
       blockReveal.onRowMount(messageId);
     },

@@ -48,7 +48,6 @@ import {
 } from "../host-door-state";
 import type { RemoteTrafficSnapshot } from "@traycer/protocol/host-transport/remote/traffic-accounting";
 import { chatSubscribeV18 } from "@traycer/protocol/host/agent/gui/subscribe";
-import { dialPriorityForMethod } from "../dial-priority";
 import { extractBearerForOpenFrame } from "../ws-rpc-client";
 import type { ConnectionManifest } from "@traycer/protocol/framework/ws-protocol";
 import {
@@ -193,7 +192,6 @@ export interface RemoteSessionOptions<
 > extends Omit<
   ProtocolRemoteSessionOptions<RpcRegistry, StreamRegistry>,
   | "auth"
-  | "dialPriorityForMethod"
   | "grantProvider"
   | "onNegotiatedMethods"
   | "onNegotiatedStreamMethodVersions"
@@ -1048,7 +1046,6 @@ function toProtocolSessionOptions<
   return {
     ...coreOptions,
     ...clientWiring,
-    dialPriorityForMethod,
     grantProvider: dial.grantProvider,
     auth: {
       ...dial.auth,

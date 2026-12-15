@@ -110,7 +110,7 @@ export function createStreamProxyHost(
         mark &&
         (envelope.kind === "snapshot" || envelope.kind === "resumed")
       ) {
-        if (method !== "epic.status.subscribe") mark("state");
+        mark.receive(method === "epic.status.subscribe" ? "status" : "state");
         mark = undefined;
       }
       const prepared =
@@ -128,7 +128,12 @@ export function createStreamProxyHost(
       );
     });
     session.onStatusChange((status, reason, retryCause, continuity) => {
-      if (reason?.kind === "fatalError") mark?.("failed");
+      if (
+        status === "closed" &&
+        reason?.kind === "fatalError" &&
+        reason.details.retryable !== true
+      )
+        mark?.failed();
       // Version BEFORE status, so a worker reacting to `open` already reads the
       // version negotiated for it. Achievable because the real session sets its
       // version before transitioning and clears it on the first line of
@@ -213,8 +218,13 @@ export function createStreamProxyHost(
             typeof params.epicId === "string"
               ? params.epicId
               : null;
-          const { session, mark } = timeOpenStream(epicId, null, () =>
-            withParamsProvider
+          const mark =
+            epicId === null
+              ? undefined
+              : timeOpenStream?.(epicId, null, streams);
+          let session: IStreamSession;
+          try {
+            session = withParamsProvider
               ? streams.subscribeWithParamsProvider(method, () =>
                   // Re-read on every wire subscribe, including a reconnect
                   // re-declare. Answers from the last value the worker pushed:
@@ -224,8 +234,12 @@ export function createStreamProxyHost(
                     heldParams.get(streamId) ?? params,
                   ),
                 )
-              : streams.subscribe(method, OPEN_PARAMS_PARSERS[method](params)),
-          );
+              : streams.subscribe(method, OPEN_PARAMS_PARSERS[method](params));
+          } catch (error) {
+            mark?.failed();
+            throw error;
+          }
+          mark?.bind(session);
           sessions.set(streamId, session);
           wire(streamId, session, method, mark);
           return;

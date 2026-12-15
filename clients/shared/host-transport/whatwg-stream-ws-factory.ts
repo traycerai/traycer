@@ -1,5 +1,4 @@
 import type { DialPriority } from "./dial-priority";
-import { enqueueOpenDial } from "./open-timing";
 import { hostDialGate, type DialTicket } from "./ws-dial-gate";
 import type {
   WebSocketCloseEvent,
@@ -46,6 +45,10 @@ class WhatwgStreamWebSocket implements StreamWebSocketLike {
   private readonly url: string;
   private readonly ticket: DialTicket;
   readonly dialStarted: Promise<void>;
+  private readonly enqueuedAt: number;
+  private grantedAt: number | null = null;
+  private openedAt: number | null = null;
+
   private native: WebSocket | null = null;
   private readonly makeSocket: (url: string) => WebSocket;
   /**
@@ -69,12 +72,20 @@ class WhatwgStreamWebSocket implements StreamWebSocketLike {
     }
     this.url = url;
     this.makeSocket = makeSocket;
-    const grant = enqueueOpenDial();
+    this.enqueuedAt = performance.now();
     this.ticket = hostDialGate.acquire(priority, () => {
-      grant?.();
+      this.grantedAt = performance.now();
       this.dial();
     });
     this.dialStarted = this.ticket.granted;
+  }
+
+  get dialTiming(): StreamWebSocketLike["dialTiming"] {
+    return {
+      enqueuedAt: this.enqueuedAt,
+      grantedAt: this.grantedAt,
+      openedAt: this.openedAt,
+    };
   }
 
   private dial(): void {
@@ -100,6 +111,7 @@ class WhatwgStreamWebSocket implements StreamWebSocketLike {
     // Released on the FIRST of open/error/close - the three events that end a
     // pending handshake. Idempotent, so the usual error-then-close pair is free.
     native.addEventListener("open", () => {
+      this.openedAt = performance.now();
       this.ticket.release();
       // Aborted mid-dial: the caller has given up on this socket and its close
       // has already been issued, so an `open` that lands anyway is not its

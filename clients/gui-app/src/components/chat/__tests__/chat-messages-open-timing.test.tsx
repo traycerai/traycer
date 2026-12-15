@@ -1,55 +1,123 @@
-import { cleanup } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
-import { appLogger } from "@/lib/logger";
-import { selectOpen } from "@/lib/perf/open-timing";
+import { act, cleanup, render } from "@testing-library/react";
+import { expect, it, vi } from "vitest";
+import { TileFindScope } from "@/components/epic-canvas/tile-find/tile-find-scope";
+import { holdTileSurfacePaint } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
+import { appLogger, type AppLogFields } from "@/lib/logger";
+import { installOpenSelection } from "@/lib/perf/open-selection";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  CHAT_A,
+  SPEC_A,
+  group,
+  pane,
+} from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
+import { tabItemId } from "@/stores/tabs/layout";
+import { useTabsStore } from "@/stores/tabs/store";
 import {
   BOT,
   EPIC_ID,
-  OLD_ROWS,
   cleanUpOldHistoryEnvironment,
   installOldHistoryEnvironment,
   mount,
-  rowOf,
   scene,
-  settle,
 } from "./chat-messages-old-history-helpers";
 
 vi.mock("@/hooks/pr/use-owner-pr-references", () => ({
   useOwnerPrItems: () => [],
 }));
 
-afterEach(() => {
-  window.dispatchEvent(new Event("pagehide"));
-  cleanup();
-  cleanUpOldHistoryEnvironment();
-  vi.restoreAllMocks();
-});
-
-it("records the first paint of a retained chat only when it becomes visible", async () => {
+it("finishes on the focused spec and gives the already visible split chat its own selection", async () => {
   installOldHistoryEnvironment();
-  const log = vi.spyOn(appLogger, "info");
-  const selected = Date.now();
-  vi.spyOn(performance, "now").mockImplementation(() => Date.now() - selected);
-  selectOpen(EPIC_ID, BOT);
-  const view = mount({
-    ...scene(null, OLD_ROWS),
-    courierSkin: false,
-    visible: false,
-  });
-  await settle();
-  expect(log).not.toHaveBeenCalledWith("[open-timing]", expect.anything());
-  const shown = performance.now();
-  view.update({ visible: true });
-  await settle();
-  expect(rowOf(OLD_ROWS[0].id)).not.toBeNull();
-  expect(log).toHaveBeenCalledWith(
-    "[open-timing]",
-    expect.objectContaining({
-      epicId: EPIC_ID,
+  const originalTabs = useTabsStore.getState();
+  const originalCanvas = useEpicCanvasStore.getState();
+  const tabId = "task-tab";
+  const chat = { ...CHAT_A, id: BOT, instanceId: "instance-fold" };
+  const ref = { kind: "epic", id: tabId } as const;
+  const id = tabItemId(ref);
+  const lines: AppLogFields[] = [];
+  const shown = Promise.withResolvers<void>();
+  const empty = Promise.withResolvers<void>();
+  const log = vi
+    .spyOn(appLogger, "info")
+    .mockImplementation((message, fields) => {
+      if (message !== "[open-timing]") return;
+      lines.push(fields);
+      if (fields.outcome === "shown") shown.resolve();
+      if (fields.outcome === "empty") empty.resolve();
+    });
+  const stop = installOpenSelection();
+  const release = holdTileSurfacePaint(chat.instanceId);
+  try {
+    useEpicCanvasStore
+      .getState()
+      .seedEpic(EPIC_ID, { tabId, name: "Test" }, []);
+    useEpicCanvasStore.setState({
+      canvasByTabId: {
+        [tabId]: {
+          root: group("split", "horizontal", [
+            pane("left", [SPEC_A.instanceId]),
+            pane("right", [chat.instanceId]),
+          ]),
+          tilesByInstanceId: {
+            [SPEC_A.instanceId]: SPEC_A,
+            [chat.instanceId]: chat,
+          },
+          activePaneId: "left",
+          sizesByGroupId: {},
+        },
+      },
+    });
+    mount({ ...scene(null, []), courierSkin: false });
+    render(
+      <TileFindScope
+        node={SPEC_A}
+        epicId={EPIC_ID}
+        viewTabId={tabId}
+        tileId="left"
+        isActive
+      >
+        <div>Spec</div>
+      </TileFindScope>,
+    );
+    vi.setTimerTickMode("nextTimerAsync");
+    await act(async () => {
+      useTabsStore.setState({
+        items: [{ kind: "tab", id, ref }],
+        activeItemId: id,
+        stripOrder: [ref],
+      });
+      await shown.promise;
+    });
+    expect(lines).toEqual([
+      expect.objectContaining({
+        kind: "spec",
+        chatId: null,
+        outcome: "shown",
+        rowsPaintedMs: null,
+      }),
+    ]);
+    act(() => {
+      useEpicCanvasStore.getState().setActiveTilePane(tabId, "right");
+    });
+    expect(lines).toHaveLength(1);
+    await act(async () => {
+      release();
+      await empty.promise;
+    });
+    expect(lines[1]).toMatchObject({
+      kind: "chat",
       chatId: BOT,
-      outcome: "painted",
-      rowsPaintedMs: shown + 32,
-      chatReused: true,
-    }),
-  );
+      outcome: "empty",
+    });
+    expect(lines[0].openId).not.toBe(lines[1].openId);
+  } finally {
+    vi.setTimerTickMode("manual");
+    stop();
+    release();
+    cleanup();
+    cleanUpOldHistoryEnvironment();
+    useTabsStore.setState(originalTabs, true);
+    useEpicCanvasStore.setState(originalCanvas, true);
+    log.mockRestore();
+  }
 });
