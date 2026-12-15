@@ -54,6 +54,17 @@ export function courierReplyExcerpt(reply: CourierReply): string {
 }
 
 /**
+ * {@link courierReplyExcerpt} for a reply already sent, read back from its
+ * quote: what the bar above the message box showed while it was written.
+ */
+export function courierReplyQuoteExcerpt(quote: CourierReplyQuote): string {
+  const text = quote.lines.join("\n");
+  return oneLine(
+    quote.quoted?.kind === "block" ? markdownToPlainText(text) : text,
+  );
+}
+
+/**
  * The first line of the message a reply's quote holds, as its strip shows it:
  * a bot's message's first paragraph, heading, list item or other block as a
  * reader sees it, a person's first line as they wrote it. The quote's own

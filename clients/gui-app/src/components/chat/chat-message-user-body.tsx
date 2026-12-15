@@ -15,6 +15,8 @@ import {
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import { useSampledNow } from "@/lib/relative-time";
 import { CourierQuoteStrip } from "@/components/courier/courier-quote-strip";
+import { ReplyQuoteEditCard } from "@/components/courier/courier-reply-edit";
+import { useReplyQuoteEdit } from "@/components/courier/use-reply-quote-edit";
 import {
   COURIER_PERSON_REPLY_AUTHOR,
   courierPersonName,
@@ -1601,11 +1603,10 @@ function CourierUserMessageEditor({
   );
 }
 
-function InlineUserMessageEditor({
-  editing,
-}: {
+function InlineUserMessageEditor(props: {
   editing: ChatMessageEditing;
 }): ReactNode {
+  const { editing, quote } = useReplyQuoteEdit(props.editing);
   const [pickerStore] = useState(() => createComposerPickerStore());
   const editorRef = useRef<ComposerPromptEditorHandle | null>(null);
   const paneFocused = usePaneFocused();
@@ -1848,6 +1849,9 @@ function InlineUserMessageEditor({
   const editorSlot = useMemo(
     () => (
       <>
+        {quote === null ? null : (
+          <ReplyQuoteEditCard quote={quote} chatId={editing.currentChatId} />
+        )}
         <ChatComposerAttachmentsStrip
           draftAddress={null}
           hostId={null}
@@ -1860,7 +1864,13 @@ function InlineUserMessageEditor({
         {editor}
       </>
     ),
-    [editing.currentContent, editor, removeImageAttachment],
+    [
+      editing.currentChatId,
+      editing.currentContent,
+      editor,
+      quote,
+      removeImageAttachment,
+    ],
   );
   const toolbar = useMemo(
     () => (
