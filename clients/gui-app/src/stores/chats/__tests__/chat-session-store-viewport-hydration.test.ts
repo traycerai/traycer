@@ -28,6 +28,7 @@ import {
   OLD_TURN_ROWS,
   OWNER_ID,
   OVER_ONE_FRAME,
+  PENDING_QUESTION,
   SAVED_ROW,
   TWENTY_MB,
   answerOldTurnAsks,
@@ -2319,6 +2320,24 @@ describe("chat session viewport hydration: resnapshot after invalidation", () =>
   // snapshot answers".
 });
 
+type RangeAnswer = Parameters<ChatStreamCallbacks["onRange"]>[0];
+
+/** `answer` with its omission of the old turn naming `tag`. */
+function retaggedOmission(answer: RangeAnswer, tag: string): RangeAnswer {
+  const omitted = answer.range.omitted ?? [];
+  if (!omitted.some(({ id }) => id === "old-turn"))
+    throw new Error("Expected the answer to omit the old turn");
+  return {
+    ...answer,
+    range: {
+      ...answer.range,
+      omitted: omitted.map((entry) =>
+        entry.id === "old-turn" ? { ...entry, tag } : entry,
+      ),
+    },
+  };
+}
+
 describe("chat session viewport hydration: a read made while the client holds an unchanged settled turn omits its body", () => {
   it("asks again without the body when an index change discards the answer in flight", () => {
     const host = hostTranscript("none", OVER_ONE_FRAME);
@@ -2616,7 +2635,10 @@ describe("chat session viewport hydration: a read made while the client holds an
     }
   });
 
-  it("seats nothing from an answer that omits a record its request did not declare, and asks again", () => {
+  it("drops an answer that omits a record its read did not declare, and asks again only when that read's deadline passes", () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "performance"],
+    });
     const host = hostTranscript("none", OVER_ONE_FRAME);
     const harness = createViewportHarnessOn(HELD_LINE);
     try {
@@ -2624,7 +2646,8 @@ describe("chat session viewport hydration: a read made while the client holds an
       expect(first).not.toHaveProperty("held");
       const whole = hostHeldAnswer(host, first);
       const { messages } = whole.range;
-      harness.callbacks().onRange({
+      const asked = harness.requests().length;
+      harness.deliverRange({
         ...whole,
         range: {
           ...whole.range,
@@ -2644,68 +2667,122 @@ describe("chat session viewport hydration: a read made while the client holds an
         },
       });
       expect(seatedOldTurn(harness, SAVED_ROW)).toBeUndefined();
+      expect(harness.requests()).toHaveLength(asked);
+      vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS - 1);
+      expect(harness.requests()).toHaveLength(asked);
 
-      const asks = oldTurnRequests(harness).slice(1);
-      expect(asks.length).toBeGreaterThan(0);
-      for (const ask of asks) {
-        expect(ask).not.toHaveProperty("held");
-        deliverHeld(harness, host, ask);
-      }
+      vi.advanceTimersByTime(2);
+      const asks = harness.requests().slice(asked);
+      expect(asks).toHaveLength(1);
+      expect(asks[0]).not.toHaveProperty("held");
+      deliverHeld(harness, host, asks[0]);
       expect(seatedOldTurn(harness, SAVED_ROW)).toEqual(oldTurnOf(host));
     } finally {
       harness.handle.dispose();
+      vi.useRealTimers();
     }
   });
 
-  it("seats nothing from an answer whose restore would repeat a record, and asks again without declaring it", () => {
+  it.each([
+    {
+      also: "serves it whole",
+      forge: (range: RangeAnswer["range"], host: HostTranscript) => ({
+        ...range,
+        messages: [...range.messages, oldTurnOf(host)],
+      }),
+    },
+    {
+      also: "tags it whole at another version",
+      forge: (range: RangeAnswer["range"]) => ({
+        ...range,
+        recordTags: {
+          messages: { ...range.recordTags?.messages, "old-turn": "forged" },
+          events: { ...range.recordTags?.events },
+        },
+      }),
+    },
+  ])(
+    "drops an answer that omits the turn and also $also, then declares the held copy when the read's deadline passes",
+    ({ forge }) => {
+      vi.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "performance"],
+      });
+      const host = hostTranscript("none", OVER_ONE_FRAME);
+      const harness = createViewportHarnessOn(HELD_LINE);
+      try {
+        deliverHeld(harness, host, openAtSavedRow(harness, host));
+        reindexTo(harness, host, 2);
+        rebuildAt(harness, host, 2, OLD_TURN_ROWS.fromOrdinal);
+        const read = harness.requests().at(-1);
+        if (read === undefined) throw new Error("Expected a declared read");
+        const answer = hostHeldAnswer(host, read);
+        expect(answer.range.omitted?.map(({ id }) => id)).toContain("old-turn");
+        const asked = harness.requests().length;
+        harness.deliverRange({
+          ...answer,
+          range: forge(answer.range, host),
+        });
+        expect(seatedOldTurn(harness, SAVED_ROW)).toBeUndefined();
+        expect(harness.requests()).toHaveLength(asked);
+        vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS - 1);
+        expect(harness.requests()).toHaveLength(asked);
+
+        vi.advanceTimersByTime(2);
+        const asks = harness.requests().slice(asked);
+        expect(asks).toHaveLength(1);
+        expect(asks[0].held).toContainEqual({
+          kind: "message",
+          id: "old-turn",
+          tag: hostTag(oldTurnOf(host)),
+        });
+        expect(deliverHeld(harness, host, asks[0])).toMatchObject({
+          carried: false,
+          omitted: true,
+        });
+        expect(seatedOldTurn(harness, SAVED_ROW)).toEqual(oldTurnOf(host));
+      } finally {
+        harness.handle.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("waits out the deadline after a visible gap's fallback also gets an omission, as for an unanswered read", () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "performance"],
+    });
     const host = hostTranscript("none", OVER_ONE_FRAME);
     const harness = createViewportHarnessOn(HELD_LINE);
     try {
-      const deliveries = [
-        deliverHeld(harness, host, openAtSavedRow(harness, host)),
-      ];
+      deliverHeld(harness, host, openAtSavedRow(harness, host));
       reindexTo(harness, host, 2);
       rebuildAt(harness, host, 2, OLD_TURN_ROWS.fromOrdinal);
-      const answered = new Set(deliveries.map(({ requestId }) => requestId));
-      const pending = oldTurnRequests(harness).filter(
-        ({ requestId }) => !answered.has(requestId),
-      );
-      expect(pending.length).toBeGreaterThan(0);
-      for (const reask of pending) {
-        expect((reask.held ?? []).map(({ id }) => id)).toContain("old-turn");
-        // The host omits the turn and serves it whole as well.
-        const answer = hostHeldAnswer(host, reask);
-        harness.callbacks().onRange({
-          ...answer,
-          range: {
-            ...answer.range,
-            messages: [...answer.range.messages, oldTurnOf(host)],
-          },
-        });
-        deliveries.push({
-          requestId: reask.requestId,
-          declaredTag: hostTag(oldTurnOf(host)),
-          carried: true,
-          omitted: true,
-        });
-      }
-      expect(seatedOldTurn(harness, SAVED_ROW)).toBeUndefined();
+      const read = harness.requests().at(-1);
+      if (read === undefined) throw new Error("Expected a declared read");
+      expect((read.held ?? []).map(({ id }) => id)).toContain("old-turn");
+      const bad = retaggedOmission(hostHeldAnswer(host, read), "unknown");
+      const asked = harness.requests().length;
+      harness.deliverRange(bad);
+      const fallbacks = harness.requests().slice(asked);
+      expect(fallbacks).toHaveLength(1);
+      expect(fallbacks[0]).not.toHaveProperty("held");
 
-      const asked = new Set(pending.map(({ requestId }) => requestId));
-      const later = oldTurnRequests(harness).filter(
-        ({ requestId }) => !asked.has(requestId) && !answered.has(requestId),
-      );
-      expect(later.length).toBeGreaterThan(0);
-      for (const ask of later)
-        expect((ask.held ?? []).map(({ id }) => id)).not.toContain("old-turn");
-      answerOldTurnAsks(harness, host, deliveries);
-      expect(seatedOldTurn(harness, SAVED_ROW)).toEqual(oldTurnOf(host));
+      harness.deliverRange({
+        ...bad,
+        range: { ...bad.range, requestId: fallbacks[0].requestId },
+      });
+      expect(seatedOldTurn(harness, SAVED_ROW)).toBeUndefined();
+      vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS - 1);
+      expect(harness.requests()).toHaveLength(asked + 1);
+      vi.advanceTimersByTime(2);
+      expect(harness.requests()).toHaveLength(asked + 2);
     } finally {
       harness.handle.dispose();
+      vi.useRealTimers();
     }
   });
 
-  it("restores the turn from every one of more asks than the ledger holds, each declaring it", () => {
+  it("downloads the turn whole once while more asks than the ledger holds each declare it", () => {
     vi.useFakeTimers({
       toFake: ["setTimeout", "clearTimeout", "performance"],
     });
@@ -2717,14 +2794,9 @@ describe("chat session viewport hydration: a read made while the client holds an
       ];
       reindexTo(harness, host, 2);
       rebuildAt(harness, host, 2, OLD_TURN_ROWS.fromOrdinal);
-      const answered = new Set(deliveries.map(({ requestId }) => requestId));
-      const unanswered = (): ChatLoadRangeRequest[] =>
-        oldTurnRequests(harness).filter(
-          ({ requestId }) => !answered.has(requestId),
-        );
       for (
         let revision = 3;
-        unanswered().length <= MAX_OUTSTANDING_HYDRATION_REQUESTS;
+        revision <= 3 + MAX_OUTSTANDING_HYDRATION_REQUESTS;
         revision += 1
       ) {
         vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS + 1);
@@ -2736,38 +2808,86 @@ describe("chat session viewport hydration: a read made while the client holds an
           epoch: 2,
         });
       }
-      const concurrent = unanswered();
+      const answered = new Set(deliveries.map(({ requestId }) => requestId));
+      const concurrent = oldTurnRequests(harness).filter(
+        ({ requestId }) => !answered.has(requestId),
+      );
       expect(concurrent.length).toBeGreaterThan(
         MAX_OUTSTANDING_HYDRATION_REQUESTS,
       );
-      for (const ask of concurrent)
+      for (const ask of concurrent) {
         expect((ask.held ?? []).map(({ id }) => id)).toContain("old-turn");
-
-      for (const ask of concurrent)
+        const asked = harness.requests().length;
         deliveries.push(deliverHeld(harness, host, ask));
+        // A refused restore would ask for the rows again declaring nothing.
+        for (const next of harness.requests().slice(asked))
+          expect((next.held ?? []).map(({ id }) => id)).toContain("old-turn");
+      }
       answerOldTurnAsks(harness, host, deliveries);
 
       expect(seatedOldTurn(harness, SAVED_ROW)).toEqual(oldTurnOf(host));
       expect(deliveries.filter(({ carried }) => carried)).toEqual([
         deliveries[0],
       ]);
-      for (const later of deliveries.slice(1))
-        expect(later).toMatchObject({ omitted: true });
     } finally {
       harness.handle.dispose();
       vi.useRealTimers();
     }
   });
 
-  describe("a passive follow-body proof read whose first ask was lost", () => {
+  it("charges the cache's copy at once when an interview answer rewrites the shared turn", () => {
+    const host = hostTranscript("interview", OVER_ONE_FRAME);
+    const harness = createViewportHarnessOn(HELD_LINE);
+    try {
+      deliverHeld(harness, host, openAtSavedRow(harness, host));
+      const seated = oldTurnOf(host);
+      expect(seatedOldTurn(harness, SAVED_ROW)).toEqual(seated);
+      const { chatWindows } = getProcessMemoryRuntime();
+      const before = chatWindows.rawOwnedStateBytes();
+
+      harness.callbacks().onInterviewAnswered({
+        kind: "interviewAnswered",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        blockId: PENDING_QUESTION,
+        resolvedAt: 100,
+        settlementId: "settled-question",
+        settlementSource: "gui",
+        delivery: null,
+        answers: [
+          {
+            questionId: null,
+            question: "Which database?",
+            values: ["PostgreSQL"],
+            notes: null,
+            selection: null,
+          },
+        ],
+      });
+
+      expect(
+        harness.handle.store
+          .getState()
+          .transcriptWindow.records.messages.get("old-turn")?.record,
+      ).not.toBe(seated);
+      expect(chatWindows.rawOwnedStateBytes() - before).toBeGreaterThanOrEqual(
+        OVER_ONE_FRAME,
+      );
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
+  describe("a passive follow-body proof read of a turn only the cache holds", () => {
     const FENCED_ROW = SAVED_ROW;
 
     /**
      * Seat the turn, leave it, and fence its row as a passive follow reader
-     * would: the cache holds the turn, the window does not, and the first
-     * proof read goes unanswered. Returns the replacement the deadline sends.
+     * would: the cache holds the turn and the window does not. Returns the
+     * first proof read, which declares the turn.
      */
-    function loseFirstProofRead(
+    function fenceLeftTurn(
       harness: ViewportHarness,
       host: HostTranscript,
       deliveries: OldTurnDelivery[],
@@ -2815,11 +2935,22 @@ describe("chat session viewport hydration: a read made while the client holds an
       store.getState().requestPassiveFollowBodyProof(FENCED_ROW, "reader");
       expect(harness.requests()).toHaveLength(asked + 1);
       const first = harness.requests().at(-1);
+      if (first === undefined) throw new Error("Expected a proof read");
       expect(first).toMatchObject({
         fromOrdinal: FENCED_ROW,
         toOrdinal: FENCED_ROW,
       });
+      expect((first.held ?? []).map(({ id }) => id)).toContain("old-turn");
+      return first;
+    }
 
+    /** As {@link fenceLeftTurn}, losing the first read; returns its replacement. */
+    function loseFirstProofRead(
+      harness: ViewportHarness,
+      host: HostTranscript,
+      deliveries: OldTurnDelivery[],
+    ): ChatLoadRangeRequest {
+      const first = fenceLeftTurn(harness, host, deliveries);
       vi.advanceTimersByTime(2 * HYDRATION_REQUEST_TIMEOUT_MS + 1);
       const replacement = harness.requests().at(-1);
       if (replacement === undefined || replacement === first)
@@ -2862,7 +2993,7 @@ describe("chat session viewport hydration: a read made while the client holds an
       }
     });
 
-    it("reads the rows again undeclared when the replacement's omission is refused, and lifts the fence from that answer", () => {
+    it("reads the row again declaring nothing when the replacement's omission names a tag the client does not hold, and lifts the fence from that answer", () => {
       vi.useFakeTimers({
         toFake: ["setTimeout", "clearTimeout", "performance"],
       });
@@ -2873,27 +3004,9 @@ describe("chat session viewport hydration: a read made while the client holds an
         const replacement = loseFirstProofRead(harness, host, deliveries);
         const asked = harness.requests().length;
 
-        const whole = hostHeldAnswer(host, replacement);
-        const { messages } = whole.range;
-        harness.deliverRange({
-          ...whole,
-          range: {
-            ...whole.range,
-            messages: messages.filter(
-              ({ messageId }) => messageId !== "old-turn",
-            ),
-            omitted: [
-              {
-                kind: "message",
-                id: "old-turn",
-                tag: "a-tag-the-client-never-held",
-                index: messages.findIndex(
-                  ({ messageId }) => messageId === "old-turn",
-                ),
-              },
-            ],
-          },
-        });
+        harness.deliverRange(
+          retaggedOmission(hostHeldAnswer(host, replacement), "unknown"),
+        );
         expect(seatedOldTurn(harness, FENCED_ROW)).toBeUndefined();
         expect(fenceAt(harness)).toBeDefined();
 
@@ -2903,14 +3016,42 @@ describe("chat session viewport hydration: a read made while the client holds an
           fromOrdinal: FENCED_ROW,
           toOrdinal: FENCED_ROW,
         });
-        expect((reread[0].held ?? []).map(({ id }) => id)).not.toContain(
-          "old-turn",
-        );
+        expect(reread[0]).not.toHaveProperty("held");
 
         deliveries.push(deliverHeld(harness, host, reread[0]));
         expect(deliveries.at(-1)).toMatchObject({ carried: true });
         expect(seatedOldTurn(harness, FENCED_ROW)).toEqual(oldTurnOf(host));
         expect(fenceAt(harness)).toBeUndefined();
+      } finally {
+        harness.handle.dispose();
+        vi.useRealTimers();
+      }
+    });
+
+    it("asks nothing more once a refused read's fallback also gets an omission, leaving the row fenced as an unanswered read", () => {
+      vi.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "performance"],
+      });
+      const host = hostTranscript("none", OVER_ONE_FRAME);
+      const harness = createViewportHarnessOn(HELD_LINE);
+      try {
+        const first = fenceLeftTurn(harness, host, []);
+        const bad = retaggedOmission(hostHeldAnswer(host, first), "unknown");
+        const asked = harness.requests().length;
+        harness.deliverRange(bad);
+        const fallbacks = harness.requests().slice(asked);
+        expect(fallbacks).toHaveLength(1);
+        expect(fallbacks[0]).not.toHaveProperty("held");
+
+        harness.deliverRange({
+          ...bad,
+          range: { ...bad.range, requestId: fallbacks[0].requestId },
+        });
+        vi.advanceTimersByTime(10 * HYDRATION_REQUEST_TIMEOUT_MS);
+
+        expect(harness.requests()).toHaveLength(asked + 1);
+        expect(seatedOldTurn(harness, FENCED_ROW)).toBeUndefined();
+        expect(fenceAt(harness)).toBeDefined();
       } finally {
         harness.handle.dispose();
         vi.useRealTimers();

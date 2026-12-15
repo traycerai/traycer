@@ -217,6 +217,7 @@ import {
 import {
   RANGE_RECORD_CACHE_MAX_BYTES,
   createRangeRecordCache,
+  type RangeRestore,
   type WindowRecordLookup,
 } from "@/stores/chats/range-record-cache";
 import { createSkeletonResumeOfferHolder } from "@/stores/chats/skeleton-resume-offer";
@@ -4509,43 +4510,32 @@ export function createChatSessionStoreWithNotificationDependencies(
    * drawn except where an answer names its exact tag as current.
    */
   const rangeRecordCache = createRangeRecordCache(RANGE_RECORD_CACHE_MAX_BYTES);
-  /** The window record ledger the cache was last charged against. */
-  let chargedRecords: TranscriptWindow["records"] | null = null;
   /**
-   * Charge what the cache holds that `window` does not; whether the charge
-   * moved on a ready store.
+   * Bound and charge what the cache holds that `window` does not; whether the
+   * charge moved.
    */
-  const chargeRangeRecordCache = (window: TranscriptWindow): boolean => {
-    chargedRecords = window.records;
-    const size = rangeRecordCache.settle(windowRecordLookup(window));
+  const chargeRangeRecordCache = (window: TranscriptWindow): boolean =>
+    !disposed &&
+    ownedStateAccount.updateRangeRecordCacheSize(
+      rangeRecordCache.settle(windowRecordLookup(window)),
+    );
+  /**
+   * After the cache itself changed. A window that replaces or drops a record
+   * the cache shares is settled by {@link updateOwnedStateCharge}.
+   */
+  const settleRangeRecordCache = (): void => {
     if (
-      disposed ||
-      !ownedStateAccount.updateRangeRecordCacheSize(size) ||
-      !storeReady
+      !storeReady ||
+      !chargeRangeRecordCache(store.getState().transcriptWindow)
     )
-      return false;
+      return;
     const total = ownedStateAccount.size();
     memory.chatWindows.recordOwnedStateSize(
       holderId,
       total.rawBytes,
       total.estimatedHeapBytes,
     );
-    return true;
-  };
-  const settleRangeRecordCache = (): void => {
-    if (storeReady && chargeRangeRecordCache(store.getState().transcriptWindow))
-      settleOwnedStateBudget();
-  };
-  /**
-   * After an in-place rewrite: a replaced record the cache shares is then the
-   * cache's alone, so charge it.
-   */
-  const settleRangeRecordCacheAfterRewrite = (): void => {
-    if (
-      storeReady &&
-      store.getState().transcriptWindow.records !== chargedRecords
-    )
-      settleRangeRecordCache();
+    settleOwnedStateBudget();
   };
   /**
    * The ONLY writer of {@link connectionEpoch}.
@@ -5630,7 +5620,6 @@ export function createChatSessionStoreWithNotificationDependencies(
      */
     function evictWindowAfterInPlaceGrowth(): void {
       if (disposed) return;
-      settleRangeRecordCacheAfterRewrite();
       const state = get();
       if (!isWindowedTranscript(state)) return;
       if (state.transcriptWindow.hydratedBytes <= TRANSCRIPT_WINDOW_MAX_BYTES) {
@@ -6930,8 +6919,6 @@ export function createChatSessionStoreWithNotificationDependencies(
       writtenTurns: Set<string> | null;
       partialRewrites: Set<number> | null;
       wait: HydrationRequest | null;
-      /** The request declared held records, so an omission may come back. */
-      declared: boolean;
     }
     const hydrationRequestMarks = new Map<string, HydrationRequestMark>();
 
@@ -8112,24 +8099,21 @@ export function createChatSessionStoreWithNotificationDependencies(
      * Keep the records of a restored answer, against the window it left; then
      * charge the cache.
      */
-    const keepServedRecords = (
-      restored: OpenChatRangeResponse | null,
-    ): void => {
-      if (restored !== null)
+    const keepServedRecords = (restore: RangeRestore): void => {
+      if (restore.kind === "restored")
         rangeRecordCache.remember(
-          restored,
+          restore.range,
           streamClient?.heldRecordsLine() ?? null,
           windowRecordLookup(get().transcriptWindow),
         );
       settleRangeRecordCache();
     };
 
-    /** Send `request`; whether it declared held records. */
     const sendLoadRange = (
       client: ChatStreamClientHandle,
       request: HydrationRequest,
       undeclared: boolean,
-    ): boolean => {
+    ): void => {
       const held = rangeRecordCache.declare(
         request.requestId,
         client.heldRecordsLine(),
@@ -8160,7 +8144,6 @@ export function createChatSessionStoreWithNotificationDependencies(
         maxBytes: TRANSCRIPT_RANGE_MAX_BYTES,
         ...(held.length > 0 ? { held: [...held] } : {}),
       });
-      return held.length > 0;
     };
 
     /** `undeclared`: the ask declares no held record. */
@@ -8212,7 +8195,6 @@ export function createChatSessionStoreWithNotificationDependencies(
       const mark: HydrationRequestMark = {
         ...requestMark,
         wait: writingTurnId() === null ? request : null,
-        declared: false,
       };
       hydrationRequestMarks.set(requestId, mark);
       if (repairs) {
@@ -8224,7 +8206,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           };
         }
       }
-      mark.declared = sendLoadRange(client, request, undeclared);
+      sendLoadRange(client, request, undeclared);
       // The cap binding is a SUPERSEDE-AND-REPLAN, never silent trust: the
       // evicted oldest entries are replaced by one NEW wider request covering
       // their rows, whose own entry carries the obligation. A response to an
@@ -8264,13 +8246,11 @@ export function createChatSessionStoreWithNotificationDependencies(
         // Dated like any other request. It replaces the evicted entries'
         // obligations, and it inherits nothing from them: it is sent NOW, so
         // what it can contain is what the current mark says.
-        const widerMark: HydrationRequestMark = {
+        hydrationRequestMarks.set(widerRequestId, {
           ...requestMark,
           wait: null,
-          declared: false,
-        };
-        hydrationRequestMarks.set(widerRequestId, widerMark);
-        widerMark.declared = sendLoadRange(
+        });
+        sendLoadRange(
           client,
           {
             requestId: widerRequestId,
@@ -8323,10 +8303,10 @@ export function createChatSessionStoreWithNotificationDependencies(
     };
 
     /**
-     * Ask for `entry`'s rows again, declaring nothing, after the cache could
-     * not restore its answer; `false` when its rows are no longer this
-     * index's. A passive read moves to the new request with its attempt count
-     * unchanged: the host did not lose or overtake it.
+     * Ask for `entry`'s rows again, declaring nothing, after the cache refused
+     * to restore its answer; `false` when its rows are no longer this index's.
+     * The refused answer counts as a passive read's attempt, so a declared
+     * read and its fallback cannot alternate past the attempt bound.
      */
     const rereadUndeclared = (entry: RecoveryRangeEntry): boolean => {
       const client = streamClient;
@@ -8347,27 +8327,21 @@ export function createChatSessionStoreWithNotificationDependencies(
     };
 
     /**
-     * Ask again for a discarded answer's rows. A refused restore of declared
-     * records ends in a whole-body read of the same rows, which declares
-     * nothing and so cannot be refused; anything else goes to the planner.
+     * Ask again for a discarded answer's rows. A refused restore ends in one
+     * read of the same rows that declares nothing, so any omission in its
+     * answer is malformed; anything else goes to the planner.
      */
     const replanDiscardedAnswer = (
       answered: RecoveryRangeEntry | undefined,
-      restored: OpenChatRangeResponse | null,
-      sentUnderMark: HydrationRequestMark | undefined,
+      refused: boolean,
     ): void => {
-      if (
-        answered !== undefined &&
-        restored === null &&
-        sentUnderMark?.declared === true &&
-        rereadUndeclared(answered)
-      )
+      if (refused && answered !== undefined && rereadUndeclared(answered))
         return;
       reconsiderPassiveRead(answered);
       requestPlannedHydration();
     };
 
-    /** Move `entry`'s passive attempts to `request`, uncharged. */
+    /** Move `entry`'s passive attempts to `request`, charging the refused one. */
     const carryPassiveRead = (
       entry: RecoveryRangeEntry,
       request: HydrationRequest,
@@ -8383,12 +8357,11 @@ export function createChatSessionStoreWithNotificationDependencies(
           demand.reads.set(ordinal, {
             ...attempt,
             request,
+            attempts: attempt.attempts + 1,
             status: "awaiting",
           });
       }
       const previous = demand.reads.get(fromOrdinal);
-      if (previous?.request === request && previous.attempts === 1)
-        armPassiveRetry(request);
       return {
         demand,
         read,
@@ -12198,9 +12171,17 @@ export function createChatSessionStoreWithNotificationDependencies(
         }
         // Records the host left out are put back first, so everything below
         // sees the complete answer it would have sent.
-        const restored = rangeRecordCache.restore(incoming.range);
-        const frame =
-          restored === null ? incoming : { ...incoming, range: restored };
+        const restore = rangeRecordCache.restore(incoming.range);
+        if (restore.kind === "malformed") {
+          // Taken as lost: the request keeps its wait and its ledger entry,
+          // and is asked again as an unanswered read is.
+          appLogger.warn(
+            "[transcript] dropped a range answer no conforming host sends",
+            rangeAnswerLogFields(incoming.range),
+          );
+          return;
+        }
+        const frame = { ...incoming, range: restore.range };
         const tracked =
           inFlightHydrationRequest?.requestId === frame.range.requestId
             ? inFlightHydrationRequest
@@ -12209,7 +12190,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         const retired = retireRangeAnswerMark(frame.range);
         const { sentUnderMark } = retired;
         // A refused restore is not seated.
-        const stale = retired.stale || restored === null;
+        const stale = retired.stale || restore.kind === "refused";
         // This request is answered: it can neither be superseded nor seat
         // anything again, whichever way the staleness check just went.
         const answered = recovery.closeRange(frame.range.requestId);
@@ -12243,12 +12224,12 @@ export function createChatSessionStoreWithNotificationDependencies(
             // was the one being waited for.
             awaited: tracked !== null,
           });
-          keepServedRecords(restored);
+          keepServedRecords(restore);
           // Seat nothing. The ordinals stay unhydrated, so they are asked for
           // again - which is the whole point: a discarded response costs a
           // round trip, a seated stale one costs a row that never corrects
           // itself.
-          replanDiscardedAnswer(answered, restored, sentUnderMark);
+          replanDiscardedAnswer(answered, restore.kind === "refused");
           return;
         }
         const beforeClock = get().transcriptWindow.clock;
@@ -12312,7 +12293,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           if (deferredWindowedSnapshot === null) flushBlockDeltas();
           commitChatWindowBudget(window);
         }
-        keepServedRecords(restored);
+        keepServedRecords(restore);
         requestPlannedHydration();
       },
       readSkeletonResume: () =>
@@ -16556,8 +16537,17 @@ export function createChatSessionStoreWithNotificationDependencies(
   // here and the `create()` above is the window `storeReady` exists to name, and
   // anything inserted before this line silently joins it.
   storeReady = true;
-  const updateOwnedStateCharge = (state: ChatSessionState): void => {
-    if (disposed || !ownedStateAccount.update(state)) return;
+  const updateOwnedStateCharge = (
+    state: ChatSessionState,
+    previous: ChatSessionState | null,
+  ): void => {
+    if (disposed) return;
+    // Every change of the window's records passes here, so a record the cache
+    // shared and the window replaced or dropped is charged to the cache at once.
+    const cacheMoved =
+      state.transcriptWindow.records !== previous?.transcriptWindow.records &&
+      chargeRangeRecordCache(state.transcriptWindow);
+    if (!ownedStateAccount.update(state) && !cacheMoved) return;
     const size = ownedStateAccount.size();
     memory.chatWindows.recordOwnedStateSize(
       holderId,
@@ -16566,7 +16556,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     );
     settleOwnedStateBudget();
   };
-  updateOwnedStateCharge(store.getState());
+  updateOwnedStateCharge(store.getState(), null);
   unsubscribeOwnedState = store.subscribe(updateOwnedStateCharge);
 
   if (notificationUserId !== null) {

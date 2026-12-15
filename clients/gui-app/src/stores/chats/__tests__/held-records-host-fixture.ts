@@ -145,6 +145,40 @@ const AGENT_SENDER = {
 
 type TurnBlock = Extract<Message, { role: "assistant" }>["blocks"][number];
 
+/** The block id of the question `hostTranscript("interview", …)` ends its turn with. */
+export const PENDING_QUESTION = "question";
+
+function pendingQuestion(): TurnBlock {
+  return {
+    type: "interview",
+    blockId: PENDING_QUESTION,
+    status: "streaming",
+    timestamp: 17,
+    toolName: "AskUserQuestion",
+    title: null,
+    description: null,
+    questions: [
+      {
+        questionId: null,
+        question: "Which database?",
+        header: null,
+        options: [],
+        multiSelect: false,
+        allowsCustomAnswer: null,
+      },
+    ],
+    answers: [],
+    error: null,
+    metadata: null,
+    outcome: null,
+    draftAnswers: [],
+    settlement: null,
+    diagnostics: [],
+    delivery: null,
+    settlementExtensions: {},
+  };
+}
+
 function completedText(blockId: string, text: string): TurnBlock {
   return {
     type: "text",
@@ -257,7 +291,13 @@ export interface HostTranscript {
  * Which part of the settled turn the host has really changed; `steer-run`
  * changes nothing and puts its three steers back to back.
  */
-export type TurnEdit = "none" | "slice" | "steer" | "image" | "steer-run";
+type TurnEdit =
+  | "none"
+  | "slice"
+  | "steer"
+  | "image"
+  | "steer-run"
+  | "interview";
 
 /** A turn the host serves whole for any of its rows. */
 export const OVER_ONE_FRAME = TRANSCRIPT_RANGE_MAX_BYTES + 4096;
@@ -306,6 +346,7 @@ export function hostTranscript(
               steerTo("s-3", 16),
             ]),
         completedText("end", "three"),
+        ...(edit === "interview" ? [pendingQuestion()] : []),
       ],
     }),
   );
@@ -427,7 +468,7 @@ export function hostSkeleton(
 }
 
 /** The host's answer to `request`, sliced exactly as the host slices it. */
-export function hostAnswer(
+function hostAnswer(
   host: HostTranscript,
   request: ChatLoadRangeRequest,
   epoch: number,

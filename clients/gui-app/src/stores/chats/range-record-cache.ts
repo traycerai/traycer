@@ -42,7 +42,67 @@ interface Selection {
 
 interface Declaration {
   readonly order: number;
+  /** The tag each record was declared at. The budget never prunes it. */
+  readonly tags: ReadonlyMap<string, string>;
   readonly copies: Map<string, CacheEntry>;
+}
+
+/**
+ * What an answer's omissions came to.
+ *
+ * `malformed`: no conforming host sends it. It omits a record its request did
+ * not declare, omits a record it also serves or tags whole, repeats an id, or
+ * places its omissions out of order. Its request stays declared, as for an
+ * answer that never arrived.
+ *
+ * `refused`: every omission was declared, but a declared record is not held
+ * at the tag the host named. `range` is the answer as served.
+ */
+export type RangeRestore =
+  | {
+      readonly kind: "restored" | "refused";
+      readonly range: OpenChatRangeResponse;
+    }
+  | { readonly kind: "malformed" };
+
+const NOTHING_DECLARED: ReadonlyMap<string, string> = new Map();
+
+/**
+ * Whether a conforming host could have sent `range`'s omissions: each one
+ * declared by the request (unless `declared` is `null`), none also served or
+ * tagged whole, no id twice, and positions in order within the complete
+ * arrays.
+ */
+function omissionsAreWellFormed(
+  range: OpenChatRangeResponse,
+  declared: ReadonlyMap<string, string> | null,
+): boolean {
+  const ids = {
+    message: new Set(range.messages.map(({ messageId }) => messageId)),
+    event: new Set(range.events.map(({ eventId }) => eventId)),
+  };
+  const length = { message: range.messages.length, event: range.events.length };
+  if (ids.message.size !== length.message || ids.event.size !== length.event)
+    return false;
+  const tagged = {
+    message: range.recordTags?.messages ?? {},
+    event: range.recordTags?.events ?? {},
+  };
+  const last = { message: -1, event: -1 };
+  for (const { kind, id, index } of range.omitted ?? []) {
+    if (
+      (declared !== null && !declared.has(keyOf(kind, id))) ||
+      Object.hasOwn(tagged[kind], id) ||
+      ids[kind].has(id) ||
+      index <= last[kind] ||
+      index > length[kind]
+    )
+      return false;
+    ids[kind].add(id);
+    last[kind] = index;
+    length[kind] += 1;
+  }
+  return true;
 }
 
 // The window can keep a content-equal copy across a seat.
@@ -229,18 +289,21 @@ export function createRangeRecordCache(maxBytes: number) {
     if (current === null || pending.size >= MAX_OUTSTANDING_HYDRATION_REQUESTS)
       return [];
     const candidates = [...entries.values()];
-    const chosen =
+    // A declared record saves its body, so the largest go first.
+    const chosen = (
       turns === null
         ? candidates
-            .sort((a, b) => sizeOf(b.record) - sizeOf(a.record))
-            .slice(0, RANGE_RECORD_FALLBACK_MAX)
-        : candidates
-            .reverse()
-            .filter((entry) => entry.turn !== null && turns.has(entry.turn))
-            .sort(
-              (a, b) => Number(a.kind === "event") - Number(b.kind === "event"),
-            )
-            .slice(0, TRANSCRIPT_RANGE_HELD_RECORDS_MAX);
+        : candidates.filter(
+            (entry) => entry.turn !== null && turns.has(entry.turn),
+          )
+    )
+      .sort((a, b) => sizeOf(b.record) - sizeOf(a.record))
+      .slice(
+        0,
+        turns === null
+          ? RANGE_RECORD_FALLBACK_MAX
+          : TRANSCRIPT_RANGE_HELD_RECORDS_MAX,
+      );
     if (chosen.length === 0) {
       if (undeclared.size < MAX_OUTSTANDING_HYDRATION_REQUESTS)
         undeclared.set(requestId, ++nextOrder);
@@ -248,6 +311,9 @@ export function createRangeRecordCache(maxBytes: number) {
     }
     pending.set(requestId, {
       order: ++nextOrder,
+      tags: new Map(
+        chosen.map((entry) => [keyOf(entry.kind, entry.id), entry.tag]),
+      ),
       copies: new Map(
         chosen.map((entry) => [keyOf(entry.kind, entry.id), entry]),
       ),
@@ -255,45 +321,50 @@ export function createRangeRecordCache(maxBytes: number) {
     return chosen.map(({ kind, id, tag }) => ({ kind, id, tag }));
   }
 
-  function rebuild(range: OpenChatRangeResponse): OpenChatRangeResponse | null {
+  /**
+   * `declared`: the tags the request named, or `null` once the ledger has let
+   * it go, when any exact holder may restore it.
+   */
+  function rebuild(
+    range: OpenChatRangeResponse,
+    declared: ReadonlyMap<string, string> | null,
+  ): RangeRestore {
     const omitted = range.omitted ?? [];
-    if (omitted.length === 0) return range;
+    if (omitted.length === 0) return { kind: "restored", range };
+    // Shape before content: a copy the cache cannot supply must not change
+    // how the rest of the answer reads.
+    if (!omissionsAreWellFormed(range, declared)) return { kind: "malformed" };
     const messages = [...range.messages];
     const events = [...range.events];
-
-    const last = { message: -1, event: -1 };
     for (const { kind, id, tag, index } of omitted) {
-      const copy = findHeld(keyOf(kind, id), tag);
-      if (copy === undefined || index <= last[kind]) return null;
-      last[kind] = index;
-      if (copy.kind === "message") {
-        if (index > messages.length) return null;
-        messages.splice(index, 0, copy.record);
-      } else {
-        if (index > events.length) return null;
-        events.splice(index, 0, copy.record);
-      }
+      const key = keyOf(kind, id);
+      const copy =
+        declared === null || declared.get(key) === tag
+          ? findHeld(key, tag)
+          : undefined;
+      if (copy === undefined) return { kind: "refused", range };
+      if (copy.kind === "message") messages.splice(index, 0, copy.record);
+      else events.splice(index, 0, copy.record);
     }
-    if (
-      new Set(messages.map((record) => record.messageId)).size !==
-        messages.length ||
-      new Set(events.map((record) => record.eventId)).size !== events.length
-    )
-      return null;
     const { omitted: _omitted, ...served } = range;
-    return { ...served, messages, events };
+    return { kind: "restored", range: { ...served, messages, events } };
   }
 
-  function restore(range: OpenChatRangeResponse): OpenChatRangeResponse | null {
+  function restore(range: OpenChatRangeResponse): RangeRestore {
     const { requestId } = range;
-    const restored = rebuild(range);
-    if (restored !== null) {
-      const order =
-        pending.get(requestId)?.order ?? undeclared.get(requestId) ?? 0;
-      orders.set(restored, order);
-    }
+    const declaration = pending.get(requestId);
+    const declared =
+      declaration?.tags ??
+      (undeclared.has(requestId) ? NOTHING_DECLARED : null);
+    const result = rebuild(range, declared);
+    if (result.kind === "malformed") return result;
+    if (result.kind === "restored")
+      orders.set(
+        result.range,
+        declaration?.order ?? undeclared.get(requestId) ?? 0,
+      );
     release(requestId);
-    return restored;
+    return result;
   }
 
   return {
