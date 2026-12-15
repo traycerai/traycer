@@ -100,10 +100,7 @@ import { queueWithDrainingPrompts } from "@/stores/chats/chat-send-state";
 import { queuedPromptHasBegun } from "@/stores/chats/chat-effective-queue";
 import { useFallbackProfileLabels } from "@/components/chat/fallback/fallback-identity";
 import { ChatSandboxDestroyedLine } from "@/components/chat/chat-sandbox-destroyed-line";
-import {
-  TranscriptEnterFadeContext,
-  type TranscriptEnterFade,
-} from "@/components/chat/transcript-enter-fade";
+import { TranscriptFadeTargetContext } from "@/components/chat/transcript-enter-fade";
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
 import {
   use,
@@ -6907,7 +6904,11 @@ export function ChatSessionMessagesSurface(
   props: ChatSessionMessagesSurfaceProps,
 ): ReactNode {
   const courierSkin = useCourierSkin();
-  const enterFade = useViewSwitchFade(props.node.id, courierSkin);
+  const fadeTarget = useViewSwitchFade({
+    chatId: props.node.id,
+    courierSkin,
+    shown: props.snapshotLoaded && props.surfaceVisible,
+  });
   // Find works on the classic view only. An old chat with nothing new yet is
   // drawn classic, so it keeps it; the provider stays either way, so the list
   // under it is never remounted when the old part folds.
@@ -6984,9 +6985,9 @@ export function ChatSessionMessagesSurface(
     </CourierOldHistoryContext>
   );
   const messagesView = (
-    <TranscriptEnterFadeContext value={enterFade}>
+    <TranscriptFadeTargetContext value={fadeTarget}>
       {transcript}
-    </TranscriptEnterFadeContext>
+    </TranscriptFadeTargetContext>
   );
   return (
     <ChatRestoreProvider value={props.restoreContext}>
@@ -7036,30 +7037,59 @@ export function ChatSessionMessagesSurface(
   );
 }
 
+/** How long the transcript takes to fade in after a switch of views. */
+const VIEW_SWITCH_FADE_MS = 150;
+
 /**
- * The fade the transcript plays on the mount right after a switch between a
- * bot's conversation and its Detailed view (`TranscriptEnterFade`): 150 ms,
- * and none at all where motion is off (the system's reduced motion, the app's
- * own switch, a pane that cannot paint). Only a switch of the SAME chat's
- * view fades: a first open, a remount (a tab moved, a pane split, a reopen)
- * and another chat taking the pane never do.
+ * Fades the transcript in, once, right after the person switched a bot's chat
+ * between its conversation and its Detailed view: one animation of the new
+ * list's opacity, started after the switch commits, with nothing left behind
+ * for it to clear. Only a switch of the SAME chat's view, between two loaded
+ * views on screen, while motion is on, fades; a first open, a remount (a tab
+ * moved, a pane split, a reopen), a snapshot arriving, another chat taking the
+ * pane and a hidden pane never do. A fade already playing is not started
+ * again from nothing, and losing motion or the screen stops it at once.
+ * Returns where the list hands its element.
  */
-function useViewSwitchFade(
-  chatId: string,
-  courierSkin: boolean,
-): TranscriptEnterFade | null {
+function useViewSwitchFade(input: {
+  readonly chatId: string;
+  readonly courierSkin: boolean;
+  /** The transcript is loaded and its pane is on screen. */
+  readonly shown: boolean;
+}): (node: HTMLElement | null) => void {
+  const { chatId, courierSkin, shown } = input;
   const motionEnabled = useMotionEnabled();
-  const [shown, setShown] = useState({ chatId, courierSkin });
-  const [fading, setFading] = useState(false);
-  if (shown.chatId !== chatId || shown.courierSkin !== courierSkin) {
-    setShown({ chatId, courierSkin });
-    setFading(shown.chatId === chatId && motionEnabled);
-  }
-  const onEnd = useCallback(() => {
-    setFading(false);
+  const nodeRef = useRef<HTMLElement | null>(null);
+  const laidOutRef = useRef({ chatId, courierSkin, shown });
+  const fadeRef = useRef<Animation | null>(null);
+  const setNode = useCallback((node: HTMLElement | null) => {
+    nodeRef.current = node;
   }, []);
-  const fade = useMemo(() => ({ onEnd }), [onEnd]);
-  return fading ? fade : null;
+  useLayoutEffect(() => {
+    const before = laidOutRef.current;
+    laidOutRef.current = { chatId, courierSkin, shown };
+    const switched =
+      before.chatId === chatId &&
+      before.courierSkin !== courierSkin &&
+      before.shown &&
+      shown;
+    const node = nodeRef.current;
+    if (!switched || !motionEnabled || node === null) return;
+    // jsdom has no Web Animations.
+    if (typeof node.animate !== "function") return;
+    const playing = fadeRef.current;
+    if (playing !== null && playing.playState === "running") return;
+    fadeRef.current = node.animate([{ opacity: 0 }, { opacity: 1 }], {
+      duration: VIEW_SWITCH_FADE_MS,
+      easing: "ease-out",
+    });
+  }, [chatId, courierSkin, shown, motionEnabled]);
+  useLayoutEffect(() => {
+    if (motionEnabled && shown) return;
+    fadeRef.current?.cancel();
+    fadeRef.current = null;
+  }, [motionEnabled, shown]);
+  return setNode;
 }
 
 function useChatTileComposerSettingsSeeds(input: {

@@ -142,7 +142,7 @@ import {
   CHAT_TRANSCRIPT_RAIL_ROOM_REM,
 } from "@/components/chat/chat-transcript-column";
 import { cn } from "@/lib/utils";
-import { useTranscriptEnterFade } from "@/components/chat/transcript-enter-fade";
+import { useTranscriptFadeTarget } from "@/components/chat/transcript-enter-fade";
 import {
   CHAT_TURN_MINIMAP_KEYBOARD_OWNER_SELECTOR,
   shouldMountChatTurnMinimap,
@@ -3454,7 +3454,14 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   }, []);
   const minimapInViewRefreshRef = useRef<() => void>(() => undefined);
   const transcriptContainerRef = useRef<HTMLDivElement>(null);
-  const enterFade = useTranscriptEnterFade();
+  const fadeTarget = useTranscriptFadeTarget();
+  useLayoutEffect(() => {
+    if (fadeTarget === null) return undefined;
+    fadeTarget(transcriptContainerRef.current);
+    return () => {
+      fadeTarget(null);
+    };
+  }, [fadeTarget]);
   // A hosted record conceals with its box kept (`ConcealmentKeepsBoxContext`):
   // the list stays laid out, so a hide reads no layout, and neither does a
   // show that finds the list where the reader left it - see
@@ -8158,13 +8165,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                   subagentDrillIn.openId === null ? "" : undefined
                 }
                 onPointerDown={handleTranscriptPointerDown}
-                onAnimationEnd={(event) => {
-                  // Its own fade only: a row's animation bubbles here too.
-                  if (event.target === event.currentTarget) enterFade?.onEnd();
-                }}
                 className={cn(
                   "relative flex-1 overflow-hidden",
-                  enterFade !== null && "transcript-enter-fade",
                   railDrawsTurns &&
                     CHAT_TRANSCRIPT_RAIL_ROOM_CLASS[minimapSide],
                 )}
