@@ -6907,7 +6907,7 @@ export function ChatSessionMessagesSurface(
   props: ChatSessionMessagesSurfaceProps,
 ): ReactNode {
   const courierSkin = useCourierSkin();
-  const enterFade = useViewSwitchFade(courierSkin);
+  const enterFade = useViewSwitchFade(props.node.id, courierSkin);
   // Find works on the classic view only. An old chat with nothing new yet is
   // drawn classic, so it keeps it; the provider stays either way, so the list
   // under it is never remounted when the old part folds.
@@ -7040,15 +7040,20 @@ export function ChatSessionMessagesSurface(
  * The fade the transcript plays on the mount right after a switch between a
  * bot's conversation and its Detailed view (`TranscriptEnterFade`): 150 ms,
  * and none at all where motion is off (the system's reduced motion, the app's
- * own switch, a pane that cannot paint). A first open never fades.
+ * own switch, a pane that cannot paint). Only a switch of the SAME chat's
+ * view fades: a first open, a remount (a tab moved, a pane split, a reopen)
+ * and another chat taking the pane never do.
  */
-function useViewSwitchFade(courierSkin: boolean): TranscriptEnterFade | null {
+function useViewSwitchFade(
+  chatId: string,
+  courierSkin: boolean,
+): TranscriptEnterFade | null {
   const motionEnabled = useMotionEnabled();
-  const [shownSkin, setShownSkin] = useState(courierSkin);
+  const [shown, setShown] = useState({ chatId, courierSkin });
   const [fading, setFading] = useState(false);
-  if (shownSkin !== courierSkin) {
-    setShownSkin(courierSkin);
-    setFading(motionEnabled);
+  if (shown.chatId !== chatId || shown.courierSkin !== courierSkin) {
+    setShown({ chatId, courierSkin });
+    setFading(shown.chatId === chatId && motionEnabled);
   }
   const onEnd = useCallback(() => {
     setFading(false);
