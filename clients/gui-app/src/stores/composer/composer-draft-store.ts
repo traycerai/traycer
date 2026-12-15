@@ -2,12 +2,26 @@ import {
   authoredDesktopDraft,
   desktopDraftTakeSource,
   releaseDeletedDraftSlot,
+  restoredDesktopDraft,
   staleOwnDraftProjection,
 } from "@/lib/persist/draft-take-source";
 import {
+  accountWriteLifetimeCurrent,
+  captureAccountWriteLifetime,
+  preferenceStorage,
+  type AccountWriteLifetime,
+} from "@/lib/persist/preference-storage";
+import {
   desktopDraftDeliverySchema,
   serializeUnstampedMirroredDraft,
+  type ChatDraftRestoreClaim,
+  type ChatDraftTakeReceipt,
+  type DraftRestoreExpectation,
 } from "@traycer-clients/shared/landing-send-operations";
+import {
+  currentOpeningGrant,
+  type OpeningGrant,
+} from "@/lib/persist/opening-chat-drafts";
 import { create } from "zustand";
 import { createJSONStorage } from "zustand/middleware";
 import {
@@ -17,7 +31,10 @@ import {
 } from "@/lib/persist/routed-persist";
 import {
   desktopLandingDraftAdmission,
+  desktopLandingSends,
+  takeDesktopDraftReceipt,
   type DesktopDraftDelivery,
+  type MainDraftHandBack,
 } from "@/lib/persist/landing-sends-port";
 import { deserializedEntries } from "@/lib/persist/serialized-entries";
 import {
@@ -496,6 +513,36 @@ function rememberReadRows(
   readRows = next;
 }
 
+/**
+ * A slot this window's own send left empty on the desktop. Main deletes the
+ * row when the take keeps nothing and leases the address a fresh draft id, so
+ * the row's destination stamp leaves with it, and an editor reading the empty
+ * slot could no longer tell it from a row that vanished under it. Bound to
+ * main's receipt for that take and to the account write lifetime the send ran
+ * under, and kept per key only while main's projection bears it out.
+ * Declared ahead of the store, whose first read can run inside `create`.
+ */
+interface OwnEmptyDraftSlot {
+  readonly address: ChatDraftAddress;
+  readonly receipt: ChatDraftTakeReceipt;
+  readonly lifetime: AccountWriteLifetime;
+  /** The opening grant the sending editor drafted under. */
+  readonly grant: OpeningGrant;
+  /** Whether main's projection has shown the receipt's lease at the slot. */
+  readonly leaseSeen: boolean;
+}
+
+const ownEmptyDraftSlots = new Map<string, OwnEmptyDraftSlot>();
+
+/**
+ * Counts main's projections of the drafts record this window applied: never
+ * a local write or its rollback. A restore main refused is asked again when
+ * this moves.
+ */
+export const useComposerDraftProjection = create<{ readonly revision: number }>(
+  () => ({ revision: 0 }),
+);
+
 /** `draft` as the record keeps it: a string on the desktop, a row elsewhere. */
 function savedRow(draft: DraftState): DraftState | string {
   const saved = savedRows.get(draft);
@@ -553,6 +600,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         const draftId = touchLocalComposerDraft(key, {
           content,
           selection,
+          draftDestinationId: address.destination?.id,
           bumpRevision: true,
           bumpResetEpoch: true,
         });
@@ -573,6 +621,8 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
               ...state.drafts,
               [key]: {
                 ...current,
+                draftDestinationId:
+                  address.destination?.id ?? current.draftDestinationId,
                 browserAnnotations: next,
                 revision: current.revision + 1,
               },
@@ -616,6 +666,8 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
               ...state.drafts,
               [key]: {
                 ...current,
+                draftDestinationId:
+                  address.destination?.id ?? current.draftDestinationId,
                 browserAnnotations: next,
                 revision: current.revision + 1,
               },
@@ -626,6 +678,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
       clearDraft: (address) => {
         const key = writableChatDraftKey(address);
         if (key === null) return;
+        ownEmptyDraftSlots.delete(key);
         // Sidecar first, document second: `replaceDraft` is the broadcast
         // (resetEpoch bump + host notify), and the sidecar wipe must already
         // be in the state that broadcast is observed against.
@@ -869,6 +922,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           drafts,
           rowsPreservedOverStaleOwnProjection(drafts, currentState.drafts),
         );
+        reconcileOwnEmptyDraftSlots(persistedState, drafts);
         const { pendingSubmittedDraftDeletes, movedFences } =
           savedFences(persistedState);
         sendFenceMoves(movedFences);
@@ -877,6 +931,14 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
     },
   ),
 );
+
+// Counted once the merged record is in the store, so a reader the count
+// wakes sees the projection it counts.
+useComposerDraftStore.persist.onFinishHydration(() => {
+  useComposerDraftProjection.setState((projection) => ({
+    revision: projection.revision + 1,
+  }));
+});
 
 /**
  * A row as the record keeps it: browser annotations only (canvas evidence is
@@ -909,6 +971,300 @@ export function recordComposerAuthoredEdit(address: ChatDraftAddress): void {
         [key]: { ...draft, draftEditId },
       },
     }));
+}
+
+/**
+ * What became of a prompt put back into a composer's draft. `claimed`: an
+ * earlier restore of the same claim was saved already; `unacknowledged`: one
+ * was, and the host has not been told it landed.
+ */
+export type ComposerDraftRestore =
+  | "restored"
+  | "claimed"
+  | "unacknowledged"
+  | "refused";
+
+/** A row that keeps taking sibling edits leaves the restore for its next run. */
+const RESTORE_ATTEMPTS = 3;
+
+/**
+ * Puts a prompt back into the draft at `address` from outside its editor.
+ * `write` merges it into the draft as it stands, through the store's own
+ * actions; where the window keeps its own drafts, that is the restore.
+ *
+ * On the desktop main admits the result only over the slot as it was read
+ * before `write` ran ({@link observedDraftSlot}): the row's id and edit, the
+ * empty lease this window's own send left, or nothing, together with whose
+ * slot it is. Only a sibling's later edit of that same row sends `write`
+ * round again, over main's row; anything else - a row replaced, a lease used
+ * or moved, a slot released, an isolated row now taking precedence, a clear -
+ * is `refused` and leaves the draft as it was, for the restorer to resolve its
+ * target again when main's next projection arrives. `claim` is saved with the
+ * row before main answers, once across every window.
+ */
+export function restoreComposerDraft(
+  address: ChatDraftAddress,
+  write: () => void,
+  claim: ChatDraftRestoreClaim | null,
+): ComposerDraftRestore {
+  const key = writableChatDraftKey(address);
+  if (key === null) return "refused";
+  if (!desktopLandingSends()) {
+    write();
+    return "restored";
+  }
+  let expected = observedDraftSlot(address, key);
+  for (let attempt = 0; attempt < RESTORE_ATTEMPTS; attempt += 1) {
+    const before = useComposerDraftStore.getState().drafts[key];
+    projectRoutedStore(COMPOSER_DRAFTS_KEY, write);
+    const written = ensureDraft(useComposerDraftStore.getState().drafts, key);
+    const { returnedDraftDeliveries: _debts, ...row } =
+      persistedDraftRow(written);
+    const answer =
+      written.draftId === null
+        ? null
+        : restoredDesktopDraft(
+            { kind: "chat-composer", key },
+            { ...row, draftId: written.draftId },
+            expected,
+            claim,
+          );
+    // The editor took the written document; a new reset epoch hands it back
+    // the row as it was, and the record's baseline returns to it.
+    const resetEpoch = written.resetEpoch + 1;
+    projectDraftRow(
+      key,
+      before === undefined ? undefined : { ...before, resetEpoch },
+    );
+    if (answer?.kind === "restored") {
+      ownEmptyDraftSlots.delete(key);
+      // Written as an ordinary edit, so the record saves the whole row over
+      // that baseline: its returned deliveries and this window's canvas
+      // evidence included.
+      useComposerDraftStore.setState((state) => ({
+        drafts: {
+          ...state.drafts,
+          [key]: {
+            ...written,
+            draftId: answer.draftId,
+            draftEditId: answer.editId,
+            resetEpoch,
+          },
+        },
+      }));
+      return "restored";
+    }
+    if (answer === null || answer.kind === "refused") return "refused";
+    if (answer.kind === "claimed")
+      return answer.acknowledged ? "claimed" : "unacknowledged";
+    const base = sameRowConflictBase(key, expected, answer, before);
+    if (base === null) return "refused";
+    projectDraftRow(key, { ...base, resetEpoch });
+    expected = {
+      ...expected,
+      slot: { kind: "row", draftId: answer.draftId, editId: answer.editId },
+    };
+  }
+  return "refused";
+}
+
+/** The slot at `key` as a restore reads it before writing, and whose it is. */
+function observedDraftSlot(
+  address: ChatDraftAddress,
+  key: string,
+): DraftRestoreExpectation {
+  const drafts = useComposerDraftStore.getState().drafts;
+  const { destination } = address;
+  const row = drafts[key];
+  const own = ownEmptyDraftSlots.get(key);
+  let slot: DraftRestoreExpectation["slot"] = { kind: "empty" };
+  if (row !== undefined && row.draftId !== null)
+    slot = {
+      kind: "row",
+      draftId: row.draftId,
+      editId: row.draftEditId ?? null,
+    };
+  else if (own !== undefined && composerOwnsEmptyDraftSlot(drafts, address))
+    slot = { kind: "lease", draftId: own.receipt.freshId };
+  let scope: DraftRestoreExpectation["scope"] = "unscoped";
+  if (destination !== undefined)
+    scope = destination.isolated ? "isolated" : "ordinary";
+  return {
+    scope,
+    destinationId: destination?.id ?? null,
+    isolatedKey: isolatedDraftKey(address),
+    slot,
+  };
+}
+
+/**
+ * Main's row after a sibling's later edit of the row the restore read, as
+ * this store keeps it, with this window's canvas evidence carried over: the
+ * record never holds that. `null` for any other answer.
+ */
+function sameRowConflictBase(
+  key: string,
+  expected: DraftRestoreExpectation,
+  conflict: {
+    readonly draftId: string;
+    readonly row: string;
+  },
+  before: DraftState | undefined,
+): DraftState | null {
+  if (
+    expected.slot.kind !== "row" ||
+    conflict.draftId !== expected.slot.draftId
+  )
+    return null;
+  let saved: unknown;
+  try {
+    saved = JSON.parse(conflict.row);
+  } catch {
+    return null;
+  }
+  const parsed = parsePersistedComposerDrafts({ [key]: saved })[key];
+  if (parsed === undefined || parsed.draftId !== conflict.draftId) return null;
+  const canvas = (before?.browserAnnotations ?? []).filter(
+    (record) => record.source.kind !== "browser",
+  );
+  return {
+    ...parsed,
+    browserAnnotations: [...parsed.browserAnnotations, ...canvas],
+  };
+}
+
+/**
+ * Whether the composer restoring into `address` shows the draft main handed
+ * back: main still holds it at that slot and this window projects it there.
+ * `pending` while main holds it there and the projection has not arrived.
+ */
+export function composerShowsHandBack(
+  address: ChatDraftAddress,
+  handBack: MainDraftHandBack,
+): "shown" | "hidden" | "pending" {
+  const to = handBack.returnedTo;
+  const key = chatDraftKey(address);
+  if (
+    to === null ||
+    !handBack.holdsReturn ||
+    to.address.kind !== "chat-composer" ||
+    to.address.key !== key
+  )
+    return "hidden";
+  return useComposerDraftStore.getState().drafts[key]?.draftId === to.draftId
+    ? "shown"
+    : "pending";
+}
+
+/** Sets this window's projection of one row without writing it to main. */
+function projectDraftRow(key: string, row: DraftState | undefined): void {
+  projectRoutedStore(COMPOSER_DRAFTS_KEY, () => {
+    useComposerDraftStore.setState((state) => {
+      const { [key]: _replaced, ...rest } = state.drafts;
+      return { drafts: row === undefined ? rest : { ...rest, [key]: row } };
+    });
+  });
+}
+
+function isolatedDraftKey(address: ChatDraftAddress): string | null {
+  const destination = address.destination;
+  return destination === undefined || destination.isolated
+    ? null
+    : chatDraftKey({
+        ...address,
+        destination: { ...destination, isolated: true },
+      });
+}
+
+/**
+ * Whether `address` names a slot this window's own send emptied, with nothing
+ * written there since: main's receipt for that take left the slot empty under
+ * a fresh lease, the lease has not been replaced, occupied or released, the
+ * clear revision and the account's write lifetime are the ones the send ran
+ * under, the destination is the one that sent, and neither the slot nor the
+ * same destination's isolated slot holds a row.
+ */
+export function composerOwnsEmptyDraftSlot(
+  drafts: Partial<Record<string, DraftState>>,
+  address: ChatDraftAddress,
+): boolean {
+  const key = chatDraftKey(address);
+  const slot = ownEmptyDraftSlots.get(key);
+  const isolated = isolatedDraftKey(address);
+  return (
+    slot !== undefined &&
+    address.destination !== undefined &&
+    slot.address.destination?.id === address.destination.id &&
+    slot.receipt.clearRevision === preferenceStorage.editClearRevision() &&
+    accountWriteLifetimeCurrent(slot.lifetime) &&
+    currentOpeningGrant(address.destination.id) === slot.grant &&
+    (drafts[key]?.draftId ?? null) === null &&
+    (isolated === null || drafts[isolated] === undefined)
+  );
+}
+
+/** Drops each own empty slot main's projection no longer bears out. */
+function reconcileOwnEmptyDraftSlots(
+  persistedState: unknown,
+  drafts: Partial<Record<string, DraftState>>,
+): void {
+  if (ownEmptyDraftSlots.size === 0) return;
+  const leases: Record<string, unknown> =
+    isRecord(persistedState) && isRecord(persistedState.draftSlotsByAddress)
+      ? persistedState.draftSlotsByAddress
+      : {};
+  const clearRevision = preferenceStorage.editClearRevision();
+  for (const [key, slot] of ownEmptyDraftSlots) {
+    const isolated = isolatedDraftKey(slot.address);
+    const next = reconciledOwnEmptyDraftSlot(slot, {
+      rowId: drafts[key]?.draftId ?? null,
+      isolatedRow: isolated === null ? undefined : drafts[isolated],
+      lease: projectedLease(leases[key]),
+      clearRevision,
+    });
+    if (next === null) ownEmptyDraftSlots.delete(key);
+    else ownEmptyDraftSlots.set(key, next);
+  }
+}
+
+/** A slot's lease as main projects it; a host delete's release counts as used. */
+function projectedLease(
+  lease: unknown,
+): { readonly draftId: string; readonly used: boolean } | null {
+  return isRecord(lease) && typeof lease.draftId === "string"
+    ? {
+        draftId: lease.draftId,
+        used: lease.used === true || lease.released === true,
+      }
+    : null;
+}
+
+function reconciledOwnEmptyDraftSlot(
+  slot: OwnEmptyDraftSlot,
+  projected: {
+    readonly rowId: string | null;
+    readonly isolatedRow: DraftState | undefined;
+    readonly lease: { readonly draftId: string; readonly used: boolean } | null;
+    readonly clearRevision: number;
+  },
+): OwnEmptyDraftSlot | null {
+  const { receipt } = slot;
+  const { rowId, lease } = projected;
+  if (
+    receipt.clearRevision !== projected.clearRevision ||
+    !accountWriteLifetimeCurrent(slot.lifetime) ||
+    !slot.grant.current() ||
+    projected.isolatedRow !== undefined
+  )
+    return null;
+  // Until the take reaches this window the slot still projects the row the
+  // send took. Any other row, or that row once the lease was seen, speaks
+  // for the slot itself.
+  if (rowId !== null)
+    return rowId === receipt.draftId && !slot.leaseSeen ? slot : null;
+  if (lease === null || lease.draftId !== receipt.freshId || lease.used)
+    return null;
+  return slot.leaseSeen ? slot : { ...slot, leaseSeen: true };
 }
 
 function persistedDraftRow(draft: DraftState): DraftState {
@@ -1165,12 +1521,40 @@ export function readStoredComposerDraftContent(
 /**
  * The dispatch owns the editor projection. Main holds the shared draft
  * until delivery, so closing this editor cannot overwrite a sibling's edit.
+ * The empty projection keeps the destination the editor proved, and none of
+ * the submitted identity. On the desktop the slot is remembered as this
+ * window's own empty slot ({@link composerOwnsEmptyDraftSlot}) through main's
+ * deletion of the row.
  */
 export function detachComposerDraftAfterDispatch(
   address: ChatDraftAddress,
 ): void {
   const key = writableChatDraftKey(address);
   if (key === null) return;
+  const receipt = desktopLandingSends()
+    ? takeDesktopDraftReceipt({ kind: "chat-composer", key })
+    : null;
+  const grant =
+    address.destination === undefined
+      ? null
+      : currentOpeningGrant(address.destination.id);
+  // The receipt must be for the take of exactly the row this editor sent.
+  if (
+    receipt !== null &&
+    grant !== null &&
+    !receipt.kept &&
+    receipt.draftId ===
+      ensureDraft(useComposerDraftStore.getState().drafts, key).draftId &&
+    receipt.clearRevision === preferenceStorage.editClearRevision()
+  )
+    ownEmptyDraftSlots.set(key, {
+      address,
+      receipt,
+      lifetime: captureAccountWriteLifetime(),
+      grant,
+      leaseSeen: false,
+    });
+  else ownEmptyDraftSlots.delete(key);
   projectRoutedStore(COMPOSER_DRAFTS_KEY, () => {
     useComposerDraftStore.setState((state) => {
       const current = ensureDraft(state.drafts, key);
@@ -1179,6 +1563,7 @@ export function detachComposerDraftAfterDispatch(
           ...state.drafts,
           [key]: {
             ...EMPTY_COMPOSER_DRAFT,
+            draftDestinationId: address.destination?.id,
             resetEpoch: current.resetEpoch + 1,
             revision: current.revision + 1,
           },

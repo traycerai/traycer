@@ -2,6 +2,7 @@ import { v4 as uuid } from "uuid";
 import {
   changeOpeningDraft,
   destinationKey,
+  draftDestinationId,
   purgesOpeningKey,
   type OpeningDraftPurge,
   openingDraftPartitionSchema,
@@ -221,6 +222,26 @@ export async function purgeOpeningDrafts(
   }
 }
 
+/** One opening's grant to draft at its destination, while it lasts. */
+export interface OpeningGrant {
+  readonly current: () => boolean;
+}
+
+/**
+ * The grant each destination is drafted under now: one per opened writer,
+ * gone when its pane's grant ends (the writer's signal aborts) or its account
+ * write lifetime lapses. A later grant at the same destination is another
+ * object, so nothing proved under one carries into the next.
+ */
+const liveOpeningGrants = new Map<string, OpeningGrant>();
+
+export function currentOpeningGrant(
+  destinationId: string,
+): OpeningGrant | null {
+  const grant = liveOpeningGrants.get(destinationId);
+  return grant !== undefined && grant.current() ? grant : null;
+}
+
 export interface OpeningDraftWriter {
   readonly scope: DraftDestination;
   readonly initial: OpeningNote;
@@ -290,6 +311,17 @@ export async function openDraftWriter(
     )
     .catch(() => null);
   if (expired() || (opened !== null && opened.kind !== "opened")) return null;
+  const grantKey = draftDestinationId(scope);
+  const grant: OpeningGrant = { current: () => !expired() };
+  liveOpeningGrants.set(grantKey, grant);
+  signal.addEventListener(
+    "abort",
+    () => {
+      if (liveOpeningGrants.get(grantKey) === grant)
+        liveOpeningGrants.delete(grantKey);
+    },
+    { once: true },
+  );
   const initial: OpeningNote = page?.slot.note ??
     opened?.note ?? {
       epoch,

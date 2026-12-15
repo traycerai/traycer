@@ -284,3 +284,29 @@ export function parkComposerProjection(
   held.hold();
   return () => held.release();
 }
+
+/**
+ * Makes main publish an authoritative projection of the drafts record to every
+ * other window: a second window authors an edit of an unrelated chat's draft.
+ * Nothing about the slot the caller restores into changes.
+ */
+export async function publishDraftProjection(
+  harness: {
+    openRenderer: (
+      main: DesktopStateTestMain,
+      ledger: LandingSendsTestMain,
+      windowId: string,
+    ) => Promise<Renderer>;
+  },
+  main: DesktopStateTestMain,
+  ledger: LandingSendsTestMain,
+  windowId: string,
+): Promise<void> {
+  const other = await harness.openRenderer(main, ledger, windowId);
+  const elsewhere = { epicId: identity.epicId, chatId: "unrelated-chat" };
+  other.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(elsewhere, composerDoc("unrelated"), null);
+  other.composer.recordComposerAuthoredEdit(elsewhere);
+  await main.flush();
+}

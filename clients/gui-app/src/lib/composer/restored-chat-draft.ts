@@ -37,6 +37,7 @@ import {
   type DraftSelection,
   type DraftState,
   composerDraftRowIsForeign,
+  composerOwnsEmptyDraftSlot,
   readComposerDraftSnapshot,
   selectComposerDraft,
 } from "@/stores/composer/composer-draft-store";
@@ -323,13 +324,22 @@ export class OpeningDraftEditor {
   }
 
   /** Recheck the actual projection at handoff. Browser rows and desktop
-   * projections can both change independently of the opening snapshot. */
+   * projections can both change independently of the opening snapshot.
+   * A vanished base stays ambiguous, except for the slot this editor's own
+   * send emptied, which keeps its proof through main's deletion of the row
+   * ({@link composerOwnsEmptyDraftSlot}). */
   addressFor(drafts: Partial<Record<string, DraftState>>): ChatDraftAddress {
     const row = selectComposerDraft(drafts, this.ordinary);
-    if (selectComposerDraft(drafts, this.isolated) !== undefined)
+    if (
+      selectComposerDraft(drafts, this.isolated) !== undefined ||
+      composerOwnsEmptyDraftSlot(drafts, this.isolated)
+    )
       return this.isolated;
     if (row === undefined)
-      return this.note.baseDraftId === null ? this.ordinary : this.isolated;
+      return this.note.baseDraftId === null ||
+        composerOwnsEmptyDraftSlot(drafts, this.ordinary)
+        ? this.ordinary
+        : this.isolated;
     return ownsOpeningDraftRow(this.writer.scope, row)
       ? this.ordinary
       : this.isolated;

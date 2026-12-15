@@ -1238,6 +1238,7 @@ describe("desktop landing receipts and imported handoffs", () => {
             acceptedActions: {},
             messages: [],
             failedSendRestoration: null,
+            restorationHeld: false,
             deliveryMessageId: null,
           }),
         ).toEqual({ kind: "noop" });

@@ -1,0 +1,409 @@
+import { plainRestoreTarget } from "@/hooks/chats/test-support/plain-restore-target";
+import { expect, it } from "vitest";
+import type { ChatEvent } from "@traycer/protocol/persistence/epic/schemas";
+import type { ChatDraftTakeReceipt } from "@traycer-clients/shared/landing-send-operations";
+import {
+  harness,
+  mirroredDraft,
+  openRendererBeforeSnapshot,
+  start,
+} from "./mirrored-draft-delivery.fixture";
+import { SEND_NOT_RECORDED_NOTICE_CODE } from "@/stores/chats/chat-queue-reconciler";
+import type { DesktopStateTestMain } from "./desktop-state-test-bridge";
+import type { LandingSendsTestMain } from "./landing-sends-test-main";
+import { MESSAGE_CONTENT } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import {
+  address,
+  base,
+  dispatchCaptured,
+  identity,
+  publishDraftProjection,
+  target,
+  type Renderer,
+} from "./mirrored-draft-delivery-test-support";
+
+/**
+ * The worktree-setup race, driven through a real main: the host answers a send
+ * that took the composer's draft with BOTH a `setup.failed` event naming the
+ * message and a rejected `actionAck`, in either order. Whatever the order, the
+ * prompt is in the composer exactly once and main keeps no lease for it.
+ */
+const WORKTREE_CREATE_FAILED = "WORKTREE_CREATE_FAILED";
+
+function setupFailedEvent(messageId: string): ChatEvent {
+  return {
+    eventId: `setup-failed-${messageId}`,
+    type: "setup.failed",
+    timestamp: 5,
+    clientActionId: null,
+    actor: null,
+    message: null,
+    turnId: null,
+    messageId,
+    queueItemId: null,
+    approvalId: null,
+    blockId: null,
+    severity: "error",
+    metadata: { workspacePath: "/repo", setupExitCode: 2 },
+  };
+}
+
+/** Main's receipts for the takes this window's sends made. */
+function watchReceipts(renderer: Renderer): ChatDraftTakeReceipt[] {
+  const receipts: ChatDraftTakeReceipt[] = [];
+  renderer.port.installDesktopLandingSends({
+    ...renderer.landingSends,
+    call: (request) => {
+      const answer = renderer.landingSends.call(request);
+      if (answer.kind === "chat-draft-send-tracked")
+        receipts.push(...(answer.receipts ?? []));
+      return answer;
+    },
+  });
+  return receipts;
+}
+
+/** The receipt main gave the last send: a send that took a draft always has one. */
+function lastReceipt(
+  receipts: readonly ChatDraftTakeReceipt[],
+): ChatDraftTakeReceipt {
+  const receipt = receipts.at(-1);
+  if (receipt === undefined) throw new Error("main issued no receipt");
+  return receipt;
+}
+
+async function sentWithTake(renderer: Renderer): Promise<{
+  readonly messageId: string;
+  readonly clientActionId: string;
+}> {
+  await renderer.mirror.applyIncomingDraftDocument(
+    mirroredDraft({
+      draftId: "draft-to-send",
+      kind: "chat-composer",
+      chatId: address.chatId,
+      content: MESSAGE_CONTENT,
+    }),
+  );
+  const messageId = dispatchCaptured(renderer);
+  const frame = renderer.session.sent.find(
+    (candidate) => candidate.kind === "send",
+  );
+  if (frame?.kind !== "send") {
+    throw new Error("expected a send frame");
+  }
+  return { messageId, clientActionId: frame.clientActionId };
+}
+
+function rejectedAck(renderer: Renderer, clientActionId: string): void {
+  renderer.session.callbacks().onActionAck({
+    ...base,
+    kind: "actionAck",
+    action: "send",
+    status: "rejected",
+    clientActionId,
+    reason: "Worktree creation failed",
+    code: WORKTREE_CREATE_FAILED,
+    backgroundStopTaskIds: [],
+    token: null,
+  });
+}
+
+function appendSetupFailed(renderer: Renderer, messageId: string): void {
+  renderer.session.callbacks().onEventAppended({
+    ...base,
+    kind: "eventAppended",
+    event: setupFailedEvent(messageId),
+  });
+}
+
+/** The driver mounted against this window's module graph. */
+async function mountSetupDriver(renderer: Renderer) {
+  const { renderHook } = await import("@testing-library/react");
+  const { useChatSetupFailureRestoreDriver } =
+    await import("@/hooks/chats/use-chat-setup-failure-restore-driver");
+  const draftTarget = plainRestoreTarget(address.epicId, address.chatId);
+  return renderHook(() =>
+    useChatSetupFailureRestoreDriver({
+      handle: renderer.session.handle,
+      draftTarget,
+    }),
+  );
+}
+
+it("setup.failed before the rejection: the send keeps its restore and action id, and the rejection hands the take back once onto its lease", async () => {
+  const { main, renderer } = await start();
+  const receipts = watchReceipts(renderer);
+  const { messageId, clientActionId } = await sentWithTake(renderer);
+  await main.flush();
+  const { act } = await import("@testing-library/react");
+  const driver = await mountSetupDriver(renderer);
+
+  act(() => appendSetupFailed(renderer, messageId));
+
+  // Deferred: nothing was written from the renderer, and the send keeps the
+  // copy and action id the rejection needs to settle the take.
+  expect(
+    renderer.composer.readComposerDraftSnapshot(address).content,
+  ).not.toEqual(MESSAGE_CONTENT);
+  const state = renderer.session.handle.store.getState();
+  expect(state.pendingUserMessages).toMatchObject([
+    { messageId, restore: { content: MESSAGE_CONTENT } },
+  ]);
+  expect(Object.keys(state.pendingActions)).toEqual([clientActionId]);
+  expect(state.pendingActions[clientActionId]).toMatchObject({
+    action: "send",
+    messageId,
+    restore: {
+      content: MESSAGE_CONTENT,
+      browserAnnotations: [],
+      draftDeliveries: [expect.objectContaining({ draftId: "draft-to-send" })],
+    },
+  });
+
+  act(() => rejectedAck(renderer, clientActionId));
+  await main.flush();
+  // A rerender gives the driver the chance to restore a second time.
+  driver.rerender();
+  await main.flush();
+
+  const draft = renderer.composer.readComposerDraftSnapshot(address);
+  expect(draft.content).toEqual(MESSAGE_CONTENT);
+  expect(draft.draftId).toBe(lastReceipt(receipts).freshId);
+  expect(renderer.port.readDesktopChatDraftTakes(target.accountId)).toEqual([]);
+});
+
+it("the rejection before setup.failed: settles once and the late setup.failed writes nothing", async () => {
+  const { main, renderer } = await start();
+  const { messageId, clientActionId } = await sentWithTake(renderer);
+  await main.flush();
+  const { act } = await import("@testing-library/react");
+  await mountSetupDriver(renderer);
+
+  act(() => rejectedAck(renderer, clientActionId));
+  await main.flush();
+  const settled = renderer.composer.readComposerDraftSnapshot(address);
+  expect(settled.content).toEqual(MESSAGE_CONTENT);
+
+  act(() => appendSetupFailed(renderer, messageId));
+  await main.flush();
+
+  const after = renderer.composer.readComposerDraftSnapshot(address);
+  expect(after.content).toEqual(MESSAGE_CONTENT);
+  expect(after.draftId).toBe(settled.draftId);
+  expect(after.revision).toBe(settled.revision);
+});
+
+it("a driver whose effect runs only after both the setup.failed and the rejection landed restores one copy", async () => {
+  const { main, renderer } = await start();
+  const { messageId, clientActionId } = await sentWithTake(renderer);
+  await main.flush();
+  const { act } = await import("@testing-library/react");
+
+  act(() => appendSetupFailed(renderer, messageId));
+  act(() => rejectedAck(renderer, clientActionId));
+  await main.flush();
+  await mountSetupDriver(renderer);
+  await main.flush();
+
+  expect(renderer.composer.readComposerDraftSnapshot(address).content).toEqual(
+    MESSAGE_CONTENT,
+  );
+  expect(renderer.port.readDesktopChatDraftTakes(target.accountId)).toEqual([]);
+});
+
+it("messageAccepted before setup.failed: not deferred, restored by the driver and still there after main's next projection", async () => {
+  const { main, renderer } = await start();
+  const { messageId } = await sentWithTake(renderer);
+  await main.flush();
+  const { act } = await import("@testing-library/react");
+  await mountSetupDriver(renderer);
+
+  act(() => {
+    renderer.session.callbacks().onMessageAccepted({
+      ...base,
+      kind: "messageAccepted",
+      message: {
+        role: "user",
+        messageId,
+        sender: { type: "user", userId: target.accountId },
+        message: {
+          kind: "user",
+          content: MESSAGE_CONTENT,
+          browserAnnotations: [],
+        },
+        timestamp: 2,
+        sessionAnchor: null,
+      },
+    });
+  });
+  act(() => appendSetupFailed(renderer, messageId));
+  await main.flush();
+
+  const restored = renderer.composer.readComposerDraftSnapshot(address);
+  expect(restored.content).toEqual(MESSAGE_CONTENT);
+  expect(restored.draftId).not.toBeNull();
+});
+
+async function reloadWindow(
+  main: DesktopStateTestMain,
+  ledger: LandingSendsTestMain,
+  composer: "shown" | "hidden",
+): Promise<Renderer> {
+  const reloaded = await openRendererBeforeSnapshot(main, ledger, "w1", null);
+  if (composer === "shown")
+    reloaded.session.handle.store
+      .getState()
+      .bindComposerRestoreTarget(() => address);
+  reloaded.chat.emitLegacySnapshot(reloaded.session.callbacks(), identity, {
+    pendingFallback: undefined,
+    pendingReturn: undefined,
+  });
+  await main.flush();
+  return reloaded;
+}
+
+it("reload of the window while the setup failure is deferred: the take is recovered once onto its lease, and said to be restored only where a composer shows it", async () => {
+  const { main, ledger, renderer } = await start();
+  const receipts = watchReceipts(renderer);
+  const { messageId } = await sentWithTake(renderer);
+  await main.flush();
+  const { act } = await import("@testing-library/react");
+  await mountSetupDriver(renderer);
+  act(() => appendSetupFailed(renderer, messageId));
+  expect(
+    renderer.port.readDesktopChatDraftTakes(target.accountId),
+  ).toMatchObject([{ messageId, resumed: false, returned: false }]);
+
+  // A reload ends the old document: its store is gone with it.
+  renderer.session.handle.dispose();
+  const reloaded = await reloadWindow(main, ledger, "shown");
+
+  const row = reloaded.composer.readComposerDraftSnapshot(address);
+  expect(row).toMatchObject({
+    content: MESSAGE_CONTENT,
+    draftId: lastReceipt(receipts).freshId,
+  });
+  expect(reloaded.port.readDesktopChatDraftTakes(target.accountId)).toEqual([]);
+  expect(reloaded.session.handle.store.getState().errorNotices).toMatchObject([
+    { code: "SEND_RESTORED" },
+  ]);
+});
+
+it("reload with no composer showing the slot: the person is given the prompt to copy, not told it was restored", async () => {
+  const { main, ledger, renderer } = await start();
+  await sentWithTake(renderer);
+  await main.flush();
+
+  renderer.session.handle.dispose();
+  const reloaded = await reloadWindow(main, ledger, "hidden");
+
+  const state = reloaded.session.handle.store.getState();
+  expect(state.errorNotices).toMatchObject([
+    { code: SEND_NOT_RECORDED_NOTICE_CODE },
+  ]);
+  expect(
+    Object.values(state.lastCopyPrompts).map((prompt) => prompt.content),
+  ).toEqual([MESSAGE_CONTENT]);
+  expect(reloaded.port.readDesktopChatDraftTakes(target.accountId)).toEqual([]);
+});
+
+it("reconnect of the same store while the setup failure is deferred: the take settles once, the driver's later ask restores nothing more", async () => {
+  const { main, renderer } = await start();
+  const receipts = watchReceipts(renderer);
+  const { messageId } = await sentWithTake(renderer);
+  await main.flush();
+  const { act } = await import("@testing-library/react");
+  const driver = await mountSetupDriver(renderer);
+  act(() => appendSetupFailed(renderer, messageId));
+  const callbacks = renderer.session.callbacks();
+  const store = renderer.session.handle.store;
+  renderer.session.handle.store
+    .getState()
+    .bindComposerRestoreTarget(() => address);
+
+  act(() => callbacks.onConnectionStatus("closed", null, null, null));
+  act(() =>
+    renderer.chat.emitLegacySnapshot(callbacks, identity, {
+      pendingFallback: undefined,
+      pendingReturn: undefined,
+    }),
+  );
+  await main.flush();
+  driver.rerender();
+  await main.flush();
+
+  expect(renderer.composer.readComposerDraftSnapshot(address)).toMatchObject({
+    content: MESSAGE_CONTENT,
+    draftId: lastReceipt(receipts).freshId,
+  });
+  expect(renderer.port.readDesktopChatDraftTakes(target.accountId)).toEqual([]);
+  const state = store.getState();
+  expect(state.pendingUserMessages).toEqual([]);
+  expect(state.pendingActions).toEqual({});
+  expect(state.lastCopyPrompts).toEqual({});
+});
+
+it("a setup recovery main refuses leaves the failure unhandled and the send's restore intact, then restores once when main admits it", async () => {
+  const { main, ledger, renderer } = await start();
+  const { messageId, clientActionId } = await sentWithTake(renderer);
+  await main.flush();
+  const { act } = await import("@testing-library/react");
+  // The host confirmed the message, so the recovery is the driver's to write.
+  act(() => {
+    renderer.session.callbacks().onMessageAccepted({
+      ...base,
+      kind: "messageAccepted",
+      message: {
+        role: "user",
+        messageId,
+        sender: { type: "user", userId: target.accountId },
+        message: {
+          kind: "user",
+          content: MESSAGE_CONTENT,
+          browserAnnotations: [],
+        },
+        timestamp: 2,
+        sessionAnchor: null,
+      },
+    });
+  });
+  let staleClear = true;
+  renderer.port.installDesktopLandingSends({
+    ...renderer.landingSends,
+    call: (request) =>
+      renderer.landingSends.call(
+        staleClear && request.kind === "restore-draft"
+          ? {
+              ...request,
+              edit: {
+                ...request.edit,
+                clearRevision: request.edit.clearRevision + 1,
+              },
+            }
+          : request,
+      ),
+  });
+  await mountSetupDriver(renderer);
+
+  act(() => appendSetupFailed(renderer, messageId));
+  await main.flush();
+
+  expect(
+    renderer.composer.readComposerDraftSnapshot(address).content,
+  ).not.toEqual(MESSAGE_CONTENT);
+  expect(
+    renderer.session.handle.store.getState().pendingActions[clientActionId],
+  ).toMatchObject({ restore: { content: MESSAGE_CONTENT } });
+
+  // Main publishes a projection: the driver, still mounted, asks again.
+  staleClear = false;
+  await publishDraftProjection(harness, main, ledger, "w-projection");
+
+  expect(renderer.composer.readComposerDraftSnapshot(address).content).toEqual(
+    MESSAGE_CONTENT,
+  );
+  expect(
+    renderer.session.handle.store.getState().pendingActions[clientActionId]
+      ?.restore ?? null,
+  ).toBeNull();
+});

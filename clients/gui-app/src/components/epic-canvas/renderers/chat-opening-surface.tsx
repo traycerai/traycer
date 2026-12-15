@@ -19,6 +19,10 @@ import {
   useChatTileComposition,
 } from "@/components/chat/composer/composer-composition";
 import { RestoredChatComposerOwner } from "@/components/chat/composer/restored-chat-composer";
+import {
+  ChatOpeningDraftGateContext,
+  type ChatOpeningDraftGate,
+} from "@/components/chat/composer/restored-chat-composer-context";
 import { OpeningChatPositionContext } from "@/components/chat/chat-scroll-restoration";
 import { BoundPoolLocateContext } from "@/hooks/chats/use-chat-locate-row";
 import { StagedPublishedChat } from "@/hooks/chats/use-cloud-chat-transcript";
@@ -247,6 +251,30 @@ function ChatOpening(pane: SelectedPaneProps<EpicArtifactRef>) {
   const composition = useChatTileComposition();
   const epic = useMaybeOpenEpicHandle();
   const live = phase === "live" && opening.canAct();
+  const { epicId, viewTabId, node } = pane;
+  const writable = live && !pending;
+  const gate = useMemo<ChatOpeningDraftGate>(
+    () => ({
+      tile: {
+        epicId,
+        chatId: node.id,
+        viewTabId,
+        tileInstanceId: node.instanceId,
+      },
+      hostId: node.hostId,
+      writable,
+      mayWrite: () => opening.canAct(),
+    }),
+    [
+      epicId,
+      node.id,
+      node.instanceId,
+      node.hostId,
+      opening,
+      viewTabId,
+      writable,
+    ],
+  );
   let content: ReactNode = null;
   if (authoritative instanceof AppliedChat && cut !== null && epic !== null)
     content = (
@@ -254,7 +282,7 @@ function ChatOpening(pane: SelectedPaneProps<EpicArtifactRef>) {
         pane={pane}
         applied={authoritative}
         position={position}
-        writable={live ? !pending : false}
+        writable={writable}
       />
     );
   else if (preview !== null)
@@ -264,17 +292,19 @@ function ChatOpening(pane: SelectedPaneProps<EpicArtifactRef>) {
   return (
     <ChatTileCompositionContext value={composition}>
       <ComposerCompositionContext value={composition.report}>
-        <RestoredChatComposerOwner
-          binding={binding}
-          showPending={pane.isActive}
-          livePresented={live}
-          liveRouteMatches={live}
-          maySettle={live}
-          liveReadOnly={!live}
-          composing={composition.composing}
-        >
-          {content}
-        </RestoredChatComposerOwner>
+        <ChatOpeningDraftGateContext value={gate}>
+          <RestoredChatComposerOwner
+            binding={binding}
+            showPending={pane.isActive}
+            livePresented={live}
+            liveRouteMatches={live}
+            maySettle={live}
+            liveReadOnly={!live}
+            composing={composition.composing}
+          >
+            {content}
+          </RestoredChatComposerOwner>
+        </ChatOpeningDraftGateContext>
       </ComposerCompositionContext>
     </ChatTileCompositionContext>
   );

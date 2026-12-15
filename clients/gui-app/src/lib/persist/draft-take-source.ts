@@ -5,12 +5,18 @@ import type {
   DraftTakeSource,
 } from "@traycer-clients/shared/draft-take-operations";
 import { authoredDraftEditId } from "@traycer-clients/shared/draft-take-operations";
+import type {
+  ChatDraftRestoreClaim,
+  DraftRestoreExpectation,
+} from "@traycer-clients/shared/landing-send-operations";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   authorDesktopDraft,
   desktopLandingSends,
   occupyDesktopDraftSlot,
   releaseDesktopDraftSlot,
+  restoreDesktopDraft,
+  type DesktopDraftRestore,
 } from "./landing-sends-port";
 import { preferenceStorage } from "./preference-storage";
 
@@ -110,6 +116,42 @@ export function releaseDeletedDraftSlot(
       preferenceStorage.editClearRevision(),
       accountId,
     );
+}
+
+/**
+ * A prompt put back into the slot at `address` from outside its editor, as
+ * main admits it: over `expected`, the slot as the restore read it before
+ * writing, and saving `claim` with the row. Authored as a keystroke
+ * is, so the window's later edits and stale projections order after it.
+ */
+export function restoredDesktopDraft(
+  address: DraftTakeAddress,
+  row: Readonly<Record<string, unknown>> & { readonly draftId: string },
+  expected: DraftRestoreExpectation,
+  claim: ChatDraftRestoreClaim | null,
+): DesktopDraftRestore {
+  const accountId = useAuthStore.getState().profile?.userId;
+  if (accountId === undefined) return { kind: "refused" };
+  editorId ??= uuid();
+  nextEdit += 1;
+  const { slot } = expected;
+  const draftId = slot.kind === "empty" ? row.draftId : slot.draftId;
+  const edit = {
+    address,
+    draftId,
+    editorId,
+    sequence: nextEdit,
+    clearRevision: preferenceStorage.editClearRevision(),
+    row: JSON.stringify({ ...row, draftId }),
+  };
+  const answer = restoreDesktopDraft(edit, accountId, expected, claim);
+  if (answer.kind === "restored")
+    lastEdits.set(JSON.stringify(address), {
+      edit,
+      admittedId: answer.draftId,
+      baseEditId: slot.kind === "row" ? slot.editId : null,
+    });
+  return answer;
 }
 
 /** Publish user authorship independently of deferred preference writes. */

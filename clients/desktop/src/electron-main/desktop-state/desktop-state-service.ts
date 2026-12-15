@@ -24,10 +24,13 @@ import {
 } from "@traycer-clients/shared/draft-take-operations";
 import {
   admitAuthoredDraftEdit,
+  draftRestoreVerdict,
   moveDraftPayload,
   prepareDraftTake,
+  type DraftRestoreConflict,
   type DraftTakeSlot,
 } from "./draft-takes";
+import type { DraftRestoreExpectation } from "@traycer-clients/shared/landing-send-operations";
 import { hasLegacySendPayload } from "@traycer-clients/shared/undelivered-sends-operations";
 import {
   type DesktopDraftDelivery,
@@ -4669,6 +4672,97 @@ export class DesktopStateService {
     this.admittedDraftEdits.set(writer, edit.sequence);
     this.installDraftTakeSlot(address, slot);
     return slot;
+  }
+
+  /**
+   * The slot a prompt put back from outside its editor would install, read
+   * against the slot the restore observed ({@link draftRestoreVerdict}) and
+   * changing nothing: the caller records what it owes durably first, then
+   * {@link installDraftRestore} in the same turn. `null` refuses it: a clear
+   * since, a slot the restore may not write, or an id this address can no
+   * longer write.
+   */
+  prepareDraftRestore(
+    edit: AuthoredDraftEdit,
+    expected: DraftRestoreExpectation,
+  ):
+    | { readonly kind: "admit"; readonly slot: DraftTakeSlot }
+    | DraftRestoreConflict
+    | null {
+    const { address } = edit;
+    if (
+      edit.clearRevision !== this.clearRevision ||
+      this.adoptingSlots.has(draftTakeSlotKey(address))
+    )
+      return null;
+    const held = this.draftTakeSlot(address);
+    const released =
+      held !== null && this.draftSlotReleased(address, held.draftId);
+    const current = released ? null : held;
+    const isolated =
+      expected.isolatedKey === null
+        ? null
+        : this.draftTakeSlot({ kind: address.kind, key: expected.isolatedKey });
+    const verdict = draftRestoreVerdict(expected, current, {
+      released,
+      isolatedRow: isolated !== null && isolated.row !== null,
+    });
+    if (verdict !== "admit") return verdict;
+    const writer = JSON.stringify([edit.editorId, address.kind, address.key]);
+    const taken = this.takenDraftAddresses.get(edit.draftId);
+    if (
+      edit.sequence <= (this.admittedDraftEdits.get(writer) ?? 0) ||
+      (taken !== undefined && !sameDraftTakeAddress(taken, address)) ||
+      (taken === undefined &&
+        this.landingStagingRetirements?.retiredState(edit.draftId) ===
+          "retired")
+    )
+      return null;
+    const slot = admitAuthoredDraftEdit(edit, current);
+    return slot === null ? null : { kind: "admit", slot };
+  }
+
+  /** The id the address's edits resolve onto now, if it holds one. */
+  currentDraftSlotId(address: DraftTakeAddress): string | null {
+    return this.draftTakeSlot(address)?.draftId ?? null;
+  }
+
+  /** Installs the slot {@link prepareDraftRestore} admitted for `edit`. */
+  installDraftRestore(edit: AuthoredDraftEdit, slot: DraftTakeSlot): void {
+    const { address } = edit;
+    if (slot.draftId !== edit.draftId)
+      this.takenDraftAddresses.set(edit.draftId, address);
+    this.admittedDraftEdits.set(
+      JSON.stringify([edit.editorId, address.kind, address.key]),
+      edit.sequence,
+    );
+    this.installDraftTakeSlot(address, slot);
+  }
+
+  /**
+   * A restore main saved a receipt for, put back after a restart when the
+   * preference write it queued did not land: only into a slot that holds no
+   * row, so nothing written since is replaced.
+   */
+  reinstallDraftRestore(restored: {
+    readonly address: DraftTakeAddress;
+    readonly draftId: string;
+    readonly editId: string;
+    readonly row: string;
+  }): "present" | "reinstalled" | "superseded" {
+    const current = this.draftTakeSlot(restored.address);
+    if (current !== null && current.row !== null)
+      return current.draftId === restored.draftId ? "present" : "superseded";
+    if (this.adoptingSlots.has(draftTakeSlotKey(restored.address)))
+      return "superseded";
+    this.installDraftTakeSlot(restored.address, {
+      draftId: restored.draftId,
+      row: restored.row,
+      editId: restored.editId,
+      used: true,
+      leased: current?.draftId === restored.draftId,
+    });
+    return "reinstalled";
   }
 
   occupyDraftSlot(address: DraftTakeAddress, clearRevision: number): void {

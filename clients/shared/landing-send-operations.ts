@@ -8,6 +8,7 @@ import {
   authoredDraftEditSchema,
   draftTakeAddressSchema,
   draftTakeSourceSchema,
+  type DraftTakeAddress,
 } from "./draft-take-operations";
 
 const idSchema = z.string().min(1).max(256);
@@ -119,6 +120,58 @@ export type ChatDraftSendScope = Pick<
   keyof typeof chatScopeFields
 >;
 
+/**
+ * The slot a programmatic restore observed before it merged into it, and
+ * whose slot it is: an unscoped composer's shared row, or an opening's
+ * ordinary or isolated slot for `destinationId`. An ordinary restore names
+ * the same destination's isolated slot, whose row takes precedence over it.
+ * `lease` is the empty lease the restoring window's own send left, proved by
+ * main's receipt for that take.
+ */
+export const draftRestoreExpectationSchema = z.strictObject({
+  scope: z.enum(["unscoped", "ordinary", "isolated"]),
+  destinationId: idSchema.nullable(),
+  isolatedKey: z.string().min(1).max(1024).nullable(),
+  slot: z.discriminatedUnion("kind", [
+    z.strictObject({
+      kind: z.literal("row"),
+      draftId: idSchema,
+      editId: idSchema.nullable(),
+    }),
+    z.strictObject({ kind: z.literal("lease"), draftId: idSchema }),
+    z.strictObject({ kind: z.literal("empty") }),
+  ]),
+});
+export type DraftRestoreExpectation = z.infer<
+  typeof draftRestoreExpectationSchema
+>;
+
+/**
+ * What a restore claims: one host-delivered prompt of one chat, restored once
+ * on this device. A `message-delivery` restore owes the host an
+ * acknowledgement; a `setup-interruption` restore owes nothing.
+ */
+export const chatDraftRestoreClaimSchema = z.strictObject({
+  ...chatScopeFields,
+  kind: z.enum(["message-delivery", "setup-interruption"]),
+  id: idSchema,
+});
+export type ChatDraftRestoreClaim = z.infer<typeof chatDraftRestoreClaimSchema>;
+
+export function sameChatDraftRestoreClaim(
+  left: ChatDraftRestoreClaim,
+  right: ChatDraftRestoreClaim,
+): boolean {
+  return (
+    left.accountId === right.accountId &&
+    left.hostId === right.hostId &&
+    left.epicId === right.epicId &&
+    left.chatId === right.chatId &&
+    left.kind === right.kind &&
+    left.id === right.id
+  );
+}
+
 /** Time allowed for an outstanding create or an edit from an earlier process. */
 export const HELD_LANDING_SEND_DEADLINE_MS = 90_000;
 
@@ -153,6 +206,28 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
     kind: z.literal("author-draft"),
     edit: authoredDraftEditSchema,
     accountId: idSchema,
+  }),
+  z.strictObject({
+    kind: z.literal("restore-draft"),
+    edit: authoredDraftEditSchema,
+    accountId: idSchema,
+    expected: draftRestoreExpectationSchema,
+    /** Claimed durably with the saved row, once across every window. */
+    claim: chatDraftRestoreClaimSchema.optional(),
+  }),
+  z.strictObject({
+    kind: z.literal("acknowledge-draft-restore"),
+    claim: chatDraftRestoreClaimSchema,
+  }),
+  z.strictObject({
+    kind: z.literal("read-chat-draft-return"),
+    scope: z.strictObject(chatScopeFields),
+    messageId: idSchema,
+    clientActionId: idSchema.optional(),
+    /** Where the window last heard the draft went back, kept past the send. */
+    returnedTo: z
+      .strictObject({ address: draftTakeAddressSchema, draftId: idSchema })
+      .optional(),
   }),
   z.strictObject({
     kind: z.literal("occupy-draft-slot"),
@@ -331,13 +406,69 @@ export interface LandingDraftRetirementSnapshot {
   readonly pendingIds?: readonly string[];
 }
 
+/**
+ * What a send's take left at a slot: the id taken, the id main leased the
+ * slot, and whether the take kept a row there (`kept`) or left it empty.
+ */
+export interface ChatDraftTakeReceipt {
+  readonly address: DraftTakeAddress;
+  readonly draftId: string;
+  readonly freshId: string;
+  readonly kept: boolean;
+  readonly clearRevision: number;
+  readonly clearGeneration: number;
+}
+
+/** Where main put a refused send's draft back: the slot and its id there. */
+export interface ChatDraftReturnDestination {
+  readonly address: DraftTakeAddress;
+  readonly draftId: string;
+}
+
 export type LandingSendsResponse =
   | { readonly kind: "draft-authored"; readonly draftId: string }
+  | {
+      readonly kind: "draft-restored";
+      readonly draftId: string;
+      readonly editId: string;
+    }
+  /** A later edit of the row the restore observed; `row` is that row now. */
+  | {
+      readonly kind: "draft-restore-conflict";
+      readonly draftId: string;
+      readonly editId: string | null;
+      readonly row: string;
+    }
+  /**
+   * A restore of the same claim was saved already; nothing was written.
+   * `acknowledged` is false while the host has not been told it landed.
+   */
+  | { readonly kind: "draft-restore-claimed"; readonly acknowledged: boolean }
   | {
       readonly kind: "chat-draft-takes";
       readonly takes: readonly ChatDraftTakeProjection[];
     }
-  | { readonly kind: "chat-draft-send-tracked" }
+  /**
+   * Where a refused send's draft stands now: still `held`, or settled since.
+   * `gone` when main no longer tracks the send. `holdsReturn` says whether
+   * the slot it went back to still holds that draft.
+   */
+  | {
+      readonly kind: "chat-draft-return";
+      readonly returned:
+        | "slot"
+        | "displaced"
+        | "saved"
+        | "cleared"
+        | "held"
+        | "gone";
+      readonly returnedTo: ChatDraftReturnDestination | null;
+      readonly holdsReturn: boolean;
+    }
+  | {
+      readonly kind: "chat-draft-send-tracked";
+      readonly receipts?: readonly ChatDraftTakeReceipt[];
+    }
   | {
       readonly kind: "displaced-chat-drafts";
       readonly drafts: readonly {
@@ -348,6 +479,7 @@ export type LandingSendsResponse =
   | {
       readonly kind: "chat-draft-send-settled";
       readonly returned?: "slot" | "displaced" | "saved" | "cleared" | "held";
+      readonly returnedTo?: ChatDraftReturnDestination;
     }
   | {
       readonly kind: "queue-edit-proof-targets";
