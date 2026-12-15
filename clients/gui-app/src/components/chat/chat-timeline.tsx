@@ -181,6 +181,7 @@ interface ChatTimelineItemSizeOscillationInfo {
 export interface ChatTimelineOldHistory {
   readonly isOldRow: (row: TranscriptListRow) => boolean;
   readonly onToggleFold: () => void;
+  readonly foldRef: (row: HTMLDivElement | null) => void;
   /**
    * Whether the fold has just arrived: its divider, if the list draws it in
    * that frame, draws itself in.
@@ -661,6 +662,7 @@ export const ChatTimeline = memo(function ChatTimeline({
       if (item.kind === "fold") {
         return oldHistory === null ? null : (
           <OldHistoryFoldRow
+            ref={oldHistory.foldRef}
             open={item.open}
             onToggle={oldHistory.onToggleFold}
             messageCount={item.messageCount}

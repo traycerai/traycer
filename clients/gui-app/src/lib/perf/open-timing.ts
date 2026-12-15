@@ -7,7 +7,7 @@ import {
 } from "@/lib/dom/document-visibility";
 import { appLogger } from "@/lib/logger";
 
-type VisibleOutcome = "painted" | "empty" | "shown";
+type VisibleOutcome = "painted" | "empty" | "folded" | "shown";
 type Outcome =
   | VisibleOutcome
   | "failed"
@@ -311,7 +311,10 @@ export function selectOpen(
       snapshotLoadedMs: null,
       ...selected,
       ...gates,
-      tileShownMs: outcome === "shown" ? elapsed : null,
+      tileShownMs:
+        outcome === "shown" || outcome === "empty" || outcome === "folded"
+          ? elapsed
+          : null,
       rowsPaintedMs: outcome === "painted" ? elapsed : null,
     });
     requests.length = 0;

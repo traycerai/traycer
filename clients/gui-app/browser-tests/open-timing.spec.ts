@@ -81,3 +81,38 @@ test("a lookup before placement preserves the age of the trusted input across a 
   expect(Number(age?.[1])).toBeGreaterThanOrEqual(Math.floor(elapsed));
   expect(line).not.toContain("fromGesture");
 });
+
+test("a closed history fold shown on its own finishes without a painted message", async ({
+  page,
+}) => {
+  await page.goto(`${fixture("kept-thread-switch")}?steps=2&foldOnly`);
+  await page.waitForFunction(() => window.__switchProbe.ready());
+  await page.evaluate(`(async () => {
+    const {installOpenSelection} = await import("/src/lib/perf/open-selection.ts");
+    installOpenSelection();
+  })()`);
+  const offscreen = await page.addStyleTag({
+    content:
+      '[data-testid="old-history-fold"] { transform: translateX(-500vw) }',
+  });
+  const lines: string[] = [];
+  page.on("console", (message) => {
+    if (message.text().includes("[open-timing]")) lines.push(message.text());
+  });
+  await page.getByTestId("strip-long").click();
+  const long = page.getByTestId("stable-tile-surface-record-tile-long");
+  const divider = long.getByTestId("old-history-fold");
+  await expect(divider).toBeAttached();
+  await expect(divider).not.toBeInViewport();
+  await expect(long.locator("[data-message-id][data-row-key]")).toHaveCount(0);
+  expect(lines).toEqual([]);
+  const result = page.waitForEvent("console", (message) =>
+    message.text().includes("[open-timing]"),
+  );
+  await offscreen.evaluate((node: HTMLStyleElement) => node.remove());
+  const line = (await result).text();
+  await expect(divider).toBeInViewport();
+  expect(line).toContain('"outcome":"folded"');
+  expect(line).toContain('"rowsPaintedMs":null');
+  expect(line).toMatch(/"tileShownMs":\d+/);
+});

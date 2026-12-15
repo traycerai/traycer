@@ -1,4 +1,4 @@
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { TileFindScope } from "@/components/epic-canvas/tile-find/tile-find-scope";
 import { holdTileSurfacePaint } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
@@ -19,6 +19,7 @@ import {
   cleanUpOldHistoryEnvironment,
   installOldHistoryEnvironment,
   mount,
+  proseRow,
   scene,
 } from "./chat-messages-old-history-helpers";
 
@@ -26,7 +27,18 @@ vi.mock("@/hooks/pr/use-owner-pr-references", () => ({
   useOwnerPrItems: () => [],
 }));
 
-it("finishes on the focused spec and gives the already visible split chat its own selection", async () => {
+it.each([
+  {
+    view: "empty chat",
+    transcript: { ...scene(null, []), courierSkin: false },
+    label: "Start the conversation",
+  },
+  {
+    view: "bot hiding all source messages",
+    transcript: scene(null, [proseRow(1, "Hidden prose", 200, false)]),
+    label: "Old bot",
+  },
+])("times the spec then the split $view", async ({ transcript, label }) => {
   installOldHistoryEnvironment();
   const originalTabs = useTabsStore.getState();
   const originalCanvas = useEpicCanvasStore.getState();
@@ -36,14 +48,14 @@ it("finishes on the focused spec and gives the already visible split chat its ow
   const id = tabItemId(ref);
   const lines: AppLogFields[] = [];
   const shown = Promise.withResolvers<void>();
-  const empty = Promise.withResolvers<void>();
+  const completed = Promise.withResolvers<void>();
   const log = vi
     .spyOn(appLogger, "info")
     .mockImplementation((message, fields) => {
       if (message !== "[open-timing]") return;
       lines.push(fields);
       if (fields.outcome === "shown") shown.resolve();
-      if (fields.outcome === "empty") empty.resolve();
+      if (fields.kind === "chat") completed.resolve();
     });
   const stop = installOpenSelection();
   const release = holdTileSurfacePaint(chat.instanceId);
@@ -67,7 +79,9 @@ it("finishes on the focused spec and gives the already visible split chat its ow
         },
       },
     });
-    mount({ ...scene(null, []), courierSkin: false });
+    mount(transcript);
+    expect(screen.queryByText(label)).not.toBeNull();
+    expect(screen.queryByTestId("chat-messages-scroll")).toBeNull();
     render(
       <TileFindScope
         node={SPEC_A}
@@ -102,13 +116,15 @@ it("finishes on the focused spec and gives the already visible split chat its ow
     expect(lines).toHaveLength(1);
     await act(async () => {
       release();
-      await empty.promise;
+      await completed.promise;
     });
     expect(lines[1]).toMatchObject({
       kind: "chat",
       chatId: BOT,
       outcome: "empty",
+      rowsPaintedMs: null,
     });
+    expect(lines[1].tileShownMs).toBeTypeOf("number");
     expect(lines[0].openId).not.toBe(lines[1].openId);
   } finally {
     vi.setTimerTickMode("manual");
