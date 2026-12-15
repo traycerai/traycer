@@ -154,7 +154,7 @@ describe("version 12 rail migration", () => {
   );
 
   it("keeps an arranged version-10 rail", () => {
-    const arranged = [
+    const arranged: ReadonlyArray<RailEntry> = [
       { kind: "panel", id: "railAgents" },
       { kind: "stack", id: "stack:railAgents+railArtifacts" },
       { kind: "panel", id: "railArtifacts" },

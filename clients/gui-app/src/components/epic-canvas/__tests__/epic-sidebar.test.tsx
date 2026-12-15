@@ -64,8 +64,7 @@ import { SidebarProvider } from "@/components/ui/sidebar";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { useSidebarRailWidthStore } from "@/stores/epics/sidebar-rail-width-store";
 
-const TERMINALS_STACK_ID = railStackId([
-  "railTerminals",
+const BROWSERS_SIMULATORS_STACK_ID = railStackId([
   "railBrowsers",
   "railSimulators",
 ]);
@@ -266,9 +265,8 @@ const HOST_ID = "epic-sidebar-host";
 
 /**
  * The layout the rail cases are written against: every panel listed, with
- * Bots stacked on Artifacts as the only stack. The shipped rail also stacks
- * Git Diff on Pull Requests and leaves File Tree off, which the shipped-rail
- * case below seeds for itself.
+ * Bots stacked on Artifacts and Browsers on Simulators. Git Diff and Pull
+ * Requests stand alone, and File Tree is shown.
  */
 const RAIL_CASES_LAYOUT: LayoutSnapshot = {
   ...DEFAULT_LAYOUT_SNAPSHOT,
@@ -431,14 +429,16 @@ describe("<EpicLeftPanelRail />", () => {
     );
 
     const rail = screen.getByTestId("epic-sidebar-rail");
-    // Each shipped stack draws as one capsule and File Tree is off.
+    // Simulators is unavailable here, so Browsers stands alone. Terminals
+    // has its own icon, and Bots and Git Diff each draw as a stack.
     expect(
       Array.from(rail.children).map((child) =>
         child.getAttribute("data-testid"),
       ),
     ).toEqual([
       "epic-rail-stack",
-      "epic-rail-stack",
+      "epic-rail-terminals",
+      "epic-rail-browsers",
       "epic-rail-stack",
       "epic-rail-sharing",
       "epic-rail-comments",
@@ -458,7 +458,6 @@ describe("<EpicLeftPanelRail />", () => {
         .map((capsule) => capsule.getAttribute("data-rail-stack")),
     ).toEqual([
       "stack:railBots+railArtifacts",
-      "stack:railBrowsers+railSimulators",
       "stack:railGitDiff+railPullRequests",
     ]);
     const stack = screen.getAllByTestId("epic-rail-stack")[0];
@@ -729,16 +728,16 @@ describe("<EpicLeftPanelRail />", () => {
 
     expect(screen.getAllByTestId("epic-rail-panel-drop-line")).toHaveLength(1);
     expect(screen.queryByTestId("epic-rail-panel-drop-slot")).toBeNull();
-    // Stacks draw as one child, so the canonical boundary lands between the
-    // terminal stack and its next rail entry.
+    // The boundary follows Terminals, with Browsers and Git Diff after it.
     expect(
       Array.from(screen.getByTestId("epic-sidebar-rail").children).map(
         (element) => element.getAttribute("data-testid"),
       ),
     ).toEqual([
       "epic-rail-stack",
-      "epic-rail-stack",
+      "epic-rail-terminals",
       "epic-rail-panel-drop-line",
+      "epic-rail-browsers",
       "epic-rail-git-diff",
       "epic-rail-pull-requests",
       "epic-rail-file-tree",
@@ -1432,12 +1431,32 @@ describe("<EpicLeftPanelRail />", () => {
 
       fireEvent.click(screen.getByTestId("epic-rail-unstack-artifacts"));
 
-      expect(screen.getAllByTestId("epic-rail-stack")).toHaveLength(1);
+      expect(screen.queryByTestId("epic-rail-stack")).toBeNull();
       expect(screen.getByTestId("epic-rail-bots")).not.toBeNull();
       expect(screen.getByTestId("epic-rail-artifacts")).not.toBeNull();
     });
 
     it("offers Unstack for every member of a 3-stack, right-clicked from its one icon", () => {
+      const withoutBrowsersStack = unstackRail(
+        currentLayoutArrangement(),
+        BROWSERS_SIMULATORS_STACK_ID,
+      );
+      const withTerminals = stackRailPanels(
+        withoutBrowsersStack,
+        "browsers",
+        "terminals",
+        "stack",
+      );
+      const withSimulators = stackRailPanels(
+        withTerminals,
+        "simulators",
+        "terminals",
+        "stack",
+      );
+      useLayoutStore.getState().setArrangement(withSimulators);
+      useLayoutStore.getState().setRegionValues("railSimulators", {
+        shown: "shown",
+      });
       renderRail();
 
       fireEvent.contextMenu(screen.getByTestId("epic-rail-terminals"));
@@ -1629,11 +1648,13 @@ describe("a stacked pair vs a lone panel in the body (L-166)", () => {
     resetDndStore();
     resetTestState();
     setPullRequestPresence(false);
-    // The cases below stack Browsers themselves, so they start from a rail
-    // where it stands alone.
+    // The cases below stack Browsers with Terminals, so they start from a rail
+    // where Browsers stands alone.
     act(() => {
       applyRail(
-        DEFAULT_RAIL.filter((entry) => entry.id !== TERMINALS_STACK_ID),
+        DEFAULT_RAIL.filter(
+          (entry) => entry.id !== BROWSERS_SIMULATORS_STACK_ID,
+        ),
       );
     });
   });

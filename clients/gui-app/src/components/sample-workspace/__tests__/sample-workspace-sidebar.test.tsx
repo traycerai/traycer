@@ -32,7 +32,6 @@ import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import { usePrPanelStore } from "@/stores/epics/pr-panel-store";
 
 const BROWSERS_SIMULATORS_STACK_ID = railStackId([
-  "railTerminals",
   "railBrowsers",
   "railSimulators",
 ]);
@@ -64,9 +63,9 @@ function sidebarBody(): HTMLElement {
 }
 
 /**
- * The shipped rail also stacks Git Diff on Pull Requests, which draws those two
- * as one icon; the cases below are written against Bots on Artifacts as the
- * only stack, so each icon is one panel.
+ * The cases below unstack Git Diff from Pull Requests, leaving Bots on
+ * Artifacts as the available stack; Simulators is unavailable in this fixture,
+ * so Browsers draws alone.
  */
 const ONE_STACK_LAYOUT: LayoutSnapshot = {
   ...DEFAULT_LAYOUT_SNAPSHOT,
@@ -133,10 +132,11 @@ describe("the sample sidebar's icon rail", () => {
     render(<SampleWorkspaceSidebar />);
 
     const nodes = railEntries();
-    // Each visible shipped stack draws as one group icon, and File Tree is off.
-    expect(nodes).toHaveLength(5);
+    // Browsers stands alone when Simulators is unavailable. Terminals has its
+    // own icon, and the two available shipped stacks each draw as one icon.
+    expect(nodes).toHaveLength(6);
     const stacks = screen.getAllByTestId("epic-rail-stack");
-    expect(stacks).toHaveLength(3);
+    expect(stacks).toHaveLength(2);
     expect(
       screen.getByRole("button", { name: "Bots · Artifacts" }),
     ).not.toBeNull();
@@ -157,10 +157,8 @@ describe("the sample sidebar's icon rail", () => {
 
     const rail = useLayoutStore.getState().arrangement.rail;
     expect(rail.filter((entry) => entry.kind === "divider")).toHaveLength(1);
-    // The sample task holds no simulator on a machine that runs none, so the
-    // auto Mobile simulators entry draws nothing, and with it the Browsers
-    // and Simulators stack, which has no partner left to join; File Tree is
-    // off.
+    // The sample task holds no simulator, so Mobile simulators draws nothing.
+    // Browsers is already unstacked by this fixture; File Tree is off.
     expect(
       railEntries().map((node) => node.getAttribute("aria-label")),
     ).toEqual(

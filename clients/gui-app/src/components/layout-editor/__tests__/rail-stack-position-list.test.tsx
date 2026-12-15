@@ -27,7 +27,6 @@ import {
 } from "@/stores/layout/layout-store";
 
 const BROWSERS_SIMULATORS_STACK_ID = railStackId([
-  "railTerminals",
   "railBrowsers",
   "railSimulators",
 ]);
@@ -242,7 +241,7 @@ describe("stacking a panel from its own row (L-166, L-168)", () => {
 
   it("keeps the pressed panel ABOVE and moves nothing (L-170)", () => {
     // Browsers must stand alone for Terminals to join it, so start from the
-    // rail without the shipped Terminals, Browsers and Simulators stack.
+    // rail without the shipped Browsers and Simulators stack.
     useLayoutStore.setState({
       arrangement: {
         ...DEFAULT_ARRANGEMENT,
