@@ -3543,13 +3543,17 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // reactive: the height memory has to be told, and nothing else would.
   const uiFontSize = useSettingsStore((state) => state.uiFontSize);
   const followLatchRef = useRef<ChatTimelineFollowLatch | null>(null);
-  // A bot conversation's tapped message holds the view still, as a finger
-  // resting on the transcript does, while its actions are open over it.
-  const holdCourierView = useCallback(
-    (): (() => void) =>
-      followLatchRef.current?.holdContact() ?? (() => undefined),
-    [],
-  );
+  // A bot conversation's tapped message holds the view still while its
+  // actions are open over it, as a finger resting on the transcript does in
+  // both places that one holds it: the follow latch and the list's scroller.
+  const holdCourierView = useCallback((): (() => void) => {
+    const releaseLatch = followLatchRef.current?.holdContact() ?? null;
+    const releaseList = chatTimelineRef.current?.holdTouchScroll() ?? null;
+    return () => {
+      releaseList?.();
+      releaseLatch?.();
+    };
+  }, []);
   const [readerAnchorSource, setReaderAnchorSource] = useState<
     ChatTimelineFollowLatch["readerAnchor"] | null
   >(null);
