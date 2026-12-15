@@ -118,10 +118,12 @@ export function useChatDockListRoom(dock: HTMLElement | null): void {
         LIST_LINE_MARGIN_PX -
         heightUnderOpenLists(stack, false) -
         chrome;
-      dock.style.setProperty(
-        CHAT_DOCK_LIST_ROOM_PROPERTY,
-        `${String(Math.max(0, Math.floor(room)))}px`,
-      );
+      const value = `${String(Math.max(0, Math.floor(room)))}px`;
+      // Every frame of a list's ease resizes the stack; the room only moves
+      // when the rest of it or the pane does.
+      if (dock.style.getPropertyValue(CHAT_DOCK_LIST_ROOM_PROPERTY) === value)
+        return;
+      dock.style.setProperty(CHAT_DOCK_LIST_ROOM_PROPERTY, value);
     };
     write();
     if (typeof ResizeObserver === "undefined") return undefined;

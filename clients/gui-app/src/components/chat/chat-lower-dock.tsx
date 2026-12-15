@@ -44,6 +44,7 @@ import {
   CHAT_DOCK_OVERLAY_LIST_ATTRIBUTE,
   useChatDockListRoom,
 } from "@/components/chat/chat-dock-overlay-list";
+import { CHAT_DOCK_GROUND_ATTRIBUTE } from "@/components/chat/chat-dock-outside-press";
 import {
   ChatDockAttachedPanelSlot,
   ChatDockPillActionsHostProvider,
@@ -375,8 +376,10 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
               dockGutter(oneRowBelow),
             )}
             data-testid="chat-lower-dock"
+            {...{ [CHAT_DOCK_GROUND_ATTRIBUTE]: "" }}
           >
             <div
+              {...{ [CHAT_DOCK_GROUND_ATTRIBUTE]: "" }}
               className={cn(
                 // No gap: the pill stands on the frame, or on the composer
                 // under an empty frame, as a tab on its top-right corner.

@@ -34,6 +34,13 @@ function onOwnScrollbar(target: Element, event: PointerEvent): boolean {
   );
 }
 
+/**
+ * The dock's bare ground: its full-width box and the centred column in it,
+ * where nothing but the dock's own background is under the pointer. A press
+ * there is outside the open list, as one on the conversation it covers is.
+ */
+export const CHAT_DOCK_GROUND_ATTRIBUTE = "data-chat-dock-ground";
+
 /** What draws over the chat and keeps its own taps. */
 const LAYERED_SURFACES =
   '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]';
@@ -90,7 +97,8 @@ export function useOutsidePressCloses(
         target instanceof Element &&
         // The dock's own bare ground beside an open list is outside it too:
         // it only covers the conversation there.
-        (target === dock || !dock.contains(target)) &&
+        (target.hasAttribute(CHAT_DOCK_GROUND_ATTRIBUTE) ||
+          !dock.contains(target)) &&
         target.closest(LAYERED_SURFACES) === null &&
         !onOwnScrollbar(target, event)
           ? {
