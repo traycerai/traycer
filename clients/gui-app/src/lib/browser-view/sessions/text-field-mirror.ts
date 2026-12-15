@@ -90,16 +90,15 @@ export interface FieldReconciliation {
   readonly displacedMark: boolean;
   /**
    * Where the chain was cut, numbered as before renumbering: the first
-   * operation that no longer fits, or the first after sent work whose
+   * operation that no longer fits, or the first of the sent work whose
    * predicted effect the page does not show. Typing made from there on goes
    * too. `null` while the chain stands.
    */
   readonly cutSeq: number | null;
 }
 
-/** Operations dropped from the end of the queue. */
-export interface FieldCut {
-  /** The first dropped operation's number, or `null` when none was. */
+/** What an acknowledgement cut (see `FieldReconciliation.cutSeq`). */
+interface FieldCut {
   readonly cutSeq: number | null;
   /** Whether a dropped operation not yet sent changed the text. */
   readonly lost: boolean;
@@ -118,11 +117,29 @@ function splitsSurrogatePair(text: string, offset: number): boolean {
 }
 
 /**
- * Whether the page shows `state` as far as both samples see the field. The
- * sampled window follows the caret, so two samples of the same text can start
- * at different offsets; then the text they share must match.
+ * The reader samples 2,000 units around the caret, one or two fewer where an
+ * edge would split a surrogate pair, so a shorter sample reaches the field's
+ * end and a longer one may stop short of it.
  */
-function sameState(state: FieldState, snapshot: TextFieldSnapshot): boolean {
+const SAMPLE_UNITS = 2000;
+
+function reachesFieldEnd(sampleLength: number): boolean {
+  return sampleLength < SAMPLE_UNITS - 2;
+}
+
+/**
+ * Whether the page shows `state` within the window the reader returned. The
+ * window follows the caret and is clipped at the field's edges, so only the
+ * text both windows hold is compared, with the absolute caret and mark. An
+ * end either side is known to reach must be the other's end too.
+ * `stateReachesEnd` says whether the sample `state` was predicted from
+ * reached the field's end.
+ */
+function showsState(
+  state: FieldState,
+  stateReachesEnd: boolean,
+  snapshot: TextFieldSnapshot,
+): boolean {
   const { value, windowStart } = state;
   if (
     windowStart + value.selectionStart !== snapshot.selectionStart ||
@@ -131,14 +148,15 @@ function sameState(state: FieldState, snapshot: TextFieldSnapshot): boolean {
     absoluteOffset(state, value.composingEnd) !== snapshot.composingEnd
   )
     return false;
-  if (windowStart === snapshot.windowStart) return value.text === snapshot.text;
+  const stateEnd = windowStart + value.text.length;
+  const snapshotEnd = snapshot.windowStart + snapshot.text.length;
+  if (reachesFieldEnd(snapshot.text.length) && stateEnd > snapshotEnd)
+    return false;
+  if (stateReachesEnd && snapshotEnd > stateEnd) return false;
   const from = Math.max(windowStart, snapshot.windowStart);
-  const to = Math.min(
-    windowStart + value.text.length,
-    snapshot.windowStart + snapshot.text.length,
-  );
+  const to = Math.min(stateEnd, snapshotEnd);
   return (
-    from < to &&
+    from <= to &&
     value.text.slice(from - windowStart, to - windowStart) ===
       snapshot.text.slice(
         from - snapshot.windowStart,
@@ -488,12 +506,21 @@ export class TextFieldMirror {
     );
   }
 
+  /** The first caret read still waiting for the page, or `null`. */
+  firstReadSeq(): number | null {
+    return (
+      this.pending.find((operation) => operation.kind === "textRead")
+        ?.editSeq ?? null
+    );
+  }
+
   /**
    * Leaving the page, nothing waits for a caret read. An operation after one
    * was made against the read's predicted outcome, which the page never
-   * confirmed, so the read and everything after it go.
+   * confirmed, so the read and everything after it go. Answers whether
+   * typing not yet sent went.
    */
-  abandonReads(lastSentSequence: number): FieldCut {
+  abandonReads(lastSentSequence: number): boolean {
     return this.dropFrom(
       this.pending.findIndex((operation) => operation.kind === "textRead"),
       lastSentSequence,
@@ -509,11 +536,12 @@ export class TextFieldMirror {
     return this.dropFrom(
       this.pending.findIndex((operation) => operation.editSeq > sent),
       lastSentSequence,
-    ).lost;
+    );
   }
 
-  private dropFrom(index: number, lastSentSequence: number): FieldCut {
-    if (index < 0) return { cutSeq: null, lost: false };
+  /** Answers whether typing not yet sent went. */
+  private dropFrom(index: number, lastSentSequence: number): boolean {
+    if (index < 0) return false;
     const sent = this.sentThrough(lastSentSequence);
     const dropped = this.pending.slice(index);
     const lost = dropped.some(
@@ -523,7 +551,7 @@ export class TextFieldMirror {
     this.pending = this.pending.slice(0, index);
     this.states = this.states.slice(0, index);
     this.nextSequence = Math.max(sent, this.pending.at(-1)?.editSeq ?? 0) + 1;
-    return { cutSeq: dropped[0].editSeq, lost };
+    return lost;
   }
 
   /** Whether an open stream was lost and the next one has sent no sample yet. */
@@ -560,7 +588,11 @@ export class TextFieldMirror {
     )
       return true;
     const after = this.states.at(count - 1);
-    return after !== undefined && sameState(after, snapshot);
+    return (
+      after !== undefined &&
+      this.base !== null &&
+      showsState(after, reachesFieldEnd(this.base.value.text.length), snapshot)
+    );
   }
 
   /**
@@ -582,8 +614,8 @@ export class TextFieldMirror {
   /**
    * A sample of the same target confirms what it applied. When the page does
    * not show what that work was predicted to leave, nothing typed after it
-   * is released: what was never sent is dropped, and the cut starts after
-   * the last sent operation.
+   * is released: what was never sent is dropped, and the cut starts at the
+   * first confirmed operation, which was sent.
    */
   private acknowledge(
     snapshot: TextFieldSnapshot,
@@ -593,16 +625,14 @@ export class TextFieldMirror {
       (edit) => edit.editSeq <= snapshot.appliedSeq,
     ).length;
     const holds = this.premiseHolds(confirmed, snapshot);
+    const checkedFrom = this.pending.at(0)?.editSeq ?? null;
     this.pending = this.pending.slice(confirmed);
     for (const seq of this.predictions.keys()) {
       if (seq <= snapshot.appliedSeq) this.predictions.delete(seq);
     }
     this.nextSequence = Math.max(this.nextSequence, snapshot.appliedSeq + 1);
     if (holds) return { cutSeq: null, lost: false };
-    return {
-      cutSeq: lastSentSequence + 1,
-      lost: this.dropUnsent(lastSentSequence),
-    };
+    return { cutSeq: checkedFrom, lost: this.dropUnsent(lastSentSequence) };
   }
 
   private rebuildTail(
@@ -680,7 +710,7 @@ export class TextFieldMirror {
 
   /** See `FieldReconciliation.cutSeq`. */
   private cutSeqAt(end: number, sentLost: boolean): number | null {
-    if (sentLost) return this.sentBeforeReconnect + 1;
+    if (sentLost) return this.pending[0].editSeq;
     return end < this.pending.length ? this.pending[end].editSeq : null;
   }
 

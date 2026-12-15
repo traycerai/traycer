@@ -3943,4 +3943,96 @@ describe("remote text field mirror", () => {
       expect(timesTold(fieldConflicts)).toBe(0);
     });
   });
+
+  describe("a second physical key when the sample window is clipped", () => {
+    function pressTwo(text: string, caret: number): MountedController {
+      const mounted = readyMirroredField();
+      const { controller, imeInput } = mounted;
+      controller.notePresentedFrame(presentedAt(1));
+      controller.noteTextField(
+        field({
+          text,
+          selectionStart: caret,
+          selectionEnd: caret,
+          sampleSeq: 1,
+        }),
+      );
+      const press = (character: string, code: string, at: number) => {
+        fireEvent.keyDown(imeInput, { key: character, code });
+        const beforeInput = new InputEvent("beforeinput", {
+          bubbles: true,
+          cancelable: true,
+          inputType: "insertText",
+          data: character,
+        });
+        fireEvent(imeInput, beforeInput);
+        controller.handleBeforeInput(beforeInput);
+        imeInput.value =
+          imeInput.value.slice(0, at) + character + imeInput.value.slice(at);
+        imeInput.setSelectionRange(at + 1, at + 1);
+        fireEvent(imeInput, insert(character, "insertText"));
+        fireEvent.keyUp(imeInput, { key: character, code });
+      };
+      imeInput.value = text;
+      press("X", "KeyX", caret);
+      press("Y", "KeyY", caret + 1);
+      expect(sent(mounted).filter((frame) => frame.endsWith("KeyY"))).toEqual(
+        [],
+      );
+      return mounted;
+    }
+
+    function sent(mounted: MountedController): string[] {
+      const marks: string[] = [];
+      for (const frame of mounted.sent) {
+        if (frame.kind === "keyboard")
+          marks.push(`${frame.type} ${frame.code}`);
+      }
+      return marks;
+    }
+
+    it("sends the second key with no notice when the window stays at 0 and is cut on the right", () => {
+      const full = Array.from({ length: 3000 }, (_, i) =>
+        String.fromCharCode(97 + (i % 26)),
+      ).join("");
+      const mounted = pressTwo(full.slice(0, 2000), 600);
+
+      const landed = `${full.slice(0, 600)}X${full.slice(600)}`;
+      mounted.controller.noteTextField(
+        field({
+          text: landed.slice(0, 2000),
+          selectionStart: 601,
+          selectionEnd: 601,
+          appliedSeq: 1,
+          sampleSeq: 2,
+        }),
+      );
+
+      expect(sent(mounted).filter((frame) => frame.endsWith("KeyY"))).toEqual([
+        "rawKeyDown KeyY",
+        "char KeyY",
+        "keyUp KeyY",
+      ]);
+      expect(timesTold(mounted.fieldConflicts)).toBe(0);
+    });
+
+    it("cuts the second key and tells once when the page removed text after the caret", () => {
+      const mounted = pressTwo("abc", 1);
+
+      mounted.controller.noteTextField(
+        field({
+          text: "ax",
+          selectionStart: 2,
+          selectionEnd: 2,
+          appliedSeq: 1,
+          sampleSeq: 2,
+        }),
+      );
+
+      expect(sent(mounted).filter((frame) => frame.endsWith("KeyY"))).toEqual(
+        [],
+      );
+      expect(timesTold(mounted.fieldConflicts)).toBe(1);
+    });
+  });
 });
