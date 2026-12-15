@@ -1,16 +1,5 @@
-import {
-  useEffect,
-  useEffectEvent,
-  useMemo,
-  useState,
-  useSyncExternalStore,
-  type ReactNode,
-} from "react";
-import {
-  useQueryClient,
-  type QueryKey,
-  type UseQueryResult,
-} from "@tanstack/react-query";
+import { useMemo, type ReactNode } from "react";
+import type { UseQueryResult } from "@tanstack/react-query";
 import { Lock, Search } from "lucide-react";
 import { useConfigurationIsPersonal } from "@/components/settings/environment/configuration-source";
 import { skillsReadFailed } from "@/components/settings/environment/mcp-skills-copy";
@@ -25,17 +14,11 @@ import {
   InputGroupInput,
 } from "@/components/ui/input-group";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import {
-  useConfirmedSkillList,
-  type SkillListAnswer,
-} from "@/hooks/skill-store/use-skill-store-reads";
-import { useSkillWriteOnItsWay } from "@/hooks/skill-store/use-skill-store-writes";
-import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import { useQueryEntrySubscribe } from "@/lib/query/use-query-entry-subscribe";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import {
   skillName,
   type ListedSkill,
+  type SkillList,
   type SkillWithCopy,
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
@@ -43,14 +26,9 @@ import {
   FROZEN_LOCK_TOOLTIP,
   WAITING_FOR_AN_ADMIN,
   authorName,
-  sayChangedWhileLooking,
 } from "@/lib/skill-store/skill-store-words";
 import { cn } from "@/lib/utils";
-import { useRunnerHostOrNull } from "@/providers/use-runner-host";
-import {
-  skillReviewStillAsked,
-  type SkillReviewIntent,
-} from "@/stores/tabs/settings-open-intent-store";
+import type { OpenOverList } from "./skill-open-selection";
 import { InfoTip } from "./info-tip";
 import {
   LEVEL_FILTERS,
@@ -64,113 +42,38 @@ import {
   type SkillRow,
   type WaitingLine,
 } from "./skill-list-model";
-import { ReviewHistoryEntry } from "./review-history-entry";
-import { SkillChangeReviewDialog } from "./skill-change-review-dialog";
-import { SkillDialog } from "./skill-dialog";
 import { SkillPlaceChip } from "./skill-place-chip";
 import { SkillWaitingDot } from "./skill-waiting-dot";
 
 /**
- * What is open over the list. Only which: the entry is looked up in the list
- * each time it is read. `gone`: it left the list without the person acting
- * on it, which the page says once.
- */
-type OpenOverList =
-  | { readonly kind: "skill"; readonly skillId: string }
-  | {
-      readonly kind: "review";
-      readonly skillId: string;
-      readonly version: string;
-      readonly standIn: ConfirmedStandIn | null;
-    }
-  | { readonly kind: "gone" };
-
-/**
- * The entry a review from the bell was confirmed on, shown while the page
- * still has the read it had then: the confirmed list reaches the page a
- * moment after the confirmation answers.
- */
-interface ConfirmedStandIn {
-  readonly skill: ListedSkill;
-  readonly over: readonly ListedSkill[];
-  readonly updateCount: number;
-}
-
-type ShownOverList =
-  | { readonly kind: "skill"; readonly skill: SkillWithCopy }
-  | {
-      readonly kind: "review";
-      readonly skill: ListedSkill;
-      readonly change: WaitingChange;
-    };
-
-function shownOverList(
-  open: OpenOverList | null,
-  skills: readonly ListedSkill[],
-  updateCount: number,
-): ShownOverList | null {
-  if (open === null || open.kind === "gone") return null;
-  const listed = skills.find((entry) => entry.skillId === open.skillId);
-  if (open.kind === "skill")
-    return listed?.inUse ? { kind: "skill", skill: listed } : null;
-  const hasVersion = (entry: WaitingChange): boolean =>
-    entry.version === open.version;
-  const change = listed?.waiting.find(hasVersion);
-  if (listed !== undefined && change !== undefined)
-    return { kind: "review", skill: listed, change };
-  const standIn = open.standIn;
-  if (standIn?.over !== skills || standIn.updateCount !== updateCount)
-    return null;
-  const confirmedChange = standIn.skill.waiting.find(hasVersion);
-  return confirmedChange === undefined
-    ? null
-    : { kind: "review", skill: standIn.skill, change: confirmedChange };
-}
-
-/**
  * The Skills tab: the store's skills that apply in this environment, from the
  * page's list. A read that fails keeps the last list on screen, with what is
- * open over it; the failure is said only when there is nothing to show, or
- * when the store refused the person the environment.
+ * open over it; the failure is said only when there is nothing to show.
  */
 export function SkillListTab(props: {
-  readonly environmentId: string;
-  readonly list: UseQueryResult<SkillListAnswer>;
-  readonly listKey: QueryKey;
-  /** The review the bell asked this visit to open, until it is answered. */
-  readonly review: SkillReviewIntent | null;
-  readonly onReviewAnswered: (reviewId: number) => void;
+  readonly list: UseQueryResult<SkillList | null>;
   readonly filter: LevelFilter;
   readonly search: string;
   readonly onFilter: (filter: LevelFilter) => void;
   readonly onSearch: (search: string) => void;
-  readonly onOpenBuiltIn: (name: string) => void;
+  readonly onOpenSkill: (skill: ListedSkill) => void;
+  readonly onOpen: (selection: OpenOverList) => void;
 }): ReactNode {
   const { list } = props;
   const name = useConfigurationName();
-  const queryClient = useQueryClient();
-  const subscribe = useQueryEntrySubscribe(props.listKey);
-  // Equal answers can share a data reference and timestamp. Read the
-  // update count and the displayed data from the same cache state.
-  const state = useSyncExternalStore(subscribe, () =>
-    queryClient.getQueryState<SkillListAnswer>(props.listKey),
-  );
-  if (state?.data !== undefined && state.data !== null)
+  if (list.data !== undefined && list.data !== null)
     return (
       <SkillList
-        environmentId={props.environmentId}
-        skills={state.data.skills}
-        updateCount={state.dataUpdateCount}
-        review={props.review}
-        onReviewAnswered={props.onReviewAnswered}
+        skills={list.data.skills}
         filter={props.filter}
         search={props.search}
         onFilter={props.onFilter}
         onSearch={props.onSearch}
-        onOpenBuiltIn={props.onOpenBuiltIn}
+        onOpenSkill={props.onOpenSkill}
+        onOpen={props.onOpen}
       />
     );
-  if (state?.data === null || state?.status === "error")
+  if (list.data === null || list.isError)
     return (
       <TeamReadFailed
         message={skillsReadFailed(name)}
@@ -185,33 +88,15 @@ export function SkillListTab(props: {
 }
 
 function SkillList(props: {
-  readonly environmentId: string;
   readonly skills: readonly ListedSkill[];
-  readonly updateCount: number;
-  readonly review: SkillReviewIntent | null;
-  readonly onReviewAnswered: (reviewId: number) => void;
   readonly filter: LevelFilter;
   readonly search: string;
   readonly onFilter: (filter: LevelFilter) => void;
   readonly onSearch: (search: string) => void;
-  readonly onOpenBuiltIn: (name: string) => void;
+  readonly onOpenSkill: (skill: ListedSkill) => void;
+  readonly onOpen: (selection: OpenOverList) => void;
 }): ReactNode {
   const personal = useConfigurationIsPersonal();
-  // What is open resets with this tab. The query and the level live on the
-  // page, so a trip through Deleted keeps them.
-  const [open, setOpen] = useState<OpenOverList | null>(null);
-  useAskedReview(
-    props.environmentId,
-    props.review,
-    (skill, version) =>
-      setOpen({
-        kind: "review",
-        skillId: skill.skillId,
-        version,
-        standIn: { skill, over: props.skills, updateCount: props.updateCount },
-      }),
-    props.onReviewAnswered,
-  );
   const rows = useMemo(
     () => skillRows(props.skills, personal),
     [props.skills, personal],
@@ -220,55 +105,18 @@ function SkillList(props: {
     () => rowsShown(rows, props.filter, props.search),
     [rows, props.filter, props.search],
   );
-  const shownOver = shownOverList(open, props.skills, props.updateCount);
-  const openSkillId =
-    open === null || open.kind === "gone" ? null : open.skillId;
-  const ownWriteOnItsWay = useSkillWriteOnItsWay(openSkillId);
-  // An open skill or change that left the list was settled, removed or
-  // changed. While the person's own write on it is on its way, that write is
-  // why, and it goes quietly; otherwise it changed elsewhere, and is said.
-  if (openSkillId !== null && shownOver === null)
-    setOpen(ownWriteOnItsWay ? null : { kind: "gone" });
-  useEffect(() => {
-    if (open?.kind === "gone") sayChangedWhileLooking();
-  }, [open]);
-  const close = (): void => setOpen(null);
-  // A phone whose Back steps through history, rather than asking the app.
-  const phone = useIsMobileViewport();
-  const systemBack = useRunnerHostOrNull()?.systemBack ?? null;
-  const backStepsHistory = phone && systemBack === null;
   return (
     <div className="flex flex-col gap-4">
       <NeedsApproval
         skills={props.skills}
         personal={personal}
-        onOpenSkill={(skillId) => {
-          const skill = props.skills.find((entry) => entry.skillId === skillId);
-          if (skill?.builtIn !== null && skill?.builtIn !== undefined) {
-            props.onOpenBuiltIn(skill.builtIn.name);
-          } else {
-            setOpen({ kind: "skill", skillId });
-          }
-        }}
+        onOpenSkill={props.onOpenSkill}
         onOpenReview={(skillId, version) =>
-          setOpen({ kind: "review", skillId, version, standIn: null })
+          props.onOpen({ kind: "review", skillId, version })
         }
       />
       <div className="flex flex-wrap items-center gap-2">
-        <InputGroup className="h-8 w-full sm:max-w-60">
-          <InputGroupAddon align="inline-start">
-            <Search className="size-3.5" aria-hidden />
-          </InputGroupAddon>
-          <InputGroupInput
-            type="search"
-            value={props.search}
-            onChange={(event) => props.onSearch(event.target.value)}
-            placeholder="Search skills"
-            aria-label="Search skills"
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </InputGroup>
+        <SkillSearch value={props.search} onChange={props.onSearch} />
         <LevelPills
           filter={props.filter}
           counts={levelCounts(rows)}
@@ -284,90 +132,33 @@ function SkillList(props: {
           rows={rows}
           shown={shown}
           skills={props.skills}
-          onOpen={(skillId) => setOpen({ kind: "skill", skillId })}
+          onOpen={(skillId) => props.onOpen({ kind: "skill", skillId })}
         />
       </div>
-      {shownOver?.kind === "skill" ? (
-        <SkillDialog
-          environmentId={props.environmentId}
-          skill={shownOver.skill}
-          onClose={close}
-          onReview={(change) =>
-            setOpen({
-              kind: "review",
-              skillId: shownOver.skill.skillId,
-              version: change.version,
-              standIn: null,
-            })
-          }
-        />
-      ) : null}
-      {shownOver?.kind === "review" ? (
-        <SkillChangeReviewDialog
-          environmentId={props.environmentId}
-          skill={shownOver.skill}
-          change={shownOver.change}
-          onClose={close}
-        />
-      ) : null}
-      {shownOver?.kind === "review" && backStepsHistory ? (
-        <ReviewHistoryEntry onBack={close} />
-      ) : null}
     </div>
   );
 }
 
-/**
- * Opens the review the bell asked this visit for once a list read that
- * starts here, after the press, confirms this person still reviews that
- * waiting version (`useConfirmedSkillList`). A read already on its way is
- * dropped, not used. A current list without that version says the change
- * went; a read that fails or is itself dropped opens nothing. A newer press,
- * leaving Skills, or a pick or another account since the press drops the
- * answer too.
- */
-function useAskedReview(
-  environmentId: string,
-  review: SkillReviewIntent | null,
-  openReview: (skill: ListedSkill, version: string) => void,
-  onAnswered: (reviewId: number) => void,
-): void {
-  const confirm = useConfirmedSkillList(environmentId);
-  const confirmPress = useEffectEvent(confirm);
-  const stillAsked = useEffectEvent(
-    (asked: SkillReviewIntent) =>
-      review?.id === asked.id && skillReviewStillAsked(asked),
+export function SkillSearch(props: {
+  readonly value: string;
+  readonly onChange: (value: string) => void;
+}): ReactNode {
+  return (
+    <InputGroup className="h-8 w-full sm:max-w-60">
+      <InputGroupAddon align="inline-start">
+        <Search className="size-3.5" aria-hidden />
+      </InputGroupAddon>
+      <InputGroupInput
+        type="search"
+        value={props.value}
+        onChange={(event) => props.onChange(event.target.value)}
+        placeholder="Search skills"
+        aria-label="Search skills"
+        autoComplete="off"
+        spellCheck={false}
+      />
+    </InputGroup>
   );
-  const answer = useEffectEvent(
-    (asked: SkillReviewIntent, list: SkillListAnswer | undefined) => {
-      // A newer press or leaving Skills has replaced this one before the
-      // effect that asked for it was cleaned up: its answer says nothing.
-      if (review?.id !== asked.id) return;
-      onAnswered(asked.id);
-      if (!skillReviewStillAsked(asked) || list === undefined || list === null)
-        return;
-      const { skillId, version } = asked.review;
-      const skill = list.skills.find((entry) => entry.skillId === skillId);
-      if (
-        skill?.reviewer === true &&
-        skill.waiting.some((change) => change.version === version)
-      )
-        openReview(skill, version);
-      else sayChangedWhileLooking();
-    },
-  );
-  useEffect(() => {
-    if (review === null) return undefined;
-    let current = true;
-    void confirmPress(review.id, () => current && stillAsked(review)).then(
-      (list) => {
-        if (current) answer(review, list);
-      },
-    );
-    return () => {
-      current = false;
-    };
-  }, [review]);
 }
 
 function LevelPills(props: {
@@ -404,7 +195,7 @@ function LevelPills(props: {
 export function NeedsApproval(props: {
   readonly skills: readonly ListedSkill[];
   readonly personal: boolean;
-  readonly onOpenSkill: (skillId: string) => void;
+  readonly onOpenSkill: (skill: ListedSkill) => void;
   readonly onOpenReview: (skillId: string, version: string) => void;
 }): ReactNode {
   const lines = waitingLines(props.skills);
@@ -433,7 +224,7 @@ export function NeedsApproval(props: {
           key={`${line.skill.skillId}:${line.change.version}`}
           skill={line.skill}
           change={line.change}
-          onOpenSkill={() => props.onOpenSkill(line.skill.skillId)}
+          onOpenSkill={() => props.onOpenSkill(line.skill)}
           onOpenReview={() =>
             props.onOpenReview(line.skill.skillId, line.change.version)
           }

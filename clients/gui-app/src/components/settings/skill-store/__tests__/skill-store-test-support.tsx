@@ -1,4 +1,5 @@
 import { Toaster, toast } from "sonner";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import {
   cleanup,
   render,
@@ -22,6 +23,7 @@ import { teamEnvironments } from "@/components/settings/environment/__tests__/mc
 import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
 import { SkillsSidebarCount } from "@/components/settings/skill-store/skills-sidebar-count";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { stopHoldingDrawing } from "./diff-drawing-gate";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
@@ -257,6 +259,7 @@ export interface ShellCall {
 export class SkillStoreShell {
   readonly calls: ShellCall[] = [];
   skills: ListedSkill[] = [];
+  reviewer = true;
   deleted: DeletedSkill[] = [];
   histories = new Map<string, HistoryVersion[]>();
   versions = new Map<string, VersionAnswer>();
@@ -333,7 +336,7 @@ export class SkillStoreShell {
   ): ShellAnswer {
     switch (route) {
       case "list":
-        return answered({ skills: this.skills });
+        return answered({ skills: this.skills, reviewer: this.reviewer });
       case "deleted":
         return answered({ skills: this.deleted });
       case "history":
@@ -415,22 +418,41 @@ export function mountSkillsPage(
   environment: "team" | "personal",
   role: "owner" | "admin" | "editor" | "viewer",
 ): MountedSkillsPage {
-  // The membership list is what names the team on a page that cannot read.
-  // Personal uses the environment that source selected. Acme stays env-a.
+  return mountSkillsPageWithHandlers(shell, environment, role, {});
+}
+
+export function mountSkillsPageWithHandlers(
+  shell: SkillStoreShell,
+  environment: "team" | "personal",
+  role: "owner" | "admin" | "editor" | "viewer",
+  handlers: Parameters<typeof mountTeamPage>[1],
+): MountedSkillsPage {
   const source =
     environment === "team" ? poolSource(role) : personalPoolSource();
   if (source.kind !== "pool") {
     throw new Error("The skills page mount is a pool environment.");
   }
   const harness = mountTeamPage(source, {
+    ...handlers,
     "environment.list": () => teamEnvironments,
   });
   shell.environmentId = source.environmentId;
   signInAsPerson(harness, shell);
+  const runnerHost = new MockRunnerHost({
+    signInUrl: "https://auth.traycer.invalid/sign-in",
+    authnBaseUrl: "https://authn.traycer.invalid",
+    localHost: null,
+    hosts: [],
+    workspaceFolderPickerPaths: undefined,
+    hasLocalHost: undefined,
+    traycerCli: undefined,
+  });
   render(
     <harness.Wrapper>
-      <SkillsSettingsPage environmentId={source.environmentId} />
-      <Toaster />
+      <RunnerHostProvider runnerHost={runnerHost}>
+        <SkillsSettingsPage environmentId={source.environmentId} />
+        <Toaster />
+      </RunnerHostProvider>
     </harness.Wrapper>,
   );
   return { shell, harness };

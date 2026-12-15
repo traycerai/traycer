@@ -1,31 +1,23 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
-import { queryOptions, skipToken, useQuery } from "@tanstack/react-query";
-import { Toaster } from "sonner";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SkillsRequestResult } from "@traycer-clients/shared/host-client/skills-request";
-import {
-  mountTeamPage,
-  poolSource,
-  type TeamPageHarness,
-} from "@/components/settings/environment/__tests__/team-configuration-test-support";
-import { SkillListTab } from "@/components/settings/skill-store/skill-list-tab";
+import type { TeamPageHarness } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import type { SkillListAnswer } from "@/hooks/skill-store/use-skill-store-reads";
 import { skillListSchema } from "@/lib/skill-store/skill-store-answers";
+import { skillStoreQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import {
-  acknowledgeSettingsOpenIntent,
   armSkillReviewOpenIntent,
   resetSettingsOpenIntentForTests,
-  useSkillReviewAsked,
   useSettingsOpenIntentStore,
 } from "@/stores/tabs/settings-open-intent-store";
 import {
+  SIGNED_IN_USER,
   byBot,
   listedSkill,
   mountSkillsPage,
-  signInAsPerson,
   SkillStoreShell,
   unmountSkillsPage,
   waitingChange,
@@ -43,7 +35,29 @@ vi.mock("@/components/diff/diff-content-primitive", async () => {
 const ENVIRONMENT_ID = "env-a";
 const CHANGED = "This changed while you were looking.";
 const REFUSED = /^Couldn't read .+'s skills\.$/;
-const DISPLAYED_LIST = ["review-test", "displayed-list"];
+const reviewConfirmation = vi.hoisted(() => ({
+  answer: null as SkillListAnswer | null,
+}));
+
+vi.mock("@/hooks/skill-store/use-skill-store-reads", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/skill-store/use-skill-store-reads")
+    >();
+  return {
+    ...actual,
+    // Keep the confirmation answer independent of the page's displayed list.
+    useConfirmedSkillList: (environmentId: string) => {
+      const confirm = actual.useConfirmedSkillList(environmentId);
+      return (reviewId: number, stillAsked: () => boolean) => {
+        const answer = reviewConfirmation.answer;
+        return answer === null
+          ? confirm(reviewId, stillAsked)
+          : Promise.resolve(stillAsked() ? answer : undefined);
+      };
+    },
+  };
+});
 
 interface PendingList {
   readonly generation: number;
@@ -168,37 +182,13 @@ function armNotes(): void {
   });
 }
 
-/** Hold the page on its earlier answer while the real confirmation reads. */
-function ReviewOverEarlierList() {
-  const list = useQuery(
-    queryOptions<SkillListAnswer>({
-      queryKey: DISPLAYED_LIST,
-      queryFn: skipToken,
-    }),
-  );
-  const review = useSkillReviewAsked(ENVIRONMENT_ID);
-  return (
-    <SkillListTab
-      environmentId={ENVIRONMENT_ID}
-      list={list}
-      listKey={DISPLAYED_LIST}
-      review={review}
-      onReviewAnswered={acknowledgeSettingsOpenIntent}
-      filter="all"
-      search=""
-      onFilter={() => undefined}
-      onSearch={() => undefined}
-      onOpenBuiltIn={() => undefined}
-    />
-  );
-}
-
 async function openDeleted(user: UserEvent): Promise<void> {
   await user.click(screen.getByRole("tab", { name: "Deleted" }));
   expect(await screen.findByText("Nothing deleted.")).toBeTruthy();
 }
 
 afterEach(() => {
+  reviewConfirmation.answer = null;
   holdLists = false;
   refusing = false;
   for (const call of pendingLists.splice(0)) call.release();
@@ -323,39 +313,39 @@ describe("a review opened from the bell onto the Skills page", () => {
     expect(screen.queryByText(CHANGED)).toBeNull();
   });
 
-  it("closes the confirmed review after two equal list reads in the same millisecond", async () => {
-    const older = skillListSchema.parse({ skills: [skillWith([])] });
-    const shell = shellWith([CHANGE]);
-    const harness = mountTeamPage(poolSource("admin"), {});
-    signInAsPerson(harness, shell);
+  it("expires the confirmed review on an equal page-list write in the same millisecond", async () => {
+    const shell = shellWith([]);
     const clock = vi.spyOn(Date, "now").mockReturnValue(1);
     try {
-      await harness.queryClient.fetchQuery({
-        queryKey: DISPLAYED_LIST,
-        queryFn: () => Promise.resolve(older),
-      });
-      render(
-        <harness.Wrapper>
-          <ReviewOverEarlierList />
-          <Toaster />
-        </harness.Wrapper>,
+      const mounted = mountSkillsPage(shell, "team", "admin");
+      const listKey = skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID);
+      await screen.findByRole("searchbox", { name: "Search skills" });
+      await waitFor(() =>
+        expect(
+          mounted.harness.queryClient.getQueryState(listKey)?.dataUpdateCount,
+        ).toBe(1),
       );
+      const displayed =
+        mounted.harness.queryClient.getQueryData<SkillListAnswer>(listKey);
+      if (displayed === undefined || displayed === null)
+        throw new Error("the Skills page did not load its displayed list");
+      reviewConfirmation.answer = skillListSchema.parse({
+        skills: [skillWith([CHANGE])],
+      });
 
       act(() => armNotes());
       expect(await screen.findByRole("dialog", { name: "notes" })).toBeTruthy();
-      shell.skills = [skillWith([])];
       await act(async () => {
-        await harness.queryClient.fetchQuery({
-          queryKey: DISPLAYED_LIST,
-          queryFn: () =>
-            Promise.resolve(skillListSchema.parse({ skills: shell.skills })),
+        await mounted.harness.queryClient.fetchQuery<SkillListAnswer>({
+          queryKey: listKey,
+          queryFn: () => Promise.resolve(displayed),
         });
       });
-      expect(harness.queryClient.getQueryState(DISPLAYED_LIST)).toMatchObject({
+      expect(mounted.harness.queryClient.getQueryState(listKey)).toMatchObject({
         dataUpdateCount: 2,
         dataUpdatedAt: 1,
       });
-      expect(harness.queryClient.getQueryData(DISPLAYED_LIST)).toBe(older);
+      expect(mounted.harness.queryClient.getQueryData(listKey)).toBe(displayed);
       expect(await screen.findByText(CHANGED)).toBeTruthy();
       expect(screen.queryByRole("dialog", { name: "notes" })).toBeNull();
     } finally {

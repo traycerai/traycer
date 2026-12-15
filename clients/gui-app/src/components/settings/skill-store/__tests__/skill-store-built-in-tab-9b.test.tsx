@@ -1,40 +1,64 @@
 import "../../../../../__tests__/test-browser-apis";
-import { Toaster } from "sonner";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { SkillsRequestResult } from "@traycer-clients/shared/host-client/skills-request";
-import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
 import {
-  mountTeamPage,
-  poolSource,
+  requireViewingHostClient,
   type TeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
-import { teamEnvironments } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
-import { useAuthStore } from "@/stores/auth/auth-store";
+import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import {
   SkillStoreShell,
+  ENVIRONMENT_ID,
   answered,
+  byBot,
   deletedSkill,
   historyVersion,
   listedSkill,
   minutesAgo,
+  mountSkillsPageWithHandlers,
+  SIGNED_IN_USER,
   unmountSkillsPage,
   waitingChange,
   type ListedSkill,
 } from "./skill-store-test-support";
 
-const ENVIRONMENT_ID = "env-a";
-const USER_ID = "user-me";
 const RELEASE = "app-v1";
+const VIEWING_HOST = { ...reachableHost, hostId: "mock-remote" };
+const OLD_HOST = {
+  ...reachableHost,
+  hostId: "old-computer",
+  hostLabel: "Old computer",
+  enrolledByUserId: "user-me",
+  lastReportedAt: Date.now(),
+};
+const NEW_HOST = {
+  ...reachableHost,
+  hostId: "new-computer",
+  hostLabel: "New computer",
+  enrolledByUserId: "user-me",
+  lastReportedAt: Date.now(),
+};
+const VIEWING_SELECTION = vi.hoisted(() => ({ hostId: null as string | null }));
+const originalMatchMedia = window.matchMedia.bind(window);
 const FILED_BY_TRAYCER = { person: null, bot: null, traycer: true } as const;
 const SHIPPED = [
   { name: "traycer-new", description: "The current shipped instructions." },
   { name: "traycer-changed", description: "Shipped before it was changed." },
   { name: "traycer-removed", description: "No longer shipped by this app." },
 ];
-function builtInFiles(name: string) {
+type BuiltInFile = { readonly path: string; readonly content: string };
+type BuiltInMountOptions = {
+  readonly hosts?: readonly (typeof VIEWING_HOST)[];
+  readonly listNotServed?: boolean;
+  readonly unsupportedHostId?: string;
+  readonly failRead?: { enabled: boolean };
+  readonly readFiles?: (name: string) => BuiltInFile[];
+};
+
+function builtInFiles(name: string): BuiltInFile[] {
   return [
     {
       path: "SKILL.md",
@@ -49,11 +73,35 @@ function builtInFiles(name: string) {
   ];
 }
 
-vi.mock("@/hooks/environment/team/use-team-viewing-host", () => ({
-  useTeamViewingHost: () => ({
-    viewingHost: { hostId: "host-a" },
-    client: {},
-  }),
+function setNarrowViewport(): void {
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    writable: true,
+    value: (query: string) => ({
+      matches: query === "(width < 768px)" || originalMatchMedia(query).matches,
+      media: query,
+      onchange: null,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      addListener: () => undefined,
+      removeListener: () => undefined,
+      dispatchEvent: () => false,
+    }),
+  });
+}
+
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: (hostId: string | null) => {
+    VIEWING_SELECTION.hostId = hostId;
+    return hostId === null ? null : requireViewingHostClient();
+  },
+}));
+
+vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/chats/use-cloud-chat-queries")
+  >()),
+  useCloudChatViewerId: () => "user-me",
 }));
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -64,46 +112,15 @@ vi.mock("@/components/diff/diff-content-primitive", async () => {
   };
 });
 
-vi.mock("@/hooks/host/use-host-query", () => ({
-  useHostQuery: ({
-    method,
-    params,
-  }: {
-    readonly method: string;
-    readonly params?: { readonly name?: string };
-  }) => {
-    if (method === "environment.builtInSkills.list") {
-      const data = { outcome: "listed", release: RELEASE, skills: SHIPPED };
-      return { data, isError: false, refetch: () => Promise.resolve({ data }) };
-    }
-    if (
-      method === "environment.builtInSkills.read" &&
-      params?.name === "traycer-pending"
-    ) {
-      const data = { outcome: "not_found" };
-      return { data, isError: false, refetch: () => Promise.resolve({ data }) };
-    }
-    const data = {
-      outcome: "read",
-      release: RELEASE,
-      files: builtInFiles(params?.name ?? "traycer-new"),
-    };
-    return { data, isError: false, refetch: () => Promise.resolve({ data }) };
-  },
-}));
-
-vi.mock(
-  "@/components/settings/host-scope/use-host-scope",
-  async (importOriginal) => {
-    const actual =
-      await importOriginal<
-        typeof import("@/components/settings/host-scope/use-host-scope")
-      >();
-    return { ...actual, usePersonalHostScope: () => ({ hosts: [] }) };
-  },
-);
-
-afterEach(unmountSkillsPage);
+afterEach(() => {
+  unmountSkillsPage();
+  VIEWING_SELECTION.hostId = null;
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    writable: true,
+    value: originalMatchMedia,
+  });
+});
 
 function changedSkill(fields: Partial<ListedSkill> | undefined): ListedSkill {
   return listedSkill({
@@ -119,6 +136,23 @@ function changedSkill(fields: Partial<ListedSkill> | undefined): ListedSkill {
       usedInstead: null,
     },
     ...fields,
+  });
+}
+
+function ordinarySkill(waiting: ListedSkill["waiting"]): ListedSkill {
+  return listedSkill({
+    skillId: "ordinary-skill",
+    builtIn: null,
+    shared: "ordinary-v1",
+    inUse: {
+      version: "ordinary-v1",
+      name: "ordinary-skill",
+      description: "An ordinary skill.",
+      places: [{ kind: "environment" }],
+      changedAt: minutesAgo(20),
+      usedInstead: null,
+    },
+    waiting,
   });
 }
 
@@ -181,43 +215,48 @@ function mountBuiltInPage(
   reviewer: boolean,
   role: "owner" | "admin" | "editor" | "viewer",
 ): TeamPageHarness {
-  const originalRequest = shell.request;
-  shell.request = async (route, body): Promise<SkillsRequestResult> => {
-    const result = await originalRequest(route, body);
-    if (route !== "list" || result.kind !== "answered" || result.text === null)
-      return result;
-    return {
-      kind: "answered",
-      status: result.status,
-      text: JSON.stringify({ skills: shell.skills, reviewer }),
-    };
-  };
-  const harness = mountTeamPage(poolSource(role), {
-    "environment.list": () => teamEnvironments,
-    "environment.builtInSkills.list": () => ({
-      outcome: "listed",
-      release: RELEASE,
-      skills: SHIPPED,
+  return mountBuiltInPageWithOptions(shell, reviewer, role, {});
+}
+
+function mountBuiltInPageWithOptions(
+  shell: SkillStoreShell,
+  reviewer: boolean,
+  role: "owner" | "admin" | "editor" | "viewer",
+  options: BuiltInMountOptions,
+): TeamPageHarness {
+  shell.reviewer = reviewer;
+  return mountSkillsPageWithHandlers(shell, "team", role, {
+    "environment.host.list": () => ({
+      hosts: [...(options.hosts ?? [VIEWING_HOST])],
     }),
-    "environment.builtInSkills.read": ({ name }) =>
-      name === "missing"
+    "environment.builtInSkills.list": () => {
+      if (
+        options.unsupportedHostId !== undefined &&
+        VIEWING_SELECTION.hostId === options.unsupportedHostId
+      ) {
+        throw new HostRpcError({
+          code: "E_HOST_UNSUPPORTED",
+          message: "This computer does not support built-in skills.",
+          requestId: "unsupported-built-in-list",
+          method: "environment.builtInSkills.list",
+          fatalDetails: null,
+        });
+      }
+      return options.listNotServed
+        ? { outcome: "not_served" }
+        : { outcome: "listed", release: RELEASE, skills: SHIPPED };
+    },
+    "environment.builtInSkills.read": ({ name }) => {
+      if (options.failRead?.enabled) throw new Error("Built-in read failed.");
+      return name === "traycer-pending"
         ? { outcome: "not_found" }
-        : { outcome: "read", release: RELEASE, files: builtInFiles(name) },
-  });
-  shell.environmentId = ENVIRONMENT_ID;
-  vi.spyOn(harness.auth, "skillsRequest").mockImplementation(shell.request);
-  useAuthStore.setState({
-    status: "signed-in",
-    profile: { userId: USER_ID, userName: "Me", email: "me@example.test" },
-    contextMetadata: { userId: USER_ID, username: "me" },
-  });
-  render(
-    <harness.Wrapper>
-      <SkillsSettingsPage environmentId={ENVIRONMENT_ID} />
-      <Toaster />
-    </harness.Wrapper>,
-  );
-  return harness;
+        : {
+            outcome: "read",
+            release: RELEASE,
+            files: (options.readFiles ?? builtInFiles)(name),
+          };
+    },
+  }).harness;
 }
 
 async function openBuiltIn(user: UserEvent): Promise<void> {
@@ -264,15 +303,15 @@ describe("the Built-in tab", () => {
     const pendingCopy = listedSkill({
       skillId: "copy-pending",
       builtIn: { name: "traycer-pending", settled: "marker-v1" },
-      shared: "pending-v1",
       inUse: null,
       waiting: [
         waitingChange({
           version: "pending-v1",
           name: "traycer-pending",
-          by: FILED_BY_TRAYCER,
+          by: byBot("Scribe"),
         }),
       ],
+      shared: "marker-v1",
     });
     const shell = shellWith(
       changedSkill(undefined),
@@ -281,11 +320,6 @@ describe("the Built-in tab", () => {
       pendingCopy,
     );
     shell.deleted = [removedCopy];
-    shell.addVersion(
-      "marker-v1",
-      { "SKILL.md": "Recorded Traycer marker content.\n" },
-      { name: "traycer-pending" },
-    );
     mountBuiltInPage(shell, true, "admin");
     const user = userEvent.setup();
     await openBuiltIn(user);
@@ -317,15 +351,15 @@ describe("the Built-in tab", () => {
     const pending = listedSkill({
       skillId: "copy-pending",
       builtIn: { name: "traycer-pending", settled: "marker-v1" },
-      shared: "pending-v1",
       inUse: null,
       waiting: [
         waitingChange({
           version: "pending-v1",
           name: "traycer-pending",
-          by: FILED_BY_TRAYCER,
+          by: byBot("Scribe"),
         }),
       ],
+      shared: "marker-v1",
     });
     const shell = shellWith(pending);
     shell.addVersion(
@@ -344,18 +378,380 @@ describe("the Built-in tab", () => {
     ).toBeTruthy();
   });
 
+  it("opens the recorded review from a removed built-in's approval line and keeps it in Deleted", async () => {
+    const pending = listedSkill({
+      skillId: "copy-removed",
+      builtIn: { name: "traycer-removed", settled: "marker-v1" },
+      shared: "marker-v1",
+      inUse: null,
+      waiting: [
+        waitingChange({
+          version: "restore-v1",
+          name: "traycer-removed",
+          by: byBot("Scribe"),
+        }),
+      ],
+    });
+    const shell = shellWith(pending);
+    shell.deleted = [
+      deletedBuiltIn({ skillId: "copy-removed", name: "traycer-removed" }),
+    ];
+    const releaseDeleted = shell.hold("deleted");
+    mountBuiltInPage(shell, true, "admin");
+    const user = userEvent.setup();
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+
+    await user.click(
+      within(strip).getByRole("button", { name: "traycer-removed" }),
+    );
+    await waitFor(() => expect(shell.callsTo("deleted")).toHaveLength(1));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    releaseDeleted();
+
+    const review = await screen.findByRole("dialog", {
+      name: "traycer-removed",
+    });
+    expect(within(review).getByText(/Change from Scribe/)).toBeTruthy();
+    await user.click(within(review).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
+    const deleted = await screen.findByLabelText("Deleted skills");
+    expect(deleted.textContent).toContain("traycer-removed");
+    expect(deleted.textContent).toContain("Built-in");
+  });
+
+  it("opens a changed built-in's stored detail over the host-needed card", async () => {
+    const waiting = waitingChange({
+      version: "change-v1",
+      name: "traycer-changed",
+      by: byBot("Scribe"),
+    });
+    const shell = shellWith(changedSkill({ waiting: [waiting] }));
+    mountBuiltInPageWithOptions(shell, true, "admin", { hosts: [] });
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    const user = userEvent.setup();
+
+    await user.click(
+      within(strip).getByRole("button", { name: "traycer-changed" }),
+    );
+
+    const detail = await screen.findByRole("dialog", {
+      name: "traycer-changed",
+    });
+    expect(await within(detail).findByText("Changed copy.")).toBeTruthy();
+  });
+
+  it("does not reopen an ordinary detail after it is removed and restored", async () => {
+    const request = waitingChange({
+      version: "ordinary-waiting",
+      name: "ordinary-skill",
+    });
+    const shell = new SkillStoreShell();
+    shell.skills = [ordinarySkill([request])];
+    shell.addVersion(
+      "ordinary-v1",
+      { "SKILL.md": "Ordinary copy.\n" },
+      { name: "ordinary-skill" },
+    );
+    shell.addVersion(
+      "ordinary-restored-v1",
+      { "SKILL.md": "Restored copy.\n" },
+      { name: "ordinary-skill" },
+    );
+    shell.onWrite = (operation) => {
+      if (operation.kind === "restore") {
+        shell.skills = [ordinarySkill([])];
+        shell.deleted = [];
+        return answered({
+          outcome: "live",
+          skillId: "ordinary-skill",
+          version: "ordinary-restored-v1",
+        });
+      }
+      return answered({
+        outcome: "live",
+        skillId: "ordinary-skill",
+        version: "ordinary-v1",
+      });
+    };
+    const harness = mountBuiltInPage(shell, true, "admin");
+    const user = userEvent.setup();
+    await openBuiltIn(user);
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    await user.click(
+      within(strip).getByRole("button", { name: "ordinary-skill" }),
+    );
+    expect(
+      await screen.findByRole("dialog", { name: "ordinary-skill" }),
+    ).toBeTruthy();
+
+    shell.skills = [];
+    shell.deleted = [
+      deletedSkill({
+        skillId: "ordinary-skill",
+        name: "ordinary-skill",
+        restore: "ordinary-restored-v1",
+      }),
+    ];
+    await act(async () => {
+      await Promise.all([
+        harness.queryClient.invalidateQueries({
+          queryKey: skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
+        }),
+        harness.queryClient.invalidateQueries({
+          queryKey: skillStoreQueryKeys.deleted(SIGNED_IN_USER, ENVIRONMENT_ID),
+        }),
+      ]);
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
+    await user.click(
+      within(screen.getByLabelText("Deleted skills")).getByRole("button", {
+        name: "Restore",
+      }),
+    );
+    await screen.findByText("Restored");
+    await user.click(screen.getByRole("tab", { name: "Built-in" }));
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("shows the host-needed state when built-in skills are not served", async () => {
+    mountBuiltInPageWithOptions(shellWith(), true, "admin", {
+      listNotServed: true,
+    });
+    await openBuiltIn(userEvent.setup());
+
+    expect((await screen.findByRole("status")).textContent).toContain(
+      "Skills need a host running Acme.",
+    );
+  });
+
+  it("offers another host after an unsupported built-in method and succeeds on Retry", async () => {
+    const shell = shellWith();
+    const harness = mountBuiltInPageWithOptions(shell, true, "admin", {
+      hosts: [OLD_HOST, NEW_HOST],
+      unsupportedHostId: OLD_HOST.hostId,
+    });
+    const user = userEvent.setup();
+    await openBuiltIn(user);
+    expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
+
+    await user.click(screen.getByRole("combobox"));
+    await user.click(
+      await screen.findByRole("option", { name: "New computer" }),
+    );
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+
+    expect(VIEWING_SELECTION.hostId).toBe(NEW_HOST.hostId);
+    expect(
+      await screen.findByRole("button", { name: /^traycer-new/ }),
+    ).toBeTruthy();
+    expect(
+      harness.paramsOf("environment.builtInSkills.list").length,
+    ).toBeGreaterThan(1);
+  });
+
+  it("retries an independent failed shipped-file read", async () => {
+    const failure = { enabled: true };
+    mountBuiltInPageWithOptions(shellWith(), true, "admin", {
+      failRead: failure,
+    });
+    const user = userEvent.setup();
+    await openBuiltIn(user);
+    const dialog = await openShippedSkill(user, "traycer-new");
+    expect(
+      await within(dialog).findByText("Couldn't read this skill."),
+    ).toBeTruthy();
+
+    failure.enabled = false;
+    await user.click(within(dialog).getByRole("button", { name: "Retry" }));
+
+    expect(
+      await within(dialog).findByRole("button", { name: "guide.txt" }),
+    ).toBeTruthy();
+  });
+
   it("filters to copies that have changed", async () => {
     const shell = shellWith(changedSkill(undefined));
     mountBuiltInPage(shell, true, "admin");
     const user = userEvent.setup();
     await openBuiltIn(user);
 
-    await user.click(screen.getByRole("button", { name: /^Changed/ }));
+    await user.click(await screen.findByRole("button", { name: /^Changed/ }));
 
     expect(
       screen.getByRole("button", { name: /^traycer-changed/ }),
     ).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^traycer-new/ })).toBeNull();
+  });
+
+  it("searches names and descriptions inside Changed", async () => {
+    const shell = shellWith(changedSkill(undefined));
+    mountBuiltInPage(shell, true, "admin");
+    const user = userEvent.setup();
+    await openBuiltIn(user);
+    await user.click(await screen.findByRole("button", { name: /^Changed/ }));
+
+    const searches = screen.getAllByRole("searchbox", {
+      name: "Search skills",
+    });
+    expect(searches).toHaveLength(1);
+    const search = searches.at(0);
+    if (search === undefined) throw new Error("Built-in search did not render");
+    await user.type(search, "Changed copy description");
+
+    expect(
+      screen.getByRole("button", {
+        name: /traycer-changed.*Changed copy description/,
+      }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^traycer-new/ })).toBeNull();
+    await user.clear(search);
+    await user.type(search, "does not match");
+    expect(await screen.findByText("No skills match.")).toBeTruthy();
+  });
+
+  it("shows no preview for undecodable and NUL files in the narrow shipped-file pane", async () => {
+    setNarrowViewport();
+    expect(window.matchMedia("(width < 768px)").matches).toBe(true);
+    const shell = shellWith();
+    mountBuiltInPageWithOptions(shell, true, "admin", {
+      readFiles: (name) => [
+        ...builtInFiles(name),
+        { path: "broken.dat", content: btoa(String.fromCharCode(255)) },
+        { path: "nul.txt", content: btoa("\u0000binary data") },
+      ],
+    });
+    const user = userEvent.setup();
+    await openBuiltIn(user);
+    const dialog = await openShippedSkill(user, "traycer-new");
+    const fileList = within(dialog).getByRole("list");
+    expect(fileList.className).toContain("max-h-[25dvh]");
+    expect(fileList.parentElement?.className).toContain("sm:grid");
+
+    await user.click(
+      within(dialog).getByRole("button", { name: "broken.dat" }),
+    );
+    expect(
+      await within(dialog).findByText("No preview for this file."),
+    ).toBeTruthy();
+    await user.click(within(dialog).getByRole("button", { name: "nul.txt" }));
+    expect(
+      await within(dialog).findByText("No preview for this file."),
+    ).toBeTruthy();
+  });
+
+  it("restores the current Traycer marker from History after Keep yours", async () => {
+    const update = waitingChange({
+      version: "traycer-v1",
+      name: "traycer-changed",
+      by: FILED_BY_TRAYCER,
+    });
+    const shell = shellWith(changedSkill({ waiting: [update] }));
+    shell.histories.set("copy-changed", [
+      historyVersion({ version: "app-v0", reason: "First app version" }),
+      historyVersion({ version: "ours-v1", reason: "Our current copy" }),
+      historyVersion({
+        version: "traycer-v1",
+        shared: false,
+        reason: "Traycer marker",
+      }),
+    ]);
+    shell.addVersion(
+      "app-v0",
+      { "SKILL.md": "First app version.\n" },
+      { name: "traycer-changed" },
+    );
+    shell.addVersion(
+      "ours-v1",
+      { "SKILL.md": "Changed copy.\n" },
+      { name: "traycer-changed" },
+    );
+    shell.onWrite = (operation) => {
+      if (operation.kind === "reconcile") {
+        shell.skills = [
+          changedSkill({
+            shared: "ours-v1",
+            inUse: {
+              version: "ours-v1",
+              name: "traycer-changed",
+              description: "Changed copy.",
+              places: [{ kind: "environment" }],
+              changedAt: minutesAgo(20),
+              usedInstead: null,
+            },
+            builtIn: { name: "traycer-changed", settled: "traycer-v1" },
+            waiting: [],
+          }),
+        ];
+        return answered({
+          outcome: "live",
+          skillId: "copy-changed",
+          version: "ours-v1",
+        });
+      }
+      shell.skills = [
+        changedSkill({
+          shared: "restored-v2",
+          builtIn: { name: "traycer-changed", settled: "traycer-v1" },
+          inUse: null,
+          waiting: [],
+        }),
+      ];
+      shell.addVersion(
+        "restored-v2",
+        { "SKILL.md": "Traycer marker.\n" },
+        { name: "traycer-changed" },
+      );
+      return answered({
+        outcome: "live",
+        skillId: "copy-changed",
+        version: "restored-v2",
+      });
+    };
+    const user = userEvent.setup();
+    mountBuiltInPage(shell, true, "admin");
+    const strip = await screen.findByRole("region", { name: "Needs approval" });
+    await user.click(within(strip).getByRole("button", { name: "Review" }));
+    const review = await screen.findByRole("dialog");
+    const keep = within(review).getByRole("button", { name: "Keep yours" });
+    await waitFor(() => expect(keep.hasAttribute("disabled")).toBe(false));
+    await user.click(keep);
+
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("region", { name: "Needs approval" }),
+      ).toBeNull(),
+    );
+    await openBuiltIn(user);
+    const detail = await openShippedSkill(user, "traycer-changed");
+    await user.click(within(detail).getByRole("tab", { name: "History" }));
+    const marker = await within(detail).findByRole("button", {
+      name: /Traycer marker/,
+    });
+    await user.click(marker);
+    await user.click(
+      await within(detail).findByRole("button", {
+        name: "Restore this version",
+      }),
+    );
+
+    await waitFor(() => {
+      expect(shell.writes().at(-1)).toMatchObject({
+        kind: "restore",
+        skillId: "copy-changed",
+        base: "ours-v1",
+        version: "traycer-v1",
+        reason: "Restored",
+      });
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(
+      screen
+        .getByRole("tab", { name: "Built-in", hidden: true })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
   });
 
   it("opens an untouched shipped skill, shows its files, and only offers History once it has a stored copy", async () => {
@@ -565,6 +961,15 @@ describe("the Built-in tab", () => {
       base: "copy-new-v1",
       requireReviewer: true,
     });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(
+      screen
+        .getByRole("tab", { name: /^Deleted/, hidden: true })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(screen.getByLabelText("Deleted skills").textContent).toContain(
+      "traycer-new",
+    );
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: /^traycer-new/ })).toBeNull(),
     );
@@ -755,11 +1160,14 @@ describe("the Built-in tab", () => {
         },
       ]);
     });
-    const followsLabel = await screen.findByText("Follows Traycer");
-    const followingDialog = followsLabel.closest('[role="dialog"]');
-    if (!(followingDialog instanceof HTMLElement))
-      throw new Error("Following copy dialog did not open");
-
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(
+      screen
+        .getByRole("tab", { name: "Built-in", hidden: true })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+    const followingDialog = await openShippedSkill(user, "traycer-changed");
+    expect(within(followingDialog).getByText("Follows Traycer")).toBeTruthy();
     await user.click(
       within(followingDialog).getByRole("button", { name: "More" }),
     );
@@ -785,11 +1193,15 @@ describe("the Built-in tab", () => {
       reason: "Removed",
       requireReviewer: true,
     });
-    await waitFor(() =>
-      expect(
-        screen.queryByRole("button", { name: /^traycer-changed/ }),
-      ).toBeNull(),
-    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(
+      screen
+        .getByRole("tab", { name: /^Deleted/, hidden: true })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(
+      (await screen.findByLabelText("Deleted skills")).textContent,
+    ).toContain("traycer-changed");
   });
 
   it("lets a member remove a changed built-in without a reviewer-only control and queues that removal", async () => {
@@ -841,6 +1253,11 @@ describe("the Built-in tab", () => {
     );
     const strip = await screen.findByRole("region", { name: "Needs approval" });
     expect(
+      screen
+        .getByRole("tab", { name: "Built-in", hidden: true })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(
       within(strip).getByRole("button", { name: "traycer-changed" }),
     ).toBeTruthy();
     expect(
@@ -855,7 +1272,7 @@ describe("the Built-in tab", () => {
       changedSkill({
         reviewer: false,
         frozen: false,
-        shared: "shared-v1",
+        shared: "copy-v2",
       }),
     );
     shell.onWrite = () => {
@@ -904,7 +1321,7 @@ describe("the Built-in tab", () => {
     shell.skills = [changedSkill({ reviewer: false })];
     await act(async () => {
       await harness.queryClient.invalidateQueries({
-        queryKey: skillStoreQueryKeys.list(USER_ID, ENVIRONMENT_ID),
+        queryKey: skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
       });
     });
 
@@ -939,7 +1356,7 @@ describe("the Built-in tab", () => {
     ];
     await act(async () => {
       await harness.queryClient.invalidateQueries({
-        queryKey: skillStoreQueryKeys.list(USER_ID, ENVIRONMENT_ID),
+        queryKey: skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
       });
     });
 

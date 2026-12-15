@@ -7,7 +7,10 @@ import { skillsReadFailed } from "@/components/settings/environment/mcp-skills-c
 import { useConfigurationName } from "@/components/settings/environment/team-pick-label";
 import { TeamContentNeedsHost } from "@/components/settings/environment/team-content-needs-host";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
-import { TeamViewingHostPicker } from "@/components/settings/environment/team-viewing-host-picker";
+import {
+  TeamViewingHostPicker,
+  TeamViewingHostSwitch,
+} from "@/components/settings/environment/team-viewing-host-picker";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -22,17 +25,19 @@ import type {
   WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
 import { FROZEN_LOCK_TOOLTIP } from "@/lib/skill-store/skill-store-words";
-import { NeedsApproval } from "./skill-list-tab";
+import { NeedsApproval, SkillSearch } from "./skill-list-tab";
+import type { OpenOverList } from "./skill-open-selection";
 import { SkillDialog } from "./skill-dialog";
-import { SkillChangeReviewDialog } from "./skill-change-review-dialog";
 import { BuiltInFollowingDialog } from "./built-in-following-dialog";
 
 type BuiltInTabProps = {
   readonly environmentId: string;
   readonly list: UseQueryResult<SkillList | null>;
   readonly deleted: UseQueryResult<readonly DeletedSkill[]>;
-  readonly openName: string | null;
-  readonly onOpenName: (name: string | null) => void;
+  readonly open: OpenOverList | null;
+  readonly onOpen: (selection: OpenOverList | null) => void;
+  readonly onOpenSkill: (skill: ListedSkill) => void;
+  readonly onRemoved: () => void;
 };
 
 type BuiltInRow = {
@@ -49,24 +54,30 @@ function builtInRows(
   const removed = new Set(
     deleted.filter((skill) => skill.builtIn).map((skill) => skill.name),
   );
-  const names = new Map(
-    shipped.map((skill) => [skill.name, skill.description]),
-  );
-  for (const skill of skills)
+  const rows = new Map<string, BuiltInRow>();
+  for (const skill of shipped)
+    if (!removed.has(skill.name))
+      rows.set(skill.name, { ...skill, skill: null });
+  for (const skill of skills) {
+    if (skill.builtIn === null || removed.has(skill.builtIn.name)) continue;
+    const name = skill.builtIn.name;
+    const existing = rows.get(name);
     if (
-      skill.builtIn !== null &&
-      (skill.inUse !== null || skill.waiting.length > 0) &&
-      !names.has(skill.builtIn.name)
+      existing === undefined &&
+      skill.inUse === null &&
+      skill.waiting.length === 0
     )
-      names.set(skill.builtIn.name, skill.inUse?.description ?? "");
-  return [...names]
-    .filter(([name]) => !removed.has(name))
-    .map(([name, description]) => ({
+      continue;
+    rows.set(name, {
       name,
-      description,
-      skill: skills.find((skill) => skill.builtIn?.name === name) ?? null,
-    }))
-    .sort((a, b) => a.name.localeCompare(b.name));
+      description:
+        skill.inUse !== null
+          ? (skill.inUse.description ?? "")
+          : (existing?.description ?? ""),
+      skill,
+    });
+  }
+  return [...rows.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
 export function BuiltInSkillsTab(props: BuiltInTabProps): ReactNode {
@@ -80,6 +91,27 @@ export function BuiltInSkillsTab(props: BuiltInTabProps): ReactNode {
     cacheKeyIdentity: undefined,
     options: { enabled: scope.client !== null },
   });
+  if (
+    (scope.viewingHost !== null &&
+      shipped.isError &&
+      shipped.data === undefined) ||
+    props.list.data === null ||
+    (props.list.isError && props.list.data === undefined) ||
+    (props.deleted.isError && props.deleted.data === undefined)
+  )
+    return (
+      <>
+        <TeamViewingHostSwitch open={picking} onOpenChange={setPicking} />
+        <TeamReadFailed
+          message={skillsReadFailed(configuration)}
+          onRetry={() => {
+            void shipped.refetch();
+            void props.list.refetch();
+            void props.deleted.refetch();
+          }}
+        />
+      </>
+    );
   if (scope.viewingHost === null || shipped.data?.outcome === "not_served")
     return (
       <>
@@ -90,23 +122,6 @@ export function BuiltInSkillsTab(props: BuiltInTabProps): ReactNode {
           onPickHost={() => setPicking(true)}
         />
       </>
-    );
-  if (
-    props.list.data === null ||
-    ((shipped.isError || props.list.isError || props.deleted.isError) &&
-      (shipped.data === undefined ||
-        props.list.data === undefined ||
-        props.deleted.data === undefined))
-  )
-    return (
-      <TeamReadFailed
-        message={skillsReadFailed(configuration)}
-        onRetry={() => {
-          void shipped.refetch();
-          void props.list.refetch();
-          void props.deleted.refetch();
-        }}
-      />
     );
   if (
     shipped.data === undefined ||
@@ -124,8 +139,10 @@ export function BuiltInSkillsTab(props: BuiltInTabProps): ReactNode {
         props.deleted.data,
       )}
       client={scope.client}
-      openName={props.openName}
-      onOpenName={props.onOpenName}
+      open={props.open}
+      onOpen={props.onOpen}
+      onOpenSkill={props.onOpenSkill}
+      onRemoved={props.onRemoved}
     />
   );
 }
@@ -135,62 +152,35 @@ function BuiltInList(props: {
   readonly list: SkillList;
   readonly rows: readonly BuiltInRow[];
   readonly client: HostClient<HostRpcRegistry> | null;
-  readonly openName: string | null;
-  readonly onOpenName: (name: string | null) => void;
+  readonly open: OpenOverList | null;
+  readonly onOpen: (selection: OpenOverList | null) => void;
+  readonly onOpenSkill: (skill: ListedSkill) => void;
+  readonly onRemoved: () => void;
 }): ReactNode {
-  const { openName, onOpenName } = props;
   const personal = useConfigurationIsPersonal();
   const [changed, setChanged] = useState(false);
-  const [review, setReview] = useState<{
-    readonly skillId: string;
-    readonly version: string;
-  } | null>(null);
-  const [ordinary, setOrdinary] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
   const changedRows = props.rows.filter(
     (row) => row.skill !== null && row.skill.inUse !== null,
   );
+  const openName = props.open?.kind === "built-in" ? props.open.name : null;
   const chosen = props.rows.find((row) => row.name === openName);
+  const { onOpen } = props;
   useEffect(() => {
-    if (openName !== null && chosen === undefined) {
-      onOpenName(null);
-    }
-  }, [chosen, openName, onOpenName]);
-  const selectedSkill =
-    review === null
-      ? null
-      : (props.list.skills.find((skill) => skill.skillId === review.skillId) ??
-        null);
-  const selectedChange =
-    selectedSkill?.waiting.find(
-      (change) => change.version === review?.version,
-    ) ?? null;
-  const ordinarySkill = props.list.skills.find(
-    (skill) => skill.skillId === ordinary,
-  );
-  const openReview = (skill: ListedSkill, change: WaitingChange): void => {
-    props.onOpenName(null);
-    setOrdinary(null);
-    setReview({ skillId: skill.skillId, version: change.version });
-  };
+    if (openName !== null && chosen === undefined) onOpen(null);
+  }, [chosen, openName, onOpen]);
   return (
     <div className="flex flex-col gap-4">
       <NeedsApproval
         skills={props.list.skills}
         personal={personal}
-        onOpenSkill={(skillId) => {
-          const skill = props.list.skills.find(
-            (entry) => entry.skillId === skillId,
-          );
-          if (skill?.builtIn !== null && skill?.builtIn !== undefined)
-            props.onOpenName(skill.builtIn.name);
-          else setOrdinary(skillId);
-        }}
-        onOpenReview={(skillId, version) => {
-          props.onOpenName(null);
-          setReview({ skillId, version });
-        }}
+        onOpenSkill={props.onOpenSkill}
+        onOpenReview={(skillId, version) =>
+          props.onOpen({ kind: "review", skillId, version })
+        }
       />
-      <div className="flex gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <SkillSearch value={search} onChange={setSearch} />
         <Button
           type="button"
           variant="outline"
@@ -211,35 +201,31 @@ function BuiltInList(props: {
         </Button>
       </div>
       <BuiltInEntries
-        rows={changed ? changedRows : props.rows}
-        onOpen={props.onOpenName}
+        rows={(changed ? changedRows : props.rows).filter((row) =>
+          `${row.name} ${row.description}`
+            .toLocaleLowerCase()
+            .includes(search.trim().toLocaleLowerCase()),
+        )}
+        onOpen={(name) => props.onOpen({ kind: "built-in", name })}
       />
       {chosen === undefined ? null : (
         <BuiltInOpen
+          key={chosen.name}
           row={chosen}
           environmentId={props.environmentId}
           reviewer={props.list.reviewer}
           client={props.client}
-          onClose={() => props.onOpenName(null)}
-          onReview={openReview}
+          onClose={() => props.onOpen(null)}
+          onRemoved={props.onRemoved}
+          onReview={(skill, change) =>
+            props.onOpen({
+              kind: "review",
+              skillId: skill.skillId,
+              version: change.version,
+            })
+          }
         />
       )}
-      {ordinarySkill !== undefined && ordinarySkill.inUse !== null ? (
-        <SkillDialog
-          environmentId={props.environmentId}
-          skill={ordinarySkill}
-          onClose={() => setOrdinary(null)}
-          onReview={(change) => openReview(ordinarySkill, change)}
-        />
-      ) : null}
-      {selectedSkill !== null && selectedChange !== null ? (
-        <SkillChangeReviewDialog
-          environmentId={props.environmentId}
-          skill={selectedSkill}
-          change={selectedChange}
-          onClose={() => setReview(null)}
-        />
-      ) : null}
     </div>
   );
 }
@@ -310,9 +296,7 @@ function BuiltInEntry(props: {
         ) : null}
       </span>
       <span className="min-w-0 flex-1 truncate text-muted-foreground">
-        {skill === null || skill.inUse === null
-          ? props.row.description
-          : (skill.inUse.description ?? "")}
+        {props.row.description}
       </span>
       {skill !== null && skill.inUse !== null ? (
         <>
@@ -344,6 +328,7 @@ function BuiltInOpen(props: {
   readonly reviewer: boolean;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly onClose: () => void;
+  readonly onRemoved: () => void;
   readonly onReview: (skill: ListedSkill, change: WaitingChange) => void;
 }): ReactNode {
   const skill = props.row.skill;
@@ -353,6 +338,7 @@ function BuiltInOpen(props: {
         environmentId={props.environmentId}
         skill={skill}
         onClose={props.onClose}
+        onRemoved={props.onRemoved}
         onReview={(change) => props.onReview(skill, change)}
       />
     );
@@ -364,6 +350,7 @@ function BuiltInOpen(props: {
       reviewer={props.reviewer}
       client={props.client}
       onClose={props.onClose}
+      onRemoved={props.onRemoved}
       onReview={(change) => {
         if (skill !== null) props.onReview(skill, change);
       }}

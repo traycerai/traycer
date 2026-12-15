@@ -24,14 +24,19 @@ export type HistoryEntry = {
 export function historyEntries(
   history: SkillHistory,
   inUseVersion: string,
+  markerVersion: string | null,
 ): HistoryEntry[] {
-  const shared = history.versions.filter(
-    (version) => version.shared && version.settled?.took !== "nothing",
+  const relevant = history.versions.filter(
+    (version) =>
+      (version.shared && version.settled?.took !== "nothing") ||
+      version.version === markerVersion ||
+      (version.version === inUseVersion && !version.shared),
   );
-  const ownInUse = history.versions.filter(
-    (version) => version.version === inUseVersion && !version.shared,
+  const current = relevant.find((version) => version.version === inUseVersion);
+  const others = relevant.filter((version) => version !== current).toReversed();
+  return (current === undefined ? others : [current, ...others]).map(
+    historyEntry,
   );
-  return [...ownInUse, ...shared.toReversed()].map(historyEntry);
 }
 
 function historyEntry(version: SkillHistoryVersion): HistoryEntry {

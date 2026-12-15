@@ -152,7 +152,7 @@ function RestoreButton(props: {
   readonly skill: DeletedSkill;
   readonly version: string;
 }): ReactNode {
-  const restore = useSkillRestore(props.environmentId, props.skill);
+  const restore = useSkillRestore(props.environmentId, props.skill, null);
   const writing = useSkillWriteOnItsWay(props.skill.skillId);
   return (
     <Button

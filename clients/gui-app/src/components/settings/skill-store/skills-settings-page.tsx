@@ -1,22 +1,54 @@
-import { useEffect, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useState,
+  useSyncExternalStore,
+  type Dispatch,
+  type ReactNode,
+  type SetStateAction,
+} from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
+  useConfirmedSkillList,
   useDeletedSkillsQuery,
   useRereadSkillStoreOnFocus,
   useSkillListQuery,
+  type SkillListAnswer,
 } from "@/hooks/skill-store/use-skill-store-reads";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
+import { useQueryEntrySubscribe } from "@/lib/query/use-query-entry-subscribe";
 import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
 import {
   acknowledgeSettingsOpenIntent,
+  skillReviewStillAsked,
   useSkillReviewAsked,
   type SkillReviewIntent,
 } from "@/stores/tabs/settings-open-intent-store";
+import { ReviewHistoryEntry } from "./review-history-entry";
 import { DeletedSkillsTab } from "./deleted-skills-tab";
 import { BuiltInSkillsTab } from "./built-in-skills-tab";
 import { InfoTip } from "./info-tip";
 import { SkillListTab } from "./skill-list-tab";
+import {
+  shownWithConfirmed,
+  type ConfirmedReview,
+  selectedSkillId,
+  resolveWaitingSelection,
+  type OpenOverList,
+  type ShownOverList,
+} from "./skill-open-selection";
+import { SkillDialog } from "./skill-dialog";
+import { SkillChangeReviewDialog } from "./skill-change-review-dialog";
+import { useSkillWriteOnItsWay } from "@/hooks/skill-store/use-skill-store-writes";
+import { sayChangedWhileLooking } from "@/lib/skill-store/skill-store-words";
+import type {
+  DeletedSkill,
+  ListedSkill,
+} from "@/lib/skill-store/skill-store-answers";
 import { hasSkillRow, type LevelFilter } from "./skill-list-model";
 
 /**
@@ -26,8 +58,15 @@ import { hasSkillRow, type LevelFilter } from "./skill-list-model";
 export function SkillsSettingsPage(props: {
   readonly environmentId: string;
 }): ReactNode {
-  const userId = useAuthStore(signedInUserId);
   const list = useSkillListQuery(props.environmentId);
+  const userId = useAuthStore(signedInUserId);
+  const queryClient = useQueryClient();
+  const listKey = skillStoreQueryKeys.list(userId, props.environmentId);
+  const subscribe = useQueryEntrySubscribe(listKey);
+  // Equal reads can share both the data reference and timestamp.
+  const listState = useSyncExternalStore(subscribe, () =>
+    queryClient.getQueryState<SkillListAnswer>(listKey),
+  );
   const deleted = useDeletedSkillsQuery(props.environmentId);
   useRereadSkillStoreOnFocus(props.environmentId);
   // The page is keyed by the configuration, so leaving it or switching
@@ -35,23 +74,12 @@ export function SkillsSettingsPage(props: {
   const [filter, setFilter] = useState<LevelFilter>("all");
   const [search, setSearch] = useState("");
   const [tab, setTab] = useState("skills");
-  // The bell's Review becomes this visit's own and is used up at once.
-  const asked = useSkillReviewAsked(props.environmentId);
-  const [review, setReview] = useState<SkillReviewIntent | null>(null);
-  if (asked !== null && asked.id !== review?.id) {
-    setReview(asked);
-    setTab("skills");
-  }
-  const askedId = asked?.id ?? null;
-  useEffect(() => {
-    if (askedId !== null) acknowledgeSettingsOpenIntent(askedId);
-  }, [askedId]);
-  const [openBuiltIn, setOpenBuiltIn] = useState<string | null>(null);
-  const chooseTab = (next: string): void => {
-    setTab(next);
-    if (next !== "skills") setReview(null);
-    if (next !== "built-in") setOpenBuiltIn(null);
-  };
+  const { open, setOpen, shown, openSkill, clearReview } = usePageSelection(
+    props.environmentId,
+    listState,
+    deleted.data,
+    setTab,
+  );
   const rowCount = list.data?.skills.filter(hasSkillRow).length;
   return (
     <SettingsPanelShell
@@ -65,7 +93,15 @@ export function SkillsSettingsPage(props: {
       }
       bodyClassName="overflow-visible rounded-none border-none bg-transparent"
     >
-      <Tabs value={tab} onValueChange={chooseTab} className="gap-4">
+      <Tabs
+        value={tab}
+        onValueChange={(value) => {
+          setTab(value);
+          if (value !== "skills") clearReview();
+          setOpen(null);
+        }}
+        className="gap-4"
+      >
         <TabsList variant="line" size="wrap">
           <TabsTrigger value="skills">
             Skills
@@ -79,23 +115,13 @@ export function SkillsSettingsPage(props: {
         </TabsList>
         <TabsContent value="skills">
           <SkillListTab
-            environmentId={props.environmentId}
             list={list}
-            listKey={skillStoreQueryKeys.list(userId, props.environmentId)}
-            review={review}
-            onReviewAnswered={(answered) =>
-              setReview((current) =>
-                current?.id === answered ? null : current,
-              )
-            }
             filter={filter}
             search={search}
             onFilter={setFilter}
             onSearch={setSearch}
-            onOpenBuiltIn={(name) => {
-              setOpenBuiltIn(name);
-              setTab("built-in");
-            }}
+            onOpenSkill={openSkill}
+            onOpen={setOpen}
           />
         </TabsContent>
         <TabsContent value="built-in">
@@ -103,11 +129,15 @@ export function SkillsSettingsPage(props: {
             environmentId={props.environmentId}
             list={list}
             deleted={deleted}
-            openName={openBuiltIn}
-            onOpenName={setOpenBuiltIn}
+            open={open}
+            onOpen={setOpen}
+            onOpenSkill={openSkill}
+            onRemoved={() => {
+              setOpen(null);
+              setTab("deleted");
+            }}
           />
         </TabsContent>
-
         <TabsContent value="deleted">
           <DeletedSkillsTab
             environmentId={props.environmentId}
@@ -116,8 +146,188 @@ export function SkillsSettingsPage(props: {
           />
         </TabsContent>
       </Tabs>
+      {shown?.kind === "skill" ? (
+        <SkillDialog
+          key={shown.skill.skillId}
+          environmentId={props.environmentId}
+          skill={shown.skill}
+          onClose={() => setOpen(null)}
+          onRemoved={() => {
+            setOpen(null);
+            if (shown.skill.builtIn !== null && shown.skill.reviewer)
+              setTab("deleted");
+          }}
+          onReview={(change) =>
+            setOpen({
+              kind: "review",
+              skillId: shown.skill.skillId,
+              version: change.version,
+            })
+          }
+        />
+      ) : null}
+      {shown?.kind === "review" ? (
+        <>
+          <SkillChangeReviewDialog
+            environmentId={props.environmentId}
+            skill={shown.skill}
+            change={shown.change}
+            onClose={() => setOpen(null)}
+          />
+          <ReviewBack onClose={() => setOpen(null)} />
+        </>
+      ) : null}
     </SettingsPanelShell>
   );
+}
+
+function ReviewBack(props: { readonly onClose: () => void }): ReactNode {
+  const phone = useIsMobileViewport();
+  const systemBack = useRunnerHostOrNull()?.systemBack ?? null;
+  return phone && systemBack === null ? (
+    <ReviewHistoryEntry onBack={props.onClose} />
+  ) : null;
+}
+
+interface SkillListState {
+  readonly data: SkillListAnswer | undefined;
+  readonly dataUpdateCount: number;
+}
+
+function usePageSelection(
+  environmentId: string,
+  listState: SkillListState | undefined,
+  deleted: readonly DeletedSkill[] | undefined,
+  setTab: (tab: string) => void,
+): {
+  readonly open: OpenOverList | null;
+  readonly setOpen: Dispatch<SetStateAction<OpenOverList | null>>;
+  readonly shown: ShownOverList | null;
+  readonly openSkill: (skill: ListedSkill) => void;
+  readonly clearReview: () => void;
+} {
+  const [open, setOpen] = useState<OpenOverList | null>(null);
+  const list = listState?.data;
+  const { confirmed, clearReview } = useBellReview(
+    environmentId,
+    listState,
+    () => setTab("skills"),
+    (skill, version) =>
+      setOpen({ kind: "review", skillId: skill.skillId, version }),
+  );
+  const shown = shownWithConfirmed(
+    open,
+    list?.skills ?? [],
+    listState?.dataUpdateCount ?? 0,
+    confirmed,
+  );
+  const openSkillId = selectedSkillId(open);
+  const writing = useSkillWriteOnItsWay(openSkillId);
+  if (list === null && open !== null) setOpen(null);
+  if (
+    list !== undefined &&
+    list !== null &&
+    openSkillId !== null &&
+    shown === null
+  )
+    setOpen(writing ? null : { kind: "gone" });
+  useEffect(() => {
+    if (open?.kind === "gone") sayChangedWhileLooking();
+  }, [open]);
+  const openSkill = (skill: ListedSkill): void => {
+    if (skill.builtIn === null) {
+      setOpen({ kind: "skill", skillId: skill.skillId });
+      return;
+    }
+    clearReview();
+    setTab("built-in");
+    if (skill.inUse !== null)
+      setOpen({ kind: "skill", skillId: skill.skillId });
+    else setOpen({ kind: "built-in-waiting", skillId: skill.skillId });
+  };
+  const resolved = resolveWaitingSelection(open, list, deleted);
+  if (resolved !== null) setOpen(resolved);
+  return { open, setOpen, shown, openSkill, clearReview };
+}
+
+function useBellReview(
+  environmentId: string,
+  listState: SkillListState | undefined,
+  selectSkills: () => void,
+  openReview: (skill: ListedSkill, version: string) => void,
+): {
+  readonly confirmed: ConfirmedReview | null;
+  readonly clearReview: () => void;
+} {
+  const [confirmed, setConfirmed] = useState<ConfirmedReview | null>(null);
+  const asked = useSkillReviewAsked(environmentId);
+  const [review, setReview] = useState<SkillReviewIntent | null>(null);
+  if (asked !== null && asked.id !== review?.id) {
+    setReview(asked);
+    selectSkills();
+  }
+  const askedId = asked?.id ?? null;
+  useEffect(() => {
+    if (askedId !== null) acknowledgeSettingsOpenIntent(askedId);
+  }, [askedId]);
+  const list = listState?.data;
+  useAskedReview(
+    environmentId,
+    list === null || list === undefined ? null : review,
+    (skill, version) => {
+      setConfirmed({
+        skill,
+        over: list?.skills ?? [],
+        updateCount: listState?.dataUpdateCount ?? 0,
+      });
+      openReview(skill, version);
+    },
+    (answered) =>
+      setReview((current) => (current?.id === answered ? null : current)),
+  );
+  return { confirmed, clearReview: () => setReview(null) };
+}
+
+function useAskedReview(
+  environmentId: string,
+  review: SkillReviewIntent | null,
+  openReview: (skill: ListedSkill, version: string) => void,
+  onAnswered: (reviewId: number) => void,
+): void {
+  const confirm = useConfirmedSkillList(environmentId);
+  const confirmPress = useEffectEvent(confirm);
+  const stillAsked = useEffectEvent(
+    (asked: SkillReviewIntent) =>
+      review?.id === asked.id && skillReviewStillAsked(asked),
+  );
+  const answer = useEffectEvent(
+    (asked: SkillReviewIntent, list: SkillListAnswer | undefined) => {
+      if (review?.id !== asked.id) return;
+      onAnswered(asked.id);
+      if (!skillReviewStillAsked(asked) || list === undefined || list === null)
+        return;
+      const { skillId, version } = asked.review;
+      const skill = list.skills.find((entry) => entry.skillId === skillId);
+      if (
+        skill?.reviewer === true &&
+        skill.waiting.some((change) => change.version === version)
+      )
+        openReview(skill, version);
+      else sayChangedWhileLooking();
+    },
+  );
+  useEffect(() => {
+    if (review === null) return undefined;
+    let current = true;
+    void confirmPress(review.id, () => current && stillAsked(review)).then(
+      (list) => {
+        if (current) answer(review, list);
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [review]);
 }
 
 /** A tab's number, once its read has answered; none at zero, as the strip and the sidebar. */

@@ -20,6 +20,7 @@ import { SkillVersionComparison } from "./skill-version-comparison";
 export function SkillHistoryTab(props: {
   readonly environmentId: string;
   readonly skill: ListedSkill;
+  readonly onClose: () => void;
 }): ReactNode {
   const history = useSkillHistoryQuery(
     props.environmentId,
@@ -49,6 +50,7 @@ export function SkillHistoryTab(props: {
   const entries = historyEntries(
     history.data,
     props.skill.inUse?.version ?? props.skill.shared ?? "",
+    props.skill.builtIn?.settled ?? null,
   );
   const chosenIndex = Math.max(
     0,
@@ -84,6 +86,10 @@ export function SkillHistoryTab(props: {
                   environmentId={props.environmentId}
                   skill={changeable}
                   version={chosen.version}
+                  onRestored={(version) => {
+                    if (props.skill.builtIn?.settled === version)
+                      props.onClose();
+                  }}
                 />
               )
             }
@@ -165,8 +171,11 @@ function RestoreThisVersion(props: {
   readonly environmentId: string;
   readonly skill: ChangeableSkill;
   readonly version: string;
+  readonly onRestored: (version: string) => void;
 }): ReactNode {
-  const restore = useSkillRestore(props.environmentId, props.skill);
+  const restore = useSkillRestore(props.environmentId, props.skill, (request) =>
+    props.onRestored(request.version),
+  );
   const writing = useSkillWriteOnItsWay(props.skill.skillId);
   return (
     <Button

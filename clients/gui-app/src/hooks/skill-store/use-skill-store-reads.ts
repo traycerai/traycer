@@ -431,7 +431,7 @@ export function useSkillFileTextQuery(
 }
 
 /** Text when the bytes are UTF-8 with no NUL; anything else has no preview. */
-function textOf(bytes: Uint8Array): string | null {
+export function textOf(bytes: Uint8Array): string | null {
   let text: string;
   try {
     text = utf8Text(bytes);

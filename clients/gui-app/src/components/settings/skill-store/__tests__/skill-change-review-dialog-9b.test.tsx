@@ -2,18 +2,23 @@ import "../../../../../__tests__/test-browser-apis";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { requireViewingHostClient } from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { setMobileApp } from "@/lib/mobile-app";
+import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import {
   SkillStoreShell,
+  answered,
   byBot,
   diffLines,
   listedSkill,
   minutesAgo,
   mountSkillsPage,
+  mountSkillsPageWithHandlers,
   unmountSkillsPage,
   waitingChange,
   type ListedSkill,
@@ -21,7 +26,16 @@ import {
 } from "./skill-store-test-support";
 
 const personalHost = vi.hoisted(() => ({ hosts: [] as HostScopeOption[] }));
+const routerNavigation = vi.hoisted(() => ({
+  navigate: vi.fn(() => Promise.resolve()),
+}));
 const originalMatchMedia = window.matchMedia.bind(window);
+const REVIEW_HOST = { ...reachableHost, hostId: "mock-remote" };
+
+vi.mock("@tanstack/react-router", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tanstack/react-router")>()),
+  useNavigate: () => routerNavigation.navigate,
+}));
 
 vi.mock(
   "@/components/settings/host-scope/use-host-scope",
@@ -37,6 +51,18 @@ vi.mock(
   },
 );
 
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: (hostId: string | null) =>
+    hostId === null ? null : requireViewingHostClient(),
+}));
+
+vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/chats/use-cloud-chat-queries")
+  >()),
+  useCloudChatViewerId: () => "user-me",
+}));
+
 vi.mock("@/components/diff/diff-content-primitive", async () => {
   const { DiffStandIn, DiffFrameStandIn } = await import("./diff-stand-in");
   return {
@@ -45,12 +71,9 @@ vi.mock("@/components/diff/diff-content-primitive", async () => {
   };
 });
 
-vi.mock("../built-in-following-dialog", () => ({
-  BuiltInFollowingDialog: () => null,
-}));
-
 afterEach(() => {
   unmountSkillsPage();
+  __resetTabNavigationControllerForTesting();
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   personalHost.hosts = [];
   setMobileApp(false);
@@ -62,6 +85,8 @@ afterEach(() => {
 });
 
 beforeEach(() => {
+  __resetTabNavigationControllerForTesting();
+  routerNavigation.navigate.mockClear();
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   personalHost.hosts = [];
   setMobileApp(false);
@@ -107,6 +132,35 @@ function shellWith(...skills: ListedSkill[]): SkillStoreShell {
   return shell;
 }
 
+function ordinaryWaitingSkill(): ListedSkill {
+  return listedSkill({
+    skillId: "another-skill",
+    shared: "other-v1",
+    inUse: {
+      version: "other-v1",
+      name: "another-skill",
+      description: "Another skill.",
+      places: [{ kind: "environment" }],
+      changedAt: minutesAgo(10),
+      usedInstead: null,
+    },
+    waiting: [
+      waitingChange({ version: "other-waiting", name: "another-skill" }),
+    ],
+  });
+}
+
+function mountReviewPage(shell: SkillStoreShell): void {
+  mountSkillsPageWithHandlers(shell, "team", "admin", {
+    "environment.host.list": () => ({ hosts: [REVIEW_HOST] }),
+    "environment.builtInSkills.list": () => ({
+      outcome: "listed",
+      release: "app-v1",
+      skills: [{ name: "traycer-review", description: "Review instructions." }],
+    }),
+  });
+}
+
 function traycerUpdate(version: string): WaitingChange {
   return waitingChange({
     version,
@@ -117,43 +171,79 @@ function traycerUpdate(version: string): WaitingChange {
   });
 }
 
-async function openReview(user: UserEvent): Promise<HTMLElement> {
+async function openReview(
+  user: UserEvent,
+  skillId: string,
+): Promise<HTMLElement> {
   const strip = await screen.findByRole("region", { name: "Needs approval" });
-  const actions = within(strip).queryAllByRole("button", { name: "Review" });
-  await user.click(
-    actions[0] ?? within(strip).getByRole("button", { name: "View" }),
-  );
+  const skill = within(strip).getAllByRole("button", { name: skillId })[0];
+  const row = skill.parentElement?.parentElement;
+  if (!(row instanceof HTMLElement))
+    throw new Error(`Missing waiting row for ${skillId}`);
+  const decision =
+    within(row).queryByRole("button", { name: "Review" }) ??
+    within(row).getByRole("button", { name: "View" });
+  await user.click(decision);
   return screen.findByRole("dialog");
 }
 
 describe("Traycer's update review", () => {
   it.each([
-    { button: "Keep yours", resultVersion: "ours-v1", reason: "Declined" },
+    {
+      button: "Keep yours",
+      resultVersion: "ours-v1",
+      reason: "Declined",
+      hint: "Keeps yours.",
+      takeTraycer: false,
+    },
     {
       button: "Take Traycer's",
       resultVersion: "traycer-v1",
       reason: "Accepted",
+      hint: "Replaces yours with Traycer's.",
+      takeTraycer: true,
     },
   ] as const)(
     "$button reconciles the update to the selected version",
-    async ({ button, resultVersion, reason }) => {
+    async ({ button, resultVersion, reason, hint, takeTraycer }) => {
       const change = traycerUpdate("traycer-v1");
-      const shell = shellWith(builtinSkill([change], {}));
-      mountSkillsPage(shell, "team", "admin");
-      const user = userEvent.setup();
-      const review = await openReview(user);
-
-      await waitFor(() => {
-        expect(diffLines()).toEqual({
-          removed: ["our current wording"],
-          added: ["traycer-v1 wording"],
+      const other = ordinaryWaitingSkill();
+      const shell = shellWith(builtinSkill([change], {}), other);
+      shell.onWrite = () => {
+        shell.skills = [
+          builtinSkill([], {
+            builtIn: { name: "traycer-review", settled: "traycer-v1" },
+            shared: resultVersion,
+            inUse: takeTraycer
+              ? null
+              : {
+                  version: "ours-v1",
+                  name: "traycer-review",
+                  description: "Our current wording.",
+                  places: [{ kind: "environment" }],
+                  changedAt: minutesAgo(20),
+                  usedInstead: null,
+                },
+          }),
+          other,
+        ];
+        return answered({
+          outcome: "live",
+          skillId: "traycer-review",
+          version: resultVersion,
         });
-      });
+      };
+      mountReviewPage(shell);
+      const user = userEvent.setup();
+      const review = await openReview(user, "traycer-review");
+
       const choice = within(review).getByRole("button", { name: button });
       await waitFor(() => {
         if (choice.hasAttribute("disabled"))
           throw new Error("Review choice is disabled");
       });
+      await user.hover(choice);
+      expect(await screen.findByText(hint)).toBeTruthy();
       await user.click(choice);
 
       await waitFor(() => {
@@ -168,6 +258,24 @@ describe("Traycer's update review", () => {
           },
         ]);
       });
+      await waitFor(() => {
+        const strip = screen.getByRole("region", { name: "Needs approval" });
+        expect(
+          within(strip).queryByRole("button", { name: "traycer-review" }),
+        ).toBeNull();
+        expect(
+          within(strip).getByRole("button", { name: "another-skill" }),
+        ).toBeTruthy();
+      });
+      if (takeTraycer) {
+        await user.click(screen.getByRole("tab", { name: "Built-in" }));
+        await user.click(
+          await screen.findByRole("button", { name: /^Changed/ }),
+        );
+        expect(
+          screen.queryByRole("button", { name: /^traycer-review/ }),
+        ).toBeNull();
+      }
     },
   );
 
@@ -175,10 +283,11 @@ describe("Traycer's update review", () => {
     const shell = shellWith(builtinSkill([traycerUpdate("traycer-v1")], {}));
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const review = await openReview(user);
+    const review = await openReview(user, "traycer-review");
 
     expect(await within(review).findByText("Yours")).toBeTruthy();
     expect(within(review).getByText("Traycer's")).toBeTruthy();
+    expect(within(review).queryByText(/Already in use on/)).toBeNull();
     await waitFor(() => {
       expect(diffLines()).toEqual({
         removed: ["our current wording"],
@@ -200,34 +309,6 @@ describe("Traycer's update review", () => {
     });
   });
 
-  it("shows the Keep yours action hint", async () => {
-    const shell = shellWith(builtinSkill([traycerUpdate("traycer-v1")], {}));
-    mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-    const review = await openReview(user);
-
-    await user.hover(
-      within(review).getByRole("button", { name: "Keep yours" }),
-    );
-
-    expect(await screen.findByText("Keeps yours.")).toBeTruthy();
-  });
-
-  it("shows the Take Traycer's action hint", async () => {
-    const shell = shellWith(builtinSkill([traycerUpdate("traycer-v1")], {}));
-    mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-    const review = await openReview(user);
-
-    await user.hover(
-      within(review).getByRole("button", { name: "Take Traycer's" }),
-    );
-
-    expect(
-      await screen.findByText("Replaces yours with Traycer's."),
-    ).toBeTruthy();
-  });
-
   it.each([
     { button: "Decline", resultVersion: "ours-v1", reason: "Declined" },
     { button: "Accept", resultVersion: "agent-v1", reason: "Accepted" },
@@ -247,12 +328,35 @@ describe("Traycer's update review", () => {
         by: byBot("Scribe"),
         at: minutesAgo(45),
       });
+      const sibling = ordinaryWaitingSkill();
       const shell = shellWith(
         builtinSkill([agentChange, traycerChange, otherAgentChange], {}),
+        sibling,
       );
-      mountSkillsPage(shell, "team", "admin");
+      shell.onWrite = () => {
+        shell.skills = [
+          builtinSkill([], {
+            shared: resultVersion,
+            inUse: {
+              version: resultVersion,
+              name: "traycer-review",
+              description: "Settled team copy.",
+              places: [{ kind: "environment" }],
+              changedAt: minutesAgo(20),
+              usedInstead: null,
+            },
+          }),
+          sibling,
+        ];
+        return answered({
+          outcome: "live",
+          skillId: "traycer-review",
+          version: resultVersion,
+        });
+      };
+      mountReviewPage(shell);
       const user = userEvent.setup();
-      const review = await openReview(user);
+      const review = await openReview(user, "traycer-review");
 
       expect(
         within(review).getByText(
@@ -264,12 +368,6 @@ describe("Traycer's update review", () => {
           "Another change is waiting on this skill. Either choice drops it.",
         ),
       ).toBeTruthy();
-      await waitFor(() => {
-        expect(diffLines()).toEqual({
-          removed: ["our current wording"],
-          added: ["agent-v1 wording"],
-        });
-      });
       const choice = within(review).getByRole("button", { name: button });
       await waitFor(() => {
         if (choice.hasAttribute("disabled"))
@@ -290,6 +388,15 @@ describe("Traycer's update review", () => {
           },
         ]);
       });
+      await waitFor(() => {
+        const strip = screen.getByRole("region", { name: "Needs approval" });
+        expect(
+          within(strip).queryByRole("button", { name: "traycer-review" }),
+        ).toBeNull();
+        expect(
+          within(strip).getByRole("button", { name: "another-skill" }),
+        ).toBeTruthy();
+      });
     },
   );
 
@@ -299,7 +406,7 @@ describe("Traycer's update review", () => {
     );
     mountSkillsPage(shell, "team", "editor");
     const user = userEvent.setup();
-    const review = await openReview(user);
+    const review = await openReview(user, "traycer-review");
 
     expect(
       within(review).queryByRole("button", { name: "Keep yours" }),
@@ -346,7 +453,7 @@ describe("Traycer's update review", () => {
     const shell = shellWith(builtinSkill([traycerUpdate("traycer-v1")], {}));
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const review = await openReview(user);
+    const review = await openReview(user, "traycer-review");
 
     await waitFor(() => {
       expect(diffLines()).toEqual({
@@ -361,8 +468,17 @@ describe("Traycer's update review", () => {
       if (merge.hasAttribute("disabled"))
         throw new Error("Merge action is disabled");
     });
+    await user.hover(merge);
+    expect(
+      await screen.findByText("Opens a new chat with the request written."),
+    ).toBeTruthy();
     await user.click(merge);
 
+    await waitFor(() => {
+      expect(useLandingDraftStore.getState().activeDraftId).toBe(
+        useLandingDraftStore.getState().drafts[0]?.id,
+      );
+    });
     const draft = useLandingDraftStore.getState().drafts[0];
     expect(draft).toMatchObject({
       content: {
@@ -380,45 +496,17 @@ describe("Traycer's update review", () => {
         ],
       },
       namedHostId: "my-computer",
+      closed: false,
     });
     expect(shell.writes()).toEqual([]);
     expect(screen.queryByRole("dialog")).toBeNull();
-  });
-
-  it("shows the Merge with an agent action hint", async () => {
-    personalHost.hosts = [hostScopeOptionFixture({ hostId: "my-computer" })];
-    mountTestSelectionAuthority({
-      hosts: [
-        {
-          hostId: "my-computer",
-          kind: "local",
-          teamOwned: false,
-          route: "direct",
-        },
-      ],
-      localHostId: "my-computer",
-      readyComputers: ["my-computer"],
-      pool: "disabled",
-    });
-    const shell = shellWith(builtinSkill([traycerUpdate("traycer-v1")], {}));
-    mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-    const review = await openReview(user);
-
-    await user.hover(
-      within(review).getByRole("button", { name: "Merge with an agent" }),
-    );
-
-    expect(
-      await screen.findByText("Opens a new chat with the request written."),
-    ).toBeTruthy();
   });
 
   it("omits Merge with an agent when no personal computer is available", async () => {
     const shell = shellWith(builtinSkill([traycerUpdate("traycer-v1")], {}));
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const review = await openReview(user);
+    const review = await openReview(user, "traycer-review");
 
     expect(
       within(review).queryByRole("button", { name: "Merge with an agent" }),
@@ -444,7 +532,7 @@ describe("Traycer's update review", () => {
     const shell = shellWith(builtinSkill([traycerUpdate("traycer-v1")], {}));
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const review = await openReview(user);
+    const review = await openReview(user, "traycer-review");
 
     expect(
       within(review).queryByRole("button", { name: "Merge with an agent" }),
@@ -485,7 +573,7 @@ describe("Traycer's update review", () => {
     const shell = shellWith(builtinSkill([traycerUpdate("traycer-v1")], {}));
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const review = await openReview(user);
+    const review = await openReview(user, "traycer-review");
 
     expect(
       await within(review).findByRole("button", {
@@ -494,7 +582,7 @@ describe("Traycer's update review", () => {
     ).toBeTruthy();
   });
 
-  it("omits Merge with an agent when every personal computer is dead", async () => {
+  it("disables Merge with an agent when every personal computer is dead", async () => {
     personalHost.hosts = [
       hostScopeOptionFixture({
         hostId: "dead-computer-a",
@@ -529,10 +617,12 @@ describe("Traycer's update review", () => {
     const shell = shellWith(builtinSkill([traycerUpdate("traycer-v1")], {}));
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const review = await openReview(user);
+    const review = await openReview(user, "traycer-review");
 
-    expect(
-      within(review).queryByRole("button", { name: "Merge with an agent" }),
-    ).toBeNull();
+    const merge = within(review).getByRole("button", {
+      name: "Merge with an agent",
+    });
+    expect(merge.hasAttribute("disabled")).toBe(true);
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
   });
 });
