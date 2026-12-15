@@ -22,8 +22,10 @@ import { useAppColumnChromeInput } from "@/components/layout/use-app-column-chro
 import { useMobileStripForm } from "@/components/layout/tabs/mobile-strip-form-context";
 import { SideTabStrip } from "@/components/layout/tabs/side-strip/side-tab-strip";
 import { TabStripKeybindingBridge } from "@/components/layout/tabs/tab-strip-keybinding-bridge";
-import { MobileNavDrawer } from "@/components/layout/shell/mobile-nav-drawer";
-import { MobileTaskListDrawer } from "@/components/layout/shell/mobile-task-list-drawer";
+import {
+  PhoneNavDrawer,
+  PhoneTabCommands,
+} from "@/components/layout/shell/phone-shell";
 import { MobileDrawerHistoryGateProvider } from "@/components/layout/shell/mobile-drawer-history-gate";
 import { DesktopHistorySwipes } from "@/components/layout/shell/desktop-history-swipes";
 import { useDragToDismissKeyboard } from "@/components/layout/shell/use-drag-to-dismiss-keyboard";
@@ -119,6 +121,7 @@ function AppShellBody(props: AppShellProps) {
   const chromeInput = useAppColumnChromeInput();
   const mobileStripForm = useMobileStripForm();
   const mobileHeaderActive = useMobileHeaderActive();
+  const phonePortrait = mobileHeaderActive && mobileStripForm === null;
   const chrome =
     mobileStripForm === null
       ? appColumnChrome(chromeInput)
@@ -228,14 +231,15 @@ function AppShellBody(props: AppShellProps) {
                 <MigrationBlockingModalHost />
                 {/* Keep a pending confirmation outside the drawer. */}
                 <SignOutConfirmDialog />
-                {/* The task list, where the phone's header has the menu
-                  button that opens it; the strip's forms keep the older
-                  drawer for the edge swipe. */}
-                {mobileHeaderActive && mobileStripForm === null ? (
-                  <MobileTaskListDrawer />
-                ) : null}
-                {isMobile && mobileStripForm !== null && isMobileApp() ? (
-                  <MobileNavDrawer />
+                {/* The phone held upright draws no tab strip, so the shell
+                  holds the active tab's keybindings and their dialog. */}
+                {phonePortrait ? <PhoneTabCommands /> : null}
+                {/* The phone's drawer: where the header has the menu button
+                  that opens it, and in the app's strip forms for the edge
+                  swipe. */}
+                {phonePortrait ||
+                (isMobile && mobileStripForm !== null && isMobileApp()) ? (
+                  <PhoneNavDrawer />
                 ) : null}
                 {/* Test-only probe: binds the active hostId to a hidden DOM
                   attribute so the mobile-cardinality integration tests can

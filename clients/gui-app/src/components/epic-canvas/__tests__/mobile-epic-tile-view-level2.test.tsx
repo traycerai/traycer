@@ -8,6 +8,7 @@ import { MobileEmptyPaneLevel2 } from "@/components/epic-canvas/mobile/mobile-em
 import { setPhoneLayoutOnly } from "@/lib/mobile-app";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useMobileSwitcherStore } from "@/stores/epics/mobile-switcher-store";
+import { useMobileHeaderStore } from "@/stores/layout/mobile-header-store";
 import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
@@ -415,6 +416,8 @@ describe("<MobileEpicTileView /> level 2 forms", () => {
     useTabsStore.setState(useTabsStore.getInitialState(), true);
     desktopChrome.menus = false;
     useMobileTaskPanelStore.setState({ openTabId: null });
+    useMobileHeaderStore.getState().frontTabSlot?.remove();
+    useMobileHeaderStore.setState(useMobileHeaderStore.getInitialState(), true);
     useMobileSwitcherStore.setState({ openTabId: null, mountCountByTabId: {} });
     useLeftPanelStore.setState({
       activePanelIdByTabId: {},
@@ -605,6 +608,33 @@ describe("<MobileEpicTileView /> level 2 forms", () => {
       expect(screen.queryByTestId("mobile-tile-split")).toBeNull();
       act(() => useMobileSwitcherStore.getState().setOpen(TAB_ID, true));
       expect(screen.queryByTestId("mobile-tab-switcher-sheet")).toBeNull();
+    });
+  });
+
+  describe("the bar form with the phone header active", () => {
+    it("draws the tile bar row under the header and registers no front tab in the header store", () => {
+      shell.set({ width: SHELL_WIDTH_COLUMN_256, portrait: true });
+      desktopChrome.menus = false;
+      const frontTabSlot = document.createElement("div");
+      document.body.append(frontTabSlot);
+      useMobileHeaderStore.setState({ frontTabSlot });
+      const ref = { kind: "epic" as const, id: TAB_ID };
+      useTabsStore.setState({
+        items: [{ kind: "tab" as const, id: `tab:epic:${TAB_ID}`, ref }],
+        activeItemId: `tab:epic:${TAB_ID}`,
+        stripOrder: [ref],
+      });
+
+      renderView();
+
+      const bar = screen.getByTestId("mobile-current-tile-bar");
+      expect(
+        within(bar).getByTestId("mobile-current-tile-title").textContent,
+      ).toBe(SPEC_1.name);
+      expect(useMobileHeaderStore.getState().frontTabTabIds.has(TAB_ID)).toBe(
+        false,
+      );
+      expect(screen.queryByTestId("mobile-front-tab")).toBeNull();
     });
   });
 

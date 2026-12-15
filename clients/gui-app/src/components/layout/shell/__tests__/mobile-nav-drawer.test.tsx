@@ -23,6 +23,7 @@ const testState: {
   historyQueryMounts: number;
   cloudPagePending: boolean;
   hostRequiresCloudToList: boolean;
+  hasNextPage: boolean;
   /** Live agent activity per epic id; anything unlisted is idle. */
   activity: Readonly<Record<string, EpicActivityStatus>>;
   /**
@@ -50,6 +51,7 @@ const testState: {
   historyQueryMounts: 0,
   cloudPagePending: false,
   hostRequiresCloudToList: false,
+  hasNextPage: false,
   activity: {},
   indicators: {},
   indicatorEpicIdCalls: [],
@@ -95,6 +97,7 @@ vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => openLink }));
 const trackMock = vi.hoisted(() => vi.fn());
 
 const refetch = vi.hoisted(() => vi.fn(() => Promise.resolve()));
+const fetchNextPage = vi.hoisted(() => vi.fn());
 vi.mock("@/hooks/home/use-history-query", () => ({
   useHistoryQuery: (params: UseHistoryQueryParams) => {
     const hasMountedQuery = useRef(false);
@@ -117,8 +120,8 @@ vi.mock("@/hooks/home/use-history-query", () => ({
       error: null,
       refetch,
       refetchTasks: () => Promise.resolve(),
-      fetchNextPage: () => undefined,
-      hasNextPage: false,
+      fetchNextPage,
+      hasNextPage: testState.hasNextPage,
       isFetchingNextPage: false,
       currentUserId: "u1",
     };
@@ -426,8 +429,10 @@ describe("MobileNavDrawer", () => {
     testState.historyQueryMounts = 0;
     testState.cloudPagePending = false;
     testState.hostRequiresCloudToList = false;
+    testState.hasNextPage = false;
     openLink.mockClear();
     refetch.mockClear();
+    fetchNextPage.mockClear();
     trackMock.mockClear();
     useMobileNavStore.setState({ open: true });
     useSelectionAuthorityStore.getState().reset();
@@ -1844,6 +1849,21 @@ describe("MobileNavDrawer", () => {
     fireTouch(scroller, "touchend", []);
 
     expect(refetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows Show more when History has another page and pressing it fetches the next page", async () => {
+    testState.items = [
+      historyItem({ id: "t1", title: "First task", updatedAtMs: NOW_MS }),
+    ];
+    testState.hasNextPage = true;
+    renderDrawer();
+
+    const showMore = await screen.findByTestId(
+      "mobile-nav-task-list-show-more",
+    );
+    fireEvent.click(showMore);
+
+    expect(fetchNextPage).toHaveBeenCalledTimes(1);
   });
 });
 

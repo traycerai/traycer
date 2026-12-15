@@ -1,4 +1,11 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EnvironmentPlan } from "@traycer/protocol/host/environment/configuration-contracts";
@@ -13,6 +20,16 @@ import {
   type ConfigurationSource,
 } from "@/components/settings/environment/configuration-source";
 import { providerComputer } from "./team-providers-test-support";
+
+const redials = vi.hoisted((): { hostIds: string[] } => ({ hostIds: [] }));
+vi.mock("@/lib/host/session-connectivity", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/host/session-connectivity")>();
+  return {
+    ...actual,
+    redialHostForRetry: (hostId: string) => redials.hostIds.push(hostId),
+  };
+});
 
 // The viewing host, its providers, the team's plans and the usage card are
 // the boundaries: the card reads `host.getRateLimitUsage` for the profile
@@ -161,6 +178,7 @@ function renderFacts(): void {
 }
 
 beforeEach(() => {
+  redials.hostIds = [];
   reads.providers = [];
   reads.plans = [];
   reads.cards = [];
@@ -233,6 +251,44 @@ describe("TeamProviderLiveFacts", () => {
     expect(within(section).queryByRole("button", { name: "Retry" })).toBeNull();
     expect(screen.getByTestId("team-viewing-host-picker")).toBeTruthy();
     expect(reads.cards).toEqual([]);
+  });
+
+  it("keeps the offline Studio notice with a usable Retry after a read failure", async () => {
+    reads.plans = [linkedPlan];
+    reads.providers = [
+      claude(
+        [profile("team-plan", "managed", "authenticated")],
+        "authenticated",
+      ),
+    ];
+    const computer = providerComputer("host-b", "Studio", {
+      providers: reads.providers,
+      native: null,
+    });
+    const refetch = vi.fn(computer.query.refetch);
+    render(
+      <ConfigurationSourceContext.Provider value={POOL}>
+        <TeamProviderLiveFacts
+          providerId="claude-code"
+          computer={{
+            ...computer,
+            offline: true,
+            query: { ...computer.query, isError: true, refetch },
+          }}
+        />
+      </ConfigurationSourceContext.Provider>,
+    );
+
+    expect(screen.getByText("Can't reach Studio from here.")).toBeTruthy();
+    const section = rateCard();
+    const retry = within(section).getByRole("button", { name: "Retry" });
+    expect(retry).toHaveProperty("disabled", false);
+    expect(reads.cards).toEqual([]);
+
+    fireEvent.click(retry);
+    await waitFor(() => expect(refetch).toHaveBeenCalledTimes(1));
+    expect(redials.hostIds).toEqual(["host-b"]);
+    expect(screen.getByText("Can't reach Studio from here.")).toBeTruthy();
   });
 
   it("keeps the rate limits card and viewing controls for a team without a linked plan", () => {
