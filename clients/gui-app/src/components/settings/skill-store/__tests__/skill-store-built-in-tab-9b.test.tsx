@@ -308,6 +308,18 @@ async function openShippedSkill(
   return screen.findByRole("dialog", { name });
 }
 
+async function openPendingBuiltIn(
+  user: UserEvent,
+  name: string,
+): Promise<HTMLElement> {
+  const panel = screen.getByRole("tabpanel", { name: "Built-in" });
+  const row = await within(panel).findByRole("button", {
+    name: new RegExp(`^A change is waiting\\..*${name}`),
+  });
+  await user.click(row);
+  return screen.findByRole("dialog", { name });
+}
+
 describe("the Built-in tab", () => {
   it("lists the shipped skills and joins a changed copy whose built-in is no longer shipped, while hiding one removed by its owner", async () => {
     const removedCopy = {
@@ -366,7 +378,10 @@ describe("the Built-in tab", () => {
       screen.getByRole("button", { name: /^traycer-retired/ }),
     ).toBeTruthy();
     expect(
-      screen.getByRole("button", { name: /^traycer-pending/ }),
+      within(screen.getByRole("tabpanel", { name: "Built-in" })).getByRole(
+        "button",
+        { name: /^A change is waiting\..*traycer-pending/ },
+      ),
     ).toBeTruthy();
     expect(
       screen.queryByRole("button", { name: /^traycer-following-only/ }),
@@ -403,7 +418,7 @@ describe("the Built-in tab", () => {
     const user = userEvent.setup();
     await openBuiltIn(user);
 
-    const dialog = await openShippedSkill(user, "traycer-pending");
+    const dialog = await openPendingBuiltIn(user, "traycer-pending");
 
     expect(
       await within(dialog).findByText("Recorded Traycer marker content."),
@@ -437,7 +452,7 @@ describe("the Built-in tab", () => {
     });
     const user = userEvent.setup();
     await openBuiltIn(user);
-    const dialog = await openShippedSkill(user, "traycer-pending");
+    const dialog = await openPendingBuiltIn(user, "traycer-pending");
     expect(
       await within(dialog).findByText("Recorded Traycer marker content."),
     ).toBeTruthy();
@@ -2936,7 +2951,13 @@ describe("the Built-in tab", () => {
         screen.queryByRole("button", { name: /^traycer-changed/ }),
       ).toBeNull(),
     );
-    await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
+    await waitFor(() => {
+      expect(
+        screen
+          .getByRole("tab", { name: /^Deleted/, hidden: true })
+          .getAttribute("aria-selected"),
+      ).toBe("true");
+    });
     expect(
       (await screen.findByLabelText("Deleted skills")).textContent,
     ).toContain("traycer-changed");
