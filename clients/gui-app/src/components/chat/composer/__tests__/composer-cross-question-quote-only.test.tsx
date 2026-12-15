@@ -6,7 +6,10 @@ import { createComposerPickerStore } from "@/components/chat/composer/picker/com
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import { useChatComposerDraft } from "@/components/chat/composer/use-chat-composer-draft";
 import { useChatComposerSubmit } from "@/components/chat/composer/use-chat-composer-submit";
-import { createFakeComposerPromptEditorHandle } from "@/components/chat/composer/__tests__/composer-prompt-editor-handle-fixtures";
+import {
+  createFakeComposerPromptEditorHandle,
+  type FakeComposerPromptEditorHandleResult,
+} from "@/components/chat/composer/__tests__/composer-prompt-editor-handle-fixtures";
 import { createComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 import {
   useComposerDraftStore,
@@ -106,7 +109,7 @@ function setup(withPrefill: boolean) {
 }
 
 function typeBelowQuote(
-  fakeEditor: ReturnType<typeof createFakeComposerPromptEditorHandle>,
+  fakeEditor: FakeComposerPromptEditorHandleResult,
   text: string,
 ): JsonContent {
   const content = readComposerDraftSnapshot(address).content;

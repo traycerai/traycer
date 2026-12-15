@@ -86,7 +86,7 @@ const reviewCases: ReadonlyArray<{
   {
     name: "uses selection positions for repeated question text",
     input: review({
-      questions: duplicateQuestions,
+      questions: [...duplicateQuestions],
       answers: [selectedAnswer(0, "Yes"), selectedAnswer(1, "No")],
       draftAnswers: [],
       outcome: "answered",
@@ -98,7 +98,7 @@ const reviewCases: ReadonlyArray<{
   {
     name: "places an ambiguous text answer once under other answers",
     input: review({
-      questions: duplicateQuestions,
+      questions: [...duplicateQuestions],
       answers: [answer({ question: "Enable caching?", values: ["Yes"] })],
       draftAnswers: [],
       outcome: "answered",
