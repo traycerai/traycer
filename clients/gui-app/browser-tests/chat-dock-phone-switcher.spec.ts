@@ -880,10 +880,10 @@ test.describe("keyboard fallback row fits the phone pane", () => {
   });
 });
 
-test.describe("desktop outside clicks preserve the open list", () => {
+test.describe("desktop outside clicks close the open list", () => {
   test.use({ viewport: { width: 900, height: 800 }, deviceScaleFactor: 1 });
 
-  test("does not close a desktop list when the transcript is clicked", async ({
+  test("closes a desktop list when the conversation is clicked and lets the click reach it", async ({
     page,
   }) => {
     await openDock(page, {
@@ -895,10 +895,28 @@ test.describe("desktop outside clicks preserve the open list", () => {
       list: "failed",
     });
     await expect(page.locator('[data-worker-list="failed"]')).toBeVisible();
+    await page.evaluate(() => {
+      const el = document.querySelector<HTMLElement>(
+        '[data-testid="lower-dock-transcript"]',
+      );
+      if (el === null) throw new Error("transcript missing");
+      el.dataset.outsideClickCount = "0";
+      el.addEventListener("click", () => {
+        const prev = Number(el.dataset.outsideClickCount ?? "0");
+        el.dataset.outsideClickCount = String(prev + 1);
+      });
+    });
     const transcript = await boxOf(
       page.locator('[data-testid="lower-dock-transcript"]'),
     );
     await page.mouse.click(60, transcript.y + 24);
-    await expect(page.locator('[data-worker-list="failed"]')).toBeVisible();
+    await expect(page.locator('[data-worker-list="failed"]')).toHaveCount(0);
+    const clicks = await page.evaluate(() => {
+      const el = document.querySelector<HTMLElement>(
+        '[data-testid="lower-dock-transcript"]',
+      );
+      return Number(el?.dataset.outsideClickCount ?? "0");
+    });
+    expect(clicks).toBe(1);
   });
 });
