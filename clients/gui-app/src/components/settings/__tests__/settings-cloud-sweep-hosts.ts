@@ -25,6 +25,5 @@ export function sweepHostOptions(): HostOptions {
         connectable: false,
       }),
     ],
-    activeHostId: null,
   });
 }

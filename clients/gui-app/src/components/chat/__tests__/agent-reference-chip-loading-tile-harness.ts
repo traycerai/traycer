@@ -470,7 +470,6 @@ beforeEach(() => {
     );
   mountTestSelectionAuthority({
     hosts: [{ hostId: HOST, kind: "remote", teamOwned: false, route: "relay" }],
-    savedPick: HOST,
     readyComputers: [HOST],
     pool: "disabled",
   });

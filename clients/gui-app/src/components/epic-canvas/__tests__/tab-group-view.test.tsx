@@ -519,7 +519,7 @@ vi.mock("@/lib/chats/chat-owner-pool-state", async (importOriginal) => {
   };
 });
 
-// ActiveTabBody's published-copy fallback reads reachability + the active host
+// ActiveTabBody's published-copy fallback reads reachability and the canvas host
 // through these two hook seams. Stubbed at the hook boundary (not their query
 // internals) so this provider-less suite can flip a bound host dead per test.
 vi.mock("@/hooks/agent/use-host-reachability", () => ({
@@ -2226,7 +2226,7 @@ describe("<TabGroupView /> published-copy fallback for an unreachable bound host
     ).toBeNull();
   });
 
-  it("stays on the live surface when the copy identity cannot be derived (no active host)", async () => {
+  it("keeps the live surface when the canvas host is unknown and the copy cannot be identified", async () => {
     testState.unreachableHostIds.add(CHAT.hostId);
     testState.sessionHostId = null;
     seedCanvas([CHAT], CHAT.instanceId);
@@ -2242,7 +2242,7 @@ describe("<TabGroupView /> published-copy fallback for an unreachable bound host
     ).toBeNull();
   });
 
-  it("does not substitute when the unreachable bound host IS the active host", async () => {
+  it("keeps the live surface when the unreachable chat host is also the canvas host", async () => {
     testState.unreachableHostIds.add(CHAT.hostId);
     testState.sessionHostId = CHAT.hostId;
     seedCanvas([CHAT], CHAT.instanceId);
@@ -2446,10 +2446,8 @@ describe("<TabGroupView /> published-copy fallback for a confirmed-absent chat o
   });
 });
 
-// The same-host arm, NARROWED: a SAME-host chat (the
-// active host IS the chat's bound host) with no local record but still
-// cloud-known is the ORDINARY shape of a healthy migrated chat, not evidence
-// of absence - creation stopped projecting into the epic doc and
+// A chat on the canvas host with no local record can still be a healthy
+// cloud-known chat. Creation stopped projecting into the epic doc and
 // `ChatDocEntrySweep` deletes every entry whose publication it proves.
 // So the cloud row now supplies the copy's OWNER while the trigger must
 // be an honest absence signal: an unreachable owner, or the host's own
@@ -3363,7 +3361,7 @@ describe("<TabGroupView /> published-copy fallback for a same-host chat with no 
     ).toBeNull();
   });
 
-  it("does not convict a chat while the active host identity is unresolved", async () => {
+  it("keeps the chat while the canvas host is unresolved", async () => {
     testState.missingArtifactIds.add(CHAT.id);
     testState.sessionHostId = null;
     seedCanvas([CHAT], CHAT.instanceId);

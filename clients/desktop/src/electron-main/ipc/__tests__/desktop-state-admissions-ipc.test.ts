@@ -3,7 +3,10 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import type { RemovedAccountCredentials } from "@traycer/protocol/config/credentials-mutation";
-import type { SelectionAuthoritySnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import {
+  SELECTION_AUTHORITY_CONTRACT_VERSION,
+  type SelectionAuthoritySnapshot,
+} from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { IpcMainInvokeEvent } from "electron";
 import { describe, expect, it, vi } from "vitest";
 import type {
@@ -1992,10 +1995,9 @@ describe("an explicit repoint while a computer serves the landing draft", () => 
             ],
           });
           const connecting: SelectionAuthoritySnapshot = {
-            contractVersion: 1,
+            contractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
             revision: 1,
             effectiveHostId: pick,
-            preferredHostId: pick,
             targetHostId: pick,
             servingPeer: { kind: "computer", hostId: "serving" },
             noPeerPresentation: null,

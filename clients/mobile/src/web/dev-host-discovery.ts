@@ -153,9 +153,8 @@ export async function readDevHostDiscovery(
 }
 
 /**
- * The selection fleet for the same discovery, so Activate accepts every host
- * the directory lists (it refuses one outside the fleet). A remote entry
- * carrying sandbox facts is a sandbox; the loopback dev host is not.
+ * The selection fleet mirrors the directory. Only a remote entry can
+ * carry sandbox details.
  */
 export function fleetRowsOf(
   outcome: RemoteHostFetchOutcome,

@@ -825,7 +825,6 @@ describe("a bot's Delete bot", () => {
             route: "relay-refused",
           },
         ],
-        savedPick: HOST_ID,
       });
     });
 

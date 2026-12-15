@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  type ActivateResult,
+  SELECTION_AUTHORITY_CONTRACT_VERSION,
   type HostLeaseSnapshot,
   type LiveSessionAnnouncement,
   type SelectionAttachResult,
@@ -30,7 +30,6 @@ class FakeAuthorityClient implements SelectionAuthorityClient {
     readonly liveSessions: readonly LiveSessionAnnouncement[];
   }> = [];
   readonly reportEvidenceCalls: SelectionEvidenceReport[] = [];
-  readonly activateCalls: string[] = [];
 
   attachImpl: (
     callerContractVersion: number,
@@ -60,11 +59,6 @@ class FakeAuthorityClient implements SelectionAuthorityClient {
   reportEvidence(report: SelectionEvidenceReport): Promise<void> {
     this.reportEvidenceCalls.push(report);
     return Promise.resolve();
-  }
-
-  activate(hostId: string): Promise<ActivateResult> {
-    this.activateCalls.push(hostId);
-    return Promise.resolve({ ok: false, reason: "unrecognized" });
   }
 
   onSelectionChanged(
@@ -111,9 +105,8 @@ function okAttach(revision: number): SelectionAttachResult {
     ok: true,
     incarnationId: "inc-1",
     snapshot: {
-      contractVersion: 1,
+      contractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
       revision,
-      preferredHostId: null,
       targetHostId: null,
       effectiveHostId: null,
       servingPeer: null,
@@ -728,7 +721,6 @@ describe("SelectionEvidenceKernel - render surface", () => {
     client.emitSelection({
       revision: 1,
       change: {
-        preferredHostId: null,
         targetHostId: "H",
         effectiveHostId: "H",
         servingPeer: { kind: "computer", hostId: "H" },
@@ -779,9 +771,8 @@ function okAttachWithTarget(
     ok: true,
     incarnationId: `inc-${targetHostId}`,
     snapshot: {
-      contractVersion: 1,
+      contractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
       revision,
-      preferredHostId: null,
       targetHostId,
       effectiveHostId: null,
       servingPeer: null,
@@ -819,9 +810,8 @@ describe("SelectionEvidenceKernel - C1: applied-revision ordering", () => {
       ok: true,
       incarnationId: "inc-1",
       snapshot: {
-        contractVersion: 1,
+        contractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
         revision: 5,
-        preferredHostId: null,
         targetHostId: null,
         effectiveHostId: null,
         servingPeer: null,
@@ -875,7 +865,6 @@ describe("SelectionEvidenceKernel - C2: only the latest attach attempt may publi
 
 function attachSnapshot(input: {
   readonly revision: number;
-  readonly preferredHostId: string | null;
   readonly targetHostId: string | null;
   readonly effectiveHostId: string | null;
   readonly leases: readonly HostLeaseSnapshot[];
@@ -884,9 +873,8 @@ function attachSnapshot(input: {
     ok: true,
     incarnationId: `inc-${input.revision}`,
     snapshot: {
-      contractVersion: 1,
+      contractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
       revision: input.revision,
-      preferredHostId: input.preferredHostId,
       targetHostId: input.targetHostId,
       effectiveHostId: input.effectiveHostId,
       servingPeer:
@@ -928,7 +916,6 @@ describe("SelectionEvidenceKernel - closure round: per-slice snapshot merge", ()
     resolveAttach(
       attachSnapshot({
         revision: 5,
-        preferredHostId: "H",
         targetHostId: "H",
         effectiveHostId: "H",
         leases: [{ hostId: "L0", status: "connecting", dead: null }],
@@ -938,7 +925,6 @@ describe("SelectionEvidenceKernel - closure round: per-slice snapshot merge", ()
 
     expect(kernel.snapshot()).toEqual({
       attached: true,
-      preferredHostId: "H",
       targetHostId: "H",
       effectiveHostId: "H",
       servingPeer: { kind: "computer", hostId: "H" },
@@ -974,7 +960,6 @@ describe("SelectionEvidenceKernel - closure round: per-slice snapshot merge", ()
     client.emitSelection({
       revision: 6,
       change: {
-        preferredHostId: null,
         targetHostId: "S-host",
         effectiveHostId: "S-host",
         servingPeer: { kind: "computer", hostId: "S-host" },
@@ -991,7 +976,6 @@ describe("SelectionEvidenceKernel - closure round: per-slice snapshot merge", ()
     resolveAttach(
       attachSnapshot({
         revision: 5,
-        preferredHostId: null,
         targetHostId: null,
         effectiveHostId: null,
         leases: snapshotLeases,
@@ -1001,7 +985,6 @@ describe("SelectionEvidenceKernel - closure round: per-slice snapshot merge", ()
 
     expect(kernel.snapshot()).toEqual({
       attached: true,
-      preferredHostId: null,
       targetHostId: "S-host",
       effectiveHostId: "S-host",
       servingPeer: { kind: "computer", hostId: "S-host" },
@@ -1034,7 +1017,6 @@ describe("SelectionEvidenceKernel - closure round: per-slice snapshot merge", ()
     resolvers[0](
       attachSnapshot({
         revision: 5,
-        preferredHostId: "A-host",
         targetHostId: "A-host",
         effectiveHostId: "A-host",
         leases: leasesA,
@@ -1043,7 +1025,6 @@ describe("SelectionEvidenceKernel - closure round: per-slice snapshot merge", ()
     await startPromise;
     expect(kernel.snapshot()).toEqual({
       attached: true,
-      preferredHostId: "A-host",
       targetHostId: "A-host",
       effectiveHostId: "A-host",
       servingPeer: { kind: "computer", hostId: "A-host" },
@@ -1063,7 +1044,6 @@ describe("SelectionEvidenceKernel - closure round: per-slice snapshot merge", ()
     resolvers[1](
       attachSnapshot({
         revision: 20,
-        preferredHostId: "B-host",
         targetHostId: "B-host",
         effectiveHostId: "B-host",
         leases: leasesB,
@@ -1074,7 +1054,6 @@ describe("SelectionEvidenceKernel - closure round: per-slice snapshot merge", ()
 
     expect(kernel.snapshot()).toEqual({
       attached: true,
-      preferredHostId: "B-host",
       targetHostId: "B-host",
       effectiveHostId: "B-host",
       servingPeer: { kind: "computer", hostId: "B-host" },

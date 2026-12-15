@@ -14,6 +14,7 @@ import {
   selectedDestinationId,
 } from "./host-switcher-choices";
 import { HostSwitcherNewSandbox } from "./host-switcher-new-sandbox";
+import { ConnectComputerAction } from "@/components/host/connect-computer-action";
 import {
   PickerPopover,
   PickerPopoverContent,
@@ -91,6 +92,7 @@ interface HostSwitcherActionPresentation {
 /** Staging and fork actions owned by the composer or new-terminal surface. */
 export interface HostSwitcherComposerMode {
   readonly viewerUserId: string | null;
+  readonly showConnectComputer: boolean;
   /** Already-permitted task hosts in task order. Null for a landing draft. */
   readonly inThisTask: readonly HostScopeOption[] | null;
   readonly refusalFor?: (host: HostScopeOption) => string | null;
@@ -240,7 +242,6 @@ const HOST_SWITCHER_ACTIONS: Record<
 interface HostSwitcherProps {
   readonly hosts: readonly HostScopeOption[];
   readonly selected: HostScopeOption | null;
-  readonly activeHostId: string | null;
   readonly onSelect: (hostId: string) => boolean | void;
   readonly recentIds?: readonly string[];
   /** Read the current option from the caller's scope before applying an explicit choice. */
@@ -621,17 +622,63 @@ function unavailableSelection(
     : null;
 }
 
-function hostSwitcherMenuAction(
-  props: HostSwitcherProps,
-  composer: HostSwitcherComposerMode | null,
-): (HostSwitcherActionPresentation & { readonly onSelect: () => void }) | null {
-  if (
+function hostSwitcherMenuFooter(
+  props: HostSwitcherProps & { readonly onDismiss: () => void },
+  unavailable: string | null,
+): ReactNode {
+  const { composer, onDismiss } = props;
+  const hideAddHost =
     props.action?.kind === "add-host" &&
     props.hosts.length === 0 &&
-    (props.isLoading || props.listsFailed)
-  )
-    return null;
-  return hostSwitcherTrailingAction(props.action, composer);
+    (props.isLoading || props.listsFailed);
+  const action = hostSwitcherTrailingAction(
+    hideAddHost ? null : props.action,
+    composer,
+  );
+  if (action === null && composer === null && unavailable === null) return null;
+  return (
+    <>
+      {unavailable !== null ? (
+        <p role="status" className="px-3 py-1 text-ui-xs text-muted-foreground">
+          {unavailable}
+        </p>
+      ) : null}
+      {composer === null ? null : (
+        <>
+          <HostSwitcherNewSandbox
+            composer={composer}
+            disabled={props.disabled}
+            onDismiss={onDismiss}
+          />
+          {composer.showConnectComputer ? (
+            <ConnectComputerAction
+              beforeOpen={() => {
+                onDismiss();
+                return true;
+              }}
+              size="sm"
+            />
+          ) : null}
+        </>
+      )}
+      {action === null ? null : (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="w-full justify-start"
+          data-testid={action.testId}
+          onClick={() => {
+            onDismiss();
+            action.onSelect();
+          }}
+        >
+          <action.icon aria-hidden />
+          {action.label}
+        </Button>
+      )}
+    </>
+  );
 }
 
 function HostSwitcherMenu(
@@ -656,7 +703,6 @@ function HostSwitcherMenu(
         .join(" · "),
     };
   });
-  const action = hostSwitcherMenuAction(props, composer);
   const unavailable = unavailableSelection(props, selectedId, byId);
   const [lifetime] = useState(captureAccountWriteLifetime);
   const choose = (hostId: string): void => {
@@ -708,45 +754,7 @@ function HostSwitcherMenu(
             <HostOptionRow host={row.host} choiceName={choice.name} />
           ) : null;
         }}
-        footer={
-          action === null &&
-          composer === null &&
-          unavailable === null ? null : (
-            <>
-              {unavailable !== null ? (
-                <p
-                  role="status"
-                  className="px-3 py-1 text-ui-xs text-muted-foreground"
-                >
-                  {unavailable}
-                </p>
-              ) : null}
-              {composer === null ? null : (
-                <HostSwitcherNewSandbox
-                  composer={composer}
-                  disabled={props.disabled}
-                  onDismiss={onDismiss}
-                />
-              )}
-              {action === null ? null : (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="w-full justify-start"
-                  data-testid={action.testId}
-                  onClick={() => {
-                    onDismiss();
-                    action.onSelect();
-                  }}
-                >
-                  <action.icon aria-hidden />
-                  {action.label}
-                </Button>
-              )}
-            </>
-          )
-        }
+        footer={hostSwitcherMenuFooter(props, unavailable)}
       />
     </>
   );

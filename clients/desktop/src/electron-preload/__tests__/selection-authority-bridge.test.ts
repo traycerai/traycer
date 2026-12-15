@@ -106,7 +106,6 @@ describe("buildSelectionAuthorityBridge", () => {
       snapshot: {
         contractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
         revision: 1,
-        preferredHostId: null,
         targetHostId: "host-connecting",
         effectiveHostId: "host-connecting",
         servingPeer: null,
@@ -130,16 +129,15 @@ describe("buildSelectionAuthorityBridge", () => {
     kernel.dispose();
   });
 
-  it("accepts and applies the desktop-v1.5.4 attach and selection event shapes", async () => {
+  it("accepts and normalizes same-major attach and selection event shapes omitting optional fields", async () => {
     fake.answer = () => ({
       ok: true,
-      incarnationId: "inc-legacy",
+      incarnationId: "inc-compat",
       snapshot: {
-        contractVersion: 1,
+        contractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
         revision: 4,
-        preferredHostId: "host-legacy",
-        targetHostId: "host-legacy",
-        effectiveHostId: "host-legacy",
+        targetHostId: "host-compat",
+        effectiveHostId: "host-compat",
         leases: [],
       },
     });
@@ -152,8 +150,8 @@ describe("buildSelectionAuthorityBridge", () => {
     await kernel.start();
     expect(kernel.snapshot()).toMatchObject({
       attached: true,
-      effectiveHostId: "host-legacy",
-      servingPeer: { kind: "computer", hostId: "host-legacy" },
+      effectiveHostId: "host-compat",
+      servingPeer: { kind: "computer", hostId: "host-compat" },
       noPeerPresentation: null,
     });
     const listeners = fake.listeners.get(
@@ -166,11 +164,10 @@ describe("buildSelectionAuthorityBridge", () => {
         {
           revision: 5,
           change: {
-            preferredHostId: null,
-            targetHostId: "host-legacy",
+            targetHostId: "host-compat",
             effectiveHostId: null,
-            previousEffectiveHostId: "host-legacy",
-            cause: "deregister-clear",
+            previousEffectiveHostId: "host-compat",
+            cause: "future-cause",
           },
         },
       );

@@ -9,7 +9,7 @@ import {
 } from "../host-workspace-controls-scope";
 
 describe("hostWorkspaceControlsScopeHostId", () => {
-  it("returns null for the app-wide active scope", () => {
+  it("returns null when the composer determines placement", () => {
     expect(
       hostWorkspaceControlsScopeHostId(ACTIVE_HOST_WORKSPACE_CONTROLS_SCOPE),
     ).toBeNull();

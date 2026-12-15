@@ -26,7 +26,6 @@ const FOREIGN_HOST_ID = "host-foreign";
 
 const harness = vi.hoisted(() => ({
   hosts: [] as HostScopeOption[],
-  activeHostId: null as string | null,
   hostManagement: null as IHostManagement | null,
   ambientClient: null as HostClient<HostRpcRegistry> | null,
   overrideClient: null as HostClient<HostRpcRegistry> | null,
@@ -34,9 +33,6 @@ const harness = vi.hoisted(() => ({
 
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({
-    selectionAuthority: {
-      activate: () => Promise.resolve({ ok: true as const }),
-    },
     hostManagement: harness.hostManagement,
   }),
 }));
@@ -47,7 +43,6 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
     useHostOptions: () =>
       hostOptionsFixture({
         hosts: harness.hosts,
-        activeHostId: harness.activeHostId,
       }),
   };
 });
@@ -67,11 +62,6 @@ vi.mock("@/lib/host", async (importOriginal) => {
 
 vi.mock("@/hooks/host/use-host-client-for", () => ({
   useHostClientFor: () => harness.overrideClient,
-}));
-
-vi.mock("@/lib/analytics", () => ({
-  Analytics: { getInstance: () => ({ track: () => undefined }) },
-  AnalyticsEvent: { HostSelected: "HostSelected" },
 }));
 
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
@@ -168,7 +158,6 @@ afterEach(() => {
   cleanup();
   resetNegotiatedManifests();
   harness.hosts = [];
-  harness.activeHostId = null;
   harness.hostManagement = null;
   harness.ambientClient = null;
   harness.overrideClient = null;
@@ -189,7 +178,6 @@ describe("useHostScopeFor local-maintenance fallback construction", () => {
     harness.ambientClient = ambient;
     harness.overrideClient = null;
     harness.hosts = [localHost()];
-    harness.activeHostId = LOCAL_HOST_ID;
     serveComputer(LOCAL_HOST_ID);
     harness.hostManagement = buildOverviewManagement({
       maintenanceUpdateCheck,
@@ -217,7 +205,7 @@ describe("useHostScopeFor local-maintenance fallback construction", () => {
     expect(rpcCalls).toEqual([]);
   });
 
-  it("delegates an intercepted method when the wrapped client's active host is not the local id", async () => {
+  it("delegates an intercepted method when the wrapped client addresses another computer", async () => {
     const rpcCalls: string[] = [];
     const ambient = makeClient({ hostId: FOREIGN_HOST_ID, rpcCalls });
     const maintenanceUpdateCheck = vi.fn(() =>
@@ -231,7 +219,6 @@ describe("useHostScopeFor local-maintenance fallback construction", () => {
     harness.ambientClient = ambient;
     harness.overrideClient = null;
     harness.hosts = [localHost()];
-    harness.activeHostId = LOCAL_HOST_ID;
     serveComputer(LOCAL_HOST_ID);
     harness.hostManagement = buildOverviewManagement({
       maintenanceUpdateCheck,
@@ -277,7 +264,6 @@ describe("useHostScopeFor local-maintenance fallback construction", () => {
       }),
       remoteHost(),
     ];
-    harness.activeHostId = REMOTE_HOST_ID;
     serveComputer(REMOTE_HOST_ID);
     harness.hostManagement = buildOverviewManagement({});
 
@@ -299,7 +285,6 @@ describe("useHostScopeFor local-maintenance fallback construction", () => {
     harness.ambientClient = ambient;
     harness.overrideClient = null;
     harness.hosts = [remoteHost()];
-    harness.activeHostId = REMOTE_HOST_ID;
     serveComputer(REMOTE_HOST_ID);
     harness.hostManagement = buildOverviewManagement({});
 
@@ -318,7 +303,6 @@ describe("useHostScopeFor local-maintenance fallback construction", () => {
     harness.ambientClient = ambient;
     harness.overrideClient = null;
     harness.hosts = [localHost()];
-    harness.activeHostId = LOCAL_HOST_ID;
     serveComputer(LOCAL_HOST_ID);
     harness.hostManagement = null;
 
@@ -337,7 +321,6 @@ describe("useHostScopeFor local-maintenance fallback construction", () => {
     harness.ambientClient = ambient;
     harness.overrideClient = null;
     harness.hosts = [localHost()];
-    harness.activeHostId = LOCAL_HOST_ID;
     serveComputer(LOCAL_HOST_ID);
     harness.hostManagement = buildOverviewManagement({});
 

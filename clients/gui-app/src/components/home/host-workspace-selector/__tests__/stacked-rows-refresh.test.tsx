@@ -203,7 +203,6 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
     useHostOptions: () =>
       hostOptionsFixture({
         hosts: [hostScopeOptionFixture({ hostId: mocks.activeHostId.current })],
-        activeHostId: mocks.activeHostId.current,
       }),
   };
 });

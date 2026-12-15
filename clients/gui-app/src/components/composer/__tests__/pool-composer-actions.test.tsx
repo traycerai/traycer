@@ -2,7 +2,6 @@ import {
   mountTestSelectionAuthority,
   type SelectionAuthorityFixture,
 } from "@/lib/host/test-support/selection-authority-fixture";
-import { RETURN_TO_TARGET_STABILITY_MS } from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import {
   act,
   cleanup,
@@ -37,13 +36,10 @@ import {
   attachTaskEnvironmentViaHttp,
   type TaskEnvironmentAttachmentRequest,
 } from "@traycer-clients/shared/host-client/task-environment-attachment";
-import type { ActivationOutcome } from "@/components/settings/host-scope/use-host-scope";
-import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import type {
   EnvironmentCloud,
   EnvironmentTransportRequest,
 } from "@traycer-clients/shared/environment/environment-cloud";
-import type { ActivateResult } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import {
   teamSubscription,
@@ -53,13 +49,18 @@ import {
 import { readinessCatalogue } from "@/lib/sandboxes/__tests__/sandbox-catalogue-fixture";
 import type { SandboxConfigurationDefaults } from "@/lib/sandboxes/sandbox-stage-model";
 import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
+import {
+  newConversationSurfaceKey,
+  useSurfaceHostSelectionStore,
+} from "@/stores/host/surface-host-selection-store";
+import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
+import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { bindAccountPreferences } from "@/lib/persist/preference-storage";
 import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
-import { createInertSelectionAuthorityClient } from "@traycer-clients/shared/test-fixtures/selection-authority";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 
 const NEW_HOST_ID = "sandbox-under-test";
@@ -96,19 +97,12 @@ const harness = vi.hoisted(() => {
     createInput: null as SandboxCreateRequest | null,
     user: null as AuthenticatedUser | null,
     catalogue: null as SandboxCatalogue | null,
+    refetchCatalogue: vi.fn<() => Promise<{ data: SandboxCatalogue }>>(),
     entry: null as HostDirectoryEntry | null,
     directoryListeners: new Set<() => void>(),
-    activate:
-      vi.fn<
-        (
-          option: HostScopeOption,
-          report: (show: () => void) => void,
-        ) => Promise<ActivationOutcome>
-      >(),
-    openTeam: vi.fn<(hostId: string) => { readonly close: () => void }>(),
-    closeTeam: vi.fn(),
+    openTransport: vi.fn<(hostId: string) => { readonly close: () => void }>(),
+    closeTransport: vi.fn(),
     place: vi.fn(),
-    realActivation: false,
     originCurrent: true,
     originGeneration: 0,
     defaults: vi.fn<(key: string) => SandboxConfigurationDefaults | null>(),
@@ -135,7 +129,6 @@ const harness = vi.hoisted(() => {
       vi.fn<
         (input: SandboxCreateRequest) => Promise<SandboxCreateFetchResult>
       >(),
-    authorityActivate: vi.fn<(hostId: string) => Promise<ActivateResult>>(),
     listSandboxes: vi.fn<() => Promise<SandboxListFetchResult>>(),
     runSandboxVerb:
       vi.fn<
@@ -208,7 +201,11 @@ vi.mock("@/hooks/auth/use-auth-user-query", () => ({
   useAuthUser: () => ({ data: harness.user }),
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
-  useSandboxCatalogue: () => ({ data: harness.catalogue, isError: false }),
+  useSandboxCatalogue: () => ({
+    data: harness.catalogue ?? undefined,
+    isError: harness.catalogue === null,
+    refetch: harness.refetchCatalogue,
+  }),
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-defaults", () => ({
   useSandboxDefaultsLookup: () => harness.defaults,
@@ -216,22 +213,6 @@ vi.mock("@/hooks/sandboxes/use-sandbox-defaults", () => ({
 vi.mock("@/hooks/sandboxes/use-team-bundle-balances", () => ({
   useTeamBundleBalances: () => () => 0,
 }));
-vi.mock(
-  "@/components/settings/host-scope/use-host-scope",
-  async (importOriginal) => {
-    const actual =
-      await importOriginal<
-        typeof import("@/components/settings/host-scope/use-host-scope")
-      >();
-    return {
-      ...actual,
-      useMakeActiveHost: (hosts: readonly HostScopeOption[]) =>
-        harness.realActivation
-          ? actual.useMakeActiveHost(hosts)
-          : { makeActiveWithWakeNotice: harness.activate },
-    };
-  },
-);
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => harness.runnerHost,
   useRunnerHostOrNull: () => harness.runnerHost,
@@ -306,19 +287,19 @@ vi.mock("@/hooks/epic/use-epic-attach-environment-mutation", async () => {
   };
 });
 vi.mock("@/lib/host/use-durable-stream-transport", () => ({
-  useDurableStreamTransportFactory: () => harness.openTeam,
+  useDurableStreamTransportFactory: () => harness.openTransport,
 }));
 vi.mock("sonner", async (importOriginal) => ({
   ...(await importOriginal<typeof import("sonner")>()),
   toast: { error: harness.toastError, warning: harness.toastWarning },
 }));
 
+import { queryClient as wakeQueryClient } from "@/lib/query-client";
 import { PoolComposerActions } from "@/components/composer/pool-composer-actions";
 import { NewConversationModalBody } from "@/components/epic-canvas/sidebar/new-conversation-modal";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
-import { queryClient as wakeQueryClient } from "@/lib/query-client";
 
 function testUser(): AuthenticatedUser {
   return userWith(
@@ -386,7 +367,8 @@ function renderTaskModalActions(epicId: string, tabId: string) {
         tabId={tabId}
         placement={null}
         parentId={null}
-        hostId={null}
+        hostId="origin-computer"
+        releaseNamedHost={() => true}
         dismissPickerRef={{ current: null }}
         onSubmitted={vi.fn()}
       />
@@ -417,29 +399,17 @@ function fakeModalTaskAttachment(): void {
 beforeEach(() => {
   authority = mountTestSelectionAuthority({ hosts: [] });
   useAuthStore.setState({ profile: null, contextMetadata: null });
-  const inertSelectionAuthority = createInertSelectionAuthorityClient();
-  harness.authorityActivate.mockReset();
-  harness.authorityActivate.mockImplementation((hostId) =>
-    authority.activate(hostId),
-  );
-  harness.runnerHost = createFakeRunnerHost({
-    selectionAuthority: {
-      ...inertSelectionAuthority,
-      activate: harness.authorityActivate,
-    },
-  });
-  harness.realActivation = false;
+  harness.runnerHost = createFakeRunnerHost({});
   useAddHostDialogStore.getState().closeDialog();
   harness.events.length = 0;
   harness.createInput = null;
   harness.entry = null;
   harness.directoryListeners.clear();
-  harness.activate.mockReset();
-  harness.activate.mockResolvedValue("saved");
-  harness.openTeam.mockReset();
-  harness.openTeam.mockReturnValue({ close: harness.closeTeam });
-  harness.closeTeam.mockClear();
-  harness.place.mockClear();
+  harness.openTransport.mockReset();
+  harness.openTransport.mockReturnValue({ close: harness.closeTransport });
+  harness.closeTransport.mockClear();
+  harness.place.mockReset();
+  harness.refetchCatalogue.mockReset();
   harness.user = testUser();
   harness.catalogue = readinessCatalogue({
     warm: 0,
@@ -512,8 +482,11 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  vi.useRealTimers();
+  const destination = newConversationSurfaceKey("chat-start");
+  useSurfaceHostSelectionStore.getState().setSelection(destination, null);
+  useStagedSandboxStore.getState().clear(destination);
   wakeQueryClient.clear();
+  vi.useRealTimers();
   useAuthStore.setState({ profile: null, contextMetadata: null });
   useSelectionAuthorityStore.getState().reset();
   useAddHostDialogStore.getState().closeDialog();
@@ -570,10 +543,9 @@ function publishSandbox(entry: HostDirectoryEntry): void {
   harness.directoryListeners.forEach((listener) => listener());
 }
 
-async function personalSandboxReady(): Promise<void> {
+function personalSandboxReady(): void {
   authority.publishFleet([PERSONAL_SANDBOX], null);
   authority.connectComputer(NEW_HOST_ID);
-  await authority.activate(NEW_HOST_ID);
 }
 
 function teamSandboxReady(otherComputerIsReady: boolean): void {
@@ -673,84 +645,29 @@ describe("PoolComposerActions", () => {
     expect(harness.toastError).toHaveBeenCalledExactlyOnceWith(
       "Couldn't verify your balance.",
     );
-    expect(harness.activate).not.toHaveBeenCalled();
+    expect(harness.openTransport).not.toHaveBeenCalled();
   });
 
-  it.each([
-    {
-      reason: "unknown-host",
-      copy: "It's gone from your account. The previous machine stays active.",
-    },
-    { reason: "incompatible", copy: "Update the app to use this machine." },
-    {
-      reason: "team-host",
-      copy: "A team's machine can't be the app's default.",
-    },
-    { reason: "not-attached", copy: "Try again in a moment." },
-    {
-      reason: "persist-failed",
-      copy: "The choice didn't stick — the previous machine stays active. Try again.",
-    },
-  ] as const)(
-    "uses the activation helper's real $reason refusal from Start",
-    async ({ reason, copy }) => {
-      acceptCreate(undefined);
-      harness.realActivation = true;
-      authority.publishFleet([PERSONAL_SANDBOX], null);
-      harness.entry = stoppedPersonalSandboxEntry();
-      harness.authorityActivate.mockResolvedValueOnce({ ok: false, reason });
-      renderActions(null);
-
-      await pressStart();
-      await waitFor(() =>
-        expect(harness.authorityActivate).toHaveBeenCalledOnce(),
-      );
-
-      expect(harness.authorityActivate).toHaveBeenCalledExactlyOnceWith(
-        NEW_HOST_ID,
-      );
-      expect(harness.toastError).toHaveBeenCalledExactlyOnceWith(copy);
-      expect(harness.listSandboxes).not.toHaveBeenCalled();
-      expect(harness.runSandboxVerb).not.toHaveBeenCalled();
-      expect(useSelectionAuthorityStore.getState().preferredHostId).toBeNull();
-    },
-  );
-
-  it.each([false, true])(
-    "keeps the last confirmed preference after a lost Activate reply (persisted=%s)",
-    async (persisted) => {
-      acceptCreate(undefined);
-      harness.realActivation = true;
-      const currentComputer = {
-        hostId: "current-computer",
-        kind: "remote",
-        teamOwned: false,
-        route: "relay" as const,
-      } as const;
-      authority.publishFleet([currentComputer, PERSONAL_SANDBOX], null);
-      await authority.activate("current-computer");
-      harness.entry = stoppedPersonalSandboxEntry();
-      harness.authorityActivate.mockImplementationOnce(async (hostId) => {
-        if (persisted) await authority.activate(hostId);
-        throw new Error("activation reply was lost");
-      });
-      renderActions(null);
-
-      await pressStart();
-      await waitFor(() =>
-        expect(harness.authorityActivate).toHaveBeenCalledOnce(),
-      );
-
-      expect(harness.toastError).toHaveBeenCalledExactlyOnceWith(
-        "Couldn't confirm Sandbox as the app's machine. Check which machine is active, then try again.",
-      );
-      expect(useSelectionAuthorityStore.getState().preferredHostId).toBe(
-        persisted ? NEW_HOST_ID : "current-computer",
-      );
-      expect(harness.listSandboxes).not.toHaveBeenCalled();
-      expect(harness.runSandboxVerb).not.toHaveBeenCalled();
-    },
-  );
+  it("reuses the same create key for a transport retry and mints a fresh one for another press", async () => {
+    const client = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: 1, retryDelay: 0 },
+      },
+    });
+    harness.createSandbox.mockRejectedValueOnce(new Error("lost reply"));
+    renderActionsWithOrigin("epic-retry", { queryClient: client });
+    const start = await pressStart();
+    await waitFor(() => expect(harness.createSandbox).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(start.matches(":disabled")).toBe(false));
+    const [[first], [retry]] = harness.createSandbox.mock.calls;
+    expect(first.clientRequestId).toEqual(expect.any(String));
+    expect(retry.clientRequestId).toBe(first.clientRequestId);
+    await pressStart();
+    expect(harness.createSandbox.mock.calls[2][0].clientRequestId).not.toBe(
+      first.clientRequestId,
+    );
+  });
 
   it.each([
     { order: "before", replyAt: 1_000 },
@@ -760,7 +677,6 @@ describe("PoolComposerActions", () => {
     async ({ replyAt }) => {
       vi.useFakeTimers();
       acceptCreate(undefined);
-      harness.realActivation = true;
       authority.publishFleet([PERSONAL_SANDBOX], null);
       harness.entry = stoppedPersonalSandboxEntry();
       // The listed wake has its own larger budget. The late reply must still
@@ -774,9 +690,6 @@ describe("PoolComposerActions", () => {
 
       const start = await pressStart();
       await advanceClock(0);
-      expect(harness.authorityActivate).toHaveBeenCalledExactlyOnceWith(
-        NEW_HOST_ID,
-      );
       expect(harness.listSandboxes).toHaveBeenCalledOnce();
       expect(harness.runSandboxVerb).toHaveBeenCalledExactlyOnceWith(
         SANDBOX_ID,
@@ -828,14 +741,13 @@ describe("PoolComposerActions", () => {
     },
     {
       scenario:
-        "lets a saved Personal pick take over after the Start deadline without another notice",
+        "ignores a late Personal lease after the extended Start deadline without another notice",
       readyAt: 185_001,
       timedOut: true,
     },
   ])("$scenario", async ({ readyAt, timedOut }) => {
     vi.useFakeTimers();
     acceptCreate(185_000);
-    harness.realActivation = true;
     authority.publishFleet([PERSONAL_SANDBOX], null);
     harness.entry = stoppedPersonalSandboxEntry();
     harness.listSandboxes.mockImplementation(() =>
@@ -852,18 +764,11 @@ describe("PoolComposerActions", () => {
 
     const start = await pressStart();
     await advanceClock(0);
-    expect(harness.authorityActivate).toHaveBeenCalledExactlyOnceWith(
-      NEW_HOST_ID,
-    );
     expect(harness.runSandboxVerb).toHaveBeenCalledOnce();
 
     await advanceClock(readyAt);
     expect(harness.refreshWakeDirectory).toHaveBeenCalledOnce();
-    expect(useSelectionAuthorityStore.getState()).toMatchObject({
-      preferredHostId: NEW_HOST_ID,
-      targetHostId: NEW_HOST_ID,
-      servingPeer: { kind: "pool" },
-    });
+    expect(harness.place).not.toHaveBeenCalled();
     expect(start.matches(":disabled")).toBe(!timedOut);
     if (timedOut) {
       expect(harness.toastError).toHaveBeenCalledExactlyOnceWith(
@@ -877,16 +782,11 @@ describe("PoolComposerActions", () => {
 
     await changeFixture(() => {
       authority.connectComputer(NEW_HOST_ID);
-      authority.advance(RETURN_TO_TARGET_STABILITY_MS);
     });
     await advanceClock(0);
 
-    expect(useSelectionAuthorityStore.getState()).toMatchObject({
-      preferredHostId: NEW_HOST_ID,
-      targetHostId: NEW_HOST_ID,
-      effectiveHostId: NEW_HOST_ID,
-      servingPeer: { kind: "computer", hostId: NEW_HOST_ID },
-    });
+    if (timedOut) expect(harness.place).not.toHaveBeenCalled();
+    else expect(harness.place).toHaveBeenCalledExactlyOnceWith(NEW_HOST_ID);
     expect(start.matches(":disabled")).toBe(false);
     expect(harness.toastError).toHaveBeenCalledTimes(timedOut ? 1 : 0);
     expect(harness.toastWarning).not.toHaveBeenCalled();
@@ -1030,7 +930,7 @@ describe("PoolComposerActions", () => {
     const start = screen.getByRole("button", { name: "Start a sandbox" });
     expect(start.matches(":disabled")).toBe(false);
     fireEvent.click(start);
-    expect(harness.createSandbox).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(harness.createSandbox).toHaveBeenCalledTimes(2));
 
     await changeFixture(() =>
       oldCreate.resolve({ kind: "network-error", detail: "old account" }),
@@ -1066,45 +966,11 @@ describe("PoolComposerActions", () => {
       publishSandbox(sandboxHostEntry(NEW_HOST_ID, null)),
     );
     await advanceClock(0);
-    expect(harness.activate).toHaveBeenCalledTimes(1);
-    await act(personalSandboxReady);
+    expect(harness.openTransport).toHaveBeenCalledTimes(1);
+    act(personalSandboxReady);
     await advanceClock(0);
     expect(start.matches(":disabled")).toBe(false);
     expect(harness.toastError).not.toHaveBeenCalled();
-    reopened.unmount();
-  });
-
-  it("settles one Personal create and wake notice after its composer closes during activation", async () => {
-    vi.useFakeTimers();
-    acceptCreate(undefined);
-    const activation = Promise.withResolvers<ActivationOutcome>();
-    harness.activate.mockReturnValue(activation.promise);
-    const first = renderActions("epic-personal-close");
-
-    await pressStart();
-    await advanceClock(0);
-    await changeFixture(() =>
-      publishSandbox(sandboxHostEntry(NEW_HOST_ID, null)),
-    );
-    expect(harness.createSandbox).toHaveBeenCalledTimes(1);
-    expect(harness.activate).toHaveBeenCalledTimes(1);
-    first.unmount();
-
-    const reopened = renderActions("epic-personal-close");
-    const start = screen.getByRole("button", { name: "Start a sandbox" });
-    expect(start.matches(":disabled")).toBe(true);
-    fireEvent.click(start);
-    expect(harness.createSandbox).toHaveBeenCalledTimes(1);
-
-    await changeFixture(() => activation.resolve("declined"));
-    await advanceClock(0);
-
-    expect(harness.createSandbox).toHaveBeenCalledTimes(1);
-    expect(harness.activate).toHaveBeenCalledTimes(1);
-    expect(harness.toastError).toHaveBeenCalledExactlyOnceWith(
-      "Couldn't wake this sandbox",
-      { description: "Try again in a moment." },
-    );
     reopened.unmount();
   });
 
@@ -1114,7 +980,7 @@ describe("PoolComposerActions", () => {
     const first = renderActions("epic-one");
 
     fireEvent.click(first.getByRole("button", { name: "Start a sandbox" }));
-    expect(harness.createSandbox).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(harness.createSandbox).toHaveBeenCalledTimes(1));
 
     const second = renderActions("epic-two");
     fireEvent.click(
@@ -1165,7 +1031,6 @@ describe("PoolComposerActions", () => {
             route: "relay" as const,
           },
         ],
-        savedPick: "current-computer",
         readyComputers: ["current-computer"],
       });
       authority.goCold("current-computer");
@@ -1185,10 +1050,7 @@ describe("PoolComposerActions", () => {
       expect(harness.toastError).toHaveBeenCalledExactlyOnceWith(
         expect.stringMatching(copy),
       );
-      expect(harness.activate).not.toHaveBeenCalled();
-      expect(useSelectionAuthorityStore.getState().preferredHostId).toBe(
-        "current-computer",
-      );
+      expect(harness.place).not.toHaveBeenCalled();
     },
   );
 
@@ -1234,7 +1096,7 @@ describe("PoolComposerActions", () => {
     { acceptedBudget: undefined, deadline: 120_000 },
     { acceptedBudget: 185_000, deadline: 185_000 },
   ])(
-    "never asks Activate for an unlisted sandbox, even at the $deadline ms deadline",
+    "never opens a transport for an unlisted sandbox, even at the $deadline ms deadline",
     async ({ acceptedBudget, deadline }) => {
       vi.useFakeTimers();
       acceptCreate(acceptedBudget);
@@ -1246,7 +1108,7 @@ describe("PoolComposerActions", () => {
       expect(harness.toastError).not.toHaveBeenCalled();
       await advanceClock(1);
 
-      expect(harness.activate).not.toHaveBeenCalled();
+      expect(harness.openTransport).not.toHaveBeenCalled();
       expect(button.hasAttribute("disabled")).toBe(false);
       expect(harness.toastError).toHaveBeenCalledExactlyOnceWith(
         "Couldn't wake this sandbox",
@@ -1255,7 +1117,80 @@ describe("PoolComposerActions", () => {
     },
   );
 
-  it("holds Personal until that sandbox serves the app over its own ready session", async () => {
+  it.each(["new", "repeated"])(
+    "preserves a %s New agent pin when a Personal start from a chat finishes",
+    async (choice) => {
+      const destination = newConversationSurfaceKey("chat-start");
+      const pick = (hostId: string) =>
+        useSurfaceHostSelectionStore
+          .getState()
+          .setSelection(destination, hostId);
+      if (choice === "repeated") pick(COMPETING_COMPUTER.hostId);
+      harness.place.mockImplementation(pick);
+      acceptCreate(undefined);
+      publishSandbox(sandboxHostEntry(NEW_HOST_ID, null));
+      renderActionsWithOrigin("chat-start", {
+        originatingChatHostId: ORIGIN_COMPUTER.hostId,
+      });
+      const button = await pressStart();
+      await waitFor(() =>
+        expect(harness.openTransport).toHaveBeenCalledWith(NEW_HOST_ID),
+      );
+
+      await useStagedSandboxStore
+        .getState()
+        .pick(destination, null, COMPETING_COMPUTER.hostId);
+      pick(COMPETING_COMPUTER.hostId);
+      await changeFixture(() => {
+        authority.publishFleet([PERSONAL_SANDBOX, COMPETING_COMPUTER], null);
+        authority.connectComputer(NEW_HOST_ID);
+      });
+
+      await waitFor(() => expect(button.matches(":disabled")).toBe(false));
+      expect(
+        useSurfaceHostSelectionStore.getState().selections[destination],
+      ).toBe(COMPETING_COMPUTER.hostId);
+      expect(harness.closeTransport).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("preserves a New agent sandbox picked while a chat start reloads the catalogue", async () => {
+    const destination = newConversationSurfaceKey("chat-start");
+    const read = Promise.withResolvers<{ data: SandboxCatalogue }>();
+    harness.catalogue = null;
+    harness.refetchCatalogue.mockReturnValue(read.promise);
+    acceptCreate(undefined);
+    publishSandbox(sandboxHostEntry(NEW_HOST_ID, null));
+    renderActionsWithOrigin("chat-start", {
+      originatingChatHostId: ORIGIN_COMPUTER.hostId,
+    });
+    const button = await pressStart();
+    expect(harness.refetchCatalogue).toHaveBeenCalledOnce();
+
+    await useStagedSandboxStore
+      .getState()
+      .pick(destination, STAGED_NEW_TARGET, null);
+    await changeFixture(() =>
+      read.resolve({
+        data: readinessCatalogue({ warm: 0, coldCreateMeasuredMs: 60_000 }),
+      }),
+    );
+    await waitFor(() =>
+      expect(harness.openTransport).toHaveBeenCalledWith(NEW_HOST_ID),
+    );
+    await changeFixture(() => {
+      authority.publishFleet([PERSONAL_SANDBOX], null);
+      authority.connectComputer(NEW_HOST_ID);
+    });
+
+    await waitFor(() => expect(button.matches(":disabled")).toBe(false));
+    expect(harness.place).not.toHaveBeenCalled();
+    expect(
+      useStagedSandboxStore.getState().bySurface[destination]?.target,
+    ).toEqual(STAGED_NEW_TARGET);
+  });
+
+  it("pins Personal once its own session is ready while another computer serves", async () => {
     vi.useFakeTimers();
     acceptCreate(undefined);
     renderActions("epic-personal");
@@ -1265,18 +1200,17 @@ describe("PoolComposerActions", () => {
       publishSandbox(sandboxHostEntry(NEW_HOST_ID, null)),
     );
     await advanceClock(0);
-    expect(harness.activate).toHaveBeenCalledTimes(1);
-    expect(harness.activate.mock.calls[0][0].hostId).toBe(NEW_HOST_ID);
+    expect(harness.openTransport).toHaveBeenCalledExactlyOnceWith(NEW_HOST_ID);
 
-    await act(async () => {
+    await changeFixture(() => {
       authority.publishFleet([PERSONAL_SANDBOX, COMPETING_COMPUTER], null);
-      await authority.activate(NEW_HOST_ID);
     });
     expect(button.hasAttribute("disabled")).toBe(true);
 
     await changeFixture(() => {
       authority.goCold(NEW_HOST_ID);
       authority.connectComputer("other-computer");
+      authority.finishReturnDamping();
     });
     expect(useSelectionAuthorityStore.getState().servingPeer).toEqual({
       kind: "computer",
@@ -1286,10 +1220,10 @@ describe("PoolComposerActions", () => {
 
     await changeFixture(() => {
       authority.connectComputer(NEW_HOST_ID);
-      authority.advance(RETURN_TO_TARGET_STABILITY_MS);
+      authority.succeedDial(NEW_HOST_ID);
     });
     expect(button.hasAttribute("disabled")).toBe(false);
-    expect(harness.activate).toHaveBeenCalledTimes(1);
+    expect(harness.place).toHaveBeenCalledExactlyOnceWith(NEW_HOST_ID);
     expect(harness.toastError).not.toHaveBeenCalled();
   });
 
@@ -1303,20 +1237,20 @@ describe("PoolComposerActions", () => {
       publishSandbox(sandboxHostEntry(NEW_HOST_ID, null)),
     );
     await advanceClock(0);
-    expect(harness.activate).toHaveBeenCalledTimes(1);
+    expect(harness.openTransport).toHaveBeenCalledTimes(1);
 
-    await act(async () => {
+    await changeFixture(() => {
       authority.publishFleet([PERSONAL_SANDBOX, COMPETING_COMPUTER], null);
-      await authority.activate(NEW_HOST_ID);
       authority.goCold(NEW_HOST_ID);
       authority.connectComputer("other-computer");
+      authority.finishReturnDamping();
     });
     expect(button.hasAttribute("disabled")).toBe(true);
 
     await advanceClock(120_000);
 
     expect(button.hasAttribute("disabled")).toBe(false);
-    expect(harness.activate).toHaveBeenCalledTimes(1);
+    expect(harness.place).not.toHaveBeenCalled();
     expect(useSelectionAuthorityStore.getState().servingPeer).toEqual({
       kind: "computer",
       hostId: "other-computer",
@@ -1327,115 +1261,22 @@ describe("PoolComposerActions", () => {
     );
   });
 
-  it.each([
-    { result: "declined", ready: false, wantedWakeErrors: 1 },
-    { result: "reported", ready: false, wantedWakeErrors: 0 },
-    { result: "saved", ready: false, wantedWakeErrors: 1 },
-    { result: "saved", ready: true, wantedWakeErrors: 0 },
-  ] as const)(
-    "settles an unanswered activation only after its $result reply, ready=$ready",
-    async ({ result, ready, wantedWakeErrors }) => {
-      vi.useFakeTimers();
-      acceptCreate(undefined);
-      const activation = Promise.withResolvers<ActivationOutcome>();
-      harness.activate.mockReturnValue(activation.promise);
-      publishSandbox(sandboxHostEntry(NEW_HOST_ID, null));
-      renderActions("epic-personal");
-      const button = await pressStart();
-      expect(harness.activate).toHaveBeenCalledTimes(1);
-
-      await advanceClock(120_000);
-      expect(button.hasAttribute("disabled")).toBe(true);
-      expect(harness.toastError).not.toHaveBeenCalled();
-      await act(async () => {
-        if (ready) await personalSandboxReady();
-        activation.resolve(result);
-      });
-
-      expect(button.hasAttribute("disabled")).toBe(false);
-      expect(harness.toastError).toHaveBeenCalledTimes(wantedWakeErrors);
-    },
-  );
-
-  it("keeps a later computer pick when the superseded Personal sandbox misses its deadline", async () => {
-    vi.useFakeTimers();
-    acceptCreate(undefined);
-    renderActions("epic-personal");
-
-    await pressStart();
-    await changeFixture(() =>
-      publishSandbox(sandboxHostEntry(NEW_HOST_ID, null)),
-    );
-    expect(harness.activate).toHaveBeenCalledTimes(1);
-
-    await act(async () => {
-      authority.publishFleet(
-        [
-          PERSONAL_SANDBOX,
-          {
-            hostId: "later-computer",
-            kind: "remote",
-            teamOwned: false,
-            route: "relay" as const,
-          },
-        ],
-        null,
-      );
-      await authority.activate(NEW_HOST_ID);
-      authority.connectComputer("later-computer");
-      await authority.activate("later-computer");
-    });
-    await advanceClock(120_000);
-
-    expect(harness.activate).toHaveBeenCalledTimes(1);
-    expect(useSelectionAuthorityStore.getState().preferredHostId).toBe(
-      "later-computer",
-    );
-    expect(useSelectionAuthorityStore.getState().servingPeer).toEqual({
-      kind: "computer",
-      hostId: "later-computer",
-    });
-    expect(harness.toastError).toHaveBeenCalledExactlyOnceWith(
-      "Couldn't wake this sandbox",
-      { description: "Try again in a moment." },
-    );
-  });
-
-  it.each([true, false])(
-    "uses one notice when the helper's wake refusal precedes the deadline: %s",
-    async (early) => {
-      vi.useFakeTimers();
-      acceptCreate(undefined);
-      renderActions(null);
-      const button = await pressStart();
-      await changeFixture(() => publishSandbox(stoppedPersonalSandboxEntry()));
-      const showWakeRefusal = vi.fn();
-      const report = harness.activate.mock.calls[0][1];
-      if (early) await changeFixture(() => report(showWakeRefusal));
-      await advanceClock(120_000);
-      if (!early) await changeFixture(() => report(showWakeRefusal));
-
-      expect(button.hasAttribute("disabled")).toBe(false);
-      expect(showWakeRefusal).toHaveBeenCalledTimes(early ? 1 : 0);
-      expect(harness.toastError).toHaveBeenCalledTimes(early ? 0 : 1);
-    },
-  );
-
   it("pins a ready team sandbox while another computer keeps serving", async () => {
     acceptCreate(undefined);
     publishSandbox(sandboxHostEntry(NEW_HOST_ID, { id: "team", name: "Acme" }));
     renderActions("epic-team");
     await pressTeam();
     await waitFor(() =>
-      expect(harness.openTeam).toHaveBeenCalledExactlyOnceWith(NEW_HOST_ID),
+      expect(harness.openTransport).toHaveBeenCalledExactlyOnceWith(
+        NEW_HOST_ID,
+      ),
     );
     expect(harness.place).not.toHaveBeenCalled();
 
     await changeFixture(() => teamSandboxReady(true));
 
     expect(harness.place).toHaveBeenCalledExactlyOnceWith(NEW_HOST_ID);
-    expect(harness.activate).not.toHaveBeenCalled();
-    expect(harness.closeTeam).toHaveBeenCalledTimes(1);
+    expect(harness.closeTransport).toHaveBeenCalledTimes(1);
     expect(useSelectionAuthorityStore.getState().servingPeer).toEqual({
       kind: "computer",
       hostId: "other-computer",
@@ -1448,14 +1289,16 @@ describe("PoolComposerActions", () => {
     renderActions("epic-team");
     await pressTeam();
     await waitFor(() =>
-      expect(harness.openTeam).toHaveBeenCalledExactlyOnceWith(NEW_HOST_ID),
+      expect(harness.openTransport).toHaveBeenCalledExactlyOnceWith(
+        NEW_HOST_ID,
+      ),
     );
 
     await changeFixture(endPreferenceLifetime);
     await changeFixture(() => teamSandboxReady(true));
 
     expect(harness.place).not.toHaveBeenCalled();
-    expect(harness.closeTeam).toHaveBeenCalledTimes(1);
+    expect(harness.closeTransport).toHaveBeenCalledTimes(1);
     expect(
       screen
         .getByRole("button", { name: "Start a sandbox" })
@@ -1486,10 +1329,10 @@ describe("PoolComposerActions", () => {
     );
 
     expect(harness.refreshCreateDirectory).toHaveBeenCalledOnce();
-    expect(harness.activate).not.toHaveBeenCalled();
+    expect(harness.openTransport).not.toHaveBeenCalled();
   });
 
-  it("activates no Personal sandbox once the preferences of the click have ended", async () => {
+  it("opens no Personal transport once the preferences of the click have ended", async () => {
     vi.useFakeTimers();
     acceptCreate(undefined);
     renderActions("epic-personal");
@@ -1501,7 +1344,7 @@ describe("PoolComposerActions", () => {
     );
     await advanceClock(0);
 
-    expect(harness.activate).not.toHaveBeenCalled();
+    expect(harness.openTransport).not.toHaveBeenCalled();
     expect(harness.toastError).not.toHaveBeenCalled();
   });
 
@@ -1534,7 +1377,9 @@ describe("PoolComposerActions", () => {
       ),
     );
     await waitFor(() =>
-      expect(harness.openTeam).toHaveBeenCalledExactlyOnceWith(NEW_HOST_ID),
+      expect(harness.openTransport).toHaveBeenCalledExactlyOnceWith(
+        NEW_HOST_ID,
+      ),
     );
     await changeFixture(() => teamSandboxReady(false));
     await waitFor(() =>
@@ -1542,7 +1387,7 @@ describe("PoolComposerActions", () => {
     );
 
     expect(harness.createSandbox).toHaveBeenCalledTimes(1);
-    expect(harness.closeTeam).toHaveBeenCalledTimes(1);
+    expect(harness.closeTransport).toHaveBeenCalledTimes(1);
     expect(start.matches(":disabled")).toBe(false);
     expect(harness.toastError).not.toHaveBeenCalled();
     reopened.unmount();
@@ -1563,7 +1408,7 @@ describe("PoolComposerActions", () => {
       ),
     );
     await advanceClock(0);
-    expect(harness.openTeam).toHaveBeenCalledExactlyOnceWith(NEW_HOST_ID);
+    expect(harness.openTransport).toHaveBeenCalledExactlyOnceWith(NEW_HOST_ID);
 
     await advanceClock(119_000);
     expect(harness.place).not.toHaveBeenCalled();
@@ -1575,8 +1420,7 @@ describe("PoolComposerActions", () => {
     expect(harness.createSandbox).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ environmentId: "team-env" }),
     );
-    expect(harness.closeTeam).toHaveBeenCalledTimes(1);
-    expect(harness.activate).not.toHaveBeenCalled();
+    expect(harness.closeTransport).toHaveBeenCalledTimes(1);
     expect(harness.toastError).not.toHaveBeenCalled();
   });
 
@@ -1595,13 +1439,12 @@ describe("PoolComposerActions", () => {
       ),
     );
     await advanceClock(0);
-    expect(harness.openTeam).toHaveBeenCalledExactlyOnceWith(NEW_HOST_ID);
+    expect(harness.openTransport).toHaveBeenCalledExactlyOnceWith(NEW_HOST_ID);
 
     await advanceClock(120_000);
 
     expect(harness.place).not.toHaveBeenCalled();
-    expect(harness.activate).not.toHaveBeenCalled();
-    expect(harness.closeTeam).toHaveBeenCalledTimes(1);
+    expect(harness.closeTransport).toHaveBeenCalledTimes(1);
     expect(harness.toastError).toHaveBeenCalledExactlyOnceWith(
       "Couldn't wake this sandbox",
       { description: "Try again in a moment." },
@@ -1630,7 +1473,9 @@ describe("PoolComposerActions", () => {
         ),
       );
       await waitFor(() =>
-        expect(harness.openTeam).toHaveBeenCalledExactlyOnceWith(NEW_HOST_ID),
+        expect(harness.openTransport).toHaveBeenCalledExactlyOnceWith(
+          NEW_HOST_ID,
+        ),
       );
 
       if (scenario === "origin record removed") {
@@ -1639,7 +1484,9 @@ describe("PoolComposerActions", () => {
         openModalRequest(epicId, tabId, "another-chat");
       }
       await changeFixture(() => teamSandboxReady(false));
-      await waitFor(() => expect(harness.closeTeam).toHaveBeenCalledTimes(1));
+      await waitFor(() =>
+        expect(harness.closeTransport).toHaveBeenCalledTimes(1),
+      );
 
       expect(harness.place).not.toHaveBeenCalled();
       expect(harness.createSandbox).toHaveBeenCalledTimes(1);
@@ -1705,8 +1552,7 @@ describe("PoolComposerActions", () => {
       expect(harness.toastError).toHaveBeenCalledExactlyOnceWith(
         "acme's credits are short $1.20. $1.20 more starts this sandbox for an hour.",
       );
-      expect(harness.activate).not.toHaveBeenCalled();
-      expect(harness.openTeam).not.toHaveBeenCalled();
+      expect(harness.openTransport).not.toHaveBeenCalled();
       expect(harness.place).not.toHaveBeenCalled();
     },
   );
@@ -1730,14 +1576,15 @@ describe("PoolComposerActions", () => {
       ),
     );
     await waitFor(() =>
-      expect(harness.openTeam).toHaveBeenCalledExactlyOnceWith(NEW_HOST_ID),
+      expect(harness.openTransport).toHaveBeenCalledExactlyOnceWith(
+        NEW_HOST_ID,
+      ),
     );
     await changeFixture(() => teamSandboxReady(true));
 
     await waitFor(() =>
       expect(harness.place).toHaveBeenCalledExactlyOnceWith(NEW_HOST_ID),
     );
-    expect(harness.activate).not.toHaveBeenCalled();
     expect(useSelectionAuthorityStore.getState().servingPeer).toEqual({
       kind: "computer",
       hostId: "other-computer",
@@ -1886,7 +1733,7 @@ describe("PoolComposerActions", () => {
         });
       }
 
-      expect(harness.activate).not.toHaveBeenCalled();
+      expect(harness.openTransport).not.toHaveBeenCalled();
       const start = screen.getByRole("button", { name: "Start a sandbox" });
       const connect = screen.getByRole("button", {
         name: "Connect a computer",
@@ -1991,9 +1838,9 @@ describe("PoolComposerActions", () => {
     await pressTeam();
     await waitFor(() => expect(attachTeam).toHaveBeenCalledTimes(1));
 
-    await act(async () => {
+    act(() => {
       authority.connectComputer(COMPETING_COMPUTER.hostId);
-      await authority.activate(COMPETING_COMPUTER.hostId);
+      authority.finishReturnDamping();
     });
     expect(useSelectionAuthorityStore.getState().servingPeer).toEqual({
       kind: "computer",

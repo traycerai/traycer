@@ -136,7 +136,6 @@ function createWrapper(): (props: {
 function setEffectiveHost(hostId: string | null): void {
   useSelectionAuthorityStore.getState().applyKernelSnapshot({
     attached: true,
-    preferredHostId: hostId,
     targetHostId: hostId,
     effectiveHostId: hostId,
     servingPeer: hostId === null ? null : { kind: "computer", hostId },
@@ -1135,7 +1134,7 @@ describe("useNotificationActivation origin-host guard (P0-1)", () => {
     });
   });
 
-  it("reports failure when the active host rebinds during routing for a host feed", () => {
+  it("reports failure when the serving host rebinds during routing for a host feed", () => {
     const onResult = vi.fn();
     // Capture-before-route / check-after-route: move the APP-WIDE POINTER as
     // a side effect of navigate, so the post-route check sees host B. Before
@@ -1175,7 +1174,7 @@ describe("useNotificationActivation origin-host guard (P0-1)", () => {
     ).toBe(false);
   });
 
-  it("reports success when the active host stays put during routing (control)", () => {
+  it("reports success when the serving host stays put during routing (control)", () => {
     const onResult = vi.fn();
     const hook = renderHook(() => useNotificationActivation(), {
       wrapper: createWrapper(),

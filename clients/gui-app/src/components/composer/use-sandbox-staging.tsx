@@ -1,5 +1,7 @@
 import { useCallback, useMemo, type ReactNode } from "react";
 import { create } from "zustand";
+import { confirmSandboxPick } from "@/components/composer/use-pool-sandbox-default";
+import { usePoolComputerUnavailable } from "@/hooks/host/use-pool-computer-unavailable";
 import { useQueryClient } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
@@ -313,6 +315,7 @@ export function useSandboxStaging(input: {
   const { forkOnNew } = input;
   const { memoryHostId } = input;
   const chooseAnotherHostLabel = useStageFallbackHostLine(memoryHostId);
+  const poolUnavailable = usePoolComputerUnavailable(memoryHostId);
   const { surface } = input;
   const surfaceKey = surface === null ? "" : surface.surfaceKey;
   const task = surface === null ? null : surface.task;
@@ -440,6 +443,9 @@ export function useSandboxStaging(input: {
     [forkOnNew, surfaceKey],
   );
 
+  const composerViewerId = viewerUserId.length === 0 ? null : viewerUserId;
+  const created = listedCreatedSandbox(stage, input.hosts, composerViewerId);
+
   const stageNew = useCallback(
     (facts: NewRowFacts): boolean => {
       if (facts.shape === null || catalogue === null) {
@@ -453,10 +459,13 @@ export function useSandboxStaging(input: {
       if (
         forkOnNew === null &&
         current?.target.kind === "new" &&
+        created === null &&
         stageConfigurationKey(current.target.configuration) ===
           stageConfigurationKey(facts.configuration)
-      )
+      ) {
+        confirmSandboxPick(current.target);
         return true;
+      }
       const provider = stageProviderForShape(catalogue, facts.shape);
       placeNew({
         kind: "new",
@@ -477,6 +486,7 @@ export function useSandboxStaging(input: {
     [
       catalogue,
       catalogueState,
+      created,
       forkOnNew,
       memoryHostId,
       placeNew,
@@ -531,10 +541,6 @@ export function useSandboxStaging(input: {
 
   const wakeHint = stageWakeHint(surface);
   const composer = useMemo<HostSwitcherComposerMode>(() => {
-    // The picker's own rule: an agent's burst sandbox and Automations are
-    // offered only under In this task, and a teammate's team sandbox stays on
-    // the team's page.
-    const composerViewerId = viewerUserId.length === 0 ? null : viewerUserId;
     const titles = creatorTitles.split("\n");
     const creatorName = (agentId: string): string | null => {
       const title = titles[creatorIds.indexOf(agentId)] ?? "";
@@ -542,6 +548,10 @@ export function useSandboxStaging(input: {
     };
     return {
       viewerUserId: composerViewerId,
+      showConnectComputer:
+        poolUnavailable &&
+        surface !== null &&
+        surface.openTerminalInstead !== null,
       inThisTask,
       refusalFor: restingStageRefusal,
       isInTaskAtDispatch: (host) => {
@@ -600,16 +610,9 @@ export function useSandboxStaging(input: {
         memoryHostId === null
           ? null
           : (lastConfigurationByHost[memoryHostId] ?? null),
-      stagedConfigurationKey:
-        stage === null || stage.target.kind !== "new"
-          ? null
-          : stageConfigurationKey(stage.target.configuration),
-      stagedHostId:
-        stage?.target.kind === "existing" ? stage.target.hostId : null,
+      ...stagedPickerSelection(stage, created, stagedFacts, input.hosts),
       pickMode: forkOnNew === null ? "stage" : "fork",
       stageWakeHint: wakeHint,
-      stagedLabel:
-        stage === null ? null : stagedLabel(stage, stagedFacts, input.hosts),
       // Running, not settled: a refusal or a failure ends the wait.
       stagedBusy:
         stage !== null && stage.phase !== "staged" && stage.failure === null,
@@ -662,6 +665,8 @@ export function useSandboxStaging(input: {
     costs,
     creatorIds,
     creatorTitles,
+    composerViewerId,
+    created,
     epicId,
     forkOnNew,
     inThisTask,
@@ -670,6 +675,8 @@ export function useSandboxStaging(input: {
     memoryHostId,
     now,
     openSettings,
+    poolUnavailable,
+    surface,
     reachFor,
     rows,
     setSheetKey,
@@ -798,6 +805,52 @@ function stagedNewFacts(
       stageBalanceMc(user, target.configuration, teamBalanceMc),
       price,
     ),
+  };
+}
+
+// The create can be listed before handoff. Match only a row the picker
+// offers. Selecting it through onPickHost would retire the pending send.
+export function listedCreatedSandbox(
+  stage: StagedSandbox | null,
+  hosts: readonly HostScopeOption[],
+  userId: string | null,
+): HostScopeOption | null {
+  if (
+    stage?.target.kind !== "new" ||
+    stage.createdHostId === null ||
+    stage.createdSandboxId === null
+  )
+    return null;
+  return (
+    hosts.find(
+      (host) =>
+        host.hostId === stage.createdHostId &&
+        host.sandbox?.summary?.id === stage.createdSandboxId &&
+        hostOptionPickerGroup(host, false, { userId }) === "sandbox",
+    ) ?? null
+  );
+}
+
+function stagedPickerSelection(
+  stage: StagedSandbox | null,
+  created: HostScopeOption | null,
+  facts: NewRowFacts | null,
+  hosts: readonly HostScopeOption[],
+) {
+  if (created !== null)
+    return {
+      stagedConfigurationKey: null,
+      stagedHostId: created.hostId,
+      stagedLabel: created.name,
+    };
+  return {
+    stagedConfigurationKey:
+      stage?.target.kind === "new"
+        ? stageConfigurationKey(stage.target.configuration)
+        : null,
+    stagedHostId:
+      stage?.target.kind === "existing" ? stage.target.hostId : null,
+    stagedLabel: stage === null ? null : stagedLabel(stage, facts, hosts),
   };
 }
 

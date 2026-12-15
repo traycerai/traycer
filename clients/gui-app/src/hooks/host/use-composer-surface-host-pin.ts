@@ -95,8 +95,7 @@ export function useComposerSurfaceHostKey(): string {
  * composer performs must address (the composer is
  * placement, and its resolved host decides where a chat/epic lives for life).
  *
- * Writing it is the ONLY thing the composer's host picker does: it never
- * moves the app-wide selection, which is Settings ▸ Activate's alone.
+ * A pick affects only this window's composer.
  */
 export function useComposerSurfaceHostPin(): SurfaceHostPin {
   const surfaceKey = useComposerSurfaceHostKey();
