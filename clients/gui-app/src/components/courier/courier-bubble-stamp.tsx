@@ -204,15 +204,7 @@ function BubbleStamp(props: {
       className={cn("text-ui-xs tabular-nums", STAMP_TONE[props.side])}
     >
       <span>
-        {waiting === null ? (
-          waitingRoom ? (
-            <span className="invisible">{WAITING_LABEL}</span>
-          ) : null
-        ) : waiting.onOpen === null ? (
-          <span data-testid="courier-waiting">{WAITING_LABEL}</span>
-        ) : (
-          <WaitingButton onOpen={waiting.onOpen} />
-        )}
+        {waitingRoom ? <WaitingWord waiting={waiting} /> : null}
         {waitingRoom && time !== null ? (
           <span aria-hidden className={cn(waiting === null && "invisible")}>
             {WAITING_SEPARATOR}
@@ -224,6 +216,23 @@ function BubbleStamp(props: {
       </span>
     </span>
   );
+}
+
+/**
+ * "Waiting": hidden while the message is not waiting, its place kept; text
+ * where nothing it waits for can be ended; else the button.
+ */
+function WaitingWord(props: {
+  readonly waiting: CourierBubbleWaiting | null;
+}): ReactNode {
+  const { waiting } = props;
+  if (waiting === null) {
+    return <span className="invisible">{WAITING_LABEL}</span>;
+  }
+  if (waiting.onOpen === null) {
+    return <span data-testid="courier-waiting">{WAITING_LABEL}</span>;
+  }
+  return <WaitingButton onOpen={waiting.onOpen} />;
 }
 
 /**
