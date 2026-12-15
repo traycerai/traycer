@@ -4364,18 +4364,20 @@ export class DesktopStateService {
       input !== "edit" &&
       taken === undefined &&
       !this.draftTakeSlots.has(draftTakeSlotKey(address));
-    // The served record omits unverified rows. Never grant a hidden row
-    // the fresh ID's rights by remapping a first keystroke onto it. An
-    // empty successor from a send still owns the address.
-    const hidden =
+    // A first edit used to write its allocated ID before authorship.
+    // An ordinary row (including a replica unseen in this window) cannot
+    // claim that ID's rights. Preserve an empty successor only when the
+    // ledger knows it is live. In-memory admissions above always win.
+    const useAllocation =
       mayReplace &&
       input === "first" &&
       current !== null &&
-      current.row !== null &&
-      this.landingStagingRetirements?.retiredState(current.draftId) !== "live";
+      (current.row !== null ||
+        this.landingStagingRetirements?.retiredState(current.draftId) !==
+          "live");
     const slot = admitAuthoredDraftEdit(
       edit,
-      hidden ? null : current,
+      useAllocation ? null : current,
       mayReplace && input === "fork",
     );
     if (slot === null) return null;

@@ -20,6 +20,7 @@ import { ManualSendsClock } from "./undelivered-sends-test-main";
 import {
   address,
   createMirroredDraftDeliveryHarness,
+  dispatchCaptured,
   identity,
   mountEchoHost,
   type Renderer,
@@ -30,6 +31,7 @@ const COMPOSER_KEY = "traycer-gui-app:composer-drafts-by-task";
 const COMPOSER_FILE = "composer-drafts-by-task.json";
 
 const harness = createMirroredDraftDeliveryHarness();
+const priorLaunch = createMirroredDraftDeliveryHarness();
 
 afterEach(() => {
   cleanup();
@@ -440,4 +442,56 @@ it("forks a replica over a used lease restored from disk without transferring th
   expect(saved).toContain("local");
   await act(() => host.session.flush(null));
   expect(host.upserts).toMatchObject([{ draftId: fresh, supersedes: id }]);
+});
+
+it("keeps a first edit over a disk-only lease when the ledger recovers an earlier Send", async () => {
+  const before = await priorLaunch.start();
+  before.renderer.composer.setAuthoredComposerSnapshot(
+    address,
+    identity.hostId,
+    typedDocument("previous"),
+    { from: 1, to: 1 },
+  );
+  await before.main.flush();
+  const { draftId } =
+    before.renderer.composer.readComposerDraftSnapshot(address);
+  if (draftId === null) throw new Error("expected previous ID");
+  dispatchCaptured(before.renderer);
+  const ledgerFile = await readFile(
+    join(before.main.directory, "landing-sends.json"),
+    "utf8",
+  );
+  expect(ledgerFile).toContain(draftId);
+
+  const { main, ledger } = await launchOverSeededFile(
+    {
+      drafts: {},
+      pendingSubmittedDraftDeletes: NO_FENCES,
+      draftSlotsByAddress: { [key(identity.chatId)]: { draftId, used: false } },
+    },
+    "not a ledger file",
+  );
+  const editor = await harness.openRenderer(main, ledger, "w2");
+  expect(ledger.store.retiredState(draftId)).toBe("unknown");
+  editor.composer.setAuthoredComposerSnapshot(
+    address,
+    identity.hostId,
+    typedDocument("new text"),
+    { from: 9, to: 9 },
+  );
+  const fresh = editor.composer.readComposerDraftSnapshot(address).draftId;
+  expect(fresh).toEqual(expect.any(String));
+  expect(fresh).not.toBe(draftId);
+  await main.flush();
+  expect(ledger.store.retiredState(draftId)).toBe("unknown");
+
+  await writeFile(join(main.directory, "landing-sends.json"), ledgerFile);
+  ledger.store.load();
+  await main.flush();
+  expect(ledger.store.retiredState(draftId)).toBe("retired");
+  const sibling = await harness.openRenderer(main, ledger, "w3");
+  expect(sibling.composer.readComposerDraftSnapshot(address)).toMatchObject({
+    draftId: fresh,
+    content: typedDocument("new text"),
+  });
 });

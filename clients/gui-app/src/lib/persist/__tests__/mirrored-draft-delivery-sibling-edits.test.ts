@@ -14,6 +14,7 @@ import {
   address,
   base,
   dispatchCaptured,
+  mountEchoHost,
   parkComposerProjection,
   target,
 } from "./mirrored-draft-delivery-test-support";
@@ -269,3 +270,51 @@ it.each([undefined, "legacy-composer-chat"])(
     ).toBeNull();
   },
 );
+
+it("keeps the first key in a blank sibling off an unseen replica ID", async () => {
+  const { main, ledger, renderer } = await start();
+  const release = parkComposerProjection(main, "w2");
+  const editor = await openRenderer(main, ledger, "w2");
+  const host = mountEchoHost(editor, target.hostId);
+  harness.cleanup.push(() =>
+    editor.mirror.releaseDraftMirrorSession(target.hostId),
+  );
+  await host.subscribed;
+  editor.mirror.bindComposerDraftHost(address, target.hostId);
+  harness.cleanup.push(() =>
+    editor.mirror.unbindComposerDraftHost(address, target.hostId),
+  );
+  expect(
+    renderer.composer.applyComposerHostDocument({
+      ...mirroredDraft({
+        draftId: "unseen-replica",
+        kind: "chat-composer",
+        chatId: address.chatId,
+        content: MESSAGE_CONTENT,
+      }),
+      origin: "replica",
+      ownerHostId: "other-host",
+      adoption: { state: "adopted", hostId: "other-host" },
+    }),
+  ).toBe(true);
+  await main.flush();
+  expect(editor.composer.readComposerDraftSnapshot(address).draftId).toBeNull();
+  editor.composer.setAuthoredComposerSnapshot(
+    address,
+    target.hostId,
+    editedContent,
+    { from: 1, to: 1 },
+  );
+  const fresh = editor.composer.readComposerDraftSnapshot(address).draftId;
+  expect(fresh).toEqual(expect.any(String));
+  expect(fresh).not.toBe("unseen-replica");
+  await main.flush();
+  release();
+  await host.session.flush(null);
+  expect(host.upserts.map((write) => write.draftId)).toEqual([fresh]);
+  const reopened = await openRenderer(main, ledger, "w3");
+  expect(reopened.composer.readComposerDraftSnapshot(address)).toMatchObject({
+    draftId: fresh,
+    content: editedContent,
+  });
+});
