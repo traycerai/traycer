@@ -2,12 +2,10 @@ import {
   Fragment,
   use,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type ReactNode,
-  type RefObject,
 } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { useStore } from "zustand";
@@ -27,6 +25,7 @@ import { ChatDockCompactChip } from "@/components/chat/chat-dock-compact-chip";
 import {
   CHAT_DOCK_LIST_MAX_HEIGHT_CLASS,
   CHAT_DOCK_LIST_MAX_HEIGHT_CSS,
+  useChatDockListFit,
 } from "@/components/chat/chat-dock-overlay-list";
 import { OpenRequestsShownContext } from "@/components/chat/open-requests-shown";
 import {
@@ -146,7 +145,7 @@ export function OpenRequestsList(props: {
   const [currentId, setCurrentId] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
-  useListKeepsLineInPane(listRef);
+  useChatDockListFit(listRef, CHAT_DOCK_LIST_MAX_HEIGHT_CSS);
   const current = entries.findIndex((entry) => entry.request.id === currentId);
   const land = (entry: OpenRequestEntry): void => {
     setCurrentId(entry.request.id);
@@ -232,55 +231,6 @@ export function OpenRequestsList(props: {
       />
     </div>
   );
-}
-
-/** What the list leaves between the dock's line and the pane's top edge. */
-const LIST_LINE_MARGIN_PX = 8;
-
-/**
- * Keeps the dock's line, and so the chip that opened the list, inside the
- * pane: everything under the line (a question card, the message box) takes
- * the height it takes, and the list gets what the pane has left, never more
- * than every chip's list keeps. Shrinking the list moves the line down by
- * the same amount, so one measure settles it.
- *
- * Measured whenever the lower stack as a whole changes height (whatever in
- * it grew: a card arriving, a child's card opening, the box growing) or the
- * pane does. The stack is a bottom-anchored block whose children reach it
- * through `display: contents` wrappers, and its height is what the transcript
- * insets itself by, so the list cannot simply be the one flex child that
- * shrinks. Written to the element's style rather than held in state: it is
- * the box's own geometry, and nothing reads it back.
- */
-function useListKeepsLineInPane(
-  listRef: RefObject<HTMLDivElement | null>,
-): void {
-  useLayoutEffect(() => {
-    const list = listRef.current;
-    if (list === null) return undefined;
-    const pane = list.closest<HTMLElement>("[data-chat-pane]");
-    const fit = (): void => {
-      const dock = list.closest('[data-testid="chat-lower-dock"]');
-      if (dock === null) return;
-      const line = dock.querySelector<HTMLElement>(
-        '[data-testid="chat-dock-chip-row"]',
-      );
-      if (line === null) return;
-      const paneTop = pane === null ? 0 : pane.getBoundingClientRect().top;
-      const spare =
-        line.getBoundingClientRect().top - paneTop - LIST_LINE_MARGIN_PX;
-      const room = Math.max(0, list.getBoundingClientRect().height + spare);
-      list.style.maxHeight = `min(${CHAT_DOCK_LIST_MAX_HEIGHT_CSS}, ${room}px)`;
-    };
-    fit();
-    const observer = new ResizeObserver(fit);
-    const stack = list.closest("[data-chat-lower-surfaces-overlay]");
-    if (stack !== null) observer.observe(stack);
-    if (pane !== null) observer.observe(pane);
-    return () => {
-      observer.disconnect();
-    };
-  }, [listRef]);
 }
 
 /**
