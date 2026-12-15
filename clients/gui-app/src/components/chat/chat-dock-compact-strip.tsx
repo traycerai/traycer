@@ -1170,11 +1170,13 @@ function useWordsFit(pill: HTMLDivElement | null, hasWords: boolean): boolean {
     if (line === null || !hasWords) return undefined;
     const observer = new ResizeObserver(measure);
     observer.observe(line);
-    const fonts = line.ownerDocument.fonts;
-    fonts.addEventListener("loadingdone", measure);
+    // Not every document has a font set (a test's DOM, an old web view); the
+    // words are measured without it there, and nothing else depends on it.
+    const fonts: FontFaceSet | undefined = line.ownerDocument.fonts;
+    fonts?.addEventListener("loadingdone", measure);
     return () => {
       observer.disconnect();
-      fonts.removeEventListener("loadingdone", measure);
+      fonts?.removeEventListener("loadingdone", measure);
     };
   }, [line, hasWords, measure]);
   return shown;
