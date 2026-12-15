@@ -18,11 +18,10 @@ import {
   formatChordForDisplay,
   type ChordString,
 } from "@/lib/keybindings/chord";
-import { advertisedChord } from "@/lib/keybindings/shortcut-hints";
 import { cn } from "@/lib/utils";
 import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
 import { useNotificationsNeedsYouCount } from "@/stores/notifications/needs-you-task-count-store";
-import { useBindingForAction } from "@/stores/settings/keybinding-store";
+import { useShownChord } from "@/stores/settings/keybinding-store";
 import { isHistoryPath } from "@/stores/tabs/kinds/history";
 import {
   useSystemOverlayActive,
@@ -74,7 +73,7 @@ export function SideStripNewTask(props: {
 }): ReactNode {
   const collapsed = props.variant === "collapsed";
   const placement = useColumnOverlayPlacement("top");
-  const chord = advertisedChord(useBindingForAction("epic.new"));
+  const chord = useShownChord("epic.new");
   const shortcut = chord === null ? null : formatChordForDisplay(chord);
   const tooltip =
     shortcut === null ? NEW_TASK_LABEL : `${NEW_TASK_LABEL} (${shortcut})`;
@@ -504,7 +503,7 @@ function AllTasksNavRow(props: {
   const historyOverlayActive = useSystemOverlayActive("history");
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const active = isHistoryPath(pathname) || historyOverlayActive;
-  const chord = useBindingForAction("app.history.open");
+  const chord = useShownChord("app.history.open");
   const shortcut = chord === null ? null : formatChordForDisplay(chord);
   const tooltip = shortcut === null ? "All tasks" : `All tasks (${shortcut})`;
   return (

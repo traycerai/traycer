@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useMutation, type UseMutationResult } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -150,6 +150,7 @@ interface KeybindingListProps {
 
 function KeybindingList(props: KeybindingListProps) {
   const { actionIds, bindings, setBinding, clearBinding } = props;
+  const listId = useId();
   return (
     <div className="overflow-hidden rounded-xl border border-border/60 bg-card/40">
       <ul className="divide-y divide-border/40">
@@ -160,6 +161,7 @@ function KeybindingList(props: KeybindingListProps) {
           // says why no other surface shows it in a browser tab.
           const keptByBrowser =
             meta.kind === "chord" && chord !== null && browserKeepsChord(chord);
+          const noteId = keptByBrowser ? `${listId}-${id}-browser-note` : null;
           return (
             <li
               key={id}
@@ -169,12 +171,15 @@ function KeybindingList(props: KeybindingListProps) {
                 <span className="truncate text-ui-sm text-foreground">
                   {meta.label}
                 </span>
-                {keptByBrowser ? (
-                  <span className="text-ui-xs text-muted-foreground">
+                {noteId === null ? null : (
+                  <span
+                    id={noteId}
+                    className="text-ui-xs text-muted-foreground"
+                  >
                     The browser uses this key in a tab; choose another to use it
                     here.
                   </span>
-                ) : null}
+                )}
               </span>
               {meta.kind === "digit" ? (
                 <DigitBindingDisplay actionId={id} chord={chord} />
@@ -184,6 +189,7 @@ function KeybindingList(props: KeybindingListProps) {
                   value={chord}
                   onChange={(next) => setBinding(id, next)}
                   onClear={() => clearBinding(id)}
+                  describedBy={noteId}
                 />
               )}
             </li>
@@ -389,6 +395,7 @@ function SummonHotkeyRow(props: SummonHotkeyRowProps) {
             disabled={mutation.isPending}
             clearResolvesTo={GLOBAL_SHORTCUT_DEFAULT_CHORDS.summon}
             label="the summon shortcut"
+            describedBy={null}
             onCapture={(chord) => {
               setEnableConflictMessage(null);
               mutation.mutate({ enabled: status.intent.enabled, chord });

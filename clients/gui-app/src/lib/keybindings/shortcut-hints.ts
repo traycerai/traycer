@@ -32,15 +32,34 @@ const BROWSER_KEPT_CHORDS: ReadonlySet<ChordString> = new Set(
 );
 
 /**
+ * Display modes of a page installed as an app (Chrome's "Install" or "Open as
+ * window", with or without a manifest). Chromium reserves no keys in an app
+ * window, so the page receives every chord there.
+ */
+const APP_WINDOW_DISPLAY_MODES = [
+  "standalone",
+  "minimal-ui",
+  "window-controls-overlay",
+] as const;
+
+function isAppWindow(): boolean {
+  if (typeof window.matchMedia !== "function") return false;
+  return APP_WINDOW_DISPLAY_MODES.some(
+    (mode) => window.matchMedia(`(display-mode: ${mode})`).matches,
+  );
+}
+
+/**
  * Whether this is the app in a browser tab and the browser keeps `chord`, so
- * pressing it can never reach the app. The desktop shell receives every
- * chord, and the installed mobile app is not a browser tab.
+ * pressing it can never reach the app. The desktop shell, the installed mobile
+ * app and an installed app window are not browser tabs.
  */
 export function browserKeepsChord(chord: ChordString): boolean {
   return (
+    BROWSER_KEPT_CHORDS.has(canonicalChord(chord)) &&
     !isFramelessDesktop() &&
     !isMobileApp() &&
-    BROWSER_KEPT_CHORDS.has(canonicalChord(chord))
+    !isAppWindow()
   );
 }
 
