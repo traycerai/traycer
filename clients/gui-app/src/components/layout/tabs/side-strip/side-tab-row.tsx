@@ -562,7 +562,7 @@ function ExpandedContent(
           )}
           <span className="block min-w-0 flex-1">
             <span
-              ref={titleRef}
+              ref={props.hoverCardOnOverflow ? titleRef : null}
               className={cn(
                 // A half fades at its edge as a row does: the strip cuts
                 // every title one way.

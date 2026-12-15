@@ -32,7 +32,7 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import type { ChatSearchBaseRequest } from "@/hooks/chats/use-chat-search-query";
 import { useOpenTaskChatSearchHit } from "@/hooks/chats/use-open-task-chat-search-hit";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import { useVirtualKeyboardInset } from "@/hooks/ui/use-virtual-keyboard-inset";
+import { useVirtualKeyboardInsetWhen } from "@/hooks/ui/use-virtual-keyboard-inset";
 import { openThread } from "@/lib/bots-in-tasks";
 import { taskChatTileRef } from "@/lib/bots-in-tasks/open-task-pane";
 import {
@@ -497,8 +497,8 @@ function searchStatusLine(total: number, waiting: boolean): string {
  */
 function KeyboardSpacer(): ReactNode {
   const inDrawer = useTaskPanelDrawerClose() !== null;
-  const inset = useVirtualKeyboardInset();
-  if (!inDrawer || isMobileApp() || inset === 0) return null;
+  const inset = useVirtualKeyboardInsetWhen(inDrawer && !isMobileApp());
+  if (inset === 0) return null;
   return <div aria-hidden style={{ height: inset }} className="shrink-0" />;
 }
 

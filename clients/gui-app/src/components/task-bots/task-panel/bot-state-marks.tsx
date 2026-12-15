@@ -195,7 +195,7 @@ export function BotNameBesideMarks(props: {
   readonly className: string | undefined;
 }): ReactNode {
   const ref = useRef<HTMLSpanElement | null>(null);
-  const floor = useNameFloor(ref, props.title);
+  const floor = useNameFloor(ref, props.title, null);
   return (
     <span
       ref={ref}

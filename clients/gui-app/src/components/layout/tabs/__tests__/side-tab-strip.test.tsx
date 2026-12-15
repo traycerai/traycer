@@ -47,6 +47,7 @@ import {
   MobileStripFormContext,
 } from "@/components/layout/tabs/mobile-strip-form-context";
 import { SheetJoinScope } from "@/components/layout/tabs/sheet-join";
+import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
 import {
   SIDE_STRIP_RAIL_WIDTH_PX,
   SIDE_STRIP_SNAP_TO_RAIL_BELOW_PX,
@@ -836,6 +837,8 @@ function expectTopBlockAndFoot(): void {
 
 interface RevealShim {
   readonly scrolled: () => number;
+  readonly reads: () => number;
+  readonly resetReads: () => void;
   readonly restore: () => void;
 }
 
@@ -861,20 +864,24 @@ function installRevealGeometry(
     node !== null && node.hasAttribute("data-layout-passive-members");
   const isSection = (node: Element | null): boolean =>
     node !== null && node.hasAttribute("data-strip-section");
+  let reads = 0;
   HTMLElement.prototype.getBoundingClientRect = function boxFor(
     this: HTMLElement,
   ): DOMRect {
-    if (isScroller(this)) return new DOMRect(0, 0, 200, 300);
+    if (isScroller(this)) {
+      return new DOMRect(0, 0, 200, 300);
+    }
     const holdsSelection =
       this.querySelector('[aria-selected="true"]') !== null ||
       this.getAttribute("aria-selected") === "true";
     if (!holdsSelection) return new DOMRect(0, 0, 0, 0);
+    if (this.hasAttribute("data-strip-item-id") || isSection(this)) reads += 1;
     const box = memberBox();
     if (isSection(this)) return new DOMRect(0, 0, 200, box.bottom + 200);
     if (!isScroller(this.parentElement) && !isSection(this.parentElement)) {
       return new DOMRect(0, 0, 0, 0);
     }
-    return new DOMRect(0, box.top, 200, box.bottom - box.top);
+    return new DOMRect(0, box.top - scrolled, 200, box.bottom - box.top);
   };
   let scrolled = 0;
   Object.defineProperty(Element.prototype, "scrollTop", {
@@ -886,6 +893,10 @@ function installRevealGeometry(
   });
   return {
     scrolled: () => scrolled,
+    reads: () => reads,
+    resetReads: () => {
+      reads = 0;
+    },
     restore: () => {
       // jsdom defines the method on `Element`, so without an own descriptor
       // the override is the one own property to remove.
@@ -1282,22 +1293,162 @@ describe("<SideTabStrip />", () => {
     const refs = openEpicTabs(["Alpha", "Beta"]);
     let selected = { top: 0, bottom: 32 };
     const geometry = installRevealGeometry(() => selected);
+    DeliverableResizeObserver.instances.clear();
+    vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
     try {
       await renderStrip("/elsewhere", LEFT_STRIP);
       await screen.findByTestId("tab-epic-e-beta");
       expect(geometry.scrolled()).toBe(0);
+      act(() => DeliverableResizeObserver.deliver());
 
       // Beta's row sits 100px past the scroller's 300px bottom edge.
       selected = { top: 368, bottom: 400 };
       const beta = refs.at(1);
       if (beta === undefined) throw new Error("expected two tabs");
+      geometry.resetReads();
+      act(() => {
+        useTabsStore.setState({ activeItemId: tabItemId(beta) });
+      });
+      expect(geometry.reads()).toBeGreaterThan(0);
+      expect(geometry.scrolled()).toBe(100);
+
+      geometry.resetReads();
+      act(() => DeliverableResizeObserver.deliver());
+      expect(geometry.reads()).toBe(0);
+      expect(geometry.scrolled()).toBe(100);
+    } finally {
+      geometry.restore();
+      DeliverableResizeObserver.instances.clear();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("skips selected geometry when an activated row fits in the scroller", async () => {
+    const refs = openEpicTabs(["Alpha", "Beta"]);
+    const selected = { top: 40, bottom: 72 };
+    const geometry = installRevealGeometry(() => selected);
+    DeliverableResizeObserver.instances.clear();
+    vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
+    try {
+      await renderStrip("/elsewhere", LEFT_STRIP);
+      const scroller = screen.getByTestId("header-tab-strip-scroll");
+      Object.defineProperties(scroller, {
+        clientHeight: { configurable: true, value: 300 },
+        scrollHeight: { configurable: true, value: 300 },
+      });
+      const beta = refs.at(1);
+      if (beta === undefined) throw new Error("expected two tabs");
+      geometry.resetReads();
+
       act(() => {
         useTabsStore.setState({ activeItemId: tabItemId(beta) });
       });
 
-      expect(geometry.scrolled()).toBe(100);
+      expect(geometry.reads()).toBe(0);
+      expect(geometry.scrolled()).toBe(0);
     } finally {
       geometry.restore();
+      DeliverableResizeObserver.instances.clear();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps the reveal position across two activations before observer delivery", async () => {
+    const refs = openEpicTabs(["Alpha", "Beta"]);
+    const alpha = refs.at(0);
+    const beta = refs.at(1);
+    if (alpha === undefined || beta === undefined)
+      throw new Error("expected two tabs");
+    const geometry = installRevealGeometry(() =>
+      useTabsStore.getState().activeItemId === tabItemId(alpha)
+        ? { top: 260, bottom: 292 }
+        : { top: 292, bottom: 324 },
+    );
+    DeliverableResizeObserver.instances.clear();
+    vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
+    try {
+      await renderStrip("/elsewhere", LEFT_STRIP);
+      const scroller = screen.getByTestId("header-tab-strip-scroll");
+      Object.defineProperties(scroller, {
+        clientHeight: { configurable: true, value: 300 },
+        scrollHeight: { configurable: true, value: 600 },
+      });
+
+      act(() => {
+        useTabsStore.setState({ activeItemId: tabItemId(beta) });
+      });
+      expect(geometry.scrolled()).toBe(24);
+
+      act(() => {
+        useTabsStore.setState({ activeItemId: tabItemId(alpha) });
+      });
+      expect(geometry.scrolled()).toBe(24);
+    } finally {
+      geometry.restore();
+      DeliverableResizeObserver.instances.clear();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("reveals after an inactive close before focus recovery, without a second observer read", async () => {
+    const refs = openEpicTabs(["Alpha", "Beta", "Gamma"]);
+    const inactive = refs[1];
+    const selected = refs[2];
+    let member = { top: 368, bottom: 400 };
+    const geometry = installRevealGeometry(() => member);
+    DeliverableResizeObserver.instances.clear();
+    vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
+    let recoveryScrollTop: number | null = null;
+    const onFocus = (event: FocusEvent): void => {
+      if (
+        event.target instanceof HTMLElement &&
+        event.target.matches(
+          '[data-section-new], [data-section-fold], [data-testid="task-list-environment-switcher"]',
+        )
+      )
+        recoveryScrollTop = geometry.scrolled();
+    };
+    try {
+      act(() => {
+        useTabsStore.getState().focusRef(selected);
+      });
+      await renderStrip("/elsewhere", LEFT_STRIP);
+      const scroller = screen.getByTestId("header-tab-strip-scroll");
+      act(() => DeliverableResizeObserver.deliver());
+      expect(geometry.scrolled()).toBe(100);
+
+      // The user has scrolled away from the selected row. Removing the
+      // inactive row before it moves the still selected row up by one line.
+      scroller.scrollTop = 0;
+      member = { top: 336, bottom: 368 };
+      const focusedInactive = screen.getByTestId("tab-epic-e-beta");
+      act(() => focusedInactive.focus());
+      expect(document.activeElement).toBe(focusedInactive);
+      document.addEventListener("focusin", onFocus);
+      geometry.resetReads();
+
+      act(() => {
+        useTabsStore.getState().dropRef(inactive);
+      });
+      expect(useTabsStore.getState().activeItemId).toBe(tabItemId(selected));
+      await waitFor(() => {
+        expect(recoveryScrollTop).not.toBeNull();
+      });
+
+      expect(recoveryScrollTop).toBe(68);
+      expect(geometry.reads()).toBeGreaterThan(0);
+      expect(geometry.scrolled()).toBe(68);
+
+      geometry.resetReads();
+      act(() => DeliverableResizeObserver.deliver());
+
+      expect(geometry.reads()).toBe(0);
+      expect(geometry.scrolled()).toBe(68);
+    } finally {
+      document.removeEventListener("focusin", onFocus);
+      geometry.restore();
+      DeliverableResizeObserver.instances.clear();
+      vi.unstubAllGlobals();
     }
   });
 
@@ -4791,6 +4942,96 @@ describe("<SideTabStrip />", () => {
         listedCloudTask("e-alpha", VIEWER, null),
         listedCloudTask("e-beta", OTHER, OTHER),
       ];
+
+      it.each([
+        {
+          sections: "one section",
+          multiple: false,
+          recoverySelector:
+            '[data-section-new], [data-testid="task-list-environment-switcher"]',
+        },
+        {
+          sections: "multiple sections",
+          multiple: true,
+          recoverySelector: '[data-section-fold="personal"]',
+        },
+      ])(
+        "recovers a focused panel toggle in $sections after a same-count selection switch",
+        async ({ multiple, recoverySelector }) => {
+          if (multiple) {
+            useHostLocalTasksStore
+              .getState()
+              .reportLocalGroupHosts(EMPTY_COMPUTER_LIST, ["host-empty"]);
+          }
+          listing.viewerId = VIEWER;
+          listing.tasks = multiple
+            ? betaShared
+            : [
+                listedCloudTask("e-alpha", VIEWER, null),
+                listedCloudTask("e-beta", VIEWER, null),
+              ];
+          const selected = openEpicTabs(["Alpha", "Beta"])[1];
+
+          let member = { top: 0, bottom: 32 };
+          const geometry = installRevealGeometry(() => member);
+          DeliverableResizeObserver.instances.clear();
+          vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
+          let recoveryScrollTop: number | null = null;
+          let recoveryControl: HTMLElement | null = null;
+          const onFocus = (event: FocusEvent): void => {
+            if (
+              event.target instanceof HTMLElement &&
+              event.target.matches(recoverySelector)
+            ) {
+              recoveryControl = event.target;
+              recoveryScrollTop = geometry.scrolled();
+            }
+          };
+          document.addEventListener("focusin", onFocus);
+          try {
+            await renderStrip("/elsewhere", LEFT_STRIP);
+            act(() => DeliverableResizeObserver.deliver());
+            expect(geometry.scrolled()).toBe(0);
+
+            expect(
+              document.querySelectorAll("[data-task-list-section]"),
+            ).toHaveLength(multiple ? 3 : 1);
+            const focusedToggle = screen.getByTestId("task-row-panel-toggle");
+            act(() => focusedToggle.focus());
+            expect(document.activeElement).toBe(focusedToggle);
+            member = { top: 368, bottom: 400 };
+            geometry.resetReads();
+
+            act(() => {
+              useTabsStore.getState().focusRef(selected);
+            });
+            expect(useTabsStore.getState().items).toHaveLength(2);
+            expect(useTabsStore.getState().activeItemId).toBe(
+              tabItemId(selected),
+            );
+            await waitFor(() => {
+              expect(recoveryControl).not.toBeNull();
+            });
+
+            expect(document.activeElement).toBe(recoveryControl);
+            expect(recoveryScrollTop).toBe(100);
+            expect(geometry.reads()).toBeGreaterThan(0);
+            expect(geometry.scrolled()).toBe(100);
+
+            geometry.resetReads();
+            act(() => DeliverableResizeObserver.deliver());
+
+            expect(geometry.reads()).toBe(0);
+            expect(geometry.scrolled()).toBe(100);
+            expect(document.activeElement).toBe(recoveryControl);
+          } finally {
+            document.removeEventListener("focusin", onFocus);
+            geometry.restore();
+            DeliverableResizeObserver.instances.clear();
+            vi.unstubAllGlobals();
+          }
+        },
+      );
 
       it("builds fixtures the protocol accepts", () => {
         expect(

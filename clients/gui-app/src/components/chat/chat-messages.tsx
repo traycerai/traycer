@@ -5318,13 +5318,16 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       // row-zero/clamped garbage. Fall back to that already-known-good
       // mirror instead of a live read whenever the surface cannot be
       // measured right now.
-      const list = chatTimelineRef.current;
-      const scrollableNode =
-        list === null ? null : getScrollableNodeOrNull(list);
-      const isMeasurable = isLaidOutScrollNode(scrollableNode);
-      const snapshot = isMeasurable
-        ? captureLiveChatTabScrollSnapshot()
-        : lastVisibleScrollSnapshotRef.current;
+      // Following the end has no anchor or offset. When both sources
+      // agree on it, neither a collapsed box nor a live read can change
+      // the saved position. Free readers still need the latest DOM scroll,
+      // which may have moved before the browser dispatched a scroll event.
+      const mirror = lastVisibleScrollSnapshotRef.current;
+      const snapshot =
+        timelineScrollModeRef.current === "following-end" &&
+        mirror?.mode === "following-end"
+          ? mirror
+          : (captureLiveChatTabScrollSnapshot() ?? mirror);
       if (snapshot === null) return;
       const commit = isLive ? saveChatTabState : commitChatTabStateToDurable;
       commit({ identity, ...snapshot });

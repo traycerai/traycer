@@ -164,7 +164,16 @@ export function revealSelectedMember(
   axis: StripAxis,
 ): void {
   const member = selectedStripMember(scroller);
-  if (member !== null) {
-    revealMemberAlongAxis(scroller, member, axis, readTranslate(member, axis));
-  }
+  if (member === null) return;
+  // Each activation can change the scroll position inherited by the next,
+  // even when both happen before paint. Keep that ordering, but skip the
+  // transform and both rectangles when the strip has no room to scroll.
+  const horizontal = axis.id === "x";
+  const extent = horizontal ? scroller.clientWidth : scroller.clientHeight;
+  if (
+    extent > 0 &&
+    (horizontal ? scroller.scrollWidth : scroller.scrollHeight) <= extent
+  )
+    return;
+  revealMemberAlongAxis(scroller, member, axis, readTranslate(member, axis));
 }

@@ -1,6 +1,12 @@
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
-import { useState, type ReactNode } from "react";
+import {
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import {
   HOST_FROZEN_WORD,
   HOST_KIND_WORDS,
@@ -27,7 +33,7 @@ import {
 } from "@/components/home/pickers/picker-popover";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { useIsTextTruncated } from "@/hooks/ui/use-is-text-truncated";
+import { isTextTruncated } from "@/hooks/ui/use-is-text-truncated";
 import { HostGlyph } from "@/components/settings/host-scope/host-glyph";
 import { HostOptionRow } from "@/components/settings/host-scope/host-option-row";
 import {
@@ -824,16 +830,29 @@ function HostSwitcherStagedBusy(props: {
  * which remounts the trigger and drops keyboard focus, so the name is always
  * the label and the tooltip opens only while that name is cut off.
  */
-function useHostSwitcherTriggerTooltip(isTruncated: boolean): {
-  readonly open: boolean;
-  readonly onOpenChange: (next: boolean) => void;
-} {
-  const [tooltipOpen, setTooltipOpen] = useState(false);
-  if (!isTruncated && tooltipOpen) setTooltipOpen(false);
+function useHostSwitcherTriggerTooltip(
+  label: string,
+  nameRef: RefObject<HTMLSpanElement | null>,
+) {
+  const [open, setOpen] = useState(false);
+  // A closed trigger needs no layout. While open, the name can start
+  // fitting either because the label changed or the trigger grew.
+  useLayoutEffect(() => {
+    const name = nameRef.current;
+    if (!open || name === null) return;
+    const closeIfFits = (): void => {
+      if (!isTextTruncated(name)) setOpen(false);
+    };
+    closeIfFits();
+    const observer = new ResizeObserver(closeIfFits);
+    observer.observe(name);
+    return () => observer.disconnect();
+  }, [label, nameRef, open]);
   return {
-    open: isTruncated && tooltipOpen,
-    onOpenChange: (next) => {
-      if (isTruncated) setTooltipOpen(next);
+    open,
+    onOpenChange: (next: boolean) => {
+      const name = nameRef.current;
+      setOpen(next && name !== null && isTextTruncated(name));
     },
   };
 }
@@ -849,10 +868,8 @@ function HostSwitcherTrigger(props: {
   const { selected } = props;
   const text = hostSwitcherTriggerText(props.intent, selected, props.composer);
   const triggerStatus = text.status;
-  const { ref: nameRef, isTruncated } = useIsTextTruncated<HTMLSpanElement>(
-    text.label,
-  );
-  const tooltip = useHostSwitcherTriggerTooltip(isTruncated);
+  const nameRef = useRef<HTMLSpanElement>(null);
+  const tooltip = useHostSwitcherTriggerTooltip(text.label, nameRef);
 
   return (
     <TooltipWrapper
