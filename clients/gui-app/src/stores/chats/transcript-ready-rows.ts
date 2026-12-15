@@ -291,7 +291,8 @@ export interface ReadyStretchEdge {
   /**
    * The rows between the edge and the stretch's nearest drawn row, which draw
    * nothing: kept loaded while the reader is at the edge, or dropping them
-   * would undecide them and the edge would load them again.
+   * would undecide them and the edge would load them again. `null` below a
+   * stretch that reaches the end, whose tail the store keeps anyway.
    */
   readonly hiddenRun: OrdinalRange | null;
   /** The drawn row nearest the edge, which a grant is tied to. */
@@ -361,7 +362,14 @@ function readyEdge(
   const { cut, run, drawnBoundary, granted, limit } = side;
   const hiddenRun = run.toOrdinal > run.fromOrdinal ? run : null;
   if (cut === null) {
-    return { state: "none", page: null, hiddenRun, drawnBoundary };
+    // At the floor the run still needs keeping: dropped, it would undecide
+    // and load again. At the end the store keeps the tail by itself.
+    return {
+      state: "none",
+      page: null,
+      hiddenRun: limit === window.rowCount ? null : hiddenRun,
+      drawnBoundary,
+    };
   }
   let scannedBytes = 0;
   for (const ordinal of stretch.scannedOrdinals) {
