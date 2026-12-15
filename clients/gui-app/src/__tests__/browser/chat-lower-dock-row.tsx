@@ -864,7 +864,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         recordedStops.push({
           epicId: request.epicId,
           agentId: request.agentId,
-          cascade: request.cascade === true,
+          cascade: request.cascade,
         });
         return { stoppedAgentIds: [request.agentId] };
       },
