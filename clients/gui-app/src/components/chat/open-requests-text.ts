@@ -43,6 +43,3 @@ export function kindsText(entries: ReadonlyArray<OpenRequestEntry>): string {
 export function requestsSegmentId(listId: string): string {
   return `${listId}-segment`;
 }
-
-/** The attribute a child's card in the stack is found by. */
-export const CHILD_REQUEST_ATTRIBUTE = "data-child-request";

@@ -22,12 +22,13 @@ import {
 import { fileEditPathSummary } from "@traycer/protocol/host/agent/gui/approval-text";
 import { ChatDockPhoneLineContext } from "@/components/chat/chat-dock-compact-context";
 import { ChatDockCompactChip } from "@/components/chat/chat-dock-compact-chip";
+import { CHAT_DOCK_LIST_MAX_HEIGHT_CLASS } from "@/components/chat/chat-dock-overlay-list";
+import { OpenRequestsShownContext } from "@/components/chat/open-requests-shown";
 import {
   RequestPermissionCard,
   type PermissionSubject,
 } from "@/components/chat/segments/request-permission-card";
 import {
-  CHILD_REQUEST_ATTRIBUTE,
   KIND_NOUN,
   kindsText,
   openRequestsHeadline,
@@ -59,6 +60,10 @@ import { useChatSessionHandle } from "@/lib/registries/chat-session-registry";
 import { deriveToolInputSummary } from "@/lib/segment-summary";
 import { cn } from "@/lib/utils";
 import { useResolvedTheme } from "@/providers/use-resolved-theme";
+import {
+  chatDockKey,
+  useChatDockOpenStore,
+} from "@/stores/chats/chat-dock-open-store";
 
 function requestTitle(
   request: ChatRequest,
@@ -110,12 +115,14 @@ export function NeedsYouDot(): ReactNode {
 
 /**
  * The open requests, as the list the "needs you" chip opens: one row per
- * request, its kind, the child it is for and its title. A row lands on the
- * request's card: our own in the transcript, a child's in the stack above the
- * line. Previous and next in its header step through them. On a phone a
- * child's row opens its card in place, there being no stack, and landing on
- * our own closes the list so the card shows. Escape closes it and leaves focus
- * on the chip.
+ * request, its kind, the child it is for and its title. Our own request's row
+ * lands on its card in the transcript; a child's row opens its card in place,
+ * which is why the child cards' own stack gives way while this list is open.
+ * Previous and next in its header step through them, by request, so a request
+ * settling never moves the one stepped to. On a phone landing on our own card
+ * closes the list so the card shows. Escape closes it and leaves focus on the
+ * chip, unless something inside it (a denial's note) answered Escape first.
+ * Capped at the height every chip's list keeps, and scrolls inside that.
  */
 export function OpenRequestsList(props: {
   readonly entries: ReadonlyArray<OpenRequestEntry>;
@@ -131,52 +138,26 @@ export function OpenRequestsList(props: {
   const jumpToBlock = useRequestJump();
   const store = useScopedChatSession();
   const worktreeBinding = useStore(store, (state) => state.worktreeBinding);
-  const [index, setIndex] = useState<number | null>(null);
+  const [currentId, setCurrentId] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const listRef = useRef<HTMLDivElement | null>(null);
-  useEffect(() => {
-    const listNode = listRef.current;
-    if (listNode === null) return undefined;
-    const onKeyDown = (event: globalThis.KeyboardEvent): void => {
-      if (event.key !== "Escape") return;
-      if (useEpicDndStore.getState().activeSource !== null) return;
-      event.preventDefault();
-      onClose();
-      const segment =
-        listNode.ownerDocument.getElementById(requestsSegmentId(listId)) ??
-        listNode
-          .closest('[data-testid="chat-lower-dock"]')
-          ?.querySelector("[data-dock-phone-chip]");
-      segment?.querySelector("button")?.focus();
-    };
-    listNode.addEventListener("keydown", onKeyDown);
-    return () => {
-      listNode.removeEventListener("keydown", onKeyDown);
-    };
-  }, [listId, onClose]);
-  const jumpTo = (entry: OpenRequestEntry): void => {
+  const current = entries.findIndex((entry) => entry.request.id === currentId);
+  const land = (entry: OpenRequestEntry): void => {
+    setCurrentId(entry.request.id);
     if (entry.child === null) {
+      if (phone) onClose();
       jumpToBlock(entry.request.blockId);
       return;
     }
-    // The child's card stands in this tile's stack above the line.
-    listRef.current
-      ?.closest("[data-chat-lower-surfaces]")
-      ?.querySelector(
-        `[${CHILD_REQUEST_ATTRIBUTE}="${CSS.escape(entry.request.id)}"]`,
-      )
-      ?.scrollIntoView({ block: "nearest" });
+    setExpandedId(entry.request.id);
   };
   const step = (delta: 1 | -1): void => {
     // Unstepped, Next lands on the first request and Previous on the last.
-    const from = index ?? (delta === 1 ? -1 : 0);
-    const next = (from + delta + entries.length) % entries.length;
-    setIndex(next);
-    jumpTo(entries[next]);
+    const unstepped = delta === 1 ? -1 : 0;
+    const from = current === -1 ? unstepped : current;
+    land(entries[(from + delta + entries.length) % entries.length]);
   };
   return (
     <div
-      ref={listRef}
       id={listId}
       role={tab === null ? "group" : "tabpanel"}
       aria-label={tab === null ? "Open requests" : undefined}
@@ -185,7 +166,23 @@ export function OpenRequestsList(props: {
       data-testid="open-requests-list"
       // On touch each row gets a finger-sized hit area.
       data-mobile-shell-touch-scope=""
-      className="pointer-events-auto flex max-h-[40vh] flex-col overflow-y-auto p-1.25"
+      className={cn(
+        "pointer-events-auto flex flex-col overflow-y-auto overscroll-contain p-1.25",
+        CHAT_DOCK_LIST_MAX_HEIGHT_CLASS,
+      )}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || event.defaultPrevented) return;
+        if (useEpicDndStore.getState().activeSource !== null) return;
+        event.preventDefault();
+        const list = event.currentTarget;
+        onClose();
+        const segment =
+          list.ownerDocument.getElementById(requestsSegmentId(listId)) ??
+          list
+            .closest('[data-testid="chat-lower-dock"]')
+            ?.querySelector("[data-dock-phone-chip]");
+        segment?.querySelector("button")?.focus();
+      }}
     >
       {phone ? null : (
         <div className="flex items-center gap-2 ps-2">
@@ -215,18 +212,14 @@ export function OpenRequestsList(props: {
       <OpenRequestRows
         entries={entries}
         workspaceRoots={mentionRootsFromWorktreeBinding(worktreeBinding)}
-        current={index}
-        expandedId={phone ? expandedId : null}
-        onSelect={(entry, at) => {
-          if (phone && entry.child !== null) {
-            setExpandedId(
-              expandedId === entry.request.id ? null : entry.request.id,
-            );
+        current={current === -1 ? null : current}
+        expandedId={expandedId}
+        onSelect={(entry) => {
+          if (entry.child !== null && expandedId === entry.request.id) {
+            setExpandedId(null);
             return;
           }
-          setIndex(at);
-          if (phone) onClose();
-          jumpTo(entry);
+          land(entry);
         }}
       />
     </div>
@@ -245,7 +238,7 @@ function OpenRequestRows(props: {
   readonly current: number | null;
   /** The child request whose card is open under its row, or `null`. */
   readonly expandedId: string | null;
-  readonly onSelect: (entry: OpenRequestEntry, at: number) => void;
+  readonly onSelect: (entry: OpenRequestEntry) => void;
 }): ReactNode {
   return props.entries.map((entry, at) => (
     <Fragment key={entry.request.id}>
@@ -258,7 +251,7 @@ function OpenRequestRows(props: {
             : props.expandedId === entry.request.id
         }
         onClick={() => {
-          props.onSelect(entry, at);
+          props.onSelect(entry);
         }}
         className={cn(
           "flex w-full min-w-0 flex-col gap-0.5 rounded-md px-2 py-1.5 text-start outline-none hover:bg-foreground/5 focus-visible:ring-3 focus-visible:ring-ring/50 active:bg-foreground/8 pointer-coarse:min-h-11",
@@ -285,7 +278,8 @@ function OpenRequestRows(props: {
 /**
  * The child agents' open permissions, each drawn by the card its own chat
  * draws, stacked above the dock's line so they are answered from here. A
- * phone draws none: their rows in the list open them.
+ * phone draws none, nor does a desktop while the requests' list is open:
+ * their rows in the list open them there.
  */
 export function ChildRequestStack(props: {
   readonly entries: ReadonlyArray<OpenRequestEntry>;
@@ -296,15 +290,10 @@ export function ChildRequestStack(props: {
   return (
     <div
       data-testid="child-request-stack"
-      className="flex max-h-[28dvh] flex-col gap-2 overflow-y-auto overscroll-contain pb-2"
+      className="flex max-h-[min(28dvh,30cqh)] flex-col gap-2 overflow-y-auto overscroll-contain pb-2"
     >
       {children.map((entry) => (
-        <div
-          key={entry.request.id}
-          {...{ [CHILD_REQUEST_ATTRIBUTE]: entry.request.id }}
-        >
-          <ChildRequestCard entry={entry} />
-        </div>
+        <ChildRequestCard key={entry.request.id} entry={entry} />
       ))}
     </div>
   );
@@ -436,13 +425,29 @@ function ChildRequestSession(props: {
 /**
  * The "needs you" chip on its own, where the dock is not drawn (a phone's
  * one-row layout with the keyboard up): it lists the open requests in a
- * sheet, as the line's list would.
+ * sheet, as the line's list would. When the keyboard goes, this chip goes
+ * with it, and a sheet still open hands over to the line's list. The rows
+ * scroll inside half the visible height.
  */
 export function OpenRequestsSheetChip(props: {
   readonly entries: ReadonlyArray<OpenRequestEntry>;
 }): ReactNode {
   const { entries } = props;
   const [open, setOpen] = useState(false);
+  const slot = use(OpenRequestsShownContext);
+  const openNow = useRef(false);
+  useEffect(() => {
+    openNow.current = open;
+  }, [open]);
+  useEffect(() => {
+    if (slot === null) return undefined;
+    const chatKey = chatDockKey(slot.epicId, slot.chatId);
+    return () => {
+      if (openNow.current) {
+        useChatDockOpenStore.getState().setRequestsList(chatKey, true);
+      }
+    };
+  }, [slot]);
   // A child's row opens its card in the sheet: it has no transcript block.
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const jumpToBlock = useRequestJump();
@@ -481,7 +486,7 @@ export function OpenRequestsSheetChip(props: {
         <DrawerHeader>
           <DrawerTitle>Open requests</DrawerTitle>
         </DrawerHeader>
-        <div className="flex flex-col gap-1 px-4 pb-safe-bottom-gutter">
+        <div className="flex max-h-[50svh] flex-col gap-1 overflow-y-auto overscroll-contain px-4 pb-safe-bottom-gutter">
           <OpenRequestRows
             entries={entries}
             workspaceRoots={mentionRootsFromWorktreeBinding(worktreeBinding)}

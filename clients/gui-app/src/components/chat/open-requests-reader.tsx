@@ -4,6 +4,8 @@ import {
   useId,
   useLayoutEffect,
   useMemo,
+  useRef,
+  useState,
   type ReactNode,
 } from "react";
 import type {
@@ -42,7 +44,7 @@ import {
 export function OpenRequestsReader(): ReactNode {
   const slot = useContext(OpenRequestsShownContext);
   const { asking, requests, childRequests } = useOpenRequests();
-  const entries = useMemo<ReadonlyArray<OpenRequestEntry>>(
+  const read = useMemo<ReadonlyArray<OpenRequestEntry>>(
     () => [
       ...requests.map((request) => ({
         request,
@@ -57,14 +59,25 @@ export function OpenRequestsReader(): ReactNode {
     ],
     [requests, childRequests],
   );
+  // The feeds hand over new arrays on unrelated updates; the same requests
+  // keep the same entries, so nothing downstream draws again for them.
+  const [entries, setEntries] = useState(read);
+  if (entries !== read && !sameEntries(entries, read)) setEntries(read);
   const listId = useId();
   const chatKey = slot === null ? "" : chatDockKey(slot.epicId, slot.chatId);
   const open = useChatDockRequestsListOpen(chatKey);
   const count = entries.length;
+  // The list closes when the requests this reader showed are all settled,
+  // not when another pane on the same chat has none to show.
+  const showed = useRef(false);
   useEffect(() => {
-    if (count === 0 && open) {
-      useChatDockOpenStore.getState().setRequestsList(chatKey, false);
+    if (count > 0) {
+      showed.current = true;
+      return;
     }
+    if (!showed.current) return;
+    showed.current = false;
+    if (open) useChatDockOpenStore.getState().setRequestsList(chatKey, false);
   }, [chatKey, count, open]);
   const line = useMemo<ChatDockRequestsLine | null>(() => {
     if (count === 0) return null;
@@ -77,10 +90,7 @@ export function OpenRequestsReader(): ReactNode {
       name: "Needs you",
       text: `${count}`,
       words: (
-        <span
-          data-segment-words=""
-          className="text-ui-xs font-medium text-warning-foreground"
-        >
+        <span className="text-ui-xs font-medium whitespace-nowrap text-warning-foreground">
           {openRequestsHeadline(count)}
         </span>
       ),
@@ -123,5 +133,19 @@ export function OpenRequestsReader(): ReactNode {
       <ChildRequestSessions chats={asking} />
       <OpenRequestsAnnouncer count={count} />
     </>
+  );
+}
+
+/** The same requests, for the same children, in the same order. */
+function sameEntries(
+  a: ReadonlyArray<OpenRequestEntry>,
+  b: ReadonlyArray<OpenRequestEntry>,
+): boolean {
+  return (
+    a.length === b.length &&
+    a.every(
+      (entry, at) =>
+        entry.request === b[at].request && entry.childName === b[at].childName,
+    )
   );
 }

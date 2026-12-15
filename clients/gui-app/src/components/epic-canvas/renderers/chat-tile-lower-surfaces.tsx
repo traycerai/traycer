@@ -1612,11 +1612,7 @@ function ComposerSurface(props: {
   }
   // A bot's simple question stands above the message box, as its approvals
   // do, so the person can write to the bot instead of picking.
-  // The open requests stay on the dock's line beside a question card: the
-  // card answers its own question, and the line still counts the rest.
-  const requestsReader = model.access.messageInput ? (
-    <OpenRequestsReader />
-  ) : null;
+  const requestsReader = questionCardRequestsReader(model);
   if (courierQuestion !== null) {
     return (
       <>
@@ -1721,15 +1717,15 @@ function ComposerSurface(props: {
 
 /**
  * The child agents' open permission cards, in a slot of their own above the
- * dock's line; none on a phone, where their rows in the line's list open
- * them.
+ * dock's line; none on a phone, nor while the requests' list is open, where
+ * their rows in that list open them.
  */
 function ChildRequestStackSlot(props: {
   readonly shown: OpenRequestsShown | null;
 }): ReactNode {
   const phone = useIsMobileViewport();
   const { shown } = props;
-  if (phone || shown === null) return null;
+  if (phone || shown === null || shown.line.list !== null) return null;
   if (!shown.entries.some((entry) => entry.child !== null)) return null;
   return (
     <ComposerSlotShell topSpacing="normal" bottomSpacing="none">
@@ -1763,6 +1759,17 @@ function DocklessLine(props: {
       </div>
     </ComposerSlotShell>
   );
+}
+
+/**
+ * The open requests' reader beside a question card: the card answers its own
+ * question, and the dock's line still counts the rest. Only while the chat
+ * takes the person's message, and not under a subagent's conversation, where
+ * the parent's requests are not the ones in view.
+ */
+function questionCardRequestsReader(model: ComposerSurfaceModel): ReactNode {
+  if (!model.access.messageInput || model.subagentView !== null) return null;
+  return <OpenRequestsReader />;
 }
 
 /** The slot is neither hidden nor taken by a state line or pool actions. */
