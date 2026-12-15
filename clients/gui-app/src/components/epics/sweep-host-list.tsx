@@ -9,6 +9,7 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import { Button } from "@/components/ui/button";
 import { HostOptionRow } from "@/components/settings/host-scope/host-option-row";
 import { HostChoiceList } from "@/components/settings/host-scope/host-choice-list";
+import { HOST_PICKER_STATUS_LINE } from "@/components/settings/host-scope/host-picker-action-row";
 import type { HostChoice } from "@/components/settings/host-scope/host-choice-model";
 import { isSleepingSandboxPick } from "@/components/settings/host-scope/host-option-model";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
@@ -61,7 +62,7 @@ export function SweepHostList(props: SweepHostListProps): ReactNode {
   const status = sweepListStatus(props);
   const footer = props.disabled ? (
     <>
-      <p role="status" className="text-ui-xs text-muted-foreground">
+      <p role="status" className={HOST_PICKER_STATUS_LINE}>
         Wait for the refresh to finish.
       </p>
       {status}
@@ -118,7 +119,7 @@ function sweepListStatus(props: SweepHostListProps): ReactNode {
   if (props.isLoading) {
     return (
       <p
-        className="text-ui-xs text-muted-foreground"
+        className={HOST_PICKER_STATUS_LINE}
         data-testid={empty ? "sweep-host-empty" : "sweep-host-loading-more"}
       >
         {empty ? "Finding your hosts…" : "Loading more hosts…"}
@@ -128,7 +129,7 @@ function sweepListStatus(props: SweepHostListProps): ReactNode {
   if (props.listsFailed) {
     return (
       <div
-        className="flex items-center justify-between gap-2"
+        className="flex items-center justify-between gap-2 px-2 py-1"
         data-testid="sweep-host-partial-failure"
       >
         <span className="text-ui-xs text-muted-foreground">
@@ -148,7 +149,7 @@ function sweepListStatus(props: SweepHostListProps): ReactNode {
   }
   return empty ? (
     <p
-      className="text-ui-sm text-muted-foreground"
+      className="px-2 py-1 text-ui-sm text-muted-foreground"
       data-testid="sweep-host-empty"
     >
       No hosts to sweep on.

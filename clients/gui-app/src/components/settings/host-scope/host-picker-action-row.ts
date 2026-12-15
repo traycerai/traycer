@@ -8,3 +8,7 @@ export const HOST_PICKER_ACTION_ROW =
 
 export const HOST_PICKER_ACTION_ICON =
   "size-3.5 shrink-0 text-muted-foreground";
+
+/** A line of the picker's footer that says something, on the rows' icon column. */
+export const HOST_PICKER_STATUS_LINE =
+  "px-2 py-1 text-ui-xs text-muted-foreground";

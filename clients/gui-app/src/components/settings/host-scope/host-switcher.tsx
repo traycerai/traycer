@@ -17,6 +17,7 @@ import { HostSwitcherNewSandbox } from "./host-switcher-new-sandbox";
 import {
   HOST_PICKER_ACTION_ICON,
   HOST_PICKER_ACTION_ROW,
+  HOST_PICKER_STATUS_LINE,
 } from "./host-picker-action-row";
 import {
   PickerPopover,
@@ -719,10 +720,7 @@ function HostSwitcherMenu(
           unavailable === null ? null : (
             <>
               {unavailable !== null ? (
-                <p
-                  role="status"
-                  className="px-3 py-1 text-ui-xs text-muted-foreground"
-                >
+                <p role="status" className={HOST_PICKER_STATUS_LINE}>
                   {unavailable}
                 </p>
               ) : null}

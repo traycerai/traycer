@@ -1,3 +1,4 @@
+import { HOST_PICKER_STATUS_LINE } from "@/components/settings/host-scope/host-picker-action-row";
 import { useState, type ReactNode } from "react";
 import { ChevronDown, Monitor } from "lucide-react";
 import {
@@ -216,12 +217,12 @@ function SweepHostChip(props: {
           data-testid="sweep-host-popover"
         >
           {menu === "changed" ? (
-            <p role="status" className="text-ui-xs text-muted-foreground">
+            <p role="status" className={HOST_PICKER_STATUS_LINE}>
               The host details changed. Choose again.
             </p>
           ) : null}
           {props.hostId !== null && props.hostName === null ? (
-            <p role="status" className="text-ui-xs text-muted-foreground">
+            <p role="status" className={HOST_PICKER_STATUS_LINE}>
               The selected host is missing from this list.
             </p>
           ) : null}
