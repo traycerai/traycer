@@ -1,5 +1,6 @@
 import { getClientAppVersion } from "@/lib/app-version";
 import { useState } from "react";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useLiveChatContinueHere } from "@/hooks/chats/use-chat-continue-here";
 
@@ -31,6 +32,22 @@ function MoveAction(props: ChatMoveProps) {
   const { targetHostId, targetLabel, continueHere, continuing } =
     useLiveChatContinueHere(props);
   const [confirming, setConfirming] = useState<string | null>(null);
+  const [submittedLabel, setSubmittedLabel] = useState("");
+  if (continuing) {
+    return (
+      <div className="flex justify-end px-3 py-1">
+        <Button size="sm" variant="outline" disabled aria-busy="true">
+          <AgentSpinningDots
+            className="shrink-0"
+            testId="chat-move-spinner"
+            variant={undefined}
+            tone="muted"
+          />
+          {submittedLabel}
+        </Button>
+      </div>
+    );
+  }
   if (!targetHostId || !targetLabel) return null;
   const confirm = confirming === targetHostId;
   const label = confirm
@@ -52,17 +69,17 @@ function MoveAction(props: ChatMoveProps) {
       <Button
         size="sm"
         variant="outline"
-        disabled={continuing}
         onClick={() => {
           if (!confirm) {
             setConfirming(targetHostId);
             return;
           }
           setConfirming(null);
+          setSubmittedLabel(label);
           continueHere();
         }}
       >
-        {continuing ? "Moving…" : label}
+        {label}
       </Button>
     </div>
   );

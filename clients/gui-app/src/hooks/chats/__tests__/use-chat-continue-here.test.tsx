@@ -18,6 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
+  localEntry,
   remoteEntry,
   sandboxFacts,
 } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
@@ -240,7 +241,12 @@ describe("continuing a live chat", () => {
   };
   const owner = { kind: "user", id: VIEWER_ID } as const;
   const source = { ...remoteEntry(SOURCE_HOST_ID, null), owner };
-  const target = { ...remoteEntry(PERSONAL_HOST_ID, null), owner };
+  const target = {
+    ...localEntry,
+    hostId: PERSONAL_HOST_ID,
+    label: "This Mac",
+    owner,
+  };
 
   beforeEach(() => {
     harness.directory = [source, target];
@@ -249,10 +255,9 @@ describe("continuing a live chat", () => {
   });
 
   it("requires confirmation in staging and opens the destination even if the source closes", async () => {
-    const client = clientAnswering({
-      kind: "accepted",
-      operationId: OPERATION_ID,
-      ownerHostId: PERSONAL_HOST_ID,
+    const reply = Promise.withResolvers<ChatContinueHereResponse>();
+    const client = Object.assign({} as HostClient<HostRpcRegistry>, {
+      request: () => reply.promise,
     });
     const request = vi.spyOn(client, "request");
     harness.client.mockReturnValue(client);
@@ -266,14 +271,21 @@ describe("continuing a live chat", () => {
     ui.rerender(tile(false));
     expect(ui.queryByRole("button")).toBeNull();
     ui.rerender(tile(true));
-    fireEvent.click(
-      ui.getByRole("button", { name: "Continue on label-host-personal" }),
-    );
+    fireEvent.click(ui.getByRole("button", { name: "Continue on This Mac" }));
     expect(request).not.toHaveBeenCalled();
-    fireEvent.click(
-      ui.getByRole("button", { name: "Move to label-host-personal" }),
-    );
+    fireEvent.click(ui.getByRole("button", { name: "Move to This Mac" }));
+    await ui.findByTestId("chat-move-spinner");
+    expect(
+      ui
+        .getByRole("button", { name: "Move to This Mac" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
     ui.unmount();
+    reply.resolve({
+      kind: "accepted",
+      operationId: OPERATION_ID,
+      ownerHostId: PERSONAL_HOST_ID,
+    });
     await waitFor(() => expect(harness.openTile).toHaveBeenCalledTimes(1));
   });
 
@@ -313,6 +325,18 @@ describe("continuing a live chat", () => {
       id: args.chatId,
       hostId: PERSONAL_HOST_ID,
     });
+  });
+
+  it("waits for the registry to identify the local computer's owner", () => {
+    harness.directory = [source, { ...target, owner: null }];
+    const { result, rerender } = renderHook(
+      () => useLiveChatContinueHere(args),
+      { wrapper },
+    );
+    expect(result.current.targetHostId).toBeNull();
+    harness.directory = [source, target];
+    rerender();
+    expect(result.current.targetHostId).toBe(PERSONAL_HOST_ID);
   });
 
   it("hides an unrelated computer and waits for the target to advertise support", () => {
