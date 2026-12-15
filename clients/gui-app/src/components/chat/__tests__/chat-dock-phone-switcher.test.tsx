@@ -401,7 +401,7 @@ describe("phone single chip and switcher", () => {
     render(
       <PhoneDockHarness
         view="bots"
-        workingWorkers={3}
+        workingWorkers={2}
         failedWorkers={0}
         sections={["filesChanged", "background"]}
       />,
@@ -416,7 +416,7 @@ describe("phone single chip and switcher", () => {
     ).toBe("working");
     expect(chips[0].querySelector("[data-chip-more]")?.textContent).toBe("+2");
     expect(chips[0].getAttribute("aria-label")).toBe(
-      "3 working; also Files changed, Background",
+      "Workers, 2 working; also Files changed, Background",
     );
     cleanup();
 

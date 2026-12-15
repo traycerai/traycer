@@ -105,9 +105,9 @@ describe("joined chat dock pill", () => {
       expect(segment.hasAttribute("data-chip-segment")).toBe(true);
     }
 
-    expect(
-      screen.getByTestId("courier-workers-chip").getAttribute("aria-label"),
-    ).toBe("2 working");
+    expect(screen.getByRole("button", { name: "Workers, 2 working" })).toBe(
+      screen.getByTestId("courier-workers-chip"),
+    );
     expect(
       screen
         .getByTestId("courier-failed-workers-chip")
@@ -150,7 +150,7 @@ describe("joined chat dock pill", () => {
     const workersOnlyPill = screen.getByTestId("chat-dock-compact-strip");
     const workingChip = screen.getByTestId("courier-workers-chip");
     expect(workersOnlyPill.contains(workingChip)).toBe(true);
-    expect(workingChip.getAttribute("aria-label")).toBe("3 working");
+    expect(workingChip.getAttribute("aria-label")).toBe("Workers, 3 working");
     expect(screen.queryByTestId("courier-failed-workers-chip")).toBeNull();
   });
 });

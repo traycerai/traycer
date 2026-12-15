@@ -184,7 +184,7 @@ describe("the failed list's rows", () => {
     show({ working: [retry], failed: [retry] });
     expect(rows()[0].getAttribute("data-worker-state")).toBe("failed");
 
-    fireEvent.click(screen.getByRole("button", { name: "1 working" }));
+    fireEvent.click(screen.getByRole("button", { name: "Workers, 1 working" }));
 
     expect(rows()[0].getAttribute("data-worker-state")).toBe("working");
   });
@@ -286,7 +286,9 @@ describe("Escape from a focused worker title", () => {
         working: list === "working" ? [worker] : [],
         failed: list === "failed" ? [worker] : [],
       });
-      const chip = screen.getByRole("button", { name: `1 ${list}` });
+      const chip = screen.getByRole("button", {
+        name: list === "working" ? "Workers, 1 working" : "1 failed",
+      });
       await user.click(chip);
       await user.tab();
       // In the working list, Stop all precedes the first worker row in tab order.
