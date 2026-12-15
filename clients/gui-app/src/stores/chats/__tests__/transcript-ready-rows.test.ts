@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildRowSkeleton } from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
 import { TRANSCRIPT_RANGE_MAX_BYTES } from "@traycer/protocol/persistence/chat-transcript/read-range";
+import { recordByteLength } from "@traycer/protocol/persistence/chat-transcript/record-bytes";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
   messageSchema,
@@ -24,6 +25,7 @@ import {
   NO_READY_EDGE_ALLOWANCE,
   READY_EDGE_HIDDEN_SCAN_BYTES,
   pickTranscriptReadyStretch,
+  readyRowSignature,
   readyStretchDemand,
   readyStretchEdges,
   transcriptReadyStretches,
@@ -41,6 +43,8 @@ const SHOW_ALL_VIEW: TranscriptReadyView = {
   withheldRowIds: new Set(),
   hidesIndexedRow: () => false,
 };
+
+const EMPTY_REMEMBERED: ReadonlyMap<number, string> = new Map();
 
 function rowId(ordinal: number): string {
   return `r-${ordinal}`;
@@ -209,7 +213,7 @@ function hydratedRange(
 describe("transcriptReadyStretches", () => {
   it("returns one stretch with all rows and null edges when every row is loaded", () => {
     const rowCount = 4;
-    const { rows } = buildList({
+    const { window, rows } = buildList({
       rowCount,
       spans: [span(0, idsRange(0, rowCount))],
       byteLengths: new Map(),
@@ -222,6 +226,8 @@ describe("transcriptReadyStretches", () => {
       rows,
       view: SHOW_ALL_VIEW,
       rowCount,
+      skeleton: window.skeleton,
+      remembered: EMPTY_REMEMBERED,
     });
 
     expect(ready.floorOrdinal).toBe(0);
@@ -239,7 +245,7 @@ describe("transcriptReadyStretches", () => {
 
   it("cuts into two stretches at an unloaded middle row outside the live edge without emitting placeholders", () => {
     const rowCount = EAGER_TAIL_ROW_COUNT + 10;
-    const { rows } = buildList({
+    const { window, rows } = buildList({
       rowCount,
       spans: [span(0, idsRange(0, 5)), span(6, idsRange(6, rowCount))],
       byteLengths: new Map(),
@@ -252,6 +258,8 @@ describe("transcriptReadyStretches", () => {
       rows,
       view: SHOW_ALL_VIEW,
       rowCount,
+      skeleton: window.skeleton,
+      remembered: EMPTY_REMEMBERED,
     });
 
     expect(ready.undecidedOrdinals).toEqual([5]);
@@ -288,6 +296,8 @@ describe("transcriptReadyStretches", () => {
       rows,
       view: SHOW_ALL_VIEW,
       rowCount,
+      skeleton: window.skeleton,
+      remembered: EMPTY_REMEMBERED,
     });
 
     expect(ready.undecidedOrdinals).toEqual(ordinalsRange(10, 20));
@@ -320,13 +330,11 @@ describe("transcriptReadyStretches", () => {
       above: {
         state: "loading",
         page: { fromOrdinal: 0, toOrdinal: 20 },
-        hiddenRun: null,
         drawnBoundary: 20,
       },
       below: {
         state: "none",
         page: null,
-        hiddenRun: null,
         drawnBoundary: 59,
       },
       pending: null,
@@ -344,7 +352,7 @@ describe("transcriptReadyStretches", () => {
 
   it("leaves out withheld, unavailable, index-hidden, and skipped ordinals without cutting, recording only scanned rows", () => {
     const rowCount = EAGER_TAIL_ROW_COUNT + 10;
-    const { rows } = buildList({
+    const { window, rows } = buildList({
       rowCount,
       spans: [
         span(0, [rowId(0)]),
@@ -361,7 +369,13 @@ describe("transcriptReadyStretches", () => {
       hidesIndexedRow: (entry) => entry.rowId === rowId(3),
     };
 
-    const ready = transcriptReadyStretches({ rows, view, rowCount });
+    const ready = transcriptReadyStretches({
+      rows,
+      view,
+      rowCount,
+      skeleton: window.skeleton,
+      remembered: EMPTY_REMEMBERED,
+    });
 
     expect(ready.undecidedOrdinals).toEqual([]);
     expect(ready.stretches.map(summarizeStretch)).toEqual([
@@ -378,7 +392,7 @@ describe("transcriptReadyStretches", () => {
   it("records an unloaded row inside the live edge as pending without cutting or counting it as scanned", () => {
     const rowCount = EAGER_TAIL_ROW_COUNT + 5;
     const liveEdgeStart = rowCount - EAGER_TAIL_ROW_COUNT;
-    const { rows } = buildList({
+    const { window, rows } = buildList({
       rowCount,
       spans: [
         span(0, idsRange(0, liveEdgeStart)),
@@ -394,6 +408,8 @@ describe("transcriptReadyStretches", () => {
       rows,
       view: SHOW_ALL_VIEW,
       rowCount,
+      skeleton: window.skeleton,
+      remembered: EMPTY_REMEMBERED,
     });
 
     expect(ready.undecidedOrdinals).toEqual([liveEdgeStart]);
@@ -413,7 +429,7 @@ describe("transcriptReadyStretches", () => {
 
   it("keeps placeholders below a leading fold row's ordinalEnd without cutting", () => {
     const rowCount = EAGER_TAIL_ROW_COUNT + 10;
-    const { rows: baseRows } = buildList({
+    const { window, rows: baseRows } = buildList({
       rowCount,
       spans: [
         span(0, [rowId(0)]),
@@ -438,6 +454,8 @@ describe("transcriptReadyStretches", () => {
       rows: [foldRow, ...baseRows],
       view: SHOW_ALL_VIEW,
       rowCount,
+      skeleton: window.skeleton,
+      remembered: EMPTY_REMEMBERED,
     });
 
     expect(ready.floorOrdinal).toBe(4);
@@ -500,6 +518,8 @@ describe("transcriptReadyStretches", () => {
       rows: carriedRows,
       view,
       rowCount,
+      skeleton: carriedWindow.skeleton,
+      remembered: EMPTY_REMEMBERED,
     });
 
     expect(carriedReady.undecidedOrdinals).toEqual([1]);
@@ -539,6 +559,8 @@ describe("transcriptReadyStretches", () => {
       rows: indexedRows,
       view,
       rowCount,
+      skeleton: indexedWindow.skeleton,
+      remembered: EMPTY_REMEMBERED,
     });
 
     expect(indexedReady.undecidedOrdinals).toEqual([]);
@@ -575,6 +597,8 @@ describe("transcriptReadyStretches", () => {
       rows,
       view: SHOW_ALL_VIEW,
       rowCount,
+      skeleton: window.skeleton,
+      remembered: EMPTY_REMEMBERED,
     });
     const elapsedMs = performance.now() - startedAt;
 
@@ -589,11 +613,152 @@ describe("transcriptReadyStretches", () => {
       pendingOrdinals: ordinalsRange(rowCount - EAGER_TAIL_ROW_COUNT, heldFrom),
     });
   });
+
+  it("keeps remembered decisions across eviction, and re-decides when bodyDigest or rowId changes", () => {
+    const rowCount = EAGER_TAIL_ROW_COUNT + 10;
+    const { window: loadedWindow, rows: loadedRows } = buildList({
+      rowCount,
+      spans: [span(0, idsRange(0, rowCount))],
+      byteLengths: new Map(),
+      omittedRenderedIds: new Set([rowId(5)]),
+      unavailableOrdinals: [],
+      oldHistory: null,
+    });
+    const initial = transcriptReadyStretches({
+      rows: loadedRows,
+      view: SHOW_ALL_VIEW,
+      rowCount,
+      skeleton: loadedWindow.skeleton,
+      remembered: EMPTY_REMEMBERED,
+    });
+    const entry5 = loadedWindow.skeleton[5];
+    expect(entry5).toBeDefined();
+    expect(initial.hiddenByBody.get(5)).toBe(
+      entry5 === undefined ? undefined : readyRowSignature(entry5),
+    );
+
+    const evictedSpans = [
+      span(0, idsRange(0, 5)),
+      span(6, idsRange(6, rowCount)),
+    ];
+    const rendered = [...idsRange(0, 5), ...idsRange(6, rowCount)].map((id) =>
+      model(id),
+    );
+
+    const sameSkeletonWindow = windowOf({
+      rowCount,
+      spans: evictedSpans,
+      skeleton: loadedWindow.skeleton,
+      skeletonComplete: true,
+      invalidated: false,
+    });
+    const sameSkeletonRows = transcriptListRows({
+      window: sameSkeletonWindow,
+      rendered,
+      splitLongTurns: false,
+      oldHistory: null,
+    });
+    const rememberedReady = transcriptReadyStretches({
+      rows: sameSkeletonRows,
+      view: SHOW_ALL_VIEW,
+      rowCount,
+      skeleton: sameSkeletonWindow.skeleton,
+      remembered: initial.hiddenByBody,
+    });
+    expect(rememberedReady.undecidedOrdinals).toEqual([]);
+    expect(rememberedReady.stretches).toHaveLength(1);
+
+    const changedDigestSkeleton = loadedWindow.skeleton.map((entry, ordinal) =>
+      ordinal === 5 && entry !== undefined
+        ? { ...entry, bodyDigest: "d-changed" }
+        : entry,
+    );
+    const changedDigestWindow = windowOf({
+      rowCount,
+      spans: evictedSpans,
+      skeleton: changedDigestSkeleton,
+      skeletonComplete: true,
+      invalidated: false,
+    });
+    const changedDigestRows = transcriptListRows({
+      window: changedDigestWindow,
+      rendered,
+      splitLongTurns: false,
+      oldHistory: null,
+    });
+    const changedDigestReady = transcriptReadyStretches({
+      rows: changedDigestRows,
+      view: SHOW_ALL_VIEW,
+      rowCount,
+      skeleton: changedDigestWindow.skeleton,
+      remembered: initial.hiddenByBody,
+    });
+    expect(changedDigestReady.undecidedOrdinals).toEqual([5]);
+    expect(changedDigestReady.stretches.map(summarizeStretch)).toEqual([
+      {
+        rows: hydratedRange(0, 5),
+        loadingAbove: null,
+        loadingBelow: 5,
+        scannedOrdinals: [],
+        pendingOrdinals: [],
+      },
+      {
+        rows: hydratedRange(6, rowCount),
+        loadingAbove: 5,
+        loadingBelow: null,
+        scannedOrdinals: [],
+        pendingOrdinals: [],
+      },
+    ]);
+
+    const changedIdSkeleton = loadedWindow.skeleton.map((entry, ordinal) =>
+      ordinal === 5 && entry !== undefined
+        ? { ...entry, rowId: "r-5-new" }
+        : entry,
+    );
+    const changedIdWindow = windowOf({
+      rowCount,
+      spans: evictedSpans,
+      skeleton: changedIdSkeleton,
+      skeletonComplete: true,
+      invalidated: false,
+    });
+    const changedIdRows = transcriptListRows({
+      window: changedIdWindow,
+      rendered,
+      splitLongTurns: false,
+      oldHistory: null,
+    });
+    const changedIdReady = transcriptReadyStretches({
+      rows: changedIdRows,
+      view: SHOW_ALL_VIEW,
+      rowCount,
+      skeleton: changedIdWindow.skeleton,
+      remembered: initial.hiddenByBody,
+    });
+    expect(changedIdReady.undecidedOrdinals).toEqual([5]);
+    expect(changedIdReady.stretches.map(summarizeStretch)).toEqual([
+      {
+        rows: hydratedRange(0, 5),
+        loadingAbove: null,
+        loadingBelow: 5,
+        scannedOrdinals: [],
+        pendingOrdinals: [],
+      },
+      {
+        rows: hydratedRange(6, rowCount),
+        loadingAbove: 5,
+        loadingBelow: null,
+        scannedOrdinals: [],
+        pendingOrdinals: [],
+      },
+    ]);
+  });
 });
 
 describe("pickTranscriptReadyStretch", () => {
   const rowCount = EAGER_TAIL_ROW_COUNT + 30;
-  const { rows } = buildList({
+  const { window, rows } = buildList({
     rowCount,
     spans: [
       span(0, idsRange(0, 5)),
@@ -609,6 +774,8 @@ describe("pickTranscriptReadyStretch", () => {
     rows,
     view: SHOW_ALL_VIEW,
     rowCount,
+    skeleton: window.skeleton,
+    remembered: EMPTY_REMEMBERED,
   });
 
   it("picks the last stretch when anchor is null", () => {
@@ -687,6 +854,8 @@ describe("pickTranscriptReadyStretch", () => {
       rows: drawnRows,
       view: SHOW_ALL_VIEW,
       rowCount: 3,
+      skeleton: drawnWindow.skeleton,
+      remembered: EMPTY_REMEMBERED,
     });
 
     expect(
@@ -717,13 +886,11 @@ describe("pickTranscriptReadyStretch", () => {
       above: {
         state: "none",
         page: null,
-        hiddenRun: { fromOrdinal: 0, toOrdinal: 2 },
         drawnBoundary: 2,
       },
       below: {
         state: "none",
         page: null,
-        hiddenRun: null,
         drawnBoundary: 2,
       },
       pending: { fromOrdinal: 0, toOrdinal: 2 },
@@ -753,6 +920,8 @@ describe("pickTranscriptReadyStretch", () => {
       rows: withheldRows,
       view: SHOW_ALL_VIEW,
       rowCount: 3,
+      skeleton: withheldWindow.skeleton,
+      remembered: EMPTY_REMEMBERED,
     });
     expect(summarizeStretch(withheldReady.stretches[0])).toEqual({
       rows: [],
@@ -774,7 +943,7 @@ describe("pickTranscriptReadyStretch", () => {
       atTop: true,
       atBottom: true,
     });
-    expect(withheldDemand).toEqual({ fromOrdinal: 0, toOrdinal: 3 });
+    expect(withheldDemand).toEqual({ fromOrdinal: 0, toOrdinal: 2 });
     expect(planTranscriptHydration(withheldWindow, withheldDemand, [])).toEqual(
       { fromOrdinal: 0, toOrdinal: 2 },
     );
@@ -789,7 +958,7 @@ describe("pickTranscriptReadyStretch", () => {
       indexComplete: true,
     };
 
-    const { rows: coldRows } = buildList({
+    const { window: coldWindow, rows: coldRows } = buildList({
       rowCount: totalRows,
       spans: [span(0, [rowId(0)]), span(29, [rowId(29)])],
       byteLengths: new Map(),
@@ -801,13 +970,15 @@ describe("pickTranscriptReadyStretch", () => {
       rows: coldRows,
       view: SHOW_ALL_VIEW,
       rowCount: totalRows,
+      skeleton: coldWindow.skeleton,
+      remembered: EMPTY_REMEMBERED,
     });
     expect(pickTranscriptReadyStretch(coldReady, anchor)).toEqual({
       kind: "waiting",
       ordinal: 3,
     });
 
-    const { rows: unavailableRows } = buildList({
+    const { window: unavailableWindow, rows: unavailableRows } = buildList({
       rowCount: totalRows,
       spans: [span(0, [rowId(0)]), span(29, [rowId(29)])],
       byteLengths: new Map(),
@@ -819,13 +990,15 @@ describe("pickTranscriptReadyStretch", () => {
       rows: unavailableRows,
       view: SHOW_ALL_VIEW,
       rowCount: totalRows,
+      skeleton: unavailableWindow.skeleton,
+      remembered: EMPTY_REMEMBERED,
     });
     expect(pickTranscriptReadyStretch(unavailableReady, anchor)).toEqual({
       kind: "stretch",
       stretch: unavailableReady.stretches[0],
     });
 
-    const { rows: withheldRows } = buildList({
+    const { window: withheldWindow, rows: withheldRows } = buildList({
       rowCount: totalRows,
       spans: [span(0, [rowId(0)]), span(3, [rowId(3)]), span(29, [rowId(29)])],
       byteLengths: new Map(),
@@ -837,6 +1010,8 @@ describe("pickTranscriptReadyStretch", () => {
       rows: withheldRows,
       view: SHOW_ALL_VIEW,
       rowCount: totalRows,
+      skeleton: withheldWindow.skeleton,
+      remembered: EMPTY_REMEMBERED,
     });
     expect(pickTranscriptReadyStretch(withheldReady, anchor)).toEqual({
       kind: "stretch",
@@ -865,6 +1040,8 @@ describe("readyStretchEdges", () => {
       rows,
       view: SHOW_ALL_VIEW,
       rowCount,
+      skeleton: window.skeleton,
+      remembered: EMPTY_REMEMBERED,
     });
 
     expect(
@@ -878,13 +1055,11 @@ describe("readyStretchEdges", () => {
       above: {
         state: "none",
         page: null,
-        hiddenRun: null,
         drawnBoundary: 0,
       },
       below: {
         state: "loading",
         page: { fromOrdinal: 3, toOrdinal: 5 },
-        hiddenRun: null,
         drawnBoundary: 2,
       },
       pending: null,
@@ -901,20 +1076,150 @@ describe("readyStretchEdges", () => {
       above: {
         state: "loading",
         page: { fromOrdinal: 6, toOrdinal: 7 },
-        hiddenRun: null,
         drawnBoundary: 7,
       },
       below: {
         state: "none",
         page: null,
-        hiddenRun: null,
         drawnBoundary: rowCount - 1,
       },
       pending: null,
     });
   });
 
-  it("counts only scanned bytes toward pause, ignores index-hidden bytes, and resumes only for a grant at the drawn boundary", () => {
+  it("keeps the end stretch stable without reloading across repeated 8 MiB evictions of remembered hidden rows", () => {
+    const rowCount = 25;
+    const largeBody = "x".repeat(382_000);
+    const messagesByOrdinal = new Map<number, Message>();
+    const byteLengths = new Map<number, number>();
+    const row0Msg = userMessage(rowId(0), "drawn", 1);
+    messagesByOrdinal.set(0, row0Msg);
+    byteLengths.set(0, recordByteLength(row0Msg));
+    for (let ordinal = 1; ordinal < rowCount; ordinal += 1) {
+      const msg = userMessage(rowId(ordinal), largeBody, ordinal + 1);
+      messagesByOrdinal.set(ordinal, msg);
+      byteLengths.set(ordinal, recordByteLength(msg));
+    }
+
+    const spans: SpanFixture[] = [
+      {
+        ...span(0, [rowId(0)]),
+        messages: [row0Msg],
+        servedAt: 1,
+        touchedAt: 1,
+      },
+    ];
+    for (let from = 1; from < rowCount; from += 2) {
+      const to = Math.min(from + 2, rowCount);
+      const msgs: Message[] = [];
+      for (let ordinal = from; ordinal < to; ordinal += 1) {
+        const msg = messagesByOrdinal.get(ordinal);
+        if (msg !== undefined) msgs.push(msg);
+      }
+      spans.push({
+        ...span(from, idsRange(from, to)),
+        messages: msgs,
+        servedAt: from + 1,
+        touchedAt: from + 1,
+      });
+    }
+    expect(spans).toHaveLength(13);
+
+    const rendered = [model(rowId(0))];
+    let currentWindow = windowOf({
+      rowCount,
+      spans,
+      skeleton: buildSkeleton(rowCount, byteLengths),
+      skeletonComplete: true,
+      invalidated: false,
+    });
+    expect(currentWindow.hydratedBytes).toBeGreaterThan(
+      READY_EDGE_HIDDEN_SCAN_BYTES,
+    );
+
+    const initialSpanCount = currentWindow.spans.length;
+    const initialRows = transcriptListRows({
+      window: currentWindow,
+      rendered,
+      splitLongTurns: false,
+      oldHistory: null,
+    });
+    let ready = transcriptReadyStretches({
+      rows: initialRows,
+      view: SHOW_ALL_VIEW,
+      rowCount,
+      skeleton: currentWindow.skeleton,
+      remembered: EMPTY_REMEMBERED,
+    });
+    let edges = readyStretchEdges(
+      currentWindow,
+      ready,
+      ready.stretches[ready.stretches.length - 1],
+      NO_READY_EDGE_ALLOWANCE,
+    );
+    let demand = readyStretchDemand({
+      edges,
+      visible: { fromOrdinal: 0, toOrdinal: 1 },
+      atTop: true,
+      atBottom: true,
+    });
+
+    for (let round = 0; round < 3; round += 1) {
+      currentWindow = evictTranscriptWindowToBudget(
+        currentWindow,
+        READY_EDGE_HIDDEN_SCAN_BYTES,
+        demand,
+        [],
+      );
+      const rows = transcriptListRows({
+        window: currentWindow,
+        rendered,
+        splitLongTurns: false,
+        oldHistory: null,
+      });
+      ready = transcriptReadyStretches({
+        rows,
+        view: SHOW_ALL_VIEW,
+        rowCount,
+        skeleton: currentWindow.skeleton,
+        remembered: ready.hiddenByBody,
+      });
+      const endStretch = ready.stretches[ready.stretches.length - 1];
+      edges = readyStretchEdges(
+        currentWindow,
+        ready,
+        endStretch,
+        NO_READY_EDGE_ALLOWANCE,
+      );
+      demand = readyStretchDemand({
+        edges,
+        visible: { fromOrdinal: 0, toOrdinal: 1 },
+        atTop: true,
+        atBottom: true,
+      });
+
+      expect(ready.stretches.map(summarizeStretch)).toEqual([
+        {
+          rows: hydratedRange(0, 1),
+          loadingAbove: null,
+          loadingBelow: null,
+          scannedOrdinals: ordinalsRange(1, rowCount),
+          pendingOrdinals: [],
+        },
+      ]);
+      expect(edges).toEqual({
+        above: { state: "none", page: null, drawnBoundary: 0 },
+        below: { state: "none", page: null, drawnBoundary: 0 },
+        pending: null,
+      });
+      expect(demand).toEqual({ fromOrdinal: 0, toOrdinal: 1 });
+      expect(planTranscriptHydration(currentWindow, demand, [])).toBeNull();
+    }
+
+    expect(currentWindow.spans.length).toBeLessThan(initialSpanCount);
+  });
+
+  it("does not count held index-hidden rows toward pause, unlike loaded withheld rows which pause until granted", () => {
     const rowCount = 22;
     const oneMiBEach = new Map(
       ordinalsRange(1, 21).map((ordinal) => [
@@ -922,29 +1227,31 @@ describe("readyStretchEdges", () => {
         TRANSCRIPT_RANGE_MAX_BYTES,
       ]),
     );
-
-    const { window: indexHiddenWindow, rows: indexHiddenRows } = buildList({
+    const { window, rows } = buildList({
       rowCount,
-      spans: [span(21, [rowId(21)])],
+      spans: [span(1, idsRange(1, 22))],
       byteLengths: oneMiBEach,
-      omittedRenderedIds: new Set(),
+      omittedRenderedIds: new Set(idsRange(1, 21)),
       unavailableOrdinals: [],
       oldHistory: null,
     });
+
     const indexHiddenView: TranscriptReadyView = {
       withheldRowIds: new Set(),
       hidesIndexedRow: (entry) =>
         entry.rowId !== rowId(0) && entry.rowId !== rowId(21),
     };
     const indexHiddenReady = transcriptReadyStretches({
-      rows: indexHiddenRows,
+      rows,
       view: indexHiddenView,
       rowCount,
+      skeleton: window.skeleton,
+      remembered: EMPTY_REMEMBERED,
     });
-
+    expect(indexHiddenReady.stretches[0].scannedOrdinals).toEqual([]);
     expect(
       readyStretchEdges(
-        indexHiddenWindow,
+        window,
         indexHiddenReady,
         indexHiddenReady.stretches[0],
         NO_READY_EDGE_ALLOWANCE,
@@ -953,51 +1260,35 @@ describe("readyStretchEdges", () => {
       above: {
         state: "loading",
         page: { fromOrdinal: 0, toOrdinal: 1 },
-        hiddenRun: { fromOrdinal: 1, toOrdinal: 21 },
         drawnBoundary: 21,
       },
       below: {
         state: "none",
         page: null,
-        hiddenRun: null,
         drawnBoundary: 21,
       },
       pending: null,
     });
 
-    // 10 MiB of loaded+withheld (scanned) rows plus 10 MiB of index-hidden rows
-    // crosses the 8 MiB threshold, and one 8 MiB grant (16 MiB total) resumes it
-    // only because the index-hidden rows are not counted as scanned bytes.
-    const { window: scannedWindow, rows: scannedRows } = buildList({
+    const withheldReady = transcriptReadyStretches({
+      rows,
+      view: SHOW_ALL_VIEW,
       rowCount,
-      spans: [span(1, idsRange(1, 11)), span(21, [rowId(21)])],
-      byteLengths: oneMiBEach,
-      omittedRenderedIds: new Set(idsRange(1, 11)),
-      unavailableOrdinals: [],
-      oldHistory: null,
+      skeleton: window.skeleton,
+      remembered: EMPTY_REMEMBERED,
     });
-    const mixedView: TranscriptReadyView = {
-      withheldRowIds: new Set(),
-      hidesIndexedRow: (entry) => idsRange(11, 21).includes(entry.rowId),
-    };
-    const scannedReady = transcriptReadyStretches({
-      rows: scannedRows,
-      view: mixedView,
-      rowCount,
-    });
-    const [scannedStretch] = scannedReady.stretches;
+    const [withheldStretch] = withheldReady.stretches;
+    expect(withheldStretch.scannedOrdinals).toEqual(ordinalsRange(1, 21));
 
     const paused = {
       above: {
         state: "paused",
         page: null,
-        hiddenRun: { fromOrdinal: 1, toOrdinal: 21 },
         drawnBoundary: 21,
       },
       below: {
         state: "none",
         page: null,
-        hiddenRun: null,
         drawnBoundary: 21,
       },
       pending: null,
@@ -1005,72 +1296,61 @@ describe("readyStretchEdges", () => {
 
     expect(
       readyStretchEdges(
-        scannedWindow,
-        scannedReady,
-        scannedStretch,
+        window,
+        withheldReady,
+        withheldStretch,
         NO_READY_EDGE_ALLOWANCE,
       ),
     ).toEqual(paused);
 
+    const grantBytes = 2 * READY_EDGE_HIDDEN_SCAN_BYTES;
     expect(
-      readyStretchEdges(scannedWindow, scannedReady, scannedStretch, {
-        above: { at: 21, bytes: READY_EDGE_HIDDEN_SCAN_BYTES },
+      readyStretchEdges(window, withheldReady, withheldStretch, {
+        above: { at: 21, bytes: grantBytes },
         below: { at: null, bytes: 0 },
       }),
     ).toEqual({
       above: {
         state: "loading",
         page: { fromOrdinal: 0, toOrdinal: 1 },
-        hiddenRun: { fromOrdinal: 1, toOrdinal: 21 },
         drawnBoundary: 21,
       },
       below: {
         state: "none",
         page: null,
-        hiddenRun: null,
         drawnBoundary: 21,
       },
       pending: null,
     });
 
     expect(
-      readyStretchEdges(scannedWindow, scannedReady, scannedStretch, {
-        above: { at: 20, bytes: READY_EDGE_HIDDEN_SCAN_BYTES },
+      readyStretchEdges(window, withheldReady, withheldStretch, {
+        above: { at: 20, bytes: grantBytes },
         below: { at: null, bytes: 0 },
       }),
     ).toEqual(paused);
   });
 
-  it("keeps hiddenRun protected at the physical start so budget eviction does not drop scanned spans", () => {
-    const rowCount = 25;
-    const largeBody = "x".repeat(400_000);
-    const spans: SpanFixture[] = [
-      ...ordinalsRange(0, 24).map((ordinal) => ({
-        ...span(ordinal, [rowId(ordinal)]),
-        messages: [userMessage(rowId(ordinal), largeBody, ordinal + 1)],
-        servedAt: ordinal + 1,
-        touchedAt: ordinal + 1,
-      })),
-      {
-        ...span(24, [rowId(24)]),
-        messages: [userMessage(rowId(24), "visible", 25)],
-        servedAt: 25,
-        touchedAt: 25,
-      },
-    ];
+  it("does not demand or plan fetching a cold index-hidden prefix", () => {
+    const rowCount = 22;
     const { window, rows } = buildList({
       rowCount,
-      spans,
+      spans: [span(21, [rowId(21)])],
       byteLengths: new Map(),
-      omittedRenderedIds: new Set(idsRange(0, 24)),
+      omittedRenderedIds: new Set(),
       unavailableOrdinals: [],
       oldHistory: null,
     });
-
+    const view: TranscriptReadyView = {
+      withheldRowIds: new Set(),
+      hidesIndexedRow: (entry) => entry.rowId !== rowId(21),
+    };
     const ready = transcriptReadyStretches({
       rows,
-      view: SHOW_ALL_VIEW,
+      view,
       rowCount,
+      skeleton: window.skeleton,
+      remembered: EMPTY_REMEMBERED,
     });
     const edges = readyStretchEdges(
       window,
@@ -1080,49 +1360,22 @@ describe("readyStretchEdges", () => {
     );
 
     expect(edges).toEqual({
-      above: {
-        state: "none",
-        page: null,
-        hiddenRun: { fromOrdinal: 0, toOrdinal: 24 },
-        drawnBoundary: 24,
-      },
-      below: {
-        state: "none",
-        page: null,
-        hiddenRun: null,
-        drawnBoundary: 24,
-      },
+      above: { state: "none", page: null, drawnBoundary: 21 },
+      below: { state: "none", page: null, drawnBoundary: 21 },
       pending: null,
     });
 
     const demand = readyStretchDemand({
       edges,
-      visible: { fromOrdinal: 24, toOrdinal: 25 },
+      visible: { fromOrdinal: 21, toOrdinal: 22 },
       atTop: true,
       atBottom: true,
     });
-    expect(demand).toEqual({ fromOrdinal: 0, toOrdinal: 25 });
-
-    const protectedWindow = evictTranscriptWindowToBudget(
-      window,
-      READY_EDGE_HIDDEN_SCAN_BYTES,
-      demand,
-      [],
-    );
-    expect(protectedWindow.spans.map((held) => held.fromOrdinal)).toEqual(
-      ordinalsRange(0, 25),
-    );
-
-    const unprotectedWindow = evictTranscriptWindowToBudget(
-      window,
-      READY_EDGE_HIDDEN_SCAN_BYTES,
-      { fromOrdinal: 24, toOrdinal: 25 },
-      [],
-    );
-    expect(unprotectedWindow.spans.length).toBeLessThan(window.spans.length);
+    expect(demand).toEqual({ fromOrdinal: 21, toOrdinal: 22 });
+    expect(planTranscriptHydration(window, demand, [])).toBeNull();
   });
 
-  it("stops edge pages and hidden runs at a closed fold's ordinalEnd", () => {
+  it("stops edge pages at a closed fold's ordinalEnd", () => {
     const rowCount = 50;
     const foldBefore = 2500;
     const skeleton = ordinalsRange(0, rowCount).map((ordinal) => ({
@@ -1151,18 +1404,12 @@ describe("readyStretchEdges", () => {
       rows,
       view: SHOW_ALL_VIEW,
       rowCount,
+      skeleton: window.skeleton,
+      remembered: EMPTY_REMEMBERED,
     });
 
     expect(ready.floorOrdinal).toBe(25);
     expect(ready.stretches).toHaveLength(2);
-
-    const foldEdges = readyStretchEdges(
-      window,
-      ready,
-      ready.stretches[0],
-      NO_READY_EDGE_ALLOWANCE,
-    );
-    expect(foldEdges.below.hiddenRun).toBeNull();
 
     const endEdges = readyStretchEdges(
       window,
@@ -1174,13 +1421,11 @@ describe("readyStretchEdges", () => {
       above: {
         state: "loading",
         page: { fromOrdinal: 25, toOrdinal: 26 },
-        hiddenRun: { fromOrdinal: 26, toOrdinal: 27 },
         drawnBoundary: 27,
       },
       below: {
         state: "none",
         page: null,
-        hiddenRun: null,
         drawnBoundary: 49,
       },
       pending: null,
@@ -1206,6 +1451,8 @@ describe("readyStretchEdges", () => {
       rows,
       view: SHOW_ALL_VIEW,
       rowCount,
+      skeleton: window.skeleton,
+      remembered: EMPTY_REMEMBERED,
     });
 
     expect(ready.stretches).toHaveLength(1);
@@ -1221,56 +1468,15 @@ describe("readyStretchEdges", () => {
       above: {
         state: "loading",
         page: { fromOrdinal: 15, toOrdinal: 35 },
-        hiddenRun: null,
         drawnBoundary: 35,
       },
       below: {
         state: "none",
         page: null,
-        hiddenRun: null,
         drawnBoundary: 54,
       },
       pending: null,
     });
-  });
-
-  it("reports null below.hiddenRun and does not demand trailing hidden rows when a stretch reaches the end", () => {
-    const rowCount = 10;
-    const { window, rows } = buildList({
-      rowCount,
-      spans: [span(0, idsRange(0, rowCount))],
-      byteLengths: new Map(),
-      omittedRenderedIds: new Set(idsRange(8, rowCount)),
-      unavailableOrdinals: [],
-      oldHistory: null,
-    });
-    const ready = transcriptReadyStretches({
-      rows,
-      view: SHOW_ALL_VIEW,
-      rowCount,
-    });
-    const edges = readyStretchEdges(
-      window,
-      ready,
-      ready.stretches[0],
-      NO_READY_EDGE_ALLOWANCE,
-    );
-
-    expect(edges.below).toEqual({
-      state: "none",
-      page: null,
-      hiddenRun: null,
-      drawnBoundary: 7,
-    });
-
-    expect(
-      readyStretchDemand({
-        edges,
-        visible: { fromOrdinal: 5, toOrdinal: 8 },
-        atTop: false,
-        atBottom: true,
-      }),
-    ).toEqual({ fromOrdinal: 5, toOrdinal: 8 });
   });
 });
 
@@ -1292,6 +1498,8 @@ describe("readyStretchDemand", () => {
     rows,
     view: SHOW_ALL_VIEW,
     rowCount,
+    skeleton: window.skeleton,
+    remembered: EMPTY_REMEMBERED,
   });
   const edges = readyStretchEdges(
     window,
