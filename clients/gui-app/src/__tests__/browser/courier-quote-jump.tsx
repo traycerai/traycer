@@ -171,8 +171,11 @@ const WITH_BLOCKQUOTE = PARAMS.get("blockquote") === "1";
  * target for mid-glide retargeting alongside the existing far reply quotes.
  */
 const GLIDE_MODE = PARAMS.get("glide") === "1";
+/** `?readyQuote=1` adds a quote to Question 31 near the tail of the list. */
+const READY_QUOTE_MODE = PARAMS.get("readyQuote") === "1";
 const NEAR_EXCHANGE = 26;
 const RETARGET_EXCHANGE = 23;
+const READY_QUOTE_EXCHANGE = 31;
 if (PARAMS.get("panelAnimations") === "0") {
   useThemeLibraryStore.setState({ panelAnimations: false });
 }
@@ -415,6 +418,31 @@ function conversation(): ChatMessage[] {
         ),
       ]),
     );
+    if (READY_QUOTE_MODE) {
+      rows.push({
+        ...makeMessageAt(EXCHANGES * 2 + 4, "user", at + 40),
+        content: "Checking the question just above.",
+        structuredContent: {
+          type: "doc",
+          content: [
+            courierReplyQuoteNode({
+              author: "You",
+              text: QUESTION_TEXT(READY_QUOTE_EXCHANGE),
+              quoted: {
+                kind: "message",
+                messageId: `message-${String(READY_QUOTE_EXCHANGE * 2)}`,
+              },
+            }),
+            {
+              type: "paragraph",
+              content: [
+                { type: "text", text: "Checking the question just above." },
+              ],
+            },
+          ],
+        },
+      });
+    }
   }
   if (WITH_BLOCKQUOTE) {
     rows.push({
