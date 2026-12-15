@@ -5,6 +5,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type MouseEvent,
   type ReactNode,
 } from "react";
 import { Hourglass } from "lucide-react";
@@ -485,10 +486,28 @@ function CourierWorkerRow(props: {
     // and its first line sits in the middle of that, so the 44px a finger gets
     // around its title and its Stop stays inside it: a tap never reaches the
     // next row's worker.
+    //
+    // A press anywhere on the row opens the worker, as its title does, except
+    // on a control of its own (the title, which opens it itself, and Stop). It
+    // is a pointer's shortcut to the title: the title stays the row's one
+    // control for the keyboard and a screen reader, which is why the row
+    // itself takes no role, and while the title holds keyboard focus the row
+    // lights up as it does under the pointer. Its text is not for selecting,
+    // so a drag across it never ends in a click that opens the worker.
     <div
-      className="group/agent-row col-span-full grid grid-cols-subgrid items-start rounded-md pr-1 pl-2.5 hover:bg-foreground/5"
+      role="presentation"
+      className={cn(
+        "group/agent-row col-span-full grid grid-cols-subgrid items-start rounded-md pr-1 pl-2.5 select-none hover:bg-foreground/5 has-[[data-worker-open]:focus-visible]:bg-foreground/5",
+        worker.pendingMove ? undefined : "cursor-pointer",
+      )}
       data-testid="courier-worker-row"
       data-worker-state={workerState(worker, list)}
+      onClick={(event) => {
+        // A worker whose chat is still being moved cannot be opened yet.
+        if (worker.pendingMove) return;
+        if (rowClickHitControl(event)) return;
+        props.onOpenWorker(worker);
+      }}
     >
       <span className={ROW_CELL}>
         <WorkerHarnessIcon harnessId={worker.harnessId} />
@@ -576,12 +595,27 @@ function workerTitleButton(
       className="max-w-full min-w-0 shrink justify-start pointer-coarse:text-left"
       disabled={disabled}
       onClick={onOpen}
+      data-worker-open=""
     >
       <span className="truncate pointer-coarse:line-clamp-2 pointer-coarse:whitespace-normal">
         {name}
       </span>
     </Button>
   );
+}
+
+/**
+ * Whether a press on a worker's row belongs to a control inside it rather than
+ * to the row: the title (which opens the worker itself) or Stop. A press that
+ * did not land inside the row's own DOM came from something portalled out of
+ * it (Stop's confirmation, a tooltip), which still bubbles through React to
+ * the row, and is not the row's either.
+ */
+function rowClickHitControl(event: MouseEvent<HTMLDivElement>): boolean {
+  const { target } = event;
+  if (!(target instanceof Element)) return true;
+  if (!event.currentTarget.contains(target)) return true;
+  return target.closest("button, a, input, [role='button']") !== null;
 }
 
 /**
