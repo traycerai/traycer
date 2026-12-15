@@ -92,6 +92,9 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
+import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
+import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import type {
   ArtifactProjection,
   ChatProjection,
@@ -102,7 +105,7 @@ import {
   createFixtureRunnerHost,
   createFixtureSessionHostClient,
   mountFixturePage,
-  openFixtureSession,
+  openFixtureSessionAtHost,
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
 import "@/index.css";
@@ -141,6 +144,10 @@ interface TaskDragProbe {
   readonly panes: () => ReadonlyArray<ReadonlyArray<string>>;
   /** Patches Build runner's chat record in the task store; `reset` restores it. */
   readonly patchOtherBot: (patch: OtherBotPatch) => void;
+  /** Marks the thread set aside and shows All threads; `reset` restores it. */
+  readonly setThreadSetAside: (setAside: boolean) => void;
+  /** The open report-issue dialog's context code, or `null` if closed. */
+  readonly reportIssueCode: () => string | null;
   /** Whether a drag is in flight in the root provider. */
   readonly dragging: () => boolean;
   /** Whether the composer's chat draws as a bot's conversation. */
@@ -151,6 +158,8 @@ interface TaskDragProbe {
 type OtherBotPatch = Partial<{
   readonly ownedByViewer: boolean;
   readonly hostId: string | null;
+  readonly userId: string | null;
+  readonly title: string;
   readonly chatKind: "bot" | "thread" | "agent" | null;
 }>;
 
@@ -247,12 +256,15 @@ function makeMeta(): SnapshotMetaEpic {
   };
 }
 
-const SESSION = openFixtureSession({
-  epicId: EPIC_ID,
-  userId: null,
-  meta: makeMeta(),
-  seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
-});
+const SESSION = openFixtureSessionAtHost(
+  {
+    epicId: EPIC_ID,
+    userId: null,
+    meta: makeMeta(),
+    seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
+  },
+  HOST_ID,
+);
 handleHostIds.set(SESSION, HOST_ID);
 
 function artifact(input: {
@@ -410,6 +422,8 @@ function patchOtherBot(patch: OtherBotPatch): void {
         ? { ownedByViewer: patch.ownedByViewer }
         : {}),
       ...(patch.hostId !== undefined ? { hostId: patch.hostId } : {}),
+      ...(patch.userId !== undefined ? { userId: patch.userId } : {}),
+      ...(patch.title !== undefined ? { title: patch.title } : {}),
       ...(patch.chatKind !== undefined
         ? { chatKind: patch.chatKind ?? undefined }
         : {}),
@@ -424,6 +438,42 @@ function patchOtherBot(patch: OtherBotPatch): void {
       },
     };
   });
+}
+
+function setThreadSetAside(setAside: boolean): void {
+  useDesktopDialogStore.getState().setReportIssueAvailable(true);
+  useTaskPanelStore
+    .getState()
+    .setThreadFilter(VIEW_TAB_ID, setAside ? "all" : "mine");
+  SESSION.store.setState({
+    chatMigration: setAside
+      ? {
+          generation: "task-drag-set-aside",
+          seq: 1,
+          lastFinished: null,
+          result: {
+            runId: 1,
+            quiet: false,
+            outcome: "done",
+            reason: null,
+            kindlessAreUpdating: false,
+            exemptChatIds: [],
+            uncheckedChatIds: [],
+            setAsideChatIds: [
+              { ownerUserId: OWNER_ID, chatId: "task-drag-thread" },
+            ],
+            counts: { labelled: 0, unchecked: 0, setAside: 1, waiting: 0 },
+          },
+        }
+      : EMPTY_CHAT_MIGRATION_SLICE,
+  });
+}
+
+function reportIssueCode(): string | null {
+  const state = useDesktopDialogStore.getState();
+  return state.activeDialog === "report-issue"
+    ? (state.reportIssueContext?.code ?? null)
+    : null;
 }
 
 SESSION.store.setState({
@@ -1362,6 +1412,8 @@ export function Column(): ReactNode {
       select: selectTab,
       panes: paneTabNames,
       patchOtherBot,
+      setThreadSetAside,
+      reportIssueCode,
       dragging: () => useEpicDndStore.getState().activeSource !== null,
       courierSkin: () => courierSkinNow,
       reset: () => {
@@ -1370,6 +1422,13 @@ export function Column(): ReactNode {
             .getState()
             .clearDraft({ epicId: EPIC_ID, chatId });
         }
+        setThreadSetAside(false);
+        useDesktopDialogStore.setState({
+          activeDialog: null,
+          reportIssueContext: null,
+          reportIssueDraftContext: null,
+          lastConfirmedReport: null,
+        });
         seedChats();
         seedCanvas();
         remount();

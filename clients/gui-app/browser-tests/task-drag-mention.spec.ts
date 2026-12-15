@@ -282,6 +282,205 @@ for (const gate of FORMER_GATE_CASES) {
   });
 }
 
+test("replacing the dragged chat mid-drag with another owner and host inserts nothing and shows no refusal", async () => {
+  const page = getPage();
+  const start = await centreOf(botRow(page, OTHER_BOT_ID));
+  const end = await centreOf(composerField(page));
+
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(start.x + 16, start.y + 6, { steps: 4 });
+  expect(await dragging(page)).toBe(true);
+
+  await page.evaluate(() =>
+    window.__taskDragProbe?.patchOtherBot({
+      userId: "other-owner",
+      hostId: "another-computer",
+      title: "Different agent",
+    }),
+  );
+  await nextFrames(page, 2);
+
+  await page.mouse.move(end.x, end.y, { steps: 12 });
+  await nextFrames(page, 2);
+  await expect(page.getByText("Drop to attach")).toHaveCount(0);
+  await expect(dropRefusal(page)).toHaveCount(0);
+
+  await page.mouse.up();
+  await expect.poll(() => dragging(page)).toBe(false);
+  await nextFrames(page, 2);
+  expect(await mentions(page)).toEqual([]);
+  expect(await chips(page)).toEqual([]);
+});
+
+test("picker and drag agree on self-refusal and on another bot's chip", async () => {
+  const page = getPage();
+  const field = composerField(page);
+
+  await field.click();
+  await page.keyboard.type("@Release");
+  await expect(page.getByRole("option").first()).toBeVisible();
+  await page.keyboard.press("Enter");
+  await nextFrames(page, 2);
+  expect(await mentions(page)).not.toContain(BOT_ID);
+
+  const end = await centreOf(field);
+  await dragTo(page, {
+    from: botRow(page, BOT_ID),
+    to: end,
+    over: async () => {
+      await expect(dropRefusal(page)).toBeVisible();
+      await expect(dropRefusal(page)).toHaveText(
+        `Can't mention ${BOT_NAME} in its own conversation`,
+      );
+    },
+  });
+  expect(await mentions(page)).not.toContain(BOT_ID);
+
+  await page.evaluate(() => window.__taskDragProbe?.reset());
+  await expect(field).toBeVisible();
+  await field.click();
+  await page.keyboard.type("@Build");
+  await expect(
+    page.getByRole("option", { name: new RegExp(OTHER_BOT_NAME) }),
+  ).toBeVisible();
+  await page.keyboard.press("Enter");
+  await expect.poll(() => chipsOf(page, BOT_ID)).toHaveLength(1);
+  const [pickerChip] = await chipsOf(page, BOT_ID);
+  expect(pickerChip).toMatchObject({
+    contextType: "chat",
+    key: OTHER_BOT_ID,
+    label: OTHER_BOT_NAME,
+  });
+
+  await page.evaluate(() => window.__taskDragProbe?.reset());
+  await expect(botRow(page, OTHER_BOT_ID)).toBeVisible();
+  await expect(field).toBeVisible();
+  await dragTo(page, {
+    from: botRow(page, OTHER_BOT_ID),
+    to: await centreOf(field),
+    over: async () => {
+      await expect(page.getByText("Drop to attach")).toBeVisible();
+    },
+  });
+  await expect.poll(() => chipsOf(page, BOT_ID)).toEqual([pickerChip]);
+});
+
+test("a set-aside thread row drags to mention, and its Report button clicks without dragging", async () => {
+  const page = getPage();
+  await page.evaluate((id) => {
+    window.__taskDragProbe?.setThreadSetAside(true);
+    window.__taskDragProbe?.select(id);
+  }, OTHER_BOT_ID);
+  const threadRow = page.getByTestId("task-panel-thread-row").first();
+  await expect(threadRow).toBeVisible();
+  await expect(threadRow).toHaveAttribute("data-chat-powers", "set-aside");
+  await expect(composerField(page)).toBeVisible();
+
+  await dragTo(page, {
+    from: threadRow,
+    to: await centreOf(composerField(page)),
+    over: async () => {
+      await expect(page.getByText("Drop to attach")).toBeVisible();
+    },
+  });
+  await expect.poll(() => mentions(page)).toEqual(["task-drag-thread"]);
+
+  const reportButton = threadRow.getByRole("button", { name: /Report/i });
+  await expect(reportButton).toBeVisible();
+  await reportButton.click();
+  await nextFrames(page, 2);
+  expect(await dragging(page)).toBe(false);
+  await expect
+    .poll(() =>
+      page.evaluate(() => window.__taskDragProbe?.reportIssueCode() ?? null),
+    )
+    .toBe("chat-migration:set-aside");
+});
+
+test("the refusal line stands clear above the box and drag chip, and updates the mounted status region", async () => {
+  const page = getPage();
+  const status = page.locator(
+    `[data-testid="chat-layer"][data-chat-id="${BOT_ID}"] p[role="status"].sr-only`,
+  );
+  await expect(status).toHaveCount(1);
+  await expect(status).toHaveText("");
+
+  const start = await centreOf(botRow(page, BOT_ID));
+  const box = await composerField(page).boundingBox();
+  if (box === null) throw new Error("the message box has no layout");
+  const end = await centreOf(composerField(page));
+
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(start.x + 16, start.y + 6, { steps: 4 });
+  expect(await dragging(page)).toBe(true);
+  await expect(status).toHaveText("");
+
+  await page.mouse.move(end.x, end.y, { steps: 12 });
+  await nextFrames(page, 2);
+  const expectedText = `Can't mention ${BOT_NAME} in its own conversation`;
+  await expect(dropRefusal(page)).toBeVisible();
+  await expect(dropRefusal(page)).toHaveText(expectedText);
+  await expect(status).toHaveText(expectedText);
+
+  const refusalRect = await dropRefusal(page).boundingBox();
+  const chipRect = await overlay(page).boundingBox();
+  const frameRect = await page
+    .getByTestId("composer-drop-refusal-frame")
+    .boundingBox();
+  if (refusalRect === null || chipRect === null || frameRect === null) {
+    throw new Error("expected refusal, chip and frame rectangles");
+  }
+  const intersectsChip =
+    refusalRect.x < chipRect.x + chipRect.width &&
+    refusalRect.x + refusalRect.width > chipRect.x &&
+    refusalRect.y < chipRect.y + chipRect.height &&
+    refusalRect.y + refusalRect.height > chipRect.y;
+  expect(intersectsChip).toBe(false);
+  expect(refusalRect.y + refusalRect.height).toBeLessThanOrEqual(frameRect.y);
+
+  const coveredByOwnLine = await page.evaluate(
+    ({ x, y }) => {
+      const line = document.querySelector<HTMLElement>(
+        '[data-testid="composer-drop-refusal"]',
+      );
+      const content = line?.closest<HTMLElement>(
+        '[data-slot="tooltip-content"]',
+      );
+      if (line === null || content === null || content === undefined) {
+        return false;
+      }
+      // TooltipContent is intentionally `pointer-events-none`, so restore
+      // hit-testing synchronously just for the elementFromPoint probe to
+      // confirm nothing paints above the refusal line at its centre.
+      const prev = content.style.pointerEvents;
+      try {
+        content.style.pointerEvents = "auto";
+        const hit = document.elementFromPoint(x, y);
+        return hit !== null && line.contains(hit);
+      } finally {
+        content.style.pointerEvents = prev;
+      }
+    },
+    {
+      x: refusalRect.x + refusalRect.width / 2,
+      y: refusalRect.y + refusalRect.height / 2,
+    },
+  );
+  expect(coveredByOwnLine).toBe(true);
+
+  await page.mouse.move(box.x + box.width / 2, (await boxTop(page)) - 24, {
+    steps: 8,
+  });
+  await nextFrames(page, 2);
+  await expect(dropRefusal(page)).toHaveCount(0);
+  await expect(status).toHaveText("");
+
+  await page.mouse.up();
+  await expect.poll(() => dragging(page)).toBe(false);
+});
+
 test("a chat tab dragged onto a message box mentions its chat and stays where it was", async () => {
   const testInfo = test.info();
   const page = getPage();

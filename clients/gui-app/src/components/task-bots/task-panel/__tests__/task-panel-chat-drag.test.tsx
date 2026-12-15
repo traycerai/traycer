@@ -542,6 +542,7 @@ describe("the message box's drop zone", () => {
       viewTabId: VIEW_TAB_ID,
       hostId: HOST_ID,
       nodeId: BOT_ID,
+      ownerUserId: OWNER_ID,
       mentionOnly: true,
     };
     const fromAnotherTab = { ...fromHere, viewTabId: "view-2" };

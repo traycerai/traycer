@@ -11,6 +11,8 @@ export interface ChipSummary {
 export type OtherBotPatch = Partial<{
   readonly ownedByViewer: boolean;
   readonly hostId: string | null;
+  readonly userId: string | null;
+  readonly title: string;
   readonly chatKind: "bot" | "thread" | "agent" | null;
 }>;
 
@@ -38,6 +40,10 @@ export interface TaskDragProbe {
   readonly panes: () => ReadonlyArray<ReadonlyArray<string>>;
   /** Patches Build runner's chat record in the task store; `reset` restores it. */
   readonly patchOtherBot: (patch: OtherBotPatch) => void;
+  /** Marks the thread set aside and shows All threads; `reset` restores it. */
+  readonly setThreadSetAside: (setAside: boolean) => void;
+  /** The open report-issue dialog's context code, or `null` if closed. */
+  readonly reportIssueCode: () => string | null;
   readonly dragging: () => boolean;
   readonly courierSkin: () => boolean;
   readonly reset: () => void;

@@ -11,6 +11,8 @@ import {
   mergeCurrentEpicArtifactMentions,
   mergeTaskAndArtifactMentionEntries,
 } from "../use-mention-items";
+import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
+import { EMPTY_PROJECTED_SLICES } from "@/stores/epics/open-epic/types";
 import type {
   ArtifactProjection,
   ArtifactsSlice,
@@ -58,17 +60,31 @@ function chatsSlice(chats: ReadonlyArray<ChatProjection>): ChatsSlice {
   };
 }
 
-const NO_CHATS = chatsSlice([]);
+function chatsState(chats: ReadonlyArray<ChatProjection>) {
+  return taskStateOf(chatsSlice(chats));
+}
+
+function taskStateOf(chats: ChatsSlice) {
+  return {
+    chats,
+    artifacts: EMPTY_PROJECTED_SLICES.artifacts,
+    deletedArtifacts: EMPTY_PROJECTED_SLICES.deletedArtifacts,
+    chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
+  };
+}
+
+const NO_CHATS = chatsState([]);
 
 describe("epicAgentMentionEntriesFromEpic", () => {
   it("projects each chat-interface Agent into an entry with the epic-scoped token", () => {
     const entries = epicAgentMentionEntriesFromEpic(
-      chatsSlice([
+      chatsState([
         chat("c1", "Planning", null, 200),
         chat("c2", "Bugfix", "c1", 100),
       ]),
       "epic-1",
       "My Epic",
+      null,
     );
 
     expect(entries).toEqual([
@@ -104,9 +120,10 @@ describe("epicAgentMentionEntriesFromEpic", () => {
   it("marks entries archived from the record's archivedAt", () => {
     const archivedChat = { ...chat("c1", "Old run", null, 200), archivedAt: 5 };
     const entries = epicAgentMentionEntriesFromEpic(
-      chatsSlice([archivedChat, chat("c2", "Live run", null, 100)]),
+      chatsState([archivedChat, chat("c2", "Live run", null, 100)]),
       "epic-1",
       "My Epic",
+      null,
     );
 
     expect(
@@ -119,9 +136,10 @@ describe("epicAgentMentionEntriesFromEpic", () => {
 
   it("falls back to 'Untitled worker' for an untitled chat under another chat", () => {
     const entries = epicAgentMentionEntriesFromEpic(
-      chatsSlice([chat("c0", "Parent", null, 1), chat("c1", "", "c0", 0)]),
+      chatsState([chat("c0", "Parent", null, 1), chat("c1", "", "c0", 0)]),
       "epic-1",
       "",
+      null,
     );
     const chatEntry = entries.find((entry) => entry.chatId === "c1");
 
@@ -132,9 +150,10 @@ describe("epicAgentMentionEntriesFromEpic", () => {
 
   it("names an untitled top-level chat 'New bot'", () => {
     const [chatEntry] = epicAgentMentionEntriesFromEpic(
-      chatsSlice([chat("c1", "", null, 0)]),
+      chatsState([chat("c1", "", null, 0)]),
       "epic-1",
       "",
+      null,
     );
 
     expect(chatEntry.label).toBe("New bot");
@@ -143,9 +162,10 @@ describe("epicAgentMentionEntriesFromEpic", () => {
 
   it("names an untitled stated thread 'New thread'", () => {
     const [chatEntry] = epicAgentMentionEntriesFromEpic(
-      chatsSlice([{ ...chat("c1", "", null, 0), chatKind: "thread" }]),
+      chatsState([{ ...chat("c1", "", null, 0), chatKind: "thread" }]),
       "epic-1",
       "",
+      null,
     );
 
     expect(chatEntry.label).toBe("New thread");
@@ -153,9 +173,10 @@ describe("epicAgentMentionEntriesFromEpic", () => {
 
   it("preserves a historical literal 'Untitled chat' title instead of rewriting it", () => {
     const [chatEntry] = epicAgentMentionEntriesFromEpic(
-      chatsSlice([chat("c1", "Untitled chat", null, 0)]),
+      chatsState([chat("c1", "Untitled chat", null, 0)]),
       "epic-1",
       "My Epic",
+      null,
     );
 
     expect(chatEntry.label).toBe("Untitled chat");
@@ -163,9 +184,10 @@ describe("epicAgentMentionEntriesFromEpic", () => {
 
   it("keeps a literal Untitled epic title unchanged for Agent descriptions", () => {
     const [entry] = epicAgentMentionEntriesFromEpic(
-      chatsSlice([chat("c1", "Planning", null, 0)]),
+      chatsState([chat("c1", "Planning", null, 0)]),
       "epic-1",
       "Untitled epic",
+      null,
     );
 
     expect(entry.epicTitle).toBe("Untitled epic");
@@ -174,12 +196,13 @@ describe("epicAgentMentionEntriesFromEpic", () => {
 
   it("skips Agent ids missing from the byId projections", () => {
     const entries = epicAgentMentionEntriesFromEpic(
-      {
+      taskStateOf({
         byId: { c1: chat("c1", "Planning", null, 200) },
         allIds: ["missing", "c1"],
-      },
+      }),
       "epic-1",
       "My Epic",
+      null,
     );
 
     expect(entries).toHaveLength(1);
@@ -187,16 +210,18 @@ describe("epicAgentMentionEntriesFromEpic", () => {
   });
 
   it("returns the stable empty array when every Agent id is missing", () => {
-    const missingChats: ChatsSlice = { byId: {}, allIds: ["missing"] };
+    const missingChats = taskStateOf({ byId: {}, allIds: ["missing"] });
     const a = epicAgentMentionEntriesFromEpic(
       missingChats,
       "epic-1",
       "My Epic",
+      null,
     );
     const b = epicAgentMentionEntriesFromEpic(
       missingChats,
       "epic-1",
       "My Epic",
+      null,
     );
 
     expect(a).toHaveLength(0);
@@ -204,12 +229,57 @@ describe("epicAgentMentionEntriesFromEpic", () => {
   });
 
   it("returns a stable empty array reference when there are no Agents", () => {
-    const a = epicAgentMentionEntriesFromEpic(NO_CHATS, "epic-1", "My Epic");
-    const b = epicAgentMentionEntriesFromEpic(NO_CHATS, "epic-1", "My Epic");
+    const a = epicAgentMentionEntriesFromEpic(
+      NO_CHATS,
+      "epic-1",
+      "My Epic",
+      null,
+    );
+    const b = epicAgentMentionEntriesFromEpic(
+      NO_CHATS,
+      "epic-1",
+      "My Epic",
+      null,
+    );
     expect(a).toHaveLength(0);
     // Same reference -> the gated `useMemo` in useMentionItems stays stable, so
     // the composer never re-renders for an epic with no Agents.
     expect(a).toBe(b);
+  });
+
+  it("excludes the box's own chat and its own bot when currentChatId is given", () => {
+    const state = chatsState([
+      { ...chat("bot-1", "Bot one", null, 200), chatKind: "bot" },
+      { ...chat("bot-2", "Bot two", null, 150), chatKind: "bot" },
+      {
+        ...chat("thread-1", "Thread one", null, 100),
+        chatKind: "thread",
+        threadOf: "bot-1",
+      },
+      chat("worker-1", "Worker one", "bot-1", 50),
+    ]);
+
+    expect(
+      epicAgentMentionEntriesFromEpic(state, "epic-1", "My Epic", "bot-1").map(
+        (entry) => entry.chatId,
+      ),
+    ).toEqual(["bot-2", "thread-1", "worker-1"]);
+    expect(
+      epicAgentMentionEntriesFromEpic(
+        state,
+        "epic-1",
+        "My Epic",
+        "thread-1",
+      ).map((entry) => entry.chatId),
+    ).toEqual(["bot-2", "worker-1"]);
+    expect(
+      epicAgentMentionEntriesFromEpic(
+        state,
+        "epic-1",
+        "My Epic",
+        "worker-1",
+      ).map((entry) => entry.chatId),
+    ).toEqual(["bot-2", "thread-1"]);
   });
 });
 
