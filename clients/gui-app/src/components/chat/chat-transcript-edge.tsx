@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
@@ -40,6 +40,7 @@ export function ChatTranscriptEdge(props: {
   readonly edge: "above" | "below";
 }): ReactNode {
   const readingWidth = useReadingWidthStyle();
+  const failedTextId = useId();
   const { edges, edge } = props;
   const state = edges[edge];
   if (state === "none") return null;
@@ -67,7 +68,7 @@ export function ChatTranscriptEdge(props: {
       {state === "paused" ? (
         <Button
           variant="muted"
-          size="xs"
+          size="xs-touch"
           onClick={() => {
             edges.onShowMore(edge);
           }}
@@ -77,10 +78,15 @@ export function ChatTranscriptEdge(props: {
       ) : null}
       {state === "failed" ? (
         <>
-          <span className="text-ui-xs text-muted-foreground">
+          <span id={failedTextId} className="text-ui-xs text-muted-foreground">
             {copy.failed}
           </span>
-          <Button variant="muted" size="xs" onClick={edges.onRetry}>
+          <Button
+            variant="muted"
+            size="xs-touch"
+            aria-describedby={failedTextId}
+            onClick={edges.onRetry}
+          >
             Retry
           </Button>
         </>
