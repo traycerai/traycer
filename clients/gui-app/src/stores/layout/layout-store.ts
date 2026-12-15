@@ -5,6 +5,8 @@ import {
   LAYOUT_PERSIST_VERSION,
   migrateLayoutPersistedState,
   isLayoutPresetId,
+  RAIL_DEFAULT_REVISION,
+  withRailDefaultApplied,
 } from "./layout-persisted";
 export { DEFAULT_LAYOUT_SNAPSHOT } from "./layout-persisted";
 import { create } from "zustand";
@@ -66,6 +68,12 @@ import {
  * the last-applied preset (`layout-diff.ts`).
  */
 export interface LayoutStoreState extends LayoutSnapshot {
+  /**
+   * The shipped rail's revision this state has been read against
+   * (`withRailDefaultApplied`). Persisted beside the snapshot, never part of
+   * it: always today's once the store has read its record.
+   */
+  readonly railDefaultRevision: number;
   /**
    * Every display value replaced by the preset's, the arrangement and the
    * panels the rail shows untouched: the rest of the delta is cleared and
@@ -152,6 +160,7 @@ export const useLayoutStore = create<LayoutStoreState>()(
   persistRouted(
     (set, get) => ({
       ...DEFAULT_LAYOUT_SNAPSHOT,
+      railDefaultRevision: RAIL_DEFAULT_REVISION,
       applyPreset: (basePreset) => {
         // Re-applying the untouched current preset writes nothing: a set here
         // would still persist and rehydrate every other window.
@@ -195,7 +204,9 @@ export const useLayoutStore = create<LayoutStoreState>()(
       ),
       // Field by field against the defaults, like every resolver in this app:
       // a corrupt arrangement cannot reach the values, and a value union this
-      // build no longer has cannot reach a render path.
+      // build no longer has cannot reach a render path. Today's shipped rail
+      // is applied here, on every read, rather than in `migrate`: the record
+      // stays at a version an older build still reads (`withRailDefaultApplied`).
       merge: (persistedState, currentState) => {
         const persisted: Record<string, unknown> = isRecord(persistedState)
           ? persistedState
@@ -210,13 +221,18 @@ export const useLayoutStore = create<LayoutStoreState>()(
             persisted.overrides,
             basePreset,
           ),
-          arrangement: resolvePersistedArrangement(persisted.arrangement),
+          arrangement: withRailDefaultApplied(
+            persisted,
+            resolvePersistedArrangement(persisted.arrangement),
+          ),
+          railDefaultRevision: RAIL_DEFAULT_REVISION,
         };
       },
       partialize: (state) => ({
         basePreset: state.basePreset,
         overrides: state.overrides,
         arrangement: state.arrangement,
+        railDefaultRevision: state.railDefaultRevision,
       }),
     },
   ),
