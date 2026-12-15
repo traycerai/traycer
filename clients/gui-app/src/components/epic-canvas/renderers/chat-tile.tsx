@@ -7063,6 +7063,11 @@ function useViewSwitchFade(input: {
   const laidOutRef = useRef({ chatId, courierSkin, shown });
   const fadeRef = useRef<Animation | null>(null);
   const setNode = useCallback((node: HTMLElement | null) => {
+    // A list going away takes a settled fade with it, so nothing keeps its
+    // element; a running one lets go of itself as it settles, below.
+    if (node === null && fadeRef.current?.playState !== "running") {
+      fadeRef.current = null;
+    }
     nodeRef.current = node;
   }, []);
   useLayoutEffect(() => {
@@ -7079,10 +7084,17 @@ function useViewSwitchFade(input: {
     if (typeof node.animate !== "function") return;
     const playing = fadeRef.current;
     if (playing !== null && playing.playState === "running") return;
-    fadeRef.current = node.animate([{ opacity: 0 }, { opacity: 1 }], {
+    const fade = node.animate([{ opacity: 0 }, { opacity: 1 }], {
       duration: VIEW_SWITCH_FADE_MS,
       easing: "ease-out",
     });
+    fadeRef.current = fade;
+    // Let go of the fade, and with it the element it animates, once it has
+    // settled either way: a cancel rejects `finished`.
+    const release = (): void => {
+      if (fadeRef.current === fade) fadeRef.current = null;
+    };
+    void fade.finished.then(release, release);
   }, [chatId, courierSkin, shown, motionEnabled]);
   useLayoutEffect(() => {
     if (motionEnabled && shown) return;
