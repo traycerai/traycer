@@ -29,8 +29,8 @@ async function openRunning(page: Page): Promise<void> {
   });
 }
 
-/** Sends `text` and has the host hold it for the next turn. */
-async function sendHeldForNextTurn(page: Page, text: string): Promise<void> {
+/** Sends `text` through the composer and returns its minted message id. */
+async function sendThroughComposer(page: Page, text: string): Promise<string> {
   await page.getByRole("textbox").click();
   await page.keyboard.insertText(text);
   // On a phone, Return adds a line; the composer's button sends.
@@ -40,11 +40,61 @@ async function sendHeldForNextTurn(page: Page, text: string): Promise<void> {
   await page.waitForFunction(
     () => window.__followDriver?.lastMessageId() !== null,
   );
-  await page.evaluate(() => {
+  return page.evaluate(() => {
     const id = window.__followDriver?.lastMessageId() ?? "";
-    window.__followDriver?.host.queueStatus(id, "pending", "next_turn");
+    if (id === "") throw new Error("send produced no message id");
+    return id;
   });
+}
+
+/** Sends `text` and has the host hold it for the next turn. */
+async function sendHeldForNextTurn(page: Page, text: string): Promise<void> {
+  const id = await sendThroughComposer(page, text);
+  await page.evaluate((messageId) => {
+    window.__followDriver?.host.queueStatus(messageId, "pending", "next_turn");
+  }, id);
   await expect(page.getByTestId("courier-waiting-send")).toBeVisible();
+}
+
+/**
+ * Sends a message held as a same-turn steer, verifies plain "Waiting" text
+ * appears, then stores it and verifies "Waiting" clears without changing the
+ * bubble's height.
+ */
+async function expectSteerWaitingKeepsBubbleHeight(page: Page): Promise<void> {
+  const id = await sendThroughComposer(
+    page,
+    "Check the deploy log and keep the branch clean until CI passes",
+  );
+  await page.evaluate((messageId) => {
+    window.__followDriver?.host.queueStatus(
+      messageId,
+      "steer_requested",
+      "same_turn",
+    );
+  }, id);
+
+  const waiting = page.getByTestId("courier-waiting");
+  await expect(waiting).toBeVisible();
+  await expect(waiting).toHaveText("Waiting");
+  await expect(page.getByTestId("courier-waiting-send")).toHaveCount(0);
+
+  const bubble = page.locator(
+    `[data-message-id="${id}"] [data-user-message-display] .rounded-4xl`,
+  );
+  const before = await bubble.boundingBox();
+  if (before === null) throw new Error("sent bubble is not drawn");
+
+  await page.evaluate((messageId) => {
+    window.__followDriver?.host.queueRemoved();
+    window.__followDriver?.host.acceptNow(messageId);
+  }, id);
+
+  await expect(waiting).toHaveCount(0);
+  await nextFrames(page, 2);
+  const after = await bubble.boundingBox();
+  if (after === null) throw new Error("stored bubble is not drawn");
+  expect(after.height).toBe(before.height);
 }
 
 function sentFromDialog(page: Page): Promise<number> {
@@ -66,6 +116,14 @@ test("Enter on the dialog's focused Wait closes it and sends nothing", async ({
     0,
   );
   expect(await sentFromDialog(page)).toBe(0);
+});
+
+test("same-turn steer shows plain Waiting text and keeps the bubble height unchanged once stored", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await openRunning(page);
+  await expectSteerWaitingKeepsBubbleHeight(page);
 });
 
 for (const width of [390, 320]) {
@@ -139,6 +197,14 @@ for (const width of [390, 320]) {
       );
 
       expect(hit).toMatch(/Show more/);
+    });
+
+    test("same-turn steer shows plain Waiting text and keeps the bubble height unchanged once stored", async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 470 });
+      await openRunning(page);
+      await expectSteerWaitingKeepsBubbleHeight(page);
     });
   });
 }

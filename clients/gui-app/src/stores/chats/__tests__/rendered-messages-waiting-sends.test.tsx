@@ -534,7 +534,7 @@ describe("waitingForTurn on a message held for the next turn", () => {
     },
   );
 
-  it("omits waitingForTurn for a same_turn steer_requested item", () => {
+  it("keeps statusLabel Sent without waitingForTurn for a same_turn steer_requested item", () => {
     const { result } = render(
       inputWith({
         activeTurn: ACTIVE_TURN,
@@ -550,6 +550,7 @@ describe("waitingForTurn on a message held for the next turn", () => {
     const row = result.current.find(
       (message) => message.id === "message-steer",
     );
+    expect(row?.statusLabel).toBe("Sent");
     expect(row?.waitingForTurn).toBeUndefined();
   });
 
@@ -571,7 +572,7 @@ describe("waitingForTurn on a message held for the next turn", () => {
     expect(row?.waitingForTurn).toBeUndefined();
   });
 
-  it("omits waitingForTurn when no turn is running", () => {
+  it("keeps statusLabel Sent without waitingForTurn when no turn is running", () => {
     const { result } = render(
       inputWith({
         activeTurn: null,
@@ -585,10 +586,11 @@ describe("waitingForTurn on a message held for the next turn", () => {
     );
 
     const row = result.current.find((message) => message.id === "message-idle");
+    expect(row?.statusLabel).toBe("Sent");
     expect(row?.waitingForTurn).toBeUndefined();
   });
 
-  it("omits waitingForTurn on a draining copy kept on screen after the host removes the item from the queue", () => {
+  it("keeps statusLabel Sent without waitingForTurn on a draining copy after the host removes the item from the queue", () => {
     const harness = createWaitingSendHarness();
     harness.open(true);
     harness.queueAdd("message-waiting", 3000);
@@ -602,12 +604,12 @@ describe("waitingForTurn on a message held for the next turn", () => {
 
     // The host removes the item from its queue before storing the message:
     // queueWithDrainingPrompts keeps the row on screen as a draining copy,
-    // which must not carry waitingForTurn.
+    // which still carries statusLabel Sent (plain "Waiting") without waitingForTurn.
     harness.queueRemove("message-waiting");
     const drainingRow = harness
       .rows()
       .find((row) => row.id === "message-waiting");
-    expect(drainingRow).toBeDefined();
+    expect(drainingRow?.statusLabel).toBe("Sent");
     expect(drainingRow?.waitingForTurn).toBeUndefined();
   });
 });

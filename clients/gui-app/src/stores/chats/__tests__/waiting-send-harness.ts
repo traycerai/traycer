@@ -127,8 +127,17 @@ export interface WaitingSendHarness {
   ack: (clientActionId: string, status: "accepted" | "rejected") => void;
   /** The host lists the message as waiting in its queue, at `createdAt`. */
   queueAdd: (messageId: string, createdAt: number) => void;
+  /** The host holds the message in its queue with this status and delivery. */
+  queueStatus: (
+    messageId: string,
+    createdAt: number,
+    status: ChatQueuedPromptItem["status"],
+    delivery: ChatQueuedPromptItem["delivery"],
+  ) => void;
   /** The host's queue lets go of the message. */
   queueRemove: (messageId: string) => void;
+  /** The host reports the chat's turn state (`running`, `stopping`, or `idle`). */
+  turnState: (status: "running" | "stopping" | "idle") => void;
   /** The host stores the message, at `timestamp`. */
   accept: (messageId: string, timestamp: number) => void;
   /** The rows the bot's conversation draws now. */
@@ -361,9 +370,59 @@ export function createWaitingSendHarness(): WaitingSendHarness {
       ];
       emitQueue();
     },
+    queueStatus: (messageId, createdAt, status, delivery) => {
+      const targetTurnId = delivery === "same_turn" ? "turn-earlier" : null;
+      const held = queued.some((item) => item.messageId === messageId);
+      queued = held
+        ? queued.map((item) =>
+            item.messageId === messageId
+              ? { ...item, status, delivery, targetTurnId, updatedAt: createdAt }
+              : item,
+          )
+        : [
+            ...queued,
+            {
+              kind: "prompt",
+              queueItemId: `queue-${messageId}`,
+              messageId,
+              message: {
+                kind: "user",
+                content: plainContent(texts.get(messageId) ?? ""),
+                browserAnnotations: [],
+              },
+              sender: { type: "user", userId: OWNER_ID },
+              settings: SETTINGS,
+              accountContext: { type: "PERSONAL" },
+              sentFromHostId: null,
+              delivery,
+              status,
+              targetTurnId,
+              steerRequest: null,
+              fallbackReason: null,
+              createdAt,
+              updatedAt: createdAt,
+            },
+          ];
+      emitQueue();
+    },
     queueRemove: (messageId) => {
       queued = queued.filter((item) => item.messageId !== messageId);
       emitQueue();
+    },
+    turnState: (status) => {
+      act(() => {
+        live().onTurnStateChanged({
+          kind: "turnStateChanged",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          runStatus: status,
+          activeTurn:
+            status === "idle" ? null : { ...runningTurn(), status },
+          turnInProgress: status !== "idle",
+          sendWouldQueue: status !== "idle",
+        });
+      });
     },
     accept: (messageId, timestamp) => {
       act(() => {
