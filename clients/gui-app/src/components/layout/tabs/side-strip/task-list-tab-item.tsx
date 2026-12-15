@@ -118,6 +118,8 @@ interface TaskListTabItemProps {
   readonly listHostId: string | null;
   /** The row draws the people icon: a team's task or one shared with the person. */
   readonly peopleMark: boolean;
+  /** The environment its hover card names, or `null` for none. */
+  readonly environmentName: string | null;
 }
 
 const DrawnTaskListTabItem = memo(
@@ -256,6 +258,7 @@ function TaskListTabItemRow(
                     tabId: tab.id,
                     factoryBadge:
                       row.kind === "factory" ? { color: row.badgeColor } : null,
+                    environmentName: props.environmentName,
                     close,
                   }}
                 />

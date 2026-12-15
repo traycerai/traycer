@@ -261,6 +261,7 @@ function seedViewerListing(): void {
     accountId: FIXTURE_ORGANIZATION_OWNER_ID,
     hostIds: [FIXTURE_LOCAL_HOST.hostId],
     tasks,
+    includeTeam: true,
     teamLabel: null,
   });
 }

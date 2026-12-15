@@ -2,6 +2,7 @@ import { useMemo, type ReactNode } from "react";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { OrganizationView } from "@traycer/protocol/host/organization/contracts";
+import type { TaskLabel } from "@traycer/protocol/host/organization/schemas";
 import {
   OrganizationContext,
   type OrganizationContextValue,
@@ -13,7 +14,10 @@ import type { EpicViewTab } from "@/stores/epics/canvas/types";
 import { flattenStripItemRefs, type StripItem } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
 import type { TabCustomizations, TabGroups } from "@/stores/tabs/tab-groups";
-import { FIXTURE_ORGANIZATION_OWNER_ID } from "./organization-seed";
+import {
+  FIXTURE_ORGANIZATION_OWNER_ID,
+  useSeededTaskLabelsStore,
+} from "./organization-seed";
 
 /**
  * The account behind the groups `organization-seed.ts` puts on the strip, for
@@ -37,6 +41,7 @@ export function FixtureOrganizationContext(props: {
   const customizations = useTabsStore((state) => state.customizations);
   const items = useTabsStore((state) => state.items);
   const tabsById = useEpicCanvasStore((state) => state.tabsById);
+  const labelsByTaskId = useSeededTaskLabelsStore((state) => state.byTaskId);
   const value = useMemo<OrganizationContextValue>(
     () => ({
       client: FIXTURE_CLIENT,
@@ -44,7 +49,13 @@ export function FixtureOrganizationContext(props: {
       hostSupport: true,
       userId: FIXTURE_ORGANIZATION_OWNER_ID,
       ...organizationViewSource(
-        organizationViewOf(groups, customizations, items, tabsById),
+        organizationViewOf({
+          groups,
+          customizations,
+          items,
+          tabsById,
+          labelsByTaskId,
+        }),
       ),
       register: () => () => undefined,
       // The account accepts what the drop sends. The move itself is written
@@ -55,7 +66,7 @@ export function FixtureOrganizationContext(props: {
       refresh: () => Promise.resolve(undefined),
       openDialog: () => undefined,
     }),
-    [groups, customizations, items, tabsById],
+    [groups, customizations, items, tabsById, labelsByTaskId],
   );
   return (
     <OrganizationContext value={value}>{props.children}</OrganizationContext>
@@ -80,12 +91,14 @@ type CanvasTabs = Readonly<Record<string, EpicViewTab | undefined>>;
  * its members in the order the strip draws them, and every stamped
  * appearance - each keyed by the task id the drop's own command uses.
  */
-function organizationViewOf(
-  groups: TabGroups | undefined,
-  customizations: TabCustomizations | undefined,
-  items: ReadonlyArray<StripItem>,
-  tabsById: CanvasTabs,
-): OrganizationView {
+function organizationViewOf(input: {
+  readonly groups: TabGroups | undefined;
+  readonly customizations: TabCustomizations | undefined;
+  readonly items: ReadonlyArray<StripItem>;
+  readonly tabsById: CanvasTabs;
+  readonly labelsByTaskId: Readonly<Record<string, readonly TaskLabel[]>>;
+}): OrganizationView {
+  const { groups, customizations, items, tabsById, labelsByTaskId } = input;
   // Equality, not truthiness: the account this context reports is the one
   // the fixtures sign in as and stamp with, so a row owned by anyone else is
   // not this account's to show. Truthiness would quietly adopt it.
@@ -140,7 +153,12 @@ function organizationViewOf(
             ];
       },
     ),
-    taskLabels: {},
+    taskLabels: Object.fromEntries(
+      Object.entries(labelsByTaskId).map(([taskId, labels]) => [
+        taskId,
+        { labels: [...labels], removed: [] },
+      ]),
+    ),
     ready: true,
     authenticationRequired: false,
     pending: [],

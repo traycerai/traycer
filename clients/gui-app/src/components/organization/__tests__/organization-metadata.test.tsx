@@ -1,9 +1,11 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   HistoryImportedStatus,
   OrganizationDetails,
+  OrganizationMetadata,
 } from "@/components/organization/organization-metadata";
 import { useImportedUnseenStore } from "@/stores/session-import/imported-unseen-store";
 import type {
@@ -140,5 +142,43 @@ describe("organization history metadata", () => {
       useImportedUnseenStore.getState().markSeen("epic-1");
     });
     expect(screen.getByText(/Imported/)).toBeTruthy();
+  });
+});
+
+describe("organization metadata beside a task", () => {
+  it("draws a chip for each of its first two labels and counts the rest", () => {
+    const customLabel = (name: string): TaskLabel => ({
+      ownerId: "user-1",
+      labelId: name.toLowerCase(),
+      assignmentId: `${name.toLowerCase()}-assignment`,
+      kind: "custom",
+      systemKey: null,
+      name,
+      color: "#8ab4f8",
+      version: "0",
+    });
+    const fallback: TaskOrganization = {
+      group: null,
+      appearance: { taskId: "epic-1", version: "0", color: null, icon: null },
+      labels: [
+        customLabel("Backend"),
+        customLabel("Urgent"),
+        customLabel("Q1"),
+      ],
+    };
+
+    render(
+      <TooltipProvider>
+        <OrganizationMetadata
+          taskId="epic-1"
+          canEdit={false}
+          fallback={fallback}
+        />
+      </TooltipProvider>,
+    );
+
+    expect(
+      screen.getByRole("button", { name: /^Task organization:/ }).textContent,
+    ).toBe("BackendUrgent+1");
   });
 });

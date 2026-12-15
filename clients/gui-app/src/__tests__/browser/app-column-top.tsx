@@ -40,6 +40,8 @@ import {
   seedListedTasks,
   type SeededTask,
 } from "./listed-tasks-seed";
+import { FixtureOrganizationContext } from "./organization-fixture-context";
+import { seedTaskLabels } from "./organization-seed";
 import { ViewerContext } from "./viewer-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
@@ -68,7 +70,9 @@ import "@/index.css";
  * `__appColumnTopProbe.setNeedsYouCount` the tasks the bell counts, and
  * `__appColumnTopProbe.openNewTaskDraft` opens a new-task draft as the front
  * tab, as New task does. `?group=environment|ownership` stores that grouping
- * for the task list. `?viewer=1` (with `?account=1`) gives the host runtime the
+ * for the task list. `?labels=1` (with `?listing=mixed`) puts custom labels on
+ * two of the tasks, as the account's organization view holds them, and
+ * `?team=0` leaves the team out of the person's environments. `?viewer=1` (with `?account=1`) gives the host runtime the
  * signed-in person as its request context, so the task list knows whose tasks
  * are "Mine"; without it the list has no viewer.
  */
@@ -125,14 +129,32 @@ if (GROUP === "environment" || GROUP === "ownership") {
  * has more than one environment and more than one owner. `?listing=1` lists
  * only the viewer's own.
  */
-const MIXED_TASKS: readonly Omit<SeededTask, "id">[] = [
-  { title: "Fix the flaky checkout test", placement: "personal" },
-  { title: "Draft the Q1 roadmap", placement: "personal" },
-  { title: "Review the billing migration", placement: "team" },
-  { title: "Tidy the onboarding copy", placement: "personal" },
-  { title: "Plan the offsite agenda", placement: "shared" },
-  { title: "Speed up the search index", placement: "personal" },
+const MIXED_TASKS: readonly (Omit<SeededTask, "id"> & {
+  /** The custom labels `?labels=1` puts on it. */
+  readonly labels: readonly string[];
+})[] = [
+  { title: "Fix the flaky checkout test", placement: "personal", labels: [] },
+  {
+    title: "Draft the Q1 roadmap",
+    placement: "personal",
+    labels: ["Roadmap", "Q1"],
+  },
+  {
+    title: "Review the billing migration",
+    placement: "team",
+    labels: ["Backend", "Urgent", "Q1"],
+  },
+  { title: "Tidy the onboarding copy", placement: "personal", labels: [] },
+  { title: "Plan the offsite agenda", placement: "shared", labels: [] },
+  { title: "Speed up the search index", placement: "personal", labels: [] },
 ];
+
+/** The custom labels the `index`th tab's task carries under `?labels=1`. */
+function seededLabels(index: number): readonly string[] {
+  return search.get("listing") === "mixed"
+    ? MIXED_TASKS[index % MIXED_TASKS.length].labels
+    : [];
+}
 
 /** The task the `index`th tab is, by the listing the page asked for. */
 function seededTask(index: number): SeededTask {
@@ -225,6 +247,13 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         copyDelta: null,
       }),
       "epic.getTaskContexts": () => ({ tasks: {} }),
+      // A task's hover card lists its bots; this one has none.
+      "epic.listChatRecords": () => ({
+        kind: "snapshot",
+        listStamp: null,
+        chats: [],
+        publicationRedirectRevision: null,
+      }),
     },
   });
 
@@ -239,6 +268,11 @@ window.__appColumnTopProbe = {
     const tasks = Array.from({ length: count }, (_, index) =>
       seededTask(index),
     );
+    if (search.get("labels") === "1") {
+      tasks.forEach((task, index) => {
+        seedTaskLabels(task.id, seededLabels(index));
+      });
+    }
     const refs: TabRef[] = tasks.map((task) => {
       useEpicCanvasStore
         .getState()
@@ -252,6 +286,7 @@ window.__appColumnTopProbe = {
         accountId: "fixture-user",
         hostIds: [FIXTURE_LOCAL_HOST.hostId],
         tasks,
+        includeTeam: search.get("team") !== "0",
         teamLabel: null,
       });
     }
@@ -293,6 +328,26 @@ window.__appColumnTopProbe = {
     });
   },
 };
+
+/** The fixture, with the account's organization view while `?labels=1`. */
+function WithLabels(): ReactNode {
+  return search.get("labels") === "1" ? (
+    <FixtureOrganizationContext>
+      <Fixture />
+    </FixtureOrganizationContext>
+  ) : (
+    <Fixture />
+  );
+}
+
+/** `children`, with the host runtime's signed-in person while `?viewer=1`. */
+function withViewer(children: ReactNode): ReactNode {
+  return search.get("viewer") === "1" ? (
+    <ViewerContext>{children}</ViewerContext>
+  ) : (
+    children
+  );
+}
 
 export function Fixture(): ReactNode {
   return (
@@ -336,13 +391,7 @@ function buildRouter() {
             <LazyMotion features={domAnimation}>
               <TooltipProvider>
                 <WindowsBridgeContext.Provider value={WINDOWS_BRIDGE}>
-                  {search.get("viewer") === "1" ? (
-                    <ViewerContext>
-                      <Fixture />
-                    </ViewerContext>
-                  ) : (
-                    <Fixture />
-                  )}
+                  {withViewer(<WithLabels />)}
                 </WindowsBridgeContext.Provider>
               </TooltipProvider>
             </LazyMotion>

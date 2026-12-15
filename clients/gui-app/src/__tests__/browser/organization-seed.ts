@@ -1,3 +1,5 @@
+import { create } from "zustand";
+import type { TaskLabel } from "@traycer/protocol/host/organization/schemas";
 import { tabRefKey } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
 import type { TabCustomization, TabGroup } from "@/stores/tabs/tab-groups";
@@ -18,6 +20,30 @@ import type { TabRef } from "@/stores/tabs/types";
 
 /** The account the browser fixtures are signed in as. */
 export const FIXTURE_ORGANIZATION_OWNER_ID = "fixture-user";
+
+/** The labels the account holds on tasks, by task id, as the fixture's organization view reports them. */
+export const useSeededTaskLabelsStore = create<{
+  readonly byTaskId: Readonly<Record<string, readonly TaskLabel[]>>;
+}>()(() => ({ byTaskId: {} }));
+
+const LABEL_COLORS = ["#8ab4f8", "#f28b82", "#81c995", "#fdd663"] as const;
+
+/** Puts custom labels named `names` on task `taskId`, in the account's own colours. */
+export function seedTaskLabels(taskId: string, names: readonly string[]): void {
+  const labels = names.map((name, index): TaskLabel => ({
+    ownerId: FIXTURE_ORGANIZATION_OWNER_ID,
+    labelId: `label-${name.toLowerCase()}`,
+    assignmentId: `${taskId}-${name.toLowerCase()}`,
+    kind: "custom",
+    systemKey: null,
+    name,
+    color: LABEL_COLORS[index % LABEL_COLORS.length],
+    version: "0",
+  }));
+  useSeededTaskLabelsStore.setState((state) => ({
+    byTaskId: { ...state.byTaskId, [taskId]: labels },
+  }));
+}
 
 /** A group as the account's projection holds it. */
 export function organizationGroup(group: {

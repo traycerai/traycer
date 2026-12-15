@@ -8,12 +8,14 @@ import {
   type TestInfo,
 } from "@playwright/test";
 
-import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
+import { boxOf, centreOf, fixture, nextFrames } from "./support/fixtures.ts";
+import { OPEN_HOVER_CARD } from "./support/hover-card.ts";
 
 // Pictures of the desktop task list in the dark theme, at the strip's default
 // width: flat, grouped by environment and by ownership, the view menu, a
-// single environment, a new-task draft in each grouping, and the title band's
-// controls. Each is saved with the test's output path, and into
+// single environment, a new-task draft in each grouping, the title band's
+// controls, and a task's hover card in each of the ways it names its
+// environment and labels. Each is saved with the test's output path, and into
 // TASK_LIST_SHOTS_DIR as <name>.png when that is set. The claims beside each
 // picture are the ones the picture shows.
 
@@ -36,6 +38,8 @@ interface Shot {
   readonly draft: boolean;
   /** The headings the list draws, which is what the list waits for. */
   readonly headings: number;
+  /** Whether some grouping splits the list, which draws the view icon. */
+  readonly splits: boolean;
 }
 
 const FLAT: Shot = {
@@ -43,6 +47,7 @@ const FLAT: Shot = {
   tabs: MIXED_TASKS,
   draft: false,
   headings: 0,
+  splits: true,
 };
 const BY_ENVIRONMENT: Shot = {
   ...FLAT,
@@ -74,7 +79,7 @@ async function openList(page: Page, shot: Shot): Promise<void> {
     String(shot.tabs),
   );
   // A mixed listing arrives after the tabs: the list splits once it has.
-  if (shot.query.includes("mixed")) {
+  if (shot.splits) {
     await expect(page.getByTestId("task-list-view-options")).toBeVisible();
   }
   await expect(page.locator("[data-section-fold]")).toHaveCount(shot.headings);
@@ -201,6 +206,7 @@ test("a single environment of the person's own tasks draws no view icon", async 
     tabs: 4,
     draft: false,
     headings: 0,
+    splits: false,
   });
 
   await expect(viewOptions(page)).toHaveCount(0);
@@ -275,4 +281,96 @@ test("under the macOS title band the top row has back, forward, the bell, Histor
     },
   });
   await save(testInfo, "top-row-mac-band", png);
+});
+
+/** The card of the task in tab `index`, opened by the pointer after the strip's preview delay. */
+async function hoverCardOf(page: Page, index: number): Promise<Locator> {
+  const row = page.locator(
+    `[data-task-list-row="fixture-tab-${String(index)}"]`,
+  );
+  const { x, y } = await centreOf(row);
+  await page.mouse.move(x, y);
+  const card = page.locator(OPEN_HOVER_CARD);
+  await expect(card).toBeVisible();
+  await nextFrames(page, 4);
+  return card;
+}
+
+const LABELLED = "listing=mixed&labels=1";
+/** The card's environment line and its labels, which a card draws only when it has them. */
+const ENVIRONMENT_LINE = "task-hover-card-environment";
+const LABEL_CHIPS = "task-hover-card-labels";
+
+test("a team's task's card names its environment and draws its labels", async ({
+  page,
+}, testInfo) => {
+  await openList(page, { ...FLAT, query: LABELLED });
+
+  const card = await hoverCardOf(page, 2);
+
+  await expect(card.getByTestId(ENVIRONMENT_LINE)).toHaveText("acme");
+  await expect(card.getByTestId(LABEL_CHIPS).locator("> *")).toHaveText([
+    "Backend",
+    "Urgent",
+    "Q1",
+  ]);
+  await shoot(page, testInfo, "hover-card-environment-and-labels", card);
+});
+
+test("grouped by environment the card keeps the labels and leaves its environment to the heading", async ({
+  page,
+}, testInfo) => {
+  await openList(page, {
+    ...BY_ENVIRONMENT,
+    query: `${LABELLED}&group=environment`,
+  });
+
+  const card = await hoverCardOf(page, 2);
+
+  await expect(card.getByTestId(ENVIRONMENT_LINE)).toHaveCount(0);
+  await expect(card.getByTestId(LABEL_CHIPS)).toBeVisible();
+  await shoot(page, testInfo, "hover-card-grouped-environment", card);
+});
+
+test("with one environment the card draws the labels and no environment", async ({
+  page,
+}, testInfo) => {
+  await openList(page, {
+    ...FLAT,
+    query: `${LABELLED}&team=0`,
+    tabs: 2,
+    splits: false,
+  });
+
+  const card = await hoverCardOf(page, 1);
+
+  await expect(card.getByTestId(ENVIRONMENT_LINE)).toHaveCount(0);
+  await expect(card.getByTestId(LABEL_CHIPS).locator("> *")).toHaveText([
+    "Roadmap",
+    "Q1",
+  ]);
+  await shoot(page, testInfo, "hover-card-one-environment", card);
+});
+
+test("a task with no labels draws the environment and no chips", async ({
+  page,
+}, testInfo) => {
+  await openList(page, { ...FLAT, query: LABELLED });
+
+  const card = await hoverCardOf(page, 3);
+
+  await expect(card.getByTestId(ENVIRONMENT_LINE)).toHaveText("Personal");
+  await expect(card.getByTestId(LABEL_CHIPS)).toHaveCount(0);
+  await shoot(page, testInfo, "hover-card-no-labels", card);
+});
+
+test("a shared task's card names no environment", async ({
+  page,
+}, testInfo) => {
+  await openList(page, { ...FLAT, query: LABELLED });
+
+  const card = await hoverCardOf(page, 4);
+
+  await expect(card.getByTestId(ENVIRONMENT_LINE)).toHaveCount(0);
+  await shoot(page, testInfo, "hover-card-shared", card);
 });

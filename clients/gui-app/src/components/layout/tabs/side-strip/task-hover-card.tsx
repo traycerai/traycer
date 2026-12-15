@@ -1,6 +1,7 @@
 import { useMemo, useSyncExternalStore, type ReactNode } from "react";
 import {
   ChevronRight,
+  Layers,
   Lock,
   Maximize2,
   MessagesSquare,
@@ -19,6 +20,7 @@ import {
 import type { SideTabRowClose } from "./side-tab-row";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { FactoryBadge } from "@/components/task-bots/factory-badge";
+import { OrganizationLabelChip } from "@/components/organization/organization-metadata";
 import {
   addBotAction,
   botStartsThreads,
@@ -55,6 +57,7 @@ import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostQuery } from "@/hooks/host/use-host-query";
+import { useTaskOrganization } from "@/hooks/organization/organization-context";
 import { displayTitle } from "@/lib/display-title";
 import { startFreshThread, taskArtifactIds } from "@/lib/bots-in-tasks";
 import {
@@ -109,6 +112,12 @@ interface TaskCardTask {
   readonly tabId: string;
   /** A factory's badge, beside its name; `null` for a task. */
   readonly factoryBadge: { readonly color: TaskListBadgeColor | null } | null;
+  /**
+   * The environment the task is in, drawn under its name; `null` where that
+   * says nothing: the person has one environment, a heading of the list
+   * already names it, or the task is shared with them.
+   */
+  readonly environmentName: string | null;
   /** The row's close, which the card draws where the row does not. */
   readonly close: SideTabRowClose;
 }
@@ -451,6 +460,10 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
         ) : null}
         <CardCloseButton task={task} />
       </div>
+      <CardEnvironmentAndLabels
+        taskId={task.id}
+        environmentName={task.environmentName}
+      />
       {bots.length === 0 ? (
         <CardNoBots loading={props.loading} unavailable={props.unavailable} />
       ) : null}
@@ -516,6 +529,48 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
       ) : null}
       <TaskCardStatus epicId={task.id} tabId={task.tabId} />
     </div>
+  );
+}
+
+/**
+ * Under the task's name: the environment it is in, then its labels as chips,
+ * each only when there is something to show. The labels are the person's
+ * own and their collaborators', as the Labels menu reads them; the system
+ * markers are left out.
+ */
+function CardEnvironmentAndLabels(props: {
+  readonly taskId: string;
+  readonly environmentName: string | null;
+}): ReactNode {
+  const organization = useTaskOrganization(props.taskId, undefined);
+  const labels = (organization?.labels ?? []).filter(
+    (label) => label.kind === "custom",
+  );
+  return (
+    <>
+      {props.environmentName === null ? null : (
+        <div
+          data-testid="task-hover-card-environment"
+          className="flex min-w-0 items-center gap-1.5 ps-3 pe-3 pb-1 text-ui-xs text-muted-foreground"
+        >
+          <Layers aria-hidden className="size-3.5 shrink-0" />
+          <span className="truncate">{props.environmentName}</span>
+        </div>
+      )}
+      {labels.length === 0 ? null : (
+        <div
+          data-testid="task-hover-card-labels"
+          className="flex min-w-0 flex-wrap gap-1 ps-3 pe-3 pb-1.5"
+        >
+          {labels.map((label) => (
+            <OrganizationLabelChip
+              key={`${label.ownerId}:${label.labelId}`}
+              label={label}
+            />
+          ))}
+        </div>
+      )}
+    </>
   );
 }
 
