@@ -73,7 +73,13 @@ const TILE: ThreadStartTile = {
 
 function inTile(children: ReactNode): ReactNode {
   return (
-    <ThreadStartProviders queryClient={newThreadStartQueryClient()} tile={TILE}>
+    <ThreadStartProviders
+      queryClient={newThreadStartQueryClient()}
+      taskId={EPIC_ID}
+      chatId={THREAD}
+      tile={TILE}
+      visible
+    >
       {children}
     </ThreadStartProviders>
   );
@@ -116,10 +122,10 @@ function inSession(
   children: ReactNode,
   oldHistory: ChatOldHistory | undefined,
 ): ReactNode {
-  return inTile(
+  return (
     <EpicSessionContext value={warm(oldHistory, undefined)}>
-      {children}
-    </EpicSessionContext>,
+      {inTile(children)}
+    </EpicSessionContext>
   );
 }
 
@@ -191,11 +197,9 @@ describe("a thread's header, for a thread started from a message", () => {
   function renderAnswered(start: "present" | "removed" | "unknown"): void {
     threadStartHost.answerWith({ chatId: THREAD, ownerUserId: USER }, start);
     render(
-      inTile(
-        <EpicSessionContext value={warm(undefined, "m-1")}>
-          {header(OWNER)}
-        </EpicSessionContext>,
-      ),
+      <EpicSessionContext value={warm(undefined, "m-1")}>
+        {inTile(header(OWNER))}
+      </EpicSessionContext>,
     );
   }
 
@@ -229,14 +233,17 @@ describe("a thread's header, for a thread started from a message", () => {
       "removed",
     );
     render(
-      <ThreadStartProviders
-        queryClient={newThreadStartQueryClient()}
-        tile={{ ...TILE, live: false }}
-      >
-        <EpicSessionContext value={warm(undefined, "m-1")}>
+      <EpicSessionContext value={warm(undefined, "m-1")}>
+        <ThreadStartProviders
+          queryClient={newThreadStartQueryClient()}
+          taskId={EPIC_ID}
+          chatId={THREAD}
+          tile={{ ...TILE, live: false }}
+          visible
+        >
           {header(OWNER)}
-        </EpicSessionContext>
-      </ThreadStartProviders>,
+        </ThreadStartProviders>
+      </EpicSessionContext>,
     );
     expect(screen.getByTestId("courier-thread-header")).toBeTruthy();
     expect(screen.queryByText(NOTE)).toBeNull();
@@ -297,16 +304,16 @@ describe("a thread's view eye", () => {
   it("draws no eye for a thread started from a message until its first message", () => {
     const handle = warm(undefined, "m-1");
     const { rerender } = render(
-      inTile(
-        <EpicSessionContext value={handle}>{inPane(false)}</EpicSessionContext>,
-      ),
+      <EpicSessionContext value={handle}>
+        {inTile(inPane(false))}
+      </EpicSessionContext>,
     );
     expect(eye()).toBeNull();
 
     rerender(
-      inTile(
-        <EpicSessionContext value={handle}>{inPane(true)}</EpicSessionContext>,
-      ),
+      <EpicSessionContext value={handle}>
+        {inTile(inPane(true))}
+      </EpicSessionContext>,
     );
     expect(eye()?.getAttribute("aria-label")).toBe("Detailed view");
   });

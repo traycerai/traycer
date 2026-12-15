@@ -305,11 +305,28 @@ function tilesTree(
   threadIds: ReadonlyArray<string>,
   tile: ThreadStartTile,
 ): ReactNode {
+  return tilesTreeWithVisibility(queryClient, session, threadIds, tile, true);
+}
+
+function tilesTreeWithVisibility(
+  queryClient: QueryClient,
+  session: OpenEpicStoreHandle,
+  threadIds: ReadonlyArray<string>,
+  tile: ThreadStartTile,
+  visible: boolean,
+): ReactNode {
   return (
-    <ThreadStartProviders queryClient={queryClient} tile={tile}>
-      <EpicSessionContext value={session}>
-        {threadIds.map((id) => (
-          <div key={id} data-testid={`tile-${id}`}>
+    <EpicSessionContext value={session}>
+      {threadIds.map((id) => (
+        <ThreadStartProviders
+          key={id}
+          queryClient={queryClient}
+          taskId={EPIC_ID}
+          chatId={id}
+          tile={tile}
+          visible={visible}
+        >
+          <div data-testid={`tile-${id}`}>
             <CourierThreadHeader
               taskId={EPIC_ID}
               chatId={id}
@@ -326,9 +343,9 @@ function tilesTree(
               />
             </div>
           </div>
-        ))}
-      </EpicSessionContext>
-    </ThreadStartProviders>
+        </ThreadStartProviders>
+      ))}
+    </EpicSessionContext>
   );
 }
 
@@ -370,19 +387,22 @@ function renderEmptyThreadStart(): void {
     anchorMessageId: null,
   });
   render(
-    <ThreadStartProviders
-      queryClient={newThreadStartQueryClient()}
-      tile={LIVE_TILE}
-    >
-      <EpicSessionContext value={session}>
+    <EpicSessionContext value={session}>
+      <ThreadStartProviders
+        queryClient={newThreadStartQueryClient()}
+        taskId={EPIC_ID}
+        chatId={THREAD_ID}
+        tile={LIVE_TILE}
+        visible
+      >
         <CourierThreadStart
           taskId={EPIC_ID}
           chatId={THREAD_ID}
           sessionHostId={HOST_ID}
           hasMessages={false}
         />
-      </EpicSessionContext>
-    </ThreadStartProviders>,
+      </ThreadStartProviders>
+    </EpicSessionContext>,
   );
 }
 
@@ -469,7 +489,16 @@ describe("how a thread's opening line and header say it started", () => {
     },
   );
 
-  it("shows the message as still there when the bot's chat open here holds it, and asks nothing", () => {
+  it("uses the neutral opening line when an older host cannot answer", async () => {
+    threadStartHost.answerWith(THREAD, "E_HOST_UNSUPPORTED");
+    mountThread(DEFAULT_SETUP, LIVE_TILE);
+
+    await repliesDrawn(1);
+    expect(openingLine(THREAD_ID)).toBe(NEUTRAL);
+    expect(headerHasNote(THREAD_ID)).toBe(false);
+  });
+
+  it("does not count a warm bot chat session as an open tile", async () => {
     threadStartHost.answerWith(THREAD, "removed");
     openBotChatSession({
       rowCount: 1,
@@ -477,9 +506,11 @@ describe("how a thread's opening line and header say it started", () => {
     });
     mountThread(DEFAULT_SETUP, LIVE_TILE);
 
-    expect(openingLine(THREAD_ID)).toBe(PRESENT_LINE);
-    expect(headerHasNote(THREAD_ID)).toBe(false);
-    expect(threadStartHost.requests).toEqual([]);
+    await vi.waitFor(() => {
+      expect(openingLine(THREAD_ID)).toBe(DELETED);
+    });
+    expect(headerHasNote(THREAD_ID)).toBe(true);
+    expect(threadStartHost.requests).toHaveLength(1);
   });
 
   it("says when a fresh thread started, even with the bot's chat open and whole", () => {
@@ -554,7 +585,7 @@ describe("a thread's start as the bot's chat moves", () => {
     expect(headerHasNote(THREAD_ID)).toBe(false);
   });
 
-  it("asks again when the bot's chat leaves this window, rather than reviving a deleted answer", async () => {
+  it("keeps the host answer when a warm bot chat session closes", async () => {
     threadStartHost.answerWith(THREAD, "removed");
     mountThread(DEFAULT_SETUP, LIVE_TILE);
     await vi.waitFor(() => {
@@ -565,21 +596,15 @@ describe("a thread's start as the bot's chat moves", () => {
       rowCount: 1,
       messages: [botReply("reply", ANCHOR_BLOCK_ID)],
     });
-    await vi.waitFor(() => {
-      expect(openingLine(THREAD_ID)).toBe(PRESENT_LINE);
-    });
+    expect(openingLine(THREAD_ID)).toBe(DELETED);
 
     threadStartHost.answerWith(THREAD, "present");
     act(() => {
       __getChatSessionRegistryForTests().disposeAll();
     });
-    expect(openingLine(THREAD_ID)).not.toBe(DELETED);
-    expect(headerHasNote(THREAD_ID)).toBe(false);
-    await vi.waitFor(() => {
-      expect(openingLine(THREAD_ID)).toBe(PRESENT_LINE);
-    });
-    expect(threadStartHost.requests).toHaveLength(2);
-    expect(headerHasNote(THREAD_ID)).toBe(false);
+    expect(openingLine(THREAD_ID)).toBe(DELETED);
+    expect(headerHasNote(THREAD_ID)).toBe(true);
+    expect(threadStartHost.requests).toHaveLength(1);
   });
 });
 
@@ -715,7 +740,7 @@ describe("a deleted answer never returns on its own", () => {
     return { session, view };
   }
 
-  it("does not come back after the computer's row is lost, the message is sighted and its chat closed, and the row returns", async () => {
+  it("uses the host's answer after the row returns, despite a warm bot chat", async () => {
     await showDeleted(newThreadStartQueryClient(), LIVE_TILE);
     act(() => {
       threadStartHost.setRow(false);
@@ -728,22 +753,18 @@ describe("a deleted answer never returns on its own", () => {
       rowCount: 1,
       messages: [botReply("reply", ANCHOR_BLOCK_ID)],
     });
-    await vi.waitFor(() => {
-      expect(openingLine(THREAD_ID)).toBe(PRESENT_LINE);
-    });
     const watch = watchForDeleted();
     threadStartHost.answerWith(THREAD, "present");
     act(() => {
-      __getChatSessionRegistryForTests().disposeAll();
-    });
-    expect(openingLine(THREAD_ID)).toBe(NEUTRAL);
-    act(() => {
       threadStartHost.setRow(true);
     });
-
     await vi.waitFor(() => {
       expect(openingLine(THREAD_ID)).toBe(PRESENT_LINE);
     });
+    act(() => {
+      __getChatSessionRegistryForTests().disposeAll();
+    });
+    expect(openingLine(THREAD_ID)).toBe(PRESENT_LINE);
     expect(threadStartHost.requests).toHaveLength(2);
     expect(headerHasNote(THREAD_ID)).toBe(false);
     expect(watch.shown()).toBe(false);
@@ -914,6 +935,261 @@ describe("what a thread's start costs", () => {
       await Promise.all(threadStartHost.replies);
     });
     expect(threadStartHost.requests.length).toBeLessThanOrEqual(24);
+  });
+
+  it("shares a completed removed answer with an opening line mounted later", async () => {
+    threadStartHost.answerWith(THREAD, "removed");
+    const session = warmThreads(DEFAULT_SETUP);
+    const queryClient = newThreadStartQueryClient();
+    const tree = (showOpening: boolean): ReactNode => (
+      <EpicSessionContext value={session}>
+        <ThreadStartProviders
+          queryClient={queryClient}
+          taskId={EPIC_ID}
+          chatId={THREAD_ID}
+          tile={LIVE_TILE}
+          visible
+        >
+          <div data-testid={`tile-${THREAD_ID}`}>
+            <CourierThreadHeader
+              taskId={EPIC_ID}
+              chatId={THREAD_ID}
+              sessionHostId={HOST_ID}
+              owner={LIVE_TILE.owner}
+              instanceId={`tile-${THREAD_ID}`}
+            />
+            {showOpening ? (
+              <div data-testid={`opening-${THREAD_ID}`}>
+                <CourierThreadStart
+                  taskId={EPIC_ID}
+                  chatId={THREAD_ID}
+                  sessionHostId={HOST_ID}
+                  hasMessages
+                />
+              </div>
+            ) : null}
+          </div>
+        </ThreadStartProviders>
+      </EpicSessionContext>
+    );
+    const view = render(tree(false));
+    await vi.waitFor(() => {
+      expect(headerHasNote(THREAD_ID)).toBe(true);
+    });
+    expect(threadStartHost.requests).toHaveLength(1);
+
+    view.rerender(tree(true));
+    expect(openingLine(THREAD_ID)).toBe(DELETED);
+    expect(headerHasNote(THREAD_ID)).toBe(true);
+    expect(threadStartHost.requests).toHaveLength(1);
+  });
+});
+
+describe("a hidden bot's bounded re-asks", () => {
+  beforeEach(() => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  async function settleReads(): Promise<void> {
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.all(threadStartHost.replies);
+    });
+  }
+
+  async function advance(milliseconds: number): Promise<void> {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(milliseconds);
+      await Promise.all(threadStartHost.replies);
+    });
+  }
+
+  it.each(["removed", "unknown"] as const)(
+    "stops after the initial read and three bounded re-asks for %s",
+    async (start) => {
+      vi.useFakeTimers();
+      threadStartHost.answerWith(THREAD, start);
+      const session = warmThreads({ ...DEFAULT_SETUP, bot: null });
+      render(
+        tilesTree(newThreadStartQueryClient(), session, [THREAD_ID], LIVE_TILE),
+      );
+      await settleReads();
+      expect(threadStartHost.requests).toHaveLength(1);
+
+      await advance(20_000);
+      expect(threadStartHost.requests).toHaveLength(2);
+      await advance(40_000);
+      expect(threadStartHost.requests).toHaveLength(3);
+      await advance(80_000);
+      expect(threadStartHost.requests).toHaveLength(4);
+      await advance(10 * 60_000);
+      expect(threadStartHost.requests).toHaveLength(4);
+    },
+  );
+
+  it.each(["FORBIDDEN", "E_HOST_UNSUPPORTED"] as const)(
+    "does not re-ask after the host refuses with %s",
+    async (refusal) => {
+      vi.useFakeTimers();
+      threadStartHost.answerWith(THREAD, refusal);
+      const session = warmThreads({ ...DEFAULT_SETUP, bot: null });
+      render(
+        tilesTree(newThreadStartQueryClient(), session, [THREAD_ID], LIVE_TILE),
+      );
+      await settleReads();
+      expect(threadStartHost.requests).toHaveLength(1);
+
+      await advance(10 * 60_000);
+      expect(threadStartHost.requests).toHaveLength(1);
+    },
+  );
+
+  it("does not re-ask when its tile is not visible", async () => {
+    vi.useFakeTimers();
+    threadStartHost.answerWith(THREAD, "removed");
+    const session = warmThreads({ ...DEFAULT_SETUP, bot: null });
+    render(
+      tilesTreeWithVisibility(
+        newThreadStartQueryClient(),
+        session,
+        [THREAD_ID],
+        LIVE_TILE,
+        false,
+      ),
+    );
+    await settleReads();
+    await advance(10 * 60_000);
+    expect(threadStartHost.requests).toHaveLength(1);
+  });
+
+  it("does not re-ask while the window is blurred", async () => {
+    vi.useFakeTimers();
+    threadStartHost.answerWith(THREAD, "removed");
+    const session = warmThreads({ ...DEFAULT_SETUP, bot: null });
+    render(
+      tilesTree(newThreadStartQueryClient(), session, [THREAD_ID], LIVE_TILE),
+    );
+    await settleReads();
+
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    act(() => window.dispatchEvent(new Event("blur")));
+    await advance(10 * 60_000);
+    expect(threadStartHost.requests).toHaveLength(1);
+  });
+
+  it("restarts the bounded series after focus returns", async () => {
+    vi.useFakeTimers();
+    threadStartHost.answerWith(THREAD, "removed");
+    const session = warmThreads({ ...DEFAULT_SETUP, bot: null });
+    render(
+      tilesTree(newThreadStartQueryClient(), session, [THREAD_ID], LIVE_TILE),
+    );
+    await settleReads();
+    await advance(20_000);
+    await advance(40_000);
+    await advance(80_000);
+    expect(threadStartHost.requests).toHaveLength(4);
+
+    act(() => window.dispatchEvent(new Event("focus")));
+    await settleReads();
+    expect(threadStartHost.requests).toHaveLength(5);
+    await advance(20_000);
+    expect(threadStartHost.requests).toHaveLength(6);
+    await advance(40_000);
+    expect(threadStartHost.requests).toHaveLength(7);
+    await advance(80_000);
+    expect(threadStartHost.requests).toHaveLength(8);
+    await advance(10 * 60_000);
+    expect(threadStartHost.requests).toHaveLength(8);
+  });
+
+  it("reads at once when the bot record appears and whenever its record advances", async () => {
+    vi.useFakeTimers();
+    threadStartHost.answerWith(THREAD, "removed");
+    const session = warmThreads({ ...DEFAULT_SETUP, bot: null });
+    render(
+      tilesTree(newThreadStartQueryClient(), session, [THREAD_ID], LIVE_TILE),
+    );
+    await settleReads();
+    await advance(20_000);
+    await advance(40_000);
+    await advance(80_000);
+    expect(threadStartHost.requests).toHaveLength(4);
+
+    act(() => {
+      session.store.setState((state) => ({
+        chats: {
+          allIds: [...state.chats.allIds, BOT_CHAT_ID],
+          byId: {
+            ...state.chats.byId,
+            [BOT_CHAT_ID]: chatProjection(BOT_CHAT_ID, {
+              title: "Deploy bot",
+              userId: OWNER_ID,
+              hostId: HOST_ID,
+              chatKind: "bot",
+              updatedAt: 10,
+            }),
+          },
+        },
+      }));
+    });
+    await settleReads();
+    expect(threadStartHost.requests).toHaveLength(5);
+
+    act(() => {
+      session.store.setState((state) => ({
+        chats: {
+          ...state.chats,
+          byId: {
+            ...state.chats.byId,
+            [BOT_CHAT_ID]: chatProjection(BOT_CHAT_ID, {
+              title: "Deploy bot",
+              userId: OWNER_ID,
+              hostId: HOST_ID,
+              chatKind: "bot",
+              updatedAt: 11,
+            }),
+          },
+        },
+      }));
+    });
+    await settleReads();
+    expect(threadStartHost.requests).toHaveLength(6);
+    publishBotHead(session, OLD_HEAD, 1000);
+    await settleReads();
+    expect(threadStartHost.requests).toHaveLength(7);
+
+    await advance(10 * 60_000);
+    expect(threadStartHost.requests).toHaveLength(7);
+  });
+
+  it("restarts after the read goes off and on", async () => {
+    vi.useFakeTimers();
+    threadStartHost.answerWith(THREAD, "removed");
+    const session = warmThreads({ ...DEFAULT_SETUP, bot: null });
+    render(
+      tilesTree(newThreadStartQueryClient(), session, [THREAD_ID], LIVE_TILE),
+    );
+    await settleReads();
+    await advance(20_000);
+    await advance(40_000);
+    await advance(80_000);
+    expect(threadStartHost.requests).toHaveLength(4);
+
+    act(() => threadStartHost.setEndpoint(false));
+    act(() => threadStartHost.setEndpoint(true));
+    await settleReads();
+    expect(threadStartHost.requests).toHaveLength(5);
+    await advance(20_000);
+    expect(threadStartHost.requests).toHaveLength(6);
+    await advance(40_000);
+    expect(threadStartHost.requests).toHaveLength(7);
+    await advance(80_000);
+    expect(threadStartHost.requests).toHaveLength(8);
   });
 });
 

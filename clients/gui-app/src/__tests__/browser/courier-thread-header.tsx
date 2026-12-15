@@ -9,10 +9,8 @@ import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/wa
 import { CourierReplyBar } from "@/components/courier/courier-reply-bar";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { setCourierReply } from "@/stores/courier/courier-reply-store";
-import {
-  ThreadStartTileContext,
-  type ThreadStartTile,
-} from "@/components/courier/thread-start-tile-context";
+import type { ThreadStartTile } from "@/components/courier/thread-start-tile-context";
+import { ThreadStartTileScope } from "@/components/courier/thread-start-tile-scope";
 import { CourierThreadStart } from "@/components/courier/courier-thread-start";
 import { CourierThreadHeader } from "@/components/courier/courier-thread-header";
 import {
@@ -221,8 +219,13 @@ export function HeaderFixture(): ReactNode {
       messengerFactory={messengerFactory}
     >
       <RequestContext>
-        <ThreadStartTileContext value={TILE}>
-          <EpicSessionContext value={SESSION}>
+        <EpicSessionContext value={SESSION}>
+          <ThreadStartTileScope
+            taskId={EPIC_ID}
+            chatId="thread-header-thread"
+            tile={TILE}
+            visible
+          >
             <div className="flex h-safe-dvh w-full flex-col bg-background text-foreground">
               <div style={WIDTH === null ? undefined : { width: `${WIDTH}px` }}>
                 <CourierThreadHeader
@@ -252,8 +255,8 @@ export function HeaderFixture(): ReactNode {
                 </div>
               ) : null}
             </div>
-          </EpicSessionContext>
-        </ThreadStartTileContext>
+          </ThreadStartTileScope>
+        </EpicSessionContext>
       </RequestContext>
     </FixtureProviders>
   );
