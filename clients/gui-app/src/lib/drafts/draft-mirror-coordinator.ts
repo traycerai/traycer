@@ -808,6 +808,11 @@ const sink: DraftMirrorSink = {
         composerInstalls.install();
       },
       allowedSyncIds: (ids) => {
+        // Only installed composer rows have a purely local dirty check.
+        // Landing rows recheck retirement inside isDirty, so keep their
+        // independent admission immediately before that check.
+        if (!ids.every((id) => composerInstalls.installedAt.has(id)))
+          return null;
         const allowed = desktopAllowedDraftIds(ids);
         return allowed === null
           ? null
