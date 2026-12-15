@@ -9,11 +9,15 @@
 export const CHAT_TRANSCRIPT_COLUMN_CLASS = "chat-transcript-column";
 
 /**
- * Set on the transcript while its minimap's rail draws, which is from `md` up
- * and for a fine pointer (`chat-turn-minimap.tsx`), by the side the rail is
- * on. The room is the rail's edge inset, its tick and 0.5rem clear of the
- * column, the gutter the rail's hit strip is measured for
- * (`CHAT_TURN_MINIMAP_COLUMN_GUTTER_REM`).
+ * The rail's room beside the column: its edge inset, its 1rem tick and 0.5rem
+ * clear of the column. The classes below write it as a literal for Tailwind.
+ */
+export const CHAT_TRANSCRIPT_RAIL_ROOM_REM = 2.25;
+
+/**
+ * Set on the transcript while its minimap's rail draws turns (the rail reports
+ * it, `ChatTurnMinimap`'s `onRailDrawsChange`), by the side the rail is on.
+ * The `md` and fine-pointer halves repeat the rail's own CSS gate.
  */
 export const CHAT_TRANSCRIPT_RAIL_ROOM_CLASS = {
   left: "md:pointer-fine:[--chat-rail-room-left:2.25rem]",

@@ -9,6 +9,7 @@ import {
   resolveMinimapTrackTopStyle,
 } from "@/components/minimap/minimap-track-geometry";
 import type { MinimapListEntry } from "@/components/minimap/minimap-list-card";
+import { CHAT_TRANSCRIPT_RAIL_ROOM_REM } from "@/components/chat/chat-transcript-column";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 
@@ -68,12 +69,6 @@ export const CHAT_TURN_MINIMAP_KEYBOARD_OWNER_SELECTOR = `[${CHAT_TURN_MINIMAP_K
 
 export const CHAT_TURN_MINIMAP_PANE_MAX_HEIGHT_CSS =
   "max(1px, calc(100% - 1rem))";
-/**
- * The transcript column's gutter on the rail's side while the rail draws
- * (`CHAT_TRANSCRIPT_RAIL_ROOM_CLASS`): the rail's edge inset, its 1rem tick
- * and 0.5rem clear of the column's edge.
- */
-const CHAT_TURN_MINIMAP_COLUMN_GUTTER_REM = 2.25;
 export const CHAT_TURN_MINIMAP_EDGE_INSET_REM = 0.75;
 export const CHAT_TURN_MINIMAP_HIT_STRIP_MAX_WIDTH = 40;
 
@@ -122,9 +117,10 @@ export function resolveChatTurnMinimapHitStripWidth(input: {
 
   // The column is capped by the transcript's gutter on the rail's side as
   // well as by its width: a wide column fills the tile, and then only that
-  // gutter is left beside it. A scrollbar's gutter only adds to that room, so
-  // it is left out.
-  const padding = CHAT_TURN_MINIMAP_COLUMN_GUTTER_REM * input.rootFontSize;
+  // gutter is left beside it. `viewportWidth` is the width the rows centre in,
+  // the list's own less its scrollbar: on the scrollbar's side the bar only
+  // adds room, but the far side's gutter is half of what the bar leaves.
+  const padding = CHAT_TRANSCRIPT_RAIL_ROOM_REM * input.rootFontSize;
   const contentWidth = Math.min(
     input.viewportWidth - 2 * padding,
     input.contentMaxWidth,
