@@ -880,6 +880,14 @@ const DOCK_PANE_HEIGHT = queryPositiveInt(
   "paneHeight",
 );
 
+function fixturePaneStyle(
+  keyboardRow: boolean,
+): { readonly height: number; readonly flex: "none" } | undefined {
+  if (keyboardRow) return { height: 194, flex: "none" };
+  if (DOCK_PANE_HEIGHT === null) return undefined;
+  return { height: DOCK_PANE_HEIGHT, flex: "none" };
+}
+
 function FixtureLayeredDialog(): ReactElement | null {
   if (!LAYERED_SURFACE_DIALOG) return null;
   return (
@@ -1141,13 +1149,7 @@ export function LowerDockRowFixture(): ReactElement {
       <div
         data-chat-pane=""
         className="relative flex min-h-0 flex-1 flex-col [container-type:size]"
-        style={
-          keyboardRow
-            ? { height: 194, flex: "none" }
-            : DOCK_PANE_HEIGHT === null
-              ? undefined
-              : { height: DOCK_PANE_HEIGHT, flex: "none" }
-        }
+        style={fixturePaneStyle(keyboardRow)}
       >
         <div
           ref={setTranscript}
