@@ -960,7 +960,7 @@ function rowsPreservedOverStaleOwnProjection(
       incoming,
     );
     if (stale === null) continue;
-    kept[key] =
+    const retained =
       current.draftId === stale.draftId
         ? current
         : {
@@ -975,6 +975,18 @@ function rowsPreservedOverStaleOwnProjection(
             publication: null,
             supersedes: null,
           };
+    kept[key] = retained;
+    // Main strips the selection when moving an edit to another ID. If
+    // this is that exact edit, remember the live row for the same raw
+    // projection next time, including when another chat alone changed.
+    const read = readRows.get(key);
+    if (
+      read !== undefined &&
+      retained !== current &&
+      read.draft.draftEditId === retained.draftEditId &&
+      read.draft.draftId === retained.draftId
+    )
+      readRows.set(key, { raw: read.raw, draft: retained });
   }
   return kept;
 }

@@ -496,44 +496,69 @@ it("keeps a first edit over a disk-only lease when the ledger recovers an earlie
   });
 });
 
-it("keeps the pending image and caret when main remaps the first edit to a live lease", async () => {
-  const { main, ledger } = await launchOverSeededFile(
-    {
-      drafts: {},
-      pendingSubmittedDraftDeletes: NO_FENCES,
-      draftSlotsByAddress: {
-        [key(identity.chatId)]: { draftId: "reserved", used: false },
-      },
-    },
-    null,
-  );
-  const editor = await harness.openRenderer(main, ledger, "w2");
-  const content: JsonContent = {
-    type: "doc",
-    content: [
+it.each(["text", "pending image"])(
+  "keeps the live %s and caret across projections after remap to a live lease",
+  async (kind) => {
+    const { main, ledger } = await launchOverSeededFile(
       {
-        type: "paragraph",
-        content: [
-          { type: "imageAttachment", attrs: { b64content: "pending-image" } },
-          { type: "text", text: "after" },
-        ],
+        drafts: {},
+        pendingSubmittedDraftDeletes: NO_FENCES,
+        draftSlotsByAddress: {
+          [key(identity.chatId)]: { draftId: "reserved", used: false },
+        },
       },
-    ],
-  };
-  const selection = { from: 2, to: 2 };
-  editor.composer.setAuthoredComposerSnapshot(
-    address,
-    identity.hostId,
-    content,
-    selection,
-  );
-  await main.flush();
-  expect(editor.composer.readComposerDraftSnapshot(address)).toMatchObject({
-    draftId: "reserved",
-    content,
-    selection,
-  });
-  expect(
-    await readFile(join(main.directory, COMPOSER_FILE), "utf8"),
-  ).not.toContain("pending-image");
-});
+      null,
+    );
+    const editor = await harness.openRenderer(main, ledger, "w2");
+    const content: JsonContent =
+      kind === "text"
+        ? typedDocument("after")
+        : {
+            type: "doc",
+            content: [
+              {
+                type: "paragraph",
+                content: [
+                  {
+                    type: "imageAttachment",
+                    attrs: { b64content: "pending-image" },
+                  },
+                  { type: "text", text: "after" },
+                ],
+              },
+            ],
+          };
+    const selection = { from: 2, to: 2 };
+    editor.composer.setAuthoredComposerSnapshot(
+      address,
+      identity.hostId,
+      content,
+      selection,
+    );
+    const { resetEpoch } = editor.composer.readComposerDraftSnapshot(address);
+    await main.flush();
+    expect(editor.composer.readComposerDraftSnapshot(address)).toMatchObject({
+      draftId: "reserved",
+      resetEpoch,
+      content,
+      selection,
+    });
+    const sibling = await harness.openRenderer(main, ledger, "w3");
+    sibling.composer.setAuthoredComposerSnapshot(
+      { ...address, chatId: "other" },
+      identity.hostId,
+      typedDocument("other chat"),
+      { from: 1, to: 1 },
+    );
+    await main.flush();
+    expect(editor.composer.readComposerDraftSnapshot(address)).toMatchObject({
+      draftId: "reserved",
+      resetEpoch,
+      content,
+      selection,
+    });
+    expect(
+      await readFile(join(main.directory, COMPOSER_FILE), "utf8"),
+    ).not.toContain("pending-image");
+  },
+);
