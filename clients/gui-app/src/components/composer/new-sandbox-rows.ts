@@ -26,7 +26,6 @@ import {
 } from "@/lib/sandboxes/sandbox-stage-model";
 import {
   awakePriceDollars,
-  formatSandboxDollars,
   fundedRowPrice,
   NEEDS_CREDITS,
   needsCreditsRow,
@@ -217,12 +216,11 @@ export function newRowPresentation(
   };
 }
 
-/** The sub-line's price as a card value: `$0.12 / hour`, `from` unless exact. */
+/** The sub-line's price as a card value: `$0.12 / hour`, with its `from`. */
 function newRowRate(price: StagePrice, needsCredits: boolean): string {
-  if (price.offer !== null)
-    return `${awakePriceDollars(price.awakeMcPerHour, price.offer)} / hour`;
-  const rate = `${formatSandboxDollars(price.awakeMcPerHour)} / hour`;
-  return needsCredits || !price.exact ? `from ${rate}` : rate;
+  const rate = `${awakePriceDollars(price.awakeMcPerHour, price.offer)} / hour`;
+  const from = needsCredits ? price.offer === null : !price.exact;
+  return from ? `from ${rate}` : rate;
 }
 
 function newRowPrice(price: StagePrice, needsCredits: boolean): string {

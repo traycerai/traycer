@@ -298,6 +298,17 @@ test("the new-sandbox offer is one line and its terms open from the info button"
   await host.hover();
   await expect(terms).toHaveCount(0);
 
+  // Focus is still in the search field: Escape closes the hovered card only.
+  await info.hover();
+  await expect(terms).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(terms).toHaveCount(0);
+  await expect(popup).toBeVisible();
+
+  // A press on a hovered card keeps it; leaving no longer closes it.
+  await host.hover();
+  await info.hover();
+  await expect(terms).toBeVisible();
   await info.click();
   await expect(terms).toBeVisible();
   await host.hover();

@@ -128,7 +128,7 @@ export function HostSwitcherNewSandbox(props: {
         >
           <Settings aria-hidden />
         </Button>
-        <NewSandboxTerms row={row} />
+        <NewSandboxTerms key={row.configurationKey} row={row} />
       </div>
     </div>
   );
@@ -155,9 +155,24 @@ function NewSandboxTerms(props: {
     setShown(null);
   };
   useEffect(() => cancel, []);
+  const open = shown !== null;
+  useEffect(() => {
+    if (!open) return;
+    // The list answers Escape for everything inside it, wherever focus is;
+    // the card is the layer on top while it is shown.
+    const closeOnEscape = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape" || event.isComposing) return;
+      event.stopPropagation();
+      if (timer.current !== null) window.clearTimeout(timer.current);
+      timer.current = null;
+      setShown(null);
+    };
+    window.addEventListener("keydown", closeOnEscape, true);
+    return () => window.removeEventListener("keydown", closeOnEscape, true);
+  }, [open]);
   return (
     <Popover
-      open={shown !== null}
+      open={open}
       onOpenChange={(next) => {
         if (!next) close();
       }}
@@ -187,13 +202,6 @@ function NewSandboxTerms(props: {
             event.preventDefault();
             cancel();
             setShown((current) => (current === "pinned" ? null : "pinned"));
-          }}
-          onKeyDown={(event) => {
-            // The list answers Escape for everything inside it; the card is
-            // the layer on top while it is shown.
-            if (event.key !== "Escape" || shown === null) return;
-            event.stopPropagation();
-            close();
           }}
           onBlur={(event) => {
             if (
