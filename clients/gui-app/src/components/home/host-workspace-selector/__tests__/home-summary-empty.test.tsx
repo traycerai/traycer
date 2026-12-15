@@ -806,7 +806,7 @@ describe("landing workspace summary empty state", () => {
     queryClient.clear();
   });
 
-  it("reads Empty sandbox in the workspace slot while a sandbox is staged, keeping the host picker mounted", () => {
+  it("shows no folder control while a sandbox is staged, keeping the host picker mounted", () => {
     const surfaceKey = "landing:window-test";
     const stageSandbox = () =>
       useStagedSandboxStore.getState().stage(surfaceKey, {
@@ -853,14 +853,12 @@ describe("landing workspace summary empty state", () => {
     );
 
     const hostTrigger = screen.getByRole("button", { name: /^Host:/ });
+    expect(screen.getByTestId("folder-add")).toBeDefined();
 
     act(() => {
       stageSandbox();
     });
 
-    expect(
-      screen.getByTestId("workspace-summary-empty-sandbox").textContent,
-    ).toBe("Empty sandbox");
     expect(screen.queryByTestId("folder-add")).toBeNull();
     // The picker that staged is the same element: its focus is not lost.
     expect(screen.getByRole("button", { name: /^Host:/ })).toBe(hostTrigger);

@@ -383,7 +383,11 @@ allow-forms"`, never `allow-same-origin`, on the loader's own origin
   scheme from an opaque frame, so a script or font file there never loads.
   `lib/sandbox/__tests__/sandbox-index.test.ts` holds this.
 - **Policies.** An app's CSP is built deny-by-default from normalized metadata (`lib/sandbox/mcp-csp.ts`);
-  its `allow` attribute only from the `SANDBOX_PERMISSIONS` enum.
+  its `allow` attribute only from the `SANDBOX_PERMISSIONS` enum. A served
+  artifact page's frame delegates `fullscreen` and nothing else
+  (`sandboxAllowAttribute`), and the desktop grants it to artifact
+  page URLs only, so a `<video>` on the page can go fullscreen. That is the
+  browser's own element fullscreen, not the overlay owner's below.
 - **Bridge** (`lib/sandbox/bridge-host.ts`). Trust is `event.source ===
 frame.contentWindow` (the origin is always `"null"`), armed by the loader's
   nonce; any later document disposes the bridge. App methods go to

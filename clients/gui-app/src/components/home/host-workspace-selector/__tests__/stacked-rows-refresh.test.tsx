@@ -417,19 +417,14 @@ describe("stacked host heading", () => {
     expect(screen.queryByLabelText("Run location")).toBeNull();
   });
 
-  it("keeps Folders and Empty sandbox visible for a newly staged sandbox", () => {
+  it("drops the Folders block for a newly staged sandbox, keeping Host and its gear", () => {
     const surfaceKey = "stacked-rows:new-sandbox";
     stageNewPersonalSandbox(surfaceKey);
     renderStackedStaging(surfaceKey);
 
-    const folders = screen.getByTestId(
-      "host-workspace-selector-folders-section",
-    );
-    expect(within(folders).getByText("Folders")).toBeDefined();
     expect(
-      within(folders).getByTestId("workspace-summary-empty-sandbox")
-        .textContent,
-    ).toBe("Empty sandbox");
+      screen.queryByTestId("host-workspace-selector-folders-section"),
+    ).toBeNull();
     const hostSection = screen.getByTestId(
       "host-workspace-selector-host-section",
     );
