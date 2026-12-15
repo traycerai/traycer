@@ -567,7 +567,7 @@ import type { TraycerNextStepOption } from "@/markdown/traycer-next-steps";
 import {
   AGENT_CHAT_NOTICE,
   ChatDockWorkspaceControls,
-  ChatLowerInteractionSurfaces,
+  ChatTileLowerSurfaces,
   type ChatLowerRuntimeState,
 } from "./chat-tile-lower-surfaces";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
@@ -3282,7 +3282,8 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                                       <ComposerStartupTileContext
                                         value={startupTile}
                                       >
-                                        <ChatLowerInteractionSurfaces
+                                        <ChatTileLowerSurfaces
+                                          courierChat={courierChat}
                                           epicId={view.currentEpicId}
                                           viewTabId={view.viewTabId}
                                           chatId={view.node.id}

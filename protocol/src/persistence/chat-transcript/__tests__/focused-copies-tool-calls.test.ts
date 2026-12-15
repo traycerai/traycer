@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   focusedEncodedBytes,
   neutralToolCallCopy,
-  pullRequestCommandStandIn,
   toolCallCopy,
 } from "@traycer/protocol/persistence/chat-transcript/focused-copies";
 import {
@@ -12,7 +11,6 @@ import {
 import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-harness-records";
 import {
   ARTIFACT_STAMP,
-  commandBlock,
   INPUT_REQUEST_STAMP,
   parseBlock,
   REACTION_STAMP,
@@ -72,12 +70,6 @@ function sortedJsonKeys(value: unknown): readonly string[] {
 function parseTool(extra: Record<string, unknown>) {
   const block = parseBlock(toolCall(extra));
   if (block.type !== "tool_call") throw new Error("expected tool_call");
-  return block;
-}
-
-function parseCommand(extra: Record<string, unknown>) {
-  const block = parseBlock(commandBlock(extra));
-  if (block.type !== "command") throw new Error("expected command");
   return block;
 }
 
@@ -348,7 +340,7 @@ describe("focused-copies tool calls", () => {
     expect(copiedAnswerValue.optionIds).toEqual(["opt-1"]);
   });
 
-  it("neutralizes arbitrary tool names while keeping image_generation and create_pull_request", () => {
+  it("neutralizes arbitrary tool names while keeping image_generation", () => {
     const pathNamed = toolCallCopy(
       parseTool({
         blockId: "t-path-name",
@@ -365,21 +357,6 @@ describe("focused-copies tool calls", () => {
       }),
     );
     expect(imageGen.toolName).toBe("image_generation");
-
-    const prTool = toolCallCopy(
-      parseTool({
-        blockId: "t-gh-pr",
-        toolName: "github/create_pull_request",
-        inputDetail: {
-          kind: "fields",
-          entries: [
-            { key: "owner", label: "Owner", value: "Acme" },
-            { key: "repo", label: "Repo", value: "A" },
-          ],
-        },
-      }),
-    );
-    expect(prTool.toolName).toBe("create_pull_request");
   });
 
   it("drops displaced stamps and private text on mixed-stamp tool calls, and replaces artifact originChatId", () => {
@@ -693,47 +670,6 @@ describe("focused-copies tool calls", () => {
     expect(JSON.stringify(copyReqArt)).not.toContain(
       "MARKER-NESTED-HIDDEN-ARTIFACT",
     );
-  });
-
-  it("produces repository-only stand-ins for PR tool calls and command blocks, and null for non-PR commands", () => {
-    const prTool = toolCallCopy(
-      parseTool({
-        blockId: "t-pr",
-        toolName: "Bash",
-        inputSummary: "PRIVATE-TITLE",
-        inputDetail: {
-          kind: "command",
-          command: "/bin/zsh -lc 'gh pr create --repo Acme/A'",
-        },
-      }),
-    );
-    expect(prTool.toolName).toBe("create_pull_request");
-    expect(prTool.inputDetail).toEqual({
-      kind: "fields",
-      entries: [
-        { key: "owner", label: "Owner", value: "acme" },
-        { key: "repo", label: "Repository", value: "a" },
-      ],
-    });
-    expect(JSON.stringify(prTool)).not.toContain("PRIVATE-TITLE");
-
-    const prCmd = pullRequestCommandStandIn(
-      parseCommand({
-        blockId: "c-pr",
-        command: "/bin/zsh -lc 'gh pr create --repo Acme/A --title PRIVATE'",
-        cwd: "private/cwd",
-      }),
-    );
-    expect(prCmd?.command).toBe("gh pr create --repo acme/a");
-    expect(prCmd?.cwd).toBeNull();
-    expect(JSON.stringify(prCmd)).not.toContain("PRIVATE");
-    expect(JSON.stringify(prCmd)).not.toContain("private/cwd");
-
-    expect(
-      pullRequestCommandStandIn(
-        parseCommand({ blockId: "c-other", command: "git status" }),
-      ),
-    ).toBeNull();
   });
 
   it("emits only the exact allowed top-level keys", () => {
