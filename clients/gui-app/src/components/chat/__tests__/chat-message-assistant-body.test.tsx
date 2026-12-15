@@ -1553,3 +1553,114 @@ describe("AssistantMessageBody, the time inside a bot's bubble", () => {
     expect(screen.queryByTestId("courier-bubble-stamp")).toBeNull();
   });
 });
+
+describe("the next steps a bot's reply offers", () => {
+  const STEPS = ["Go ahead", "Hold off"];
+  const SOURCE = stampedReplySegment("person send", "posted");
+  const REPLY_WITH_STEPS: MessageSegment =
+    SOURCE.kind === "tool" ? { ...SOURCE, nextSteps: STEPS } : SOURCE;
+
+  function replyView(
+    surface: ExternalReplySurface,
+    segment: MessageSegment,
+    nextStepActions: {
+      readonly canSend: boolean;
+      readonly onSend: (option: { id: string; prompt: string }) => boolean;
+    },
+  ) {
+    const shown =
+      surface === "Courier" ? courierRenderedSegment(segment) : segment;
+    return (
+      <CourierSkinContext value={surface === "Courier"}>
+        <CourierThreadContext.Provider value={courierMarksFor(shown.id)}>
+          <AssistantMessageBody
+            turnId={null}
+            {...bodyProps({
+              segments: [shown],
+              completedAt: 5_000,
+            })}
+            nextStepActions={nextStepActions}
+          />
+        </CourierThreadContext.Provider>
+      </CourierSkinContext>
+    );
+  }
+
+  it.each(["Courier", "Detailed"] as const)(
+    "send a step as the person's message when clicked in the %s view, then show it used while the others stay usable",
+    (surface) => {
+      const onSend = vi.fn(() => true);
+      render(replyView(surface, REPLY_WITH_STEPS, { canSend: true, onSend }));
+
+      fireEvent.click(screen.getByRole("button", { name: "Go ahead" }));
+
+      expect(onSend).toHaveBeenCalledExactlyOnceWith({
+        id: "0",
+        prompt: "Go ahead",
+      });
+      expect(
+        screen.getByRole<HTMLButtonElement>("button", { name: "Go ahead" })
+          .disabled,
+      ).toBe(true);
+      expect(
+        screen.getByRole<HTMLButtonElement>("button", { name: "Hold off" })
+          .disabled,
+      ).toBe(false);
+      expect(
+        screen.getByRole("button", { name: "Copy next step: Hold off" }),
+      ).toBeTruthy();
+    },
+  );
+
+  it.each(["Courier", "Detailed"] as const)(
+    "are disabled in the %s view while the chat cannot send",
+    (surface) => {
+      render(
+        replyView(surface, REPLY_WITH_STEPS, {
+          canSend: false,
+          onSend: () => true,
+        }),
+      );
+
+      for (const name of STEPS) {
+        expect(
+          screen.getByRole<HTMLButtonElement>("button", { name }).disabled,
+        ).toBe(true);
+      }
+    },
+  );
+
+  it("sit under the Courier bubble, outside its border, and under the text in the Detailed view", () => {
+    const actions = { canSend: true, onSend: () => true };
+    const courier = render(replyView("Courier", REPLY_WITH_STEPS, actions));
+    const bubble = courier.container.querySelector("[data-courier-bubble]");
+    const steps = screen.getByTestId("traycer-next-steps");
+    expect(bubble).not.toBeNull();
+    expect(bubble?.contains(steps)).toBe(false);
+    expect(
+      bubble?.compareDocumentPosition(steps) ===
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBe(true);
+    courier.unmount();
+
+    render(replyView("Detailed", REPLY_WITH_STEPS, actions));
+    const message = screen.getByTestId("person-message-text");
+    expect(message.contains(screen.getByTestId("traycer-next-steps"))).toBe(
+      true,
+    );
+  });
+
+  it.each(["Courier", "Detailed"] as const)(
+    "draw no buttons in the %s view for a reply that offers none",
+    (surface) => {
+      render(
+        replyView(surface, stampedReplySegment("person send", "posted"), {
+          canSend: true,
+          onSend: () => true,
+        }),
+      );
+
+      expect(screen.queryByTestId("traycer-next-steps")).toBeNull();
+    },
+  );
+});
