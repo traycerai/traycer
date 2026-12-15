@@ -599,10 +599,10 @@ for (const view of ["bots", "detailed"] as const) {
 
 /** The pill's label while the reader is away from the end. */
 async function pillText(page: Page): Promise<string> {
+  const pill = page.locator("[data-chat-scroll-pill]");
   return (
-    (await page.getByRole("button", { name: "Scroll to end" }).textContent()) ??
-    ""
-  );
+    (await pill.getAttribute("data-chat-scroll-pill-state")) ?? ""
+  ).replace("-", " ");
 }
 
 async function scrollAwayFromEnd(page: Page): Promise<void> {
