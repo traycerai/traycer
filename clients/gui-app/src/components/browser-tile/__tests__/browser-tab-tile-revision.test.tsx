@@ -635,7 +635,7 @@ it("keeps a dormant placeholder scoped to its frame identity and cache generatio
   expect(screen.queryByAltText("")).toBeNull();
 });
 
-it("holds a crashed Electron tab with a local binding on Retry until current-peer acknowledgement", async () => {
+it("shows a recovered local Electron tab as soon as inventory is ready while Retry is still outstanding", async () => {
   bindLocalElectronTab();
   const streamClient = new ScreencastLineStreamClient(
     true,
@@ -690,12 +690,9 @@ it("holds a crashed Electron tab with a local binding on Retry until current-pee
       },
     ),
   );
-  expect(screen.getByText("Couldn't show this tab.")).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Retry" })).toHaveProperty(
-    "disabled",
-    true,
-  );
-  expect(screen.queryByTestId("native-tab")).toBeNull();
+  expect(screen.queryByText("Couldn't show this tab.")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  expect(screen.getByTestId("native-tab")).toBeTruthy();
   expect(streamClient.sessions).toHaveLength(0);
   expect(openTab).not.toHaveBeenCalled();
   expect(attachTab).not.toHaveBeenCalled();
@@ -726,7 +723,7 @@ it("holds a crashed Electron tab with a local binding on Retry until current-pee
   view.unmount();
 });
 
-it("keeps the existing bound Electron surface for peers without native-shape support", () => {
+it("offers Retry on a crashed bound Electron tab for peers without native-shape support", () => {
   bindLocalElectronTab();
   const streamClient = new ScreencastLineStreamClient(
     true,
@@ -748,14 +745,15 @@ it("keeps the existing bound Electron surface for peers without native-shape sup
     }),
   );
 
-  expect(screen.getByTestId("native-tab")).toBeTruthy();
-  expect(screen.queryByTestId("browser-crash-retry-spinner")).toBeNull();
-  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
-  expect(retryCrashedTab).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "Retry" })).toHaveProperty(
+    "disabled",
+    false,
+  );
+  expect(screen.queryByTestId("native-tab")).toBeNull();
   expect(streamClient.sessions).toHaveLength(0);
 });
 
-it("requests attachment of a crashed Electron tab on an older peer and offers Reopen again after timeout", async () => {
+it("offers Retry at once on an older peer and recovers with exactly one request per tap", async () => {
   desk.windowId = "window-1";
   const streamClient = new ScreencastLineStreamClient(
     true,
@@ -784,37 +782,25 @@ it("requests attachment of a crashed Electron tab on an older peer and offers Re
     ),
   );
 
-  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
-  expect(screen.queryByTestId("browser-crash-retry-spinner")).toBeNull();
-  expect(screen.queryByRole("button", { name: "Reopen tab" })).toBeNull();
-  expect(streamClient.sessions).toHaveLength(0);
+  const retryButton = screen.getByRole("button", { name: "Retry" });
+  expect(retryButton).toHaveProperty("disabled", false);
   expect(attachTab).not.toHaveBeenCalled();
-  expect(openTab).not.toHaveBeenCalled();
   expect(retryCrashedTab).not.toHaveBeenCalled();
 
-  await act(() => vi.advanceTimersByTimeAsync(10_000));
-  expect(screen.getByRole("button", { name: "Reopen tab" })).toBeTruthy();
-
-  fireEvent.click(screen.getByRole("button", { name: "Reopen tab" }));
-  expect(attachTab).toHaveBeenCalledExactlyOnceWith("tab-1");
-  expect(
-    screen.getByRole("status", { name: "Reconnecting browser tab" }),
-  ).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
-  expect(screen.queryByTestId("browser-crash-retry-spinner")).toBeNull();
-  expect(streamClient.sessions).toHaveLength(0);
-  expect(openTab).not.toHaveBeenCalled();
-
-  await act(() => vi.advanceTimersByTimeAsync(10_000));
-  expect(screen.getByRole("button", { name: "Reopen tab" })).toBeTruthy();
-  expect(attachTab).toHaveBeenCalledExactlyOnceWith("tab-1");
-  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
-  expect(screen.queryByTestId("browser-crash-retry-spinner")).toBeNull();
-  expect(streamClient.sessions).toHaveLength(0);
+  await act(async () => {
+    fireEvent.click(retryButton);
+    await retryCrashedTab.mock.results[0].value;
+  });
+  expect(retryCrashedTab).toHaveBeenCalledExactlyOnceWith(
+    SESSION_ID,
+    "tab-1",
+    expect.any(String),
+  );
+  expect(attachTab).not.toHaveBeenCalled();
   expect(openTab).not.toHaveBeenCalled();
 });
 
-it("recovers a local Electron crash with no binding only after its acknowledgement", async () => {
+it("recovers a local Electron crash with no binding by showing the page once inventory is ready", async () => {
   desk.windowId = "window-1";
   const streamClient = new ScreencastLineStreamClient(
     true,
@@ -889,15 +875,15 @@ it("recovers a local Electron crash with no binding only after its acknowledgeme
       attachTab,
     }),
   );
-  expect(screen.getByText("Couldn't show this tab.")).toBe(recoverySurface);
-  expect(screen.getByRole("button", { name: "Retry" })).toBe(retryButton);
-  expect(screen.queryByTestId("native-tab")).toBeNull();
+  expect(recoverySurface.isConnected).toBe(false);
+  expect(screen.queryByText("Couldn't show this tab.")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  expect(screen.getByTestId("native-tab")).toBeTruthy();
   expect(streamClient.sessions).toHaveLength(0);
   expect(openTab).not.toHaveBeenCalled();
   expect(attachTab).not.toHaveBeenCalled();
   await act(() => vi.advanceTimersByTimeAsync(10_000));
   expect(screen.queryByRole("button", { name: "Reopen tab" })).toBeNull();
-  expect(screen.getByRole("button", { name: "Retry" })).toBe(retryButton);
 
   recovery.resolve();
   await act(() => recovery.promise);
@@ -919,7 +905,7 @@ it("recovers a local Electron crash with no binding only after its acknowledgeme
   view.unmount();
 });
 
-it("keeps a newly bound ready Electron tab on Retry until crash recovery refusal settles", async () => {
+it("shows a newly bound ready Electron tab at once, before a refused recovery request settles", async () => {
   desk.windowId = "window-1";
   const streamClient = new ScreencastLineStreamClient(
     true,
@@ -970,12 +956,9 @@ it("keeps a newly bound ready Electron tab on Retry until crash recovery refusal
       },
     ),
   );
-  expect(screen.getByText("Couldn't show this tab.")).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Retry" })).toHaveProperty(
-    "disabled",
-    true,
-  );
-  expect(screen.queryByTestId("native-tab")).toBeNull();
+  expect(screen.queryByText("Couldn't show this tab.")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  expect(screen.getByTestId("native-tab")).toBeTruthy();
   expect(streamClient.sessions).toHaveLength(0);
   expect(attachTab).not.toHaveBeenCalled();
   expect(openTab).not.toHaveBeenCalled();
@@ -993,7 +976,7 @@ it("keeps a newly bound ready Electron tab on Retry until crash recovery refusal
   view.unmount();
 });
 
-it("keeps Retry after refusal on a ready unbound Electron tab until binding arrives", async () => {
+it("drops the crash surface after a refusal once fresh inventory reports the tab ready, before a binding arrives", async () => {
   desk.windowId = "window-1";
   const streamClient = new ScreencastLineStreamClient(
     true,
@@ -1048,11 +1031,10 @@ it("keeps Retry after refusal on a ready unbound Electron tab until binding arri
     ),
   );
 
-  expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
-  expect(screen.getByText("Couldn't show this tab.")).toBeTruthy();
-  expect(screen.queryByTestId("native-tab")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  expect(screen.queryByText("Couldn't show this tab.")).toBeNull();
   expect(streamClient.sessions).toHaveLength(0);
-  expect(attachTab).not.toHaveBeenCalled();
+  expect(attachTab).toHaveBeenCalledExactlyOnceWith("tab-1");
   expect(openTab).not.toHaveBeenCalled();
 
   bindLocalElectronTab();
@@ -1076,7 +1058,7 @@ it("keeps Retry after refusal on a ready unbound Electron tab until binding arri
   expect(screen.getByTestId("native-tab")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   expect(streamClient.sessions).toHaveLength(0);
-  expect(attachTab).not.toHaveBeenCalled();
+  expect(attachTab).toHaveBeenCalledExactlyOnceWith("tab-1");
   expect(openTab).not.toHaveBeenCalled();
   view.unmount();
 });
@@ -1125,7 +1107,7 @@ it("keeps Retry after a local Electron crash recovery acknowledgement is refused
   view.unmount();
 });
 
-it("waits for a headless crash acknowledgement after inventory reports ready, then paints recovered pixels", async () => {
+it("resumes the picture as soon as inventory reports a headless tab ready, before the recovery acknowledgement", async () => {
   const streamClient = new ScreencastLineStreamClient(
     true,
     CURRENT_SCREENCAST_LINE,
@@ -1168,8 +1150,7 @@ it("waits for a headless crash acknowledgement after inventory reports ready, th
       viewports: ownedViewport(SESSION_ID, "tab-1"),
     }),
   );
-  expect(screen.queryByAltText("Browser screencast")).toBeNull();
-  expect(streamClient.sessions).toHaveLength(0);
+  expect(streamClient.sessions).toHaveLength(1);
 
   recovery.resolve();
   await act(() => recovery.promise);
@@ -1188,7 +1169,7 @@ it("waits for a headless crash acknowledgement after inventory reports ready, th
   expect(screen.queryByText("Couldn't show this tab.")).toBeNull();
 });
 
-it("resubscribes once after a failed screencast crash recovers across a runtime revision", async () => {
+it("resubscribes once, on ready inventory, after a failed screencast crash recovers across a runtime revision", async () => {
   const streamClient = new ScreencastLineStreamClient(
     true,
     CURRENT_SCREENCAST_LINE,
@@ -1257,8 +1238,7 @@ it("resubscribes once after a failed screencast crash recovers across a runtime 
       },
     ),
   );
-  expect(streamClient.sessions).toHaveLength(1);
-  expect(screen.queryByAltText("Browser screencast")).toBeNull();
+  expect(streamClient.sessions).toHaveLength(2);
 
   recovery.resolve();
   await act(() => recovery.promise);
@@ -1268,6 +1248,128 @@ it("resubscribes once after a failed screencast crash recovers across a runtime 
     "tab-1",
     expect.any(String),
   );
+});
+
+it("keeps the Show here note and opens no capture when this window owns the size but the tab is bound in another home window", () => {
+  desk.windowId = "window-1";
+  const streamClient = new ScreencastLineStreamClient(
+    true,
+    CURRENT_SCREENCAST_LINE,
+  );
+  hooks.client = streamClient;
+  const session = sessionInfo({
+    hostId: "host-test",
+    sessionId: SESSION_ID,
+    runtime: ELECTRON,
+    openedBy: "user",
+    tabs: [
+      tabInfo({
+        tabId: "tab-1",
+        url: PAGE,
+        status: "ready",
+        boundWindowId: "window-home",
+        nativePlacement: { locality: "home", deviceLabel: null },
+      }),
+    ],
+  });
+  renderPeekTile(
+    sessionTileWithOptions(session, "tab-1", null, {
+      client: NATIVE_CLIENT,
+      inventoryReady: true,
+      supportsNativeBrowserShape: true,
+      viewports: ownedViewport(SESSION_ID, "tab-1"),
+    }),
+  );
+
+  expect(screen.getByTestId("browser-tab-other-window")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Show here" })).toBeTruthy();
+  expect(screen.queryByText("Couldn't show this tab.")).toBeNull();
+  expect(streamClient.sessions).toHaveLength(0);
+});
+
+it("recovers a crashed headless tab with one tap when nobody holds the tab's size", async () => {
+  const streamClient = new ScreencastLineStreamClient(
+    true,
+    CURRENT_SCREENCAST_LINE,
+  );
+  hooks.client = streamClient;
+  const crashed = sessionInfo({
+    hostId: "host-test",
+    sessionId: SESSION_ID,
+    runtime: AWAKE,
+    tabs: [tabInfo({ tabId: "tab-1", url: PAGE, status: "crashed" })],
+  });
+  const retryCrashedTab = vi.fn<
+    NonNullable<BrowserSessionsState["retryCrashedTab"]>
+  >(() => Promise.resolve());
+  renderPeekTile(
+    sessionTileWithOptions(crashed, "tab-1", null, {
+      client: VIEWER,
+      inventoryReady: true,
+      retryCrashedTab,
+      supportsNativeBrowserShape: true,
+      viewports: {},
+    }),
+  );
+
+  const retryButton = screen.getByRole("button", { name: "Retry" });
+  expect(retryButton).toHaveProperty("disabled", false);
+  await act(async () => {
+    fireEvent.click(retryButton);
+    await retryCrashedTab.mock.results[0].value;
+  });
+  expect(retryCrashedTab).toHaveBeenCalledExactlyOnceWith(
+    SESSION_ID,
+    "tab-1",
+    expect.any(String),
+  );
+});
+
+it("resumes the picture on ready inventory after a refused Retry, with no crash flag left on a headless stream", async () => {
+  const streamClient = new ScreencastLineStreamClient(
+    true,
+    CURRENT_SCREENCAST_LINE,
+  );
+  hooks.client = streamClient;
+  const withStatus = (status: "crashed" | "ready", revision: number) =>
+    sessionInfo({
+      hostId: "host-test",
+      sessionId: SESSION_ID,
+      runtime: { kind: "headless", revision },
+      tabs: [tabInfo({ tabId: "tab-1", url: PAGE, status })],
+    });
+  const retryCrashedTab = vi.fn(() => Promise.reject(new Error("refused")));
+  const options = {
+    client: VIEWER,
+    inventoryReady: true,
+    retryCrashedTab,
+    supportsNativeBrowserShape: true,
+    viewports: {},
+  };
+  const view = renderPeekTile(
+    sessionTileWithOptions(
+      withStatus("crashed", AWAKE.revision),
+      "tab-1",
+      null,
+      options,
+    ),
+  );
+  const retryButton = screen.getByRole("button", { name: "Retry" });
+  fireEvent.click(retryButton);
+  await vi.waitFor(() => expect(retryButton).toHaveProperty("disabled", false));
+  expect(streamClient.sessions).toHaveLength(0);
+
+  view.rerender(
+    sessionTileWithOptions(
+      withStatus("ready", AWAKE.revision),
+      "tab-1",
+      null,
+      options,
+    ),
+  );
+  expect(screen.queryByText("Couldn't show this tab.")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  expect(streamClient.sessions).toHaveLength(1);
 });
 
 it("keeps replacement Retry pending when an older recovery acknowledgement arrives", async () => {
@@ -1347,6 +1449,17 @@ it("keeps replacement Retry pending when an older recovery acknowledgement arriv
   );
   expect(streamClient.sessions).toHaveLength(0);
 
+  expect(replacementRetry).toHaveProperty("disabled", true);
+  expect(streamClient.sessions).toHaveLength(0);
+
+  oldRecovery.resolve();
+  await act(() => oldRecovery.promise);
+  expect(screen.getByRole("button", { name: "Retry" })).toHaveProperty(
+    "disabled",
+    true,
+  );
+  expect(streamClient.sessions).toHaveLength(0);
+
   view.rerender(
     sessionTileWithOptions(
       crashed("session-2", "tab-2", "ready"),
@@ -1361,17 +1474,8 @@ it("keeps replacement Retry pending when an older recovery acknowledgement arriv
       },
     ),
   );
-  expect(replacementRetry).toHaveProperty("disabled", true);
-  expect(streamClient.sessions).toHaveLength(0);
-
-  oldRecovery.resolve();
-  await act(() => oldRecovery.promise);
-  expect(screen.getByRole("button", { name: "Retry" })).toHaveProperty(
-    "disabled",
-    true,
-  );
-  expect(streamClient.sessions).toHaveLength(0);
-
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  expect(streamClient.sessions).toHaveLength(1);
   replacementRecovery.resolve();
   await act(() => replacementRecovery.promise);
   expect(streamClient.sessions).toHaveLength(1);

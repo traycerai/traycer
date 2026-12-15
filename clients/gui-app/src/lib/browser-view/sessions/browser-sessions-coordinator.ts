@@ -406,13 +406,11 @@ function allocateConnectionGeneration(): number {
 }
 
 /** One outstanding request/response pair, keyed by its `requestId`. */
-type PendingRequests<T> = Map<
-  string,
-  {
-    readonly resolve: (result: T) => void;
-    readonly reject: (error: Error) => void;
-  }
->;
+type PendingRequest<T> = {
+  readonly resolve: (result: T) => void;
+  readonly reject: (error: Error) => void;
+};
+type PendingRequests<T> = Map<string, PendingRequest<T>>;
 
 interface BrowserSessionsCoordinator {
   readonly owner: BrowserSessionsOwner;
@@ -805,7 +803,12 @@ function createBrowserSessionsCoordinator(args: {
 }): BrowserSessionsCoordinator {
   const pendingCloses: PendingRequests<void> = new Map();
   const pendingAttaches: PendingRequests<void> = new Map();
-  const pendingCrashRetries: PendingRequests<void> = new Map();
+  const pendingCrashRetries = new Map<
+    string,
+    PendingRequest<void> & {
+      retry?: { readonly key: string; readonly promise: Promise<void> };
+    }
+  >();
   const pendingMoves: PendingRequests<void> = new Map();
   const pendingViewports: PendingRequests<void> = new Map();
   const pendingOpens: PendingRequests<BrowserOpenedTab> = new Map();
@@ -1051,15 +1054,31 @@ function createBrowserSessionsCoordinator(args: {
     sessionId: string,
     tabId: string,
     viewerId: string,
-  ): Promise<void> =>
-    sendRequest(pendingCrashRetries, ATTACH_TAB_TIMEOUT_MS, (requestId) => ({
-      kind: "retryCrashedTab",
-      hasBinaryPayload: false,
+  ): Promise<void> => {
+    // Opening the tile and tapping Retry can refer to the same outstanding
+    // request. Its ack, timeout or disconnect removes the entry.
+    const key = JSON.stringify([sessionId, tabId, viewerId]);
+    for (const { retry } of pendingCrashRetries.values()) {
+      if (retry?.key === key) return retry.promise;
+    }
+    const requestId = crypto.randomUUID();
+    const promise = sendRequestWithId<void>(
       requestId,
-      sessionId,
-      tabId,
-      viewerId,
-    }));
+      pendingCrashRetries,
+      ATTACH_TAB_TIMEOUT_MS,
+      () => ({
+        kind: "retryCrashedTab",
+        hasBinaryPayload: false,
+        requestId,
+        sessionId,
+        tabId,
+        viewerId,
+      }),
+    );
+    const pending = pendingCrashRetries.get(requestId);
+    if (pending !== undefined) pending.retry = { key, promise };
+    return promise;
+  };
 
   const moveTab = (tabId: string): Promise<void> =>
     sendRequest(pendingMoves, ATTACH_TAB_TIMEOUT_MS, (requestId) => ({
@@ -1093,6 +1112,19 @@ function createBrowserSessionsCoordinator(args: {
       ...geometry,
       touch: geometry.touch ?? false,
     });
+    if (!input.claim || !coordinator.state.inventoryReady) return;
+    // A deliberate open can restore a lost page. A passive measurement or
+    // a reconnect must leave it parked until the person asks.
+    const tab = coordinator.state.items
+      .find((item) => item.sessionId === input.sessionId)
+      ?.tabs.find((item) => item.tabId === input.tabId);
+    if (tab?.status === "crashed") {
+      void retryCrashedTab(input.sessionId, input.tabId, input.viewerId).catch(
+        () => {
+          // The crashed inventory keeps Retry available.
+        },
+      );
+    }
   };
 
   const takeOverTab = (
@@ -1504,6 +1536,9 @@ function runtimeChanged(
   );
 }
 
+/** Only a refusal from the host carries an explanation intended for the person. */
+export class BrowserActionRefusal extends Error {}
+
 /**
  * `actionAck` answers every void-result request on this stream, so it routes by
  * REQUEST ID across each pending map rather than assuming a close. Request ids
@@ -1519,7 +1554,9 @@ function handleActionAck(
     const pending = pendingRequests.get(frame.requestId);
     if (pending === undefined) continue;
     if (frame.ok) pending.resolve();
-    else pending.reject(new Error(frame.reason ?? "Browser action failed."));
+    else if (frame.reason !== null)
+      pending.reject(new BrowserActionRefusal(frame.reason));
+    else pending.reject(new Error("Browser action failed."));
     return;
   }
 }
