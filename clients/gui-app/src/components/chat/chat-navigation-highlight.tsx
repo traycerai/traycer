@@ -214,6 +214,37 @@ export function scrollChatBlockIntoView(
 }
 
 /**
+ * The scroll offset at which `scrollChatBlockIntoView` would leave the card,
+ * centered and kept within the scroller's range, or `null` while the card is
+ * not mounted.
+ */
+export function chatBlockCenteredScrollTop(
+  scroller: HTMLElement,
+  messageId: string,
+  blockId: string,
+): number | null {
+  const blockRoot = queryMountedChatMessageRoots(
+    scroller,
+    messageId,
+  ).reduce<HTMLElement | null>(
+    (found, root) => found ?? queryMountedChatBlock(root, blockId),
+    null,
+  );
+  if (blockRoot === null) return null;
+  const block = blockRoot.getBoundingClientRect();
+  const view = scroller.getBoundingClientRect();
+  const centered =
+    scroller.scrollTop +
+    block.top +
+    block.height / 2 -
+    (view.top + view.height / 2);
+  return Math.min(
+    Math.max(0, centered),
+    Math.max(0, scroller.scrollHeight - scroller.clientHeight),
+  );
+}
+
+/**
  * After a row-level `scrollToIndex` has settled, the named card may still be
  * off-screen inside a tall assistant turn, or not mounted until an activity
  * group opens. If the scroller or row is absent, stop and wait for
