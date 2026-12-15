@@ -1701,18 +1701,50 @@ describe("a landing composer with a named last run", () => {
 
 describe("a signed-out Terminal login on the landing composer", () => {
   it.each([
-    [
-      "uses the sole signed-in profile with a newer catalog",
-      false,
-      1,
-      WORK_PROFILE,
-    ],
-    ["keeps an explicitly saved Local sign-in", true, 1, null],
-    ["keeps Local after a newer successful sign-in", false, -1, null],
+    {
+      name: "uses the sole signed-in profile with a newer catalog",
+      profiles: [WORK_PROFILE],
+      explicitLocal: false,
+      catalogTimeOffset: 1,
+      expectedProfileId: WORK_PROFILE,
+    },
+    {
+      name: "uses the first signed-in profile with a newer catalog",
+      profiles: [WORK_PROFILE, HOME_PROFILE],
+      explicitLocal: false,
+      catalogTimeOffset: 1,
+      expectedProfileId: WORK_PROFILE,
+    },
+    {
+      name: "leaves the default empty with no usable profile",
+      profiles: [],
+      explicitLocal: false,
+      catalogTimeOffset: 1,
+      expectedProfileId: undefined,
+    },
+    {
+      name: "keeps an explicitly saved Local sign-in",
+      profiles: [WORK_PROFILE],
+      explicitLocal: true,
+      catalogTimeOffset: 1,
+      expectedProfileId: null,
+    },
+    {
+      name: "keeps Local after a newer successful sign-in",
+      profiles: [WORK_PROFILE, HOME_PROFILE],
+      explicitLocal: false,
+      catalogTimeOffset: -1,
+      expectedProfileId: null,
+    },
   ] as const)(
-    "%s when the catalog and provider list disagree",
-    async (_name, explicitLocal, catalogTimeOffset, expectedProfileId) => {
-      publishSignedOutTerminal([WORK_PROFILE], true);
+    "$name when the catalog and provider list disagree",
+    async ({
+      profiles,
+      explicitLocal,
+      catalogTimeOffset,
+      expectedProfileId,
+    }) => {
+      publishSignedOutTerminal(profiles, true);
       const reportUpdatedAt =
         queryClient.getQueryState(PROVIDERS_LIST_KEY)?.dataUpdatedAt ?? 0;
       host.harnessesUpdatedAt = reportUpdatedAt + catalogTimeOffset;
@@ -1731,11 +1763,20 @@ describe("a signed-out Terminal login on the landing composer", () => {
       mount(null, null);
 
       await waitFor(() => {
-        expect(toolbar().getState().defaultAccount).toMatchObject({
-          profileId: expectedProfileId,
-        });
+        expect(toolbar().getState().selectedModel).not.toBeNull();
+        expect(toolbar().getState().defaultAccount).toEqual(
+          expectedProfileId === undefined
+            ? null
+            : {
+                hostId: HOST_ID,
+                harnessId: "claude",
+                profileId: expectedProfileId,
+              },
+        );
       });
-      expect(toolbar().getState().selection.profileId).toBe(expectedProfileId);
+      expect(toolbar().getState().selection.profileId).toBe(
+        expectedProfileId ?? null,
+      );
       expect(toolbar().getState().accountChosen).toBe(false);
       expect(toolbar().getState().values.selection.profileId).toBeNull();
     },

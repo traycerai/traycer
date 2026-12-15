@@ -231,6 +231,12 @@ export function usableNamedProfileId(
   return matches.length === 1 ? matches[0].profileId : null;
 }
 
+export function firstUsableNamedProfileId(
+  provider: DefaultAccountSources,
+): string | null {
+  return provider.profiles.find(isUsableNamedAccount)?.profileId ?? null;
+}
+
 /** A new agent's automatic account, in the order of the target's profile list. */
 export function defaultProfileForSignedOutTerminal(
   provider: DefaultAccountSources,
@@ -239,8 +245,7 @@ export function defaultProfileForSignedOutTerminal(
   if (!isProviderAmbientSignedOut(provider)) return null;
   return (
     usableNamedProfileId(provider, rememberedProfileId) ??
-    provider.profiles.find(isUsableNamedAccount)?.profileId ??
-    null
+    firstUsableNamedProfileId(provider)
   );
 }
 
