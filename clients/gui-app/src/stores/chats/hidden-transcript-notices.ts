@@ -142,3 +142,14 @@ export function segmentsShownInTranscript(
   if (!segments.some(hidden)) return segments;
   return segments.filter((segment) => !hidden(segment));
 }
+
+/** Earlier hosts included a queue control in the persisted notice. Keep the
+ * historical reason identical in the transcript and its search results. */
+export function visibleErrorMessage(
+  code: string | null,
+  message: string,
+): string {
+  return code === QUEUE_PAUSED_AFTER_ERROR_CODE
+    ? message.replace(/ Resume the queue to send (?:it|them)\.$/, "")
+    : message;
+}

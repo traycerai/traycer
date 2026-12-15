@@ -372,6 +372,9 @@ describe("<QueuedMessagePanel />", () => {
 
       expect(screen.getByLabelText("Queue running")).not.toBeNull();
       const header = screen.getByTestId("queued-message-header");
+      expect(
+        tooltipTextNear(screen.getByTestId("queued-message-header-toggle")),
+      ).toBe("Messages waiting to be sent");
       expect(header.querySelector(".status-ping") !== null).toBe(rings);
     },
   );
@@ -2132,6 +2135,26 @@ describe("<QueuedMessagePanel /> paused pill by pausedReason", () => {
         ),
       ).not.toBeNull();
     });
+
+    it.each([
+      [
+        "The provider did not confirm whether this follow-up was processed. Resume to retry; it may run twice.",
+        "Delivery is unconfirmed. Sending this message again could run it twice.",
+      ],
+      [
+        "Agent connection closed; resume it to send it again.",
+        "Agent connection closed. Check delivery before sending again.",
+      ],
+    ])(
+      "preserves delivery warnings from earlier hosts (%s)",
+      (reason, copy) => {
+        const row = renderReasonRow(
+          pausedQueue("turn_error"),
+          promptWithReason("paused", reason),
+        );
+        expect(within(row).getByText(copy)).not.toBeNull();
+      },
+    );
 
     it("is drawn under a Paused pill for a leftover steer's reason", () => {
       const steerReason =

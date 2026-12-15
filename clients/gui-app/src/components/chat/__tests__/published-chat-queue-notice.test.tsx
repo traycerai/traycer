@@ -61,6 +61,8 @@ const TILE_INSTANCE_ID = "published-queue-notice-tile";
 const HOST_ID = "tab-host-published-queue-notice";
 const CHAT_ID = "chat-published-queue-notice";
 
+const VISIBLE_NOTICE =
+  "1 queued message was held because this turn ended with an error, and it was not sent.";
 const QUEUE_NOTICE_MESSAGE =
   "1 queued message was held because this turn ended with an error, and it was not sent. Resume the queue to send it.";
 
@@ -207,9 +209,12 @@ describe.each([
     );
 
     renderBody(session, [QUEUE_NOTICE]);
-    expect(screen.getByText(QUEUE_NOTICE_MESSAGE)).not.toBeNull();
+    expect(screen.getByText(VISIBLE_NOTICE)).not.toBeNull();
 
     const units = findUnitsFor(session, [QUEUE_NOTICE]);
+    expect(units.some((unit) => unit.text.includes("Resume the queue"))).toBe(
+      false,
+    );
     expect(
       units.filter((unit) => unit.text.includes("queued message was held")),
     ).toHaveLength(1);

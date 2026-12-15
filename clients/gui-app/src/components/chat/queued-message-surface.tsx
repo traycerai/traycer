@@ -431,7 +431,7 @@ function QueuedMessageHeader(props: {
   const tooltip =
     queueStatus === "paused"
       ? "Waiting for the chat to be ready"
-      : "Queued messages run after the current turn";
+      : "Messages waiting to be sent";
 
   const header = (
     <div className="flex items-stretch" data-testid="queued-message-header">
@@ -957,6 +957,11 @@ const QUEUE_WIDE_PAUSE_HOST_REASONS: ReadonlySet<string> = new Set([
 const QUEUE_ROW_REASON_LABELS: ReadonlyMap<string, (noun: string) => string> =
   new Map<string, (noun: string) => string>([
     [
+      "The provider did not confirm whether this follow-up was processed. Resume to retry; it may run twice.",
+      () =>
+        "Delivery is unconfirmed. Sending this message again could run it twice.",
+    ],
+    [
       "The turn ended before the provider confirmed this follow-up was delivered. Resume to retry.",
       () =>
         "Delivery is unconfirmed. Check the conversation before sending this message again.",
@@ -1003,7 +1008,11 @@ function QueuedMessageFallbackReason(props: {
   }
   return (
     <p className="mt-1 text-ui-xs text-muted-foreground wrap-break-word">
-      {QUEUE_ROW_REASON_LABELS.get(reason)?.(chatNoun(chatKind)) ?? reason}
+      {QUEUE_ROW_REASON_LABELS.get(reason)?.(chatNoun(chatKind)) ??
+        reason.replace(
+          /; resume it to send it again\.$/,
+          ". Check delivery before sending again.",
+        )}
     </p>
   );
 }
