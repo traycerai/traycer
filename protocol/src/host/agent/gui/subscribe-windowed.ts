@@ -13,6 +13,7 @@ import {
   openMessageSchema,
   openMessageSchemaPreExternal,
   openMessageSchemaPreConnectorProposal,
+  openMessageSchemaPreNextSteps,
   openMessageSchemaPreRemoteShell,
   openMessageSchemaPreQuotedPerson,
   openMessageSchemaPreRequest,
@@ -962,6 +963,12 @@ export const openChatTranscriptWindowSchemaPreConnectorProposal = lazySchema(
       messages: z.array(openMessageSchemaPreConnectorProposal),
     }),
 );
+/** The tail `chat.subscribe@1.58` ships: the connector proposal, and no next steps. */
+export const openChatTranscriptWindowSchemaPreNextSteps = lazySchema(() =>
+  openChatTranscriptWindowSchema.extend({
+    messages: z.array(openMessageSchemaPreNextSteps),
+  }),
+);
 export type OpenChatTranscriptWindow = z.infer<
   typeof openChatTranscriptWindowSchema
 >;
@@ -1212,7 +1219,7 @@ export const chatIndexChangeSchemaV153 = lazySchema(() =>
 export type ChatIndexChange = z.infer<typeof chatIndexChangeSchemaV153>;
 
 /**
- * Held records, `chat.subscribe@1.59`: a `loadRange` names records the client
+ * Held records, `chat.subscribe@1.60`: a `loadRange` names records the client
  * already holds, and the answer leaves out the body of each one that has not
  * changed. Repeated asks for an old turn - a saved row, its siblings, a jump,
  * Find, a rebuild, a late answer - then cost a few bytes after the first
@@ -1230,7 +1237,7 @@ export type ChatIndexChange = z.infer<typeof chatIndexChangeSchemaV153>;
  *    turn's records, anything served from the session's live overlay, and
  *    anything read while the lineage is uncertain. An untagged record is
  *    always sent whole.
- * 2. Every `1.59` answer names, in `recordTags`, the tag of each record it
+ * 2. Every `1.60` answer names, in `recordTags`, the tag of each record it
  *    serves whole, whether or not the request declared anything - the first
  *    answer for a turn is where the client learns them. Tags are part of the
  *    answer and count toward its byte budget.
@@ -1253,8 +1260,8 @@ export type ChatIndexChange = z.infer<typeof chatIndexChangeSchemaV153>;
  *    under that tag, never from a newer copy of the same id. The client keeps
  *    that copy for as long as it tracks the request; an answer it cannot
  *    rebuild exactly is treated as never received.
- * 7. Compatibility: below `1.59` the host sends no tags and leaves nothing
- *    out, and a client sends the list only when `1.59` or later was
+ * 7. Compatibility: below `1.60` the host sends no tags and leaves nothing
+ *    out, and a client sends the list only when `1.60` or later was
  *    negotiated. An old client on a new host sees no change, and an old host
  *    never receives a list.
  *
@@ -1446,7 +1453,7 @@ export const chatRangeResponseSchemaPreProviderSelection = lazySchema(() =>
 );
 /**
  * The live range response: rows with the `chat.subscribe@1.54` request stamp,
- * and from `@1.59` the record tags and omissions of
+ * and from `@1.60` the record tags and omissions of
  * {@link openChatRangeResponseSchema}.
  */
 export const chatRangeResponseSchema = lazySchema(() =>
@@ -1587,8 +1594,9 @@ export const openChatRangeResponseSchemaPreRequest = lazySchema(() =>
   }),
 );
 /**
- * The range response `chat.subscribe@1.58` ships: `1.54` adds the request stamp
- * and the `request.*` events; no record tags or omissions.
+ * The range response `chat.subscribe@1.59` ships: `1.54` adds the request stamp
+ * and the `request.*` events, `1.59` a send's next steps; no record tags or
+ * omissions.
  */
 export const openChatRangeResponseSchemaPreHeldRecords = lazySchema(() =>
   openChatRangeResponseSchemaPreRequest.extend({
@@ -1597,7 +1605,7 @@ export const openChatRangeResponseSchemaPreHeldRecords = lazySchema(() =>
   }),
 );
 /**
- * The live range response: `chat.subscribe@1.59` adds the tags of the records
+ * The live range response: `chat.subscribe@1.60` adds the tags of the records
  * served whole and the records left out because the request declared them
  * unchanged (see {@link TRANSCRIPT_RANGE_HELD_RECORDS_MAX} for the rules).
  * With `omitted` present, `messages` and `events` are the complete arrays
@@ -1622,6 +1630,12 @@ export const openChatRangeResponseSchemaPreExternal = lazySchema(() =>
 export const openChatRangeResponseSchemaPreConnectorProposal = lazySchema(() =>
   openChatRangeResponseSchemaPreHeldRecords.extend({
     messages: z.array(openMessageSchemaPreConnectorProposal),
+  }),
+);
+/** The range response `chat.subscribe@1.58` ships: the connector proposal, and no next steps. */
+export const openChatRangeResponseSchemaPreNextSteps = lazySchema(() =>
+  openChatRangeResponseSchemaPreHeldRecords.extend({
+    messages: z.array(openMessageSchemaPreNextSteps),
   }),
 );
 export type OpenChatRangeResponse = z.infer<typeof openChatRangeResponseSchema>;
@@ -2168,7 +2182,7 @@ export const chatLoadRangeRequestSchemaPreHeldRecords = lazySchema(() =>
   }),
 );
 
-/** The live `loadRange` request: `chat.subscribe@1.59` adds `held`. */
+/** The live `loadRange` request: `chat.subscribe@1.60` adds `held`. */
 export const chatLoadRangeRequestSchema = lazySchema(() =>
   chatLoadRangeRequestSchemaPreHeldRecords.extend({
     /**

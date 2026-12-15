@@ -118,7 +118,7 @@ function createStreamHarness(minor: number): StreamHarness {
     deliverBrokenRange: (frame) => {
       const { recordTags, ...range } = frame.range;
       // Leave the turn whole so accepting this answer would seat it.
-      // Projection below 1.59 would strip the undeclared omission.
+      // Projection below 1.60 would strip the undeclared omission.
       session.emit(
         {
           ...frame,

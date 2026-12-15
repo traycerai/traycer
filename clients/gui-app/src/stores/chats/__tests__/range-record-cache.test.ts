@@ -118,7 +118,7 @@ describe("range record cache", () => {
     expect(cache.declare(LINE, new Set(["none"]))).toBeNull();
   });
 
-  it("declares nothing below 1.59, or on a line it holds nothing for", () => {
+  it("declares nothing below 1.60, or on a line it holds nothing for", () => {
     const { cache } = cacheWith(RANGE_RECORD_CACHE_MAX_BYTES);
     const turns = new Set(["t-1", "t-2"]);
     cache.remember(

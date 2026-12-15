@@ -691,7 +691,7 @@ export function hostTag(record: object): string {
 }
 
 /**
- * The host's `chat.subscribe@1.59` answer: the same plan, every record served
+ * The host's `chat.subscribe@1.60` answer: the same plan, every record served
  * whole carries its tag, and each declared record whose tag is current is
  * left out and named at its position.
  */
@@ -812,7 +812,7 @@ export function createViewportHarness(): ViewportHarness {
   return createViewportHarnessOn(null);
 }
 
-/** A harness whose stream negotiated `line` for held records (`null`: below 1.59). */
+/** A harness whose stream negotiated `line` for held records (`null`: below 1.60). */
 export function createViewportHarnessOn(line: number | null): ViewportHarness {
   const rangeRequests: ChatLoadRangeRequest[] = [];
   let resnapshots = 0;

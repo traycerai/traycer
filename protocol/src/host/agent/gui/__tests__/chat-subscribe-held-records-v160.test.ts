@@ -1,14 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import {
-  chatSubscribeV158,
   chatSubscribeV159,
+  chatSubscribeV160,
   chatSubscribeWindowedServerFrameSchema,
   openChatSubscribeWindowedServerFrameSchema,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
-  CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
+  CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR,
   projectChatServerFrameForVersion,
+  type ProjectedChatSubscribeServerFrame,
 } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
 import {
   CHAT_SUBSCRIBE_HELD_RECORDS_MINOR,
@@ -113,24 +114,25 @@ function rangeFrame(
   };
 }
 
-describe("chat.subscribe@1.59 held records", () => {
+describe("chat.subscribe@1.60 held records", () => {
   const line = hostStreamRpcRegistry["chat.subscribe"][1];
 
-  it("is the line after connector proposals and the latest one", () => {
+  it("is the line after next steps and the latest one", () => {
     expect(CHAT_SUBSCRIBE_HELD_RECORDS_MINOR).toBe(
-      CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR + 1,
+      CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR + 1,
     );
     expect(line.latestMinor).toBe(CHAT_SUBSCRIBE_HELD_RECORDS_MINOR);
     expect(line.versions[59].contract).toBe(chatSubscribeV159);
-    expect(chatSubscribeV159.schemaVersion).toEqual({ major: 1, minor: 59 });
+    expect(line.versions[60].contract).toBe(chatSubscribeV160);
+    expect(chatSubscribeV160.schemaVersion).toEqual({ major: 1, minor: 60 });
   });
 
-  it("lets a client declare held records only on 1.59 or later", () => {
+  it("lets a client declare held records only on 1.60 or later", () => {
     expect(chatSubscribeSupportsHeldRecords(null)).toBe(false);
-    expect(chatSubscribeSupportsHeldRecords({ major: 1, minor: 58 })).toBe(
+    expect(chatSubscribeSupportsHeldRecords({ major: 1, minor: 59 })).toBe(
       false,
     );
-    expect(chatSubscribeSupportsHeldRecords({ major: 1, minor: 59 })).toBe(
+    expect(chatSubscribeSupportsHeldRecords({ major: 1, minor: 60 })).toBe(
       true,
     );
     expect(chatSubscribeSupportsHeldRecords({ major: 2, minor: 0 })).toBe(
@@ -138,8 +140,8 @@ describe("chat.subscribe@1.59 held records", () => {
     );
   });
 
-  it("carries a declared list on a 1.59 loadRange", () => {
-    const parsed = chatSubscribeV159.clientFrameSchema.parse(
+  it("carries a declared list on a 1.60 loadRange", () => {
+    const parsed = chatSubscribeV160.clientFrameSchema.parse(
       loadRangeFrame({ ...REQUEST, held: HELD }),
     );
     expect(parsed).toMatchObject({
@@ -149,15 +151,15 @@ describe("chat.subscribe@1.59 held records", () => {
   });
 
   it("accepts a request without a list", () => {
-    const parsed = chatSubscribeV159.clientFrameSchema.parse(
+    const parsed = chatSubscribeV160.clientFrameSchema.parse(
       loadRangeFrame(REQUEST),
     );
     expect(parsed).toMatchObject({ kind: "loadRange", request: REQUEST });
     expect(parsed).not.toHaveProperty("request.held");
   });
 
-  it("keeps the list off the 1.58 wire", () => {
-    const parsed = chatSubscribeV158.clientFrameSchema.parse(
+  it("keeps the list off the 1.59 wire", () => {
+    const parsed = chatSubscribeV159.clientFrameSchema.parse(
       loadRangeFrame({ ...REQUEST, held: HELD }),
     );
     expect(parsed).toMatchObject({ kind: "loadRange", request: REQUEST });
@@ -174,12 +176,12 @@ describe("chat.subscribe@1.59 held records", () => {
       }),
     );
     expect(
-      chatSubscribeV159.clientFrameSchema.safeParse(
+      chatSubscribeV160.clientFrameSchema.safeParse(
         loadRangeFrame({ ...REQUEST, held: atBound }),
       ).success,
     ).toBe(true);
     expect(
-      chatSubscribeV159.serverFrameSchema.safeParse(
+      chatSubscribeV160.serverFrameSchema.safeParse(
         rangeFrame({
           omitted: atBound.map((record, index) => ({ ...record, index })),
         }),
@@ -225,16 +227,16 @@ describe("chat.subscribe@1.59 held records", () => {
     },
   ])("refuses a declared list with $label", ({ held }) => {
     expect(
-      chatSubscribeV159.clientFrameSchema.safeParse(
+      chatSubscribeV160.clientFrameSchema.safeParse(
         loadRangeFrame({ ...REQUEST, held }),
       ).success,
     ).toBe(false);
   });
 
-  it("carries record tags and omissions on a 1.59 range answer", () => {
+  it("carries record tags and omissions on a 1.60 range answer", () => {
     const frame = rangeFrame({ recordTags: RECORD_TAGS, omitted: OMITTED });
     for (const schema of [
-      chatSubscribeV159.serverFrameSchema,
+      chatSubscribeV160.serverFrameSchema,
       openChatSubscribeWindowedServerFrameSchema,
     ]) {
       expect(schema.parse(frame)).toMatchObject({
@@ -244,8 +246,8 @@ describe("chat.subscribe@1.59 held records", () => {
     }
   });
 
-  it("parses a 1.59 range answer without tags or omissions", () => {
-    const parsed = chatSubscribeV159.serverFrameSchema.parse(rangeFrame({}));
+  it("parses a 1.60 range answer without tags or omissions", () => {
+    const parsed = chatSubscribeV160.serverFrameSchema.parse(rangeFrame({}));
     expect(parsed).not.toHaveProperty("range.recordTags");
     expect(parsed).not.toHaveProperty("range.omitted");
   });
@@ -261,29 +263,29 @@ describe("chat.subscribe@1.59 held records", () => {
     });
   });
 
-  it("projects tags and omissions away for a 1.58 peer, and keeps them on 1.59", () => {
+  it("projects tags and omissions away for a 1.59 peer, and keeps them on 1.60", () => {
     const frame = chatSubscribeWindowedServerFrameSchema.parse(
       rangeFrame({ recordTags: RECORD_TAGS, omitted: OMITTED }),
     );
     const older = projectChatServerFrameForVersion(
       frame,
-      chatSubscribeV158.schemaVersion,
+      chatSubscribeV159.schemaVersion,
     );
     expect(older).not.toHaveProperty("range.recordTags");
     expect(older).not.toHaveProperty("range.omitted");
-    expect(chatSubscribeV158.serverFrameSchema.parse(older)).toMatchObject({
+    expect(chatSubscribeV159.serverFrameSchema.parse(older)).toMatchObject({
       kind: "range",
       range: { rowIds: ["row-12", "row-13"] },
     });
     expect(
-      projectChatServerFrameForVersion(frame, chatSubscribeV159.schemaVersion),
+      projectChatServerFrameForVersion(frame, chatSubscribeV160.schemaVersion),
     ).toMatchObject({
       range: { recordTags: RECORD_TAGS, omitted: OMITTED },
     });
   });
 
-  it("keeps tags and omissions off the 1.58 wire", () => {
-    const parsed = chatSubscribeV158.serverFrameSchema.parse(
+  it("keeps tags and omissions off the 1.59 wire", () => {
+    const parsed = chatSubscribeV159.serverFrameSchema.parse(
       rangeFrame({ recordTags: RECORD_TAGS, omitted: OMITTED }),
     );
     expect(parsed).toMatchObject({
@@ -308,8 +310,179 @@ describe("chat.subscribe@1.59 held records", () => {
     },
   ])("refuses an omission list with $label", ({ omitted }) => {
     expect(
-      chatSubscribeV159.serverFrameSchema.safeParse(rangeFrame({ omitted }))
+      chatSubscribeV160.serverFrameSchema.safeParse(rangeFrame({ omitted }))
         .success,
     ).toBe(false);
+  });
+});
+
+const NEXT_STEPS = ["Go ahead", "Hold off"];
+
+/** A reply row whose tool block carries next steps. */
+function replyWithNextSteps(): unknown {
+  return {
+    role: "assistant",
+    messageId: "reply-a",
+    sender: {
+      type: "agent",
+      harnessId: "claude",
+      agentId: "agent-1",
+      displayName: "Bot",
+      reply: { expectsReply: false },
+      inReplyTo: null,
+    },
+    blocks: [
+      {
+        type: "tool_call",
+        blockId: "reply-1",
+        status: "completed",
+        timestamp: 5,
+        toolName: "traycer_reply",
+        inputSummary: null,
+        inputDetail: null,
+        taskTodoItems: null,
+        error: null,
+        agentMessageSend: {
+          receiverAgentId: "person",
+          message: "Ready when you are.",
+          responseId: null,
+          expectReply: false,
+        },
+        agentMessageReceipt: null,
+        managedCommand: null,
+        sandbox: null,
+        progress: null,
+        backgroundOutput: null,
+        startedAt: 4,
+        endedAt: 5,
+        backgroundTask: false,
+        stopped: false,
+        imageResults: [],
+        artifact: null,
+        mcpApp: null,
+        nextSteps: NEXT_STEPS,
+      },
+    ],
+    startedAt: 1,
+    timestamp: 6,
+    turnId: "turn-r",
+    usage: null,
+    reasoningEffort: null,
+    serviceTier: null,
+    envCredentialVar: null,
+    imageResolutions: [],
+  };
+}
+
+/** The host's range answer: a reply with next steps, and `heldFields`. */
+function replyRange(
+  heldFields: Record<string, unknown>,
+): ProjectedChatSubscribeServerFrame {
+  return {
+    kind: "range",
+    hasBinaryPayload: false,
+    epicId: "epic-1",
+    chatId: "chat-1",
+    range: {
+      requestId: "range-1",
+      epoch: 3,
+      fromOrdinal: 12,
+      rowIds: ["row-12", "row-13"],
+      messages: [replyWithNextSteps()],
+      events: [],
+      rowContext: {},
+      reachedStart: false,
+      reachedEnd: false,
+      ...heldFields,
+    },
+  };
+}
+
+function nextStepsOfRow(parsed: unknown): unknown {
+  const range: unknown =
+    typeof parsed === "object" && parsed !== null
+      ? Reflect.get(parsed, "range")
+      : undefined;
+  const messages: unknown =
+    typeof range === "object" && range !== null
+      ? Reflect.get(range, "messages")
+      : undefined;
+  const row: unknown = Array.isArray(messages) ? messages[0] : undefined;
+  const blocks: unknown =
+    typeof row === "object" && row !== null
+      ? Reflect.get(row, "blocks")
+      : undefined;
+  const block: unknown = Array.isArray(blocks) ? blocks[0] : undefined;
+  return typeof block === "object" && block !== null
+    ? Reflect.get(block, "nextSteps")
+    : undefined;
+}
+
+describe("chat.subscribe held records beside next steps", () => {
+  const line = hostStreamRpcRegistry["chat.subscribe"][1];
+
+  it("client 1.60 with host 1.60: held records on, next steps on", () => {
+    expect(
+      chatSubscribeSupportsHeldRecords(chatSubscribeV160.schemaVersion),
+    ).toBe(true);
+    const parsed = chatSubscribeV160.serverFrameSchema.parse(
+      projectChatServerFrameForVersion(
+        replyRange({ recordTags: RECORD_TAGS, omitted: OMITTED }),
+        chatSubscribeV160.schemaVersion,
+      ),
+    );
+    expect(parsed).toMatchObject({
+      range: { recordTags: RECORD_TAGS, omitted: OMITTED },
+    });
+    expect(nextStepsOfRow(parsed)).toEqual(NEXT_STEPS);
+  });
+
+  it("client 1.60 with host 1.59: no held list sent, a tagless answer accepted, next steps on", () => {
+    expect(
+      chatSubscribeSupportsHeldRecords(chatSubscribeV159.schemaVersion),
+    ).toBe(false);
+    const fromHost = projectChatServerFrameForVersion(
+      replyRange({}),
+      chatSubscribeV159.schemaVersion,
+    );
+    for (const schema of [
+      chatSubscribeV159.serverFrameSchema,
+      openChatSubscribeWindowedServerFrameSchema,
+    ]) {
+      const parsed = schema.parse(fromHost);
+      expect(parsed).not.toHaveProperty("range.recordTags");
+      expect(parsed).not.toHaveProperty("range.omitted");
+      expect(nextStepsOfRow(parsed)).toEqual(NEXT_STEPS);
+    }
+  });
+
+  it("client 1.59 and lower with host 1.60: the answer is byte-identical to a 1.59 host's", () => {
+    const below = Object.keys(line.versions)
+      .map(Number)
+      .filter((minor) => minor < CHAT_SUBSCRIBE_HELD_RECORDS_MINOR);
+    expect(below).toContain(CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR);
+    for (const minor of below) {
+      const negotiated = { major: 1, minor };
+      expect(
+        JSON.stringify(
+          projectChatServerFrameForVersion(
+            replyRange({ recordTags: RECORD_TAGS }),
+            negotiated,
+          ),
+        ),
+      ).toBe(
+        JSON.stringify(
+          projectChatServerFrameForVersion(replyRange({}), negotiated),
+        ),
+      );
+    }
+    expect(
+      nextStepsOfRow(
+        projectChatServerFrameForVersion(
+          replyRange({ recordTags: RECORD_TAGS }),
+          chatSubscribeV159.schemaVersion,
+        ),
+      ),
+    ).toEqual(NEXT_STEPS);
   });
 });

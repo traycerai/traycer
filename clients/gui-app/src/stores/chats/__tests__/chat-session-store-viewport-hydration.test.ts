@@ -2259,7 +2259,7 @@ function retaggedOmission(answer: RangeAnswer, tag: string): RangeAnswer {
   };
 }
 
-/** `answer` as a host below 1.59 sends it: no tags, nothing left out. */
+/** `answer` as a host below 1.60 sends it: no tags, nothing left out. */
 function belowHeldLine(answer: RangeAnswer): RangeAnswer {
   const { recordTags: _tags, omitted: _omitted, ...range } = answer.range;
   return { ...answer, range };
@@ -2574,7 +2574,7 @@ describe("chat session viewport hydration: a read made while the client holds an
     }
   });
 
-  it("drops an answer with an omission below 1.59 each time it comes, and asks again only when the read's deadline passes", () => {
+  it("drops an answer with an omission below 1.60 each time it comes, and asks again only when the read's deadline passes", () => {
     vi.useFakeTimers({
       toFake: ["setTimeout", "clearTimeout", "performance"],
     });
@@ -3132,7 +3132,7 @@ describe("chat session viewport hydration: a read made while the client holds an
     }
   });
 
-  it("declares nothing below 1.59", () => {
+  it("declares nothing below 1.60", () => {
     const host = hostTranscript("none", OVER_ONE_FRAME);
     const harness = createViewportHarness();
     try {

@@ -77,8 +77,8 @@ function restoreOmitted(
  * back from the copy its request declared, or `null` when no conforming host
  * sends it. Nothing reads an answer before this, and `null` is an answer never
  * received. `declaration` is `null` when the request declared nothing or the
- * ledger no longer tracks it; `line` is `null` below `1.59`. No conforming host
- * sends `omitted` or `recordTags` below `1.59`, an id twice in one kind, or an
+ * ledger no longer tracks it; `line` is `null` below `1.60`. No conforming host
+ * sends `omitted` or `recordTags` below `1.60`, an id twice in one kind, or an
  * omission its request did not declare on this line at that tag, also served
  * or tagged whole, repeated, out of order, or past the complete array.
  */

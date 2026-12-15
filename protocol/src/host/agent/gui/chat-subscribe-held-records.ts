@@ -6,7 +6,7 @@ import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream
  * that have not changed. The rules are on `TRANSCRIPT_RANGE_HELD_RECORDS_MAX`
  * in `subscribe-windowed.ts`.
  */
-export const CHAT_SUBSCRIBE_HELD_RECORDS_MINOR = 59;
+export const CHAT_SUBSCRIBE_HELD_RECORDS_MINOR = 60;
 
 /** Whether a client may send `held` on this connection's `loadRange`. */
 export function chatSubscribeSupportsHeldRecords(

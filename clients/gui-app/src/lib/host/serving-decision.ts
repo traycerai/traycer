@@ -17,6 +17,7 @@ import {
   getNegotiatedStreamMethodVersions,
   subscribeNegotiatedStreamVersions,
 } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
+import { movesQueryState } from "@/lib/query/subscribe-to-query-family";
 import { queryClient } from "@/lib/query-client";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
@@ -37,6 +38,11 @@ export function servingPeerHostIdOf(peer: ServingPeer | null): string | null {
   return peer.kind === "pool" ? POOL_HOST_ID : peer.hostId;
 }
 
+const environmentMethods = [
+  "environment.binding.read",
+  "environment.host.read",
+];
+
 /**
  * The environment a computer serves, from a binding answer this app already
  * holds: the pool's (`environment.binding.read`) or the computer's own
@@ -45,7 +51,7 @@ export function servingPeerHostIdOf(peer: ServingPeer | null): string | null {
  * until such an answer is cached, so those calls stay on the pool until then.
  */
 function cachedServedEnvironmentId(hostId: string): string | null {
-  for (const method of ["environment.binding.read", "environment.host.read"]) {
+  for (const method of environmentMethods) {
     for (const query of queryClient.getQueryCache().findAll({
       predicate: (candidate) =>
         hostQueryKeys.matchesMethodOnAnyHost(candidate.queryKey, method),
@@ -110,8 +116,25 @@ export function useServedByCloud(): boolean {
   );
 }
 
-function subscribeQueryCache(onChange: () => void): () => void {
-  return queryClient.getQueryCache().subscribe(onChange);
+function subscribeEnvironment(onChange: () => void): () => void {
+  // Observer options change on ordinary renders. Only the two families
+  // cachedServedEnvironmentId reads can change the answer.
+  return queryClient.getQueryCache().subscribe((event) => {
+    if (!movesQueryState(event)) return;
+    const queryKey: unknown = event.query.queryKey;
+    if (
+      Array.isArray(queryKey) &&
+      environmentMethods.some((method) =>
+        hostQueryKeys.matchesMethodOnAnyHost(queryKey, method),
+      )
+    ) {
+      onChange();
+    }
+  });
+}
+
+function skipEnvironmentSubscription(): () => void {
+  return () => undefined;
 }
 
 /**
@@ -145,7 +168,7 @@ export function useHostServingDecision(
     [teamPeerId],
   );
   const environmentId = useSyncExternalStore(
-    subscribeQueryCache,
+    teamPeerId === null ? skipEnvironmentSubscription : subscribeEnvironment,
     readEnvironment,
   );
   return useMemo(

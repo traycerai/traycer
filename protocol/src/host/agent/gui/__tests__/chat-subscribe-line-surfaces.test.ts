@@ -131,9 +131,10 @@ const CLAUDE_PARITY_MINOR = 20;
 // requests an agent raises (pinned below), `1.55` the previous-run
 // retirement hold, `1.56` the host half of reactions, with no schema of its
 // own, `1.57` external messages and reply status, `1.58` connector
-// proposals, and `1.59` held records on `loadRange` and `range`. Every earlier
-// threshold still reads `>=` against the live line.
-const LIVE_MINOR = 59;
+// proposals, `1.59` a send's next steps, and `1.60` held records on
+// `loadRange` and `range`. Every earlier threshold still reads `>=` against the
+// live line.
+const LIVE_MINOR = 60;
 // `1.40`: `queueSteerNow.restartConfirmed` on the client frames and
 // `actionAck.steerRestartReasons` on the server frames.
 const STEER_RESTART_CONFIRM_MINOR = 40;
@@ -182,11 +183,11 @@ const REQUEST_SERVER_NEEDLES = [
   '"request.opened"',
 ];
 const REQUEST_CLIENT_NEEDLES = ['"requestAnswer"', '"attending"'];
-// `1.59`: held records. A `loadRange` names the records its client holds; a
+// `1.60`: held records. A `loadRange` names the records its client holds; a
 // `range` answer carries their tags and the records it left out. `"omitted":`
 // is no needle: an older server frame already has a key of that name, and
-// `chat-subscribe-held-records-v159.test.ts` pins that 1.58 drops the range's.
-const HELD_RECORDS_MINOR = 59;
+// `chat-subscribe-held-records-v160.test.ts` pins that 1.59 drops the range's.
+const HELD_RECORDS_MINOR = 60;
 const HELD_RECORDS_SERVER_NEEDLES = ['"recordTags":'];
 const HELD_RECORDS_CLIENT_NEEDLES = ['"held":'];
 // `1.26`: the task check-in surface - the queue item's discriminant. The item
@@ -463,7 +464,7 @@ function actionAckPropertyNames(serverFrameSchema: z.ZodType): string[] {
 }
 
 describe("chat.subscribe line surfaces", () => {
-  it("covers chat.subscribe@1.0 through @1.59 (a line added later cannot drop out)", () => {
+  it("covers chat.subscribe@1.0 through @1.60 (a line added later cannot drop out)", () => {
     // RESTATED on purpose: this is the change-detector for the line SET, so a
     // derived list would assert the registry against itself. When a new minor
     // lands, extending this by hand is the acknowledgement.
@@ -471,7 +472,7 @@ describe("chat.subscribe line surfaces", () => {
       0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
       21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38,
       39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56,
-      57, 58, 59,
+      57, 58, 59, 60,
     ]);
     expect(chatSubscribeLine.latestMinor).toBe(LIVE_MINOR);
   });

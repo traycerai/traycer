@@ -94,7 +94,7 @@ function retainedSize(bytes: number, bodies: number): RetainedValueSize {
 }
 
 /**
- * Records `chat.subscribe@1.59` answers served whole at a tag, so a later ask
+ * Records `chat.subscribe@1.60` answers served whole at a tag, so a later ask
  * can declare them. It charges each body it or a live declaration holds that
  * the window does not, once.
  */

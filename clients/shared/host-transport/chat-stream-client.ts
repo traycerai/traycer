@@ -596,7 +596,7 @@ export class ChatStreamClient {
 
   /**
    * The negotiated minor when THIS session's line carries held records
-   * (`chat.subscribe@1.59`), or `null` below it. A caller keeps the records it
+   * (`chat.subscribe@1.60`), or `null` below it. A caller keeps the records it
    * may declare apart per line, because a later line can serve a record in a
    * shape an earlier one did not.
    */

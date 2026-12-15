@@ -139,19 +139,19 @@ describe("validateRangeAnswer", () => {
     readonly line: number | null;
   }>([
     {
-      rule: "an omission below 1.59",
+      rule: "an omission below 1.60",
       range: { ...valid, recordTags: undefined },
       declaration: declared,
       line: null,
     },
     {
-      rule: "record tags below 1.59",
+      rule: "record tags below 1.60",
       range: WHOLE,
       declaration: null,
       line: null,
     },
     {
-      rule: "an empty omission list below 1.59",
+      rule: "an empty omission list below 1.60",
       range: { ...WHOLE, recordTags: undefined, omitted: [] },
       declaration: null,
       line: null,

@@ -4542,7 +4542,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       );
   });
   /**
-   * Records `chat.subscribe@1.59` answers served whole, so a later ask can
+   * Records `chat.subscribe@1.60` answers served whole, so a later ask can
    * declare them and the host can leave their bodies out. Nothing in it is
    * drawn except where an answer names its exact tag as current.
    */

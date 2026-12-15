@@ -149,8 +149,9 @@ describe("validateVersionedStreamRpcRegistry", () => {
     // host; @1.52 a send's quoted person message; @1.53 a bot's reaction stamp;
     // @1.54 the requests an agent raises; @1.55 the previous-run retirement hold;
     // @1.56 the host half of reactions, with no schema of its own; @1.57
-    // external messages and replies; @1.58 connector proposals.
-    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(59);
+    // external messages and replies; @1.58 connector proposals; @1.59 a send's
+    // next steps; @1.60 held records.
+    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(60);
     // @1.6 added the `viewer` intent on the open request; @1.7 added the
     // `viewer` client frame; @1.8 added the `viewers` server frame.
     expect(hostStreamRpcRegistry["terminal.subscribe"][1].latestMinor).toBe(8);

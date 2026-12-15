@@ -1,6 +1,7 @@
 import {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
   CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
+  CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR,
 } from "./agent/gui/chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./agent/gui/chat-subscribe-held-records";
 import { epicSetTaskKindV10 } from "./epic/task-kind";
@@ -57,6 +58,7 @@ import {
   chatSubscribeV157,
   chatSubscribeV158,
   chatSubscribeV159,
+  chatSubscribeV160,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -17775,10 +17777,14 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         [CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR]: {
           contract: chatSubscribeV158,
         },
-        // @1.59: held records on `loadRange`; record tags and omissions on
+        // @1.59: a send to the person's `nextSteps` (stripped below).
+        [CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR]: {
+          contract: chatSubscribeV159,
+        },
+        // @1.60: held records on `loadRange`; record tags and omissions on
         // `range` (a request without `held` gets every record whole).
         [CHAT_SUBSCRIBE_HELD_RECORDS_MINOR]: {
-          contract: chatSubscribeV159,
+          contract: chatSubscribeV160,
         },
       },
     },

@@ -1,10 +1,12 @@
 import {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
   CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
+  CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR,
 } from "./chat-subscribe-connector-minors";
 export {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
   CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
+  CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { chatSubscribeSupportsHeldRecords } from "./chat-subscribe-held-records";
 /**
@@ -2328,8 +2330,8 @@ function projectQueuedWorktreeIntentFrame(
 }
 
 /**
- * Below `1.59` a range answer carries no record tags. It never leaves a record
- * out there either, since only a `1.59` request can declare one; dropping the
+ * Below `1.60` a range answer carries no record tags. It never leaves a record
+ * out there either, since only a `1.60` request can declare one; dropping the
  * key keeps an older line's frame exactly its own.
  */
 function projectHeldRecordsFrame(
@@ -2347,22 +2349,37 @@ function projectHeldRecordsFrame(
   return { ...frame, range };
 }
 
-function projectConnectorProposalFrame(
+/**
+ * Tool call stamps and the first minor that carries each. A peer below it
+ * receives rows and `tool_call.completed` events without the stamp.
+ */
+const TOOL_CALL_STAMP_MINORS = [
+  ["connectorProposal", CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR],
+  ["nextSteps", CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR],
+] as const;
+
+function withoutKeys(
+  value: Record<string, unknown>,
+  keys: readonly string[],
+): Record<string, unknown> {
+  if (!keys.some((key) => key in value)) return value;
+  return Object.fromEntries(
+    Object.entries(value).filter(([key]) => !keys.includes(key)),
+  );
+}
+
+function projectToolCallStampsFrame(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
 ): ProjectedChatSubscribeServerFrame {
-  if (
-    negotiated?.major === 1 &&
-    negotiated.minor >= CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR
-  )
-    return frame;
-  if (
-    frame.kind === "blockDelta" &&
-    isRecord(frame.event) &&
-    "connectorProposal" in frame.event
-  ) {
-    const { connectorProposal: _proposal, ...event } = frame.event;
-    return { ...frame, event };
+  const stampsTheLineLacks: string[] = TOOL_CALL_STAMP_MINORS.filter(
+    ([, minor]) => !(negotiated?.major === 1 && negotiated.minor >= minor),
+  ).map(([stamp]) => stamp);
+  if (stampsTheLineLacks.length === 0) return frame;
+  if (frame.kind === "blockDelta") {
+    if (!isRecord(frame.event)) return frame;
+    const event = withoutKeys(frame.event, stampsTheLineLacks);
+    return event === frame.event ? frame : { ...frame, event };
   }
   return projectTranscriptRows(frame, (row) => {
     if (
@@ -2371,12 +2388,10 @@ function projectConnectorProposalFrame(
       !Array.isArray(row.blocks)
     )
       return row;
-    const original = row.blocks;
-    const blocks = original.map((block) => {
-      if (!isRecord(block) || !("connectorProposal" in block)) return block;
-      const { connectorProposal: _proposal, ...rest } = block;
-      return rest;
-    });
+    const original: unknown[] = row.blocks;
+    const blocks = original.map((block) =>
+      isRecord(block) ? withoutKeys(block, stampsTheLineLacks) : block,
+    );
     return blocks.every((block, index) => block === original[index])
       ? row
       : { ...row, blocks };
@@ -2395,7 +2410,7 @@ export function projectChatServerFrameForVersion(
             projectSandboxSetupProposalFrame(
               projectSandboxFrame(
                 projectRemoteShellsFrame(
-                  projectConnectorProposalFrame(
+                  projectToolCallStampsFrame(
                     projectHeldRecordsFrame(frame, negotiated),
                     negotiated,
                   ),

@@ -54,7 +54,7 @@ export function turnEvent(eventId: string, turnId: string): OpenChatEvent {
   };
 }
 
-/** A 1.59 answer serving `messages` and `events` whole, each at `tag`. */
+/** A 1.60 answer serving `messages` and `events` whole, each at `tag`. */
 export function servedWhole(input: {
   readonly requestId: string;
   readonly messages: readonly OpenMessage[];

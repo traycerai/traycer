@@ -1,6 +1,7 @@
 import {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
   CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
+  CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./chat-subscribe-held-records";
 import {
@@ -141,6 +142,7 @@ import {
   openRuntimeEventSchemaPrePersonReaction,
   openRuntimeEventSchemaPreExternalReply,
   openRuntimeEventSchemaPreConnectorProposal,
+  openRuntimeEventSchemaPreNextSteps,
   openRuntimeEventSchemaPreSandboxSetupProposal,
   openRuntimeEventSchemaPreSandbox,
   openRuntimeEventSchemaPreNotApplied,
@@ -199,6 +201,7 @@ import {
   openChatRangeResponseSchemaPreExternal,
   openChatRangeResponseSchemaPreConnectorProposal,
   openChatRangeResponseSchemaPreHeldRecords,
+  openChatRangeResponseSchemaPreNextSteps,
   openChatRangeResponseSchemaPreRemoteShell,
   openChatRangeResponseSchemaPreQuotedPerson,
   openChatRangeResponseSchemaPreRequest,
@@ -221,6 +224,7 @@ import {
   openChatTranscriptWindowSchema,
   openChatTranscriptWindowSchemaPreExternal,
   openChatTranscriptWindowSchemaPreConnectorProposal,
+  openChatTranscriptWindowSchemaPreNextSteps,
   openChatTranscriptWindowSchemaPreRemoteShell,
   openChatTranscriptWindowSchemaPreQuotedPerson,
   openChatTranscriptWindowSchemaPreRequest,
@@ -7988,7 +7992,7 @@ const loadRangeClientFrameSchemaPreHeldRecords = lazySchema(() =>
   }),
 );
 
-/** The live `loadRange`: `chat.subscribe@1.59` adds the request's `held`. */
+/** The live `loadRange`: `chat.subscribe@1.60` adds the request's `held`. */
 const loadRangeClientFrameSchema = lazySchema(() =>
   loadRangeClientFrameSchemaPreHeldRecords.extend({
     request: chatLoadRangeRequestSchema,
@@ -9893,7 +9897,29 @@ const openChatSubscribeWindowedServerFrameSchemaV157 = lazySchema(() =>
     chatSubscribePersonWriteChangedServerFrameSchema,
   ]),
 );
+/** The open server frame `chat.subscribe@1.58` ships: 1.57's frames with the connector proposal, and no next steps. */
 const openChatSubscribeWindowedServerFrameSchemaV158 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...composeOpenChatWindowedServerFrameSchema({
+      snapshot: openChatWindowedSnapshotSchema.extend({
+        ...accountWaitFieldsV146,
+        tail: openChatTranscriptWindowSchemaPreNextSteps,
+        ...pendingRequestsFields,
+      }),
+      turnState: chatSubscribeTurnStateChangedServerFrameSchemaV155,
+      range: openChatRangeResponseSchemaPreNextSteps,
+      runtimeEvent: openRuntimeEventSchemaPreNextSteps,
+      managedCommandsChanged:
+        chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
+      common: chatSubscribeCommonServerFrameSchemasOpenHarnessV155,
+      skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV153,
+      indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
+    }).options,
+    chatSubscribePersonWriteChangedServerFrameSchema,
+  ]),
+);
+/** The open server frame `chat.subscribe@1.59` ships: 1.58's frames with a send's next steps. */
+const openChatSubscribeWindowedServerFrameSchemaV159 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...composeOpenChatWindowedServerFrameSchema({
       snapshot: openChatWindowedSnapshotSchema.extend({
@@ -9914,8 +9940,8 @@ const openChatSubscribeWindowedServerFrameSchemaV158 = lazySchema(() =>
   ]),
 );
 
-/** 1.58's frames with record tags and omissions on `range`. */
-const openChatSubscribeWindowedServerFrameSchemaV159 = lazySchema(() =>
+/** The open server frame `chat.subscribe@1.60` ships: 1.59's frames with record tags and omissions on `range`. */
+const openChatSubscribeWindowedServerFrameSchemaV160 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...composeOpenChatWindowedServerFrameSchema({
       snapshot: openChatWindowedSnapshotSchema.extend({
@@ -10489,24 +10515,46 @@ export const chatSubscribeV158 = defineStreamRpcContract({
 });
 
 /**
- * 1.59: held records. A `loadRange` may name records its client holds, each
- * at the tag it came with (`held`); a `range` answer carries the tags of the
- * records it serves whole (`recordTags`) and leaves out the bodies of declared
- * records that have not changed (`omitted`). The rules are on
- * `TRANSCRIPT_RANGE_HELD_RECORDS_MAX` in `subscribe-windowed.ts`.
+ * 1.59: a send to the person's `nextSteps`, the messages it offers the person
+ * to send back with one click, on rows in snapshots, tails and ranges and on
+ * `tool_call.completed`. Optional and reader-only. The open request and the
+ * client frames are 1.58's.
  *
- * Everything else is 1.58's. A request without `held` gets every record
- * whole, and a client sends `held` only on 1.59 or later
- * (`chatSubscribeSupportsHeldRecords`), so neither peer needs a projection.
+ * `1.58` and every older line bind the frozen tool block and completed event;
+ * the host strips the key below 1.59
+ * (`CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR`), and a client reading an older
+ * host simply never sees it.
  */
 export const chatSubscribeV159 = defineStreamRpcContract({
   method: "chat.subscribe",
   schemaVersion: {
     major: 1,
-    minor: CHAT_SUBSCRIBE_HELD_RECORDS_MINOR,
+    minor: CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR,
   } as const,
   openRequestSchema: chatSubscribeV158.openRequestSchema,
   serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV159,
+  clientFrameSchema: chatSubscribeV158.clientFrameSchema,
+});
+
+/**
+ * 1.60: held records. A `loadRange` may name records its client holds, each
+ * at the tag it came with (`held`); a `range` answer carries the tags of the
+ * records it serves whole (`recordTags`) and leaves out the bodies of declared
+ * records that have not changed (`omitted`). The rules are on
+ * `TRANSCRIPT_RANGE_HELD_RECORDS_MAX` in `subscribe-windowed.ts`.
+ *
+ * Everything else is 1.59's. A request without `held` gets every record
+ * whole, and a client sends `held` only on 1.60 or later
+ * (`chatSubscribeSupportsHeldRecords`), so neither peer needs a projection.
+ */
+export const chatSubscribeV160 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: {
+    major: 1,
+    minor: CHAT_SUBSCRIBE_HELD_RECORDS_MINOR,
+  } as const,
+  openRequestSchema: chatSubscribeV159.openRequestSchema,
+  serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV160,
   clientFrameSchema: chatSubscribeWindowedClientFrameSchema,
 });
 
