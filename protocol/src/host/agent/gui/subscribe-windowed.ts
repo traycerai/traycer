@@ -1235,9 +1235,11 @@ export type ChatIndexChange = z.infer<typeof chatIndexChangeSchemaV153>;
  *    answer for a turn is where the client learns them. Tags are part of the
  *    answer and count toward its byte budget.
  * 3. The client declares only records it holds as the exact copy that came
- *    with that tag, kept apart per host, epic, chat and negotiated line, and
- *    at most {@link TRANSCRIPT_RANGE_HELD_RECORDS_MAX} of them: the records of
- *    the turns the range reaches.
+ *    with that tag, kept apart per host, epic, chat and negotiated line. It
+ *    may declare any records it holds for this scope, up to
+ *    {@link TRANSCRIPT_RANGE_HELD_RECORDS_MAX}. The host never rejects a
+ *    declared record the answer does not serve: by rule 4 such a record
+ *    changes nothing in the answer.
  * 4. The host plans the answer exactly as it would without the list - the same
  *    rows, row context, incomplete rows, truncation and reach - and then
  *    leaves out the body of each record the request declared whose current
@@ -1260,8 +1262,11 @@ export type ChatIndexChange = z.infer<typeof chatIndexChangeSchemaV153>;
  * tails (a snapshot is not a `loadRange`, and its records carry no tag), the
  * running turn's records (never tagged), and records the client's cache
  * dropped between asks.
+ *
+ * The bound holds a whole turn: stored turns over 1 MiB have been seen with up
+ * to 1,140 message records, and nearly half of them with more than 64.
  */
-export const TRANSCRIPT_RANGE_HELD_RECORDS_MAX = 64;
+export const TRANSCRIPT_RANGE_HELD_RECORDS_MAX = 2048;
 
 /** The longest record id a held-record declaration may name. */
 export const TRANSCRIPT_HELD_RECORD_ID_MAX_CHARS = 256;
@@ -2162,9 +2167,9 @@ export const chatLoadRangeRequestSchemaPreHeldRecords = lazySchema(() =>
 export const chatLoadRangeRequestSchema = lazySchema(() =>
   chatLoadRangeRequestSchemaPreHeldRecords.extend({
     /**
-     * Records the client holds for the turns this range reaches, each at the
-     * tag it came with (see {@link TRANSCRIPT_RANGE_HELD_RECORDS_MAX} for the
-     * rules). Absent or empty: the answer leaves nothing out.
+     * Records the client holds, each at the tag it came with (see
+     * {@link TRANSCRIPT_RANGE_HELD_RECORDS_MAX} for the rules). Absent or
+     * empty: the answer leaves nothing out.
      */
     held: z
       .array(transcriptHeldRecordSchema)

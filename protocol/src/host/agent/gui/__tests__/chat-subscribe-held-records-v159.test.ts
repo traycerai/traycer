@@ -164,6 +164,29 @@ describe("chat.subscribe@1.59 held records", () => {
     expect(parsed).not.toHaveProperty("request.held");
   });
 
+  it("accepts a declared list and an omission list at the bound", () => {
+    const atBound = Array.from(
+      { length: TRANSCRIPT_RANGE_HELD_RECORDS_MAX },
+      (_, index) => ({
+        kind: "message" as const,
+        id: `turn-${index}`,
+        tag: "t".repeat(TRANSCRIPT_RECORD_TAG_MAX_CHARS),
+      }),
+    );
+    expect(
+      chatSubscribeV159.clientFrameSchema.safeParse(
+        loadRangeFrame({ ...REQUEST, held: atBound }),
+      ).success,
+    ).toBe(true);
+    expect(
+      chatSubscribeV159.serverFrameSchema.safeParse(
+        rangeFrame({
+          omitted: atBound.map((record, index) => ({ ...record, index })),
+        }),
+      ).success,
+    ).toBe(true);
+  });
+
   it.each([
     {
       label: `more than ${TRANSCRIPT_RANGE_HELD_RECORDS_MAX} records`,
