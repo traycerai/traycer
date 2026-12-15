@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   listEveryPanel,
+  listedInSheet,
   shownCategory,
   switcherCategories,
   type SwitcherCategories,
@@ -136,11 +137,39 @@ describe("switcherCategories", () => {
     }
   });
 
+  describe("listedInSheet", () => {
+    it("lists Bots and leaves Threads out of the sheet, keeping every other rail panel", () => {
+      const result = ids(switcherCategories(DEFAULT_RAIL, {}, listedInSheet));
+      expect(result.bar).toEqual(
+        visibleRailPanelIds(DEFAULT_RAIL, (panelId) => panelId !== "threads"),
+      );
+      expect(result.bar).toContain("bots");
+      expect(result.bar).not.toContain("threads");
+      expect(result.more).toEqual([]);
+    });
+
+    it("omits Threads from both the bar and More even when switched off in overrides", () => {
+      const result = ids(
+        switcherCategories(DEFAULT_RAIL, { threads: false }, listedInSheet),
+      );
+      expect(result.bar).not.toContain("threads");
+      expect(result.more).not.toContain("threads");
+      expect([...result.bar, ...result.more].sort()).toEqual(
+        RAIL_PANEL_IDS.filter((panelId) => panelId !== "threads").sort(),
+      );
+    });
+  });
+
   describe("shownCategory", () => {
-    const sheet = switcherCategories(
+    const drawer = switcherCategories(
       DEFAULT_RAIL,
       { sharing: false },
       listEveryPanel,
+    );
+    const sheet = switcherCategories(
+      DEFAULT_RAIL,
+      { sharing: false },
+      listedInSheet,
     );
     const subset = switcherCategories(
       DEFAULT_RAIL,
@@ -149,13 +178,18 @@ describe("switcherCategories", () => {
     );
 
     it("shows the chosen panel while the list has it", () => {
-      expect(shownCategory(sheet, "comments")).toBe("comments");
+      expect(shownCategory(drawer, "comments")).toBe("comments");
+      expect(shownCategory(drawer, "bots")).toBe("bots");
+      expect(shownCategory(drawer, "threads")).toBe("threads");
       expect(shownCategory(sheet, "bots")).toBe("bots");
-      expect(shownCategory(sheet, "threads")).toBe("threads");
     });
 
     it("shows a chosen panel that sits under More", () => {
-      expect(shownCategory(sheet, "sharing")).toBe("sharing");
+      expect(shownCategory(drawer, "sharing")).toBe("sharing");
+    });
+
+    it("falls back to the sheet's first panel when the chosen panel is threads", () => {
+      expect(shownCategory(sheet, "threads")).toBe(ids(sheet).bar[0]);
     });
 
     it("falls back to the list's first panel when the chosen panel is not listed", () => {
@@ -163,7 +197,7 @@ describe("switcherCategories", () => {
     });
 
     it("falls back to the list's first panel when none is chosen", () => {
-      expect(shownCategory(sheet, null)).toBe(ids(sheet).bar[0]);
+      expect(shownCategory(drawer, null)).toBe(ids(drawer).bar[0]);
     });
 
     it("answers null for a list with no category at all", () => {

@@ -72,13 +72,10 @@ vi.mock("@/components/epic-canvas/mobile/switcher-panel-embed", () => ({
   ),
 }));
 vi.mock("@/components/task-bots/task-panel/task-panel", () => ({
-  TaskPanelChatList: (props: {
-    readonly panelId: "bots" | "threads";
-    readonly onClose: () => void;
-  }) => (
-    <div data-testid={`switcher-task-panel-${props.panelId}`}>
+  TaskPanelBotsList: (props: { readonly onClose: () => void }) => (
+    <div data-testid="switcher-task-panel-bots">
       <button type="button" onClick={props.onClose}>
-        Open from {props.panelId}
+        Open from bots
       </button>
     </div>
   ),
@@ -140,14 +137,13 @@ describe("<TabSwitcherSheet />", () => {
     expect(panel.classList.contains("pb-safe-bottom")).toBe(true);
   });
 
-  it("renders every rail category in the rail's order, with no Workers chip and no More entry", () => {
+  it("renders every sheet category in the rail's order, with Bots and no Threads, Workers, or More entry", () => {
     // No PR presence and no revealed comment: on the phone Auto still reads as
     // shown, so Pull Requests and Comments are chips like the rest.
     renderSheet(true, () => {});
     expect(tabIds()).toEqual([
       "mobile-switcher-tab-bots",
       "mobile-switcher-tab-artifacts",
-      "mobile-switcher-tab-threads",
       "mobile-switcher-tab-terminals",
       "mobile-switcher-tab-browsers",
       "mobile-switcher-tab-simulators",
@@ -157,6 +153,7 @@ describe("<TabSwitcherSheet />", () => {
       "mobile-switcher-tab-sharing",
       "mobile-switcher-tab-comments",
     ]);
+    expect(screen.queryByRole("tab", { name: "Threads" })).toBeNull();
     expect(screen.queryByRole("tab", { name: "Workers" })).toBeNull();
     expect(
       screen.queryByRole("button", { name: "More categories" }),
@@ -173,7 +170,9 @@ describe("<TabSwitcherSheet />", () => {
     });
     renderSheet(true, () => {});
     expect(tabIds()).toEqual(
-      reversed.map((panelId) => `mobile-switcher-tab-${panelId}`),
+      reversed
+        .filter((panelId) => panelId !== "threads")
+        .map((panelId) => `mobile-switcher-tab-${panelId}`),
     );
   });
 
@@ -266,25 +265,37 @@ describe("<TabSwitcherSheet />", () => {
     expect(screen.getByTestId("switcher-task-panel-bots")).toBeTruthy();
   });
 
-  it.each([
-    ["bots", "Bots"],
-    ["threads", "Threads"],
-  ] as const)(
-    "opens straight onto %s when the left-panel store already chose it",
-    (chosen, label) => {
-      useLeftPanelStore.getState().setActivePanelId(TAB_ID, chosen);
+  it("opens straight onto bots when the left-panel store already chose it", () => {
+    useLeftPanelStore.getState().setActivePanelId(TAB_ID, "bots");
 
-      renderSheet(true, () => {});
+    renderSheet(true, () => {});
 
-      const selected = screen.getAllByRole("tab", { selected: true });
-      expect(selected.map((tab) => tab.getAttribute("data-testid"))).toEqual([
-        `mobile-switcher-tab-${chosen}`,
-      ]);
-      expect(screen.getAllByRole("tabpanel")).toHaveLength(1);
-      expect(screen.getByRole("tabpanel", { name: label })).toBeTruthy();
-      expect(screen.getByTestId(`switcher-task-panel-${chosen}`)).toBeTruthy();
-    },
-  );
+    const selected = screen.getAllByRole("tab", { selected: true });
+    expect(selected.map((tab) => tab.getAttribute("data-testid"))).toEqual([
+      "mobile-switcher-tab-bots",
+    ]);
+    expect(screen.getAllByRole("tabpanel")).toHaveLength(1);
+    expect(screen.getByRole("tabpanel", { name: "Bots" })).toBeTruthy();
+    expect(screen.getByTestId("switcher-task-panel-bots")).toBeTruthy();
+  });
+
+  it("opens on the first sheet tab when the left-panel store chose threads, without overwriting the selection", () => {
+    useLeftPanelStore.getState().setActivePanelId(TAB_ID, "threads");
+
+    renderSheet(true, () => {});
+
+    expect(screen.queryByRole("tab", { name: "Threads" })).toBeNull();
+    const selected = screen.getAllByRole("tab", { selected: true });
+    expect(selected.map((tab) => tab.getAttribute("data-testid"))).toEqual([
+      "mobile-switcher-tab-bots",
+    ]);
+    expect(screen.getAllByRole("tabpanel")).toHaveLength(1);
+    expect(screen.getByRole("tabpanel", { name: "Bots" })).toBeTruthy();
+    expect(screen.getByTestId("switcher-task-panel-bots")).toBeTruthy();
+    expect(useLeftPanelStore.getState().getActivePanelId(TAB_ID)).toBe(
+      "threads",
+    );
+  });
 
   it("shows a Bots chip, renders switcher-task-panel-bots when chosen, and closes the sheet on selection", async () => {
     const user = userEvent.setup();
