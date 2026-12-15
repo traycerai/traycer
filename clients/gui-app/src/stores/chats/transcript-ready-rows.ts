@@ -27,7 +27,7 @@ import { TRANSCRIPT_WINDOW_MAX_BYTES } from "@/stores/replica-memory/budget-limi
  * digest): dropping its body later does not make it undecided again, so
  * nothing drawn ever depends on a hidden row staying loaded. A row whose
  * drawing depends on other rows is not remembered
- * ({@link TranscriptReadyView.remembersRow}).
+ * ({@link TranscriptReadyView.hidesByOwnBody}).
  *
  * One exception, the live edge: an undecided row among the transcript's last
  * {@link EAGER_TAIL_ROW_COUNT} does not end the stretch. A new message or a
@@ -88,90 +88,166 @@ export interface TranscriptReadyView {
   /** Rows whose index entry alone shows that the view draws nothing. */
   readonly hidesIndexedRow: (entry: RowSkeletonEntry) => boolean;
   /**
-   * Rows whose hidden decision may be remembered: whether they draw depends
-   * on their own body only, which the entry's digest covers.
+   * Whether the body loaded for the row at `ordinal` is the one its current
+   * index entry describes. An older or carried body decides nothing: the row
+   * stays undecided and loads again.
    */
-  readonly remembersRow: (entry: RowSkeletonEntry) => boolean;
+  readonly hasFreshBody: (ordinal: number, rowId: string) => boolean;
+  /**
+   * Whether the view leaves the row out for what its own body says, never
+   * for another row, its turn, a greeting or a request. Only these decisions
+   * are remembered.
+   */
+  readonly hidesByOwnBody: (rowId: string) => boolean;
 }
 
-type PlaceholderRow = Extract<TranscriptListRow, { kind: "placeholder" }>;
-
 /**
- * `undecided`, or why the view leaves the row out: `scanned` when its body,
- * loaded now or remembered, drew nothing; `known` when the current index or
- * host settles it. A carried entry is display only, so only a loaded body
- * speaks for that row.
+ * `undecided`, or why the view leaves a row out: `known` when the current
+ * index or host settles it, `loaded` when its fresh body drew nothing, and
+ * `remembered` when such a body did against the same entry before.
  */
+type Decision = "undecided" | "known" | "loaded" | "remembered";
+
+interface RowEvidence {
+  readonly ordinal: number;
+  /** The row's id, `null` when nothing names it yet. */
+  readonly rowId: string | null;
+  /** Its current index entry; `null` for a carried or missing one. */
+  readonly entry: RowSkeletonEntry | null;
+  /** Whether the host declared the row unavailable. */
+  readonly unavailable: boolean;
+  /** Whether a body for it is loaded and the view drew nothing from it. */
+  readonly loadedUndrawn: boolean;
+}
+
 function decide(
-  row: PlaceholderRow,
+  row: RowEvidence,
   view: TranscriptReadyView,
   remembered: ReadonlyMap<number, RowSkeletonEntry>,
-): "undecided" | "scanned" | "known" {
-  if (view.withheldRowIds.has(row.key)) return "scanned";
-  if (row.provenance !== "index" || row.entry === null) return "undecided";
-  if (row.unavailable === true || view.hidesIndexedRow(row.entry))
+): Decision {
+  const { ordinal, rowId, entry } = row;
+  if (
+    entry !== null &&
+    (row.unavailable ||
+      entry.personReaction === true ||
+      view.hidesIndexedRow(entry))
+  )
     return "known";
-  const known = remembered.get(row.ordinal);
-  return known !== undefined && sameRowAndBody(known, row.entry)
-    ? "scanned"
+  if (row.loadedUndrawn && rowId !== null && view.hasFreshBody(ordinal, rowId))
+    return "loaded";
+  const known = entry === null ? undefined : remembered.get(ordinal);
+  return known !== undefined && entry !== null && sameRowAndBody(known, entry)
+    ? "remembered"
     : "undecided";
 }
 
-/**
- * The rows whose body drew nothing, as a build finds them: added to the
- * stretch being built, and kept for the next build when the view may
- * remember them.
- */
-interface ScanLog {
-  readonly note: (into: number[], ordinal: number) => void;
-  readonly skipped: (into: number[], from: number, to: number) => void;
-  readonly hiddenByBody: () => ReadonlyMap<number, RowSkeletonEntry>;
+function evidenceOf(
+  row: TranscriptListRow,
+  ordinal: number,
+  view: TranscriptReadyView,
+): RowEvidence | null {
+  if (row.kind !== "placeholder") return null;
+  const indexed = row.provenance === "index" ? row.entry : null;
+  return {
+    ordinal,
+    rowId: row.entry === null ? null : row.key,
+    entry: indexed,
+    unavailable: row.unavailable === true,
+    loadedUndrawn: view.withheldRowIds.has(row.key),
+  };
 }
 
-function scanLog(
-  skeleton: readonly (RowSkeletonEntry | undefined)[],
-  view: TranscriptReadyView,
-  remembered: ReadonlyMap<number, RowSkeletonEntry>,
-): ScanLog {
-  // Ordinals to remember, ascending; a map is built only when they differ
-  // from what was remembered, so a streamed update allocates none.
-  const rememberable: number[] = [];
-  let changed = false;
-  const note = (into: number[], ordinal: number): void => {
-    into.push(ordinal);
-    const entry = skeleton[ordinal];
-    if (entry === undefined || !view.remembersRow(entry)) return;
-    rememberable.push(ordinal);
-    if (remembered.get(ordinal) !== entry) changed = true;
-  };
-  return {
-    note,
-    /**
-     * Ordinals the rows skip draw nothing: a person's reaction or a row the
-     * index hides (both settled without a body), or a body the renderer
-     * dropped, which is what reaching past an edge cost.
-     */
-    skipped(into: number[], from: number, to: number): void {
-      for (let ordinal = from; ordinal < to; ordinal += 1) {
-        const entry = skeleton[ordinal];
-        if (
-          entry === undefined ||
-          (entry.personReaction !== true && !view.hidesIndexedRow(entry))
-        )
-          note(into, ordinal);
-      }
-    },
-    hiddenByBody(): ReadonlyMap<number, RowSkeletonEntry> {
-      if (!changed && rememberable.length === remembered.size)
-        return remembered;
-      const next = new Map<number, RowSkeletonEntry>();
-      for (const ordinal of rememberable) {
-        const entry = skeleton[ordinal];
-        if (entry !== undefined) next.set(ordinal, entry);
-      }
-      return next;
-    },
-  };
+/** Builds stretches over the rows in order. */
+class StretchBuilder {
+  readonly stretches: TranscriptReadyStretch[] = [];
+  readonly undecidedOrdinals: number[] = [];
+  private drawn: TranscriptListRow[] = [];
+  private scanned: number[] = [];
+  private pending: number[] = [];
+  private loadingAbove: number | null = null;
+  // Rows to remember, ascending; a map is built only when they differ from
+  // what was remembered, so a streamed update allocates none.
+  private readonly remember: number[] = [];
+  private changed = false;
+
+  constructor(
+    private readonly skeleton: readonly (RowSkeletonEntry | undefined)[],
+    private readonly view: TranscriptReadyView,
+    private readonly remembered: ReadonlyMap<number, RowSkeletonEntry>,
+    private readonly liveEdgeFrom: number,
+  ) {}
+
+  draw(row: TranscriptListRow): void {
+    this.drawn.push(row);
+  }
+
+  settle(row: RowEvidence): void {
+    const decision = decide(row, this.view, this.remembered);
+    if (decision === "undecided") this.undecided(row.ordinal);
+    else if (decision !== "known") this.scan(row, decision === "remembered");
+  }
+
+  /** An ordinal the rows skip: the index or a dropped body leaves it out. */
+  skipped(ordinal: number): void {
+    const entry = this.skeleton[ordinal] ?? null;
+    this.settle({
+      ordinal,
+      rowId: entry?.rowId ?? null,
+      entry,
+      unavailable: false,
+      loadedUndrawn: true,
+    });
+  }
+
+  /** A row whose body drew nothing: kept when that body alone decides. */
+  private scan(row: RowEvidence, remembered: boolean): void {
+    this.scanned.push(row.ordinal);
+    const { entry, rowId } = row;
+    if (entry === null || rowId === null) return;
+    if (!remembered && !this.view.hidesByOwnBody(rowId)) return;
+    this.remember.push(row.ordinal);
+    if (this.remembered.get(row.ordinal) !== entry) this.changed = true;
+  }
+
+  private undecided(ordinal: number): void {
+    this.undecidedOrdinals.push(ordinal);
+    if (ordinal >= this.liveEdgeFrom) {
+      this.pending.push(ordinal);
+      return;
+    }
+    // A run between two cuts that draws nothing is no stretch: its buffers
+    // are cleared in place, so a long cold list costs no allocation per row.
+    if (this.drawn.length > 0) {
+      this.close(ordinal);
+    } else {
+      this.scanned.length = 0;
+    }
+    this.loadingAbove = ordinal;
+  }
+
+  close(loadingBelow: number | null): void {
+    this.stretches.push({
+      rows: this.drawn,
+      loadingAbove: this.loadingAbove,
+      loadingBelow,
+      scannedOrdinals: this.scanned,
+      pendingOrdinals: this.pending,
+    });
+    this.drawn = [];
+    this.scanned = [];
+    this.pending = [];
+  }
+
+  hiddenByBody(): ReadonlyMap<number, RowSkeletonEntry> {
+    if (!this.changed && this.remember.length === this.remembered.size)
+      return this.remembered;
+    const next = new Map<number, RowSkeletonEntry>();
+    for (const ordinal of this.remember) {
+      const entry = this.skeleton[ordinal];
+      if (entry !== undefined) next.set(ordinal, entry);
+    }
+    return next;
+  }
 }
 
 /**
@@ -189,68 +265,36 @@ export function transcriptReadyStretches(input: {
   readonly remembered: ReadonlyMap<number, RowSkeletonEntry>;
 }): TranscriptReadyRows {
   const { rows, view, rowCount, skeleton, remembered } = input;
-  const log = scanLog(skeleton, view, remembered);
-  const liveEdgeFrom = Math.max(0, rowCount - EAGER_TAIL_ROW_COUNT);
   const floorOrdinal = rows[0]?.kind === "fold" ? rows[0].ordinalEnd : 0;
-  const stretches: TranscriptReadyStretch[] = [];
-  const undecidedOrdinals: number[] = [];
-  let drawn: TranscriptListRow[] = [];
-  let scanned: number[] = [];
-  let pending: number[] = [];
-  let loadingAbove: number | null = null;
+  const build = new StretchBuilder(
+    skeleton,
+    view,
+    remembered,
+    Math.max(0, rowCount - EAGER_TAIL_ROW_COUNT),
+  );
   // The lowest ordinal no row has spoken for yet.
   let next = floorOrdinal;
   for (const row of rows) {
     if (row.ordinal === null || row.ordinal < floorOrdinal) {
-      drawn.push(row);
+      build.draw(row);
       continue;
     }
     const { ordinal } = row;
-    log.skipped(scanned, next, ordinal);
+    for (let skipped = next; skipped < ordinal; skipped += 1)
+      build.skipped(skipped);
     next = Math.max(next, ordinal + 1);
-    if (row.kind !== "placeholder") {
-      drawn.push(row);
-      continue;
-    }
-    const decision = decide(row, view, remembered);
-    if (decision === "scanned") log.note(scanned, ordinal);
-    if (decision !== "undecided") continue;
-    undecidedOrdinals.push(ordinal);
-    if (ordinal >= liveEdgeFrom) {
-      pending.push(ordinal);
-      continue;
-    }
-    // A run between two cuts that draws nothing is no stretch: its buffers
-    // are cleared in place, so a long cold list costs no allocation per row.
-    if (drawn.length > 0) {
-      stretches.push({
-        rows: drawn,
-        loadingAbove,
-        loadingBelow: ordinal,
-        scannedOrdinals: scanned,
-        pendingOrdinals: pending,
-      });
-      drawn = [];
-      scanned = [];
-      pending = [];
-    } else {
-      scanned.length = 0;
-    }
-    loadingAbove = ordinal;
+    const evidence = evidenceOf(row, ordinal, view);
+    if (evidence === null) build.draw(row);
+    else build.settle(evidence);
   }
-  log.skipped(scanned, next, rowCount);
-  stretches.push({
-    rows: drawn,
-    loadingAbove,
-    loadingBelow: null,
-    scannedOrdinals: scanned,
-    pendingOrdinals: pending,
-  });
+  for (let skipped = next; skipped < rowCount; skipped += 1)
+    build.skipped(skipped);
+  build.close(null);
   return {
-    stretches,
-    undecidedOrdinals,
+    stretches: build.stretches,
+    undecidedOrdinals: build.undecidedOrdinals,
     floorOrdinal,
-    hiddenByBody: log.hiddenByBody(),
+    hiddenByBody: build.hiddenByBody(),
   };
 }
 

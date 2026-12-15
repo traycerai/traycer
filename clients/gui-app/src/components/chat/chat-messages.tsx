@@ -71,6 +71,7 @@ import {
   type ReadyStretchEdge,
   type ReadyStretchEdges,
   type TranscriptReadyAnchor,
+  type TranscriptReadyPick,
   type TranscriptReadyStretch,
   type TranscriptReadyView,
 } from "@/stores/chats/transcript-ready-rows";
@@ -286,10 +287,10 @@ import {
 import { CourierThreadProvider } from "@/components/courier/courier-thread-provider";
 import { isTransientLiveAssistantMessageId } from "@/lib/chat/transient-live-assistant-message-id";
 import {
+  courierHidesByOwnBody,
   courierHidesUnloadedRow,
   projectCourierTranscript,
 } from "@/components/courier/courier-transcript-projection";
-import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
 import { isBotGreetingMessageId } from "@traycer/protocol/host/courier/constants";
 import {
   RequestAnswerPlacementsContext,
@@ -511,6 +512,7 @@ function courierRowView({
 }): TranscriptReadyView {
   const drawnIds = new Set(drawn.map((message) => message.id));
   const withheldRowIds = new Set<string>();
+  const ownBodyHidden = new Set<string>();
   for (const message of messages) {
     if (drawnIds.has(message.id)) continue;
     // A turn's transient live copy is not its body: the stored turn can hold
@@ -522,6 +524,7 @@ function courierRowView({
       continue;
     }
     withheldRowIds.add(message.id);
+    if (courierHidesByOwnBody(message)) ownBodyHidden.add(message.id);
   }
   // The row that ends the greeting turn decides how the rows after it are
   // drawn, so it loads even when it is a message the bot view hides.
@@ -532,13 +535,17 @@ function courierRowView({
       entry.rowId !== greetingEndRowId &&
       (cut?.kind !== "fold" || entry.createdAt >= cut.before) &&
       courierHidesUnloadedRow(entry),
-    // Whether these draw depends on other rows, which their digest does not
-    // cover: the greeting and the row ending its turn decide how the rows
-    // after them draw, and an answer hides beside its request's card.
-    remembersRow: (entry) =>
-      entry.rowId !== greetingEndRowId &&
-      !isBotGreetingMessageId(entry.rowId) &&
-      requestIdOfAnswerMessage(entry.rowId) === null,
+    // A body held from before the current index (a stale or carried copy)
+    // decides nothing.
+    hasFreshBody: (ordinal, rowId) =>
+      transcript !== null && freshSpanNamesRow(transcript, ordinal, rowId),
+    // Only what a row's own body says is remembered. The greeting and the row
+    // ending its turn also decide how the rows after them draw, so they load
+    // whenever they are needed.
+    hidesByOwnBody: (rowId) =>
+      ownBodyHidden.has(rowId) &&
+      rowId !== greetingEndRowId &&
+      !isBotGreetingMessageId(rowId),
   };
 }
 
@@ -607,6 +614,17 @@ const EMPTY_ROW_INDEX_BY_KEY: ReadonlyMap<string, number> = new Map();
 /** Stable identity, so the legacy line's skeleton hand-off stays a no-op. */
 const EMPTY_ROW_SKELETON: readonly (RowSkeletonEntry | undefined)[] = [];
 const NO_LIST_ROWS: readonly TranscriptListRow[] = [];
+
+/** Whether `stretch` draws the row `key` names (a row id or a part's key). */
+function stretchDrawsRow(
+  stretch: TranscriptReadyStretch,
+  key: string,
+): boolean {
+  return stretch.rows.some(
+    (row) =>
+      row.kind === "hydrated" && (row.key === key || row.model.id === key),
+  );
+}
 const NO_REMEMBERED_HIDDEN: ReadonlyMap<number, RowSkeletonEntry> = new Map();
 
 interface PersistedTimelineRestorePolicy {
@@ -3075,22 +3093,37 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         (part === -1 ? undefined : ordinals.get(key.slice(0, part)))
       );
     };
-    const { rowId } = readyAnchor;
-    // A saved place whose row is gone is placed by its first fallback.
-    const fallbacks = readyAnchor.waitWhileCold
+    const { rowId, waitWhileCold } = readyAnchor;
+    const indexComplete = transcriptWindow.skeletonComplete;
+    const pickAt = (key: string, wait: boolean): TranscriptReadyPick =>
+      pickTranscriptReadyStretch(readyRows, {
+        rowId: key,
+        waitWhileCold: wait,
+        ordinal: ordinalOf(key) ?? null,
+        indexComplete,
+      });
+    // A saved place whose row cannot be drawn (gone, hidden, unavailable) is
+    // placed by its first saved fallback that can, in whichever stretch; the
+    // wait for a row still loading, or for an index still naming rows, comes
+    // first.
+    const fallbacks = waitWhileCold
       ? (savedForView?.readerAnchorFallbacks ?? [])
       : [];
-    const ordinal = [rowId, ...fallbacks.map(({ key }) => key)]
-      .map(ordinalOf)
-      .find((found) => found !== undefined);
-    return pickTranscriptReadyStretch(readyRows, {
-      rowId,
-      waitWhileCold: readyAnchor.waitWhileCold,
-      ordinal: ordinal ?? null,
-      indexComplete: transcriptWindow.skeletonComplete,
-    });
+    for (const key of [rowId, ...fallbacks.map((fallback) => fallback.key)]) {
+      const pick = pickAt(key, waitWhileCold);
+      if (pick.kind === "waiting" || stretchDrawsRow(pick.stretch, key))
+        return pick;
+    }
+    return pickAt(rowId, false);
   }, [readyAnchor, readyRows, savedForView, transcriptWindow]);
   const readyStretch = readyPick?.kind === "stretch" ? readyPick.stretch : null;
+  // A stretch that starts below an undecided row: when that row was written,
+  // which decides whether its first message opens a day.
+  const readyAbove = readyStretch?.loadingAbove ?? null;
+  const readyPreviousAt =
+    readyAbove === null
+      ? null
+      : (transcriptWindow?.skeleton[readyAbove]?.createdAt ?? null);
   // Every row of the chat this view lists. The list is given a slice of these
   // (`listRows` below); anything that reasons about the whole chat reads this.
   const chatRows =
@@ -4920,10 +4953,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       event.stopPropagation();
       // End is the chat's last row and Home its first, which a slice seated
       // elsewhere does not hold.
-      if (
-        scrollAction === "bottom" &&
-        !resolvedRowSliceRef.current.touchesTail
-      ) {
+      if (scrollAction === "bottom" && isTailOutsideList()) {
         scrollToEnd(false, "end-key", undefined, undefined);
         return;
       }
@@ -4959,7 +4989,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         // wheel down there, it is the reader asking for the end; at an edge
         // of the slice it is the reader asking for the rows beyond it.
         if (movedNothing) {
-          if (towardEnd && resolvedRowSliceRef.current.touchesTail)
+          if (towardEnd && !isTailOutsideList())
             followLatchRef.current?.noteReaderKeyAtEnd();
           checkRowSlice(true);
         }
@@ -4975,6 +5005,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     [
       cancelTimelineLiveFollowForUserNavigation,
       checkRowSlice,
+      isTailOutsideList,
       revealChatEnd,
       scrollToEnd,
     ],
@@ -7984,6 +8015,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       onVisibleOrdinalRangeChange(visibleRange);
       return;
     }
+    // The session keeps one range for every view of the chat: a hidden one
+    // asks for nothing, and asks again when shown.
+    if (!wasSurfaceVisibleRef.current) return;
     if (pick.kind === "waiting") {
       onVisibleOrdinalRangeChange(
         pick.ordinal === null
@@ -8055,8 +8089,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     [checkRowSlice, keepReadyAnchorInView, reportTranscriptDemand],
   );
   useLayoutEffect(() => {
-    if (readyPick !== null) reportTranscriptDemand();
-  }, [readyEdges, readyPick, reportTranscriptDemand]);
+    if (readyPick !== null && visible) reportTranscriptDemand();
+  }, [readyEdges, readyPick, reportTranscriptDemand, visible]);
 
   const onChatTimelineItemSizeChanged = useCallback((): void => {
     onTimelineItemSizeChanged();
@@ -8523,6 +8557,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                       rows={chatRows}
                       sourceRows={messages}
                       isOldMessage={oldHistoryOldMessage}
+                      previousAt={readyPreviousAt}
                       epicId={epicId}
                       hostId={hostId}
                       chatId={taskId}

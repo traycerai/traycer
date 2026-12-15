@@ -76,6 +76,12 @@ export interface CourierMarksContext {
   /** When the greeting drawn above the first message was sent; `null` for none. */
   readonly greetedAt: number | null;
   /**
+   * When the rows do not start the conversation, when the row right above
+   * them was written. A first row on that day opens none, so history that
+   * loads above later does not take a day away from it.
+   */
+  readonly previousAt: number | null;
+  /**
    * Whether this chat already showed another person's message, which may no
    * longer be among the rows the list holds.
    */
@@ -471,8 +477,9 @@ export function courierThreadMarks(
   };
   const now = context.now;
   let previousMessageId: string | null = null;
+  const dayAbove = context.previousAt ?? context.greetedAt;
   let previousDay: number | null =
-    context.greetedAt === null ? null : localDayOf(context.greetedAt);
+    dayAbove === null ? null : localDayOf(dayAbove);
 
   for (const row of rows) {
     if (row.kind !== "hydrated") {

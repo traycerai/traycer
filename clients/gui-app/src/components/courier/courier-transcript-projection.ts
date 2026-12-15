@@ -98,6 +98,17 @@ export const projectCourierTranscript: CourierTranscriptProjection = (
 };
 
 /**
+ * Whether {@link projectCourierTranscript} dropped `row` for what its own body
+ * says: the bot's own work, a message another agent sent, a reaction. Not a
+ * row it kept but a greeting turn, a request card or another row hides, whose
+ * showing can change while its body does not. Answers for the projection
+ * already run over `row`; `false` for a row it has not seen.
+ */
+export function courierHidesByOwnBody(row: ChatMessage): boolean {
+  return projectedRows.get(row)?.row === null;
+}
+
+/**
  * A kept row of a greeting turn as the bots view draws it: whole when it
  * carries something for the person; otherwise without the error or notice
  * the failed greeting ended on, keeping only a warning that a command ran

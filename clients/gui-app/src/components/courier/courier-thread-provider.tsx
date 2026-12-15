@@ -74,9 +74,12 @@ export function CourierThreadProvider(props: {
    * other chat.
    */
   readonly isOldMessage: ((message: ChatMessage) => boolean) | null;
+  /** When the rows do not start the conversation, when the row above them was written. */
+  readonly previousAt: number | null;
   readonly children: ReactNode;
 }) {
-  const { rows, sourceRows, epicId, hostId, chatId, isOldMessage } = props;
+  const { rows, sourceRows, epicId, hostId, chatId, isOldMessage, previousAt } =
+    props;
   const now = useSampledNow();
   const today = new Date(now).setHours(0, 0, 0, 0);
   const unseen = useCourierUnseenOnShow(chatId);
@@ -110,6 +113,7 @@ export function CourierThreadProvider(props: {
         unseen,
         endCards: new Set(placement.byMessageId.keys()),
         greetedAt,
+        previousAt,
         group: shownGroup,
         viewerUserId,
         ownerUserId,
@@ -120,6 +124,7 @@ export function CourierThreadProvider(props: {
       unseen,
       placement,
       greetedAt,
+      previousAt,
       shownGroup,
       viewerUserId,
       ownerUserId,
