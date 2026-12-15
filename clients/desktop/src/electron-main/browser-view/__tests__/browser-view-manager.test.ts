@@ -2020,6 +2020,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       composingStart: null,
       composingEnd: null,
       rect: null,
+      caret: null,
     };
     const sendCommand = view.debugger.sendCommand.bind(view.debugger);
     const sendCommandSpy = vi

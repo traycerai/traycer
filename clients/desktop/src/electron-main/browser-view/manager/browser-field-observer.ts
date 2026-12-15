@@ -715,6 +715,7 @@ export class BrowserFieldObserver {
           deleteBefore: operation.deleteBefore,
           deleteAfter: operation.deleteAfter,
           replaceComposing: operation.replaceComposing,
+          expectedSelection: operation.expectedSelection,
         };
         ensureAllowed();
         const prepared = await this.session.sendMutatingCommand(

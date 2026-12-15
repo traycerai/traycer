@@ -102,6 +102,7 @@ type BrowserTextFieldFrame = Extract<
 
 function browserTextFieldFrame(
   rect: BrowserTextFieldFrame["rect"],
+  caret: BrowserTextFieldFrame["caret"],
 ): BrowserTextFieldFrame {
   return {
     kind: "textField",
@@ -123,7 +124,9 @@ function browserTextFieldFrame(
     composingStart: null,
     composingEnd: null,
     rect,
+    caret,
     appliedSeq: 0,
+    refusedSeq: null,
     sampleSeq: 1,
   };
 }
@@ -705,7 +708,7 @@ describe("BrowserPeekTile touch translation", () => {
       expect(document.activeElement).toBe(ime);
       expect(pointerFrames(stream, "touchStart")).toHaveLength(1);
       expect(pointerFrames(stream, "touchEnd")).toHaveLength(1);
-      act(() => stream.emit(browserTextFieldFrame(rect), null));
+      act(() => stream.emit(browserTextFieldFrame(rect, null), null));
 
       act(() => {
         setNativeKeyboardSnapshot({ open: true, transitioning: false }, 280);
@@ -744,6 +747,55 @@ describe("BrowserPeekTile touch translation", () => {
       }
     },
   );
+
+  it.each([
+    {
+      label:
+        "a field taller than the visible area, with its caret below the keyboard",
+      rect: { x: 20, y: 100, width: 120, height: 600 },
+      caret: { x: 20, y: 550, width: 120, height: 20 },
+      expectedPan: 186,
+    },
+    {
+      label:
+        "a field taller than the visible area and no caret, from the tap inside it",
+      rect: { x: 20, y: 100, width: 120, height: 600 },
+      caret: null,
+      expectedPan: 116,
+    },
+    {
+      label: "a field fully in view",
+      rect: { x: 20, y: 100, width: 120, height: 32 },
+      caret: { x: 20, y: 110, width: 120, height: 20 },
+      expectedPan: 0,
+    },
+  ])("pans to $label", ({ rect, caret, expectedPan }) => {
+    const stream = renderNativeTouchTile(CURRENT_SCREENCAST_LINE, {});
+    const { scroll } = viewportScrollAndFrame();
+    act(() => {
+      stream.emit(
+        { kind: "textFieldReady", hasBinaryPayload: false, supported: true },
+        null,
+      );
+    });
+    const button = overlayButton();
+    fireEvent.pointerDown(button, {
+      ...touchInit({ clientX: 400, clientY: 500, buttons: 1 }),
+      isPrimary: true,
+    });
+    emitArmed(stream);
+    fireEvent.pointerUp(
+      button,
+      touchInit({ clientX: 400, clientY: 500, buttons: 0 }),
+    );
+    act(() => stream.emit(browserTextFieldFrame(rect, caret), null));
+
+    act(() => {
+      setNativeKeyboardSnapshot({ open: true, transitioning: false }, 280);
+    });
+
+    expect(scroll.scrollTop).toBe(expectedPan);
+  });
 
   it.each([
     {

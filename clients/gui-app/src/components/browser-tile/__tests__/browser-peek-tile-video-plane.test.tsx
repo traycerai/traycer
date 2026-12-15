@@ -2107,7 +2107,9 @@ describe("BrowserPeekTile input ack", () => {
       composingStart: null,
       composingEnd: null,
       rect: { x: 10, y: 20, width: 120, height: 32 },
+      caret: null,
       appliedSeq: 0,
+      refusedSeq: null,
       sampleSeq: 0,
       ...overrides,
     };
@@ -3551,6 +3553,7 @@ describe("BrowserPeekTile input ack", () => {
           text: "cat",
           composing: false,
           replaceComposing: true,
+          expectedSelection: null,
         },
       ]);
 
@@ -3603,6 +3606,7 @@ describe("BrowserPeekTile input ack", () => {
             text: "cat",
             composing: false,
             replaceComposing: true,
+            expectedSelection: null,
           },
         ]);
         expect(mirroredEdits(stream)).toHaveLength(2);
@@ -3614,9 +3618,7 @@ describe("BrowserPeekTile input ack", () => {
       }
       expect(input.value).toBe("cat");
       expect(
-        screen.queryByText(
-          "The field changed. Some edits couldn’t be applied.",
-        ),
+        screen.queryByText("The field changed. Some typing wasn’t sent."),
       ).toBeNull();
     },
   );
@@ -3721,7 +3723,7 @@ describe("BrowserPeekTile input ack", () => {
       fireEvent.load(resumedImage);
 
       expect(
-        screen.getByText("The field changed. Some edits couldn’t be applied."),
+        screen.getByText("The field changed. Some typing wasn’t sent."),
       ).toBeTruthy();
       expect(mirroredEdits(stream)).toEqual([]);
       expect(input.value).toBe("ab");
@@ -3756,9 +3758,7 @@ describe("BrowserPeekTile input ack", () => {
         });
       }
       expect(
-        screen.queryByText(
-          "The field changed. Some edits couldn’t be applied.",
-        ),
+        screen.queryByText("The field changed. Some typing wasn’t sent."),
       ).toBeNull();
     },
   );

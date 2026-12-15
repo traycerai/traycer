@@ -13,6 +13,35 @@ export const BROWSER_FIELD_READER_READ =
 export const BROWSER_FIELD_READER_OBSERVE =
   "globalThis.traycerFieldReader?.observe()";
 
+/** UTF-16 units one field edit may insert; a longer insertion is sent in order as several. */
+export const BROWSER_TEXT_EDIT_LIMIT = 4096;
+
+/**
+ * The page selection a field edit was made against, in absolute UTF-16 units,
+ * when that selection runs past the sampled window. The edit's deletion then
+ * counts from its end, and the page applies it only while it still holds
+ * exactly this selection.
+ */
+export const browserTextEditSelectionSchema = lazySchema(() =>
+  z
+    .object({
+      start: z.number().int().nonnegative(),
+      end: z.number().int().nonnegative(),
+    })
+    .strict(),
+);
+
+const browserFieldRectSchema = lazySchema(() =>
+  z
+    .object({
+      x: z.number(),
+      y: z.number(),
+      width: z.number(),
+      height: z.number(),
+    })
+    .strict(),
+);
+
 export const browserFieldReaderSampleSchema = lazySchema(() =>
   z
     .object({
@@ -33,15 +62,9 @@ export const browserFieldReaderSampleSchema = lazySchema(() =>
       selectionEnd: z.number().int().nonnegative(),
       composingStart: z.number().int().nonnegative().nullable(),
       composingEnd: z.number().int().nonnegative().nullable(),
-      rect: z
-        .object({
-          x: z.number(),
-          y: z.number(),
-          width: z.number(),
-          height: z.number(),
-        })
-        .strict()
-        .nullable(),
+      rect: browserFieldRectSchema.nullable(),
+      /** The insertion point's line in the field, when the reader can place it. */
+      caret: browserFieldRectSchema.nullable(),
     })
     .strict(),
 );
@@ -56,20 +79,25 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
   const token = () => crypto.getRandomValues(new Uint32Array(4)).join("-");
   const splitsPair = (text, index) => index > 0 && index < text.length && text.charCodeAt(index - 1) >= 0xd800 && text.charCodeAt(index - 1) <= 0xdbff && text.charCodeAt(index) >= 0xdc00 && text.charCodeAt(index) <= 0xdfff;
   const documentToken = token();
-  let target = null, targetToken = null, mode = "keys", privateFocus = false, previous = "", running = false, animation = 0, sampleSeq = 0;
+  // privateFocus keeps the text mirror off for the rest of a focus; privateHints
+  // keeps the keyboard's learning hints off for a field that may hold a secret.
+  let target = null, targetToken = null, mode = "keys", privateFocus = false, privateHints = false, previous = "", running = false, animation = 0, sampleSeq = 0;
   let composingStart = null, composingEnd = null;
   const attribute = (element, name) => element.getAttribute(name);
   const booleanAttribute = (element, name) => {
     const value = attribute(element, name);
     return value === null ? null : value.toLowerCase() !== "false" && value.toLowerCase() !== "off";
   };
+  const secretAutocomplete = ["cc-number", "cc-csc", "one-time-code", "current-password", "new-password"];
+  // "private": passwords, card numbers and one-time codes. "keys": an ordinary
+  // field whose selection offsets the reader cannot map.
   const classify = (element, descendants) => {
     const tag = element.localName;
     const type = tag === "input" ? element.type.toLowerCase() : tag;
     const autocomplete = (attribute(element, "autocomplete") || "").toLowerCase().split(/\\s+/);
-    if (autocomplete.some((value) => value.startsWith("cc-") || ["one-time-code", "current-password", "new-password"].includes(value))) return "keys";
-    if (element.maxLength === 1 || element.ownerDocument.defaultView.getComputedStyle(element).webkitTextSecurity !== "none") return "keys";
-    if (descendants && element.isContentEditable && [...element.querySelectorAll("*")].some((child) => child.ownerDocument.defaultView.getComputedStyle(child).webkitTextSecurity !== "none")) return "keys";
+    if (autocomplete.some((value) => secretAutocomplete.includes(value))) return "private";
+    if (element.maxLength === 1 || element.ownerDocument.defaultView.getComputedStyle(element).webkitTextSecurity !== "none") return "private";
+    if (descendants && element.isContentEditable && [...element.querySelectorAll("*")].some((child) => child.ownerDocument.defaultView.getComputedStyle(child).webkitTextSecurity !== "none")) return "private";
     return (tag === "textarea" || element.isContentEditable || (tag === "input" && ["text", "search", "url", "tel"].includes(type))) ? "mirrored" : "keys";
   };
   const active = () => {
@@ -327,15 +355,70 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
       const element = event.composedPath()[0];
       if (element && (element.localName === "iframe" || element.localName === "frame")) connectFrame(element);
       uncertainDocs.delete(doc);
-      if (!element || !editable(element) || classify(element, true) !== "keys") return;
-      if (target !== element) { clearEditorCache(); lastReadMap = publishedMap = preparedField = null; reconcileRequired = false; target = element; targetToken = token(); composingStart = composingEnd = null; }
+      if (!element || !editable(element)) return;
+      const classification = classify(element, true);
+      if (classification === "mirrored") return;
+      if (target !== element) { clearEditorCache(); lastReadMap = publishedMap = preparedField = null; reconcileRequired = false; target = element; targetToken = token(); composingStart = composingEnd = null; privateHints = false; }
       mode = "keys"; privateFocus = true;
+      if (classification === "private") privateHints = true;
       watch(element.ownerDocument);
     }, true);
     doc.addEventListener("compositionstart", () => { if (!running) { composingStart = composingEnd = null; return; } const sample = read(false); composingStart = sample.selectionStart; composingEnd = sample.selectionEnd; }, true);
     doc.addEventListener("compositionupdate", (event) => { if (composingStart !== null) composingEnd = composingStart + event.data.replace(/\\r\\n?/g, "\\n").length; }, true);
     doc.addEventListener("compositionend", () => { composingStart = composingEnd = null; }, true);
   }
+  // A collapsed range gives an editor's insertion point directly.
+  const editorCaret = (element) => {
+    const selection = contentSelection(element);
+    if (!selection) return null;
+    const range = selection.getRangeAt(0).cloneRange();
+    range.collapse(false);
+    const box = [...range.getClientRects()].at(-1);
+    return box && box.height > 0 ? { top: box.top, height: box.height } : null;
+  };
+  // A textarea has no caret geometry API, and laying out a copy would add
+  // nodes the page can observe. Measure its wrapping with an offscreen canvas.
+  let caretLayout = null;
+  const wrappedLines = (context, text, width) => {
+    let lines = 1, used = 0;
+    for (const word of text.split(/(?<=\\s)/)) {
+      if (used > 0 && used + context.measureText(word.trimEnd()).width > width) { lines++; used = 0; }
+      const size = context.measureText(word).width;
+      if (size > width) { lines += Math.floor(size / width); used = size % width; } else used += size;
+    }
+    return lines;
+  };
+  const textareaCaret = (element, bounds) => {
+    if (typeof OffscreenCanvas !== "function") return null;
+    const style = element.ownerDocument.defaultView.getComputedStyle(element);
+    const font = [style.fontStyle, style.fontWeight, style.fontSize, style.fontFamily].join(" ");
+    const width = element.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    if (!(width > 0)) return null;
+    if (!caretLayout || caretLayout.font !== font || caretLayout.width !== width) {
+      const context = caretLayout?.context ?? new OffscreenCanvas(1, 1).getContext("2d");
+      if (!context) return null;
+      caretLayout = { context, font, width, lines: new Map(), value: null, end: -1, line: 0 };
+    }
+    const value = element.value, end = element.selectionEnd ?? 0;
+    if (caretLayout.value !== value || caretLayout.end !== end) {
+      const { context, lines } = caretLayout;
+      context.font = font;
+      const before = value.slice(0, end).split("\\n");
+      let line = wrappedLines(context, before[before.length - 1], width) - 1;
+      for (const text of before.slice(0, -1)) {
+        let wraps = lines.get(text);
+        if (wraps === undefined) {
+          if (lines.size >= 4096) lines.clear();
+          wraps = wrappedLines(context, text, width);
+          lines.set(text, wraps);
+        }
+        line += wraps;
+      }
+      Object.assign(caretLayout, { value, end, line });
+    }
+    const height = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.2;
+    return { top: bounds.top + element.clientTop + parseFloat(style.paddingTop) + caretLayout.line * height - element.scrollTop, height };
+  };
   const read = (emitted = true, quick = false) => {
     const focus = active();
     const element = editable(focus.element) || opaque(focus.element) ? focus.element : null;
@@ -346,15 +429,19 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
       reconcileRequired = false;
       target = element;
       targetToken = element ? token() : null;
-      mode = element ? classify(element, true) : "keys";
+      // An element the reader cannot see into may hold a secret.
+      const classification = !element ? "keys" : editable(element) ? classify(element, true) : "private";
+      mode = classification === "mirrored" ? "mirrored" : "keys";
       privateFocus = !!element && mode === "keys";
+      privateHints = classification === "private";
       composingStart = composingEnd = null;
     }
     const cache = element && element.isContentEditable && !privateFocus ? activeEditorCache(element) : null;
     if (element) {
-      const classification = editable(element) ? classify(element, !quick || !!cache?.dirty) : "keys";
-      if (classification === "keys" || uncertainDocs.has(element.ownerDocument)) privateFocus = true;
-      mode = privateFocus ? "keys" : classification;
+      const classification = editable(element) ? classify(element, !quick || !!cache?.dirty) : "private";
+      if (classification !== "mirrored" || uncertainDocs.has(element.ownerDocument)) privateFocus = true;
+      if (classification === "private") privateHints = true;
+      mode = privateFocus ? "keys" : "mirrored";
       if (mode === "keys") { clearEditorCache(); lastReadMap = publishedMap = preparedField = null; }
     }
     let text = "", start = 0, end = 0, windowStart = 0;
@@ -382,19 +469,21 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
       text = text.slice(windowStart, windowEnd);
     }
     const bounds = element?.getBoundingClientRect();
+    const line = !element || !bounds || mode !== "mirrored" ? null : element.isContentEditable ? editorCaret(element) : element.localName === "textarea" ? textareaCaret(element, bounds) : null;
     const sample = {
       documentToken, sampleSeq: emitted ? sampleSeq++ : sampleSeq, targetToken, mode,
       inputType: element ? (element.isContentEditable ? "contenteditable" : element.localName === "input" ? element.type : element.localName) : "",
       inputMode: element ? attribute(element, "inputmode") : null,
       enterKeyHint: element ? attribute(element, "enterkeyhint") : null,
-      autocapitalize: element ? attribute(element, "autocapitalize") : null,
-      autocorrect: element ? booleanAttribute(element, "autocorrect") : null,
-      spellcheck: element ? booleanAttribute(element, "spellcheck") : null,
+      autocapitalize: !element ? null : privateHints ? "none" : attribute(element, "autocapitalize"),
+      autocorrect: !element ? null : privateHints ? false : booleanAttribute(element, "autocorrect"),
+      spellcheck: !element ? null : privateHints ? false : booleanAttribute(element, "spellcheck"),
       multiline: !!element && (element.localName === "textarea" || element.isContentEditable),
       text, windowStart, selectionStart: start, selectionEnd: end,
       composingStart: mode === "mirrored" ? composingStart : null,
       composingEnd: mode === "mirrored" ? composingEnd : null,
       rect: bounds ? { x: bounds.x * focus.scaleX + focus.x, y: bounds.y * focus.scaleY + focus.y, width: bounds.width * focus.scaleX, height: bounds.height * focus.scaleY } : null,
+      caret: line ? { x: bounds.x * focus.scaleX + focus.x, y: line.top * focus.scaleY + focus.y, width: bounds.width * focus.scaleX, height: line.height * focus.scaleY } : null,
     };
     if (emitted) { publishedMap = lastReadMap; reconcileRequired = false; }
     return sample;
@@ -490,8 +579,10 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
     const reject = () => prepared ? requireReconciliation() : false;
     if (reconcileRequired || (needsPreparation && !prepared)) return false;
     if (!sameIdentity || !target || active().element !== target || !editable(target)) return reject();
-    if (classify(target, true) === "keys" || uncertainDocs.has(target.ownerDocument)) {
+    const classification = classify(target, true);
+    if (classification !== "mirrored" || uncertainDocs.has(target.ownerDocument)) {
       privateFocus = true; mode = "keys";
+      if (classification === "private") privateHints = true;
       clearEditorCache(); lastReadMap = publishedMap = preparedField = null;
       return reject();
     }
@@ -532,6 +623,8 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
     const sample = read(false);
     if (sample.documentToken !== edit.documentToken || sample.targetToken !== edit.targetToken || sample.mode !== "mirrored" || !target) return false;
     if (edit.replaceComposing && composingStart !== null) return recordPreparation(target, lastReadMap) || requireReconciliation();
+    const expected = edit.expectedSelection;
+    if (expected && (sample.selectionStart !== expected.start || sample.selectionEnd !== expected.end)) return requireReconciliation();
     const value = target.isContentEditable ? contentMap(target).text : target.value;
     const length = value.length;
     const end = Math.min(length, sample.selectionEnd);

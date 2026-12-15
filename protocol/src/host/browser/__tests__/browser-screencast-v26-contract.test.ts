@@ -60,7 +60,9 @@ const textField = {
   composingStart: null,
   composingEnd: null,
   appliedSeq: 0,
+  refusedSeq: null,
   rect: { x: 10, y: 20, width: 200, height: 32 },
+  caret: null,
 } as const;
 
 describe("browser.screencast@2.6 native input contract", () => {
@@ -190,6 +192,7 @@ describe("browser.screencast@2.6 native input contract", () => {
       deleteBefore: 0,
       deleteAfter: 0,
       replaceComposing: false,
+      expectedSelection: null,
       text: "!",
       composing: false,
     } as const;

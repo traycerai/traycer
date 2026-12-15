@@ -47,6 +47,7 @@ function composingEdit(
     deleteBefore: 0,
     deleteAfter: 0,
     replaceComposing: true,
+    expectedSelection: null,
     text,
     composing: true,
   };
@@ -463,6 +464,7 @@ describe("BrowserFieldObserver", () => {
           deleteBefore: 1,
           deleteAfter: 0,
           replaceComposing: false,
+          expectedSelection: null,
           text: "first edit",
           composing: false,
         },
@@ -486,6 +488,7 @@ describe("BrowserFieldObserver", () => {
           deleteBefore: 3,
           deleteAfter: 0,
           replaceComposing: false,
+          expectedSelection: null,
           text: "second edit",
           composing: false,
         },
@@ -607,6 +610,7 @@ describe("BrowserFieldObserver", () => {
           deleteBefore: 1,
           deleteAfter: 0,
           replaceComposing: false,
+          expectedSelection: null,
           text: "active edit",
           composing: false,
         },
@@ -634,6 +638,7 @@ describe("BrowserFieldObserver", () => {
           deleteBefore: 3,
           deleteAfter: 0,
           replaceComposing: false,
+          expectedSelection: null,
           text: "queued edit",
           composing: false,
         },
@@ -736,6 +741,7 @@ describe("BrowserFieldObserver", () => {
           deleteBefore: 1,
           deleteAfter: 0,
           replaceComposing: false,
+          expectedSelection: null,
           text: "x",
           composing: false,
         },
@@ -787,6 +793,7 @@ describe("BrowserFieldObserver", () => {
           deleteBefore: 1,
           deleteAfter: 0,
           replaceComposing: false,
+          expectedSelection: null,
           text: "y",
           composing: false,
         },
@@ -2118,6 +2125,7 @@ describe("BrowserFieldObserver", () => {
           deleteBefore: 1,
           deleteAfter: 0,
           replaceComposing: false,
+          expectedSelection: null,
           text: "first",
           composing: false,
         },
@@ -2142,6 +2150,7 @@ describe("BrowserFieldObserver", () => {
           deleteBefore: 1,
           deleteAfter: 0,
           replaceComposing: false,
+          expectedSelection: null,
           text: "second",
           composing: false,
         },
@@ -2152,6 +2161,51 @@ describe("BrowserFieldObserver", () => {
         outcome: "applied",
         sample: secondSample,
       });
+    } finally {
+      reader.subscription.release();
+      h.session.dispose();
+    }
+  });
+
+  it("hands the page the selection an edit was made against", async () => {
+    const h = setup(67);
+    const reader = subscribe(h.observer);
+    try {
+      await expect(reader.ready).resolves.toBe(true);
+      reader.subscription.setEnabled(true, 1);
+      await reader.waitForSamples(1);
+      h.session.setFieldEditHandler(h.observer.apply.bind(h.observer));
+      h.webContents.debugger.responses.set("Runtime.evaluate:prepareEdit(", {
+        result: { value: true },
+      });
+      h.webContents.debugger.responses.set("Runtime.evaluate:matches(", {
+        result: { value: true },
+      });
+      const commandStart = h.webContents.debugger.commands.length;
+
+      await h.session.dispatch(ROOT_TARGET, {
+        kind: "cdpApplyTextEdit",
+        operation: {
+          kind: "edit",
+          documentToken: sample.documentToken,
+          targetToken: sample.targetToken ?? "",
+          deleteBefore: 3000,
+          deleteAfter: 0,
+          replaceComposing: false,
+          expectedSelection: { start: 0, end: 3000 },
+          text: "x",
+          composing: false,
+        },
+      });
+
+      const prepare = h.webContents.debugger.commands
+        .slice(commandStart)
+        .find((command) =>
+          String(command.params.expression).includes("prepareEdit("),
+        );
+      expect(prepare?.params.expression).toContain(
+        '"expectedSelection":{"start":0,"end":3000}',
+      );
     } finally {
       reader.subscription.release();
       h.session.dispose();
@@ -2582,6 +2636,7 @@ describe("BrowserFieldObserver", () => {
           deleteBefore: 1,
           deleteAfter: 0,
           replaceComposing: false,
+          expectedSelection: null,
           text: "updated",
           composing: false,
         },
@@ -2950,6 +3005,7 @@ describe("BrowserFieldObserver", () => {
           deleteBefore: 1,
           deleteAfter: 0,
           replaceComposing: false,
+          expectedSelection: null,
           text: "completed by Chromium",
           composing: false,
         },
@@ -2981,6 +3037,7 @@ describe("BrowserFieldObserver", () => {
           deleteBefore: 1,
           deleteAfter: 0,
           replaceComposing: false,
+          expectedSelection: null,
           text: "must wait for raw settlement",
           composing: false,
         },
@@ -3216,6 +3273,7 @@ describe("BrowserFieldObserver", () => {
             deleteBefore: 2,
             deleteAfter: 0,
             replaceComposing: false,
+            expectedSelection: null,
             text: secret,
             composing: false,
           },
@@ -3269,6 +3327,7 @@ describe("BrowserFieldObserver", () => {
             deleteBefore: 0,
             deleteAfter: 0,
             replaceComposing: true,
+            expectedSelection: null,
             text: "composing",
             composing: true,
           },
@@ -3301,6 +3360,7 @@ describe("BrowserFieldObserver", () => {
           deleteBefore: 0,
           deleteAfter: 0,
           replaceComposing: false,
+          expectedSelection: null,
           text: secret,
           composing: false,
         },
@@ -3330,6 +3390,7 @@ describe("BrowserFieldObserver", () => {
             deleteBefore: 0,
             deleteAfter: 0,
             replaceComposing: true,
+            expectedSelection: null,
             text: "",
             composing: true,
           },
@@ -3362,6 +3423,7 @@ describe("BrowserFieldObserver", () => {
             deleteBefore: 0,
             deleteAfter: 0,
             replaceComposing: true,
+            expectedSelection: null,
             text: "",
             composing: true,
           },
@@ -3390,6 +3452,7 @@ describe("BrowserFieldObserver", () => {
             deleteBefore: 0,
             deleteAfter: 0,
             replaceComposing: true,
+            expectedSelection: null,
             text: "",
             composing: true,
           },
@@ -3429,6 +3492,7 @@ describe("BrowserFieldObserver", () => {
         deleteBefore: 0,
         deleteAfter: 0,
         replaceComposing: true,
+        expectedSelection: null,
         text: "commit text",
         composing: false,
       },
@@ -3848,6 +3912,7 @@ describe("BrowserFieldObserver", () => {
               ...composingEdit("target-1", "private composing text"),
               composing: false,
               replaceComposing: false,
+              expectedSelection: null,
             };
 
         const result = await h.session.dispatch(ROOT_TARGET, {

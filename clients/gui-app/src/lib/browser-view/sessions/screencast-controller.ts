@@ -105,6 +105,19 @@ const PENDING_TEXT_LIMIT = 4096;
 // A soft keyboard may not emit a deletion for an empty control.
 const KEY_INPUT_SENTINEL = "\u200b";
 
+/** How much of an unsent draft the field status shows, before the caret. */
+const DRAFT_PREVIEW_UNITS = 48;
+
+const FIELD_CHANGED_PASTE = "The field changed, so nothing was pasted.";
+
+/** Field types whose keyboard never corrects or capitalizes unless the page asks. */
+const PLAIN_INPUT_TYPES: ReadonlySet<string> = new Set([
+  "email",
+  "url",
+  "password",
+  "number",
+]);
+
 /** Keys that change another key's meaning and type nothing by themselves. */
 const MODIFIER_KEYS: ReadonlySet<string> = new Set([
   "Alt",
@@ -214,10 +227,12 @@ export interface ScreencastImeHandlers {
  * render ever reads, which is why it does not live in the hook.
  */
 export interface ScreencastControllerListeners {
+  /** `editConflict`: typing that could not reach the page, told once. */
   readonly onTextFieldChange: (
-    field: Pick<TextField, "rect" | "mode"> | null,
+    field: Pick<TextField, "rect" | "caret" | "mode"> | null,
     editConflict: boolean,
   ) => void;
+  readonly onFieldInputChange: (state: ScreencastFieldInput) => void;
   /**
    * The viewer took CONTROL of this tab - a press, a nav, focus in the IME -
    * as opposed to merely holding the host-side claim a hover pre-arm raised.
@@ -229,6 +244,17 @@ export interface ScreencastControllerListeners {
   readonly onLocalArmCleared: () => void;
   readonly onComposingChange: (composing: boolean) => void;
   readonly onDialogSettled: () => void;
+}
+
+/** What the tab's keyboard input offers the person right now. */
+export interface ScreencastFieldInput {
+  /**
+   * Typing the stream could not carry yet, as the field's text before the
+   * caret; `null` when everything typed has been sent.
+   */
+  readonly draft: string | null;
+  /** Whether Paste would reach the focused field now. */
+  readonly canPaste: boolean;
 }
 
 /**
@@ -325,7 +351,8 @@ export interface ScreencastController {
   readonly noteNativeInputSupport: (supported: boolean) => void;
   readonly noteTextFieldReady: (supported: boolean) => void;
   readonly noteTextField: (frame: TextField) => void;
-  readonly preparePaste: () => ((text: string) => void) | null;
+  /** Pastes the text read next into the field focused now, or says it changed. */
+  readonly preparePaste: () => (text: string) => void;
   readonly hasTextFocusSupport: () => boolean;
   readonly noteLocalFocusChange: () => void;
   readonly noteCompositionEnded: (frame: CompositionEnded) => void;
@@ -875,8 +902,6 @@ export function createScreencastController(options: {
   let textFocusSupported: boolean | null = null;
   let textFocusDocument: number | null = null;
   let localFocusVersion = 0;
-  let pasteTargetVersion = 0;
-  let pasteEditRevision = 0;
   let nextFocusTap = 0;
   let pendingFocusTap: PendingTextFocusTap | null = null;
   let textFocusEditable: boolean | null = null;
@@ -1223,6 +1248,7 @@ export function createScreencastController(options: {
         fieldIsFocused() &&
         shouldBufferFieldAction())
     ) {
+      if (dropsUnmirroredTyping(input)) return;
       heldFieldActions.push({ kind: "input", input });
       return;
     }
@@ -1286,6 +1312,20 @@ export function createScreencastController(options: {
     (restampResumedKeys &&
       captureMode === "jpeg" &&
       presentedCastSequence() === null);
+
+  const isTyping = (input: ControllerInput): boolean =>
+    input.kind === "insertText" ||
+    (input.kind === "key" && input.frame.type !== "keyUp");
+
+  /**
+   * Typing for a field with no mirror can be neither shown nor checked
+   * against its field later, so a lost stream does not keep it.
+   */
+  const dropsUnmirroredTyping = (input: ControllerInput): boolean => {
+    if (streamOpen || isMirroring()) return false;
+    if (isTyping(input)) publishField(true);
+    return true;
+  };
 
   const isNavigationFrame = (frame: ControllerInput): boolean =>
     frame.kind === "navigate" ||
@@ -1364,6 +1404,11 @@ export function createScreencastController(options: {
   };
 
   const flushFieldEdits = (): void => {
+    sendFieldEdits();
+    publishFieldInput();
+  };
+
+  const sendFieldEdits = (): void => {
     if (fieldOutputBlocked()) return;
     if (textField !== null) validateHeldEdits(textField);
     const pending = fieldMirror.unacknowledged();
@@ -1450,11 +1495,46 @@ export function createScreencastController(options: {
       cancelFieldSelection();
       return;
     }
-    if (pendingSelection?.start !== start || pendingSelection.end !== end)
-      pasteEditRevision += 1;
     pendingSelection = { start, end };
     if (selectionFrame === null)
       selectionFrame = requestAnimationFrame(flushFieldSelection);
+  };
+
+  const canPasteNow = (): boolean => {
+    const input = keyInput();
+    return (
+      inputEnabled &&
+      activeDialog === null &&
+      isMirroring() &&
+      input !== null &&
+      document.activeElement === input
+    );
+  };
+
+  const unsentDraft = (): string | null => {
+    if (
+      mirrorValue === null ||
+      !isMirroring() ||
+      !fieldTransportBlocked() ||
+      !fieldMirror.hasUnsentTyping(lastSentEditSeq)
+    )
+      return null;
+    const caret = mirrorValue.selectionEnd;
+    let from = Math.max(0, caret - DRAFT_PREVIEW_UNITS);
+    const code = mirrorValue.text.charCodeAt(from);
+    if (from > 0 && code >= 0xdc00 && code <= 0xdfff) from += 1;
+    const text = mirrorValue.text.slice(from, caret).replace(/\s+/g, " ");
+    if (text.trim() === "") return null;
+    return from > 0 ? `…${text}` : text;
+  };
+
+  let fieldInput: ScreencastFieldInput = { draft: null, canPaste: false };
+  const publishFieldInput = (): void => {
+    const draft = unsentDraft();
+    const canPaste = canPasteNow();
+    if (draft === fieldInput.draft && canPaste === fieldInput.canPaste) return;
+    fieldInput = { draft, canPaste };
+    listeners.onFieldInputChange(fieldInput);
   };
 
   const publishField = (conflict: boolean): void => {
@@ -1462,9 +1542,14 @@ export function createScreencastController(options: {
     listeners.onTextFieldChange(
       textField === null || textField.targetToken === null
         ? null
-        : { rect: textField.rect, mode: textField.mode },
+        : {
+            rect: textField.rect,
+            caret: textField.caret,
+            mode: textField.mode,
+          },
       conflict,
     );
+    publishFieldInput();
   };
 
   const acceptFieldEdit = (seq: number): void => {
@@ -1484,23 +1569,23 @@ export function createScreencastController(options: {
     rejectedMark = null;
     if (before === null) return;
     const after = readMirrorControl(input);
-    if (before.text !== after.text) pasteEditRevision += 1;
-    const edit = fieldMirror.edit(
+    const edits = fieldMirror.edit(
       before,
       after,
       mirrorComposing,
       mirrorWindowStart,
     );
-    if (edit !== null) {
-      acceptFieldEdit(edit.editSeq);
-      const applied = applyTextFieldEdit(before, edit);
+    if (edits !== null && edits.length !== 0) {
+      for (const edit of edits) acceptFieldEdit(edit.editSeq);
+      // Only a single edit can carry a mark.
+      const applied = applyTextFieldEdit(before, mirrorWindowStart, edits[0]);
       mirrorValue = {
         ...after,
-        composingStart: applied.composingStart,
-        composingEnd: applied.composingEnd,
+        composingStart: edits.length === 1 ? applied.composingStart : null,
+        composingEnd: edits.length === 1 ? applied.composingEnd : null,
       };
       flushFieldEdits();
-    } else if (before.text !== after.text) {
+    } else if (edits === null) {
       if (mirrorComposing) {
         mirrorValue = before;
         rejectedMark = "oversize";
@@ -1526,18 +1611,18 @@ export function createScreencastController(options: {
     input.setAttribute("inputmode", mode);
     if (frame.enterKeyHint === null) input.removeAttribute("enterkeyhint");
     else input.setAttribute("enterkeyhint", frame.enterKeyHint);
-    if (frame.mode === "keys") {
-      input.setAttribute("autocapitalize", "none");
-      input.setAttribute("autocorrect", "off");
-      input.spellcheck = false;
-      return;
-    }
-    if (frame.autocapitalize === null) input.removeAttribute("autocapitalize");
-    else input.setAttribute("autocapitalize", frame.autocapitalize);
-    if (frame.autocorrect === null) input.removeAttribute("autocorrect");
-    else input.setAttribute("autocorrect", frame.autocorrect ? "on" : "off");
-    if (frame.spellcheck === null) input.removeAttribute("spellcheck");
-    else input.spellcheck = frame.spellcheck;
+    // The page's own hints, on every field; the reader turns them off for a
+    // field that may hold a secret.
+    const plain = PLAIN_INPUT_TYPES.has(frame.inputType);
+    const autocapitalize = frame.autocapitalize ?? (plain ? "none" : null);
+    const autocorrect = frame.autocorrect ?? (plain ? false : null);
+    const spellcheck = frame.spellcheck ?? (plain ? false : null);
+    if (autocapitalize === null) input.removeAttribute("autocapitalize");
+    else input.setAttribute("autocapitalize", autocapitalize);
+    if (autocorrect === null) input.removeAttribute("autocorrect");
+    else input.setAttribute("autocorrect", autocorrect ? "on" : "off");
+    if (spellcheck === null) input.removeAttribute("spellcheck");
+    else input.spellcheck = spellcheck;
   };
 
   const fieldTargetChanged = (frame: TextField): boolean =>
@@ -1552,10 +1637,12 @@ export function createScreencastController(options: {
     document.activeElement === resumeField.input &&
     localFocusVersion === resumeField.focusVersion;
 
-  const settleResumeFocus = (): void => {
-    if (resumeField === null) return;
-    if (!resumeStillFocused()) retireFieldMirror();
+  /** Answers whether retiring the resumed field dropped typing. */
+  const settleResumeFocus = (): boolean => {
+    if (resumeField === null) return false;
+    const lost = !resumeStillFocused() && retireFieldMirror();
     resumeField = null;
+    return lost;
   };
 
   const applyFieldValue = (
@@ -1593,15 +1680,8 @@ export function createScreencastController(options: {
     value: TextFieldValue,
     changed: boolean,
   ): void => {
-    const before = readMirrorControl(input);
     applyFieldAttributes(input, frame);
     applyFieldValue(input, frame, value, changed);
-    if (
-      before.text !== input.value ||
-      before.selectionStart !== input.selectionStart ||
-      before.selectionEnd !== input.selectionEnd
-    )
-      pasteEditRevision += 1;
   };
 
   const validateHeldEdits = (frame: TextField): void => {
@@ -1638,6 +1718,10 @@ export function createScreencastController(options: {
         rejectedMark = "displaced";
       beforeMirrorInput = null;
     }
+    renumberHeldEdits(renumbered);
+  };
+
+  const renumberHeldEdits = (renumbered: ReadonlyMap<number, number>): void => {
     heldFieldActions = heldFieldActions.flatMap<HeldFieldAction>((action) => {
       if (action.kind === "input") return [action];
       const seq = renumbered.get(action.seq);
@@ -1645,35 +1729,47 @@ export function createScreencastController(options: {
     });
   };
 
+  /**
+   * Nothing typed against the field as it was carries into `frame`. Answers
+   * whether unsent typing was dropped.
+   */
+  const leaveFieldState = (frame: TextField): boolean => {
+    setPendingKey(null);
+    cancelFieldSelection();
+    dropHeldFieldActions();
+    let lost = false;
+    if (textField !== null && textField.mode !== frame.mode) {
+      lost = fieldMirror.hasUnsentTyping(lastSentEditSeq);
+      fieldMirror.reset(lastSentEditSeq);
+    }
+    if (textField !== null && openComposition !== null)
+      discardPageComposition();
+    if (mirrorComposing) {
+      discardCompositionEnd = true;
+      composing = false;
+      listeners.onComposingChange(false);
+      endNativeComposition();
+    }
+    mirrorComposing = false;
+    rejectedMark = null;
+    beforeMirrorInput = null;
+    return lost;
+  };
+
   const noteTextField = (frame: TextField): void => {
     if (!streamOpen) return;
     const resumingField = resumeStillFocused();
-    settleResumeFocus();
-    const changed = fieldTargetChanged(frame);
-    if (!changed) flushFieldSelection();
-    if (changed) {
-      setPendingKey(null);
-      cancelFieldSelection();
-      dropHeldFieldActions();
-      if (textField !== null && textField.mode !== frame.mode)
-        fieldMirror.reset(lastSentEditSeq);
-      if (textField !== null && openComposition !== null)
-        discardPageComposition();
-      if (mirrorComposing) {
-        discardCompositionEnd = true;
-        composing = false;
-        listeners.onComposingChange(false);
-        endNativeComposition();
-      }
-      mirrorComposing = false;
-      rejectedMark = null;
-      beforeMirrorInput = null;
-    }
+    let lost = settleResumeFocus();
+    // A refusal leaves the field as the page holds it, like a new target.
+    const changed = fieldTargetChanged(frame) || frame.refusedSeq !== null;
+    if (changed) lost = leaveFieldState(frame) || lost;
+    else flushFieldSelection();
+    // A notice outlives its field only into the first sample after a reset.
+    const keepsNotice = fieldEditConflict && (!changed || textField === null);
     textField = frame;
     const reconciliation = fieldMirror.reconcile(frame, lastSentEditSeq);
-    publishField(
-      reconciliation.editConflict || (!changed && fieldEditConflict),
-    );
+    if (frame.refusedSeq !== null) lastSentEditSeq = frame.appliedSeq;
+    publishField(lost || reconciliation.editConflict || keepsNotice);
     resumeFieldActions(resumingField && !changed, reconciliation);
     mirrorReadyToSend = true;
     const input = refs.imeInputRef.current;
@@ -1683,8 +1779,13 @@ export function createScreencastController(options: {
     if (activeArmEpoch !== null) flushPendingInput();
   };
 
-  const retireFieldMirror = (): void => {
+  /**
+   * Answers whether unsent typing was dropped, which it also tells. A notice
+   * already shown stays until the person types again.
+   */
+  const retireFieldMirror = (): boolean => {
     resumeField = null;
+    const lost = fieldMirror.hasUnsentTyping(lastSentEditSeq);
     const hadFieldMirror = textField?.mode === "mirrored";
     const hadComposition = mirrorComposing;
     if (hadComposition) {
@@ -1710,9 +1811,10 @@ export function createScreencastController(options: {
         input.setSelectionRange(1, 1);
       }
     }
-    publishField(false);
+    publishField(lost || fieldEditConflict);
     if (hadComposition) endNativeComposition();
     flushFieldEdits();
+    return lost;
   };
 
   const disableFieldMirror = (): void => {
@@ -1722,10 +1824,6 @@ export function createScreencastController(options: {
 
   const pasteText = (text: string): void => {
     if (!inputEnabled || text === "" || activeDialog !== null) return;
-    if (isMirroring() && text.length > 4096) {
-      toast.error("Clipboard text is too long to paste.");
-      return;
-    }
     if (!isMirroring()) {
       commitText(text, typedStamp());
       return;
@@ -1739,50 +1837,22 @@ export function createScreencastController(options: {
     recordMirrorInput(input);
   };
 
-  const preparePaste = (): ((text: string) => void) | null => {
-    const input = keyInput();
-    const epoch = activeArmEpoch;
-    const field = textField;
-    if (
-      !inputEnabled ||
-      !isMirroring() ||
-      field === null ||
-      field.targetToken === null ||
-      input === null ||
-      document.activeElement !== input ||
-      epoch === null
-    )
-      return null;
-    const documentToken = field.documentToken;
-    const targetToken = field.targetToken;
-    const focusVersion = localFocusVersion;
-    const targetVersion = pasteTargetVersion;
-    const documentRevision = textFocusDocument;
-    const editRevision = pasteEditRevision;
-    const value = input.value;
-    const selectionStart = input.selectionStart;
-    const selectionEnd = input.selectionEnd;
-    const controlUnchanged = (): boolean =>
-      inputEnabled &&
-      input.value === value &&
-      input.selectionStart === selectionStart &&
-      input.selectionEnd === selectionEnd &&
-      !composing;
+  const preparePaste = (): ((text: string) => void) => {
+    const field = canPasteNow() ? textField : null;
+    const documentToken = field?.documentToken ?? null;
+    const targetToken = field?.targetToken ?? null;
+    // The text goes where the caret is when it arrives, in the same field only.
     return (text) => {
       if (
-        !isMirroring() ||
-        keyInput() !== input ||
-        document.activeElement !== input ||
-        activeArmEpoch !== epoch ||
-        localFocusVersion !== focusVersion ||
-        pasteTargetVersion !== targetVersion ||
-        pasteEditRevision !== editRevision ||
-        !controlUnchanged() ||
-        textFocusDocument !== documentRevision ||
-        (textField?.documentToken ?? null) !== documentToken ||
-        (textField?.targetToken ?? null) !== targetToken
-      )
+        targetToken === null ||
+        !canPasteNow() ||
+        composing ||
+        textField?.documentToken !== documentToken ||
+        textField.targetToken !== targetToken
+      ) {
+        toast.error(FIELD_CHANGED_PASTE);
         return;
+      }
       pasteText(text);
     };
   };
@@ -1890,6 +1960,7 @@ export function createScreencastController(options: {
     if (reason !== "reconnect" && !keepLegacyFocus && isCoarsePointer())
       closeTextKeyboard(null);
     const legacyReady = !textFieldSupported || textField?.mode === "keys";
+    const lost = fieldMirror.hasUnsentTyping(lastSentEditSeq);
     textField = null;
     fieldMirror.reset(lastSentEditSeq);
     heldFieldActions = [];
@@ -1898,7 +1969,7 @@ export function createScreencastController(options: {
     mirrorComposing = false;
     rejectedMark = null;
     mirrorReadyToSend = legacyReady;
-    publishField(false);
+    publishField(lost);
   };
 
   const resetLocalArmRefs = (reason: ArmReset): number | null => {
@@ -2354,6 +2425,7 @@ export function createScreencastController(options: {
    * the transient input.
    */
   const commitText = (text: string, stamp: TypedStamp): void => {
+    if (fieldEditConflict) publishField(false);
     if (shouldHoldFieldInput()) {
       sendInput({ kind: "insertText", text, ...stamp });
       return;
@@ -2957,8 +3029,22 @@ export function createScreencastController(options: {
     return true;
   };
 
+  /**
+   * Leaving the page needs no answer from it: caret reads and the waits on
+   * them are retired, and what was typed goes ahead of the navigation.
+   */
+  const departField = (): void => {
+    renumberHeldEdits(fieldMirror.retireReads(lastSentEditSeq));
+    heldFieldActions = heldFieldActions.filter(
+      (action) => action.kind !== "wait",
+    );
+    flushFieldEdits();
+  };
+
   const requestNav = (frame: ScreencastNavInput): void => {
     if (!inputEnabled) return;
+    if (isMirroring()) departField();
+    // Only a stream that cannot carry the typing yet keeps it ahead.
     if (
       isMirroring() &&
       (heldFieldActions.length !== 0 ||
@@ -4033,7 +4119,6 @@ export function createScreencastController(options: {
     )
       return false;
     flushFieldSelection();
-    pasteEditRevision += 1;
     if (activeArmEpoch === null) armForGesture();
     const stamp = typedStamp();
     const { identity, down } = prepareKeyDown(event, stamp);
@@ -4359,6 +4444,7 @@ export function createScreencastController(options: {
       inputEnabled = enabled;
       if (!enabled) clearLocalArm(true);
       else resetTransientInput();
+      publishFieldInput();
     },
     setFrameSize: (next) => {
       frameSize = next;
@@ -4372,6 +4458,7 @@ export function createScreencastController(options: {
         retireMirroredComposition();
         invalidateLegacyTextTarget("displaced");
       }
+      publishFieldInput();
     },
     notePresentedFrame: (frame) => {
       if (frame.run < retiredBefore) return false;
@@ -4467,6 +4554,7 @@ export function createScreencastController(options: {
       localFocusVersion += 1;
       if (sameResumeFocus && resumeField !== null)
         resumeField = { ...resumeField, focusVersion: localFocusVersion };
+      publishFieldInput();
     },
     noteCompositionEnded: (frame) => {
       pendingInput = pendingInput.filter(
@@ -4498,6 +4586,15 @@ export function createScreencastController(options: {
     noteStreamLost: (redials) => {
       const wasStreamOpen = streamOpen;
       compositionCapability = null;
+      if (
+        !isMirroring() &&
+        heldFieldActions.some(
+          (action) => action.kind === "input" && isTyping(action.input),
+        )
+      ) {
+        dropHeldFieldActions();
+        publishField(true);
+      }
       rememberResumeField(redials, wasStreamOpen);
       preserveFieldOnLoss =
         redials &&
@@ -4525,6 +4622,7 @@ export function createScreencastController(options: {
         textFocusEditable = null;
       }
       preserveFieldOnLoss = false;
+      publishFieldInput();
     },
     noteStreamDetached: () => {
       if (resumeField !== null || textField?.mode === "mirrored")
@@ -4759,7 +4857,6 @@ export function createScreencastController(options: {
       onPointerDown: (event) => {
         if (!inputEnabled) return;
         if (options.readInputHeld?.() === true) return;
-        pasteTargetVersion += 1;
         if (event.pointerType === "touch" && readNativeTouch?.() === true) {
           onNativeTouchDown(event);
           return;
@@ -4924,7 +5021,6 @@ export function createScreencastController(options: {
         if (!inputEnabled) return;
         if (isMirroring()) {
           setPendingKey(null);
-          pasteEditRevision += 1;
           discardCompositionEnd = false;
           rejectedMark = null;
           queueFieldSelection(event.currentTarget);

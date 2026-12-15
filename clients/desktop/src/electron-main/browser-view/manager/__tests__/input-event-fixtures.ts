@@ -48,4 +48,5 @@ export const FIELD_SAMPLE: BrowserFieldReaderSample = {
   composingStart: null,
   composingEnd: null,
   rect: null,
+  caret: null,
 };

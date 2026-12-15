@@ -1,3 +1,20 @@
+import { BROWSER_TEXT_EDIT_LIMIT } from "@traycer/protocol/host/browser/field-reader";
+
+/**
+ * A longer insertion goes as this many ordered pieces at most, which keeps a
+ * paste well inside the host's per-second input budget.
+ */
+const MAX_EDIT_PIECES = 16;
+
+interface SelectionRange {
+  readonly start: number;
+  readonly end: number;
+}
+
+interface ClippedSelection extends SelectionRange {
+  readonly windowStart: number;
+}
+
 /** Offsets in snapshots and edits are UTF-16 code units, like DOM selections. */
 interface TextFieldSnapshot {
   readonly documentToken: string;
@@ -9,6 +26,7 @@ interface TextFieldSnapshot {
   readonly composingStart: number | null;
   readonly composingEnd: number | null;
   readonly appliedSeq: number;
+  readonly refusedSeq: number | null;
 }
 
 interface TextFieldEdit {
@@ -21,6 +39,11 @@ interface TextFieldEdit {
   readonly replaceComposing: boolean;
   readonly text: string;
   readonly composing: boolean;
+  /**
+   * The page selection the edit replaces, in absolute offsets, when it runs
+   * past the sampled window. The deletion then counts from its end.
+   */
+  readonly expectedSelection: SelectionRange | null;
 }
 
 interface TextFieldSelection {
@@ -138,17 +161,30 @@ interface Replacement {
   readonly committed: FieldState | null;
 }
 
+/** Where an edit's deletion counts from, in the window's offsets. */
+function editAnchor(state: FieldState, edit: TextFieldEdit): number {
+  return edit.expectedSelection === null
+    ? state.value.selectionEnd
+    : edit.expectedSelection.end - state.windowStart;
+}
+
 function replacementRange(
   state: FieldState,
   edit: TextFieldEdit,
 ): ReplacementRange | null {
   const { value, windowStart } = state;
+  const anchor = editAnchor(state, edit);
   const start = edit.replaceComposing
     ? value.composingStart
-    : value.selectionEnd - edit.deleteBefore;
+    : anchor - edit.deleteBefore;
+  // A selection past the window can be compared only up to the window's end.
+  const limit =
+    edit.expectedSelection === null
+      ? Number.POSITIVE_INFINITY
+      : value.text.length;
   const end = edit.replaceComposing
     ? value.composingEnd
-    : value.selectionEnd + edit.deleteAfter;
+    : Math.min(anchor + edit.deleteAfter, limit);
   if (
     start === null ||
     end === null ||
@@ -168,11 +204,15 @@ function compatibleEdit(
   if (replacement === undefined) return false;
   const expected = replacement.range;
   const actual = replacementRange(current, edit);
+  const selection = edit.expectedSelection;
   return (
     expected !== null &&
     actual !== null &&
     expected.start === actual.start &&
-    expected.text === actual.text
+    expected.text === actual.text &&
+    (selection === null ||
+      (current.windowStart + current.value.selectionStart === selection.start &&
+        current.windowStart + current.value.selectionEnd === selection.end))
   );
 }
 
@@ -236,21 +276,23 @@ function changedTextRange(
   return { start, oldEnd, newEnd };
 }
 
-/** Replay an edit against the page's current selection or marked region. */
+/** Replay an edit against the page's selection or marked region. */
 export function applyTextFieldEdit(
   value: TextFieldValue,
+  windowStart: number,
   edit: TextFieldEdit,
 ): TextFieldValue {
   const marked =
     edit.replaceComposing &&
     value.composingStart !== null &&
     value.composingEnd !== null;
+  const anchor = editAnchor({ windowStart, value }, edit);
   const start = marked
     ? value.composingStart
-    : clamp(value.selectionEnd - edit.deleteBefore, value.text.length);
+    : clamp(anchor - edit.deleteBefore, value.text.length);
   const end = marked
     ? value.composingEnd
-    : clamp(value.selectionEnd + edit.deleteAfter, value.text.length);
+    : clamp(anchor + edit.deleteAfter, value.text.length);
   const text = value.text.slice(0, start) + edit.text + value.text.slice(end);
   const cursor = start + edit.text.length;
   return {
@@ -269,11 +311,11 @@ function replayOperation(
 ): TextFieldValue {
   const { value, windowStart } = state;
   if (operation.kind === "textEdit")
-    return applyTextFieldEdit(value, operation);
+    return applyTextFieldEdit(value, windowStart, operation);
   if (operation.kind === "textRead")
     return prediction === undefined
       ? value
-      : applyTextFieldEdit(value, prediction);
+      : applyTextFieldEdit(value, windowStart, prediction);
   const local = (offset: number): number =>
     clamp(offset - windowStart, value.text.length);
   return {
@@ -299,6 +341,62 @@ function baselineAfter(
   };
 }
 
+/** The snapshot's text and offsets within its own window. */
+function windowValue(snapshot: TextFieldSnapshot): TextFieldValue {
+  const local = (offset: number): number =>
+    clamp(offset - snapshot.windowStart, snapshot.text.length);
+  return {
+    text: snapshot.text,
+    selectionStart: local(snapshot.selectionStart),
+    selectionEnd: local(snapshot.selectionEnd),
+    composingStart:
+      snapshot.composingStart === null ? null : local(snapshot.composingStart),
+    composingEnd:
+      snapshot.composingEnd === null ? null : local(snapshot.composingEnd),
+  };
+}
+
+/** The marked text a change stays inside, or `null`. */
+function replacedMark(
+  before: TextFieldValue,
+  range: { readonly start: number; readonly oldEnd: number },
+): SelectionRange | null {
+  const { composingStart: start, composingEnd: end } = before;
+  return start !== null &&
+    end !== null &&
+    range.start >= start &&
+    range.oldEnd <= end
+    ? { start, end }
+    : null;
+}
+
+/** Ordered pieces within the wire limit, never splitting a surrogate pair. */
+function editPieces(text: string): string[] {
+  if (text.length <= BROWSER_TEXT_EDIT_LIMIT) return [text];
+  const pieces: string[] = [];
+  for (let from = 0; from < text.length;) {
+    let to = Math.min(text.length, from + BROWSER_TEXT_EDIT_LIMIT);
+    if (splitsSurrogatePair(text, to)) to -= 1;
+    pieces.push(text.slice(from, to));
+    from = to;
+  }
+  return pieces;
+}
+
+/** The snapshot's selection when it runs past the sampled window. */
+function clippedSelection(
+  snapshot: TextFieldSnapshot,
+): ClippedSelection | null {
+  return snapshot.selectionStart >= snapshot.windowStart &&
+    snapshot.selectionEnd > snapshot.windowStart + snapshot.text.length
+    ? {
+        windowStart: snapshot.windowStart,
+        start: snapshot.selectionStart,
+        end: snapshot.selectionEnd,
+      }
+    : null;
+}
+
 /** The same target's outstanding edits survive snapshots and reconnects. */
 export class TextFieldMirror {
   private documentToken: string | null = null;
@@ -314,6 +412,8 @@ export class TextFieldMirror {
   // replacement must stay tied to the range the user actually edited.
   private readonly replacements = new WeakMap<TextFieldEdit, Replacement>();
   private needsValidation = false;
+  /** The page's whole selection while the window shows only part of it. */
+  private clipped: ClippedSelection | null = null;
 
   reset(lastSentSequence: number): void {
     this.documentToken = null;
@@ -326,6 +426,52 @@ export class TextFieldMirror {
     this.needsValidation = false;
     this.awaitingSnapshot = false;
     this.sentBeforeReconnect = 0;
+    this.clipped = null;
+  }
+
+  private sentThrough(lastSentSequence: number): number {
+    return this.awaitingSnapshot ? this.sentBeforeReconnect : lastSentSequence;
+  }
+
+  /** Whether a pending operation numbered above `editSeq` changes the text. */
+  private typedAfter(editSeq: number): boolean {
+    return this.pending.some(
+      (operation) =>
+        operation.editSeq > editSeq &&
+        (operation.kind === "textEdit" ||
+          this.predictions.has(operation.editSeq)),
+    );
+  }
+
+  /** Whether typing not yet sent would be lost if the pending tail were dropped. */
+  hasUnsentTyping(lastSentSequence: number): boolean {
+    return this.typedAfter(this.sentThrough(lastSentSequence));
+  }
+
+  /**
+   * Drops every caret read, so nothing waits on the page's answer to one.
+   * Unsent operations close the gaps; answers which renumbered whom.
+   */
+  retireReads(lastSentSequence: number): ReadonlyMap<number, number> {
+    const sent = this.sentThrough(lastSentSequence);
+    const renumbered = new Map<number, number>();
+    const pending: TextFieldOperation[] = [];
+    const states: FieldState[] = [];
+    let next = sent + 1;
+    for (const [index, operation] of this.pending.entries()) {
+      if (operation.kind === "textRead") {
+        this.predictions.delete(operation.editSeq);
+        continue;
+      }
+      const editSeq = operation.editSeq <= sent ? operation.editSeq : next++;
+      renumbered.set(operation.editSeq, editSeq);
+      pending.push(this.renumber(operation, editSeq));
+      states.push(this.states[index]);
+    }
+    this.pending = pending;
+    this.states = states;
+    this.nextSequence = next;
+    return renumbered;
   }
 
   expectNewSubscription(lastSentSequence: number): void {
@@ -411,6 +557,7 @@ export class TextFieldMirror {
     this.predictions = predictions;
     this.states = states;
     this.base = { windowStart, value: initial };
+    this.clipped = pending.length === 0 ? clippedSelection(snapshot) : null;
     return {
       value,
       renumbered,
@@ -447,27 +594,25 @@ export class TextFieldMirror {
     const changed =
       this.documentToken !== snapshot.documentToken ||
       this.targetToken !== snapshot.targetToken;
-    const local = (offset: number): number =>
-      clamp(offset - snapshot.windowStart, snapshot.text.length);
-    const initial: TextFieldValue = {
-      text: snapshot.text,
-      selectionStart: local(snapshot.selectionStart),
-      selectionEnd: local(snapshot.selectionEnd),
-      composingStart:
-        snapshot.composingStart === null
-          ? null
-          : local(snapshot.composingStart),
-      composingEnd:
-        snapshot.composingEnd === null ? null : local(snapshot.composingEnd),
-    };
+    const initial = windowValue(snapshot);
     if (changed) {
       this.documentToken = snapshot.documentToken;
       this.targetToken = snapshot.targetToken;
     }
     this.needsValidation = false;
+    if (snapshot.refusedSeq !== null)
+      return this.restartAfterRefusal(snapshot, initial);
+    // Typing for another field is never replayed here; dropping it is told.
+    const lost = changed && this.hasUnsentTyping(lastSentSequence);
     if (this.awaitingSnapshot) {
       if (changed) this.pending = [];
-      return this.rebuildTail(snapshot, changed, initial, lastSentSequence);
+      const reconciliation = this.rebuildTail(
+        snapshot,
+        changed,
+        initial,
+        lastSentSequence,
+      );
+      return lost ? { ...reconciliation, editConflict: true } : reconciliation;
     }
     if (changed) {
       this.pending = [];
@@ -511,11 +656,39 @@ export class TextFieldMirror {
       }
       this.states.push({ windowStart: snapshot.windowStart, value });
     }
+    this.clipped =
+      this.pending.length === 0 ? clippedSelection(snapshot) : null;
     return {
       value,
       renumbered: null,
       matchedTail: true,
-      editConflict: false,
+      editConflict: lost,
+      displacedMark: false,
+    };
+  }
+
+  /**
+   * The host dropped the refused edit and everything after it, and takes the
+   * next edit as `appliedSeq + 1`. The field is what the page now holds.
+   */
+  private restartAfterRefusal(
+    snapshot: TextFieldSnapshot,
+    initial: TextFieldValue,
+  ): FieldReconciliation {
+    const lost = this.typedAfter(snapshot.appliedSeq);
+    this.pending = [];
+    this.predictions.clear();
+    this.states = [];
+    this.awaitingSnapshot = false;
+    this.sentBeforeReconnect = 0;
+    this.nextSequence = snapshot.appliedSeq + 1;
+    this.base = { windowStart: snapshot.windowStart, value: initial };
+    this.clipped = clippedSelection(snapshot);
+    return {
+      value: initial,
+      renumbered: new Map(),
+      matchedTail: false,
+      editConflict: lost,
       displacedMark: false,
     };
   }
@@ -543,6 +716,7 @@ export class TextFieldMirror {
       replaceComposing: false,
       text: after.text.slice(start, newEnd),
       composing: false,
+      expectedSelection: null,
     };
     if (this.pending.length === 0) this.base = { windowStart, value: before };
     this.pending.push(read);
@@ -552,51 +726,117 @@ export class TextFieldMirror {
     return read;
   }
 
+  /**
+   * The edits that turn `before` into `after`: none when the text is the same,
+   * several ordered pieces for a long insertion, `null` when it cannot be sent.
+   */
   edit(
     before: TextFieldValue,
     after: TextFieldValue,
     composing: boolean,
     windowStart: number,
-  ): TextFieldEdit | null {
-    if (this.documentToken === null || this.targetToken === null) return null;
-    const { start, oldEnd, newEnd } = changedTextRange(before, after);
-    if (start === oldEnd && start === newEnd) return null;
-    const replaceComposing =
-      before.composingStart !== null &&
-      before.composingEnd !== null &&
-      start >= before.composingStart &&
-      oldEnd <= before.composingEnd;
-    const inserted = replaceComposing
-      ? after.text.slice(
-          before.composingStart,
-          before.composingEnd + after.text.length - before.text.length,
-        )
-      : after.text.slice(start, newEnd);
-    if (inserted.length > 4096) return null;
-    const edit: TextFieldEdit = {
-      kind: "textEdit",
-      editSeq: this.nextSequence++,
-      documentToken: this.documentToken,
-      targetToken: this.targetToken,
-      deleteBefore: Math.max(0, before.selectionEnd - start),
+  ): readonly TextFieldEdit[] | null {
+    const { documentToken, targetToken } = this;
+    if (documentToken === null || targetToken === null) return null;
+    const range = changedTextRange(before, after);
+    const { start, oldEnd, newEnd } = range;
+    if (start === oldEnd && start === newEnd) return [];
+    const mark = replacedMark(before, range);
+    const replaceComposing = mark !== null;
+    const pieces = editPieces(
+      mark === null
+        ? after.text.slice(start, newEnd)
+        : after.text.slice(
+            mark.start,
+            mark.end + after.text.length - before.text.length,
+          ),
+    );
+    if (pieces.length > MAX_EDIT_PIECES || (composing && pieces.length > 1))
+      return null;
+    const expectedSelection = replaceComposing
+      ? null
+      : this.wholeSelection(before, windowStart);
+    const deleteBefore =
+      expectedSelection === null
+        ? Math.max(0, before.selectionEnd - start)
+        : expectedSelection.end - (windowStart + start);
+    // The first piece replaces; the rest insert at the caret it leaves.
+    const replacement = {
+      deleteBefore,
       deleteAfter: Math.max(0, oldEnd - before.selectionEnd),
       replaceComposing,
-      text: inserted,
-      composing,
+      expectedSelection,
+    };
+    const insertion = {
+      deleteBefore: 0,
+      deleteAfter: 0,
+      replaceComposing: false,
+      expectedSelection: null,
     };
     if (this.pending.length === 0) this.base = { windowStart, value: before };
+    const edits: TextFieldEdit[] = [];
+    let value = before;
+    for (const [index, text] of pieces.entries()) {
+      const edit: TextFieldEdit = {
+        kind: "textEdit",
+        editSeq: this.nextSequence++,
+        documentToken,
+        targetToken,
+        text,
+        composing,
+        ...(index === 0 ? replacement : insertion),
+      };
+      const next = this.recordEdit(
+        edit,
+        value,
+        index === pieces.length - 1 ? after : null,
+        windowStart,
+      );
+      edits.push(edit);
+      value = next;
+    }
+    return edits;
+  }
+
+  /**
+   * The window shows only the start of a long selection. Replacing it
+   * replaces all of it, so the edit names the whole selection.
+   */
+  private wholeSelection(
+    before: TextFieldValue,
+    windowStart: number,
+  ): SelectionRange | null {
+    const clipped = this.clipped;
+    if (
+      clipped === null ||
+      clipped.windowStart !== windowStart ||
+      before.selectionStart !== clipped.start - windowStart ||
+      before.selectionEnd !== before.text.length
+    )
+      return null;
+    return { start: clipped.start, end: clipped.end };
+  }
+
+  /** Queues one edit and answers the value after it; the last one ends at `after`. */
+  private recordEdit(
+    edit: TextFieldEdit,
+    before: TextFieldValue,
+    after: TextFieldValue | null,
+    windowStart: number,
+  ): TextFieldValue {
+    const applied = applyTextFieldEdit(before, windowStart, edit);
+    const next =
+      after === null
+        ? applied
+        : {
+            ...after,
+            composingStart: applied.composingStart,
+            composingEnd: applied.composingEnd,
+          };
     this.pending.push(edit);
-    const applied = applyTextFieldEdit(before, edit);
-    this.rememberReplacement(edit, before, after, windowStart);
-    this.recordState(
-      {
-        ...after,
-        composingStart: applied.composingStart,
-        composingEnd: applied.composingEnd,
-      },
-      windowStart,
-    );
-    return edit;
+    this.rememberReplacement(edit, before, next, windowStart);
+    this.recordState(next, windowStart);
+    return next;
   }
 
   commitComposition(
@@ -620,6 +860,7 @@ export class TextFieldMirror {
       replaceComposing: true,
       text: value.text.slice(value.composingStart, value.composingEnd),
       composing: false,
+      expectedSelection: null,
     };
     if (this.pending.length === 0) this.base = { windowStart, value };
     this.pending.push(edit);
@@ -678,6 +919,7 @@ export class TextFieldMirror {
 
   private recordState(value: TextFieldValue, windowStart: number): void {
     this.states.push({ windowStart, value });
+    this.clipped = null;
   }
 
   unacknowledged(): readonly TextFieldOperation[] {

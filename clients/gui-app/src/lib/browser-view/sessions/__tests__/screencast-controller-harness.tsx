@@ -8,6 +8,7 @@ import {
   createScreencastController,
   type ScreencastController,
   type ScreencastDialog,
+  type ScreencastFieldInput,
   type ScreencastPresentedFrame,
 } from "@/lib/browser-view/sessions/screencast-controller";
 
@@ -97,6 +98,10 @@ export interface MountedController {
   readonly engaged: number[];
   /** What the controller reported for "Composing text…", in order. */
   readonly composingReports: boolean[];
+  /** The `editConflict` of each `onTextFieldChange`, in order. */
+  readonly fieldConflicts: boolean[];
+  /** Each `onFieldInputChange`, in order. */
+  readonly fieldInputs: ScreencastFieldInput[];
   readonly overlay: HTMLElement;
   readonly image: HTMLImageElement;
   readonly video: HTMLVideoElement;
@@ -156,6 +161,8 @@ export function mountController(
   let inputHeld = false;
   const engaged: number[] = [];
   const composingReports: boolean[] = [];
+  const fieldConflicts: boolean[] = [];
+  const fieldInputs: ScreencastFieldInput[] = [];
   const captured: { current: ScreencastController | null } = { current: null };
 
   function Harness(): React.JSX.Element {
@@ -184,7 +191,9 @@ export function mountController(
       },
       sendFrame: (frame) => sent.push(frame),
       listeners: {
-        onTextFieldChange: () => {},
+        onTextFieldChange: (_field, editConflict) =>
+          fieldConflicts.push(editConflict),
+        onFieldInputChange: (state) => fieldInputs.push(state),
         onControlEngaged: (epoch) => engaged.push(epoch),
         onLocalArmCleared: () => {},
         onComposingChange: (composing) => composingReports.push(composing),
@@ -237,6 +246,8 @@ export function mountController(
     sent,
     engaged,
     composingReports,
+    fieldConflicts,
+    fieldInputs,
     overlay,
     image,
     video,
