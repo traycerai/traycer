@@ -1,8 +1,10 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { chatEventSchema } from "@traycer/protocol/persistence/epic/chat-events";
 import { messageSchema } from "@traycer/protocol/persistence/epic/messages";
 import { transcriptRowBodyDigests } from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
 import { projectTranscriptRows } from "@traycer/protocol/persistence/chat-transcript/row-projection";
+import { recordByteLength } from "@traycer/protocol/persistence/chat-transcript/record-bytes";
 import { TRANSCRIPT_FOLD_STATE_VERSION } from "@traycer/protocol/persistence/chat-transcript/row-projection-fold-state";
 
 /**
@@ -19,8 +21,6 @@ import { TRANSCRIPT_FOLD_STATE_VERSION } from "@traycer/protocol/persistence/cha
  * a digest that changes without the stamp leaves stored rows that never
  * refresh.
  */
-
-const STAMP_PINNED_WITH_DIGESTS = 4;
 
 const AGENT = {
   type: "agent",
@@ -303,48 +303,98 @@ const FROZEN_EVENTS: readonly Record<string, unknown>[] = [
   }),
 ];
 
-/** What `transcriptRowBodyDigests` answered when the stamp was last bumped. */
-const FROZEN_DIGESTS: Readonly<Record<string, string>> = {
-  "assistant:t-1:part:0": "107in9x0z2j6xz",
-  "assistant:t-1:part:1": "zfy9rv1iupeih",
-  "assistant:t-2": "1yhbaz80dn01c4",
-  "auto-judge-notice:e-notice": "e94oe20hiqc92",
-  "auto-judge-unattended-denial:e-denial": "1sarmah1yf7pmb",
-  "chat-event:e-anchor": "dd3t6h1mgqbep",
-  "forked-chat-link:e-fork": "2suhra0nv7uam",
-  "imported-chat-marker:e-imported": "15z7bxb1jnl5xp",
-  "m-steered": "1gh20su1c6t4bu",
-  "m-user": "tyinuz03mfmr7",
-  "setup-card:chat-1:0:10": "17zlbgw1jj4icc",
+type FrozenEntry = {
+  readonly digests: Readonly<Record<string, string>>;
+  /** `recordByteLength` of every decoded record, which budgets a range. */
+  readonly recordBytes: Readonly<Record<string, number>>;
 };
 
-describe("stored row digests against the fold-state stamp", () => {
-  it("pins the stamp together with the digests of frozen stored records", () => {
-    const messages = FROZEN_MESSAGES.map((record) =>
-      messageSchema.parse(record),
-    );
-    const events = FROZEN_EVENTS.map((record) => chatEventSchema.parse(record));
-    const rows = projectTranscriptRows({
-      messages,
-      events,
-      activeTurnId: null,
-      chatId: "chat-1",
-    });
-    const digests = Object.fromEntries(
+/**
+ * What the production decode, digest and record lengths answered for the
+ * records above, per fold-state stamp. An entry is history: never edit one.
+ * A change to the derivation adds the entry for the new stamp.
+ */
+const FROZEN_BY_VERSION: Readonly<Record<number, FrozenEntry>> = {
+  4: {
+    digests: {
+      "assistant:t-1:part:0": "107in9x0z2j6xz",
+      "assistant:t-1:part:1": "zfy9rv1iupeih",
+      "assistant:t-2": "1yhbaz80dn01c4",
+      "auto-judge-notice:e-notice": "e94oe20hiqc92",
+      "auto-judge-unattended-denial:e-denial": "1sarmah1yf7pmb",
+      "chat-event:e-anchor": "dd3t6h1mgqbep",
+      "forked-chat-link:e-fork": "2suhra0nv7uam",
+      "imported-chat-marker:e-imported": "15z7bxb1jnl5xp",
+      "m-steered": "1gh20su1c6t4bu",
+      "m-user": "tyinuz03mfmr7",
+      "setup-card:chat-1:0:10": "17zlbgw1jj4icc",
+    },
+    recordBytes: {
+      "m-user": 186,
+      "m-assistant": 5476,
+      "m-steered": 189,
+      "e-started": 227,
+      "e-completed": 232,
+      "e-stopped": 254,
+      "e-fork": 257,
+      "e-anchor": 259,
+      "e-imported": 315,
+      "e-denial": 298,
+      "e-notice": 277,
+      "e-setup-1": 250,
+      "e-setup-2": 249,
+      "e-setup-3": 251,
+    },
+  },
+};
+
+/**
+ * SHA-256 of `JSON.stringify(FROZEN_BY_VERSION)`, pinned apart from the map it
+ * protects. Adding the entry for a new stamp changes it; editing an entry that
+ * is already there should never be what changes it.
+ */
+const FROZEN_HISTORY_SHA256 =
+  "f4b17c7f99e32ecbfb61d4fc1628002c76bd601faafa07b990b859bbd6261259";
+
+function derivedEntry(): FrozenEntry {
+  const messages = FROZEN_MESSAGES.map((record) => messageSchema.parse(record));
+  const events = FROZEN_EVENTS.map((record) => chatEventSchema.parse(record));
+  const rows = projectTranscriptRows({
+    messages,
+    events,
+    activeTurnId: null,
+    chatId: "chat-1",
+  });
+  return {
+    digests: Object.fromEntries(
       transcriptRowBodyDigests(rows, { messages, events }),
-    );
+    ),
+    recordBytes: Object.fromEntries([
+      ...messages.map((m) => [m.messageId, recordByteLength(m)] as const),
+      ...events.map((e) => [e.eventId, recordByteLength(e)] as const),
+    ]),
+  };
+}
 
-    const guidance =
-      "A row body digest or the derivation behind it changed. Bump " +
-      "TRANSCRIPT_FOLD_STATE_VERSION in row-projection-fold-state.ts, so " +
-      "hosts discard the digests an older build stored, then refresh " +
-      "FROZEN_DIGESTS and STAMP_PINNED_WITH_DIGESTS here from the digests " +
-      "this run printed: " +
-      JSON.stringify(digests, null, 2);
+describe("stored row digests against the fold-state stamp", () => {
+  it("freezes the stamp, the row digests and the record lengths together", () => {
+    expect(
+      derivedEntry(),
+      "A row body digest, a decoded record or its length changed. Bump " +
+        "TRANSCRIPT_FOLD_STATE_VERSION in row-projection-fold-state.ts, so " +
+        "hosts discard what an older build stored, then ADD an entry to " +
+        "FROZEN_BY_VERSION keyed by the new stamp and refresh " +
+        "FROZEN_HISTORY_SHA256. Never edit an older entry.",
+    ).toEqual(FROZEN_BY_VERSION[TRANSCRIPT_FOLD_STATE_VERSION]);
+  });
 
-    expect(digests, guidance).toEqual(FROZEN_DIGESTS);
-    expect(TRANSCRIPT_FOLD_STATE_VERSION, guidance).toBe(
-      STAMP_PINNED_WITH_DIGESTS,
-    );
+  it("keeps every earlier entry as it was frozen", () => {
+    expect(
+      createHash("sha256")
+        .update(JSON.stringify(FROZEN_BY_VERSION))
+        .digest("hex"),
+      "An entry of FROZEN_BY_VERSION changed. Entries are history: add only " +
+        "the entry for a new stamp, then refresh FROZEN_HISTORY_SHA256.",
+    ).toBe(FROZEN_HISTORY_SHA256);
   });
 });
