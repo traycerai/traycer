@@ -23,7 +23,7 @@ interface Destination extends InitialChatHandoffScope {
 
 export class OpeningConversation {
   readonly view = createStore<PendingTaskView | null>(() => null);
-  private row: HTMLElement | null = null;
+  private timelineReady = false;
   private editor: ComposerPromptEditorHandle | null = null;
   private revision: number;
   private input: HTMLTextAreaElement | null = null;
@@ -99,9 +99,11 @@ export class OpeningConversation {
     this.view.setState({ queued });
   }
 
-  rowMounted(messageId: string, row: HTMLElement | null): void {
-    if (messageId !== this.destination.messageId) return;
-    this.row = row;
+  // The virtual list can recycle the opener before the editor mounts,
+  // or start at the tail of a long reply. Any real row in this chat
+  // establishes that the timeline has content to show.
+  timelineMounted(): void {
+    this.timelineReady = true;
     this.reveal();
   }
 
@@ -121,27 +123,33 @@ export class OpeningConversation {
     const editor = this.editor;
     if (
       this.composing ||
-      !this.row?.isConnected ||
+      !this.timelineReady ||
       !editor?.isReady() ||
       openingConversations.getState().get(this.destination.tabId) !== this
     )
       return;
-    const { destination } = this;
-    const draft = readComposerDraftSnapshot(destination);
     const focus = input !== null && input === document.activeElement;
-    // Tiptap's focus command defers to a frame, leaving one keystroke
-    // aimed at the body. Focus the editor view before restoring the range.
-    if (focus) editor.focusAtEnd("hold-view");
-    if (focus && draft.revision === this.revision && input.value.length > 0) {
-      // Each paragraph adds an opening token, and each newline becomes
-      // two paragraph boundaries in the editor.
+    this.finish();
+    if (!focus) return;
+    // The covered surfaces are inert until React commits the removal.
+    // Restore focus before paint, unless another control has claimed it.
+    queueMicrotask(() => {
+      const active = document.activeElement;
+      if (
+        !editor.isReady() ||
+        (active !== document.body && active !== input && !editor.hasFocus())
+      )
+        return;
+      const draft = readComposerDraftSnapshot(this.destination);
+      editor.focusAtEnd("hold-view");
+      if (draft.revision !== this.revision || input.value.length === 0) return;
+      // Each newline adds a second paragraph boundary in the editor.
       const pos = (offset: number) =>
         offset + input.value.slice(0, offset).split("\n").length;
       editor.syncContent(draft.content, {
         from: pos(input.selectionStart),
         to: pos(input.selectionEnd),
       });
-    }
-    this.finish();
+    });
   }
 }

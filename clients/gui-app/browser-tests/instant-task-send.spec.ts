@@ -14,6 +14,9 @@ declare global {
       readonly listBot: () => void;
       readonly sent: () => readonly string[];
       readonly startDelivery: () => void;
+      readonly closeChat: () => boolean;
+      readonly chatDraftText: () => string | null;
+      readonly setDetailed: (detailed: boolean) => void;
     };
     __instantTaskTiming?: { started: number | null; ready: number | null };
   }
@@ -384,6 +387,98 @@ test("a stopped opener held as a paused queued prompt offers Resume once its tas
   await page.evaluate(() => window.__instantTaskSend?.showMessage());
   await expect(page.getByRole("button", { name: /Resume/ })).toBeVisible();
   await expect(page.getByRole("button", { name: /Resume/ })).toBeEnabled();
+});
+
+test("closing the chat while the transcript is held removes the opening and keeps the unsent follow-up as the chat draft", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(fixture("new-draft-shortcut") + "?pending=1&opening=1");
+  const editor = page.locator(
+    '[data-visible="true"] [data-testid="composer-editor"]',
+  );
+  await editor.click();
+  await page.keyboard.insertText("Summarize the failing reports");
+  await page.keyboard.press("Enter");
+  const followUp = page.getByRole("textbox", { name: "Write a follow-up" });
+  await expect(followUp).toBeFocused();
+  await page.keyboard.insertText("Unfinished words");
+  await page.evaluate(() => window.__instantTaskSend?.create());
+  await expect
+    .poll(() => page.evaluate(() => window.__instantTaskSend?.subscribed()))
+    .toBe(true);
+  // The task has loaded; its transcript is still held.
+  await page.evaluate(() => window.__instantTaskSend?.showTask());
+  await expect(followUp).toBeVisible();
+  expect(await page.evaluate(() => window.__instantTaskSend?.closeChat())).toBe(
+    true,
+  );
+  await expect(followUp).toHaveCount(0);
+  await expect(
+    page.getByRole("region", { name: "Task conversation" }),
+  ).toHaveCount(0);
+  expect(
+    await page.evaluate(() => window.__instantTaskSend?.chatDraftText()),
+  ).toBe("Unfinished words");
+});
+
+test.describe("phone, Detailed view", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+  test("a six-line unsent follow-up and the prompt keep their place when the chat takes over", async ({
+    page,
+  }) => {
+    await page.goto(fixture("new-draft-shortcut") + "?pending=1&opening=1");
+    await page.evaluate(() => window.__instantTaskSend?.setDetailed(true));
+    const editor = page.locator(
+      '[data-visible="true"] [data-testid="composer-editor"]',
+    );
+    await editor.click();
+    await page.keyboard.insertText("Summarize the failing reports");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    const followUp = page.getByRole("textbox", { name: "Write a follow-up" });
+    await expect(followUp).toBeFocused();
+    for (const [index, line] of [
+      "one",
+      "two",
+      "three",
+      "four",
+      "five",
+      "six",
+    ].entries()) {
+      if (index > 0) await page.keyboard.press("Shift+Enter");
+      await page.keyboard.insertText(line);
+    }
+    const samples = await page.evaluateHandle(sampleOpening);
+    await page.evaluate(() => window.__instantTaskSend?.create());
+    await expect
+      .poll(() => page.evaluate(() => window.__instantTaskSend?.subscribed()))
+      .toBe(true);
+    await page.evaluate(() => window.__instantTaskSend?.showMessage());
+    const prompt = page
+      .locator("[data-row-key][data-message-id]")
+      .filter({ hasText: "Summarize the failing reports" });
+    await expect(prompt).toHaveCount(1);
+    expect(
+      await prompt.evaluate((row) => Boolean(row.closest("[inert]"))),
+    ).toBe(true);
+    await page.evaluate(() => window.__instantTaskSend?.showTask());
+    await expect(followUp).toHaveCount(0);
+    const frames = await samples.evaluate((stop) => stop());
+    const first = frames[0];
+    expect(
+      await prompt.evaluate((row) => Boolean(row.closest("[inert]"))),
+    ).toBe(false);
+    expect(first.box).toHaveLength(8);
+    expect(
+      frames.filter(
+        (f) =>
+          f.count !== 1 ||
+          f.box.length !== 8 ||
+          !f.focused ||
+          f.box.some((n, i) => Math.abs(n - first.box[i]) > 1),
+      ),
+    ).toEqual([]);
+  });
 });
 
 for (const phone of [false, true]) {

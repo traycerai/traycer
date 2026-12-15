@@ -101,13 +101,20 @@ export function AttachmentStrip(props: AttachmentStripProps) {
             count: atoms.length,
             onNavigate: (index) => setViewer({ open: true, index }),
           }}
-          // Closing the viewer hands the caret back to the draft.
           onCloseAutoFocus={(event) => {
-            event.preventDefault();
-            stripRef.current
+            const editor = stripRef.current
               ?.closest<HTMLElement>("[data-composer-shell]")
-              ?.querySelector<HTMLElement>("[data-composer-editor]")
-              ?.focus();
+              ?.querySelector<HTMLElement>("[data-composer-editor]");
+            // A sent gallery has no draft editor. Return to the image the
+            // reader last viewed, including after stepping between images.
+            const target =
+              editor ??
+              stripRef.current
+                ?.querySelectorAll<HTMLElement>('[aria-haspopup="dialog"]')
+                .item(viewer.index);
+            if (!target) return;
+            event.preventDefault();
+            target.focus({ preventScroll: true });
           }}
         >
           {/* Keyed so each image opens fitted, never at its neighbour's zoom. */}

@@ -1,3 +1,5 @@
+import { ChatSenderOverline } from "@/components/chat/chat-message-timestamp";
+import { PHONE_COMPOSER_EDITOR_CAP_CLASSNAME } from "./composer/composer-editor-classnames";
 import { PendingTaskHosted } from "@/stores/home/opening-registry";
 import { use, useState, type CSSProperties } from "react";
 import { OpeningConversation } from "@/stores/home/opening-conversation";
@@ -136,9 +138,11 @@ function PendingConversation({
               )}
               style={{ maxWidth: reading.maxWidth }}
             >
-              <div className="pt-2 pb-1.5 text-center text-ui-xs text-muted-foreground">
-                {courierDayLabel(view.sentAt, view.sentAt)}
-              </div>
+              {view.toolbar.detailed ? null : (
+                <div className="pt-2 pb-1.5 text-center text-ui-xs text-muted-foreground">
+                  {courierDayLabel(view.sentAt, view.sentAt)}
+                </div>
+              )}
               <OpeningBubble sentAt={view.sentAt} failed={view.failed}>
                 <AttachmentStrip
                   content={view.content}
@@ -276,29 +280,39 @@ function OpeningBubble({
   const touch = useCourierTouchLine();
   const courier = useCourierSkin();
   return (
-    <div
-      className={cn(
-        "relative min-w-0 self-end",
-        !courier && "max-w-full",
-        courier && (touch ? "max-w-[86%]" : COURIER_PERSON_BUBBLE_WIDTH),
+    <div className="flex w-full min-w-0 flex-col items-end gap-1.5">
+      {courier ? null : (
+        <ChatSenderOverline
+          label="You"
+          sentAt={sentAt}
+          stamped
+          instanceId="opening-prompt"
+        />
       )}
-      style={{ "--courier-strip-room": COURIER_STRIP_ROOM } as CSSProperties}
-      data-courier-bubble-box=""
-    >
-      <UserMessageBubble onItsWay={!failed}>
-        {courier ? (
-          <CourierStampedBubble
-            side="person"
-            time={{ at: sentAt, label: courierClockLabel(sentAt) }}
-            faded={!failed}
-            waiting={null}
-          >
-            {children}
-          </CourierStampedBubble>
-        ) : (
-          children
+      <div
+        className={cn(
+          "relative min-w-0 self-end",
+          !courier && "max-w-full",
+          courier && (touch ? "max-w-[86%]" : COURIER_PERSON_BUBBLE_WIDTH),
         )}
-      </UserMessageBubble>
+        style={{ "--courier-strip-room": COURIER_STRIP_ROOM } as CSSProperties}
+        data-courier-bubble-box=""
+      >
+        <UserMessageBubble onItsWay={!failed}>
+          {courier ? (
+            <CourierStampedBubble
+              side="person"
+              time={{ at: sentAt, label: courierClockLabel(sentAt) }}
+              faded={!failed}
+              waiting={null}
+            >
+              {children}
+            </CourierStampedBubble>
+          ) : (
+            children
+          )}
+        </UserMessageBubble>
+      </div>
     </div>
   );
 }
@@ -336,6 +350,8 @@ function PendingFollowUp({
         <Textarea
           variant="bare"
           size="composer"
+          data-composer-editor=""
+          className={PHONE_COMPOSER_EDITOR_CAP_CLASSNAME}
           ref={input}
           aria-label="Write a follow-up"
           placeholder="Ask anything…"

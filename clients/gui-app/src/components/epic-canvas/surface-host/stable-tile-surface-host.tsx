@@ -52,6 +52,8 @@ import {
   type ReactNode,
 } from "react";
 import { cn } from "@/lib/utils";
+import { useStore } from "zustand";
+import { openingConversations } from "@/stores/home/opening-registry";
 import { HostedTileBodyBoundary } from "@/components/epic-canvas/surface-host/hosted-tile-body-boundary";
 import { ConcealmentKeepsBoxContext } from "@/components/epic-canvas/surface-host/concealment-keeps-box-context";
 import {
@@ -336,6 +338,12 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
   const slotElement = environment?.services.geometryAnchorElement ?? null;
   const presented = isTileSurfacePresented(environment);
   const visible = presented || restoreFocused;
+  const hidden = useStore(
+    openingConversations,
+    (entries) =>
+      !visible ||
+      (environment !== null && entries.has(environment.placement.viewTabId)),
+  );
 
   useLayoutEffect(() => {
     if (slotElement === null) return undefined;
@@ -403,9 +411,9 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
   return (
     <div
       ref={elementRef}
-      aria-hidden={!visible}
+      aria-hidden={hidden}
       inert={
-        !visible ||
+        hidden ||
         (restored === null &&
           environment?.presentation.readOnly === true &&
           !composing)

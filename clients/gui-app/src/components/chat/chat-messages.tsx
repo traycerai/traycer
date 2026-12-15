@@ -8221,8 +8221,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
 
   const onChatTimelineRowMount = useCallback(
     (messageId: string, row: HTMLElement | null): void => {
-      if (row) firstRowMount.current?.(row);
-      openingFor(openingTabId, epicId, taskId)?.rowMounted(messageId, row);
+      if (row) {
+        firstRowMount.current?.(row);
+        openingFor(openingTabId, epicId, taskId)?.timelineMounted();
+      }
       scheduleChatFindMountedHighlightSync();
       blockReveal.onRowMount(messageId);
     },

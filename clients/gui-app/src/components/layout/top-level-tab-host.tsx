@@ -1,6 +1,7 @@
 import { useAnySystemOverlayActive } from "@/stores/tabs/use-system-tab-modal";
 import { useStore } from "zustand";
-import { pendingTasks } from "@/stores/home/pending-task";
+import { OpeningConversation } from "@/stores/home/opening-conversation";
+import { pendingTasks, type PendingTask } from "@/stores/home/pending-task";
 import {
   openingConversations,
   PendingTaskHosted,
@@ -45,6 +46,7 @@ import { draftTabIntent, navigateToTabIntent } from "@/lib/tab-navigation";
 import { resumableLandingDraftId } from "@/stores/home/landing-draft-store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import { subscribeTabStructuralLocks } from "@/stores/tabs/tab-structural-lock";
+import { useActiveTileRef } from "@/stores/epics/canvas/canvas-selectors";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 // Side-effect import: installs renderer parking's open-tab mirror.
 // Anchored HERE because this component is the retention pool - it is
@@ -417,7 +419,6 @@ function OpeningPanes({
   readonly activateSurface: TopLevelSurfaceActivator | null;
   readonly mounts: readonly MountedTopLevelSurface[];
 }) {
-  const modal = useAnySystemOverlayActive();
   const drafts = useStore(pendingTasks);
   const openings = useStore(openingConversations);
   useLayoutEffect(() => {
@@ -437,28 +438,42 @@ function OpeningPanes({
     const opening = tab.kind === "epic" ? openings.get(tab.id) : undefined;
     const task = tab.kind === "draft" ? drafts.get(tab.id) : opening;
     if (!task) return null;
-    const focused = activity.focused && !modal;
     return (
       <OpeningPane
         key={opening?.destination.draftId ?? tab.id}
+        task={task}
         mount={mount}
         activateSurface={activateSurface}
-      >
-        <PendingTaskSurface task={task} focused={focused} />
-      </OpeningPane>
+      />
     );
   });
 }
 
 function OpeningPane({
+  task,
   mount,
   activateSurface,
-  children,
 }: {
   readonly mount: MountedTopLevelSurface;
   readonly activateSurface: TopLevelSurfaceActivator | null;
-  readonly children: ReactNode;
+  readonly task: PendingTask | OpeningConversation;
 }) {
+  const modal = useAnySystemOverlayActive();
+  const focused = mount.activity.focused && !modal;
+  const opening = task instanceof OpeningConversation ? task : undefined;
+  const activeTile = useActiveTileRef(opening?.destination.tabId);
+  const selected = useRef(false);
+  useLayoutEffect(() => {
+    if (!opening) return;
+    // Wait for the seeded tile to open once. Closing it or choosing another
+    // tile keeps the task tab visible, but ends this conversation's opening.
+    if (
+      activeTile?.type === "chat" &&
+      activeTile.id === opening.destination.chatId
+    )
+      selected.current = true;
+    else if (selected.current) opening.finish();
+  }, [activeTile, opening]);
   const pane = usePaneActivationOwnership({
     active: mount.activity.focused,
     activate: () => activateSurface?.(mount.tab),
@@ -476,7 +491,7 @@ function OpeningPane({
       onPointerDownCapture={pane.onPointerDownCapture}
       onPointerCancelCapture={pane.onPointerCancelCapture}
     >
-      {children}
+      <PendingTaskSurface task={task} focused={focused} />
     </div>
   );
 }
@@ -514,6 +529,7 @@ function TopLevelSurfaceMount(props: {
     <PaneActivationFocusIntentContext.Provider value={focusIntent}>
       <div
         aria-hidden={!mount.activity.visible || covered}
+        inert={covered}
         className={cn(
           surfaceClassName(mount.placement),
           mount.tab.kind === "epic" && "task-ground-scope canvas-token-scope",

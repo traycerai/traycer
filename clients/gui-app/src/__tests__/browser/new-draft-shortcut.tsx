@@ -69,6 +69,10 @@ import {
   getOpenEpicRegistry,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import { setNewBotsDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import { readComposerDraftSnapshot } from "@/stores/composer/composer-draft-store";
 import { openStoreForTestAtHost } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
 import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
@@ -233,6 +237,11 @@ declare global {
       readonly sent: () => readonly string[];
       /** The host starts the opening: its delivery moves to `started`. */
       readonly startDelivery: () => void;
+      /** Closes the opening task's active chat tile; whether one was closed. */
+      readonly closeChat: () => boolean;
+      /** The text of the opened chat's composer draft, or `null` before it exists. */
+      readonly chatDraftText: () => string | null;
+      readonly setDetailed: (detailed: boolean) => void;
     };
   }
 }
@@ -246,6 +255,8 @@ const preparingDelivery =
 const pausedQueue =
   new URLSearchParams(window.location.search).get("queue") === "paused";
 let startDelivery: (() => void) | null = null;
+let openedChat: { readonly epicId: string; readonly chatId: string } | null =
+  null;
 if (pendingMode) {
   window.__instantTaskSend = {
     create: () => created.resolve(),
@@ -255,6 +266,27 @@ if (pendingMode) {
     listBot: () => listed.resolve(),
     sent: () => sentTexts,
     startDelivery: () => startDelivery?.(),
+    closeChat: () => {
+      const { activeTabId: tabId, canvasByTabId } =
+        useEpicCanvasStore.getState();
+      if (tabId === null) return false;
+      const canvas = canvasByTabId[tabId];
+      const pane = collectPanes(canvas?.root ?? null).find(
+        (candidate) => candidate.activeTabId !== null,
+      );
+      if (!pane || pane.activeTabId === null) return false;
+      useEpicCanvasStore
+        .getState()
+        .prepareCloseCanvasTabFocusTarget(tabId, pane.id, pane.activeTabId);
+      return true;
+    },
+    chatDraftText: () =>
+      openedChat === null
+        ? null
+        : extractPlainTextFromComposerJSONContent(
+            readComposerDraftSnapshot(openedChat).content,
+          ),
+    setDetailed: setNewBotsDetailedView,
     uploads: () => uploadCount,
     released: () => uploadReleased,
     release: () => {
@@ -310,6 +342,7 @@ const handlers: MockHandlerMap<HostRpcRegistry> = {
     if (!chat || !initial) throw new Error("Missing first message");
     await created.promise;
     const { chatId, hostId } = chat;
+    openedChat = { epicId: epic.id, chatId };
     const userId = FIXTURE_USER_ID;
     const at = Date.now();
     const session = openStoreForTestAtHost(
