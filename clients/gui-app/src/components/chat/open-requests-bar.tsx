@@ -18,11 +18,7 @@ import {
 import { fileEditPathSummary } from "@traycer/protocol/host/agent/gui/approval-text";
 import { ChatDockPhoneLineContext } from "@/components/chat/chat-dock-compact-context";
 import { ChatDockCompactChip } from "@/components/chat/chat-dock-compact-chip";
-import {
-  CHAT_DOCK_LIST_MAX_HEIGHT_CLASS,
-  CHAT_DOCK_LIST_MAX_HEIGHT_CSS,
-  useChatDockListFit,
-} from "@/components/chat/chat-dock-overlay-list";
+import { CHAT_DOCK_LIST_MAX_HEIGHT_CLASS } from "@/components/chat/chat-dock-overlay-list";
 import { OpenRequestsShownContext } from "@/components/chat/open-requests-shown";
 import {
   RequestPermissionCard,
@@ -151,7 +147,6 @@ export function OpenRequestsList(props: {
     );
     if (row !== null) revealInList(list, row);
   }, [currentId, expandedId]);
-  useChatDockListFit(listRef, CHAT_DOCK_LIST_MAX_HEIGHT_CSS);
   const current = entries.findIndex((entry) => entry.request.id === currentId);
   const land = (entry: OpenRequestEntry): void => {
     setCurrentId(entry.request.id);

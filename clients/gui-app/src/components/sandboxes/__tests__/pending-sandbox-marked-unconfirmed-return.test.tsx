@@ -13,9 +13,13 @@ import {
   reloadFromMain,
   seedMarkedClaim,
   seedUnconfirmedMarked,
+  syncCount,
 } from "./marked-pending-send-harness";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { act, waitFor } from "@testing-library/react";
+
+/** How long a held check or a lookup that could not tell waits before it asks again. */
+const RETRY_MS = 30_000;
 
 describe("an unconfirmed marked send its landing left behind", () => {
   it("goes back to Drafts after a reload, with its record gone", async () => {
@@ -135,6 +139,39 @@ describe("an unconfirmed marked send its landing left behind", () => {
       expect(main.commits).toBe(1);
     });
     expect(main.drafts.has(recoveryDraftIdOf(row.id))).toBe(true);
+  });
+
+  it("rechecks a send whose source absence main held, and returns it once main answers, with no host or binding change", async () => {
+    mocks.taskLookup = "confirmed-absent";
+    main.sourceAbsenceHeld = true;
+    const row = await seedUnconfirmedMarked();
+    publishAccountBinding();
+    endLanding(row);
+    await reloadFromMain();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    mount();
+
+    await main.whenAsked("unclaimed-source-absence", 1);
+    await act(() => vi.advanceTimersByTimeAsync(RETRY_MS - 1));
+    // Held: nothing was issued, and main was asked only once so far.
+    expect(syncCount("unclaimed-source-absence")).toBe(1);
+    expect(mocks.taskLookups).toEqual([]);
+    expect(main.commits).toBe(0);
+    expect(main.drafts.size).toBe(0);
+    expect(main.raw(row.pendingKey)).not.toBe("null");
+
+    main.sourceAbsenceHeld = false;
+    await act(() => vi.advanceTimersByTimeAsync(1));
+
+    await main.whenAsked("finish", 1);
+    expect(syncCount("unclaimed-source-absence")).toBe(2);
+    expect(mocks.taskLookups).toEqual(["task-host"]);
+    expect(main.commits).toBe(1);
+    expect([...main.drafts.keys()]).toEqual([recoveryDraftIdOf(row.id)]);
+    expect(main.raw(row.pendingKey)).toBe("null");
   });
 
   it("keeps a send whose task host its record does not name", async () => {
