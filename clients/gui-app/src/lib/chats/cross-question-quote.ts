@@ -67,17 +67,11 @@ function questionLines(
   if (answer !== null) {
     const values = answer.values.map(oneLine).filter((v) => v.length > 0);
     const notes = oneLine(answer.notes ?? "");
-    if (values.length > 0 || notes.length > 0) {
-      const said = values.join(", ");
-      lines.push(
-        `Answer: ${
-          notes.length === 0
-            ? said
-            : said.length === 0
-              ? notes
-              : `${said} (${notes})`
-        }`,
-      );
+    const said = values.join(", ");
+    if (said.length > 0 && notes.length > 0) {
+      lines.push(`Answer: ${said} (${notes})`);
+    } else if (said.length > 0 || notes.length > 0) {
+      lines.push(`Answer: ${said}${notes}`);
     }
   }
   return lines;

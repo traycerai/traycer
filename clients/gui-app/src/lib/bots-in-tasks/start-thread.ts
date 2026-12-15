@@ -219,10 +219,6 @@ function creationKey(
  * which no reply changes. A fresh thread, or one whose message has no text, is
  * created untitled, and its host names it by its first message.
  *
- * `draft` goes into the message box of a thread this call CREATES, as a quote
- * the person can edit or clear before sending (Cross Question's question);
- * a thread that already exists opens with its box as it is.
- *
  * Not a hook: it runs from a click on a bubble or a bot's row, and reads the
  * app-wide binding and query client the providers hand the rest of the app.
  * Does nothing when the task has no live session, the chat is not in it or
@@ -233,7 +229,44 @@ export function createBotThread(
   taskId: string,
   botChatId: string,
   anchor: BotThreadAnchor | null,
-  draft: JsonContent | null = null,
+): void {
+  startBotThread(taskId, botChatId, anchor, null);
+}
+
+/**
+ * `createBotThread`, with `draft` put into the message box of a thread this
+ * call CREATES, as a quote the person can edit or clear before sending
+ * (Cross Question's question). A thread that already exists at `anchor`
+ * opens with its box as it is.
+ */
+export function createBotThreadWithDraft(
+  taskId: string,
+  botChatId: string,
+  anchor: BotThreadAnchor | null,
+  draft: JsonContent,
+): void {
+  startBotThread(taskId, botChatId, anchor, draft);
+}
+
+/** Opens the viewer's thread of the bot at the anchor, if it has one. */
+function openedExistingThread(
+  taskId: string,
+  chats: OpenEpicState["chats"]["byId"],
+  botChatId: string,
+  anchorMessageId: string | null,
+): boolean {
+  if (anchorMessageId === null) return false;
+  const existing = viewersThreadAt(chats, botChatId, anchorMessageId);
+  if (existing === null) return false;
+  openThread(taskId, existing.id);
+  return true;
+}
+
+function startBotThread(
+  taskId: string,
+  botChatId: string,
+  anchor: BotThreadAnchor | null,
+  draft: JsonContent | null,
 ): void {
   const handle = getOpenEpicRegistry().peek(taskId);
   if (handle === null) return;
@@ -241,13 +274,7 @@ export function createBotThread(
   const chats = state.chats.byId;
   if (!Object.hasOwn(chats, botChatId)) return;
   const anchorMessageId = anchor === null ? null : anchor.messageId;
-  if (anchorMessageId !== null) {
-    const existing = viewersThreadAt(chats, botChatId, anchorMessageId);
-    if (existing !== null) {
-      openThread(taskId, existing.id);
-      return;
-    }
-  }
+  if (openedExistingThread(taskId, chats, botChatId, anchorMessageId)) return;
   const census = taskChatCensus(state);
   if (!isSettledBot(classifiableChat(chats[botChatId]), census)) return;
   const key = creationKey(taskId, botChatId, anchorMessageId);

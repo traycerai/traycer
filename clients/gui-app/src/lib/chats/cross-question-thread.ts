@@ -3,6 +3,7 @@ import type { OpenMessage } from "@traycer/protocol/persistence/epic/open-harnes
 import { interviewAnchorText } from "@/components/courier/use-thread-anchor-text";
 import {
   createBotThread,
+  createBotThreadWithDraft,
   sideConversationOf,
 } from "@/lib/bots-in-tasks/start-thread";
 import { crossQuestionQuote } from "@/lib/chats/cross-question-quote";
@@ -40,20 +41,17 @@ export function crossQuestionInThread(input: {
   const block = interviewBlockIn(input.messages, input.interviewBlockId);
   const draft =
     block === null ? null : crossQuestionQuote(block.questions, block.answers);
-  const anchored = side.botChatId === input.chatId;
-  createBotThread(
-    input.taskId,
-    side.botChatId,
-    anchored
+  const anchor =
+    side.botChatId === input.chatId
       ? {
           messageId: input.interviewBlockId,
           at: block === null ? null : block.timestamp,
           text:
             block === null ? "" : (interviewAnchorText(block.questions) ?? ""),
         }
-      : null,
-    draft,
-  );
+      : null;
+  if (draft === null) createBotThread(input.taskId, side.botChatId, anchor);
+  else createBotThreadWithDraft(input.taskId, side.botChatId, anchor, draft);
   return true;
 }
 
