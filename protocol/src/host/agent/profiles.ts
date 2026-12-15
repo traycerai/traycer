@@ -84,10 +84,9 @@ export type AgentListProviderProfilesRequest = z.infer<
 /**
  * One selectable row: the harness's provider's ambient login, or one of its
  * managed profiles. Deliberately narrow - a projection of `ProviderProfile`
- * (`provider-schemas.ts`), not a reuse of its wire type - so email, account
- * UUID, tier identity, config paths, environment overrides, CLI candidates,
- * and credential-derived labels never reach an agent. See the A2A
- * profile-awareness ticket's guardrails.
+ * (`provider-schemas.ts`). Agents get managed profile names and may see a
+ * masked email for a local sign-in. The projection omits raw account identity,
+ * config paths, environment overrides and CLI candidates.
  *
  * `selection.kind` (`ambient` | `profile`) is the sole ambient-vs-managed
  * discriminant - there is deliberately no separate `kind` field, so a row
