@@ -1,4 +1,12 @@
-import { use, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import {
+  use,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { Hourglass } from "lucide-react";
 import { AgentStopButton } from "@/components/chat/agent-stop-button";
 import {
@@ -76,6 +84,8 @@ export function CourierWorkingLine(props: {
   const { epicId, chatId, workers } = props;
   const listId = useId();
   const phone = useIsMobileViewport();
+  const [card, setCard] = useState<HTMLDivElement | null>(null);
+  useCardFitsPane(card);
   const open = useWorkerListOpen(epicId, chatId);
   // The list asked for, while it has workers to list.
   const shownList = open !== null && workers[open].length > 0 ? open : null;
@@ -117,8 +127,11 @@ export function CourierWorkingLine(props: {
       )}
       {shownList === null ? null : (
         // A card of its own, with the phone's switcher over the two lists at
-        // its top.
-        <div className="order-last basis-full overflow-hidden rounded-2xl border border-input bg-card">
+        // its top, no taller than the room its pane has left.
+        <div
+          ref={setCard}
+          className="order-last flex max-h-(--row-card-room) basis-full flex-col overflow-hidden rounded-2xl border border-input bg-card"
+        >
           <ChatDockPhoneSwitcher />
           <CourierWorkerList
             epicId={epicId}
@@ -139,6 +152,43 @@ export function CourierWorkingLine(props: {
   ) : (
     row
   );
+}
+
+/** Room kept clear above the row, so its chip is never flush with the pane. */
+const ROW_CARD_TOP_GAP_PX = 8;
+
+/**
+ * Caps the row's card to the room its pane has left once everything else
+ * below the conversation is drawn: with the keyboard up the pane can be under
+ * 200px, and a list as tall as it likes would push the row's chip and the
+ * switcher off the top of the screen. The list scrolls inside the card.
+ */
+function useCardFitsPane(card: HTMLDivElement | null): void {
+  useLayoutEffect(() => {
+    if (card === null) return undefined;
+    const pane = card.closest("[data-chat-pane]");
+    const surfaces = card.closest("[data-chat-lower-surfaces-overlay]");
+    if (pane === null || surfaces === null) return undefined;
+    const fit = (): void => {
+      // Everything the surfaces draw besides this card, which a capped card
+      // does not change.
+      const rest =
+        surfaces.getBoundingClientRect().height -
+        card.getBoundingClientRect().height;
+      const room = pane.clientHeight - rest - ROW_CARD_TOP_GAP_PX;
+      card.style.setProperty(
+        "--row-card-room",
+        `${String(Math.max(0, room))}px`,
+      );
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(pane);
+    observer.observe(surfaces);
+    return () => {
+      observer.disconnect();
+    };
+  }, [card]);
 }
 
 /**

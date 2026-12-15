@@ -23,6 +23,7 @@ import { Bot, Box, FileDiff, ListChecks, type LucideIcon } from "lucide-react";
 import { MessageSquareClock } from "@/components/notifications/message-square-clock";
 import {
   ChatDockChipArrival,
+  ChatDockChipPulseMemory,
   ChatDockCompactChip,
 } from "@/components/chat/chat-dock-compact-chip";
 import {
@@ -563,11 +564,15 @@ export function ChatDockPhoneLineProvider(props: {
   useListPlaceKept(dock, openListKey(props.workerSections, strip), props.phone);
   useFocusKeptAcrossLayouts(dock, props.phone);
   return (
-    <ChatDockPhoneLineContext
-      value={sections === null ? null : phoneLineOf(sections, tabIdBase)}
-    >
-      {props.children}
-    </ChatDockPhoneLineContext>
+    // One memory of what the chips have rung, kept while the dock stands, so
+    // a failure rings once whichever chip or layout shows it next.
+    <ChatDockChipPulseMemory>
+      <ChatDockPhoneLineContext
+        value={sections === null ? null : phoneLineOf(sections, tabIdBase)}
+      >
+        {props.children}
+      </ChatDockPhoneLineContext>
+    </ChatDockChipPulseMemory>
   );
 }
 
@@ -659,7 +664,10 @@ function useEmptiedListMovesOn(
   const last = useRef<OpenListPlace | null>(null);
   const focusOn = useRef<string | null>(null);
   useEffect(() => {
-    if (sections === null) {
+    // Nothing moves on while the dock is hidden under the keyboard's one-row
+    // layout: its worker lists are the row's then, and a list closed there
+    // on purpose must not read as one that emptied.
+    if (sections === null || dock === null || isHidden(dock)) {
       last.current = null;
       return;
     }
@@ -676,11 +684,8 @@ function useEmptiedListMovesOn(
     if (!ready || sections.some((section) => section.key === was.key)) return;
     const next = sectionAfter(was, sections);
     if (next === null) return;
-    const active = dock === null ? null : dock.ownerDocument.activeElement;
-    if (
-      dock !== null &&
-      (active === null || active === dock.ownerDocument.body)
-    )
+    const active = dock.ownerDocument.activeElement;
+    if (active === null || active === dock.ownerDocument.body)
       focusOn.current = next.key;
     next.toggle();
   }, [dock, sections, open, storedOpen, ready]);
@@ -691,6 +696,14 @@ function useEmptiedListMovesOn(
     focusOn.current = null;
     focusDockControl(dock, key);
   });
+}
+
+/**
+ * Whether the dock is out of reach: hidden under the keyboard's one-row
+ * layout, whose wrapper is inert while it is, or in a tile that is not shown.
+ */
+function isHidden(dock: HTMLElement): boolean {
+  return dock.closest("[inert]") !== null;
 }
 
 /** What draws over the chat and keeps its own taps. */
@@ -720,7 +733,7 @@ function useOutsideTapCloses(
       pressedOutside.current =
         // A dock hidden under the keyboard's one-row layout keeps its open
         // list for when it is back; a tap then is not a dismissal.
-        dock.getClientRects().length > 0 &&
+        !isHidden(dock) &&
         target instanceof Element &&
         !dock.contains(target) &&
         target.closest(LAYERED_SURFACES) === null;
