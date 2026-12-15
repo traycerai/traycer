@@ -585,3 +585,22 @@ describe("courierThreadMarks, a long turn drawn as many items", () => {
     }
   });
 });
+
+describe("courierThreadMarks, previousAt above a partial stretch", () => {
+  it("omits dayBefore on the first row when previousAt is on the same day, and shows it when previousAt is on an earlier day", () => {
+    const first = person(0, START + 60 * 60_000, "First in stretch");
+    const sameDayMarks = courierThreadMarks([row(first)], {
+      ...CONTEXT,
+      greetedAt: null,
+      previousAt: START,
+    });
+    expect(sameDayMarks.dayBefore.has(first.id)).toBe(false);
+
+    const earlierDayMarks = courierThreadMarks([row(first)], {
+      ...CONTEXT,
+      greetedAt: null,
+      previousAt: START - 24 * 60 * 60_000,
+    });
+    expect(earlierDayMarks.dayBefore.get(first.id)).toBeTruthy();
+  });
+});
