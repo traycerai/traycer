@@ -251,7 +251,10 @@ export interface EnvironmentSecretsForm extends EnvironmentSecretsWriter {
    * stale, so Domain limits cannot be saved or retried until a read succeeds.
    */
   readonly accessStale: boolean;
-  /** Keeps its identity across renders: effects and rows may depend on it. */
+  /**
+   * Asks nothing while the read is off. Its identity changes only when the
+   * read turns on or off.
+   */
   readonly refreshAccess: () => void;
 }
 
@@ -279,17 +282,21 @@ export function useEnvironmentSecretsForm(
     },
     enabled: writer.enabled,
   });
-  // TanStack binds `refetch` once per observer, so this never changes.
-  const { refetch, isFetching } = accessList;
+  // TanStack binds `refetch` once per observer, so this never changes. A
+  // manual refetch overrides a disabled query, so every caller checks
+  // `isEnabled` first.
+  const { refetch, isFetching, isEnabled } = accessList;
   const refreshAccess = useCallback((): void => {
-    void refetch();
-  }, [refetch]);
+    if (isEnabled) void refetch();
+  }, [isEnabled, refetch]);
   useEffect(() => {
     latestStamp.current = listStamp;
-    if (writer.enabled && !isFetching && readStamp.current !== listStamp) {
-      refreshAccess();
-    }
-  }, [isFetching, listStamp, refreshAccess, writer.enabled]);
+    if (!isEnabled || isFetching || readStamp.current === listStamp) return;
+    // Recorded before asking, so an attempt that fails before its read
+    // starts cannot ask again for the same stamp.
+    readStamp.current = listStamp;
+    void refetch();
+  }, [isEnabled, isFetching, listStamp, refetch]);
   return {
     ...writer,
     accessById: accessList.data ?? null,
@@ -352,7 +359,7 @@ function useSecretsCloudWrite<TInput, TOutcome>(input: {
             // Retry wait for it rather than send what the write replaced.
             void queryClient
               .invalidateQueries({
-                queryKey: settingsDetailsQueryKeys.secretAccessLists(),
+                queryKey: settingsDetailsQueryKeys.secretAccessListsOf(envId),
               })
               .catch(ignoreError);
             void handOver(envId)

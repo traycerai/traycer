@@ -422,9 +422,10 @@ function EnvironmentKeyRow(props: {
   };
 
   /**
-   * A limits edit from the editor, or Retry: the same PUT pushes again. A
-   * Retry answered 409 retried limits that are no longer current, so the row
-   * re-reads them and drops its Failed line instead of warning a closed editor.
+   * A limits edit from the editor, or Retry: the same PUT pushes again. Every
+   * answer already starts a fresh access read. A Retry answered 409 retried
+   * limits that are no longer current, so the row drops its Failed line
+   * instead of warning a closed editor.
    */
   const saveLimits = (
     patterns: readonly string[],
@@ -441,7 +442,6 @@ function EnvironmentKeyRow(props: {
       {
         onSuccess: (outcome) => {
           if (outcome.kind === "conflict") {
-            row.onRefreshAccess();
             if (!fromEditor) {
               row.onDeliverySuperseded(secret.secretId);
               return;

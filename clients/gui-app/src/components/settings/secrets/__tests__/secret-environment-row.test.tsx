@@ -66,7 +66,13 @@ import {
 } from "@/lib/sandboxes/secrets-page-copy";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
-import { secretRowFixture } from "./secret-row-test-support";
+import {
+  holdCall,
+  openLimitsEditor,
+  openRowMenuAction,
+  patternValues,
+  secretRowFixture,
+} from "./secret-row-test-support";
 
 const ENV = "env-personal";
 const ENV_LABEL = "Personal";
@@ -115,12 +121,6 @@ interface MountedRow {
   readonly callbacks: RowCallbacks;
   readonly view: (next: RowView) => ReactElement;
   readonly rendered: RenderResult;
-}
-
-/** A call a test holds open until it releases it. */
-interface HeldCall {
-  readonly reached: Promise<void>;
-  readonly release: () => void;
 }
 
 const ENVIRONMENT_ACCESS: SecretAccessFields = {
@@ -269,54 +269,8 @@ function mountRow(initial: RowView): MountedRow {
   return { state, harness, callbacks, view, rendered };
 }
 
-/** Holds the first call of `key` until the test releases it. */
-function holdFirstCall(harness: TeamPageHarness, key: string): HeldCall {
-  const answer = harness.cloudResponses.get(key);
-  if (answer === undefined) throw new Error(`No handler for ${key}`);
-  let release: () => void = () => undefined;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  let markReached: () => void = () => undefined;
-  const reached = new Promise<void>((resolve) => {
-    markReached = resolve;
-  });
-  let held = false;
-  harness.cloudResponses.set(key, async (request) => {
-    if (!held) {
-      held = true;
-      markReached();
-      await gate;
-    }
-    return answer(request);
-  });
-  return { reached, release };
-}
-
 function theRow(): HTMLElement {
   return screen.getByTestId("secret-environment-row");
-}
-
-async function openMenuAction(
-  user: UserEvent,
-  actionTestId: string,
-): Promise<void> {
-  await user.click(within(theRow()).getByTestId("secret-row-menu"));
-  await user.click(await screen.findByTestId(actionTestId));
-}
-
-/** Opens Domain limits and waits for its fields to be usable. */
-async function openLimits(user: UserEvent): Promise<HTMLElement> {
-  await openMenuAction(user, "secret-row-domain-limits");
-  const panel = await within(theRow()).findByTestId("secret-row-access-panel");
-  await waitFor(() => {
-    expect(
-      within(panel)
-        .getByTestId("secret-access-add-pattern")
-        .hasAttribute("disabled"),
-    ).toBe(false);
-  });
-  return panel;
 }
 
 function patternInputs(panel: HTMLElement): HTMLInputElement[] {
@@ -361,7 +315,7 @@ describe("SecretEnvironmentRow", () => {
       { outcome: "revoked" },
     ];
 
-    await openMenuAction(user, "secret-row-remove");
+    await openRowMenuAction(user, theRow(), "secret-row-remove");
     const confirm = await screen.findByTestId("secret-remove-confirm");
     await waitFor(() => {
       expect(confirm.hasAttribute("disabled")).toBe(false);
@@ -407,7 +361,7 @@ describe("SecretEnvironmentRow", () => {
       versionId: VERSION_2_ID,
     });
 
-    const panel = await openLimits(user);
+    const panel = await openLimitsEditor(user, theRow());
     expect(mounted.callbacks.onRefreshAccess).toHaveBeenCalledTimes(1);
     await typeInto(user, patternInputs(panel)[0], "mine.example.com");
     await user.click(saveButton(panel));
@@ -418,13 +372,13 @@ describe("SecretEnvironmentRow", () => {
     expect(mounted.state.putBodies).toEqual([
       { accessRevision: 1, destinationPatterns: ["mine.example.com"] },
     ]);
-    expect(mounted.callbacks.onRefreshAccess).toHaveBeenCalledTimes(2);
+    // Only opening the panel asked for a read; the write's own invalidation
+    // is the refresh after the conflict.
+    expect(mounted.callbacks.onRefreshAccess).toHaveBeenCalledTimes(1);
 
     // The conflict itself drops the unsaved draft, before any new read lands.
     expect(
-      patternInputs(screen.getByTestId("secret-row-access-panel")).map(
-        (input) => input.value,
-      ),
+      patternValues(screen.getByTestId("secret-row-access-panel")),
     ).toEqual(["old.example.com"]);
 
     // Another editor changed the limits and changed them back: the same
@@ -462,7 +416,7 @@ describe("SecretEnvironmentRow", () => {
       error: SERVER_REFUSAL,
     });
 
-    const panel = await openLimits(user);
+    const panel = await openLimitsEditor(user, theRow());
     const input = patternInputs(panel)[0];
     await typeInto(user, input, "not a domain");
     expect(
@@ -484,9 +438,9 @@ describe("SecretEnvironmentRow", () => {
   it("holds the row's menu while a limits save is pending so it cannot close another panel", async () => {
     const user = userEvent.setup();
     const mounted = mountRow(environmentView({}));
-    const held = holdFirstCall(mounted.harness, PUT_KEY);
+    const held = holdCall(mounted.harness, PUT_KEY, 0);
 
-    const panel = await openLimits(user);
+    const panel = await openLimitsEditor(user, theRow());
     await typeInto(user, patternInputs(panel)[0], "slow.example.com");
     await user.click(saveButton(panel));
     await held.reached;
@@ -513,7 +467,7 @@ describe("SecretEnvironmentRow", () => {
     const user = userEvent.setup();
     const mounted = mountRow(environmentView({}));
 
-    const panel = await openLimits(user);
+    const panel = await openLimitsEditor(user, theRow());
     const input = patternInputs(panel)[0];
     for (const refused of ["0x7f.1", "1.2.3.4"]) {
       await typeInto(user, input, refused);
@@ -547,7 +501,7 @@ describe("SecretEnvironmentRow", () => {
     const mounted = mountRow(
       environmentView({ networkPolicy: { mode: "warn", allow: listed } }),
     );
-    const panel = await openLimits(user);
+    const panel = await openLimitsEditor(user, theRow());
     await user.click(
       within(panel).getByRole("button", { name: "View allowed domains" }),
     );
@@ -635,7 +589,7 @@ describe("SecretEnvironmentRow", () => {
     ).toBe(true);
   });
 
-  it("re-reads the limits and reports a superseded delivery when Retry meets a newer revision, without a message", async () => {
+  it("reports a superseded delivery, without a message or its own re-read, when Retry meets a newer revision", async () => {
     const user = userEvent.setup();
     const mounted = mountRow(
       environmentView({ deliveryFailed: true, accessStale: true }),
@@ -663,7 +617,8 @@ describe("SecretEnvironmentRow", () => {
     expect(mounted.state.putBodies).toEqual([
       { accessRevision: 1, destinationPatterns: ["old.example.com"] },
     ]);
-    expect(mounted.callbacks.onRefreshAccess).toHaveBeenCalledTimes(1);
+    expect(mounted.callbacks.onDeliverySuperseded).toHaveBeenCalledTimes(1);
+    expect(mounted.callbacks.onRefreshAccess).not.toHaveBeenCalled();
     expect(screen.queryByTestId("secret-access-error")).toBeNull();
     expect(screen.queryByTestId("secret-row-access-panel")).toBeNull();
   });

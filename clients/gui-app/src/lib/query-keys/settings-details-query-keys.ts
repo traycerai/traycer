@@ -11,7 +11,8 @@ export const settingsDetailsQueryKeys = {
     ["settings-details-export", subject] as const,
   secretCapabilities: (environmentId: string, viewerUserId: string) =>
     ["settings-secrets-capabilities", environmentId, viewerUserId] as const,
-  secretAccessLists: () => ["settings-secrets-access-list"] as const,
+  secretAccessListsOf: (environmentId: string) =>
+    ["settings-secrets-access-list", environmentId] as const,
   secretAccessList: (environmentId: string, viewerUserId: string) =>
     ["settings-secrets-access-list", environmentId, viewerUserId] as const,
 };
