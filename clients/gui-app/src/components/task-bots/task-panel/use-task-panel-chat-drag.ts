@@ -65,7 +65,15 @@ export function useTaskPanelChatDrag(input: {
       chatRow: true,
       mentionOnly: !opens,
     }),
-    [chat.hostId, chat.id, chat.userId, epicId, opens, sessionHostId, viewTabId],
+    [
+      chat.hostId,
+      chat.id,
+      chat.userId,
+      epicId,
+      opens,
+      sessionHostId,
+      viewTabId,
+    ],
   );
   const { listeners, setNodeRef, isDragging } = useDraggable({
     id: getPaneScopedDndId(viewTabId, getTaskPanelChatDragId(occurrenceId)),

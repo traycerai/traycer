@@ -4,10 +4,7 @@ import {
   sameChatIdentity,
   taskChatIdentity,
 } from "@/components/task-bots/chat-authority";
-import {
-  chatRow,
-  taskPanelChatList,
-} from "@/components/task-bots/chat-rows";
+import { chatRow, taskPanelChatList } from "@/components/task-bots/chat-rows";
 import {
   classifiableChat,
   openInSidePane,
