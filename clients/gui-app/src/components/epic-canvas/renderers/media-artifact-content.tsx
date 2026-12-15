@@ -281,6 +281,8 @@ function useFloatingVideo(video: HTMLVideoElement | null): void {
     if (video === null) return;
     let settle: number | undefined;
     const onEnter = (): void => {
+      // Floating again: an earlier leave neither returns nor lets go.
+      window.clearTimeout(settle);
       notePictureInPictureEntered();
       if (tileInstanceId !== null) setTileVideoFloating(tileInstanceId, true);
     };

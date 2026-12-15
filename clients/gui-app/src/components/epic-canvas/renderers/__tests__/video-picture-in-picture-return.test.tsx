@@ -512,6 +512,31 @@ describe("a video tile whose video floats in the picture-in-picture window", () 
     expect(mocks.requestFocus).not.toHaveBeenCalled();
   });
 
+  it("ignores a leave's settle when the video enters the window again first, and settles a later leave normally", () => {
+    const { video } = renderFloatingVideo();
+    declarePaused(video, false);
+    enterPictureInPicture(video);
+    advance(10 * PICTURE_IN_PICTURE_SETTLE_MS);
+
+    leavePictureInPicture(video);
+    advance(PICTURE_IN_PICTURE_SETTLE_MS - 1);
+    enterPictureInPicture(video);
+    advance(PICTURE_IN_PICTURE_SETTLE_MS);
+    expect(tileIsFloating()).toBe(true);
+    expect(mocks.requestFocus).not.toHaveBeenCalled();
+
+    // The re-entry counts as a takeover for two settles: wait it out.
+    advance(10 * PICTURE_IN_PICTURE_SETTLE_MS);
+    leavePictureInPicture(video);
+    advance(PICTURE_IN_PICTURE_SETTLE_MS - 1);
+    expect(tileIsFloating()).toBe(true);
+    expect(mocks.requestFocus).not.toHaveBeenCalled();
+
+    advance(1);
+    expect(tileIsFloating()).toBe(false);
+    expect(mocks.requestFocus).toHaveBeenCalledExactlyOnceWith(WINDOW_ID);
+  });
+
   // Closing the tile or its task is all that unmounts a floating body now, and
   // the browser would otherwise keep the detached video playing on.
   it("pauses a video still in the window, closes the window and lets its tile go when the tile unmounts", () => {
