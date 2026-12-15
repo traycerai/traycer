@@ -837,18 +837,13 @@ describe("TaskPanelBotsTab task search", () => {
     await user.type(searchInput(), "Needle");
     await screen.findByTestId("task-panel-bots-search-result");
     act(() => {
-      useLeftPanelStore.getState().setActivePanelId(tabId, "bots");
-      requestPanelChatReveal(tabId, BOT_ID, "threads");
-    });
-    expect(searchInput().value).toBe("Needle");
-    act(() => {
-      useLeftPanelStore.getState().setActivePanelId(tabId, "threads");
-      requestPanelChatReveal(tabId, BOT_ID, "bots");
+      useLeftPanelStore.getState().setActivePanelId(tabId, "artifacts");
+      requestPanelChatReveal(tabId, BOT_ID);
     });
     expect(searchInput().value).toBe("Needle");
     act(() => {
       useLeftPanelStore.getState().setActivePanelId(tabId, "bots");
-      requestPanelChatReveal(tabId, BOT_ID, "bots");
+      requestPanelChatReveal(tabId, BOT_ID);
     });
     expect(searchInput().value).toBe("");
     expect(screen.getByTestId("task-panel-bot-row").textContent).toContain(

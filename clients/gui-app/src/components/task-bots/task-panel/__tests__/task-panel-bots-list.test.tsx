@@ -16,10 +16,6 @@ import {
   CHAT_ARCHIVE_VISIBILITY,
   useLeftPanelStore,
 } from "@/stores/epics/left-panel-store";
-import {
-  DEFAULT_LAYOUT_SNAPSHOT,
-  useLayoutStore,
-} from "@/stores/layout/layout-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   makeOpenableNodeRef,
@@ -333,15 +329,6 @@ describe("the Bots panel lists bots and threads only", () => {
       ).toHaveLength(stored.archivedShown ? 1 : 0);
     },
   );
-
-  it("draws a failed worker's unread failure on no row of its own, in the Threads panel too", () => {
-    botsListState.unreadFailures = new Set(["w3"]);
-    botsListState.panelTab = "threads";
-    mountBotsList(SEED);
-
-    expect(screen.queryByTestId("epic-sidebar-item-w3")).toBeNull();
-    expect(screen.queryAllByTestId("side-tab-failed-chip")).toEqual([]);
-  });
 
   it("lists a teammate's bot and none of its workers", () => {
     const TB = cloudRow({ chatId: "tb", kind: "bot", parentId: null });
@@ -786,17 +773,6 @@ describe("a bot's threads, newest started first", () => {
       "Thread th-first",
     ]);
   });
-
-  it("lists them in the Threads panel the same way", () => {
-    botsListState.panelTab = "threads";
-    mountBotsList(THREADS);
-
-    expect(rowTitles("task-panel-threads-row")).toEqual([
-      "Thread th-last",
-      "Thread th-between",
-      "Thread th-first",
-    ]);
-  });
 });
 
 /** A teammate's cloud row of the fixture task. */
@@ -875,36 +851,26 @@ describe("a reveal in the Bots panel", () => {
     );
   });
 
-  it("reveals and highlights a thread row in Bots by data-sidebar-node-id while Threads is switched off", () => {
-    useLayoutStore
-      .getState()
-      .setRegionValues("railThreads", { shown: "hidden" });
-    try {
-      mountBotsList(SEED);
-      const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
-      if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+  it("reveals and highlights a thread row in Bots by data-sidebar-node-id, switching to All threads for someone else's thread", () => {
+    botsListState.starters = { th1: "teammate-1" };
+    mountBotsList(SEED);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
 
-      expect(
-        screen
-          .getByTestId("task-panel-thread-row")
-          .getAttribute("data-sidebar-node-id"),
-      ).toBe("th1");
+    expect(screen.queryByTestId("task-panel-thread-row")).toBeNull();
 
-      act(() => {
-        revealChatInTaskPanel(handle, botsListState.tabId, localRow("th1"));
-      });
+    act(() => {
+      revealChatInTaskPanel(handle, botsListState.tabId, localRow("th1"));
+    });
 
-      const highlighted = document.querySelectorAll(
-        '[data-sidebar-reveal-highlighted="true"]',
-      );
-      expect(highlighted).toHaveLength(1);
-      expect(highlighted[0].getAttribute("data-sidebar-node-id")).toBe("th1");
-      expect(highlighted[0].getAttribute("data-testid")).toBe(
-        "task-panel-thread-row",
-      );
-    } finally {
-      useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT, overrides: {} });
-    }
+    const highlighted = document.querySelectorAll(
+      '[data-sidebar-reveal-highlighted="true"]',
+    );
+    expect(highlighted).toHaveLength(1);
+    expect(highlighted[0].getAttribute("data-sidebar-node-id")).toBe("th1");
+    expect(highlighted[0].getAttribute("data-testid")).toBe(
+      "task-panel-thread-row",
+    );
   });
 });
 

@@ -221,7 +221,6 @@ const REGION_PARITY: Readonly<Record<RegionId, ReadonlyArray<ParityCase>>> = {
     },
   ],
   railBots: [railIcon()],
-  railThreads: [railIcon()],
   railTerminals: [railIcon()],
   railBrowsers: [railIcon()],
   railSimulators: [railIcon()],

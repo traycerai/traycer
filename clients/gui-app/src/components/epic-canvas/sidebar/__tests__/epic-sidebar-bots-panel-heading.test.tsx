@@ -75,12 +75,6 @@ vi.mock(
   }),
 );
 
-// The footer line names the task in the task list, which needs a host
-// runtime; the lists' headings do not.
-vi.mock("@/components/task-bots/task-panel/task-panel-footer-text", () => ({
-  useTaskPanelFooterText: () => null,
-}));
-
 // The column asks the task's cloud list for teammates' bots; the case that
 // needs one hands them over here, and every other case has none.
 const teammateRows = vi.hoisted(() => ({
@@ -197,11 +191,11 @@ function renderColumnPanel(panelId: "bots"): HTMLElement {
   return screen.getByTestId(`epic-left-panel-section-${panelId}`);
 }
 
-/** Bots and Threads as one stack, so the Bots section can fold. */
-function renderBotsThreadsStack(): void {
+/** Bots and Sharing as one stack, so the Bots section can fold. */
+function renderBotsSharingStack(): void {
   act(() => {
     applyRail(
-      stackRailPanels(currentLayoutArrangement(), "threads", "bots", "stack")
+      stackRailPanels(currentLayoutArrangement(), "sharing", "bots", "stack")
         .rail,
     );
   });
@@ -357,7 +351,7 @@ describe("the task column's Bots panel", () => {
 describe("a folded section in the task column", () => {
   // Folding reparents the section, so each check reads the live page.
   it("keeps its count and drops its add button from the tab order until it is expanded", () => {
-    renderBotsThreadsStack();
+    renderBotsSharingStack();
 
     fireEvent.click(screen.getByRole("button", { name: "Collapse Bots" }));
     expect(

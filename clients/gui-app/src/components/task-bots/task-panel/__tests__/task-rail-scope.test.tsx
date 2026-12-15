@@ -107,14 +107,14 @@ describe("<TaskRailScope />", () => {
     expect(screen.getByTestId("bots-reader").textContent).toBe("bot-1");
   });
 
-  it("opens the panel a pending request names, with its Threads filter, and takes the request", () => {
+  it("opens the panel a pending request names, with its threads filter, and takes the request", () => {
     useTaskPanelStore
       .getState()
-      .requestView(EPIC_ID, { view: "threads", threadFilter: "all" });
+      .requestView(EPIC_ID, { view: "bots", threadFilter: "all" });
 
     renderScope();
 
-    expect(activePanel()).toBe("threads");
+    expect(activePanel()).toBe("bots");
     expect(useLeftPanelStore.getState().isMainCollapsed(TAB_ID)).toBe(false);
     expect(useTaskPanelStore.getState().threadFilterByTabId[TAB_ID]).toBe(
       "all",
@@ -122,20 +122,6 @@ describe("<TaskRailScope />", () => {
     expect(
       useTaskPanelStore.getState().pendingViewByEpicId[EPIC_ID],
     ).toBeUndefined();
-  });
-
-  it("opens Bots for a pending Threads request while Threads is switched off", () => {
-    useLayoutStore
-      .getState()
-      .setRegionValues("railThreads", { shown: "hidden" });
-    useTaskPanelStore
-      .getState()
-      .requestView(EPIC_ID, { view: "threads", threadFilter: null });
-
-    renderScope();
-
-    expect(activePanel()).toBe("bots");
-    expect(useLeftPanelStore.getState().isMainCollapsed(TAB_ID)).toBe(false);
   });
 
   it("applies a request that arrives after it mounted", () => {

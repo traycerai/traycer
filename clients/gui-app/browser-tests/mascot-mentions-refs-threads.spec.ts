@@ -96,7 +96,7 @@ const CASES: ReadonlyArray<MarkCase> = [
 async function openFixture(page: Page): Promise<void> {
   await page.goto(fixture("mascot-mentions-refs-threads"));
   await expect(page.locator("html")).toHaveClass(/dark/);
-  await expect(page.locator("[data-surface]")).toHaveCount(7);
+  await expect(page.locator("[data-surface]")).toHaveCount(6);
   await nextFrames(page, 3);
 }
 
@@ -134,11 +134,6 @@ async function expectNoPageOverflow(page: Page): Promise<void> {
   expect(overflow).toBeLessThanOrEqual(1);
 }
 
-const HEADINGS = [
-  { name: "own", label: "Planning helper", id: "n11-own-bot" },
-  { name: "teammate", label: "Roadmap helper", id: "n11-their-bot" },
-] as const;
-
 /** One mark of a surface: sized, centred on its label and inside its chip. */
 async function expectMark(page: Page, spec: MarkCase): Promise<void> {
   const where = `${spec.surface} ${spec.item}`;
@@ -160,35 +155,6 @@ async function expectMark(page: Page, spec: MarkCase): Promise<void> {
   expectInside(markBox, await box(spec.container(item).first()), where);
 }
 
-/** A Threads panel group heading: the bot's mascot before its name, inside the heading. */
-async function expectHeading(
-  page: Page,
-  heading: (typeof HEADINGS)[number],
-): Promise<void> {
-  const where = `n11-heading ${heading.name}`;
-  const surface = page.locator('[data-surface="n11-heading"]');
-  const mascot = surface.locator(`[data-testid="bot-mascot-${heading.id}"]`);
-  await expect(mascot, where).toHaveCount(1);
-  const label = surface.getByText(heading.label, { exact: true });
-  const row = mascot.locator(
-    'xpath=ancestor::div[contains(concat(" ", normalize-space(@class), " "), " min-h-7 ")][1]',
-  );
-
-  const mascotBox = await box(mascot);
-  const labelBox = await box(label);
-  expect.soft(mascotBox.width, `${where} width`).toBeCloseTo(16, 0);
-  expect.soft(mascotBox.height, `${where} height`).toBeCloseTo(16, 0);
-  expect
-    .soft(mascotBox.x + mascotBox.width, `${where} before its name`)
-    .toBeLessThanOrEqual(labelBox.x + 0.5);
-  const mascotCentre = mascotBox.y + mascotBox.height / 2;
-  const labelCentre = labelBox.y + labelBox.height / 2;
-  expect
-    .soft(Math.abs(mascotCentre - labelCentre), `${where} centred on its name`)
-    .toBeLessThanOrEqual(1.5);
-  expectInside(mascotBox, await box(row), where);
-}
-
 for (const viewport of VIEWPORTS) {
   test(`every mark is sized, centred on its label and inside its chip at ${viewport.name}`, async ({
     page,
@@ -207,7 +173,6 @@ for (const viewport of VIEWPORTS) {
       await expect(closed.locator(mark)).toHaveCount(0);
     }
 
-    for (const heading of HEADINGS) await expectHeading(page, heading);
     await expectNoPageOverflow(page);
 
     // The whole gallery in view, so the screenshot taken at the end of the

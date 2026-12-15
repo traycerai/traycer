@@ -183,7 +183,7 @@ function setAside(chatId: string): void {
   });
 }
 
-function switchOff(region: "railBots" | "railThreads"): void {
+function switchOff(region: "railBots"): void {
   useLayoutStore.getState().setRegionValues(region, { shown: "hidden" });
 }
 
@@ -322,47 +322,8 @@ describe("revealChatInTaskPanel on the desktop column", () => {
   });
 
   it.each(["thread-not-started", "thread-started-by-other"])(
-    "opens Threads for %s, switching its filter to all",
+    "opens Bots for %s, switching its threads filter to all",
     (chatId) => {
-      useTaskPanelStore.getState().setThreadFilter(TAB, "mine");
-
-      revealChatInTaskPanel(handleOf(), TAB, rowOf(chatId));
-
-      expect(activePanel()).toBe("threads");
-      expect(useTaskPanelStore.getState().threadFilterByTabId[TAB]).toBe("all");
-    },
-  );
-
-  it("opens Threads for a thread the person started, keeping the filter on mine", () => {
-    useTaskPanelStore.getState().setThreadFilter(TAB, "mine");
-
-    revealChatInTaskPanel(handleOf(), TAB, rowOf("thread-1"));
-
-    expect(activePanel()).toBe("threads");
-    expect(useTaskPanelStore.getState().threadFilterByTabId[TAB]).toBe("mine");
-  });
-
-  it("opens Bots for a thread the person started while Threads is switched off, keeping the filter on mine", () => {
-    switchOff("railThreads");
-    useTaskPanelStore.getState().setThreadFilter(TAB, "mine");
-
-    revealChatInTaskPanel(handleOf(), TAB, rowOf("thread-1"));
-
-    expect(activePanel()).toBe("bots");
-    expect(useTaskPanelStore.getState().threadFilterByTabId[TAB]).toBe("mine");
-    expect(
-      useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB],
-    ).toMatchObject({
-      nodeId: "thread-1",
-      localChat: true,
-      destination: "bots",
-    });
-  });
-
-  it.each(["thread-not-started", "thread-started-by-other"])(
-    "opens Bots for %s while Threads is switched off, switching the filter to all",
-    (chatId) => {
-      switchOff("railThreads");
       useTaskPanelStore.getState().setThreadFilter(TAB, "mine");
 
       revealChatInTaskPanel(handleOf(), TAB, rowOf(chatId));
@@ -374,13 +335,26 @@ describe("revealChatInTaskPanel on the desktop column", () => {
       ).toMatchObject({
         nodeId: chatId,
         localChat: true,
-        destination: "bots",
       });
     },
   );
 
+  it("opens Bots for a thread the person started, keeping the filter on mine", () => {
+    useTaskPanelStore.getState().setThreadFilter(TAB, "mine");
+
+    revealChatInTaskPanel(handleOf(), TAB, rowOf("thread-1"));
+
+    expect(activePanel()).toBe("bots");
+    expect(useTaskPanelStore.getState().threadFilterByTabId[TAB]).toBe("mine");
+    expect(
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB],
+    ).toMatchObject({
+      nodeId: "thread-1",
+      localChat: true,
+    });
+  });
+
   it("changes nothing for another owner's live chat tile that shares a local thread's id", () => {
-    switchOff("railThreads");
     handleHostIds.set(handleOf(), "host-a");
     useTaskPanelStore.getState().setThreadFilter(TAB, "mine");
     const otherRow = revealedPanelRowOf({
@@ -413,7 +387,6 @@ describe("revealChatInTaskPanel on the desktop column", () => {
   });
 
   it("refuses reveal for a thread whose parent bot has a different known host or owner, while allowing a legacy null-authority thread", () => {
-    switchOff("railThreads");
     coolAllEpics();
     warmEpic(EPIC_ID, [
       chatProjection("bot-owned", {
@@ -476,7 +449,7 @@ describe("revealChatInTaskPanel on the desktop column", () => {
       useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB],
     ).toMatchObject({
       nodeId: "thread-legacy",
-      destination: "bots",
+      localChat: true,
     });
   });
 
@@ -530,14 +503,13 @@ describe("revealChatInTaskPanel on the desktop column", () => {
     ).toMatchObject({
       nodeId: "bot-1",
       localChat: true,
-      destination: "bots",
     });
   });
 
-  it("reveals a thread with no title that branched from a message", () => {
+  it("reveals a thread with no title that branched from a message in Bots", () => {
     revealChatInTaskPanel(handleOf(), TAB, rowOf("thread-anchored"));
 
-    expect(activePanel()).toBe("threads");
+    expect(activePanel()).toBe("bots");
     expect(
       useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB]?.nodeId,
     ).toBe("thread-anchored");
@@ -582,15 +554,13 @@ describe("a reveal leaves the Bots filter as it was", () => {
   });
 
   it.each([false, true])(
-    "for a worker, an archived chat, a bot, a thread, a thread with Threads off (phone: %s)",
+    "for a worker, an archived chat, a bot, and a thread (phone: %s)",
     (mobile) => {
       viewport.mobile = mobile;
 
       revealChatInTaskPanel(handleOf(), TAB, rowOf("agent-1"));
       revealChatInTaskPanel(handleOf(), TAB, rowOf("agent-archived"));
       revealChatInTaskPanel(handleOf(), TAB, rowOf("bot-1"));
-      revealChatInTaskPanel(handleOf(), TAB, rowOf("thread-1"));
-      switchOff("railThreads");
       revealChatInTaskPanel(handleOf(), TAB, rowOf("thread-1"));
 
       expect(chosenView()).toBe(CHAT_ARCHIVE_VISIBILITY.All);
@@ -632,15 +602,16 @@ describe("revealChatInTaskPanel on the phone's drawer", () => {
     },
   );
 
-  it("reveals a thread while Threads is switched off, since the drawer lists every panel", () => {
-    switchOff("railThreads");
+  it("reveals a thread in Bots, switching to All threads when someone else started it", () => {
+    useTaskPanelStore.getState().setThreadFilter(TAB, "mine");
 
-    revealChatInTaskPanel(handleOf(), TAB, rowOf("thread-1"));
+    revealChatInTaskPanel(handleOf(), TAB, rowOf("thread-started-by-other"));
 
-    expect(activePanel()).toBe("threads");
+    expect(activePanel()).toBe("bots");
+    expect(useTaskPanelStore.getState().threadFilterByTabId[TAB]).toBe("all");
     expect(
       useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB]?.nodeId,
-    ).toBe("thread-1");
+    ).toBe("thread-started-by-other");
   });
 
   it("makes no request for a thread nobody has written in", () => {
@@ -677,11 +648,12 @@ describe("revealChatInTaskPanel on the phone's drawer", () => {
     ).toBeUndefined();
   });
 
-  it("shows Bots for a bot and Threads for a thread", () => {
+  it("shows Bots for both a bot and a thread", () => {
     revealChatInTaskPanel(handleOf(), TAB, rowOf("bot-1"));
     expect(activePanel()).toBe("bots");
 
+    useLeftPanelStore.getState().setActivePanelId(TAB, "artifacts");
     revealChatInTaskPanel(handleOf(), TAB, rowOf("thread-1"));
-    expect(activePanel()).toBe("threads");
+    expect(activePanel()).toBe("bots");
   });
 });

@@ -228,7 +228,6 @@ describe("Bots cannot be switched off (T3)", () => {
   const OTHER_PANELS = [
     "railArtifacts",
     "railTerminals",
-    "railThreads",
     "railBrowsers",
     "railGitDiff",
     "railFileTree",

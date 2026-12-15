@@ -1,10 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
@@ -93,6 +101,11 @@ afterEach(() => {
   resetNegotiatedManifests();
   signIn(null);
   useThreadReadStore.setState({ byViewer: {}, byChatId: {} });
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  useLeftPanelStore.setState({
+    activePanelIdByTabId: {},
+    mainCollapsedByTabId: {},
+  });
   closedTask.rows = [];
 });
 
@@ -331,13 +344,13 @@ describe("the hover card's links to the task's column panels", () => {
     startedBy("thread-1", OWNER);
   }
 
-  function switchOff(...regions: ReadonlyArray<"railBots" | "railThreads">) {
+  function switchOff(...regions: ReadonlyArray<"railBots">) {
     for (const region of regions) {
       useLayoutStore.getState().setRegionValues(region, { shown: "hidden" });
     }
   }
 
-  it("offers the full panel, the remaining bots and the Threads link while their panels show", () => {
+  it("offers the full panel, the remaining bots and the Threads link", () => {
     openTaskWithMoreBotsAndAThread();
     renderCard(OPEN_TASK);
 
@@ -359,15 +372,21 @@ describe("the hover card's links to the task's column panels", () => {
     expect(screen.getByText("1 more bot")).not.toBeNull();
   });
 
-  it("keeps the Threads link while Threads is off, as Bots shows the threads then", () => {
+  it("opens Bots when the Threads unread row is clicked", () => {
     openTaskWithMoreBotsAndAThread();
-    switchOff("railThreads");
+    const tabId = useEpicCanvasStore.getState().openEpicTab(OPEN_TASK, "Task");
+    useLeftPanelStore.setState({
+      activePanelIdByTabId: { [tabId]: "artifacts" },
+      mainCollapsedByTabId: { [tabId]: true },
+    });
     renderCard(OPEN_TASK);
 
-    expect(screen.getByText("Threads")).not.toBeNull();
-    expect(
-      screen.getByRole("button", { name: "Open the full panel" }),
-    ).not.toBeNull();
+    fireEvent.click(screen.getByText("Threads"));
+
+    expect(useLeftPanelStore.getState().activePanelIdByTabId[tabId]).toBe(
+      "bots",
+    );
+    expect(useLeftPanelStore.getState().isMainCollapsed(tabId)).toBe(false);
   });
 });
 

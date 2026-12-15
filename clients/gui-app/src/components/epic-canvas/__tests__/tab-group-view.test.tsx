@@ -3825,7 +3825,6 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
       nodeId: CHAT.id,
       nonce: 1,
       localChat: true,
-      destination: "bots",
     });
     expect(useEpicLeftPanelStore.getState().getActivePanelId(VIEW_TAB_ID)).toBe(
       "bots",
@@ -3880,7 +3879,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
     expect(revealItem()).toBeNull();
   });
 
-  it("reveals a thread's tab on its row in Threads", () => {
+  it("reveals a thread's tab on its row in Bots", () => {
     renderTabMenu(
       [
         BOT,
@@ -3904,10 +3903,9 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
       nodeId: CHAT.id,
       nonce: 1,
       localChat: true,
-      destination: "threads",
     });
     expect(useEpicLeftPanelStore.getState().getActivePanelId(VIEW_TAB_ID)).toBe(
-      "threads",
+      "bots",
     );
   });
 
@@ -4085,17 +4083,11 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
     });
   });
 
-  describe("with Threads switched off", () => {
-    beforeEach(() => {
-      useLayoutStore.getState().setRegionValues("railThreads", {
-        shown: "hidden",
-      });
-    });
-
+  describe("thread tabs", () => {
     it.each([
       { whose: "the person's own thread", userId: "user-1" },
       { whose: "a thread someone else started", userId: "teammate-user" },
-    ])("still offers Reveal in Sidebar for $whose on desktop", ({ userId }) => {
+    ])("offers Reveal in Sidebar for $whose on desktop", ({ userId }) => {
       renderTabMenu(
         [
           BOT,
@@ -4106,15 +4098,6 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
             userId,
           }),
         ],
-        CHAT,
-      );
-
-      expect(revealItem()).not.toBeNull();
-    });
-
-    it("still offers Reveal in Sidebar for a bot on desktop", () => {
-      renderTabMenu(
-        [chatProjection(CHAT.id, { chatKind: "bot", hostId: CHAT.hostId })],
         CHAT,
       );
 
@@ -4158,7 +4141,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
       expect(revealItem()).not.toBeNull();
     });
 
-    it("still offers Reveal in Sidebar for a thread on a phone, whose drawer lists every panel", () => {
+    it("offers Reveal in Sidebar for a thread on a phone, whose drawer lists Bots", () => {
       const realMatchMedia = window.matchMedia.bind(window);
       vi.spyOn(window, "matchMedia").mockImplementation(
         (query: string): MediaQueryList =>
@@ -4208,7 +4191,6 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
       nodeId: CHAT.id,
       nonce: 1,
       localChat: true,
-      destination: "bots",
     });
     expect(useEpicLeftPanelStore.getState().getActivePanelId(VIEW_TAB_ID)).toBe(
       "bots",
@@ -4240,7 +4222,6 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
       nodeId: CHAT.id,
       nonce: 1,
       localChat: true,
-      destination: "bots",
     });
   });
 
