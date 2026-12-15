@@ -20,8 +20,15 @@ import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
 } from "@/stores/layout/layout-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  makeOpenableNodeRef,
+  type EpicCanvasTileRef,
+} from "@/stores/epics/canvas/types";
+import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import type { PanelRowRef } from "../../chat-rows";
 import { BotsRailFilter } from "../task-panel-bots-filter";
 import type { TeammateTaskBot } from "../teammate-task-chats";
 import { revealChatInTaskPanel } from "../task-panel-reveal";
@@ -402,6 +409,104 @@ describe("the Bots panel lists bots and threads only", () => {
     const row = screen.getByTestId("task-panel-thread-row");
     expect(within(row).getByRole("img", { name: "Slack" })).toBeTruthy();
   });
+
+  it("omits a thread whose parent bot has a different known host or owner under All threads, while keeping a legacy null-authority thread", () => {
+    mountBotsList([
+      bot("botA", 900),
+      chatProjection("th-wrong-host", {
+        title: "Thread th-wrong-host",
+        userId: OWNER,
+        hostId: "other-host",
+        chatKind: "thread",
+        threadOf: "botA",
+        parentId: "botA",
+        updatedAt: 850,
+        createdAt: 1,
+      }),
+      chatProjection("th-wrong-owner", {
+        title: "Thread th-wrong-owner",
+        userId: "other-user",
+        hostId: HOST,
+        chatKind: "thread",
+        threadOf: "botA",
+        parentId: "botA",
+        updatedAt: 840,
+        createdAt: 1,
+      }),
+      chatProjection("th-legacy", {
+        title: "Thread th-legacy",
+        userId: null,
+        hostId: null,
+        chatKind: "thread",
+        threadOf: "botA",
+        parentId: "botA",
+        updatedAt: 830,
+        createdAt: 1,
+      }),
+    ]);
+
+    act(() => {
+      useTaskPanelStore.getState().setThreadFilter(botsListState.tabId, "all");
+    });
+
+    expect(threadTitles()).toEqual(["Thread th-legacy"]);
+  });
+
+  it("lights my thread row only for my own tile, not another owner's live or published tile sharing its id", () => {
+    mountBotsList([bot("botA", 900), thread("th1", "botA", 760)]);
+    const tabId = botsListState.tabId;
+
+    const openAndCheck = (
+      tile: EpicCanvasTileRef,
+      expectedLit: boolean,
+    ): void => {
+      act(() => {
+        useEpicCanvasStore.getState().openTileInTab(tabId, tile);
+      });
+      const row = screen.getByTestId("task-panel-thread-row");
+      expect(row.classList.contains("bg-foreground/6")).toBe(expectedLit);
+    };
+
+    openAndCheck(
+      {
+        ...makeOpenableNodeRef({
+          id: "th1",
+          instanceId: "other-live",
+          type: "chat",
+          name: "Other owner live",
+          hostId: "other-host",
+        }),
+        ownerUserId: "teammate-1",
+      },
+      false,
+    );
+
+    openAndCheck(
+      makePublishedChatTileRef({
+        taskId: EPIC_ID,
+        chatId: "th1",
+        ownerUserId: "teammate-1",
+        ownerHostId: "other-host",
+        name: "Other owner published",
+        hostId: HOST,
+      }),
+      false,
+    );
+
+    openAndCheck(
+      {
+        ...makeOpenableNodeRef({
+          id: "th1",
+          instanceId: "my-live",
+          type: "chat",
+          name: "My live",
+          hostId: HOST,
+        }),
+        ownerUserId: OWNER,
+      },
+      true,
+    );
+  });
 });
 
 describe("Show archived", () => {
@@ -733,6 +838,16 @@ function teammateBot(chat: CloudChatSummaryV13): TeammateTaskBot {
 }
 
 describe("a reveal in the Bots panel", () => {
+  function localRow(id: string): PanelRowRef {
+    return {
+      kind: "chat",
+      id,
+      hostId: HOST,
+      userId: OWNER,
+      published: false,
+    };
+  }
+
   it("highlights the task's own bot, not a teammate's worker with the same chat id", () => {
     const TB = cloudRow({ chatId: "tb", kind: "bot", parentId: null });
     const SAME_ID = cloudRow({
@@ -747,7 +862,7 @@ describe("a reveal in the Bots panel", () => {
     if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
 
     act(() => {
-      revealChatInTaskPanel(handle, botsListState.tabId, "botB");
+      revealChatInTaskPanel(handle, botsListState.tabId, localRow("botB"));
     });
 
     const highlighted = document.querySelectorAll(
@@ -776,7 +891,7 @@ describe("a reveal in the Bots panel", () => {
       ).toBe("th1");
 
       act(() => {
-        revealChatInTaskPanel(handle, botsListState.tabId, "th1");
+        revealChatInTaskPanel(handle, botsListState.tabId, localRow("th1"));
       });
 
       const highlighted = document.querySelectorAll(

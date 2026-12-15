@@ -3803,7 +3803,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
   });
 
   it("reveals a bot's tab on its row in the task panel's Bots", () => {
-    warmEpic("epic-1", [chatProjection(CHAT.id, {})]);
+    warmEpic("epic-1", [chatProjection(CHAT.id, { hostId: CHAT.hostId })]);
     const session = __getOpenEpicRegistryForTests().peek("epic-1");
     if (session === null) throw new Error("epic-1 is not warm");
     const tabs = [SPEC, CHAT];
@@ -3860,7 +3860,10 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
     return screen.queryByRole("menuitem", { name: "Reveal in Sidebar" });
   }
 
-  const BOT = chatProjection("bot-of-tab", { chatKind: "bot" });
+  const BOT = chatProjection("bot-of-tab", {
+    chatKind: "bot",
+    hostId: CHAT.hostId,
+  });
 
   it("offers no Reveal in Sidebar for a worker's tab", () => {
     renderTabMenu(
@@ -3884,6 +3887,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
         chatProjection(CHAT.id, {
           chatKind: "thread",
           threadOf: BOT.id,
+          hostId: CHAT.hostId,
           userId: "user-1",
         }),
       ],
@@ -3988,6 +3992,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
           threadOf: BOT.id,
           title: "",
           anchorMessageId: "message-1",
+          hostId: CHAT.hostId,
           userId: "user-1",
         }),
       ],
@@ -4021,12 +4026,12 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
           chatKind: "thread",
           threadOf: BOT.id,
           userId: "user-1",
-          hostId: "host-a",
+          hostId: CHAT.hostId,
         }),
       ]);
       const session = __getOpenEpicRegistryForTests().peek("epic-1");
       if (session === null) throw new Error("epic-1 is not warm");
-      handleHostIds.set(session, "host-a");
+      handleHostIds.set(session, CHAT.hostId);
       session.store.setState({
         chatMigration: {
           generation: "generation-1",
@@ -4097,6 +4102,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
           chatProjection(CHAT.id, {
             chatKind: "thread",
             threadOf: BOT.id,
+            hostId: CHAT.hostId,
             userId,
           }),
         ],
@@ -4107,8 +4113,48 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
     });
 
     it("still offers Reveal in Sidebar for a bot on desktop", () => {
-      renderTabMenu([chatProjection(CHAT.id, { chatKind: "bot" })], CHAT);
+      renderTabMenu(
+        [chatProjection(CHAT.id, { chatKind: "bot", hostId: CHAT.hostId })],
+        CHAT,
+      );
 
+      expect(revealItem()).not.toBeNull();
+    });
+
+    it("offers Reveal in Sidebar for my thread tile, and not for another owner's live chat tile sharing its id on another host", () => {
+      const localChats = [
+        chatProjection(BOT.id, {
+          chatKind: "bot",
+          hostId: "host-A",
+          userId: "user-1",
+        }),
+        chatProjection(CHAT.id, {
+          chatKind: "thread",
+          threadOf: BOT.id,
+          hostId: "host-A",
+          userId: "user-1",
+        }),
+      ];
+
+      renderTabMenu(localChats, {
+        ...CHAT,
+        instanceId: "inst-other-owner-live",
+        name: "Other owner thread",
+        hostId: "host-B",
+        ownerUserId: "teammate-user",
+      });
+      expect(revealItem()).toBeNull();
+
+      cleanup();
+      coolAllEpics();
+
+      renderTabMenu(localChats, {
+        ...CHAT,
+        instanceId: "inst-my-live",
+        name: "My thread",
+        hostId: "host-A",
+        ownerUserId: "user-1",
+      });
       expect(revealItem()).not.toBeNull();
     });
 
@@ -4128,6 +4174,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
             chatProjection(CHAT.id, {
               chatKind: "thread",
               threadOf: BOT.id,
+              hostId: CHAT.hostId,
               userId: "user-1",
             }),
           ],
@@ -4147,7 +4194,10 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
       overrides: { railBots: { shown: "hidden" } },
     });
 
-    renderTabMenu([chatProjection(CHAT.id, { chatKind: "bot" })], CHAT);
+    renderTabMenu(
+      [chatProjection(CHAT.id, { chatKind: "bot", hostId: CHAT.hostId })],
+      CHAT,
+    );
     fireEvent.click(
       screen.getByRole("menuitem", { name: "Reveal in Sidebar" }),
     );
@@ -4170,7 +4220,13 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
       cloudRow(CHAT.id, "teammate-user", "host-B", false),
     );
     renderTabMenu(
-      [chatProjection(CHAT.id, { chatKind: "bot", userId: "user-1" })],
+      [
+        chatProjection(CHAT.id, {
+          chatKind: "bot",
+          hostId: CHAT.hostId,
+          userId: "user-1",
+        }),
+      ],
       CHAT,
     );
 
