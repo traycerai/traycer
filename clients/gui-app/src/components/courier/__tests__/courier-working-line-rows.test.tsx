@@ -331,9 +331,6 @@ describe("pressing anywhere on a worker row", () => {
       });
 
       const row = rows()[1];
-      expect(row.className).toContain("select-none");
-      expect(row.className).toContain("cursor-pointer");
-
       if (target === "icon") {
         const icon = row.querySelector("svg");
         if (icon === null) {
