@@ -334,6 +334,21 @@
   animation: pane-focus-flash 400ms ease-out both;
 }
 
+/* The transcript arriving after a bot's chat switches between its
+   conversation and its Detailed view. Opacity only, so the list keeps its box
+   and its scroll position from the first frame, and no containing block or
+   layer is made under it. The component adds the class only while motion is
+   enabled and takes it away when the fade ends. */
+@keyframes transcript-enter-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+.transcript-enter-fade {
+  animation: transcript-enter-fade 150ms ease-out;
+}
+
 /* The pending card an activation scrolled to: a warning ring that fades over
    600ms. The component takes the class away 600ms after the card is shown, so
    with no motion (the OS query or the app's own switch), where the ring does

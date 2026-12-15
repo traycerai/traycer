@@ -8164,7 +8164,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                 }}
                 className={cn(
                   "relative flex-1 overflow-hidden",
-                  enterFade !== null && "animate-in fade-in duration-150",
+                  enterFade !== null && "transcript-enter-fade",
                   railDrawsTurns &&
                     CHAT_TRANSCRIPT_RAIL_ROOM_CLASS[minimapSide],
                 )}
