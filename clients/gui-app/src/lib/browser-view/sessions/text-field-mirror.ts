@@ -40,8 +40,9 @@ interface TextFieldEdit {
   readonly text: string;
   readonly composing: boolean;
   /**
-   * The page selection the edit replaces, in absolute offsets, when it runs
-   * past the sampled window. The deletion then counts from its end.
+   * The page selection the edit must find, in absolute offsets: one running
+   * past the sampled window, or the caret an earlier piece of the same
+   * insertion left. The deletion then counts from its end.
    */
   readonly expectedSelection: SelectionRange | null;
 }
@@ -101,26 +102,17 @@ function splitsSurrogatePair(text: string, offset: number): boolean {
   return left >= 0xd800 && left <= 0xdbff && right >= 0xdc00 && right <= 0xdfff;
 }
 
-function matchingPrefix(
-  base: FieldState | null,
-  states: readonly FieldState[],
-  snapshot: TextFieldSnapshot,
-): number {
-  if (base === null) return -1;
-  let matched = -1;
-  for (const [index, state] of [base, ...states].entries()) {
-    if (
-      state.value.text === snapshot.text &&
-      state.windowStart + state.value.selectionStart ===
-        snapshot.selectionStart &&
-      state.windowStart + state.value.selectionEnd === snapshot.selectionEnd &&
-      absoluteOffset(state, state.value.composingStart) ===
-        snapshot.composingStart &&
-      absoluteOffset(state, state.value.composingEnd) === snapshot.composingEnd
-    )
-      matched = index;
-  }
-  return matched;
+function sameState(state: FieldState, snapshot: TextFieldSnapshot): boolean {
+  return (
+    state.windowStart === snapshot.windowStart &&
+    state.value.text === snapshot.text &&
+    state.windowStart + state.value.selectionStart ===
+      snapshot.selectionStart &&
+    state.windowStart + state.value.selectionEnd === snapshot.selectionEnd &&
+    absoluteOffset(state, state.value.composingStart) ===
+      snapshot.composingStart &&
+    absoluteOffset(state, state.value.composingEnd) === snapshot.composingEnd
+  );
 }
 
 function absoluteOffset(
@@ -433,13 +425,16 @@ export class TextFieldMirror {
     return this.awaitingSnapshot ? this.sentBeforeReconnect : lastSentSequence;
   }
 
+  private changesText(operation: TextFieldOperation): boolean {
+    return (
+      operation.kind === "textEdit" || this.predictions.has(operation.editSeq)
+    );
+  }
+
   /** Whether a pending operation numbered above `editSeq` changes the text. */
   private typedAfter(editSeq: number): boolean {
     return this.pending.some(
-      (operation) =>
-        operation.editSeq > editSeq &&
-        (operation.kind === "textEdit" ||
-          this.predictions.has(operation.editSeq)),
+      (operation) => operation.editSeq > editSeq && this.changesText(operation),
     );
   }
 
@@ -449,29 +444,48 @@ export class TextFieldMirror {
   }
 
   /**
-   * Drops every caret read, so nothing waits on the page's answer to one.
-   * Unsent operations close the gaps; answers which renumbered whom.
+   * Whether taking `snapshot` in place of the mirror drops typing: everything
+   * above the applied edit when it carries a refusal, otherwise what was
+   * never sent.
    */
-  retireReads(lastSentSequence: number): ReadonlyMap<number, number> {
-    const sent = this.sentThrough(lastSentSequence);
-    const renumbered = new Map<number, number>();
-    const pending: TextFieldOperation[] = [];
-    const states: FieldState[] = [];
-    let next = sent + 1;
-    for (const [index, operation] of this.pending.entries()) {
-      if (operation.kind === "textRead") {
-        this.predictions.delete(operation.editSeq);
-        continue;
-      }
-      const editSeq = operation.editSeq <= sent ? operation.editSeq : next++;
-      renumbered.set(operation.editSeq, editSeq);
-      pending.push(this.renumber(operation, editSeq));
-      states.push(this.states[index]);
-    }
-    this.pending = pending;
-    this.states = states;
-    this.nextSequence = next;
-    return renumbered;
+  dropsTyping(snapshot: TextFieldSnapshot, lastSentSequence: number): boolean {
+    return this.typedAfter(
+      snapshot.refusedSeq === null
+        ? this.sentThrough(lastSentSequence)
+        : snapshot.appliedSeq,
+    );
+  }
+
+  /**
+   * Leaving the page, nothing waits for a caret read. An operation after one
+   * was made against the read's predicted outcome, which the page never
+   * confirmed, so the read and everything after it go. Answers whether a
+   * dropped edit changed the text.
+   */
+  abandonReads(lastSentSequence: number): boolean {
+    const first = this.pending.findIndex(
+      (operation) => operation.kind === "textRead",
+    );
+    if (first < 0) return false;
+    const dropped = this.pending.slice(first);
+    for (const operation of dropped) this.predictions.delete(operation.editSeq);
+    this.pending = this.pending.slice(0, first);
+    this.states = this.states.slice(0, first);
+    this.nextSequence =
+      Math.max(
+        this.sentThrough(lastSentSequence),
+        this.pending.at(-1)?.editSeq ?? 0,
+      ) + 1;
+    return dropped.some((operation) => operation.kind === "textEdit");
+  }
+
+  /**
+   * Whether moving to another field drops typing: what was never sent and,
+   * across a reconnect, sent work too, whose outcome the new stream never
+   * reports.
+   */
+  private retargetDropsTyping(lastSentSequence: number): boolean {
+    return this.typedAfter(this.awaitingSnapshot ? 0 : lastSentSequence);
   }
 
   expectNewSubscription(lastSentSequence: number): void {
@@ -480,20 +494,27 @@ export class TextFieldMirror {
     this.sentBeforeReconnect = lastSentSequence;
   }
 
-  private replayStart(snapshot: TextFieldSnapshot): number {
-    // Only sent operations could have produced this snapshot. A sent key's
-    // effect is whatever the page reports, even when it prevented the key.
-    const sent = this.pending.filter(
+  /**
+   * Work sent before a reconnect and still unconfirmed may or may not have
+   * landed: equal text and caret cannot tell a delivery that the page undid
+   * from one that never arrived. It is never sent again. Answers how much of
+   * the pending queue it is, and whether the snapshot fails to show a sent
+   * edit's effect.
+   */
+  private unconfirmedSent(snapshot: TextFieldSnapshot): {
+    readonly count: number;
+    readonly lost: boolean;
+  } {
+    const count = this.pending.filter(
       (operation) => operation.editSeq <= this.sentBeforeReconnect,
-    );
-    if (sent.some((operation) => operation.kind === "textRead"))
-      return sent.length;
-    const matched = matchingPrefix(
-      this.base,
-      this.states.slice(0, sent.length),
-      snapshot,
-    );
-    return matched < 0 ? sent.length : matched;
+    ).length;
+    const after = count === 0 ? this.base : this.states[count - 1];
+    const lost =
+      this.pending
+        .slice(0, count)
+        .some((operation) => operation.kind === "textEdit") &&
+      (after === null || !sameState(after, snapshot));
+    return { count, lost };
   }
 
   private rebuildTail(
@@ -512,15 +533,16 @@ export class TextFieldMirror {
     const windowStart = snapshot.windowStart;
     let value = initial;
     let baseline = replayBaseline(snapshot, initial);
-    let editConflict = false;
-    let displacedMark = false;
-    const start = restarting ? this.replayStart(snapshot) : 0;
+    const sent = restarting
+      ? this.unconfirmedSent(snapshot)
+      : { count: 0, lost: false };
     const firstSeq = restarting ? 1 : this.pending[0].editSeq;
-    const sentThrough = restarting
-      ? this.sentBeforeReconnect
-      : lastSentSequence;
     let awaitingRead = false;
-    for (let index = start; index < this.pending.length; index += 1) {
+    // Each edit was made against the field the one before it left, so the
+    // first that no longer fits ends the replay, and none follows sent work
+    // the page does not show.
+    let end = sent.lost ? sent.count : this.pending.length;
+    for (let index = sent.count; index < end; index += 1) {
       const operation = this.pending[index];
       const current = { windowStart, value };
       if (
@@ -531,17 +553,11 @@ export class TextFieldMirror {
       ) {
         // A page can finish a marked word during loss. Reissuing its commit
         // without the mark would insert the word a second time.
-        if (
-          operation.editSeq > sentThrough &&
-          !alreadyCommitted(this.replacements.get(operation), current)
-        ) {
-          editConflict = true;
-          displacedMark = operation.composing;
-        }
+        if (!alreadyCommitted(this.replacements.get(operation), current))
+          end = index;
         continue;
       }
       if (operation.kind === "textRead") awaitingRead = true;
-      if (operation.kind === "textEdit") displacedMark = false;
       const editSeq = firstSeq + pending.length;
       renumbered.set(operation.editSeq, editSeq);
       const prediction = this.predictions.get(operation.editSeq);
@@ -552,6 +568,9 @@ export class TextFieldMirror {
       baseline = baselineAfter({ windowStart, value }, operation);
       states.push({ windowStart, value });
     }
+    const dropped = this.pending.slice(end);
+    const editConflict =
+      sent.lost || dropped.some((operation) => this.changesText(operation));
     this.nextSequence = firstSeq + pending.length;
     this.pending = pending;
     this.predictions = predictions;
@@ -563,7 +582,9 @@ export class TextFieldMirror {
       renumbered,
       matchedTail: !changed,
       editConflict,
-      displacedMark,
+      displacedMark: dropped.some(
+        (operation) => operation.kind === "textEdit" && operation.composing,
+      ),
     };
   }
 
@@ -603,7 +624,7 @@ export class TextFieldMirror {
     if (snapshot.refusedSeq !== null)
       return this.restartAfterRefusal(snapshot, initial);
     // Typing for another field is never replayed here; dropping it is told.
-    const lost = changed && this.hasUnsentTyping(lastSentSequence);
+    const lost = changed && this.retargetDropsTyping(lastSentSequence);
     if (this.awaitingSnapshot) {
       if (changed) this.pending = [];
       const reconciliation = this.rebuildTail(
@@ -760,23 +781,19 @@ export class TextFieldMirror {
       expectedSelection === null
         ? Math.max(0, before.selectionEnd - start)
         : expectedSelection.end - (windowStart + start);
-    // The first piece replaces; the rest insert at the caret it leaves.
     const replacement = {
       deleteBefore,
       deleteAfter: Math.max(0, oldEnd - before.selectionEnd),
       replaceComposing,
       expectedSelection,
     };
-    const insertion = {
-      deleteBefore: 0,
-      deleteAfter: 0,
-      replaceComposing: false,
-      expectedSelection: null,
-    };
     if (this.pending.length === 0) this.base = { windowStart, value: before };
     const edits: TextFieldEdit[] = [];
     let value = before;
     for (const [index, text] of pieces.entries()) {
+      // The first piece replaces. Each later one inserts only at the caret
+      // the piece before it left, so a moved caret refuses the rest.
+      const caret = windowStart + value.selectionEnd;
       const edit: TextFieldEdit = {
         kind: "textEdit",
         editSeq: this.nextSequence++,
@@ -784,7 +801,14 @@ export class TextFieldMirror {
         targetToken,
         text,
         composing,
-        ...(index === 0 ? replacement : insertion),
+        ...(index === 0
+          ? replacement
+          : {
+              deleteBefore: 0,
+              deleteAfter: 0,
+              replaceComposing: false,
+              expectedSelection: { start: caret, end: caret },
+            }),
       };
       const next = this.recordEdit(
         edit,

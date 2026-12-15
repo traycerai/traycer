@@ -493,7 +493,11 @@ function typingLine(
   if (caret !== null) return caret;
   if (
     tap !== null &&
-    (field === null || (tap.y >= field.y && tap.y <= field.y + field.height))
+    (field === null ||
+      (tap.x >= field.x &&
+        tap.x <= field.x + field.width &&
+        tap.y >= field.y &&
+        tap.y <= field.y + field.height))
   )
     return { y: tap.y, height: 0 };
   return null;

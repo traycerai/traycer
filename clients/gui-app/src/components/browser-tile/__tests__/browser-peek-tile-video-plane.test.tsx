@@ -2501,7 +2501,7 @@ describe("BrowserPeekTile input ack", () => {
     expect(input.value).toBe("ab");
   });
 
-  it("preserves a focused mirrored tail on a fresh open cycle before the first snapshot", () => {
+  it("does not resend a sent edit on a fresh open cycle, and tells the person", () => {
     const matchMedia = window.matchMedia.bind(window);
     vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
       ...matchMedia(query),
@@ -2619,12 +2619,10 @@ describe("BrowserPeekTile input ack", () => {
       stream.sentFrames.filter(
         (frame) => frame.kind === "textEdit" && frame.armEpoch === 2,
       ),
-    ).toMatchObject([{ kind: "textEdit", editSeq: 1, text: "b" }]);
+    ).toEqual([]);
     expect(
-      stream.sentFrames.filter(
-        (frame) => frame.kind === "textEdit" && frame.armEpoch === 2,
-      ),
-    ).toHaveLength(1);
+      screen.getByText("The field changed. Some typing wasn’t sent."),
+    ).toBeTruthy();
     expect(document.activeElement).toBe(input);
   });
 
@@ -3494,7 +3492,7 @@ describe("BrowserPeekTile input ack", () => {
     ["mark missing", false],
     ["original mark retained", true],
   ] as const)(
-    "reconciles a sent composition commit when reconnect reports %s",
+    "reconciles a sent composition commit when reconnect reports %s: a retained mark is told, never resent",
     (_case, markRetained) => {
       const matchMedia = window.matchMedia.bind(window);
       vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
@@ -3596,32 +3594,83 @@ describe("BrowserPeekTile input ack", () => {
       markImageComplete(resumedImage);
       fireEvent.load(resumedImage);
 
-      if (markRetained) {
-        expect(mirroredEdits(stream)).toMatchObject([
-          { kind: "textEdit", armEpoch: 1, text: "cat", composing: false },
-          {
-            kind: "textEdit",
-            armEpoch: 2,
-            editSeq: 1,
-            text: "cat",
-            composing: false,
-            replaceComposing: true,
-            expectedSelection: null,
-          },
-        ]);
-        expect(mirroredEdits(stream)).toHaveLength(2);
-      } else {
-        expect(mirroredEdits(stream)).toMatchObject([
-          { kind: "textEdit", armEpoch: 1, text: "cat", composing: false },
-        ]);
-        expect(mirroredEdits(stream)).toHaveLength(1);
-      }
+      expect(mirroredEdits(stream)).toMatchObject([
+        { kind: "textEdit", armEpoch: 1, text: "cat", composing: false },
+      ]);
+      expect(mirroredEdits(stream)).toHaveLength(1);
       expect(input.value).toBe("cat");
-      expect(
-        screen.queryByText("The field changed. Some typing wasn’t sent."),
-      ).toBeNull();
+      const notice = screen.queryByText(
+        "The field changed. Some typing wasn’t sent.",
+      );
+      if (markRetained) expect(notice).not.toBeNull();
+      else expect(notice).toBeNull();
     },
   );
+
+  it("says typing is not sent yet for a deletion made while the stream is lost", () => {
+    const matchMedia = window.matchMedia.bind(window);
+    vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
+      ...matchMedia(query),
+      matches: query === "(pointer: coarse)",
+    }));
+    renderPeekTile(
+      <BrowserPeekTile
+        scope={{ kind: "epic", epicId: "epic-1" }}
+        visible={hookState.visible}
+        onConvertToPip={() => {}}
+        onRequestNewTab={null}
+        onRequestCloseTab={null}
+        node={peekNode}
+        completeMeans="ended"
+      />,
+    );
+    const stream = liveStream();
+    act(() => stream.emitStatus("open"));
+    paintJpeg(1, [1, 2, 3]);
+    const image = screencastImage();
+    if (image === null) throw new Error("expected the initial picture");
+    markImageComplete(image);
+    fireEvent.load(image);
+    fireEvent.focus(
+      screen.getByRole("button", { name: "Browser screencast controls" }),
+    );
+    act(() => {
+      stream.emit(
+        { kind: "armed", hasBinaryPayload: false, armEpoch: 1 },
+        null,
+      );
+      stream.emit(
+        { kind: "textFieldReady", hasBinaryPayload: false, supported: true },
+        null,
+      );
+      stream.emit(
+        textFieldFrame({
+          text: "ab",
+          selectionStart: 2,
+          selectionEnd: 2,
+          sampleSeq: 1,
+        }),
+        null,
+      );
+    });
+    const input = imeInput();
+    input.focus();
+
+    act(() => stream.emitStatus("reconnecting"));
+    input.value = "";
+    input.setSelectionRange(0, 0);
+    fireEvent(
+      input,
+      new InputEvent("input", {
+        bubbles: true,
+        cancelable: true,
+        inputType: "deleteContentBackward",
+        data: null,
+      }),
+    );
+
+    expect(screen.getByText("Typing not sent yet.")).toBeTruthy();
+  });
 
   it.each(["accepted edit", "new target"] as const)(
     "reports an incompatible relative deletion and clears the notice on %s",

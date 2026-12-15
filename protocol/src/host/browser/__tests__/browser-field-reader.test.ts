@@ -2954,6 +2954,32 @@ describe("injected browser field reader", () => {
     });
   });
 
+  it("refuses a continuation piece when the page caret is not where the previous piece left it", () => {
+    const window = page('<textarea id="entry"></textarea>');
+    installReader(window);
+    const field = window.document.querySelector<HTMLTextAreaElement>("#entry");
+    if (field === null) throw new Error("missing field");
+    field.value = "a".repeat(5000);
+    field.setSelectionRange(0, 0);
+    field.focus();
+    const reader = fieldReader(window);
+    const sample = reader.read();
+    const { targetToken } = sample;
+    if (targetToken === null) throw new Error("expected a focused field");
+
+    expect(
+      reader.prepareEdit({
+        documentToken: sample.documentToken,
+        targetToken,
+        deleteBefore: 0,
+        deleteAfter: 0,
+        replaceComposing: false,
+        expectedSelection: { start: 4096, end: 4096 },
+      }),
+    ).toBe(false);
+    window.close();
+  });
+
   describe("keyboard hints", () => {
     const hinted = 'autocorrect="on" autocapitalize="sentences"';
 
@@ -3085,9 +3111,13 @@ describe("injected browser field reader", () => {
       window.close();
     });
 
-    it("places a textarea caret on its wrapped line, below the padding and above the scroll", () => {
+    function textareaCaret(input: {
+      readonly attributes: string;
+      readonly style: string;
+      readonly value: string;
+    }): BrowserFieldReaderSample["caret"] {
       const window = page(
-        '<textarea id="entry" style="padding: 10px; line-height: 20px; font-size: 16px"></textarea>',
+        `<textarea id="entry" ${input.attributes} style="padding: 10px; line-height: 20px; font-size: 16px; ${input.style}"></textarea>`,
       );
       Object.defineProperty(window, "OffscreenCanvas", {
         configurable: true,
@@ -3107,17 +3137,53 @@ describe("injected browser field reader", () => {
       placeBox(field, { x: 10, y: 50 });
       Object.defineProperty(field, "clientWidth", { value: 200 });
       Object.defineProperty(field, "scrollTop", { value: 6 });
-      field.value = "aaaaaaaaaa bbbbbbbbbb cccccccccc\nsecond\nthird";
+      field.value = input.value;
       field.setSelectionRange(field.value.length, field.value.length);
       field.focus();
-
-      expect(read(window).caret).toEqual({
-        x: 10,
-        y: 50 + 10 + 3 * 20 - 6,
-        width: 200,
-        height: 20,
-      });
+      const { caret } = read(window);
       window.close();
+      return caret;
+    }
+
+    const wrapping =
+      "white-space: pre-wrap; overflow-wrap: break-word; word-break: normal;";
+    const wrapped = "aaaaaaaaaa bbbbbbbbbb cccccccccc\nsecond\nthird";
+
+    it("places a textarea caret on its wrapped line, below the padding and above the scroll", () => {
+      expect(
+        textareaCaret({ attributes: "", style: wrapping, value: wrapped }),
+      ).toEqual({ x: 10, y: 50 + 10 + 3 * 20 - 6, width: 200, height: 20 });
     });
+
+    it.each([
+      { name: "wrap=off", attributes: 'wrap="off"', style: wrapping },
+      { name: "white-space: pre", attributes: "", style: "white-space: pre;" },
+    ])(
+      "counts the lines of the value, not wrapped ones, for $name",
+      ({ attributes, style }) => {
+        expect(
+          textareaCaret({
+            attributes,
+            style,
+            value: "aaaaaaaaaa bbbbbbbbbb cccccccccc dddddddddd eeeeeeeeee",
+          }),
+        ).toEqual({ x: 10, y: 50 + 10 - 6, width: 200, height: 20 });
+      },
+    );
+
+    it.each([
+      {
+        name: "letter spacing",
+        style: `${wrapping} letter-spacing: 2px;`,
+        value: wrapped,
+      },
+      { name: "a tab before the caret", style: wrapping, value: "a\tb" },
+      { name: "no wrapping rule set", style: "", value: wrapped },
+    ])(
+      "does not place a caret it cannot measure: $name",
+      ({ style, value }) => {
+        expect(textareaCaret({ attributes: "", style, value })).toBeNull();
+      },
+    );
   });
 });

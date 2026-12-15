@@ -17,10 +17,10 @@ export const BROWSER_FIELD_READER_OBSERVE =
 export const BROWSER_TEXT_EDIT_LIMIT = 4096;
 
 /**
- * The page selection a field edit was made against, in absolute UTF-16 units,
- * when that selection runs past the sampled window. The edit's deletion then
- * counts from its end, and the page applies it only while it still holds
- * exactly this selection.
+ * The page selection a field edit was made against, in absolute UTF-16 units:
+ * a selection running past the sampled window, or the caret an earlier piece
+ * of the same insertion left. The edit's deletion then counts from its end,
+ * and the page applies it only while it still holds exactly this selection.
  */
 export const browserTextEditSelectionSchema = lazySchema(() =>
   z
@@ -388,9 +388,18 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
     }
     return lines;
   };
+  const plainSpacing = (value) => !value || value === "normal" || parseFloat(value) === 0;
   const textareaCaret = (element, bounds) => {
-    if (typeof OffscreenCanvas !== "function") return null;
     const style = element.ownerDocument.defaultView.getComputedStyle(element);
+    const height = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.2;
+    const value = element.value, end = element.selectionEnd ?? 0;
+    const lineBox = (line) => ({ top: bounds.top + element.clientTop + parseFloat(style.paddingTop) + line * height - element.scrollTop, height });
+    // Unwrapped, each line of the value is one line of the box.
+    if ((attribute(element, "wrap") || "").toLowerCase() === "off" || style.whiteSpace === "pre") return lineBox(value.slice(0, end).split("\\n").length - 1);
+    // Only the default wrapping is measured; any other cannot be placed.
+    if (style.whiteSpace !== "pre-wrap" || !["break-word", "anywhere"].includes(style.overflowWrap) || !["", "normal"].includes(style.wordBreak)) return null;
+    if (!plainSpacing(style.letterSpacing) || !plainSpacing(style.wordSpacing) || !plainSpacing(style.textIndent) || value.slice(0, end).includes("\\t")) return null;
+    if (typeof OffscreenCanvas !== "function") return null;
     const font = [style.fontStyle, style.fontWeight, style.fontSize, style.fontFamily].join(" ");
     const width = element.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
     if (!(width > 0)) return null;
@@ -399,7 +408,6 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
       if (!context) return null;
       caretLayout = { context, font, width, lines: new Map(), value: null, end: -1, line: 0 };
     }
-    const value = element.value, end = element.selectionEnd ?? 0;
     if (caretLayout.value !== value || caretLayout.end !== end) {
       const { context, lines } = caretLayout;
       context.font = font;
@@ -416,8 +424,7 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
       }
       Object.assign(caretLayout, { value, end, line });
     }
-    const height = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.2;
-    return { top: bounds.top + element.clientTop + parseFloat(style.paddingTop) + caretLayout.line * height - element.scrollTop, height };
+    return lineBox(caretLayout.line);
   };
   const read = (emitted = true, quick = false) => {
     const focus = active();

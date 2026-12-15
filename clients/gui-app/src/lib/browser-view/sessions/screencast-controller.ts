@@ -250,7 +250,8 @@ export interface ScreencastControllerListeners {
 export interface ScreencastFieldInput {
   /**
    * Typing the stream could not carry yet, as the field's text before the
-   * caret; `null` when everything typed has been sent.
+   * caret: empty when there is none to show (a deletion), `null` when
+   * everything typed has been sent.
    */
   readonly draft: string | null;
   /** Whether Paste would reach the focused field now. */
@@ -1317,14 +1318,46 @@ export function createScreencastController(options: {
     input.kind === "insertText" ||
     (input.kind === "key" && input.frame.type !== "keyUp");
 
+  /** Typing that could not reach the page is told once, until the next input. */
+  const tellTypingDropped = (): void => {
+    if (!fieldEditConflict) publishField(true);
+  };
+
   /**
-   * Typing for a field with no mirror can be neither shown nor checked
-   * against its field later, so a lost stream does not keep it.
+   * Typing for a field with no mirror carries no field identity, so nothing
+   * can check it against the page later: a held or lost connection does not
+   * keep it.
    */
+  const dropsTypingNow = (): boolean =>
+    !isMirroring() && transportHeld() && fieldIsFocused();
+
+  /** Drops such typing; the release of a key the page saw pressed still goes. */
   const dropsUnmirroredTyping = (input: ControllerInput): boolean => {
-    if (streamOpen || isMirroring()) return false;
-    if (isTyping(input)) publishField(true);
+    if (!dropsTypingNow()) return false;
+    if (input.kind === "key" && input.frame.type === "keyUp")
+      return !sentKeyDowns.has(input.identity) && !releaseWaitsForDown(input);
+    tellTypingDropped();
     return true;
+  };
+
+  /**
+   * The connection is held or lost: unmirrored typing already waiting is
+   * dropped, and a composition for such a field is voided, so its late end
+   * types nothing into whatever has focus afterwards.
+   */
+  const retireUnmirroredTyping = (): void => {
+    if (isMirroring()) return;
+    const held = heldFieldActions.some(
+      (action) => action.kind === "input" && isTyping(action.input),
+    );
+    const voids =
+      composing &&
+      !mirrorComposing &&
+      !openComposition?.mirror &&
+      compositionVoidedBy === null;
+    if (held) dropHeldFieldActions();
+    if (voids) invalidateLegacyTextTarget("displaced");
+    if (held || voids) tellTypingDropped();
   };
 
   const isNavigationFrame = (frame: ControllerInput): boolean =>
@@ -1500,11 +1533,13 @@ export function createScreencastController(options: {
       selectionFrame = requestAnimationFrame(flushFieldSelection);
   };
 
+  /** The one test for both offering Paste and performing it. */
   const canPasteNow = (): boolean => {
     const input = keyInput();
     return (
       inputEnabled &&
       activeDialog === null &&
+      !composing &&
       isMirroring() &&
       input !== null &&
       document.activeElement === input
@@ -1524,7 +1559,7 @@ export function createScreencastController(options: {
     const code = mirrorValue.text.charCodeAt(from);
     if (from > 0 && code >= 0xdc00 && code <= 0xdfff) from += 1;
     const text = mirrorValue.text.slice(from, caret).replace(/\s+/g, " ");
-    if (text.trim() === "") return null;
+    if (text.trim() === "") return "";
     return from > 0 ? `…${text}` : text;
   };
 
@@ -1535,6 +1570,12 @@ export function createScreencastController(options: {
     if (draft === fieldInput.draft && canPaste === fieldInput.canPaste) return;
     fieldInput = { draft, canPaste };
     listeners.onFieldInputChange(fieldInput);
+  };
+
+  /** Composing decides whether Paste can work, so both are reported together. */
+  const reportComposing = (value: boolean): void => {
+    listeners.onComposingChange(value);
+    publishFieldInput();
   };
 
   const publishField = (conflict: boolean): void => {
@@ -1718,10 +1759,6 @@ export function createScreencastController(options: {
         rejectedMark = "displaced";
       beforeMirrorInput = null;
     }
-    renumberHeldEdits(renumbered);
-  };
-
-  const renumberHeldEdits = (renumbered: ReadonlyMap<number, number>): void => {
     heldFieldActions = heldFieldActions.flatMap<HeldFieldAction>((action) => {
       if (action.kind === "input") return [action];
       const seq = renumbered.get(action.seq);
@@ -1739,7 +1776,7 @@ export function createScreencastController(options: {
     dropHeldFieldActions();
     let lost = false;
     if (textField !== null && textField.mode !== frame.mode) {
-      lost = fieldMirror.hasUnsentTyping(lastSentEditSeq);
+      lost = fieldMirror.dropsTyping(frame, lastSentEditSeq);
       fieldMirror.reset(lastSentEditSeq);
     }
     if (textField !== null && openComposition !== null)
@@ -1747,7 +1784,7 @@ export function createScreencastController(options: {
     if (mirrorComposing) {
       discardCompositionEnd = true;
       composing = false;
-      listeners.onComposingChange(false);
+      reportComposing(false);
       endNativeComposition();
     }
     mirrorComposing = false;
@@ -1792,7 +1829,7 @@ export function createScreencastController(options: {
       discardCompositionEnd = true;
       composing = false;
       mirrorComposing = false;
-      listeners.onComposingChange(false);
+      reportComposing(false);
     }
     textField = null;
     fieldMirror.reset(lastSentEditSeq);
@@ -1843,10 +1880,13 @@ export function createScreencastController(options: {
     const targetToken = field?.targetToken ?? null;
     // The text goes where the caret is when it arrives, in the same field only.
     return (text) => {
+      if (text === "") {
+        toast.error("The clipboard is empty.");
+        return;
+      }
       if (
         targetToken === null ||
         !canPasteNow() ||
-        composing ||
         textField?.documentToken !== documentToken ||
         textField.targetToken !== targetToken
       ) {
@@ -1969,7 +2009,8 @@ export function createScreencastController(options: {
     mirrorComposing = false;
     rejectedMark = null;
     mirrorReadyToSend = legacyReady;
-    publishField(lost);
+    // A reconnect keeps a notice already shown; the next typing clears it.
+    publishField(lost || (reason === "reconnect" && fieldEditConflict));
   };
 
   const resetLocalArmRefs = (reason: ArmReset): number | null => {
@@ -2425,7 +2466,8 @@ export function createScreencastController(options: {
    * the transient input.
    */
   const commitText = (text: string, stamp: TypedStamp): void => {
-    if (fieldEditConflict) publishField(false);
+    // Typing that is about to be dropped keeps the notice up.
+    if (fieldEditConflict && !dropsTypingNow()) publishField(false);
     if (shouldHoldFieldInput()) {
       sendInput({ kind: "insertText", text, ...stamp });
       return;
@@ -2529,7 +2571,7 @@ export function createScreencastController(options: {
       sendCompositionOperation(mirror, { kind: "cancel" });
     if (mirror) mirror.phase = "retired";
     if (open !== null) open.input.value = "";
-    listeners.onComposingChange(false);
+    reportComposing(false);
     endNativeComposition();
   };
 
@@ -2692,7 +2734,7 @@ export function createScreencastController(options: {
     spentMirroredInput = input;
     composing = false;
     openComposition = null;
-    listeners.onComposingChange(false);
+    reportComposing(false);
     return handoffRetiredMirroredInput(input);
   };
 
@@ -3030,14 +3072,21 @@ export function createScreencastController(options: {
   };
 
   /**
-   * Leaving the page needs no answer from it: caret reads and the waits on
-   * them are retired, and what was typed goes ahead of the navigation.
+   * Leaving the page needs no answer from it. Typing made against what the
+   * page confirmed goes ahead of the navigation; typing made against a
+   * caret read's unconfirmed outcome is dropped and told, never sent against
+   * the real caret.
    */
   const departField = (): void => {
-    renumberHeldEdits(fieldMirror.retireReads(lastSentEditSeq));
-    heldFieldActions = heldFieldActions.filter(
-      (action) => action.kind !== "wait",
+    const lost = fieldMirror.abandonReads(lastSentEditSeq);
+    // Dropped numbers are reused, so their held entries go with them.
+    const pending = new Set(
+      fieldMirror.unacknowledged().map((operation) => operation.editSeq),
     );
+    heldFieldActions = heldFieldActions.filter(
+      (action) => action.kind === "input" || pending.has(action.seq),
+    );
+    if (lost) tellTypingDropped();
     flushFieldEdits();
   };
 
@@ -4397,7 +4446,7 @@ export function createScreencastController(options: {
       };
       flushFieldEdits();
     }
-    listeners.onComposingChange(false);
+    reportComposing(false);
     return true;
   };
 
@@ -4577,6 +4626,7 @@ export function createScreencastController(options: {
     },
     noteStreamHeld: () => {
       inputHeld = true;
+      retireUnmirroredTyping();
     },
     noteStreamResumed: () => {
       inputHeld = false;
@@ -4586,15 +4636,9 @@ export function createScreencastController(options: {
     noteStreamLost: (redials) => {
       const wasStreamOpen = streamOpen;
       compositionCapability = null;
-      if (
-        !isMirroring() &&
-        heldFieldActions.some(
-          (action) => action.kind === "input" && isTyping(action.input),
-        )
-      ) {
-        dropHeldFieldActions();
-        publishField(true);
-      }
+      // Only typing under way on the stream that was lost. Input made while
+      // no stream was open goes once one opens, as if made then.
+      if (wasStreamOpen) retireUnmirroredTyping();
       rememberResumeField(redials, wasStreamOpen);
       preserveFieldOnLoss =
         redials &&
@@ -5028,7 +5072,7 @@ export function createScreencastController(options: {
           mirrorComposing = true;
           composing = true;
           beforeMirrorInput = readMirrorControl(event.currentTarget);
-          listeners.onComposingChange(true);
+          reportComposing(true);
           return;
         }
         if (event.currentTarget === spentMirroredInput) return;
@@ -5049,7 +5093,7 @@ export function createScreencastController(options: {
           // An unarmed legacy composition can outlive an ambiguous same-URL load.
           compositionVoidedBy = "navigated";
         }
-        listeners.onComposingChange(true);
+        reportComposing(true);
         // A route that supports marking must already have a deliberate arm.
         if (mirror !== null) return;
         // Composing is typing into the tab: ask for control now, so the grant
@@ -5071,7 +5115,7 @@ export function createScreencastController(options: {
         if (open?.mirror && event.currentTarget !== open.input) return;
         const ownComposition = composing;
         composing = false;
-        listeners.onComposingChange(false);
+        reportComposing(false);
         // One legacy composition is open at a time. Clear its proxy once it
         // has ended so later key-mode input starts from the sentinel.
         if (openComposition !== null) openComposition.input.value = "";

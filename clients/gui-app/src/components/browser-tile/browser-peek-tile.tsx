@@ -1062,6 +1062,7 @@ function visiblePagePresentation(
 function fieldEditStatus(session: ScreencastSession): string | null {
   if (session.fieldEditConflict)
     return "The field changed. Some typing wasn’t sent.";
+  if (session.fieldDraft === "") return "Typing not sent yet.";
   if (session.fieldDraft !== null)
     return `Not sent yet: “${session.fieldDraft}”`;
   return session.composing ? "Composing text…" : null;
