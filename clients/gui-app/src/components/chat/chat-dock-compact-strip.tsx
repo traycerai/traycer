@@ -1172,11 +1172,12 @@ function useWordsFit(pill: HTMLDivElement | null, hasWords: boolean): boolean {
     observer.observe(line);
     // Not every document has a font set (a test's DOM, an old web view); the
     // words are measured without it there, and nothing else depends on it.
-    const fonts: FontFaceSet | undefined = line.ownerDocument.fonts;
-    fonts?.addEventListener("loadingdone", measure);
+    const doc = line.ownerDocument;
+    const fonts = "fonts" in doc ? doc.fonts : null;
+    if (fonts !== null) fonts.addEventListener("loadingdone", measure);
     return () => {
       observer.disconnect();
-      fonts?.removeEventListener("loadingdone", measure);
+      if (fonts !== null) fonts.removeEventListener("loadingdone", measure);
     };
   }, [line, hasWords, measure]);
   return shown;
