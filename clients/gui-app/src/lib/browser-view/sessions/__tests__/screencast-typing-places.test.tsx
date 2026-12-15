@@ -8,6 +8,7 @@ import type {
 import {
   FRAME_METADATA,
   armViaGesture,
+  fireTap,
   mountController,
   pageDialog,
   presentedAt,
@@ -1549,5 +1550,485 @@ describe("typing places", () => {
 
   it.each(CELLS)("$name", ({ run, frames, told }) => {
     expect(run()).toEqual({ frames, told });
+  });
+});
+
+// Every edge retires the typing a place holds, whatever word is open.
+type EdgeName =
+  | "dialog"
+  | "blur"
+  | "notEditable"
+  | "handoff"
+  | "fieldChange"
+  | "accessNavigation"
+  | "accessNone"
+  | "urlChange"
+  | "streamLost"
+  | "newArm";
+const EDGE_NAMES: readonly EdgeName[] = [
+  "dialog",
+  "blur",
+  "notEditable",
+  "handoff",
+  "fieldChange",
+  "accessNavigation",
+  "accessNone",
+  "urlChange",
+  "streamLost",
+  "newArm",
+];
+
+interface EdgePlace {
+  readonly name: string;
+  readonly build: () => MountedController;
+  readonly type: (mounted: MountedController) => void;
+  /** Opens a word with no text; `null` where a word cannot be open beside the place. */
+  readonly openEmptyWord: ((mounted: MountedController) => void) | null;
+  readonly finish: (mounted: MountedController) => void;
+  /** Whether the edge itself tells; a word tells at its own end instead. */
+  readonly tellsAtEdge: boolean;
+  readonly expected: (edge: EdgeName) => Trace | null;
+}
+
+const FIRST_URL = "https://first.test/";
+const DROPPED: Trace = { frames: [], told: 1 };
+const WORD_UPDATE = "word update cat";
+
+function openMirroredWord(mounted: MountedController): void {
+  fireEvent.compositionStart(mounted.imeInput);
+}
+
+function openDesktopWord(mounted: MountedController): void {
+  advertise(mounted, TARGET);
+  fireEvent.compositionStart(mounted.imeInput);
+}
+
+/**
+ * `null`: the edge cannot be built beside the place through the real
+ * controller. A phone that follows the page's text focus refuses the focus
+ * every later press needs, so a mirrored field's keys cannot be typed after the
+ * page's editable report (`notEditable`) is known; a desktop has no text focus
+ * to hand off; and a place with no field frame has no field to change.
+ */
+const EDGE_PLACES: readonly EdgePlace[] = [
+  {
+    name: "field keys behind a read",
+    tellsAtEdge: true,
+    build: () => {
+      const mounted = mirroredPhone();
+      mounted.controller.noteNavState(FIRST_URL, false);
+      return mounted;
+    },
+    type: (mounted) => {
+      physical(mounted, { key: "x", code: "KeyX", value: "ax", caret: 2 });
+      tap(mounted, "Backspace", "Backspace");
+    },
+    openEmptyWord: openMirroredWord,
+    finish: (mounted) => mounted.controller.noteTextField(X_LANDED),
+    expected: (edge) => {
+      if (edge === "notEditable") return null;
+      // A mirrored field's typing names its document and target, which a
+      // URL change within the document keeps.
+      if (edge === "urlChange")
+        return {
+          frames: [
+            ...READ_OF_X,
+            "key rawKeyDown Backspace",
+            "key keyUp Backspace",
+          ],
+          told: 0,
+        };
+      return { frames: READ_OF_X, told: 1 };
+    },
+  },
+  {
+    name: "grant queue",
+    tellsAtEdge: true,
+    build: () => {
+      coarsePointer();
+      const mounted = unarmedDesktop();
+      mounted.controller.noteNavState(FIRST_URL, false);
+      return mounted;
+    },
+    type: typeForGrant,
+    openEmptyWord: openDesktopWord,
+    finish: (mounted) => mounted.controller.noteArmed(1),
+    expected: (edge) => (edge === "fieldChange" ? null : DROPPED),
+  },
+  {
+    name: "undecided key",
+    tellsAtEdge: true,
+    build: () => {
+      coarsePointer();
+      const mounted = armedDesktop();
+      mounted.controller.noteNavState(FIRST_URL, false);
+      return mounted;
+    },
+    type: (mounted) => press(mounted, "k", "KeyK", true),
+    // A word begun after the key is the key's own composition.
+    openEmptyWord: null,
+    finish: (mounted) => press(mounted, "k", "KeyK", false),
+    expected: () => DROPPED,
+  },
+  {
+    name: "keys held before the field is named",
+    tellsAtEdge: true,
+    build: () => {
+      const mounted = unclassifiedPhone();
+      mounted.controller.noteNavState(FIRST_URL, false);
+      return mounted;
+    },
+    type: (mounted) => {
+      physical(mounted, { key: "k", code: "KeyK", value: "k", caret: 1 });
+      tap(mounted, "ArrowLeft", "ArrowLeft");
+    },
+    openEmptyWord: openMirroredWord,
+    finish: (mounted) => mounted.controller.noteTextField(KEYS_FIELD),
+    expected: (edge) => (edge === "notEditable" ? null : DROPPED),
+  },
+  {
+    name: "keys-mode word with text",
+    tellsAtEdge: false,
+    build: () => {
+      const mounted = keysPhone();
+      mounted.controller.noteNavState(FIRST_URL, false);
+      return mounted;
+    },
+    type: (mounted) => {
+      fireEvent.compositionStart(mounted.imeInput);
+      typeIme(mounted, "秘密", "秘密");
+    },
+    openEmptyWord: null,
+    finish: (mounted) =>
+      fireEvent.compositionEnd(mounted.imeInput, { data: "秘密" }),
+    expected: () => DROPPED,
+  },
+  {
+    name: "keys-mode empty word",
+    tellsAtEdge: false,
+    build: () => {
+      const mounted = keysPhone();
+      mounted.controller.noteNavState(FIRST_URL, false);
+      return mounted;
+    },
+    type: (mounted) => fireEvent.compositionStart(mounted.imeInput),
+    openEmptyWord: null,
+    finish: (mounted) =>
+      fireEvent.compositionEnd(mounted.imeInput, { data: "" }),
+    expected: () => ({ frames: [], told: 0 }),
+  },
+  {
+    name: "desktop word with text",
+    tellsAtEdge: false,
+    build: () => {
+      const mounted = wordSent();
+      mounted.controller.noteNavState(FIRST_URL, false);
+      return mounted;
+    },
+    type: () => undefined,
+    openEmptyWord: null,
+    finish: (mounted) =>
+      fireEvent.compositionEnd(mounted.imeInput, { data: "cat" }),
+    expected: (edge) => {
+      if (
+        edge === "notEditable" ||
+        edge === "handoff" ||
+        edge === "fieldChange"
+      )
+        return null;
+      if (edge === "dialog" || edge === "streamLost" || edge === "newArm")
+        return { frames: [WORD_UPDATE], told: 1 };
+      // The host holds its word's target across a URL change within the document.
+      if (edge === "urlChange")
+        return { frames: [WORD_UPDATE, "word commit cat"], told: 0 };
+      return { frames: [WORD_UPDATE, "word cancel"], told: 1 };
+    },
+  },
+  {
+    name: "desktop word erased to nothing",
+    tellsAtEdge: false,
+    build: () => {
+      const mounted = wordSent();
+      composeTo(mounted, "");
+      mounted.controller.noteNavState(FIRST_URL, false);
+      return mounted;
+    },
+    type: () => undefined,
+    openEmptyWord: null,
+    finish: (mounted) =>
+      fireEvent.compositionEnd(mounted.imeInput, { data: "" }),
+    expected: (edge) => {
+      if (
+        edge === "notEditable" ||
+        edge === "handoff" ||
+        edge === "fieldChange"
+      )
+        return null;
+      const sent = [WORD_UPDATE, "word update "];
+      if (edge === "dialog" || edge === "streamLost" || edge === "newArm")
+        return { frames: sent, told: 0 };
+      return { frames: [...sent, "word cancel"], told: 0 };
+    },
+  },
+];
+
+function runEdge(mounted: MountedController, edge: EdgeName): void {
+  const { controller, imeInput } = mounted;
+  if (edge === "dialog") {
+    controller.setActiveDialog(pageDialog(1));
+    controller.setActiveDialog(null);
+  } else if (edge === "blur") fireEvent.blur(imeInput);
+  else if (edge === "notEditable") {
+    for (const editable of [true, false])
+      controller.noteTextFocus({
+        kind: "textFocus",
+        hasBinaryPayload: false,
+        armEpoch: null,
+        documentRevision: 1,
+        settledTapId: null,
+        editable,
+      });
+  } else if (edge === "handoff") controller.noteTextFocusReady(true);
+  else if (edge === "fieldChange") controller.noteTextField(OTHER_FIELD);
+  else if (edge === "accessNavigation") {
+    controller.setInputAccess("navigation");
+    controller.setInputAccess("all");
+  } else if (edge === "accessNone") {
+    controller.setInputAccess("none");
+    controller.setInputAccess("all");
+  } else if (edge === "urlChange")
+    controller.noteNavState("https://second.test/", false);
+  else if (edge === "streamLost") {
+    controller.noteStreamLost(true);
+    controller.noteStreamOpened(true);
+    controller.noteArmed(2);
+  } else controller.noteArmDisplaced();
+}
+
+describe("every edge retires the typing a place holds", () => {
+  for (const place of EDGE_PLACES) {
+    for (const edge of EDGE_NAMES) {
+      const expected = place.expected(edge);
+      if (expected === null) continue;
+      const columns =
+        place.openEmptyWord === null ? ["no word"] : ["no word", "empty word"];
+      for (const column of columns) {
+        it(`${place.name} · ${edge} · ${column}`, () => {
+          const mounted = place.build();
+          if (edge === "notEditable")
+            mounted.controller.noteTextFocusReady(true);
+          place.type(mounted);
+          if (column === "empty word") place.openEmptyWord?.(mounted);
+          runEdge(mounted, edge);
+          if (place.tellsAtEdge)
+            expect(timesTold(mounted.fieldConflicts)).toBe(expected.told);
+          place.finish(mounted);
+
+          expect(traceOf(mounted)).toEqual(expected);
+        });
+      }
+    }
+  }
+});
+
+describe("the keyboard closing, the text-focus handoff and a key at a non-edge", () => {
+  const BACKSPACE_FRAMES = ["key rawKeyDown Backspace", "key keyUp Backspace"];
+
+  /** The keyboard closes and the page reports its field editable again. */
+  function keyboardClosesAndReopens(mounted: MountedController): void {
+    const { controller } = mounted;
+    controller.noteTextFocusReady(true);
+    for (const editable of [false, true])
+      controller.noteTextFocus({
+        kind: "textFocus",
+        hasBinaryPayload: false,
+        armEpoch: null,
+        documentRevision: 1,
+        settledTapId: null,
+        editable,
+      });
+  }
+
+  it.each(["no word", "empty word"] as const)(
+    "a Backspace held behind a read is retired when the keyboard closes and the field reopens, %s",
+    (column) => {
+      const mounted = afterXPending();
+      tap(mounted, "Backspace", "Backspace");
+      if (column === "empty word") openMirroredWord(mounted);
+      keyboardClosesAndReopens(mounted);
+      mounted.controller.noteTextField(X_LANDED);
+
+      expect(traceOf(mounted)).toEqual({ frames: READ_OF_X, told: 1 });
+    },
+  );
+
+  it.each(["no word", "empty word"] as const)(
+    "text queued for the grant is retired by the text-focus handoff, %s",
+    (column) => {
+      coarsePointer();
+      const mounted = unarmedDesktop();
+      typeIme(mounted, "q", "q");
+      if (column === "empty word") openDesktopWord(mounted);
+      mounted.controller.noteTextFocusReady(true);
+      mounted.controller.noteArmed(1);
+
+      expect(traceOf(mounted)).toEqual({ frames: [], told: 1 });
+    },
+  );
+
+  it("a waiting printable key is dropped and told when the key input blurs before its release", () => {
+    const mounted = armedDesktop();
+    press(mounted, "k", "KeyK", true);
+    fireEvent.blur(mounted.imeInput);
+    press(mounted, "k", "KeyK", false);
+
+    expect(traceOf(mounted)).toEqual({ frames: [], told: 1 });
+  });
+
+  describe("a key typed again with no input event over a read", () => {
+    function pressWithoutInput(mounted: MountedController): void {
+      press(mounted, "k", "KeyK", true);
+      press(mounted, "k", "KeyK", false);
+    }
+
+    function typedK(mounted: MountedController): void {
+      physical(mounted, { key: "k", code: "KeyK", value: "axk", caret: 3 });
+    }
+
+    const EDGES = [
+      {
+        name: "navigation then restored",
+        run: (mounted: MountedController) => {
+          mounted.controller.setInputAccess("navigation");
+          mounted.controller.noteTextField(X_LANDED);
+          mounted.controller.setInputAccess("all");
+        },
+      },
+      {
+        name: "a dialog that opens and settles",
+        run: (mounted: MountedController) => {
+          mounted.controller.setActiveDialog(pageDialog(1));
+          mounted.controller.setActiveDialog(null);
+          mounted.controller.noteTextField(X_LANDED);
+        },
+      },
+    ] as const;
+
+    it.each(EDGES)(
+      "sends the typed k as one edit, no raw k, and tells once: $name",
+      ({ run }) => {
+        const mounted = afterXPending();
+        typedK(mounted);
+        pressWithoutInput(mounted);
+        run(mounted);
+
+        expect(traceOf(mounted)).toEqual({
+          frames: [...READ_OF_X, "edit k"],
+          told: 1,
+        });
+      },
+    );
+
+    it.each(EDGES)(
+      "does the same when the press with no input event comes first: $name",
+      ({ run }) => {
+        const mounted = afterXPending();
+        pressWithoutInput(mounted);
+        typedK(mounted);
+        run(mounted);
+
+        expect(traceOf(mounted)).toEqual({
+          frames: [...READ_OF_X, "edit k"],
+          told: 1,
+        });
+      },
+    );
+  });
+
+  describe("a waiting printable key at an input that is not an edge", () => {
+    function waitingKey(): MountedController {
+      const mounted = keysPhone();
+      mounted.controller.setVisible(true);
+      press(mounted, "k", "KeyK", true);
+      return mounted;
+    }
+
+    const CASES = [
+      {
+        name: "a tap reaching the page",
+        act: (mounted: MountedController) =>
+          fireTap(mounted.overlay, { clientX: 200, clientY: 300 }),
+      },
+      {
+        name: "a reload",
+        act: (mounted: MountedController) =>
+          mounted.controller.requestNav({ kind: "reload" }),
+      },
+      {
+        name: "a paste",
+        act: (mounted: MountedController) =>
+          fireEvent(mounted.imeInput, pasteOf("q")),
+      },
+    ] as const;
+
+    it.each(CASES)("sends no key and tells once for $name", ({ act }) => {
+      const mounted = waitingKey();
+      act(mounted);
+      press(mounted, "k", "KeyK", false);
+
+      expect(
+        typingFrames(mounted.sent.filter((frame) => frame.kind === "keyboard")),
+      ).toEqual([]);
+      expect(timesTold(mounted.fieldConflicts)).toBe(1);
+    });
+
+    it("sends no key and tells once for a press the page never received", () => {
+      const mounted = waitingKey();
+      mounted.setHostJudgesStalePress(false);
+      mounted.setVideoPainting(true);
+      const touch = {
+        pointerId: 2,
+        pointerType: "touch",
+        clientX: 200,
+        clientY: 300,
+        button: 0,
+      };
+      fireEvent.pointerDown(mounted.overlay, { ...touch, buttons: 1 });
+      mounted.controller.setCaptureMode("video");
+      mounted.controller.noteViewportEpoch(7);
+      fireEvent.pointerUp(mounted.overlay, { ...touch, buttons: 0 });
+      press(mounted, "k", "KeyK", false);
+
+      expect(
+        typingFrames(mounted.sent.filter((frame) => frame.kind === "keyboard")),
+      ).toEqual([]);
+      expect(timesTold(mounted.fieldConflicts)).toBe(1);
+    });
+  });
+
+  it("retires typing held for the grant when access narrows before the first stream opens", () => {
+    coarsePointer();
+    const mounted = unarmedDesktop();
+    mounted.controller.noteStreamLost(false);
+    typeForGrant(mounted);
+    mounted.controller.setInputAccess("none");
+    mounted.controller.noteStreamOpened(true);
+    mounted.controller.noteArmed(1);
+    mounted.controller.setInputAccess("all");
+
+    expect(traceOf(mounted)).toEqual({ frames: [], told: 1 });
+  });
+
+  it("leaves a Backspace held behind a read alone when the window itself loses focus", () => {
+    const mounted = afterXPending();
+    tap(mounted, "Backspace", "Backspace");
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    fireEvent.blur(mounted.imeInput);
+    mounted.controller.noteTextField(X_LANDED);
+
+    expect(traceOf(mounted)).toEqual({
+      frames: [...READ_OF_X, ...BACKSPACE_FRAMES],
+      told: 0,
+    });
   });
 });
