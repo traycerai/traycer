@@ -43,6 +43,7 @@ import {
 import {
   acceptExhaustedPersistedRestoreFallback,
   chatTimelineRowKeyForBlock,
+  createLandingRowLookup,
   CHAT_ARROW_SCROLL_STEP_PX,
   CHAT_TIMELINE_NAVIGATION_VIEW_OFFSET_PX,
   chatTimelineLocationForMessage,
@@ -6147,23 +6148,16 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     (request: PendingScrollRequestLanding): boolean => {
       const { messageId, blockId, requestId } = request;
       const list = chatTimelineRef.current;
-      // The part that draws the named card - see `chatTimelineRowKeyForBlock`.
-      // Re-resolved on every issue below, because a turn still streaming can
-      // grow a part between them.
-      const rowKey = (): string =>
-        chatTimelineRowKeyForBlock(
-          renderedMessagesRef.current,
-          messageId,
-          blockId,
-          splitLongTurns,
-        );
-      const initialIndex = rowIndexByKeyRef.current.get(rowKey());
+      const lookup = createLandingRowLookup(messageId, blockId, splitLongTurns);
+      const landingRow = () =>
+        lookup(renderedMessagesRef.current, rowIndexByKeyRef.current);
+      const { rowKey: initialKey, index: initialIndex } = landingRow();
       if (!list) return false;
       if (initialIndex === undefined) {
         // A row of the chat outside the list's slice: re-seat around it. The
         // request stays pending, and the `listRows` effect below lands it
         // once the list holds the row.
-        if (revealRowInSlice(rowKey(), () => undefined, null) === "revealing")
+        if (revealRowInSlice(initialKey, () => undefined, null) === "revealing")
           glideSpentRequestIdRef.current = requestId;
         return false;
       }
@@ -6194,7 +6188,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const viewOffset = (): number => {
         if (request.kind === "message")
           return CHAT_TIMELINE_NAVIGATION_VIEW_OFFSET_PX;
-        const row = queryMountedChatRowRoot(scrollNode, rowKey());
+        const row = queryMountedChatRowRoot(scrollNode, landingRow().rowKey);
         const divider = row?.querySelector<HTMLElement>(
           "[data-unread-divider]",
         );
@@ -6203,8 +6197,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           : row.getBoundingClientRect().top -
               divider.getBoundingClientRect().top;
       };
-      const targetIndex = (): number | null =>
-        rowIndexByKeyRef.current.get(rowKey()) ?? null;
+      const targetIndex = (): number | null => landingRow().index ?? null;
       // Idempotent: the cleanup below runs `finish` again after a landing
       // that already settled, and ownership must be released exactly once.
       let landingFinished = false;
@@ -6225,11 +6218,15 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       // landing. `null` while the row (or card) is not mounted, so a glide
       // never runs toward an estimate.
       const glideDestination = (): number | null => {
-        if (queryMountedChatRowRoot(scrollNode, rowKey()) === null) return null;
-        if (blockId !== null)
-          return chatBlockCenteredScrollTop(scrollNode, messageId, blockId);
-        const index = targetIndex();
-        return index === null ? null : issueTarget(index);
+        const { rowKey, index } = landingRow();
+        if (
+          index === undefined ||
+          queryMountedChatRowRoot(scrollNode, rowKey) === null
+        )
+          return null;
+        return blockId !== null
+          ? chatBlockCenteredScrollTop(scrollNode, messageId, blockId)
+          : issueTarget(index);
       };
       // The furthest a card's centre can be, on the reader's side `from`,
       // while only its row's position and size are known.
@@ -6339,8 +6336,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           });
       };
       const landedOnHydratedRow = (): boolean => {
-        const index = targetIndex();
-        if (index === null) return false;
+        const { rowKey, index } = landingRow();
+        if (index === undefined) return false;
         if (
           !chatTimelineNavigationLandedAtLocation(
             {
@@ -6355,7 +6352,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         ) {
           return false;
         }
-        return queryMountedChatRowRoot(scrollNode, rowKey()) !== null;
+        return queryMountedChatRowRoot(scrollNode, rowKey) !== null;
       };
 
       const landedOnGlideBlock = (): boolean => {
@@ -6456,7 +6453,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           // nonetheless mounted where the browser clamped. That is a landing
           // the reader can see, so it still rings and reveals its card.
           // Overscan can keep a row mounted far outside the viewport.
-          const row = queryMountedChatRowRoot(scrollNode, rowKey());
+          const row = queryMountedChatRowRoot(scrollNode, landingRow().rowKey);
           const viewport = scrollNode.getBoundingClientRect();
           const bounds = row?.getBoundingClientRect();
           if (
