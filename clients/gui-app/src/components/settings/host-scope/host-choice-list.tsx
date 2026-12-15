@@ -196,6 +196,7 @@ function navigationKey(event: KeyboardEvent<HTMLElement>, inList: boolean) {
 function HostChoiceHeading(props: {
   readonly heading: string;
   readonly expanded: boolean;
+  readonly countLabel: string;
   readonly onBack: () => void;
 }): ReactNode {
   if (!props.heading && !props.expanded) return null;
@@ -216,6 +217,14 @@ function HostChoiceHeading(props: {
         <h3 className="min-w-0 text-ui-sm font-semibold wrap-anywhere">
           {props.heading}
         </h3>
+      ) : null}
+      {props.expanded ? (
+        <span
+          role="status"
+          className="ms-auto shrink-0 ps-2 text-ui-xs text-muted-foreground"
+        >
+          {props.countLabel}
+        </span>
       ) : null}
     </div>
   );
@@ -480,7 +489,7 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
       variant="embedded"
       selection="flat"
       shouldFilter={false}
-      className="relative h-auto min-h-0 max-h-[min(75dvh,var(--radix-popover-content-available-height,75dvh))] overflow-y-auto overscroll-contain [overflow-anchor:none]"
+      className="relative h-auto min-h-0 max-h-(--radix-popover-content-available-height,75dvh) overflow-y-auto overscroll-contain [overflow-anchor:none]"
     >
       <div
         ref={root}
@@ -493,6 +502,7 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
         <HostChoiceHeading
           heading={props.heading}
           expanded={expanded}
+          countLabel={countLabel}
           onBack={() => resetFilters(false)}
         />
         {showSearch ? (
@@ -517,7 +527,6 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
             choices={choices}
             filter={filter}
             ownerKey={ownerKey}
-            countLabel={countLabel}
             onFilter={(next) => {
               resetInteraction();
               setBrowse(true);

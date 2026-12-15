@@ -384,10 +384,11 @@ export function HostSwitcher(props: HostSwitcherProps): ReactNode {
             // own width under a wider trigger reads as an unrelated panel that
             // happened to land there — the connection between "this row" and "these
             // choices" is carried by the shared left edge AND the shared width. The
-            // 20rem is a FLOOR for the narrow case (the rail, whose trigger is far
-            // too narrow to read host names in), not a size.
+            // 24rem is a FLOOR for the narrow case (the rail, whose trigger is far
+            // too narrow to read host names in), not a size: it is what the five
+            // type filters need to share one line.
             className={cn(
-              "w-[min(90vw,20rem)] min-w-[var(--radix-popover-trigger-width)] max-w-[var(--radix-popover-content-available-width)]",
+              "w-[min(90vw,24rem)] min-w-[var(--radix-popover-trigger-width)] max-w-[var(--radix-popover-content-available-width)]",
               surface.list,
             )}
             data-testid="settings-host-switcher-list"

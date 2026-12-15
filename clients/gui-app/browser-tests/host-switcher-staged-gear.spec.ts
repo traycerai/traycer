@@ -194,6 +194,43 @@ test("a long staged label truncates beside the gear, which stays inside the row"
   await expect(page.getByRole("tooltip")).toHaveText(label);
 });
 
+test("a short window keeps every filter on one line and more than one host in view", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1000, height: 340 });
+  await page.goto(`${fixture("host-switcher-picker-viewport")}?many=1`);
+  await page.getByRole("button", { name: /Settings host: Air/ }).click();
+  await page.getByRole("button", { name: "Browse all hosts" }).click();
+
+  const filters = page.getByRole("group", { name: "Filter by type" });
+  const chips = await filters
+    .getByRole("button")
+    .evaluateAll((buttons) =>
+      buttons.map((button) => button.getBoundingClientRect().top),
+    );
+  expect(chips).toHaveLength(5);
+  expect(new Set(chips).size).toBe(1);
+  await expect(
+    filters.getByRole("button", { name: "Agent sandboxes" }),
+  ).toBeInViewport({ ratio: 1 });
+  await expect(page.getByText("280 hosts")).toBeInViewport({ ratio: 1 });
+
+  const hostList = page.getByRole("listbox", { name: "Hosts" });
+  const rows = hostList.getByRole("option");
+  await expect(rows.nth(0)).toBeInViewport({ ratio: 1 });
+  await expect(rows.nth(1)).toBeInViewport({ ratio: 1 });
+  const listBox = await hostList.boundingBox();
+  const secondRow = await rows.nth(1).boundingBox();
+  if (listBox === null || secondRow === null)
+    throw new Error("the host list did not lay out");
+  expect(secondRow.y + secondRow.height).toBeLessThanOrEqual(
+    listBox.y + listBox.height,
+  );
+  await expect(page.getByTestId("settings-host-switcher-add")).toBeInViewport({
+    ratio: 1,
+  });
+});
+
 test("a narrow viewport keeps the long host list bounded and its footer reachable", async ({
   page,
 }) => {
