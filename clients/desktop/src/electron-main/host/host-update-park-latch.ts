@@ -56,7 +56,7 @@ export const HOST_UPDATE_PARK_LATCH_TTL_MS = 24 * 60 * 60 * 1000;
 
 const LATCH_FILE = "desktop-update-park-latch.json";
 
-function latchPath(layout: HostFsLayout): string {
+export function hostUpdateParkLatchPath(layout: HostFsLayout): string {
   return join(layout.rootDir, LATCH_FILE);
 }
 
@@ -80,11 +80,13 @@ export function standingHostUpdateParkLatch(
 /** The latch on disk, or `null` when absent or unreadable (no latch: ask the CLI). */
 export async function readHostUpdateParkLatch(
   layout: HostFsLayout,
+  onReadError: ((error: unknown) => void) | null,
 ): Promise<HostUpdateParkLatch | null> {
   let text: string;
   try {
-    text = await readFile(latchPath(layout), "utf8");
-  } catch {
+    text = await readFile(hostUpdateParkLatchPath(layout), "utf8");
+  } catch (error) {
+    onReadError?.(error);
     return null;
   }
   let parsed: unknown;
@@ -120,7 +122,7 @@ export async function writeHostUpdateParkLatch(
   layout: HostFsLayout,
   latch: HostUpdateParkLatch,
 ): Promise<void> {
-  const path = latchPath(layout);
+  const path = hostUpdateParkLatchPath(layout);
   try {
     await mkdir(dirname(path), { recursive: true });
     await writeFile(path, `${JSON.stringify(latch)}\n`, "utf8");
@@ -136,7 +138,7 @@ export async function clearHostUpdateParkLatch(
   layout: HostFsLayout,
 ): Promise<void> {
   try {
-    await rm(latchPath(layout), { force: true });
+    await rm(hostUpdateParkLatchPath(layout), { force: true });
   } catch (err) {
     log.warn("[host-controller] could not clear the parked-update latch", {
       err,
