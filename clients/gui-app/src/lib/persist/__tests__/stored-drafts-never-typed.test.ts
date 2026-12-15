@@ -535,13 +535,20 @@ it.each(["text", "pending image"])(
       content,
       selection,
     );
+    // The mounted composer supplies the titles on first ID, before main
+    // projects the remap. The user may also have moved the caret by then.
+    const store = editor.composer.useComposerDraftStore.getState();
+    store.setComposerDraftTitles(address, "Chat", "Epic");
+    const moved = { from: 1, to: 1 };
+    store.setSelection(address, moved, identity.hostId);
     const { resetEpoch } = editor.composer.readComposerDraftSnapshot(address);
     await main.flush();
     expect(editor.composer.readComposerDraftSnapshot(address)).toMatchObject({
       draftId: "reserved",
       resetEpoch,
       content,
-      selection,
+      selection: moved,
+      chatTitle: "Chat",
     });
     const sibling = await harness.openRenderer(main, ledger, "w3");
     sibling.composer.setAuthoredComposerSnapshot(
@@ -555,7 +562,8 @@ it.each(["text", "pending image"])(
       draftId: "reserved",
       resetEpoch,
       content,
-      selection,
+      selection: moved,
+      chatTitle: "Chat",
     });
     expect(
       await readFile(join(main.directory, COMPOSER_FILE), "utf8"),

@@ -3,6 +3,7 @@ import { persistedComposerDraftId } from "@traycer-clients/shared/legacy-compose
 import {
   authoredDraftEditId,
   draftTakeRecordKey,
+  moveDraftPayload,
   sameDraftTakeAddress,
   type AuthoredDraftEdit,
   type DraftTake,
@@ -11,7 +12,6 @@ import {
 } from "@traycer-clients/shared/draft-take-operations";
 import {
   admitAuthoredDraftEdit,
-  moveDraftPayload,
   prepareDraftTake,
   type DraftTakeSlot,
 } from "./draft-takes";

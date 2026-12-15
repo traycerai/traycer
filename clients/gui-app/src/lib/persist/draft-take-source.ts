@@ -31,6 +31,7 @@ export interface DraftProjectionIdentity {
 export interface StaleOwnDraftProjection {
   readonly draftId: string;
   readonly draftEditId: string | undefined;
+  readonly remappedFrom?: string;
 }
 
 const lastEdits = new Map<string, LatestEdit>();
@@ -66,8 +67,10 @@ function isOwnComposerRemap(
 ): boolean {
   return (
     latest.edit.address.kind === "chat-composer" &&
-    holdsInput(current, latest) &&
-    projected.draftId !== current.draftId &&
+    projected.draftId !== latest.edit.draftId &&
+    (holdsInput(current, latest) ||
+      (current.draftId === projected.draftId &&
+        current.draftEditId === projected.draftEditId)) &&
     projected.draftEditId === authoredDraftEditId(latest.edit) &&
     (latest.admittedId === null || latest.admittedId === projected.draftId)
   );
@@ -98,7 +101,11 @@ export function staleOwnDraftProjection(
   const targetDraftId = latest.admittedId ?? latest.edit.draftId;
   const latestEditId = authoredDraftEditId(latest.edit);
   if (isOwnComposerRemap(current, projected, latest))
-    return { draftId: projected.draftId, draftEditId: latestEditId };
+    return {
+      draftId: projected.draftId,
+      draftEditId: latestEditId,
+      remappedFrom: latest.edit.row,
+    };
   if (projected.draftId !== targetDraftId) return null;
   const currentHoldsLatest =
     (latest.admittedId !== null &&

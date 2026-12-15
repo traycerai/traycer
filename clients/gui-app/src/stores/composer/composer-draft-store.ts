@@ -7,8 +7,10 @@ import {
 } from "@/lib/persist/draft-take-source";
 import {
   desktopDraftDeliverySchema,
+  parseMirroredDraftRow,
   serializeUnstampedMirroredDraft,
 } from "@traycer-clients/shared/landing-send-operations";
+import { moveDraftPayload } from "@traycer-clients/shared/draft-take-operations";
 import { create } from "zustand";
 import { createJSONStorage } from "zustand/middleware";
 import {
@@ -851,7 +853,11 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         }
         Object.assign(
           drafts,
-          rowsPreservedOverStaleOwnProjection(drafts, currentState.drafts),
+          rowsPreservedOverStaleOwnProjection(
+            drafts,
+            currentState.drafts,
+            persistedState,
+          ),
         );
         const { pendingSubmittedDraftDeletes, movedFences } =
           savedFences(persistedState);
@@ -944,13 +950,17 @@ function rowsServedAsHeld(
   return kept;
 }
 
-// replaceDraft can append a quote without changing the authorship stamp.
-// Retain live editor state only for main's exact remap, never for a
-// subsequent sibling write carrying that same stamp.
-function isRemappedSnapshot(raw: unknown, retained: DraftState): boolean {
-  const { returnedDraftDeliveries: _debts, ...row } =
-    persistedDraftRow(retained);
-  const expected = JSON.stringify({ ...row, selection: null });
+// A sibling quote can carry the same stamp. Compare main's projection
+// with the submitted edit, since titles and the caret can change locally
+// between authorship and the first read.
+function isRemappedSnapshot(
+  raw: unknown,
+  submitted: string,
+  draftId: string,
+): boolean {
+  const row = parseMirroredDraftRow(submitted);
+  if (row === null) return false;
+  const expected = moveDraftPayload(row, draftId, "chat-composer");
   return (
     serializeUnstampedMirroredDraft(raw) ===
     serializeUnstampedMirroredDraft(expected)
@@ -960,13 +970,14 @@ function isRemappedSnapshot(raw: unknown, retained: DraftState): boolean {
 function rowsPreservedOverStaleOwnProjection(
   persisted: Partial<Record<string, DraftState>>,
   held: Partial<Record<string, DraftState>>,
+  persistedState: unknown,
 ): Partial<Record<string, DraftState>> {
   const kept: Partial<Record<string, DraftState>> = {};
-  if (draftHome.kind !== "desktop") return kept;
+  if (draftHome.kind !== "desktop" || !hasDraftMap(persistedState)) return kept;
   for (const [key, current] of Object.entries(held)) {
     if (current === undefined) continue;
     const incoming = persisted[key];
-    if (incoming === undefined) continue;
+    if (incoming === undefined || incoming === current) continue;
     const stale = staleOwnDraftProjection(
       { kind: "chat-composer", key },
       current,
@@ -988,18 +999,10 @@ function rowsPreservedOverStaleOwnProjection(
             publication: null,
             supersedes: null,
           };
-    // Main strips the selection when moving an edit to another ID. If
-    // this is that exact edit, remember the live row for the same raw
-    // projection next time, including when another chat alone changed.
-    const read = readRows.get(key);
-    if (
-      read !== undefined &&
-      retained !== current &&
-      read.draft.draftEditId === retained.draftEditId &&
-      read.draft.draftId === retained.draftId
-    ) {
-      if (!isRemappedSnapshot(read.raw, retained)) continue;
-      readRows.set(key, { raw: read.raw, draft: retained });
+    if (stale.remappedFrom !== undefined) {
+      const raw = persistedState.drafts[key];
+      if (!isRemappedSnapshot(raw, stale.remappedFrom, stale.draftId)) continue;
+      readRows.set(key, { raw, draft: retained });
     }
     kept[key] = retained;
   }
@@ -1250,7 +1253,7 @@ function forkComposerDraft(current: DraftState, previousId: string) {
 }
 
 /** Record the input and its authorship together. An empty slot gets its ID
- * from main in the same turn that checks admission and installs the edit. */
+ * registered in main in the same turn that checks and installs the edit. */
 export function setAuthoredComposerSnapshot(
   address: ChatDraftAddress,
   hostId: string,

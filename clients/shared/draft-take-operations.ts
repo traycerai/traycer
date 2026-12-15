@@ -30,6 +30,27 @@ export function authoredDraftEditId(edit: AuthoredDraftEdit): string {
   return `${edit.editorId}:${edit.sequence}`;
 }
 
+/** An edited payload keeps no server acknowledgements for another draft ID. */
+export function moveDraftPayload(
+  row: Readonly<Record<string, unknown>>,
+  draftId: string,
+  kind: DraftTakeAddress["kind"],
+): string {
+  const { composerMode: _legacyMode, ...payload } = row;
+  return JSON.stringify({
+    ...payload,
+    draftId,
+    selection: null,
+    ownerHostId: kind === "new-chat" ? (row.ownerHostId ?? null) : null,
+    hostRevision: 0,
+    syncedGeneration: 0,
+    generation: Math.max(1, Number(row.generation) || 0),
+    origin: null,
+    publication: null,
+    supersedes: null,
+  });
+}
+
 export const draftTakeSourceSchema = z.strictObject({
   ...sourceFields,
   observedEditId: id.nullable(),
