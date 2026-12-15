@@ -162,6 +162,7 @@ export function authorComposerSnapshot(
     return {
       draftId: answer.draftId,
       remapped: false,
+      pendingEditId: undefined,
       draftEditId: null,
       maySchedule: answer.maySchedule,
     };
@@ -178,11 +179,7 @@ export function authorComposerSnapshot(
   // pending for Send and its mirror admission unconfirmed.
   const unconfirmed = answer.maySchedule === null;
   const editId = authoredDraftEditId(edit);
-  const stamp = rememberEdit(
-    edit,
-    answer.admittedId,
-    unconfirmed ? { draftEditId: editId } : row,
-  );
+  const stamp = rememberEdit(edit, answer.admittedId, row);
   const remapped =
     answer.admittedId !== null && answer.admittedId !== edit.draftId;
   // A fork owes the ancestor a retract on immediate Send. Keep the
@@ -192,6 +189,7 @@ export function authorComposerSnapshot(
       draftId: edit.draftId,
       draftEditId: null,
       remapped: false,
+      pendingEditId: undefined,
       maySchedule: false,
     };
   // Follow the confirmed slot now. A paste can finish hashing before the
@@ -199,7 +197,8 @@ export function authorComposerSnapshot(
   return {
     draftId: answer.admittedId ?? edit.draftId,
     remapped,
-    draftEditId: remapped || unconfirmed ? editId : stamp,
+    draftEditId: remapped ? editId : stamp,
+    pendingEditId: unconfirmed ? editId : undefined,
     maySchedule: answer.maySchedule,
   };
 }

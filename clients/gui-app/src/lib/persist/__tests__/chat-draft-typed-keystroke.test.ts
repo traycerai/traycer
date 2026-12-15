@@ -496,3 +496,22 @@ it("takes the first edit on immediate Send even if its reply and projection are 
     sibling.composer.readComposerDraftSnapshot(address).draftId,
   ).toBeNull();
 });
+
+it("keeps the base stamp if a declined edit also loses its reply", async () => {
+  const { main, ledger, renderer } = await openAuthedTypingWindow();
+  const composer = await mountComposer(renderer);
+  composer.type("a");
+  await main.flush();
+  const original = composer.row().draftEditId;
+  expect(original).toEqual(expect.any(String));
+  main.setSigningIn();
+  ledger.loseNextReply(TYPING_WINDOW, "author-composer-draft");
+  composer.type("b");
+  await main.flush();
+  main.setSignedIn("account-a", "a@example.test");
+  const sibling = await openRenderer(main, ledger, "reopened");
+  expect(sibling.composer.readComposerDraftSnapshot(address)).toMatchObject({
+    content: typed("ab"),
+    draftEditId: original,
+  });
+});

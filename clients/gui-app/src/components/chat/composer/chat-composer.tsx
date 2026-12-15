@@ -1,5 +1,5 @@
 import { PROFILE_DISABLED_HINT } from "@/components/providers/provider-profile-model";
-import { recordComposerAuthoredEdit } from "@/stores/composer/composer-draft-store";
+import { setAuthoredComposerSnapshot } from "@/stores/composer/composer-draft-store";
 import { useUltracodeCarrierSupported } from "@/components/home/data/model-ultracode";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useChatPrestartRuntime } from "@/hooks/chats/use-chat-prestart-runtime";
@@ -1269,13 +1269,14 @@ function ChatComposerImpl(props: ChatComposerProps) {
           (clearRevision !== null && clearRevision !== edit.clearRevision)
         )
           return;
-        authority.noteEdit();
-        useComposerDraftStore
-          .getState()
-          .setSnapshot(draftAddress, editor.getJSON(), edit.selection);
-        recordComposerAuthoredEdit(draftAddress);
+        setAuthoredComposerSnapshot(
+          draftAddress,
+          tabHostId,
+          editor.getJSON(),
+          edit.selection,
+        );
       }),
-    [authority, draftAddress, restoredDraft],
+    [draftAddress, restoredDraft, tabHostId],
   );
   // The first edit of a draft this host does not own forks it underneath
   // (a fresh id, same content) before the keystroke lands; the editor is

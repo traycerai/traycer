@@ -571,7 +571,7 @@ it.each(["text", "pending image"])(
   },
 );
 
-async function holdFirstRemap(content: JsonContent) {
+async function holdFirstRemap(content: JsonContent, loseReply: boolean) {
   const { main, ledger } = await launchOverSeededFile(
     {
       drafts: {},
@@ -588,6 +588,7 @@ async function holdFirstRemap(content: JsonContent) {
   open.mockRestore();
   bridge.holdReplies = true;
   const parked = bridge.replyParked();
+  if (loseReply) ledger.loseNextReply("w2", "author-composer-draft");
   editor.composer.setAuthoredComposerSnapshot(
     address,
     identity.hostId,
@@ -611,6 +612,7 @@ async function holdFirstRemap(content: JsonContent) {
 it("takes a sibling quote carrying the same edit stamp as a coalesced remap", async () => {
   const { main, editor, ledger, release } = await holdFirstRemap(
     typedDocument("typed"),
+    false,
   );
   const sibling = await harness.openRenderer(main, ledger, "w3");
   const original = sibling.composer.readComposerDraftSnapshot(address);
@@ -648,7 +650,10 @@ function imageDocument(attrs: Record<string, string>): JsonContent {
 
 it("keeps the live paste when a sibling titles the remapped draft", async () => {
   const content = imageDocument({ b64content: "pending-image" });
-  const { main, editor, ledger, release } = await holdFirstRemap(content);
+  const { main, editor, ledger, release } = await holdFirstRemap(
+    content,
+    false,
+  );
   const { resetEpoch } = editor.composer.readComposerDraftSnapshot(address);
   const sibling = await harness.openRenderer(main, ledger, "w3");
   sibling.composer.useComposerDraftStore
@@ -665,23 +670,27 @@ it("keeps the live paste when a sibling titles the remapped draft", async () => 
   });
 });
 
-it("reopens an image that finished hashing before the remap projection", async () => {
-  const { main, editor, ledger, release } = await holdFirstRemap(
-    imageDocument({ b64content: "pending-image" }),
-  );
-  const content = imageDocument({ hash: "a".repeat(64) });
-  editor.composer.useComposerDraftStore
-    .getState()
-    .setSnapshot(address, content, { from: 2, to: 2 });
-  await release();
-  const reopened = await harness.openRenderer(main, ledger, "w3");
-  for (const who of [editor, reopened]) {
-    expect(who.composer.readComposerDraftSnapshot(address)).toMatchObject({
-      draftId: "successor",
-      content,
-    });
-  }
-});
+it.each([false, true])(
+  "reopens an image hashed before the remap projection (lost reply %s)",
+  async (lost) => {
+    const { main, editor, ledger, release } = await holdFirstRemap(
+      imageDocument({ b64content: "pending-image" }),
+      lost,
+    );
+    const content = imageDocument({ hash: "a".repeat(64) });
+    editor.composer.useComposerDraftStore
+      .getState()
+      .setSnapshot(address, content, { from: 2, to: 2 });
+    await release();
+    const reopened = await harness.openRenderer(main, ledger, "w3");
+    for (const who of [editor, reopened]) {
+      expect(who.composer.readComposerDraftSnapshot(address)).toMatchObject({
+        draftId: "successor",
+        content,
+      });
+    }
+  },
+);
 
 it.each(["before", "after"])(
   "keeps a hash completed %s projection after losing the first edit reply",

@@ -87,7 +87,12 @@ export interface DraftSelection {
 // restore. A symbol keeps that distinction out of persisted and mirrored rows.
 export const COMPOSER_HOST_REFRESH_EPOCH = Symbol("composerHostRefreshEpoch");
 
+// Only the desktop preference write needs the candidate stamp when the
+// synchronous reply was lost. The live draft keeps its observed base stamp.
+const pendingComposerStamp = Symbol("pendingComposerStamp");
+
 export interface DraftState {
+  readonly [pendingComposerStamp]?: string | undefined;
   readonly [COMPOSER_HOST_REFRESH_EPOCH]?: number | undefined;
   readonly draftEditId?: string | undefined;
   readonly returnedDraftDeliveries?:
@@ -507,7 +512,15 @@ function savedRow(draft: DraftState): DraftState | string {
   const saved = savedRows.get(draft);
   if (saved !== undefined) return saved;
   const row = persistedDraftRow(draft);
-  const next = draftHome.kind === "desktop" ? JSON.stringify(row) : row;
+  const pending = draft[pendingComposerStamp];
+  const next =
+    draftHome.kind === "desktop"
+      ? JSON.stringify(
+          pending === undefined
+            ? row
+            : { ...row, pendingComposerEditId: pending },
+        )
+      : row;
   savedRows.set(draft, next);
   return next;
 }
@@ -940,13 +953,25 @@ function rowsServedAsHeld(
     }
     // The same string is this window's own write; only a different one is
     // decoded, to compare it without main's admission stamp.
-    const own = savedRow(draft);
+    const pending = draft[pendingComposerStamp];
+    const own =
+      pending === undefined
+        ? savedRow(draft)
+        : JSON.stringify(persistedDraftRow(draft));
     if (
       saved === own ||
       serializeUnstampedMirroredDraft(saved) ===
         serializeUnstampedMirroredDraft(own)
     )
-      kept[key] = draft;
+      kept[key] =
+        pending !== undefined &&
+        parseMirroredDraftRow(saved)?.draftEditId === pending
+          ? {
+              ...draft,
+              draftEditId: pending,
+              [pendingComposerStamp]: undefined,
+            }
+          : draft;
   }
   return kept;
 }
@@ -977,6 +1002,7 @@ function remappedComposerRow(
     ...current,
     draftId,
     draftEditId,
+    [pendingComposerStamp]: undefined,
     ownerHostId: null,
     hostRevision: 0,
     syncedGeneration: 0,
@@ -1317,6 +1343,7 @@ export function setAuthoredComposerSnapshot(
         : {
             ...draft,
             draftId,
+            [pendingComposerStamp]: answer.pendingEditId,
             ...(draftEditId === null ? {} : { draftEditId }),
           },
     },

@@ -4696,41 +4696,54 @@ export class DesktopStateService {
     const rows = asRecordValue(state?.[collection] ?? null);
     return {
       ...edit,
-      fields: edit.fields.filter((field) => {
+      fields: edit.fields.flatMap((field) => {
         const [map, key] = field.path;
         if (map !== collection || field.path.length !== 2 || key === undefined)
-          return true;
+          return [field];
         const chatId = mirroredComposerChatId(unit, key);
         const current = serializedDraftRow(rows?.[key], chatId);
         if (field.kind === "delete")
-          return (
-            current === null ||
+          return current === null ||
             (field.draftId === undefined
               ? !this.takenDraftAddresses.has(current.draftId)
               : field.draftId === current.draftId)
-          );
+            ? [field]
+            : [];
         const row = serializedDraftRow(field.value, chatId);
         // A row with no id: a host delete's clear, or a sent draft's detach.
         const written = row ?? parseMirroredDraftRow(field.value);
-        if (written === null) return true;
+        if (written === null) return [field];
         if (row !== null && retirements.retiredState(row.draftId) === "retired")
-          return false;
+          return [];
         const kind =
           unit.route.file === "new-conversation-drafts"
             ? "new-chat"
             : unit.route.file === "composer-drafts-by-task"
               ? "chat-composer"
               : null;
-        if (kind === null) return true;
+        if (kind === null) return [field];
         const slot = this.draftTakeSlots.get(draftTakeSlotKey({ kind, key }));
-        if (slot === undefined) return true;
+        if (
+          kind === "chat-composer" &&
+          typeof written.pendingComposerEditId === "string"
+        ) {
+          const resolved = resolvePendingComposerWrite(written, current, slot);
+          if (
+            resolved === null ||
+            (typeof resolved.draftId === "string" &&
+              retirements.retiredState(resolved.draftId) === "retired")
+          )
+            return [];
+          return [{ ...field, value: JSON.stringify(resolved) }];
+        }
+        if (slot === undefined) return [field];
         // Any row, one without an id included, stands only on the latest edit
         // main admitted for the address: a window that has not seen it cannot
         // replace it.
-        return (
-          (row === null || slot.draftId === row.draftId) &&
+        return (row === null || slot.draftId === row.draftId) &&
           (slot.editId === null || slot.editId === written.draftEditId)
-        );
+          ? [field]
+          : [];
       }),
     };
   }
@@ -5079,6 +5092,35 @@ function mirroredComposerChatId(
   return unit.route.file === "composer-drafts-by-task"
     ? chatDraftAddressFromKey(key)?.chatId
     : undefined;
+}
+
+// A missing authorship reply leaves two possible stamps. The slot alone
+// decides which write stands. Never persist the hint or let a provisional
+// ID replace an edit or quote that arrived in the meantime.
+function resolvePendingComposerWrite(
+  written: Record<string, unknown>,
+  current: SerializedMirroredDraftRow | null,
+  slot: DraftTakeSlot | undefined,
+): Record<string, unknown> | null {
+  const { pendingComposerEditId, ...row } = written;
+  if (slot === undefined) return row;
+  if (slot.editId !== pendingComposerEditId || slot.inputId !== row.draftId)
+    return slot.draftId === row.draftId &&
+      (slot.editId === null || slot.editId === row.draftEditId)
+      ? row
+      : null;
+  if (slot.draftId === row.draftId) return { ...row, draftEditId: slot.editId };
+  const original = parseMirroredDraftRow(slot.row);
+  if (
+    original === null ||
+    current?.draftEditId !== slot.editId ||
+    !jsonValuesEqual(current?.content, original.content)
+  )
+    return null;
+  const moved = parseMirroredDraftRow(
+    moveDraftPayload(row, slot.draftId, "chat-composer"),
+  );
+  return moved === null ? null : { ...moved, draftEditId: slot.editId };
 }
 
 type SerializedMirroredDraftRow = Readonly<Record<string, unknown>> & {
