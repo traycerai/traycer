@@ -166,6 +166,7 @@ export function neutralToolCallCopy(block: ToolCallBlock): ToolCallBlock {
     request: null,
     externalReply: undefined,
     connectorProposal: undefined,
+    nextSteps: undefined,
   };
   return copy;
 }
@@ -198,11 +199,11 @@ function toolCallPayload(block: ToolCallBlock): ToolCallPayload {
  * of any call beside it:
  *
  * - a request: the request card's stamp, not the call's own input;
- * - a send that reached the person: its text and the message it quotes,
- *   never the reply routing (`responseId`, `expectReply`). A send to the
- *   person that did not reach them keeps only that it was one and that it
- *   failed, so the call still draws nothing; a send to anyone else is the
- *   agent's private work;
+ * - a send that reached the person: its text, the message it quotes and the
+ *   next steps it offers, never the reply routing (`responseId`,
+ *   `expectReply`). A send to the person that did not reach them keeps only
+ *   that it was one and that it failed, so the call still draws nothing; a
+ *   send to anyone else is the agent's private work;
  * - an artifact: the artifact card's stamp;
  * - beside any of them, the bot's reaction (the mark and the message it is
  *   on) and, for a call that opened a pull request (`pull-request-calls.ts`),
@@ -242,6 +243,10 @@ export function toolCallCopy(block: ToolCallBlock): ToolCallBlock {
     externalReply:
       payload === "send" && block.externalReply !== undefined
         ? externalReplyCopy(block.externalReply)
+        : undefined,
+    nextSteps:
+      payload === "send" && block.nextSteps !== undefined
+        ? [...block.nextSteps]
         : undefined,
     request:
       payload === "request" && request !== null

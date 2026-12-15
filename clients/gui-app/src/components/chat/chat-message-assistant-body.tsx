@@ -13,6 +13,7 @@ import { BrowserSessionRow } from "./segments/browser-session-row";
 import { StampedSandboxSetupProposal } from "@/components/sandbox-setup/stamped-sandbox-setup-proposal";
 import { RequestPermissionCard } from "./segments/request-permission-card";
 import { ExternalReplyStatus } from "./segments/external-reply-status";
+import { ReplyNextSteps } from "./segments/reply-next-steps";
 import { RequestQuestionCard } from "./segments/request-question-card";
 import { RequestSecretCard } from "./segments/request-secret-card";
 import { chatFindSegmentUnitId } from "@/components/chat/chat-find";
@@ -695,6 +696,43 @@ function courierTurnDetails(input: {
 }
 
 /**
+ * A bot's bubble and the next steps its message offers under it, one width:
+ * the bubble's own fit/max-width cap, and while there are steps never
+ * narrower than a step can be read at.
+ */
+function CourierBubbleWithNextSteps(props: {
+  readonly blockId: string;
+  readonly nextSteps: readonly string[];
+  readonly nextStepActions: NextStepActionHandler | null;
+  readonly besideActions: boolean;
+  readonly children: ReactNode;
+}) {
+  const hasSteps = props.nextSteps.length > 0;
+  return (
+    <div
+      className={cn(
+        "flex w-fit flex-col",
+        props.besideActions ? COURIER_BOT_BUBBLE_WIDTH : "max-w-full",
+        hasSteps && "min-w-[min(100%,16rem)]",
+      )}
+    >
+      {props.children}
+      {hasSteps ? (
+        // Zero intrinsic width: a long step wraps at the bubble's width
+        // instead of widening the bubble's column.
+        <div className="w-0 min-w-full">
+          <ReplyNextSteps
+            blockId={props.blockId}
+            steps={props.nextSteps}
+            actionHandler={props.nextStepActions}
+          />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/**
  * A text block in a bot's conversation: the bot's bubble with its time in
  * its corner and its actions, the thread opened from it, and the pull
  * requests opened just before it.
@@ -770,9 +808,8 @@ function CourierTextItem({
       className="group/courier-bubble flex w-full min-w-0 flex-col items-start"
     >
       <div className="flex w-full min-w-0 flex-col gap-2">
-        {/* Holds the bubble and its beside-strip in the column's full width;
-            the anchor takes the bubble's own fit/max-width cap so a highlight
-            hugs the bubble rather than extending into the empty strip lane. */}
+        {/* The column's full width, which the bubble's actions measure their
+            room in. */}
         <div
           ref={setColumn}
           className="relative"
@@ -780,41 +817,52 @@ function CourierTextItem({
             { "--courier-strip-room": COURIER_STRIP_ROOM } as CSSProperties
           }
         >
-          <ChatBlockNavigationAnchor
-            blockId={id}
-            className={cn(
-              "w-fit rounded-4xl",
-              besideActions ? COURIER_BOT_BUBBLE_WIDTH : "max-w-full",
-            )}
+          <CourierBubbleWithNextSteps
+            blockId={segment.id}
+            nextSteps={segment.nextSteps ?? []}
+            nextStepActions={nextStepActions}
+            besideActions={besideActions}
           >
-            <CourierBotBubble
-              focusable={actions !== null}
-              besideActions={false}
-              ref={setBubble}
-            >
-              <CourierStampedBubble
-                side="bot"
-                time={time}
-                faded={false}
-                waiting={null}
+            {/* Holds just the bubble, so the actions that float on its bottom
+                edge stand on the bubble and not under its steps; the anchor
+                hugs the bubble so a highlight does too. */}
+            <div className="relative">
+              <ChatBlockNavigationAnchor
+                blockId={id}
+                className="w-fit max-w-full rounded-4xl"
               >
-                {quote === null ? null : <CourierBubbleQuote quote={quote} />}
-                <TextSegment
-                  findUnitId={chatFindSegmentUnitId(id)}
-                  markdown={segment.markdown}
-                  isStreaming={segment.isStreaming}
-                  nextStepActions={nextStepActions}
-                  imageContext={segment.assistantImageContext}
-                />
-              </CourierStampedBubble>
-            </CourierBotBubble>
-          </ChatBlockNavigationAnchor>
-          <CourierBubbleLine
-            align="start"
-            actions={actions}
-            bubble={bubble}
-            column={column}
-          />
+                <CourierBotBubble
+                  focusable={actions !== null}
+                  besideActions={false}
+                  ref={setBubble}
+                >
+                  <CourierStampedBubble
+                    side="bot"
+                    time={time}
+                    faded={false}
+                    waiting={null}
+                  >
+                    {quote === null ? null : (
+                      <CourierBubbleQuote quote={quote} />
+                    )}
+                    <TextSegment
+                      findUnitId={chatFindSegmentUnitId(id)}
+                      markdown={segment.markdown}
+                      isStreaming={segment.isStreaming}
+                      nextStepActions={nextStepActions}
+                      imageContext={segment.assistantImageContext}
+                    />
+                  </CourierStampedBubble>
+                </CourierBotBubble>
+              </ChatBlockNavigationAnchor>
+              <CourierBubbleLine
+                align="start"
+                actions={actions}
+                bubble={bubble}
+                column={column}
+              />
+            </div>
+          </CourierBubbleWithNextSteps>
         </div>
         {segment.externalReply === undefined ? null : (
           <div className="self-start">
@@ -2015,6 +2063,15 @@ export function AssistantSegment({
           feedbackDraft={segment.feedbackDraft}
           connectorProposal={segment.connectorProposal}
           sandbox={segment.sandbox ?? null}
+          personNextSteps={
+            segment.nextSteps === undefined ? null : (
+              <ReplyNextSteps
+                blockId={segment.id}
+                steps={segment.nextSteps}
+                actionHandler={nextStepActions}
+              />
+            )
+          }
           variant="card"
           headerFindUnitId={
             segment.agentMessageSend === null ? findUnitId : null

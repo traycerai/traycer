@@ -13,6 +13,7 @@ import {
   openMessageSchema,
   openMessageSchemaPreExternal,
   openMessageSchemaPreConnectorProposal,
+  openMessageSchemaPreNextSteps,
   openMessageSchemaPreRemoteShell,
   openMessageSchemaPreQuotedPerson,
   openMessageSchemaPreRequest,
@@ -962,6 +963,12 @@ export const openChatTranscriptWindowSchemaPreConnectorProposal = lazySchema(
       messages: z.array(openMessageSchemaPreConnectorProposal),
     }),
 );
+/** The tail `chat.subscribe@1.58` ships: the connector proposal, and no next steps. */
+export const openChatTranscriptWindowSchemaPreNextSteps = lazySchema(() =>
+  openChatTranscriptWindowSchema.extend({
+    messages: z.array(openMessageSchemaPreNextSteps),
+  }),
+);
 export type OpenChatTranscriptWindow = z.infer<
   typeof openChatTranscriptWindowSchema
 >;
@@ -1472,6 +1479,12 @@ export const openChatRangeResponseSchemaPreExternal = lazySchema(() =>
 export const openChatRangeResponseSchemaPreConnectorProposal = lazySchema(() =>
   openChatRangeResponseSchema.extend({
     messages: z.array(openMessageSchemaPreConnectorProposal),
+  }),
+);
+/** The range response `chat.subscribe@1.58` ships: the connector proposal, and no next steps. */
+export const openChatRangeResponseSchemaPreNextSteps = lazySchema(() =>
+  openChatRangeResponseSchema.extend({
+    messages: z.array(openMessageSchemaPreNextSteps),
   }),
 );
 export type OpenChatRangeResponse = z.infer<typeof openChatRangeResponseSchema>;
