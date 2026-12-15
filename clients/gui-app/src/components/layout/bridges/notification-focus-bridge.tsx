@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef } from "react";
+import { useShallow } from "zustand/react/shallow";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
   isNotificationPayloadRoutable,
@@ -266,7 +267,23 @@ function useOccurrenceReadDelivery(
   const occurrenceReads = useCloudNotificationsStore(
     (state) => state.occurrenceReads,
   );
-  const rows = useCloudNotificationsStore((state) => state.rows);
+  // Only clicks received before the account was known need ownership proof.
+  // Wake delivery when one of those entries appears or leaves the feed.
+  const provenEntries = useCloudNotificationsStore(
+    useShallow((state) => {
+      let proven: Set<string> | null = null;
+      for (const id in state.occurrenceReads) {
+        if (
+          state.occurrenceReads[id]?.accountId === null &&
+          state.rows[cloudNotificationFeedId(id)] !== undefined
+        ) {
+          proven ??= new Set<string>();
+          proven.add(id);
+        }
+      }
+      return proven;
+    }),
+  );
   const laneKey = useCloudNotificationsStore(selectCloudServingKey);
   const servedAccountId = useCloudNotificationsStore(
     (state) => state.accountId,
@@ -295,8 +312,7 @@ function useOccurrenceReadDelivery(
         continue;
       }
       const ownerUnproven =
-        read.accountId === null &&
-        rows[cloudNotificationFeedId(entryId)] === undefined;
+        read.accountId === null && !provenEntries?.has(entryId);
       if (ownerUnproven) continue;
       const attempt = store.beginOccurrenceReadAttempt(entryId);
       if (attempt === null) continue;
@@ -309,7 +325,13 @@ function useOccurrenceReadDelivery(
       });
     }
     store.dropOccurrenceReads(settled);
-  }, [occurrenceReads, rows, servingKey, servedAccountId, markCloudEntryRead]);
+  }, [
+    occurrenceReads,
+    provenEntries,
+    servingKey,
+    servedAccountId,
+    markCloudEntryRead,
+  ]);
   // Unmounted, this sender delivers nothing: its successor starts a new
   // generation, so an answer to one of its attempts is judged by that.
   useEffect(

@@ -1,4 +1,4 @@
-import { weakMapMemoize } from "reselect";
+import { lruMemoize, weakMapMemoize } from "reselect";
 import { useSyncExternalStore } from "react";
 import type { HostNotificationsCloudFeedRowV110 } from "@traycer/protocol/host/notifications/contracts";
 import { useNotificationsServingHostId } from "@/hooks/host/use-notifications-serving-host-entry";
@@ -436,7 +436,9 @@ export function notificationHostPlaneOf(input: {
   };
 }
 
-const hostSlice = weakMapMemoize(
+// Reports can advance indefinitely while the host map stays empty.
+// All readers use the current store, so keep just the latest report.
+const hostSlice = lruMemoize(
   (
     byId: NotificationHostPlane["hostById"],
     copyDelta: HostNotificationsCopyDelta | null,
