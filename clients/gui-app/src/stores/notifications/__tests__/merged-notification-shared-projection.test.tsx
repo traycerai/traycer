@@ -37,7 +37,7 @@ function cloudRow(
   updatedAt: number,
   epicId: string,
   settledAt: number | null,
-): HostNotificationsCloudFeedRowV110 {
+) {
   const entry: HostNotificationEntry = {
     id: entryId,
     updatedAt,
@@ -64,7 +64,7 @@ function cloudRow(
     coalesceKey: `approval:${entryId}`,
     entry,
     presentation: { epicTitle: "Epic", chatTitle: "Checkout" },
-  };
+  } satisfies HostNotificationsCloudFeedRowV110;
 }
 
 function cloudOperationRow(entryId: string): HostNotificationsCloudFeedRowV110 {
@@ -265,6 +265,30 @@ describe("shared merged notification projection", () => {
     expect(narrowBlocking.result.current).toBe(1);
     expect(blockingRenders.current).toBe(1);
     expect(parsePayload).toHaveBeenCalledTimes(2);
+
+    const changedFirst = {
+      ...first,
+      entry: {
+        ...first.entry,
+        payload: { ...first.entry.payload, approvalId: "approval-a-updated" },
+      },
+    };
+    let parsedAtReplacement = 0;
+    act(() => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [changedFirst, structuredClone(second)],
+        summary: { totalCount: 2, unreadCount: 1, attentionCount: 1 },
+        version: 4,
+      });
+      parsedAtReplacement = parsePayload.mock.calls.length;
+    });
+
+    expect(parsedAtReplacement).toBe(3);
+    expect(parsePayload).toHaveBeenCalledTimes(3);
+    expect(row.result.current?.payload).toMatchObject({
+      kind: "approval",
+      approvalId: "approval-a-updated",
+    });
   });
 
   it("keeps a task's needs-you prompts stable when another task's row arrives", () => {

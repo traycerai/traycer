@@ -655,7 +655,13 @@ function rowsRecordFromList(
   const rows: Partial<Record<string, HostNotificationsCloudFeedRowV110>> = {};
   for (const row of rowList) {
     const key = rowKey(row);
-    rows[key] = previous === null ? row : replaceEqualDeep(previous[key], row);
+    // Compare the visible row for marker overlays. A changed row already
+    // carries the payload validated at ingress, so keep that exact object.
+    const prior = previous?.[key];
+    rows[key] =
+      prior !== undefined && replaceEqualDeep(prior, row) === prior
+        ? prior
+        : row;
   }
   return rows;
 }
