@@ -29,7 +29,6 @@ import {
   containsPendingFileAttachment,
 } from "@/lib/composer/file-attachments";
 import { containsImageAtoms } from "@/lib/composer/image-atoms";
-import { holdsOnlyCrossQuestion } from "@/lib/chats/cross-question-prefill";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 
 import {
@@ -96,13 +95,7 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   // What the composer reads of the document is booleans, so a keystroke
   // re-renders it only when one of them flips: the editor already shows the
   // text, and the attachment strip reads the document itself.
-  // A box holding only the question Cross Question put there has nothing of
-  // the person's to send yet.
   const draftHasText = useDraftContentFact(args.address, hasText);
-  const draftHoldsOnlyQuestion = useDraftContentFact(args.address, (content) =>
-    holdsOnlyCrossQuestion(args.address, content),
-  );
-  const draftHasOwnText = draftHasText && !draftHoldsOnlyQuestion;
   const draftHasImageAtoms = useDraftContentFact(args.address, hasImageAtoms);
   const draftHasFiles = useDraftContentFact(args.address, hasFiles);
   const draftHasPendingFile = useDraftContentFact(args.address, hasPendingFile);
@@ -230,7 +223,7 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
     heardClear,
     initialContent,
     initialSelection,
-    draftHasText: draftHasOwnText,
+    draftHasText,
     draftHasImages,
     draftHasFiles,
     draftHasPendingFile,

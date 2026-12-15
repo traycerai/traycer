@@ -92,7 +92,11 @@ function pageAnswer(
   page: InterviewReviewPage,
   skipped: boolean,
 ): ReadonlyArray<string> {
-  if (page.fidelity === "draft" || page.fidelity === "no-answer") {
+  if (page.fidelity === "draft") return skipped ? ["Skipped"] : [];
+  if (page.fidelity === "no-answer") {
+    // A submitted answer with only a note shows that note on the card.
+    const noted = answerLines([], page.notes);
+    if (noted.length > 0) return noted;
     return skipped ? ["Skipped"] : [];
   }
   return answerLines(page.values, page.notes);

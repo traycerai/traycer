@@ -14,10 +14,12 @@ import {
   type HostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { invalidateEpicChatRecords } from "@/hooks/chats/use-epic-chat-records";
+import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import {
-  seedCrossQuestionDraft,
-  withdrawCrossQuestionDraft,
-} from "@/lib/chats/cross-question-prefill";
+  readComposerDraftSnapshot,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
+import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import { withoutMarkdownMarks } from "@/lib/composer/mentions/mention-names-in-text";
 import { displayTitle } from "@/lib/display-title";
 import {
@@ -239,10 +241,11 @@ export function createBotThread(
 /**
  * `createBotThread`, with `draft` put into the message box of a thread this
  * call CREATES, as a quote the person can edit or clear before sending
- * (Cross Question's question). The box is filled as the create is sent, while
- * no one can have written in it, so a reply arriving after the thread's row
- * has opened changes nothing the person wrote; a create that fails empties it
- * again. A thread that already exists at `anchor` opens with its box as it is.
+ * (Cross Question's question). The box is filled when the host answers that
+ * it made the thread, and only while it is still empty: a thread whose row
+ * opened first, and in whose box the person has already written, keeps what
+ * they wrote. A create that is refused or lost writes nothing. A thread that
+ * already exists at `anchor` opens with its box as it is.
  */
 export function createBotThreadWithDraft(
   taskId: string,
@@ -305,8 +308,6 @@ function startBotThread(
   }
   const name = anchor === null ? "" : threadNameFromAnchor(anchor.text);
   const chatId = uuidv4();
-  const address = { epicId: taskId, chatId };
-  if (draft !== null) seedCrossQuestionDraft(address, draft);
   sendTaskChatCreate({
     handle,
     key,
@@ -325,10 +326,9 @@ function startBotThread(
     // The host gives a thread its bot's folders.
     workspaceMode: null,
     failure: "Couldn't create the thread.",
-    failed: () => {
-      withdrawCrossQuestionDraft(address);
-    },
+    failed: () => undefined,
     created: (ownerUserId) => {
+      if (draft !== null) fillEmptyBox({ epicId: taskId, chatId }, draft);
       openCreatedThread({
         taskId,
         chatId,
@@ -339,6 +339,25 @@ function startBotThread(
       });
     },
   });
+}
+
+/**
+ * Puts `quote` and an empty line under it in the message box at `address`,
+ * when the box holds nothing: no text, no image or file, no browser note. A
+ * box the person has written in, or holding a queued message being edited,
+ * is left as it is.
+ */
+function fillEmptyBox(address: ChatDraftAddress, quote: JsonContent): void {
+  const box = readComposerDraftSnapshot(address);
+  if (contentIsSubmittable(box.content) || box.browserAnnotations.length > 0)
+    return;
+  useComposerDraftStore
+    .getState()
+    .replaceDraft(
+      address,
+      { type: "doc", content: [quote, { type: "paragraph" }] },
+      null,
+    );
 }
 
 /**
