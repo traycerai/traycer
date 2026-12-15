@@ -98,11 +98,11 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   // text, and the attachment strip reads the document itself.
   // A box holding only the question Cross Question put there has nothing of
   // the person's to send yet.
-  const draftHasOwnText =
-    useDraftContentFact(args.address, hasText) &&
-    !useDraftContentFact(args.address, (content) =>
-      holdsOnlyCrossQuestion(args.address, content),
-    );
+  const draftHasText = useDraftContentFact(args.address, hasText);
+  const draftHoldsOnlyQuestion = useDraftContentFact(args.address, (content) =>
+    holdsOnlyCrossQuestion(args.address, content),
+  );
+  const draftHasOwnText = draftHasText && !draftHoldsOnlyQuestion;
   const draftHasImageAtoms = useDraftContentFact(args.address, hasImageAtoms);
   const draftHasFiles = useDraftContentFact(args.address, hasFiles);
   const draftHasPendingFile = useDraftContentFact(args.address, hasPendingFile);
