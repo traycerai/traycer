@@ -8,6 +8,7 @@ import type {
   CanvasTextSelection,
 } from "@/lib/sandbox/canvas-bridge";
 import {
+  use,
   useCallback,
   useEffectEvent,
   useLayoutEffect,
@@ -27,6 +28,7 @@ import { getResolvedTheme, subscribeResolvedTheme } from "@/lib/theme-applier";
 import { isMac } from "@/lib/keybindings/platform";
 import { useOpenLink } from "@/lib/links/open-link";
 import { isMobileApp } from "@/lib/mobile-app";
+import { notePictureInPictureEntered } from "@/lib/picture-in-picture-return";
 import {
   SANDBOX_SCROLL_GESTURE_EVENT,
   SandboxBridgeHost,
@@ -69,6 +71,7 @@ import {
 import { resolveDesktopPlatform } from "@/lib/windows/desktop-capabilities";
 import { cn } from "@/lib/utils";
 import { useGuestFramePressRelay } from "@/hooks/ui/use-guest-frame-press-relay";
+import { ReturnToVideoTileContext } from "@/components/epic-canvas/renderers/return-to-video-tile-context";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { useThemeRevision } from "@/providers/use-theme-revision";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
@@ -512,6 +515,8 @@ export function SandboxFrame(props: SandboxFrameProps) {
   const onArtifactLink = useEffectEvent((link: SandboxArtifactLink) =>
     props.onArtifactLink?.(link),
   );
+  const returnToVideoTile = use(ReturnToVideoTileContext);
+  const onPictureInPictureLeft = useEffectEvent(() => returnToVideoTile?.());
   const onSize = useEffectEvent((size: SandboxSize) => props.onSize(size));
   const onStatus = useEffectEvent((status: SandboxStatus) =>
     props.onStatus(status),
@@ -798,6 +803,8 @@ export function SandboxFrame(props: SandboxFrameProps) {
         onPageError,
         onRelativeLink,
         onArtifactLink,
+        onPictureInPictureEntered: notePictureInPictureEntered,
+        onPictureInPictureLeft,
         onStatus: onBridgeStatus,
         onSize,
         onOpenLink,

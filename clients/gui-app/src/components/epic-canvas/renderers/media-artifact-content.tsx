@@ -1,12 +1,18 @@
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
 import {
+  use,
   useEffect,
+  useEffectEvent,
   useMemo,
   useRef,
   useState,
   type SyntheticEvent,
 } from "react";
+import {
+  notePictureInPictureEntered,
+  PICTURE_IN_PICTURE_SETTLE_MS,
+} from "@/lib/picture-in-picture-return";
 import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
@@ -21,6 +27,7 @@ import { mountArtifact } from "@/lib/sandbox/artifact-serving/mount-registry";
 import { buildArtifactAddress } from "@/lib/sandbox/artifact-serving/artifact-address";
 import { restoreDefaultAudioSession } from "@/lib/audio-session";
 import { Button } from "@/components/ui/button";
+import { ReturnToVideoTileContext } from "./return-to-video-tile-context";
 
 type MediaKind = "audio" | "video";
 type MediaObject = Pick<
@@ -252,6 +259,40 @@ function MediaStatus({ loading }: { readonly loading: boolean }) {
   );
 }
 
+/**
+ * The video's floating picture-in-picture window closed. Its minimise and
+ * Back to tab buttons leave the video playing, and the reader is brought back
+ * to this tile; its Close button pauses the video a moment after the leave,
+ * so the play state is read once that pause has landed.
+ */
+function useReturnFromPictureInPicture(video: HTMLVideoElement | null): void {
+  const returnToTile = use(ReturnToVideoTileContext);
+  const onSettled = useEffectEvent((): void => {
+    if (video?.paused === false) returnToTile?.();
+  });
+  useEffect(() => {
+    if (video === null) return;
+    let settle: number | undefined;
+    const onLeave = (): void => {
+      window.clearTimeout(settle);
+      settle = window.setTimeout(onSettled, PICTURE_IN_PICTURE_SETTLE_MS);
+    };
+    video.addEventListener(
+      "enterpictureinpicture",
+      notePictureInPictureEntered,
+    );
+    video.addEventListener("leavepictureinpicture", onLeave);
+    return () => {
+      window.clearTimeout(settle);
+      video.removeEventListener(
+        "enterpictureinpicture",
+        notePictureInPictureEntered,
+      );
+      video.removeEventListener("leavepictureinpicture", onLeave);
+    };
+  }, [video]);
+}
+
 function MediaElement({
   kind,
   url,
@@ -261,6 +302,8 @@ function MediaElement({
   readonly url: string;
   readonly onRetry: (() => Promise<void>) | null;
 }) {
+  const [video, setVideo] = useState<HTMLVideoElement | null>(null);
+  useReturnFromPictureInPicture(video);
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
   // A renewed cloud URL must not restart a recording at zero.
@@ -317,7 +360,7 @@ function MediaElement({
   return (
     <div className="flex min-h-0 flex-1 items-center justify-center">
       {kind === "video" ? (
-        <video {...mediaProps} className="max-h-full max-w-full">
+        <video {...mediaProps} ref={setVideo} className="max-h-full max-w-full">
           <track kind="captions" />
         </video>
       ) : (
