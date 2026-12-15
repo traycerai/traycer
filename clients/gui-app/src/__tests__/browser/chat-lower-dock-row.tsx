@@ -571,6 +571,8 @@ export function LowerDockRowFixture(): ReactElement {
     ? { ...NO_QUEUED_MESSAGE_STAGES, streamReconnecting: true }
     : NO_QUEUED_MESSAGE_STAGES;
   const isBotChat = state.chat === "bot";
+  // The conversation skin is a bot chat's, in its conversation view.
+  const skin = isBotChat && state.view === "bots";
   // A bot's chat in either view, as the tile says of one; an agent's chat has
   // neither the courier line nor the skin.
   const surfaces = (
@@ -739,7 +741,7 @@ export function LowerDockRowFixture(): ReactElement {
           ))}
         </div>
         {!restored && (
-          <CourierSkinContext value={isBotChat && state.view === "bots"}>
+          <CourierSkinContext value={skin}>
             <CourierWorkingContext value={botWorks(state)}>
               <CourierBotDoingContext value={state.doing}>
                 <div
@@ -783,7 +785,7 @@ export function LowerDockRowFixture(): ReactElement {
         ) : null}
       </div>
       {restored ? (
-        <CourierSkinContext value={isBotChat && state.view === "bots"}>
+        <CourierSkinContext value={skin}>
           <CourierWorkingContext value={botWorks(state)}>
             <CourierBotDoingContext value={state.doing}>
               <RestoredChatComposerOwner
