@@ -27,6 +27,8 @@ import { mountArtifact } from "@/lib/sandbox/artifact-serving/mount-registry";
 import { buildArtifactAddress } from "@/lib/sandbox/artifact-serving/artifact-address";
 import { restoreDefaultAudioSession } from "@/lib/audio-session";
 import { Button } from "@/components/ui/button";
+import { TileMinimapContext } from "@/components/epic-canvas/tile-minimap/tile-minimap-context";
+import { setTileVideoFloating } from "@/stores/epics/canvas/floating-video-tiles-store";
 import { ReturnToVideoTileContext } from "./return-to-video-tile-context";
 
 type MediaKind = "audio" | "video";
@@ -260,37 +262,51 @@ function MediaStatus({ loading }: { readonly loading: boolean }) {
 }
 
 /**
- * The video's floating picture-in-picture window closed. Its minimise and
- * Back to tab buttons leave the video playing, and the reader is brought back
- * to this tile; its Close button pauses the video a moment after the leave,
- * so the play state is read once that pause has landed.
+ * The video's floating picture-in-picture window. While the video floats,
+ * its tile's pane keeps this body mounted (`floating-video-tiles-store.ts`).
+ * When the window closes, its minimise and Back to tab buttons leave the
+ * video playing, and the reader is brought back to this tile; its Close
+ * button pauses the video a moment after the leave, so the play state is
+ * read once that pause has landed, and only then is the tile let go.
  */
-function useReturnFromPictureInPicture(video: HTMLVideoElement | null): void {
+function useFloatingVideo(video: HTMLVideoElement | null): void {
   const returnToTile = use(ReturnToVideoTileContext);
+  const tileInstanceId = use(TileMinimapContext);
   const onSettled = useEffectEvent((): void => {
+    // Returning selects the tile, which keeps it mounted once let go.
     if (video?.paused === false) returnToTile?.();
+    if (tileInstanceId !== null) setTileVideoFloating(tileInstanceId, false);
   });
   useEffect(() => {
     if (video === null) return;
     let settle: number | undefined;
+    const onEnter = (): void => {
+      // Floating again: an earlier leave neither returns nor lets go.
+      window.clearTimeout(settle);
+      notePictureInPictureEntered();
+      if (tileInstanceId !== null) setTileVideoFloating(tileInstanceId, true);
+    };
     const onLeave = (): void => {
       window.clearTimeout(settle);
       settle = window.setTimeout(onSettled, PICTURE_IN_PICTURE_SETTLE_MS);
     };
-    video.addEventListener(
-      "enterpictureinpicture",
-      notePictureInPictureEntered,
-    );
+    video.addEventListener("enterpictureinpicture", onEnter);
     video.addEventListener("leavepictureinpicture", onLeave);
     return () => {
       window.clearTimeout(settle);
-      video.removeEventListener(
-        "enterpictureinpicture",
-        notePictureInPictureEntered,
-      );
+      video.removeEventListener("enterpictureinpicture", onEnter);
       video.removeEventListener("leavepictureinpicture", onLeave);
+      // Only closing the tile or its task unmounts a floating video's body.
+      // The browser would keep the detached video playing in the window, and
+      // on after it, with nothing left to stop it.
+      const page = video.ownerDocument;
+      if (page.pictureInPictureElement === video) {
+        video.pause();
+        void page.exitPictureInPicture().catch(() => undefined);
+      }
+      if (tileInstanceId !== null) setTileVideoFloating(tileInstanceId, false);
     };
-  }, [video]);
+  }, [video, tileInstanceId]);
 }
 
 function MediaElement({
@@ -303,7 +319,7 @@ function MediaElement({
   readonly onRetry: (() => Promise<void>) | null;
 }) {
   const [video, setVideo] = useState<HTMLVideoElement | null>(null);
-  useReturnFromPictureInPicture(video);
+  useFloatingVideo(video);
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
   // A renewed cloud URL must not restart a recording at zero.
