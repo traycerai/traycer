@@ -10,6 +10,11 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { CourierFocusOverlay } from "@/components/courier/courier-focus-overlay";
+import {
+  blurTextEntry,
+  isTextEntryFocused,
+} from "@/components/layout/shell/shell-gestures";
+import { readNativeKeyboardInsetPx } from "@/lib/native-keyboard";
 
 /**
  * `fade`: an action taken, a tap on the message again or on the dim, or
@@ -137,8 +142,13 @@ export function CourierTouchLayer(props: {
     const root = marker?.parentElement ?? null;
     if (root === null) return;
     let pressedAt: number | null = null;
+    // Whether the keyboard was up when the press began, before the press
+    // could move focus away from the text it was typing into.
+    let keyboardAtPress = false;
+    let cancelOpen: (() => void) | null = null;
     const onPress = (event: PointerEvent): void => {
       pressedAt = event.timeStamp;
+      keyboardAtPress = keyboardUp();
     };
     // A press the browser took over (a drag that scrolled) is no long press.
     const onCancel = (): void => {
@@ -148,6 +158,7 @@ export function CourierTouchLayer(props: {
       const target = event.target;
       // A press long enough to be a long press selects text, not the message;
       // a click a key or assistive technology made has no press.
+      const pressed = pressedAt !== null;
       const held =
         pressedAt !== null && event.timeStamp - pressedAt > LONG_PRESS_MS;
       pressedAt = null;
@@ -158,7 +169,20 @@ export function CourierTouchLayer(props: {
       if (key === null) return;
       const text = window.getSelection();
       if (text !== null && !text.isCollapsed) return;
-      toggle(selection, key);
+      cancelOpen?.();
+      cancelOpen = null;
+      if (!pressed || !keyboardAtPress || selection.selected() === key) {
+        toggle(selection, key);
+        return;
+      }
+      // Tapped while typing: the keyboard goes first, and the actions open on
+      // the message where it rests once the chat has taken back the room the
+      // keyboard held, so nothing moves under them after they open.
+      if (isTextEntryFocused()) blurTextEntry();
+      cancelOpen = afterKeyboardSettles(root, () => {
+        cancelOpen = null;
+        toggle(selection, key);
+      });
     };
     const onKey = (event: KeyboardEvent): void => {
       const target = event.target;
@@ -176,6 +200,7 @@ export function CourierTouchLayer(props: {
     root.addEventListener("click", onTap);
     root.addEventListener("keydown", onKey);
     return () => {
+      cancelOpen?.();
       root.removeEventListener("pointerdown", onPress, true);
       root.removeEventListener("pointercancel", onCancel, true);
       root.removeEventListener("click", onTap);
@@ -188,6 +213,52 @@ export function CourierTouchLayer(props: {
       <span ref={setMarker} hidden />
     </CourierTouchLayerContext>
   );
+}
+
+/** Frames the chat must hold still before the actions open on it. */
+const SETTLE_FRAMES = 3;
+
+/** The longest the actions wait for the keyboard to go. */
+const SETTLE_CAP_MS = 600;
+
+/** Whether the soft keyboard is up: text is being typed, or the app's native keyboard covers part of the screen. */
+function keyboardUp(): boolean {
+  return isTextEntryFocused() || readNativeKeyboardInsetPx() > 0;
+}
+
+/**
+ * Runs `run` once the keyboard has gone and the chat (`root`) has stopped
+ * resizing for it, or after `SETTLE_CAP_MS` at most. Returns the cancel.
+ */
+function afterKeyboardSettles(root: HTMLElement, run: () => void): () => void {
+  const started = performance.now();
+  let last = "";
+  let still = 0;
+  let frame = 0;
+  const check = (now: number): void => {
+    const viewport = window.visualViewport ?? null;
+    const measure = [
+      window.innerHeight,
+      viewport?.height,
+      viewport?.offsetTop,
+      readNativeKeyboardInsetPx(),
+      root.getBoundingClientRect().height,
+    ].join("|");
+    still = measure === last ? still + 1 : 0;
+    last = measure;
+    if (
+      (!keyboardUp() && still >= SETTLE_FRAMES) ||
+      now - started > SETTLE_CAP_MS
+    ) {
+      run();
+      return;
+    }
+    frame = requestAnimationFrame(check);
+  };
+  frame = requestAnimationFrame(check);
+  return () => {
+    cancelAnimationFrame(frame);
+  };
 }
 
 /** Opens a message's actions, drawn at once so the focus lands in them, or closes them. */
