@@ -17,7 +17,7 @@ export const HOT_DOCS_MAX_MATERIALIZED = 32;
  * Live-epic count cap. The session registry's `DEFAULT_MAX_LIVE_EPICS` is
  * this value. The session registry re-exports it; this is the one definition.
  */
-export const EPIC_REPLICAS_MAX_LIVE = 7;
+export const EPIC_REPLICAS_MAX_LIVE = 5;
 
 /** Public alias the epic session registry already exports. Same binding. */
 export const DEFAULT_MAX_LIVE_EPICS = EPIC_REPLICAS_MAX_LIVE;
