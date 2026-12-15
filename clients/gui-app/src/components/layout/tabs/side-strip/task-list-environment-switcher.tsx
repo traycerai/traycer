@@ -18,7 +18,6 @@ import {
   TooltipsOnVisibleFocusContext,
   TooltipWrapper,
 } from "@/components/ui/tooltip-wrapper";
-import { useRereadEnvironmentListOnFocus } from "@/hooks/environment/use-reread-environment-list-on-focus";
 import { useIsTextTruncated } from "@/hooks/ui/use-is-text-truncated";
 import { cn } from "@/lib/utils";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
@@ -78,7 +77,6 @@ export function TaskListEnvironmentSwitcher(props: {
   readonly form: EnvironmentSwitcherForm;
 }): ReactNode {
   const { environments, excluded, ticked, label } = useEnvironmentSwitch();
-  useRereadEnvironmentListOnFocus(true);
   const [menuWidth, setMenuWidth] = useState<number | null>(null);
   const [open, setOpen] = useState(false);
   const inDrawer = useTaskListInDrawer();
