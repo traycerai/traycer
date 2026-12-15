@@ -736,7 +736,7 @@ describe("BrowserViewNativeCapture field reader", () => {
         });
       }
       expect(failures).toEqual([]);
-      expect(ready).toEqual([true]);
+      expect(ready).toEqual([true, false]);
 
       // No `setTextFieldObservation` call from here: the subscription enabled
       // before the failure reports on the next document by itself.
@@ -750,6 +750,7 @@ describe("BrowserViewNativeCapture field reader", () => {
         expect(samples.length).toBeGreaterThan(quietSamples),
       );
       expect(samples.at(-1)?.documentToken).toBe("document-2");
+      expect(ready).toEqual([true, false, true]);
       expect(failures).toEqual([]);
     } finally {
       source.stop();

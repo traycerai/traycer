@@ -2062,7 +2062,7 @@ describe("BrowserFieldObserver", () => {
       await expectFieldCommandsRefused(h);
 
       expect(reader.samples).toEqual([]);
-      expect(reader.readinessNotifications).toEqual([true]);
+      expect(reader.readinessNotifications).toEqual([true, false]);
 
       h.webContents.debugger.responses.set("Runtime.evaluate", {
         result: { value: sample },
@@ -2073,6 +2073,36 @@ describe("BrowserFieldObserver", () => {
       h.observer.navigationSettled();
       await reader.waitForSamples(1);
       expect(reader.samples.at(-1)?.text).toBe(sample.text);
+      expect(reader.readinessNotifications).toEqual([true, false, true]);
+    } finally {
+      reader.subscription.release();
+      h.session.dispose();
+    }
+  });
+
+  it("announces not ready once when the reader fails, and ready again when a renewed attachment installs it", async () => {
+    const h = setup(46);
+    const reader = subscribe(h.observer);
+    try {
+      await expect(reader.ready).resolves.toBe(true);
+      h.session.setFieldEditHandler(h.observer.apply.bind(h.observer));
+      h.webContents.debugger.responses.set("Runtime.evaluate", {
+        result: { value: null },
+      });
+      reader.subscription.setEnabled(true, 1);
+      await expectFieldCommandsRefused(h);
+      expect(reader.samples).toEqual([]);
+      expect(reader.readinessNotifications).toEqual([true, false]);
+
+      h.webContents.debugger.responses.set("Runtime.evaluate", {
+        result: { value: sample },
+      });
+      h.webContents.debugger.responses.set("Page.createIsolatedWorld", {
+        executionContextId: 47,
+      });
+      h.session.renewAttachment();
+      await reader.waitForSamples(1);
+      expect(reader.readinessNotifications).toEqual([true, false, true]);
     } finally {
       reader.subscription.release();
       h.session.dispose();
@@ -2145,7 +2175,7 @@ describe("BrowserFieldObserver", () => {
       await expectFieldCommandsRefused(h);
 
       expect(reader.samples).toHaveLength(samplesBefore);
-      expect(reader.readinessNotifications).toEqual([true]);
+      expect(reader.readinessNotifications).toEqual([true, false]);
 
       h.webContents.debugger.failures.delete("Runtime.addBinding");
       h.webContents.debugger.responses.set("Runtime.evaluate", {
@@ -2155,6 +2185,7 @@ describe("BrowserFieldObserver", () => {
       h.observer.navigationStarted();
       h.observer.navigationSettled();
       await reader.waitForSamples(samplesBefore + 1);
+      expect(reader.readinessNotifications).toEqual([true, false, true]);
     } finally {
       reader.subscription.release();
       h.session.dispose();

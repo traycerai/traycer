@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
 import type { BrowserScreencastServerFrame } from "@traycer/protocol/host/browser/contracts";
+import { TextFieldMirror } from "@/lib/browser-view/sessions/text-field-mirror";
 import {
   FRAME_METADATA,
   armViaGesture,
@@ -16,6 +17,9 @@ import {
 vi.mock("sonner", () => ({ toast: { error: vi.fn() } }));
 
 type TextField = Extract<BrowserScreencastServerFrame, { kind: "textField" }>;
+
+/** A field longer than the 2,000-unit sample window. */
+const LONG = "abcdefghij".repeat(600);
 
 let runNextAnimationFrame: () => void = () => {};
 
@@ -3298,6 +3302,228 @@ describe("remote text field mirror", () => {
       controller.preparePaste()("a\nb");
 
       expect(textEdits(sent).map((frame) => frame.text)).toEqual(["a\nb"]);
+    });
+  });
+
+  describe("a physical Delete under narrowed access", () => {
+    function textEdits(sent: MountedController["sent"]) {
+      return sent.flatMap((frame) =>
+        frame.kind === "textEdit" ? [frame] : [],
+      );
+    }
+
+    /** Delete left to the field: its own edit is simulated when it is not prevented. */
+    function deleteKey(
+      mounted: MountedController,
+      value: string,
+      caret: number,
+    ): boolean {
+      const { imeInput } = mounted;
+      const notPrevented = fireEvent.keyDown(imeInput, {
+        key: "Delete",
+        code: "Delete",
+      });
+      if (notPrevented) {
+        imeInput.value = value;
+        imeInput.setSelectionRange(caret, caret);
+        fireEvent(imeInput, insert("", "deleteContentForward"));
+      }
+      fireEvent.keyUp(imeInput, { key: "Delete", code: "Delete" });
+      return notPrevented;
+    }
+
+    it.each([
+      {
+        name: "a selection inside the text",
+        snapshot: { text: "abc", selectionStart: 1, selectionEnd: 3 },
+        after: { value: "a", caret: 1 },
+        deleteBefore: 2,
+        expectedSelection: null,
+      },
+      {
+        name: "Select All",
+        snapshot: { text: "abc", selectionStart: 0, selectionEnd: 3 },
+        after: { value: "", caret: 0 },
+        deleteBefore: 3,
+        expectedSelection: null,
+      },
+      {
+        name: "a selection longer than the window",
+        snapshot: {
+          text: LONG.slice(0, 2000),
+          selectionStart: 1000,
+          selectionEnd: 6000,
+        },
+        after: { value: LONG.slice(0, 1000), caret: 1000 },
+        deleteBefore: 5000,
+        expectedSelection: { start: 1000, end: 6000 },
+      },
+    ])(
+      "leaves Delete over $name to the field and sends one numbered deletion on return",
+      ({ snapshot, after, deleteBefore, expectedSelection }) => {
+        const mounted = readyMirroredField();
+        const { controller, sent, fieldConflicts } = mounted;
+        controller.noteTextField(field({ ...snapshot, sampleSeq: 1 }));
+        controller.setInputAccess("navigation");
+
+        expect(deleteKey(mounted, after.value, after.caret)).toBe(true);
+        controller.setInputAccess("all");
+
+        expect(textEdits(sent)).toMatchObject([
+          { deleteBefore, deleteAfter: 0, text: "", expectedSelection },
+        ]);
+        expect(sent.filter((frame) => frame.kind === "keyboard")).toEqual([]);
+        expect(timesTold(fieldConflicts)).toBe(0);
+      },
+    );
+
+    it("still prevents Delete with the caret at the end and tells once", () => {
+      const mounted = readyMirroredField();
+      const { controller, sent, fieldConflicts } = mounted;
+      controller.noteTextField(
+        field({ text: "a", selectionStart: 1, selectionEnd: 1, sampleSeq: 1 }),
+      );
+      controller.setInputAccess("navigation");
+
+      expect(deleteKey(mounted, "a", 1)).toBe(false);
+      controller.setInputAccess("all");
+
+      expect(textEdits(sent)).toEqual([]);
+      expect(timesTold(fieldConflicts)).toBe(1);
+    });
+  });
+
+  describe("fitting a paste into a single-line field around the text already there", () => {
+    it.each([
+      { before: "ab", caret: 1, paste: "b\n", text: "b", value: "abb", at: 2 },
+      {
+        before: "foo",
+        caret: 0,
+        paste: "foo\n",
+        text: "foo",
+        value: "foofoo",
+        at: 3,
+      },
+    ])(
+      "sends $text for $paste pasted into $before at $caret",
+      ({ before, caret, paste, text, value, at }) => {
+        const mounted = readyMirroredField();
+        const { controller, imeInput, sent } = mounted;
+        controller.noteTextField(
+          field({
+            multiline: false,
+            inputType: "search",
+            text: before,
+            selectionStart: caret,
+            selectionEnd: caret,
+            sampleSeq: 1,
+          }),
+        );
+
+        controller.preparePaste()(paste);
+
+        expect(
+          sent.flatMap((frame) =>
+            frame.kind === "textEdit" ? [frame.text] : [],
+          ),
+        ).toEqual([text]);
+        expect(imeInput.value).toBe(value);
+        expect(imeInput.selectionStart).toBe(at);
+      },
+    );
+  });
+
+  describe("a read over a selection longer than the window", () => {
+    const window = LONG.slice(0, 2000);
+
+    function snapshotOf() {
+      return {
+        documentToken: "document-1",
+        targetToken: "field-1",
+        text: window,
+        windowStart: 0,
+        selectionStart: 1000,
+        selectionEnd: 6000,
+        composingStart: null,
+        composingEnd: null,
+        appliedSeq: 0,
+        refusedSeq: null,
+      };
+    }
+
+    it("predicts an edit that replaces the whole selection once the mirror drafts the read", () => {
+      const mirror = new TextFieldMirror();
+      mirror.reconcile(snapshotOf(), 0);
+
+      mirror.read(
+        {
+          text: window,
+          selectionStart: 1000,
+          selectionEnd: 2000,
+          composingStart: null,
+          composingEnd: null,
+        },
+        {
+          text: `${window.slice(0, 1000)}x`,
+          selectionStart: 1001,
+          selectionEnd: 1001,
+          composingStart: null,
+          composingEnd: null,
+        },
+        0,
+      );
+      mirror.draftReads(0);
+
+      expect(mirror.unacknowledged()).toMatchObject([
+        {
+          kind: "textEdit",
+          deleteBefore: 5000,
+          deleteAfter: 0,
+          text: "x",
+          expectedSelection: { start: 1000, end: 6000 },
+        },
+      ]);
+    });
+
+    it("sends a held hardware key over the long selection as an edit that replaces all of it", () => {
+      coarsePointer();
+      const mounted = mountController(undefined);
+      const { controller, imeInput, sent } = mounted;
+      controller.noteTextFieldReady(true);
+      imeInput.focus();
+      controller.noteTextField(
+        field({ ...snapshotOf(), mode: "mirrored", sampleSeq: 1 }),
+      );
+      imeInput.value = window;
+      imeInput.setSelectionRange(1000, 2000);
+      fireEvent.keyDown(imeInput, { key: "x", code: "KeyX" });
+      const beforeInput = new InputEvent("beforeinput", {
+        bubbles: true,
+        cancelable: true,
+        inputType: "insertText",
+        data: "x",
+      });
+      fireEvent(imeInput, beforeInput);
+      controller.handleBeforeInput(beforeInput);
+      imeInput.value = `${window.slice(0, 1000)}x`;
+      imeInput.setSelectionRange(1001, 1001);
+      fireEvent(imeInput, insert("x", "insertText"));
+      fireEvent.keyUp(imeInput, { key: "x", code: "KeyX" });
+
+      controller.setInputAccess("navigation");
+      controller.setInputAccess("all");
+      armViaGesture(mounted, 1);
+
+      expect(
+        sent.flatMap((frame) => (frame.kind === "textEdit" ? [frame] : [])),
+      ).toMatchObject([
+        {
+          deleteBefore: 5000,
+          deleteAfter: 0,
+          text: "x",
+          expectedSelection: { start: 1000, end: 6000 },
+        },
+      ]);
     });
   });
 

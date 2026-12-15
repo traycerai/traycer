@@ -54,6 +54,7 @@ import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { toast } from "sonner";
 import {
   applyTextFieldEdit,
+  singleLineValue,
   TextFieldMirror,
   type FieldReconciliation,
   type TextFieldOperation,
@@ -138,48 +139,6 @@ const EDITING_KEYS: ReadonlySet<string> = new Set([
   "Delete",
   "Enter",
 ]);
-
-/**
- * What a single-line field holds once `after` replaced part of `before`: the
- * inserted text loses its trailing line breaks and every other line break
- * becomes one space, as the page's own input does.
- */
-function singleLineValue(
-  before: TextFieldValue,
-  after: TextFieldValue,
-): TextFieldValue {
-  let start = 0;
-  while (
-    start < before.text.length &&
-    start < after.text.length &&
-    before.text[start] === after.text[start]
-  )
-    start += 1;
-  let end = after.text.length;
-  let oldEnd = before.text.length;
-  while (
-    end > start &&
-    oldEnd > start &&
-    before.text[oldEnd - 1] === after.text[end - 1]
-  ) {
-    end -= 1;
-    oldEnd -= 1;
-  }
-  const inserted = after.text.slice(start, end);
-  const fitted = inserted
-    .replace(/(?:\r\n|\r|\n)+$/, "")
-    .replace(/\r\n|\r|\n/g, " ");
-  const place = (offset: number): number =>
-    offset >= end
-      ? offset - inserted.length + fitted.length
-      : Math.min(offset, start + fitted.length);
-  return {
-    ...after,
-    text: after.text.slice(0, start) + fitted + after.text.slice(end),
-    selectionStart: place(after.selectionStart),
-    selectionEnd: place(after.selectionEnd),
-  };
-}
 
 function keyChangesText(key: string): boolean {
   return key.length === 1 || EDITING_KEYS.has(key);
@@ -1532,29 +1491,47 @@ export function createScreencastController(options: {
       (action) => action.kind === "input" && isNavigationFrame(action.input),
     );
 
-  /** Held keys a mirrored field applied itself: its draft keeps their text. */
-  const keysInDraft = (): ReadonlySet<string> =>
+  /**
+   * An edge: the page stops taking text (access, a lost arm, a page dialog)
+   * or the page's field lets go. Every place is retired there except a
+   * mirrored field's numbered draft, which stays while its field does. The
+   * other word reasons name a word's own target (withdrawn, ended, overflow)
+   * and retire that word alone.
+   */
+  const isEdge = (why: TypingRetirement): boolean =>
+    why.kind !== "word" || why.why === "dialog" || why.why === "discarded";
+
+  /**
+   * Held keys whose own read became a text edit (`drafted`): the draft keeps
+   * their text. A key's read follows its typed character.
+   */
+  const keysInDraft = (drafted: ReadonlySet<number>): ReadonlySet<string> =>
     new Set(
-      isMirroring()
-        ? heldFieldActions.flatMap((action) =>
-            action.kind === "input" &&
-            action.input.kind === "key" &&
-            action.input.frame.type === "char"
-              ? [action.input.identity]
-              : [],
-          )
-        : [],
+      heldFieldActions.flatMap((action, index) => {
+        const read = heldFieldActions.at(index + 1);
+        return action.kind === "input" &&
+          action.input.kind === "key" &&
+          action.input.frame.type === "char" &&
+          read?.kind === "edit" &&
+          drafted.has(read.seq)
+          ? [action.input.identity]
+          : [];
+      }),
     );
 
   /**
    * Drops the field's held typing from `from` on: text, keys (only those
    * that change text when `textOnly`) and, unless `textOnly`, the places of
-   * numbered operations. Answers whether text-changing input went.
+   * numbered operations. Answers whether text-changing input went, other
+   * than keys whose text the draft keeps (`applied`).
    */
-  const dropHeldTyping = (from: number, textOnly: boolean): boolean => {
+  const dropHeldTyping = (
+    from: number,
+    textOnly: boolean,
+    applied: ReadonlySet<string>,
+  ): boolean => {
     // A different field on the same arm still owes releases for sent keys.
     const owed = new Set(sentKeyDowns);
-    const applied = textOnly ? keysInDraft() : new Set<string>();
     const losesText = (input: ControllerInput): boolean =>
       typesText(input) &&
       !(input.kind === "key" && applied.has(input.identity));
@@ -1606,7 +1583,7 @@ export function createScreencastController(options: {
     let at = 0;
     if (from.kind === "from") at = heldPlaceOf(from.seq);
     else if (from.kind === "departure") at = heldDeparture();
-    return at < heldFieldActions.length && dropHeldTyping(at, false);
+    return at < heldFieldActions.length && dropHeldTyping(at, false, new Set());
   };
 
   /**
@@ -1615,10 +1592,13 @@ export function createScreencastController(options: {
    * owed for sent downs, and keys that change no text, keep their place.
    */
   const retireHeldTyping = (why: TypingRetirement): boolean => {
-    if (why.kind === "word") return false;
-    if (why.kind === "arm" && !why.keepsField) return dropHeldTyping(0, false);
-    if (isMirroring()) fieldMirror.draftReads(lastSentEditSeq);
-    return dropHeldTyping(0, true);
+    if (!isEdge(why)) return false;
+    if (why.kind === "arm" && !why.keepsField)
+      return dropHeldTyping(0, false, new Set());
+    const drafted = isMirroring()
+      ? fieldMirror.draftReads(lastSentEditSeq)
+      : new Set<number>();
+    return dropHeldTyping(0, true, keysInDraft(drafted));
   };
 
   const cutFieldOperations = (from: TypingCut): boolean => {
@@ -1680,7 +1660,7 @@ export function createScreencastController(options: {
     why: TypingRetirement,
   ): boolean => {
     if (entry.kind !== "composition")
-      return why.kind !== "word" && isGrantTyping(entry);
+      return isEdge(why) && isGrantTyping(entry);
     if (why.kind !== "word") return true;
     const { compositionId, targetToken } = entry.frame;
     const word = { armEpoch: entry.armEpoch, compositionId, targetToken };
@@ -1728,7 +1708,7 @@ export function createScreencastController(options: {
       !composing ||
       mirrorComposing ||
       openComposition?.mirror ||
-      (why.kind === "word" && why.why !== "dialog" && why.why !== "discarded")
+      !isEdge(why)
     )
       return false;
     if (compositionVoidedBy === null) invalidateLegacyTextTarget("displaced");
@@ -1828,8 +1808,7 @@ export function createScreencastController(options: {
     // A printable key waiting for what its keystroke did; never sent, so the
     // page is owed no release.
     {
-      retire: (why) =>
-        (why.kind !== "word" || why.why === "dialog") && dropPendingKey(),
+      retire: (why) => isEdge(why) && dropPendingKey(),
       cut: dropPendingKey,
       holdsText: () => pendingKey !== null,
     },
@@ -4714,11 +4693,12 @@ export function createScreencastController(options: {
     if (!isMirroring()) return false;
     const key = event.key;
     if (key.length === 1 && !event.ctrlKey && !event.metaKey) return true;
-    if (key === "Backspace" && event.currentTarget.selectionEnd !== 0)
-      return true;
+    const { selectionStart, selectionEnd, value } = event.currentTarget;
+    // Only a collapsed caret at the start or end leaves nothing to delete.
+    if (key === "Backspace" && selectionEnd !== 0) return true;
     if (
       key === "Delete" &&
-      event.currentTarget.selectionEnd !== event.currentTarget.value.length
+      (selectionStart !== selectionEnd || selectionEnd !== value.length)
     )
       return true;
     return key === "Enter" && textField?.multiline === true;

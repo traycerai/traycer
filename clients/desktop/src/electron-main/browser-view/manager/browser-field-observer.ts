@@ -35,7 +35,8 @@ interface FieldSubscriber {
     observationGeneration: number,
   ) => void;
   readonly ready: (supported: boolean) => void;
-  readiness: "pending" | "supported" | "unsupported";
+  /** `quiet`: announced ready, then not ready until the reader attaches again. */
+  readiness: "pending" | "supported" | "quiet" | "unsupported";
   lastDocumentToken: string | null;
   lastSampleSeq: number;
   activation: number;
@@ -221,10 +222,14 @@ export class BrowserFieldObserver {
         if (generation !== this.generation) return;
         let worked = false;
         for (const subscriber of this.subscribers) {
-          if (subscriber.readiness === "supported") worked = true;
-          if (subscriber.readiness !== "pending") continue;
-          subscriber.readiness = "unsupported";
-          subscriber.ready(false);
+          if (subscriber.readiness === "supported") {
+            worked = true;
+            subscriber.readiness = "quiet";
+            subscriber.ready(false);
+          } else if (subscriber.readiness === "pending") {
+            subscriber.readiness = "unsupported";
+            subscriber.ready(false);
+          }
         }
         if (worked) this.quietUntilAttached();
       });
@@ -232,9 +237,10 @@ export class BrowserFieldObserver {
 
   /**
    * A reader failure is the reader's alone, never the capture's: the reader
-   * stops for this document, sends no sample, and every field command is
-   * refused, so the host falls back to keys. The next document, or a fresh
-   * attachment, attaches it again (`reset`).
+   * announces not ready, stops for this document, sends no sample, and every
+   * field command is refused, so the host falls back to keys. The next
+   * document, or a fresh attachment, attaches it again (`reset`) and announces
+   * ready again.
    */
   private quietUntilAttached(): void {
     this.stopCurrentReader();
@@ -339,7 +345,11 @@ export class BrowserFieldObserver {
       this.contextAttachment = this.session.attachment();
       this.installed = true;
       for (const subscriber of this.subscribers) {
-        if (subscriber.readiness !== "pending") continue;
+        if (
+          subscriber.readiness !== "pending" &&
+          subscriber.readiness !== "quiet"
+        )
+          continue;
         subscriber.readiness = "supported";
         subscriber.ready(true);
       }

@@ -1075,6 +1075,62 @@ cell(
   1,
 );
 
+// Row 10: a key whose input event never came is dropped and told at the edge.
+cell(
+  "row 10 · mirrored key with no input event held behind a read · navigation",
+  () => {
+    const mounted = afterXPending();
+    tap(mounted, "k", "KeyK");
+    mounted.controller.setInputAccess("navigation");
+    mounted.controller.noteTextField(X_LANDED);
+    mounted.controller.setInputAccess("all");
+    return traceOf(mounted);
+  },
+  READ_OF_X,
+  1,
+);
+
+// A page dialog is an edge: what a hold keeps behind a read is retired when it opens.
+cell(
+  "row 2 · dialog opens and settles · Backspace held behind a read",
+  () => {
+    const mounted = afterXPending();
+    tap(mounted, "Backspace", "Backspace");
+    mounted.controller.setActiveDialog(pageDialog(1));
+    mounted.controller.setActiveDialog(null);
+    mounted.controller.noteTextField(X_LANDED);
+    return traceOf(mounted);
+  },
+  READ_OF_X,
+  1,
+);
+cell(
+  "row 2 · dialog opens and settles · printable key held behind a read",
+  () => {
+    const mounted = afterXPending();
+    physical(mounted, { key: "y", code: "KeyY", value: "axy", caret: 3 });
+    mounted.controller.setActiveDialog(pageDialog(1));
+    mounted.controller.setActiveDialog(null);
+    mounted.controller.noteTextField(X_LANDED);
+    return traceOf(mounted);
+  },
+  [...READ_OF_X, "edit y"],
+  0,
+);
+cell(
+  "row 5 · dialog opens and settles · grant queue",
+  () => {
+    const mounted = unarmedDesktop();
+    typeForGrant(mounted);
+    mounted.controller.setActiveDialog(pageDialog(1));
+    mounted.controller.setActiveDialog(null);
+    endGrantHold(mounted, "R1");
+    return traceOf(mounted);
+  },
+  [],
+  1,
+);
+
 cell(
   "row 19 · keys-mode word with text · field change",
   () => {
@@ -1302,7 +1358,10 @@ describe("typing places", () => {
       const { controller } = mounted;
       controller.setCaptureMode("jpeg");
       controller.setInputAccess("none");
-      const atEdge = mounted.sent.length;
+      expect(typingFrames(mounted.sent)).toEqual([
+        "word update cat",
+        "word cancel",
+      ]);
       controller.setInputAccess("navigation");
       controller.setInputAccess("all");
       fireEvent.compositionEnd(mounted.imeInput, { data: "cat" });
@@ -1311,7 +1370,6 @@ describe("typing places", () => {
         "word update cat",
         "word cancel",
       ]);
-      expect(atEdge).toBeLessThanOrEqual(mounted.sent.length);
       expect(
         mounted.sent.flatMap((frame) =>
           frame.kind === "composition" && frame.operation.kind === "cancel"

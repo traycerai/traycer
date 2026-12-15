@@ -273,6 +273,32 @@ function alreadyCommitted(
   );
 }
 
+/**
+ * What a single-line field holds once `after` replaced part of `before`: the
+ * text inserted at the caret loses its trailing line breaks and every other
+ * line break becomes one space, as the page's own input does.
+ */
+export function singleLineValue(
+  before: TextFieldValue,
+  after: TextFieldValue,
+): TextFieldValue {
+  const { start, newEnd } = changedTextRange(before, after);
+  const inserted = after.text.slice(start, newEnd);
+  const fitted = inserted
+    .replace(/(?:\r\n|\r|\n)+$/, "")
+    .replace(/\r\n|\r|\n/g, " ");
+  const place = (offset: number): number =>
+    offset >= newEnd
+      ? offset - inserted.length + fitted.length
+      : Math.min(offset, start + fitted.length);
+  return {
+    ...after,
+    text: after.text.slice(0, start) + fitted + after.text.slice(newEnd),
+    selectionStart: place(after.selectionStart),
+    selectionEnd: place(after.selectionEnd),
+  };
+}
+
 function changedTextRange(
   before: TextFieldValue,
   after: TextFieldValue,
@@ -410,6 +436,22 @@ function replacedMark(
     range.oldEnd <= end
     ? { start, end }
     : null;
+}
+
+/**
+ * How far an edit deletes back from its anchor to the change's start. The
+ * anchor is the caret, or the end of a selection longer than the window
+ * (`whole`).
+ */
+function deletedBefore(
+  before: TextFieldValue,
+  start: number,
+  windowStart: number,
+  whole: SelectionRange | null,
+): number {
+  return whole === null
+    ? Math.max(0, before.selectionEnd - start)
+    : whole.end - (windowStart + start);
 }
 
 /** Ordered pieces within the wire limit, never splitting a surrogate pair. */
@@ -558,10 +600,12 @@ export class TextFieldMirror {
    * A key whose effect was only predicted cannot wait to be sent as a key.
    * Each unsent caret read becomes the edit its key was predicted to make,
    * checked on return like any edit, or a selection where the key changed no
-   * text. The draft keeps what the field shows.
+   * text. The draft keeps what the field shows. Answers the reads that became
+   * text edits.
    */
-  draftReads(lastSentSequence: number): void {
+  draftReads(lastSentSequence: number): ReadonlySet<number> {
     const sent = this.sentThrough(lastSentSequence);
+    const drafted = new Set<number>();
     this.pending = this.pending.map((operation, index): TextFieldOperation => {
       if (operation.kind !== "textRead" || operation.editSeq <= sent)
         return operation;
@@ -584,8 +628,10 @@ export class TextFieldMirror {
         after.value,
         before.windowStart,
       );
+      drafted.add(operation.editSeq);
       return prediction;
     });
+    return drafted;
   }
 
   /** Whether an open stream was lost and the next one has sent no sample yet. */
@@ -884,17 +930,23 @@ export class TextFieldMirror {
       documentToken: this.documentToken,
       targetToken: this.targetToken,
     };
+    const expectedSelection = this.wholeSelection(before, windowStart);
     const prediction: TextFieldEdit = {
       kind: "textEdit",
       editSeq: read.editSeq,
       documentToken: read.documentToken,
       targetToken: read.targetToken,
-      deleteBefore: Math.max(0, before.selectionEnd - start),
+      deleteBefore: deletedBefore(
+        before,
+        start,
+        windowStart,
+        expectedSelection,
+      ),
       deleteAfter: Math.max(0, oldEnd - before.selectionEnd),
       replaceComposing: false,
       text: after.text.slice(start, newEnd),
       composing: false,
-      expectedSelection: null,
+      expectedSelection,
     };
     if (this.pending.length === 0) this.base = { windowStart, value: before };
     this.pending.push(read);
@@ -934,12 +986,13 @@ export class TextFieldMirror {
     const expectedSelection = replaceComposing
       ? null
       : this.wholeSelection(before, windowStart);
-    const deleteBefore =
-      expectedSelection === null
-        ? Math.max(0, before.selectionEnd - start)
-        : expectedSelection.end - (windowStart + start);
     const replacement = {
-      deleteBefore,
+      deleteBefore: deletedBefore(
+        before,
+        start,
+        windowStart,
+        expectedSelection,
+      ),
       deleteAfter: Math.max(0, oldEnd - before.selectionEnd),
       replaceComposing,
       expectedSelection,
