@@ -1135,7 +1135,7 @@ export function readStoredComposerDraftContent(
   const { name, storage } = useComposerDraftStore.persist.getOptions();
   if (name === undefined || storage === undefined) return null;
   const stored = storage.getItem(name);
-  if (stored === null || stored instanceof Promise) return null;
+  if (stored === null || "then" in stored) return null;
   const persisted: unknown = stored.state;
   if (!hasDraftMap(persisted)) return null;
   const key = chatDraftKey(address);

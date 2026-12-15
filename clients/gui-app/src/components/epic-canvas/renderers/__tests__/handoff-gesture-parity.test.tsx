@@ -164,7 +164,11 @@ it("commits a held resize to the same successor column once", async () => {
     vi.spyOn(cell, "getBoundingClientRect").mockReturnValue(
       new DOMRect(0, 0, 100, 30),
     );
-    vi.spyOn(editor.view, "posAtCoords").mockReturnValue({ pos: 4, inside: 3 });
+    vi.spyOn(editor.view, "posAtCoords").mockReturnValue({
+      pos: 4,
+      inside: 3,
+      affinity: 0,
+    });
     fireEvent.mouseMove(cell, { clientX: 100 });
     fireEvent.mouseDown(cell, { button: 0, buttons: 1, clientX: 100 });
     fireEvent(window, mouseWithButtonHeld(140));
@@ -206,7 +210,9 @@ it("extends and completes a held cell rectangle without writing the body", async
     });
     vi.spyOn(editor.view, "posAtCoords").mockImplementation(({ left }) => {
       const pos = offsets.at(left - 1);
-      return pos === undefined ? null : { pos: pos + 2, inside: pos + 1 };
+      return pos === undefined
+        ? null
+        : { pos: pos + 2, inside: pos + 1, affinity: 0 };
     });
     const cells = editor.view.dom.querySelectorAll("td");
     fireEvent.mouseDown(cells[0], { button: 0, buttons: 1, clientX: 1 });
@@ -244,6 +250,7 @@ it("moves a native text drag within the retained editor once", async () => {
     const hit = vi.spyOn(editor.view, "posAtCoords").mockReturnValue({
       pos: 2,
       inside: 0,
+      affinity: 0,
     });
     act(() => {
       editor.view.focus();
@@ -258,6 +265,7 @@ it("moves a native text drag within the retained editor once", async () => {
       hit.mockReturnValue({
         pos: end,
         inside: editor.state.doc.child(0).nodeSize,
+        affinity: 0,
       });
       fireEvent.drop(editor.view.dom, { dataTransfer });
       return { atCut, text: editor.getText() };
