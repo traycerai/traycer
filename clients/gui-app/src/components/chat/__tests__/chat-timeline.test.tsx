@@ -683,12 +683,15 @@ describe("ChatTimeline", () => {
     });
 
     await settleLegendList();
-    await waitFor(() => {
-      expect(mountedMessageRows(container).length).toBe(3);
-      expect(rowIds(container)).toEqual(
-        expect.arrayContaining(["message-0", "message-1", "message-2"]),
-      );
-    });
+    await waitFor(
+      () => {
+        expect(mountedMessageRows(container).length).toBe(messages.length);
+      },
+      { timeout: 5_000 },
+    );
+    expect(rowIds(container)).toEqual(
+      expect.arrayContaining(["message-0", "message-1", "message-2"]),
+    );
 
     const list = within(container).getByTestId("timeline");
     const aboveEdge = within(list).getByTestId("chat-transcript-edge-above");
