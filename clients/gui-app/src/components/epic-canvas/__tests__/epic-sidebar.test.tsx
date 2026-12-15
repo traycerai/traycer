@@ -481,7 +481,7 @@ describe("<EpicLeftPanelRail />", () => {
     useLayoutStore.getState().setRegionValues("railSimulators", {
       shown: "shown",
     });
-    useLeftPanelStore.getState().setActivePanelId(TAB_ID, "browsers");
+    useLeftPanelStore.getState().setActivePanelId(TAB_ID, "simulators");
     useLayoutEditorStore.getState().beginSession({
       entry: "pointer",
       source: "direct_ui",
@@ -517,6 +517,7 @@ describe("<EpicLeftPanelRail />", () => {
     expect(
       screen.getByTestId("epic-rail-browsers").getAttribute("aria-label"),
     ).toBe("Browsers · Mobile simulators");
+    // Lit for Simulators - a non-top member - being the displayed panel.
     expect(
       screen.getByTestId("epic-rail-browsers").getAttribute("aria-current"),
     ).toBe("true");

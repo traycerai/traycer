@@ -983,8 +983,8 @@ const DROP_OVERSHOOT = 18;
  *
  * The shipped rail carries no dividers (L-155), so the rail plan puts one in
  * first through the product's own add-divider action - between Artifacts and
- * Terminals, so Terminals is the icon beside the divider and the measured
- * geometry the overshoot is tuned on is unchanged.
+ * Terminals. Terminals crosses on its own, leaving the divider before Browsers
+ * and the Browsers+Simulators stack.
  *
  * `stack:railBots+railArtifacts`, `stack:railBrowsers+railSimulators` and
  * `stack:railGitDiff+railPullRequests` are the shipped rail's stack LINKS
@@ -997,10 +997,10 @@ const TERMINALS_ABOVE_THE_DIVIDER = [
   "stack:railBots+railArtifacts",
   "railArtifacts",
   "railTerminals",
+  "divider:1",
   "railBrowsers",
   "stack:railBrowsers+railSimulators",
   "railSimulators",
-  "divider:1",
   "railGitDiff",
   "stack:railGitDiff+railPullRequests",
   "railPullRequests",

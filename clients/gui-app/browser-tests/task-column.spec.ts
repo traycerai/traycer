@@ -312,10 +312,9 @@ test.describe("collapsed", () => {
     await expect(
       strip.getByRole("button", { name: /^Mobile simulators/ }),
     ).toHaveCount(0);
-    await expect(page.getByTestId("epic-sidebar-column")).toHaveAttribute(
-      "data-left-panel-id",
-      "browsers",
-    );
+    const activeButton = strip.locator('button[aria-current="true"]');
+    await expect(activeButton).toHaveCount(1);
+    await expect(activeButton).toHaveAccessibleName(/^Browsers/);
   });
 });
 
