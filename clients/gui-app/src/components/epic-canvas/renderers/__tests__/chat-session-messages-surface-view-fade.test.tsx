@@ -1,10 +1,4 @@
-import {
-  act,
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-} from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactElement } from "react";
@@ -18,6 +12,7 @@ vi.mock("@/hooks/host/use-tab-host-client", () => ({
 vi.mock("@/hooks/pr/use-owner-pr-references", () => ({
   useOwnerPrItems: () => [],
 }));
+
 import { ChatSessionMessagesSurface } from "@/components/epic-canvas/renderers/chat-tile";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
@@ -44,8 +39,6 @@ const OTHER_CHAT_ID = "chat-fade-other";
 const HOST_ID = "host-fade";
 const TAB_ID = "tab-fade";
 const EMPTY_SET: ReadonlySet<string> = new Set();
-
-const FADE_CLASS = "transcript-enter-fade";
 
 const IDLE_THINKING_SOURCE: ThinkingTokensSource = {
   getState: () => ({ activeTurn: null, thinkingTokens: null }),
@@ -81,12 +74,69 @@ function noop(): void {
   return undefined;
 }
 
+interface FakeAnimation {
+  playState: AnimationPlayState;
+  cancelCount: number;
+  readonly cancel: () => void;
+}
+
+interface RecordedAnimateCall {
+  readonly target: Element;
+  readonly keyframes: Keyframe[] | PropertyIndexedKeyframes | null;
+  readonly options: number | KeyframeAnimationOptions | undefined;
+  readonly animation: FakeAnimation;
+}
+
+interface AnimateRecorder {
+  readonly calls: RecordedAnimateCall[];
+  readonly restore: () => void;
+}
+
+function installAnimateRecorder(): AnimateRecorder {
+  const original = Object.getOwnPropertyDescriptor(
+    Element.prototype,
+    "animate",
+  );
+  const calls: RecordedAnimateCall[] = [];
+  Object.defineProperty(Element.prototype, "animate", {
+    configurable: true,
+    writable: true,
+    value: function (
+      this: Element,
+      keyframes: Keyframe[] | PropertyIndexedKeyframes | null,
+      options: number | KeyframeAnimationOptions | undefined,
+    ): FakeAnimation {
+      const animation: FakeAnimation = {
+        playState: "running",
+        cancelCount: 0,
+        cancel: () => {
+          animation.cancelCount += 1;
+          animation.playState = "idle";
+        },
+      };
+      calls.push({ target: this, keyframes, options, animation });
+      return animation;
+    },
+  });
+  return {
+    calls,
+    restore: () => {
+      if (original === undefined) {
+        Reflect.deleteProperty(Element.prototype, "animate");
+      } else {
+        Object.defineProperty(Element.prototype, "animate", original);
+      }
+    },
+  };
+}
+
 function SurfaceHarness(props: {
   readonly queryClient: QueryClient;
   readonly epicHandle: OpenedStoreForTest;
   readonly chatId: string;
   readonly courierSkin: boolean;
   readonly snapshotLoaded: boolean;
+  readonly surfaceVisible: boolean;
 }): ReactElement {
   const subagentDrillIn = useSubagentDrillIn(props.snapshotLoaded);
   return (
@@ -128,7 +178,7 @@ function SurfaceHarness(props: {
                 backgroundItems={undefined}
                 scrollRequest={null}
                 onScrollRequestSettled={noop}
-                surfaceVisible
+                surfaceVisible={props.surfaceVisible}
                 systemOverlayActive={false}
                 getMessageActions={() => null}
                 nextStepActions={{ canSend: false, onSend: () => false }}
@@ -150,27 +200,16 @@ function SurfaceHarness(props: {
   );
 }
 
-function expectFadeClass(container: HTMLElement, present: boolean): void {
-  expect(container.classList.contains(FADE_CLASS)).toBe(present);
-}
-
-// jsdom lacks `AnimationEvent`, so React's vendor-prefix probe binds
-// `onAnimationEnd` to `webkitAnimationEnd` rather than `animationend`.
-function fireAnimationEnd(element: Element): void {
-  fireEvent(
-    element,
-    new Event("webkitAnimationEnd", { bubbles: true, cancelable: true }),
-  );
-}
-
 describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
   let queryClient: QueryClient;
   let epicHandle: OpenedStoreForTest;
   let initialPanelAnimations: boolean;
+  let recorder: AnimateRecorder;
 
   beforeEach(() => {
     initialPanelAnimations = useThemeLibraryStore.getState().panelAnimations;
     useThemeLibraryStore.setState({ panelAnimations: true });
+    recorder = installAnimateRecorder();
     queryClient = new QueryClient({
       defaultOptions: {
         queries: { retry: false },
@@ -207,12 +246,13 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
 
   afterEach(() => {
     cleanup();
+    recorder.restore();
     epicHandle.dispose();
     queryClient.clear();
     useThemeLibraryStore.setState({ panelAnimations: initialPanelAnimations });
   });
 
-  it("does not fade on the first render", () => {
+  it("does not animate on the first render", () => {
     render(
       <SurfaceHarness
         queryClient={queryClient}
@@ -220,14 +260,15 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
         chatId={CHAT_ID}
         courierSkin
         snapshotLoaded
+        surfaceVisible
       />,
     );
 
-    const container = screen.getByTestId("chat-transcript-container");
-    expectFadeClass(container, false);
+    expect(screen.getByTestId("chat-transcript-container")).not.toBeNull();
+    expect(recorder.calls).toHaveLength(0);
   });
 
-  it("fades the remounted transcript in on Focus <-> Detailed switches and clears only on its own animationend", () => {
+  it("animates the new transcript container once from opacity 0 to 1 over 150 ms on a view switch", () => {
     const view = render(
       <SurfaceHarness
         queryClient={queryClient}
@@ -235,13 +276,12 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
         chatId={CHAT_ID}
         courierSkin
         snapshotLoaded
+        surfaceVisible
       />,
     );
-
     const initialContainer = screen.getByTestId("chat-transcript-container");
-    expectFadeClass(initialContainer, false);
+    expect(recorder.calls).toHaveLength(0);
 
-    // Focus -> Detailed
     view.rerender(
       <SurfaceHarness
         queryClient={queryClient}
@@ -249,43 +289,24 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
         chatId={CHAT_ID}
         courierSkin={false}
         snapshotLoaded
+        surfaceVisible
       />,
     );
     const detailedContainer = screen.getByTestId("chat-transcript-container");
     expect(detailedContainer).not.toBe(initialContainer);
-    expectFadeClass(detailedContainer, true);
-
-    // A bubbling animationend from a descendant must not cancel the fade.
-    const child = detailedContainer.firstElementChild;
-    expect(child).not.toBeNull();
-    if (child !== null) {
-      fireAnimationEnd(child);
-    }
-    expectFadeClass(detailedContainer, true);
-
-    // The container's own animationend ends the fade.
-    fireAnimationEnd(detailedContainer);
-    expectFadeClass(detailedContainer, false);
-
-    // Detailed -> Focus
-    view.rerender(
-      <SurfaceHarness
-        queryClient={queryClient}
-        epicHandle={epicHandle}
-        chatId={CHAT_ID}
-        courierSkin
-        snapshotLoaded
-      />,
-    );
-    const focusContainer = screen.getByTestId("chat-transcript-container");
-    expect(focusContainer).not.toBe(detailedContainer);
-    expectFadeClass(focusContainer, true);
-
-    fireAnimationEnd(focusContainer);
-    expectFadeClass(focusContainer, false);
+    expect(recorder.calls).toHaveLength(1);
+    expect(recorder.calls[0]?.target).toBe(detailedContainer);
+    expect(recorder.calls[0]?.keyframes).toEqual([
+      { opacity: 0 },
+      { opacity: 1 },
+    ]);
+    expect(recorder.calls[0]?.options).toEqual({
+      duration: 150,
+      easing: "ease-out",
+    });
   });
 
-  it("does not fade when motion is disabled via panelAnimations", () => {
+  it("does not animate when motion is disabled via panelAnimations", () => {
     act(() => {
       useThemeLibraryStore.setState({ panelAnimations: false });
     });
@@ -297,10 +318,10 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
         chatId={CHAT_ID}
         courierSkin
         snapshotLoaded
+        surfaceVisible
       />,
     );
     const initialContainer = screen.getByTestId("chat-transcript-container");
-    expectFadeClass(initialContainer, false);
 
     view.rerender(
       <SurfaceHarness
@@ -309,14 +330,16 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
         chatId={CHAT_ID}
         courierSkin={false}
         snapshotLoaded
+        surfaceVisible
       />,
     );
-    const switchedContainer = screen.getByTestId("chat-transcript-container");
-    expect(switchedContainer).not.toBe(initialContainer);
-    expectFadeClass(switchedContainer, false);
+    expect(screen.getByTestId("chat-transcript-container")).not.toBe(
+      initialContainer,
+    );
+    expect(recorder.calls).toHaveLength(0);
   });
 
-  it("does not fade on a non-switch remount such as snapshot reload", () => {
+  it("does not animate when surfaceVisible is false at the switch", () => {
     const view = render(
       <SurfaceHarness
         queryClient={queryClient}
@@ -324,37 +347,10 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
         chatId={CHAT_ID}
         courierSkin
         snapshotLoaded
+        surfaceVisible={false}
       />,
     );
-    const beforeReload = screen.getByTestId("chat-transcript-container");
-    expectFadeClass(beforeReload, false);
 
-    // Drop snapshotLoaded to unmount ChatMessages, then restore it with the same skin.
-    view.rerender(
-      <SurfaceHarness
-        queryClient={queryClient}
-        epicHandle={epicHandle}
-        chatId={CHAT_ID}
-        courierSkin
-        snapshotLoaded={false}
-      />,
-    );
-    expect(screen.queryByTestId("chat-transcript-container")).toBeNull();
-
-    view.rerender(
-      <SurfaceHarness
-        queryClient={queryClient}
-        epicHandle={epicHandle}
-        chatId={CHAT_ID}
-        courierSkin
-        snapshotLoaded
-      />,
-    );
-    const afterReload = screen.getByTestId("chat-transcript-container");
-    expect(afterReload).not.toBe(beforeReload);
-    expectFadeClass(afterReload, false);
-
-    // After a completed view switch fade, a later snapshot reload must not replay it.
     view.rerender(
       <SurfaceHarness
         queryClient={queryClient}
@@ -362,12 +358,36 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
         chatId={CHAT_ID}
         courierSkin={false}
         snapshotLoaded
+        surfaceVisible={false}
       />,
     );
-    const afterSwitch = screen.getByTestId("chat-transcript-container");
-    expectFadeClass(afterSwitch, true);
-    fireAnimationEnd(afterSwitch);
-    expectFadeClass(afterSwitch, false);
+    expect(recorder.calls).toHaveLength(0);
+
+    // Revealing the pane afterwards must not replay the skipped switch fade.
+    view.rerender(
+      <SurfaceHarness
+        queryClient={queryClient}
+        epicHandle={epicHandle}
+        chatId={CHAT_ID}
+        courierSkin={false}
+        snapshotLoaded
+        surfaceVisible
+      />,
+    );
+    expect(recorder.calls).toHaveLength(0);
+  });
+
+  it("does not animate when snapshotLoaded is false at the switch or when the snapshot later arrives", () => {
+    const view = render(
+      <SurfaceHarness
+        queryClient={queryClient}
+        epicHandle={epicHandle}
+        chatId={CHAT_ID}
+        courierSkin
+        snapshotLoaded={false}
+        surfaceVisible
+      />,
+    );
 
     view.rerender(
       <SurfaceHarness
@@ -376,8 +396,11 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
         chatId={CHAT_ID}
         courierSkin={false}
         snapshotLoaded={false}
+        surfaceVisible
       />,
     );
+    expect(recorder.calls).toHaveLength(0);
+
     view.rerender(
       <SurfaceHarness
         queryClient={queryClient}
@@ -385,14 +408,14 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
         chatId={CHAT_ID}
         courierSkin={false}
         snapshotLoaded
+        surfaceVisible
       />,
     );
-    const afterSecondReload = screen.getByTestId("chat-transcript-container");
-    expect(afterSecondReload).not.toBe(afterSwitch);
-    expectFadeClass(afterSecondReload, false);
+    expect(screen.getByTestId("chat-transcript-container")).not.toBeNull();
+    expect(recorder.calls).toHaveLength(0);
   });
 
-  it("does not fade when a different chat takes the surface with a different view", () => {
+  it("skips a second fade while the first is still running, then fades once it has finished", () => {
     const view = render(
       <SurfaceHarness
         queryClient={queryClient}
@@ -400,10 +423,155 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
         chatId={CHAT_ID}
         courierSkin
         snapshotLoaded
+        surfaceVisible
+      />,
+    );
+
+    // First switch starts the fade (playState === "running").
+    view.rerender(
+      <SurfaceHarness
+        queryClient={queryClient}
+        epicHandle={epicHandle}
+        chatId={CHAT_ID}
+        courierSkin={false}
+        snapshotLoaded
+        surfaceVisible
+      />,
+    );
+    expect(recorder.calls).toHaveLength(1);
+    const firstFade = recorder.calls[0]?.animation;
+    expect(firstFade?.playState).toBe("running");
+
+    // Second switch while still running: no new animate call.
+    view.rerender(
+      <SurfaceHarness
+        queryClient={queryClient}
+        epicHandle={epicHandle}
+        chatId={CHAT_ID}
+        courierSkin
+        snapshotLoaded
+        surfaceVisible
+      />,
+    );
+    expect(recorder.calls).toHaveLength(1);
+
+    // Once the first fade finishes, the next switch starts a new fade on the new container.
+    if (firstFade !== undefined) {
+      firstFade.playState = "finished";
+    }
+    view.rerender(
+      <SurfaceHarness
+        queryClient={queryClient}
+        epicHandle={epicHandle}
+        chatId={CHAT_ID}
+        courierSkin={false}
+        snapshotLoaded
+        surfaceVisible
+      />,
+    );
+    expect(recorder.calls).toHaveLength(2);
+    expect(recorder.calls[1]?.target).toBe(
+      screen.getByTestId("chat-transcript-container"),
+    );
+  });
+
+  it("cancels the running fade when surfaceVisible becomes false mid-fade and does not replay on reveal", () => {
+    const view = render(
+      <SurfaceHarness
+        queryClient={queryClient}
+        epicHandle={epicHandle}
+        chatId={CHAT_ID}
+        courierSkin
+        snapshotLoaded
+        surfaceVisible
+      />,
+    );
+
+    view.rerender(
+      <SurfaceHarness
+        queryClient={queryClient}
+        epicHandle={epicHandle}
+        chatId={CHAT_ID}
+        courierSkin={false}
+        snapshotLoaded
+        surfaceVisible
+      />,
+    );
+    expect(recorder.calls).toHaveLength(1);
+    const activeFade = recorder.calls[0]?.animation;
+    expect(activeFade?.cancelCount).toBe(0);
+
+    // Hide mid-fade: cancels the running animation.
+    view.rerender(
+      <SurfaceHarness
+        queryClient={queryClient}
+        epicHandle={epicHandle}
+        chatId={CHAT_ID}
+        courierSkin={false}
+        snapshotLoaded
+        surfaceVisible={false}
+      />,
+    );
+    expect(activeFade?.cancelCount).toBe(1);
+
+    // Reveal again: no new animation.
+    view.rerender(
+      <SurfaceHarness
+        queryClient={queryClient}
+        epicHandle={epicHandle}
+        chatId={CHAT_ID}
+        courierSkin={false}
+        snapshotLoaded
+        surfaceVisible
+      />,
+    );
+    expect(recorder.calls).toHaveLength(1);
+  });
+
+  it("cancels the running fade when motion is turned off mid-fade", () => {
+    const view = render(
+      <SurfaceHarness
+        queryClient={queryClient}
+        epicHandle={epicHandle}
+        chatId={CHAT_ID}
+        courierSkin
+        snapshotLoaded
+        surfaceVisible
+      />,
+    );
+
+    view.rerender(
+      <SurfaceHarness
+        queryClient={queryClient}
+        epicHandle={epicHandle}
+        chatId={CHAT_ID}
+        courierSkin={false}
+        snapshotLoaded
+        surfaceVisible
+      />,
+    );
+    expect(recorder.calls).toHaveLength(1);
+    const activeFade = recorder.calls[0]?.animation;
+    expect(activeFade?.cancelCount).toBe(0);
+
+    act(() => {
+      useThemeLibraryStore.setState({ panelAnimations: false });
+    });
+    expect(activeFade?.cancelCount).toBe(1);
+  });
+
+  it("does not animate when a different chat takes the surface with a different view", () => {
+    const view = render(
+      <SurfaceHarness
+        queryClient={queryClient}
+        epicHandle={epicHandle}
+        chatId={CHAT_ID}
+        courierSkin
+        snapshotLoaded
+        surfaceVisible
       />,
     );
     const firstContainer = screen.getByTestId("chat-transcript-container");
-    expectFadeClass(firstContainer, false);
 
     view.rerender(
       <SurfaceHarness
@@ -412,10 +580,12 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
         chatId={OTHER_CHAT_ID}
         courierSkin={false}
         snapshotLoaded
+        surfaceVisible
       />,
     );
-    const otherContainer = screen.getByTestId("chat-transcript-container");
-    expect(otherContainer).not.toBe(firstContainer);
-    expectFadeClass(otherContainer, false);
+    expect(screen.getByTestId("chat-transcript-container")).not.toBe(
+      firstContainer,
+    );
+    expect(recorder.calls).toHaveLength(0);
   });
 });

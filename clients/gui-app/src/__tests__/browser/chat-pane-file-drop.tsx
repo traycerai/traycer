@@ -374,7 +374,7 @@ export function Fixture(): ReactElement {
                 backgroundItems={state.backgroundItems}
                 scrollRequest={null}
                 onScrollRequestSettled={sampleNoop}
-                surfaceVisible
+                surfaceVisible={!hidden}
                 systemOverlayActive={false}
                 getMessageActions={() => null}
                 nextStepActions={{ canSend: false, onSend: () => false }}
