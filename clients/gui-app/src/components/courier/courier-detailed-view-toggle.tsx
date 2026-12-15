@@ -19,10 +19,7 @@ import {
   useCourierViewEyeShown,
   useIsUnwrittenBot,
 } from "@/components/courier/use-courier-chat";
-import {
-  isCoarsePointer,
-  useCoarsePointer,
-} from "@/hooks/ui/use-coarse-pointer";
+import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
 import { useArrangementValue } from "@/lib/layout-overrides";
 import { cn } from "@/lib/utils";
@@ -45,19 +42,12 @@ const VIEW_EYE_FOCUS_HOLD_MS = 2000;
 const VIEW_EYE_TAP_WORDS_MS = 2000;
 
 /**
- * Whether the floating eye on a touch screen is the 16px one that fits the
- * phone's text margin, rather than the 24px one that reaches past it over the
- * end of a full-width line. Both are kept until one is chosen.
- */
-const PHONE_EYE_IN_TEXT_MARGIN: boolean = false;
-
-/**
  * The eye's gap from the top of the conversation, the find bar, the minimap's
  * rail and the dock.
  */
 const FLOATING_EYE_GAP_PX = 6;
 
-/** The 24px eye's distance from the pane's right edge. */
+/** The eye's distance from the pane's right edge. */
 const FLOATING_EYE_EDGE_PX = 4;
 
 /** The chat whose view the eye floating over its conversation switches. */
@@ -110,12 +100,9 @@ export function CourierFloatingEye(props: {
   const findOpen = useTileFindBarOpen();
   // A move of the minimap to the other side moves its rail with no resize.
   const minimapSide = useArrangementValue("minimapSide");
-  const coarse = useCoarsePointer();
-  const inMargin = PHONE_EYE_IN_TEXT_MARGIN && coarse;
-  const edge = inMargin ? 0 : FLOATING_EYE_EDGE_PX;
   const [spot, setSpot] = useState<FloatingEyeSpot>({
     top: FLOATING_EYE_GAP_PX,
-    right: edge,
+    right: FLOATING_EYE_EDGE_PX,
     fits: true,
   });
   const place = useCallback(
@@ -128,7 +115,6 @@ export function CourierFloatingEye(props: {
           floatingEyeSpot({
             pane,
             eye: holder,
-            edge,
             dock,
             railOnRight: minimapSide === "right",
           }),
@@ -183,7 +169,7 @@ export function CourierFloatingEye(props: {
         drawn.disconnect();
       };
     },
-    [findOpen, edge, dock, minimapSide],
+    [findOpen, dock, minimapSide],
   );
   if (scope === null || props.hidden || !shown) return null;
   return (
@@ -193,15 +179,13 @@ export function CourierFloatingEye(props: {
       // An opaque plate under the outline's see-through fill: text scrolling
       // under the eye does not show through it.
       className={cn(
-        "pointer-events-auto absolute z-30 flex rounded-full bg-canvas text-ui-sm",
-        !inMargin && "shadow-sm",
+        "pointer-events-auto absolute z-30 flex rounded-full bg-canvas text-ui-sm shadow-sm",
         !spot.fits && "invisible",
       )}
       style={{ top: spot.top, right: spot.right }}
     >
       <ViewEye
         detailed={detailed}
-        small={inMargin}
         onSwitch={(next) => {
           if (unwrittenBot) setUnwrittenBotDetailedView(chatId, next);
           else setCourierDetailedView(chatId, next);
@@ -263,10 +247,10 @@ interface FloatingEyeSpot {
 }
 
 /**
- * Where the eye goes in `pane`, `edge` px from its right edge at rest. Its
- * top is a gap below the top of the conversation (a line drawn in flow above
- * it, a destroyed sandbox's, pushes it down) and below the tile's open find
- * bar, which floats over the same corner. Where the minimap's rail, centred
+ * Where the eye goes in `pane`, `FLOATING_EYE_EDGE_PX` from its right edge
+ * at rest. Its top is a gap below the top of the conversation (a line drawn
+ * in flow above it, a destroyed sandbox's, pushes it down) and below the
+ * tile's open find bar, which floats over the same corner. Where the minimap's rail, centred
  * on the same edge, reaches that height (a short pane with the find bar
  * open), it moves left of the rail. It fits only with a gap above the dock.
  * The eye's resting height is its width too: open to its words, it grows
@@ -275,12 +259,11 @@ interface FloatingEyeSpot {
 function floatingEyeSpot(input: {
   readonly pane: HTMLElement;
   readonly eye: HTMLElement;
-  readonly edge: number;
   readonly dock: HTMLElement | null;
   /** Whether the minimap's rail is on the eye's side. */
   readonly railOnRight: boolean;
 }): FloatingEyeSpot {
-  const { pane, eye, edge, dock, railOnRight } = input;
+  const { pane, eye, dock, railOnRight } = input;
   const paneBox = pane.getBoundingClientRect();
   const size = eye.getBoundingClientRect().height;
   const transcript = pane.querySelector("[data-chat-transcript]");
@@ -294,12 +277,12 @@ function floatingEyeSpot(input: {
   const top = Math.max(conversationTop, barBottom, 0) + FLOATING_EYE_GAP_PX;
   const eyeTop = paneBox.top + top;
   const eyeBottom = eyeTop + size;
-  let right = edge;
+  let right = FLOATING_EYE_EDGE_PX;
   const rail = railOnRight
     ? pane.querySelector(RAIL_SELECTOR)?.getBoundingClientRect()
     : undefined;
   if (rail !== undefined && rail.width > 0) {
-    const eyeRight = paneBox.right - edge;
+    const eyeRight = paneBox.right - FLOATING_EYE_EDGE_PX;
     const meets =
       eyeTop < rail.bottom + FLOATING_EYE_GAP_PX &&
       eyeBottom + FLOATING_EYE_GAP_PX > rail.top &&
@@ -320,13 +303,7 @@ function floatingEyeSpot(input: {
  */
 export function NewBotsDetailedViewToggle(): ReactNode {
   const detailed = useNewBotsDetailedView();
-  return (
-    <ViewEye
-      detailed={detailed}
-      small={false}
-      onSwitch={setNewBotsDetailedView}
-    />
-  );
+  return <ViewEye detailed={detailed} onSwitch={setNewBotsDetailedView} />;
 }
 
 /**
@@ -341,8 +318,6 @@ export function NewBotsDetailedViewToggle(): ReactNode {
  */
 function ViewEye(props: {
   readonly detailed: boolean;
-  /** The 16px eye with no border (`PHONE_EYE_IN_TEXT_MARGIN`). */
-  readonly small: boolean;
   readonly onSwitch: (detailed: boolean) => void;
 }): ReactNode {
   const { detailed, onSwitch } = props;
@@ -393,8 +368,8 @@ function ViewEye(props: {
         <Button
           ref={button}
           type="button"
-          variant={props.small ? "ghost" : "outline"}
-          size={props.small ? "icon-pill-xs" : "icon-pill"}
+          variant="outline"
+          size="icon-pill"
           aria-label={detailed ? "Leave detailed view" : "Detailed view"}
           aria-pressed={detailed}
           data-testid="courier-detailed-view-toggle"
@@ -408,7 +383,7 @@ function ViewEye(props: {
             onSwitch(!detailed);
           }}
         >
-          <Eye className={props.small ? "size-3" : "size-3.5"} aria-hidden />
+          <Eye className="size-3.5" aria-hidden />
           {roomy ? (
             <span
               aria-hidden
