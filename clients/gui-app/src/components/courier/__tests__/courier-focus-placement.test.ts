@@ -7,7 +7,7 @@ import {
 
 const ROOM: FocusBox = { top: 8, bottom: 836, left: 8, right: 382 };
 const PILL: FocusSize = { width: 272, height: 52 };
-const MENU: FocusSize = { width: 232, height: 201 };
+const MENU: FocusSize = { width: 232, height: 245 };
 
 describe("placeCourierFocus", () => {
   it("puts the pill 8px above a mid-screen bot message and the menu 8px below it, aligned to its left", () => {
@@ -26,6 +26,7 @@ describe("placeCourierFocus", () => {
       pill: { top: 240, left: 16 },
       menu: { top: 388, left: 16 },
       side: "below",
+      menuMaxHeight: null,
     });
   });
 
@@ -45,6 +46,7 @@ describe("placeCourierFocus", () => {
       pill: { top: 240, left: 16 },
       menu: { top: 416, left: 16 },
       side: "below",
+      menuMaxHeight: null,
     });
   });
 
@@ -64,6 +66,7 @@ describe("placeCourierFocus", () => {
       pill: { top: 240, left: 102 },
       menu: { top: 388, left: 142 },
       side: "below",
+      menuMaxHeight: null,
     });
   });
 
@@ -83,6 +86,7 @@ describe("placeCourierFocus", () => {
       pill: { top: 128, left: 16 },
       menu: { top: 188, left: 16 },
       side: "below",
+      menuMaxHeight: null,
     });
   });
 
@@ -99,9 +103,10 @@ describe("placeCourierFocus", () => {
     });
 
     expect(placed).toEqual({
-      pill: { top: 411, left: 16 },
-      menu: { top: 471, left: 16 },
+      pill: { top: 367, left: 16 },
+      menu: { top: 427, left: 16 },
       side: "above",
+      menuMaxHeight: null,
     });
   });
 
@@ -119,12 +124,13 @@ describe("placeCourierFocus", () => {
 
     expect(placed).toEqual({
       pill: null,
-      menu: { top: 471, left: 16 },
+      menu: { top: 427, left: 16 },
       side: "above",
+      menuMaxHeight: null,
     });
   });
 
-  it("pins the pill to the top of the room and the menu to its bottom over a tall message without overlap", () => {
+  it("keeps the pill and menu together near the top over a tall message", () => {
     const message: FocusBox = { top: -20, bottom: 900, left: 16, right: 260 };
 
     const placed = placeCourierFocus({
@@ -138,9 +144,58 @@ describe("placeCourierFocus", () => {
 
     expect(placed).toEqual({
       pill: { top: 8, left: 16 },
-      menu: { top: 635, left: 16 },
+      menu: { top: 68, left: 16 },
       side: "pinned",
+      menuMaxHeight: null,
     });
+  });
+
+  it("keeps the pill and menu together in a landscape room between the message and either edge", () => {
+    const placed = placeCourierFocus({
+      message: { top: 239, bottom: 353, left: 16, right: 260 },
+      lower: 353,
+      room: { top: 8, bottom: 382, left: 8, right: 382 },
+      pill: PILL,
+      menu: MENU,
+      align: "start",
+    });
+
+    expect(placed.side).toBe("pinned");
+    expect(placed.pill).toEqual({ top: 77, left: 16 });
+    expect(placed.menu).toEqual({ top: 137, left: 16 });
+    expect(placed.menu.top + MENU.height).toBeLessThanOrEqual(382);
+    expect(placed.menuMaxHeight).toBeNull();
+  });
+
+  it("stacks at the room top for a screen-filling message", () => {
+    const placed = placeCourierFocus({
+      message: { top: 8, bottom: 382, left: 16, right: 260 },
+      lower: 382,
+      room: { top: 8, bottom: 382, left: 8, right: 382 },
+      pill: PILL,
+      menu: MENU,
+      align: "start",
+    });
+
+    expect(placed.side).toBe("pinned");
+    expect(placed.pill?.top).toBe(8);
+    expect(placed.menu.top).toBe(68);
+    expect(placed.menuMaxHeight).toBeNull();
+  });
+
+  it("caps the menu when the room cannot fit the pill, gap, and menu", () => {
+    const placed = placeCourierFocus({
+      message: { top: 80, bottom: 180, left: 16, right: 260 },
+      lower: 180,
+      room: { top: 8, bottom: 200, left: 8, right: 382 },
+      pill: PILL,
+      menu: MENU,
+      align: "start",
+    });
+
+    expect(placed.pill?.top).toBe(8);
+    expect(placed.menu.top).toBe(68);
+    expect(placed.menuMaxHeight).toBe(200 - 68);
   });
 
   it("clamps x inside room.left and room.right when the message sits near a side edge", () => {
@@ -165,11 +220,13 @@ describe("placeCourierFocus", () => {
       pill: { top: 240, left: 110 },
       menu: { top: 388, left: 150 },
       side: "below",
+      menuMaxHeight: null,
     });
     expect(nearLeft).toEqual({
       pill: { top: 240, left: 8 },
       menu: { top: 388, left: 8 },
       side: "below",
+      menuMaxHeight: null,
     });
   });
 });

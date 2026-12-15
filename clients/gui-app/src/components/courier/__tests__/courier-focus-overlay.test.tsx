@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -19,6 +20,7 @@ import {
 } from "@/components/courier/courier-message-details";
 import { CourierReactionPicker } from "@/components/courier/courier-reaction-marks";
 import type { CourierReactionEmoji } from "@/components/courier/courier-reactions";
+import { blockingLayerClaimed } from "@/components/layout/shell/blocking-layer-claim";
 
 const VISIBLE_RECT = new DOMRect(16, 300, 240, 80);
 const OFF_SCREEN_RECT = new DOMRect(16, -120, 240, 80);
@@ -37,7 +39,14 @@ interface MountedOverlay {
   readonly onReply: Mock<() => void>;
   readonly onCopy: Mock<() => void>;
   readonly onPick: Mock<(emoji: CourierReactionEmoji | null) => void>;
-  readonly rerenderOverlay: (next: { readonly closing: boolean }) => void;
+  readonly rerenderOverlay: (next: {
+    readonly closing: boolean;
+    readonly includeReactions?: boolean;
+    readonly copyKey?: string;
+    readonly includeCopy?: boolean;
+    readonly includeRows?: boolean;
+  }) => void;
+  readonly bubble: HTMLDivElement;
 }
 
 const mountedBubbles: HTMLDivElement[] = [];
@@ -58,29 +67,49 @@ function buildActions(input: {
   readonly onEdit: () => void;
   readonly onThread: () => void;
   readonly onPick: (emoji: CourierReactionEmoji | null) => void;
+  readonly details?: CourierMessageDetails;
+  readonly copyKey: string;
+  readonly includeCopy?: boolean;
+  readonly includeRows?: boolean;
 }): ReactNode {
   return (
     <>
-      <BubbleActionButton label="Edit" onClick={input.onEdit}>
-        <svg aria-hidden />
-      </BubbleActionButton>
-      <CourierMessageDetailsButton details={MINIMAL_DETAILS} />
-      <BubbleActionButton label="Copy text" onClick={input.onCopy}>
-        <svg aria-hidden />
-      </BubbleActionButton>
-      {input.includeReactions ? (
+      {input.includeRows === false ? null : (
+        <>
+          <BubbleActionButton label="Edit" onClick={input.onEdit}>
+            <svg aria-hidden />
+          </BubbleActionButton>
+          <CourierMessageDetailsButton
+            details={input.details ?? MINIMAL_DETAILS}
+          />
+          {input.includeCopy === false ? null : (
+            <BubbleActionButton
+              key={input.copyKey}
+              label="Copy text"
+              onClick={input.onCopy}
+            >
+              <svg aria-hidden />
+            </BubbleActionButton>
+          )}
+        </>
+      )}
+      {input.includeReactions && input.includeRows !== false ? (
         <CourierReactionPicker
           blockId="block-1"
           current="👍"
           onPick={input.onPick}
         />
       ) : null}
-      <BubbleActionButton label="Create thread" onClick={input.onThread}>
-        <svg aria-hidden />
-      </BubbleActionButton>
-      <BubbleActionButton label="Reply" onClick={input.onReply}>
-        <svg aria-hidden />
-      </BubbleActionButton>
+      {input.includeRows === false ? null : (
+        <>
+          <BubbleActionButton label="Create thread" onClick={input.onThread}>
+            <svg aria-hidden />
+          </BubbleActionButton>
+          <BubbleActionButton label="Reply" onClick={input.onReply}>
+            <svg aria-hidden />
+          </BubbleActionButton>
+        </>
+      )}
     </>
   );
 }
@@ -105,6 +134,7 @@ function mountOverlay(options: {
     onEdit,
     onThread,
     onPick,
+    copyKey: "copy",
   });
 
   const view = render(
@@ -124,12 +154,30 @@ function mountOverlay(options: {
     onReply,
     onCopy,
     onPick,
-    rerenderOverlay: ({ closing }) => {
+    bubble,
+    rerenderOverlay: ({
+      closing,
+      includeReactions = options.includeReactions,
+      copyKey = "copy",
+      includeCopy,
+      includeRows,
+    }) => {
+      const nextActions = buildActions({
+        includeReactions,
+        onReply,
+        onCopy,
+        onEdit,
+        onThread,
+        onPick,
+        copyKey,
+        includeCopy,
+        includeRows,
+      });
       view.rerender(
         <CourierFocusOverlay
           bubble={bubble}
           align="start"
-          actions={actions}
+          actions={nextActions}
           closing={closing}
           onDismiss={onDismiss}
           onClosed={onClosed}
@@ -296,6 +344,258 @@ describe("CourierFocusOverlay", () => {
     rerenderOverlay({ closing: true });
 
     expect(onClosed).toHaveBeenCalledTimes(1);
+  });
+
+  it("hides outside body children from assistive technology and restores only its own changes", () => {
+    const preserved = document.createElement("div");
+    preserved.setAttribute("aria-hidden", "true");
+    const exposed = document.createElement("div");
+    document.body.append(preserved, exposed);
+    const { rerenderOverlay } = mountOverlay({
+      rect: VISIBLE_RECT,
+      includeReactions: true,
+    });
+    const root = screen.getByTestId("courier-focus");
+    for (const child of document.body.children) {
+      if (
+        child === root ||
+        child.matches("[data-radix-popper-content-wrapper]")
+      )
+        continue;
+      expect(child.getAttribute("aria-hidden")).toBe("true");
+    }
+    cleanup();
+    expect(preserved.getAttribute("aria-hidden")).toBe("true");
+    expect(exposed.hasAttribute("aria-hidden")).toBe(false);
+    preserved.remove();
+    exposed.remove();
+    void rerenderOverlay;
+  });
+
+  it("claims the blocking layer only while mounted", () => {
+    mountOverlay({ rect: VISIBLE_RECT, includeReactions: true });
+    expect(blockingLayerClaimed()).toBe(true);
+    cleanup();
+    expect(blockingLayerClaimed()).toBe(false);
+  });
+
+  it("dismisses focus outside but permits focus on the bubble and details card", async () => {
+    const { onDismiss, bubble } = mountOverlay({
+      rect: VISIBLE_RECT,
+      includeReactions: true,
+    });
+    const outside = document.createElement("button");
+    document.body.append(outside);
+    outside.focus();
+    expect(onDismiss).toHaveBeenLastCalledWith("outside");
+    onDismiss.mockClear();
+    bubble.focus();
+    expect(onDismiss).not.toHaveBeenCalled();
+    await userEvent.click(
+      screen.getByRole("menuitem", { name: "Message details" }),
+    );
+    onDismiss.mockClear();
+    const details = screen.getByTestId("courier-message-details");
+    details.setAttribute("tabindex", "-1");
+    details.focus();
+    expect(onDismiss).not.toHaveBeenCalled();
+    outside.remove();
+  });
+
+  it("lets the hidden Close button dismiss with escape", () => {
+    const { onDismiss } = mountOverlay({
+      rect: VISIBLE_RECT,
+      includeReactions: true,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(onDismiss).toHaveBeenCalledExactlyOnceWith("escape");
+  });
+
+  it("does not dismiss when the dim is clicked while closing", () => {
+    const { onDismiss, rerenderOverlay } = mountOverlay({
+      rect: VISIBLE_RECT,
+      includeReactions: true,
+    });
+    rerenderOverlay({ closing: true });
+    const path = screen.getByTestId("courier-focus-dim").querySelector("path");
+    if (path !== null) fireEvent.click(path);
+    expect(onDismiss).not.toHaveBeenCalled();
+  });
+
+  it("dismisses when message words change but ignores changes outside the find unit", async () => {
+    const bubble = createBubble(VISIBLE_RECT);
+    const words = document.createElement("div");
+    words.dataset.chatFindUnit = "";
+    words.textContent = "before";
+    const timestamp = document.createElement("time");
+    timestamp.textContent = "9:20";
+    bubble.append(words, timestamp);
+    const onDismiss = vi.fn<(how: CourierFocusDismiss) => void>();
+    render(
+      <CourierFocusOverlay
+        bubble={bubble}
+        align="start"
+        actions={buildActions({
+          includeReactions: true,
+          onReply: vi.fn(),
+          onCopy: vi.fn(),
+          onEdit: vi.fn(),
+          onThread: vi.fn(),
+          onPick: vi.fn(),
+          copyKey: "copy",
+        })}
+        closing={false}
+        onDismiss={onDismiss}
+        onClosed={vi.fn()}
+      />,
+    );
+    await act(async () => {
+      const firstWord = words.firstChild;
+      if (firstWord === null) throw new Error("Expected message words");
+      firstWord.textContent = "after";
+      await Promise.resolve();
+    });
+    expect(onDismiss).toHaveBeenCalledWith("gone");
+
+    cleanup();
+    const next = mountOverlay({ rect: VISIBLE_RECT, includeReactions: true });
+    const stamp = document.createElement("time");
+    stamp.textContent = "9:20";
+    next.bubble.append(stamp);
+    await act(async () => {
+      stamp.textContent = "9:21";
+      await Promise.resolve();
+    });
+    expect(next.onDismiss).not.toHaveBeenCalled();
+  });
+
+  it("recovers focus to a remaining action when the reaction picker disappears", async () => {
+    const { rerenderOverlay } = mountOverlay({
+      rect: VISIBLE_RECT,
+      includeReactions: true,
+    });
+    const emoji = screen.getByRole("button", { name: "Thumbs up" });
+    emoji.focus();
+    rerenderOverlay({ closing: false, includeReactions: false });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(document.activeElement).toBe(
+      screen.getByRole("menuitem", { name: "Reply" }),
+    );
+  });
+
+  it("keeps focus with a replaced action, then its neighboring row, then the bubble", async () => {
+    const { bubble, rerenderOverlay } = mountOverlay({
+      rect: VISIBLE_RECT,
+      includeReactions: true,
+    });
+    const copy = screen.getByRole("menuitem", { name: "Copy text" });
+    copy.focus();
+    rerenderOverlay({ closing: false, copyKey: "replacement" });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(document.activeElement).toBe(
+      screen.getByRole("menuitem", { name: "Copy text" }),
+    );
+
+    screen.getByRole("menuitem", { name: "Copy text" }).focus();
+    rerenderOverlay({ closing: false, includeCopy: false });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(document.activeElement).toBe(
+      screen.getByRole("menuitem", { name: "Edit" }),
+    );
+
+    screen.getByRole("menuitem", { name: "Edit" }).focus();
+    rerenderOverlay({
+      closing: false,
+      includeRows: false,
+      includeReactions: false,
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(document.activeElement).toBe(bubble);
+  });
+
+  it("dismisses when its bubble becomes inert on the next animation frame", () => {
+    vi.useFakeTimers({
+      toFake: ["requestAnimationFrame", "cancelAnimationFrame"],
+    });
+    try {
+      const { bubble, onDismiss } = mountOverlay({
+        rect: VISIBLE_RECT,
+        includeReactions: true,
+      });
+      const ancestor = document.createElement("section");
+      bubble.replaceWith(ancestor);
+      ancestor.append(bubble);
+      ancestor.setAttribute("inert", "");
+      act(() => {
+        vi.advanceTimersToNextFrame();
+      });
+      expect(onDismiss).toHaveBeenCalledWith("gone");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("returns focus to the chat's detailed-view toggle after opening Detailed view", async () => {
+    const bubble = createBubble(VISIBLE_RECT);
+    const tile = document.createElement("div");
+    tile.dataset.testid = "chat-tile";
+    const toggle = document.createElement("button");
+    toggle.dataset.testid = "courier-detailed-view-toggle";
+    tile.append(toggle, bubble);
+    document.body.append(tile);
+    const openInDetailedView = vi.fn();
+    const details: CourierMessageDetails = {
+      ...MINIMAL_DETAILS,
+      openInDetailedView,
+    };
+    const onDismiss = vi.fn<(how: CourierFocusDismiss) => void>();
+    const actions = buildActions({
+      includeReactions: true,
+      onReply: vi.fn(),
+      onCopy: vi.fn(),
+      onEdit: vi.fn(),
+      onThread: vi.fn(),
+      onPick: vi.fn(),
+      details,
+      copyKey: "copy",
+    });
+    render(
+      <CourierFocusOverlay
+        bubble={bubble}
+        align="start"
+        actions={actions}
+        closing={false}
+        onDismiss={onDismiss}
+        onClosed={vi.fn()}
+      />,
+    );
+    await userEvent.click(
+      screen.getByRole("menuitem", { name: "Message details" }),
+    );
+    vi.useFakeTimers({
+      toFake: ["requestAnimationFrame", "cancelAnimationFrame"],
+    });
+    try {
+      fireEvent.click(
+        screen.getByRole("button", { name: "Open in Detailed view" }),
+      );
+      expect(openInDetailedView).toHaveBeenCalledOnce();
+      act(() => {
+        vi.advanceTimersToNextFrame();
+      });
+      expect(document.activeElement).toBe(toggle);
+    } finally {
+      vi.useRealTimers();
+    }
+    tile.remove();
   });
 
   it("opens the Message details card and calls onDismiss with action when Escape closes it", async () => {
