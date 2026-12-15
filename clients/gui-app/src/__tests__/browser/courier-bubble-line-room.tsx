@@ -394,9 +394,22 @@ function runningRow(at: number, sends: number): ChatMessage {
     completedAt: null,
     runState: "running",
     persistentMessageId: `record-${String(RUNNING_ROW_INDEX)}`,
-    segments: RUNNING_SENDS.slice(0, sends).map((send) =>
-      bubble(`running-${send.name}`, at, send.text),
-    ),
+    segments: [
+      ...RUNNING_SENDS.slice(0, sends).map((send) =>
+        bubble(`running-${send.name}`, at, send.text),
+      ),
+      ...Array.from(
+        { length: Math.max(0, sends - RUNNING_SENDS.length) },
+        (_, index) => {
+          const growthIndex = RUNNING_SENDS.length + index + 1;
+          return bubble(
+            `running-growth-${String(growthIndex)}`,
+            at,
+            `Growth ${String(growthIndex)}`,
+          );
+        },
+      ),
+    ],
   };
 }
 
@@ -856,10 +869,12 @@ function Conversation(): ReactNode {
       },
       hasThreadTab: () => {
         const store = useEpicCanvasStore.getState();
-        return Object.values(store.canvasByTabId).some((canvas) =>
-          Object.values(canvas.tilesByInstanceId).some(
-            (tile) => tile?.type === "chat" && tile.id === THREAD_CHAT_ID,
-          ),
+        return Object.values(store.canvasByTabId).some(
+          (canvas) =>
+            canvas !== undefined &&
+            Object.values(canvas.tilesByInstanceId).some(
+              (tile) => tile?.type === "chat" && tile.id === THREAD_CHAT_ID,
+            ),
         );
       },
       appendSend: () => {

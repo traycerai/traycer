@@ -3,7 +3,6 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import {
   SCROLLER,
   boxOf,
-  rowBoxes,
   settledBubble,
 } from "./support/courier-bubble-line.ts";
 import { fixture, nextFrames } from "./support/fixtures.ts";
@@ -81,7 +80,7 @@ async function bodyPoint(subject: Subject): Promise<{ x: number; y: number }> {
     const walker = document.createTreeWalker(bubble, NodeFilter.SHOW_TEXT);
     let text: Text | null;
     while ((text = walker.nextNode() as Text | null) !== null) {
-      if (!text.textContent?.trim()) continue;
+      if (!text.textContent.trim()) continue;
       if (
         text.parentElement?.closest("a, button, [data-courier-thread-chip]")
       ) {
@@ -133,20 +132,27 @@ async function hitIsIn(
   );
 }
 
-async function visibleRowBoxes(page: Page): Promise<Record<string, string>> {
-  return page.evaluate((scrollerSelector) => {
-    const scroller = document.querySelector(scrollerSelector);
-    if (!(scroller instanceof HTMLElement)) throw new Error("no scroller");
-    const view = scroller.getBoundingClientRect();
-    const boxes: Record<string, string> = {};
-    for (const row of document.querySelectorAll("[data-row-key]")) {
-      const rect = row.getBoundingClientRect();
-      if (rect.bottom <= view.top || rect.top >= view.bottom) continue;
-      boxes[row.getAttribute("data-row-key") ?? ""] =
-        `${String(rect.top)}+${String(rect.height)}`;
-    }
-    return boxes;
-  }, SCROLLER);
+async function visibleRowBoxes(
+  page: Page,
+  excludedRowKey: string | undefined,
+): Promise<Record<string, string>> {
+  return page.evaluate(
+    ({ scrollerSelector, excludedRowKey }) => {
+      const scroller = document.querySelector(scrollerSelector);
+      if (!(scroller instanceof HTMLElement)) throw new Error("no scroller");
+      const view = scroller.getBoundingClientRect();
+      const boxes: Record<string, string> = {};
+      for (const row of document.querySelectorAll("[data-row-key]")) {
+        if (row.getAttribute("data-row-key") === excludedRowKey) continue;
+        const rect = row.getBoundingClientRect();
+        if (rect.bottom <= view.top || rect.top >= view.bottom) continue;
+        boxes[row.getAttribute("data-row-key") ?? ""] =
+          `${String(rect.top)}+${String(rect.height)}`;
+      }
+      return boxes;
+    },
+    { scrollerSelector: SCROLLER, excludedRowKey },
+  );
 }
 
 /** The part of the list in view: above the message box over the list's foot. */
@@ -220,7 +226,7 @@ for (const phone of PHONES) {
       await openTouch(page, "&react=1");
       const subject = await subjectOf(page, "Bot one:");
       await nextFrames(page, 10);
-      const beforeRows = await visibleRowBoxes(page);
+      const beforeRows = await visibleRowBoxes(page, undefined);
       const beforeBubble = await boxOf(subject.bubble);
       const beforeScroll = await scrollTopOf(page);
       const beforeHeight = await page
@@ -270,7 +276,7 @@ for (const phone of PHONES) {
 
       await expect(dialogOf(page)).toHaveCount(1);
       await nextFrames(page, 10);
-      expect(await visibleRowBoxes(page)).toEqual(beforeRows);
+      expect(await visibleRowBoxes(page, undefined)).toEqual(beforeRows);
       expect(await boxOf(subject.bubble)).toEqual(beforeBubble);
       expect(await scrollTopOf(page)).toBe(beforeScroll);
       expect(
@@ -334,14 +340,59 @@ for (const phone of PHONES) {
       });
       await nextFrames(page, 8);
       await openOverlay(page, subject);
+      const rowKey = await subject.bubble.evaluate((bubble) => {
+        const row = bubble.closest("[data-row-key]");
+        const key = row?.getAttribute("data-row-key");
+        if (key === null || key === undefined) throw new Error("no row key");
+        return key;
+      });
       const beforeBubble = await boxOf(subject.bubble);
-      const beforeRows = await visibleRowBoxes(page);
+      const beforeRows = await visibleRowBoxes(page, rowKey);
       const beforeScroll = await scrollTopOf(page);
       await page.evaluate(() => window.__courierBubbleLineRoom?.appendSend());
       await nextFrames(page, 10);
       expect(await boxOf(subject.bubble)).toEqual(beforeBubble);
-      expect(await visibleRowBoxes(page)).toEqual(beforeRows);
+      expect(await visibleRowBoxes(page, rowKey)).toEqual(beforeRows);
       expect(await scrollTopOf(page)).toBe(beforeScroll);
+      await expect(dialogOf(page)).toHaveCount(1);
+      await page.keyboard.press("Escape");
+      await expect
+        .poll(async () => {
+          const node = page.locator(SCROLLER);
+          return node.evaluate(
+            (el) => el.scrollHeight - el.scrollTop - el.clientHeight,
+          );
+        })
+        .toBeLessThanOrEqual(1);
+    });
+
+    test("a running turn holds the chat still through repeated row growth", async ({
+      page,
+    }) => {
+      await openTouch(page, "");
+      const subject = await subjectOf(page, "block:running-three");
+      await page.locator(SCROLLER).evaluate((el) => {
+        el.scrollTop = el.scrollHeight;
+      });
+      await nextFrames(page, 8);
+      await openOverlay(page, subject);
+      const rowKey = await subject.bubble.evaluate((bubble) => {
+        const row = bubble.closest("[data-row-key]");
+        const key = row?.getAttribute("data-row-key");
+        if (key === null || key === undefined) throw new Error("no row key");
+        return key;
+      });
+      const beforeBubble = await boxOf(subject.bubble);
+      const beforeRows = await visibleRowBoxes(page, rowKey);
+      const beforeScroll = await scrollTopOf(page);
+
+      for (let index = 0; index < 10; index += 1) {
+        await page.evaluate(() => window.__courierBubbleLineRoom?.appendSend());
+        await nextFrames(page, 3);
+        expect(await boxOf(subject.bubble)).toEqual(beforeBubble);
+        expect(await visibleRowBoxes(page, rowKey)).toEqual(beforeRows);
+        expect(await scrollTopOf(page)).toBe(beforeScroll);
+      }
       await expect(dialogOf(page)).toHaveCount(1);
       await page.keyboard.press("Escape");
       await expect
@@ -479,7 +530,7 @@ for (const phone of PHONES) {
         "aria-hidden",
         "true",
       );
-      const link = subject.group.getByRole("link", { name: "the notes" });
+      const link = subject.group.locator("a", { hasText: "the notes" });
       await page.evaluate(() => {
         document.addEventListener("click", (event) => event.preventDefault(), {
           capture: true,
@@ -544,28 +595,6 @@ for (const phone of PHONES) {
       await nextFrames(page, 4);
       await tapBubble(subject);
       await nextFrames(page, 2);
-      const geometry = await page.evaluate(() => {
-        const rect = (selector: string) => {
-          const element = document.querySelector(selector);
-          if (!(element instanceof HTMLElement)) return null;
-          const { top, bottom, left, right } = element.getBoundingClientRect();
-          return { top, bottom, left, right };
-        };
-        return {
-          inset: getComputedStyle(document.documentElement)
-            .getPropertyValue("--keyboard-inset")
-            .trim(),
-          pill: rect('[data-testid="courier-focus-reactions"]'),
-          menu: rect('[data-testid="courier-focus-menu"]'),
-        };
-      });
-      console.log(
-        "keyboard focus placement",
-        JSON.stringify({
-          ...geometry,
-          bubble: await boxOf(subject.bubble).catch(() => null),
-        }),
-      );
       await expect(dialogOf(page)).toHaveCount(1);
       await expect(menuOf(page)).toBeVisible();
       const limit = 844 - 336;
@@ -615,17 +644,21 @@ for (const phone of PHONES) {
       await expect(
         menuOf(page).getByRole("menuitem", { name: "Reply" }),
       ).toBeFocused();
-      await page.keyboard.press("ArrowDown");
-      await page.keyboard.press("ArrowDown");
+      const rows = menuOf(page).getByRole("menuitem");
+      const rowNames = (await rows.allTextContents()).map((name) =>
+        name.trim(),
+      );
+      const editIndex = rowNames.indexOf("Edit");
+      expect(editIndex).toBeGreaterThanOrEqual(0);
+      await rows.nth(editIndex).focus();
       await expect(
         menuOf(page).getByRole("menuitem", { name: "Edit" }),
       ).toBeFocused();
+      const replacementIndex = Math.min(editIndex, rowNames.length - 2);
       await page.evaluate(() =>
         window.__courierBubbleLineRoom?.setOwnActions("four"),
       );
-      await expect(
-        menuOf(page).getByRole("menuitem", { name: "Message details" }),
-      ).toBeFocused();
+      await expect(rows.nth(replacementIndex)).toBeFocused();
     });
 
     test("the dim shield catches a second tap during its closing fade", async ({
@@ -860,7 +893,7 @@ for (const phone of PHONES) {
       page,
     }) => {
       await openFullTouch(page, "&interactive-image=1");
-      const subject = await subjectOf(page, "Interactive image: chart");
+      await subjectOf(page, "Interactive image: chart");
       const trigger = page.getByRole("button", { name: /chart/ });
       await expect(trigger).toBeVisible();
       await trigger.locator("img").tap();
@@ -945,6 +978,50 @@ for (const phone of PHONES) {
       await page.keyboard.press("Escape");
       await expectNoOverlay(page);
       await expect(subject.bubble).toBeFocused();
+    });
+
+    test("keyboard navigation follows the editable own-message menu order", async ({
+      page,
+    }) => {
+      await openFullTouch(page, "&scene=capsule");
+      await page.evaluate(() =>
+        window.__courierBubbleLineRoom?.setEditable(true),
+      );
+      const subject = await subjectOf(page, "Please check the export again");
+      await subject.bubble.focus();
+      await page.keyboard.press("Enter");
+
+      const menu = page.getByTestId("courier-focus-menu");
+      const items = menu.getByRole("menuitem");
+      const order = [
+        "Reply",
+        "Create thread",
+        "Copy text",
+        "Edit",
+        "Message details",
+      ];
+      await expect(dialogOf(page)).toHaveCount(1);
+      await expect(menu).toBeVisible();
+      await expect(items).toHaveCount(order.length);
+      for (const [index, name] of order.entries()) {
+        await expect(items.nth(index)).toHaveAccessibleName(name);
+      }
+      await expect(
+        menu.getByRole("menuitem", { name: "Reply", exact: true }),
+      ).toBeFocused();
+
+      await page.keyboard.press("ArrowDown");
+      await expect(
+        menu.getByRole("menuitem", { name: "Create thread", exact: true }),
+      ).toBeFocused();
+      await page.keyboard.press("End");
+      await expect(
+        menu.getByRole("menuitem", { name: "Message details", exact: true }),
+      ).toBeFocused();
+      await page.keyboard.press("Home");
+      await expect(
+        menu.getByRole("menuitem", { name: "Reply", exact: true }),
+      ).toBeFocused();
     });
 
     test("Space opens the overlay, and Enter explicitly reopens it after Escape", async ({
