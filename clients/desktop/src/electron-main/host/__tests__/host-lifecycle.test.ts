@@ -395,8 +395,27 @@ describe("canReachHostWebsocketUrl", () => {
     expect(tlsConnect).toHaveBeenCalledWith({
       host: "127.0.0.1",
       port: 45678,
-      rejectUnauthorized: false,
+      rejectUnauthorized: true,
     });
+  });
+
+  it("writes no request after a TLS handshake the certificate check rejected", async () => {
+    class RejectedTlsSocket extends EventEmitter {
+      destroy = vi.fn();
+      write = vi.fn((_request: string) => true);
+    }
+
+    const socket = new RejectedTlsSocket();
+    tlsConnect.mockImplementationOnce(() => {
+      queueMicrotask(() => socket.emit("error", new Error("certificate")));
+      return socket;
+    });
+
+    expect(await canReachHostWebsocketUrl("wss://127.0.0.1:45678/rpc")).toBe(
+      false,
+    );
+    expect(socket.write).not.toHaveBeenCalled();
+    expect(socket.destroy).toHaveBeenCalled();
   });
 });
 

@@ -14,7 +14,13 @@ import {
 // Every connection the probe opens goes through `net.createConnection` or, for
 // `wss`, `tls.connect`, so counting both is how "no connection was made" is
 // proved. The probe still connects for real.
-const attempts = vi.hoisted(() => ({ count: 0 }));
+const attempts = vi.hoisted(
+  (): {
+    count: number;
+    // The options each `tls.connect` was given.
+    tlsOptions: unknown[];
+  } => ({ count: 0, tlsOptions: [] }),
+);
 
 vi.mock("node:net", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:net")>();
@@ -33,6 +39,7 @@ vi.mock("node:tls", async (importOriginal) => {
     ...actual,
     connect: (...args: Parameters<typeof actual.connect>) => {
       attempts.count += 1;
+      attempts.tlsOptions.push(args[0]);
       return actual.connect(...args);
     },
   };
@@ -56,6 +63,7 @@ const closers: Array<() => void> = [];
 
 beforeEach(() => {
   attempts.count = 0;
+  attempts.tlsOptions.length = 0;
 });
 
 afterEach(() => {
@@ -229,7 +237,7 @@ describe("probeLocalHostEndpoint: the loopback guard", () => {
       question: UPGRADE,
     },
     {
-      case: "a `wss` host that is not this computer, which would skip certificate checks",
+      case: "a `wss` host that is not this computer",
       url: "wss://10.255.255.1:9/rpc",
       question: ANSWER,
     },
@@ -435,6 +443,29 @@ describe("probeLocalHostEndpoint: one deadline for the whole probe", () => {
       ).resolves.toBe(false);
 
       await server.closed;
+    },
+  );
+});
+
+describe("probeLocalHostEndpoint: a wss endpoint", () => {
+  // A plain TCP peer that ends the connection on the first bytes it gets stands
+  // for a handshake that cannot complete. No certificate or key is involved.
+  it.each([
+    { question: "answer", ask: ANSWER },
+    { question: "upgrade", ask: UPGRADE },
+  ])(
+    "verifies the certificate for the $question question, and answers false when the handshake fails",
+    async ({ ask }) => {
+      const server = await rawServer(null, true);
+      const wssUrl = server.url.replace("ws:", "wss:");
+
+      await expect(
+        settlesWithinASecond(probeLocalHostEndpoint(wssUrl, ask, 5_000)),
+      ).resolves.toBe(false);
+
+      expect(attempts.tlsOptions).toEqual([
+        expect.objectContaining({ rejectUnauthorized: true }),
+      ]);
     },
   );
 });

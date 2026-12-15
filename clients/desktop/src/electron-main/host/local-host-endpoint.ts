@@ -35,14 +35,12 @@ const UPGRADE_KEY = "dGhlIHNhbXBsZSBub25jZQ==";
  * and only on this computer's own address: a URL that is not `ws:`/`wss:` on a
  * literal loopback address answers `false` before any connection is made.
  *
- * The endpoint is the one the pid record names, and that record is what
- * authenticates it; it is not certified by a public CA. A `wss` endpoint is
- * therefore reached over TLS without verifying its certificate, and the
- * loopback guard above is what keeps that from ever reaching another machine.
- * TLS is still required there: writing a request before the handshake
- * completes would make a `wss` host look unreachable. The local host today
- * publishes `ws://127.0.0.1:<port>` only (`traycer-host`'s RPC server serves
- * no TLS).
+ * A `wss` endpoint must present a certificate Node's TLS client accepts: one
+ * that chains to a trusted root and names the loopback address. Any other
+ * certificate fails the handshake, and the probe answers `false`. The request
+ * is written only once the handshake completes; written before it, a `wss`
+ * host would look unreachable. The local host today publishes
+ * `ws://127.0.0.1:<port>` only (`traycer-host`'s RPC server serves no TLS).
  */
 export function probeLocalHostEndpoint(
   url: string,
@@ -89,7 +87,7 @@ export function probeLocalHostEndpoint(
 
   return new Promise((resolve) => {
     const socket: Socket = secure
-      ? createTlsConnection({ host, port, rejectUnauthorized: false })
+      ? createTlsConnection({ host, port, rejectUnauthorized: true })
       : createConnection({ host, port });
 
     // One deadline for the whole probe, from the connection's start. A socket
