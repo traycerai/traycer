@@ -28,6 +28,7 @@ import {
 import {
   admitDesktopDraftPublication,
   desktopLandingDraftAdmission,
+  desktopAllowedDraftIds,
   desktopLandingDraftIsDelivered,
   desktopLandingSends,
   type DesktopDraftDelivery,
@@ -177,6 +178,7 @@ import {
   completeLandingDraftDelete,
   landingDraftIsRetired,
   landingDraftMayRestore,
+  listedDraftsAllowedToRestore,
   landingDraftPresentation,
   pendingLandingDraftDeleteHostId,
   pendingLandingDraftDeletesForHost,
@@ -805,6 +807,17 @@ const sink: DraftMirrorSink = {
       install: () => {
         composerInstalls.install();
       },
+      allowedSyncIds: (ids) => {
+        const allowed = desktopAllowedDraftIds(ids);
+        return allowed === null
+          ? null
+          : new Set(
+              ids.filter(
+                (id) =>
+                  allowed.has(id) && !composerSubmittedDraftDeleteIsPending(id),
+              ),
+            );
+      },
       rememberSynced: (syncs) => {
         rememberListedSyncs(syncs, composerInstalls.installedAt);
       },
@@ -1022,12 +1035,19 @@ class ComposerListingInstalls {
     // work's continuations run between a row's reads and the install. A row
     // whose check throws fails alone, and every row taken off the queue
     // settles, so each apply reaches the `finally` that releases its images.
-    for (const row of this.waiting.splice(0)) {
+    const waiting = this.waiting.splice(0);
+    const allowed = listedDraftsAllowedToRestore(
+      waiting.map((row) => row.document.draftId),
+    );
+    for (const row of waiting) {
       try {
         if (
           applyWasAbandoned(row.stillCurrent, row.document) ||
           predatesComposerDelete(row.document) ||
-          rejectRetiredDraftDocument(row.document)
+          (allowed === null
+            ? rejectRetiredDraftDocument(row.document)
+            : !allowed.has(row.document.draftId) &&
+              handleRejectedDraftDocument(row.document))
         ) {
           row.settle(false);
         } else {
@@ -1087,6 +1107,10 @@ function rejectRetiredDraftDocument(document: DraftDocument): boolean {
   if (document.kind === "stash-entry") return false;
   if (document.kind !== "landing" && !desktopLandingSends()) return false;
   if (landingDraftMayRestore(document.draftId)) return false;
+  return handleRejectedDraftDocument(document);
+}
+
+function handleRejectedDraftDocument(document: DraftDocument): boolean {
   const retractHost = pendingLandingDraftRetractHostId(document.draftId);
   if (retractHost !== null) {
     void retractDraftThroughHost(retractHost, document.draftId);

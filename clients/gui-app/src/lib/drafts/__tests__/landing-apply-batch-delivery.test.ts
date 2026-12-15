@@ -76,6 +76,7 @@ function installMain(): {
       case "retirement-view":
         return {
           kind: "retirement-view",
+          deliveries: view,
           snapshot: { revision: 1, retiredIds: delivered ? [DRAFT_ID] : [] },
         };
       case "check-draft":

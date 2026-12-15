@@ -144,13 +144,15 @@ export function installDesktopLandingSends(next: LandingSendsBridge): void {
     if (receipt !== undefined)
       importDesktopLandingDraftRetirement(id, receipt, null);
   }
-  const retirement = callLandingRetirement({ kind: "retirement-view" });
-  if (retirement.kind === "retirement-view")
-    hearRetirements(retirement.snapshot);
   next.onChange((view) => {
     if (bridge === next) hearView(view, false);
   });
-  readLandingSendsView();
+  const initial = callLandingRetirement({ kind: "retirement-view" });
+  if (initial.kind === "retirement-view") hearRetirements(initial.snapshot);
+  hearView(
+    initial.kind === "retirement-view" ? initial.deliveries : null,
+    true,
+  );
 }
 
 /** Whether this window keeps its landing Sends in main (the desktop). */
@@ -271,6 +273,17 @@ export function desktopLandingDraftAdmission(
   const answer = callLandingRetirement({ kind: "check-draft", draftId });
   if (answer.kind !== "draft-checked") return "unavailable";
   return answer.delivered ? "retired" : "allowed";
+}
+
+/** One main turn for a synchronous group of reads. Never carry this
+ * answer across a wait, a store write, or into publication. A null batch
+ * leaves the caller on its single-row path. */
+export function desktopAllowedDraftIds(
+  ids: string[],
+): ReadonlySet<string> | null {
+  if (bridge === null || ids.length < 2) return null;
+  const reply = callLandingRetirement({ kind: "check-drafts", draftIds: ids });
+  return new Set(reply.kind === "drafts-checked" ? reply.allowedIds : []);
 }
 
 export function admitDesktopDraftPublication(
@@ -733,11 +746,6 @@ export function recordDesktopDraftDeliveries(
 
 function heard(response: LandingSendsResponse): void {
   if ("view" in response) hearView(response.view, false);
-}
-
-function readLandingSendsView(): void {
-  const answer = callLandingRetirement({ kind: "list" });
-  hearView(answer.kind === "listed" ? answer.view : null, true);
 }
 
 /**

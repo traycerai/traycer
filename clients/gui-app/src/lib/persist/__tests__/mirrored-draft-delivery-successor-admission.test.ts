@@ -1,9 +1,10 @@
 import {
   openRenderer,
+  mirroredDraft,
   start,
   editedContent,
 } from "./mirrored-draft-delivery.fixture";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { MESSAGE_CONTENT } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import {
   address,
@@ -220,4 +221,49 @@ it("keeps a newer edit after Clear and refuses the previously taken host draft",
   expect(after.composer.readComposerDraftSnapshot(address).draftId).toBe(
     edited.draftId,
   );
+});
+
+it("checks a composer listing in one turn and excludes a sibling retirement before its notice", async () => {
+  const { renderer, ledger } = await start();
+  ledger.hold("w1");
+  const offered = ["live-1", "delivered", "live-2"].map((draftId) =>
+    mirroredDraft({
+      draftId,
+      kind: "chat-composer",
+      chatId: draftId,
+      content: MESSAGE_CONTENT,
+    }),
+  );
+  const sibling = ledger.openWindow("other").landingSends;
+  expect(
+    sibling.call({
+      kind: "retire-draft",
+      draftId: "delivered",
+      clearRevision: 0,
+      deleteTarget: target,
+      hostDeleted: false,
+    }).kind,
+  ).toBe("draft-retired");
+  const calls = vi.spyOn(renderer.landingSends, "call");
+  expect(renderer.composer.applyComposerHostDocuments(offered)).toEqual([
+    expect.any(String),
+    null,
+    expect.any(String),
+  ]);
+  expect(calls).toHaveBeenCalledTimes(1);
+  expect(
+    sibling.call({
+      kind: "retire-draft",
+      draftId: "live-1",
+      clearRevision: 0,
+      deleteTarget: target,
+      hostDeleted: false,
+    }).kind,
+  ).toBe("draft-retired");
+  expect(renderer.composer.applyComposerHostDocuments(offered)).toEqual([
+    null,
+    null,
+    expect.any(String),
+  ]);
+  expect(calls).toHaveBeenCalledTimes(2);
 });

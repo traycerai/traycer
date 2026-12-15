@@ -1101,3 +1101,43 @@ describe("a window records a refused mint only when main kept it under main's cu
     },
   );
 });
+
+it("answers the dial's failure probe locally until this instance has a failed mint", async () => {
+  const { bridge, setEra } = bridgeFixture();
+  const era = vi.spyOn(bridge, "era");
+  const signIn = vi.spyOn(bridge, "signIn");
+  const tokens = createDesktopHostTokenSource(bridge);
+  const hosts = createReleasedHostMemory();
+  hosts.observeInstance(HOST_ID, "100");
+  const owner = hosts.currentInstance(HOST_ID);
+  const tracked = trackHostTokenMints(tokens, hosts);
+  await tokens.whenLoaded();
+  const probe = () => authnDidNotAnswer(tracked, USER_ID, HOST_ID);
+  expect(probe()).toBe(true);
+  expect(signIn).not.toHaveBeenCalled();
+  const ask = () =>
+    tokens.obtain(USER_ID, HOST_ID, true, {
+      signal: null,
+      owner,
+      observedNow: () => owner.observed,
+    });
+  await ask();
+  signIn.mockClear();
+  era.mockClear();
+  expect(probe()).toBe(true);
+  expect(signIn).not.toHaveBeenCalled();
+  expect(era).not.toHaveBeenCalled();
+  vi.spyOn(bridge, "obtain").mockResolvedValue({
+    outcome: { kind: "sign-in-rejected" },
+    era: 0,
+    held: false,
+    recorded: true,
+    signIn: FIXED_SIGN_IN_KEY,
+  });
+  await ask();
+  expect(probe()).toBe(false);
+  signIn.mockReturnValueOnce(null);
+  expect(probe()).toBe(true);
+  setEra(1);
+  expect(probe()).toBe(true);
+});
