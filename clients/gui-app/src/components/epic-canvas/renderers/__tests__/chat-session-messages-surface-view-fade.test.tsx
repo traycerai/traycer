@@ -439,8 +439,8 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
       />,
     );
     expect(recorder.calls).toHaveLength(1);
-    const firstFade = recorder.calls[0]?.animation;
-    expect(firstFade?.playState).toBe("running");
+    const firstFade = recorder.calls[0].animation;
+    expect(firstFade.playState).toBe("running");
 
     // Second switch while still running: no new animate call.
     view.rerender(
@@ -456,9 +456,7 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
     expect(recorder.calls).toHaveLength(1);
 
     // Once the first fade finishes, the next switch starts a new fade on the new container.
-    if (firstFade !== undefined) {
-      firstFade.playState = "finished";
-    }
+    firstFade.playState = "finished";
     view.rerender(
       <SurfaceHarness
         queryClient={queryClient}
@@ -498,8 +496,8 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
       />,
     );
     expect(recorder.calls).toHaveLength(1);
-    const activeFade = recorder.calls[0]?.animation;
-    expect(activeFade?.cancelCount).toBe(0);
+    const activeFade = recorder.calls[0].animation;
+    expect(activeFade.cancelCount).toBe(0);
 
     // Hide mid-fade: cancels the running animation.
     view.rerender(
@@ -512,7 +510,7 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
         surfaceVisible={false}
       />,
     );
-    expect(activeFade?.cancelCount).toBe(1);
+    expect(activeFade.cancelCount).toBe(1);
 
     // Reveal again: no new animation.
     view.rerender(
@@ -551,13 +549,13 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
       />,
     );
     expect(recorder.calls).toHaveLength(1);
-    const activeFade = recorder.calls[0]?.animation;
-    expect(activeFade?.cancelCount).toBe(0);
+    const activeFade = recorder.calls[0].animation;
+    expect(activeFade.cancelCount).toBe(0);
 
     act(() => {
       useThemeLibraryStore.setState({ panelAnimations: false });
     });
-    expect(activeFade?.cancelCount).toBe(1);
+    expect(activeFade.cancelCount).toBe(1);
   });
 
   it("does not animate when a different chat takes the surface with a different view", () => {
