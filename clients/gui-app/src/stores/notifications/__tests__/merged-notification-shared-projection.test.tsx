@@ -1,4 +1,5 @@
 import { createElement, type ReactNode } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as notificationContracts from "@traycer/protocol/host/notifications/contracts";
@@ -7,6 +8,12 @@ import type {
   HostNotificationsCloudFeedRowV110,
 } from "@traycer/protocol/host/notifications/contracts";
 import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
+import { HostRuntimeTestProvider } from "@/lib/host/__tests__/host-runtime-test-provider";
+import {
+  useConsumeBrowserAttention,
+  type BrowserAttentionTarget,
+} from "@/hooks/notifications/use-browser-attention";
+import { useOpenMobileNotificationCenter } from "@/hooks/notifications/use-open-mobile-notification-center";
 import { useNeedsYouPrompts } from "@/stores/task-bots/needs-you-prompts";
 import {
   cloudNotificationFeedId,
@@ -401,5 +408,67 @@ describe("shared merged notification projection", () => {
 
     expect(result.current[0]?.readAt).toBe(42);
     expect(parseCommon).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps browser consumption and mobile center subscribers stable across a same-count version bump", () => {
+    const first = cloudRow("entry-a", 10, "epic-1", null);
+    const summary = { totalCount: 2, unreadCount: 2, attentionCount: 1 };
+    act(() => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [first],
+        summary,
+        version: 1,
+      });
+    });
+
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    const wrapper = ({ children }: { readonly children: ReactNode }) =>
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(
+          NotificationFeedModeContext.Provider,
+          { value: "cloud" },
+          createElement(HostRuntimeTestProvider, null, children),
+        ),
+      );
+    const target: BrowserAttentionTarget = {
+      epicId: "epic-1",
+      hostId: "host-1",
+      sessionId: "session-1",
+      tabId: "tab-1",
+    };
+    const browserRenders = { current: 0 };
+    renderHook(
+      () => {
+        browserRenders.current += 1;
+        useConsumeBrowserAttention(target, false);
+      },
+      { wrapper },
+    );
+    const mobileRenders = { current: 0 };
+    renderHook(
+      () => {
+        mobileRenders.current += 1;
+        return useOpenMobileNotificationCenter();
+      },
+      { wrapper },
+    );
+
+    act(() => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [structuredClone(first)],
+        summary,
+        version: 2,
+      });
+    });
+
+    expect(browserRenders.current).toBe(1);
+    expect(mobileRenders.current).toBe(1);
   });
 });

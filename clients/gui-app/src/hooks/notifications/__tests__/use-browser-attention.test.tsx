@@ -15,7 +15,7 @@ vi.mock("@/stores/notifications/merged-notifications", () => ({
   useMergedNotificationSelector: (
     select: (rows: readonly unknown[]) => unknown,
   ) => select(rowsState.current),
-  useMergedNotificationsActions: () => ({ markAsRead: actionsState.current }),
+  useNotificationReadActions: () => ({ markAsRead: actionsState.current }),
 }));
 
 import {

@@ -20,7 +20,7 @@ import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { dialableHostEndpoint } from "@/lib/host/transport-key";
 import {
   useMergedNotificationRow,
-  useMergedNotificationsActions,
+  useNotificationReadActions,
   type MergedNotificationsActions,
 } from "@/stores/notifications/merged-notifications";
 import {
@@ -74,7 +74,7 @@ export function NotificationFocusBridge(): null {
   );
   const effectiveHostId = useEffectiveHostId();
   const { activate } = useNotificationActivation();
-  const actions = useMergedNotificationsActions();
+  const actions = useNotificationReadActions();
   useOccurrenceReadDelivery(actions.markCloudEntryRead);
 
   const parsed = useMemo(

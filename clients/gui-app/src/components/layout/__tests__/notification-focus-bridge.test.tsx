@@ -56,22 +56,9 @@ vi.mock("@/stores/notifications/merged-notifications", async (importActual) => {
     >();
   return {
     ...actual,
-    useMergedNotificationsActions: () => ({
+    useNotificationReadActions: () => ({
       markAsRead,
       markCloudEntryRead,
-      markAllAsRead: vi.fn(),
-      loadMoreHost: vi.fn(),
-      canLoadMoreHost: false,
-      isLoadingMoreHost: false,
-      hasHostLoadError: false,
-      loadMoreAttention: vi.fn(),
-      canLoadMoreAttention: false,
-      isLoadingMoreAttention: false,
-      hasAttentionLoadError: false,
-      loadMoreUnreadRecent: vi.fn(),
-      canLoadMoreUnreadRecent: false,
-      isLoadingMoreUnreadRecent: false,
-      hasUnreadRecentLoadError: false,
     }),
   };
 });

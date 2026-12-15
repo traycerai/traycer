@@ -2,7 +2,7 @@ import { weakMapMemoize } from "reselect";
 import { useEffect, useRef } from "react";
 import {
   useMergedNotificationSelector,
-  useMergedNotificationsActions,
+  useNotificationReadActions,
   type MergedNotificationRow,
 } from "@/stores/notifications/merged-notifications";
 
@@ -58,7 +58,7 @@ export function useConsumeBrowserAttention(
   const rows = useMergedNotificationSelector((rows) =>
     key === null ? NO_ATTENTION : (byBrowser(rows).get(key) ?? NO_ATTENTION),
   );
-  const { markAsRead } = useMergedNotificationsActions();
+  const { markAsRead } = useNotificationReadActions();
   const { epicId, hostId, sessionId, tabId } = target;
   const consumed = useRef(new Set<string>());
   const foreground = useRef(false);

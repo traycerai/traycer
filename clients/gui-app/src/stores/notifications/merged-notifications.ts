@@ -86,7 +86,6 @@ import {
   entriesContribution,
   getNotificationHostPlane,
   subscribeNotificationPlanes,
-  hostPlaneReadingOf,
   hostRowsInMergedSet,
   mergedCopyDeltaContribution,
   otherOriginReading,
@@ -502,6 +501,11 @@ function useNotificationSnapshot<T>(read: () => T): T {
 
 const EMPTY_ROWS: readonly MergedNotificationRow[] = [];
 
+const roomEntriesById = weakMapMemoize(
+  (entries: readonly NotificationEntry[]) =>
+    new Map(entries.map((entry) => [entry.id, entry])),
+);
+
 const clientRows = weakMapMemoize(
   (
     appLocalById: Readonly<Record<string, AppLocalNotificationEntry>>,
@@ -512,7 +516,7 @@ const clientRows = weakMapMemoize(
     const rows: MergedNotificationRow[] = [];
     for (const id of appLocalIds)
       rows.push(rowFromAppLocalEntry(appLocalById[id]));
-    const globalById = new Map(globalEntries.map((entry) => [entry.id, entry]));
+    const globalById = roomEntriesById(globalEntries);
     for (const id of globalIds) {
       const entry = globalById.get(id);
       if (entry !== undefined) rows.push(rowFromGlobalEntry(entry));
@@ -1139,9 +1143,9 @@ export function useMergedNotificationRow(
           : null,
       globalEntry:
         parsed.source === "global"
-          ? (useNotificationsStore
-              .getState()
-              .entries.find((entry) => entry.id === id) ?? null)
+          ? (roomEntriesById(useNotificationsStore.getState().entries).get(
+              id,
+            ) ?? null)
           : null,
       hostOriginId: origin ?? notificationHostId,
     });
@@ -1342,30 +1346,23 @@ export function useNotificationCenterHostState(): NotificationCenterHostState {
   const notificationHostId = useNotificationResolveHostId();
   const hostEntry = useHostDirectoryEntry(notificationHostId ?? "");
   const feedMode = useNotificationFeedMode();
-  const localSummary = useHostNotificationsStore(selectHostNotificationSummary);
-  const cloudSummary = useCloudNotificationsStore((state) => state.summary);
-  const currentCopyVersion = useCloudNotificationsStore(
-    (state) => state.copyVersion,
-  );
-  const awaitingCopyDelta = useHostNotificationsStore(
-    (state) =>
-      hostPlaneReadingOf(state, currentCopyVersion) === "awaiting" ||
-      Object.values(state.otherOrigins).some(
-        (slice) => otherOriginReading(slice, currentCopyVersion) === "awaiting",
-      ),
-  );
-  // In cloud mode the host planes can still add rows the cloud copy cannot
-  // hold yet, so a null in either lane - or any origin whose delta for the
-  // reported copy has not arrived - makes the unified center partial rather
-  // than pretending the other lane is complete truth.
-  const summary = feedMode === "cloud" ? cloudSummary : localSummary;
-  return {
-    hostLabel: hostEntry?.label ?? null,
-    isPartial:
+  const isPartial = useNotificationSnapshot(() => {
+    if (
       notificationHostId === null ||
-      summary === null ||
-      (feedMode === "cloud" && (localSummary === null || awaitingCopyDelta)),
-  };
+      selectHostNotificationSummary(useHostNotificationsStore.getState()) ===
+        null
+    )
+      return true;
+    if (feedMode !== "cloud") return false;
+    if (useCloudNotificationsStore.getState().summary === null) return true;
+    // Every origin can still supply rows the cloud copy does not hold.
+    const plane = getNotificationHostPlane();
+    return (
+      plane.reading === "awaiting" ||
+      plane.otherOrigins.some((origin) => origin.reading === "awaiting")
+    );
+  });
+  return { hostLabel: hostEntry?.label ?? null, isPartial };
 }
 
 /**
@@ -1418,7 +1415,19 @@ function hostOriginWriteAuthorized(): boolean {
   return cloudAuthorizedNow();
 }
 
-export function useMergedNotificationsActions(): MergedNotificationsActions {
+type NotificationReadActions = Pick<
+  MergedNotificationsActions,
+  "markAsRead" | "markCloudEntryRead" | "markEntityAsRead"
+>;
+
+// Reading a row or acknowledging a click never depends on a page cursor or
+// the version a bulk gesture would cover. Keep the same live dispatch guards
+// for these callers and the notification center.
+export function useNotificationReadActions(): NotificationReadActions {
+  return useNotificationReadDispatch().readActions;
+}
+
+function useNotificationReadDispatch() {
   const originatingAccountId = useAuthStore(
     (state) => state.contextMetadata?.userId ?? null,
   );
@@ -1443,47 +1452,6 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
       ] !== undefined,
     [],
   );
-  /**
-   * ONE reading of "does this call name the local partition?", spent by every
-   * request below that attaches `home` AND by the dispatch floors that some of
-   * them claim for it.
-   *
-   * Hoisted here rather than repeated per call because a floor derived from a
-   * second copy of this condition is a floor that can disagree with the frame
-   * it is supposed to be about - which is the whole defect the floors exist to
-   * close, reintroduced one layer up.
-   */
-  const sendsHomeSelector = feedMode === "cloud";
-  /**
-   * The same reading for a bulk write, which also leaves `home` out to a host
-   * this client is a delta reader of (`HostFeedBulkVariables.wholeOrigin`).
-   * `mapVariables` and the dispatch floor both read it, so a frame never
-   * carries a selector no floor was claimed for.
-   */
-  const bulkSendsHome = (variables: HostFeedBulkVariables): boolean =>
-    sendsHomeSelector && !variables.wholeOrigin;
-  /**
-   * The `list` floor, written ONCE for the three pagination mutations below.
-   *
-   * They are byte-identical in this respect, and three copies of a floor is
-   * three chances to add a fourth pager without one. `list` is the member this
-   * class nearly lost: its `@2.2 -> @1.0` downgrade refuses a request carrying
-   * `home`, which reads like protection until you notice a downgrade bridges
-   * MAJORS. A rollback to `@2.1` or `@2.0` never reaches it - the transport
-   * projects the params through the older MINOR's plain `z.object`, which
-   * strips `home` and succeeds - so the peer merges whole-origin rows into the
-   * cloud lane and answers 200.
-   */
-  const partitionedListFloor = (): RequiredHostMethodVersion | null =>
-    sendsHomeSelector
-      ? {
-          method: "host.notifications.list",
-          version: {
-            major: NOTIFICATIONS_PARTITIONED_LIST_MAJOR,
-            minor: NOTIFICATIONS_PARTITIONED_LIST_MINOR,
-          },
-        }
-      : null;
   // Bound to the host that OWNS the notification streams, not the app-wide
   // active host. Every mutation below addresses a row that came from that
   // host's origin store (or its relayed cloud lane), so routing them anywhere
@@ -1509,56 +1477,8 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
   }, [client, cloudFeedPeerHostId, hostBinding]);
   const queryClient = useQueryClient();
   const globalMarkAsRead = useNotificationsStore((state) => state.markAsRead);
-  const globalMarkAllAsRead = useNotificationsStore(
-    (state) => state.markAllAsRead,
-  );
   const appLocalMarkAsRead = useAppLocalNotificationsStore(
     (state) => state.markAsRead,
-  );
-  const appLocalMarkAllAsRead = useAppLocalNotificationsStore(
-    (state) => state.markAllAsRead,
-  );
-  const globalClearAll = useNotificationsStore((state) => state.clearAll);
-  const appLocalClearAll = useAppLocalNotificationsStore(
-    (state) => state.clearAll,
-  );
-  const hostNextCursor = useHostNotificationsStore(
-    selectHostNotificationRecentCursor,
-  );
-  const hostAttentionCursor = useHostNotificationsStore(
-    selectHostNotificationAttentionCursor,
-  );
-  const hostUnreadRecentCursor = useHostNotificationsStore(
-    selectHostNotificationUnreadRecentCursor,
-  );
-  const unreadRecentHasLoadedOnce = useHostNotificationsStore(
-    selectHostNotificationUnreadRecentHasLoadedOnce,
-  );
-  const hasHostLoadError = useHostNotificationsStore(
-    (state) => state.recentStatus === "error",
-  );
-  const hasAttentionLoadError = useHostNotificationsStore(
-    (state) => state.attentionStatus === "error",
-  );
-  const hasUnreadRecentLoadError = useHostNotificationsStore(
-    (state) => state.unreadRecentStatus === "error",
-  );
-  const cloudVersion = useCloudNotificationsStore((state) => state.version);
-  const cloudSessionEpoch = useCloudNotificationsStore(
-    (state) => state.sessionEpoch,
-  );
-  const cloudConnectionState = useCloudNotificationsStore(
-    (state) => state.connectionState,
-  );
-
-  // Bulk gestures and cursors describe one rendered feed. A replacement may
-  // reuse its version, so matching the version alone cannot establish ownership.
-  const renderedFeed = useMemo(
-    (): NotificationFeedDispatchContext => ({
-      feedMode,
-      sessionEpoch: cloudSessionEpoch,
-    }),
-    [feedMode, cloudSessionEpoch],
   );
   const isCurrentFeed = useCallback(
     (feed: NotificationFeedDispatchContext): boolean =>
@@ -1703,6 +1623,454 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
       },
     },
   });
+  const markHostRead = useHostMutation<
+    HostRpcRegistry,
+    "host.notifications.markRead",
+    HostNotificationMutationContext,
+    { readonly feedId: string; readonly sourceId: string }
+  >({
+    client,
+    method: "host.notifications.markRead",
+    mapVariables: (variables) => {
+      if (
+        liveFeedMode.current === "upgrade-required" ||
+        !Object.hasOwn(
+          useHostNotificationsStore.getState().byId,
+          variables.sourceId,
+        ) ||
+        !hostOriginWriteAuthorized()
+      ) {
+        throw new NotificationFeedChangedError("host.notifications.markRead");
+      }
+      return { kind: "ids", ids: [variables.sourceId] };
+    },
+    options: {
+      mutationKey: notificationsMutationKeys.markRead(),
+      onMutate: () => captureHostNotificationMutationContext(client),
+      onSuccess: (_data, variables, context) => {
+        if (!isCurrentHostNotificationMutation(client, context)) return;
+        useHostNotificationsStore
+          .getState()
+          .markReadLocally(
+            [variables.sourceId],
+            Date.now(),
+            context.snapshotEpoch,
+          );
+        // Tab/sidebar indicators are otherwise refreshed only by this row's
+        // `readStateChanged` echo on the feed stream; invalidate here too so
+        // a successful mark-read clears them over the unary channel even
+        // while that stream is down.
+        invalidateIndicatorsForHostRow(
+          queryClient,
+          client,
+          context.hostId,
+          variables.sourceId,
+        );
+      },
+      onError: (error, _variables, context) => {
+        if (error instanceof NotificationFeedChangedError) return;
+        if (!isCurrentHostNotificationMutation(client, context)) return;
+        toastFromHostError(error, "Couldn't mark the notification as read.");
+      },
+    },
+  });
+
+  // Another origin's rows mutate through that origin's own host, never the
+  // notification host: its rows live in that host's store alone. Each write
+  // re-projects that host's stream, whose next delta carries the change; the
+  // local write below only shows it before then.
+  // That host's dots read its own `indicatorState` again once it leaves the
+  // fork-only set (`useCloudIndicatorRows`), so each write through it
+  // re-asks that cache, as the notification host's writes do, whether or not
+  // the local write lands.
+  const invalidateOriginIndicators = (hostId: string): void => {
+    invalidateNotificationIndicators(
+      queryClient,
+      hostId,
+      resolveNamedHostClient(hostBinding, hostId),
+    );
+  };
+  const otherOriginMarkRead = useHostMutation<
+    HostRpcRegistry,
+    "host.notifications.markRead",
+    OtherOriginMutationContext,
+    OtherOriginRowVariables
+  >({
+    client: (variables) =>
+      resolveNamedHostClient(hostBinding, variables.hostId),
+    method: "host.notifications.markRead",
+    mapVariables: (variables) => {
+      if (
+        liveFeedMode.current !== "cloud" ||
+        !otherOriginRowListed(variables.hostId, variables.sourceId) ||
+        !hostOriginWriteAuthorized()
+      ) {
+        throw new NotificationFeedChangedError("host.notifications.markRead");
+      }
+      return { kind: "ids", ids: [variables.sourceId] };
+    },
+    options: {
+      mutationKey: notificationsMutationKeys.markRead(),
+      onMutate: (variables) => captureOtherOriginContext(variables.hostId),
+      onSuccess: (_data, variables, context) => {
+        useHostNotificationsStore
+          .getState()
+          .markOriginReadLocally(
+            context.hostId,
+            [variables.sourceId],
+            Date.now(),
+            context.epoch,
+          );
+        invalidateOriginIndicators(context.hostId);
+      },
+      onError: (error) => {
+        if (error instanceof NotificationFeedChangedError) return;
+        toastFromHostError(error, "Couldn't mark the notification as read.");
+      },
+    },
+  });
+  // Another origin's row, through its own host. Whole-origin, as every
+  // `markRead` is, so it takes the verdict gate.
+  const otherOriginMarkReadMutate = otherOriginMarkRead.mutate;
+  const markOtherOriginRowRead = useCallback(
+    (hostId: string, sourceId: string): void => {
+      if (
+        liveFeedMode.current !== "cloud" ||
+        !otherOriginRowListed(hostId, sourceId) ||
+        !hostOriginWriteAuthorized()
+      ) {
+        return;
+      }
+      otherOriginMarkReadMutate({ hostId, sourceId });
+    },
+    [otherOriginMarkReadMutate],
+  );
+  const markHostReadMutate = markHostRead.mutate;
+  const markHostRowRead = useCallback(
+    (feedId: string, parsed: ParsedFeedId): void => {
+      if (parsed.originHostId !== null) {
+        markOtherOriginRowRead(parsed.originHostId, parsed.sourceId);
+        return;
+      }
+      if (
+        !Object.hasOwn(
+          useHostNotificationsStore.getState().byId,
+          parsed.sourceId,
+        )
+      )
+        return;
+      // Both halves, matching `markAllAsRead` / `clearAll`. A retained
+      // `host:` row outlives the host that minted it, and after that
+      // disconnect the client can still be non-null while
+      // `notificationHostId` is already null - dispatching then sends an
+      // unbound mutation whose only visible effect is an error toast on a
+      // row that was never going to update.
+      if (client === null || notificationHostId === null) return;
+      // Whole-origin in EVERY mode: `markRead` has no `home` selector, and
+      // a retained `host:` row in cloud mode can name an epic that is
+      // cloud-homed by the time the click lands.
+      if (!hostOriginWriteAuthorized()) return;
+      markHostReadMutate({ feedId, sourceId: parsed.sourceId });
+    },
+    [markOtherOriginRowRead, client, notificationHostId, markHostReadMutate],
+  );
+
+  const readActions = useMemo<NotificationReadActions>(
+    () => ({
+      markAsRead: (target) => {
+        if (liveFeedMode.current === "upgrade-required") return;
+        const feedId = typeof target === "string" ? target : target.feedId;
+        const parsed = parseFeedId(feedId);
+        if (parsed === null) return;
+        if (parsed.source === "app-local") {
+          if (
+            !Object.hasOwn(
+              useAppLocalNotificationsStore.getState().byId,
+              parsed.sourceId,
+            )
+          )
+            return;
+          appLocalMarkAsRead(parsed.sourceId, Date.now());
+          return;
+        }
+        if (parsed.source === "cloud") {
+          if (
+            typeof target === "string" ||
+            !canMutateCloudEntry(parsed.sourceId, originatingAccountId)
+          )
+            return;
+          const readAt = Date.now();
+          const overlayToken = nextCloudEntryReadOverlayToken();
+          const cloudStore = useCloudNotificationsStore.getState();
+          cloudStore.markReadLocally(target.sourceId, readAt);
+          cloudStore.beginEntryReadOverlay({
+            entryId: target.sourceId,
+            readAt,
+            token: overlayToken,
+            accountId: originatingAccountId,
+            overlayEpoch: cloudStore.overlayEpoch,
+          });
+          cloudMarkRead.mutate({
+            entryId: target.sourceId,
+            readAt,
+            overlayToken,
+            bulkFeed: null,
+            byOccurrence: false,
+            mutationContext: { originatingAccountId, current: null },
+          });
+          return;
+        }
+        if (parsed.source === "host") {
+          markHostRowRead(feedId, parsed);
+          return;
+        }
+        // Only `global` remains once the three cases above return.
+        if (
+          !useNotificationsStore.getState().entryIds.includes(parsed.sourceId)
+        )
+          return;
+        // The Notifications room is account-backed Yjs state. Its stream is
+        // closed on verdict loss but the replica stays rendered, so a local
+        // transaction made now is an offline delta the reopen reconciles
+        // upstream - a cloud write deferred past the authorization that
+        // withheld it. Same rule as the cloud-feed leg above, and the same
+        // dispatch-time read.
+        if (!cloudAuthorizedNow()) return;
+        globalMarkAsRead(parsed.sourceId);
+      },
+      markCloudEntryRead: async (entryId, clickAccountId) => {
+        if (
+          liveFeedMode.current !== "cloud" ||
+          !cloudFeedAuthorizedNow(clickAccountId)
+        ) {
+          return "failed";
+        }
+        const readAt = Date.now();
+        const overlayToken = nextCloudEntryReadOverlayToken();
+        const cloudStore = useCloudNotificationsStore.getState();
+        cloudStore.markReadLocally(entryId, readAt);
+        cloudStore.beginEntryReadOverlay({
+          entryId,
+          readAt,
+          token: overlayToken,
+          accountId: clickAccountId,
+          overlayEpoch: cloudStore.overlayEpoch,
+        });
+        try {
+          const result = await cloudMarkRead.mutateAsync({
+            entryId,
+            readAt,
+            overlayToken,
+            bulkFeed: null,
+            byOccurrence: true,
+            mutationContext: {
+              originatingAccountId: clickAccountId,
+              current: null,
+            },
+          });
+          return result.status === "applied" ? "applied" : "failed";
+        } catch {
+          return "failed";
+        }
+      },
+      markEntityAsRead: (originHostId, entity) => {
+        if (
+          liveFeedMode.current !== "cloud" ||
+          !cloudFeedAuthorizedNow(originatingAccountId)
+        ) {
+          return;
+        }
+        const consumptionFeed = captureCurrentFeed();
+        // Selection, single-flight, backoff and the retry timer all live in
+        // the driver: they have to outlive this render and stay single-flight
+        // across every caller. There is no cloud mark-many RPC, so the driver
+        // serializes per entry the way `markAllAsRead` does.
+        requestCloudEntityRead(originHostId, entity, {
+          isActive: () =>
+            isCurrentFeed(consumptionFeed) &&
+            cloudFeedAuthorizedNow(originatingAccountId),
+          markRead: async (entryId) => {
+            // Thrown rather than skipped: the driver records a resolved
+            // `markRead` as done, and a withdrawn verdict is not done - it is
+            // a retry once the session is verified again.
+            if (!canMutateCloudEntry(entryId, originatingAccountId)) {
+              throw new Error("cloud feed entry unavailable");
+            }
+            const readAt = Date.now();
+            const overlayToken = nextCloudEntryReadOverlayToken();
+            const currentStore = useCloudNotificationsStore.getState();
+            currentStore.beginEntryReadOverlay({
+              entryId,
+              readAt,
+              token: overlayToken,
+              accountId: originatingAccountId,
+              overlayEpoch: currentStore.overlayEpoch,
+            });
+            const result = await cloudMarkRead.mutateAsync({
+              entryId,
+              readAt,
+              overlayToken,
+              bulkFeed: consumptionFeed,
+              byOccurrence: false,
+              mutationContext: { originatingAccountId, current: null },
+            });
+            // `unavailable` is a refusal, not a transport failure - the
+            // mutation resolves, so the driver has to be told explicitly or it
+            // would record a success the server never performed.
+            if (result.status === "unavailable") {
+              throw new Error("cloud feed unavailable");
+            }
+          },
+          now: () => Date.now(),
+          random: () => Math.random(),
+        });
+      },
+    }),
+    [
+      globalMarkAsRead,
+      appLocalMarkAsRead,
+      markHostRowRead,
+      captureCurrentFeed,
+      isCurrentFeed,
+      canMutateCloudEntry,
+      originatingAccountId,
+      cloudMarkRead,
+    ],
+  );
+  return {
+    readActions,
+    originatingAccountId,
+    feedMode,
+    feedModeSettling,
+    liveFeedMode,
+    liveFeedModeSettling,
+    canMutateCloudEntry,
+    notificationHostId,
+    client,
+    hostBinding,
+    cloudFeedClient,
+    queryClient,
+    isCurrentFeed,
+    requireCurrentFeed,
+    captureCloudMutationContext,
+    isCurrentCloudMutation,
+    recordCloudConfirmedWrite,
+    cloudMarkRead,
+    invalidateOriginIndicators,
+  };
+}
+
+export function useMergedNotificationsActions(): MergedNotificationsActions {
+  const {
+    readActions,
+    originatingAccountId,
+    feedMode,
+    feedModeSettling,
+    liveFeedMode,
+    liveFeedModeSettling,
+    canMutateCloudEntry,
+    notificationHostId,
+    client,
+    hostBinding,
+    cloudFeedClient,
+    queryClient,
+    isCurrentFeed,
+    requireCurrentFeed,
+    captureCloudMutationContext,
+    isCurrentCloudMutation,
+    recordCloudConfirmedWrite,
+    cloudMarkRead,
+    invalidateOriginIndicators,
+  } = useNotificationReadDispatch();
+  /**
+   * ONE reading of "does this call name the local partition?", spent by every
+   * request below that attaches `home` AND by the dispatch floors that some of
+   * them claim for it.
+   *
+   * Hoisted here rather than repeated per call because a floor derived from a
+   * second copy of this condition is a floor that can disagree with the frame
+   * it is supposed to be about - which is the whole defect the floors exist to
+   * close, reintroduced one layer up.
+   */
+  const sendsHomeSelector = feedMode === "cloud";
+  /**
+   * The same reading for a bulk write, which also leaves `home` out to a host
+   * this client is a delta reader of (`HostFeedBulkVariables.wholeOrigin`).
+   * `mapVariables` and the dispatch floor both read it, so a frame never
+   * carries a selector no floor was claimed for.
+   */
+  const bulkSendsHome = (variables: HostFeedBulkVariables): boolean =>
+    sendsHomeSelector && !variables.wholeOrigin;
+  /**
+   * The `list` floor, written ONCE for the three pagination mutations below.
+   *
+   * They are byte-identical in this respect, and three copies of a floor is
+   * three chances to add a fourth pager without one. `list` is the member this
+   * class nearly lost: its `@2.2 -> @1.0` downgrade refuses a request carrying
+   * `home`, which reads like protection until you notice a downgrade bridges
+   * MAJORS. A rollback to `@2.1` or `@2.0` never reaches it - the transport
+   * projects the params through the older MINOR's plain `z.object`, which
+   * strips `home` and succeeds - so the peer merges whole-origin rows into the
+   * cloud lane and answers 200.
+   */
+  const partitionedListFloor = (): RequiredHostMethodVersion | null =>
+    sendsHomeSelector
+      ? {
+          method: "host.notifications.list",
+          version: {
+            major: NOTIFICATIONS_PARTITIONED_LIST_MAJOR,
+            minor: NOTIFICATIONS_PARTITIONED_LIST_MINOR,
+          },
+        }
+      : null;
+  const globalMarkAllAsRead = useNotificationsStore(
+    (state) => state.markAllAsRead,
+  );
+  const appLocalMarkAllAsRead = useAppLocalNotificationsStore(
+    (state) => state.markAllAsRead,
+  );
+  const globalClearAll = useNotificationsStore((state) => state.clearAll);
+  const appLocalClearAll = useAppLocalNotificationsStore(
+    (state) => state.clearAll,
+  );
+  const hostNextCursor = useHostNotificationsStore(
+    selectHostNotificationRecentCursor,
+  );
+  const hostAttentionCursor = useHostNotificationsStore(
+    selectHostNotificationAttentionCursor,
+  );
+  const hostUnreadRecentCursor = useHostNotificationsStore(
+    selectHostNotificationUnreadRecentCursor,
+  );
+  const unreadRecentHasLoadedOnce = useHostNotificationsStore(
+    selectHostNotificationUnreadRecentHasLoadedOnce,
+  );
+  const hasHostLoadError = useHostNotificationsStore(
+    (state) => state.recentStatus === "error",
+  );
+  const hasAttentionLoadError = useHostNotificationsStore(
+    (state) => state.attentionStatus === "error",
+  );
+  const hasUnreadRecentLoadError = useHostNotificationsStore(
+    (state) => state.unreadRecentStatus === "error",
+  );
+  const cloudVersion = useCloudNotificationsStore((state) => state.version);
+  const cloudSessionEpoch = useCloudNotificationsStore(
+    (state) => state.sessionEpoch,
+  );
+  const cloudConnectionState = useCloudNotificationsStore(
+    (state) => state.connectionState,
+  );
+
+  // Bulk gestures and cursors describe one rendered feed. A replacement may
+  // reuse its version, so matching the version alone cannot establish ownership.
+  const renderedFeed = useMemo(
+    (): NotificationFeedDispatchContext => ({
+      feedMode,
+      sessionEpoch: cloudSessionEpoch,
+    }),
+    [feedMode, cloudSessionEpoch],
+  );
   const cloudMarkAllRead = useHostMutation<
     HostRpcRegistry,
     "host.notifications.cloudFeed.markAllRead",
@@ -1853,58 +2221,6 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
     },
   });
 
-  const markHostRead = useHostMutation<
-    HostRpcRegistry,
-    "host.notifications.markRead",
-    HostNotificationMutationContext,
-    { readonly feedId: string; readonly sourceId: string }
-  >({
-    client,
-    method: "host.notifications.markRead",
-    mapVariables: (variables) => {
-      if (
-        liveFeedMode.current === "upgrade-required" ||
-        !Object.hasOwn(
-          useHostNotificationsStore.getState().byId,
-          variables.sourceId,
-        ) ||
-        !hostOriginWriteAuthorized()
-      ) {
-        throw new NotificationFeedChangedError("host.notifications.markRead");
-      }
-      return { kind: "ids", ids: [variables.sourceId] };
-    },
-    options: {
-      mutationKey: notificationsMutationKeys.markRead(),
-      onMutate: () => captureHostNotificationMutationContext(client),
-      onSuccess: (_data, variables, context) => {
-        if (!isCurrentHostNotificationMutation(client, context)) return;
-        useHostNotificationsStore
-          .getState()
-          .markReadLocally(
-            [variables.sourceId],
-            Date.now(),
-            context.snapshotEpoch,
-          );
-        // Tab/sidebar indicators are otherwise refreshed only by this row's
-        // `readStateChanged` echo on the feed stream; invalidate here too so
-        // a successful mark-read clears them over the unary channel even
-        // while that stream is down.
-        invalidateIndicatorsForHostRow(
-          queryClient,
-          client,
-          context.hostId,
-          variables.sourceId,
-        );
-      },
-      onError: (error, _variables, context) => {
-        if (error instanceof NotificationFeedChangedError) return;
-        if (!isCurrentHostNotificationMutation(client, context)) return;
-        toastFromHostError(error, "Couldn't mark the notification as read.");
-      },
-    },
-  });
-
   const markHostAllRead = useHostMutation<
     HostRpcRegistry,
     "host.notifications.markAllRead",
@@ -2041,60 +2357,6 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
     },
   });
 
-  // Another origin's rows mutate through that origin's own host, never the
-  // notification host: its rows live in that host's store alone. Each write
-  // re-projects that host's stream, whose next delta carries the change; the
-  // local write below only shows it before then.
-  // That host's dots read its own `indicatorState` again once it leaves the
-  // fork-only set (`useCloudIndicatorRows`), so each write through it
-  // re-asks that cache, as the notification host's writes do, whether or not
-  // the local write lands.
-  const invalidateOriginIndicators = (hostId: string): void => {
-    invalidateNotificationIndicators(
-      queryClient,
-      hostId,
-      resolveNamedHostClient(hostBinding, hostId),
-    );
-  };
-  const otherOriginMarkRead = useHostMutation<
-    HostRpcRegistry,
-    "host.notifications.markRead",
-    OtherOriginMutationContext,
-    OtherOriginRowVariables
-  >({
-    client: (variables) =>
-      resolveNamedHostClient(hostBinding, variables.hostId),
-    method: "host.notifications.markRead",
-    mapVariables: (variables) => {
-      if (
-        liveFeedMode.current !== "cloud" ||
-        !otherOriginRowListed(variables.hostId, variables.sourceId) ||
-        !hostOriginWriteAuthorized()
-      ) {
-        throw new NotificationFeedChangedError("host.notifications.markRead");
-      }
-      return { kind: "ids", ids: [variables.sourceId] };
-    },
-    options: {
-      mutationKey: notificationsMutationKeys.markRead(),
-      onMutate: (variables) => captureOtherOriginContext(variables.hostId),
-      onSuccess: (_data, variables, context) => {
-        useHostNotificationsStore
-          .getState()
-          .markOriginReadLocally(
-            context.hostId,
-            [variables.sourceId],
-            Date.now(),
-            context.epoch,
-          );
-        invalidateOriginIndicators(context.hostId);
-      },
-      onError: (error) => {
-        if (error instanceof NotificationFeedChangedError) return;
-        toastFromHostError(error, "Couldn't mark the notification as read.");
-      },
-    },
-  });
   const otherOriginMarkAllRead = useHostMutation<
     HostRpcRegistry,
     "host.notifications.markAllRead",
@@ -2162,22 +2424,6 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
     },
   });
 
-  // Another origin's row, through its own host. Whole-origin, as every
-  // `markRead` is, so it takes the verdict gate.
-  const otherOriginMarkReadMutate = otherOriginMarkRead.mutate;
-  const markOtherOriginRowRead = useCallback(
-    (hostId: string, sourceId: string): void => {
-      if (
-        liveFeedMode.current !== "cloud" ||
-        !otherOriginRowListed(hostId, sourceId) ||
-        !hostOriginWriteAuthorized()
-      ) {
-        return;
-      }
-      otherOriginMarkReadMutate({ hostId, sourceId });
-    },
-    [otherOriginMarkReadMutate],
-  );
   // Every other origin whose delta the list shows, through its own host: its
   // rows count, so a bulk gesture must reach them too. Whole origin, as a
   // delta reader's own calls are.
@@ -2199,36 +2445,6 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
       }
     },
     [otherOriginClearAllMutate],
-  );
-
-  const markHostReadMutate = markHostRead.mutate;
-  const markHostRowRead = useCallback(
-    (feedId: string, parsed: ParsedFeedId): void => {
-      if (parsed.originHostId !== null) {
-        markOtherOriginRowRead(parsed.originHostId, parsed.sourceId);
-        return;
-      }
-      if (
-        !Object.hasOwn(
-          useHostNotificationsStore.getState().byId,
-          parsed.sourceId,
-        )
-      )
-        return;
-      // Both halves, matching `markAllAsRead` / `clearAll`. A retained
-      // `host:` row outlives the host that minted it, and after that
-      // disconnect the client can still be non-null while
-      // `notificationHostId` is already null - dispatching then sends an
-      // unbound mutation whose only visible effect is an error toast on a
-      // row that was never going to update.
-      if (client === null || notificationHostId === null) return;
-      // Whole-origin in EVERY mode: `markRead` has no `home` selector, and
-      // a retained `host:` row in cloud mode can name an epic that is
-      // cloud-homed by the time the click lands.
-      if (!hostOriginWriteAuthorized()) return;
-      markHostReadMutate({ feedId, sourceId: parsed.sourceId });
-    },
-    [markOtherOriginRowRead, client, notificationHostId, markHostReadMutate],
   );
 
   const loadMoreHost = useHostMutation<
@@ -2416,102 +2632,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
 
   return useMemo(
     () => ({
-      markAsRead: (target) => {
-        if (liveFeedMode.current === "upgrade-required") return;
-        const feedId = typeof target === "string" ? target : target.feedId;
-        const parsed = parseFeedId(feedId);
-        if (parsed === null) return;
-        if (parsed.source === "app-local") {
-          if (
-            !Object.hasOwn(
-              useAppLocalNotificationsStore.getState().byId,
-              parsed.sourceId,
-            )
-          )
-            return;
-          appLocalMarkAsRead(parsed.sourceId, Date.now());
-          return;
-        }
-        if (parsed.source === "cloud") {
-          if (
-            typeof target === "string" ||
-            !canMutateCloudEntry(parsed.sourceId, originatingAccountId)
-          )
-            return;
-          const readAt = Date.now();
-          const overlayToken = nextCloudEntryReadOverlayToken();
-          const cloudStore = useCloudNotificationsStore.getState();
-          cloudStore.markReadLocally(target.sourceId, readAt);
-          cloudStore.beginEntryReadOverlay({
-            entryId: target.sourceId,
-            readAt,
-            token: overlayToken,
-            accountId: originatingAccountId,
-            overlayEpoch: cloudStore.overlayEpoch,
-          });
-          cloudMarkRead.mutate({
-            entryId: target.sourceId,
-            readAt,
-            overlayToken,
-            bulkFeed: null,
-            byOccurrence: false,
-            mutationContext: { originatingAccountId, current: null },
-          });
-          return;
-        }
-        if (parsed.source === "host") {
-          markHostRowRead(feedId, parsed);
-          return;
-        }
-        // Only `global` remains once the three cases above return.
-        if (
-          !useNotificationsStore.getState().entryIds.includes(parsed.sourceId)
-        )
-          return;
-        // The Notifications room is account-backed Yjs state. Its stream is
-        // closed on verdict loss but the replica stays rendered, so a local
-        // transaction made now is an offline delta the reopen reconciles
-        // upstream - a cloud write deferred past the authorization that
-        // withheld it. Same rule as the cloud-feed leg above, and the same
-        // dispatch-time read.
-        if (!cloudAuthorizedNow()) return;
-        globalMarkAsRead(parsed.sourceId);
-      },
-      markCloudEntryRead: async (entryId, clickAccountId) => {
-        if (
-          liveFeedMode.current !== "cloud" ||
-          !cloudFeedAuthorizedNow(clickAccountId)
-        ) {
-          return "failed";
-        }
-        const readAt = Date.now();
-        const overlayToken = nextCloudEntryReadOverlayToken();
-        const cloudStore = useCloudNotificationsStore.getState();
-        cloudStore.markReadLocally(entryId, readAt);
-        cloudStore.beginEntryReadOverlay({
-          entryId,
-          readAt,
-          token: overlayToken,
-          accountId: clickAccountId,
-          overlayEpoch: cloudStore.overlayEpoch,
-        });
-        try {
-          const result = await cloudMarkRead.mutateAsync({
-            entryId,
-            readAt,
-            overlayToken,
-            bulkFeed: null,
-            byOccurrence: true,
-            mutationContext: {
-              originatingAccountId: clickAccountId,
-              current: null,
-            },
-          });
-          return result.status === "applied" ? "applied" : "failed";
-        } catch {
-          return "failed";
-        }
-      },
+      ...readActions,
       markAllAsRead: () => {
         if (!isCurrentFeed(renderedFeed)) return;
         // A held `cloud` whose host is re-negotiating: the host `markAllRead`
@@ -2642,58 +2763,6 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
             wholeOrigin: false,
           });
         }
-      },
-      markEntityAsRead: (originHostId, entity) => {
-        if (
-          liveFeedMode.current !== "cloud" ||
-          !cloudFeedAuthorizedNow(originatingAccountId)
-        ) {
-          return;
-        }
-        const consumptionFeed = captureCurrentFeed();
-        // Selection, single-flight, backoff and the retry timer all live in
-        // the driver: they have to outlive this render and stay single-flight
-        // across every caller. There is no cloud mark-many RPC, so the driver
-        // serializes per entry the way `markAllAsRead` does.
-        requestCloudEntityRead(originHostId, entity, {
-          isActive: () =>
-            isCurrentFeed(consumptionFeed) &&
-            cloudFeedAuthorizedNow(originatingAccountId),
-          markRead: async (entryId) => {
-            // Thrown rather than skipped: the driver records a resolved
-            // `markRead` as done, and a withdrawn verdict is not done - it is
-            // a retry once the session is verified again.
-            if (!canMutateCloudEntry(entryId, originatingAccountId)) {
-              throw new Error("cloud feed entry unavailable");
-            }
-            const readAt = Date.now();
-            const overlayToken = nextCloudEntryReadOverlayToken();
-            const currentStore = useCloudNotificationsStore.getState();
-            currentStore.beginEntryReadOverlay({
-              entryId,
-              readAt,
-              token: overlayToken,
-              accountId: originatingAccountId,
-              overlayEpoch: currentStore.overlayEpoch,
-            });
-            const result = await cloudMarkRead.mutateAsync({
-              entryId,
-              readAt,
-              overlayToken,
-              bulkFeed: consumptionFeed,
-              byOccurrence: false,
-              mutationContext: { originatingAccountId, current: null },
-            });
-            // `unavailable` is a refusal, not a transport failure - the
-            // mutation resolves, so the driver has to be told explicitly or it
-            // would record a success the server never performed.
-            if (result.status === "unavailable") {
-              throw new Error("cloud feed unavailable");
-            }
-          },
-          now: () => Date.now(),
-          random: () => Math.random(),
-        });
       },
       clear: (row) => {
         if (
@@ -2850,15 +2919,14 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
       hasUnreadRecentLoadError,
     }),
     [
-      globalMarkAsRead,
+      readActions,
+      liveFeedModeSettling,
       globalMarkAllAsRead,
-      appLocalMarkAsRead,
       appLocalMarkAllAsRead,
       globalClearAll,
       appLocalClearAll,
       markHostAllRead,
       clearHostAll,
-      markHostRowRead,
       markOtherOriginsAllRead,
       clearOtherOriginsAll,
       loadMoreHost,
@@ -2877,7 +2945,6 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
       feedModeSettling,
       cloudVersion,
       isCurrentFeed,
-      captureCurrentFeed,
       renderedFeed,
       canMutateCloudEntry,
       originatingAccountId,
