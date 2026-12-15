@@ -168,7 +168,8 @@ async function assertChipLineStaysInsidePaneUntilSettled(
         }
         const paneTop = pane.getBoundingClientRect().top;
         const chipRowTop = chipRow.getBoundingClientRect().top;
-        gaps.push(chipRowTop - paneTop);
+        const gap = chipRowTop - paneTop;
+        gaps.push(gap);
         if (paneTop === lastPaneTop && chipRowTop === lastChipRowTop) {
           stableFrames += 1;
         } else {
@@ -355,16 +356,15 @@ async function assertUnmovedAcrossFrames(
             }
           }
         }
-        samples.push({
+        const current: OverlayFrameSample = {
           scrollerTop: r.top,
           scrollerHeight: r.height,
           scrollTop: s.scrollTop,
           lastRowTop: lastTop,
           inset: window.__dockOverlay.inset(),
           rowHeights: heights,
-        });
-        const current = samples[samples.length - 1];
-        if (current === undefined) throw new Error("frame sample missing");
+        };
+        samples.push(current);
         const rowHeightsUnchanged =
           previous !== null &&
           Object.keys(previous.rowHeights).length ===
