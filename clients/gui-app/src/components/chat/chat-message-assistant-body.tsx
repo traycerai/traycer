@@ -696,9 +696,26 @@ function courierTurnDetails(input: {
 }
 
 /**
- * A bot's bubble and the next steps its message offers under it, one width:
- * the bubble's own fit/max-width cap, and while there are steps never
- * narrower than a step can be read at (the bubble then fills that width).
+ * The anchor around a bot's bubble: the bubble's own fit/max-width cap, so a
+ * highlight hugs the bubble; over next steps, the width it shares with them,
+ * where that cap then stands.
+ */
+function courierBubbleAnchorClass(
+  besideActions: boolean,
+  hasNextSteps: boolean,
+): string {
+  if (hasNextSteps) return "w-full max-w-full rounded-4xl";
+  return cn(
+    "w-fit rounded-4xl",
+    besideActions ? COURIER_BOT_BUBBLE_WIDTH : "max-w-full",
+  );
+}
+
+/**
+ * A bot's bubble and its actions as they stand in the column, with the next
+ * steps its message offers under it: one width, the bubble's own cap, never
+ * narrower than a step can be read at, the bubble filling it. Without steps
+ * the bubble and its actions stand in the column as they are.
  */
 function CourierBubbleWithNextSteps(props: {
   readonly blockId: string;
@@ -707,27 +724,26 @@ function CourierBubbleWithNextSteps(props: {
   readonly besideActions: boolean;
   readonly children: ReactNode;
 }) {
-  const hasSteps = props.nextSteps.length > 0;
+  if (props.nextSteps.length === 0) return props.children;
   return (
     <div
       className={cn(
-        "flex w-fit flex-col",
+        "flex w-fit min-w-[min(100%,16rem)] flex-col",
         props.besideActions ? COURIER_BOT_BUBBLE_WIDTH : "max-w-full",
-        hasSteps && "min-w-[min(100%,16rem)]",
       )}
     >
-      {props.children}
-      {hasSteps ? (
-        // Zero intrinsic width: a long step wraps at the bubble's width
-        // instead of widening the bubble's column.
-        <div className="w-0 min-w-full">
-          <ReplyNextSteps
-            blockId={props.blockId}
-            steps={props.nextSteps}
-            actionHandler={props.nextStepActions}
-          />
-        </div>
-      ) : null}
+      {/* Holds just the bubble, so the actions that float on its bottom
+          edge stand on the bubble and not under its steps. */}
+      <div className="relative">{props.children}</div>
+      {/* Zero intrinsic width: a long step wraps at the bubble's width
+          instead of widening the bubble's column. */}
+      <div className="w-0 min-w-full">
+        <ReplyNextSteps
+          blockId={props.blockId}
+          steps={props.nextSteps}
+          actionHandler={props.nextStepActions}
+        />
+      </div>
     </div>
   );
 }
@@ -810,8 +826,8 @@ function CourierTextItem({
       className="group/courier-bubble flex w-full min-w-0 flex-col items-start"
     >
       <div className="flex w-full min-w-0 flex-col gap-2">
-        {/* The column's full width, which the bubble's actions measure their
-            room in. */}
+        {/* Holds the bubble and its beside-strip in the column's full width,
+            which the bubble's actions measure their room in. */}
         <div
           ref={setColumn}
           className="relative"
@@ -825,51 +841,39 @@ function CourierTextItem({
             nextStepActions={nextStepActions}
             besideActions={besideActions}
           >
-            {/* Holds just the bubble, so the actions that float on its bottom
-                edge stand on the bubble and not under its steps; the anchor
-                hugs the bubble so a highlight does too. Over steps the bubble
-                fills their width, so no step reaches past it into the lane
-                its actions stand in. */}
-            <div className="relative">
-              <ChatBlockNavigationAnchor
-                blockId={id}
-                className={cn(
-                  "max-w-full rounded-4xl",
-                  hasNextSteps ? "w-full" : "w-fit",
-                )}
+            <ChatBlockNavigationAnchor
+              blockId={id}
+              className={courierBubbleAnchorClass(besideActions, hasNextSteps)}
+            >
+              <CourierBotBubble
+                focusable={actions !== null}
+                besideActions={false}
+                fills={hasNextSteps}
+                ref={setBubble}
               >
-                <CourierBotBubble
-                  focusable={actions !== null}
-                  besideActions={false}
-                  fills={hasNextSteps}
-                  ref={setBubble}
+                <CourierStampedBubble
+                  side="bot"
+                  time={time}
+                  faded={false}
+                  waiting={null}
                 >
-                  <CourierStampedBubble
-                    side="bot"
-                    time={time}
-                    faded={false}
-                    waiting={null}
-                  >
-                    {quote === null ? null : (
-                      <CourierBubbleQuote quote={quote} />
-                    )}
-                    <TextSegment
-                      findUnitId={chatFindSegmentUnitId(id)}
-                      markdown={segment.markdown}
-                      isStreaming={segment.isStreaming}
-                      nextStepActions={nextStepActions}
-                      imageContext={segment.assistantImageContext}
-                    />
-                  </CourierStampedBubble>
-                </CourierBotBubble>
-              </ChatBlockNavigationAnchor>
-              <CourierBubbleLine
-                align="start"
-                actions={actions}
-                bubble={bubble}
-                column={column}
-              />
-            </div>
+                  {quote === null ? null : <CourierBubbleQuote quote={quote} />}
+                  <TextSegment
+                    findUnitId={chatFindSegmentUnitId(id)}
+                    markdown={segment.markdown}
+                    isStreaming={segment.isStreaming}
+                    nextStepActions={nextStepActions}
+                    imageContext={segment.assistantImageContext}
+                  />
+                </CourierStampedBubble>
+              </CourierBotBubble>
+            </ChatBlockNavigationAnchor>
+            <CourierBubbleLine
+              align="start"
+              actions={actions}
+              bubble={bubble}
+              column={column}
+            />
           </CourierBubbleWithNextSteps>
         </div>
         {segment.externalReply === undefined ? null : (
