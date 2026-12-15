@@ -7,6 +7,7 @@ declare global {
     __arrowTooltipSampling?: boolean;
     __arrowTooltipSamples?: number;
     __arrowTooltipObserver?: MutationObserver;
+    __arrowScrollEnded?: Promise<void>;
   }
 }
 
@@ -29,21 +30,17 @@ async function scrollUpUntilArrow(page: Page): Promise<void> {
     if ((await arrow.getAttribute("aria-hidden")) !== "true") break;
     if (await transcript.evaluate((node) => node.scrollTop <= 0)) break;
     await transcript.hover();
-    const scrollEnded = page.evaluate(
-      () =>
-        new Promise<void>((resolve) => {
-          const node = document.querySelector(
-            '[data-testid="chat-messages-scroll"]',
-          );
-          if (node === null) {
-            resolve();
-            return;
-          }
-          node.addEventListener("scrollend", () => resolve(), { once: true });
-        }),
-    );
+    await page.evaluate(() => {
+      const node = document.querySelector(
+        '[data-testid="chat-messages-scroll"]',
+      );
+      if (node === null) throw new Error("scroller is missing");
+      window.__arrowScrollEnded = new Promise<void>((resolve) => {
+        node.addEventListener("scrollend", () => resolve(), { once: true });
+      });
+    });
     await page.mouse.wheel(0, -500);
-    await scrollEnded;
+    await page.evaluate(() => window.__arrowScrollEnded);
   }
   await expect(arrow).not.toHaveAttribute("aria-hidden", "true");
   await expect(arrow).toBeVisible();
