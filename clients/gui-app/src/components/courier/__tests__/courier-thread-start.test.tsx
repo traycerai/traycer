@@ -52,6 +52,7 @@ const OWNER_ID = "owner-1";
 const ANCHOR_BLOCK_ID = "anchor-block";
 const ANCHOR_AT = 1_700_000_000_000;
 const SCOPE_KEY = "courier-thread-start-test-scope";
+const botTileOpen = vi.hoisted(() => ({ value: false }));
 
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -71,6 +72,13 @@ vi.mock("@/hooks/host/use-reactive-host-readiness", async (importOriginal) => {
     await import("@/components/courier/__tests__/thread-start-host-fixture");
   return { ...(await importOriginal<object>()), ...threadStartReadinessModule };
 });
+
+// The registry test covers real canvas tile addresses. This suite controls
+// only the open-tile answer so it can exercise sighting together with access.
+vi.mock("@/lib/registries/chat-session-registry", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useChatHasOpenTile: () => botTileOpen.value,
+}));
 
 type WindowedSnapshotFrame = Parameters<
   ChatStreamCallbacks["onWindowedSnapshot"]
@@ -305,33 +313,39 @@ function tilesTree(
   threadIds: ReadonlyArray<string>,
   tile: ThreadStartTile,
 ): ReactNode {
-  return tilesTreeWithVisibility(queryClient, session, threadIds, tile, true);
+  return tilesTreeWithVisibility({
+    queryClient,
+    session,
+    threadIds,
+    tile,
+    visible: true,
+  });
 }
 
-function tilesTreeWithVisibility(
-  queryClient: QueryClient,
-  session: OpenEpicStoreHandle,
-  threadIds: ReadonlyArray<string>,
-  tile: ThreadStartTile,
-  visible: boolean,
-): ReactNode {
+function tilesTreeWithVisibility(input: {
+  readonly queryClient: QueryClient;
+  readonly session: OpenEpicStoreHandle;
+  readonly threadIds: ReadonlyArray<string>;
+  readonly tile: ThreadStartTile;
+  readonly visible: boolean;
+}): ReactNode {
   return (
-    <EpicSessionContext value={session}>
-      {threadIds.map((id) => (
+    <EpicSessionContext value={input.session}>
+      {input.threadIds.map((id) => (
         <ThreadStartProviders
           key={id}
-          queryClient={queryClient}
+          queryClient={input.queryClient}
           taskId={EPIC_ID}
           chatId={id}
-          tile={tile}
-          visible={visible}
+          tile={input.tile}
+          visible={input.visible}
         >
           <div data-testid={`tile-${id}`}>
             <CourierThreadHeader
               taskId={EPIC_ID}
               chatId={id}
               sessionHostId={HOST_ID}
-              owner={tile.owner}
+              owner={input.tile.owner}
               instanceId={`tile-${id}`}
             />
             <div data-testid={`opening-${id}`}>
@@ -439,11 +453,13 @@ const THREAD: AnsweredThread = { chatId: THREAD_ID, ownerUserId: OWNER_ID };
 
 afterEach(() => {
   cleanup();
+  botTileOpen.value = false;
   __getChatSessionRegistryForTests().disposeAll();
   coolAllEpics();
 });
 
 beforeEach(() => {
+  botTileOpen.value = false;
   threadStartHost.reset();
 });
 
@@ -511,6 +527,62 @@ describe("how a thread's opening line and header say it started", () => {
     });
     expect(headerHasNote(THREAD_ID)).toBe(true);
     expect(threadStartHost.requests).toHaveLength(1);
+  });
+
+  it("shows a sighted anchor while its bot tile is open, even on an older host", () => {
+    threadStartHost.answerWith(THREAD, "E_HOST_UNSUPPORTED");
+    openBotChatSession({
+      rowCount: 1,
+      messages: [botReply("reply", ANCHOR_BLOCK_ID)],
+    });
+    botTileOpen.value = true;
+    mountThread(DEFAULT_SETUP, LIVE_TILE);
+
+    expect(openingLine(THREAD_ID)).toBe(PRESENT_LINE);
+    expect(headerHasNote(THREAD_ID)).toBe(false);
+    expect(threadStartHost.requests).toEqual([]);
+  });
+
+  it("stops showing a sighting after access is lost", () => {
+    threadStartHost.answerWith(THREAD, "E_HOST_UNSUPPORTED");
+    openBotChatSession({
+      rowCount: 1,
+      messages: [botReply("reply", ANCHOR_BLOCK_ID)],
+    });
+    botTileOpen.value = true;
+    const session = mountThread(DEFAULT_SETUP, LIVE_TILE);
+    expect(openingLine(THREAD_ID)).toBe(PRESENT_LINE);
+
+    act(() => {
+      session.store.setState({ accessLost: true, permissionRole: null });
+    });
+    expect(openingLine(THREAD_ID)).toBe(NEUTRAL);
+    expect(headerHasNote(THREAD_ID)).toBe(false);
+  });
+
+  it("stops showing a sighting after the bot tile closes while its session stays warm", async () => {
+    threadStartHost.answerWith(THREAD, "E_HOST_UNSUPPORTED");
+    openBotChatSession({
+      rowCount: 1,
+      messages: [botReply("reply", ANCHOR_BLOCK_ID)],
+    });
+    botTileOpen.value = true;
+    const session = warmThreads(DEFAULT_SETUP);
+    const queryClient = newThreadStartQueryClient();
+    const view = render(
+      tilesTree(queryClient, session, [THREAD_ID], LIVE_TILE),
+    );
+    expect(openingLine(THREAD_ID)).toBe(PRESENT_LINE);
+
+    botTileOpen.value = false;
+    view.rerender(tilesTree(queryClient, session, [THREAD_ID], LIVE_TILE));
+    expect(openingLine(THREAD_ID)).toBe(NEUTRAL);
+    expect(headerHasNote(THREAD_ID)).toBe(false);
+    await repliesDrawn(1);
+    expect(openingLine(THREAD_ID)).toBe(NEUTRAL);
+    expect(
+      __getChatSessionRegistryForTests().peek(EPIC_ID, BOT_CHAT_ID, HOST_ID),
+    ).not.toBeNull();
   });
 
   it("says when a fresh thread started, even with the bot's chat open and whole", () => {
@@ -1053,13 +1125,13 @@ describe("a hidden bot's bounded re-asks", () => {
     threadStartHost.answerWith(THREAD, "removed");
     const session = warmThreads({ ...DEFAULT_SETUP, bot: null });
     render(
-      tilesTreeWithVisibility(
-        newThreadStartQueryClient(),
+      tilesTreeWithVisibility({
+        queryClient: newThreadStartQueryClient(),
         session,
-        [THREAD_ID],
-        LIVE_TILE,
-        false,
-      ),
+        threadIds: [THREAD_ID],
+        tile: LIVE_TILE,
+        visible: false,
+      }),
     );
     await settleReads();
     await advance(10 * 60_000);
@@ -1076,7 +1148,7 @@ describe("a hidden bot's bounded re-asks", () => {
     await settleReads();
 
     vi.spyOn(document, "hasFocus").mockReturnValue(false);
-    act(() => window.dispatchEvent(new Event("blur")));
+    await act(() => window.dispatchEvent(new Event("blur")));
     await advance(10 * 60_000);
     expect(threadStartHost.requests).toHaveLength(1);
   });
@@ -1094,7 +1166,7 @@ describe("a hidden bot's bounded re-asks", () => {
     await advance(80_000);
     expect(threadStartHost.requests).toHaveLength(4);
 
-    act(() => window.dispatchEvent(new Event("focus")));
+    await act(() => window.dispatchEvent(new Event("focus")));
     await settleReads();
     expect(threadStartHost.requests).toHaveLength(5);
     await advance(20_000);
