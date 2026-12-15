@@ -319,6 +319,14 @@ function SettledPermissionCard(props: {
 }
 
 /**
+ * An allow in this chat also covers the chat that started it and every agent
+ * under that one, when the host knows the folder the call runs in; for an
+ * agent whose folder it cannot know, only this chat. The request does not say
+ * which, so the card says "may".
+ */
+const FAMILY_REACH = "Agents working with it may not be asked either.";
+
+/**
  * The sentence in a frozen card, when the verdict alone does not say what the
  * answer means for the call.
  */
@@ -330,8 +338,8 @@ function permissionOutcomeLine(
   switch (outcome) {
     case "allowedInChat":
       return edit
-        ? "The agent can make this edit again in this chat without asking."
-        : "The agent can run this again in this chat without asking.";
+        ? `The agent can make this edit again in this chat without asking. ${FAMILY_REACH}`
+        : `The agent can run this again in this chat without asking. ${FAMILY_REACH}`;
     case "allowedAlways":
       return "The agent can do this from now on without asking.";
     case "autoAllowed":
@@ -645,7 +653,8 @@ function PermissionActions(props: {
     return (
       <div className="flex w-full min-w-0 flex-col gap-2">
         <p className="m-0 text-foreground/85">
-          The agent can {covers} again in this chat without asking.
+          The agent can {covers} again in this chat without asking.{" "}
+          {FAMILY_REACH}
         </p>
         <div className="flex flex-wrap items-center gap-2">
           <Button

@@ -256,6 +256,27 @@ describe("judgeUnavailableHumanLine", () => {
     });
   });
 
+  it("says the person's new message or a workspace change sent it to them, with no settings link", () => {
+    expect(
+      judgeUnavailableHumanLine(
+        "auto: your instructions changed while the judge was deciding, so this action was not checked against them",
+      ),
+    ).toEqual({
+      sentence:
+        "You sent a new message while the judge was checking this, so it's asking you instead.",
+      fixInJudgeSettings: false,
+    });
+    expect(
+      judgeUnavailableHumanLine(
+        "auto: the workspace changed while the judge was deciding",
+      ),
+    ).toEqual({
+      sentence:
+        "The workspace changed while the judge was checking this, so it's asking you instead.",
+      fixInJudgeSettings: false,
+    });
+  });
+
   // The sentence is total; the link is not. An unrecognised constant and the
   // four the host emits outside the three families all say "couldn't run",
   // and none of them is fixed on the Judge tab - a stopped turn is the

@@ -233,12 +233,11 @@ function subjectText(subject: PermissionAllowSubject): string {
 
 function familyNote(allow: PermissionAllow): string | null {
   if (allow.alsoCovers === 0) return null;
-  if (allow.fromAgentChat) {
-    return "Also covers the conversation that started this agent and its other agents.";
-  }
-  return allow.alsoCovers === 1
-    ? "Also covers the agent it started."
-    : `Also covers the ${allow.alsoCovers} agents it started.`;
+  // The family the host counts takes in agents started after the allow too,
+  // so the note names who it covers rather than how many there are now.
+  return allow.fromAgentChat
+    ? "Also covers the conversation that started this agent and all its agents, now and later."
+    : "Also covers the agents it starts, now and later.";
 }
 
 function AllowedRow(props: {

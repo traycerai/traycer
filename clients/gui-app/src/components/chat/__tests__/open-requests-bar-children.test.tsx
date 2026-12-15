@@ -25,6 +25,7 @@ import {
   questionInput,
 } from "@/stores/chats/__tests__/request-test-support";
 import { __resetHostNotificationsStoreForTests } from "@/stores/notifications/host-notifications-store";
+import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import {
   EPIC,
   EpicSession,
@@ -39,6 +40,7 @@ const mocks = vi.hoisted(() => ({
   openTile: vi.fn(),
   scrolled: vi.fn(),
   acquired: [] as Array<readonly [string, string, boolean]>,
+  handles: new Map<string, ChatSessionStoreHandle>(),
   phone: false,
 }));
 
@@ -55,7 +57,7 @@ vi.mock("@/lib/registries/chat-session-registry", async (importOriginal) => ({
   >()),
   useChatSessionHandle: (chatId: string, hostId: string, enabled: boolean) => {
     mocks.acquired.push([chatId, hostId, enabled]);
-    return null;
+    return mocks.handles.get(chatId) ?? null;
   },
 }));
 vi.mock("@/lib/bots-in-tasks/use-set-aside-chat", () => ({
@@ -76,6 +78,7 @@ vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
   useSystemTabModalActions: () => ({ openSettings: () => undefined }),
 }));
 
+import { ChatSurfaceAttentionContext } from "@/components/chat/chat-surface-attention-context";
 import {
   ChildRequestSessions,
   OpenRequestsBar,
@@ -115,20 +118,28 @@ function Surface(): ReactNode {
   );
 }
 
-function renderSurface() {
-  return render(
+function surfaceTree(
+  attention: { readonly surfaceId: string; readonly attending: boolean } | null,
+): ReactNode {
+  return (
     <ResolvedThemeContext.Provider
       value={{ resolvedTheme: "light", themePreset: DEFAULT_THEME_PRESET }}
     >
       <TooltipProvider>
         <EpicSession>
           <ChatAttachmentScopeContext.Provider value={SCOPE}>
-            <Surface />
+            <ChatSurfaceAttentionContext value={attention}>
+              <Surface />
+            </ChatSurfaceAttentionContext>
           </ChatAttachmentScopeContext.Provider>
         </EpicSession>
       </TooltipProvider>
-    </ResolvedThemeContext.Provider>,
+    </ResolvedThemeContext.Provider>
   );
+}
+
+function renderSurface() {
+  return render(surfaceTree(null));
 }
 
 function asking(chatId: string) {
@@ -144,6 +155,7 @@ beforeEach(() => {
   warmTree();
   mocks.openTile.mockReset();
   mocks.acquired.length = 0;
+  mocks.handles.clear();
   mocks.phone = false;
   useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
   mocks.scrolled.mockReset();
@@ -261,6 +273,53 @@ describe("OpenRequestsBar with a child agent's request", () => {
     expect(screen.getByText("For Builder")).toBeDefined();
     expect(screen.getByText("a.ts")).toBeDefined();
     expect(screen.getByText("b.ts")).toBeDefined();
+  });
+
+  it("shows a child's shell-wrapped command as the command typed, as its own chat does", () => {
+    const wrapped = "/bin/zsh -lc 'git status'";
+    const base = permissionRequest("child-perm", {});
+    if (base.payload.approval.kind !== "tool") throw new Error("tool request");
+    seedRows([asking("child")]);
+    holdSession(PARENT, "host-a", []);
+    holdSession("child", "host-b", [
+      {
+        ...base,
+        payload: {
+          ...base.payload,
+          approval: {
+            kind: "tool",
+            card: {
+              ...base.payload.approval.card,
+              toolName: "command",
+              description: wrapped,
+              input: { command: wrapped },
+            },
+          },
+        },
+      },
+    ]);
+    renderSurface();
+
+    expect(screen.getByText("git status")).toBeDefined();
+    expect(screen.queryByText(wrapped, { exact: false })).toBeNull();
+  });
+
+  it("attends the child while the person attends the parent's surface, and stops when it goes", () => {
+    seedRows([asking("child")]);
+    holdSession(PARENT, "host-a", []);
+    const child = holdSession("child", "host-b", [
+      permissionRequest("child-perm", {}),
+    ]);
+    mocks.handles.set("child", child);
+    const attend = vi.spyOn(child, "setSurfaceAttending");
+    const view = render(surfaceTree({ surfaceId: "tab-1", attending: false }));
+    expect(attend).not.toHaveBeenCalled();
+
+    view.rerender(surfaceTree({ surfaceId: "tab-1", attending: true }));
+    expect(attend).toHaveBeenLastCalledWith("child-requests:tab-1", true);
+
+    view.unmount();
+    expect(attend).toHaveBeenLastCalledWith("child-requests:tab-1", false);
   });
 
   it("opens the child's tile from its card", () => {

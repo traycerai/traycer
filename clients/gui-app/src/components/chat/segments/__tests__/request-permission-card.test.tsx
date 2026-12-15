@@ -382,7 +382,7 @@ describe("RequestPermissionCard settled", () => {
     fireEvent.click(screen.getByRole("button", { expanded: false }));
     expect(
       screen.getByText(
-        "The agent can run this again in this chat without asking.",
+        "The agent can run this again in this chat without asking. Agents working with it may not be asked either.",
       ),
     ).toBeDefined();
   });

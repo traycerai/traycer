@@ -141,8 +141,11 @@ const UNKNOWN_WORKSPACE: AutoModeRuleDraftWorkspace = {
  * machine, from the host's bounded log, newest first.
  */
 export function ActivityTab(props: {
-  /** "Allow from now on…": hand a narrowing draft to the Rules tab. */
-  readonly onAllowFromNowOn: (draft: SettingsRuleDraft) => void;
+  /**
+   * "Allow from now on…": hand a narrowing draft to the Rules tab. `null`
+   * where there are no account rules to draft (a team computer).
+   */
+  readonly onAllowFromNowOn: ((draft: SettingsRuleDraft) => void) | null;
   /** "Fix in Judge": show the Judge tab. */
   readonly onFixInJudge: () => void;
 }): ReactNode {
@@ -170,7 +173,7 @@ const ROW_GRID =
   "sm:grid sm:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)_auto_minmax(0,1.5fr)_auto] sm:gap-x-4";
 
 function ActivityList(props: {
-  readonly onAllowFromNowOn: (draft: SettingsRuleDraft) => void;
+  readonly onAllowFromNowOn: ((draft: SettingsRuleDraft) => void) | null;
   readonly onFixInJudge: () => void;
 }): ReactNode {
   // The capability gate above is this read's `enabled`: it only mounts once
@@ -291,10 +294,10 @@ const FAMILY_BADGE_VARIANTS: Readonly<
 function ActivityRow(props: {
   readonly entry: AutoJudgeRecentEntry;
   readonly visible: VisibleChat | null;
-  readonly onAllowFromNowOn: (draft: SettingsRuleDraft) => void;
+  readonly onAllowFromNowOn: ((draft: SettingsRuleDraft) => void) | null;
   readonly onFixInJudge: () => void;
 }): ReactNode {
-  const { entry, visible } = props;
+  const { entry, visible, onAllowFromNowOn } = props;
   const family = familyOf(entry);
   const title = visible?.title ?? entry.chatTitle;
   const ruleName =
@@ -351,14 +354,14 @@ function ActivityRow(props: {
         />
       </div>
       <div role="cell">
-        {allowDraft !== null ? (
+        {allowDraft !== null && onAllowFromNowOn !== null ? (
           <Button
             type="button"
             variant="link"
             size="inline-xs"
             data-testid="auto-judge-activity-allow-from-now-on"
             onClick={() =>
-              props.onAllowFromNowOn({ section: "allow", text: allowDraft })
+              onAllowFromNowOn({ section: "allow", text: allowDraft })
             }
           >
             {AUTO_JUDGE_ALLOW_FROM_NOW_ON_LABEL}

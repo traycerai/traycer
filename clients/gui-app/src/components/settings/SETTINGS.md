@@ -3582,9 +3582,10 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       classifier. It is written through `providers.setAutoJudge` and persisted
       as `autoJudge` in `provider-overrides.json`, and invalidates `providers.list`
       only (a judge choice cannot change availability).
-      Under it, whatever is selected, one line says what the classifier costs:
-      "Faster and free, but your rules don't apply to it, and it replaces
-      Traycer's judge for this provider's conversations." Only this rendering
+      Under it, one line describes the selected reviewer: "Checks each command
+      against your rules." for Traycer's judge, and "Faster and free, but your
+      rules don't apply to it, and it replaces Traycer's judge for this
+      provider's conversations." for the classifier. Only this rendering
       has it, and only a `nativeAutoJudge` provider reaches this rendering.
       Nothing renders until the catalog and the setter's handshake have
       answered, so a read-only line never flashes at a provider about to get the
@@ -4455,7 +4456,9 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
   A selected environment uses the same tab layout: a Team's Rules contains its
   versioned approval policy and Browser reads the selected configuration item. Judge
   appears only while this device's reachable physical computer is proved to run that
-  environment, and so does Allowed. Local retains the computer's account Rules and Activity; a
+  environment, and so do Allowed and Activity (the host lists a team member
+  only their own chats' decisions, and Activity offers no "Allow from now
+  on…" there: a team has no account rules to draft into). Local retains the computer's account Rules and Activity; a
   matching Personal computer retains those existing account-scoped paths. With
   no matching Personal computer, the empty Rules tab is hidden.
   Personal stays read-only when that physical computer's ownership is unknown,
@@ -5118,9 +5121,11 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       `openChatSearchResult`, with the task's name under it from
       `useChatSearchTaskTitles` (no line when unknown). A bot's chat (its
       `taskId` is a bot id) is plain text with no task line. When the allow
-      also covers other chats of its family: "Also covers the agent it
-      started." (one) or "Also covers the {n} agents it started." (more) or, from an agent's chat, "Also covers the conversation that
-      started this agent and its other agents."
+      also covers other chats of its family (`alsoCovers` > 0): "Also covers
+      the agents it starts, now and later." or, from an agent's chat, "Also
+      covers the conversation that started this agent and all its agents,
+      now and later." No count: the family takes in agents started after the
+      allow too.
     - **Remove** (`permissionAllows.remove`) has no confirm. It is disabled
       with a spinner until the list has been re-read, then the line above the
       table (`role="status"`) says "Removed. The agent asks you next time.",
