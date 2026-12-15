@@ -357,11 +357,11 @@ final class PushBindingAndroid {
         }
 
         /**
-         * For an installation item (`control` its installation's signing
-         * alias), UnusableSecretException when its bytes do not parse or fail
-         * authentication, or its key is gone or permanently invalidated;
-         * anything else (Keystore busy, locked or unreachable, or an error it
-         * does not classify) may pass.
+         * An installation item is unusable if its bytes fail parsing or
+         * authentication, or its key is permanently invalidated. Two null
+         * key reads around a successful signing-key read prove the key is
+         * missing only on API 31+. Earlier versions can also return null
+         * on lookup failure. Ambiguous and transient failures are retryable.
          */
         private String openWithAlias(String sealed, String alias, String control) throws PushBindingStore.BindingException {
             boolean installation = control != null;
@@ -387,8 +387,6 @@ final class PushBindingAndroid {
                         if (!reads(keyStore, control)) throw new PushBindingStore.BindingException("the sealing key is unavailable");
                         key = (SecretKey) keyStore.getKey(alias, null);
                         if (key == null) {
-                            // Before Keystore 2.0 a failed lookup can look like
-                            // a missing key even when the signing key reads fine.
                             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
                                 throw new PushBindingStore.BindingException("the sealing key is unavailable");
                             }
