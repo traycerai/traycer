@@ -146,10 +146,12 @@ test.describe("phone composer mid-turn", () => {
     const hitOnToolbar = await page.evaluate(({ x, y, width, height }) => {
       const cx = x + width / 2;
       const cy = y + height / 2;
-      const hitsStop = (px: number, py: number): boolean =>
-        document
-          .elementFromPoint(px, py)
-          ?.closest('[data-testid="chat-stop-button"]') !== null;
+      const hitsStop = (px: number, py: number): boolean => {
+        const el = document.elementFromPoint(px, py);
+        return (
+          el !== null && el.closest('[data-testid="chat-stop-button"]') !== null
+        );
+      };
       const stopEl = document.querySelector('[data-testid="chat-stop-button"]');
       let nearestLeftRight: number | null = null;
       for (const button of document.querySelectorAll("button")) {
@@ -168,6 +170,7 @@ test.describe("phone composer mid-turn", () => {
         top5: hitsStop(cx, y - 5),
         bottom5: hitsStop(cx, y + height + 5),
         left8: hitsStop(x - 8, cy),
+        offViewport: hitsStop(-50, cy),
         leftGap: nearestLeftRight === null ? null : x - nearestLeftRight,
       };
     }, box);
@@ -177,6 +180,7 @@ test.describe("phone composer mid-turn", () => {
     expect(hitOnToolbar.top5).toBe(true);
     expect(hitOnToolbar.bottom5).toBe(true);
     expect(hitOnToolbar.left8).toBe(false);
+    expect(hitOnToolbar.offViewport).toBe(false);
     expect(hitOnToolbar.leftGap).not.toBeNull();
     expect(hitOnToolbar.leftGap).toBeGreaterThanOrEqual(11.5);
 
@@ -192,14 +196,19 @@ test.describe("phone composer mid-turn", () => {
       const cy = y + height / 2;
       const hitAt = (px: number, py: number): Element | null =>
         document.elementFromPoint(px, py);
-      const hitsStop = (px: number, py: number): boolean =>
-        hitAt(px, py)?.closest('[data-testid="chat-stop-button"]') !== null;
+      const hitsStop = (px: number, py: number): boolean => {
+        const el = hitAt(px, py);
+        return (
+          el !== null && el.closest('[data-testid="chat-stop-button"]') !== null
+        );
+      };
       const topEl = hitAt(cx, y - 5);
       return {
         left5: hitsStop(x - 5, cy),
         left8: hitsStop(x - 8, cy),
         top5StopOrGrabber:
-          topEl?.closest(
+          topEl !== null &&
+          topEl.closest(
             '[data-testid="chat-stop-button"], [data-composer-grabber]',
           ) !== null,
       };

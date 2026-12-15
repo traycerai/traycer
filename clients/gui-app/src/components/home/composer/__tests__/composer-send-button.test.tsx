@@ -4,10 +4,12 @@ import {
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatActiveTurn } from "@traycer/protocol/host/agent/gui/subscribe";
 
+import { ComposerTileIdProvider } from "@/components/home/composer/composer-tile-context";
 import { ComposerSendButton } from "../composer-send-button";
 
 const viewport = vi.hoisted(() => ({ mobile: false }));
@@ -588,5 +590,173 @@ describe("ComposerSendButton mid-turn", () => {
     expect(enabledStop.hasAttribute("disabled")).toBe(false);
     fireEvent.click(enabledStop, { detail: 1 });
     expect(onStopTurn).not.toHaveBeenCalled();
+  });
+
+  it("phone holds Stop only in the chat that sent, leaving another chat's Stop enabled", () => {
+    vi.useFakeTimers();
+    viewport.mobile = true;
+    const renderPair = (chatACanSubmit: boolean) => (
+      <div>
+        <div data-testid="chat-a">
+          <ComposerTileIdProvider tileId="chat-a">
+            {buildButton({
+              activeTurnStatus: "running",
+              canSubmit: chatACanSubmit,
+              attachmentPending: false,
+              onSubmit: vi.fn(),
+              onStopTurn: vi.fn(),
+            })}
+          </ComposerTileIdProvider>
+        </div>
+        <div data-testid="chat-b">
+          <ComposerTileIdProvider tileId="chat-b">
+            {buildButton({
+              activeTurnStatus: "running",
+              canSubmit: false,
+              attachmentPending: false,
+              onSubmit: vi.fn(),
+              onStopTurn: vi.fn(),
+            })}
+          </ComposerTileIdProvider>
+        </div>
+      </div>
+    );
+
+    const { rerender } = render(renderPair(true));
+    fireEvent.click(
+      within(screen.getByTestId("chat-a")).getByRole("button", {
+        name: "Queue",
+      }),
+    );
+
+    rerender(renderPair(false));
+
+    expect(
+      within(screen.getByTestId("chat-a"))
+        .getByRole("button", { name: "Stop" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    expect(
+      within(screen.getByTestId("chat-b"))
+        .getByRole("button", { name: "Stop" })
+        .hasAttribute("disabled"),
+    ).toBe(false);
+  });
+
+  it("phone does not inherit a Stop hold when switching to another chat", () => {
+    vi.useFakeTimers();
+    viewport.mobile = true;
+    const { unmount } = render(
+      <ComposerTileIdProvider tileId="chat-a">
+        {buildButton({
+          activeTurnStatus: "running",
+          canSubmit: true,
+          attachmentPending: false,
+          onSubmit: vi.fn(),
+          onStopTurn: vi.fn(),
+        })}
+      </ComposerTileIdProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Queue" }));
+    unmount();
+
+    render(
+      <ComposerTileIdProvider tileId="chat-b">
+        {buildButton({
+          activeTurnStatus: "running",
+          canSubmit: false,
+          attachmentPending: false,
+          onSubmit: vi.fn(),
+          onStopTurn: vi.fn(),
+        })}
+      </ComposerTileIdProvider>,
+    );
+
+    expect(
+      screen.getByRole("button", { name: "Stop" }).hasAttribute("disabled"),
+    ).toBe(false);
+  });
+
+  it("phone does not restart one chat's Stop hold when another chat sends", () => {
+    vi.useFakeTimers();
+    viewport.mobile = true;
+    const renderPair = (chatACanSubmit: boolean, chatBCanSubmit: boolean) => (
+      <div>
+        <div data-testid="chat-a">
+          <ComposerTileIdProvider tileId="chat-a">
+            {buildButton({
+              activeTurnStatus: "running",
+              canSubmit: chatACanSubmit,
+              attachmentPending: false,
+              onSubmit: vi.fn(),
+              onStopTurn: vi.fn(),
+            })}
+          </ComposerTileIdProvider>
+        </div>
+        <div data-testid="chat-b">
+          <ComposerTileIdProvider tileId="chat-b">
+            {buildButton({
+              activeTurnStatus: "running",
+              canSubmit: chatBCanSubmit,
+              attachmentPending: false,
+              onSubmit: vi.fn(),
+              onStopTurn: vi.fn(),
+            })}
+          </ComposerTileIdProvider>
+        </div>
+      </div>
+    );
+
+    const { rerender } = render(renderPair(true, true));
+    fireEvent.click(
+      within(screen.getByTestId("chat-b")).getByRole("button", {
+        name: "Queue",
+      }),
+    );
+    rerender(renderPair(true, false));
+
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+
+    fireEvent.click(
+      within(screen.getByTestId("chat-a")).getByRole("button", {
+        name: "Queue",
+      }),
+    );
+    rerender(renderPair(false, false));
+
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(
+      within(screen.getByTestId("chat-b"))
+        .getByRole("button", { name: "Stop" })
+        .hasAttribute("disabled"),
+    ).toBe(false);
+    expect(
+      within(screen.getByTestId("chat-a"))
+        .getByRole("button", { name: "Stop" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+
+    act(() => {
+      vi.advanceTimersByTime(299);
+    });
+    expect(
+      within(screen.getByTestId("chat-a"))
+        .getByRole("button", { name: "Stop" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(
+      within(screen.getByTestId("chat-a"))
+        .getByRole("button", { name: "Stop" })
+        .hasAttribute("disabled"),
+    ).toBe(false);
   });
 });
