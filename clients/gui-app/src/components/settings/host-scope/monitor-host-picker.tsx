@@ -57,7 +57,6 @@ function MonitorHostPickerRow(
         hosts={hosts}
         selected={selected}
         readHostAtDispatch={scope.readHostAtDispatch}
-        activeHostId={scope.activeHostId}
         onSelect={scope.setHostId}
         onAccepted={recordAccepted}
         recentIds={recentIds}

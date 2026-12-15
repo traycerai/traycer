@@ -1,3 +1,4 @@
+import { markOpenGate } from "@/lib/perf/open-timing";
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import {
   createContext,
@@ -162,6 +163,11 @@ function TileCanvasLive(
   );
   const resizeSplitInTab = useEpicCanvasStore((s) => s.resizeSplitInTab);
   const isMobile = useIsMobileViewport();
+  const restoredOnly = props.restoreGeometryOnly === true;
+  useLayoutEffect(() => {
+    if (root === null || restoredOnly) return;
+    markOpenGate(epicId, tabId, "canvasLiveMs");
+  }, [epicId, restoredOnly, root, tabId]);
 
   const onResizeGroup = useCallback(
     (groupId: string, sizes: ReadonlyArray<number>) => {

@@ -185,14 +185,8 @@ function SearchRun({
   readonly target: SearchRunTarget;
   readonly ctx: CommandContext;
 }) {
-  // The EPIC's session host, not the app-wide pointer. This view lives inside a
-  // retained Epic canvas: after Settings activates another host, the pointer
-  // moves while this Epic stays bound to the machine its session runs on. Sent
-  // app-wide, `workspace.searchText` went to the new host carrying a root or
-  // artifact-mirror source belonging to the old one, and artifact hits were
-  // stamped with the wrong hostId. `useWorkspaceSearchText` already takes a
-  // nullable client and disables itself, which is the right answer before the
-  // session resolves.
+  // The Epic stays on its session host across app-wide failover. Search
+  // roots and artifact hits belong to that same host.
   const client = useEpicSessionHostClient();
   const defaultHostId = useEpicSessionHostId() ?? UNKNOWN_HOST_PLACEHOLDER;
   const resolveArtifact = useArtifactPathResolver(ctx.activeEpicId);

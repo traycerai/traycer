@@ -1539,7 +1539,7 @@ describe("destroy", () => {
     });
   });
 
-  describe("onDestroyed (an unenrolled row returns Settings to the active host)", () => {
+  describe("onDestroyed returns Settings to its default after removing an unenrolled sandbox", () => {
     async function confirmDestroy(): Promise<void> {
       openDestroy();
       await screen.findByTestId("confirm-destructive-dialog");

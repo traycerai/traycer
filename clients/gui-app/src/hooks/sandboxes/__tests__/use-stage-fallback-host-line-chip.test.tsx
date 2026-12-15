@@ -126,6 +126,7 @@ function composerMode(stagedLabel: string | null): HostSwitcherComposerMode {
     subLinesFor: () => [],
     tagFor: () => null,
     newRows: [],
+    showConnectComputer: false,
     rememberedConfigurationKey: null,
     stagedConfigurationKey: null,
     stagedLabel,
@@ -157,7 +158,6 @@ function Composer(props: { readonly hostId: string }): ReactNode {
         inertExceptHostId={null}
         hosts={hostList.hosts}
         selected={selected}
-        activeHostId={LOCAL_HOST}
         onSelect={() => undefined}
         action={null}
         surface="field"

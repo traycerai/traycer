@@ -699,7 +699,6 @@ vi.mock("@/components/settings/host-scope/use-host-options", () => ({
     return {
       hosts,
       readHosts: () => [...hosts.slice(0, 2), ...extraHostsMock.options],
-      activeHostId: "default-host",
       isLoading: false,
       listsFailed: false,
       retryLists: spies.retryBrowserHosts,
@@ -964,7 +963,6 @@ const DEFAULT_COMPUTER = {
 function mountDefaultComputer() {
   return mountTestSelectionAuthority({
     hosts: [DEFAULT_COMPUTER],
-    savedPick: DEFAULT_COMPUTER.hostId,
     readyComputers: [DEFAULT_COMPUTER.hostId],
   });
 }
@@ -3692,7 +3690,6 @@ describe("Browser opener sub-page", () => {
             route: "relay" as const,
           },
         ],
-        savedPick: "browser-host",
         readyComputers: ["browser-host"],
       });
       authority.goCold("browser-host");

@@ -621,7 +621,6 @@ describe("ChatDeadTileBannerContainer - clone target availability", () => {
   it("disables and ignores Clone while the pool has no usable computer target", async () => {
     mountTestSelectionAuthority({
       hosts: [WINDOW_COMPUTER],
-      savedPick: WINDOW_COMPUTER.hostId,
     });
     const user = userEvent.setup();
     renderContainer({
@@ -834,7 +833,7 @@ describe("ChatDeadTileBannerContainer - pooled team Continue action", () => {
 
     await waitFor(() =>
       expect(cloneTargetState.toast).toHaveBeenCalledWith(
-        "Pick an active host before cloning this agent.",
+        "Connect a computer before cloning this agent.",
       ),
     );
     expect(cloneTargetState.cloneAttempt).not.toHaveBeenCalled();
@@ -1008,7 +1007,7 @@ describe("ChatDeadTileBannerContainer - ownership resolution", () => {
     expect(text).not.toContain("belongs to another collaborator");
   });
 
-  it("says the active host when nothing names the host a clone lands on", async () => {
+  it("says the connected computer when nothing names the host a clone lands on", async () => {
     renderContainer({
       ownerUserId: COLLABORATOR_USER_ID,
       providedOwnerUserId: COLLABORATOR_USER_ID,
@@ -1018,11 +1017,11 @@ describe("ChatDeadTileBannerContainer - ownership resolution", () => {
     await settleEpicSession();
 
     expect(screen.getByTestId("banner-under-test").textContent).toContain(
-      "Cloning creates your own bot on the active host.",
+      "Cloning creates your own bot on the connected computer.",
     );
   });
 
-  it("names the active host a clone lands on once the directory labels it", async () => {
+  it("names the connected computer a clone lands on once the directory labels it", async () => {
     directoryList.rows = [remoteEntry("host-test", null)];
     renderContainer({
       ownerUserId: COLLABORATOR_USER_ID,

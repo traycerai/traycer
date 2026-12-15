@@ -80,5 +80,8 @@ interface Window {
   /** Mounts of the queue block a MutationObserver has seen. */
   __queueBlockAppearances?: number;
   /** `?waiting`: the queue items the steer dialog's answers sent. */
-  __waitingDialog?: { readonly steered: string[] };
+  __waitingDialog?: {
+    readonly steered: string[];
+    readonly opened: string[];
+  };
 }

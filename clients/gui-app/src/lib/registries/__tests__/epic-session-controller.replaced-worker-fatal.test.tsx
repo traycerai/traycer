@@ -42,7 +42,7 @@ interface RepointedTab {
   readonly fatals: ReadonlyArray<() => void>;
 }
 
-/** A ready tab re-pointed to another computer while it holds an unsynced edit. */
+/** A ready tab failover preserves an unsynced edit on the outgoing session. */
 async function openRepointedDirtyTab(): Promise<RepointedTab> {
   const authority = mountTestSelectionAuthority({
     hosts: ["host-a", "host-b"].map((hostId) => ({
@@ -51,7 +51,6 @@ async function openRepointedDirtyTab(): Promise<RepointedTab> {
       teamOwned: false,
       route: "relay" as const,
     })),
-    savedPick: "host-a",
     readyComputers: ["host-a", "host-b"],
     pool: "disabled",
   });
@@ -77,8 +76,11 @@ async function openRepointedDirtyTab(): Promise<RepointedTab> {
   edit.destroy();
   await waitFor(() => expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true));
 
-  await act(async () => {
-    await authority.activate("host-b");
+  act(() => {
+    expect(authority.goCold("host-a").servingPeer).toEqual({
+      kind: "computer",
+      hostId: "host-b",
+    });
   });
   await waitFor(() => expect(streams).toHaveLength(2));
   const second = streams[1];
@@ -99,7 +101,7 @@ async function openRepointedDirtyTab(): Promise<RepointedTab> {
   return { controller, retained, mounted, fatals };
 }
 
-describe("a runtime worker fatal after the task's session is swapped", () => {
+describe("a runtime worker fatal after the task fails over", () => {
   let previousWorkerFactory: (() => RuntimeWorkerLike) | null = null;
 
   beforeEach(() => {

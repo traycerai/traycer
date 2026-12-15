@@ -12,7 +12,6 @@ import type { HostScopeOption } from "@/components/settings/host-scope/host-scop
 
 const harness = vi.hoisted(() => ({
   hosts: [] as HostScopeOption[],
-  activeHostId: null as string | null,
   membershipState: "ready" as "ready" | "loading" | "failed",
   membershipHostIds: [] as string[],
   membershipReadFailed: false,
@@ -21,9 +20,6 @@ const harness = vi.hoisted(() => ({
 
 vi.mock("@/providers/use-runner-host", () => {
   const runnerHost = {
-    selectionAuthority: {
-      activate: () => Promise.resolve({ ok: true as const }),
-    },
     hostManagement: null,
   };
   return {
@@ -38,7 +34,6 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
       hostOptionsFixture({
         hosts: harness.listsResolved ? harness.hosts : [],
         readHosts: () => harness.hosts,
-        activeHostId: harness.activeHostId,
         listsResolved: harness.listsResolved,
         isLoading: !harness.listsResolved,
       }),
@@ -76,11 +71,6 @@ vi.mock("@/hooks/host/use-host-client-for", () => ({
   useHostClientFor: (target: HostDirectoryEntry | null) =>
     target === null ? null : harnessClient,
 }));
-vi.mock("@/lib/analytics", () => ({
-  Analytics: { getInstance: () => ({ track: () => undefined }) },
-  AnalyticsEvent: { HostSelected: "HostSelected" },
-}));
-
 let harnessClient: HostClient<HostRpcRegistry>;
 
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
@@ -151,7 +141,6 @@ function installHosts(): void {
       isActive: false,
     }),
   ];
-  harness.activeHostId = "host-a";
   harness.membershipHostIds = ["host-a", "host-b"];
   harness.membershipState = "ready";
   harness.membershipReadFailed = false;
@@ -169,7 +158,6 @@ afterEach(() => {
     defaultPick: PERSONAL_PICK,
   });
   harness.hosts = [];
-  harness.activeHostId = null;
   harness.membershipHostIds = [];
   harness.membershipState = "ready";
   harness.membershipReadFailed = false;

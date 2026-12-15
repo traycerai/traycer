@@ -465,7 +465,6 @@ describe("useChatContinueHere answers", () => {
           route: "relay" as const,
         },
       ],
-      savedPick: SOURCE_HOST_ID,
       readyComputers: [TARGET_HOST_ID],
     });
     await pressContinue({

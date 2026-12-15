@@ -442,7 +442,7 @@ function StatusBarHostNotice(props: { readonly scope: HostScope }): ReactNode {
           className="shrink-0 rounded-md px-1 text-primary transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
           data-testid="status-bar-host-return-to-active"
         >
-          Show the active host
+          Show the connected computer
         </button>
       )}
     </span>

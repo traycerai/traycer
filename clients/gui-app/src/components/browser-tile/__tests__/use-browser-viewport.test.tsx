@@ -2395,6 +2395,49 @@ describe("useBrowserViewport", () => {
     expect(setViewport).not.toHaveBeenCalled();
   });
 
+  it("asks a non-holder to Take over only while the agent is acting on the tab", () => {
+    vi.stubGlobal("ResizeObserver", ControllableViewportResizeObserver);
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
+    const queryClient = new QueryClient();
+    const tree = (agentDriven: boolean): ReactElement => (
+      <QueryClientProvider client={queryClient}>
+        <BrowserSessionsContext.Provider
+          value={{
+            ...sessionsState(
+              vi.fn<BrowserSessionsState["setViewport"]>(() =>
+                Promise.resolve(),
+              ),
+              {
+                ...viewportState(),
+                applied: { width: 800, height: 600, dpr: 1 },
+              },
+              vi.fn<BrowserSessionsState["reportViewport"]>(),
+              true,
+            ),
+            items: [
+              sessionInfo({
+                sessionId: "session-1",
+                hostId: "host-1",
+                tabs: [tabInfo({ tabId: "tab-1", agentDriven })],
+              }),
+            ],
+          }}
+        >
+          <NativeFrameProbe focusRect={null} />
+        </BrowserSessionsContext.Provider>
+      </QueryClientProvider>
+    );
+    const view = render(tree(true));
+    expect(screen.getByRole("button", { name: "Take over" })).toBeTruthy();
+
+    view.rerender(tree(false));
+    expect(screen.queryByRole("button", { name: "Take over" })).toBeNull();
+
+    view.rerender(tree(true));
+    expect(screen.getByRole("button", { name: "Take over" })).toBeTruthy();
+  });
+
   it("puts no claim layer or Take over button over a person's own tab", () => {
     vi.stubGlobal("ResizeObserver", ControllableViewportResizeObserver);
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);

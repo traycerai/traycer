@@ -211,23 +211,9 @@ export interface EpicTerminalRowsRead {
 }
 
 export function useEpicTerminalRows(epicId: string): EpicTerminalRowsRead {
-  // The Epic SESSION's host, not the app-wide effective one. Every surface
-  // that mounts this sits OUTSIDE the tiles' `TabHostProvider` - the desktop
-  // panel is a sibling of the canvas, the phone switcher a sibling of the
-  // shown tile - which is exactly the case `useEpicSessionHostId` was written
-  // for: "host RPCs issued by the sidebar must use the session transport's
-  // host instead of ... independently re-reading the app-wide active host".
-  // `terminal.list` is such an RPC, and the pair below has to come from ONE
-  // source - the list names the machine whose terminals it shows, and the id
-  // it hands to `makeListedEpicTerminalRef` binds each opened tile to that
-  // machine for life.
-  //
-  // Reading ambient made both wrong together the moment they disagreed:
-  // activation or failover moves the effective host while `EpicSessionProvider`
-  // is still rendering its previous session (and for the whole of a
-  // re-point that is establishing, or one that failed), so an Epic projected
-  // from host A listed, killed and renamed host B's terminals, and opened them
-  // as B-bound tiles under A's Epic.
+  // During failover, the task can still display its previous session. List
+  // terminals and bind their tiles to that same session's computer so actions
+  // such as rename and kill always reach the machine shown in the sidebar.
   const hostClient = useEpicSessionHostClient();
   const sessionHostId = useEpicSessionHostId();
   // Traycer cloud serves no terminal method, so neither read below is opened

@@ -85,6 +85,7 @@ import type {
 import type {
   BackoffSignalling,
   IStreamSession,
+  StreamDialCapture,
   ServerFrameHandler,
   StatusChangeHandler,
   StreamCloseReason,
@@ -2081,6 +2082,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
   private negotiatedSchemaVersion: SchemaVersion | null = null;
   /** {@link IStreamSession.hasSentOpenRequest}. */
   private openRequestSent = false;
+  declare private firstDial?: StreamDialCapture;
   private serverFrameHandler: ServerFrameHandler | null = null;
   private statusHandler: StatusChangeHandler | null = null;
   private readonly backoffListeners = new Set<() => void>();
@@ -2379,6 +2381,10 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
 
   getNegotiatedSchemaVersion(): SchemaVersion | null {
     return this.negotiatedSchemaVersion;
+  }
+
+  captureFirstSubscribeDial(capture: StreamDialCapture): void {
+    if (!this.openRequestSent) this.firstDial = capture;
   }
 
   hasSentOpenRequest(): boolean {
@@ -3437,6 +3443,10 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     if (!this.sendControlText(socket, subscribeFrame)) {
       this.onSendFailure(socket);
       return;
+    }
+    if (this.firstDial) {
+      this.firstDial.dial = socket.dialTiming;
+      delete this.firstDial;
     }
     this.openRequestSent = true;
     this.negotiatedSchemaVersion = onWireVersion;

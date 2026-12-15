@@ -333,10 +333,8 @@ describe("<StatusBarResourceSegment />", () => {
   });
 
   it("draws no numbers from a projection belonging to another machine", () => {
-    // The failure this closes: a picked host that cannot serve a global stream
-    // has no registry entry, so the projection falls back to the per-epic
-    // aggregate on the AMBIENT transport - the active host - and the strip
-    // would print it under the picked host's name.
+    // Without a stream for the picked computer, the app may still have a
+    // projection from the serving computer. It belongs to a different row.
     registry.projection = liveProjection("host-a");
 
     renderSegment({ hasExplicitPick: true });
@@ -360,7 +358,7 @@ describe("<StatusBarResourceSegment />", () => {
     );
   });
 
-  it("keeps reading an unattributed projection while following the active host", () => {
+  it("keeps reading an unattributed projection when following the serving computer", () => {
     registry.projection = liveProjection(null);
 
     renderSegment({ hasExplicitPick: false });

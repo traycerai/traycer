@@ -198,7 +198,7 @@ export interface HostClientOptions<Registry extends VersionedRpcRegistry> {
 export interface HostClientRouting {
   /** Frozen at load from build configuration; see `HostRpcTierPlan`. */
   readonly plan: HostRpcTierPlan;
-  /** The person's selected host, read at dispatch. */
+  /** The effective computer, read at dispatch. */
   readonly selectedHostId: () => string | null;
   /** The app's serving peer and its manifest, read at dispatch. */
   readonly serving: () => HostServingDecision;

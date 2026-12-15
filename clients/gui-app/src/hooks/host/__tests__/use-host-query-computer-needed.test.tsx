@@ -71,7 +71,7 @@ class PoolRunnerHost extends MockRunnerHost {
 
 const COMPUTER_A = "computer-a";
 const COMPUTER_B = "computer-b";
-const PICK = "computer-p";
+const CONNECTING = "computer-p";
 const INCUMBENT = "incumbent";
 
 function relayComputer(hostId: string): HostFleetEntry {
@@ -221,14 +221,13 @@ describe("a computer-only read while Traycer cloud serves", () => {
     expect(messenger.calls).toEqual([]);
   });
 
-  it("does the same while the saved pick is only connecting, and never dials it", async () => {
+  it("does the same while the sole fleet computer is only connecting, and never dials it", async () => {
     const authority = mountTestSelectionAuthority({
-      hosts: [relayComputer(PICK)],
-      savedPick: PICK,
+      hosts: [relayComputer(CONNECTING)],
     });
-    const { messenger, Wrapper } = await mountWorld([PICK]);
+    const { messenger, Wrapper } = await mountWorld([CONNECTING]);
     expect(authority.snapshot().servingPeer).toEqual({ kind: "pool" });
-    expect(authority.snapshot().effectiveHostId).toBe(PICK);
+    expect(authority.snapshot().effectiveHostId).toBe(CONNECTING);
 
     const rendered = renderHook(() => useProvidersQuery(), {
       wrapper: Wrapper,
@@ -240,7 +239,7 @@ describe("a computer-only read while Traycer cloud serves", () => {
     expect(rendered.result.current.computerNeeded).toBe(true);
     expect(rendered.result.current.error?.code).toBe("E_COMPUTER_NEEDED");
     expect(messenger.calls).toEqual([]);
-    expect(authority.hasLiveTransport(PICK)).toBe(false);
+    expect(authority.hasLiveTransport(CONNECTING)).toBe(false);
   });
 
   it("gives every result of a batch the same computerNeeded", async () => {
@@ -289,20 +288,19 @@ describe("a computer-only read while Traycer cloud serves", () => {
   });
 });
 
-describe("a failover where one computer serves while another is the pick", () => {
+describe("a failover where one computer serves while another is the target", () => {
   it("sends computer work to the serving computer, which the composer names", async () => {
     const authority = mountTestSelectionAuthority({
       hosts: [
-        relayComputer(COMPUTER_A),
+        { ...relayComputer(COMPUTER_A), kind: "local" as const },
         relayComputer(COMPUTER_B),
         relayComputer(INCUMBENT),
       ],
-      savedPick: INCUMBENT,
+      localHostId: COMPUTER_A,
       readyComputers: [INCUMBENT],
     });
     authority.loseSession(INCUMBENT);
     authority.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS);
-    expect(await authority.activate(COMPUTER_A)).toEqual({ ok: true });
     authority.connectComputer(COMPUTER_B);
     authority.finishReturnDamping();
     expect(authority.snapshot().servingPeer).toEqual({

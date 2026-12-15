@@ -217,7 +217,6 @@ const hostOptionsState = vi.hoisted(() => ({ retryLists: vi.fn() }));
 vi.mock("@/components/settings/host-scope/use-host-options", () => ({
   useHostOptions: () => ({
     hosts: [],
-    activeHostId: null,
     isLoading: false,
     directoryResolved: true,
     directoryFailed: false,
@@ -1071,7 +1070,7 @@ describe("<EpicLeftPanelRail />", () => {
       expect(screen.queryByTestId("epic-rail-pull-requests")).toBeNull();
     });
 
-    it("scopes presence to the active host", () => {
+    it("scopes pull request presence to the canvas host", () => {
       // A baseline recorded under a different host must not reveal the panel
       // here - PR discovery is per (hostId, epicId).
       usePrPresenceStore.setState({

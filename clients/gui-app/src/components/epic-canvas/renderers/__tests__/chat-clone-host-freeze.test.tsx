@@ -147,7 +147,9 @@ describe("dead-tile clone freezes its target host", () => {
     });
 
     expect(mocks.cloneCalls).toEqual([]);
-    expect(mocks.toasts.join(" ")).toContain("own bound host");
+    expect(mocks.toasts).toEqual([
+      "This agent already runs on the connected computer.",
+    ]);
   });
 
   it("refuses when no host is resolved at all", () => {
@@ -159,6 +161,8 @@ describe("dead-tile clone freezes its target host", () => {
     });
 
     expect(mocks.cloneCalls).toEqual([]);
-    expect(mocks.toasts.join(" ")).toContain("Pick an active host");
+    expect(mocks.toasts).toEqual([
+      "Connect a computer before cloning this agent.",
+    ]);
   });
 });

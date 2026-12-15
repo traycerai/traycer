@@ -75,13 +75,9 @@ function hostFeedStayedOnOrigin(input: {
  * leaves it unread via server truth (no optimistic read-state here for a
  * failed write to reconcile).
  *
- * Activation does NOT move the app-wide selection (redesign P1.2): the
- * routed surface resolves against the effective host or its own tab binding,
- * and a notification click is not the user answering "which host do you work
- * on" - that gesture exists only in Settings ▸ Activate. The origin-host
- * SELECTION that used to happen here is gone; the caller (the notification
- * center / focus bridge) is what decides a foreign-origin row is not
- * routable at all.
+ * The routed surface uses the serving computer or its own tab binding.
+ * The notification center and focus bridge check whether the origin can
+ * be reached before routing.
  *
  * What activation still owns is whether it may CLAIM the prompt was opened.
  * An origin-required payload (approval / interview) that did not reach a

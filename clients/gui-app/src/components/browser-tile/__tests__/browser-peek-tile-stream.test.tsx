@@ -6,7 +6,10 @@ import {
   fireEvent,
   screen,
 } from "@testing-library/react";
-import { BROWSER_DIALOG_MESSAGE_MAX_CHARS } from "@traycer/protocol/host/browser/contracts";
+import {
+  BROWSER_DIALOG_MESSAGE_MAX_CHARS,
+  type BrowserSessionInfo,
+} from "@traycer/protocol/host/browser/contracts";
 import type { BrowserViewportState } from "@traycer/protocol/host/browser/viewport";
 import { useEffect, useState, type ReactElement } from "react";
 import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek-tile-render";
@@ -273,6 +276,32 @@ function agentWatchSessions(
       {
         ...item,
         tabs: item.tabs.map((tab) => ({ ...tab, agentDriven: true })),
+      },
+    ],
+  };
+}
+
+function heldBy(
+  viewerId: string,
+  session: {
+    readonly openedBy: BrowserSessionInfo["openedBy"];
+    readonly agentDriven: boolean;
+  },
+  actions: Pick<BrowserSessionsState, "takeOverTab" | "releaseTab">,
+): BrowserSessionsState {
+  const sessions = agentWatchSessions(viewerId);
+  const item = sessions.items[0];
+  return {
+    ...sessions,
+    ...actions,
+    items: [
+      {
+        ...item,
+        openedBy: session.openedBy,
+        tabs: item.tabs.map((tab) => ({
+          ...tab,
+          agentDriven: session.agentDriven,
+        })),
       },
     ],
   };
@@ -780,6 +809,86 @@ describe("BrowserPeekTile", () => {
       PEEK_NODE.tabId,
       viewerId,
     );
+  });
+
+  it("keeps Release on a tab the agent opened after the agent stops acting on it", () => {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(848);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(648);
+    const takeOverTab =
+      vi.fn<NonNullable<BrowserSessionsState["takeOverTab"]>>();
+    const releaseTab = vi.fn<NonNullable<BrowserSessionsState["releaseTab"]>>();
+    const sessions = {
+      ...agentWatchSessions("another-viewer"),
+      takeOverTab,
+      releaseTab,
+    };
+    const view = renderPeekTile(
+      <BrowserSessionsContext.Provider value={sessions}>
+        {peekTileElement()}
+      </BrowserSessionsContext.Provider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Take over" }));
+    const viewerId = takeOverTab.mock.calls[0][2];
+
+    view.rerender(
+      <BrowserSessionsContext.Provider
+        value={heldBy(
+          viewerId,
+          { openedBy: "agent", agentDriven: false },
+          {
+            takeOverTab,
+            releaseTab,
+          },
+        )}
+      >
+        {peekTileElement()}
+      </BrowserSessionsContext.Provider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Release control" }));
+
+    expect(releaseTab).toHaveBeenCalledExactlyOnceWith(
+      PEEK_NODE.sessionId,
+      PEEK_NODE.tabId,
+      viewerId,
+    );
+  });
+
+  it("offers no Release on a held tab the person opened", () => {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(848);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(648);
+    const takeOverTab =
+      vi.fn<NonNullable<BrowserSessionsState["takeOverTab"]>>();
+    const view = renderPeekTile(
+      <BrowserSessionsContext.Provider
+        value={{
+          ...agentWatchSessions("another-viewer"),
+          takeOverTab,
+        }}
+      >
+        {peekTileElement()}
+      </BrowserSessionsContext.Provider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Take over" }));
+    const viewerId = takeOverTab.mock.calls[0][2];
+
+    view.rerender(
+      <BrowserSessionsContext.Provider
+        value={heldBy(
+          viewerId,
+          { openedBy: "user", agentDriven: true },
+          {
+            takeOverTab,
+            releaseTab: () => undefined,
+          },
+        )}
+      >
+        {peekTileElement()}
+      </BrowserSessionsContext.Provider>,
+    );
+
+    expect(
+      screen.queryByRole("button", { name: "Release control" }),
+    ).toBeNull();
   });
 
   it("takes an agent's tab at once on a phone, before any width settle, with its measured touch shape", () => {

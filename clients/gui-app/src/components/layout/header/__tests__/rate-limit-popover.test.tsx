@@ -855,10 +855,8 @@ function renderPopover() {
 }
 
 /**
- * `hasExplicitPick` is required, not defaulted: every caller states outright
- * whether it is testing the "following the active host" world (unaffected by
- * a pick) or the "someone picked a host" world (where an unusable scope earns
- * the unavailable notice instead of the rail/detail panes).
+ * An unavailable notice replaces the panes only for an explicit pick.
+ * Each case specifies whether usage follows the serving computer.
  */
 function renderPopoverWithScope(scope: HostScope, hasExplicitPick: boolean) {
   const client = new QueryClient();
@@ -4769,7 +4767,7 @@ describe("<RateLimitPopover /> host picker", () => {
     expect(screen.getByTestId("rate-limit-host-picker-row")).toBeTruthy();
   });
 
-  it("names a stale pin, shows active-host usage, and forgets the saved name", () => {
+  it("names a stale pin, shows the serving computer's usage and forgets the saved name", () => {
     const active = hostScopeOptionFixture({ hostId: "host-a", name: "Alpha" });
     const forget = vi.fn();
     const activeProfile = providerProfile({
@@ -4994,16 +4992,14 @@ describe("<RateLimitPopover /> host picker", () => {
     expectUsageMismatchWrap(button);
   });
 
-  it("scopes the view without making the picked host active", () => {
+  it("scopes the view when another host is picked", () => {
     const setHostId = vi.fn();
-    const makeActive = vi.fn();
-    renderPopoverWithScope(twoHostScope({ setHostId, makeActive }), false);
+    renderPopoverWithScope(twoHostScope({ setHostId }), false);
 
     fireEvent.click(screen.getByTestId("settings-host-switcher"));
     fireEvent.click(screen.getByTestId("settings-host-switcher-option-host-b"));
 
     expect(setHostId).toHaveBeenCalledWith("host-b");
-    expect(makeActive).not.toHaveBeenCalled();
   });
 
   it("'Manage hosts…' opens the Overview on Updates, not the retired Status tab", () => {
@@ -5074,7 +5070,7 @@ describe("<RateLimitPopover /> host picker", () => {
 });
 
 describe("<RateLimitPopover /> unusable explicit host pick", () => {
-  it("shows the vanished notice and returns to the active host from it", () => {
+  it("returns to the connected computer from the vanished host notice", () => {
     const returnToActive = vi.fn();
     const active = hostScopeOptionFixture({ hostId: "host-a", isActive: true });
     const scope = hostScopeFixture({
@@ -5095,11 +5091,13 @@ describe("<RateLimitPopover /> unusable explicit host pick", () => {
       screen.getByTestId("rate-limit-host-unavailable").textContent,
     ).toContain("Old Laptop is no longer connected");
 
-    fireEvent.click(screen.getByTestId("rate-limit-host-return-to-active"));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Show the connected computer" }),
+    );
     expect(returnToActive).toHaveBeenCalledTimes(1);
   });
 
-  it("offers no way back to an active host when the app has none", () => {
+  it("offers no way back when no computer serves the app", () => {
     const scope = hostScopeFixture({
       host: null,
       hosts: [],
@@ -5194,11 +5192,8 @@ describe("<RateLimitPopover /> unusable explicit host pick", () => {
     ).toContain("Finding Office Linux");
   });
 
-  // The no-regression case: following the active host (no explicit pick),
-  // an `unreachable` status is the routine blip the rate-limit envelope's own
-  // lastGood/degraded retention already rides out - it must not be traded for
-  // a notice that would leave every single-host user worse off.
-  it("keeps rendering the rail and detail panes while following the active host, even when its status looks unreachable", () => {
+  // Without a pick, the last known limits cover a temporary outage.
+  it("keeps the rail and details visible when the serving computer appears unreachable without an explicit pick", () => {
     mocks.configured = [
       { providerId: "codex", lane: "ephemeralProcess", profiles: undefined },
     ];

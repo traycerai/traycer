@@ -35,7 +35,6 @@ import {
   createInProcessSelectionAuthority,
   InMemoryAuthorityIdentitySource,
   InMemoryHostFleetSource,
-  InMemoryPreferredHostStore,
   inertLocalHostOutageSignal,
   unavailableLocalHostEnsurePort,
 } from "@traycer-clients/shared/host-selection/in-process-selection-authority";
@@ -1461,7 +1460,6 @@ describe("desktop landing receipts and imported handoffs", () => {
         identity: new InMemoryAuthorityIdentitySource(accountId ?? null),
         localHostEnsure: unavailableLocalHostEnsurePort,
         localOutage: inertLocalHostOutageSignal,
-        preferredStore: new InMemoryPreferredHostStore(),
         clock,
         newIncarnationId: createIncrementingIncarnationIds(),
         log: silentAuthorityLog,
@@ -1616,8 +1614,8 @@ describe("desktop landing receipts and imported handoffs", () => {
     const { mountTestSelectionAuthority } =
       await import("@/lib/host/test-support/selection-authority-fixture");
     const selection = mountTestSelectionAuthority({
-      hosts: [fleetHost(HOST, "remote"), fleetHost(SERVING_HOST, "remote")],
-      savedPick: SERVING_HOST,
+      hosts: [fleetHost(HOST, "remote"), fleetHost(SERVING_HOST, "local")],
+      localHostId: SERVING_HOST,
       readyComputers: [SERVING_HOST],
       pool: "disabled",
     });
@@ -1694,8 +1692,8 @@ describe("desktop landing receipts and imported handoffs", () => {
     const { mountTestSelectionAuthority } =
       await import("@/lib/host/test-support/selection-authority-fixture");
     const selection = mountTestSelectionAuthority({
-      hosts: [fleetHost(HOST, "remote"), fleetHost(SERVING_HOST, "remote")],
-      savedPick: SERVING_HOST,
+      hosts: [fleetHost(HOST, "remote"), fleetHost(SERVING_HOST, "local")],
+      localHostId: SERVING_HOST,
       readyComputers: [SERVING_HOST],
       pool: "disabled",
     });
@@ -1749,8 +1747,8 @@ describe("desktop landing receipts and imported handoffs", () => {
     const { mountTestSelectionAuthority } =
       await import("@/lib/host/test-support/selection-authority-fixture");
     const selection = mountTestSelectionAuthority({
-      hosts: [fleetHost(HOST, "remote"), fleetHost(SERVING_HOST, "remote")],
-      savedPick: SERVING_HOST,
+      hosts: [fleetHost(HOST, "remote"), fleetHost(SERVING_HOST, "local")],
+      localHostId: SERVING_HOST,
       readyComputers: [SERVING_HOST],
       pool: "disabled",
     });

@@ -5,31 +5,14 @@ import {
 } from "@/stores/host/selection-authority-store";
 import { useHostLease } from "@/hooks/host/use-host-lease";
 import { useSettingsDefaultHostId } from "@/components/settings/settings-default-host";
-import { loggableIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
-import { useCallback, useMemo, useSyncExternalStore } from "react";
-import type { HostIdentityGetResponse } from "@traycer/protocol/host/identity/schemas";
-import { useHostMutation } from "@/hooks/host/use-host-query";
-import { hostMaintenanceMutationKeys } from "@/lib/query-keys";
+import { useMemo } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import { TEAM_MEMBERSHIP_REQUIRED_MESSAGE } from "@traycer-clients/shared/host-transport/local-open-auth";
-import { hostDoorStateFor } from "@/stores/host/host-door-state-store";
-import { DOOR_STATE_TITLES } from "@/lib/host/door-state-titles";
-import { useSignOutConfirmStore } from "@/stores/auth/sign-out-confirm-store";
 import { createLocalMaintenanceFallbackClient } from "@/lib/host/local-maintenance-fallback-client";
-import type {
-  ActivateRefusalReason,
-  ActivateResult,
-  SelectionAuthorityClient,
-} from "@traycer-clients/shared/host-selection/selection-authority-contract";
-import { toast } from "sonner";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostClientFor } from "@/hooks/host/use-host-client-for";
 import { useRequestContextUserId } from "@/hooks/host/use-request-context-user-id";
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";
 import { useRunnerHost } from "@/providers/use-runner-host";
-import { Analytics, AnalyticsEvent } from "@/lib/analytics";
-import { appLogger } from "@/lib/logger";
-import { noteDialInitiator } from "@traycer-clients/shared/host-transport/remote/dial-initiator";
 import { UNNAMED_HOST_LABEL } from "@/hooks/agent/use-host-reachability";
 import {
   deriveHostScopeStatus,
@@ -67,14 +50,6 @@ import {
   transientClientEntry,
   type HostScopeOption,
 } from "@/components/settings/host-scope/host-scope-model";
-import {
-  wakeSandboxOnPick,
-  wakeSandboxOnPickWithNotice,
-} from "@/lib/sandboxes/sandbox-wake";
-import {
-  hostOptionCanActivate,
-  TEAM_HOST_ACTIVATE_REASON,
-} from "@/components/settings/host-scope/host-option-model";
 import { useServedByCloud } from "@/lib/host/serving-decision";
 
 export interface HostScope {
@@ -93,7 +68,7 @@ export interface HostScope {
     readonly name: string;
     readonly forget: () => void;
   } | null;
-  /** Drop an explicit pick and follow the active host again. */
+  /** Drop an explicit pick and return to this surface's default. */
   readonly returnToActive: () => void;
   /**
    * The scope follows its page's pick and nothing on the page can re-point it
@@ -104,7 +79,7 @@ export interface HostScope {
   /** The computer that serves the app, or `null` while Traycer cloud serves. */
   readonly activeHostId: string | null;
   readonly activeHost: HostScopeOption | null;
-  /** True when the administered host is also the active one. */
+  /** True when the administered computer serves the app. */
   readonly isViewingActive: boolean;
   readonly status: HostScopeStatus;
   readonly client: HostClient<HostRpcRegistry> | null;
@@ -120,24 +95,6 @@ export interface HostScope {
   readonly localMaintenanceFallback: boolean;
   /** A view picker records a recent choice only when its owner returns true. */
   readonly setHostId: (hostId: string) => boolean | void;
-  /**
-   * ACTIVATE: the app's one and only writer of `preferredHostId`.
-   * It does not bind anything here - it asks the
-   * selection authority, which validates against the fleet, persists, and
-   * re-derives; the new effective host comes back down to every window.
-   */
-  readonly makeActive: (hostId: string) => Promise<boolean>;
-  /**
-   * An Activate is in flight. The button MUST gate on this.
-   *
-   * `makeActive` is fire-and-forget by shape, and the write behind it is not
-   * cheap or idempotent-by-accident: `authority.activate` validates, persists
-   * and re-derives, and a successful one fires the app's only `HostSelected`
-   * analytics event. With the button live throughout, a double-click issued
-   * two of each - two persists racing to decide the window's host, and a
-   * duplicate event against a preference that landed once.
-   */
-  readonly isActivating: boolean;
   readonly isLoading: boolean;
   /**
    * A host list came back as an ERROR, so an empty `hosts` means "we could not
@@ -665,12 +622,8 @@ function useHostScopeWithOptions(
 
   const { setScopedHostId, defaultsToFirstHost } = selection;
   const pageHostId = useSettingsDefaultHostId(null);
-  // The scope's active host is the computer that SERVES, not the authority's
-  // pick: it is the unpicked default, the host the scope follows and the one
-  // its "Viewing" and "Back to" name. While Traycer cloud serves it is none.
   const activeHostId = useEffectiveHostId();
   const scopedHostId = selection.scopedHostId ?? pageHostId;
-  const { makeActive, isActivating } = useMakeActiveHost(hosts);
 
   // Still loading is not the same as gone, and a list that FAILED cannot prove
   // a host was removed. Both rules — and the reason the `vanished` verdict is
@@ -789,8 +742,6 @@ function useHostScopeWithOptions(
     client,
     localMaintenanceFallback: client !== null && client !== resolvedClient,
     setHostId: setScopedHostId,
-    makeActive,
-    isActivating,
     isLoading: options.isLoading,
     listsFailed,
     retryLists: options.retryLists,
@@ -798,329 +749,6 @@ function useHostScopeWithOptions(
     retryEntryStatus: null,
     nowMs,
   };
-}
-
-/**
- * The activation in flight, per authority: ONE `authority.activate` at a time
- * for the whole window, whichever surface asked (R1-A2).
- *
- * It lives here, at module level, and not in the hook, because the hook's
- * callers come and go while a write is still running: the account menu's Host
- * section unmounts the moment a pick closes the menu, and Settings holds an
- * instance of its own. A latch per mounted hook was a latch per surface, so a
- * reopened menu - or Settings beside it - sent a second write before the first
- * settled. Keyed by the authority so a window's writes share it and nothing
- * else does. The entry is set synchronously before the write goes out (two
- * picks in one React batch still see it) and cleared when the write settles;
- * `requestActivate` never rejects, so it always does.
- */
-interface PendingActivation {
-  readonly hostId: string;
-  readonly notice: ActivationWakeNotice | null;
-}
-
-const pendingActivations = new WeakMap<
-  SelectionAuthorityClient,
-  PendingActivation
->();
-
-function activeActivationHost(
-  authority: SelectionAuthorityClient,
-): string | null {
-  const pending = pendingActivations.get(authority);
-  return pending === undefined || pending.notice?.current() === false
-    ? null
-    : pending.hostId;
-}
-const pendingActivationListeners = new Set<() => void>();
-
-function notifyPendingActivation(): void {
-  for (const listener of Array.from(pendingActivationListeners)) listener();
-}
-
-function subscribePendingActivation(listener: () => void): () => void {
-  pendingActivationListeners.add(listener);
-  return () => {
-    pendingActivationListeners.delete(listener);
-  };
-}
-
-/**
- * Settings' Activate, as a hook of its own so the account menu's Host section
- * (the one other place a person switches the window's host) calls the SAME
- * write, guard, refusal toasts and analytics, rather than a second copy.
- * `activatingHostId` is the write in flight from ANY surface, so every caller
- * can hold its controls while one is running.
- */
-export type ActivationOutcome = "saved" | "declined" | "reported";
-
-interface ActivationWakeNotice {
-  readonly current: () => boolean;
-  readonly report: (show: () => void) => void;
-}
-
-export function useMakeActiveHost(hosts: readonly HostScopeOption[]): {
-  readonly makeActive: (hostId: string) => Promise<boolean>;
-  readonly makeActiveWithWakeNotice: (
-    option: HostScopeOption,
-    report: (show: () => void) => void,
-    current: () => boolean,
-  ) => Promise<ActivationOutcome>;
-  readonly isActivating: boolean;
-  readonly activatingHostId: string | null;
-} {
-  const authority = useRunnerHost().selectionAuthority;
-  const hostClient = useHostClient();
-  const { mutateAsync: probeLocalHost } = useHostMutation<
-    HostRpcRegistry,
-    "host.identity.get",
-    unknown,
-    HostScopeOption
-  >({
-    client: (option) =>
-      option.entry === null ? null : hostClient.createRequester(option.entry),
-    method: "host.identity.get",
-    mapVariables: () => ({}),
-    options: {
-      mutationKey: hostMaintenanceMutationKeys.identityGet(),
-      retry: false,
-    },
-  });
-  const activatingHostId = useSyncExternalStore(
-    subscribePendingActivation,
-    () => activeActivationHost(authority),
-  );
-  const activate = useCallback(
-    async (
-      hostId: string,
-      option: HostScopeOption | null,
-      notice: ActivationWakeNotice | null,
-    ): Promise<ActivationOutcome> => {
-      if (
-        notice?.current() === false ||
-        activeActivationHost(authority) !== null
-      )
-        return "declined";
-      // Defence for every caller, not only the Overview that hides the
-      // button: a management-only row is never made the window's host.
-      if (option !== null && !hostOptionCanActivate(option)) {
-        appLogger.debug("[host-scope] activate refused: management-only host", {
-          hostId,
-        });
-        return "declined";
-      }
-      const pending = { hostId, notice };
-      pendingActivations.set(authority, pending);
-      notifyPendingActivation();
-      try {
-        if (
-          notice === null &&
-          option?.connectable &&
-          option.entry?.kind === "local"
-        ) {
-          return await requestLocalHostActivation(
-            authority,
-            hostClient,
-            option,
-            probeLocalHost,
-          );
-        }
-        return await requestActivation(authority, hostId, option, notice);
-      } finally {
-        if (pendingActivations.get(authority) === pending) {
-          pendingActivations.delete(authority);
-          notifyPendingActivation();
-        }
-      }
-    },
-    [authority, hostClient, probeLocalHost],
-  );
-  const makeActive = useCallback(
-    async (hostId: string) =>
-      (await activate(hostId, findHostOption(hosts, hostId), null)) === "saved",
-    [activate, hosts],
-  );
-  const makeActiveWithWakeNotice = useCallback(
-    (
-      option: HostScopeOption,
-      report: (show: () => void) => void,
-      current: () => boolean,
-    ) => activate(option.hostId, option, { current, report }),
-    [activate],
-  );
-  return {
-    makeActive,
-    makeActiveWithWakeNotice,
-    isActivating: activatingHostId !== null,
-    activatingHostId,
-  };
-}
-
-/**
- * An explicit local pick must ask the local door even when its old lease is
- * dead. Persisting preference alone can keep a ready remote host serving, so
- * the effective-host streams never try this computer and never explain its
- * admission refusal. This one read uses the existing request authority and
- * grant adapter; automatic selection and background work do not call it.
- */
-async function requestLocalHostActivation(
-  authority: SelectionAuthorityClient,
-  client: HostClient<HostRpcRegistry>,
-  option: HostScopeOption,
-  probe: (option: HostScopeOption) => Promise<HostIdentityGetResponse>,
-): Promise<ActivationOutcome> {
-  const context = client.getRequestContext();
-  if (context === null || option.entry === null) return "declined";
-  try {
-    await probe(option);
-  } catch {
-    // A different account must not inherit this account's refusal or pick.
-    if (context.abortSignal.aborted || client.getRequestContext() !== context)
-      return "declined";
-    showLocalHostActivationFailure(option.hostId, option.name, () => {
-      if (
-        !context.abortSignal.aborted &&
-        client.getRequestContext() === context
-      )
-        useSignOutConfirmStore.getState().setOpen(true);
-    });
-    return "reported";
-  }
-  if (context.abortSignal.aborted || client.getRequestContext() !== context)
-    return "declined";
-  return requestActivation(authority, option.hostId, option, null);
-}
-
-function showLocalHostActivationFailure(
-  hostId: string,
-  hostName: string,
-  switchAccount: () => void,
-): void {
-  const doorState = hostDoorStateFor(hostId)?.kind;
-  if (doorState === "not-a-member") {
-    toast.error(TEAM_MEMBERSHIP_REQUIRED_MESSAGE, {
-      action: {
-        label: "Switch account",
-        onClick: switchAccount,
-      },
-    });
-    return;
-  }
-  if (doorState === "token-unavailable" || doorState === "token-expired") {
-    toast.error(DOOR_STATE_TITLES[doorState]);
-    return;
-  }
-  toast.error(activateRefusalMessage("unrecognized", hostName));
-}
-
-/**
- * The Activate write, with its refusal arms rendered (F14/D13).
- *
- * Exported for its own test: this IS the "only Settings writes preferred"
- * acceptance seam, and reaching it through `useHostScopeFor` would mean
- * standing up the whole Settings provider tree to observe one call and one
- * toast - the panels' own tests mock this module wholesale for exactly that
- * reason. `makeActive` is the one-line wiring that calls it.
- *
- * `ok: true` resolves only after the authority validated, persisted, and
- * re-derived, so the analytics event below is fired against a preference that
- * actually landed - and it is the ONLY `HostSelected` in the app now. A
- * recognized refusal says what the user can do about it. `unrecognized`
- * covers a failed call or an unreadable answer: the choice may already have
- * persisted, so its words make no claim about which machine is active.
- *
- * Deliberately not refused by the authority, and therefore never toasted
- * here: a registered host that is currently OFFLINE. Preferred is intent, not
- * liveness (D1/D5) - derivation serves a fallback until it returns.
- */
-export async function requestActivate(
-  authority: SelectionAuthorityClient,
-  hostId: string,
-  option: HostScopeOption | null,
-): Promise<boolean> {
-  return (await requestActivation(authority, hostId, option, null)) === "saved";
-}
-
-async function requestActivation(
-  authority: SelectionAuthorityClient,
-  hostId: string,
-  option: HostScopeOption | null,
-  notice: ActivationWakeNotice | null,
-): Promise<ActivationOutcome> {
-  const current = notice === null ? () => true : notice.current;
-  if (!current()) return "declined";
-  noteDialInitiator(hostId, "explicit-open");
-  let result: ActivateResult;
-  try {
-    result = await authority.activate(hostId);
-  } catch (error: unknown) {
-    if (!current()) return "declined";
-    // Like an unreadable answer, a failed call leaves the outcome unknown.
-    // `unrecognized` makes no claim about which machine is active.
-    appLogger.warn("[host-scope] activate request failed", {
-      hostId,
-      error: loggableIpcError(error),
-    });
-    toast.error(
-      activateRefusalMessage("unrecognized", option?.name ?? "that machine"),
-    );
-    return "reported";
-  }
-  if (!current()) return "declined";
-  if (result.ok) {
-    // Preferred is intent, not liveness: a sleeping sandbox is now preferred,
-    // so it is woken, and derivation serves a fallback until it is up.
-    if (option !== null) {
-      if (notice === null) wakeSandboxOnPick(option, null);
-      else wakeSandboxOnPickWithNotice(option, notice.report, notice.current);
-    }
-    Analytics.getInstance().track(AnalyticsEvent.HostSelected, {
-      source: "direct_ui",
-      host_kind: option?.isLocalMachine === true ? "local" : "remote",
-    });
-    return "saved";
-  }
-  toast.error(
-    activateRefusalMessage(result.reason, option?.name ?? "that machine"),
-  );
-  return "reported";
-}
-
-/**
- * One line of copy per refusal arm, as a total map over the CONTRACT's union
- * rather than a hand-written copy of it.
- *
- * A `Record` keyed on `ActivateRefusalReason` is the census: the day the
- * contract grows another arm, this object fails to compile with the missing
- * key named, instead of silently routing a new refusal into the generic
- * fallback and telling the user nothing about a reason the engine took the
- * trouble to distinguish. That is exactly how `persist-failed` arrived.
- */
-const ACTIVATE_REFUSAL_COPY: Record<
-  ActivateRefusalReason,
-  (label: string) => string
-> = {
-  "unknown-host": () =>
-    "It's gone from your account. The previous machine stays active.",
-  incompatible: () => "Update the app to use this machine.",
-  "team-host": () => TEAM_HOST_ACTIVATE_REASON,
-  "not-attached": () => "Try again in a moment.",
-  // Nothing moved: the preference was refused BEFORE any state changed and no
-  // event fired, so the same Activate is safe to retry verbatim - which is why
-  // this says "try again" and not "it may or may not have applied".
-  "persist-failed": () =>
-    "The choice didn't stick — the previous machine stays active. Try again.",
-  // A failed call or an unreadable answer leaves the outcome unknown, so
-  // this makes no claim about which machine is active.
-  unrecognized: (label) =>
-    `Couldn't confirm ${label} as the app's machine. Check which machine is active, then try again.`,
-};
-
-function activateRefusalMessage(
-  reason: ActivateRefusalReason,
-  label: string,
-): string {
-  return ACTIVATE_REFUSAL_COPY[reason](label);
 }
 
 /** A Local pick needs no membership; an unresolved pick cannot claim its result. */

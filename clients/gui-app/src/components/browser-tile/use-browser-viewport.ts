@@ -676,6 +676,24 @@ function readWebVirtualKeyboard(): {
   return null;
 }
 
+/**
+ * Whether an agent is acting on the tab now (`agentDriven`) and whether an
+ * agent opened its session. Release keys on the opener: it returns an agent's
+ * tab to the agent's shape whether or not the agent is acting on it.
+ */
+function agentTab(
+  sessions: BrowserSessionsState | null,
+  sessionId: string,
+  tabId: string,
+): { readonly agentDriven: boolean; readonly agentOpened: boolean } {
+  const session = sessions?.items.find((item) => item.sessionId === sessionId);
+  return {
+    agentDriven:
+      session?.tabs.find((item) => item.tabId === tabId)?.agentDriven === true,
+    agentOpened: session?.openedBy === "agent",
+  };
+}
+
 function viewportOwnership(
   sessions: BrowserSessionsState | null,
   sessionId: string,
@@ -691,14 +709,12 @@ function viewportOwnership(
   const observed = sessions?.viewports[tabId];
   const state = observed?.sessionId === sessionId ? observed : null;
   const nativeShape = sessions?.supportsNativeBrowserShape === true;
-  const session = sessions?.items.find((item) => item.sessionId === sessionId);
-  const tab = session?.tabs.find((item) => item.tabId === tabId);
-  const agentDriven = tab?.agentDriven === true;
+  const { agentDriven, agentOpened } = agentTab(sessions, sessionId, tabId);
   const ownedHere = state?.fitOwnerId === viewerId;
   return {
     state,
     nativeShape,
-    canRelease: nativeShape && session?.openedBy === "agent" && ownedHere,
+    canRelease: nativeShape && agentOpened && ownedHere,
     ownedHere,
     watchOnly: nativeShape && agentDriven && !ownedHere,
   };

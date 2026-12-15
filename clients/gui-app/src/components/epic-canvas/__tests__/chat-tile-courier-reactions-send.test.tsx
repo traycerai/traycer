@@ -49,7 +49,7 @@ const STAGED_PICK: WorktreeIntent = {
 
 async function pickHeart(): Promise<void> {
   openPicker();
-  fireEvent.click(await screen.findByRole("menuitemradio", { name: /Heart/u }));
+  fireEvent.click(await screen.findByRole("button", { name: "Heart" }));
 }
 
 const STAGING_KEY: WorktreeStagingKey = {

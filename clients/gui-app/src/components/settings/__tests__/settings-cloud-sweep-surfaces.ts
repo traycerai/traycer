@@ -2,7 +2,7 @@
  * The scope notices each Settings section draws on Traycer cloud, by section
  * and scenario, in the exact words and buttons on screen. A notice that names
  * a missing computer carries "Start a sandbox" and "Connect a computer",
- * and no "Back to" while the app has no active computer. A
+ * and no "Back to" while no computer serves the app. A
  * section and scenario with no row shows none of these surfaces.
  *
  * The surfaces, as `visibleSurfaces` prints them:
