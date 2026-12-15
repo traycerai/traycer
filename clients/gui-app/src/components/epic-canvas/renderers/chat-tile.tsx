@@ -4075,11 +4075,19 @@ function useChatTileSessionViewModel(
     () => splitWaitingPersonSends(projectedQueue, steerByDefault),
     [projectedQueue, steerByDefault],
   );
-  // The raw queue, including a row a pending cancel has hidden from the panel.
-  // The optimistic chat row yields to any host queue item for the same prompt.
+  // The raw queue, including a row a pending cancel has hidden from the panel,
+  // and the copy of a prompt the host has taken out to start: the optimistic
+  // chat row yields to any host queue item for the same prompt, and keeps
+  // yielding while that item drains, or both are drawn.
   const queuedPromptIds = useMemo(
-    () => queuedPromptMessageIds(state.queue.items),
-    [state.queue],
+    () =>
+      queuedPromptMessageIds(
+        queueWithDrainingPrompts({
+          queue: state.queue,
+          drainingQueueItems: state.drainingQueueItems,
+        }).items,
+      ),
+    [state.queue, state.drainingQueueItems],
   );
   const unansweredSendIds = useMemo(
     () => unansweredActionIds(state.pendingActions, state.hashOnlyRecoveries),
