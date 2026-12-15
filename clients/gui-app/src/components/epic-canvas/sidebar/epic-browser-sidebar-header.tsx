@@ -288,7 +288,7 @@ function BrowserHostFilterChoices(props: {
   if (choices.length === 0 && (options.isLoading || options.listsFailed)) {
     return (
       <>
-        <DropdownMenuLabel>Open links on</DropdownMenuLabel>
+        <DropdownMenuLabel className="ms-0.5">Open links on</DropdownMenuLabel>
         {actions}
       </>
     );

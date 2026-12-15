@@ -108,7 +108,7 @@ export function SweepHostList(props: SweepHostListProps): ReactNode {
           footer={footer}
         />
       ) : (
-        footer
+        <div className="p-1">{footer}</div>
       )}
     </div>
   );
@@ -148,10 +148,7 @@ function sweepListStatus(props: SweepHostListProps): ReactNode {
     );
   }
   return empty ? (
-    <p
-      className="px-2 py-1 text-ui-sm text-muted-foreground"
-      data-testid="sweep-host-empty"
-    >
+    <p className={HOST_PICKER_STATUS_LINE} data-testid="sweep-host-empty">
       No hosts to sweep on.
     </p>
   ) : null;

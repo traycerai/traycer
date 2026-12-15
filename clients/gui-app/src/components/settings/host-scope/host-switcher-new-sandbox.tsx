@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Check, Info, Plus, Settings } from "lucide-react";
+import { Box, Check, Info, Plus, Settings } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { HOVER_CARD_OPEN_DELAY_MS } from "@/components/ui/hover-card";
 import {
@@ -14,6 +14,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { HostInfoFacts } from "./host-choice-info-content";
+import type { HostSwitcherNewRow } from "./host-switcher-new-rows";
 import { HOST_SWITCHER_LIST_ATTRIBUTE } from "./host-switcher-portal";
 import {
   HOST_PICKER_ACTION_ICON,
@@ -126,62 +128,106 @@ export function HostSwitcherNewSandbox(props: {
         >
           <Settings aria-hidden />
         </Button>
-        <NewSandboxTerms label={row.label} subLine={row.subLine} />
+        <NewSandboxTerms row={row} />
       </div>
     </div>
   );
 }
 
-/** The offer's size, price and payer, a hover or a press away from its row. */
+/**
+ * The offer's size, price and payer. A hover shows them while the pointer is
+ * on the button; a press keeps them until Escape, a press outside or focus
+ * leaving.
+ */
 function NewSandboxTerms(props: {
-  readonly label: string;
-  readonly subLine: string;
+  readonly row: HostSwitcherNewRow;
 }): ReactNode {
-  const [open, setOpen] = useState(false);
+  const { row } = props;
+  const [shown, setShown] = useState<"hover" | "pinned" | null>(null);
   const timer = useRef<number | null>(null);
+  const panel = useRef<HTMLDivElement | null>(null);
   const cancel = (): void => {
     if (timer.current !== null) window.clearTimeout(timer.current);
     timer.current = null;
   };
+  const close = (): void => {
+    cancel();
+    setShown(null);
+  };
   useEffect(() => cancel, []);
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover
+      open={shown !== null}
+      onOpenChange={(next) => {
+        if (!next) close();
+      }}
+    >
       <PopoverTrigger asChild>
         <Button
           type="button"
           variant="ghost"
           size="icon-xs"
-          aria-label={`Details for ${props.label}`}
+          aria-label={`Details for ${row.label}`}
           data-testid="host-switcher-new-sandbox-info"
           onPointerEnter={(event) => {
-            if (event.pointerType !== "mouse") return;
+            if (event.pointerType !== "mouse" || shown !== null) return;
             cancel();
             timer.current = window.setTimeout(
-              () => setOpen(true),
+              () => setShown((current) => current ?? "hover"),
               HOVER_CARD_OPEN_DELAY_MS,
             );
           }}
           onPointerLeave={(event) => {
             if (event.pointerType !== "mouse") return;
             cancel();
-            setOpen(false);
+            setShown((current) => (current === "hover" ? null : current));
+          }}
+          onClick={(event) => {
+            // The trigger's own toggle would close a card the hover opened.
+            event.preventDefault();
+            cancel();
+            setShown((current) => (current === "pinned" ? null : "pinned"));
+          }}
+          onKeyDown={(event) => {
+            // The list answers Escape for everything inside it; the card is
+            // the layer on top while it is shown.
+            if (event.key !== "Escape" || shown === null) return;
+            event.stopPropagation();
+            close();
+          }}
+          onBlur={(event) => {
+            if (
+              event.relatedTarget instanceof Node &&
+              panel.current?.contains(event.relatedTarget)
+            )
+              return;
+            close();
           }}
         >
           <Info aria-hidden />
         </Button>
       </PopoverTrigger>
       <PopoverContent
+        ref={panel}
         side="right"
         align="start"
         className="w-64"
+        aria-label={`Details for ${row.label}`}
         data-testid="host-switcher-new-sandbox-terms"
         onOpenAutoFocus={(event) => event.preventDefault()}
         {...{ [HOST_SWITCHER_LIST_ATTRIBUTE]: "true" }}
       >
-        <p className="text-ui-sm font-medium wrap-anywhere">{props.label}</p>
-        <p className="text-ui-xs text-muted-foreground wrap-anywhere">
-          {props.subLine}
-        </p>
+        <h2 className="flex min-h-5 min-w-0 items-center gap-2 text-ui-sm font-semibold wrap-anywhere">
+          <Box aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+          {row.label}
+        </h2>
+        {row.terms.length > 0 ? (
+          <HostInfoFacts facts={row.terms} />
+        ) : (
+          <p className="border-t pt-2 text-ui-xs wrap-anywhere text-muted-foreground">
+            {row.subLine}
+          </p>
+        )}
       </PopoverContent>
     </Popover>
   );

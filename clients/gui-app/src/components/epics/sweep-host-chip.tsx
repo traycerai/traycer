@@ -217,14 +217,18 @@ function SweepHostChip(props: {
           data-testid="sweep-host-popover"
         >
           {menu === "changed" ? (
-            <p role="status" className={HOST_PICKER_STATUS_LINE}>
-              The host details changed. Choose again.
-            </p>
+            <div className="px-1">
+              <p role="status" className={HOST_PICKER_STATUS_LINE}>
+                The host details changed. Choose again.
+              </p>
+            </div>
           ) : null}
           {props.hostId !== null && props.hostName === null ? (
-            <p role="status" className={HOST_PICKER_STATUS_LINE}>
-              The selected host is missing from this list.
-            </p>
+            <div className="px-1">
+              <p role="status" className={HOST_PICKER_STATUS_LINE}>
+                The selected host is missing from this list.
+              </p>
+            </div>
           ) : null}
           {pending === null && menu !== "closed" ? (
             <SweepHostList

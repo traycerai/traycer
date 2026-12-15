@@ -411,8 +411,8 @@ export function BrowserCreatePicker(props: {
         data-testid="browser-create-device-picker"
       >
         {choices.length === 0 && feedback !== null ? (
-          <div className="grid gap-2 p-2">
-            <p className="font-medium">New browser on</p>
+          <div className="grid gap-1 p-1">
+            <p className="px-2 py-1 font-medium">New browser on</p>
             {feedback}
           </div>
         ) : (

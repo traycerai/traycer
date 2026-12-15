@@ -273,15 +273,37 @@ test("the new-sandbox offer is one line and its terms open from the info button"
     throw new Error("the picker rows did not lay out");
   expect(Math.abs(offerBox.height - hostBox.height)).toBeLessThanOrEqual(1);
 
+  await expect(offer).toContainText("uses Acme's credits");
+
   const terms = page.getByTestId("host-switcher-new-sandbox-terms");
+  const info = popup.getByRole("button", {
+    name: "Details for New Acme sandbox",
+  });
   await expect(terms).toHaveCount(0);
-  await popup
-    .getByRole("button", { name: "Details for New Acme sandbox" })
-    .click();
+  await info.hover();
   await expect(terms).toBeVisible();
-  await expect(terms).toContainText("$0.14–$1.44 an hour while awake");
-  await expect(terms).toContainText("uses Acme's credits");
+  await expect(terms.getByRole("term")).toHaveText([
+    "System",
+    "Size",
+    "While awake",
+    "Paid from",
+  ]);
+  await expect(terms.getByRole("definition")).toHaveText([
+    "Linux",
+    "2 vCPU · 4 GB, grows to 16 vCPU · 64 GB RAM",
+    "$0.14–$1.44 / hour",
+    "Acme's credits",
+  ]);
   await expect(terms).toBeInViewport({ ratio: 1 });
+  await host.hover();
+  await expect(terms).toHaveCount(0);
+
+  await info.click();
+  await expect(terms).toBeVisible();
+  await host.hover();
+  await expect(terms).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(terms).toHaveCount(0);
   await expect(popup).toBeVisible();
 });
 
