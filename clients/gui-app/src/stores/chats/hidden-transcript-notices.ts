@@ -1,6 +1,9 @@
 import { QUEUE_PAUSED_AFTER_ERROR_CODE } from "@traycer/protocol/host/agent/gui/agent-runtime";
 import type { LastFallbackOutcome } from "@traycer/protocol/host/agent/gui/subscribe";
-import type { ProviderNoticeDetail } from "@traycer/protocol/persistence/epic/content-blocks";
+import type {
+  ProviderNoticeDetail,
+  ProviderNoticeKind,
+} from "@traycer/protocol/persistence/epic/content-blocks";
 import type { MessageSegment } from "@/stores/composer/chat-store";
 
 /**
@@ -152,4 +155,24 @@ export function visibleErrorMessage(
   return code === QUEUE_PAUSED_AFTER_ERROR_CODE
     ? message.replace(/ Resume the queue to send (?:it|them)\.$/, "")
     : message;
+}
+
+/** Find and the collapsed notice must agree. The applied route already
+ * appears in the details. Older settlement messages named a retired control. */
+export function inlineMessageFor(
+  noticeKind: ProviderNoticeKind,
+  message: string | null,
+): string | null {
+  if (noticeKind === "fallback_applied" || !message) return null;
+  if (noticeKind !== "fallback_settled") return message;
+  switch (message) {
+    case "Queued messages are paused - resume the queue to send them on the new settings.":
+      return "Queued messages were waiting when you changed settings.";
+    case "That message ran on the settings this agent was set to when you sent it, and messages queued behind the failed turn are still paused - resume the queue to send them.":
+      return "That message ran on the settings selected when you sent it. Other messages were still waiting.";
+    case "Messages queued behind the failed turn are still paused - resume the queue to send them.":
+      return "Messages were waiting behind the failed turn.";
+    default:
+      return message;
+  }
 }

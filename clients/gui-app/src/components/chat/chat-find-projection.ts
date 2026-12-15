@@ -2,6 +2,7 @@ import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constan
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
 import { lexer, type MarkedToken, type Token, type Tokens } from "marked";
 import {
+  inlineMessageFor,
   segmentsShownInTranscript,
   visibleErrorMessage,
 } from "@/stores/chats/hidden-transcript-notices";
@@ -944,13 +945,7 @@ function providerNoticeSegmentSearchText(
     normalizeSearchableText(
       [
         segment.title,
-        // `fallback_applied` paints its title alone (`ProviderNoticeSegment`'s
-        // `inlineMessageFor`): its message is the raw route, which its From
-        // and To detail rows already carry. Indexing it would count matches
-        // the highlighter has no text to paint.
-        segment.noticeKind === "fallback_applied"
-          ? ""
-          : (segment.message ?? ""),
+        inlineMessageFor(segment.noticeKind, segment.message ?? null) ?? "",
         ...segment.details.flatMap((detail) => [detail.label, detail.value]),
       ].join(" "),
     ),
