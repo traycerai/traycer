@@ -71,12 +71,14 @@ export function HostChoiceFilters(props: {
   }
   const showOwners = options.length > 1 || props.ownerKey !== null;
   return (
-    <div className="shrink-0 space-y-1 px-2 py-1">
+    // The owner filter shares the chips' line while both fit, and takes the
+    // next line when they do not.
+    <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 px-2 py-1">
       {/* One line at any width: a chip that does not fit scrolls into view. */}
       <div
         role="group"
         aria-label="Filter by type"
-        className="flex gap-0.5 overflow-x-auto overscroll-contain [scrollbar-width:none]"
+        className="flex max-w-full gap-0.5 overflow-x-auto overscroll-contain [scrollbar-width:none]"
       >
         {types.map((type) => (
           <Button
@@ -99,7 +101,7 @@ export function HostChoiceFilters(props: {
         ))}
       </div>
       {showOwners ? (
-        <div className="flex min-w-0 justify-end">
+        <div className="ms-auto flex min-w-0">
           <Select
             value={props.ownerKey === null ? "all" : `owner:${props.ownerKey}`}
             onValueChange={(value) =>
