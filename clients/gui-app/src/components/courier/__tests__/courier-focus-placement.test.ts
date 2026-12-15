@@ -20,6 +20,7 @@ describe("placeCourierFocus", () => {
       pill: PILL,
       menu: MENU,
       align: "start",
+      prefer: null,
     });
 
     expect(placed).toEqual({
@@ -40,6 +41,7 @@ describe("placeCourierFocus", () => {
       pill: PILL,
       menu: MENU,
       align: "start",
+      prefer: null,
     });
 
     expect(placed).toEqual({
@@ -60,6 +62,7 @@ describe("placeCourierFocus", () => {
       pill: PILL,
       menu: MENU,
       align: "end",
+      prefer: null,
     });
 
     expect(placed).toEqual({
@@ -80,6 +83,7 @@ describe("placeCourierFocus", () => {
       pill: PILL,
       menu: MENU,
       align: "start",
+      prefer: null,
     });
 
     expect(placed).toEqual({
@@ -100,6 +104,7 @@ describe("placeCourierFocus", () => {
       pill: PILL,
       menu: MENU,
       align: "start",
+      prefer: null,
     });
 
     expect(placed).toEqual({
@@ -120,6 +125,7 @@ describe("placeCourierFocus", () => {
       pill: null,
       menu: MENU,
       align: "start",
+      prefer: null,
     });
 
     expect(placed).toEqual({
@@ -140,6 +146,7 @@ describe("placeCourierFocus", () => {
       pill: PILL,
       menu: MENU,
       align: "start",
+      prefer: null,
     });
 
     expect(placed).toEqual({
@@ -158,6 +165,7 @@ describe("placeCourierFocus", () => {
       pill: PILL,
       menu: MENU,
       align: "start",
+      prefer: null,
     });
 
     expect(placed.side).toBe("pinned");
@@ -175,6 +183,7 @@ describe("placeCourierFocus", () => {
       pill: PILL,
       menu: MENU,
       align: "start",
+      prefer: null,
     });
 
     expect(placed.side).toBe("pinned");
@@ -191,6 +200,7 @@ describe("placeCourierFocus", () => {
       pill: PILL,
       menu: MENU,
       align: "start",
+      prefer: null,
     });
 
     expect(placed.pill?.top).toBe(8);
@@ -206,6 +216,7 @@ describe("placeCourierFocus", () => {
       pill: PILL,
       menu: MENU,
       align: "start",
+      prefer: null,
     });
     const nearLeft = placeCourierFocus({
       message: { top: 300, bottom: 380, left: 10, right: 150 },
@@ -214,6 +225,7 @@ describe("placeCourierFocus", () => {
       pill: PILL,
       menu: MENU,
       align: "end",
+      prefer: null,
     });
 
     expect(nearRight).toEqual({

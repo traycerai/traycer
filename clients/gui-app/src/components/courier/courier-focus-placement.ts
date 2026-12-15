@@ -59,8 +59,11 @@ export function placeCourierFocus(input: {
   readonly pill: FocusSize | null;
   readonly menu: FocusSize;
   readonly align: "start" | "end";
+  /** The side the overlay took when it opened, kept while it fits; `null`
+   *  as it opens. */
+  readonly prefer: FocusMenuSide | null;
 }): FocusPlacement {
-  const { message, lower, room, pill, menu, align } = input;
+  const { message, lower, room, pill, menu, align, prefer } = input;
   const left = (width: number): number => {
     const wanted = align === "start" ? message.left : message.right - width;
     return Math.max(room.left, Math.min(wanted, room.right - width));
@@ -71,15 +74,17 @@ export function placeCourierFocus(input: {
   const menuNeed = menu.height + FOCUS_GAP_PX;
   const above = message.top - room.top;
   const below = room.bottom - lower;
-  if (pillNeed <= above && menuNeed <= below) {
-    return {
-      pill: at(pill, message.top - pillNeed),
-      menu: { top: lower + FOCUS_GAP_PX, left: left(menu.width) },
-      side: "below",
-      menuMaxHeight: null,
-    };
-  }
-  if (pillNeed + menuNeed <= above) {
+  const belowSplit = (): FocusPlacement | null =>
+    pillNeed <= above && menuNeed <= below
+      ? {
+          pill: at(pill, message.top - pillNeed),
+          menu: { top: lower + FOCUS_GAP_PX, left: left(menu.width) },
+          side: "below",
+          menuMaxHeight: null,
+        }
+      : null;
+  const aboveBoth = (): FocusPlacement | null => {
+    if (pillNeed + menuNeed > above) return null;
     const menuTop = message.top - menuNeed;
     return {
       pill: at(pill, menuTop - pillNeed),
@@ -87,8 +92,9 @@ export function placeCourierFocus(input: {
       side: "above",
       menuMaxHeight: null,
     };
-  }
-  if (pillNeed + menuNeed <= below) {
+  };
+  const belowBoth = (): FocusPlacement | null => {
+    if (pillNeed + menuNeed > below) return null;
     const pillTop = lower + FOCUS_GAP_PX;
     return {
       pill: at(pill, pillTop),
@@ -96,6 +102,12 @@ export function placeCourierFocus(input: {
       side: "below",
       menuMaxHeight: null,
     };
+  };
+  // An open overlay keeps the side it took while that side still fits.
+  const order = sideOrder(prefer, { belowSplit, aboveBoth, belowBoth });
+  for (const option of order) {
+    const placed = option();
+    if (placed !== null) return placed;
   }
   // Neither fits: the pill and the menu stay together, over the message, as
   // near its top as the room lets them.
@@ -119,4 +131,22 @@ export function placeCourierFocus(input: {
     side: "pinned",
     menuMaxHeight: Math.max(0, room.bottom - menuTop),
   };
+}
+
+type Option = () => FocusPlacement | null;
+
+/** The ways to place the pill and the menu, in the order they are tried. */
+function sideOrder(
+  prefer: FocusMenuSide | null,
+  options: {
+    readonly belowSplit: Option;
+    readonly aboveBoth: Option;
+    readonly belowBoth: Option;
+  },
+): ReadonlyArray<Option> {
+  const { belowSplit, aboveBoth, belowBoth } = options;
+  if (prefer === "pinned") return [];
+  if (prefer === "above") return [aboveBoth, belowSplit, belowBoth];
+  if (prefer === "below") return [belowSplit, belowBoth, aboveBoth];
+  return [belowSplit, aboveBoth, belowBoth];
 }

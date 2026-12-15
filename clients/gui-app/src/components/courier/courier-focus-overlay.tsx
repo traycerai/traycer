@@ -10,6 +10,7 @@ import {
   placeCourierFocus,
   type FocusBox,
   type FocusMenuSide,
+  type FocusPlacement,
 } from "@/components/courier/courier-focus-placement";
 import {
   CourierActionLineContext,
@@ -132,6 +133,10 @@ export function CourierFocusOverlay(props: {
     const radius = bubbleRadius(bubble);
     let frame = 0;
     let shape = "";
+    // The side it took, kept while it is open; taken afresh while the
+    // keyboard or the viewport moves, or the actions change size.
+    let side: FocusMenuSide | null = null;
+    let measure = "";
     const place = (): boolean => {
       if (!onScreen(bubble)) return false;
       const view = viewBox(scroller);
@@ -155,6 +160,11 @@ export function CourierFocusOverlay(props: {
         path.setAttribute("d", next);
       }
       const hasPill = pill.querySelector("button") !== null;
+      const nextMeasure = measureKey(hasPill ? pill.offsetHeight : 0, list);
+      if (nextMeasure !== measure) {
+        measure = nextMeasure;
+        side = null;
+      }
       const placed = placeCourierFocus({
         message,
         lower,
@@ -165,17 +175,12 @@ export function CourierFocusOverlay(props: {
         // Its whole height, which a scrolling menu keeps as `scrollHeight`.
         menu: { width: list.offsetWidth, height: list.scrollHeight },
         align,
+        prefer: side,
       });
-      if (placed.pill !== null) {
-        setPlace(pill, placed.pill.top, placed.pill.left);
-        pill.style.transformOrigin = origin("above", align);
-      }
-      setPlace(list, placed.menu.top, placed.menu.left);
-      const maxHeight =
-        placed.menuMaxHeight === null ? "" : `${px(placed.menuMaxHeight)}px`;
-      if (list.style.maxHeight !== maxHeight) list.style.maxHeight = maxHeight;
-      list.style.transformOrigin = origin(placed.side, align);
-      list.dataset.side = placed.side;
+      // Its side no longer fits: it closes rather than jump to the other.
+      if (side !== null && placed.side !== side) return false;
+      side = placed.side;
+      applyPlacement(pill, list, placed, align);
       return true;
     };
     const tick = (): void => {
@@ -514,6 +519,40 @@ function step(
   if (key === "Home") return 0;
   if (key === "End") return count - 1;
   return null;
+}
+
+/**
+ * What the pill and the menu are placed against besides the message: the
+ * viewport, the keyboard and their own sizes. A change of it places them
+ * afresh, on either side.
+ */
+function measureKey(pillHeight: number, list: HTMLElement): string {
+  const viewport = window.visualViewport ?? null;
+  return [
+    viewport?.height,
+    viewport?.offsetTop,
+    readNativeKeyboardInsetPx(),
+    pillHeight,
+    list.scrollHeight,
+  ].join("|");
+}
+
+function applyPlacement(
+  pill: HTMLElement,
+  list: HTMLElement,
+  placed: FocusPlacement,
+  align: "start" | "end",
+): void {
+  if (placed.pill !== null) {
+    setPlace(pill, placed.pill.top, placed.pill.left);
+    pill.style.transformOrigin = origin("above", align);
+  }
+  setPlace(list, placed.menu.top, placed.menu.left);
+  const maxHeight =
+    placed.menuMaxHeight === null ? "" : `${px(placed.menuMaxHeight)}px`;
+  if (list.style.maxHeight !== maxHeight) list.style.maxHeight = maxHeight;
+  list.style.transformOrigin = origin(placed.side, align);
+  list.dataset.side = placed.side;
 }
 
 function setPlace(element: HTMLElement, top: number, left: number): void {
