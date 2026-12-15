@@ -175,26 +175,11 @@ test.describe("open requests chip in the dock pill at 1280px", () => {
     await expect(chip.locator("[data-chip-count]")).toBeVisible();
     await expect(chip).toHaveAttribute("aria-label", "3 need you: 3 Questions");
 
-    const geometry = await page.evaluate(
-      ([pillSelector, statusSelector]) => {
-        const pillNode = document.querySelector<HTMLElement>(pillSelector);
-        const statusNode = document.querySelector<HTMLElement>(statusSelector);
-        if (pillNode === null || statusNode === null) {
-          throw new Error("missing pill or status node");
-        }
-        return {
-          scrollWidth: pillNode.scrollWidth,
-          clientWidth: pillNode.clientWidth,
-          statusWidth: statusNode.getBoundingClientRect().width,
-          statusMinWidth: Number.parseFloat(
-            getComputedStyle(statusNode).minWidth,
-          ),
-        };
-      },
-      [PILL, LINE_STATUS] as const,
-    );
-
+    const geometry = await readLineGeometry(page);
     expect(geometry.scrollWidth).toBeLessThanOrEqual(geometry.clientWidth + 1);
+    expect(geometry.runScrollWidth).toBeLessThanOrEqual(
+      geometry.runClientWidth + 1,
+    );
     expect(geometry.statusWidth).toBeGreaterThanOrEqual(
       geometry.statusMinWidth - 1,
     );
@@ -295,9 +280,12 @@ async function readLineGeometry(page: Page) {
       if (pillNode === null || statusNode === null) {
         throw new Error("missing pill or status node");
       }
+      const runNode = pillNode.querySelector<HTMLElement>("[data-pill-run]");
       return {
         scrollWidth: pillNode.scrollWidth,
         clientWidth: pillNode.clientWidth,
+        runScrollWidth: runNode?.scrollWidth ?? 0,
+        runClientWidth: runNode?.clientWidth ?? 0,
         statusWidth: statusNode.getBoundingClientRect().width,
         statusMinWidth: Number.parseFloat(
           getComputedStyle(statusNode).minWidth,
@@ -755,6 +743,66 @@ test.describe("review regressions: B1, B2, B3, B9, LATER", () => {
 
       const firstRowBox = await boxOf(sheet.locator("button").first());
       expect(firstRowBox.y).toBeGreaterThanOrEqual(0);
+    });
+  });
+
+  test.describe("reveal on step: stepping into a scrolled list reveals the current row without scrolling the page", () => {
+    test.use({ viewport: { width: 1280, height: 600 }, deviceScaleFactor: 1 });
+
+    test("Next request reveals a child row inside the list box and leaves window.scrollY at 0", async ({
+      page,
+    }) => {
+      await openDock(page, {
+        working: "agents",
+        agents: "3",
+        chips: "many",
+        view: "bots",
+        preset: "compact",
+        pane: "700",
+        root: "18",
+        requests: "3",
+        childRequests: "3",
+      });
+
+      const chip = page.locator(REQUESTS_CHIP);
+      await chip.click();
+      const list = page.locator(REQUESTS_LIST);
+      await expect(list).toBeVisible();
+      await nextFrames(page, 4);
+
+      const overflows = await list.evaluate(
+        (node) => node.scrollHeight > node.clientHeight,
+      );
+      expect(overflows).toBe(true);
+
+      const scrollYBefore = await page.evaluate(() => window.scrollY);
+      expect(scrollYBefore).toBe(0);
+
+      const nextButton = list.getByRole("button", { name: "Next request" });
+      const currentRow = list.locator(
+        '[data-request-row][aria-current="true"]',
+      );
+      for (let step = 0; step < 6; step += 1) {
+        await nextButton.click();
+        await nextFrames(page, 2);
+        if (
+          (await currentRow.count()) === 1 &&
+          /Builder/.test((await currentRow.textContent()) ?? "")
+        ) {
+          break;
+        }
+      }
+
+      await expect(currentRow).toHaveCount(1);
+      await expect(currentRow).toContainText("Builder");
+
+      const [listBox, rowBox] = await Promise.all([
+        boxOf(list),
+        boxOf(currentRow),
+      ]);
+      expect(rowBox.y).toBeGreaterThanOrEqual(listBox.y - 1);
+      expect(rowBox.y).toBeLessThan(bottom(listBox));
+      expect(await page.evaluate(() => window.scrollY)).toBe(0);
     });
   });
 });

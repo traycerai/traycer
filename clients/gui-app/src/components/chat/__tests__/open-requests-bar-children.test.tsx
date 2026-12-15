@@ -107,7 +107,9 @@ function SurfaceProbe(): ReactNode {
   const shown = useOpenRequestsShown();
   if (shown === null) return null;
   const hasChildCards =
-    !mocks.phone && shown.entries.some((entry) => entry.child !== null);
+    !mocks.phone &&
+    shown.line.list === null &&
+    shown.entries.some((entry) => entry.child !== null);
   return (
     <>
       {hasChildCards ? <ChildRequestStack entries={shown.entries} /> : null}
@@ -210,6 +212,7 @@ describe("OpenRequestsReader with a child agent's request", () => {
     );
 
     fireEvent.click(chip);
+    expect(screen.queryByTestId("child-request-stack")).toBeNull();
     const list = screen.getByTestId("open-requests-list");
     fireEvent.click(within(list).getByRole("button", { name: "Next request" }));
     fireEvent.click(within(list).getByRole("button", { name: "Next request" }));
@@ -255,13 +258,24 @@ describe("OpenRequestsReader with a child agent's request", () => {
     holdSession("child", "host-b", [permissionRequest("child-perm", {})]);
     const view = renderSurface(parent);
 
-    fireEvent.click(screen.getByTestId("chat-dock-requests-chip"));
-    expect(
-      screen.getByRole("button", { name: "Previous request" }),
-    ).toBeDefined();
-    expect(screen.getByRole("button", { name: "Next request" })).toBeDefined();
     expect(screen.getByTestId("child-request-stack")).toBeDefined();
     expect(screen.getByRole("button", { name: "Allow once" })).toBeDefined();
+
+    fireEvent.click(screen.getByTestId("chat-dock-requests-chip"));
+    expect(screen.queryByTestId("child-request-stack")).toBeNull();
+    const list = screen.getByTestId("open-requests-list");
+    expect(
+      within(list).getByRole("button", { name: "Previous request" }),
+    ).toBeDefined();
+    expect(
+      within(list).getByRole("button", { name: "Next request" }),
+    ).toBeDefined();
+    fireEvent.click(
+      within(list).getByRole("button", { name: /Permission · Builder/ }),
+    );
+    expect(
+      within(list).getByRole("button", { name: "Allow once" }),
+    ).toBeDefined();
 
     view.unmount();
     resetDockStore();
