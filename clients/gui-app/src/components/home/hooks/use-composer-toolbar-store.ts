@@ -309,10 +309,11 @@ export function useComposerToolbarStore(
   // no-op on an unchanged account and host keep this synchronous timing
   // side-effect-free for every other render.
   const seeded = settingsSeed !== null;
-  const list = useProvidersListForClient(hostClient, {
-    enabled: activityEnabled,
-    subscribed: activityEnabled,
-  }).data;
+  const { data: list, dataUpdatedAt: providerUpdatedAt } =
+    useProvidersListForClient(hostClient, {
+      enabled: activityEnabled,
+      subscribed: activityEnabled,
+    });
   const selectionOnList = useSelectionOnList(store, list);
   useLayoutEffect(() => {
     const state = store.getState();
@@ -439,7 +440,14 @@ export function useComposerToolbarStore(
   const otherProfileIds = useOtherComposerProfiles(
     hostId,
     harnessId,
-    { list, harnesses },
+    {
+      list,
+      evidence: {
+        harnesses,
+        catalogUpdatedAt: harnessesQuery.dataUpdatedAt,
+        providerUpdatedAt,
+      },
+    },
     defaultsSignedOutAccount === true && focusedKind !== null,
   );
   const catalogSelection = useMemo(

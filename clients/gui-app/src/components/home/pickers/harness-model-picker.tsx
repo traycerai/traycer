@@ -987,7 +987,11 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     resolvedActiveProviderId,
     {
       provider: previewProvider,
-      catalogSignedOut: degradedHarnessIds.has(resolvedActiveProviderId),
+      evidence: {
+        harnesses: harnessesQuery.data?.harnesses,
+        catalogUpdatedAt: harnessesQuery.dataUpdatedAt,
+        providerUpdatedAt: providersQuery.dataUpdatedAt,
+      },
     },
     null,
   );
