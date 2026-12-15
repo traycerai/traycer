@@ -24,6 +24,7 @@ import {
   subscribeDocumentVisibility,
 } from "@/lib/dom/document-visibility";
 import { backoffFor } from "@traycer/protocol/host-transport/backoff";
+import { RESUME_MASK_MS } from "@traycer/protocol/host-transport/remote/config";
 import { Monitor, Pause, Radio, WifiOff } from "lucide-react";
 import type { HostResourceScope } from "@traycer/protocol/host/resource-scope";
 import {
@@ -397,6 +398,7 @@ function useBrowserPeekRecovery(
   }, [delay, tileRef, visible]);
   return useReconnectingMarker(
     visible && session.presentation === "held",
+    session.inputRoute,
     session.lifecycle === "stale",
   );
 }
@@ -1022,17 +1024,41 @@ function peekedTabState(
   };
 }
 
-function useReconnectingMarker(held: boolean, maskElapsed: boolean): boolean {
+function useReconnectingMarker(
+  held: boolean,
+  route: ScreencastSession["inputRoute"],
+  masked: boolean,
+): boolean {
   const [elapsed, setElapsed] = useState(false);
-  // A resumable stream announces its hold only after the transport has
-  // already masked five seconds. Keep that time if a full redial follows.
+  const lastPeerEnd = useRef(-Infinity);
+  const lossStarted = useRef<number | null>(null);
   if (!held && elapsed) setElapsed(false);
-  if (held && maskElapsed && !elapsed) setElapsed(true);
-  useEffect(() => {
-    if (!held || elapsed) return;
-    const timer = window.setTimeout(() => setElapsed(true), 5_000);
+  useLayoutEffect(() => {
+    if (route !== "peer") return;
+    return () => {
+      lastPeerEnd.current = performance.now();
+    };
+  }, [route]);
+  useLayoutEffect(() => {
+    if (!held) {
+      lossStarted.current = null;
+      return;
+    }
+    const now = performance.now();
+    // A remote hold is reported after the mask. Count only the portion
+    // during which a working peer could not carry the person's actions.
+    const start = masked
+      ? Math.max(now - RESUME_MASK_MS, lastPeerEnd.current)
+      : now;
+    lossStarted.current = Math.min(lossStarted.current ?? now, start);
+    const remaining = 5_000 - (now - lossStarted.current);
+    if (remaining <= 0) {
+      setElapsed(true);
+      return;
+    }
+    const timer = window.setTimeout(() => setElapsed(true), remaining);
     return () => window.clearTimeout(timer);
-  }, [held, elapsed]);
+  }, [held, masked]);
   return held && elapsed;
 }
 

@@ -218,13 +218,8 @@ export interface ScreencastControllerListeners {
     field: Pick<TextField, "rect" | "mode"> | null,
     editConflict: boolean,
   ) => void;
-  /**
-   * The viewer took CONTROL of this tab - a press, a nav, focus in the IME -
-   * as opposed to merely holding the host-side claim a hover pre-arm raised.
-   * Everything a render shows about being in control hangs off this, not off
-   * the arm epoch, which a pre-arm also owns.
-   */
-  readonly onControlEngaged: (armEpoch: number) => void;
+  /** A hover grant can send input, but only a gesture publishes control. */
+  readonly onGrant: (grant: number | "preArm") => void;
   /** Local arm torn down: React must drop armed / dialog / composing state. */
   readonly onLocalArmCleared: () => void;
   readonly onComposingChange: (composing: boolean) => void;
@@ -382,8 +377,8 @@ export interface ScreencastController {
   readonly handleDocumentKeyUp: (event: KeyboardEvent) => void;
   /** The native `beforeinput`, which React's `onBeforeInput` never sees. */
   readonly handleBeforeInput: (event: InputEvent) => void;
-  /** The host's report of the tab's page, from every `navState` frame. */
-  readonly noteNavState: (url: string, loading: boolean) => void;
+  /** Returns whether the host reported a different page URL. */
+  readonly noteNavState: (url: string, loading: boolean) => boolean;
   readonly abandonKeystrokes: () => void;
   readonly abandonPointers: () => void;
   readonly handleWheel: (event: WheelEvent, surface: HTMLElement) => void;
@@ -2022,7 +2017,7 @@ export function createScreencastController(options: {
   const engageControl = (): void => {
     if (gestureArmed) return;
     gestureArmed = true;
-    if (activeArmEpoch !== null) listeners.onControlEngaged(activeArmEpoch);
+    if (activeArmEpoch !== null) listeners.onGrant(activeArmEpoch);
   };
 
   const preArm = (): void => {
@@ -2256,7 +2251,7 @@ export function createScreencastController(options: {
     preArmDenied = false;
     adoptPendingTransport();
     activeArmEpoch = armEpoch;
-    if (gestureArmed) listeners.onControlEngaged(armEpoch);
+    listeners.onGrant(gestureArmed ? armEpoch : "preArm");
     flushFieldEdits();
     flushPendingInput();
     settlePressWaiters();
@@ -3845,7 +3840,7 @@ export function createScreencastController(options: {
       clientX: touch.startX,
       clientY: touch.startY,
     });
-    if (activeArmEpoch !== null) {
+    if (activeArmEpoch !== null && !inputHeld) {
       logTap(aimed ? "sent" : "stale-frame", downSequence);
       sendPointerClick(pressed, released, press);
       if (!aimed) noteLostPress();
@@ -3853,8 +3848,7 @@ export function createScreencastController(options: {
     }
     // A stale tap is judged again, and lost, when it is replayed.
     logTap(aimed ? "queued" : "stale-frame", downSequence);
-    // Still waiting on the host's `armed`: queue the pair behind whatever the
-    // finger did before it.
+    // Keep the pair together until both the grant and route are usable.
     pendingInput.push({
       kind: "tap",
       down: pressed,
@@ -4139,11 +4133,14 @@ export function createScreencastController(options: {
     event: KeyReleaseEvent,
     source: "ime" | "ime-refused" | "outside",
   ): boolean => {
+    // The grant and a usable route may return in either order. Match a
+    // release to the down still waiting in the queue before checking the arm.
+    if (pendingInput.length > 0 && holdKeyUp(event)) return true;
     if (
       activeArmEpoch === null &&
       (source !== "ime" || !shouldHoldFieldInput())
     )
-      return holdKeyUp(event);
+      return false;
     const code = screencastKeyCode(event);
     const identity =
       source === "outside"
@@ -4699,6 +4696,9 @@ export function createScreencastController(options: {
       }
       navUrl = url;
       navLoading = loading;
+      // A load alone can be cancelled without ever replacing the picture.
+      // A committed reload of the same URL changes the viewport epoch.
+      return navigated;
     },
     abandonKeystrokes,
     abandonPointers,
@@ -4750,7 +4750,7 @@ export function createScreencastController(options: {
       // it leaves; a deliberate gesture arm is not, so control survives the
       // pointer wandering off the tile.
       onPointerLeave: () => {
-        if (!gestureArmed) detachLocalArm();
+        if (!gestureArmed) clearLocalArm(true);
       },
       // A finger is translated before it reaches the pointer path: forwarded
       // verbatim it becomes a mouse drag, which on the remote page selects

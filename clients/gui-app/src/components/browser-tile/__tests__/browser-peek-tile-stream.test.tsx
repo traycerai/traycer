@@ -3461,6 +3461,53 @@ describe("BrowserPeekTile quiet stream status", () => {
     },
   );
 
+  describe("a key pressed before the grant", () => {
+    type Step = "grant" | "hold" | "release" | "continue";
+    const STEPS: readonly Step[] = ["grant", "hold", "release", "continue"];
+    const permutations = (rest: readonly Step[]): Step[][] =>
+      rest.length === 0
+        ? [[]]
+        : rest.flatMap((step, index) =>
+            permutations([
+              ...rest.slice(0, index),
+              ...rest.slice(index + 1),
+            ]).map((tail) => [step, ...tail]),
+          );
+    const ORDERS = permutations(STEPS).filter(
+      (order) => order.indexOf("hold") < order.indexOf("continue"),
+    );
+
+    it.each(ORDERS)(
+      "sends one ArrowLeft down and up pair in the order %s, %s, %s, %s",
+      (...order) => {
+        showPaintedPicture();
+        const stream = liveStream();
+        fireEvent.keyDown(imeInput(), { key: "ArrowLeft", code: "ArrowLeft" });
+        expect(framesOfKind(stream, "keyboard")).toEqual([]);
+        expect(framesOfKind(stream, "arm")).toMatchObject([{ kind: "arm" }]);
+
+        for (const step of order) {
+          if (step === "grant") emitArmed(stream, 1);
+          else if (step === "hold") {
+            act(() => stream.emitContinuityStatus("reconnecting", "held"));
+          } else if (step === "release") {
+            fireEvent.keyUp(imeInput(), {
+              key: "ArrowLeft",
+              code: "ArrowLeft",
+            });
+          } else {
+            act(() => stream.emitContinuityStatus("open", "continued"));
+          }
+        }
+
+        expect(framesOfKind(stream, "keyboard")).toMatchObject([
+          { type: "rawKeyDown", code: "ArrowLeft" },
+          { type: "keyUp", code: "ArrowLeft" },
+        ]);
+      },
+    );
+  });
+
   it("makes the page, keyboard and toolbar unavailable during an ordinary reconnect without consuming keys, then recovers without replay", () => {
     showPaintedPicture();
     const stream = pageWithHistory();
@@ -3700,6 +3747,44 @@ describe("BrowserPeekTile quiet stream status", () => {
       visibility.mockRestore();
     }
   });
+
+  it.each(["document", "tile"] as const)(
+    "keeps a retry parked after a hidden tile and document change revision, until both are visible again (%s returns first)",
+    (returnsFirst) => {
+      const visibility = vi.spyOn(document, "visibilityState", "get");
+      const setDocument = (state: "hidden" | "visible"): void => {
+        visibility.mockReturnValue(state);
+        fireEvent(document, new Event("visibilitychange"));
+      };
+      try {
+        const rendered = renderPeekTile(tile(true, 1));
+        const failed = liveStream();
+        receivePaintedJpeg(failed, 7);
+        failCapture(TRANSIENT_FAILURES[0]);
+        advance(1_000);
+        setDocument("hidden");
+        rendered.rerender(tile(false, 2));
+
+        if (returnsFirst === "tile") {
+          rendered.rerender(tile(true, 2));
+        } else {
+          setDocument("visible");
+        }
+        advance(60_000);
+        expect(liveStream()).toBe(failed);
+
+        if (returnsFirst === "tile") {
+          setDocument("visible");
+        } else {
+          rendered.rerender(tile(true, 2));
+        }
+        advance(2_000);
+        expect(liveStream()).not.toBe(failed);
+      } finally {
+        visibility.mockRestore();
+      }
+    },
+  );
 
   it.each(["failed frame", "disconnected stream"] as const)(
     "%s shows Retry and only resubscribes when requested",

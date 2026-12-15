@@ -182,7 +182,9 @@ export function mountController(
       sendFrame: (frame) => sent.push(frame),
       listeners: {
         onTextFieldChange: () => {},
-        onControlEngaged: (epoch) => engaged.push(epoch),
+        onGrant: (grant) => {
+          if (grant !== "preArm") engaged.push(grant);
+        },
         onLocalArmCleared: () => {},
         onComposingChange: (composing) => composingReports.push(composing),
         onDialogSettled: () => {},

@@ -131,6 +131,8 @@ export interface ScreencastImage extends ScreencastPresentedFrame {
   readonly src: string;
 }
 
+type Picture = "opening" | "current" | "obsolete";
+
 export interface ScreencastSession {
   readonly textFieldRect?: {
     readonly x: number;
@@ -150,7 +152,7 @@ export interface ScreencastSession {
   readonly videoStats: WebrtcVideoStatsSample | null;
   readonly lifecycle: ScreencastLifecycle;
   readonly presentation: "opening" | "live" | "held" | "unavailable";
-  /** Union of every condition that prevents page input. React re-renders when it changes. */
+  readonly inputRoute: "peer" | "mux" | null;
   readonly inputHeld: boolean;
   readonly retry: () => void;
   readonly details: string | null;
@@ -377,8 +379,8 @@ export function useScreencastSession(
   const appliedTouchRef = useAppliedNativeTouch(tabId);
   const runnerHost = useRunnerHostOrNull();
   const [networkGeneration, setNetworkGeneration] = useState(0);
-  const [hasPainted, setHasPainted] = useState(
-    options.hasRetainedPicture ?? false,
+  const [picture, setPicture] = useState<Picture>(
+    options.hasRetainedPicture === true ? "obsolete" : "opening",
   );
   const [fieldEditConflict, setFieldEditConflict] = useState(false);
   const [textField, setTextField] = useState<Pick<
@@ -450,7 +452,7 @@ export function useScreencastSession(
   // combined input hold. Only the transport can reopen this gate.
   const signalingOpenRef = useRef(false);
   /**
-   * The committed client, for the controller's `onControlEngaged` - which
+   * The committed client, for the controller's `onGrant` - which
    * fires from a DOM event, outside the subscription effect that owns the
    * `client` the frame handlers close over.
    */
@@ -486,9 +488,9 @@ export function useScreencastSession(
     if (options.onFreshPixels === undefined) freshJpegReceipts.current = null;
   }, [options.onFreshPixels, options.onJpegPresented]);
   const hostSilenceRef = useRef<HostSilenceWatch | null>(null);
-  const [armedState, setArmedState] = useState<ClientScoped<number> | null>(
-    null,
-  );
+  const [grantState, setGrantState] = useState<ClientScoped<
+    number | "preArm"
+  > | null>(null);
   const [dialogState, setDialogState] =
     useState<ClientScoped<ScreencastDialog> | null>(null);
   const [composing, setComposing] = useState(false);
@@ -538,7 +540,7 @@ export function useScreencastSession(
   const resetLocalArmState = useCallback(() => {
     setComposing(false);
     setDialogState(null);
-    setArmedState(null);
+    setGrantState(null);
   }, []);
   // eslint-disable-next-line react-hooks/refs -- the controller only stores the ref bag; it reads `.current` from handlers and effects, never during render.
   const [controller] = useState<ScreencastController>(() =>
@@ -550,7 +552,8 @@ export function useScreencastSession(
       },
       // The same latest-value ref the dormant snapshot reads, synced by the
       // passive effect below: pointer events always land after that commit.
-      readVideoPainting: () => videoActiveRef.current,
+      readVideoPainting: () =>
+        videoActiveRef.current && videoDecodedRef.current,
       readHostJudgesStalePress: () =>
         streamRef.current?.servesPresentedInput() ?? false,
       readNativeTouch: () =>
@@ -566,12 +569,9 @@ export function useScreencastSession(
             sameTextFieldRect(current, next) ? current : next,
           );
         },
-        // Control, not the arm epoch, is what a render shows: a hover pre-arm
-        // holds the epoch at the host but drives nothing.
-        onControlEngaged: (epoch) => {
-          const engagedClient = clientRef.current;
-          if (engagedClient === null) return;
-          setArmedState({ client: engagedClient, value: epoch });
+        onGrant: (grant) => {
+          const owner = clientRef.current;
+          if (owner !== null) setGrantState({ client: owner, value: grant });
         },
         onLocalArmCleared: resetLocalArmState,
         onComposingChange: setComposing,
@@ -606,7 +606,8 @@ export function useScreencastSession(
     videoFrameSize,
   });
   const { video: videoView, image: renderedImage, frameSize } = planeView;
-  const armedEpoch = visible ? scopedToClient(armedState, client) : null;
+  const grant = visible ? scopedToClient(grantState, client) : null;
+  const armedEpoch = grant === "preArm" ? null : grant;
   const dialog = scopedToClient(dialogState, client);
   const agentCursor = subscribed
     ? scopedToClient(agentCursorState, client)
@@ -651,7 +652,7 @@ export function useScreencastSession(
         notifyFreshPixels();
       }
       onJpegPresentedRef.current?.(image);
-      setHasPainted(true);
+      setPicture("current");
       patchStreamState(withPresentedJpeg);
     },
     [controller, patchStreamState, notifyFreshPixels],
@@ -670,16 +671,16 @@ export function useScreencastSession(
   const onStreamStopped = useEffectEvent((failure: string | null) =>
     options.onStreamStopped(failure),
   );
-  const shouldDeferRetryOpen = useEffectEvent((clientAvailable: boolean) => {
+  const shouldDeferRetryOpen = useEffectEvent((canSubscribe: boolean) => {
     const guard = options.deferRetryOpen;
     return (
       guard !== undefined &&
-      (!clientAvailable || guard(tileRef.current?.ownerDocument ?? document))
+      (!canSubscribe || guard(tileRef.current?.ownerDocument ?? document))
     );
   });
   useEffect(() => {
     if (options.suppressSubscription === true) return;
-    if (visible && shouldDeferRetryOpen(client !== null)) return;
+    if (shouldDeferRetryOpen(visible && client !== null)) return;
     if (client === null || !visible) {
       streamRef.current = null;
       onStreamStopped(null);
@@ -757,10 +758,10 @@ export function useScreencastSession(
         readControlPlaneRttMs,
       },
       onChange: (next) => {
-        if (!next.active) captureVideo();
-        videoDecodedRef.current = next.active;
-        if (next.active && controller.captureMode() === "video")
-          setHasPainted(true);
+        if (!next.active) {
+          captureVideo();
+          videoDecodedRef.current = false;
+        }
         // The registry publishes channel changes even on a static picture.
         const transport: ScreencastInputTransport | null =
           media.entry.getSnapshot().inputReady
@@ -880,7 +881,7 @@ export function useScreencastSession(
         if (previousMode !== mode) captureVideo();
       } else {
         if (previousMode !== mode) videoGeometryRef.current = null;
-        if (videoDecodedRef.current) setHasPainted(true);
+        if (videoDecodedRef.current) setPicture("current");
       }
       controller.setCaptureMode(mode);
       if (mode === "video") attemptedVideo = true;
@@ -914,6 +915,24 @@ export function useScreencastSession(
       }
     };
 
+    // A cover can share the first announced epoch, but never a later layout
+    // or document. Retire its run too, so a late load cannot revive it.
+    const invalidatePicture = (): void => {
+      controller.retirePresentedFrame();
+      videoDecodedRef.current = false;
+      setPicture((current) => (current === "opening" ? current : "obsolete"));
+    };
+
+    const onViewportEpoch = (
+      frame: Extract<BrowserScreencastServerFrame, { kind: "viewportEpoch" }>,
+    ): void => {
+      const previous = controller.viewportEpoch();
+      if (previous !== null && previous !== frame.epoch) invalidatePicture();
+      controller.noteViewportEpoch(frame.epoch);
+      logicalViewportRef.current = frame.logicalViewport;
+      patchStreamState({ logicalViewport: frame.logicalViewport });
+    };
+
     const onServerFrame = (
       frame: BrowserScreencastServerFrame,
       binaryPayload: Uint8Array | null,
@@ -929,9 +948,7 @@ export function useScreencastSession(
       if (frame.kind === "frame") {
         onJpegFrame(frame, binaryPayload);
       } else if (frame.kind === "viewportEpoch") {
-        controller.noteViewportEpoch(frame.epoch);
-        logicalViewportRef.current = frame.logicalViewport;
-        patchStreamState({ logicalViewport: frame.logicalViewport });
+        onViewportEpoch(frame);
       } else if (frame.kind === "rttProbe") {
         // Answered before anything else this frame could imply: the host is
         // timing this reply, so any work in between would be measured as link
@@ -987,7 +1004,8 @@ export function useScreencastSession(
         return retry;
       });
       if (frame.kind === "navState") {
-        controller.noteNavState(frame.url, frame.loading);
+        if (controller.noteNavState(frame.url, frame.loading))
+          invalidatePicture();
         patchStreamState((base) => ({
           navState: {
             url: frame.url,
@@ -1183,6 +1201,9 @@ export function useScreencastSession(
       metadata: VideoFrameCallbackMetadata | null,
     ): void => {
       if (!attached || !plane.noteVideoFrame(media, metadata)) return;
+      if (!videoDecodedRef.current && controller.captureMode() === "video")
+        setPicture("current");
+      videoDecodedRef.current = true;
       if (controller.captureMode() === "video") {
         const size = videoFrameGeometry(element, logicalViewportRef.current);
         if (size !== null && !sameFrameSize(videoGeometryRef.current, size)) {
@@ -1375,13 +1396,12 @@ export function useScreencastSession(
   const presentation = screencastPresentation({
     options,
     lifecycle: planeView.lifecycle,
-    hasPainted,
+    picture,
+    grant,
+    captureMode: streamState.captureMode,
     probeSilent:
       subscribed && streamState.client === client && streamState.hostSilent,
-    videoTransport:
-      videoView.active && armedEpoch !== null
-        ? videoViewState.transport
-        : undefined,
+    videoTransport: videoViewState.transport,
   });
   const { inputHeld } = presentation;
   useLayoutEffect(() => {
@@ -1425,32 +1445,53 @@ export function useScreencastSession(
   };
 }
 
-function screencastPresentation(input: {
+interface InputFacts {
   readonly options: ScreencastSessionOptions;
   readonly lifecycle: ScreencastLifecycle;
-  readonly hasPainted: boolean;
+  readonly picture: Picture;
   readonly probeSilent: boolean;
+  readonly grant: number | "preArm" | null;
+  readonly captureMode: BrowserScreencastCaptureMode;
   readonly videoTransport: ScreencastInputTransport | undefined;
-}): Pick<ScreencastSession, "presentation" | "inputHeld"> {
-  const { options, lifecycle, hasPainted, probeSilent, videoTransport } = input;
-  if (lifecycle === "failed" || lifecycle === "disconnected")
-    return { presentation: "unavailable", inputHeld: true };
-  if (lifecycle === "complete")
-    return { presentation: hasPainted ? "live" : "opening", inputHeld: true };
-  // A held mux preserves ordered sends. An armed peer can still act over
-  // its channels while mux-only actions queue behind earlier sequences.
-  const inputHeld =
+}
+
+function inputRouteFor(input: InputFacts): ScreencastSession["inputRoute"] {
+  const { options, lifecycle, picture } = input;
+  if (
     !options.visible ||
-    options.suppressSubscription === true ||
-    (hasPainted && lifecycle === "connecting") ||
-    (videoTransport === undefined &&
-      (options.hostUnreachable === true ||
-        probeSilent ||
-        (hasPainted && lifecycle === "stale")));
+    options.suppressSubscription ||
+    !canPresentPixels(lifecycle)
+  )
+    return null;
+  if (picture === "obsolete") return null;
+  // An open mux can acquire an arm on the first action. A held mux keeps
+  // ordering, but only a granted peer can deliver the action immediately.
+  if (
+    picture === "current" &&
+    input.captureMode === "video" &&
+    input.grant !== null &&
+    input.videoTransport !== undefined
+  )
+    return "peer";
+  if (options.hostUnreachable || input.probeSilent) return null;
+  // The first grant can still collect input while the page is opening.
+  if (picture === "opening" || lifecycle === "live" || lifecycle === "waiting")
+    return "mux";
+  return null;
+}
+
+function screencastPresentation(
+  input: InputFacts,
+): Pick<ScreencastSession, "presentation" | "inputRoute" | "inputHeld"> {
+  const inputRoute = inputRouteFor(input);
+  const inputHeld = inputRoute === null;
+  const { lifecycle, picture } = input;
   let presentation: ScreencastSession["presentation"] = "live";
-  if (!hasPainted) presentation = "opening";
-  else if (inputHeld) presentation = "held";
-  return { presentation, inputHeld };
+  if (lifecycle === "failed" || lifecycle === "disconnected")
+    presentation = "unavailable";
+  else if (picture === "opening") presentation = "opening";
+  else if (inputHeld && lifecycle !== "complete") presentation = "held";
+  return { presentation, inputHeld, inputRoute };
 }
 
 function videoFrameGeometry(
