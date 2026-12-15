@@ -388,11 +388,17 @@ describe("a task panel row dragged to a message box", () => {
       "set aside, over its stated kind",
       { setAsideChatIds: [{ ownerUserId: OWNER_ID, chatId: BOT_ID }] },
       "bot",
+      true,
     ],
-    ["being updated, with no kind", { kindlessAreUpdating: true }, undefined],
+    [
+      "being updated, with no kind",
+      { kindlessAreUpdating: true },
+      undefined,
+      false,
+    ],
   ] as const)(
     "drags and mentions the row of a chat %s (no powers gate)",
-    async (_state, result, chatKind) => {
+    async (_state, result, chatKind, mentionOnly) => {
       const { editor } = await renderHarness();
       const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
       if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
@@ -423,7 +429,8 @@ describe("a task panel row dragged to a message box", () => {
       expect(keptSourceForLastActive()).toMatchObject({
         kind: SIDEBAR_NODE_DND_TYPE,
         nodeId: BOT_ID,
-        mentionOnly: true,
+        chatRow: true,
+        mentionOnly,
       });
       release();
       await waitFor(() => {
@@ -452,6 +459,7 @@ describe("a task panel row dragged to a message box", () => {
     expect(keptSourceForLastActive()).toMatchObject({
       kind: SIDEBAR_NODE_DND_TYPE,
       nodeId: THREAD_ID,
+      chatRow: true,
       mentionOnly: true,
     });
     act(() => {
@@ -475,6 +483,7 @@ describe("a task panel row dragged to a message box", () => {
       kind: SIDEBAR_NODE_DND_TYPE,
       hostId: HOST_ID,
       nodeId: BOT_ID,
+      chatRow: true,
       mentionOnly: true,
     });
 
@@ -492,6 +501,7 @@ describe("a task panel row dragged to a message box", () => {
     expect(keptSourceForLastActive()).toMatchObject({
       kind: SIDEBAR_NODE_DND_TYPE,
       nodeId: BOT_ID,
+      chatRow: true,
       mentionOnly: true,
     });
     act(() => {
@@ -506,6 +516,7 @@ describe("a task panel row dragged to a message box", () => {
     expect(keptSourceForLastActive()).toMatchObject({
       kind: SIDEBAR_NODE_DND_TYPE,
       nodeId: THREAD_ID,
+      chatRow: true,
       mentionOnly: true,
     });
     act(() => {
@@ -524,6 +535,7 @@ describe("a task panel row dragged to a message box", () => {
     expect(keptSourceForLastActive()).toMatchObject({
       kind: SIDEBAR_NODE_DND_TYPE,
       nodeId: BOT_ID,
+      chatRow: true,
       mentionOnly: true,
     });
     cleanup();
@@ -543,6 +555,7 @@ describe("the message box's drop zone", () => {
       hostId: HOST_ID,
       nodeId: BOT_ID,
       ownerUserId: OWNER_ID,
+      chatRow: true,
       mentionOnly: true,
     };
     const fromAnotherTab = { ...fromHere, viewTabId: "view-2" };

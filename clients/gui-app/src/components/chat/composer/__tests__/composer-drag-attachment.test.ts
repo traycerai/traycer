@@ -241,6 +241,7 @@ describe("mentionAttachmentFromDragSource", () => {
       hostId: TARGET_HOST_ID,
       nodeId: "spec-1",
       ownerUserId: null,
+      chatRow: false,
       mentionOnly: false,
     };
 
@@ -273,6 +274,7 @@ describe("mentionAttachmentFromDragSource", () => {
       hostId: TARGET_HOST_ID,
       nodeId: "canvas-1",
       ownerUserId: null,
+      chatRow: false,
       mentionOnly: false,
     };
 
@@ -319,6 +321,7 @@ describe("mentionAttachmentFromDragSource", () => {
       hostId: TARGET_HOST_ID,
       nodeId: "missing",
       ownerUserId: null,
+      chatRow: false,
       mentionOnly: false,
     };
 
@@ -544,6 +547,7 @@ describe("mentionAttachmentFromDragSource for a task panel row", () => {
     hostId: TARGET_HOST_ID,
     nodeId: "bot-1",
     ownerUserId: "user-1",
+    chatRow: true,
     mentionOnly: true,
   };
 
@@ -811,6 +815,7 @@ describe("mentionAttachmentFromDragSource for chats, as the @-menu offers them",
       hostId: TARGET_HOST_ID,
       nodeId: chatId,
       ownerUserId: "user-1",
+      chatRow: true,
       mentionOnly: true,
     };
   }
@@ -945,7 +950,7 @@ describe("mentionAttachmentFromDragSource for chats, as the @-menu offers them",
     holdTask(ALL);
     expect(
       chatMentionRefusal(
-        { ...panelRow("bot-1"), mentionOnly: false },
+        { ...panelRow("bot-1"), chatRow: false },
         boxOf("bot-1"),
       ),
     ).toBeNull();
@@ -968,6 +973,7 @@ describe("mentionAttachmentFromDragSource for chats, as the @-menu offers them",
       hostId: TARGET_HOST_ID,
       nodeId: "worker-1",
       ownerUserId: "user-1",
+      chatRow: true,
       mentionOnly: true,
     };
     expect(mentionAttachmentFromDragSource(row, boxOf("worker-1"))).toBeNull();
@@ -1067,6 +1073,7 @@ describe("isOwnChatTab", () => {
           hostId: TARGET_HOST_ID,
           nodeId: "bot-1",
           ownerUserId: "user-1",
+          chatRow: true,
           mentionOnly: true,
         },
         { hostId: TARGET_HOST_ID, chatId: "bot-1" },
