@@ -377,3 +377,23 @@
   bottom: 0;
   margin-top: 0;
 }
+
+/*
+ * The Waiting button's hit area on a touch screen. A row clips what it
+ * paints, so the area stays inside the row's own box: on the last line of
+ * text it reaches the line's top above the word and the bubble's padding
+ * below it, 44px in all, beside the text and never over it; on a line of its
+ * own under a block it reaches only into the gap above, and so never covers
+ * the block's own controls.
+ */
+@media (pointer: coarse) {
+  [data-courier-waiting-send]::after {
+    top: -0.75rem;
+    bottom: -1.25rem;
+  }
+
+  [data-courier-stamp-frame]:not([data-courier-stamp-inline])
+    [data-courier-waiting-send]::after {
+    top: -0.25rem;
+  }
+}

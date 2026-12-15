@@ -225,9 +225,9 @@ function WaitingWord(props: {
 
 /**
  * "Waiting", in the time's own type so it fits the room kept for it, with a
- * hit area larger than the word that takes no room: 44px tall on a touch
- * screen. It grows sideways and down only: Show more sits just above the
- * time. A tap opens the question its name says; it does not select the
+ * hit area larger than the word that takes no room. It grows sideways and
+ * down only, and on a touch screen up as well, inside the row
+ * (`courier-bubble-stamp.css`): Show more sits just above the time. A tap opens the question its name says; it does not select the
  * bubble. While a request about the message is on its way it is drawn
  * fainter and a tap does nothing.
  */
@@ -240,6 +240,7 @@ function WaitingButton(props: {
       <button
         type="button"
         data-testid="courier-waiting-send"
+        data-courier-waiting-send=""
         aria-haspopup="dialog"
         aria-label={step.label}
         aria-disabled={step.pending || undefined}
@@ -249,7 +250,7 @@ function WaitingButton(props: {
           if (!step.pending) step.onOpen();
         }}
         className={cn(
-          "relative underline decoration-dotted underline-offset-2 focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none after:absolute after:-inset-x-1.5 after:top-0 after:-bottom-2.5 after:content-[''] pointer-coarse:after:bottom-auto pointer-coarse:after:h-11",
+          "relative underline decoration-dotted underline-offset-2 focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none after:absolute after:-inset-x-1.5 after:top-0 after:-bottom-2.5 after:content-['']",
           step.pending
             ? "cursor-default opacity-55"
             : "cursor-pointer hover:decoration-solid",
