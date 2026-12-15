@@ -270,22 +270,52 @@ test.describe("open requests chip in the dock pill at 1280px", () => {
   });
 });
 
+const PHONE_BASE_PARAMS = {
+  phoneLayout: "1",
+  working: "agents",
+  agents: "3",
+  chips: "many",
+  view: "bots",
+} as const;
+
+/**
+ * Narrow phone width at max text size (`root=20`) where the phone chip's
+ * words ("3 need you" + "+4", ~152px) exceed `pillRoom` (~110px) and fall
+ * back to dot + count + "+4" (~72px) without scrolling.
+ */
+const PHONE_FALLBACK_WIDTH = 280;
+
+async function readLineGeometry(page: Page) {
+  return page.evaluate(
+    ([pillSelector, statusSelector]) => {
+      const pillNode = document.querySelector<HTMLElement>(pillSelector);
+      const statusNode = document.querySelector<HTMLElement>(statusSelector);
+      if (pillNode === null || statusNode === null) {
+        throw new Error("missing pill or status node");
+      }
+      return {
+        scrollWidth: pillNode.scrollWidth,
+        clientWidth: pillNode.clientWidth,
+        statusWidth: statusNode.getBoundingClientRect().width,
+        statusMinWidth: Number.parseFloat(
+          getComputedStyle(statusNode).minWidth,
+        ),
+      };
+    },
+    [PILL, LINE_STATUS] as const,
+  );
+}
+
 test.describe("open requests phone chip and switcher at 390px", () => {
   test.use({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1 });
 
-  test("ranks requests first in the phone chip without words and puts Needs you first in the switcher", async ({
+  test("shows words and +N on the phone chip without scrolling, and opens the switcher with Needs you first", async ({
     page,
   }) => {
-    await openDock(page, {
-      phoneLayout: "1",
-      working: "agents",
-      agents: "3",
-      failed: "1",
-      chips: "many",
-      view: "bots",
-    });
+    await openDock(page, { ...PHONE_BASE_PARAMS });
 
     await expect(page.locator(LEGACY_BAR)).toHaveCount(0);
+    await expect(page.locator(PILL)).toHaveAttribute("data-words-shown", "");
     await expect(page.locator(PHONE_CHIP)).toHaveAttribute(
       "data-dock-phone-chip",
       "requests",
@@ -297,11 +327,21 @@ test.describe("open requests phone chip and switcher at 390px", () => {
       "data-testid",
       "chat-dock-requests-chip",
     );
-    await expect(chipButton.locator("[data-segment-words]")).toHaveCount(0);
-    await expect(chipButton.locator("[data-chip-count]")).toBeVisible();
+    await expect(chipButton.locator("[data-segment-words]")).toBeVisible();
+    await expect(chipButton.locator("[data-segment-words]")).toHaveText(
+      "3 need you",
+    );
+    await expect(chipButton.locator("[data-chip-more]")).toHaveText("+4");
+    await expect(chipButton.locator("[data-chip-count]")).toHaveCount(0);
     await expect(chipButton).toHaveAttribute(
       "aria-label",
       /^3 need you: 3 Questions; also /,
+    );
+
+    const geometry = await readLineGeometry(page);
+    expect(geometry.scrollWidth).toBeLessThanOrEqual(geometry.clientWidth + 1);
+    expect(geometry.statusWidth).toBeGreaterThanOrEqual(
+      geometry.statusMinWidth - 1,
     );
 
     await chipButton.click();
@@ -314,5 +354,89 @@ test.describe("open requests phone chip and switcher at 390px", () => {
     const firstTab = switcher.getByRole("tab").first();
     await expect(firstTab).toContainText("Needs you");
     await expect(firstTab).toHaveAttribute("aria-selected", "true");
+  });
+
+  test("switches cleanly between words at 390px and count at the narrow phone fallback width, without flapping", async ({
+    page,
+  }) => {
+    await openDock(page, { ...PHONE_BASE_PARAMS, root: "20" });
+
+    const pill = page.locator(PILL);
+    const chipButton = page.locator(`${PHONE_CHIP} button`);
+    await expect(pill).toHaveAttribute("data-words-shown", "");
+    await expect(chipButton.locator("[data-segment-words]")).toHaveText(
+      "3 need you",
+    );
+
+    await page.setViewportSize({ width: PHONE_FALLBACK_WIDTH, height: 844 });
+    await nextFrames(page, 4);
+    await expect(pill).not.toHaveAttribute("data-words-shown");
+    await expect(chipButton.locator("[data-segment-words]")).toHaveCount(0);
+    await expect(chipButton.locator("[data-chip-count]")).toBeVisible();
+    await expect(chipButton.locator("[data-chip-more]")).toHaveText("+4");
+    await nextFrames(page, 4);
+    await expect(pill).not.toHaveAttribute("data-words-shown");
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await nextFrames(page, 4);
+    await expect(pill).toHaveAttribute("data-words-shown", "");
+    await expect(chipButton.locator("[data-segment-words]")).toHaveText(
+      "3 need you",
+    );
+    await nextFrames(page, 4);
+    await expect(pill).toHaveAttribute("data-words-shown", "");
+  });
+});
+
+test.describe("open requests phone chip at 360px", () => {
+  test.use({ viewport: { width: 360, height: 844 }, deviceScaleFactor: 1 });
+
+  test("keeps words and +N at the default text size without scrolling", async ({
+    page,
+  }) => {
+    await openDock(page, { ...PHONE_BASE_PARAMS });
+
+    const chipButton = page.locator(`${PHONE_CHIP} button`);
+    await expect(page.locator(PILL)).toHaveAttribute("data-words-shown", "");
+    await expect(chipButton.locator("[data-segment-words]")).toHaveText(
+      "3 need you",
+    );
+    await expect(chipButton.locator("[data-chip-more]")).toHaveText("+4");
+    await expect(chipButton.locator("[data-chip-count]")).toHaveCount(0);
+
+    const geometry = await readLineGeometry(page);
+    expect(geometry.scrollWidth).toBeLessThanOrEqual(geometry.clientWidth + 1);
+    expect(geometry.statusWidth).toBeGreaterThanOrEqual(
+      geometry.statusMinWidth - 1,
+    );
+  });
+});
+
+test.describe("open requests phone chip fallback at narrow width and max text size", () => {
+  test.use({
+    viewport: { width: PHONE_FALLBACK_WIDTH, height: 844 },
+    deviceScaleFactor: 1,
+  });
+
+  test("falls back to dot, count and +N without scrolling when root=20 overflows the line", async ({
+    page,
+  }) => {
+    await openDock(page, { ...PHONE_BASE_PARAMS, root: "20" });
+
+    const chipButton = page.locator(`${PHONE_CHIP} button`);
+    await expect(page.locator(PILL)).not.toHaveAttribute("data-words-shown");
+    await expect(chipButton.locator("[data-segment-words]")).toHaveCount(0);
+    await expect(chipButton.locator("[data-chip-count]")).toBeVisible();
+    await expect(chipButton.locator("[data-chip-more]")).toHaveText("+4");
+    await expect(chipButton).toHaveAttribute(
+      "aria-label",
+      /^3 need you: 3 Questions; also /,
+    );
+
+    const geometry = await readLineGeometry(page);
+    expect(geometry.scrollWidth).toBeLessThanOrEqual(geometry.clientWidth + 1);
+    expect(geometry.statusWidth).toBeGreaterThanOrEqual(
+      geometry.statusMinWidth - 1,
+    );
   });
 });
