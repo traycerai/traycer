@@ -152,7 +152,7 @@ import {
 } from "@/lib/git/git-diff-tile";
 import { getBasename } from "@/lib/path/cross-platform-path";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
-import { useBindingForAction } from "@/stores/settings/keybinding-store";
+import { useShownChord } from "@/stores/settings/keybinding-store";
 import {
   reportShiftKeyHeld,
   useShiftKeyHeld,
@@ -473,8 +473,8 @@ function SplitGroupButton(props: SplitGroupButtonProps) {
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const shiftHeld = useShiftKeyHeld();
-  const splitHorizontalBinding = useBindingForAction("group.split.horizontal");
-  const splitVerticalBinding = useBindingForAction("group.split.vertical");
+  const splitHorizontalBinding = useShownChord("group.split.horizontal");
+  const splitVerticalBinding = useShownChord("group.split.vertical");
   const splitsDown = shiftHeld && (hovered || focused);
   const direction = splitsDown ? "vertical" : "horizontal";
   const actionLabel = splitsDown ? "Split group down" : "Split group right";

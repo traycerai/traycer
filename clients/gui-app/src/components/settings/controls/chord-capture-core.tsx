@@ -61,6 +61,8 @@ export interface ChordCaptureCoreProps {
   readonly clearResolvesTo: ChordString | null;
   /** Interpolated into "Rebind {label}" / "Recording new chord for {label}". */
   readonly label: string;
+  /** Id of a note that describes the binding, for the rebind button. */
+  readonly describedBy: string | null;
   readonly checkConflict: (candidate: ChordString) => ChordCaptureCheck | null;
   readonly onCapture: (chord: ChordString) => void;
   readonly onClear: () => void;
@@ -82,6 +84,7 @@ export function ChordCaptureCore(props: ChordCaptureCoreProps) {
     disabled,
     clearResolvesTo,
     label,
+    describedBy,
     checkConflict,
     onCapture,
     onClear,
@@ -188,6 +191,7 @@ export function ChordCaptureCore(props: ChordCaptureCoreProps) {
           dispatchCapture({ type: "toggle" });
         }}
         aria-pressed={captureState.capturing}
+        aria-describedby={describedBy ?? undefined}
         aria-label={
           captureState.capturing
             ? `Recording new chord for ${label}`

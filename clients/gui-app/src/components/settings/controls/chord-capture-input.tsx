@@ -33,6 +33,8 @@ interface ChordCaptureInputProps {
   value: ChordString | null;
   onChange: (next: ChordString) => void;
   onClear: () => void;
+  /** Id of a note that describes the binding, for the rebind button. */
+  describedBy: string | null;
 }
 
 /**
@@ -43,7 +45,7 @@ interface ChordCaptureInputProps {
  * chip is active.
  */
 export function ChordCaptureInput(props: ChordCaptureInputProps) {
-  const { actionId, value, onChange, onClear } = props;
+  const { actionId, value, onChange, onClear, describedBy } = props;
   const controlAware = isControlAwareAction(actionId);
   // The desktop's global summon shortcut swallows its chord system-wide
   // before any renderer listener sees it - so it's a real conflict for a
@@ -75,6 +77,7 @@ export function ChordCaptureInput(props: ChordCaptureInputProps) {
       disabled={false}
       clearResolvesTo={null}
       label={actionId}
+      describedBy={describedBy}
       onCapture={onChange}
       onClear={onClear}
       checkConflict={(candidate): ChordCaptureCheck | null => {

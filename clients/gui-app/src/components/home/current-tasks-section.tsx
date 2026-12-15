@@ -69,7 +69,7 @@ import {
 import { cn } from "@/lib/utils";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
-import { useBindingForAction } from "@/stores/settings/keybinding-store";
+import { useShownChord } from "@/stores/settings/keybinding-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 
 const GROUP_PREVIEW_COUNT = 5;
@@ -126,7 +126,7 @@ export function CurrentTasksSection(): ReactNode {
       hostId: rowPeer,
     });
   };
-  const chord = useBindingForAction("app.history.open");
+  const chord = useShownChord("app.history.open");
   const headingId = useId();
   const sectionRef = useRef<HTMLElement>(null);
   const historyRef = useRef<HTMLButtonElement>(null);

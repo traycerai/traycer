@@ -108,6 +108,14 @@ describe("navigationSource", () => {
     expect(entry?.shortcut).toBeNull();
   });
 
+  it("Open Settings shortcut is null in a browser tab when rebound to a browser-reserved chord", () => {
+    useKeybindingStore
+      .getState()
+      .setBinding("app.settings.open", "mod+shift+n");
+    const entry = captureRoot("/").find((i) => i.id === "nav:settings");
+    expect(entry?.shortcut).toBeNull();
+  });
+
   // The OFFERED list, not the whole table: the palette presents a choice, so
   // it must list exactly what this build's sidebar lists. Sweeping
   // `SETTINGS_SECTIONS` here would demand a row for a section the build does

@@ -103,7 +103,7 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { registerDynamicActionHandler } from "@/lib/keybindings/dispatch";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
 import { listNavigationKey } from "@/lib/keybindings/list-navigation-key";
-import { useBindingForAction } from "@/stores/settings/keybinding-store";
+import { useShownChord } from "@/stores/settings/keybinding-store";
 import {
   useGlobalResourceProjection,
   type GlobalResourceEpicEntry,
@@ -650,7 +650,7 @@ function ResourceMonitorHeaderButton(props: {
   readonly hasExplicitPick: boolean;
 }) {
   const placement = useColumnOverlayPlacement("foot");
-  const chord = useBindingForAction("app.resources.open");
+  const chord = useShownChord("app.resources.open");
   const { scope, trigger } = props;
   // Every source under it is a store or context read, so the icon button pays
   // nothing for asking.

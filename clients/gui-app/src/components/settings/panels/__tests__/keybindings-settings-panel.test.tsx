@@ -7,11 +7,13 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { KeybindingsSettingsPanel } from "@/components/settings/panels/keybindings-settings-panel";
 import { getDefaultBindings } from "@/lib/keybindings/actions";
+import { formatChordForDisplay } from "@/lib/keybindings/chord";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
@@ -500,6 +502,69 @@ describe("the collapse row in the installed app", () => {
 
     expect(rowAt(750)).toBeNull();
     expect(rowAt(1210)).not.toBeNull();
+  });
+});
+
+describe("KeybindingsSettingsPanel - browser-reserved chords", () => {
+  const BROWSER_KEPT_NOTE =
+    "The browser uses this key in a tab; choose another to use it here.";
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    platformMock.isMac = false;
+    useKeybindingStore.setState({ bindings: getDefaultBindings() });
+    useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
+    summonHotkeyMock.current = { bridge: null, status: null };
+  });
+
+  afterEach(() => {
+    cleanup();
+    delete (window as { runnerHost?: unknown }).runnerHost;
+    useKeybindingStore.setState({ bindings: getDefaultBindings() });
+    useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
+  });
+
+  it("keeps the reserved chord on New task with the browser note, omits the note on non-reserved rows, and clears the note after rebinding", () => {
+    renderPanel();
+
+    const newTaskRow = screen.getByText("New task").closest("li");
+    if (newTaskRow === null) throw new Error("expected New task row");
+    expect(
+      within(newTaskRow).getByText(formatChordForDisplay("mod+n")),
+    ).not.toBeNull();
+    expect(within(newTaskRow).getByText(BROWSER_KEPT_NOTE)).not.toBeNull();
+    const newTaskRebindButton = screen.getByRole("button", {
+      name: "Rebind epic.new",
+    });
+    const noteId = newTaskRebindButton.getAttribute("aria-describedby");
+    expect(noteId).not.toBeNull();
+    expect(
+      noteId === null ? null : document.getElementById(noteId)?.textContent,
+    ).toBe(BROWSER_KEPT_NOTE);
+
+    const historyRow = screen.getByText("Open history").closest("li");
+    if (historyRow === null) throw new Error("expected Open history row");
+    expect(within(historyRow).queryByText(BROWSER_KEPT_NOTE)).toBeNull();
+    expect(
+      screen
+        .getByRole("button", { name: "Rebind app.history.open" })
+        .getAttribute("aria-describedby"),
+    ).toBeNull();
+
+    act(() => {
+      useKeybindingStore.getState().setBinding("epic.new", "mod+shift+e");
+    });
+
+    expect(within(newTaskRow).queryByText(BROWSER_KEPT_NOTE)).toBeNull();
+    expect(newTaskRebindButton.getAttribute("aria-describedby")).toBeNull();
+  });
+
+  it("shows no browser-reserved note anywhere on desktop", () => {
+    (window as { runnerHost?: unknown }).runnerHost = {};
+
+    renderPanel();
+
+    expect(screen.queryByText(BROWSER_KEPT_NOTE)).toBeNull();
   });
 });
 
