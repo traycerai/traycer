@@ -1,3 +1,5 @@
+import { isFramelessDesktop } from "@/components/layout/header/title-bar-drag";
+import { canonicalChord, type ChordString } from "@/lib/keybindings/chord";
 import { isMobileApp } from "@/lib/mobile-app";
 
 /**
@@ -17,4 +19,36 @@ import { isMobileApp } from "@/lib/mobile-app";
  */
 export function shortcutHintsVisible(): boolean {
   return !isMobileApp();
+}
+
+/**
+ * Chords a browser keeps for its own windows and tabs: the keystroke opens or
+ * closes a window or tab and never reaches the page.
+ */
+const BROWSER_KEPT_CHORDS: ReadonlySet<ChordString> = new Set(
+  ["mod+n", "mod+shift+n", "mod+t", "mod+shift+t", "mod+w", "mod+shift+w"].map(
+    canonicalChord,
+  ),
+);
+
+/**
+ * Whether this is the app in a browser tab and the browser keeps `chord`, so
+ * pressing it can never reach the app. The desktop shell receives every
+ * chord, and the installed mobile app is not a browser tab.
+ */
+export function browserKeepsChord(chord: ChordString): boolean {
+  return (
+    !isFramelessDesktop() &&
+    !isMobileApp() &&
+    BROWSER_KEPT_CHORDS.has(canonicalChord(chord))
+  );
+}
+
+/**
+ * The chord a surface may advertise for an action bound to `chord`: `null`
+ * when the shell cannot deliver it. Display only, like
+ * `shortcutHintsVisible()`: the binding stays registered.
+ */
+export function advertisedChord(chord: ChordString | null): ChordString | null {
+  return chord === null || browserKeepsChord(chord) ? null : chord;
 }

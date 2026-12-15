@@ -18,6 +18,7 @@ import {
   formatChordForDisplay,
   type ChordString,
 } from "@/lib/keybindings/chord";
+import { advertisedChord } from "@/lib/keybindings/shortcut-hints";
 import { cn } from "@/lib/utils";
 import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
 import { useNotificationsNeedsYouCount } from "@/stores/notifications/needs-you-task-count-store";
@@ -73,7 +74,7 @@ export function SideStripNewTask(props: {
 }): ReactNode {
   const collapsed = props.variant === "collapsed";
   const placement = useColumnOverlayPlacement("top");
-  const chord = useBindingForAction("epic.new");
+  const chord = advertisedChord(useBindingForAction("epic.new"));
   const shortcut = chord === null ? null : formatChordForDisplay(chord);
   const tooltip =
     shortcut === null ? NEW_TASK_LABEL : `${NEW_TASK_LABEL} (${shortcut})`;

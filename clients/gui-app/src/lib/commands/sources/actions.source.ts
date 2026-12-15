@@ -33,6 +33,7 @@ import {
   type ActionId,
   type ActionMeta,
 } from "@/lib/keybindings/actions";
+import { advertisedChord } from "@/lib/keybindings/shortcut-hints";
 import { useSideStripCollapseOffered } from "@/components/layout/tabs/mobile-strip-form-context";
 import { useTabStripPlacement } from "@/components/layout/tabs/use-tab-strip-placement";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
@@ -80,7 +81,10 @@ export const actionsSource: ReactCommandSource = {
           (id === "tab.reopen" && !canRecover)
         )
           continue;
-        const item = buildActionItem(meta, bindings[id] ?? null);
+        const item = buildActionItem(
+          meta,
+          advertisedChord(bindings[id] ?? null),
+        );
         if (id === "app.terminal.new" || id === "app.browser.new") {
           const kind =
             id === "app.terminal.new" ? "terminalDisabled" : "browserDisabled";

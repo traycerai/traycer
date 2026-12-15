@@ -13,6 +13,7 @@ import {
 } from "@/lib/keybindings/actions";
 import { formatModifierChordForDisplay } from "@/lib/keybindings/chord";
 import { findConflict } from "@/lib/keybindings/conflicts";
+import { browserKeepsChord } from "@/lib/keybindings/shortcut-hints";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import { useRegionShown } from "@/lib/layout-overrides";
 import { useSideStripCollapseOffered } from "@/components/layout/tabs/mobile-strip-form-context";
@@ -155,13 +156,25 @@ function KeybindingList(props: KeybindingListProps) {
         {actionIds.map((id) => {
           const meta = ACTION_META[id];
           const chord = bindings[id];
+          // The row keeps the chord, since this is where it is changed, but
+          // says why no other surface shows it in a browser tab.
+          const keptByBrowser =
+            meta.kind === "chord" && chord !== null && browserKeepsChord(chord);
           return (
             <li
               key={id}
               className="flex items-center justify-between gap-6 px-5 py-3"
             >
-              <span className="truncate text-ui-sm text-foreground">
-                {meta.label}
+              <span className="flex min-w-0 flex-col">
+                <span className="truncate text-ui-sm text-foreground">
+                  {meta.label}
+                </span>
+                {keptByBrowser ? (
+                  <span className="text-ui-xs text-muted-foreground">
+                    The browser uses this key in a tab; choose another to use it
+                    here.
+                  </span>
+                ) : null}
               </span>
               {meta.kind === "digit" ? (
                 <DigitBindingDisplay actionId={id} chord={chord} />

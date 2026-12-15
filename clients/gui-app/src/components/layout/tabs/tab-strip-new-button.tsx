@@ -2,6 +2,7 @@ import { useColumnOverlayPlacement } from "@/components/layout/column-edge-conte
 import { Plus } from "lucide-react";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
+import { advertisedChord } from "@/lib/keybindings/shortcut-hints";
 import { useBindingForAction } from "@/stores/settings/keybinding-store";
 
 const NEW_TAB_PLACEHOLDER = "New task";
@@ -15,7 +16,7 @@ export function TabStripNewButton(
 ): React.ReactNode {
   const placement = useColumnOverlayPlacement("top");
   const { onNewTab } = props;
-  const chord = useBindingForAction("epic.new");
+  const chord = advertisedChord(useBindingForAction("epic.new"));
   const tooltip =
     chord === null ? "New task" : `New task (${formatChordForDisplay(chord)})`;
 

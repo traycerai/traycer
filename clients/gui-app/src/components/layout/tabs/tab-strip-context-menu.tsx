@@ -18,6 +18,7 @@ import {
 } from "react";
 import { useTabRecovery } from "@/lib/tab-recovery/use-tab-recovery";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
+import { advertisedChord } from "@/lib/keybindings/shortcut-hints";
 import { useBindingForAction } from "@/stores/settings/keybinding-store";
 import { useGroupEditorStore } from "@/stores/tabs/group-editor-store";
 import {
@@ -403,11 +404,11 @@ export function TabContextMenuContent(
   props: TabContextMenuContentProps,
 ): React.ReactNode {
   const recovery = useTabRecovery();
-  const reopenChord = useBindingForAction("tab.reopen");
+  const reopenChord = advertisedChord(useBindingForAction("tab.reopen"));
   const duplicateChord = useBindingForAction("epic.duplicate-tab");
   // `epic.close` is the strip tab's chord. `tab.close` (⌘W) closes the active
   // tile INSIDE the task, so showing it here would promise the wrong close.
-  const closeChord = useBindingForAction("epic.close");
+  const closeChord = advertisedChord(useBindingForAction("epic.close"));
   const {
     tab,
     canClose,
