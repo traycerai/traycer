@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { isRecord } from "@/lib/editor/prosemirror-json";
 import { readRailEntries } from "@/lib/layout/arrangement-persist";
 import {
   DEFAULT_ARRANGEMENT,
@@ -15,10 +16,6 @@ import {
 } from "@/stores/layout/layout-store";
 
 type StoredRailEntry = { readonly kind: string; readonly id: string };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 const LAYOUT_KEY = persistKey(STORE_KEYS.layout);
 const OLD_VERSION_11_RAIL: ReadonlyArray<RailEntry> = [
