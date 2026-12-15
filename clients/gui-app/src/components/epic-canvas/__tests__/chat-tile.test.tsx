@@ -1,4 +1,5 @@
 import { optimisticQueuedItemId } from "@/stores/chats/optimistic-queue";
+import * as chatMessagesModule from "@/components/chat/chat-messages";
 import { toast } from "sonner";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { accumulateEvent } from "@traycer/protocol/host/agent/gui/agent-runtime-accumulator";
@@ -1380,7 +1381,9 @@ import {
   chatTranscriptEventRowId,
   chatTranscriptJumpKey,
   useChatTranscriptJumpStore,
+  type ChatTranscriptJumpRequest,
 } from "@/stores/chats/chat-transcript-jump-store";
+import { courierReplyQuoteNode } from "@/components/courier/courier-reply-quote";
 import { useToolOpenStore } from "@/stores/chats/tool-open-store";
 import { scopedChatOpenId } from "@/stores/chats/open-store-scope";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
@@ -19577,6 +19580,241 @@ describe("<ChatTile />", () => {
       await settleLegendList();
 
       expect(recordedMode()).toBe("fixed");
+    });
+  });
+
+  describe("reply quote glide jump", () => {
+    function liveHandle(): ChatSessionStoreHandle {
+      const handle = __getChatSessionRegistryForTests().peek(
+        EPIC_ID,
+        CHAT_ARTIFACT.id,
+        HOST_ID,
+      );
+      if (handle === null) throw new Error("expected the chat session handle");
+      return handle;
+    }
+
+    it("pressing a reply quote parks a tile-scoped glide jump request", async () => {
+      renderChatTile();
+      await waitForChatTileLoaded();
+
+      act(() => {
+        liveHandle().store.setState((session) => ({
+          transcriptWindow: { ...session.transcriptWindow, rowCount: 0 },
+          messages: [
+            {
+              role: "user",
+              messageId: "msg-early",
+              sender: { type: "user", userId: "owner-1" },
+              message: {
+                kind: "user",
+                content: {
+                  type: "doc",
+                  content: [
+                    {
+                      type: "paragraph",
+                      content: [{ type: "text", text: "Early question" }],
+                    },
+                  ],
+                },
+                browserAnnotations: [],
+              },
+              timestamp: 5,
+              sessionAnchor: null,
+            },
+            {
+              role: "user",
+              messageId: "msg-reply",
+              sender: { type: "user", userId: "owner-1" },
+              message: {
+                kind: "user",
+                content: {
+                  type: "doc",
+                  content: [
+                    courierReplyQuoteNode({
+                      author: "You",
+                      text: "Early question",
+                      quoted: { kind: "message", messageId: "msg-early" },
+                    }),
+                    {
+                      type: "paragraph",
+                      content: [{ type: "text", text: "Follow-up reply" }],
+                    },
+                  ],
+                },
+                browserAnnotations: [],
+              },
+              timestamp: 10,
+              sessionAnchor: null,
+            },
+          ],
+        }));
+      });
+      await settleLegendList();
+
+      const key = chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id);
+      const parked: ChatTranscriptJumpRequest[] = [];
+      const unsubscribe = useChatTranscriptJumpStore.subscribe((state) => {
+        const request = state.requestsByChatId[key];
+        if (request !== undefined) parked.push(request);
+      });
+      onTestFinished(unsubscribe);
+
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: /Early question.*go to message/i,
+        }),
+      );
+
+      expect(parked).toHaveLength(1);
+      expect(parked[0]).toMatchObject({
+        target: { kind: "message", messageId: "msg-early" },
+        tileInstanceId: CHAT_ARTIFACT.instanceId,
+        glide: true,
+      });
+    });
+
+    it("an open-request jump from the same tile parks a request without glide", async () => {
+      renderChatTile();
+      await waitForChatTileLoaded();
+
+      act(() => {
+        liveHandle().store.setState({
+          pendingRequests: [
+            inputRequest(
+              "req-currency",
+              questionInput("Currency", [choiceField("c", {})]),
+              {},
+            ),
+          ],
+        });
+      });
+      await settleLegendList();
+
+      const key = chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id);
+      const parked: ChatTranscriptJumpRequest[] = [];
+      const unsubscribe = useChatTranscriptJumpStore.subscribe((state) => {
+        const request = state.requestsByChatId[key];
+        if (request !== undefined) parked.push(request);
+      });
+      onTestFinished(unsubscribe);
+
+      fireEvent.click(screen.getByTestId("chat-dock-requests-chip"));
+      const list = screen.getByTestId("open-requests-list");
+      fireEvent.click(
+        within(list).getByRole("button", { name: "Next request" }),
+      );
+
+      expect(parked).toHaveLength(1);
+      expect(parked[0]?.glide).toBeUndefined();
+      expect("glide" in (parked[0] ?? {})).toBe(false);
+    });
+
+    it("consumes a parked unloaded glide request when the tile switches to the Detailed view", async () => {
+      onTestFinished(() => {
+        setCourierDetailedView(CHAT_ARTIFACT.id, false);
+      });
+      renderChatTile();
+      await waitForChatTileLoaded();
+
+      const key = chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id);
+      act(() => {
+        useChatTranscriptJumpStore
+          .getState()
+          .requestTileGlideJump(
+            HOST_ID,
+            CHAT_ARTIFACT.id,
+            CHAT_ARTIFACT.instanceId,
+            { kind: "message", messageId: "msg-not-loaded-yet" },
+          );
+      });
+      await settleLegendList();
+
+      expect(
+        useChatTranscriptJumpStore.getState().requestsByChatId[key],
+      ).toMatchObject({
+        target: { kind: "message", messageId: "msg-not-loaded-yet" },
+        tileInstanceId: CHAT_ARTIFACT.instanceId,
+        glide: true,
+      });
+
+      act(() => {
+        setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      });
+      await settleLegendList();
+
+      expect(
+        useChatTranscriptJumpStore.getState().requestsByChatId[key],
+      ).toBeUndefined();
+    });
+
+    it("lands a parked reply quote without glide after its row arrives", async () => {
+      const surface = vi.spyOn(chatMessagesModule, "ChatMessages");
+      onTestFinished(() => surface.mockRestore());
+      renderChatTile();
+      await waitForChatTileLoaded();
+
+      const targetMessageId = "msg-arrives-after-quote";
+      const key = chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id);
+      act(() => {
+        useChatTranscriptJumpStore
+          .getState()
+          .requestTileGlideJump(
+            HOST_ID,
+            CHAT_ARTIFACT.id,
+            CHAT_ARTIFACT.instanceId,
+            { kind: "message", messageId: targetMessageId },
+          );
+      });
+      await waitFor(() => {
+        expect(
+          useChatTranscriptJumpStore.getState().requestsByChatId[key],
+        ).toMatchObject({
+          target: { kind: "message", messageId: targetMessageId },
+          glide: true,
+        });
+      });
+
+      const arrivingMessage = {
+        role: "user" as const,
+        messageId: targetMessageId,
+        sender: { type: "user" as const, userId: "owner-1" },
+        message: {
+          kind: "user" as const,
+          content: {
+            type: "doc" as const,
+            content: [
+              {
+                type: "paragraph" as const,
+                content: [{ type: "text" as const, text: "Arrived question" }],
+              },
+            ],
+          },
+          browserAnnotations: [],
+        },
+        timestamp: 5,
+        sessionAnchor: null,
+      };
+      act(() => {
+        liveHandle().store.setState((session) => ({
+          messages: [...session.messages, arrivingMessage],
+        }));
+      });
+
+      await waitFor(() => {
+        const request = surface.mock.calls
+          .map(([props]) => props.scrollRequest)
+          .find(
+            (candidate) =>
+              candidate?.kind === "message" &&
+              candidate.messageId === targetMessageId,
+          );
+        expect(request).toBeDefined();
+        if (request?.kind !== "message")
+          throw new Error("expected a message scroll request");
+        expect(request.glide).toBeUndefined();
+        expect("glide" in request).toBe(false);
+      });
     });
   });
 });
