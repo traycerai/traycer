@@ -45,10 +45,6 @@ import { appLogger } from "@/lib/logger";
 import { CHAT_TRANSCRIPT_COLUMN_CLASS } from "@/components/chat/chat-transcript-column";
 import { cn } from "@/lib/utils";
 import { ChatEmptyState } from "@/components/chat/chat-empty-state";
-import {
-  ChatTranscriptEdge,
-  type ChatTranscriptEdges,
-} from "@/components/chat/chat-transcript-edge";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
 import { CourierPullRequestCard } from "@/components/courier/courier-cards";
 import { CourierRowAuthor } from "@/components/courier/courier-row-author";
@@ -280,11 +276,6 @@ export interface ChatTimelineProps {
    * then: the list's bottom is not the chat's.
    */
   readonly isTailOutsideList?: () => boolean;
-  /**
-   * What lies past the first and the last of `rows` when they are not the
-   * conversation's own ends, drawn above and below them.
-   */
-  readonly edges?: ChatTranscriptEdges | null | undefined;
   readonly isFollowTailRowCurrent?: (row: TranscriptListRow) => boolean;
   readonly onFollowProofComplete?: (() => void) | undefined;
   readonly followIndexedRowCount?: number | undefined;
@@ -369,7 +360,6 @@ export const ChatTimeline = memo(function ChatTimeline({
   resolveSuppressedEndLanding,
   isReattachSuppressed,
   isTailOutsideList,
-  edges = null,
   isFollowTailRowCurrent,
   onFollowProofComplete,
   followIndexedRowCount,
@@ -543,19 +533,13 @@ export const ChatTimeline = memo(function ChatTimeline({
         {CHAT_TIMELINE_LIST_HEADER}
         {header}
         {setupHeader}
-        {edges === null ? null : (
-          <ChatTranscriptEdge edges={edges} edge="above" />
-        )}
       </>
     ),
-    [edges, header, setupHeader],
+    [header, setupHeader],
   );
   const listFooter = useMemo(
     () => (
       <>
-        {edges === null ? null : (
-          <ChatTranscriptEdge edges={edges} edge="below" />
-        )}
         {setupRows === null ? null : (
           <SandboxSetupSwitchRows switches={setupRows.footer} />
         )}
@@ -564,7 +548,7 @@ export const ChatTimeline = memo(function ChatTimeline({
         {courierSkin ? null : CHAT_TIMELINE_LIST_FOOTER}
       </>
     ),
-    [courierSkin, edges, setupRows],
+    [courierSkin, setupRows],
   );
 
   const sharedState = useMemo<ChatTimelineRowSharedState>(
@@ -904,13 +888,7 @@ export const ChatTimeline = memo(function ChatTimeline({
   }, [listRef]);
 
   if (rows.length === 0) {
-    return (
-      <ChatTimelineWithoutRows
-        header={header}
-        listHeader={listHeader}
-        edges={edges}
-      />
-    );
+    return <ChatTimelineWithoutRows header={header} listHeader={listHeader} />;
   }
 
   return (
@@ -1296,21 +1274,17 @@ function courierRowPaddingClassName(
 }
 
 /**
- * A transcript that draws no row: the conversation's header, its edges while
- * the rows past them load, and a bot conversation's pull request cards on
- * their own where the first row would be (`standalone`), or the empty state
- * when it has none of them.
+ * A transcript that draws no row: the conversation's header, and a bot
+ * conversation's pull request cards on their own where the first row would
+ * be (`standalone`), or the empty state when it has neither.
  */
 function ChatTimelineWithoutRows(props: {
   readonly header: ReactNode;
   readonly listHeader: ReactNode;
-  readonly edges: ChatTranscriptEdges | null;
 }) {
   const pullRequestCards = use(CourierPullRequestCardsContext);
-  const { edges } = props;
   if (
     props.header === null &&
-    (edges === null || (edges.above === "none" && edges.below === "none")) &&
     (pullRequestCards === null || pullRequestCards.standalone.length === 0)
   ) {
     return <ChatEmptyState />;
@@ -1318,9 +1292,6 @@ function ChatTimelineWithoutRows(props: {
   return (
     <div className="flex h-full flex-col overflow-y-auto overscroll-y-contain">
       {props.listHeader}
-      {edges === null ? null : (
-        <ChatTranscriptEdge edges={edges} edge="below" />
-      )}
       <CourierStandalonePullRequestCards />
     </div>
   );
