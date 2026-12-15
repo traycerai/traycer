@@ -39,6 +39,8 @@ interface CourierTouchSelection {
   readonly register: (key: string, bubble: HTMLElement) => () => void;
   /** The message whose bubble is `element`, if it registered. */
   readonly keyOf: (element: Element) => string | null;
+  /** Whether the message's bubble is still in the list. */
+  readonly drawn: (key: string) => boolean;
 }
 
 function createCourierTouchSelection(): CourierTouchSelection {
@@ -47,6 +49,7 @@ function createCourierTouchSelection(): CourierTouchSelection {
   const byKey = new Map<string, Set<() => void>>();
   const all = new Set<() => void>();
   const keys = new WeakMap<Element, string>();
+  const bubbles = new Map<string, Element>();
   const emit = (changed: ReadonlyArray<string | null>): void => {
     for (const key of changed) {
       if (key === null) continue;
@@ -87,11 +90,14 @@ function createCourierTouchSelection(): CourierTouchSelection {
     },
     register: (key, bubble) => {
       keys.set(bubble, key);
+      bubbles.set(key, bubble);
       return () => {
         if (keys.get(bubble) === key) keys.delete(bubble);
+        if (bubbles.get(key) === bubble) bubbles.delete(key);
       };
     },
     keyOf: (element) => keys.get(element) ?? null,
+    drawn: (key) => bubbles.has(key),
   };
 }
 
@@ -150,7 +156,6 @@ export function CourierTouchLayer(props: {
     // an open waits for the keyboard wins over that open.
     const stopListening = selection.subscribeAll(() => {
       cancelOpen?.();
-      cancelOpen = null;
     });
     const onPress = (event: PointerEvent): void => {
       pressedAt = event.timeStamp;
@@ -176,7 +181,6 @@ export function CourierTouchLayer(props: {
       const text = window.getSelection();
       if (text !== null && !text.isCollapsed) return;
       cancelOpen?.();
-      cancelOpen = null;
       if (!pressed || !keyboardAtPress || selection.selected() === key) {
         toggle(selection, key);
         return;
@@ -184,11 +188,22 @@ export function CourierTouchLayer(props: {
       // Tapped while typing: the keyboard goes first, and the actions open on
       // the message where it rests once the chat has taken back the room the
       // keyboard held, so nothing moves under them after they open.
+      // Focus put back into text in the wait (the keyboard coming back) drops
+      // the open, and so does the message leaving the list.
       if (isTextEntryFocused()) blurTextEntry();
-      cancelOpen = afterKeyboardSettles(root, () => {
-        cancelOpen = null;
-        toggle(selection, key);
+      const onFocusIn = (): void => {
+        if (isTextEntryFocused()) cancelOpen?.();
+      };
+      const stopSettling = afterKeyboardSettles(root, () => {
+        cancelOpen?.();
+        if (selection.drawn(key)) toggle(selection, key);
       });
+      document.addEventListener("focusin", onFocusIn);
+      cancelOpen = () => {
+        stopSettling();
+        document.removeEventListener("focusin", onFocusIn);
+        cancelOpen = null;
+      };
     };
     const onKey = (event: KeyboardEvent): void => {
       const target = event.target;
