@@ -35,8 +35,8 @@ describe("ScrollToEndPill arrow variant", () => {
       Boolean(screen.queryByTestId("scroll-to-end-pill-new-reply-dot")),
     ).toBe(state.kind === "new-reply");
     expect(button.classList.contains("size-8")).toBe(true);
-    expect(button.classList.contains("pointer-coarse:size-11")).toBe(true);
-    expect(button.classList.contains("before:-inset-1.5")).toBe(true);
+    expect(button.classList.contains("pointer-coarse:size-[44px]")).toBe(true);
+    expect(button.classList.contains("before:size-[44px]")).toBe(true);
   });
 
   it("keeps the hidden arrow out of interaction and omits its tooltip", () => {
