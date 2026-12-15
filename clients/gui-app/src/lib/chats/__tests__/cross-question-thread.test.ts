@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { OpenMessage } from "@traycer/protocol/persistence/epic/open-harness-records";
+import { openAssistantMessageSchema } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 
 const mocks = vi.hoisted(() => ({
   side: vi.fn(),
@@ -15,16 +15,27 @@ vi.mock("@/lib/bots-in-tasks/start-thread", () => ({
 vi.mock("sonner", () => ({ toast: { error: mocks.error } }));
 import { crossQuestionInThread } from "@/lib/chats/cross-question-thread";
 
-// The exercised code reads only role, blocks, and the interview block fields.
-const interview = {
+const interview = openAssistantMessageSchema.parse({
   role: "assistant",
   messageId: "m1",
-  timestamp: 123,
+  startedAt: 122,
+  sender: {
+    type: "agent",
+    harnessId: "claude",
+    agentId: "claude",
+    displayName: "Claude",
+    reply: { expectsReply: false },
+    inReplyTo: null,
+  },
   blocks: [
     {
       blockId: "block-1",
       type: "interview",
+      status: "streaming",
       timestamp: 456,
+      toolName: "AskUserQuestion",
+      title: "Need input",
+      description: "One decision is required.",
       questions: [
         {
           questionId: "q1",
@@ -36,9 +47,24 @@ const interview = {
         },
       ],
       answers: [],
+      error: null,
+      metadata: null,
+      outcome: null,
+      draftAnswers: [],
+      settlement: null,
+      diagnostics: [],
+      delivery: null,
+      settlementExtensions: {},
     },
   ],
-} as unknown as OpenMessage;
+  timestamp: 457,
+  turnId: "turn-1",
+  usage: null,
+  reasoningEffort: null,
+  serviceTier: null,
+  envCredentialVar: null,
+  imageResolutions: [],
+});
 const input = {
   taskId: "task",
   chatId: "bot",
