@@ -148,16 +148,32 @@ async function waitForMeasuredJumpEnd(page: Page): Promise<JumpLandingState> {
   }
 }
 
+async function supersedeParkedRestore(
+  page: Page,
+  action: "wheel" | "jump",
+): Promise<ChatScrollView> {
+  if (action === "wheel") {
+    await page.locator('[data-testid="chat-messages-scroll"]').hover();
+    await page.mouse.wheel(0, -500);
+  } else {
+    await page.evaluate(() => window.__chatScrollProbe.holdOrdinal(500));
+  }
+  await page.waitForFunction(
+    () => window.__chatScrollProbe.pendingRestore() === null,
+  );
+  return settle(page, 4);
+}
+
 async function settlePastNavigationRecovery(
   page: Page,
-  preservePosition: boolean,
+  before: ChatScrollView | null,
 ): Promise<ChatScrollView> {
-  const before = await settle(page, 20);
+  await settle(page, 20);
   // One 2,600 ms placement timeout plus three retries, each with two
   // quiet frames, followed by the 750 ms DOM end-settle fallback.
   await page.clock.runFor(12_000);
   const after = await settle(page, 8);
-  if (preservePosition) {
+  if (before !== null) {
     const reading = before.reading;
     if (reading === null || reading.messageId === null) {
       expect(Math.abs(after.scrollTop - before.scrollTop)).toBeLessThanOrEqual(
@@ -240,6 +256,8 @@ async function checkJumpLanding(
         ),
     );
   }
+  const heldPosition =
+    action === "cancel-issued" ? await settle(page, 4) : null;
   await page.evaluate((apply) => {
     const jump = window.__jumpLandingReview;
     jump.finishPlacement(apply);
@@ -247,10 +265,7 @@ async function checkJumpLanding(
   await page.waitForFunction(() => {
     return window.__jumpLandingReview.state().reports.length > 0;
   });
-  const after = await settlePastNavigationRecovery(
-    page,
-    action === "cancel-issued",
-  );
+  const after = await settlePastNavigationRecovery(page, heldPosition);
   const result = await jumpState(page);
   expect(result.reports).toEqual([
     {
@@ -436,17 +451,9 @@ for (const action of [
     );
     expect(restorePending).toBe(true);
     expect(afterAbsence.mode).toBe("free-scrolling");
-    if (action === "wheel") {
-      await page.locator('[data-testid="chat-messages-scroll"]').hover();
-      await page.mouse.wheel(0, -500);
-      await page.waitForFunction(
-        () => window.__chatScrollProbe.pendingRestore() === null,
-      );
-    } else if (action === "jump") {
-      await page.evaluate(() => window.__chatScrollProbe.holdOrdinal(500));
-      await page.waitForFunction(
-        () => window.__chatScrollProbe.pendingRestore() === null,
-      );
+    let heldPosition: ChatScrollView | null = null;
+    if (action === "wheel" || action === "jump") {
+      heldPosition = await supersedeParkedRestore(page, action);
     }
     const targetOrdinal = isIssuedJump(action)
       ? await issueHeldJump(page, target)
@@ -473,10 +480,7 @@ for (const action of [
       });
       return;
     }
-    const after = await settlePastNavigationRecovery(
-      page,
-      action === "wheel" || action === "jump",
-    );
+    const after = await settlePastNavigationRecovery(page, heldPosition);
     if (action === "complete" || action === "missing-record") {
       expect(after.mode).toBe("following-end");
       expect(after.fromEnd).toBeLessThanOrEqual(1);

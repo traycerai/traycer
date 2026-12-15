@@ -12190,6 +12190,14 @@ describe("indexed positional turn repair", () => {
         expect(passive.requestId).not.toBe(ordinary.requestId);
         release();
         answerDecodedRange(callbacks, view, ordinary);
+        const releasedId = view.entries[0].rowId;
+        expect(
+          currentWindowCanProveRow(window(), window(), {
+            key: releasedId,
+            ordinal: 0,
+            model: { id: releasedId },
+          }),
+        ).toBe(false);
         expect(provesTarget()).toBe(false);
         expect(harness.rangeRequests).toHaveLength(count + 1);
 

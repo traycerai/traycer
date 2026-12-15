@@ -79,6 +79,11 @@ for (const scenario of ["unchanged", "changed", "current", "wheel"] as const) {
       });
       await expect(scroller).toContainText("Updated after the snapshot.");
     }
+    const grants: string[] = [];
+    page.on("console", (message) => {
+      if (message.text().includes("[transcript] follow granted"))
+        grants.push(message.text());
+    });
     await page.evaluate(() => window.__passiveFollowRestream?.start());
     await expect
       .poll(() =>
@@ -163,27 +168,29 @@ for (const scenario of ["unchanged", "changed", "current", "wheel"] as const) {
       )
       .toEqual({ complete: true, covered: 6, invalidated: false, carried: 0 });
     await nextFrames(page, 20);
-    const after = await scroller.evaluate((node, key) => {
-      const observation = window.__passiveRestreamObservation;
-      if (observation === undefined)
-        throw new Error("missing prior row observations");
-      const bodies = Array.from(
-        node.querySelectorAll<HTMLElement>("[data-row-key]"),
-      );
-      return {
-        current: window.__passiveFixtureWitness?.(key).storeCurrent,
-        sameRows:
-          bodies.length === observation.rows.length &&
-          observation.rows.every(
-            ({ body, stamp }, index) =>
-              body === bodies[index] &&
-              stamp === body.getAttribute("data-follow-stamp"),
-          ),
-        count: observation.heldAtEnd.length,
-        geometry: window.__chatScrollProbe.geometry(),
-        mode: window.__chatScrollProbe.mode(),
-      };
-    }, before.key);
+    const sample = () =>
+      scroller.evaluate((node, key) => {
+        const observation = window.__passiveRestreamObservation;
+        if (observation === undefined)
+          throw new Error("missing prior row observations");
+        const bodies = Array.from(
+          node.querySelectorAll<HTMLElement>("[data-row-key]"),
+        );
+        return {
+          current: window.__passiveFixtureWitness?.(key).storeCurrent,
+          sameRows:
+            bodies.length === observation.rows.length &&
+            observation.rows.every(
+              ({ body, stamp }, index) =>
+                body === bodies[index] &&
+                stamp === body.getAttribute("data-follow-stamp"),
+            ),
+          count: observation.heldAtEnd.length,
+          geometry: window.__chatScrollProbe.geometry(),
+          mode: window.__chatScrollProbe.mode(),
+        };
+      }, before.key);
+    const after = await sample();
     const completed = await page.evaluate(() =>
       window.__digestReview?.snapshot(),
     );
@@ -191,6 +198,9 @@ for (const scenario of ["unchanged", "changed", "current", "wheel"] as const) {
       expect(completed?.digest).not.toBe(old?.digest);
       await expect(scroller).not.toContainText("Updated after the snapshot.");
       await page.clock.runFor(1_000);
+      expect(await sample()).toEqual(after);
+      await expect(scroller).not.toContainText("Updated after the snapshot.");
+      expect(grants).toEqual([]);
       expect(
         await page.evaluate(() => window.__followModeTransitions),
       ).not.toContain("following-end");
@@ -223,5 +233,6 @@ for (const scenario of ["unchanged", "changed", "current", "wheel"] as const) {
         .poll(() => page.evaluate(() => window.__chatScrollProbe.mode()))
         .toBe("following-end");
     }
+    expect(grants.length).toBeGreaterThan(0);
   });
 }
