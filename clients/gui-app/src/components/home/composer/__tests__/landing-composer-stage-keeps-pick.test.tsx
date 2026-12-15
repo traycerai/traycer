@@ -410,20 +410,23 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
     isLocalMachine: true,
   });
   const team = teamComputerOptionFixture("host-remote", false);
-  const personal = hostScopeOptionFixture({
-    hostId: "host-remote",
-    isLocalMachine: false,
-    isActive: false,
-  });
+  const personal = {
+    ...team,
+    item: team.item && {
+      ...team.item,
+      owner: { kind: "user", id: "user-a" } as const,
+    },
+  };
   const named = hostOptionsFixture({ hosts: [local] });
   const withTeam = hostOptionsFixture({ hosts: [local, team] });
   const withPersonal = hostOptionsFixture({ hosts: [local, personal] });
   const unlisted = hostOptionsFixture({ hosts: [] });
   return {
     useHostOptions: () => {
+      if (!host.directoryNamesHost) return unlisted;
       if (host.remoteComputer === "team") return withTeam;
       if (host.remoteComputer === "personal") return withPersonal;
-      return host.directoryNamesHost ? named : unlisted;
+      return named;
     },
   };
 });
@@ -1535,6 +1538,14 @@ describe("a landing composer with a sandbox staged", () => {
     });
     expect(readStagedSandbox(SURFACE)).toBeNull();
     expect(readStagedSandbox(landingDraftOwnSurfaceKey(id))).toBeNull();
+    act(() => {
+      authority.goCold(returning.hostId);
+    });
+    await waitFor(() =>
+      expect(
+        readStagedSandbox(landingDraftOwnSurfaceKey(id))?.target.kind,
+      ).toBe("new"),
+    );
   });
 
   it.each([
