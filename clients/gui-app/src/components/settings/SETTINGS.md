@@ -5098,8 +5098,9 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       (`hooks/chats/use-visible-chats.ts`), else by the title the host
       recorded, else "Untitled conversation".
   - **Allowed** (`allowed-tab.tsx`) is every "Allow in this chat" still live
-    on the picked host, newest first as the host returns them, from
-    `permissionAllows.list`, once each on the chat that minted it. Hooks:
+    on the picked host, once each on the chat that minted it, and (at
+    `permissionAllows.list@1.1`) every "Always allow" rule the viewer saved
+    there, newest first as the host returns them. Hooks:
     `hooks/auto-mode/use-permission-allows.ts`.
     - **Reads:** on every mount, on window focus, and every few seconds only
       while the response says `complete: false` (the host is still reading
@@ -5114,8 +5115,13 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       Remove.
     - **Action** names the kind (Command, Edit, or the tool's name) over the
       command, the edited paths ("a, b and c", as the card words them), or the
-      tool's input. An `always` row carries the "Always allowed" badge and
-      "Removing it here doesn't change your saved rules."
+      tool's input. Under it, where the host names a place for a command:
+      "In {folder}" (relative to the worktree root, "In the repo root" for
+      the root), "In {path}" outside every worktree, and for an agent that
+      names no folder "Anywhere in this repo" on a rule or "In this
+      conversation only" on a chat row. A rule row, and an `always` chat row from a host
+      that predates rules, carry the "Always allowed" badge; the `always`
+      chat row also says "Removing it here doesn't change your saved rules."
     - **Conversation** is the chat's title ("Untitled conversation" when it
       has none), a link that closes Settings and opens the chat through
       `openChatSearchResult`, with the task's name under it from
@@ -5125,10 +5131,13 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       the agents it starts, now and later." or, from an agent's chat, "Also
       covers the conversation that started this agent and all its agents,
       now and later." No count: the family takes in agents started after the
-      allow too.
-    - **Remove** (`permissionAllows.remove`) has no confirm. It is disabled
+      allow too. A rule row says "Every conversation in {repo}" (the
+      checkout's folder name), with no link.
+    - **Remove** (`permissionAllows.remove`, or `permissionAllows.removeRule`
+      on a rule row) has no confirm. A host without `removeRule` lists no
+      rules; a rule row there has no Remove. It is disabled
       with a spinner until the list has been re-read, then the line above the
-      table (`role="status"`) says "Removed. The agent asks you next time.",
+      table (`role="status"`) says "Removed. The agent may ask you next time.",
       or for an `always` row "Removed from this conversation. A rule you saved
       may still allow it." The line is for the last removal and goes when the
       tab is left. A failed remove keeps the row and toasts through

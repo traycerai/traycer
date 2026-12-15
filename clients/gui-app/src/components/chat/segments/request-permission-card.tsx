@@ -65,14 +65,7 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { mentionRootsFromWorktreeBinding } from "@/hooks/composer/use-workspace-mention-roots";
-import {
-  allowRuleDraftSettings,
-  autoModeRuleDisplayName,
-  autoModeRuleDraftAction,
-  autoModeRuleDraftWorkspace,
-} from "@/lib/auto-mode/auto-mode-rule-copy";
 import { shownPath } from "@traycer/protocol/host/agent/gui/path-display";
-import { deriveToolInputSummary } from "@/lib/segment-summary";
 import type { RequestDecision } from "@/stores/chats/chat-session-store";
 import type { ApprovalSegment } from "@/stores/composer/chat-store";
 import type { TabHostSettingsOpts } from "@/stores/tabs/system-overlay-types";
@@ -341,7 +334,7 @@ function permissionOutcomeLine(
         ? `The agent can make this edit again in this chat without asking. ${FAMILY_REACH}`
         : `The agent can run this again in this chat without asking. ${FAMILY_REACH}`;
     case "allowedAlways":
-      return "The agent can do this from now on without asking.";
+      return "The agent can do this in this repo from now on without asking.";
     case "autoAllowed":
       return "Full access was on, so it ran without asking.";
     case "denied":
@@ -483,8 +476,8 @@ function toolPermissionContent(
 
 /**
  * Why it was asked. The detailed view shows the judge's whole reason with its
- * rule, without its own "Allow from now on…" link (the footer's action of
- * that name drafts the same rule); the focused view the reason alone, whole.
+ * rule, without its own "Allow from now on…" link (the footer's "Always allow"
+ * covers the call); the focused view the reason alone, whole.
  */
 function PermissionJudgeReason(props: {
   readonly reason: ChatApprovalReason;
@@ -587,8 +580,6 @@ function PermissionActions(props: {
   const [note, setNote] = useState("");
   const [pressed, setPressed] = useState<RequestDecision | null>(null);
   const noteId = useId();
-  const openSettingsOnHost = useOpenSettingsOnChatHost();
-  const { canDraftRule } = useApprovalSettingsReach();
   // Each step unmounts the one before it, and the button pressed with it: the
   // step that mounts takes focus, and going back to the choice returns it to
   // the button that left it.
@@ -618,30 +609,6 @@ function PermissionActions(props: {
         variant={undefined}
       />
     ) : null;
-  const allowFromNowOn = (): void => {
-    const approval = request.payload.approval;
-    const reason = approval.kind === "tool" ? approval.card.reason : null;
-    if (canDraftRule && approval.kind === "tool" && reason?.tier === "soft") {
-      const action = autoModeRuleDraftAction({
-        inputSummary: deriveToolInputSummary(
-          approval.card.toolName,
-          approval.card.input,
-        ),
-        toolName: approval.card.toolName,
-      });
-      if (action !== null) {
-        openSettingsOnHost(
-          allowRuleDraftSettings({
-            ruleName: autoModeRuleDisplayName(reason.rule),
-            action,
-            workspace: autoModeRuleDraftWorkspace(session.worktreeBinding),
-          }),
-        );
-      }
-    }
-    decide("allowAlways", null);
-  };
-
   if (step === "confirmChat") {
     let covers = "run this same call";
     if (subject.kind === "fileEdit") {
@@ -747,7 +714,7 @@ function PermissionActions(props: {
         spinner,
         onAllowOnce: () => decide("allowOnce", null),
         onChooseChat: () => setStep("confirmChat"),
-        onAllowAlways: allowFromNowOn,
+        onAllowAlways: () => decide("allowAlways", null),
         onChooseDeny: () => setStep("denyNote"),
         chatRef: returnFocus("chat"),
         denyRef: returnFocus("deny"),

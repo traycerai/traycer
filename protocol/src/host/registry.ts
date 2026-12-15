@@ -1439,7 +1439,10 @@ import {
   chatAutoArchiveSetV10,
 } from "@traycer/protocol/host/chat-auto-archive/contracts";
 import {
+  permissionAllowsListUpgradeV10ToV11,
   permissionAllowsListV10,
+  permissionAllowsListV11,
+  permissionAllowsRemoveRuleV10,
   permissionAllowsRemoveV10,
 } from "@traycer/protocol/host/permission-allows/contracts";
 import {
@@ -7418,11 +7421,22 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "permissionAllows.list": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      // @1.0 is RELEASED with a strict one-arm union, so the "Always allow"
+      // rule row opens @1.1 rather than widening it in place.
+      latestMinor: 1,
       versions: {
         0: {
           contract: permissionAllowsListV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: permissionAllowsListV11,
+          upgradeFromPreviousVersion: permissionAllowsListUpgradeV10ToV11,
+          // `allows` gains the `rule` arm, response VALUE growth a 1.0
+          // caller cannot parse. Emission-gated: host dispatch serves a 1.0
+          // caller `projectPermissionAllowsListResponseToV10`, which drops
+          // the rule rows.
+          responseGrowthProjectionGated: true,
         },
       },
       downgradePathsFromLatest: {},
@@ -7435,6 +7449,19 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       versions: {
         0: {
           contract: permissionAllowsRemoveV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "permissionAllows.removeRule": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: permissionAllowsRemoveRuleV10,
           upgradeFromPreviousVersion: null,
         },
       },

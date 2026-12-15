@@ -36,6 +36,7 @@ import {
 const mockSession = vi.hoisted<{ handle: ChatSessionStoreHandle | null }>(
   () => ({ handle: null }),
 );
+const openSettings = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/registries/chat-session-registry", () => ({
   useExistingChatSessionHandle: () => mockSession.handle,
@@ -47,7 +48,7 @@ vi.mock("@/components/chat/segments/use-approval-settings-reach", () => ({
   useApprovalSettingsReach: () => ({ canOpenJudge: true, canDraftRule: true }),
 }));
 vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
-  useSystemTabModalActions: () => ({ openSettings: () => undefined }),
+  useSystemTabModalActions: () => ({ openSettings }),
 }));
 
 import { RequestPermissionCard } from "@/components/chat/segments/request-permission-card";
@@ -69,6 +70,7 @@ beforeEach(() => {
   session = openRequestSession(true);
   mockSession.handle = session.handle;
   useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+  openSettings.mockClear();
 });
 
 afterEach(() => {
@@ -274,6 +276,62 @@ describe("RequestPermissionCard open", () => {
     ]);
   });
 
+  it("sends Always allow without drafting a judge rule, and stays open with the host's words when the rule is not saved", () => {
+    const base = permissionRequest("always", {});
+    if (base.payload.approval.kind !== "tool") throw new Error("not a tool");
+    const request = {
+      ...base,
+      payload: {
+        ...base.payload,
+        approval: {
+          ...base.payload.approval,
+          card: {
+            ...base.payload.approval.card,
+            reason: {
+              rule: "Database writes",
+              text: "It writes.",
+              tier: "soft",
+            },
+          },
+        },
+      },
+    } as const;
+    seatRequests(session, OWNER_ACCESS, [request]);
+    render(card(stampOf(request.id, null, null)));
+
+    fireEvent.click(press("Always allow"));
+    const [sent] = decisions();
+    expect(sent).toMatchObject({
+      requestId: request.id,
+      decision: "allowAlways",
+    });
+    expect(openSettings).not.toHaveBeenCalled();
+
+    const reason =
+      "The rule could not be saved on this computer. Try again, or allow it in this chat.";
+    act(() => {
+      session.callbacks().onActionAck({
+        kind: "actionAck",
+        hasBinaryPayload: false,
+        ...REQUEST_IDS,
+        clientActionId: sent.clientActionId,
+        action: "requestDecide",
+        status: "rejected",
+        reason,
+        code: "REQUEST_RULE_NOT_SAVED",
+        backgroundStopTaskIds: [],
+        token: null,
+      });
+    });
+    expect(session.handle.store.getState().errorNotices).toEqual([
+      expect.objectContaining({
+        code: "REQUEST_RULE_NOT_SAVED",
+        message: reason,
+      }),
+    ]);
+    expect(press("Always allow").hasAttribute("disabled")).toBe(false);
+  });
+
   it("offers only what the request's scopes allow", () => {
     open("once-only", OWNER_ACCESS, { allowScopes: ["once"] });
 
@@ -383,6 +441,26 @@ describe("RequestPermissionCard settled", () => {
     expect(
       screen.getByText(
         "The agent can run this again in this chat without asking. Agents working with it may not be asked either.",
+      ),
+    ).toBeDefined();
+  });
+
+  it("says an always allow holds in this repo", () => {
+    seatRequests(session, OWNER_ACCESS, []);
+    render(
+      card(
+        stampOf(
+          "settled",
+          null,
+          settlement({ outcome: "allowedAlways", by: "owner" }),
+        ),
+      ),
+    );
+
+    fireEvent.click(screen.getByRole("button", { expanded: false }));
+    expect(
+      screen.getByText(
+        "The agent can do this in this repo from now on without asking.",
       ),
     ).toBeDefined();
   });
