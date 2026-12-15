@@ -225,15 +225,6 @@ describe("Traycer's update review", () => {
       const other = ordinaryWaitingSkill();
       const shell = shellWith(builtinSkill([change], {}), other);
       const reconciledVersion = "reconciled-v2";
-      shell.addVersion(
-        reconciledVersion,
-        {
-          "SKILL.md": takeTraycer
-            ? "traycer-v1 wording\n"
-            : "our current wording\n",
-        },
-        { name: "traycer-review" },
-      );
       shell.onWrite = () => {
         shell.skills = [
           builtinSkill([], {
@@ -353,16 +344,6 @@ describe("Traycer's update review", () => {
         sibling,
       );
       const reconciledVersion = "reconciled-v2";
-      shell.addVersion(
-        reconciledVersion,
-        {
-          "SKILL.md":
-            resultVersion === "ours-v1"
-              ? "our current wording\n"
-              : "agent-v1 wording\n",
-        },
-        { name: "traycer-review" },
-      );
       shell.onWrite = () => {
         shell.skills = [
           builtinSkill([], {
@@ -538,11 +519,6 @@ describe("Traycer's update review", () => {
     expect(shell.writes()).toEqual([]);
     expect(screen.queryByRole("dialog")).toBeNull();
 
-    shell.addVersion(
-      "merged-v2",
-      { "SKILL.md": "Saved merged wording.\n" },
-      { name: "traycer-review" },
-    );
     shell.skills = [
       builtinSkill([], {
         builtIn: { name: "traycer-review", settled: "traycer-v1" },

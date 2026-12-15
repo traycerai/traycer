@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useLayoutEffect, useState, type ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { Lock } from "lucide-react";
@@ -25,7 +25,7 @@ import type {
 } from "@/lib/skill-store/skill-store-answers";
 import { FROZEN_LOCK_TOOLTIP } from "@/lib/skill-store/skill-store-words";
 import { NeedsApproval, SkillSearch } from "./skill-list-tab";
-import type { OpenOverList } from "./skill-open-selection";
+import { followingSelection, type OpenOverList } from "./skill-open-selection";
 import { BuiltInFollowingDialog } from "./built-in-following-dialog";
 
 type BuiltInTabProps = {
@@ -33,6 +33,7 @@ type BuiltInTabProps = {
   readonly list: UseQueryResult<SkillList | null>;
   readonly deleted: UseQueryResult<readonly DeletedSkill[]>;
   readonly open: OpenOverList | null;
+  readonly writePending: boolean;
   readonly onOpen: (selection: OpenOverList | null) => void;
   readonly onOpenSkill: (skill: ListedSkill) => void;
   readonly onRemoved: () => void;
@@ -138,6 +139,7 @@ export function BuiltInSkillsTab(props: BuiltInTabProps): ReactNode {
       )}
       client={scope.client}
       open={props.open}
+      writePending={props.writePending}
       onOpen={props.onOpen}
       onOpenSkill={props.onOpenSkill}
       onRemoved={props.onRemoved}
@@ -151,6 +153,7 @@ function BuiltInList(props: {
   readonly rows: readonly BuiltInRow[];
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly open: OpenOverList | null;
+  readonly writePending: boolean;
   readonly onOpen: (selection: OpenOverList | null) => void;
   readonly onOpenSkill: (skill: ListedSkill) => void;
   readonly onRemoved: () => void;
@@ -164,10 +167,20 @@ function BuiltInList(props: {
   const openName = props.open?.kind === "built-in" ? props.open.name : null;
   const chosen = props.rows.find((row) => row.name === openName);
   const query = search.trim().toLocaleLowerCase();
-  const { onOpen } = props;
-  useEffect(() => {
+  const following = followingSelection(props.open, props.list);
+  const followingName = following?.builtIn?.name ?? null;
+  const followingRow = props.rows.find((row) => row.name === followingName);
+  const { onOpen, writePending } = props;
+  // Keep the detail open across the change in which copy supplies it.
+  useLayoutEffect(() => {
     if (openName !== null && chosen === undefined) onOpen(null);
-  }, [chosen, openName, onOpen]);
+    else if (followingName !== null) {
+      if (followingRow !== undefined)
+        onOpen({ kind: "built-in", name: followingName });
+      else if (writePending) onOpen(null);
+      else onOpen({ kind: "gone" });
+    }
+  }, [chosen, openName, onOpen, followingName, followingRow, writePending]);
   return (
     <div className="flex flex-col gap-4">
       <NeedsApproval
@@ -209,8 +222,7 @@ function BuiltInList(props: {
           else props.onOpen({ kind: "built-in", name: row.name });
         }}
       />
-      {chosen === undefined ||
-      (chosen.skill !== null && chosen.skill.inUse !== null) ? null : (
+      {chosen === undefined ? null : (
         <BuiltInFollowingDialog
           key={chosen.name}
           environmentId={props.environmentId}

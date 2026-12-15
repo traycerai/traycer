@@ -39,6 +39,7 @@ import {
   selectedSkillId,
   resolveWaitingSelection,
   resolveChangedSelection,
+  followingSelection,
   type OpenOverList,
   type ShownOverList,
 } from "./skill-open-selection";
@@ -75,12 +76,8 @@ export function SkillsSettingsPage(props: {
   const [filter, setFilter] = useState<LevelFilter>("all");
   const [search, setSearch] = useState("");
   const [tab, setTab] = useState("skills");
-  const { open, setOpen, shown, openSkill, clearReview } = usePageSelection(
-    props.environmentId,
-    listState,
-    deleted.data,
-    setTab,
-  );
+  const { open, setOpen, shown, openSkill, clearReview, writing } =
+    usePageSelection(props.environmentId, listState, deleted.data, setTab);
   const rowCount = list.data?.skills.filter(hasSkillRow).length;
   return (
     <SettingsPanelShell
@@ -131,6 +128,7 @@ export function SkillsSettingsPage(props: {
             list={list}
             deleted={deleted}
             open={open}
+            writePending={writing}
             onOpen={setOpen}
             onOpenSkill={openSkill}
             onRemoved={() => {
@@ -206,6 +204,7 @@ function usePageSelection(
   readonly shown: ShownOverList | null;
   readonly openSkill: (skill: ListedSkill) => void;
   readonly clearReview: () => void;
+  readonly writing: boolean;
 } {
   const [open, setOpen] = useState<OpenOverList | null>(null);
   const list = listState?.data;
@@ -224,12 +223,14 @@ function usePageSelection(
   );
   const openSkillId = selectedSkillId(open);
   const writing = useSkillWriteOnItsWay(openSkillId);
+  const following = followingSelection(open, list);
   if (list === null && open !== null) setOpen(null);
   if (
     list !== undefined &&
     list !== null &&
     openSkillId !== null &&
-    shown === null
+    shown === null &&
+    following === null
   )
     setOpen(writing ? null : { kind: "gone" });
   useEffect(() => {
@@ -250,7 +251,7 @@ function usePageSelection(
     resolveChangedSelection(open, list) ??
     resolveWaitingSelection(open, list, deleted);
   if (resolved !== null) setOpen(resolved);
-  return { open, setOpen, shown, openSkill, clearReview };
+  return { open, setOpen, shown, openSkill, clearReview, writing };
 }
 
 function useBellReview(

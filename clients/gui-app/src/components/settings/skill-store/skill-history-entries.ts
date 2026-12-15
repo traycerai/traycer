@@ -34,30 +34,33 @@ export function historyEntries(
     (version) => version.version === inUseVersion,
   );
   const inUse = inUseIndex < 0 ? undefined : versions.at(inUseIndex);
-  const shared = versions.filter(
-    (version) => version.shared && version.settled?.took !== "nothing",
+  const previousSharedIndex = versions.findLastIndex(
+    (version, index) =>
+      (inUse === undefined || index < inUseIndex) && isSharedContent(version),
   );
+  const previousShared =
+    previousSharedIndex < 0 ? undefined : versions[previousSharedIndex];
   const current =
-    inUse?.settled?.took === "nothing"
-      ? versions
-          .slice(0, inUseIndex)
-          .findLast(
-            (version) => version.shared && version.settled?.took !== "nothing",
-          )
-      : (inUse ?? shared.at(-1));
-  const relevant = versions.filter(
-    (version) =>
-      (version.shared && version.settled?.took !== "nothing") ||
-      version.version === markerVersion ||
-      version === current,
-  );
-  const others = relevant.filter((version) => version !== current).toReversed();
+    inUse?.settled?.took === "nothing" || inUse === undefined
+      ? previousShared
+      : inUse;
+  const others = versions
+    .filter(
+      (version) =>
+        version !== current &&
+        (isSharedContent(version) || version.version === markerVersion),
+    )
+    .toReversed();
   return {
     entries: (current === undefined ? others : [current, ...others]).map(
       historyEntry,
     ),
     currentVersion: current?.version ?? null,
   };
+}
+
+function isSharedContent(version: SkillHistoryVersion): boolean {
+  return version.shared && version.settled?.took !== "nothing";
 }
 
 function historyEntry(version: SkillHistoryVersion): HistoryEntry {

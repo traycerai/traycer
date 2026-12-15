@@ -119,3 +119,16 @@ export function resolveChangedSelection(
   );
   return skill === undefined ? null : { kind: "skill", skillId: skill.skillId };
 }
+
+/** Hold a stored built-in selection while its following row is resolved. */
+export function followingSelection(
+  open: OpenOverList | null,
+  list: SkillList | null | undefined,
+): ListedSkill | null {
+  if (open?.kind !== "skill" || list === null || list === undefined)
+    return null;
+  const skill = list.skills.find((entry) => entry.skillId === open.skillId);
+  return skill !== undefined && skill.builtIn !== null && skill.inUse === null
+    ? skill
+    : null;
+}

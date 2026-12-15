@@ -14,6 +14,7 @@ import {
   mockRemoteHostEntry,
 } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
+import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import {
   SkillStoreShell,
   ENVIRONMENT_ID,
@@ -384,11 +385,6 @@ describe("the Built-in tab", () => {
       { "SKILL.md": "The deleted built-in copy.\n" },
       { name: "traycer-removed", gone: true },
     );
-    shell.addVersion(
-      "marker-v1",
-      { "SKILL.md": "The prior live built-in copy.\n" },
-      { name: "traycer-removed" },
-    );
     const removed = deletedBuiltIn({
       skillId: "copy-removed",
       name: "traycer-removed",
@@ -402,11 +398,6 @@ describe("the Built-in tab", () => {
     ];
     shell.onWrite = (operation) => {
       if (operation.kind === "reconcile") {
-        shell.addVersion(
-          "declined-gone-v2",
-          { "SKILL.md": "The deleted built-in copy.\n" },
-          { name: "traycer-removed", gone: true },
-        );
         shell.skills = [];
         shell.deleted = [
           {
@@ -424,11 +415,6 @@ describe("the Built-in tab", () => {
           version: "declined-gone-v2",
         });
       }
-      shell.addVersion(
-        "restored-v3",
-        { "SKILL.md": "The prior live built-in copy.\n" },
-        { name: "traycer-removed" },
-      );
       shell.skills = [
         listedSkill({
           skillId: "copy-removed",
@@ -461,7 +447,24 @@ describe("the Built-in tab", () => {
       name: "traycer-removed",
     });
     expect(within(review).getByText(/Change from Scribe/)).toBeTruthy();
-    const decline = within(review).getByRole("button", { name: "Decline" });
+    await user.click(within(review).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
+    const waitingDeleted = await screen.findByLabelText("Deleted skills");
+    expect(
+      within(waitingDeleted).queryByRole("button", { name: "Restore" }),
+    ).toBeNull();
+    await user.click(await screen.findByRole("tab", { name: "Built-in" }));
+    const pendingStrip = await screen.findByRole("region", {
+      name: "Needs approval",
+    });
+    await user.click(
+      within(pendingStrip).getByRole("button", { name: "traycer-removed" }),
+    );
+    const decision = await screen.findByRole("dialog", {
+      name: "traycer-removed",
+    });
+    const decline = within(decision).getByRole("button", { name: "Decline" });
     await waitFor(() => {
       if (decline.hasAttribute("disabled"))
         throw new Error("Approval decision is not ready");
@@ -516,6 +519,75 @@ describe("the Built-in tab", () => {
     expect(await within(detail).findByText("Changed copy.")).toBeTruthy();
   });
 
+  it("keeps a direct Changed detail open after its viewing host disappears", async () => {
+    const hosts = [VIEWING_HOST];
+    const shell = shellWith(changedSkill(undefined));
+    const harness = mountBuiltInPageWithOptions(shell, true, "admin", {
+      hosts,
+    });
+    const user = userEvent.setup();
+    await openBuiltIn(user);
+    await user.click(await screen.findByRole("button", { name: /^Changed/ }));
+    await user.click(
+      await screen.findByRole("button", {
+        name: /traycer-changed.*Changed copy description\./,
+      }),
+    );
+    const detail = await screen.findByRole("dialog", {
+      name: "traycer-changed",
+    });
+    expect(await within(detail).findByText("Changed copy.")).toBeTruthy();
+
+    hosts.splice(0, 1);
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        queryKey: environmentCloudQuery(
+          "environment.host.list",
+          { environmentId: ENVIRONMENT_ID },
+          SIGNED_IN_USER,
+          [],
+        ).queryKey,
+      });
+    });
+
+    const stillOpen = await screen.findByRole("dialog", {
+      name: "traycer-changed",
+    });
+    expect(await within(stillOpen).findByText("Changed copy.")).toBeTruthy();
+  });
+
+  it("moves an open Changed detail to Follows Traycer after a refreshed list", async () => {
+    const shell = shellWith(changedSkill(undefined));
+    const harness = mountBuiltInPage(shell, true, "admin");
+    const user = userEvent.setup();
+    await openBuiltIn(user);
+    await user.click(await screen.findByRole("button", { name: /^Changed/ }));
+    await user.click(
+      await screen.findByRole("button", {
+        name: /traycer-changed.*Changed copy description\./,
+      }),
+    );
+    const detail = await screen.findByRole("dialog", {
+      name: "traycer-changed",
+    });
+    expect(await within(detail).findByText("Changed copy.")).toBeTruthy();
+
+    shell.skills = [
+      changedSkill({
+        shared: "reset-v3",
+        builtIn: { name: "traycer-changed", settled: "settled-v1" },
+        inUse: null,
+      }),
+    ];
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        queryKey: skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
+      });
+    });
+
+    expect(await screen.findByText("Follows Traycer")).toBeTruthy();
+  });
+
   it("keeps the selected stored file when the in-use version is reread", async () => {
     const shell = shellWith(changedSkill(undefined));
     shell.addVersion(
@@ -546,6 +618,7 @@ describe("the Built-in tab", () => {
 
     shell.skills = [
       changedSkill({
+        shared: "copy-v3",
         inUse: {
           version: "copy-v3",
           name: "traycer-changed",
@@ -652,7 +725,7 @@ describe("the Built-in tab", () => {
     );
   });
 
-  it("offers another host after an unsupported built-in method and succeeds on Retry", async () => {
+  it("automatically recovers on another host after an unsupported built-in method", async () => {
     const shell = shellWith();
     const harness = mountBuiltInPageWithOptions(shell, true, "admin", {
       hosts: [OLD_HOST, NEW_HOST],
@@ -677,9 +750,6 @@ describe("the Built-in tab", () => {
       expect(requestHostIds).toContain(mockRemoteHostEntry.hostId);
       expect(requestHostIds).toContain(mockLocalHostEntry.hostId);
     });
-    expect(
-      harness.paramsOf("environment.builtInSkills.list").length,
-    ).toBeGreaterThan(1);
   });
 
   it("retries an independent failed shipped-file read", async () => {
@@ -794,15 +864,6 @@ describe("the Built-in tab", () => {
         waiting: [update],
       }),
     );
-    shell.histories.set("copy-changed", [
-      historyVersion({ version: "app-v0", reason: "First app version" }),
-      historyVersion({ version: "ours-v1", reason: "Our current copy" }),
-      historyVersion({
-        version: "traycer-v1",
-        shared: false,
-        reason: "Traycer marker",
-      }),
-    ]);
     shell.addVersion(
       "app-v0",
       { "SKILL.md": "First app version.\n" },
@@ -833,8 +894,9 @@ describe("the Built-in tab", () => {
           }),
           historyVersion({
             version: "traycer-v1",
+            by: FILED_BY_TRAYCER,
             shared: false,
-            reason: "Traycer marker",
+            reason: "Traycer's version",
             at: minutesAgo(60),
           }),
           historyVersion({
@@ -901,9 +963,15 @@ describe("the Built-in tab", () => {
     await openBuiltIn(user);
     const detail = await openShippedSkill(user, "traycer-changed");
     await user.click(within(detail).getByRole("tab", { name: "History" }));
-    const marker = await within(detail).findByRole("button", {
-      name: /Traycer marker/,
+    const teamVersion = await within(detail).findByRole("button", {
+      name: /Our current copy/,
     });
+    expect(within(teamVersion).getByText("Current")).toBeTruthy();
+    const marker = await within(detail).findByRole("button", {
+      name: /Traycer.*Traycer's version/,
+    });
+    expect(within(marker).getByText("Traycer's version")).toBeTruthy();
+    expect(within(marker).getByText("Traycer")).toBeTruthy();
     await user.click(marker);
     await user.click(
       await within(detail).findByRole("button", {
@@ -1458,7 +1526,7 @@ describe("the Built-in tab", () => {
     ).toBeTruthy();
   });
 
-  it("closes a member's first-action Remove while the new stored copy awaits Deleted", async () => {
+  it("keeps the shipped row after a member's first-action Remove awaits approval", async () => {
     const shell = shellWith();
     const removal = waitingChange({
       version: "copy-new-remove-v1",
@@ -1487,14 +1555,7 @@ describe("the Built-in tab", () => {
           shared: "copy-new-v1",
           frozen: true,
           reviewer: false,
-          inUse: {
-            version: "copy-new-v1",
-            name: "traycer-new",
-            description: "The new stored copy.",
-            places: [{ kind: "environment" }],
-            changedAt: minutesAgo(5),
-            usedInstead: null,
-          },
+          inUse: null,
           waiting: [removal],
         }),
       ];
@@ -1538,7 +1599,7 @@ describe("the Built-in tab", () => {
       ).toBeTruthy();
       expect(
         screen.getByRole("button", {
-          name: /traycer-new.*The new stored copy\./,
+          name: /traycer-new.*The current shipped instructions\./,
         }),
       ).toBeTruthy();
     } finally {

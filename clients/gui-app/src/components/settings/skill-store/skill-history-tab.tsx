@@ -54,9 +54,7 @@ export function SkillHistoryTab(props: {
   );
   const chosenIndex = Math.max(
     0,
-    entries.findIndex(
-      (entry) => entry.version === (chosenVersion ?? currentVersion),
-    ),
+    entries.findIndex((entry) => entry.version === chosenVersion),
   );
   const chosen = entries.at(chosenIndex);
   const changeable = changeableSkill(props.skill);
