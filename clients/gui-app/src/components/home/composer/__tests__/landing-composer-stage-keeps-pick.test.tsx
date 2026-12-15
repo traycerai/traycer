@@ -78,6 +78,7 @@ interface RecordBinding extends SetupOriginBinding {
 // What the host can run: the person's Codex pick is not among it, so Claude
 // is shown.
 const host = vi.hoisted(() => ({
+  harnessesUpdatedAt: 0,
   harnesses: {
     harnesses: [
       { id: "claude", available: true },
@@ -229,7 +230,10 @@ vi.mock(
     ...(await importOriginal<
       typeof import("@/hooks/harnesses/use-gui-harness-catalog")
     >()),
-    useGuiHarnessesQueryForClient: () => ({ data: host.harnesses }),
+    useGuiHarnessesQueryForClient: () => ({
+      data: host.harnesses,
+      dataUpdatedAt: host.harnessesUpdatedAt,
+    }),
     useGuiHarnessModelsQueryForClient: (
       _client: unknown,
       harnessId: string,
@@ -548,6 +552,7 @@ vi.mock(
           status: "pending" as const,
           isStale: false,
           data: undefined,
+          dataUpdatedAt: 0,
           isError: false,
           isPending: true,
           isSuccess: false,
@@ -560,6 +565,8 @@ vi.mock(
         status,
         isStale: host.providersStale,
         data: { providers: host.providers },
+        dataUpdatedAt:
+          queryClient.getQueryState(PROVIDERS_LIST_KEY)?.dataUpdatedAt ?? 0,
         isError: status === "error",
         isPending: status === "pending",
         isSuccess: status === "success",
@@ -816,6 +823,7 @@ beforeEach(() => {
       { id: "traycer", available: false },
     ],
   };
+  host.harnessesUpdatedAt = 0;
   useStagedSandboxStore.setState({ bySurface: {} });
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   useComposerHarnessMemoryStore.getState().resetForTests();
@@ -1692,6 +1700,47 @@ describe("a landing composer with a named last run", () => {
 });
 
 describe("a signed-out Terminal login on the landing composer", () => {
+  it.each([
+    [
+      "uses the sole signed-in profile with a newer catalog",
+      false,
+      1,
+      WORK_PROFILE,
+    ],
+    ["keeps an explicitly saved Local sign-in", true, 1, null],
+    ["keeps Local after a newer successful sign-in", false, -1, null],
+  ] as const)(
+    "%s when the catalog and provider list disagree",
+    async (_name, explicitLocal, catalogTimeOffset, expectedProfileId) => {
+      publishSignedOutTerminal([WORK_PROFILE], true);
+      const reportUpdatedAt =
+        queryClient.getQueryState(PROVIDERS_LIST_KEY)?.dataUpdatedAt ?? 0;
+      host.harnessesUpdatedAt = reportUpdatedAt + catalogTimeOffset;
+      host.harnesses = {
+        harnesses: host.harnesses.harnesses.map((harness) =>
+          harness.id === "claude"
+            ? { ...harness, enabled: true, authStatus: "unauthenticated" }
+            : harness,
+        ),
+      };
+      if (explicitLocal)
+        useComposerHarnessMemoryStore
+          .getState()
+          .recordExplicitProfilePick("claude", null);
+      seedSignedOutTerminal();
+      mount(null, null);
+
+      await waitFor(() => {
+        expect(toolbar().getState().defaultAccount).toMatchObject({
+          profileId: expectedProfileId,
+        });
+      });
+      expect(toolbar().getState().selection.profileId).toBe(expectedProfileId);
+      expect(toolbar().getState().accountChosen).toBe(false);
+      expect(toolbar().getState().values.selection.profileId).toBeNull();
+    },
+  );
+
   it("shows the one signed-in profile, and the first keystroke mints Terminal with the default bit", async () => {
     publishSignedOutTerminal([WORK_PROFILE], false);
     const stored = seedSignedOutTerminal();

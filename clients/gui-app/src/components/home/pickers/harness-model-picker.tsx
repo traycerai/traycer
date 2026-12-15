@@ -162,7 +162,11 @@ import {
   providerIdToGuiHarnessId,
   sortGuiHarnessesByProviderOrder,
 } from "@/lib/provider-ordering";
-import { isProviderAmbientSignedOut } from "@/lib/providers/provider-ambient-auth";
+import {
+  isHarnessRowSignedOut,
+  isProviderAmbientAuthenticated,
+  isProviderAmbientSignedOut,
+} from "@/lib/providers/provider-ambient-auth";
 import { isProviderSignedOutCatalogError } from "@/lib/providers/provider-signed-out-catalog-error";
 import type { ProfileRowAdmission } from "@/components/providers/provider-profile-model";
 import {
@@ -183,7 +187,6 @@ const EMPTY_MODELS: ReadonlyArray<ModelOption> = [];
 // the commands prewarm query below, where an empty set is the correct shape
 // (see the comment at its call site).
 const EMPTY_COMMANDS_WORKING_DIRECTORIES: ReadonlyArray<string> = [];
-const EMPTY_DEGRADED_HARNESS_IDS: ReadonlySet<GuiHarnessId> = new Set();
 const EMPTY_PROFILES_BY_HARNESS_ID: ReadonlyMap<
   GuiHarnessId,
   ReadonlyArray<ProviderProfile>
@@ -582,12 +585,20 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     enabled: activityEnabled,
     subscribed: activityEnabled,
   });
-  const degradedHarnessIds = useMemo(
+  const newerSignedInHarnessIds = useMemo(
     () =>
-      providersQuery.data === undefined
-        ? EMPTY_DEGRADED_HARNESS_IDS
-        : degradedHarnessIdsFromProviderStates(providersQuery.data.providers),
-    [providersQuery.data],
+      new Set(
+        providersQuery.dataUpdatedAt >= harnessesQuery.dataUpdatedAt
+          ? providersQuery.data?.providers
+              .filter(isProviderAmbientAuthenticated)
+              .map((provider) => providerIdToGuiHarnessId(provider.providerId))
+          : undefined,
+      ),
+    [
+      harnessesQuery.dataUpdatedAt,
+      providersQuery.data,
+      providersQuery.dataUpdatedAt,
+    ],
   );
   // Managed-pack readiness, from the SAME `providers.list` response the rail
   // already reads for degraded/profile state - no extra query, no extra poll.
@@ -678,8 +689,11 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     () =>
       harnessesQuery.data === undefined
         ? []
-        : orderModelPickerHarnesses(harnessesQuery.data.harnesses),
-    [harnessesQuery.data],
+        : orderModelPickerHarnesses(
+            harnessesQuery.data.harnesses,
+            newerSignedInHarnessIds,
+          ),
+    [harnessesQuery.data, newerSignedInHarnessIds],
   );
   const selectedHarness = harnesses.find(
     (harness) => harness.id === selection.harnessId,
@@ -842,9 +856,21 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     () =>
       orderModelPickerHarnesses(
         withCloudTraycerModels(catalog.harnesses, harnesses, cloudTraycer),
+        newerSignedInHarnessIds,
       ),
-    [catalog.harnesses, cloudTraycer, harnesses],
+    [catalog.harnesses, cloudTraycer, harnesses, newerSignedInHarnessIds],
   );
+  const degradedHarnessIds = useMemo(() => {
+    const signedOut = degradedHarnessIdsFromProviderStates(
+      providersQuery.data?.providers ?? [],
+    );
+    for (const harness of catalogHarnesses) {
+      if (harness.enabled && isHarnessRowSignedOut(harness)) {
+        signedOut.add(harness.id);
+      }
+    }
+    return signedOut;
+  }, [catalogHarnesses, providersQuery.data]);
   const refreshCatalog = useRefreshHarnessCatalogForClient(runTargetClient);
   const runTargetReadiness = useReactiveHostReadiness(runTargetClient);
   const runTargetReachability = useHostReachability(targetHostId);
@@ -979,7 +1005,14 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   const defaultProfileId = useComposerDefaultProfileId(
     catalogHostId,
     resolvedActiveProviderId,
-    previewProvider,
+    {
+      provider: previewProvider,
+      evidence: {
+        harnesses: harnessesQuery.data?.harnesses,
+        catalogUpdatedAt: harnessesQuery.dataUpdatedAt,
+        providerUpdatedAt: providersQuery.dataUpdatedAt,
+      },
+    },
     null,
   );
   const activePanelProfileId = useMemo(() => {
@@ -1248,6 +1281,17 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       // Selecting a model keeps the picker open; it only closes on an outside
       // click / escape (handled by Popover's onOpenChange -> closeOnly).
       const state = store.getState();
+      // An existing composer's model click would commit the browsed account.
+      // A new composer can still resolve its default after switching models.
+      if (
+        row.harnessId !== state.selection.harnessId &&
+        !state.catalog.defaultsSignedOutAccount &&
+        railEntryBrowseOnly({
+          profiles: profilesByHarnessId.get(row.harnessId) ?? [],
+          ambientSignedOut: degradedHarnessIds.has(row.harnessId),
+        })
+      )
+        return;
       const profileId = profileForModelCommit(
         state,
         row.harnessId,
@@ -1256,7 +1300,14 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       if (profileId !== undefined && profileId !== activePanelProfileId) return;
       commitSelection(store, row.harnessId, row.value, profileId);
     },
-    [activePanelProfileId, closeOnly, disabled, store],
+    [
+      activePanelProfileId,
+      closeOnly,
+      degradedHarnessIds,
+      disabled,
+      profilesByHarnessId,
+      store,
+    ],
   );
   const handleRailEntryChange = useCallback(
     (providerId: ProviderId) => {
@@ -2321,13 +2372,20 @@ function withCloudTraycerModels(
  */
 function orderModelPickerHarnesses<T extends HarnessOption>(
   harnesses: ReadonlyArray<T>,
+  newerSignedInHarnessIds: ReadonlySet<GuiHarnessId>,
 ): ReadonlyArray<T> {
-  return sortGuiHarnessesByProviderOrder(harnesses);
+  return sortGuiHarnessesByProviderOrder(
+    harnesses.map((harness) =>
+      newerSignedInHarnessIds.has(harness.id) && isHarnessRowSignedOut(harness)
+        ? { ...harness, authStatus: "authenticated" as const }
+        : harness,
+    ),
+  );
 }
 
 function degradedHarnessIdsFromProviderStates(
   providers: ReadonlyArray<ProviderCliState>,
-): ReadonlySet<GuiHarnessId> {
+): Set<GuiHarnessId> {
   return new Set(
     providers.flatMap((provider) =>
       providerNeedsPickerReauth(provider)

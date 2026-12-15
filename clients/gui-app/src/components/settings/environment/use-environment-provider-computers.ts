@@ -452,8 +452,32 @@ export function useEnvironmentProviderComputers(
             throw new Error(
               "This computer no longer needs a local sign-in for this provider.",
             );
+          const reportUpdateCount = requireSignIn
+            ? (queryClient.getQueryState(queryKey)?.dataUpdateCount ?? 0)
+            : null;
           return {
-            signal: guardHostDispatch(admission.signal, stillAdmitted),
+            signal: guardHostDispatch(admission.signal, () => {
+              if (!stillAdmitted()) return false;
+              if (reportUpdateCount === null) return true;
+              // A fresh list can supersede this admission while the start queues.
+              const latest =
+                queryClient.getQueryState<ProviderReport>(queryKey);
+              if (
+                latest === undefined ||
+                latest.dataUpdateCount <= reportUpdateCount
+              )
+                return true;
+              const report = latest.data;
+              return (
+                report !== undefined &&
+                !("refusal" in report) &&
+                report.providers.some(
+                  (row) =>
+                    row.providerId === providerId &&
+                    row.localSignIn?.needsSignIn === true,
+                )
+              );
+            }),
             release,
           };
         } catch (error) {
