@@ -4107,6 +4107,89 @@ describe("BrowserPeekTile input ack", () => {
     },
   );
 
+  it("keeps a toolbar Paste as a draft while only navigation is allowed and sends it when input returns", async () => {
+    const matchMedia = window.matchMedia.bind(window);
+    vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
+      ...matchMedia(query),
+      matches: query === "(pointer: coarse)",
+    }));
+    const readText = vi.fn(() => Promise.resolve("pasted"));
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { readText },
+    });
+    renderPeekTile(
+      <BrowserPeekTile
+        scope={{ kind: "epic", epicId: "epic-1" }}
+        visible={hookState.visible}
+        onConvertToPip={() => {}}
+        onRequestNewTab={null}
+        onRequestCloseTab={null}
+        node={peekNode}
+        completeMeans="ended"
+      />,
+    );
+    const stream = liveStream();
+    act(() => stream.emitStatus("open"));
+    paintJpeg(1, [1, 2, 3]);
+    const image = screencastImage();
+    if (image === null) throw new Error("expected the initial picture");
+    markImageComplete(image);
+    fireEvent.load(image);
+    fireEvent.focus(
+      screen.getByRole("button", { name: "Browser screencast controls" }),
+    );
+    act(() => {
+      stream.emit(
+        { kind: "viewportEpoch", hasBinaryPayload: false, epoch: 1 },
+        null,
+      );
+      stream.emit(
+        { kind: "armed", hasBinaryPayload: false, armEpoch: 1 },
+        null,
+      );
+      stream.emit(
+        { kind: "textFieldReady", hasBinaryPayload: false, supported: true },
+        null,
+      );
+      stream.emit(
+        textFieldFrame({
+          text: "a",
+          selectionStart: 1,
+          selectionEnd: 1,
+          sampleSeq: 1,
+        }),
+        null,
+      );
+    });
+    imeInput().focus();
+    act(() => {
+      stream.emit(
+        { kind: "viewportEpoch", hasBinaryPayload: false, epoch: 2 },
+        null,
+      );
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Paste" }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(readText).toHaveBeenCalledTimes(1);
+    expect(mirroredEdits(stream)).toEqual([]);
+    expect(screen.getByText("Not sent yet: “apasted”")).toBeTruthy();
+
+    paintJpeg(2, [4, 5, 6]);
+    const repainted = screencastImage();
+    if (repainted === null) throw new Error("expected the repainted picture");
+    markImageComplete(repainted);
+    fireEvent.load(repainted);
+
+    expect(mirroredEdits(stream)).toMatchObject([
+      { kind: "textEdit", text: "pasted" },
+    ]);
+  });
+
   it("says typing is not sent yet for a deletion made while the stream is lost", () => {
     const matchMedia = window.matchMedia.bind(window);
     vi.spyOn(window, "matchMedia").mockImplementation((query) => ({

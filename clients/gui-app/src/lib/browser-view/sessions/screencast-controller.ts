@@ -132,6 +132,17 @@ const MODIFIER_KEYS: ReadonlySet<string> = new Set([
   "Super",
 ]);
 
+/** Keys that change a field's text without typing a character. */
+const EDITING_KEYS: ReadonlySet<string> = new Set([
+  "Backspace",
+  "Delete",
+  "Enter",
+]);
+
+function keyChangesText(key: string): boolean {
+  return key.length === 1 || EDITING_KEYS.has(key);
+}
+
 type KeyReleaseEvent = Pick<
   KeyboardEvent,
   "code" | "key" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey" | "repeat"
@@ -1256,33 +1267,34 @@ export function createScreencastController(options: {
     if (!inputEnabled) return;
     // A keyup can arrive outside the textarea after focus moved.
     const waitForDown = releaseWaitsForDown(input);
-    if (!waitForDown && isReadRelease(input)) {
-      sendWireInput(input, null);
-      return;
-    }
     if (
       waitForDown ||
       ((input.kind === "key" || input.kind === "insertText") &&
         fieldIsFocused() &&
         shouldBufferFieldAction())
     ) {
-      if (dropsUnmirroredTyping(input)) return;
-      heldFieldActions.push({ kind: "input", input });
+      if (!waitForDown && isOwedRelease(input))
+        sendWireInput(input, inputChannel(input));
+      else if (!dropsUnmirroredTyping(input))
+        heldFieldActions.push({ kind: "input", input });
       return;
     }
     moveInput.flush();
     const wheel = wheelInput.take();
     if (wheel !== null) sendWireInput(wheel, "input-reliable");
-    sendWireInput(
-      input,
-      input.kind === "textEdit" ||
-        (input.kind === "key" &&
-          textField?.mode === "mirrored" &&
-          isCoarsePointer())
-        ? null
-        : inputTransportLabel(wireFrame(input)),
-    );
+    sendWireInput(input, inputChannel(input));
   };
+
+  /** Field edits and a mirrored field's keys keep the mux's order together. */
+  const inputChannel = (
+    input: ControllerInput,
+  ): BrowserInputChannelLabel | null =>
+    input.kind === "textEdit" ||
+    (input.kind === "key" &&
+      textField?.mode === "mirrored" &&
+      isCoarsePointer())
+      ? null
+      : inputTransportLabel(wireFrame(input));
 
   const isMirroring = (): boolean =>
     isCoarsePointer() &&
@@ -1295,8 +1307,11 @@ export function createScreencastController(options: {
 
   const transportHeld = (): boolean => !streamOpen || inputAccess === "none";
 
+  /** Typed text waits, as during a drop, whenever the page cannot take it. */
+  const textHeld = (): boolean => transportHeld() || inputAccess !== "all";
+
   const fieldTransportBlocked = (): boolean =>
-    transportHeld() || activeArmEpoch === null || !mirrorReadyToSend;
+    textHeld() || activeArmEpoch === null || !mirrorReadyToSend;
 
   const fieldReadPending = (): boolean =>
     fieldMirror
@@ -1312,15 +1327,20 @@ export function createScreencastController(options: {
   // Before a normal grant, legacy typing belongs in pendingInput beside the
   // press that chose its target. A lost press must also discard its text.
   const shouldHoldFieldInput = (): boolean =>
-    fieldIsFocused() &&
-    (isMirroring() ? fieldOutputBlocked() : transportHeld());
+    fieldIsFocused() && (isMirroring() ? fieldOutputBlocked() : textHeld());
 
-  const isReadRelease = (input: ControllerInput): boolean =>
+  /**
+   * A release the page is owed goes as soon as the connection can carry it:
+   * neither a caret read nor text held back keeps a key down on the page.
+   */
+  const isOwedRelease = (input: ControllerInput): boolean =>
     input.kind === "key" &&
     input.frame.type === "keyUp" &&
     sentKeyDowns.has(input.identity) &&
-    !fieldTransportBlocked() &&
-    fieldReadPending();
+    !transportHeld() &&
+    activeArmEpoch !== null &&
+    mirrorReadyToSend &&
+    fieldOutputBlocked();
 
   const shouldBufferFieldAction = (): boolean =>
     fieldOutputBlocked() ||
@@ -1329,9 +1349,21 @@ export function createScreencastController(options: {
       captureMode === "jpeg" &&
       presentedCastSequence() === null);
 
-  const isTyping = (input: ControllerInput): boolean =>
+  /*
+   * Unsent typing waits in three queues: the mirror's numbered operations,
+   * `heldFieldActions` (raw keys and text held for the field, in order with
+   * the numbered operations' places) and `pendingInput` (text and keys held
+   * for the grant). Every drop below counts what it removes before removing
+   * it and tells once; navigation and the release of a key the page was told
+   * is down always stay.
+   */
+
+  /** Input that can change the page's text: an arrow or a modifier cannot. */
+  const typesText = (input: ControllerInput): boolean =>
     input.kind === "insertText" ||
-    (input.kind === "key" && input.frame.type !== "keyUp");
+    (input.kind === "key" &&
+      input.frame.type !== "keyUp" &&
+      keyChangesText(input.frame.key));
 
   /** Typing that could not reach the page is told once, until the next input. */
   const tellTypingDropped = (): void => {
@@ -1340,42 +1372,43 @@ export function createScreencastController(options: {
 
   /**
    * Typing for a field with no mirror carries no field identity, so nothing
-   * can check it against the page later: a held or lost connection does not
-   * keep it.
+   * can check it against the page later: while an open stream is held or
+   * lost, or the page takes no text, it is not kept. Typing before the first
+   * stream opens goes once it does.
    */
   const dropsTypingNow = (): boolean =>
-    !isMirroring() && transportHeld() && fieldIsFocused();
+    !isMirroring() &&
+    textHeld() &&
+    fieldIsFocused() &&
+    (streamOpen || fieldMirror.awaitsNewSubscription());
 
-  /** Drops such typing; the release of a key the page saw pressed still goes. */
+  /**
+   * Text with no field to wait for that cannot go: the page takes no text,
+   * the press that chose its target never reached the page, or, before the
+   * grant, a same-URL reload that can report loading both before and after
+   * committing the new document could carry it across that boundary on a
+   * peer that cannot check the presented frame.
+   */
+  const dropsLooseText = (): boolean =>
+    inputAccess !== "all" ||
+    (activeArmEpoch === null ? navLoading : textTargetLost);
+
+  /**
+   * Drops such typing. A key that changes no text keeps its place, and the
+   * release of a key the page saw pressed, or will, still goes.
+   */
   const dropsUnmirroredTyping = (input: ControllerInput): boolean => {
     if (!dropsTypingNow()) return false;
     if (input.kind === "key" && input.frame.type === "keyUp")
       return !sentKeyDowns.has(input.identity) && !releaseWaitsForDown(input);
+    if (!typesText(input)) return false;
     tellTypingDropped();
     return true;
   };
 
-  /**
-   * The connection is held or lost: unmirrored typing already waiting is
-   * dropped, and a composition for such a field is voided, so its late end
-   * types nothing into whatever has focus afterwards.
-   */
-  const retireUnmirroredTyping = (): void => {
-    if (isMirroring()) return;
-    const held = heldFieldActions.some(
-      (action) => action.kind === "input" && isTyping(action.input),
-    );
-    const voids =
-      composing &&
-      !mirrorComposing &&
-      !openComposition?.mirror &&
-      compositionVoidedBy === null;
-    if (held) dropHeldFieldActions();
-    if (voids) invalidateLegacyTextTarget("displaced");
-    if (held || voids) tellTypingDropped();
-  };
-
-  const isNavigationFrame = (frame: ControllerInput): boolean =>
+  const isNavigationFrame = (
+    frame: ControllerInput,
+  ): frame is ScreencastNavInput =>
     frame.kind === "navigate" ||
     frame.kind === "goBack" ||
     frame.kind === "goForward" ||
@@ -1386,19 +1419,84 @@ export function createScreencastController(options: {
       (action) => action.kind === "input" && isNavigationFrame(action.input),
     );
 
-  const dropHeldFieldActions = (): void => {
+  /**
+   * Drops the field's held typing from `from` on: text, keys (only those
+   * that change text when `textOnly`) and the places of numbered operations.
+   * Answers whether text-changing input went.
+   */
+  const dropHeldTyping = (from: number, textOnly: boolean): boolean => {
     // A different field on the same arm still owes releases for sent keys.
     const owed = new Set(sentKeyDowns);
-    heldFieldActions = heldFieldActions.filter((action) => {
-      if (action.kind !== "input") return false;
+    let lost = false;
+    heldFieldActions = heldFieldActions.filter((action, index) => {
+      if (action.kind !== "input") return index < from;
       const { input } = action;
-      if (input.kind !== "key") return isNavigationFrame(input);
-      const { frame, identity } = input;
-      if (frame.type === "rawKeyDown" && !owed.has(identity))
-        forwardedKeyDowns.delete(identity);
-      return frame.type === "keyUp" && owed.delete(identity);
+      if (input.kind === "key" && input.frame.type === "keyUp")
+        return owed.delete(input.identity) || index < from;
+      const keeps =
+        index < from ||
+        isNavigationFrame(input) ||
+        (textOnly && !typesText(input));
+      if (!keeps && typesText(input)) lost = true;
+      if (input.kind !== "key") return keeps;
+      if (keeps && input.frame.type === "rawKeyDown") owed.add(input.identity);
+      if (!keeps && !owed.has(input.identity))
+        forwardedKeyDowns.delete(input.identity);
+      return keeps;
     });
-    restampResumedKeys = false;
+    if (from === 0 && !textOnly) restampResumedKeys = false;
+    return lost;
+  };
+
+  /** Where the held typing made from operation `seq` on starts. */
+  const heldPlaceOf = (seq: number): number =>
+    heldFieldActions.findLastIndex(
+      (action) => action.kind !== "input" && action.seq < seq,
+    ) + 1;
+
+  const isGrantTyping = (entry: PendingInput): boolean =>
+    entry.kind === "text" ||
+    (entry.kind === "key" && keyChangesText(entry.down.key));
+
+  /**
+   * Drops the text and text-changing keys held for the grant, with their
+   * releases: a release there is only ever for a key held with it.
+   */
+  const dropGrantTyping = (): boolean => {
+    const dropped = new Set<string>();
+    let lost = false;
+    pendingInput = pendingInput.filter((entry) => {
+      if (entry.kind === "keyUp") return !dropped.delete(entry.identity);
+      if (!isGrantTyping(entry)) return true;
+      if (entry.kind === "key") dropped.add(entry.identity);
+      lost = true;
+      return false;
+    });
+    return lost;
+  };
+
+  /**
+   * An open stream was held or lost, or the page stopped taking text: input
+   * that would change text with no validated target leaves every queue, and
+   * an unmirrored composition is voided, so its late end types nothing into
+   * whatever has focus afterwards. A key that changes no text keeps its
+   * place, and a mirrored field's typing is its draft.
+   */
+  const retireUnvalidatedTyping = (): void => {
+    let lost = dropGrantTyping();
+    if (!isMirroring()) {
+      lost = dropHeldTyping(0, true) || lost;
+      if (
+        composing &&
+        !mirrorComposing &&
+        !openComposition?.mirror &&
+        compositionVoidedBy === null
+      ) {
+        invalidateLegacyTextTarget("displaced");
+        lost = true;
+      }
+    }
+    if (lost) tellTypingDropped();
   };
 
   const needsResumedStamp = (input: ControllerInput): input is ResolvedKey =>
@@ -1412,8 +1510,8 @@ export function createScreencastController(options: {
     heldFieldActions = [];
     for (const [index, action] of held.entries()) {
       if (fieldOutputBlocked()) {
-        if (action.kind === "input" && isReadRelease(action.input)) {
-          sendWireInput(action.input, null);
+        if (action.kind === "input" && isOwedRelease(action.input)) {
+          sendWireInput(action.input, inputChannel(action.input));
           continue;
         }
         heldFieldActions.push(...held.slice(index));
@@ -1743,23 +1841,25 @@ export function createScreencastController(options: {
   const validateHeldEdits = (frame: TextField): void => {
     const result = fieldMirror.validatePending(frame, lastSentEditSeq);
     if (result === null) return;
-    if (result.editConflict) publishField(true);
-    resumeFieldActions(false, result);
+    const lost = resumeFieldActions(false, result);
+    if (result.editConflict || lost) tellTypingDropped();
     const input = refs.imeInputRef.current;
     if (input !== null && isCoarsePointer())
       applyFieldValue(input, frame, result.value, false);
   };
 
+  /**
+   * The held typing that still follows the chain the page confirmed.
+   * Answers whether text-changing input was dropped.
+   */
   const resumeFieldActions = (
     resumingField: boolean,
     reconciliation: FieldReconciliation,
-  ): void => {
-    const { renumbered, matchedTail, displacedMark, value } = reconciliation;
-    if (renumbered === null) return;
-    if (!matchedTail) {
-      dropHeldFieldActions();
-      return;
-    }
+  ): boolean => {
+    const { renumbered, matchedTail, displacedMark, value, cutSeq } =
+      reconciliation;
+    if (renumbered === null) return false;
+    if (!matchedTail) return dropHeldTyping(0, false);
     // Queued keys named the retired presentation. Only a confirmed resume of
     // the same field may name a fresh frame when those unsent keys go out.
     if (resumingField) restampResumedKeys = true;
@@ -1774,11 +1874,15 @@ export function createScreencastController(options: {
         rejectedMark = "displaced";
       beforeMirrorInput = null;
     }
+    // Keys typed after a cut edit go with it: a Backspace that undid a
+    // rejected insertion must not reach the page on its own.
+    const lost = cutSeq !== null && dropHeldTyping(heldPlaceOf(cutSeq), false);
     heldFieldActions = heldFieldActions.flatMap<HeldFieldAction>((action) => {
       if (action.kind === "input") return [action];
       const seq = renumbered.get(action.seq);
       return seq === undefined ? [] : [{ ...action, seq }];
     });
+    return lost;
   };
 
   /**
@@ -1788,10 +1892,9 @@ export function createScreencastController(options: {
   const leaveFieldState = (frame: TextField): boolean => {
     setPendingKey(null);
     cancelFieldSelection();
-    dropHeldFieldActions();
-    let lost = false;
+    let lost = dropHeldTyping(0, false);
     if (textField !== null && textField.mode !== frame.mode) {
-      lost = fieldMirror.dropsTyping(frame, lastSentEditSeq);
+      lost = fieldMirror.dropsTyping(frame, lastSentEditSeq) || lost;
       fieldMirror.reset(lastSentEditSeq);
     }
     if (textField !== null && openComposition !== null)
@@ -1821,8 +1924,9 @@ export function createScreencastController(options: {
     textField = frame;
     const reconciliation = fieldMirror.reconcile(frame, lastSentEditSeq);
     if (frame.refusedSeq !== null) lastSentEditSeq = frame.appliedSeq;
+    lost =
+      resumeFieldActions(resumingField && !changed, reconciliation) || lost;
     publishField(lost || reconciliation.editConflict || keepsNotice);
-    resumeFieldActions(resumingField && !changed, reconciliation);
     mirrorReadyToSend = true;
     const input = refs.imeInputRef.current;
     if (input !== null && isCoarsePointer())
@@ -1837,7 +1941,7 @@ export function createScreencastController(options: {
    */
   const retireFieldMirror = (): boolean => {
     resumeField = null;
-    const lost = fieldMirror.hasUnsentTyping(lastSentEditSeq);
+    let lost = fieldMirror.hasUnsentTyping(lastSentEditSeq);
     const hadFieldMirror = textField?.mode === "mirrored";
     const hadComposition = mirrorComposing;
     if (hadComposition) {
@@ -1848,7 +1952,7 @@ export function createScreencastController(options: {
     }
     textField = null;
     fieldMirror.reset(lastSentEditSeq);
-    if (hadFieldMirror) dropHeldFieldActions();
+    if (hadFieldMirror) lost = dropHeldTyping(0, false) || lost;
     rejectedMark = null;
     mirrorValue = null;
     mirrorReadyToSend = true;
@@ -2004,8 +2108,14 @@ export function createScreencastController(options: {
     for (const run of waiting) run();
   };
 
-  const resetFieldAfterArmLoss = (reason: ArmReset): void => {
-    if (preserveFieldOnLoss) return;
+  const resetFieldAfterArmLoss = (
+    reason: ArmReset,
+    grantTypingLost: boolean,
+  ): void => {
+    if (preserveFieldOnLoss) {
+      if (grantTypingLost) tellTypingDropped();
+      return;
+    }
     resumeField = null;
     cancelFieldSelection();
     // A legacy keyboard can request a new arm with the next keystroke.
@@ -2014,11 +2124,13 @@ export function createScreencastController(options: {
     if (reason !== "reconnect" && !keepLegacyFocus && isCoarsePointer())
       closeTextKeyboard(null);
     const legacyReady = !textFieldSupported || textField?.mode === "keys";
-    const lost = fieldMirror.hasUnsentTyping(lastSentEditSeq);
+    const lost =
+      dropHeldTyping(0, false) ||
+      fieldMirror.hasUnsentTyping(lastSentEditSeq) ||
+      grantTypingLost;
     textField = null;
     fieldMirror.reset(lastSentEditSeq);
     heldFieldActions = [];
-    restampResumedKeys = false;
     mirrorValue = null;
     mirrorComposing = false;
     rejectedMark = null;
@@ -2060,6 +2172,7 @@ export function createScreencastController(options: {
     }
     if (!preserveKeyboard && !endsMirroredWord && !preserveFieldOnLoss)
       composing = false;
+    const grantTypingLost = dropGrantTyping();
     resetTransientInput();
     for (const [identity, down] of heldKeys)
       forwardedKeyDowns.set(identity, down);
@@ -2071,7 +2184,7 @@ export function createScreencastController(options: {
     } else {
       resetTextFocus();
     }
-    resetFieldAfterArmLoss(reason);
+    resetFieldAfterArmLoss(reason, grantTypingLost);
     settlePressWaiters();
     return armEpoch;
   };
@@ -2256,6 +2369,7 @@ export function createScreencastController(options: {
   ): void => {
     if (entry.kind === "key") {
       if (!textTargetLost) forwardKeyDown(entry.identity, entry.down);
+      else if (keyChangesText(entry.down.key)) tellTypingDropped();
       return;
     }
     if (forwardedKeyDowns.delete(entry.identity))
@@ -2311,9 +2425,9 @@ export function createScreencastController(options: {
           sendWheel(UNAIMED_WHEEL, "input-reliable");
         break;
       case "text":
-        if (!textTargetLost) {
+        if (textTargetLost) tellTypingDropped();
+        else
           sendInput({ kind: "insertText", text: entry.text, ...entry.stamp });
-        }
         break;
       case "composition":
         replayHeldComposition(entry);
@@ -2481,6 +2595,7 @@ export function createScreencastController(options: {
     const held = pendingInput;
     pendingInput = [];
     retireHeldNativeTouch(held);
+    if (held.some(isGrantTyping)) tellTypingDropped();
     for (const entry of held) retainInputAcrossNavigation(entry, judged);
     settlePressWaiters();
   };
@@ -2494,30 +2609,34 @@ export function createScreencastController(options: {
    * the transient input.
    */
   const commitText = (text: string, stamp: TypedStamp): void => {
+    const holds = shouldHoldFieldInput();
+    const drops = holds ? dropsTypingNow() : dropsLooseText();
     // Typing that is about to be dropped keeps the notice up.
-    if (fieldEditConflict && !dropsTypingNow()) publishField(false);
-    if (shouldHoldFieldInput()) {
+    if (fieldEditConflict && !drops) publishField(false);
+    if (holds) {
       sendInput({ kind: "insertText", text, ...stamp });
       return;
     }
-    if (inputAccess !== "all") return;
+    if (drops) {
+      tellTypingDropped();
+      // Typing during a load still reaches for control.
+      if (inputAccess === "all" && activeArmEpoch === null) {
+        armForGesture();
+        claimControl();
+      }
+      return;
+    }
     if (activeArmEpoch !== null) {
-      if (!textTargetLost) sendInput({ kind: "insertText", text, ...stamp });
+      sendInput({ kind: "insertText", text, ...stamp });
       return;
     }
     armForGesture();
-    // A same-URL reload can report loading both before and after committing
-    // the new document. Holding text now risks replaying it across that
-    // boundary on a peer that cannot check the presented frame.
-    if (navLoading) {
-      claimControl();
-      return;
-    }
     let held = 0;
     for (const entry of pendingInput) {
       if (entry.kind === "text") held += entry.text.length;
     }
     const kept = text.slice(0, Math.max(0, PENDING_TEXT_LIMIT - held));
+    if (kept !== text) tellTypingDropped();
     if (kept === "") return;
     const last = pendingInput.at(-1);
     // A video stamp's `castSequence` is absent and a JPEG one's never is, so
@@ -3060,6 +3179,7 @@ export function createScreencastController(options: {
     if (event.repeat) return;
     if (navLoading) {
       claimControl();
+      if (keyChangesText(event.key)) tellTypingDropped();
       return;
     }
     const { identity, down } = prepareKeyDown(event, typedStamp());
@@ -3101,29 +3221,62 @@ export function createScreencastController(options: {
   };
 
   /**
-   * Leaving the page needs no answer from it. Typing made against what the
-   * page confirmed goes ahead of the navigation; typing made against a
-   * caret read's unconfirmed outcome is dropped and told, never sent against
-   * the real caret.
+   * Leaving the page needs no answer from it, so nothing waits for a sample.
+   * Typing made against what the page confirmed goes ahead of the
+   * navigation. A caret read, a key waiting for the edit before it to be
+   * confirmed, and everything typed after either were made against an
+   * outcome the page never confirmed: they are dropped and told, never sent
+   * against the real caret.
    */
   const departField = (): void => {
-    const lost = fieldMirror.abandonReads(lastSentEditSeq);
-    // Dropped numbers are reused, so their held entries go with them.
-    const pending = new Set(
-      fieldMirror.unacknowledged().map((operation) => operation.editSeq),
+    const cut = fieldMirror.abandonReads(lastSentEditSeq);
+    const readAt =
+      cut.cutSeq === null ? heldFieldActions.length : heldPlaceOf(cut.cutSeq);
+    const waitAt = heldFieldActions.findIndex(
+      (action) => action.kind === "wait",
     );
-    heldFieldActions = heldFieldActions.filter(
-      (action) => action.kind === "input" || pending.has(action.seq),
-    );
+    const from = waitAt < 0 ? readAt : Math.min(waitAt, readAt);
+    const lost =
+      (from < heldFieldActions.length && dropHeldTyping(from, false)) ||
+      cut.lost;
     if (lost) tellTypingDropped();
     flushFieldEdits();
+  };
+
+  /**
+   * Under navigation-only access a navigation leaves now and no text can go
+   * ahead of it, so the field's unsent typing is dropped and told. A
+   * navigation held before it and the releases the page is owed go first.
+   */
+  const leaveTypingBehind = (): void => {
+    const unsentLost = fieldMirror.dropUnsent(lastSentEditSeq);
+    if (dropHeldTyping(0, false) || unsentLost) tellTypingDropped();
+    const rest = heldFieldActions;
+    heldFieldActions = [];
+    for (const action of rest) {
+      if (action.kind !== "input") continue;
+      if (isNavigationFrame(action.input)) sendNavigation(action.input);
+      else sendWireInput(action.input, inputChannel(action.input));
+    }
+    publishFieldInput();
+  };
+
+  const sendNavigation = (frame: ScreencastNavInput): void => {
+    invalidateLegacyTextTarget("displaced");
+    if (activeArmEpoch !== null) {
+      sendInput(frame);
+      return;
+    }
+    pendingInput.push({ kind: "nav", frame });
+    armForGesture();
   };
 
   const requestNav = (frame: ScreencastNavInput): void => {
     if (!inputEnabled) return;
     if (isMirroring()) departField();
-    // Only a stream that cannot carry the typing yet keeps it ahead.
-    if (
+    if (inputAccess === "navigation") leaveTypingBehind();
+    // Only a stream that cannot carry anything yet keeps the typing ahead.
+    else if (
       isMirroring() &&
       (heldFieldActions.length !== 0 ||
         (fieldOutputBlocked() && fieldMirror.unacknowledged().length !== 0))
@@ -3133,13 +3286,7 @@ export function createScreencastController(options: {
       return;
     }
     if (inputAccess === "none") return;
-    invalidateLegacyTextTarget("displaced");
-    if (activeArmEpoch !== null) {
-      sendInput(frame);
-      return;
-    }
-    pendingInput.push({ kind: "nav", frame });
-    armForGesture();
+    sendNavigation(frame);
   };
 
   const releaseForwardedKeys = (codeLessOnly: boolean): void => {
@@ -4195,6 +4342,26 @@ export function createScreencastController(options: {
     return true;
   };
 
+  /**
+   * A key pressed before the grant. A bare modifier, or a Ctrl or Cmd chord,
+   * is the start of an app shortcut rather than typing, and claims nothing.
+   * Any other key asks for control (see `commitText`). A printable key is not
+   * cancelled, so its text arrives as `input` and is held until the grant; a
+   * key that types nothing, such as Enter, is held as itself.
+   */
+  const holdKeyForGrant = (
+    event: ReactKeyboardEvent<ScreencastTextControl>,
+  ): void => {
+    const key = event.key;
+    if (MODIFIER_KEYS.has(key)) return;
+    if ((event.ctrlKey || event.metaKey) && !event.getModifierState("AltGraph"))
+      return;
+    armForGesture();
+    if (key.length === 1) return;
+    event.preventDefault();
+    holdKey(event);
+  };
+
   const onImeKeyDown = (
     event: ReactKeyboardEvent<ScreencastTextControl>,
   ): void => {
@@ -4205,18 +4372,7 @@ export function createScreencastController(options: {
     if (handlePhysicalFieldKey(event)) return;
     if (handledFieldKey(event)) return;
     if (activeArmEpoch === null) {
-      // A bare modifier, or a Ctrl or Cmd chord, is the start of an app
-      // shortcut rather than typing, and claims nothing. Any other key asks
-      // for control (see `commitText`). A printable key is not cancelled, so
-      // its text arrives as `input` and is held until the grant; a key that
-      // types nothing, such as Enter, is held as itself.
-      const altGraph = event.getModifierState("AltGraph");
-      if (MODIFIER_KEYS.has(key)) return;
-      if ((event.ctrlKey || event.metaKey) && !altGraph) return;
-      armForGesture();
-      if (key.length === 1) return;
-      event.preventDefault();
-      holdKey(event);
+      holdKeyForGrant(event);
       return;
     }
     if (isScreencastPasteChord(event.nativeEvent)) {
@@ -4226,6 +4382,7 @@ export function createScreencastController(options: {
     // Its keyup is not forwarded either: only a forwarded keydown has one.
     if (textTargetLost) {
       event.preventDefault();
+      if (keyChangesText(key)) tellTypingDropped();
       return;
     }
     const stamp = typedStamp();
@@ -4347,7 +4504,9 @@ export function createScreencastController(options: {
       armForGesture();
       holdKey(key);
       holdKeyUp(key);
-    } else if (!textTargetLost && activeDialog === null) {
+    } else if (textTargetLost) {
+      tellTypingDropped();
+    } else if (activeDialog === null) {
       const { identity, down } = prepareKeyDown(key, typedStamp());
       forwardKeyDown(identity, down);
       sendOwedKeyUp(key, "ime");
@@ -4550,6 +4709,7 @@ export function createScreencastController(options: {
     },
     noteStreamOpened: (focused) => {
       if (streamOpen) {
+        retireUnvalidatedTyping();
         preserveFieldOnLoss = fieldIsFocused();
         rememberResumeField(true, true);
         resetLocalArmRefs(preserveFieldOnLoss ? "reconnect" : "disarm");
@@ -4626,10 +4786,10 @@ export function createScreencastController(options: {
     setInputAccess: (access) => {
       if (inputAccess === access) return;
       inputAccess = access;
-      if (access === "none") {
-        retireUnmirroredTyping();
-        return;
-      }
+      // Input made before the first stream opens goes once it does.
+      if (access !== "all" && streamOpen) retireUnvalidatedTyping();
+      if (access === "none") return;
+      if (access === "navigation" && hasQueuedNavigation()) leaveTypingBehind();
       flushFieldEdits();
       flushPendingInput();
     },
@@ -4638,7 +4798,7 @@ export function createScreencastController(options: {
       compositionCapability = null;
       // Only typing under way on the stream that was lost. Input made while
       // no stream was open goes once one opens, as if made then.
-      if (wasStreamOpen) retireUnmirroredTyping();
+      if (wasStreamOpen) retireUnvalidatedTyping();
       rememberResumeField(redials, wasStreamOpen);
       preserveFieldOnLoss =
         redials &&
@@ -5041,7 +5201,7 @@ export function createScreencastController(options: {
       },
       onKeyUp: onImeKeyUp,
       onPaste: (event) => {
-        if (!inputEnabled || (inputAccess !== "all" && !isMirroring())) return;
+        if (!inputEnabled) return;
         setPendingKey(null);
         if (!visible) return;
         const text = event.clipboardData.getData("text/plain");
@@ -5056,7 +5216,12 @@ export function createScreencastController(options: {
         commitText(text, typedStamp());
       },
       onCompositionStart: (event) => {
-        if (!inputEnabled || (inputAccess !== "all" && !isMirroring())) return;
+        if (!inputEnabled) return;
+        // A word for a field with no mirror cannot wait for the page.
+        if (inputAccess !== "all" && !isMirroring()) {
+          tellTypingDropped();
+          return;
+        }
         if (isMirroring()) {
           setPendingKey(null);
           discardCompositionEnd = false;

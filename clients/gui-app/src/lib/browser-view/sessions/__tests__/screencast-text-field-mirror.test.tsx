@@ -3401,4 +3401,338 @@ describe("remote text field mirror", () => {
       expect(fieldInputs.at(-1)).toMatchObject({ draft: "" });
     });
   });
+
+  describe("physical keys after a dropped edit", () => {
+    function backspaceAfterLocalInsert() {
+      const mounted = readyMirroredField();
+      const { controller, imeInput } = mounted;
+      controller.notePresentedFrame(presentedAt(1));
+      controller.noteTextField(
+        field({ text: "a", selectionStart: 1, selectionEnd: 1, sampleSeq: 1 }),
+      );
+      controller.noteStreamLost(true);
+      imeInput.value = "ab";
+      imeInput.setSelectionRange(2, 2);
+      fireEvent(imeInput, insert("b", undefined));
+      fireEvent.keyDown(imeInput, { key: "Backspace", code: "Backspace" });
+      fireEvent.keyUp(imeInput, { key: "Backspace", code: "Backspace" });
+      return mounted;
+    }
+
+    function resumedFrames(sent: MountedController["sent"]): string[] {
+      return sent.flatMap((frame) => {
+        if (frame.kind === "keyboard" && frame.armEpoch === 2)
+          return [`${frame.type} ${frame.code}`];
+        if (frame.kind === "textEdit" && frame.armEpoch === 2)
+          return ["textEdit"];
+        return [];
+      });
+    }
+
+    it("sends neither the rejected edit nor the Backspace that undid it", () => {
+      const mounted = backspaceAfterLocalInsert();
+
+      const paintResume = reconnectWithField(mounted, "field-1", "ac", 2);
+      paintResume();
+
+      expect(resumedFrames(mounted.sent)).toEqual([]);
+      expect(timesTold(mounted.fieldConflicts)).toBe(1);
+    });
+
+    it("sends the edit and then the Backspace when the edit still fits", () => {
+      const mounted = backspaceAfterLocalInsert();
+
+      const paintResume = reconnectWithField(mounted, "field-1", "a", 1);
+      paintResume();
+
+      expect(resumedFrames(mounted.sent)).toEqual([
+        "textEdit",
+        "rawKeyDown Backspace",
+        "keyUp Backspace",
+      ]);
+      expect(timesTold(mounted.fieldConflicts)).toBe(0);
+    });
+  });
+
+  describe("departing while an edit awaits its acknowledgement", () => {
+    it("sends the navigation before any sample and none of the key typed after the edit", () => {
+      const { controller, imeInput, sent, fieldConflicts } =
+        readyMirroredField();
+      controller.notePresentedFrame(presentedAt(1));
+      imeInput.value = "A";
+      imeInput.setSelectionRange(1, 1);
+      fireEvent(imeInput, insert("A", undefined));
+      expect(sent.filter((frame) => frame.kind === "textEdit")).toMatchObject([
+        { editSeq: 1, text: "A" },
+      ]);
+      const beforeKey = sent.length;
+      fireEvent.keyDown(imeInput, { key: "x", code: "KeyX" });
+      fireEvent.keyUp(imeInput, { key: "x", code: "KeyX" });
+
+      controller.requestNav({
+        kind: "navigate",
+        url: "https://example.test/next",
+      });
+
+      expect(
+        sent
+          .slice(beforeKey)
+          .filter(
+            (frame) =>
+              frame.kind === "keyboard" ||
+              frame.kind === "textRead" ||
+              frame.kind === "textEdit" ||
+              frame.kind === "navigate",
+          )
+          .map((frame) => frame.kind),
+      ).toEqual(["navigate"]);
+      expect(timesTold(fieldConflicts)).toBe(1);
+    });
+  });
+
+  describe("physical keys offline when the host refuses the resume", () => {
+    function resumeRefused(mounted: MountedController): void {
+      const { controller } = mounted;
+      controller.retirePresentedFrame();
+      controller.noteStreamOpened(true);
+      controller.noteArmed(2);
+      controller.noteTextFieldReady(true);
+      controller.noteTextField(
+        field({
+          text: "a",
+          selectionStart: 1,
+          selectionEnd: 1,
+          appliedSeq: 0,
+          refusedSeq: 1,
+          sampleSeq: 0,
+        }),
+      );
+      controller.setInputAccess("all");
+      const run = controller.noteFrameArrived(2, FRAME_METADATA);
+      controller.notePresentedFrame({ sequence: 2, run });
+    }
+
+    function offlineKey(key: string, code: string) {
+      const mounted = readyMirroredField();
+      const { controller, imeInput } = mounted;
+      controller.notePresentedFrame(presentedAt(1));
+      controller.noteTextField(
+        field({ text: "a", selectionStart: 1, selectionEnd: 1, sampleSeq: 1 }),
+      );
+      controller.noteStreamLost(true);
+      fireEvent.keyDown(imeInput, { key, code });
+      fireEvent.keyUp(imeInput, { key, code });
+      return mounted;
+    }
+
+    it("sends no Backspace and tells once for a deletion that never reached the page", () => {
+      const mounted = offlineKey("Backspace", "Backspace");
+
+      resumeRefused(mounted);
+
+      expect(
+        mounted.sent.filter(
+          (frame) => frame.kind === "keyboard" && frame.armEpoch === 2,
+        ),
+      ).toEqual([]);
+      expect(timesTold(mounted.fieldConflicts)).toBe(1);
+    });
+
+    it.each([
+      { key: "Shift", code: "ShiftLeft" },
+      { key: "ArrowLeft", code: "ArrowLeft" },
+    ])("does not tell for a lone $key press", ({ key, code }) => {
+      const mounted = offlineKey(key, code);
+
+      resumeRefused(mounted);
+
+      expect(timesTold(mounted.fieldConflicts)).toBe(0);
+    });
+
+    it("still releases a key whose down was sent before the drop, and sends no deletion", () => {
+      const mounted = readyMirroredField();
+      const { controller, imeInput, sent, fieldConflicts } = mounted;
+      controller.notePresentedFrame(presentedAt(1));
+      controller.noteTextField(
+        field({ text: "a", selectionStart: 1, selectionEnd: 1, sampleSeq: 1 }),
+      );
+      fireEvent.keyDown(imeInput, { key: "Shift", code: "ShiftLeft" });
+      controller.setInputAccess("none");
+      fireEvent.keyUp(imeInput, { key: "Shift", code: "ShiftLeft" });
+      fireEvent.keyDown(imeInput, { key: "Backspace", code: "Backspace" });
+      fireEvent.keyUp(imeInput, { key: "Backspace", code: "Backspace" });
+
+      controller.noteTextField(
+        field({
+          text: "a",
+          selectionStart: 1,
+          selectionEnd: 1,
+          appliedSeq: 0,
+          refusedSeq: 1,
+          sampleSeq: 2,
+        }),
+      );
+      controller.setInputAccess("all");
+
+      expect(
+        sent.flatMap((frame) =>
+          frame.kind === "keyboard" ? [`${frame.type} ${frame.code}`] : [],
+        ),
+      ).toEqual(["rawKeyDown ShiftLeft", "keyUp ShiftLeft"]);
+      expect(timesTold(fieldConflicts)).toBe(1);
+    });
+  });
+
+  describe("navigation-only access", () => {
+    function mirroredField() {
+      const mounted = readyMirroredField();
+      mounted.controller.notePresentedFrame(presentedAt(1));
+      mounted.controller.noteTextField(
+        field({ text: "a", selectionStart: 1, selectionEnd: 1, sampleSeq: 1 }),
+      );
+      return mounted;
+    }
+
+    function keysField() {
+      const mounted = readyMirroredField();
+      mounted.controller.notePresentedFrame(presentedAt(1));
+      mounted.controller.noteTextField(
+        field({ mode: "keys", inputType: "password", sampleSeq: 1 }),
+      );
+      return mounted;
+    }
+
+    function pasteOf(text: string): Event {
+      return Object.assign(
+        new Event("paste", { bubbles: true, cancelable: true }),
+        {
+          clipboardData: { getData: () => text },
+        },
+      );
+    }
+
+    function typedFrames(sent: MountedController["sent"]): string[] {
+      const marks: string[] = [];
+      for (const frame of sent) {
+        if (frame.kind === "textEdit") marks.push(`textEdit ${frame.text}`);
+        else if (frame.kind === "insertText")
+          marks.push(`insertText ${frame.text}`);
+        else if (frame.kind === "keyboard")
+          marks.push(`${frame.type} ${frame.code}`);
+      }
+      return marks;
+    }
+
+    it("keeps IME text as the draft in a mirrored field and sends it when access returns", () => {
+      const { controller, imeInput, sent, fieldInputs } = mirroredField();
+      controller.setInputAccess("navigation");
+
+      imeInput.value = "ab";
+      imeInput.setSelectionRange(2, 2);
+      fireEvent(imeInput, insert("b", undefined));
+
+      expect(typedFrames(sent)).toEqual([]);
+      expect(fieldInputs.at(-1)).toMatchObject({ draft: "ab" });
+
+      controller.setInputAccess("all");
+
+      expect(typedFrames(sent)).toEqual(["textEdit b"]);
+    });
+
+    it("keeps a physical key in a mirrored field until access returns", () => {
+      const { controller, imeInput, sent } = mirroredField();
+      controller.setInputAccess("navigation");
+
+      fireEvent.keyDown(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
+      fireEvent.keyUp(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
+
+      expect(typedFrames(sent)).toEqual([]);
+
+      controller.setInputAccess("all");
+
+      expect(typedFrames(sent)).toEqual([
+        "rawKeyDown ArrowLeft",
+        "keyUp ArrowLeft",
+      ]);
+    });
+
+    it("sends typing for a keys-mode field never, and tells once", () => {
+      const mounted = keysField();
+      const { controller, sent, fieldConflicts } = mounted;
+      controller.setInputAccess("navigation");
+
+      typeText(mounted, "s");
+      controller.setInputAccess("all");
+
+      expect(typedFrames(sent)).toEqual([]);
+      expect(timesTold(fieldConflicts)).toBe(1);
+    });
+
+    it("sends typing for a desktop field never, and tells once", () => {
+      cleanup();
+      vi.restoreAllMocks();
+      const mounted = mountController(undefined);
+      const { controller, imeInput, sent, fieldConflicts } = mounted;
+      imeInput.focus();
+      armViaGesture(mounted, 1);
+      controller.notePresentedFrame(presentedAt(1));
+      controller.setInputAccess("navigation");
+
+      typeText(mounted, "s");
+      fireEvent.keyDown(imeInput, { key: "t", code: "KeyT" });
+      controller.setInputAccess("all");
+
+      expect(typedFrames(sent)).toEqual([]);
+      expect(timesTold(fieldConflicts)).toBe(1);
+    });
+
+    it("sends Go at once with no typing before or after, and tells once", () => {
+      const { controller, imeInput, sent, fieldConflicts } = mirroredField();
+      controller.setInputAccess("navigation");
+      imeInput.value = "ab";
+      imeInput.setSelectionRange(2, 2);
+      fireEvent(imeInput, insert("b", undefined));
+
+      controller.requestNav({
+        kind: "navigate",
+        url: "https://example.test/next",
+      });
+      const atOnce = sent.filter((frame) => frame.kind === "navigate");
+      controller.setInputAccess("all");
+
+      expect(atOnce).toHaveLength(1);
+      expect(typedFrames(sent)).toEqual([]);
+      expect(timesTold(fieldConflicts)).toBe(1);
+    });
+
+    it("sends nothing for a keys-mode composition or a keyboard paste, and tells", () => {
+      const mounted = keysField();
+      const { controller, imeInput, sent, fieldConflicts } = mounted;
+      controller.setInputAccess("navigation");
+
+      fireEvent.compositionStart(imeInput);
+      imeInput.value = "秘密";
+      fireEvent(imeInput, insert("秘密", "insertCompositionText"));
+      fireEvent.compositionEnd(imeInput, { data: "秘密" });
+      expect(timesTold(fieldConflicts)).toBe(1);
+      fireEvent(imeInput, pasteOf("pasted"));
+      controller.setInputAccess("all");
+
+      expect(typedFrames(sent)).toEqual([]);
+      expect(fieldConflicts.at(-1)).toBe(true);
+    });
+
+    it("still releases a key the page saw pressed", () => {
+      const { controller, imeInput, sent } = mirroredField();
+      fireEvent.keyDown(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
+      controller.setInputAccess("navigation");
+
+      fireEvent.keyUp(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
+
+      expect(typedFrames(sent)).toEqual([
+        "rawKeyDown ArrowLeft",
+        "keyUp ArrowLeft",
+      ]);
+    });
+  });
 });

@@ -867,6 +867,17 @@ describe("a press with nothing painted", () => {
     expect(inputKinds(mounted.sent)).toEqual(["pointer:down", "pointer:up"]);
   });
 
+  it("tells the person that the text after it was not sent", () => {
+    const mounted = blankTile();
+
+    firePointerPress(mounted.overlay, POINT);
+    mounted.controller.noteArmed(1);
+    typeText(mounted, "typed after the lost press");
+
+    expect(inputKinds(mounted.sent)).not.toContain("insertText");
+    expect(mounted.fieldConflicts.at(-1)).toBe(true);
+  });
+
   it("raises no keyboard for a tap", () => {
     const mounted = blankTile();
 

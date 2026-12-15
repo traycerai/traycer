@@ -1644,6 +1644,45 @@ describe("BrowserPeekTile touch translation", () => {
     ]);
   });
 
+  describe("text and keys held for the grant when the picture is retired", () => {
+    function emitViewportEpoch(stream: FakeStreamSession, epoch: number): void {
+      act(() => {
+        stream.emit(
+          { kind: "viewportEpoch", hasBinaryPayload: false, epoch },
+          null,
+        );
+      });
+    }
+
+    it.each(["grant first", "repaint first"] as const)(
+      "never sends typing held before the grant, whichever of the grant and the repaint comes %s",
+      (order) => {
+        const stream = renderTile();
+        emitViewportEpoch(stream, 1);
+        const ime = imeInput();
+        act(() => ime.focus());
+        fireEvent(ime, insertTextEvent("x"));
+        fireEvent.keyDown(ime, { key: "Enter", code: "Enter" });
+        fireEvent.keyUp(ime, { key: "Enter", code: "Enter" });
+
+        emitViewportEpoch(stream, 2);
+        if (order === "grant first") {
+          emitArmed(stream);
+          paintNextFrame(stream, 8);
+        } else {
+          paintNextFrame(stream, 8);
+          emitArmed(stream);
+        }
+
+        expect(clickAndTextOrder(stream)).toEqual([]);
+        expect(keyboardFrames(stream)).toEqual([]);
+        expect(
+          screen.getByText("The field changed. Some typing wasn’t sent."),
+        ).toBeTruthy();
+      },
+    );
+  });
+
   it("drops text that followed a tap the page moved under and keeps the next tap's text", () => {
     const stream = renderTile();
     const button = overlayButton();

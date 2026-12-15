@@ -88,6 +88,21 @@ export interface FieldReconciliation {
   readonly matchedTail: boolean;
   readonly editConflict: boolean;
   readonly displacedMark: boolean;
+  /**
+   * Where the chain was cut, numbered as before renumbering: the first
+   * operation that no longer fits, or the first after sent work the page
+   * does not show. Typing made from there on goes too. `null` when nothing
+   * was cut.
+   */
+  readonly cutSeq: number | null;
+}
+
+/** Operations dropped from the end of the queue. */
+export interface FieldCut {
+  /** The first dropped operation's number, or `null` when none was. */
+  readonly cutSeq: number | null;
+  /** Whether a dropped operation not yet sent changed the text. */
+  readonly lost: boolean;
 }
 
 function clamp(value: number, length: number): number {
@@ -459,24 +474,44 @@ export class TextFieldMirror {
   /**
    * Leaving the page, nothing waits for a caret read. An operation after one
    * was made against the read's predicted outcome, which the page never
-   * confirmed, so the read and everything after it go. Answers whether a
-   * dropped edit changed the text.
+   * confirmed, so the read and everything after it go.
    */
-  abandonReads(lastSentSequence: number): boolean {
-    const first = this.pending.findIndex(
-      (operation) => operation.kind === "textRead",
+  abandonReads(lastSentSequence: number): FieldCut {
+    return this.dropFrom(
+      this.pending.findIndex((operation) => operation.kind === "textRead"),
+      lastSentSequence,
     );
-    if (first < 0) return false;
-    const dropped = this.pending.slice(first);
+  }
+
+  /**
+   * Drops what was never sent, which can no longer reach this page. Answers
+   * whether it changed the text.
+   */
+  dropUnsent(lastSentSequence: number): boolean {
+    const sent = this.sentThrough(lastSentSequence);
+    return this.dropFrom(
+      this.pending.findIndex((operation) => operation.editSeq > sent),
+      lastSentSequence,
+    ).lost;
+  }
+
+  private dropFrom(index: number, lastSentSequence: number): FieldCut {
+    if (index < 0) return { cutSeq: null, lost: false };
+    const sent = this.sentThrough(lastSentSequence);
+    const dropped = this.pending.slice(index);
+    const lost = dropped.some(
+      (operation) => operation.editSeq > sent && this.changesText(operation),
+    );
     for (const operation of dropped) this.predictions.delete(operation.editSeq);
-    this.pending = this.pending.slice(0, first);
-    this.states = this.states.slice(0, first);
-    this.nextSequence =
-      Math.max(
-        this.sentThrough(lastSentSequence),
-        this.pending.at(-1)?.editSeq ?? 0,
-      ) + 1;
-    return dropped.some((operation) => operation.kind === "textEdit");
+    this.pending = this.pending.slice(0, index);
+    this.states = this.states.slice(0, index);
+    this.nextSequence = Math.max(sent, this.pending.at(-1)?.editSeq ?? 0) + 1;
+    return { cutSeq: dropped[0].editSeq, lost };
+  }
+
+  /** Whether an open stream was lost and the next one has sent no sample yet. */
+  awaitsNewSubscription(): boolean {
+    return this.awaitingSnapshot;
   }
 
   /**
@@ -571,6 +606,7 @@ export class TextFieldMirror {
     const dropped = this.pending.slice(end);
     const editConflict =
       sent.lost || dropped.some((operation) => this.changesText(operation));
+    const cutSeq = this.cutSeqAt(end, sent.lost);
     this.nextSequence = firstSeq + pending.length;
     this.pending = pending;
     this.predictions = predictions;
@@ -585,7 +621,14 @@ export class TextFieldMirror {
       displacedMark: dropped.some(
         (operation) => operation.kind === "textEdit" && operation.composing,
       ),
+      cutSeq,
     };
+  }
+
+  /** See `FieldReconciliation.cutSeq`. */
+  private cutSeqAt(end: number, sentLost: boolean): number | null {
+    if (sentLost) return this.sentBeforeReconnect + 1;
+    return end < this.pending.length ? this.pending[end].editSeq : null;
   }
 
   private renumber(
@@ -685,6 +728,7 @@ export class TextFieldMirror {
       matchedTail: true,
       editConflict: lost,
       displacedMark: false,
+      cutSeq: null,
     };
   }
 
@@ -711,6 +755,7 @@ export class TextFieldMirror {
       matchedTail: false,
       editConflict: lost,
       displacedMark: false,
+      cutSeq: null,
     };
   }
 
