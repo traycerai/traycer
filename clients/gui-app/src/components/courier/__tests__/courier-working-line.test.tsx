@@ -364,6 +364,49 @@ describe("CourierWorkingLine", () => {
       );
     });
 
+    it("opens one worker list with a switcher to the other, and no switcher for one list", () => {
+      viewport.mobile = true;
+      render(line({ doing: "thinking", working: true, count: 2, failed: 1 }));
+
+      fireEvent.click(screen.getByTestId("courier-failed-workers-chip"));
+
+      const switcher = screen.getByRole("tablist", { name: "Lists" });
+      const failedTab = screen.getByTestId("chat-dock-switcher-failed");
+      const workingTab = screen.getByTestId("chat-dock-switcher-working");
+      expect(failedTab.getAttribute("aria-selected")).toBe("true");
+      expect(screen.getByRole("tabpanel").getAttribute("aria-labelledby")).toBe(
+        failedTab.id,
+      );
+
+      fireEvent.mouseDown(workingTab, { button: 0 });
+
+      expect(workingTab.getAttribute("aria-selected")).toBe("true");
+      expect(switcher.contains(workingTab)).toBe(true);
+      const panel = screen.getByRole("tabpanel");
+      expect(panel.getAttribute("aria-labelledby")).toBe(workingTab.id);
+      expect(panel.getAttribute("data-worker-list")).toBe("working");
+
+      cleanup();
+      setWorkerListOpen(EPIC_ID, CHAT_ID, null);
+      render(line({ doing: "thinking", working: true, count: 0, failed: 1 }));
+      fireEvent.click(screen.getByTestId("courier-failed-workers-chip"));
+      expect(screen.queryByRole("tablist", { name: "Lists" })).toBeNull();
+    });
+
+    it("returns Escape from the phone row's list to its chip", () => {
+      viewport.mobile = true;
+      render(line({ doing: "thinking", working: true, count: 2, failed: 1 }));
+      const chip = screen.getByTestId("courier-failed-workers-chip");
+      fireEvent.click(chip);
+
+      const list = document.querySelector('[data-worker-list="failed"]');
+      if (list === null) throw new Error("the failed worker list is missing");
+      fireEvent.keyDown(list, { key: "Escape" });
+
+      expect(document.querySelector('[data-worker-list="failed"]')).toBeNull();
+      expect(document.activeElement).toBe(chip);
+    });
+
     it("leave a failed-only row with no line text and no glyph", () => {
       render(line({ doing: "working", working: false, count: 0, failed: 1 }));
 

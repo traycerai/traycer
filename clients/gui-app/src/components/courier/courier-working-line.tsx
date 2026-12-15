@@ -1,9 +1,19 @@
-import { use, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import {
+  use,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { Hourglass } from "lucide-react";
 import { AgentStopButton } from "@/components/chat/agent-stop-button";
 import {
   ChatDockLineSegment,
   ChatDockPhoneChip,
+  ChatDockPhoneRowLine,
+  ChatDockPhoneSwitcher,
 } from "@/components/chat/chat-dock-compact-strip";
 import {
   ChatDockPhoneLineContext,
@@ -74,6 +84,8 @@ export function CourierWorkingLine(props: {
   const { epicId, chatId, workers } = props;
   const listId = useId();
   const phone = useIsMobileViewport();
+  const [card, setCard] = useState<HTMLDivElement | null>(null);
+  useCardFitsPane(card);
   const open = useWorkerListOpen(epicId, chatId);
   // The list asked for, while it has workers to list.
   const shownList = open !== null && workers[open].length > 0 ? open : null;
@@ -84,7 +96,7 @@ export function CourierWorkingLine(props: {
     shownList,
     listId,
   });
-  return (
+  const row = (
     // `contents`, so the line, the pill and the list lay out in the row that
     // holds them: the line takes the slack on the left, the pill stands at
     // the right end, and the list takes a line of its own under them.
@@ -114,18 +126,69 @@ export function CourierWorkingLine(props: {
         </span>
       )}
       {shownList === null ? null : (
-        <CourierWorkerList
-          epicId={epicId}
-          chatId={chatId}
-          list={shownList}
-          listId={listId}
-          workers={workers[shownList]}
-          stopTargets={props.stopTargets}
-          placement="row"
-        />
+        // A card of its own, with the phone's switcher over the two lists at
+        // its top, no taller than the room its pane has left.
+        <div
+          ref={setCard}
+          className="order-last flex max-h-(--row-card-room) basis-full flex-col overflow-hidden rounded-2xl border border-input bg-card"
+        >
+          <ChatDockPhoneSwitcher />
+          <CourierWorkerList
+            epicId={epicId}
+            chatId={chatId}
+            list={shownList}
+            listId={listId}
+            workers={workers[shownList]}
+            stopTargets={props.stopTargets}
+          />
+        </div>
       )}
     </div>
   );
+  // On a phone the row's one chip opens one list; the switcher reaches the
+  // other.
+  return phone ? (
+    <ChatDockPhoneRowLine sections={sections}>{row}</ChatDockPhoneRowLine>
+  ) : (
+    row
+  );
+}
+
+/** Room kept clear above the row, so its chip is never flush with the pane. */
+const ROW_CARD_TOP_GAP_PX = 8;
+
+/**
+ * Caps the row's card to the room its pane has left once everything else
+ * below the conversation is drawn: with the keyboard up the pane can be under
+ * 200px, and a list as tall as it likes would push the row's chip and the
+ * switcher off the top of the screen. The list scrolls inside the card.
+ */
+function useCardFitsPane(card: HTMLDivElement | null): void {
+  useLayoutEffect(() => {
+    if (card === null) return undefined;
+    const pane = card.closest("[data-chat-pane]");
+    const surfaces = card.closest("[data-chat-lower-surfaces-overlay]");
+    if (pane === null || surfaces === null) return undefined;
+    const fit = (): void => {
+      // Everything the surfaces draw besides this card, which a capped card
+      // does not change.
+      const rest =
+        surfaces.getBoundingClientRect().height -
+        card.getBoundingClientRect().height;
+      const room = pane.clientHeight - rest - ROW_CARD_TOP_GAP_PX;
+      card.style.setProperty(
+        "--row-card-room",
+        `${String(Math.max(0, room))}px`,
+      );
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(pane);
+    observer.observe(surfaces);
+    return () => {
+      observer.disconnect();
+    };
+  }, [card]);
 }
 
 /**
@@ -192,8 +255,8 @@ const STATUS_DOTS_REST_OPACITY = 0.9;
 
 /**
  * The open list. In the dock it fills the frame where a pill's list opens,
- * which draws its outline (`frame`); where the dock is not drawn it is a card
- * of its own on a line under the row (`row`). Escape anywhere in it closes it
+ * which draws its outline; where the dock is not drawn it stands in a card of
+ * its own on a line under the row. Escape anywhere in it closes it
  * and leaves focus on the segment that opened it, in one press: a worker's
  * title shows a tooltip while it holds focus, and the tooltip's own dismissal
  * of the same key does not keep the list open.
@@ -205,15 +268,13 @@ export function CourierWorkerList(props: {
   readonly listId: string;
   readonly workers: ReadonlyArray<CourierWorker>;
   readonly stopTargets: ReadonlyArray<AgentRow>;
-  readonly placement: "frame" | "row";
 }) {
   const { epicId, chatId, list, listId } = props;
   const mobileTarget = use(MobileTileOpenTargetContext);
   // Under the phone's switcher the list is its selected tab's panel, named by
-  // that tab; where the dock is not drawn there is no switcher.
+  // that tab.
   const phoneLine = use(ChatDockPhoneLineContext);
-  const tab =
-    props.placement === "frame" && phoneLine !== null ? phoneLine.tab : null;
+  const tab = phoneLine === null ? null : phoneLine.tab;
   const { doing } = useEpicAgentActivity(epicId);
   const listRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
@@ -227,11 +288,14 @@ export function CourierWorkerList(props: {
       event.preventDefault();
       setWorkerListOpen(epicId, chatId, null);
       // Its own segment, or the phone's one chip, which stands for every
-      // list.
+      // list: in the dock, or in the row drawn above the box where the dock
+      // is not.
       const segment =
         listNode.ownerDocument.getElementById(workerSegmentId(listId, list)) ??
         listNode
-          .closest('[data-testid="chat-lower-dock"]')
+          .closest(
+            '[data-testid="chat-lower-dock"], [data-testid="courier-working-line"]',
+          )
           ?.querySelector("[data-dock-phone-chip]");
       segment?.querySelector("button")?.focus();
     };
@@ -266,8 +330,6 @@ export function CourierWorkerList(props: {
       // and a fixed column would let it run into the gap.
       className={cn(
         "pointer-events-auto grid max-h-[40vh] content-start gap-x-2.5 overflow-y-auto p-1.25",
-        props.placement === "row" &&
-          "order-last basis-full rounded-2xl border border-input bg-card",
         list === "working"
           ? "grid-cols-[auto_minmax(0,1fr)_fit-content(40%)_auto]"
           : "grid-cols-[auto_minmax(0,1fr)_fit-content(40%)]",

@@ -1325,7 +1325,6 @@ function courierLineParts(input: {
             listId={listId}
             workers={workers[shownList]}
             stopTargets={input.stopTargets}
-            placement="frame"
           />
         ),
     },

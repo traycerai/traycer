@@ -26,6 +26,8 @@ export interface LowerDockProbe {
   readonly set: (patch: Partial<DockState>) => void;
   readonly state: () => DockState;
   readonly scrollTo: (end: "top" | "bottom") => void;
+  readonly dismissKeyboard: () => void;
+  readonly enterKeyboard: () => void;
 }
 
 declare global {
