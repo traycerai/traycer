@@ -136,6 +136,43 @@ describe("placeCourierFocus", () => {
     });
   });
 
+  it("keeps a no-pill menu inside the room when the message starts below its bottom", () => {
+    const room: FocusBox = { top: 8, bottom: 836, left: 8, right: 382 };
+    const menu: FocusSize = { width: 232, height: 157 };
+    const placed = placeCourierFocus({
+      message: { top: 840, bottom: 900, left: 16, right: 260 },
+      lower: 900,
+      room,
+      pill: null,
+      menu,
+      align: "start",
+      prefer: null,
+    });
+
+    expect(placed.menu.top + menu.height).toBeLessThanOrEqual(room.bottom);
+    expect(placed.pill).toBeNull();
+  });
+
+  it("keeps the pill above the menu when the message starts below the room", () => {
+    const room: FocusBox = { top: 8, bottom: 836, left: 8, right: 382 };
+    const pill: FocusSize = { width: 272, height: 52 };
+    const menu: FocusSize = { width: 232, height: 157 };
+    const placed = placeCourierFocus({
+      message: { top: 840, bottom: 900, left: 16, right: 260 },
+      lower: 900,
+      room,
+      pill,
+      menu,
+      align: "start",
+      prefer: null,
+    });
+
+    if (placed.pill === null) throw new Error("expected the reaction pill");
+    expect(placed.pill.top + pill.height).toBeLessThanOrEqual(
+      placed.menu.top - 8,
+    );
+  });
+
   it("keeps the pill and menu together near the top over a tall message", () => {
     const message: FocusBox = { top: -20, bottom: 900, left: 16, right: 260 };
 

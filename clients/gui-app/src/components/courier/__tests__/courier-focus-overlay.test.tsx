@@ -195,11 +195,36 @@ afterEach(() => {
 });
 
 describe("CourierFocusOverlay", () => {
-  it("renders a modal dialog named Message actions", () => {
+  it("renders a dialog named Message actions that leaves hiding the page to itself", () => {
     mountOverlay({ rect: VISIBLE_RECT, includeReactions: true });
 
     const dialog = screen.getByRole("dialog", { name: "Message actions" });
-    expect(dialog.getAttribute("aria-modal")).toBe("true");
+    expect(dialog.getAttribute("aria-modal")).toBeNull();
+  });
+
+  it("keeps the Message details card readable while hiding other body children", async () => {
+    mountOverlay({ rect: VISIBLE_RECT, includeReactions: true });
+    await userEvent.click(
+      screen.getByRole("menuitem", { name: "Message details" }),
+    );
+
+    const details = screen.getByTestId("courier-message-details");
+    expect(details.closest('[aria-hidden="true"]')).toBeNull();
+    const detailsPortal = details.closest(
+      "[data-radix-popper-content-wrapper]",
+    );
+    expect(detailsPortal).not.toBeNull();
+    const dialog = screen.getByTestId("courier-focus");
+    const otherBodyChildren = Array.from(document.body.children).filter(
+      (child) =>
+        child !== dialog &&
+        child !== detailsPortal &&
+        !child.matches("[data-radix-focus-guard]"),
+    );
+    expect(otherBodyChildren.length).toBeGreaterThan(0);
+    for (const child of otherBodyChildren) {
+      expect(child.getAttribute("aria-hidden")).toBe("true");
+    }
   });
 
   it("orders menu items into their canonical slots with a separator before Message details", () => {
