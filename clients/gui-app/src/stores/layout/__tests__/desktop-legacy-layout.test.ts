@@ -6,9 +6,26 @@ import {
 } from "@/lib/persist/__tests__/desktop-state-test-bridge";
 import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
 import { persistKey, STORE_KEYS } from "@/lib/persist/keys";
+import { DEFAULT_ARRANGEMENT } from "@/lib/layout/layout-arrangement";
 import type { LayoutArrangement } from "@/lib/layout/layout-arrangement";
+import { DEFAULT_RAIL, type RailEntry } from "@/lib/layout/rail";
 
 const layoutKey = persistKey(STORE_KEYS.layout);
+const OLD_VERSION_11_RAIL: ReadonlyArray<RailEntry> = [
+  { kind: "panel", id: "railBots" },
+  { kind: "stack", id: "stack:railBots+railArtifacts" },
+  { kind: "panel", id: "railArtifacts" },
+  { kind: "panel", id: "railTerminals" },
+  { kind: "stack", id: "stack:railTerminals+railBrowsers+railSimulators" },
+  { kind: "panel", id: "railBrowsers" },
+  { kind: "panel", id: "railSimulators" },
+  { kind: "panel", id: "railGitDiff" },
+  { kind: "stack", id: "stack:railGitDiff+railPullRequests" },
+  { kind: "panel", id: "railPullRequests" },
+  { kind: "panel", id: "railFileTree" },
+  { kind: "panel", id: "railSharing" },
+  { kind: "panel", id: "railComments" },
+];
 
 function saveLegacyLayoutChoices(): void {
   localStorage.setItem(
@@ -65,8 +82,12 @@ it.each(["without edits", "with one edit"])(
 
       const fresh = await reopenLayout(main);
       expect(fresh.saved).toEqual({
-        version: 12,
-        state: { ...inherited, arrangement },
+        version: 11,
+        state: {
+          ...inherited,
+          arrangement,
+          ...(scenario === "with one edit" ? { railDefaultRevision: 1 } : {}),
+        },
       });
       expect(fresh.layout.getLayoutSnapshot()).toEqual({
         ...inherited,
@@ -177,7 +198,7 @@ it("initializes modern defaults after Clear before a theme change", async () => 
 
     const fresh = await reopenLayout(main);
     expect(fresh.saved).toEqual({
-      version: 12,
+      version: 11,
       state: fresh.layout.DEFAULT_LAYOUT_SNAPSHOT,
     });
     expect(fresh.layout.getLayoutSnapshot()).toEqual(
@@ -189,13 +210,24 @@ it("initializes modern defaults after Clear before a theme change", async () => 
   }
 });
 
-it.each([1, 7, 8, 9, 10])(
-  "sends only the field diff for a saved v%s layout",
+it.each([1, 7, 8, 9, 10, 11])(
+  "sends the changed fields and rail revision for a saved v%s layout",
   async (version) => {
     const main = await DesktopStateTestMain.create();
     try {
       saveLegacyLayoutChoices();
-      localStorage.setItem(layoutKey, JSON.stringify({ version, state: {} }));
+      const state =
+        version === 11
+          ? {
+              basePreset: "default",
+              overrides: {},
+              arrangement: {
+                ...DEFAULT_ARRANGEMENT,
+                sidebarSide: "right",
+              },
+            }
+          : {};
+      localStorage.setItem(layoutKey, JSON.stringify({ version, state }));
       const send = vi.spyOn(main.bridge, "setItem");
       const { layout } = await openLayout(main.bridge);
       const before = layout.getLayoutSnapshot();
@@ -210,12 +242,17 @@ it.each([1, 7, 8, 9, 10])(
 
       expect(send.mock.calls.map(([request]) => request.edit)).toEqual([
         {
-          version: 12,
+          version: 11,
           fields: [
             {
               kind: "set",
               path: ["arrangement", "sidebarSide"],
               value: sidebarSide,
+            },
+            {
+              kind: "set",
+              path: ["railDefaultRevision"],
+              value: 1,
             },
           ],
         },
@@ -225,12 +262,97 @@ it.each([1, 7, 8, 9, 10])(
         ...before,
         arrangement,
       });
+      if (version === 11)
+        expect(fresh.layout.useLayoutStore.getState().railDefaultRevision).toBe(
+          1,
+        );
     } finally {
       localStorage.clear();
       await main.close();
     }
   },
 );
+
+it("saves the moved v11 rail with the next desktop write, not on read", async () => {
+  const main = await DesktopStateTestMain.create();
+  try {
+    saveLegacyLayoutChoices();
+    const originalState = {
+      basePreset: "default",
+      overrides: {},
+      arrangement: { ...DEFAULT_ARRANGEMENT, rail: OLD_VERSION_11_RAIL },
+    };
+    localStorage.setItem(
+      layoutKey,
+      JSON.stringify({ version: 11, state: originalState }),
+    );
+    const send = vi.spyOn(main.bridge, "setItem");
+    const { layout } = await openLayout(main.bridge);
+    const before = layout.getLayoutSnapshot();
+    expect(before.arrangement.rail).toEqual(DEFAULT_RAIL);
+    const layoutWrites = () =>
+      send.mock.calls.filter(([request]) => request.id.key === layoutKey);
+    expect(layoutWrites()).toEqual([]);
+
+    const arrangement = {
+      ...before.arrangement,
+      sidebarSide: "right" as const,
+    };
+    layout.useLayoutStore.getState().setArrangement(arrangement);
+    await main.flush();
+    const edits = layoutWrites().map(([request]) => request.edit);
+    expect(edits).toHaveLength(1);
+    expect(edits[0]?.fields).toEqual(
+      expect.arrayContaining([
+        {
+          kind: "set",
+          path: ["arrangement", "rail"],
+          value: DEFAULT_RAIL,
+        },
+        {
+          kind: "set",
+          path: ["railDefaultRevision"],
+          value: 1,
+        },
+      ]),
+    );
+
+    const fresh = await reopenLayout(main);
+    expect(fresh.saved).toEqual({
+      version: 11,
+      state: {
+        ...before,
+        arrangement,
+        railDefaultRevision: 1,
+      },
+    });
+  } finally {
+    localStorage.clear();
+    await main.close();
+  }
+});
+
+it("keeps a deliberately recreated old stack after desktop reload", async () => {
+  const main = await DesktopStateTestMain.create();
+  try {
+    const { layout } = await openLayout(main.bridge);
+    const arrangement = {
+      ...layout.getLayoutSnapshot().arrangement,
+      rail: OLD_VERSION_11_RAIL,
+    };
+    layout.useLayoutStore.getState().setArrangement(arrangement);
+    await main.flush();
+
+    const fresh = await reopenLayout(main);
+    expect(fresh.layout.getLayoutSnapshot().arrangement.rail).toEqual(
+      OLD_VERSION_11_RAIL,
+    );
+    expect(fresh.saved?.state.railDefaultRevision).toBe(1);
+  } finally {
+    localStorage.clear();
+    await main.close();
+  }
+});
 
 it("waits for the index before initializing an inherited layout", async () => {
   const main = await DesktopStateTestMain.create();
