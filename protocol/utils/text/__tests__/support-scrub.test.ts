@@ -265,15 +265,9 @@ describe("scrubSupportText", () => {
         ["xox", "b-1234567890-1234567890123-AbCdEfGhIjKlMnOpQrSt"].join(""),
       ],
       ["AWS AKIA (access key id)", "AKIAIOSFODNN7EXAMPLE"],
-      ["Google AIza", "AIzaSyAbCdEfGhIjKlMnOpQrStUvWxYz1234567"],
-      [
-        "Stripe sk_live_",
-        ["sk_", "live_AbCdEfGhIjKlMnOpQrStUvWxYz1234567890"].join(""),
-      ],
-      [
-        "Stripe rk_live_",
-        ["rk_", "live_AbCdEfGhIjKlMnOpQrStUvWxYz1234567890"].join(""),
-      ],
+      ["Google AIza", `AIzaSy${"aB9".repeat(11)}`],
+      ["Stripe sk_live_", `sk_live_${"aB9".repeat(12)}`],
+      ["Stripe rk_live_", `rk_live_${"aB9".repeat(12)}`],
       [
         "JWT shape",
         "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
