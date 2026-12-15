@@ -13,10 +13,10 @@ import { TASK_LIST_BADGE_COLORS } from "@traycer-clients/shared/landing-draft-in
 
 export { TASK_LIST_BADGE_COLORS } from "@traycer-clients/shared/landing-draft-intro";
 
-/** Switcher id of the person's own environment. Stable across directory ids. */
+/** List id of the person's own environment. Stable across directory ids. */
 export const TASK_LIST_PERSONAL_ID = "personal";
 /**
- * Switcher id of the tasks kept only on computer `hostId`, which no
+ * List id of the tasks kept only on computer `hostId`, which no
  * environment holds yet: one group per computer. Not a directory row.
  */
 export function localEnvironmentId(hostId: string): string {
@@ -40,8 +40,8 @@ export function computerGroupName(
   );
 }
 
-const SHARED_HEADING = "Shared with me";
-/** The key of the "Shared with me" section; no environment's id. */
+const SHARED_HEADING = "Shared";
+/** The key of the "Shared" section; no environment's id. */
 export const TASK_LIST_SHARED_KEY = "shared";
 
 export type TaskListBucket = "personal" | "team" | "local";
@@ -100,22 +100,44 @@ export interface TaskListGroupInput {
    * `null` while no host has said which, which files it under Personal.
    */
   readonly localHostId: string | null;
+  /** The row is a draft not yet sent. */
+  readonly draft: boolean;
+}
+
+/** How the person asked the list to be grouped, "none" being the default. */
+export const TASK_LIST_GROUPINGS = [
+  "none",
+  "environment",
+  "ownership",
+] as const;
+
+export type TaskListGroupBy = (typeof TASK_LIST_GROUPINGS)[number];
+
+/** What a heading names, which picks its icon. */
+export type TaskListHeadingKind = TaskListBucket | "shared" | "mine" | "others";
+
+export interface TaskListHeading {
+  readonly title: string;
+  readonly kind: TaskListHeadingKind;
+  /** The computer of a group of computer-only tasks; `null` for any other. */
+  readonly hostId: string | null;
 }
 
 /**
- * One environment's open tabs, or "Shared with me"'s: its factories first,
- * then its tasks, each in the strip's own order. Factories and tasks are
- * kept apart because each is a drag lane of its own.
+ * A run of the list's rows under one heading, or under none: its factories
+ * first, then its tasks, each in the strip's own order. Factories and tasks
+ * are kept apart because each is a drag lane of its own.
  */
 export interface TaskListSection<
   Row extends TaskListGroupInput = TaskListGroupInput,
 > {
-  /** The environment's switcher id, or {@link TASK_LIST_SHARED_KEY}. */
+  /**
+   * What its fold is stored by: the environment's id,
+   * {@link TASK_LIST_SHARED_KEY}, an ownership's key, or an unheaded run's.
+   */
   readonly key: string;
-  readonly heading: string;
-  readonly bucket: TaskListBucket | "shared";
-  /** The computer of a group of computer-only tasks; `null` for any other. */
-  readonly hostId: string | null;
+  /** `null` for rows drawn under no heading, which never fold. */
+  readonly heading: TaskListHeading | null;
   readonly factories: readonly Row[];
   readonly tasks: readonly Row[];
 }
@@ -123,8 +145,25 @@ export interface TaskListSection<
 export interface TaskListModel<
   Row extends TaskListGroupInput = TaskListGroupInput,
 > {
+  /** What is drawn: the grouping asked for, or "none" while it would split nothing. */
+  readonly groupBy: TaskListGroupBy;
+  /** The groupings that split the rows, "none" first: what the view menu offers. */
+  readonly groupings: readonly TaskListGroupBy[];
+  /** The sections drawn for {@link groupBy}. */
   readonly sections: readonly TaskListSection<Row>[];
+  /**
+   * Every row under its environment's heading, the draft included, whatever
+   * is drawn: where a task's environment and a new factory's colour are read.
+   */
+  readonly environmentSections: readonly TaskListSection<Row>[];
 }
+
+/** The key of the flat list's one run of rows. */
+const FLAT_KEY = "all";
+/** The key of the draft's run below the environments' headings. */
+const DRAFT_KEY = "draft";
+const MINE_KEY = "mine";
+const OTHERS_KEY = "others";
 
 interface Placement {
   readonly environmentId: string;
@@ -177,102 +216,110 @@ export function taskListEnvironments(
 }
 
 /**
- * Ids the person has not unticked. A team that appears later starts ticked,
- * and a set left with none ticked, from a team that went away, ticks every one.
+ * The list's sections for `groupBy`, and which groupings would split it.
+ *
+ * - "none": one run of every row, under no heading.
+ * - "environment": a heading for each environment that holds a row, then
+ *   "Shared" ({@link sectionsByEnvironment}). The draft is not sent
+ *   anywhere yet, so it is drawn below them, apart, under no heading.
+ * - "ownership": "Mine", the rows the viewer created, the draft and a new
+ *   task during its first sync among them; then "By others".
+ *
+ * A grouping that would split nothing, one heading over every row, is not
+ * offered, and while it is the one asked for the list draws flat. Each
+ * section keeps its rows in the order they came in.
  */
-export function tickedEnvironmentIds(
-  environments: readonly TaskListEnvironmentOption[],
-  excludedIds: readonly string[],
-): ReadonlySet<string> {
-  const excluded = new Set(excludedIds);
-  const ids = environments.map((environment) => environment.id);
-  const ticked = ids.filter((id) => !excluded.has(id));
-  return new Set(ticked.length > 0 ? ticked : ids);
-}
-
-export interface EnvironmentSwitchLabel {
-  /** Every environment, exactly one, or some. */
-  readonly kind: "all" | "one" | "some";
-  /** What the switcher's label draws: "All", the name, or how many. */
-  readonly text: string;
-  /** The same in full words, where `text` falls short. */
-  readonly tooltip: string;
-  readonly ariaLabel: string;
-}
-
-/**
- * What the switcher says: "All", the one environment's name, or how many,
- * since several names do not fit; its menu says which. How many is drawn as
- * the bare number and said in full.
- */
-export function environmentSwitchLabel(
-  environments: readonly TaskListEnvironmentOption[],
-  ticked: ReadonlySet<string>,
-): EnvironmentSwitchLabel {
-  const picked = environments.filter((environment) =>
-    ticked.has(environment.id),
+export function groupTaskList<Row extends TaskListGroupInput>(input: {
+  readonly rows: readonly Row[];
+  readonly environments: readonly TaskListEnvironmentOption[];
+  readonly viewerId: string | null;
+  readonly groupBy: TaskListGroupBy;
+}): TaskListModel<Row> {
+  const { rows, viewerId } = input;
+  const environmentSections = sectionsByEnvironment(
+    rows,
+    input.environments,
+    viewerId,
   );
-  if (picked.length === environments.length) {
-    return {
-      kind: "all",
-      text: "All",
-      tooltip: "All environments",
-      ariaLabel: "Environments: All",
-    };
-  }
-  if (picked.length === 1) {
-    const name = picked[0]?.label ?? "All";
-    return {
-      kind: "one",
-      text: name,
-      tooltip: name,
-      ariaLabel: `Environments: ${name}`,
-    };
-  }
-  const count = String(picked.length);
+  const sentByEnvironment = environmentSections.flatMap((section) => {
+    const sent = [...section.factories, ...section.tasks].filter(
+      (row) => !row.draft,
+    );
+    return sent.length === 0
+      ? []
+      : [sectionOf(section.key, section.heading, sent)];
+  });
+  const byOwnership = sectionsByOwnership(rows, viewerId);
+  const groupings: TaskListGroupBy[] = ["none"];
+  if (sentByEnvironment.length > 1) groupings.push("environment");
+  if (byOwnership.length > 1) groupings.push("ownership");
+  const groupBy = groupings.includes(input.groupBy) ? input.groupBy : "none";
+  // While the grouping asked for splits nothing, the flat run takes the key
+  // of the one heading that grouping would draw. As a second heading comes or
+  // goes, the rows under the first then keep their place in the tree, and
+  // with it their focus or an open rename.
+  const headingsOf: Readonly<
+    Record<TaskListGroupBy, readonly TaskListSection<Row>[]>
+  > = { none: [], environment: sentByEnvironment, ownership: byOwnership };
   return {
-    kind: "some",
-    text: count,
-    tooltip: `${count} environments`,
-    ariaLabel: `Environments: ${count} environments`,
+    groupBy,
+    groupings,
+    sections: drawnSectionsFor(groupBy, {
+      rows,
+      flatKey: headingsOf[input.groupBy].at(0)?.key ?? FLAT_KEY,
+      sentByEnvironment,
+      byOwnership,
+    }),
+    environmentSections,
   };
 }
 
+function drawnSectionsFor<Row extends TaskListGroupInput>(
+  groupBy: TaskListGroupBy,
+  grouped: {
+    readonly rows: readonly Row[];
+    readonly flatKey: string;
+    readonly sentByEnvironment: readonly TaskListSection<Row>[];
+    readonly byOwnership: readonly TaskListSection<Row>[];
+  },
+): readonly TaskListSection<Row>[] {
+  switch (groupBy) {
+    case "none":
+      return [sectionOf(grouped.flatKey, null, grouped.rows)];
+    case "environment": {
+      const drafts = grouped.rows.filter((row) => row.draft);
+      return drafts.length === 0
+        ? grouped.sentByEnvironment
+        : [...grouped.sentByEnvironment, sectionOf(DRAFT_KEY, null, drafts)];
+    }
+    case "ownership":
+      return grouped.byOwnership;
+  }
+}
+
 /**
- * Group the rows under the ticked environments.
+ * Each row under its environment, in the order of `environments`, then
+ * "Shared"; an environment that holds no row has no section.
  *
  * A row with an owner environment goes there. Otherwise an organization
  * permission goes to the team whose owner id is that organization. A new
  * task stays in the environment it was sent to during its first sync.
  * Other local homes go to the computer's group, and a direct permission for the
  * viewer, or no permission on a task the viewer created, goes to Personal.
- * Anything else is under "Shared with me", after every environment.
+ * Anything else is under "Shared", after every environment.
  *
  * An owner id that is not in the directory falls through, so the row is not
  * dropped on a directory the client has not read yet.
- *
- * Every ticked environment has a section, with no rows as well, so the
- * place to start one there is always drawn. The open task stays listed when
- * its environment is unticked: that environment then has a section holding
- * just that row. "Shared with me" has one only while it holds a row.
- *
- * Each section keeps its rows in the order they came in.
  */
-export function groupTaskList<Row extends TaskListGroupInput>(input: {
-  readonly rows: readonly Row[];
-  readonly environments: readonly TaskListEnvironmentOption[];
-  readonly viewerId: string | null;
-  readonly tickedIds: ReadonlySet<string>;
-  readonly openTaskId: string | null;
-}): TaskListModel<Row> {
-  const { rows, environments, viewerId, tickedIds, openTaskId } = input;
+function sectionsByEnvironment<Row extends TaskListGroupInput>(
+  rows: readonly Row[],
+  environments: readonly TaskListEnvironmentOption[],
+  viewerId: string | null,
+): readonly TaskListSection<Row>[] {
   const own = new Map<string, Row[]>();
   const shared: Row[] = [];
   for (const row of rows) {
     const placement = placementOf(row, environments, viewerId);
-    if (!tickedIds.has(placement.environmentId) && row.id !== openTaskId) {
-      continue;
-    }
     if (placement.shared) {
       shared.push(row);
       continue;
@@ -283,46 +330,84 @@ export function groupTaskList<Row extends TaskListGroupInput>(input: {
   }
   const sections: TaskListSection<Row>[] = [];
   for (const environment of environments) {
-    const placed = own.get(environment.id) ?? [];
-    if (placed.length === 0 && !tickedIds.has(environment.id)) continue;
+    const placed = own.get(environment.id);
+    if (placed === undefined) continue;
     sections.push(
-      sectionOf({
-        key: environment.id,
-        heading: environment.label,
-        bucket: environment.bucket,
-        hostId: environment.hostId,
-        rows: placed,
-      }),
+      sectionOf(
+        environment.id,
+        {
+          title: environment.label,
+          kind: environment.bucket,
+          hostId: environment.hostId,
+        },
+        placed,
+      ),
     );
   }
   if (shared.length > 0) {
     sections.push(
-      sectionOf({
-        key: TASK_LIST_SHARED_KEY,
-        heading: SHARED_HEADING,
-        bucket: "shared",
-        hostId: null,
-        rows: shared,
-      }),
+      sectionOf(
+        TASK_LIST_SHARED_KEY,
+        { title: SHARED_HEADING, kind: "shared", hostId: null },
+        shared,
+      ),
     );
   }
-  return { sections };
+  return sections;
 }
 
-function sectionOf<Row extends TaskListGroupInput>(input: {
-  readonly key: string;
-  readonly heading: string;
-  readonly bucket: TaskListSection["bucket"];
-  readonly hostId: string | null;
-  readonly rows: readonly Row[];
-}): TaskListSection<Row> {
+/** "Mine", then "By others", each only while it holds a row. */
+function sectionsByOwnership<Row extends TaskListGroupInput>(
+  rows: readonly Row[],
+  viewerId: string | null,
+): readonly TaskListSection<Row>[] {
+  const mine = rows.filter((row) => isViewersOwn(row, viewerId));
+  const others = rows.filter((row) => !isViewersOwn(row, viewerId));
+  const sections: TaskListSection<Row>[] = [];
+  if (mine.length > 0) {
+    sections.push(
+      sectionOf(MINE_KEY, { title: "Mine", kind: "mine", hostId: null }, mine),
+    );
+  }
+  if (others.length > 0) {
+    sections.push(
+      sectionOf(
+        OTHERS_KEY,
+        { title: "By others", kind: "others", hostId: null },
+        others,
+      ),
+    );
+  }
+  return sections;
+}
+
+/**
+ * Whether the viewer created the row's task. A draft and a new task during
+ * its first sync are theirs before any read says who created them, and with
+ * no viewer known no row is told apart as someone else's.
+ */
+function isViewersOwn(
+  row: TaskListGroupInput,
+  viewerId: string | null,
+): boolean {
+  return (
+    viewerId === null ||
+    row.draft ||
+    row.syncingEnvironmentId !== undefined ||
+    row.creatorId === viewerId
+  );
+}
+
+function sectionOf<Row extends TaskListGroupInput>(
+  key: string,
+  heading: TaskListHeading | null,
+  rows: readonly Row[],
+): TaskListSection<Row> {
   return {
-    key: input.key,
-    heading: input.heading,
-    bucket: input.bucket,
-    hostId: input.hostId,
-    factories: input.rows.filter((row) => row.kind === "factory"),
-    tasks: input.rows.filter((row) => row.kind !== "factory"),
+    key,
+    heading,
+    factories: rows.filter((row) => row.kind === "factory"),
+    tasks: rows.filter((row) => row.kind !== "factory"),
   };
 }
 
@@ -348,7 +433,7 @@ export function hiddenTaskId(task: ListTaskLight): string | null {
 /** Where a row goes when no read has placed it: an environment of the list. */
 export interface TaskListPlacementTarget {
   readonly bucket: TaskListBucket;
-  /** The directory id of a team's environment, which is its switcher id. */
+  /** The directory id of a team's environment, which is its list id. */
   readonly id: string;
   /** The team that owns a team's environment. */
   readonly ownerId: string | null;
@@ -369,6 +454,7 @@ export function groupInputInEnvironment(input: {
   readonly kind: TaskKind | null;
   readonly environment: TaskListPlacementTarget;
   readonly viewerId: string | null;
+  readonly draft: boolean;
 }): TaskListGroupInput {
   const { environment, viewerId } = input;
   const team = environment.bucket === "team";
@@ -387,6 +473,7 @@ export function groupInputInEnvironment(input: {
     creatorId: viewerId,
     homeLocal: environment.bucket === "local",
     localHostId: environment.bucket === "local" ? environment.hostId : null,
+    draft: input.draft,
   };
 }
 
@@ -493,6 +580,7 @@ function rowFields(task: ListTaskLight): {
   readonly ownerEnvironmentId: string | undefined;
   readonly homeLocal: boolean;
   readonly localHostId: string | null;
+  readonly draft: boolean;
 } {
   const color = task.appearance?.color ?? null;
   return {
@@ -502,6 +590,7 @@ function rowFields(task: ListTaskLight): {
     homeLocal: task.home === "local",
     // A listing does not say which computer; the task's own host does.
     localHostId: null,
+    draft: false,
   };
 }
 

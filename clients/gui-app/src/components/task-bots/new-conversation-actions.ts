@@ -1,13 +1,9 @@
 import type { UseNavigateResult } from "@tanstack/react-router";
 import { create } from "zustand";
-import type {
-  TaskListBadgeColor,
-  TaskListEnvironmentOption,
-} from "@/components/layout/tabs/side-strip/task-list-grouping";
+import type { TaskListBadgeColor } from "@/components/layout/tabs/side-strip/task-list-grouping";
 import { createTaskBot } from "@/lib/bots-in-tasks/start-thread";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { onNewDraftOpened } from "@/lib/drafts/new-draft-opened";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import {
@@ -16,7 +12,6 @@ import {
   confirmProvisionalNewTasks,
   type IntroDraftSpec,
 } from "./intro-drafts";
-import { newTaskSpecIn } from "./intro-draft-list";
 
 /**
  * What only the task list can do: bring a task forward, and say the colour a
@@ -54,17 +49,15 @@ export function registerTaskListActions(actions: TaskListActions): () => void {
 /**
  * Where this window starts a new task, and its navigation: published by
  * `NewTaskActionHost`, which the app shell mounts once, from the task list's
- * environments and ticks whether or not the list is on screen.
+ * environments whether or not the list is on screen.
  */
 interface NewTaskTarget {
   /**
-   * The task list's first ticked environment: where a new task starts when
-   * the composer's computer does not say (`registerNewTaskHostSpec`), and
-   * what a provisional one is confirmed to once the directory answers.
+   * Personal: where a new task starts when the composer's computer does not
+   * say (`registerNewTaskHostSpec`), and what a provisional one is confirmed
+   * to once the directory answers.
    */
   readonly spec: IntroDraftSpec;
-  /** The task list's environments, where a new task can be asked to start. */
-  readonly environments: readonly TaskListEnvironmentOption[];
   readonly navigate: UseNavigateResult<string>;
   /**
    * Whether `spec` is read from the answered environment directory. A new
@@ -183,48 +176,29 @@ export function __resetNewTaskActionsForTesting(): void {
   useNewTaskHostSpecStore.setState({ current: null });
 }
 
-/**
- * `replace`: the new task takes the place of the entry being left.
- * `environmentId`: the task list environment it starts in, or `null` for the
- * window's own (`NewTaskActionHost`: the composer's computer's environment,
- * else the list's first ticked one).
- */
+/** `replace`: the new task takes the place of the entry being left. */
 export interface NewTaskOptions {
   readonly replace: boolean;
-  readonly environmentId: string | null;
 }
 
 function openNewTask(target: NewTaskTarget, options: NewTaskOptions): void {
   const hostSpec = useNewTaskHostSpecStore.getState().current;
-  let spec = hostSpec ?? target.spec;
-  if (options.environmentId !== null) {
-    const named = target.environments.find(
-      (environment) => environment.id === options.environmentId,
-    );
-    // A place the person picked that the list no longer has opens nothing,
-    // rather than somewhere they did not pick.
-    if (named === undefined) return;
-    spec = newTaskSpecIn(named);
-  }
-  // Only the first ticked environment is a guess before the directory
-  // answers; a place the person or the composer's computer picked stays.
-  const provisional =
-    options.environmentId === null && hostSpec === null && !target.answered;
+  // Personal is a guess until the directory answers; the environment of the
+  // composer's computer stays.
+  const provisional = hostSpec === null && !target.answered;
   openIntroDraft(
     target.navigate,
-    spec,
+    hostSpec ?? target.spec,
     { replace: options.replace },
     provisional,
   );
-  // A folded section draws only its selected task, so the draft's row needs it open.
-  useSideTabStripStore.getState().setSectionFolded(spec.environment.id, false);
 }
 
 /**
- * Open the person's new task: a draft whose bot speaks first, under the
- * environment asked for, else the window's own (`NewTaskActionHost`). It opens at
- * once, so what is typed straight after reaches it; asked for before the app
- * shell has published where it starts, it opens as soon as it has.
+ * Open the person's new task: a draft whose bot speaks first, in the
+ * window's environment (`NewTaskActionHost`). It opens at once, so what is
+ * typed straight after reaches it; asked for before the app shell has
+ * published where it starts, it opens as soon as it has.
  */
 export function startNewTask(options: NewTaskOptions): void {
   const target = useNewTaskTargetStore.getState().current;

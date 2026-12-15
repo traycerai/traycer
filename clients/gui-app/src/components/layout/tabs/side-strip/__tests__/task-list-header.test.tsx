@@ -1,0 +1,339 @@
+import { StrictMode, type ReactNode } from "react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TestRouterProvider } from "@/__tests__/with-test-router";
+import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
+import { NewTaskActionHost } from "@/components/task-bots/new-conversation-actions-host";
+import { startNewTask } from "@/components/task-bots/new-conversation-actions";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
+import { useTabVisualOrderStore } from "@/stores/tabs/tab-visual-order-store";
+import { TaskList } from "../task-list";
+
+import {
+  controller,
+  draftTab,
+  epicTab,
+  grantedToMe,
+  inTeam,
+  mine,
+  openMenu,
+  openTabs,
+  resetWorld,
+  sectionKeys,
+  sharedWithMe,
+  world,
+} from "./task-list-sections-world";
+
+const queryClient = new QueryClient();
+
+vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
+  useCloudEpicTasksQuery: () => ({
+    tasks: world.tasks,
+    currentUserId: world.viewerId,
+    hostId: null,
+  }),
+}));
+vi.mock("@/stores/tabs/use-header-tabs", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/stores/tabs/use-header-tabs")>();
+  return { ...actual, useHeaderStripItems: () => world.items };
+});
+vi.mock("../use-task-list-environments", () => ({
+  useTaskListEnvironments: () => world.environments,
+  useTaskListEnvironmentsRead: () => ({
+    environments: world.environments,
+    answered: true,
+  }),
+}));
+vi.mock("../host-local-tasks-probe", () => ({
+  HostLocalTasksProbes: () => null,
+}));
+vi.mock("@/hooks/host/use-host-directory-entry", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useHostDirectoryEntry: (hostId: string | null) =>
+    hostId === null ? null : (world.entries.get(hostId) ?? null),
+}));
+vi.mock("@/hooks/auth/use-host-ownership", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useHostOwnership: (hostId: string | null, enabled: boolean) => {
+    const owner =
+      enabled && hostId !== null ? world.ownership.get(hostId) : undefined;
+    return { data: owner === undefined ? undefined : { owner } };
+  },
+}));
+vi.mock("@/hooks/host/use-host-lease", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useHostLease: () => null,
+}));
+// The new-draft navigation: the test makes the draft it would have made.
+vi.mock("@/lib/tab-navigation", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  navigateToTabIntent: () => {
+    // It opens the draft already there, and makes one only when none is.
+    if (useLandingDraftStore.getState().drafts.length === 0) {
+      useLandingDraftStore.getState().createDraft(null);
+    }
+  },
+}));
+
+function Mount(): ReactNode {
+  return (
+    <TestRouterProvider>
+      <QueryClientProvider client={queryClient}>
+        <NotificationFeedModeContext.Provider value="cloud">
+          <StrictMode>
+            <NewTaskActionHost />
+            <TaskList
+              controller={{
+                ...controller(),
+                onNewTab: () => {
+                  startNewTask({ replace: false });
+                },
+              }}
+              edge="left"
+            />
+          </StrictMode>
+        </NotificationFeedModeContext.Provider>
+      </QueryClientProvider>
+    </TestRouterProvider>
+  );
+}
+
+/** Draws the list; the function it returns draws it again, as a store change would. */
+async function renderList(): Promise<() => void> {
+  const view = render(<Mount />);
+  await screen.findByRole("tablist", { name: "Open tabs" });
+  return () => {
+    view.rerender(<Mount />);
+  };
+}
+
+function viewOptions(): HTMLElement {
+  return screen.getByTestId("task-list-view-options");
+}
+
+function openViewOptions(): void {
+  openMenu(viewOptions());
+}
+
+function chooseGrouping(name: string): void {
+  openViewOptions();
+  fireEvent.click(screen.getByRole("menuitemradio", { name }));
+}
+
+beforeEach(() => {
+  resetWorld();
+});
+
+afterEach(() => {
+  cleanup();
+  queryClient.clear();
+  useTabVisualOrderStore.setState({ keys: null });
+  useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+});
+
+describe("the Tasks line", () => {
+  it("says Tasks and counts the tasks open, not the draft", async () => {
+    openTabs(
+      [epicTab("a"), draftTab("d"), epicTab("b")],
+      [mine("a"), mine("b")],
+      "a",
+    );
+    await renderList();
+
+    const header = screen.getByTestId("task-list-header");
+    expect(within(header).getByText("Tasks")).toBeTruthy();
+    expect(screen.getByTestId("task-list-count").textContent).toBe("2");
+  });
+
+  it("starts a new task in Personal from its plus", async () => {
+    openTabs([epicTab("a")], [mine("a")], "a");
+    await renderList();
+
+    fireEvent.click(screen.getByRole("button", { name: "New task" }));
+
+    expect(useLandingDraftStore.getState().drafts.at(-1)?.intro).toMatchObject({
+      kind: "task",
+      environment: { id: "personal", bucket: "personal" },
+    });
+  });
+});
+
+describe("the view options", () => {
+  it("are not drawn while no grouping would split the list", async () => {
+    openTabs([epicTab("a"), epicTab("b")], [mine("a"), mine("b")], "a");
+    await renderList();
+
+    expect(screen.queryByTestId("task-list-view-options")).toBeNull();
+    expect(screen.getByRole("button", { name: "New task" })).toBeTruthy();
+  });
+
+  it.each([
+    {
+      name: "the tasks are in two environments",
+      listed: [mine("a"), inTeam("b")],
+      choices: ["None", "Environment"],
+    },
+    {
+      name: "the tasks have two owners",
+      listed: [mine("a"), grantedToMe("b")],
+      choices: ["None", "Ownership"],
+    },
+    {
+      name: "the tasks differ in both",
+      listed: [mine("a"), sharedWithMe("b")],
+      choices: ["None", "Environment", "Ownership"],
+    },
+  ] as const)(
+    "offer only what splits the list when $name",
+    async ({ listed, choices }) => {
+      openTabs([epicTab("a"), epicTab("b")], listed, "a");
+      await renderList();
+
+      openViewOptions();
+
+      expect(
+        screen.getAllByRole("menuitemradio").map((item) => item.textContent),
+      ).toEqual(choices);
+    },
+  );
+
+  it("draw the picked grouping's headings and mark the icon while the list is grouped", async () => {
+    openTabs([epicTab("a"), epicTab("s")], [mine("a"), sharedWithMe("s")], "a");
+    await renderList();
+    expect(sectionKeys()).toEqual(["all"]);
+    expect(viewOptions().hasAttribute("data-grouped")).toBe(false);
+
+    chooseGrouping("Ownership");
+
+    expect(sectionKeys()).toEqual(["mine", "others"]);
+    expect(viewOptions().hasAttribute("data-grouped")).toBe(true);
+    expect(useSideTabStripStore.getState().groupBy).toBe("ownership");
+    openViewOptions();
+    expect(
+      screen
+        .getByRole("menuitemradio", { name: "Ownership" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+  });
+
+  it("go back to the flat list with Reset to default", async () => {
+    useSideTabStripStore.setState({ groupBy: "environment" });
+    openTabs([epicTab("a"), epicTab("s")], [mine("a"), sharedWithMe("s")], "a");
+    await renderList();
+    expect(sectionKeys()).toEqual(["personal", "shared"]);
+
+    openViewOptions();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Reset to default" }));
+
+    expect(sectionKeys()).toEqual(["all"]);
+    expect(viewOptions().hasAttribute("data-grouped")).toBe(false);
+    expect(useSideTabStripStore.getState().groupBy).toBe("none");
+  });
+
+  it("show the grouping drawn, not the one stored: a stored choice that splits nothing draws flat, and returns once it splits", async () => {
+    useSideTabStripStore.setState({ groupBy: "ownership" });
+    openTabs([epicTab("a")], [mine("a")], "a");
+    const redraw = await renderList();
+
+    // One run under no heading, keyed as the heading it would draw.
+    expect(sectionKeys()).toEqual(["mine"]);
+    expect(screen.queryByRole("button", { name: /, \d+ open$/ })).toBeNull();
+    expect(screen.queryByTestId("task-list-view-options")).toBeNull();
+
+    openTabs([epicTab("a"), epicTab("s")], [mine("a"), sharedWithMe("s")], "a");
+    redraw();
+
+    expect(sectionKeys()).toEqual(["mine", "others"]);
+    expect(viewOptions().hasAttribute("data-grouped")).toBe(true);
+    expect(useSideTabStripStore.getState().groupBy).toBe("ownership");
+  });
+});
+
+describe("the people icon", () => {
+  const OPEN = [epicTab("a"), epicTab("t1"), epicTab("s")];
+  const LISTED = [mine("a"), inTeam("t1"), sharedWithMe("s")];
+
+  function rowsWithPeopleIcon(): readonly string[] {
+    return ["a", "t1", "s"].filter(
+      (id) =>
+        within(screen.getByTestId(`tab-epic-${id}`)).queryByTestId(
+          "task-list-row-people",
+        ) !== null,
+    );
+  }
+
+  it.each([
+    { grouping: "none", marked: ["t1", "s"] },
+    { grouping: "ownership", marked: ["t1", "s"] },
+    { grouping: "environment", marked: [] },
+  ] as const)(
+    "marks a team's task and one under Shared when grouped by $grouping, and no other",
+    async ({ grouping, marked }) => {
+      useSideTabStripStore.setState({ groupBy: grouping });
+      openTabs(OPEN, LISTED, "a");
+      await renderList();
+
+      expect(rowsWithPeopleIcon()).toEqual(marked);
+    },
+  );
+});
+
+describe("while no viewer is known", () => {
+  beforeEach(() => {
+    world.viewerId = null;
+    openTabs(
+      [epicTab("a"), epicTab("t1"), epicTab("s")],
+      [mine("a"), inTeam("t1"), sharedWithMe("s")],
+      "a",
+    );
+  });
+
+  it("marks no row with the people icon, for a team's task or a shared one", async () => {
+    await renderList();
+
+    expect(screen.queryByTestId("task-list-row-people")).toBeNull();
+  });
+
+  it("offers no Ownership, though the tasks differ in their environments", async () => {
+    await renderList();
+
+    openViewOptions();
+
+    expect(
+      screen.getAllByRole("menuitemradio").map((item) => item.textContent),
+    ).toEqual(["None", "Environment"]);
+  });
+});
+
+describe("a change of grouping", () => {
+  it("moves the focus from a heading it takes away to the list's plus", async () => {
+    useSideTabStripStore.setState({ groupBy: "environment" });
+    openTabs([epicTab("a"), epicTab("s")], [mine("a"), sharedWithMe("s")], "a");
+    await renderList();
+    const heading = screen.getByRole("button", { name: "Shared, 1 open" });
+    act(() => {
+      heading.focus();
+    });
+    expect(document.activeElement).toBe(heading);
+
+    // The list moves focus in a microtask once the change has committed.
+    await act(() => {
+      useSideTabStripStore.getState().setGroupBy("none");
+      return Promise.resolve();
+    });
+
+    expect(document.activeElement).toBe(
+      screen.getByTestId("task-list-new-task"),
+    );
+  });
+});

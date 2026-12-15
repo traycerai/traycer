@@ -32,19 +32,8 @@ const COMPUTER_OPTION: TaskListEnvironmentOption = {
 const LISTED = [PERSONAL_OPTION, TEAM_OPTION, COMPUTER_OPTION];
 
 describe("newTaskSpec: where a new task starts", () => {
-  it("starts under the first ticked environment in the list's order", () => {
-    const spec = newTaskSpec(LISTED, new Set(["local:host-a", "env-acme"]));
-
-    expect(spec.environment).toEqual({
-      id: "env-acme",
-      bucket: "team",
-      ownerId: "org-acme",
-      hostId: null,
-    });
-  });
-
-  it("falls back to Personal when none of the listed environments is ticked", () => {
-    const spec = newTaskSpec(LISTED, new Set(["env-gone"]));
+  it("starts under Personal, whatever else is listed", () => {
+    const spec = newTaskSpec(LISTED);
 
     expect(spec.environment).toEqual({
       id: "personal",
@@ -54,42 +43,14 @@ describe("newTaskSpec: where a new task starts", () => {
     });
   });
 
-  it("falls back to Personal with an empty tick set", () => {
-    const spec = newTaskSpec([TEAM_OPTION, PERSONAL_OPTION], new Set());
-
-    expect(spec.environment.id).toBe("personal");
-  });
-
-  it("falls back to Personal without an owner when no environment is listed", () => {
-    const spec = newTaskSpec([], new Set(["env-acme"]));
+  it("starts under Personal without an owner while no Personal is listed", () => {
+    const spec = newTaskSpec([TEAM_OPTION]);
 
     expect(spec.environment).toEqual({
       id: "personal",
       bucket: "personal",
       ownerId: null,
       hostId: null,
-    });
-  });
-
-  it("falls back to Personal without an owner when only teams are listed and none is ticked", () => {
-    const spec = newTaskSpec([TEAM_OPTION], new Set());
-
-    expect(spec.environment).toEqual({
-      id: "personal",
-      bucket: "personal",
-      ownerId: null,
-      hostId: null,
-    });
-  });
-
-  it("keeps a computer's group's host when that group is the first ticked", () => {
-    const spec = newTaskSpec(LISTED, new Set(["local:host-a"]));
-
-    expect(spec.environment).toEqual({
-      id: "local:host-a",
-      bucket: "local",
-      ownerId: null,
-      hostId: "host-a",
     });
   });
 });
@@ -104,26 +65,34 @@ const TEAM_SECOND_OPTION: TaskListEnvironmentOption = {
 };
 
 describe("hostNewTaskSpec: where the composer's computer starts a new task", () => {
-  it("picks the ticked environment when the owning team has more than one", () => {
+  it("starts under the owning team's first environment when it has more than one", () => {
     const spec = hostNewTaskSpec(
       [PERSONAL_OPTION, TEAM_OPTION, TEAM_SECOND_OPTION],
-      new Set(["personal", "env-acme-2"]),
       { kind: "team", id: "org-acme" },
       "user-1",
     );
 
     expect(spec?.environment).toEqual({
-      id: "env-acme-2",
+      id: "env-acme",
       bucket: "team",
       ownerId: "org-acme",
       hostId: null,
     });
   });
 
+  it("starts under Personal on the person's own computer", () => {
+    const spec = hostNewTaskSpec(
+      LISTED,
+      { kind: "user", id: "user-1" },
+      "user-1",
+    );
+
+    expect(spec?.environment.id).toBe("personal");
+  });
+
   it("returns null when the owning team has no listed environment", () => {
     const spec = hostNewTaskSpec(
       LISTED,
-      new Set(["env-acme"]),
       { kind: "team", id: "org-other" },
       "user-1",
     );
@@ -134,7 +103,6 @@ describe("hostNewTaskSpec: where the composer's computer starts a new task", () 
   it("returns null on someone else's computer", () => {
     const spec = hostNewTaskSpec(
       LISTED,
-      new Set(["env-acme"]),
       { kind: "user", id: "user-other" },
       "user-1",
     );

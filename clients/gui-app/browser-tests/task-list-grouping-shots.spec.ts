@@ -1,0 +1,278 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from "@playwright/test";
+
+import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
+
+// Pictures of the desktop task list in the dark theme, at the strip's default
+// width: flat, grouped by environment and by ownership, the view menu, a
+// single environment, a new-task draft in each grouping, and the title band's
+// controls. Each is saved with the test's output path, and into
+// TASK_LIST_SHOTS_DIR as <name>.png when that is set. The claims beside each
+// picture are the ones the picture shows.
+
+const SHOTS_DIR = process.env.TASK_LIST_SHOTS_DIR;
+
+test.use({
+  viewport: { width: 1280, height: 800 },
+  deviceScaleFactor: 2,
+  colorScheme: "dark",
+});
+
+/** `?listing=mixed` lists four of the viewer's own tasks, a team's and a shared one. */
+const MIXED_TASKS = 6;
+
+interface Shot {
+  /** The page's own query, after the left placement and the signed-in account. */
+  readonly query: string;
+  readonly tabs: number;
+  /** Whether a new-task draft is opened as the front tab. */
+  readonly draft: boolean;
+  /** The headings the list draws, which is what the list waits for. */
+  readonly headings: number;
+}
+
+const FLAT: Shot = {
+  query: "listing=mixed",
+  tabs: MIXED_TASKS,
+  draft: false,
+  headings: 0,
+};
+const BY_ENVIRONMENT: Shot = {
+  ...FLAT,
+  query: "listing=mixed&group=environment",
+  headings: 3,
+};
+const BY_OWNERSHIP: Shot = {
+  ...FLAT,
+  query: "listing=mixed&group=ownership",
+  headings: 2,
+};
+
+async function openList(page: Page, shot: Shot): Promise<void> {
+  await page.goto(
+    `${fixture("app-column-top")}?placement=left&account=1&viewer=1&history=1&host=1&${shot.query}`,
+  );
+  await page.waitForFunction(() => window.__appColumnTopProbe !== undefined);
+  await page.locator("main").waitFor();
+  await page.evaluate((count) => {
+    window.__appColumnTopProbe?.openTabs(count);
+  }, shot.tabs);
+  if (shot.draft) {
+    await page.evaluate(() => {
+      window.__appColumnTopProbe?.openNewTaskDraft();
+    });
+  }
+  await expect(page.locator("html")).toHaveClass(/\bdark\b/);
+  await expect(page.getByTestId("task-list-count")).toHaveText(
+    String(shot.tabs),
+  );
+  // A mixed listing arrives after the tabs: the list splits once it has.
+  if (shot.query.includes("mixed")) {
+    await expect(page.getByTestId("task-list-view-options")).toBeVisible();
+  }
+  await expect(page.locator("[data-section-fold]")).toHaveCount(shot.headings);
+  await nextFrames(page, 4);
+}
+
+async function save(
+  testInfo: TestInfo,
+  name: string,
+  png: Buffer,
+): Promise<void> {
+  await writeFile(testInfo.outputPath(`${name}.png`), png);
+  await testInfo.attach(name, { body: png, contentType: "image/png" });
+  if (SHOTS_DIR !== undefined) {
+    await mkdir(SHOTS_DIR, { recursive: true });
+    await writeFile(path.join(SHOTS_DIR, `${name}.png`), png);
+  }
+}
+
+/**
+ * Saves the strip down to the end of its list, with `also` in frame when it
+ * reaches past the strip (the view menu), and a margin around.
+ */
+async function shoot(
+  page: Page,
+  testInfo: TestInfo,
+  name: string,
+  also: Locator | null,
+): Promise<void> {
+  const margin = 16;
+  const strip = await boxOf(page.getByTestId("side-tab-strip"));
+  const list = await boxOf(page.getByTestId("header-tab-strip-scroll"));
+  let right = strip.x + strip.width;
+  let bottom = list.y + list.height;
+  if (also !== null) {
+    const extra = await boxOf(also);
+    right = Math.max(right, extra.x + extra.width);
+    bottom = Math.max(bottom, extra.y + extra.height);
+  }
+  const png = await page.screenshot({
+    clip: {
+      x: Math.max(0, strip.x - margin),
+      y: 0,
+      width: right + margin - Math.max(0, strip.x - margin),
+      height: bottom + margin,
+    },
+  });
+  await save(testInfo, name, png);
+}
+
+const viewOptions = (page: Page): Locator =>
+  page.getByTestId("task-list-view-options");
+
+test("flat: one run of every task, the people icon on the team's and the shared one, the view icon undotted", async ({
+  page,
+}, testInfo) => {
+  await openList(page, FLAT);
+
+  await expect(page.locator("[data-task-list-section]")).toHaveCount(1);
+  await expect(page.getByTestId("task-list-row-people")).toHaveCount(2);
+  await expect(viewOptions(page)).not.toHaveAttribute("data-grouped", /.*/);
+  await shoot(page, testInfo, "flat", null);
+});
+
+test("grouped by environment: Personal, the team and Shared, no people icon", async ({
+  page,
+}, testInfo) => {
+  await openList(page, BY_ENVIRONMENT);
+
+  await expect(
+    page.getByRole("button", { name: "Personal, 4 open" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "acme, 1 open" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Shared, 1 open" }),
+  ).toBeVisible();
+  await expect(page.getByTestId("task-list-row-people")).toHaveCount(0);
+  await expect(viewOptions(page)).toHaveAttribute("data-grouped", "true");
+  await shoot(page, testInfo, "grouped-environment", null);
+});
+
+test("grouped by ownership: Mine and By others, with the people icon on the others' rows", async ({
+  page,
+}, testInfo) => {
+  await openList(page, BY_OWNERSHIP);
+
+  await expect(
+    page.getByRole("button", { name: "Mine, 4 open" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "By others, 2 open" }),
+  ).toBeVisible();
+  await expect(page.getByTestId("task-list-row-people")).toHaveCount(2);
+  await shoot(page, testInfo, "grouped-ownership", null);
+});
+
+test("the view menu offers None, Environment and Ownership, and Reset to default", async ({
+  page,
+}, testInfo) => {
+  await openList(page, FLAT);
+
+  await viewOptions(page).click();
+  const menu = page.getByRole("menu");
+  await expect(menu).toBeVisible();
+  await expect(menu.getByRole("menuitemradio")).toHaveText([
+    "None",
+    "Environment",
+    "Ownership",
+  ]);
+  await expect(
+    menu.getByRole("menuitem", { name: "Reset to default" }),
+  ).toBeVisible();
+  await nextFrames(page, 4);
+  await shoot(page, testInfo, "view-menu-open", menu);
+});
+
+test("a single environment of the person's own tasks draws no view icon", async ({
+  page,
+}, testInfo) => {
+  await openList(page, {
+    query: "listing=1",
+    tabs: 4,
+    draft: false,
+    headings: 0,
+  });
+
+  await expect(viewOptions(page)).toHaveCount(0);
+  await expect(page.getByTestId("task-list-new-task")).toBeVisible();
+  await shoot(page, testInfo, "single-environment-own-tasks", null);
+});
+
+test("a new-task draft is the last row of the flat list", async ({
+  page,
+}, testInfo) => {
+  await openList(page, { ...FLAT, draft: true });
+
+  const draft = await boxOf(page.getByTestId("tab-draft-fixture-new-task"));
+  const lastTask = await boxOf(page.getByTestId("tab-epic-fixture-tab-5"));
+  expect(draft.y).toBeGreaterThan(lastTask.y);
+  await shoot(page, testInfo, "draft-flat", null);
+});
+
+test("a new-task draft is drawn apart below the headings when grouped by environment", async ({
+  page,
+}, testInfo) => {
+  await openList(page, { ...BY_ENVIRONMENT, draft: true });
+
+  const run = page.locator("[data-task-list-section='draft']");
+  await expect(run.getByTestId("tab-draft-fixture-new-task")).toBeVisible();
+  await expect(run.locator("[data-section-fold]")).toHaveCount(0);
+  await shoot(page, testInfo, "draft-environment", null);
+});
+
+test("a new-task draft is among Mine when grouped by ownership", async ({
+  page,
+}, testInfo) => {
+  await openList(page, { ...BY_OWNERSHIP, draft: true });
+
+  await expect(
+    page
+      .locator("[data-task-list-section='mine']")
+      .getByTestId("tab-draft-fixture-new-task"),
+  ).toBeVisible();
+  // The heading counts the tasks, as the Tasks line does, not the draft.
+  await expect(
+    page.getByRole("button", { name: "Mine, 4 open" }),
+  ).toBeVisible();
+  await shoot(page, testInfo, "draft-ownership", null);
+});
+
+test("under the macOS title band the top row has back, forward, the bell, History and the toggle, and no layers icon", async ({
+  page,
+}, testInfo) => {
+  await openList(page, { ...FLAT, query: "listing=mixed&wco=mac" });
+
+  const block = page.getByTestId("side-strip-top-block");
+  for (const control of [
+    block.getByTestId("history-nav-back"),
+    block.getByTestId("history-nav-forward"),
+    block.getByTestId("notifications-bell"),
+    block.getByTestId("history-button"),
+    block.getByRole("button", { name: "Hide the task list" }),
+  ]) {
+    await expect(control).toBeVisible();
+  }
+  await expect(page.getByTestId("task-list-environment-switcher")).toHaveCount(
+    0,
+  );
+  const top = await boxOf(block);
+  const png = await page.screenshot({
+    clip: {
+      x: 0,
+      y: 0,
+      width: top.x + top.width + 8,
+      height: top.y + top.height + 8,
+    },
+  });
+  await save(testInfo, "top-row-mac-band", png);
+});

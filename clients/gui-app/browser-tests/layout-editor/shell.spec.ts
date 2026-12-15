@@ -1101,9 +1101,8 @@ const STRIP_TOP_PROBE = `(() => {
       badgeRadius: badge === null ? null : getComputedStyle(badge).borderTopLeftRadius,
     };
   });
-  const HOLDERS = ["side-strip-list-controls", "side-strip-title-band-controls", "side-strip-list-controls-below-band"];
+  const HOLDERS = ["side-strip-list-controls", "side-strip-title-band-controls"];
   const CONTROLS = [
-    ["environments", "task-list-environment-switcher"],
     ["bell", "notifications-bell"],
     ["history", "history-button"],
     ["toggle", "side-tab-strip-collapse"],
@@ -1115,7 +1114,7 @@ const STRIP_TOP_PROBE = `(() => {
     const holder = HOLDERS.find((holderId) => node.closest('[data-testid="' + holderId + '"]') !== null) ?? "none";
     controls.push({ name, rect: box(node), holder });
   }
-  // Back and forward, by name: the band keeps them when it holds one group.
+  // Back and forward, by name.
   for (const [name, label] of [["back", "Go back"], ["forward", "Go forward"]]) {
     const node = strip.querySelector('button[aria-label="' + label + '"]');
     if (node === null) continue;
@@ -1429,9 +1428,8 @@ async function hairlineContrast(
 }
 
 /**
- * Each row of the list's controls - the one row, or the title band and the
- * row below it - keeps its controls on one centre line, and the controls end
- * where the rows do.
+ * The list's controls - in their one row, or in the title band - keep one
+ * centre line, and the controls end where the rows do.
  */
 function controlsRowProblems(read: StripTopRead): string[] {
   const problems: string[] = [];
@@ -2543,14 +2541,14 @@ test.describe("the shell with the panel loaded on the left", () => {
 
   test("a row cut by the list's edge is a plain active row, and joins again once wholly back in view", async () => {
     const page = getPage();
-    await setWindowHeight(page, 340);
+    await setWindowHeight(page, 320);
     await settleShell(page);
     const overflow = await page.evaluate<number>(
       `(() => { const list = document.querySelector(${JSON.stringify(STRIP_LIST)}); return list.scrollHeight - list.clientHeight; })()`,
     );
     expect(
       overflow,
-      `the row list does not overflow at 340px (${String(overflow)}px), so the scrolled-out case is not measured`,
+      `the row list does not overflow at 320px (${String(overflow)}px), so the scrolled-out case is not measured`,
     ).toBeGreaterThanOrEqual(40);
     // Half of the active row past the list's bottom edge, beside the foot.
     await page.evaluate(`(() => {

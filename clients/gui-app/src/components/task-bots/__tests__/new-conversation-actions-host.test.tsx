@@ -81,7 +81,6 @@ vi.mock("@/lib/tab-navigation", () => ({
 // The test setup has loaded the tab navigation before this file's mock
 // applies, so the app's modules are loaded afresh, under it.
 let useLandingDraftStore: typeof import("@/stores/home/landing-draft-store").useLandingDraftStore;
-let useSideTabStripStore: typeof import("@/stores/layout/side-tab-strip-store").useSideTabStripStore;
 let useAuthStore: typeof import("@/stores/auth/auth-store").useAuthStore;
 let useSurfaceHostSelectionStore: typeof import("@/stores/host/surface-host-selection-store").useSurfaceHostSelectionStore;
 let composerSurfaceKey: typeof import("@/stores/host/surface-host-selection-store").composerSurfaceKey;
@@ -99,8 +98,6 @@ beforeAll(async () => {
   vi.resetModules();
   ({ useLandingDraftStore } =
     await import("@/stores/home/landing-draft-store"));
-  ({ useSideTabStripStore } =
-    await import("@/stores/layout/side-tab-strip-store"));
   ({ useAuthStore } = await import("@/stores/auth/auth-store"));
   ({ useSurfaceHostSelectionStore, composerSurfaceKey } =
     await import("@/stores/host/surface-host-selection-store"));
@@ -220,7 +217,6 @@ beforeEach(() => {
   world.open.mockImplementation(() => {
     useLandingDraftStore.getState().createDraft(null);
   });
-  useSideTabStripStore.setState({ excludedEnvironmentIds: [] });
 });
 
 afterEach(() => {
@@ -233,77 +229,30 @@ afterEach(() => {
   for (const draft of useLandingDraftStore.getState().drafts) {
     useLandingDraftStore.getState().deleteDraft(draft.id);
   }
-  useSideTabStripStore.setState({ excludedEnvironmentIds: [] });
 });
 
 describe("NewTaskActionHost", () => {
-  it("lets startNewTask open a new task under the first ticked environment with no task list mounted", () => {
-    useSideTabStripStore.setState({ excludedEnvironmentIds: ["personal"] });
+  it("lets startNewTask open a new task under Personal with no task list mounted", () => {
     renderHost();
 
-    startNewTask({ replace: false, environmentId: null });
+    startNewTask({ replace: true });
 
     expect(world.open).toHaveBeenCalledTimes(1);
     expect(world.open.mock.calls[0][0]).toBe(world.navigate);
+    expect(world.open.mock.calls[0][2]).toEqual({ replace: true });
     expect(openedIntro()).toMatchObject({
       kind: "task",
       environment: {
-        id: "env-acme",
-        bucket: "team",
-        ownerId: "org-acme",
+        id: "personal",
+        bucket: "personal",
+        ownerId: "user-1",
         hostId: null,
       },
     });
   });
 
-  it("opens under Personal when every environment is ticked", () => {
-    renderHost();
-
-    startNewTask({ replace: true, environmentId: null });
-
-    expect(world.open.mock.calls[0][2]).toEqual({ replace: true });
-    expect(openedIntro()?.environment.id).toBe("personal");
-  });
-
-  it("follows the ticks: unticking the first environment moves where a new task starts", () => {
-    renderHost();
-    startNewTask({ replace: false, environmentId: null });
-    expect(openedIntro()?.environment.id).toBe("personal");
-    for (const draft of useLandingDraftStore.getState().drafts) {
-      useLandingDraftStore.getState().deleteDraft(draft.id);
-    }
-
-    act(() => {
-      useSideTabStripStore.setState({
-        excludedEnvironmentIds: ["personal", "env-acme"],
-      });
-    });
-    startNewTask({ replace: false, environmentId: null });
-
-    expect(openedIntro()).toMatchObject({
-      kind: "task",
-      environment: { id: "local:host-a", bucket: "local", hostId: "host-a" },
-    });
-  });
-
-  it("follows the environments: Personal appearing in the list moves where a new task starts", () => {
-    world.environments = [TEAM];
-    const view = renderHost();
-    startNewTask({ replace: false, environmentId: null });
-    expect(openedIntro()?.environment.id).toBe("env-acme");
-    for (const draft of useLandingDraftStore.getState().drafts) {
-      useLandingDraftStore.getState().deleteDraft(draft.id);
-    }
-
-    world.environments = [PERSONAL, TEAM];
-    view.rerender(<NewTaskActionHost />);
-    startNewTask({ replace: false, environmentId: null });
-
-    expect(openedIntro()?.environment.id).toBe("personal");
-  });
-
   it("holds a new task asked for before it is mounted, and opens it once it is", () => {
-    startNewTask({ replace: false, environmentId: null });
+    startNewTask({ replace: false });
     expect(world.open).not.toHaveBeenCalled();
 
     renderHost();
@@ -316,7 +265,7 @@ describe("NewTaskActionHost", () => {
     const view = renderHost();
     view.unmount();
 
-    startNewTask({ replace: false, environmentId: null });
+    startNewTask({ replace: false });
 
     expect(world.open).not.toHaveBeenCalled();
     // Taken by the next mount, so no later test inherits it.
@@ -324,31 +273,37 @@ describe("NewTaskActionHost", () => {
     expect(world.open).toHaveBeenCalledTimes(1);
   });
 
-  it("opens a new task at once while the environment directory has not answered, and moves it to the answered environment when it does", () => {
-    world.environments = [PERSONAL, COMPUTER];
+  it("opens a new task at once while the environment directory has not answered, and confirms it to the answered Personal when it does", () => {
+    world.environments = [COMPUTER];
     world.read = { answered: false };
     const view = renderHost();
 
-    startNewTask({ replace: false, environmentId: null });
+    startNewTask({ replace: false });
 
     // Not held: what is typed straight after the shortcut reaches it.
     expect(world.open).toHaveBeenCalledTimes(1);
-    expect(openedIntro()?.environment.id).toBe("personal");
-    useSideTabStripStore.setState({ excludedEnvironmentIds: ["personal"] });
+    expect(openedIntro()).toMatchObject({
+      environment: { id: "personal", ownerId: null },
+      provisional: true,
+    });
 
     world.environments = [PERSONAL, TEAM, COMPUTER];
     world.read = { answered: true };
     view.rerender(<NewTaskActionHost />);
 
     expect(world.open).toHaveBeenCalledTimes(1);
-    expect(openedIntro()?.environment.id).toBe("env-acme");
+    expect(openedIntro()?.environment).toMatchObject({
+      id: "personal",
+      ownerId: "user-1",
+    });
+    expect(openedIntro()?.provisional).toBeUndefined();
   });
 
-  it("moves a new task the person has already typed into, while it is still open", () => {
-    world.environments = [PERSONAL, COMPUTER];
+  it("confirms a new task the person has already typed into, while it is still open", () => {
+    world.environments = [COMPUTER];
     world.read = { answered: false };
     const view = renderHost();
-    startNewTask({ replace: false, environmentId: null });
+    startNewTask({ replace: false });
     const draftId = useLandingDraftStore.getState().activeDraftId;
     if (draftId === null) throw new Error("expected a new draft");
     useLandingDraftStore.getState().setDraftContent(
@@ -361,38 +316,27 @@ describe("NewTaskActionHost", () => {
       },
       null,
     );
-    useSideTabStripStore.setState({ excludedEnvironmentIds: ["personal"] });
 
     world.environments = [PERSONAL, TEAM, COMPUTER];
     world.read = { answered: true };
     view.rerender(<NewTaskActionHost />);
 
-    expect(openedIntro()?.environment.id).toBe("env-acme");
+    expect(openedIntro()?.environment).toMatchObject({
+      id: "personal",
+      ownerId: "user-1",
+    });
   });
 
-  it("leaves a new task opened under the answered directory where it was opened", () => {
-    world.environments = [PERSONAL, TEAM, COMPUTER];
-    const view = renderHost();
-    startNewTask({ replace: false, environmentId: null });
-    expect(openedIntro()?.environment.id).toBe("personal");
-
-    useSideTabStripStore.setState({ excludedEnvironmentIds: ["personal"] });
-    view.rerender(<NewTaskActionHost />);
-
-    expect(openedIntro()?.environment.id).toBe("personal");
-  });
-
-  it("marks a draft the window opened on at once, and moves it to the answered environment when the directory answers", () => {
-    world.environments = [PERSONAL, COMPUTER];
+  it("marks a draft the window opened on at once, and confirms it to the answered Personal when the directory answers", () => {
+    world.environments = [COMPUTER];
     world.read = { answered: false };
     const view = renderHost();
     const draftId = useLandingDraftStore.getState().createDraft(null);
     markNewDraftAsNewTask(draftId);
     expect(useLandingDraftStore.getState().drafts[0].intro).toMatchObject({
       kind: "task",
-      environment: { id: "personal" },
+      environment: { id: "personal", ownerId: null },
     });
-    useSideTabStripStore.setState({ excludedEnvironmentIds: ["personal"] });
 
     world.environments = [PERSONAL, TEAM, COMPUTER];
     world.read = { answered: true };
@@ -400,11 +344,11 @@ describe("NewTaskActionHost", () => {
 
     expect(useLandingDraftStore.getState().drafts[0].intro).toMatchObject({
       kind: "task",
-      environment: { id: "env-acme" },
+      environment: { id: "personal", ownerId: "user-1" },
     });
   });
 
-  it("starts under the team's environment and admits send when the composer is on that team's computer with Personal ticked first", () => {
+  it("starts under the team's environment and admits send when the composer is on that team's computer", () => {
     const teamOwner: HostOwnerPrincipal = {
       kind: "team",
       id: "org-acme",
@@ -421,7 +365,7 @@ describe("NewTaskActionHost", () => {
     pinComposerToRemoteHost("host-acme", teamOwner);
     renderHost();
 
-    startNewTask({ replace: false, environmentId: null });
+    startNewTask({ replace: false });
 
     expect(openedIntro()).toMatchObject({
       kind: "task",
@@ -442,8 +386,7 @@ describe("NewTaskActionHost", () => {
     ).toBeNull();
   });
 
-  it("starts under Personal on the signed-in user's own computer even when a team is ticked first", () => {
-    useSideTabStripStore.setState({ excludedEnvironmentIds: ["personal"] });
+  it("starts under Personal on the signed-in user's own computer", () => {
     useAuthStore.setState({
       profile: {
         userId: "user-1",
@@ -454,7 +397,7 @@ describe("NewTaskActionHost", () => {
     pinComposerToRemoteHost("host-mine", { kind: "user", id: "user-1" });
     renderHost();
 
-    startNewTask({ replace: false, environmentId: null });
+    startNewTask({ replace: false });
 
     expect(openedIntro()).toMatchObject({
       kind: "task",
@@ -467,25 +410,11 @@ describe("NewTaskActionHost", () => {
     });
   });
 
-  it("falls back to the first ticked environment when the composer computer's owner is not known", () => {
-    useSideTabStripStore.setState({ excludedEnvironmentIds: ["personal"] });
+  it("falls back to Personal when the composer computer's owner is not known", () => {
     pinComposerToRemoteHost("host-unknown", null);
     renderHost();
 
-    startNewTask({ replace: false, environmentId: null });
-
-    expect(openedIntro()?.environment.id).toBe("env-acme");
-  });
-
-  it("keeps a section's own environment when environmentId is passed explicitly on a team's computer", () => {
-    pinComposerToRemoteHost("host-acme", {
-      kind: "team",
-      id: "org-acme",
-      name: "acme",
-    });
-    renderHost();
-
-    startNewTask({ replace: false, environmentId: PERSONAL.id });
+    startNewTask({ replace: false });
 
     expect(openedIntro()?.environment.id).toBe("personal");
   });
@@ -503,7 +432,7 @@ describe("NewTaskActionHost", () => {
     pinComposerToRemoteHost("host-mine", { kind: "user", id: "user-1" });
     renderHost();
 
-    startNewTask({ replace: false, environmentId: null });
+    startNewTask({ replace: false });
 
     expect(openedIntro()?.environment.id).toBe("personal");
     expect(openedIntro()?.provisional).toBeUndefined();
@@ -532,7 +461,7 @@ describe("NewTaskActionHost", () => {
     pinComposerToHost("host-mine");
     const view = renderHost();
 
-    startNewTask({ replace: false, environmentId: null });
+    startNewTask({ replace: false });
     const draftId = useLandingDraftStore.getState().activeDraftId;
     if (draftId === null) throw new Error("expected a new draft");
     useLandingDraftStore.getState().setDraftContent(
@@ -574,7 +503,7 @@ describe("NewTaskActionHost", () => {
     ).not.toBeNull();
   });
 
-  it("confirms a provisional draft to the first ticked environment even if the computer resolves to a team before the directory answers", () => {
+  it("confirms a provisional draft to Personal even if the computer resolves to a team before the directory answers", () => {
     const teamOwner: HostOwnerPrincipal = {
       kind: "team",
       id: "org-acme",
@@ -594,7 +523,7 @@ describe("NewTaskActionHost", () => {
     pinComposerToHost("host-pending");
     const view = renderHost();
 
-    startNewTask({ replace: false, environmentId: null });
+    startNewTask({ replace: false });
     const draftId = useLandingDraftStore.getState().activeDraftId;
     if (draftId === null) throw new Error("expected a new draft");
     expect(openedIntro()?.provisional).toBe(true);
@@ -640,7 +569,7 @@ describe("NewTaskActionHost", () => {
     ).not.toBeNull();
   });
 
-  it("on the installed phone app, starts under Personal on a team computer when Personal is ticked first", () => {
+  it("on the installed phone app, starts under Personal on a team computer", () => {
     setMobileApp(true);
     pinComposerToRemoteHost("host-acme", {
       kind: "team",
@@ -649,30 +578,12 @@ describe("NewTaskActionHost", () => {
     });
     renderHost();
 
-    startNewTask({ replace: false, environmentId: null });
+    startNewTask({ replace: false });
 
     expect(openedIntro()?.environment.id).toBe("personal");
   });
 
-  it("on the installed phone app, starts under the ticked team on the person's own computer", () => {
-    setMobileApp(true);
-    useSideTabStripStore.setState({ excludedEnvironmentIds: ["personal"] });
-    useAuthStore.setState({
-      profile: {
-        userId: "user-1",
-        userName: "ada",
-        email: "ada@example.com",
-      },
-    });
-    pinComposerToRemoteHost("host-mine", { kind: "user", id: "user-1" });
-    renderHost();
-
-    startNewTask({ replace: false, environmentId: null });
-
-    expect(openedIntro()?.environment.id).toBe("env-acme");
-  });
-
-  it("re-reads the environment list on window focus without the switcher mounted", () => {
+  it("re-reads the environment list on window focus without the task list mounted", () => {
     const queryClient = new QueryClient({
       defaultOptions: {
         queries: { retry: false, gcTime: Infinity },

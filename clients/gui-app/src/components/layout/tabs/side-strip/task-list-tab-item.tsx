@@ -116,6 +116,8 @@ interface TaskListTabItemProps {
   readonly onTogglePanel: (() => void) | null;
   /** The computer the list was read from, which serves a task it opens. */
   readonly listHostId: string | null;
+  /** The row draws the people icon: a team's task or one shared with the person. */
+  readonly peopleMark: boolean;
 }
 
 const DrawnTaskListTabItem = memo(
@@ -219,6 +221,7 @@ function TaskListTabItemRow(
             }
             selected={props.isActive}
             draft={row.draft}
+            peopleMark={props.peopleMark}
             needsYouCount={props.needsYouCount}
             agents={agents}
             withFailed={failedReadFor(tab, tabFailed)}

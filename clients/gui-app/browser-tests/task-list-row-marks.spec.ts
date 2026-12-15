@@ -368,6 +368,107 @@ for (const form of FORMS) {
   });
 }
 
+/** Where a row's people icon sits: inside its name's box, after the text, clear of the marks. */
+interface PeopleReading {
+  readonly drawn: boolean;
+  readonly iconLeft: number;
+  readonly iconRight: number;
+  readonly textRight: number;
+  readonly nameRight: number;
+  readonly rowLeft: number;
+  readonly rowRight: number;
+  /** The marks' left edge, or `null` with no marks. */
+  readonly marksLeft: number | null;
+}
+
+function readPeople(row: Locator): Promise<PeopleReading> {
+  return row.evaluate((rowElement) => {
+    const box = (selector: string): DOMRect | null =>
+      rowElement.querySelector(selector)?.getBoundingClientRect() ?? null;
+    const icon = box('[data-testid="task-list-row-people"]');
+    const name = box('[data-testid="task-list-row-name"]');
+    const text = box(
+      '[data-testid="task-list-row-name"] .header-tab-title-text',
+    );
+    const marks = box('[data-testid="task-row-marks"]');
+    const rowBox = rowElement.getBoundingClientRect();
+    return {
+      drawn: icon !== null,
+      iconLeft: icon?.left ?? 0,
+      iconRight: icon?.right ?? 0,
+      textRight: text?.right ?? 0,
+      nameRight: name?.right ?? 0,
+      rowLeft: rowBox.left,
+      rowRight: rowBox.right,
+      marksLeft: marks?.left ?? null,
+    };
+  });
+}
+
+// A team's or shared task draws the people icon after its name (`?viewer=1`
+// lists every row that way). It sits in the name's box, so the name gives up
+// its text before the icon, and the marks beside it still fit the row.
+for (const form of FORMS) {
+  test.describe(`task rows beside the people icon at ${form.name}`, () => {
+    test.use({
+      viewport: { width: form.width, height: form.height },
+      deviceScaleFactor: 1,
+    });
+
+    test.beforeEach(async ({ page }) => {
+      await openList(page, form, "&viewer=1");
+      await expect(
+        rowOf(page, "quiet").getByTestId("task-list-row-people"),
+      ).toBeVisible();
+    });
+
+    test("every row keeps its marks inside it and its icon whole, after the name and clear of the marks", async ({
+      page,
+    }) => {
+      for (const id of ROWS) {
+        const row = rowOf(page, id);
+        const reading = await read(row);
+        expect.soft(reading.parts, `${id}: its marks`).toEqual(MARKS[id]);
+        expect
+          .soft(reading.clipped, `${id}: parts outside the row`)
+          .toEqual([]);
+        expect.soft(reading.markBoxCut, `${id}: the marks cut`).toBe(false);
+        const people = await readPeople(row);
+        expect.soft(people.drawn, `${id}: the people icon`).toBe(true);
+        expect
+          .soft(people.iconLeft, `${id}: the icon's left edge in the row`)
+          .toBeGreaterThanOrEqual(people.rowLeft - 0.5);
+        expect
+          .soft(people.iconRight, `${id}: the icon's right edge in the row`)
+          .toBeLessThanOrEqual(people.rowRight + 0.5);
+        expect
+          .soft(people.iconRight, `${id}: the icon inside the name's box`)
+          .toBeLessThanOrEqual(people.nameRight + 0.5);
+        expect
+          .soft(people.textRight, `${id}: the name's text ends before the icon`)
+          .toBeLessThanOrEqual(people.iconLeft + 0.5);
+        if (people.marksLeft !== null) {
+          expect
+            .soft(people.iconRight, `${id}: the icon ends before the marks`)
+            .toBeLessThanOrEqual(people.marksLeft + 0.5);
+        }
+      }
+    });
+
+    test("the selected row with all three marks folds its labels beside the icon, keeping its meter whole", async ({
+      page,
+    }) => {
+      const row = rowOf(page, "everything");
+      const reading = await read(row);
+      expect.soft(reading.fit, "its fit").toBe("glyphs");
+      expect.soft(reading.chips, "the Failed chip").toBe(0);
+      expect.soft(reading.glyphs, "the failure glyph").toBe(1);
+      expect.soft(reading.pips, "its dots").toEqual(PIPS.everything);
+      expect((await readPeople(row)).drawn).toBe(true);
+    });
+  });
+}
+
 test.describe("a list that is widened or narrowed after its labels folded", () => {
   test.use({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
 

@@ -931,11 +931,10 @@ describe("a task the list reads by id", () => {
       rows: [...(facts()?.byId.values() ?? [])],
       environments: taskListEnvironments([], []),
       viewerId: USER_ID,
-      tickedIds: new Set(),
-      openTaskId: FACTORY_ID,
+      groupBy: "none",
     });
     expect(
-      model.sections.map((section) => [
+      model.environmentSections.map((section) => [
         section.key,
         section.factories.map((row) => row.id),
         section.tasks.map((row) => row.id),

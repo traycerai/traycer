@@ -40,8 +40,6 @@ export interface TaskListTabRow extends TaskListGroupInput {
   readonly split: boolean;
   /** The tab group the item is in, drawn as a block around its run. */
   readonly group: StripRowGroupStart | null;
-  /** The row is a draft not yet sent. */
-  readonly draft: boolean;
 }
 
 /** The task list's loaded pages, as the app's host lists them. */
@@ -346,8 +344,8 @@ function askPairs(askKey: string): ReadonlyArray<readonly [string, string]> {
 /**
  * The task list's rows for the strip's open tabs, with the facts that placed
  * them: each open task is read where its own tab's host serves it, and the
- * environment switcher is told which computers have a group of tasks
- * kept only on them. The list mounts
+ * list's environments are told which computers have a group of tasks kept
+ * only on them. The list mounts
  * `HostLocalTasksProbes` for `facts.unkindedIdsByHost`, which is how a host
  * other than the list's answers.
  */
@@ -357,21 +355,13 @@ export function useTaskListRows(input: {
   readonly items: readonly HeaderStripItem[];
   readonly introDrafts: readonly IntroDraft[];
   readonly environments: readonly TaskListEnvironmentOption[];
-  readonly tickedIds: ReadonlySet<string>;
   readonly activeItemId: string | null;
 }): {
   readonly rows: readonly TaskListTabRow[];
   readonly facts: OpenTaskFacts;
 } {
-  const {
-    tabs,
-    stripRows,
-    items,
-    introDrafts,
-    environments,
-    tickedIds,
-    activeItemId,
-  } = input;
+  const { tabs, stripRows, items, introDrafts, environments, activeItemId } =
+    input;
   const openEpicIds = useMemo(() => {
     const ids = new Set<string>();
     for (const tab of tabs) {
@@ -400,7 +390,6 @@ export function useTaskListRows(input: {
         syncingTeamById: facts.syncingTeamById,
         introDrafts,
         environments,
-        tickedIds,
         viewerId: facts.viewerId,
         activeItemId,
       }),
@@ -414,7 +403,6 @@ export function useTaskListRows(input: {
       introDrafts,
       items,
       stripRows,
-      tickedIds,
     ],
   );
   useLocalGroupHosts(rows);
@@ -422,8 +410,8 @@ export function useTaskListRows(input: {
 }
 
 /**
- * Tells the environment switcher which computers the list files tasks kept
- * only on them under, so it lists a group for each, until the list unmounts.
+ * Tells the list's environments which computers the list files tasks kept
+ * only on them under, so there is a group for each, until the list unmounts.
  */
 function useLocalGroupHosts(rows: ReadonlyArray<TaskListGroupInput>): void {
   const hostIds = useMemo(
@@ -465,8 +453,7 @@ function useLocalGroupHosts(rows: ReadonlyArray<TaskListGroupInput>): void {
  * under the computer it is kept on (`localHostById`, which holds a task
  * another computer serves until anything says otherwise), and under Personal
  * otherwise. A new task draft goes where it was started, and any other tab
- * (a draft from elsewhere, a layout session) under the first ticked
- * environment, as a new task would.
+ * (a draft from elsewhere, a layout session) under Personal.
  */
 export function taskListTabRows(input: {
   readonly stripRows: readonly StripRow[];
@@ -477,7 +464,6 @@ export function taskListTabRows(input: {
   readonly syncingTeamById?: ReadonlyMap<string, string | null>;
   readonly introDrafts: readonly IntroDraft[];
   readonly environments: readonly TaskListEnvironmentOption[];
-  readonly tickedIds: ReadonlySet<string>;
   readonly viewerId: string | null;
   /** The strip item in front. */
   readonly activeItemId: string | null;
@@ -486,13 +472,10 @@ export function taskListTabRows(input: {
   const introById = new Map(
     input.introDrafts.map((draft) => [draft.draftId, draft]),
   );
-  const personal = input.environments.find(
-    (environment) => environment.id === TASK_LIST_PERSONAL_ID,
-  );
-  const firstTicked =
-    input.environments.find((environment) =>
-      input.tickedIds.has(environment.id),
-    ) ?? personal;
+  const personal =
+    input.environments.find(
+      (environment) => environment.id === TASK_LIST_PERSONAL_ID,
+    ) ?? null;
   const rows: TaskListTabRow[] = [];
   for (const stripRow of input.stripRows) {
     const item = itemsById.get(stripRow.itemId);
@@ -507,8 +490,7 @@ export function taskListTabRows(input: {
       facts: input.facts,
       localHostById: input.localHostById,
       introById,
-      personal: personal ?? null,
-      fallback: firstTicked ?? null,
+      personal,
       viewerId: input.viewerId,
     });
     // The host saves locally before uploading. Keep the real home for
@@ -528,7 +510,6 @@ export function taskListTabRows(input: {
       memberTabs,
       split: item.kind === "split",
       group: stripRow.group,
-      draft: tab.kind === "draft",
     });
   }
   return rows;
@@ -575,11 +556,11 @@ function factsOf(
     readonly localHostById: ReadonlyMap<string, string>;
     readonly introById: ReadonlyMap<string, IntroDraft>;
     readonly personal: TaskListEnvironmentOption | null;
-    readonly fallback: TaskListEnvironmentOption | null;
     readonly viewerId: string | null;
   },
 ): TaskListGroupInput {
   const { viewerId } = sources;
+  const personal = sources.personal ?? PERSONAL_TARGET;
   if (tab.kind === "epic") {
     const known = sources.facts.get(tab.epicId);
     if (known !== undefined) return known;
@@ -591,7 +572,7 @@ function factsOf(
       kind: null,
       environment:
         localHostId === null
-          ? (sources.personal ?? PERSONAL_TARGET)
+          ? personal
           : {
               id: localEnvironmentId(localHostId),
               bucket: "local",
@@ -599,6 +580,7 @@ function factsOf(
               hostId: localHostId,
             },
       viewerId,
+      draft: false,
     });
   }
   const intro =
@@ -611,6 +593,7 @@ function factsOf(
         kind: intro.kind,
         environment: intro.environment,
         viewerId,
+        draft: true,
       }),
       badgeColor: intro.badgeColor,
     };
@@ -619,7 +602,8 @@ function factsOf(
     id: tab.id,
     title: tab.name,
     kind: null,
-    environment: sources.fallback ?? PERSONAL_TARGET,
+    environment: personal,
     viewerId,
+    draft: tab.kind === "draft",
   });
 }

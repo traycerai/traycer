@@ -71,7 +71,6 @@ function rowsWith(activeItemId: string | null) {
     localHostById: new Map(),
     introDrafts: [],
     environments,
-    tickedIds: new Set(environments.map(({ id }) => id)),
     viewerId: VIEWER,
     activeItemId,
   });
@@ -79,8 +78,7 @@ function rowsWith(activeItemId: string | null) {
     rows,
     environments,
     viewerId: VIEWER,
-    tickedIds: new Set(environments.map(({ id }) => id)),
-    openTaskId: null,
+    groupBy: "none",
   });
   return { rows, model };
 }
@@ -145,7 +143,6 @@ describe("the Tasks list beside Settings, History and the one draft tab", () => 
       localHostById: new Map(),
       introDrafts: [],
       environments,
-      tickedIds: new Set(environments.map(({ id }) => id)),
       viewerId: VIEWER,
       activeItemId: null,
     });

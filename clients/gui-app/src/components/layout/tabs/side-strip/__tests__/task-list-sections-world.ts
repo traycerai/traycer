@@ -50,6 +50,8 @@ export const TEAM: EnvironmentDescriptorV11 = {
 /** What the task list's mocked readers answer; a test sets it before it draws. */
 export const world = {
   environments: [] as readonly TaskListEnvironmentOption[],
+  /** Who the listing says is viewing, or `null` while it has not said. */
+  viewerId: VIEWER as string | null,
   tasks: [] as readonly unknown[],
   tabs: [] as readonly HeaderTab[],
   items: [] as readonly HeaderStripItem[],
@@ -60,10 +62,12 @@ export const world = {
   ownership: new Map<string, HostOwnerPrincipal>(),
 };
 
-export function listedTask(
+function taskLight(
   id: string,
   options: {
+    /** Who created the task, and holds the direct permission unless `grantedTo` says another. */
     readonly owner: string;
+    readonly grantedTo: string;
     readonly factory: boolean;
     readonly team: boolean;
   },
@@ -87,7 +91,7 @@ export function listedTask(
       permission: {
         role: "editor",
         accessType: "direct",
-        userId: options.owner,
+        userId: options.grantedTo,
         grantedBy: options.owner,
         grantedAt: 0,
       },
@@ -107,6 +111,17 @@ export function listedTask(
   };
 }
 
+export function listedTask(
+  id: string,
+  options: {
+    readonly owner: string;
+    readonly factory: boolean;
+    readonly team: boolean;
+  },
+): ListTaskLight {
+  return taskLight(id, { ...options, grantedTo: options.owner });
+}
+
 /** The viewer's own task, in Personal. */
 export function mine(id: string): ListTaskLight {
   return listedTask(id, { owner: VIEWER, factory: false, team: false });
@@ -119,6 +134,19 @@ export function inTeam(id: string): ListTaskLight {
 }
 export function sharedWithMe(id: string): ListTaskLight {
   return listedTask(id, { owner: OTHER, factory: false, team: false });
+}
+/** A team's task that someone else created. */
+export function inTeamByOther(id: string): ListTaskLight {
+  return listedTask(id, { owner: OTHER, factory: false, team: true });
+}
+/** Someone else's task with a direct permission for the viewer: in Personal, not the viewer's own. */
+export function grantedToMe(id: string): ListTaskLight {
+  return taskLight(id, {
+    owner: OTHER,
+    grantedTo: VIEWER,
+    factory: false,
+    team: false,
+  });
 }
 
 export function epicTab(epicId: string): HeaderTab {
@@ -288,15 +316,13 @@ export const ALL = taskListEnvironments(
 
 /** Puts the world and the stores the list reads back to their start. */
 export function resetWorld(): void {
+  world.viewerId = VIEWER;
   world.environments = taskListEnvironments([PERSONAL, TEAM], []);
   world.entries = new Map([
     [HOST_A, computerEntry({ kind: "user", id: VIEWER })],
   ]);
   world.ownership = new Map();
-  useSideTabStripStore.setState({
-    excludedEnvironmentIds: [],
-    foldedSectionKeys: [],
-  });
+  useSideTabStripStore.setState({ groupBy: "none", foldedSectionKeys: [] });
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });

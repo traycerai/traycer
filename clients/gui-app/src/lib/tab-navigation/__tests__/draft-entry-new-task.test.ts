@@ -105,7 +105,6 @@ function publishTarget(): void {
   published.push(
     registerNewTaskTarget({
       spec: SPEC,
-      environments: [],
       navigate: dormant,
       answered: true,
     }),
@@ -161,7 +160,7 @@ describe("a window landing on /draft/new with nothing restored", () => {
     publishTarget();
     observeDraftNew(makeNavigate().navigate);
 
-    startNewTask({ replace: false, environmentId: null });
+    startNewTask({ replace: false });
 
     expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
   });

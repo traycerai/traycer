@@ -879,7 +879,6 @@ async function mountVerifiedPendingStart(options: PendingStartOptions) {
     };
     stopTarget = registerNewTaskTarget({
       spec,
-      environments: [],
       navigate: router.navigate,
       answered: false,
     });

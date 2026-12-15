@@ -251,6 +251,50 @@ function setListing(tasks: ListTaskLight[]): void {
     });
   });
 }
+const LISTING_VIEWER = "user-1";
+const LISTING_OTHER = "user-2";
+
+/** A cloud task listed as `owner`'s, with a direct permission for `permissionUserId`, if any. */
+function listedCloudTask(
+  id: string,
+  owner: string,
+  permissionUserId: string | null,
+): ListTaskLight {
+  return {
+    epic: {
+      light: {
+        id,
+        title: id,
+        initialUserPrompt: "",
+        ticketCount: 0,
+        specCount: 0,
+        storyCount: 0,
+        reviewCount: 0,
+        status: "draft",
+        createdAt: 0,
+        updatedAt: 0,
+        createdBy: owner,
+        version: "1.0.0",
+      },
+      permission:
+        permissionUserId === null
+          ? null
+          : {
+              role: "editor",
+              accessType: "direct",
+              userId: permissionUserId,
+              grantedBy: owner,
+              grantedAt: 0,
+            },
+      repos: [],
+      workspaces: [],
+      roomInfo: null,
+    },
+    pinned: false,
+    home: "cloud",
+  };
+}
+
 vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", async (importOriginal) => {
   const { useSyncExternalStore } = await import("react");
   const subscribe = (listener: () => void): (() => void) => {
@@ -553,17 +597,6 @@ function NewTaskTarget(): null {
             hostId: null,
           },
         },
-        // The list's Personal, which its + asks for by id.
-        environments: [
-          {
-            id: "personal",
-            directoryId: null,
-            ownerId: null,
-            bucket: "personal",
-            label: "Personal",
-            hostId: null,
-          },
-        ],
         navigate,
         answered: true,
       }),
@@ -699,6 +732,7 @@ function resetStores(): void {
     widthPx: 240,
     collapsed: false,
     dragCollapsed: null,
+    groupBy: "none",
   });
   useAuthStore.setState({ status: "signed-in", profile: AUTH_PROFILE });
 }
@@ -4169,12 +4203,21 @@ describe("<SideTabStrip />", () => {
     it("describes a folded section's toggle by the mark its hidden rows show", async () => {
       openEpicTabs(["Alpha", "Beta", "Gamma"]);
       markTasks(false);
-      useSideTabStripStore.setState({ foldedSectionKeys: ["shared"] });
+      // Alpha is the person's own and open; the other two sit under Shared, so
+      // the environment grouping has a heading to fold them under.
+      listing.viewerId = LISTING_VIEWER;
+      listing.tasks = [
+        listedCloudTask("e-alpha", LISTING_VIEWER, null),
+        listedCloudTask("e-beta", LISTING_OTHER, LISTING_OTHER),
+        listedCloudTask("e-gamma", LISTING_OTHER, LISTING_OTHER),
+      ];
+      useSideTabStripStore.setState({
+        groupBy: "environment",
+        foldedSectionKeys: ["shared"],
+      });
       await renderStrip("/elsewhere", LEFT_STRIP);
 
-      const toggle = screen.getByRole("button", {
-        name: "Shared with me, 3 open",
-      });
+      const toggle = screen.getByRole("button", { name: "Shared, 2 open" });
       expect(toggle.getAttribute("aria-expanded")).toBe("false");
       expect(descriptionOf("button", toggle)).toBe("Needs you");
     });
@@ -4726,8 +4769,6 @@ describe("<SideTabStrip />", () => {
     });
 
     describe("the task list's environment headings", () => {
-      const VIEWER = "user-1";
-      const OTHER = "user-2";
       const EMPTY_COMPUTER_LIST = "empty-computer-list";
 
       afterEach(() => {
@@ -4736,74 +4777,36 @@ describe("<SideTabStrip />", () => {
           .forgetLocalGroupHosts(EMPTY_COMPUTER_LIST);
       });
 
-      function listedCloudTask(
-        id: string,
-        owner: string,
-        permissionUserId: string | null,
-      ): ListTaskLight {
-        return {
-          epic: {
-            light: {
-              id,
-              title: id,
-              initialUserPrompt: "",
-              ticketCount: 0,
-              specCount: 0,
-              storyCount: 0,
-              reviewCount: 0,
-              status: "draft",
-              createdAt: 0,
-              updatedAt: 0,
-              createdBy: owner,
-              version: "1.0.0",
-            },
-            permission:
-              permissionUserId === null
-                ? null
-                : {
-                    role: "editor",
-                    accessType: "direct",
-                    userId: permissionUserId,
-                    grantedBy: owner,
-                    grantedAt: 0,
-                  },
-            repos: [],
-            workspaces: [],
-            roomInfo: null,
-          },
-          pinned: false,
-          home: "cloud",
-        };
-      }
-
       /** Alpha in Personal and an empty computer group, with Beta open too. */
       async function renderPersonalAlpha(): Promise<HTMLElement> {
         useHostLocalTasksStore
           .getState()
           .reportLocalGroupHosts(EMPTY_COMPUTER_LIST, ["host-empty"]);
-        listing.viewerId = VIEWER;
-        listing.tasks = [listedCloudTask("e-alpha", VIEWER, null)];
+        listing.viewerId = LISTING_VIEWER;
+        listing.tasks = [listedCloudTask("e-alpha", LISTING_VIEWER, null)];
         openEpicTabs(["Alpha", "Beta"]);
         return renderStrip("/elsewhere", LEFT_STRIP);
       }
 
       const betaShared = [
-        listedCloudTask("e-alpha", VIEWER, null),
-        listedCloudTask("e-beta", OTHER, OTHER),
+        listedCloudTask("e-alpha", LISTING_VIEWER, null),
+        listedCloudTask("e-beta", LISTING_OTHER, LISTING_OTHER),
       ];
 
       it("builds fixtures the protocol accepts", () => {
         expect(
-          listTaskLightSchema.safeParse(listedCloudTask("e-a", VIEWER, null))
-            .success,
+          listTaskLightSchema.safeParse(
+            listedCloudTask("e-a", LISTING_VIEWER, null),
+          ).success,
         ).toBe(true);
         expect(
-          listTaskLightSchema.safeParse(listedCloudTask("e-b", OTHER, OTHER))
-            .success,
+          listTaskLightSchema.safeParse(
+            listedCloudTask("e-b", LISTING_OTHER, LISTING_OTHER),
+          ).success,
         ).toBe(true);
       });
 
-      it("draws a section for every group with its heading, even while every task is in one group", async () => {
+      it("draws one run of rows, under no heading, while every task is in one group", async () => {
         const strip = await renderPersonalAlpha();
 
         const tablist = within(strip).getByRole("tablist", {
@@ -4811,29 +4814,33 @@ describe("<SideTabStrip />", () => {
         });
         expect(within(tablist).getAllByRole("tab")).toHaveLength(2);
         expect(
-          within(tablist).getByRole("button", {
-            name: "Personal, 2 open",
-          }),
-        ).toBeTruthy();
+          within(tablist).queryByRole("button", { name: /, \d+ open$/ }),
+        ).toBeNull();
         const rows = screen
           .getByTestId("tab-epic-e-alpha")
           .closest("[data-strip-section]");
         expect(rows?.className).toBe(TASK_LIST_SECTION_ROWS_CLASS);
       });
 
-      it("adds a Shared with me section, after every environment, once a task sits in it", async () => {
+      it("adds a Shared section, after every environment holding a row, once a task sits in it", async () => {
+        useSideTabStripStore.setState({ groupBy: "environment" });
         const strip = await renderPersonalAlpha();
         setListing(betaShared);
 
         const tablist = within(strip).getByRole("tablist", {
           name: "Open tabs",
         });
-        expect(await within(tablist).findByText("Shared with me")).toBeTruthy();
+        expect(
+          await within(tablist).findByRole("button", {
+            name: "Shared, 1 open",
+          }),
+        ).toBeTruthy();
+        // The computer's group holds no row, so it has no heading.
         expect(
           Array.from(tablist.querySelectorAll("[data-task-list-section]")).map(
             (section) => section.getAttribute("data-task-list-section"),
           ),
-        ).toEqual(["personal", "local:host-empty", "shared"]);
+        ).toEqual(["personal", "shared"]);
         expect(
           Array.from(tablist.querySelectorAll("[data-strip-section]")).map(
             (rows) => rows.className,
@@ -4841,62 +4848,87 @@ describe("<SideTabStrip />", () => {
         ).toEqual([TASK_LIST_SECTION_ROWS_CLASS, TASK_LIST_SECTION_ROWS_CLASS]);
       });
 
-      it("keeps a focused row, and its node, as a second group comes and goes", async () => {
-        await renderPersonalAlpha();
-        const alpha = screen.getByTestId("tab-epic-e-alpha");
-        act(() => {
-          alpha.focus();
+      // A second group coming or going changes what the list draws, never the
+      // rows under the first: the same node keeps its focus and its rename.
+      describe.each([
+        {
+          groupBy: "none",
+          shown: () => screen.queryByTestId("task-list-row-people"),
+        },
+        {
+          groupBy: "environment",
+          shown: () => screen.queryByRole("button", { name: "Shared, 1 open" }),
+        },
+      ] as const)("with the stored grouping $groupBy", ({ groupBy, shown }) => {
+        beforeEach(() => {
+          useSideTabStripStore.setState({ groupBy });
         });
-        expect(document.activeElement).toBe(alpha);
 
-        setListing(betaShared);
-        await screen.findByText("Shared with me");
-        expect(screen.getByTestId("tab-epic-e-alpha")).toBe(alpha);
-        expect(document.activeElement).toBe(alpha);
+        it("keeps a focused row, and its node, as a second group comes and goes", async () => {
+          await renderPersonalAlpha();
+          const alpha = screen.getByTestId("tab-epic-e-alpha");
+          act(() => {
+            alpha.focus();
+          });
+          expect(document.activeElement).toBe(alpha);
 
-        setListing([listedCloudTask("e-alpha", VIEWER, null)]);
-        await waitFor(() => {
-          expect(screen.queryByText("Shared with me")).toBeNull();
+          setListing(betaShared);
+          await waitFor(() => {
+            expect(shown()).not.toBeNull();
+          });
+          expect(screen.getByTestId("tab-epic-e-alpha")).toBe(alpha);
+          expect(document.activeElement).toBe(alpha);
+
+          setListing([listedCloudTask("e-alpha", LISTING_VIEWER, null)]);
+          await waitFor(() => {
+            expect(shown()).toBeNull();
+          });
+          expect(screen.getByTestId("tab-epic-e-alpha")).toBe(alpha);
+          expect(document.activeElement).toBe(alpha);
         });
-        expect(screen.getByTestId("tab-epic-e-alpha")).toBe(alpha);
-        expect(document.activeElement).toBe(alpha);
-      });
 
-      it("keeps a rename in progress, its input and its text, as a second group comes and goes", async () => {
-        await renderPersonalAlpha();
-        fireEvent.contextMenu(screen.getByTestId("tab-epic-e-alpha"));
-        fireEvent.click(await screen.findByText("Edit Title"));
-        const input = await screen.findByTestId("tab-title-input-epic-e-alpha");
-        fireEvent.change(input, { target: { value: "Alpha renamed" } });
-        act(() => {
-          input.focus();
+        it("keeps a rename in progress, its input and its text, as a second group comes and goes", async () => {
+          await renderPersonalAlpha();
+          fireEvent.contextMenu(screen.getByTestId("tab-epic-e-alpha"));
+          fireEvent.click(await screen.findByText("Edit Title"));
+          const input = await screen.findByTestId(
+            "tab-title-input-epic-e-alpha",
+          );
+          fireEvent.change(input, { target: { value: "Alpha renamed" } });
+          act(() => {
+            input.focus();
+          });
+          expect(document.activeElement).toBe(input);
+
+          setListing(betaShared);
+          await waitFor(() => {
+            expect(shown()).not.toBeNull();
+          });
+          expect(screen.getByTestId("tab-title-input-epic-e-alpha")).toBe(
+            input,
+          );
+          expect(document.activeElement).toBe(input);
+          expect((input as HTMLInputElement).value).toBe("Alpha renamed");
+
+          setListing([listedCloudTask("e-alpha", LISTING_VIEWER, null)]);
+          await waitFor(() => {
+            expect(shown()).toBeNull();
+          });
+          expect(screen.getByTestId("tab-title-input-epic-e-alpha")).toBe(
+            input,
+          );
+          expect(document.activeElement).toBe(input);
+          expect((input as HTMLInputElement).value).toBe("Alpha renamed");
         });
-        expect(document.activeElement).toBe(input);
-
-        setListing(betaShared);
-        await screen.findByText("Shared with me");
-        expect(screen.getByTestId("tab-title-input-epic-e-alpha")).toBe(input);
-        expect(document.activeElement).toBe(input);
-        expect((input as HTMLInputElement).value).toBe("Alpha renamed");
-
-        setListing([listedCloudTask("e-alpha", VIEWER, null)]);
-        await waitFor(() => {
-          expect(screen.queryByText("Shared with me")).toBeNull();
-        });
-        expect(screen.getByTestId("tab-title-input-epic-e-alpha")).toBe(input);
-        expect(document.activeElement).toBe(input);
-        expect((input as HTMLInputElement).value).toBe("Alpha renamed");
       });
     });
 
-    it("starts a new task from a section's + button, as every New task control does", async () => {
+    it("starts a new task from the list's + button, as every New task control does", async () => {
       openEpicTabs(["Alpha"]);
       const router = buildRouter("/elsewhere", LEFT_STRIP, undefined);
       render(<RouterProvider router={router} />);
       await screen.findByTestId("side-tab-strip");
-      const plus = await screen.findByRole("button", {
-        name: "New task in Personal",
-      });
+      const plus = await screen.findByRole("button", { name: "New task" });
 
       fireEvent.click(plus);
       expect(screen.queryByRole("menu")).toBeNull();
