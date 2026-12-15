@@ -92,13 +92,17 @@ export function probeLocalHostEndpoint(
       ? createTlsConnection({ host, port, rejectUnauthorized: false })
       : createConnection({ host, port });
 
+    // One deadline for the whole probe, from the connection's start. A socket
+    // timeout restarts on every chunk, so a peer sending a partial answer a
+    // byte at a time would hold the probe open for as long as it kept sending.
+    const deadline = setTimeout(() => settle(false), timeoutMs);
     const settle = (result: boolean): void => {
+      clearTimeout(deadline);
       socket.removeAllListeners();
       socket.destroy();
       resolve(result);
     };
 
-    socket.setTimeout(timeoutMs);
     socket.once(secure ? "secureConnect" : "connect", () => {
       socket.write(request.join("\r\n"));
     });
@@ -113,11 +117,9 @@ export function probeLocalHostEndpoint(
       if (!response.includes("\r\n\r\n")) return;
       settle(isUpgradeAccepted(response));
     });
-    socket.once("timeout", () => settle(false));
     socket.once("error", () => settle(false));
-    // A peer that closes without a complete answer is no answer. A clean
-    // close also clears the socket timeout, so without this the promise
-    // would never settle.
+    // A peer that closes without a complete answer is no answer, at once
+    // rather than at the deadline.
     socket.once("close", () => settle(false));
   });
 }

@@ -45,6 +45,8 @@ let diskValue: HostRemovalState;
 let loadCalls: number;
 let deferNextLoad: boolean;
 let capturedLoads: Array<{ gate: Deferred; snapshot: HostRemovalState }>;
+// Called when a load is captured, so a test waits on the load itself.
+let onLoadCaptured: (() => void) | null;
 
 vi.mock("electron", () => ({
   app: {
@@ -72,6 +74,7 @@ vi.mock("../../app/json-file-store", () => ({
         deferNextLoad = false;
         const entry = { gate: deferred(), snapshot: { ...diskValue } };
         capturedLoads.push(entry);
+        onLoadCaptured?.();
         return entry.gate.promise;
       }
       return Promise.resolve({ ...diskValue });
@@ -93,7 +96,23 @@ const {
   clearHostRemovedByUser,
   isHostRemovedByUser,
   markHostRemovedByUser,
+  onHostRemovalStateChanged,
 } = await import("../host-removal-state");
+
+/**
+ * Starts a mark and returns it, in an object, once its readback load is held
+ * open. (A bare promise returned from an async function would be awaited.)
+ */
+async function markWithReadbackHeld(): Promise<{
+  readonly marking: Promise<void>;
+}> {
+  const captured = Promise.withResolvers<void>();
+  onLoadCaptured = captured.resolve;
+  deferNextLoad = true;
+  const marking = markHostRemovedByUser();
+  await captured.promise;
+  return { marking };
+}
 
 /** Release captured load N with the disk snapshot it would really have read. */
 function releaseCapturedLoad(index: number): void {
@@ -107,6 +126,7 @@ describe("host-removal-state: initial load vs completed mutation", () => {
     loadCalls = 0;
     deferNextLoad = false;
     capturedLoads = [];
+    onLoadCaptured = null;
     __resetHostRemovalStateForTest();
   });
 
@@ -169,5 +189,47 @@ describe("host-removal-state: initial load vs completed mutation", () => {
     // Cached now: no further loads.
     await expect(isHostRemovedByUser()).resolves.toBe(true);
     expect(loadCalls).toBe(1);
+  });
+
+  it("a stale mark readback cannot overwrite a clear that began after the mark did", async () => {
+    const { marking } = await markWithReadbackHeld();
+    // Called, not awaited: the clear may be queued behind the mark, and the
+    // readback is released while it is still pending.
+    const clearing = clearHostRemovedByUser();
+    releaseCapturedLoad(0);
+    // The mark's readback was good and the clear followed it: both succeed.
+    await Promise.all([marking, clearing]);
+
+    await expect(isHostRemovedByUser()).resolves.toBe(false);
+    expect(diskValue).toEqual({ removedByUser: false });
+  });
+
+  it("a mark begun from the clear's change notification is not undone by the clear's own save", async () => {
+    await markHostRemovedByUser();
+    const reentry: { marking: Promise<void> | null } = { marking: null };
+    const stop = onHostRemovalStateChanged(() => {
+      // Detached first, so the nested mark's own notification does not recurse.
+      stop();
+      reentry.marking = markHostRemovedByUser();
+    });
+
+    const clearing = clearHostRemovedByUser();
+    await Promise.all([clearing, reentry.marking]);
+
+    expect(reentry.marking).not.toBeNull();
+    await expect(isHostRemovedByUser()).resolves.toBe(true);
+    expect(diskValue).toEqual({ removedByUser: true });
+  });
+
+  it("a mark whose readback shows nothing on disk fails, and a clear that began meanwhile stays", async () => {
+    const { marking } = await markWithReadbackHeld();
+    const clearing = clearHostRemovedByUser();
+    // The held readback reports the write was lost.
+    capturedLoads[0].gate.resolve({ removedByUser: false });
+
+    await expect(marking).rejects.toThrow(/persist host removal state/);
+    await clearing;
+    await expect(isHostRemovedByUser()).resolves.toBe(false);
+    expect(diskValue).toEqual({ removedByUser: false });
   });
 });

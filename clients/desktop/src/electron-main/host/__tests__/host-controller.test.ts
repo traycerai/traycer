@@ -13,7 +13,6 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -450,6 +449,27 @@ vi.mock("@traycer-clients/shared/host-update/lock", async (importOriginal) => {
       updateLockAsk.onAsk?.(args[0].reason);
       return acquisition;
     },
+  };
+});
+
+// The broadcaster's change check asks the endpoint a real HEAD. Under fake
+// timers its absolute deadline can pass before that I/O settles, so a case that
+// needs a quiet check answers it here instead (the loopback HEAD is measured in
+// `local-host-endpoint.test.ts` and the broadcaster suite). While `enabled` it
+// answers every such HEAD; the real WebSocket upgrade probe is never touched.
+const headStub = vi.hoisted(() => ({ enabled: false }));
+
+vi.mock("../local-host-endpoint", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../local-host-endpoint")>();
+  return {
+    ...actual,
+    probeLocalHostEndpoint: (
+      ...args: Parameters<typeof actual.probeLocalHostEndpoint>
+    ) =>
+      headStub.enabled && args[1].kind === "answer"
+        ? Promise.resolve(true)
+        : actual.probeLocalHostEndpoint(...args),
   };
 });
 
@@ -4335,7 +4355,6 @@ describe("host controller status: consumer-boundary gaps", () => {
     );
     let monitor: PendingActivationIdleMonitor | null = null;
     let disposeHarness: (() => void) | null = null;
-    let closeServer: (() => Promise<void>) | null = null;
     let usingFakeTimers = false;
     const cleanup = async (): Promise<void> => {
       attemptRecordUnreadable.remaining = 0;
@@ -4347,31 +4366,16 @@ describe("host controller status: consumer-boundary gaps", () => {
       if (originalPlatform !== undefined) {
         Object.defineProperty(process, "platform", originalPlatform);
       }
-      if (closeServer !== null) {
-        await closeServer();
-      }
+      headStub.enabled = false;
     };
     try {
       Object.defineProperty(process, "platform", {
         configurable: true,
         value: "darwin",
       });
-      const server = createServer((_request, response) => {
-        response.writeHead(200).end();
-      });
-      await new Promise<void>((resolve) => {
-        server.listen(0, "127.0.0.1", resolve);
-      });
-      closeServer = () =>
-        new Promise<void>((resolve) => {
-          server.close(() => resolve());
-          server.closeAllConnections();
-        });
-      const address = server.address();
-      if (address === null || typeof address === "string") {
-        throw new Error("expected a TCP address");
-      }
-      const websocketUrl = `ws://127.0.0.1:${address.port}/rpc`;
+      // The host's HEAD answers deterministically: see `headStub`.
+      headStub.enabled = true;
+      const websocketUrl = "ws://127.0.0.1:4000/rpc";
 
       const target: BoundIdleTarget = {
         kind: "host",
@@ -4488,16 +4492,6 @@ describe("host controller status: consumer-boundary gaps", () => {
     // The host's HEAD liveness endpoint keeps answering, so the change check
     // agrees with the healthy publication and never re-reads on its own. Only
     // the controller's WebSocket upgrade probe fails, once, for a direct read.
-    const server = createServer((_request, response) => {
-      response.writeHead(200).end();
-    });
-    await new Promise<void>((resolve) => {
-      server.listen(0, "127.0.0.1", resolve);
-    });
-    const address = server.address();
-    if (address === null || typeof address === "string") {
-      throw new Error("expected a TCP address");
-    }
     writeInstallRecord("production", {
       version: "1.8.0",
       runtimeVersion: "1.8.0",
@@ -4512,12 +4506,13 @@ describe("host controller status: consumer-boundary gaps", () => {
     });
     const { bridge, consumerDeliveries, dispose } = consumerHarness(
       controller,
-      `ws://127.0.0.1:${address.port}/rpc`,
+      "ws://127.0.0.1:4000/rpc",
     );
 
     vi.useFakeTimers();
     registerHostControllerStatusBroadcast(bridge);
     try {
+      headStub.enabled = true;
       await vi.advanceTimersByTimeAsync(CHANGE_CHECK_MS + 500);
       await vi.waitFor(() => expect(consumerDeliveries).toHaveLength(1));
       expect(consumerDeliveries[0]).toMatchObject({
@@ -4554,10 +4549,7 @@ describe("host controller status: consumer-boundary gaps", () => {
     } finally {
       dispose();
       vi.useRealTimers();
-      await new Promise<void>((resolve) => {
-        server.close(() => resolve());
-        server.closeAllConnections();
-      });
+      headStub.enabled = false;
     }
   });
 
@@ -4869,16 +4861,6 @@ describe("host controller status: consumer-boundary gaps", () => {
   });
 
   it("pushes recovered reachability after a one-shot upgrade failure when an unrelated attempt read fails only on the repair read", async () => {
-    const server = createServer((_request, response) => {
-      response.writeHead(200).end();
-    });
-    await new Promise<void>((resolve) => {
-      server.listen(0, "127.0.0.1", resolve);
-    });
-    const address = server.address();
-    if (address === null || typeof address === "string") {
-      throw new Error("expected a TCP address");
-    }
     writeInstallRecord("production", {
       version: "1.8.0",
       runtimeVersion: "1.8.0",
@@ -4893,12 +4875,13 @@ describe("host controller status: consumer-boundary gaps", () => {
     });
     const { bridge, consumerDeliveries, dispose } = consumerHarness(
       controller,
-      `ws://127.0.0.1:${address.port}/rpc`,
+      "ws://127.0.0.1:4000/rpc",
     );
 
     vi.useFakeTimers();
     registerHostControllerStatusBroadcast(bridge);
     try {
+      headStub.enabled = true;
       await vi.advanceTimersByTimeAsync(CHANGE_CHECK_MS + 500);
       await vi.waitFor(() => expect(consumerDeliveries).toHaveLength(1));
       expect(consumerDeliveries[0]).toMatchObject({
@@ -4936,10 +4919,7 @@ describe("host controller status: consumer-boundary gaps", () => {
       attemptRecordUnreadable.remaining = 0;
       dispose();
       vi.useRealTimers();
-      await new Promise<void>((resolve) => {
-        server.close(() => resolve());
-        server.closeAllConnections();
-      });
+      headStub.enabled = false;
     }
   });
 

@@ -978,6 +978,35 @@ describe("registerHostControllerStatusBroadcast: change check", () => {
     dispose(bridge);
   });
 
+  it("publishes a host that refuses connections as unreachable at the next check, with no probe budget to wait out", async () => {
+    const hostController = fakeHostController(false);
+    hostController.readProbesUrl = HOST_URL;
+    publishReachable(hostController, true);
+    const bridge = fakeBridge(hostController);
+    bridge.host.snapshot = snapshotAt(HOST_URL);
+    registerHostControllerStatusBroadcast(bridge);
+    const published: Array<{
+      readonly at: number;
+      readonly reachable: boolean;
+    }> = [];
+    onHostControllerStatusBroadcast(bridge, (status) => {
+      published.push({ at: Date.now(), reachable: status.reachable });
+    });
+    await vi.advanceTimersByTimeAsync(CHANGE_CHECK_MS);
+    const refusedAt = Date.now();
+    probeStub.answer = "refused";
+    publishReachable(hostController, false);
+
+    await vi.advanceTimersByTimeAsync(CHANGE_CHECK_MS - 1);
+    expect(published.filter((entry) => !entry.reachable)).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+
+    const unreachable = published.filter((entry) => !entry.reachable);
+    expect(unreachable).toHaveLength(1);
+    expect(unreachable[0].at - refusedAt).toBe(CHANGE_CHECK_MS);
+    dispose(bridge);
+  });
+
   // The snapshot is replaced without a `change` event, so only the check can
   // see it.
   it.each([
@@ -1282,7 +1311,7 @@ describe("registerHostControllerStatusBroadcast: what the old poll would have ca
     dispose(bridge);
   });
 
-  it("treats a host that has not answered within the full read's own endpoint budget as silent", async () => {
+  it("starts a full read when the liveness probe has gone unanswered for the endpoint budget", async () => {
     const hostController = fakeHostController(false);
     publishReachable(hostController, true);
     const bridge = fakeBridge(hostController);

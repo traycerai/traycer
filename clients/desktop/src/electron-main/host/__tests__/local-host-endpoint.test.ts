@@ -137,6 +137,44 @@ async function settlesWithinASecond(
   }
 }
 
+/**
+ * A loopback server that keeps a partial reply coming: `first` on the request,
+ * then one more `next` byte every few milliseconds for as long as the peer
+ * listens, so the peer is never idle but never gets a complete answer. `closed`
+ * settles when the peer closes the connection.
+ */
+async function drippingServer(
+  first: string,
+  next: string,
+): Promise<{ readonly url: string; readonly closed: Promise<void> }> {
+  const closed = Promise.withResolvers<void>();
+  const sockets = new Set<Socket>();
+  const server: TcpServer = createTcpServer((socket) => {
+    sockets.add(socket);
+    let dripping: NodeJS.Timeout | undefined;
+    socket.once("data", () => {
+      socket.write(first);
+      dripping = setInterval(() => socket.write(next), 10);
+    });
+    socket.on("error", () => undefined);
+    socket.once("close", () => {
+      clearInterval(dripping);
+      closed.resolve();
+    });
+  });
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  closers.push(() => {
+    for (const socket of sockets) socket.destroy();
+    server.close();
+  });
+  return {
+    url: `ws://127.0.0.1:${portOf(server)}/rpc`,
+    closed: closed.promise,
+  };
+}
+
 describe("probeLocalHostEndpoint: the loopback guard", () => {
   it.each([
     { hostname: "localhost", why: "a name, which a resolver places" },
@@ -374,4 +412,29 @@ describe("probeLocalHostEndpoint: upgrade", () => {
       probeLocalHostEndpoint(server.url, UPGRADE, WITHIN),
     ).resolves.toBe(false);
   });
+});
+
+describe("probeLocalHostEndpoint: one deadline for the whole probe", () => {
+  // The probe's timeout is short and the peer is never idle for it, so only a
+  // deadline that does not restart on each chunk can settle the probe in time.
+  it.each([
+    { question: "answer", ask: ANSWER, first: "HTTP/1.1 20", next: "0" },
+    {
+      question: "upgrade",
+      ask: UPGRADE,
+      first: "HTTP/1.1 101 Switching Protocols\r\n",
+      next: "X-Pad: 1\r\n",
+    },
+  ])(
+    "settles false for the $question question when a partial reply keeps arriving, and closes the connection",
+    async ({ ask, first, next }) => {
+      const server = await drippingServer(first, next);
+
+      await expect(
+        settlesWithinASecond(probeLocalHostEndpoint(server.url, ask, 150)),
+      ).resolves.toBe(false);
+
+      await server.closed;
+    },
+  );
 });

@@ -26,6 +26,10 @@ const DEFAULT_STATE: HostRemovalState = { removedByUser: false };
 let store: JsonFileStore<HostRemovalState> | null = null;
 let cached: HostRemovalState | null = null;
 let loadInFlight: Promise<HostRemovalState> | null = null;
+// Each `mark` / `clear` is numbered as it starts; `adoptedMutation` is the
+// number of the one whose value the cache holds.
+let lastMutation = 0;
+let adoptedMutation = 0;
 const changeListeners = new Set<() => void>();
 
 export function hostRemovalStatePath(): string {
@@ -99,7 +103,18 @@ export function onHostRemovalStateChanged(listener: () => void): () => void {
   };
 }
 
-function adopt(next: HostRemovalState): void {
+/**
+ * Caches `next` for mutation number `mutation`, unless the cache already holds
+ * this mutation or a later one; a reset counts as holding every mutation
+ * started before it. Both writers queue their save as they start, before any
+ * listener runs, so the store writes in start order. A mark caches only after
+ * its readback, which can finish after a later clear has written and been
+ * cached; caching the mark then would leave the cache true while the disk says
+ * false.
+ */
+function adopt(mutation: number, next: HostRemovalState): void {
+  if (mutation <= adoptedMutation) return;
+  adoptedMutation = mutation;
   const changed = cached?.removedByUser !== next.removedByUser;
   cached = next;
   if (!changed) return;
@@ -114,6 +129,8 @@ function adopt(next: HostRemovalState): void {
 
 /** Mark the device as removed-by-user and persist it. */
 export async function markHostRemovedByUser(): Promise<void> {
+  lastMutation += 1;
+  const mutation = lastMutation;
   const store = getStore();
   const next: HostRemovalState = { removedByUser: true };
   await store.save(next);
@@ -128,15 +145,20 @@ export async function markHostRemovedByUser(): Promise<void> {
   if (!persisted.removedByUser) {
     throw new Error("Failed to persist host removal state to disk");
   }
-  adopt(next);
+  adopt(mutation, next);
   log.info("[host-removal] marked removed by user");
 }
 
 /** Clear the sentinel so the next ensure reinstalls the host. */
 export async function clearHostRemovedByUser(): Promise<void> {
+  lastMutation += 1;
+  const mutation = lastMutation;
   const next: HostRemovalState = { removedByUser: false };
-  adopt(next);
-  await getStore().save(next);
+  // Queued before the listeners run: one of them may start a mark, whose
+  // write must land after this one.
+  const saving = getStore().save(next);
+  adopt(mutation, next);
+  await saving;
   log.info("[host-removal] cleared removed-by-user");
 }
 
@@ -151,5 +173,7 @@ export function __resetHostRemovalStateForTest(): void {
   store = null;
   cached = null;
   loadInFlight = null;
+  // A mutation a previous case left in flight must not be cached in the next.
+  adoptedMutation = lastMutation;
   changeListeners.clear();
 }

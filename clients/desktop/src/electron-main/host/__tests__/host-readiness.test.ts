@@ -22,10 +22,13 @@ vi.mock("electron-log", () => ({
 // A re-check of an endpoint that does not answer is a call to the endpoint
 // probe: the process-identity read is skipped for it. The probe still runs for
 // real; this records when it was asked, and can hold it for `delayMs` of fake
-// time to stand in for a slow check.
+// time to stand in for a slow check. `running` holds each real probe from its
+// start (after the delay) to its settlement: it is real socket I/O with its own
+// deadline timer, so the fake clock must not move while one is in flight.
 const endpointProbe = vi.hoisted(() => ({
   askedAtMs: [] as number[],
   delayMs: 0,
+  running: new Set<Promise<boolean>>(),
 }));
 
 vi.mock("../local-host-endpoint", async (importOriginal) => {
@@ -42,7 +45,13 @@ vi.mock("../local-host-endpoint", async (importOriginal) => {
           setTimeout(resolve, endpointProbe.delayMs);
         });
       }
-      return actual.probeLocalHostEndpoint(...args);
+      const probing = actual.probeLocalHostEndpoint(...args);
+      endpointProbe.running.add(probing);
+      const done = (): void => {
+        endpointProbe.running.delete(probing);
+      };
+      void probing.then(done, done);
+      return probing;
     },
   };
 });
@@ -130,6 +139,12 @@ async function waitOnFakeClock(
   );
   wait.catch(() => undefined);
   while (answeredAtMs === null) {
+    // A real probe is socket I/O: let it settle before the clock moves, so its
+    // own deadline timer cannot be advanced past while it is still answering.
+    if (endpointProbe.running.size > 0) {
+      await Promise.allSettled([...endpointProbe.running]);
+      continue;
+    }
     // The clock moves only while the poll is asleep, so real I/O time never
     // counts against it.
     if (vi.getTimerCount() === 0) {
@@ -150,6 +165,7 @@ function useFakeClock(): void {
 afterEach(() => {
   endpointProbe.askedAtMs.length = 0;
   endpointProbe.delayMs = 0;
+  endpointProbe.running.clear();
   __setAsyncProcessLivenessReaderForTest(null);
   vi.useRealTimers();
 });
