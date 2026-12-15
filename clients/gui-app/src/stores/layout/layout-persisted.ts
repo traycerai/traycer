@@ -259,7 +259,9 @@ function readVersion11Rail(
 const VERSION_11_COMPARABLE_RAIL = readVersion11Rail(VERSION_11_RAIL);
 
 /** Whether a version-11 record's stored rail is the one version 11 shipped, untouched. */
-function isVersion11ShippedStoredRail(stored: Record<string, unknown>): boolean {
+function isVersion11ShippedStoredRail(
+  stored: Record<string, unknown>,
+): boolean {
   const rail = recordOrEmpty(stored.arrangement).rail;
   if (!Array.isArray(rail)) return false;
   return areRailsEqual(readVersion11Rail(rail), VERSION_11_COMPARABLE_RAIL);
