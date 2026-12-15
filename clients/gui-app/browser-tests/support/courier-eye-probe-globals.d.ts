@@ -14,5 +14,6 @@ interface Window {
     readonly openFind: () => void;
     readonly closeFind: () => void;
     readonly setMinimapSide: (side: "left" | "right") => void;
+    readonly insertLineAbove: () => void;
   };
 }

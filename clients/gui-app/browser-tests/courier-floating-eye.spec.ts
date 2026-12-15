@@ -449,3 +449,39 @@ test.describe("subagent drill-in in a real chat tile", () => {
     await expect(page.locator(EYE)).toHaveCount(1);
   });
 });
+
+test.describe("line inserted above the redrawn conversation", () => {
+  test.use({
+    viewport: { width: 1280, height: 800 },
+    deviceScaleFactor: 1,
+  });
+
+  test("moves the eye down with the new transcript after a view switch", async ({
+    page,
+  }) => {
+    await openScrollingChat(page, { width: null, detailed: false });
+
+    const floating = page.locator(FLOATING);
+    const transcript = page.locator(TRANSCRIPT).first();
+
+    // Switch view so the conversation remounts a new [data-chat-transcript].
+    await page.evaluate(() => window.__eyeProbe?.chooseView(true));
+    await expect(page.locator(EYE)).toHaveAttribute("aria-pressed", "true");
+    await expect(transcript).toBeVisible();
+    await nextFrames(page, 4);
+
+    const beforeTranscript = await box(transcript);
+    await page.evaluate(() => window.__eyeProbe?.insertLineAbove());
+    await expect(page.getByTestId("line-above-transcript")).toBeVisible();
+
+    await expect
+      .poll(async () => (await box(transcript)).y)
+      .toBeGreaterThanOrEqual(beforeTranscript.y + 30);
+
+    await expect
+      .poll(async () =>
+        Math.abs((await box(floating)).y - ((await box(transcript)).y + 6)),
+      )
+      .toBeLessThanOrEqual(1);
+  });
+});

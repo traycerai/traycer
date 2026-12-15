@@ -91,6 +91,7 @@ interface EyeProbe {
   readonly openFind: () => void;
   readonly closeFind: () => void;
   readonly setMinimapSide: (side: "left" | "right") => void;
+  readonly insertLineAbove: () => void;
 }
 
 declare global {
@@ -800,5 +801,20 @@ window.__eyeProbe = {
   setMinimapSide: (side) => {
     const layout = useLayoutStore.getState();
     layout.setArrangement({ ...layout.arrangement, minimapSide: side });
+  },
+  insertLineAbove: () => {
+    const transcript = document.querySelector("[data-chat-transcript]");
+    const parent = transcript?.parentElement;
+    if (
+      !(transcript instanceof HTMLElement) ||
+      !(parent instanceof HTMLElement)
+    ) {
+      throw new Error("missing transcript container");
+    }
+    const line = document.createElement("div");
+    line.dataset.testid = "line-above-transcript";
+    line.style.height = "40px";
+    line.style.flexShrink = "0";
+    parent.insertBefore(line, transcript);
   },
 };

@@ -44,16 +44,9 @@ afterEach(() => {
   useThemeLibraryStore.setState({ panelAnimations: true });
 });
 
-const realMatchMedia = window.matchMedia.bind(window);
-
-function stubCoarsePointer(coarse: boolean): void {
-  vi.spyOn(window, "matchMedia").mockImplementation(
-    (query: string): MediaQueryList =>
-      Object.defineProperty(realMatchMedia(query), "matches", {
-        configurable: true,
-        value: query === "(pointer: coarse)" ? coarse : false,
-      }),
-  );
+function tap(element: HTMLElement): void {
+  fireEvent.pointerDown(element, { pointerType: "touch" });
+  fireEvent.click(element, { detail: 1 });
 }
 
 function Default(): string {
@@ -241,15 +234,15 @@ describe("the view eye inside a ViewEyeSlot", () => {
   });
 });
 
-describe("the view eye on a touch screen", () => {
-  it("shows the new view's words for two seconds on tap, and a second tap restarts the timer", () => {
-    stubCoarsePointer(true);
+describe("the view eye on touch, mouse, and keyboard presses", () => {
+  it("shows the new view's words for two seconds on a touch tap (even with a fine primary pointer), and a second tap restarts the timer", () => {
+    expect(window.matchMedia("(pointer: coarse)").matches).toBe(false);
     vi.useFakeTimers();
     mount();
 
     expect(words().classList.contains("grid-cols-[1fr]")).toBe(false);
 
-    fireEvent.click(eye());
+    tap(eye());
     expect(words().textContent).toBe("Detailed view");
     expect(words().classList.contains("grid-cols-[1fr]")).toBe(true);
 
@@ -258,7 +251,7 @@ describe("the view eye on a touch screen", () => {
     });
     expect(words().classList.contains("grid-cols-[1fr]")).toBe(true);
 
-    fireEvent.click(eye());
+    tap(eye());
     expect(words().textContent).toBe("Focused view");
     expect(words().classList.contains("grid-cols-[1fr]")).toBe(true);
 
@@ -274,15 +267,14 @@ describe("the view eye on a touch screen", () => {
     expect(words().classList.contains("grid-cols-[0fr]")).toBe(true);
   });
 
-  it("opens the tooltip for two seconds on tap in a narrow ViewEyeSlot", () => {
-    stubCoarsePointer(true);
+  it("opens the tooltip for two seconds on a touch tap in a narrow ViewEyeSlot", () => {
     vi.useFakeTimers();
     const { button } = mountInSlot(100);
 
     expect(queryWords()).toBeNull();
     expect(screen.queryByRole("tooltip")).toBeNull();
 
-    fireEvent.click(button);
+    tap(button);
     expect(screen.getByRole("tooltip").textContent).toBe("Detailed view");
 
     act(() => {
@@ -296,16 +288,24 @@ describe("the view eye on a touch screen", () => {
     expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
-  it("does not open the words or narrow-slot tooltip on a fine pointer click", () => {
-    stubCoarsePointer(false);
+  it("does not open the words or narrow-slot tooltip on a mouse press", () => {
     mount();
 
-    fireEvent.click(eye());
+    fireEvent.pointerDown(eye(), { pointerType: "mouse" });
+    fireEvent.click(eye(), { detail: 1 });
     expect(words().classList.contains("grid-cols-[1fr]")).toBe(false);
     cleanup();
 
     const { button } = mountInSlot(100);
-    fireEvent.click(button);
+    fireEvent.pointerDown(button, { pointerType: "mouse" });
+    fireEvent.click(button, { detail: 1 });
     expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("does not open the words on a keyboard activation (click with detail 0)", () => {
+    mount();
+
+    fireEvent.click(eye(), { detail: 0 });
+    expect(words().classList.contains("grid-cols-[1fr]")).toBe(false);
   });
 });
