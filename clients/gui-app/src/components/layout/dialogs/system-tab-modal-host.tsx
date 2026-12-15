@@ -38,9 +38,9 @@ import { useRulesEditLifetime } from "@/components/settings/panels/permissions/r
  * hook, drives a single `<Dialog>`, and renders the kind-specific
  * content. Mounted in `__root.tsx` next to `<DesktopDialogHost />`.
  *
- * The modal adds a thin title bar (Close, and History's "Open as tab")
- * and the centered floating frame around the kind's body. Settings has
- * no "Open as tab": on a wide window it is only ever this modal.
+ * The modal adds a thin title bar with Close and the centered floating
+ * frame around the kind's body. On a wide window Settings and History are
+ * only ever this modal.
  */
 export function SystemTabModalHost(): ReactNode {
   const modal = useSystemTabModalController();
