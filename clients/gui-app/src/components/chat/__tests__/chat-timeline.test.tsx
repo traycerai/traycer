@@ -669,6 +669,49 @@ describe("ChatTimeline", () => {
     );
   });
 
+  it("draws the above and below edges around populated rows", async () => {
+    const messages = makeMessages(3);
+    const { container } = renderTimeline({
+      messages,
+      "data-testid": "timeline",
+      edges: {
+        above: "loading",
+        below: "failed",
+        onRetry: vi.fn(),
+        onShowMore: vi.fn(),
+      },
+    });
+
+    await settleLegendList();
+    await waitFor(() => {
+      expect(mountedMessageRows(container).length).toBe(3);
+      expect(rowIds(container)).toEqual(
+        expect.arrayContaining(["message-0", "message-1", "message-2"]),
+      );
+    });
+
+    const list = within(container).getByTestId("timeline");
+    const aboveEdge = within(list).getByTestId("chat-transcript-edge-above");
+    const belowEdge = within(list).getByTestId("chat-transcript-edge-below");
+    expect(
+      within(aboveEdge).getByRole("status", {
+        name: "Loading earlier messages",
+      }),
+    ).not.toBeNull();
+    expect(
+      within(belowEdge).getByText("Couldn't load newer messages"),
+    ).not.toBeNull();
+
+    const firstRow = list.querySelector('[data-message-id="message-0"]');
+    const lastRow = list.querySelector('[data-message-id="message-2"]');
+    expect(firstRow?.compareDocumentPosition(aboveEdge)).toBe(
+      Node.DOCUMENT_POSITION_PRECEDING,
+    );
+    expect(lastRow?.compareDocumentPosition(belowEdge)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+  });
+
   // Painted-chat lifecycle: the shared row
   // context previously carried `navigationHighlightedMessageId` directly, so
   // React's context propagation re-rendered EVERY mounted row - bypassing
