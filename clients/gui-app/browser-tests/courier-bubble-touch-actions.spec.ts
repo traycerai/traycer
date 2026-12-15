@@ -463,6 +463,9 @@ for (const phone of PHONES) {
       await page.evaluate(() =>
         window.__courierBubbleLineRoom?.setOwnActions("four"),
       );
+      await expect(
+        menuOf(page).getByRole("menuitem", { name: "Edit" }),
+      ).toHaveCount(0);
       await expect(dialogOf(page)).toHaveCount(1);
       await page.evaluate(() =>
         window.__courierBubbleLineRoom?.setOwnText("Own twelve edited"),
@@ -493,6 +496,7 @@ for (const phone of PHONES) {
       "emoji",
       "details",
       "hidden",
+      "tap",
       "words",
       "unmount",
     ] as const;
@@ -537,11 +541,18 @@ for (const phone of PHONES) {
             tile.setAttribute("aria-hidden", "true");
             tile.setAttribute("inert", "");
           });
-        } else if (path === "words") {
+        } else if (path === "tap") {
           await tapBubble(subject);
+        } else if (path === "words") {
+          await page.evaluate(() =>
+            window.__courierBubbleLineRoom?.setRunningText(
+              "block:running-three edited",
+            ),
+          );
         } else {
-          await page.goto("about:blank");
-          await openTouch(page, "&react=1");
+          await page.evaluate(() =>
+            window.__courierBubbleLineRoom?.unbindScope(),
+          );
         }
         await expectNoOverlay(page);
         await page.evaluate(() => window.__courierBubbleLineRoom?.appendSend());
@@ -635,7 +646,14 @@ for (const phone of PHONES) {
       await nextFrames(page, 2);
       await expect(dialogOf(page)).toHaveCount(1);
       await expect(menuOf(page)).toBeVisible();
-      const limit = 844 - 336;
+      const limit = await page.evaluate(() => {
+        const inset = Number.parseFloat(
+          getComputedStyle(document.documentElement).getPropertyValue(
+            "--keyboard-inset",
+          ),
+        );
+        return window.innerHeight - inset;
+      });
       for (const row of await menuOf(page).getByRole("menuitem").all()) {
         expect((await boxOf(row)).bottom).toBeLessThanOrEqual(limit + 1);
       }
@@ -1168,9 +1186,29 @@ for (const phone of PHONES) {
     test("rapid reselection keeps one overlay mounted", async ({ page }) => {
       await openTouch(page, "");
       const subject = await subjectOf(page, "Bot one:");
+      await page.evaluate(() => {
+        const root = document.documentElement;
+        root.dataset.focusWasOpen = "false";
+        root.dataset.focusClosed = "false";
+        const observer = new MutationObserver(() => {
+          const open =
+            document.querySelector('[data-testid="courier-focus"]') !== null;
+          if (open) root.dataset.focusWasOpen = "true";
+          else if (root.dataset.focusWasOpen === "true")
+            root.dataset.focusClosed = "true";
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+      });
       await tapBubble(subject);
       await expect(dialogOf(page)).toHaveCount(1);
       await tapBubble(subject);
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () => document.documentElement.dataset.focusClosed === "true",
+          ),
+        )
+        .toBe(true);
       await tapBubble(subject);
       await expect(dialogOf(page)).toHaveCount(1);
       await nextFrames(page, 12);
@@ -1258,7 +1296,7 @@ for (const phone of PHONES) {
       await openTouch(page, "");
       for (const text of ["Own one:", "Bot twelve line 1"]) {
         const subject = await subjectOf(page, text);
-        if (text === "Plain line 1") {
+        if (text === "Bot twelve line 1") {
           const view = await visibleTranscript(page);
           const bubble = await boxOf(subject.bubble);
           await page.locator(SCROLLER).evaluate(
@@ -1268,8 +1306,19 @@ for (const phone of PHONES) {
             bubble.top - view.top + 8,
           );
           await nextFrames(page, 8);
+          const clipped = await boxOf(subject.bubble);
+          expect(clipped.top < view.top || clipped.bottom > view.bottom).toBe(
+            true,
+          );
         }
-        await openOverlay(page, subject);
+        if (text === "Bot twelve line 1") {
+          const point = await bodyPointWithinVisibleList(subject);
+          await page.touchscreen.tap(point.x, point.y);
+          await expect(dialogOf(page)).toHaveCount(1);
+          await expect(menuOf(page)).toBeVisible();
+        } else {
+          await openOverlay(page, subject);
+        }
         for (const row of await menuOf(page).getByRole("menuitem").all()) {
           const box = await boxOf(row);
           expect(
@@ -1571,12 +1620,16 @@ test.describe("phone 390 keyboard dismissal", () => {
     await page.waitForFunction(
       () => document.documentElement.dataset.keyboardFocusout === "true",
     );
-    const inset = await page.evaluate(() =>
-      getComputedStyle(document.documentElement)
+    const keyboardState = await page.evaluate(() => ({
+      inset: getComputedStyle(document.documentElement)
         .getPropertyValue("--keyboard-inset")
         .trim(),
-    );
-    if (inset === "336px") await expectNoOverlay(page);
+      dialogCount: document.querySelectorAll('[data-testid="courier-focus"]')
+        .length,
+    }));
+    if (keyboardState.inset === "336px") {
+      expect(keyboardState.dialogCount).toBe(0);
+    }
 
     await page.waitForFunction(() => {
       const root = document.documentElement;
@@ -1627,6 +1680,56 @@ test.describe("phone 390 keyboard dismissal", () => {
       expect(sample.scrollTop).toBe(samples.initial.scrollTop);
     }
   });
+
+  test("a keyboard selection cancels the pending message tap", async ({
+    page,
+  }) => {
+    await openTouch(page, "&react=1");
+    const first = await subjectOf(page, "Tail");
+    const second = await subjectOf(page, "Plain line 1");
+    const composer = page.getByTestId("fixture-composer");
+    await composer.focus();
+    await page.evaluate(() =>
+      document.documentElement.style.setProperty("--keyboard-inset", "336px"),
+    );
+
+    const point = await bodyPointWithinVisibleList(first);
+    await page.touchscreen.tap(point.x, point.y);
+    await expect(composer).not.toBeFocused();
+    expect(
+      await page.evaluate(() =>
+        getComputedStyle(document.documentElement)
+          .getPropertyValue("--keyboard-inset")
+          .trim(),
+      ),
+    ).toBe("336px");
+    await expectNoOverlay(page);
+
+    await second.bubble.focus();
+    await page.keyboard.press("Enter");
+    await expect(dialogOf(page)).toHaveCount(1);
+    await expect(
+      second.group.locator("[data-courier-touch-trigger]"),
+    ).toHaveAttribute("aria-expanded", "true");
+    await expect(
+      first.group.locator("[data-courier-touch-trigger]"),
+    ).toHaveAttribute("aria-expanded", "false");
+
+    // With the keyboard gone, a tap still waiting opens once the chat has
+    // held still three frames.
+    await page.evaluate(() =>
+      document.documentElement.style.removeProperty("--keyboard-inset"),
+    );
+    await nextFrames(page, 12);
+
+    await expect(dialogOf(page)).toHaveCount(1);
+    await expect(
+      second.group.locator("[data-courier-touch-trigger]"),
+    ).toHaveAttribute("aria-expanded", "true");
+    await expect(
+      first.group.locator("[data-courier-touch-trigger]"),
+    ).toHaveAttribute("aria-expanded", "false");
+  });
 });
 
 for (const textFingerLiftsFirst of [true, false]) {
@@ -1665,7 +1768,7 @@ for (const textFingerLiftsFirst of [true, false]) {
       if (textFingerLiftsFirst) {
         await cdp.send("Input.dispatchTouchEvent", {
           type: "touchEnd",
-          touchPoints: [dimPoint],
+          touchPoints: [litPoint],
         });
         await cdp.send("Input.dispatchTouchEvent", {
           type: "touchEnd",
@@ -1674,7 +1777,7 @@ for (const textFingerLiftsFirst of [true, false]) {
       } else {
         await cdp.send("Input.dispatchTouchEvent", {
           type: "touchEnd",
-          touchPoints: [litPoint],
+          touchPoints: [dimPoint],
         });
         await cdp.send("Input.dispatchTouchEvent", {
           type: "touchEnd",

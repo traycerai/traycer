@@ -94,6 +94,8 @@ declare global {
       }>;
       /** Adds a send to the running turn, as the agent's next message would. */
       readonly appendSend: () => void;
+      /** Replaces the running turn's latest send while its row stays mounted. */
+      readonly setRunningText: (text: string) => void;
       /** Appends a bot row while the test keeps focus on a prior action. */
       readonly appendBotMessage: () => void;
       /** The text of the reply the message box holds, or `null`. */
@@ -102,6 +104,8 @@ declare global {
       readonly setEditable: (editable: boolean) => void;
       /** Binds the bot's chat (`?scope=late` starts without it), which mounts the actions of every message drawn. */
       readonly bindScope: () => void;
+      /** Removes the chat scope while leaving the transcript mounted. */
+      readonly unbindScope: () => void;
       /**
        * What the person's twelve-line message ("Own twelve") offers: only to
        * copy (the host has not stored it), the four actions, or those and Edit.
@@ -832,6 +836,9 @@ function Conversation(): ReactNode {
         readCourierReply({ hostId: HOST_ID, chatId: CHAT_ID })?.text ?? null,
       setEditable,
       bindScope: bindChats,
+      unbindScope: () => {
+        SESSION.store.setState({ chats: { allIds: [], byId: {} } });
+      },
       setOwnActions: (mode) => {
         setOwnActions(mode);
         setMessages((before) =>
@@ -884,6 +891,29 @@ function Conversation(): ReactNode {
               ? message
               : runningRow(message.createdAt, message.segments.length + 1),
           ),
+        );
+      },
+      setRunningText: (text) => {
+        setMessages((before) =>
+          before.map((message) => {
+            if (message.runState === null) return message;
+            const last = message.segments.at(-1);
+            if (
+              last === undefined ||
+              last.kind !== "tool" ||
+              last.agentMessageSend === null
+            ) {
+              return message;
+            }
+            const updated: ToolSegment = {
+              ...last,
+              agentMessageSend: { ...last.agentMessageSend, message: text },
+            };
+            return {
+              ...message,
+              segments: [...message.segments.slice(0, -1), updated],
+            };
+          }),
         );
       },
     };
