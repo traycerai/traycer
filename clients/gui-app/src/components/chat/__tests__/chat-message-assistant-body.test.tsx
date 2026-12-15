@@ -23,6 +23,10 @@ import {
   type CourierThreadMarks,
 } from "@/components/courier/courier-thread-marks";
 import { courierClockLabel } from "@/components/courier/courier-time-label";
+import {
+  usedReplyNextSteps,
+  UsedReplyNextStepsContext,
+} from "@/components/chat/segments/used-reply-next-steps";
 import { LayoutOverrideContext } from "@/lib/layout-overrides";
 import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -1661,6 +1665,34 @@ describe("the next steps a bot's reply offers", () => {
       );
 
       expect(screen.queryByTestId("traycer-next-steps")).toBeNull();
+    },
+  );
+
+  it.each(["Courier", "Detailed"] as const)(
+    "show a step the person already sent as used in the %s view, with no click",
+    (surface) => {
+      const reply =
+        REPLY_WITH_STEPS.kind === "tool"
+          ? { ...REPLY_WITH_STEPS, startedAt: 100 }
+          : REPLY_WITH_STEPS;
+      const used = usedReplyNextSteps([
+        { ...makeMessage(0, "assistant"), segments: [reply] },
+        { ...makeMessage(1, "user"), content: "Go ahead", createdAt: 200 },
+      ]);
+      render(
+        <UsedReplyNextStepsContext value={used}>
+          {replyView(surface, reply, { canSend: true, onSend: () => true })}
+        </UsedReplyNextStepsContext>,
+      );
+
+      expect(
+        screen.getByRole<HTMLButtonElement>("button", { name: "Go ahead" })
+          .disabled,
+      ).toBe(true);
+      expect(
+        screen.getByRole<HTMLButtonElement>("button", { name: "Hold off" })
+          .disabled,
+      ).toBe(false);
     },
   );
 });
