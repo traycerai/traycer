@@ -182,7 +182,7 @@ final class PushInstallationSecret {
         }
     }
 
-    Item read(String origin, String installationId, PushBindingStore.Run run) throws PushBindingStore.BindingException {
+    Item readForJob(String origin, String installationId, PushBindingStore.Run run) throws PushBindingStore.BindingException {
         LOCK.lock();
         try {
             String scope = scope(origin, installationId);
@@ -258,25 +258,24 @@ final class PushInstallationSecret {
         try {
             String scope = scope(origin, installationId);
             ReadBudget reads = reads(scope);
-            if (reads.staged != null) {
+            boolean stage = reads.staged != null;
+            if (stage) {
                 try {
                     return openItem(origin, installationId, scope, reads.staged);
                 } catch (PushBindingStore.UnusableSecretException lost) {
-                    // A dead candidate cannot be confirmed. Leave the live pointer
-                    // untouched and retire the candidate before stamping a new hash.
-                    reads.staged = null;
-                    reads.save();
+                    // Keep the repair pending even for an explicit probe. Replace
+                    // the dead candidate's id only once its successor is durable.
                 }
-            }
-            boolean stage = false;
-            try {
-                Item current = readCurrent(origin, installationId, scope, reads, null, probe);
-                if (current != null) return current;
-            } catch (ReadPausedException error) {
-                if (!error.repair || reads.item == null || !reads.item.equals(pointer(scope))) throw error;
-                stage = true;
-            } catch (PushBindingStore.UnusableSecretException error) {
-                // Definite corruption or permanent loss still permits immediate replacement.
+            } else {
+                try {
+                    Item current = readCurrent(origin, installationId, scope, reads, null, probe);
+                    if (current != null) return current;
+                } catch (ReadPausedException error) {
+                    if (!error.repair || reads.item == null || !reads.item.equals(pointer(scope))) throw error;
+                    stage = true;
+                } catch (PushBindingStore.UnusableSecretException error) {
+                    // Definite corruption or permanent loss still permits immediate replacement.
+                }
             }
             byte[] bytes = new byte[32];
             new SecureRandom().nextBytes(bytes);
@@ -307,7 +306,7 @@ final class PushInstallationSecret {
     }
 
     /** Only registration can see an unconfirmed repair. Jobs still depend on the live pointer. */
-    Item registrationItem(String origin, String installationId) throws PushBindingStore.BindingException {
+    Item read(String origin, String installationId) throws PushBindingStore.BindingException {
         LOCK.lock();
         try {
             String scope = scope(origin, installationId);
@@ -342,14 +341,10 @@ final class PushInstallationSecret {
         }
     }
 
-    Item read(String origin, String installationId) throws PushBindingStore.BindingException {
-        return read(origin, installationId, null);
-    }
-
-    void unconfirm(String origin, String installationId) throws PushBindingStore.BindingException {
+    void unconfirm(String origin, String installationId, PushBindingStore.Run run) throws PushBindingStore.BindingException {
         LOCK.lock();
         try {
-            Item current = read(origin, installationId);
+            Item current = readForJob(origin, installationId, run);
             if (current != null && current.confirmed) writeExisting(new Item(current.secret, false), origin, installationId);
         } finally {
             LOCK.unlock();

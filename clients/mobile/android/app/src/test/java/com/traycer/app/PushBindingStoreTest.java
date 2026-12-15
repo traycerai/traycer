@@ -4170,7 +4170,7 @@ public class PushBindingStoreTest {
         long generation = store.providerToken("token-b");
 
         // The preference send in the fixture already confirmed the item.
-        new PushInstallationSecret(secretDisks, keys).unconfirm(ORIGIN, installationId());
+        new PushInstallationSecret(secretDisks, keys).unconfirm(ORIGIN, installationId(), null);
         HeldAnswer refused = registerAnsweredAfter(setup.incarnation, generation, setup.incarnation, () -> {
             disk.failWrites = 1;
             assertThrows(PushBindingStore.BindingException.class,
@@ -5504,7 +5504,7 @@ public class PushBindingStoreTest {
         staged.pointer = currentSecretPointer().bytes.clone();
         failedItemReadRuns(repeated(READ_BUDGET, new PushBindingStore.AmbiguousKeyException()));
         staged.requestId = store.stampRegister(staged.incarnation, staged.generation, false).getString("requestId");
-        staged.candidateHash = new PushInstallationSecret(secretDisks, keys).registrationItem(ORIGIN, installationId()).hash();
+        staged.candidateHash = new PushInstallationSecret(secretDisks, keys).read(ORIGIN, installationId()).hash();
         assertFalse(staged.oldHash.equals(staged.candidateHash));
         assertTrue(Arrays.equals(staged.pointer, currentSecretPointer().bytes));
         return staged;
@@ -5540,13 +5540,19 @@ public class PushBindingStoreTest {
         String lostId = new JSONObject(new String(readStatusDisk().bytes, StandardCharsets.UTF_8)).getString("staged");
         secretDisks.byScope.get(secretDisks.scope(ORIGIN, installationId()) + "-" + lostId).bytes = new byte[] {1, 2, 3};
         byte[] itemBefore = currentSecretDisk().bytes.clone();
+        // The old pointer reads again, yet it must not serve any job until the new candidate is confirmed.
+        keys.installationOpenFailure = null;
 
-        String secondId = store.stampRegister(first.incarnation, first.generation, false).getString("requestId");
-        String secondHash = new PushInstallationSecret(secretDisks, keys).registrationItem(ORIGIN, installationId()).hash();
+        String secondId = store.stampRegister(first.incarnation, first.generation, true).getString("requestId");
+        String secondHash = new PushInstallationSecret(secretDisks, keys).read(ORIGIN, installationId()).hash();
 
         assertFalse(secondHash.equals(first.candidateHash) || secondHash.equals(first.oldHash));
         assertTrue(Arrays.equals(first.pointer, currentSecretPointer().bytes));
         assertTrue(Arrays.equals(itemBefore, currentSecretDisk().bytes));
+        assertEquals(2, rowCount());
+        transport.answer = answer("applied");
+        runJob(store, PushBindingStore.REMOVE_JOB_ID, null);
+        assertTrue(transport.sent.isEmpty());
         assertEquals(2, rowCount());
 
         Object[] late = store.ack(first.requestId, 200,

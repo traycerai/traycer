@@ -854,7 +854,7 @@ final class PushBindingStore {
     /** Whether the installation item `pending` was stamped with is still the stored one. */
     private boolean stampedItemCurrent(PendingRegister pending) throws BindingException {
         if (pending.secretHash == null) return true;
-        PushInstallationSecret.Item item = installationSecret.registrationItem(trustedOrigin, pending.installationId);
+        PushInstallationSecret.Item item = installationSecret.read(trustedOrigin, pending.installationId);
         return item != null && pending.secretHash.equals(item.hash());
     }
 
@@ -1136,7 +1136,7 @@ final class PushBindingStore {
         }
         if (nativeRecoveryActive(s.optString("origin", null))) return false;
         if (!legacyDev && trustedOrigin != null && trustedOrigin.equals(s.optString("origin", null))) {
-            PushInstallationSecret.Item item = installationSecret.read(trustedOrigin, s.optString("installationId"), run);
+            PushInstallationSecret.Item item = installationSecret.readForJob(trustedOrigin, s.optString("installationId"), run);
             if ((item == null && !key.startsWith(REMOVE_KEY)) || (item != null && !item.confirmed)) {
                 requestRegistration();
                 // A remove journaled for this authn, with no bearer to send,
@@ -1153,7 +1153,7 @@ final class PushBindingStore {
 
     private boolean hasNewConfirmedItem(JSONObject s, String key, Run run) throws BindingException {
         if (legacyDev || trustedOrigin == null || !trustedOrigin.equals(s.optString("origin", null))) return false;
-        PushInstallationSecret.Item item = installationSecret.read(trustedOrigin, s.optString("installationId"), run);
+        PushInstallationSecret.Item item = installationSecret.readForJob(trustedOrigin, s.optString("installationId"), run);
         Set<String> failed = uncertain403Held.get(key);
         return item != null && item.confirmed && failed != null && !failed.contains(item.hash());
     }
@@ -1297,7 +1297,7 @@ final class PushBindingStore {
         }
         boolean missingItemProbe = bearer == null && (issuer == null || !target.equals(origin) ||
             (!legacyDev && trustedOrigin != null && trustedOrigin.equals(origin) &&
-                installationSecret.read(trustedOrigin, s.optString("installationId"), run) == null));
+                installationSecret.readForJob(trustedOrigin, s.optString("installationId"), run) == null));
         retryBearerless.remove(key);
         put(body, "token", remove.isNull("cleanupToken") ? "" : remove.optString("cleanupToken"));
         put(body, "binding", signedNow(remove.optString("stamp"), s));
@@ -1329,7 +1329,7 @@ final class PushBindingStore {
     private PushInstallationSecret.Item itemAtTarget(String target, Run run) throws BindingException {
         if (legacyDev || trustedOrigin == null || !(target.equals(trustedOrigin + "/api/v3/user/push-tokens/remove") ||
             target.equals(trustedOrigin + "/api/v3/user/push-tokens/preferences"))) return null;
-        return installationSecret.read(trustedOrigin, state().optString("installationId"), run);
+        return installationSecret.readForJob(trustedOrigin, state().optString("installationId"), run);
     }
 
     /** The Transport the app uses: HttpURLConnection, no redirects followed. */
@@ -1463,13 +1463,13 @@ final class PushBindingStore {
     private Verdict resolveRemoveRefusals(JSONObject s, String key, Run run) throws BindingException {
         PushInstallationSecret.Item current;
         try {
-            current = installationSecret.read(trustedOrigin, s.optString("installationId"), run);
+            current = installationSecret.readForJob(trustedOrigin, s.optString("installationId"), run);
         } catch (UnusableSecretException lost) {
             // Only authenticated registration can replace an unusable item.
             // Overlapping refusals must not invalidate that recovery in flight.
             pendingRemoveRefusals.remove(key);
             if (!recoveryRequired) {
-                requireRecovery(s, false);
+                requireRecovery(s, false, run);
                 requestRegistration();
             }
             return Verdict.RETRY;
@@ -1486,13 +1486,13 @@ final class PushBindingStore {
         } else if (current != null && current.confirmed && removeOf(s, key).has("bearer")) {
             return recoveryRequired ? Verdict.RETRY : Verdict.KEEP;
         } else {
-            requireRecovery(s, current != null);
+            requireRecovery(s, current != null, run);
             requestRegistration();
         }
         return Verdict.RETRY;
     }
 
-    private void requireRecovery(JSONObject s, boolean resetItem) {
+    private void requireRecovery(JSONObject s, boolean resetItem, Run run) {
         recoveryRequired = true;
         for (PendingRegister pending : pendingRegisters) {
             pending.recovers403 = false;
@@ -1500,7 +1500,7 @@ final class PushBindingStore {
         }
         if (resetItem) {
             try {
-                installationSecret.unconfirm(trustedOrigin, s.optString("installationId"));
+                installationSecret.unconfirm(trustedOrigin, s.optString("installationId"), run);
             } catch (BindingException error) {
                 // Keep the process gate closed until a register confirms.
             }
@@ -1555,7 +1555,7 @@ final class PushBindingStore {
         if (status == 403) {
             PushInstallationSecret.Item current;
             try {
-                current = installationSecret.read(trustedOrigin, s.optString("installationId"), run);
+                current = installationSecret.readForJob(trustedOrigin, s.optString("installationId"), run);
             } catch (BindingException error) {
                 uncertain403Held.computeIfAbsent(key, unused -> new HashSet<>()).add(request.itemHashAtSend);
                 requestRegistration();
@@ -1573,7 +1573,7 @@ final class PushBindingStore {
             // dropped for good below and the signed remove goes on without it.
             boolean bearerRefused = key.startsWith(REMOVE_KEY) && request.bearer != null && current != null;
             if (!bearerRefused && !currentConfirmedAttempt) {
-                requireRecovery(s, current != null && request.itemHashAtSend != null);
+                requireRecovery(s, current != null && request.itemHashAtSend != null, run);
                 if (key.startsWith(REMOVE_KEY) && request.bearer != null && removeOf(s, key) != null) retryBearerless.add(key);
                 requestRegistration();
                 return Verdict.RETRY;
