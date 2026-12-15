@@ -1452,3 +1452,95 @@ for (const preset of ["compact", "default"] as const) {
     });
   });
 }
+
+test.describe("worker row touch hit target at 390x800", () => {
+  test.use({
+    viewport: { width: 390, height: 800 },
+    deviceScaleFactor: 1,
+    isMobile: true,
+    hasTouch: true,
+  });
+
+  test("opens the worker when tapping empty space on its row, while tapping Stop only stops it", async ({
+    page,
+  }) => {
+    await open(page, {
+      working: "agents",
+      agents: 3,
+      failed: 0,
+      chips: "many",
+      list: "working",
+      view: "bots",
+    });
+
+    expect(
+      await page.evaluate(() => matchMedia("(pointer: coarse)").matches),
+      "coarse pointer premise must hold",
+    ).toBe(true);
+
+    const list = page.locator('[data-worker-list="working"]');
+    const firstRow = list.locator('[data-testid="courier-worker-row"]').first();
+    const title = firstRow.getByRole("button", { name: "Filler agent 1" });
+    const state = firstRow.getByText("Working");
+    const stop = firstRow.getByRole("button", { name: "Stop" });
+    await expect(list).toBeVisible();
+    await expect(firstRow).toBeVisible();
+    await expect(title).toBeVisible();
+    await expect(state).toBeVisible();
+    await expect(stop).toBeVisible();
+
+    const rowBox = await boxOf(firstRow);
+    const titleBox = await boxOf(title);
+    const stateBox = await boxOf(state);
+    const stopBox = await boxOf(stop);
+
+    await page.evaluate(() => {
+      window.__lowerDock?.clearStops();
+    });
+
+    // Tapping Stop dispatches the stop without opening the worker or closing the list.
+    await page.touchscreen.tap(
+      Math.round(stopBox.x + stopBox.width / 2),
+      Math.round(stopBox.y + stopBox.height / 2),
+    );
+    await expect
+      .poll(() => page.evaluate(() => window.__lowerDock?.stops() ?? []))
+      .toEqual([
+        {
+          epicId: "epic-lower-dock",
+          agentId: "agent-lower-dock-1",
+          cascade: false,
+        },
+      ]);
+    await expect(list).toBeVisible();
+    expect(
+      await page.evaluate(() => window.__lowerDock?.openedChats() ?? []),
+    ).toEqual([]);
+
+    // Tapping empty space between the title button and the state text opens
+    // the worker and closes the list.
+    expect(stateBox.x - right(titleBox)).toBeGreaterThan(20);
+    const emptyPoint = {
+      x: Math.round((right(titleBox) + stateBox.x) / 2),
+      y: Math.round(rowBox.y + rowBox.height / 2),
+    };
+    const hitInEmptyRowSpace = await page.evaluate(
+      ([x, y]) => {
+        const hit = document.elementFromPoint(x, y);
+        return (
+          hit !== null &&
+          hit.closest('[data-testid="courier-worker-row"]') !== null &&
+          hit.closest("button") === null
+        );
+      },
+      [emptyPoint.x, emptyPoint.y] as const,
+    );
+    expect(hitInEmptyRowSpace).toBe(true);
+
+    await page.touchscreen.tap(emptyPoint.x, emptyPoint.y);
+    await expect(list).toHaveCount(0);
+    await expect
+      .poll(() => page.evaluate(() => window.__lowerDock?.openedChats() ?? []))
+      .toEqual(["agent-lower-dock-1"]);
+  });
+});

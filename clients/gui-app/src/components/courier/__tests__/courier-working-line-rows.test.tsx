@@ -312,3 +312,155 @@ describe("Escape from a focused worker title", () => {
     },
   );
 });
+
+describe("pressing anywhere on a worker row", () => {
+  it.each(["icon", "row", "state"] as const)(
+    "opens the worker once and closes the list when the %s is clicked",
+    (target) => {
+      setWorkerListOpen(EPIC_ID, CHAT_ID, "working");
+      show({
+        working: [
+          courierWorker("turn-1", { title: "Build", activity: "working" }),
+          courierWorker("bg-1", {
+            title: "Watch logs",
+            harnessId: "claude",
+            activity: "waiting",
+          }),
+        ],
+        failed: [],
+      });
+
+      const row = rows()[1];
+      expect(row.className).toContain("select-none");
+      expect(row.className).toContain("cursor-pointer");
+
+      if (target === "icon") {
+        const icon = row.querySelector("svg");
+        if (icon === null) {
+          throw new Error("expected worker harness icon");
+        }
+        fireEvent.click(icon);
+      } else if (target === "row") {
+        fireEvent.click(row);
+      } else {
+        fireEvent.click(within(row).getByText("Waiting"));
+      }
+
+      expect(openTaskChat).toHaveBeenCalledTimes(1);
+      expect(openTaskChat).toHaveBeenCalledWith(EPIC_ID, "bg-1", null);
+      expect(workerListOpen(EPIC_ID, CHAT_ID)).toBeNull();
+    },
+  );
+
+  it("opens a failed worker and closes the list when its row is clicked", () => {
+    setWorkerListOpen(EPIC_ID, CHAT_ID, "failed");
+    show({
+      working: [],
+      failed: [
+        courierWorker("bad-1", {
+          title: "Deploy",
+          activity: null,
+          failed: true,
+        }),
+      ],
+    });
+
+    const [row] = rows();
+    fireEvent.click(within(row).getByText("Failed"));
+
+    expect(openTaskChat).toHaveBeenCalledTimes(1);
+    expect(openTaskChat).toHaveBeenCalledWith(EPIC_ID, "bad-1", null);
+    expect(workerListOpen(EPIC_ID, CHAT_ID)).toBeNull();
+  });
+
+  it("opens once when the title is clicked and does not open when Stop is clicked", () => {
+    setWorkerListOpen(EPIC_ID, CHAT_ID, "working");
+    show({
+      working: [
+        courierWorker("turn-1", { title: "Build", activity: "working" }),
+      ],
+      failed: [],
+    });
+
+    const [row] = rows();
+    fireEvent.click(within(row).getByTestId("stop"));
+    expect(openTaskChat).not.toHaveBeenCalled();
+    expect(workerListOpen(EPIC_ID, CHAT_ID)).toBe("working");
+
+    fireEvent.click(within(row).getByRole("button", { name: "Build" }));
+    expect(openTaskChat).toHaveBeenCalledTimes(1);
+    expect(openTaskChat).toHaveBeenCalledWith(EPIC_ID, "turn-1", null);
+    expect(workerListOpen(EPIC_ID, CHAT_ID)).toBeNull();
+  });
+
+  it("does not open a worker whose chat is being moved when its row is clicked", () => {
+    setWorkerListOpen(EPIC_ID, CHAT_ID, "working");
+    show({
+      working: [
+        courierWorker("moving", { title: "Moving", pendingMove: true }),
+        courierWorker("ready", { title: "Ready", activity: "working" }),
+      ],
+      failed: [],
+    });
+
+    const [movingRow, readyRow] = rows();
+    expect(movingRow.className).not.toContain("cursor-pointer");
+    expect(readyRow.className).toContain("cursor-pointer");
+
+    fireEvent.click(movingRow);
+    fireEvent.click(within(movingRow).getByText("Working"));
+    expect(openTaskChat).not.toHaveBeenCalled();
+    expect(workerListOpen(EPIC_ID, CHAT_ID)).toBe("working");
+
+    fireEvent.click(readyRow);
+    expect(openTaskChat).toHaveBeenCalledTimes(1);
+    expect(openTaskChat).toHaveBeenCalledWith(EPIC_ID, "ready", null);
+    expect(workerListOpen(EPIC_ID, CHAT_ID)).toBeNull();
+  });
+
+  it("keeps the row out of the tab order and opens from the title with Enter and Space", async () => {
+    const user = userEvent.setup();
+    show({
+      working: [
+        courierWorker("turn-1", { title: "Build", activity: "working" }),
+      ],
+      failed: [],
+    });
+
+    const chip = screen.getByRole("button", { name: "Workers, 1 working" });
+    await user.click(chip);
+
+    const [row] = rows();
+    expect(row.getAttribute("role")).toBe("presentation");
+    expect(row.tabIndex).toBe(-1);
+
+    await user.tab();
+    expect(document.activeElement).toBe(
+      screen.getByTestId("courier-workers-stop-all"),
+    );
+    await user.tab();
+    const title = within(row).getByRole("button", { name: "Build" });
+    expect(document.activeElement).toBe(title);
+    await user.tab();
+    expect(document.activeElement).toBe(within(row).getByTestId("stop"));
+
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(title);
+    await user.keyboard("{Enter}");
+    expect(openTaskChat).toHaveBeenCalledTimes(1);
+    expect(openTaskChat).toHaveBeenCalledWith(EPIC_ID, "turn-1", null);
+    expect(workerListOpen(EPIC_ID, CHAT_ID)).toBeNull();
+
+    openTaskChat.mockClear();
+    await user.click(chip);
+    await user.tab();
+    await user.tab();
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Build" }),
+    );
+    await user.keyboard(" ");
+    expect(openTaskChat).toHaveBeenCalledTimes(1);
+    expect(openTaskChat).toHaveBeenCalledWith(EPIC_ID, "turn-1", null);
+    expect(workerListOpen(EPIC_ID, CHAT_ID)).toBeNull();
+  });
+});
