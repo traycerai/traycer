@@ -5,7 +5,7 @@ import {
   pointAtTranscript,
   wheel,
 } from "./support/chat-scroll-windowed-line";
-import { nextFrames } from "./support/fixtures";
+import { fixture, nextFrames } from "./support/fixtures";
 
 /**
  * Counts placeholder rows and top-edge loading waits across four phases of
@@ -260,6 +260,90 @@ for (const { name, query } of VARIANTS) {
     await settle(page, 30);
     reportPhase("evicted", await stopSampling(page));
 
+    expect(pageErrors, "no uncaught page errors").toEqual([]);
+  });
+}
+
+const COLD_OPEN_LATENCY_MS = 1_250;
+const COLD_OPEN_QUERY =
+  "&view=bots&dock=none&turns=600&tailBytes=65536&proofSession=1";
+
+for (const width of [900, 390]) {
+  test(`cold open at ${String(width)}px reaches message-0 when scrolling to the very top`, async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+    const pageErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+
+    await page.setViewportSize({ width, height: 700 });
+    await page.goto(
+      `${fixture("chat-scroll-model")}?line=windowed${COLD_OPEN_QUERY}`,
+    );
+    await page.waitForFunction(
+      () =>
+        "__chatScrollProbe" in window &&
+        window.__chatScrollProbe.line() === "windowed",
+      undefined,
+      { polling: "raf" },
+    );
+    await page.evaluate(
+      (ms) => window.__chatScrollProbe.setHydrationLatency(ms),
+      COLD_OPEN_LATENCY_MS,
+    );
+    await nextFrames(page, 30);
+    await settle(page, 12);
+
+    await pointAtTranscript(page);
+    await wheel(page, [WHEEL_UP_PX], 1);
+
+    const firstMessage = page.locator('[data-row-key="message-0"]');
+    const deadline = Date.now() + 75_000;
+    while (Date.now() < deadline) {
+      if ((await firstMessage.count()) > 0) break;
+      await page.evaluate(() => {
+        const node = document.querySelector<HTMLElement>(
+          '[data-testid="chat-messages-scroll"]',
+        );
+        if (node !== null) node.scrollTop = 0;
+      });
+      await wheel(page, [WHEEL_UP_PX], 1);
+      await expect(
+        page.locator('[data-testid="chat-transcript-placeholder-row"]'),
+      ).toHaveCount(0);
+      await expect(
+        page.locator(
+          '[data-testid="chat-transcript-edge-above"][data-state="failed"]',
+        ),
+      ).toHaveCount(0);
+      await page
+        .waitForFunction(
+          () => {
+            if (document.querySelector('[data-row-key="message-0"]') !== null)
+              return true;
+            const node = document.querySelector<HTMLElement>(
+              '[data-testid="chat-messages-scroll"]',
+            );
+            return node !== null && node.scrollTop > 0;
+          },
+          undefined,
+          { timeout: 5_000, polling: "raf" },
+        )
+        .catch(() => undefined);
+    }
+
+    await page.evaluate(() => {
+      const node = document.querySelector<HTMLElement>(
+        '[data-testid="chat-messages-scroll"]',
+      );
+      if (node !== null) node.scrollTop = 0;
+    });
+    await nextFrames(page, 10);
+
+    await expect(firstMessage).toBeVisible();
+    await expect(
+      page.locator('[data-testid="chat-transcript-placeholder-row"]'),
+    ).toHaveCount(0);
     expect(pageErrors, "no uncaught page errors").toEqual([]);
   });
 }

@@ -1909,7 +1909,17 @@ export function WindowedFixture(): ReactElement {
             remoteFetcher={fetchRemoteHosts}
             fallback={<div>Waiting for host</div>}
           >
-            {body}
+            {params.has("view") ? (
+              <BotsViewProviders
+                epicId={EPIC_ID}
+                chatId={TASK_ID}
+                hostId={HOST_ID}
+              >
+                {body}
+              </BotsViewProviders>
+            ) : (
+              body
+            )}
           </HostRuntimeProvider>
         </RunnerHostProvider>
       </QueryClientProvider>
