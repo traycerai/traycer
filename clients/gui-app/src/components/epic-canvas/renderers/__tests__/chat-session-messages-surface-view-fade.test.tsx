@@ -75,9 +75,7 @@ const noopStreamClientFactory: EpicStreamClientFactory = () => ({
   close: () => undefined,
 });
 
-const SAMPLE_MESSAGES = [
-  makeMessageAt("msg-1", "user", "Check the diff", Date.UTC(2026, 0, 1, 12, 0)),
-];
+const SAMPLE_MESSAGES = [makeMessageAt(1, "user", Date.UTC(2026, 0, 1, 12, 0))];
 
 function noop(): void {
   return undefined;

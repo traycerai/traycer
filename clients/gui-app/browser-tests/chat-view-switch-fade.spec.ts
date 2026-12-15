@@ -3,18 +3,6 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 
 test.use({ viewport: { width: 1280, height: 800 }, colorScheme: "light" });
 
-interface PaneDropProbe {
-  readonly ready: boolean;
-  readonly open: () => void;
-  readonly setSkin: (skin: boolean) => void;
-}
-
-declare global {
-  interface Window {
-    __paneDrop?: PaneDropProbe;
-  }
-}
-
 interface TranscriptSnapshot {
   readonly box: {
     readonly x: number;

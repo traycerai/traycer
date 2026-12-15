@@ -135,13 +135,19 @@ function promptContent(text: string): JsonContent {
 const PARAMS = new URLSearchParams(window.location.search);
 const SKIN_PARAM = PARAMS.get("skin");
 const INITIAL_SKIN = SKIN_PARAM === "1";
-const PROMPTS_PARAM = PARAMS.get("prompts");
-const PROMPT_COUNT =
-  PROMPTS_PARAM !== null && Number.isFinite(Number(PROMPTS_PARAM))
-    ? Math.max(1, Math.floor(Number(PROMPTS_PARAM)))
-    : SKIN_PARAM !== null
-      ? 24
-      : 14;
+
+function resolvePromptCount(): number {
+  const promptsParam = PARAMS.get("prompts");
+  if (promptsParam !== null) {
+    const parsed = Number(promptsParam);
+    if (Number.isFinite(parsed)) {
+      return Math.max(1, Math.floor(parsed));
+    }
+  }
+  return SKIN_PARAM !== null ? 24 : 14;
+}
+
+const PROMPT_COUNT = resolvePromptCount();
 const BASE_TIMESTAMP = Date.UTC(2026, 0, 1, 12, 0);
 
 function chatRecord(): Chat {
