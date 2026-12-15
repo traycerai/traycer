@@ -29,11 +29,7 @@ import {
   MobileSecondaryTileClose,
   MobileTileSplitButton,
 } from "@/components/epic-canvas/mobile/mobile-tile-header-actions";
-import {
-  tileChatId,
-  type MobileTileSelection,
-} from "@/components/epic-canvas/mobile/mobile-tile-selection";
-import { MobileHeaderChatContext } from "@/components/epic-canvas/mobile/mobile-header-chat-context";
+import { type MobileTileSelection } from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import { TabSwitcherSheet } from "@/components/epic-canvas/mobile/tab-switcher-sheet";
 import {
   useMobileTileReading,
@@ -41,7 +37,6 @@ import {
 } from "@/components/epic-canvas/mobile/use-mobile-tile-level2-form";
 import { resolveHostedTileOwnership } from "@/components/epic-canvas/surface-host/hosted-tile-resolver";
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
-import { useMobileHeaderActive } from "@/components/layout/header/use-mobile-header-active";
 import { MobileDrawerTaskPaintReporter } from "@/components/layout/shell/mobile-drawer-history-gate";
 import {
   isEpicArtifactKind,
@@ -498,10 +493,6 @@ function MobileTilePane(props: {
   const readOnly = useRepointReadOnly();
   const isTerminalTile = selection.ref.type === "terminal";
   const shortKeyboardViewport = useShortKeyboardViewport();
-  const mobileHeaderActive = useMobileHeaderActive();
-  // The phone's header is drawn for this tile, and the task's panel drawer
-  // holds the tile's chat's view switch.
-  const inHeader = form === "bar" && slot === "primary" && mobileHeaderActive;
   const openTarget = useMemo(
     () => ({ tabId, slot: OTHER_SLOT[slot] }),
     [slot, tabId],
@@ -546,7 +537,9 @@ function MobileTilePane(props: {
           epicId={epicId}
           tabId={tabId}
           tile={selection.ref}
-          inHeader={inHeader}
+          // The phone's header names the task; this bar names the tile under
+          // it, with the tile's minimap at its end.
+          inHeader={false}
           onSwitch={form === "pane" ? openSheet : null}
           trailing={trailing}
         />
@@ -570,24 +563,20 @@ function MobileTilePane(props: {
       >
         <TabBodySelectedContext.Provider value>
           <MobileTileOpenTargetContext value={openTarget}>
-            <MobileHeaderChatContext
-              value={inHeader ? tileChatId(selection.ref) : null}
-            >
-              <ActiveTabBody
-                activeTab={selection.ref}
-                epicId={epicId}
-                groupId={selection.paneId}
-                tabId={tabId}
-                selected
-                // The tile the person is in IS the epic's active surface, so it is
-                // globally active (drives focused-composer registration). Unlike
-                // desktop it is not gated on `activePaneId`, which can lag the
-                // shown tile in the fallback-pane case. This is a pure render prop
-                // - no store write - so flipping back to desktop re-derives
-                // activation from the real `activePaneId`.
-                globallyActive={engaged}
-              />
-            </MobileHeaderChatContext>
+            <ActiveTabBody
+              activeTab={selection.ref}
+              epicId={epicId}
+              groupId={selection.paneId}
+              tabId={tabId}
+              selected
+              // The tile the person is in IS the epic's active surface, so it is
+              // globally active (drives focused-composer registration). Unlike
+              // desktop it is not gated on `activePaneId`, which can lag the
+              // shown tile in the fallback-pane case. This is a pure render prop
+              // - no store write - so flipping back to desktop re-derives
+              // activation from the real `activePaneId`.
+              globallyActive={engaged}
+            />
           </MobileTileOpenTargetContext>
         </TabBodySelectedContext.Provider>
       </div>
