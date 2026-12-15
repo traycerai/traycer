@@ -20,6 +20,10 @@
  */
 import type { IStreamClient } from "@traycer-clients/shared/host-transport/i-stream-client";
 import type { IStreamSession } from "@traycer-clients/shared/host-transport/i-stream-session";
+import {
+  timeOpenStream,
+  type OpenStreamMark,
+} from "@traycer-clients/shared/host-transport/open-timing";
 import { ARTIFACT_SUBSCRIBE_MIN_PUBLISHED_SEQ_MINOR } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type {
@@ -95,8 +99,20 @@ export function createStreamProxyHost(
   const heldParams = new Map<number, unknown>();
   let disposed = false;
 
-  function wire(streamId: number, session: IStreamSession): void {
+  function wire(
+    streamId: number,
+    session: IStreamSession,
+    method: EpicWorkerStreamMethod,
+    mark: OpenStreamMark | undefined,
+  ): void {
     session.onServerFrame((envelope, binaryPayload) => {
+      if (
+        mark &&
+        (envelope.kind === "snapshot" || envelope.kind === "resumed")
+      ) {
+        if (method !== "epic.status.subscribe") mark("state");
+        mark = undefined;
+      }
       const prepared =
         binaryPayload === null ? null : takeBytesForTransfer(binaryPayload);
       push(
@@ -112,6 +128,7 @@ export function createStreamProxyHost(
       );
     });
     session.onStatusChange((status, reason, retryCause, continuity) => {
+      if (reason?.kind === "fatalError") mark?.("failed");
       // Version BEFORE status, so a worker reacting to `open` already reads the
       // version negotiated for it. Achievable because the real session sets its
       // version before transitioning and clears it on the first line of
@@ -188,17 +205,29 @@ export function createStreamProxyHost(
           // time, so a pushed params value is validated on the same path as the
           // opening one rather than trusted because it arrived later.
           heldParams.set(streamId, params);
-          const session = withParamsProvider
-            ? streams.subscribeWithParamsProvider(method, () =>
-                // Re-read on every wire subscribe, including a reconnect
-                // re-declare. Answers from the last value the worker pushed:
-                // the provider itself cannot cross, because `WsStreamClient`
-                // invokes it synchronously and a bridge round trip is not.
-                OPEN_PARAMS_PARSERS[method](heldParams.get(streamId) ?? params),
-              )
-            : streams.subscribe(method, OPEN_PARAMS_PARSERS[method](params));
+          const epicId =
+            method !== "artifact.subscribe" &&
+            typeof params === "object" &&
+            params !== null &&
+            "epicId" in params &&
+            typeof params.epicId === "string"
+              ? params.epicId
+              : null;
+          const { session, mark } = timeOpenStream(epicId, null, () =>
+            withParamsProvider
+              ? streams.subscribeWithParamsProvider(method, () =>
+                  // Re-read on every wire subscribe, including a reconnect
+                  // re-declare. Answers from the last value the worker pushed:
+                  // the provider itself cannot cross, because `WsStreamClient`
+                  // invokes it synchronously and a bridge round trip is not.
+                  OPEN_PARAMS_PARSERS[method](
+                    heldParams.get(streamId) ?? params,
+                  ),
+                )
+              : streams.subscribe(method, OPEN_PARAMS_PARSERS[method](params)),
+          );
           sessions.set(streamId, session);
-          wire(streamId, session);
+          wire(streamId, session, method, mark);
           return;
         }
         case "stream/params": {

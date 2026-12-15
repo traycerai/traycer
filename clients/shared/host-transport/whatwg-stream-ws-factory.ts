@@ -1,4 +1,5 @@
 import type { DialPriority } from "./dial-priority";
+import { enqueueOpenDial } from "./open-timing";
 import { hostDialGate, type DialTicket } from "./ws-dial-gate";
 import type {
   WebSocketCloseEvent,
@@ -68,7 +69,9 @@ class WhatwgStreamWebSocket implements StreamWebSocketLike {
     }
     this.url = url;
     this.makeSocket = makeSocket;
+    const grant = enqueueOpenDial();
     this.ticket = hostDialGate.acquire(priority, () => {
+      grant?.();
       this.dial();
     });
     this.dialStarted = this.ticket.granted;

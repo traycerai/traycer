@@ -208,6 +208,7 @@ import {
   useRegionShown,
 } from "@/lib/layout-overrides";
 import { appLogger } from "@/lib/logger";
+import { visibleChatOpen } from "@/lib/perf/open-timing";
 import { isThinkingShown } from "@/stores/layout/layout-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { isEpicCanvasTileInstanceLive } from "@/stores/epics/canvas/tile-instance-liveness";
@@ -7730,8 +7731,36 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     onTimelineItemSizeChanged();
   }, [onTimelineItemSizeChanged]);
 
+  // ChatMessages mounts after the snapshot. A retained list already has
+  // rows on reveal; a fresh list can mount them in a later layout pass.
+  const firstRowMount = useRef<(() => void) | null>(null);
+  const empty =
+    messages.length === 0 && (transcriptWindow?.rowCount ?? 0) === 0;
+  useLayoutEffect(() => {
+    if (!visible || systemOverlayActive) return;
+    const finish = visibleChatOpen(epicId, taskId);
+    if (!finish) return;
+    if (empty) {
+      finish("empty");
+      return;
+    }
+    let cancel: (() => void) | undefined;
+    const schedule = (): void => {
+      firstRowMount.current = null;
+      cancel = scheduleChatTimelineDoubleRaf(() => finish("painted"));
+    };
+    if (getScroller()?.querySelector("[data-message-id][data-row-key]"))
+      schedule();
+    else firstRowMount.current = schedule;
+    return () => {
+      firstRowMount.current = null;
+      cancel?.();
+    };
+  }, [empty, epicId, getScroller, systemOverlayActive, taskId, visible]);
+
   const onChatTimelineRowMount = useCallback(
     (messageId: string): void => {
+      firstRowMount.current?.();
       scheduleChatFindMountedHighlightSync();
       blockReveal.onRowMount(messageId);
     },

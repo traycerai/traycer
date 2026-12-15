@@ -271,6 +271,11 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
     return this.openRequestSent;
   }
 
+  /** A failed first attempt is already a retry, even if it never sent. */
+  awaitingFirstDial(): boolean {
+    return this.status === "connecting" && !this.openRequestSent;
+  }
+
   isDisposed(): boolean {
     return this.disposed;
   }

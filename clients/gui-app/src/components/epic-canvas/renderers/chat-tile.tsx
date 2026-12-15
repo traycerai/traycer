@@ -17,6 +17,7 @@ import {
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
 import { isTeamSandboxHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import { holdSelectedRemoteDial } from "@traycer-clients/shared/host-transport/remote/active-remote-sessions";
 import {
   useChatOwnerPoolState,
   type ChatOwnerPoolState,
@@ -4000,6 +4001,32 @@ function useChatTileSessionViewModel(
       refreshMissingWorktreePaths: s.refreshMissingWorktreePaths,
     })),
   );
+  useEffect(() => {
+    const { servingHostId, userId } = handle;
+    if (
+      !surfaceVisible ||
+      !surfaceFocused ||
+      state.connectionStatus !== "reconnecting" ||
+      servingHostId === undefined ||
+      userId === null
+    )
+      return;
+    let release: (() => void) | undefined;
+    const sync = (): void => {
+      if (isDocumentVisible()) {
+        release ??= holdSelectedRemoteDial(servingHostId, userId);
+      } else {
+        release?.();
+        release = undefined;
+      }
+    };
+    sync();
+    const unsubscribe = subscribeDocumentVisibility(sync);
+    return () => {
+      unsubscribe();
+      release?.();
+    };
+  }, [handle, state.connectionStatus, surfaceFocused, surfaceVisible]);
   const transcript = useStore(
     surfaceView.store,
     useShallow(selectTranscriptFields),

@@ -78,7 +78,7 @@ export interface RetentionProfile {
   readonly diffWorkerPoolIdleMs: number;
 }
 
-/** Electron desktop and the browser: the numbers the app has always run. */
+/** Desktop and browser keep two extra task sessions beyond the mounted surfaces, subject to byte pressure. */
 export const DESKTOP_RETENTION_PROFILE: RetentionProfile = Object.freeze({
   maxManagedDataBytes: 160 * 1024 * 1024,
   maxLiveEpics: EPIC_REPLICAS_MAX_LIVE,

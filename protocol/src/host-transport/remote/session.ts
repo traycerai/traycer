@@ -1,5 +1,5 @@
 import { hostDispatchIsCurrent } from "../dispatch-lifetime";
-import type { RemoteDialInterest } from "../dial-priority";
+import type { DialPriority, RemoteDialInterest } from "../dial-priority";
 import {
   CLIENT_CAPABILITY_LOCAL_RECORD_STALLED_V1,
   HOST_RESTARTING_FATAL_CODE,
@@ -675,6 +675,8 @@ export interface RemoteSessionOptions<
   readonly hasObserver?: () => boolean;
   /** Live local scheduling policy. Never part of a peer's identity or sent on the wire. */
   readonly dialDemand?: RemoteDialInterest;
+  /** Clients with a bounded dial queue classify new work by method. */
+  readonly dialPriorityForMethod?: (method: string) => DialPriority;
   /**
    * The owner's check that this session's host identity may still be dialed,
    * asked again just before each wire effect a grant buys: a new leg's socket
@@ -861,6 +863,10 @@ export interface IRemoteSession<
 > {
   start(): void;
   isClosed(): boolean;
+  /** A selected surface needs a retained subscription's next relay leg. */
+  holdInteractiveDial?(): () => void;
+  /** The last observer can leave before its stream detaches. */
+  updateQueuedDialPriority?(): void;
   /**
    * Dequeues a leg still waiting for a dial slot and does nothing else: see
    * the implementation.
@@ -1495,6 +1501,7 @@ export class RemoteSession<
   private readonly stopDialDemand: (() => void) | undefined;
   private waitingForPermit = false;
   private dialInProgress = false;
+  private interactiveDialHolds = 0;
   private feedHostAbsent = false;
   /** Where this session's dial outcomes and liveness go, or `null`. */
   private readonly evidence: BoundSessionEvidence | null;
@@ -1994,6 +2001,57 @@ export class RemoteSession<
     return accounting === null ? null : accounting.snapshot.bind(accounting);
   }
 
+  // An ordinary owner permits a reconnect. Only fresh demand or a selected
+  // surface needs it ahead of the other sessions restoring in the background.
+  private socketPriority(): DialPriority {
+    if (this.dialDemand?.read() === "background") return "background";
+    const options = this.options;
+    if (!("attachBaseUrl" in options) || !options.dialPriorityForMethod)
+      return "interactive";
+    if (options.hasObserver?.() === false) return "background";
+    if (this.interactiveDialHolds > 0) return "interactive";
+    for (const stream of this.subscriptions.values()) {
+      if (
+        stream.awaitingFirstDial() &&
+        options.dialPriorityForMethod(stream.method) === "interactive"
+      )
+        return "interactive";
+    }
+    for (const waiter of this.readyWaiters) {
+      if (options.dialPriorityForMethod(waiter.method) === "interactive")
+        return "interactive";
+    }
+    // During a masked relink a new unary waits in the paused scheduler
+    // instead of readyWaiters. A sealed request already had its turn.
+    for (const request of this.pendingUnary.values()) {
+      if (
+        !request.sealed &&
+        options.dialPriorityForMethod(request.method) === "interactive"
+      )
+        return "interactive";
+    }
+    return "background";
+  }
+
+  updateQueuedDialPriority(): void {
+    if (!this.dialInProgress || this.dial.kind !== "relay") return;
+    const socket = this.connection?.socket;
+    if (socket && !socket.hasOpened())
+      socket.setQueuedPriority(this.socketPriority());
+  }
+
+  holdInteractiveDial(): () => void {
+    this.interactiveDialHolds += 1;
+    this.updateQueuedDialPriority();
+    let held = true;
+    return () => {
+      if (!held) return;
+      held = false;
+      this.interactiveDialHolds -= 1;
+      this.updateQueuedDialPriority();
+    };
+  }
+
   private finishDial(): void {
     this.dialInProgress = false;
     this.waitingForPermit = false;
@@ -2005,9 +2063,7 @@ export class RemoteSession<
     if (this.isClosed() || !demand) return;
     let priority = demand.read();
     if (priority === "interactive") {
-      // The ordinary view has taken ownership. A queued socket moves in
-      // place, so a chat joining the feed does not mint a second grant.
-      this.connection?.socket.setQueuedPriority(priority);
+      this.updateQueuedDialPriority();
       demand.release?.();
     } else if (this.dialInProgress) {
       if (this.isParkedBeforeReady()) {
@@ -2027,7 +2083,7 @@ export class RemoteSession<
         this.retryWithheldAttach("waiting for background admission");
         return;
       }
-      this.connection?.socket.setQueuedPriority(priority);
+      this.updateQueuedDialPriority();
     } else if (
       this.backoffTimer !== null ||
       this.clockParkUnsubscribe !== null ||
@@ -2601,6 +2657,7 @@ export class RemoteSession<
       // long as the sign-in session), which is a leak per parked call.
       const onAbort = (): void => {
         if (!this.readyWaiters.delete(waiter)) return;
+        this.updateQueuedDialPriority();
         waiter.dispose();
         reject(abortedRequestError(requestId, method));
       };
@@ -2608,6 +2665,7 @@ export class RemoteSession<
         abortSignal.addEventListener("abort", onAbort);
       }
       this.readyWaiters.add(waiter);
+      this.updateQueuedDialPriority();
     });
   }
 
@@ -2846,6 +2904,7 @@ export class RemoteSession<
           timer,
           sealed: false,
         });
+        this.updateQueuedDialPriority();
         try {
           this.enqueueMessage(connection, {
             type: MuxFrameType.REQUEST,
@@ -2947,6 +3006,7 @@ export class RemoteSession<
       port: this,
     });
     this.subscriptions.set(streamId, stream);
+    this.updateQueuedDialPriority();
     this.traffic?.register(streamId, method, "stream", null);
     if (this.phase === "ready" && this.connection !== null) {
       this.openSubscription(this.connection, stream);
@@ -3363,6 +3423,7 @@ export class RemoteSession<
     const connection = this.connection;
     this.traffic?.end(streamId, false);
     this.subscriptions.delete(streamId);
+    this.updateQueuedDialPriority();
     this.restoredStreamIds.delete(streamId);
     const nextSeq = this.retireOutboundSeq(streamId);
     // A caller close outranks a pending retryable re-open: without this the
@@ -3505,7 +3566,7 @@ export class RemoteSession<
     let relaySocket: RelaySocket;
     try {
       relaySocket = new RelaySocket({
-        priority: priority ?? "interactive",
+        priority: this.socketPriority(),
         attachBaseUrl: dial.attachBaseUrl,
         grantJws: grant.grant,
         previousLeg: this.replacedLeg,
@@ -3713,8 +3774,7 @@ export class RemoteSession<
     grantRequestedAt: number,
   ): void {
     const relaySocket: RelaySocket = new RelaySocket({
-      priority:
-        this.dialDemand?.read() === "background" ? "background" : "interactive",
+      priority: this.socketPriority(),
       attachBaseUrl,
       grantJws: grant.grant,
       previousLeg: this.replacedLeg,
@@ -9002,6 +9062,7 @@ export class RemoteSession<
     }
     entry.detachAbort();
     this.pendingUnary.delete(streamId);
+    this.updateQueuedDialPriority();
     // The stream's `outboundSeq` entry is NOT cleared here: `rejectUnary`
     // still has a CLOSE to send on it. Each caller retires the counter itself.
   }

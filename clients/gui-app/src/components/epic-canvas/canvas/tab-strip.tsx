@@ -40,6 +40,7 @@ import * as m from "motion/react-m";
 import { runTileStripCommitHandoff } from "@/components/epic-canvas/dnd/tile-strip-commit-handoff";
 import { useTileTabDisplacement } from "@/components/epic-canvas/dnd/use-tile-tab-displacement";
 import { mergeRefs } from "@/lib/merge-refs";
+import { selectOpen } from "@/lib/perf/open-timing";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import {
@@ -1095,6 +1096,10 @@ function TabItemBody(
 
   const selectTab = useCallback(() => {
     if (rename.isEditing) return;
+    if (!isActive) {
+      if (tab.type === "chat") selectOpen(epicId, tab.id);
+      else selectOpen(null, null);
+    }
     onSelect(groupId, tab.instanceId);
     if (
       consumeNotificationEntity !== null &&
@@ -1109,6 +1114,7 @@ function TabItemBody(
     consumeNotificationEntity,
     epicId,
     groupId,
+    isActive,
     onSelect,
     rename.isEditing,
     tab,
