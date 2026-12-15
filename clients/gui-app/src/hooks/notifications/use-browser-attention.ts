@@ -1,3 +1,4 @@
+import { weakMapMemoize } from "reselect";
 import { useEffect, useRef } from "react";
 import {
   useMergedNotificationSelector,
@@ -12,26 +13,39 @@ export interface BrowserAttentionTarget {
   readonly tabId: string | null;
 }
 
-export function browserAttentionMatches(
-  row: MergedNotificationRow,
-  target: BrowserAttentionTarget,
-): boolean {
-  return (
-    row.hostKind === "browser.human.needed" &&
-    row.readAt === null &&
-    row.resolvedAt === null &&
-    row.originHostId === target.hostId &&
-    row.payload?.kind === "browserSession" &&
-    row.payload.epicId === target.epicId &&
-    row.payload.sessionId === target.sessionId &&
-    row.payload.tabId === target.tabId
-  );
+const NO_ATTENTION: readonly MergedNotificationRow[] = [];
+
+function browserKey(target: BrowserAttentionTarget): string {
+  return JSON.stringify([
+    target.hostId,
+    target.epicId,
+    target.sessionId,
+    target.tabId,
+  ]);
 }
 
+const byBrowser = weakMapMemoize((rows: readonly MergedNotificationRow[]) => {
+  const index = new Map<string, MergedNotificationRow[]>();
+  for (const row of rows) {
+    if (
+      row.hostKind !== "browser.human.needed" ||
+      row.readAt !== null ||
+      row.resolvedAt !== null ||
+      row.originHostId === null ||
+      row.payload?.kind !== "browserSession"
+    )
+      continue;
+    const key = browserKey({ ...row.payload, hostId: row.originHostId });
+    const group = index.get(key);
+    if (group === undefined) index.set(key, [row]);
+    else group.push(row);
+  }
+  return index;
+});
+
 export function useBrowserAttention(target: BrowserAttentionTarget): boolean {
-  return useMergedNotificationSelector((rows) =>
-    rows.some((row) => browserAttentionMatches(row, target)),
-  );
+  const key = browserKey(target);
+  return useMergedNotificationSelector((rows) => byBrowser(rows).has(key));
 }
 
 /** Read the notice when its browser becomes the foreground surface. This
@@ -40,8 +54,9 @@ export function useConsumeBrowserAttention(
   target: BrowserAttentionTarget,
   active: boolean,
 ): void {
+  const key = active ? browserKey(target) : null;
   const rows = useMergedNotificationSelector((rows) =>
-    rows.filter((row) => browserAttentionMatches(row, target)),
+    key === null ? NO_ATTENTION : (byBrowser(rows).get(key) ?? NO_ATTENTION),
   );
   const { markAsRead } = useMergedNotificationsActions();
   const { epicId, hostId, sessionId, tabId } = target;

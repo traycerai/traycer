@@ -19,7 +19,6 @@ vi.mock("@/stores/notifications/merged-notifications", () => ({
 }));
 
 import {
-  browserAttentionMatches,
   useBrowserAttention,
   useConsumeBrowserAttention,
   type BrowserAttentionTarget,
@@ -57,7 +56,18 @@ function setFocus(visible: boolean, focused: boolean): void {
   vi.spyOn(document, "hasFocus").mockReturnValue(focused);
 }
 
-describe("browserAttentionMatches", () => {
+describe("browser attention by target", () => {
+  function browserAttentionMatches(
+    entry: MergedNotificationRow,
+    target: BrowserAttentionTarget,
+  ): boolean {
+    rowsState.current = [entry];
+    const hook = renderHook(() => useBrowserAttention(target));
+    const matches = hook.result.current;
+    hook.unmount();
+    return matches;
+  }
+
   it("matches an unread unresolved row for the exact target", () => {
     expect(browserAttentionMatches(row({}), TARGET)).toBe(true);
   });

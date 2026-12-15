@@ -1,3 +1,7 @@
+import {
+  parseKnownHostNotificationPayloadForKind,
+  type HostNotificationKind,
+} from "@traycer/protocol/host/notifications/contracts";
 import { describe, expect, it } from "vitest";
 import {
   secretGrantDecisions,
@@ -6,7 +10,7 @@ import {
   secretGrantRequestReason,
   secretRequestDecidedByLine,
   secretRequestStatusLine,
-  secretsNotificationDetail,
+  secretsDetailFromKnown,
   type SecretsNotificationDetail,
 } from "@/lib/notifications/secrets-notification-detail";
 
@@ -67,7 +71,16 @@ function grantDetail(
   };
 }
 
-describe("secretsNotificationDetail", () => {
+describe("secretsDetailFromKnown", () => {
+  function secretsNotificationDetail(
+    kind: HostNotificationKind,
+    payload: unknown,
+  ): SecretsNotificationDetail | null {
+    return secretsDetailFromKnown(
+      parseKnownHostNotificationPayloadForKind(kind, payload),
+    );
+  }
+
   it("reads a grant request into every field of its detail", () => {
     expect(
       secretsNotificationDetail("secret.grant.requested", GRANT_PAYLOAD),

@@ -193,12 +193,15 @@ describe("shared merged notification projection", () => {
     expect(parsePayload).toHaveBeenCalledTimes(1);
 
     act(() => {
-      useCloudNotificationsStore.setState({
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [structuredClone(first)],
         summary: { totalCount: 2, unreadCount: 2, attentionCount: 2 },
+        version: 2,
       });
     });
 
     expect(unreadCount.result.current).toBe(2);
+    expect(occurrences.renders.current).toBe(1);
     expect(consumers.map(({ renders: { current } }) => current)).toEqual([
       1, 1, 1, 1, 1, 1,
     ]);
@@ -207,13 +210,18 @@ describe("shared merged notification projection", () => {
     ).toBe(true);
     expect(rowRenders.current).toBe(1);
     expect(blockingRenders.current).toBe(1);
+    const lateReader = renderHook(() => useMergedNotificationRows(), {
+      wrapper,
+    });
+    expect(lateReader.result.current).toBe(firstRows);
+    expect(parsePayload).toHaveBeenCalledTimes(1);
 
     const second = cloudRow("entry-b", 20, "epic-1", 20);
     act(() => {
       useCloudNotificationsStore.getState().applySnapshot({
         rows: [structuredClone(first), second],
         summary: { totalCount: 2, unreadCount: 1, attentionCount: 1 },
-        version: 2,
+        version: 3,
       });
     });
 

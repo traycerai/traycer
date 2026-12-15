@@ -135,7 +135,7 @@ export function selectNeedsYouItems(
   return items;
 }
 
-function needsYouItem(
+const needsYouItem = weakMapMemoize(function needsYouItem(
   row: MergedNotificationRow,
   agentTitleOf: (row: MergedNotificationRow) => string | null,
 ): NeedsYouItem | null {
@@ -149,7 +149,7 @@ function needsYouItem(
     agentTitle: agentTitleOf(row),
     createdAt: row.createdAt,
   };
-}
+});
 
 /**
  * The item named as the app names its task and its chat, where this window
@@ -204,15 +204,13 @@ function itemChatName(
 }
 
 const NO_ITEMS: readonly NeedsYouItem[] = [];
-const filedPrompt = weakMapMemoize((row: MergedNotificationRow) =>
-  needsYouItem(row, (item) => item.filedChatTitle ?? null),
-);
+function filedChatTitle(row: MergedNotificationRow): string | null {
+  return row.filedChatTitle ?? null;
+}
 
 const filedPrompts = weakMapMemoize(
   (rows: readonly MergedNotificationRow[]) => {
-    const items = rows
-      .map((row) => filedPrompt(row))
-      .filter((item) => item !== null);
+    const items = selectNeedsYouItems(rows, filedChatTitle);
     return { items, byEpic: groupNeedsYouByEpic(items) };
   },
 );

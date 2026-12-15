@@ -1,8 +1,4 @@
-import {
-  parseKnownHostNotificationPayloadForKind,
-  type HostNotificationKnownPayload,
-} from "@traycer/protocol/host/notifications/payloads";
-import type { HostNotificationKind } from "@traycer/protocol/host/notifications/host-notifications";
+import type { HostNotificationKnownPayload } from "@traycer/protocol/host/notifications/payloads";
 import {
   SECRET_REQUEST_STATUS_OF_DECISION,
   type SecretRequestDecision,
@@ -37,15 +33,6 @@ export type SecretsNotificationDetail = {
   /** Once resolved: whose answer settled it, by display name. */
   readonly decidedBy: string | null;
 };
-
-export function secretsNotificationDetail(
-  kind: HostNotificationKind,
-  payload: unknown,
-): SecretsNotificationDetail | null {
-  return secretsDetailFromKnown(
-    parseKnownHostNotificationPayloadForKind(kind, payload),
-  );
-}
 
 export function secretsDetailFromKnown(
   known: HostNotificationKnownPayload | null,

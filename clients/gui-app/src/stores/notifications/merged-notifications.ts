@@ -1,3 +1,4 @@
+import { shallow } from "zustand/shallow";
 import { weakMapMemoize } from "reselect";
 import { useShallow } from "zustand/react/shallow";
 import { validatedFeedPayload } from "@/lib/notifications/feed-payload";
@@ -520,38 +521,47 @@ const clientRows = weakMapMemoize(
   },
 );
 
-const mergedRows = weakMapMemoize(function mergedRows(
-  hostById: NotificationHostPlane["hostById"],
-  localRows: readonly MergedNotificationRow[],
-  plane: NotificationHostPlane | null,
-  notificationHostId: string | null,
-): readonly MergedNotificationRow[] {
-  const rows: MergedNotificationRow[] = [];
-  if (plane === null || hostRowsInMergedSet(plane.reading)) {
-    for (const entry of Object.values(hostById)) {
-      if (isShownHostEntry(entry))
-        rows.push(
-          rowFromHostEntryForOrigin(
-            entry,
-            notificationHostId,
-            hostFeedId(entry.id),
-          ),
-        );
+const mergedRows = weakMapMemoize(
+  function mergedRows(
+    hostById: NotificationHostPlane["hostById"],
+    localRows: readonly MergedNotificationRow[],
+    plane: NotificationHostPlane | null,
+    notificationHostId: string | null,
+  ): readonly MergedNotificationRow[] {
+    const rows: MergedNotificationRow[] = [];
+    if (plane === null || hostRowsInMergedSet(plane.reading)) {
+      for (const entry of Object.values(hostById)) {
+        if (isShownHostEntry(entry))
+          rows.push(
+            rowFromHostEntryForOrigin(
+              entry,
+              notificationHostId,
+              hostFeedId(entry.id),
+            ),
+          );
+      }
     }
-  }
-  rows.push(...localRows);
-  if (plane !== null) {
-    for (const origin of plane.otherOrigins)
-      rows.push(...otherOriginListedRows(origin));
-    for (const row of Object.values(plane.copyRows)) {
-      if (row !== undefined && !isAutomaticAgentRecovery(row.entry))
-        rows.push(rowFromCloudFeedRow(row));
+    rows.push(...localRows);
+    if (plane !== null) {
+      for (const origin of plane.otherOrigins)
+        rows.push(...otherOriginListedRows(origin));
+      for (const row of Object.values(plane.copyRows)) {
+        if (row !== undefined && !isAutomaticAgentRecovery(row.entry))
+          rows.push(rowFromCloudFeedRow(row));
+      }
     }
-  }
-  // The origin clock is comparable across planes. Neither the cloud arrival
-  // timestamp nor a marker touch participates in the order.
-  return rows.sort(plane === null ? compareFeedCandidates : compareMergedRows);
-});
+    // The origin clock is comparable across planes. Neither the cloud arrival
+    // timestamp nor a marker touch participates in the order.
+    return rows.sort(
+      plane === null ? compareFeedCandidates : compareMergedRows,
+    );
+  },
+  {
+    // A new copy version may admit a host delta, so always evaluate the join.
+    // Keep one ordered result for every reader when only the summary changed.
+    resultEqualityCheck: shallow,
+  },
+);
 
 export function useMergedNotificationSelector<T>(
   select: (rows: readonly MergedNotificationRow[]) => T,
@@ -600,11 +610,13 @@ export function useMergedNotificationOccurrenceEntries(): ReadonlyArray<MergedNo
   return useMergedNotificationSelector(occurrences);
 }
 
+const occurrence = weakMapMemoize((row: MergedNotificationRow) => ({
+  feedId: row.feedId,
+  occurrenceKey: occurrenceKeyForNotification(row),
+}));
+
 const occurrences = weakMapMemoize((rows: readonly MergedNotificationRow[]) =>
-  rows.map((row) => ({
-    feedId: row.feedId,
-    occurrenceKey: occurrenceKeyForNotification(row),
-  })),
+  rows.map((row) => occurrence(row)),
 );
 
 /**

@@ -35,7 +35,6 @@ import {
   isReopenableHostStreamClose,
   type HostReconnectEngine,
 } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
-import { compareFeedIdAscending } from "@/lib/notifications/notification-lifecycle";
 import { notificationSummaryContribution } from "@/lib/notifications/dropped-notification-kinds";
 import { EVERY_SEVERITY_COUNTED } from "@/lib/notifications/notification-count-gate";
 
@@ -357,17 +356,6 @@ interface HostNotificationsState {
    * still stands in for the copy. */
   forgetDeltaOrigins: () => void;
   reset: () => void;
-}
-
-/** Matches the host's `updatedAt DESC, id ASC` tie-break exactly, so the
- * renderer's projection order never disagrees with SQLite's. */
-export function compareHostNotificationEntries(
-  a: HostNotificationFeedEntry,
-  b: HostNotificationFeedEntry,
-): number {
-  const updatedAtDelta = b.updatedAt - a.updatedAt;
-  if (updatedAtDelta !== 0) return updatedAtDelta;
-  return compareFeedIdAscending(a.id, b.id);
 }
 
 function acceptEntry(
@@ -1504,14 +1492,6 @@ function handleHostNotificationsCloseReason(
   ) {
     onAuthError();
   }
-}
-
-export function selectHostNotificationIds(
-  state: HostNotificationsState,
-): ReadonlyArray<string> {
-  const entries = Object.values(state.byId);
-  entries.sort(compareHostNotificationEntries);
-  return entries.map((entry) => entry.id);
 }
 
 export function selectHostNotificationRecentCursor(
