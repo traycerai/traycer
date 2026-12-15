@@ -401,7 +401,7 @@
 .courier-navigation-highlight::after,
 [data-courier-row-box]
   > .courier-navigation-highlight:has([data-courier-highlight-surface])
-  [data-courier-highlight-surface]::before,
+  [data-courier-highlight-surface="bot"]::before,
 [data-courier-row-box]
   > .courier-navigation-highlight:has([data-courier-highlight-surface])
   [data-courier-highlight-surface]::after {
@@ -423,10 +423,14 @@
     color-mix(in srgb, var(--color-primary) 75%, transparent);
 }
 
+/* Person bubbles already carry COURIER_PERSON_FILL (which uses the full 4.5:1
+   fill budget in light presets such as everforest), so only unfilled bot
+   surfaces add the ::before tint; person bubbles animate the ::after ring over
+   their existing fill. */
 .courier-navigation-highlight::before,
 [data-courier-row-box]
   > .courier-navigation-highlight:has([data-courier-highlight-surface])
-  [data-courier-highlight-surface]::before {
+  [data-courier-highlight-surface="bot"]::before {
   z-index: -1;
   background-color: color-mix(in srgb, var(--color-info) 6%, transparent);
 }
@@ -467,7 +471,7 @@
 :root[data-reduce-panel-motion]
   [data-courier-row-box]
   > .courier-navigation-highlight:has([data-courier-highlight-surface])
-  [data-courier-highlight-surface]::before,
+  [data-courier-highlight-surface="bot"]::before,
 :root[data-reduce-panel-motion]
   [data-courier-row-box]
   > .courier-navigation-highlight:has([data-courier-highlight-surface])
@@ -482,7 +486,7 @@
   .courier-navigation-highlight::after,
   [data-courier-row-box]
     > .courier-navigation-highlight:has([data-courier-highlight-surface])
-    [data-courier-highlight-surface]::before,
+    [data-courier-highlight-surface="bot"]::before,
   [data-courier-row-box]
     > .courier-navigation-highlight:has([data-courier-highlight-surface])
     [data-courier-highlight-surface]::after {

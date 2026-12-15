@@ -112,7 +112,7 @@ export function CourierBotBubble(props: {
     <div
       ref={ref}
       data-courier-bubble=""
-      data-courier-highlight-surface=""
+      data-courier-highlight-surface="bot"
       data-courier-bubble-box={focusable ? "" : undefined}
       tabIndex={focusable ? courierBubbleTabIndex(touch) : undefined}
       style={{ "--courier-strip-room": COURIER_STRIP_ROOM } as CSSProperties}

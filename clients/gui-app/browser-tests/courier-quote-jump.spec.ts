@@ -31,6 +31,10 @@ declare global {
         readonly at?: number;
       }) => void;
     };
+    __highlightReplayCapture?: {
+      readonly rewindsPerOverlay: ReadonlyArray<ReadonlyArray<number | null>>;
+      readonly playStates: () => ReadonlyArray<AnimationPlayState>;
+    };
   }
 }
 
@@ -314,7 +318,20 @@ for (const layout of LAYOUTS) {
       await press(page, stripOf(page, BOT_STRIP_TEXT), layout.touch);
 
       await expect(page.getByText(PERSON_QUESTION_TEXT).first()).toBeVisible();
-      await expectLandedAndHeld(page, rowOf(page, PERSON_QUESTION_ROW));
+      const personRow = rowOf(page, PERSON_QUESTION_ROW);
+      await expect(personRow).toHaveAttribute(
+        "data-navigation-highlighted",
+        "true",
+      );
+      const personSurfaceLayers = await personRow
+        .locator('[data-courier-highlight-surface="person"]')
+        .evaluate((node) => ({
+          beforeContent: getComputedStyle(node, "::before").content,
+          afterShadow: getComputedStyle(node, "::after").boxShadow,
+        }));
+      expect(personSurfaceLayers.beforeContent).toBe("none");
+      expect(personSurfaceLayers.afterShadow).not.toBe("none");
+      await expectLandedAndHeld(page, personRow);
       const jumps = await page.evaluate(() => window.__quoteJumpProbe?.jumps());
       expect(jumps).toEqual([
         { kind: "message", messageId: PERSON_QUESTION_ROW },
@@ -551,51 +568,74 @@ test.describe("repeated jumps to an already-highlighted target", () => {
       "data-navigation-highlighted",
       "true",
     );
-    await expect
-      .poll(() =>
-        page.evaluate(() => window.__quoteJumpProbe?.landings().length ?? 0),
-      )
-      .toBe(1);
-    await nextFrames(page, SETTLE_FRAMES);
+    await expect.poll(() => inView(page, targetBlock)).toBe(true);
 
-    const elapsedBeforeReplay = await targetBlock.evaluate((node) =>
-      node
+    const beforeTimes = await targetBlock.evaluate((node, blockId) => {
+      const overlays = node
         .getAnimations({ subtree: true })
         .filter(
           (animation): animation is CSSAnimation =>
             "animationName" in animation &&
             animation.animationName === "navigation-highlight-overlay",
-        )
-        .map((animation) => Number(animation.currentTime ?? 0)),
-    );
-    expect(elapsedBeforeReplay).toHaveLength(2);
-    for (const elapsed of elapsedBeforeReplay) {
-      expect(elapsed).toBeGreaterThan(250);
-    }
-
-    await page.evaluate((blockId) => {
+        );
+      const rewindsPerOverlay: Array<Array<number | null>> = [];
+      for (const animation of overlays) {
+        animation.pause();
+        animation.currentTime = 1_400;
+        const recorded: Array<number | null> = [];
+        rewindsPerOverlay.push(recorded);
+        const originalPlay = animation.play.bind(animation);
+        animation.play = (): void => {
+          const time = animation.currentTime;
+          recorded.push(typeof time === "number" ? time : null);
+          originalPlay();
+        };
+      }
+      const pinned = overlays.map((animation) => {
+        const time = animation.currentTime;
+        return typeof time === "number" ? time : null;
+      });
+      window.__highlightReplayCapture = {
+        rewindsPerOverlay,
+        playStates: () => overlays.map((animation) => animation.playState),
+      };
       window.__quoteJumpProbe?.requestJump({ kind: "block", blockId });
+      return pinned;
     }, MIDDLE_SEND_ID);
+    expect(beforeTimes).toEqual([1_400, 1_400]);
+
     await expect
       .poll(() =>
-        page.evaluate(() => window.__quoteJumpProbe?.landings().length ?? 0),
+        page.evaluate(() => {
+          const capture = window.__highlightReplayCapture;
+          return (
+            (window.__quoteJumpProbe?.landings().length ?? 0) === 2 &&
+            capture !== undefined &&
+            capture.rewindsPerOverlay.length === 2 &&
+            capture.rewindsPerOverlay.every((rewinds) => rewinds.length >= 1)
+          );
+        }),
       )
-      .toBe(2);
+      .toBe(true);
 
-    const elapsedAfterReplay = await targetBlock.evaluate((node) =>
-      node
-        .getAnimations({ subtree: true })
-        .filter(
-          (animation): animation is CSSAnimation =>
-            "animationName" in animation &&
-            animation.animationName === "navigation-highlight-overlay",
-        )
-        .map((animation) => Number(animation.currentTime ?? 0)),
-    );
-    expect(elapsedAfterReplay).toHaveLength(2);
-    for (let i = 0; i < elapsedAfterReplay.length; i += 1) {
-      expect(elapsedAfterReplay[i]).toBeLessThan(elapsedBeforeReplay[i]);
-      expect(elapsedAfterReplay[i]).toBeLessThan(250);
+    const replaySnapshot = await page.evaluate(() => {
+      const capture = window.__highlightReplayCapture;
+      if (capture === undefined) return null;
+      return {
+        rewindsPerOverlay: capture.rewindsPerOverlay,
+        playStates: capture.playStates(),
+      };
+    });
+    if (replaySnapshot === null) {
+      throw new Error("expected highlight replay capture");
     }
+    expect(replaySnapshot.rewindsPerOverlay).toHaveLength(2);
+    for (const rewinds of replaySnapshot.rewindsPerOverlay) {
+      expect(rewinds.length).toBeGreaterThanOrEqual(1);
+      for (const rewoundTo of rewinds) {
+        expect(rewoundTo).toBe(0);
+      }
+    }
+    expect(replaySnapshot.playStates).toEqual(["running", "running"]);
   });
 });
