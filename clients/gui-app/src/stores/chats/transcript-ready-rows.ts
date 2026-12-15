@@ -19,6 +19,11 @@ import { TRANSCRIPT_WINDOW_MAX_BYTES } from "@/stores/replica-memory/budget-limi
  * undecided the stretch ends, and the list shows its loading there, above or
  * below the rows, never between two messages.
  *
+ * A row whose loaded body drew nothing is REMEMBERED as hidden, by its index
+ * entry ({@link readyRowSignature}), for as long as the index describes it the
+ * same way: dropping its body later does not make it undecided again, so
+ * nothing drawn ever depends on a hidden row staying loaded.
+ *
  * One exception, the live edge: an undecided row among the transcript's last
  * {@link EAGER_TAIL_ROW_COUNT} does not end the stretch. A new message or a
  * streaming reply below it must not wait for it. It is PENDING: asked for
@@ -35,9 +40,9 @@ export interface TranscriptReadyStretch {
   /** The undecided row right below the stretch; `null` when it reaches the end. */
   readonly loadingBelow: number | null;
   /**
-   * Ordinals inside the stretch left out after their body loaded and drew
-   * nothing, ascending: what reaching past an edge has cost so far. Rows the
-   * index alone hides, or the host cannot serve, are not among them.
+   * Ordinals inside the stretch left out because their body, loaded now or
+   * remembered, drew nothing, ascending: what reaching past an edge has cost.
+   * Rows the index alone hides, or the host cannot serve, are not among them.
    */
   readonly scannedOrdinals: readonly number[];
   /** Undecided rows of the live edge inside the stretch, ascending. */
@@ -51,6 +56,19 @@ export interface TranscriptReadyRows {
   readonly undecidedOrdinals: readonly number[];
   /** The first ordinal a stretch reaches: a fold's classic end, else 0. */
   readonly floorOrdinal: number;
+  /**
+   * Every row whose body drew nothing, by ordinal, with its entry's
+   * {@link readyRowSignature}: what the next build is given to remember.
+   */
+  readonly hiddenByBody: ReadonlyMap<number, string>;
+}
+
+/**
+ * What a remembered decision is tied to: the row and its body as the index
+ * describes them. A new index, or a change to the row, names a different one.
+ */
+export function readyRowSignature(entry: RowSkeletonEntry): string {
+  return `${entry.rowId}\n${entry.bodyDigest}`;
 }
 
 /** What the bots view decides about a row before its body loads. */
@@ -64,19 +82,23 @@ export interface TranscriptReadyView {
 type PlaceholderRow = Extract<TranscriptListRow, { kind: "placeholder" }>;
 
 /**
- * `undecided`, or why the view leaves the row out: `scanned` when its loaded
- * body drew nothing, `known` when the current index or host settles it. A
- * carried entry is display only, so only a loaded body speaks for that row.
+ * `undecided`, or why the view leaves the row out: `scanned` when its body,
+ * loaded now or remembered, drew nothing; `known` when the current index or
+ * host settles it. A carried entry is display only, so only a loaded body
+ * speaks for that row.
  */
 function decide(
   row: PlaceholderRow,
   view: TranscriptReadyView,
+  remembered: ReadonlyMap<number, string>,
 ): "undecided" | "scanned" | "known" {
-  if (row.provenance === "index") {
-    if (row.unavailable === true) return "known";
-    if (row.entry !== null && view.hidesIndexedRow(row.entry)) return "known";
-  }
-  return view.withheldRowIds.has(row.key) ? "scanned" : "undecided";
+  if (view.withheldRowIds.has(row.key)) return "scanned";
+  if (row.provenance !== "index" || row.entry === null) return "undecided";
+  if (row.unavailable === true || view.hidesIndexedRow(row.entry))
+    return "known";
+  return remembered.get(row.ordinal) === readyRowSignature(row.entry)
+    ? "scanned"
+    : "undecided";
 }
 
 /**
@@ -90,8 +112,16 @@ export function transcriptReadyStretches(input: {
   readonly rowCount: number;
   /** The current index, which settles a row the rows skip. */
   readonly skeleton: readonly (RowSkeletonEntry | undefined)[];
+  /** The previous build's {@link TranscriptReadyRows.hiddenByBody}. */
+  readonly remembered: ReadonlyMap<number, string>;
 }): TranscriptReadyRows {
-  const { rows, view, rowCount, skeleton } = input;
+  const { rows, view, rowCount, skeleton, remembered } = input;
+  const hiddenByBody = new Map<number, string>();
+  const noteScanned = (ordinal: number): void => {
+    const entry = skeleton[ordinal];
+    if (entry !== undefined)
+      hiddenByBody.set(ordinal, readyRowSignature(entry));
+  };
   // An ordinal the rows skip draws nothing: a person's reaction, a row the
   // index hides (both settled without a body), or a body the renderer
   // dropped, which is what reaching past an edge cost.
@@ -119,15 +149,21 @@ export function transcriptReadyStretches(input: {
     }
     const { ordinal } = row;
     for (let skipped = next; skipped < ordinal; skipped += 1) {
-      if (skippedWasScanned(skipped)) scanned.push(skipped);
+      if (skippedWasScanned(skipped)) {
+        scanned.push(skipped);
+        noteScanned(skipped);
+      }
     }
     next = Math.max(next, ordinal + 1);
     if (row.kind !== "placeholder") {
       drawn.push(row);
       continue;
     }
-    const decision = decide(row, view);
-    if (decision === "scanned") scanned.push(ordinal);
+    const decision = decide(row, view, remembered);
+    if (decision === "scanned") {
+      scanned.push(ordinal);
+      noteScanned(ordinal);
+    }
     if (decision !== "undecided") continue;
     undecidedOrdinals.push(ordinal);
     if (ordinal >= liveEdgeFrom) {
@@ -153,7 +189,10 @@ export function transcriptReadyStretches(input: {
     loadingAbove = ordinal;
   }
   for (let skipped = next; skipped < rowCount; skipped += 1) {
-    if (skippedWasScanned(skipped)) scanned.push(skipped);
+    if (skippedWasScanned(skipped)) {
+      scanned.push(skipped);
+      noteScanned(skipped);
+    }
   }
   stretches.push({
     rows: drawn,
@@ -162,7 +201,7 @@ export function transcriptReadyStretches(input: {
     scannedOrdinals: scanned,
     pendingOrdinals: pending,
   });
-  return { stretches, undecidedOrdinals, floorOrdinal };
+  return { stretches, undecidedOrdinals, floorOrdinal, hiddenByBody };
 }
 
 function includesSorted(sorted: readonly number[], value: number): boolean {
@@ -299,13 +338,6 @@ export interface ReadyStretchEdge {
    * that row.
    */
   readonly page: OrdinalRange | null;
-  /**
-   * The rows from the stretch's nearest drawn row out to the furthest row
-   * whose loaded body drew nothing: kept loaded while the reader is at the
-   * edge, or dropping them would undecide them and the edge would load them
-   * again. Rows beyond it that the index settles are not asked for.
-   */
-  readonly hiddenRun: OrdinalRange | null;
   /** The drawn row nearest the edge, which a grant is tied to. */
   readonly drawnBoundary: number | null;
 }
@@ -363,44 +395,28 @@ function readyEdge(
   stretch: TranscriptReadyStretch,
   side: {
     readonly cut: number | null;
-    /** Every ordinal between the drawn boundary and the cut, or the floor or end. */
+    /** The ordinals between the drawn boundary and the cut. */
     readonly between: OrdinalRange;
-    /** Whether the edge is above the drawn rows. */
-    readonly above: boolean;
     readonly drawnBoundary: number | null;
     readonly granted: ReadyEdgeGrant;
     /** How far a page may reach: the floor above, the row count below. */
     readonly limit: number;
   },
 ): ReadyStretchEdge {
-  const { cut, between, above, drawnBoundary, granted, limit } = side;
+  const { cut, between, drawnBoundary, granted, limit } = side;
+  if (cut === null) return { state: "none", page: null, drawnBoundary };
   let scannedBytes = 0;
-  let outermost: number | null = null;
   for (const ordinal of stretch.scannedOrdinals) {
-    if (ordinal < between.fromOrdinal || ordinal >= between.toOrdinal) continue;
-    scannedBytes += expectedRowBytes(window, ordinal);
-    if (above) outermost ??= ordinal;
-    else outermost = ordinal;
-  }
-  // Only rows whose loaded body decided them need keeping; rows the index
-  // settles are not asked for.
-  let hiddenRun: OrdinalRange | null = null;
-  if (outermost !== null) {
-    hiddenRun = above
-      ? { fromOrdinal: outermost, toOrdinal: between.toOrdinal }
-      : { fromOrdinal: between.fromOrdinal, toOrdinal: outermost + 1 };
-  }
-  if (cut === null) {
-    return { state: "none", page: null, hiddenRun, drawnBoundary };
+    if (ordinal >= between.fromOrdinal && ordinal < between.toOrdinal)
+      scannedBytes += expectedRowBytes(window, ordinal);
   }
   const extra = granted.at === drawnBoundary ? granted.bytes : 0;
   if (scannedBytes >= READY_EDGE_HIDDEN_SCAN_BYTES + extra) {
-    return { state: "paused", page: null, hiddenRun, drawnBoundary };
+    return { state: "paused", page: null, drawnBoundary };
   }
   return {
     state: "loading",
     page: pageFrom(window, cut, limit),
-    hiddenRun,
     drawnBoundary,
   };
 }
@@ -432,14 +448,12 @@ export function readyStretchEdges(
     above: readyEdge(window, stretch, {
       cut: stretch.loadingAbove,
       between: { fromOrdinal: start, toOrdinal: firstDrawn ?? end },
-      above: true,
       drawnBoundary: firstDrawn,
       granted: allowance.above,
       limit: ready.floorOrdinal,
     }),
     below: readyEdge(window, stretch, {
       cut: stretch.loadingBelow,
-      above: false,
       between: {
         fromOrdinal: lastDrawn === null ? start : lastDrawn + 1,
         toOrdinal: end,
@@ -459,10 +473,12 @@ export function readyStretchEdges(
 }
 
 /**
- * The one range the bots view asks the store to hold loaded: the rows the list
- * shows and, at an edge the reader is at, the hidden rows up to it and the page
- * past it; near the end, the live edge's pending rows. Every part touches the
- * next or overlaps what is shown.
+ * The one range the bots view asks the store for: the rows the list shows
+ * and, at an edge the reader is at, the page of undecided rows past it; near
+ * the end, the live edge's pending rows. Nothing is asked for only to keep a
+ * hidden row loaded: its decision is remembered instead. The store fetches a
+ * range's lowest missing rows first, so above the list the page comes before
+ * any hidden row between it and the shown rows.
  *
  * @param visible The ordinals the list's rendered rows cover.
  * @param atTop Whether the rendered rows reach the stretch's first.
@@ -480,7 +496,6 @@ export function readyStretchDemand(input: {
   if (atTop) reached.push(edges.above);
   if (atBottom) reached.push(edges.below);
   for (const edge of reached) {
-    if (edge.hiddenRun !== null) parts.push(edge.hiddenRun);
     if (edge.page !== null) parts.push(edge.page);
   }
   const { pending } = edges;
