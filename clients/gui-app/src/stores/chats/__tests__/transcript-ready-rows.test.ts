@@ -864,6 +864,126 @@ describe("transcriptReadyStretches", () => {
       },
     ]);
   });
+
+  it("keeps a remembered decision through a carried placeholder during a void, then re-decides on a changed index digest", () => {
+    const rowCount = EAGER_TAIL_ROW_COUNT + 10;
+    const spans = [span(0, idsRange(0, 5)), span(6, idsRange(6, rowCount))];
+    const rendered = [...idsRange(0, 5), ...idsRange(6, rowCount)].map((id) =>
+      model(id),
+    );
+    const baseSkeleton = buildSkeleton(rowCount, new Map());
+    const entry5 = baseSkeleton[5];
+    const initialWindow = windowOf({
+      rowCount,
+      spans,
+      skeleton: baseSkeleton,
+      skeletonComplete: true,
+      invalidated: false,
+    });
+    const initialRows = transcriptListRows({
+      window: initialWindow,
+      rendered,
+      splitLongTurns: false,
+      oldHistory: null,
+    });
+    const initial = transcriptReadyStretches({
+      rows: initialRows,
+      view: {
+        withheldRowIds: new Set([rowId(5)]),
+        hidesIndexedRow: () => false,
+        hasFreshBody: () => true,
+        hidesByOwnBody: () => true,
+      },
+      rowCount,
+      skeleton: initialWindow.skeleton,
+      remembered: EMPTY_REMEMBERED,
+    });
+
+    const staleView: TranscriptReadyView = {
+      withheldRowIds: new Set(),
+      hidesIndexedRow: () => false,
+      hasFreshBody: () => false,
+      hidesByOwnBody: () => true,
+    };
+
+    const carriedSkeleton: (RowSkeletonEntry | undefined)[] = [];
+    carriedSkeleton[5] = { ...entry5 };
+    const carriedWindow = windowOf({
+      rowCount,
+      spans,
+      skeleton: baseSkeleton.map((entry, ordinal) =>
+        ordinal === 5 ? undefined : entry,
+      ),
+      carriedSkeleton,
+      skeletonComplete: false,
+      invalidated: false,
+    });
+    const carriedRows = transcriptListRows({
+      window: carriedWindow,
+      rendered,
+      splitLongTurns: false,
+      oldHistory: null,
+    });
+    const carriedReady = transcriptReadyStretches({
+      rows: carriedRows,
+      view: staleView,
+      rowCount,
+      skeleton: carriedWindow.skeleton,
+      remembered: initial.hiddenByBody,
+    });
+
+    expect(carriedReady.undecidedOrdinals).toEqual([]);
+    expect(carriedReady.stretches.map(summarizeStretch)).toEqual([
+      {
+        rows: [...hydratedRange(0, 5), ...hydratedRange(6, rowCount)],
+        loadingAbove: null,
+        loadingBelow: null,
+        scannedOrdinals: [5],
+        pendingOrdinals: [],
+      },
+    ]);
+
+    const changedDigestWindow = windowOf({
+      rowCount,
+      spans,
+      skeleton: baseSkeleton.map((entry, ordinal) =>
+        ordinal === 5 ? { ...entry, bodyDigest: "d-changed" } : entry,
+      ),
+      skeletonComplete: true,
+      invalidated: false,
+    });
+    const changedDigestRows = transcriptListRows({
+      window: changedDigestWindow,
+      rendered,
+      splitLongTurns: false,
+      oldHistory: null,
+    });
+    const changedDigestReady = transcriptReadyStretches({
+      rows: changedDigestRows,
+      view: staleView,
+      rowCount,
+      skeleton: changedDigestWindow.skeleton,
+      remembered: carriedReady.hiddenByBody,
+    });
+
+    expect(changedDigestReady.undecidedOrdinals).toEqual([5]);
+    expect(changedDigestReady.stretches.map(summarizeStretch)).toEqual([
+      {
+        rows: hydratedRange(0, 5),
+        loadingAbove: null,
+        loadingBelow: 5,
+        scannedOrdinals: [],
+        pendingOrdinals: [],
+      },
+      {
+        rows: hydratedRange(6, rowCount),
+        loadingAbove: 5,
+        loadingBelow: null,
+        scannedOrdinals: [],
+        pendingOrdinals: [],
+      },
+    ]);
+  });
 });
 
 describe("pickTranscriptReadyStretch", () => {
