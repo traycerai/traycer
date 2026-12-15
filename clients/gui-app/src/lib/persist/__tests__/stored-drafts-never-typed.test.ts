@@ -682,3 +682,35 @@ it("reopens an image that finished hashing before the remap projection", async (
     });
   }
 });
+
+it.each(["before", "after"])(
+  "keeps a hash completed %s projection after losing the first edit reply",
+  async (timing) => {
+    const { main, ledger } = await launchOverSeededFile(
+      {
+        drafts: {},
+        pendingSubmittedDraftDeletes: NO_FENCES,
+        draftSlotsByAddress: NO_FENCES,
+      },
+      null,
+    );
+    const editor = await harness.openRenderer(main, ledger, "w2");
+    ledger.loseNextReply("w2", "author-composer-draft");
+    editor.composer.setAuthoredComposerSnapshot(
+      address,
+      identity.hostId,
+      imageDocument({ b64content: "pending-image" }),
+      { from: 2, to: 2 },
+    );
+    if (timing === "after") await main.flush();
+    const content = imageDocument({ hash: "b".repeat(64) });
+    editor.composer.useComposerDraftStore
+      .getState()
+      .setSnapshot(address, content, { from: 2, to: 2 });
+    await main.flush();
+    const reopened = await harness.openRenderer(main, ledger, "w3");
+    expect(
+      reopened.composer.readComposerDraftSnapshot(address).content,
+    ).toEqual(content);
+  },
+);

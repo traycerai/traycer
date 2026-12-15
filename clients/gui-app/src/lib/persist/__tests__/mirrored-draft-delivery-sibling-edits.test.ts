@@ -78,6 +78,18 @@ it("lets a sibling send the admitted original while keeping an unseen edit of it
     from: 1,
     to: 1,
   });
+  // The slot used to order sibling sends and the fork's mirrored
+  // delivery are distinct until the edit is projected back.
+  const fork = store.readComposerDraftSnapshot(address);
+  expect(fork.draftId).not.toBe(draftId);
+  expect(fork.supersedes).toBe(draftId);
+  expect(
+    editing.mirror.captureComposerDraftDeliveries(address, target.hostId)
+      .draftDeliveries,
+  ).toMatchObject([
+    { draftId: fork.draftId, source: { draftId } },
+    { draftId, target: { retract: true } },
+  ]);
   await main.flush();
   expect(sending.composer.readComposerDraftSnapshot(address)).toMatchObject({
     draftId,

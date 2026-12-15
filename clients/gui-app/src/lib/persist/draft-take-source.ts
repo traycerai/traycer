@@ -173,15 +173,33 @@ export function authorComposerSnapshot(
         ? JSON.stringify({ ...row, draftId: answer.draftId })
         : input.row,
   };
-  const stamp = rememberEdit(edit, answer.admittedId, row);
+  // If the reply is lost, correlate subsequent preference writes with
+  // this exact submission. Only main can admit the stamp. Keep the edit
+  // pending for Send and its mirror admission unconfirmed.
+  const unconfirmed = answer.maySchedule === null;
+  const editId = authoredDraftEditId(edit);
+  const stamp = rememberEdit(
+    edit,
+    answer.admittedId,
+    unconfirmed ? { draftEditId: editId } : row,
+  );
   const remapped =
     answer.admittedId !== null && answer.admittedId !== edit.draftId;
+  // A fork owes the ancestor a retract on immediate Send. Keep the
+  // local fork until projection while Send targets main's admitted slot.
+  if (remapped && typeof row.supersedes === "string")
+    return {
+      draftId: edit.draftId,
+      draftEditId: null,
+      remapped: false,
+      maySchedule: false,
+    };
   // Follow the confirmed slot now. A paste can finish hashing before the
   // preference projection, and its write needs this ID and stamp too.
   return {
     draftId: answer.admittedId ?? edit.draftId,
     remapped,
-    draftEditId: remapped ? authoredDraftEditId(edit) : stamp,
+    draftEditId: remapped || unconfirmed ? editId : stamp,
     maySchedule: answer.maySchedule,
   };
 }
