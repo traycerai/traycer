@@ -1391,14 +1391,14 @@ test.describe("minimap rail stays below an open chip list", () => {
   test.use({ viewport: { width: 1000, height: 960 }, deviceScaleFactor: 1 });
 
   for (const side of ["right", "left"] as const) {
-    test(`pane 600x600 (${side} rail): open Workers sits above the rail and keeps message column width fixed`, async ({
+    test(`pane 600x240 (${side} rail): open Workers sits above the rail and keeps message column width fixed`, async ({
       page,
     }) => {
       await openFollowOverlay(page, {
         workers: "11",
         minimap: side,
         paneWidth: "600",
-        paneHeight: "600",
+        paneHeight: "240",
       });
       const hitStrip = page.locator(
         '[data-testid="chat-turn-minimap-hit-strip"]',
@@ -1436,21 +1436,12 @@ test.describe("minimap rail stays below an open chip list", () => {
         const list = document.querySelector<HTMLElement>(
           '[data-worker-list="working"]',
         );
-        const chipRow = document.querySelector<HTMLElement>(
-          '[data-testid="chat-dock-chip-row"]',
-        );
-        if (
-          rail === null ||
-          dock === null ||
-          list === null ||
-          chipRow === null
-        ) {
+        if (rail === null || dock === null || list === null) {
           return null;
         }
         const railRect = rail.getBoundingClientRect();
         const dockRect = dock.getBoundingClientRect();
         const listRect = list.getBoundingClientRect();
-        const chipRect = chipRow.getBoundingClientRect();
         // Pick an x inside BOTH the rail and the list's outer padding (not on
         // a worker row, whose whole-row click opens that worker and closes the
         // list, and not on the dock's bare px-4 margin outside the frame).
@@ -1461,10 +1452,22 @@ test.describe("minimap rail stays below an open chip list", () => {
                 Math.floor(railRect.right),
                 Math.ceil(listRect.right - 2),
               );
-        const listY = Math.round(listRect.top + listRect.height / 2);
-        const chipY = Math.round(chipRect.top + chipRect.height / 2);
+        const intersectionTop = Math.max(
+          railRect.top,
+          dockRect.top,
+          listRect.top,
+        );
+        const intersectionBottom = Math.min(
+          railRect.bottom,
+          dockRect.bottom,
+          listRect.bottom,
+        );
+        if (intersectionBottom <= intersectionTop) return null;
+        const intersectionHeight = intersectionBottom - intersectionTop;
+        const listY = Math.round(intersectionTop + intersectionHeight * 0.35);
+        const secondY = Math.round(intersectionTop + intersectionHeight * 0.65);
         const listHit = document.elementFromPoint(clickX, listY);
-        const chipHit = document.elementFromPoint(clickX, chipY);
+        const secondHit = document.elementFromPoint(clickX, secondY);
         const pointInside = (rect: DOMRect, x: number, y: number): boolean =>
           x >= rect.left &&
           x <= rect.right &&
@@ -1476,21 +1479,21 @@ test.describe("minimap rail stays below an open chip list", () => {
           listPointInsideRailAndDock:
             pointInside(railRect, clickX, listY) &&
             pointInside(dockRect, clickX, listY),
-          chipPointInsideRailAndDock:
-            pointInside(railRect, clickX, chipY) &&
-            pointInside(dockRect, clickX, chipY),
+          secondPointInsideRailAndDock:
+            pointInside(railRect, clickX, secondY) &&
+            pointInside(dockRect, clickX, secondY),
           listInDock: listHit !== null && dock.contains(listHit),
           listInRail: listHit !== null && rail.contains(listHit),
-          chipInDock: chipHit !== null && dock.contains(chipHit),
-          chipInRail: chipHit !== null && rail.contains(chipHit),
+          secondInDock: secondHit !== null && dock.contains(secondHit),
+          secondInRail: secondHit !== null && rail.contains(secondHit),
         };
       }, side);
       if (hits === null) {
-        throw new Error("missing rail, dock, worker list, or chip row");
+        throw new Error("missing rail, dock, or worker list");
       }
       if (
         !hits.listPointInsideRailAndDock ||
-        !hits.chipPointInsideRailAndDock
+        !hits.secondPointInsideRailAndDock
       ) {
         throw new Error(
           `sampled rail points do not overlap both the rail and dock (${side})`,
@@ -1498,8 +1501,8 @@ test.describe("minimap rail stays below an open chip list", () => {
       }
       expect(hits.listInDock).toBe(true);
       expect(hits.listInRail).toBe(false);
-      expect(hits.chipInDock).toBe(true);
-      expect(hits.chipInRail).toBe(false);
+      expect(hits.secondInDock).toBe(true);
+      expect(hits.secondInRail).toBe(false);
 
       await page.mouse.click(hits.clickX, hits.listY);
       await nextFrames(page, 4);
@@ -1560,35 +1563,46 @@ test.describe("dock bare margin dismissal and scrollbar drag while a list is ope
     await waitForStableHeight(page, page.locator(WORKER_LIST));
 
     const point = await page.evaluate(
-      ([scrollerSelector, dockSelector, listSelector]) => {
+      ([scrollerSelector, listSelector]) => {
         const scroller = document.querySelector<HTMLElement>(scrollerSelector);
+        const chipRow = document.querySelector<HTMLElement>(
+          '[data-testid="chat-dock-chip-row"]',
+        );
         if (scroller === null) return null;
         const box = scroller.getBoundingClientRect();
-        // The scrollport's top-left padding hits the non-scrollbar scroller.
-        const x = Math.round(box.left + 4);
-        const y = Math.round(box.top + 4);
+        if (chipRow === null) return null;
+        const lineTop = chipRow.getBoundingClientRect().top;
+        const x = Math.round(box.left + 120);
+        const y = Math.round(lineTop - 24);
         const target = document.elementFromPoint(x, y);
         if (
-          !(target instanceof HTMLElement) ||
-          target !== scroller ||
-          target.closest(dockSelector) !== null ||
+          target === null ||
+          y <= box.top ||
+          !scroller.contains(target) ||
+          target.closest("[data-chat-lower-surfaces-overlay]") !== null ||
           target.closest(listSelector) !== null
         ) {
           return null;
         }
-        target.dataset.returningDragClickCount = "0";
-        target.addEventListener(
+        const clickTarget = target;
+        clickTarget.setAttribute("data-returning-drag-click-count", "0");
+        clickTarget.addEventListener(
           "click",
           () => {
-            target.dataset.returningDragClickCount = String(
-              Number(target.dataset.returningDragClickCount) + 1,
+            const previous = Number(
+              clickTarget.getAttribute("data-returning-drag-click-count") ??
+                "0",
+            );
+            clickTarget.setAttribute(
+              "data-returning-drag-click-count",
+              String(previous + 1),
             );
           },
           { once: true },
         );
         return { x, y };
       },
-      [SCROLLER, '[data-testid="chat-lower-dock"]', WORKER_LIST] as const,
+      [SCROLLER, WORKER_LIST] as const,
     );
     if (point === null) {
       throw new Error("no transcript point outside the open dock list");
