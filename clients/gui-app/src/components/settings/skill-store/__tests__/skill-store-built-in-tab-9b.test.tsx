@@ -550,6 +550,9 @@ describe("the Built-in tab", () => {
       });
     });
 
+    expect(
+      await screen.findByText("Skills need a host running Acme."),
+    ).toBeTruthy();
     const stillOpen = await screen.findByRole("dialog", {
       name: "traycer-changed",
     });

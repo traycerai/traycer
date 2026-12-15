@@ -23,6 +23,7 @@ export type OpenOverList =
   | { readonly kind: "gone" };
 
 export type ShownOverList =
+  | { readonly kind: "following"; readonly name: string }
   | { readonly kind: "skill"; readonly skill: SkillWithCopy }
   | {
       readonly kind: "review";
@@ -43,8 +44,12 @@ export function shownOverList(
     return null;
   const skill = skills.find((entry) => entry.skillId === open.skillId);
   if (skill === undefined) return null;
-  if (open.kind === "skill")
-    return skill.inUse === null ? null : { kind: "skill", skill };
+  if (open.kind === "skill") {
+    if (skill.inUse !== null) return { kind: "skill", skill };
+    return skill.builtIn === null
+      ? null
+      : { kind: "following", name: skill.builtIn.name };
+  }
   const change = skill.waiting.find((entry) => entry.version === open.version);
   return change === undefined ? null : { kind: "review", skill, change };
 }
@@ -70,6 +75,10 @@ export function shownWithConfirmed(
       ? shownOverList(open, [confirmed.skill])
       : null)
   );
+}
+
+export function followingName(shown: ShownOverList | null): string | null {
+  return shown?.kind === "following" ? shown.name : null;
 }
 
 export function selectedSkillId(open: OpenOverList | null): string | null {
@@ -118,17 +127,4 @@ export function resolveChangedSelection(
     (entry) => entry.builtIn?.name === open.name && entry.inUse !== null,
   );
   return skill === undefined ? null : { kind: "skill", skillId: skill.skillId };
-}
-
-/** Hold a stored built-in selection while its following row is resolved. */
-export function followingSelection(
-  open: OpenOverList | null,
-  list: SkillList | null | undefined,
-): ListedSkill | null {
-  if (open?.kind !== "skill" || list === null || list === undefined)
-    return null;
-  const skill = list.skills.find((entry) => entry.skillId === open.skillId);
-  return skill !== undefined && skill.builtIn !== null && skill.inUse === null
-    ? skill
-    : null;
 }

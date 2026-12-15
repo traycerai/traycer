@@ -25,7 +25,7 @@ import type {
 } from "@/lib/skill-store/skill-store-answers";
 import { FROZEN_LOCK_TOOLTIP } from "@/lib/skill-store/skill-store-words";
 import { NeedsApproval, SkillSearch } from "./skill-list-tab";
-import { followingSelection, type OpenOverList } from "./skill-open-selection";
+import type { OpenOverList } from "./skill-open-selection";
 import { BuiltInFollowingDialog } from "./built-in-following-dialog";
 
 type BuiltInTabProps = {
@@ -33,6 +33,7 @@ type BuiltInTabProps = {
   readonly list: UseQueryResult<SkillList | null>;
   readonly deleted: UseQueryResult<readonly DeletedSkill[]>;
   readonly open: OpenOverList | null;
+  readonly followingName: string | null;
   readonly writePending: boolean;
   readonly onOpen: (selection: OpenOverList | null) => void;
   readonly onOpenSkill: (skill: ListedSkill) => void;
@@ -139,6 +140,7 @@ export function BuiltInSkillsTab(props: BuiltInTabProps): ReactNode {
       )}
       client={scope.client}
       open={props.open}
+      followingName={props.followingName}
       writePending={props.writePending}
       onOpen={props.onOpen}
       onOpenSkill={props.onOpenSkill}
@@ -153,6 +155,7 @@ function BuiltInList(props: {
   readonly rows: readonly BuiltInRow[];
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly open: OpenOverList | null;
+  readonly followingName: string | null;
   readonly writePending: boolean;
   readonly onOpen: (selection: OpenOverList | null) => void;
   readonly onOpenSkill: (skill: ListedSkill) => void;
@@ -167,10 +170,8 @@ function BuiltInList(props: {
   const openName = props.open?.kind === "built-in" ? props.open.name : null;
   const chosen = props.rows.find((row) => row.name === openName);
   const query = search.trim().toLocaleLowerCase();
-  const following = followingSelection(props.open, props.list);
-  const followingName = following?.builtIn?.name ?? null;
+  const { onOpen, followingName, writePending } = props;
   const followingRow = props.rows.find((row) => row.name === followingName);
-  const { onOpen, writePending } = props;
   // Keep the detail open across the change in which copy supplies it.
   useLayoutEffect(() => {
     if (openName !== null && chosen === undefined) onOpen(null);

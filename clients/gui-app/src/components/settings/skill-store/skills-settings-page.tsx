@@ -39,7 +39,7 @@ import {
   selectedSkillId,
   resolveWaitingSelection,
   resolveChangedSelection,
-  followingSelection,
+  followingName,
   type OpenOverList,
   type ShownOverList,
 } from "./skill-open-selection";
@@ -128,6 +128,7 @@ export function SkillsSettingsPage(props: {
             list={list}
             deleted={deleted}
             open={open}
+            followingName={followingName(shown)}
             writePending={writing}
             onOpen={setOpen}
             onOpenSkill={openSkill}
@@ -223,14 +224,12 @@ function usePageSelection(
   );
   const openSkillId = selectedSkillId(open);
   const writing = useSkillWriteOnItsWay(openSkillId);
-  const following = followingSelection(open, list);
   if (list === null && open !== null) setOpen(null);
   if (
     list !== undefined &&
     list !== null &&
     openSkillId !== null &&
-    shown === null &&
-    following === null
+    shown === null
   )
     setOpen(writing ? null : { kind: "gone" });
   useEffect(() => {
