@@ -264,7 +264,10 @@ export class DraftMirrorSession {
   private readonly pending = new Map<string, PendingFlush>();
   // Admission belongs to an edit, not the debounce timer. A flush removes
   // timers even when a failed write or newer content will need another.
-  private readonly unconfirmedComposerIds = new Map<string, symbol>();
+  private readonly unconfirmedComposerIds = new Map<
+    string,
+    { acknowledged: boolean }
+  >();
   private streamSession: IStreamSession | null = null;
   private closed = false;
   /** See `start()`: the account this session was established for. */
@@ -376,7 +379,7 @@ export class DraftMirrorSession {
   ): void {
     if (this.isAbandoned() || this.retiredDraftIds.has(draftId)) return;
     if (admission === "unconfirmed")
-      this.unconfirmedComposerIds.set(draftId, Symbol());
+      this.unconfirmedComposerIds.set(draftId, { acknowledged: false });
     else this.unconfirmedComposerIds.delete(draftId);
     this.schedule(draftId);
   }
@@ -410,8 +413,9 @@ export class DraftMirrorSession {
     const ids = requested.filter((id) => {
       if (this.retiredDraftIds.has(id)) return false;
       const latest = this.unconfirmedComposerIds.get(id);
-      if (latest !== undefined && latest !== unconfirmed.get(id)) return false;
-      return !unconfirmed.has(id) || checked.has(id);
+      const captured = unconfirmed.get(id);
+      if (latest !== undefined && latest !== captured) return false;
+      return captured === undefined || captured.acknowledged || checked.has(id);
     });
     // Host treats `draftIds: []` as "publish every dirty draft". Never send
     // that sentinel from a client with nothing pending (the host half is being
@@ -998,6 +1002,7 @@ export class DraftMirrorSession {
       // this write is waiting there, so gate again at actual RPC dispatch.
       if (!this.isCurrentWrite(signal) || this.writeIsRetired(draftId))
         return false;
+      const proposal = this.unconfirmedComposerIds.get(draftId);
       const response = await this.rpc.upsert(prepared, signal);
       if (!this.isCurrentWrite(signal)) return false;
       // A committed write still advances the host frontier after retirement.
@@ -1023,7 +1028,13 @@ export class DraftMirrorSession {
       this.clearTimer(draftId);
       if (this.sink.isDirty(response.draft.draftId)) {
         this.schedule(response.draft.draftId);
-      } else {
+      } else if (
+        proposal !== undefined &&
+        this.unconfirmedComposerIds.get(draftId) === proposal
+      ) {
+        // A blur awaiting collection can now see a clean row and no
+        // write. Leave its exact proposal the result of this upload.
+        proposal.acknowledged = true;
         this.unconfirmedComposerIds.delete(draftId);
       }
       return true;

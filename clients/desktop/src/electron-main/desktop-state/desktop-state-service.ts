@@ -126,6 +126,10 @@ export interface LandingStagingRetirements {
   retiredState(draftId: string): "retired" | "live" | "unknown";
   retirementReady(): boolean;
   noteServedMirroredDraft?(draftId: string): void;
+  canUseComposerDraft?(
+    draftId: string,
+    admission: "retired" | "live" | "unknown",
+  ): boolean;
   onRetirementChange(listener: () => void): () => void;
 }
 
@@ -4346,6 +4350,15 @@ export class DesktopStateService {
     return { ...record, value: visible };
   }
 
+  // A read failure can hide a disk row that main already served.
+  // Use the same eligibility as Send for a window still showing it.
+  private canOrderComposerSend(draftId: string): boolean {
+    const ledger = this.landingStagingRetirements;
+    if (ledger === null) return false;
+    const state = ledger.retiredState(draftId);
+    return ledger.canUseComposerDraft?.(draftId, state) ?? state === "live";
+  }
+
   admitDraftAuthorEdit(
     edit: AuthoredDraftEdit,
     input: "snapshot" | "held-snapshot" | "edit",
@@ -4386,8 +4399,7 @@ export class DesktopStateService {
       ((current.row === null
         ? current.used
         : input === "snapshot" && this.isDrained()) ||
-        this.landingStagingRetirements?.retiredState(current.draftId) !==
-          "live");
+        !this.canOrderComposerSend(current.draftId));
     const slot = admitAuthoredDraftEdit(edit, replace ? null : current);
     if (slot === null) return null;
     if (slot.draftId !== edit.draftId)

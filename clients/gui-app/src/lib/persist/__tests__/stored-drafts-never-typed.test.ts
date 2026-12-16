@@ -1526,30 +1526,49 @@ async function openBeforePreferences(
   return { late, composer };
 }
 
-it("allows Send of a saved row while a second window types before attaching preferences", async () => {
-  const { main, ledger } = await launchOverSeededFile(
-    {
-      drafts: { [key(identity.chatId)]: typedRow(identity.chatId, "original") },
-      pendingSubmittedDraftDeletes: NO_FENCES,
-      draftSlotsByAddress: NO_FENCES,
-    },
-    null,
-  );
-  const release = parkComposerProjection(main, "w1");
-  const sender = await harness.openRenderer(main, ledger, "w1");
-  const { late, composer } = await openBeforePreferences(main, ledger);
-  await main.flush();
-  const content = typedDocument("unseen edit");
-  composer.setAuthoredComposerSnapshot(address, identity.hostId, content, {
-    from: 2,
-    to: 2,
-  });
-  dispatchCaptured(sender);
-  release();
-  await late.attach(COMPOSER_KEY);
-  await main.flush();
-  const reopened = await harness.openRenderer(main, ledger, "w3");
-  expect(reopened.composer.readComposerDraftSnapshot(address).content).toEqual(
-    content,
-  );
-});
+it.each([false, true])(
+  "allows Send of a saved row while a second window types before attaching preferences (ledger fault %s)",
+  async (fault) => {
+    const { main, ledger } = await launchOverSeededFile(
+      {
+        drafts: {
+          [key(identity.chatId)]: typedRow(identity.chatId, "original"),
+        },
+        pendingSubmittedDraftDeletes: NO_FENCES,
+        draftSlotsByAddress: NO_FENCES,
+      },
+      null,
+    );
+    const release = parkComposerProjection(main, "w1");
+    const sender = await harness.openRenderer(main, ledger, "w1");
+    const { late, composer } = await openBeforePreferences(main, ledger);
+    await main.flush();
+    const read = fault
+      ? vi.spyOn(ledger.fs, "readFile").mockImplementation(() => {
+          throw Object.assign(new Error("unreadable"), { code: "EACCES" });
+        })
+      : null;
+    if (fault) {
+      ledger.store.load();
+      expect(ledger.store.retirementReady()).toBe(false);
+    }
+    const content = typedDocument("unseen edit");
+    composer.setAuthoredComposerSnapshot(address, identity.hostId, content, {
+      from: 2,
+      to: 2,
+    });
+    try {
+      dispatchCaptured(sender);
+    } finally {
+      read?.mockRestore();
+      if (fault) ledger.store.load();
+    }
+    release();
+    await late.attach(COMPOSER_KEY);
+    await main.flush();
+    const reopened = await harness.openRenderer(main, ledger, "w3");
+    expect(
+      reopened.composer.readComposerDraftSnapshot(address).content,
+    ).toEqual(content);
+  },
+);

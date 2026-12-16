@@ -1298,6 +1298,63 @@ describe("DraftMirrorSession", () => {
     },
   );
 
+  it("flushes a lost-reply edit acknowledged by the debounce during collection", async () => {
+    const stream = createStreamHarness();
+    const dirty = new Set<string>();
+    const writes: DraftDirtyWrite[] = [];
+    const uploaded = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const sink = createSink({
+      dirty,
+      writes,
+      rememberSynced: () => {
+        dirty.clear();
+        writes.length = 0;
+      },
+    });
+    const session = new DraftMirrorSession({
+      hostId: HOST_ID,
+      rpc: createRpc({
+        list: () => Promise.resolve(listResponse([], 1, EMPTY_LIST_TOMBSTONES)),
+        upsert: async (write) => {
+          await uploaded.promise;
+          return {
+            draft: landingDocument({ draftId: write.draftId, revision: 1 }),
+          };
+        },
+        delete: () => Promise.resolve({ deleted: true }),
+      }),
+      streamClient: stream.client,
+      sink,
+      timing: { debounceMs: 0, maxWaitMs: 0 },
+      now: undefined,
+    });
+    session.start();
+    await session.refresh();
+    vi.useFakeTimers();
+    try {
+      dirty.add("d1");
+      writes.push({ write: landingWrite("d1", 0), generation: 1 });
+      session.noteComposerEdit("d1", "unconfirmed");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(session.pendingWrites()).toHaveLength(1);
+      vi.spyOn(sink, "adoptUnadoptedLandingDrafts").mockReturnValueOnce(
+        resume.promise,
+      );
+      const pass = session.flush(null);
+      uploaded.resolve();
+      await session.drainWrites(["d1"]);
+      expect(dirty.size).toBe(0);
+      resume.resolve();
+      await pass;
+      expect(stream.sent.filter((frame) => frame.kind === "flush")).toEqual([
+        { kind: "flush", draftIds: ["d1"] },
+      ]);
+    } finally {
+      session.close();
+    }
+  });
+
   it("re-arms a bounded retry after a failed upsert", async () => {
     let attempts = 0;
     let listed = false;

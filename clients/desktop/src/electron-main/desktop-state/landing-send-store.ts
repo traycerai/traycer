@@ -884,7 +884,7 @@ export class LandingSendStore {
     if (this.retirementReady()) this.servedComposerIds.add(draftId);
   }
 
-  private canUseComposerDraft(
+  canUseComposerDraft(
     draftId: string,
     admission: LandingDraftRetiredState,
   ): boolean {
