@@ -76,6 +76,7 @@ import {
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import {
   landingDraftOpen,
   watchLandingDraftOpen,
@@ -85,6 +86,7 @@ import {
   holdHandoffOwner,
   onHandoffOwnerGone,
   markStagedSandboxInUse,
+  preparingDraft,
   trackStagedCreate,
   stagedSandboxMoveInFlight,
   readStagedSandbox,
@@ -1201,6 +1203,7 @@ export function settleVerdict(
 /**
  * The surface is pinned to the new host and the stage moves to `handoff`;
  * its pending driver delivers there, or its composer resubmits there. A
+ * draft start prepares the workspace there without resubmitting. Any other
  * stage with no send to resubmit ends here, its terminal asked of the landing
  * panel if one was: one only an explicit terminal ask started, or one whose
  * sending draft is gone (its modal's tab or its start page closed meanwhile)
@@ -1213,6 +1216,20 @@ function handOff(
   windowSurfaceKey: string,
   lifetime: AccountWriteLifetime,
 ): void {
+  const pending = readStagedSandbox(surfaceKey);
+  if (pending !== null && preparingDraft(pending)) {
+    // A background create must not replace the computer of a newer draft.
+    // Retain its request key so this draft can explicitly resume it.
+    const draftId = landingDraftIdOfOwnSurfaceKey(surfaceKey);
+    const active = useLandingDraftStore.getState().activeDraftId;
+    if (
+      !handoffOwnerLive(surfaceKey, pending.ownerId) ||
+      (draftId !== null && active !== null && draftId !== active)
+    ) {
+      useStagedSandboxStore.getState().cancel(surfaceKey);
+      return;
+    }
+  }
   const pinKey = stagedSandboxPinSurfaceKey(surfaceKey, windowSurfaceKey);
   markStagedSandboxInUse(surfaceKey, hostId);
   applyAccountWrite(lifetime, () => {
@@ -1221,7 +1238,8 @@ function handOff(
   const stage = readStagedSandbox(surfaceKey);
   if (
     stage !== null &&
-    (!stage.sendTaken || !handoffOwnerLive(surfaceKey, stage.ownerId))
+    ((!stage.sendTaken && !preparingDraft(stage)) ||
+      !handoffOwnerLive(surfaceKey, stage.ownerId))
   ) {
     if (stage.openTerminal) {
       useLandingPanelStore.getState().requestTerminal(pinKey, hostId);

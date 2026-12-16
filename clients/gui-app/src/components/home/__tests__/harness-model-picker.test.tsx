@@ -138,6 +138,7 @@ import {
   installLegendListTestClock,
 } from "@/components/chat/__tests__/legend-list-test-environment";
 import { matchDigitAction } from "@/lib/keybindings/dispatch";
+import { DraftSandboxPickerContext } from "@/components/composer/composer-staged-surface-key";
 import type {
   HarnessModelSelection,
   HarnessOption,
@@ -4920,6 +4921,81 @@ describe("<HarnessModelPicker />", () => {
     expect(sonnet.dataset.active).toBe("false");
   });
 
+  it("keeps every leader binding but changes nothing while a sandbox prompt hides the controls, and resumes once it goes", async () => {
+    queryMock.providerStates = [
+      providerCliStateWithProfiles({
+        providerId: "claude-code",
+        profiles: claudeProfilesForDropdown(),
+      }),
+    ];
+    const harness = pickerHarness({
+      selection: {
+        harnessId: "claude",
+        modelSlug: "claude-sonnet-4-6",
+        profileId: null,
+      },
+      reasoning: "low",
+      withServiceTier: true,
+      storeModels: [
+        model({
+          harnessId: "claude",
+          slug: "claude-sonnet-4-6",
+          label: "Claude Sonnet 4.6",
+          supportedReasoningEfforts: [
+            { id: "low", label: "Low", description: null },
+            { id: "high", label: "High", description: null },
+          ],
+          supportedServiceTiers: [
+            { id: "standard", label: "Standard", description: null },
+            { id: "fast", label: "Fast", description: null },
+          ],
+          defaultServiceTier: "standard",
+        }),
+      ],
+    });
+    const withPrompt = (prompt: ReactNode) => (
+      <DraftSandboxPickerContext value={prompt}>
+        {harness.element(false, undefined)}
+      </DraftSandboxPickerContext>
+    );
+    const view = render(withPrompt(<p>Start a sandbox to see its models</p>));
+    fireEvent.click(
+      screen.getByRole("button", { name: /^Claude Sonnet 4\.6/ }),
+    );
+    await screen.findByText("Start a sandbox to see its models");
+
+    const chords = [
+      { digit: 2, modifier: "modShift", actionId: "model.profile.byDigit" },
+      { digit: 2, modifier: "alt", actionId: "model.reasoning.byDigit" },
+      { digit: 0, modifier: "alt", actionId: "model.reasoning.byDigit" },
+      { digit: 1, modifier: "mod", actionId: "model.provider.byDigit" },
+    ] as const;
+    for (const chord of chords) {
+      const match = leaderMatch(chord.digit, chord.modifier, false);
+      expect(match?.actionId).toBe(chord.actionId);
+      let handled = true;
+      act(() => {
+        handled = match?.run() ?? true;
+      });
+      expect(handled).toBe(false);
+    }
+    expect(harness.selections).toEqual([]);
+    expect(harness.reasoningChanges).toEqual([]);
+    expect(harness.serviceTierChanges).toEqual([]);
+
+    view.rerender(withPrompt(null));
+    await screen.findByRole("textbox", { name: /^Search/ });
+    act(() => {
+      fireLeaderDigit(2, "alt", false);
+      fireLeaderDigit(0, "alt", false);
+      fireLeaderDigit(2, "modShift", false);
+    });
+
+    expect(harness.reasoningChanges).toEqual(["high"]);
+    expect(harness.serviceTierChanges).toEqual(["fast"]);
+    expect(harness.selections.at(-1)?.profileId).toBe("work-profile");
+  });
+
   it("commits a switch via the leader digit", async () => {
     const { selections } = renderPicker(undefined);
 
@@ -7221,12 +7297,12 @@ describe("a profile created from the picker on the desktop", () => {
 // Fire a leader digit straight through the scope stack (the picker registers
 // its scope on open). No KeybindingProvider is mounted here, so only the
 // picker's own scope is present - exactly the surface under test.
-function fireLeaderDigit(
+function leaderMatch(
   digit: number,
   modifier: "mod" | "alt" | "modShift",
   repeat: boolean,
-): void {
-  const match = matchDigitAction(
+) {
+  return matchDigitAction(
     new KeyboardEvent("keydown", {
       code: digit === 0 ? "Digit0" : `Digit${digit}`,
       metaKey: modifier === "mod" || modifier === "modShift",
@@ -7235,5 +7311,12 @@ function fireLeaderDigit(
       repeat,
     }),
   );
-  match?.run();
+}
+
+function fireLeaderDigit(
+  digit: number,
+  modifier: "mod" | "alt" | "modShift",
+  repeat: boolean,
+): void {
+  leaderMatch(digit, modifier, repeat)?.run();
 }
