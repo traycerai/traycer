@@ -23,14 +23,16 @@ import {
  *  - `auth: null`, so an `UNAUTHORIZED` rejection is terminal rather than a
  *    revalidate-then-redial.
  *
- * Every reconnect re-sends the stream's `subscribe` frame, which makes the host
- * re-run the subscribe handler. For a warm snapshot session that is harmless (it
- * re-snapshots); for a one-shot delete it would re-execute the teardown script
- * and git removal - duplicating side effects or failing an already-removed
- * worktree. So here a dropped socket surfaces the failure instead of being
- * papered over by a forced re-subscribe. `WsStreamClient` still owns its passive
- * backoff reconnect; the point is that nothing FORCES a reconnect that re-runs
- * the delete.
+ * Every reconnect re-sends the stream's `subscribe` frame. For a warm snapshot
+ * session that is harmless (it re-snapshots). For the delete,
+ * `WorktreeDeleteBatchStreamClient` keeps it safe itself: once its `start` has
+ * gone out, the `reconnecting` transition swaps the session to `observe` for
+ * the same command before anything is re-sent, so a reconnect can re-attach to
+ * the running delete but never start it again. A drop before the `start` went
+ * out only retries a start the host never received. This transport adds that
+ * nothing FORCES a reconnect: a socket that closes surfaces to the delete run,
+ * which reports a delete it sent but did not see finish as unconfirmed.
+ * `WsStreamClient` still owns its passive backoff reconnect.
  *
  * `endpoint`/`bearer` are read live per dial so a credential rotation is
  * reflected. The returned `close()` tears down the socket; the owning delete run
@@ -55,9 +57,9 @@ export function openOneShotStreamTransport(params: {
     auth: null,
     hostTokens: params.hostTokens,
     userId: params.userId,
-    // The whole point of this transport: a swept reconnect would replay the
-    // side-effecting subscribe (see the doc above), so the process-wide wake
-    // sweep must never poke or force-drop this session.
+    // The whole point of this transport: nothing forces a delete's stream to
+    // reconnect (see the doc above), so the process-wide wake sweep must never
+    // poke or force-drop this session.
     proactiveWakeEligible: false,
     // Owned-lifetime transport: eager warm-connect is correct here.
     autoStart: true,

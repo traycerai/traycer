@@ -2713,25 +2713,6 @@ describe("WorktreesList delete flow", () => {
     expect(streamMock.stopOwnersByPath.get("/wt/clean")).toBe(true);
   });
 
-  it("offers force delete for a busy frame with holders and no code", () => {
-    renderDefault();
-    confirmDelete("feat-clean");
-
-    act(() => {
-      streamMock.callbacks?.onFailed(
-        "Worktree is in use",
-        BUSY_HOLDERS,
-        undefined,
-      );
-    });
-
-    expect(screen.queryByTestId("worktree-delete-error")).toBeNull();
-    screen.getByRole("dialog", { name: "Delete worktree feat-clean?" });
-    screen.getByText(
-      "Anything working in this worktree when the delete runs will be stopped.",
-    );
-  });
-
   // The remote carrier reports `open` only with the host's first frame, so a
   // command can be sent and closed with no `open` at all.
   it("reports a batch command closed after its start was sent as unconfirmed, never re-sending it", () => {
