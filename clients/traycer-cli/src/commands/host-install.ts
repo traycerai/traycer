@@ -51,8 +51,8 @@ import {
 import {
   requireCliUpdateMutationCapability,
   withCliAttemptMutation,
+  withCliUpdateExecutionSegment,
 } from "../host/update-contender";
-import { runHostInstallWithAttempt } from "../host/update-run";
 import { resolveAttemptAdoptionFromNonce } from "../host/update-adoption";
 import { hostHomeDir } from "../store/paths";
 import { resolveChatStoreSurveyRoots } from "../host/chat-store-survey-roots";
@@ -171,7 +171,6 @@ export interface HostInstallArgs {
    * a host started in a terminal (`refuseDesktopDisruptionOfForegroundRun`).
    */
   readonly lifecycleOrigin: HostStartOrigin;
-  readonly desktopReplacePark?: boolean;
 }
 
 /**
@@ -229,23 +228,6 @@ async function gateInstallStoreFormatFloor(
 
 export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
   return async (ctx): Promise<CommandResult> => {
-    if (
-      args.desktopReplacePark === true &&
-      (args.lifecycleOrigin !== "desktop" ||
-        args.versionRequest === "latest" ||
-        args.fromPath !== null ||
-        args.bundledPath !== null ||
-        args.team !== null ||
-        args.attemptAdoption !== null)
-    ) {
-      throw cliError({
-        code: CLI_ERROR_CODES.INVALID_ARGUMENT,
-        message:
-          "host install: replacing an update park requires an explicit Desktop version pick",
-        details: null,
-        exitCode: 1,
-      });
-    }
     if (args.team !== null && args.noServiceRegister) {
       throw cliError({
         code: CLI_ERROR_CODES.INVALID_ARGUMENT,
@@ -373,12 +355,11 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
             Date.now(),
           ),
         };
-        const result = await runHostInstallWithAttempt(
+        const result = await withCliUpdateExecutionSegment(
           contenderOptions,
-          args.desktopReplacePark === true,
-          async (capability, admissionOptions, parkReplacement) => {
+          async (capability) => {
             const verify = (): Promise<void> =>
-              requireCliUpdateMutationCapability(capability, admissionOptions);
+              requireCliUpdateMutationCapability(capability, contenderOptions);
             // The outer attempt capability intentionally spans staging. This
             // preserves the existing no-download-under-cli-lock rule while
             // refusing active/corrupt attempt state before the first byte.
@@ -394,9 +375,8 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
             try {
               return await withCliAttemptMutation(
                 capability,
-                admissionOptions,
+                contenderOptions,
                 async () => {
-                  await parkReplacement?.verifyInstall();
                   if (windowsFreshInstall) {
                     await assertFreshWindowsInstallSlot(
                       ctx.runtime.environment,
@@ -426,25 +406,14 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
                   // install writes nothing.
                   return commitHostInstallSourceWithAttempt(
                     capability,
-                    admissionOptions,
+                    contenderOptions,
                     args.lifecycleOrigin,
                     {
                       environment: ctx.runtime.environment,
                       staged,
                       freshWindowsSlot: windowsFreshInstall,
                       onProgress: (info) => ctx.progress(info),
-                      lifecycle:
-                        parkReplacement === null
-                          ? lifecycle
-                          : {
-                              ...lifecycle,
-                              get swapLockRecovery() {
-                                return lifecycle.swapLockRecovery;
-                              },
-                              // A busy stop must leave the first ask parked.
-                              // A failed withdrawal must leave its bytes in place.
-                              confirmSwap: () => parkReplacement.retire(),
-                            },
+                      lifecycle,
                       onWillSwap: null,
                       storeFormatFloor,
                       onSwapCommitted: holdVersionOnSwapCommitted(

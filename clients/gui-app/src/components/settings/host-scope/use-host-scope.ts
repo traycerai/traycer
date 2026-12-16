@@ -7,12 +7,10 @@ import { useHostLease } from "@/hooks/host/use-host-lease";
 import { useSettingsDefaultHostId } from "@/components/settings/settings-default-host";
 import { useMemo } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import { createLocalMaintenanceFallbackClient } from "@/lib/host/local-maintenance-fallback-client";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostClientFor } from "@/hooks/host/use-host-client-for";
 import { useRequestContextUserId } from "@/hooks/host/use-request-context-user-id";
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";
-import { useRunnerHost } from "@/providers/use-runner-host";
 import { UNNAMED_HOST_LABEL } from "@/hooks/agent/use-host-reachability";
 import {
   deriveHostScopeStatus,
@@ -83,16 +81,6 @@ export interface HostScope {
   readonly isViewingActive: boolean;
   readonly status: HostScopeStatus;
   readonly client: HostClient<HostRpcRegistry> | null;
-  /**
-   * True when `client` is the local-maintenance fallback decorator: the
-   * scoped host is THIS machine's local host and the shell has a
-   * `hostManagement` bridge, so the v1.2.0 maintenance RPCs a too-old host
-   * negotiated away are served over the desktop CLI lane instead of degrading
-   * (see `lib/host/local-maintenance-fallback-client.ts`). Enablement must
-   * read this same flag (`resolveOverviewMethodDegrade`) so a control is
-   * live exactly when the client would serve its method.
-   */
-  readonly localMaintenanceFallback: boolean;
   /** A view picker records a recent choice only when its owner returns true. */
   readonly setHostId: (hostId: string) => boolean | void;
   readonly isLoading: boolean;
@@ -617,7 +605,6 @@ function useHostScopeWithOptions(
   readHostAtDispatch: HostScope["readHostAtDispatch"],
 ): HostScope {
   const ambientClient = useHostClient();
-  const runnerHost = useRunnerHost();
   const { hosts, listsResolved, listsFailed, nowMs } = options;
 
   const { setScopedHostId, defaultsToFirstHost } = selection;
@@ -695,33 +682,6 @@ function useHostScopeWithOptions(
   const scopedClient = status === "following" ? ambientClient : overrideClient;
   const resolvedClient = isHostScopeUsable(status) ? scopedClient : null;
 
-  // The local-maintenance fallback wrap, HERE and nowhere else: this is the
-  // one point where every scope consumer's client is decided, so decorating
-  // here is what guarantees the page's queries and mutations ride the
-  // fallback — including the `following` state, whose binding names no host
-  // and whose own `createRequesterForHostId` resolution would fall through
-  // any decoration applied a level up. Fail-closed gates: this machine's
-  // local host only (`isLocalMachine ?? false` is the row's own fail-closed
-  // read), and only where a `hostManagement` bridge exists (never in a
-  // browser shell, never for a remote scope).
-  const fallbackHostId =
-    host !== null && host.isLocalMachine ? host.hostId : null;
-  const hostManagement = runnerHost.hostManagement;
-  const client = useMemo(() => {
-    if (
-      resolvedClient === null ||
-      fallbackHostId === null ||
-      hostManagement === null
-    ) {
-      return resolvedClient;
-    }
-    return createLocalMaintenanceFallbackClient({
-      client: resolvedClient,
-      localHostId: fallbackHostId,
-      management: hostManagement,
-    });
-  }, [resolvedClient, fallbackHostId, hostManagement]);
-
   return {
     hosts,
     readHostAtDispatch,
@@ -739,8 +699,7 @@ function useHostScopeWithOptions(
     activeHost: findHostOption(hosts, activeHostId),
     isViewingActive: isFollowing,
     status,
-    client,
-    localMaintenanceFallback: client !== null && client !== resolvedClient,
+    client: resolvedClient,
     setHostId: setScopedHostId,
     isLoading: options.isLoading,
     listsFailed,
