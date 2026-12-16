@@ -27,6 +27,7 @@ const SPELLINGS: ReadonlyArray<(tool: string) => string> = [
   (tool) => `traycer_a2a/${tool}`,
   (tool) => `traycer_a2a.${tool}`,
   (tool) => `traycer_a2a_${tool}`,
+  (tool) => `traycer_a2a__${tool}`,
 ];
 
 function toolCall(

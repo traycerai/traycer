@@ -11,15 +11,17 @@ import {
   type TeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import {
-  byBot,
   historyVersion,
   listedSkill,
   signInAsPerson,
+  SIGNED_IN_USER,
   SkillStoreShell,
   unmountSkillsPage,
   waitingChange,
 } from "@/components/settings/skill-store/__tests__/skill-store-test-support";
 import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
+import { skillStoreQueryKeys } from "@/lib/query-keys";
+import { skillListSchema } from "@/lib/skill-store/skill-store-answers";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import {
   resetSettingsOpenIntentForTests,
@@ -28,6 +30,8 @@ import {
 
 const TEAM_ENVIRONMENT = "env-a";
 const PERSONAL_ENVIRONMENT = "env-personal";
+/** When the host wrote every card here (epoch ms). */
+const WRITTEN_AT = 2_000;
 
 const ENVIRONMENTS: readonly EnvironmentDescriptorV11[] = [
   {
@@ -96,7 +100,7 @@ function card(label: string, skillChange: ToolCallSkillChange): ReactNode {
         progress={null}
         backgroundOutput={null}
         backgroundTask={null}
-        startedAt={1}
+        startedAt={WRITTEN_AT}
         durationMs={null}
         imageResults={[]}
         artifact={null}
@@ -111,11 +115,17 @@ function card(label: string, skillChange: ToolCallSkillChange): ReactNode {
   );
 }
 
-function mountCards(shell: SkillStoreShell, cards: ReactNode): TeamPageHarness {
+/** The page's harness, signed in with `shell` as the store, with nothing rendered yet. */
+function prepareHarness(shell: SkillStoreShell): TeamPageHarness {
   const harness = mountTeamPage(poolSource("admin"), {
     "environment.list": () => ({ environments: [...ENVIRONMENTS] }),
   });
   signInAsPerson(harness, shell);
+  return harness;
+}
+
+function mountCards(shell: SkillStoreShell, cards: ReactNode): TeamPageHarness {
+  const harness = prepareHarness(shell);
   render(<harness.Wrapper>{cards}</harness.Wrapper>);
   return harness;
 }
@@ -216,24 +226,25 @@ describe("the card of a skill an agent changed", () => {
     ).toBeNull();
   });
 
-  it("reads a decided change from History: plain when this version was accepted, Declined otherwise", async () => {
+  it("reads a change whose wait ended from its own History entry: Declined only when it was declined", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [
       listedSkill({ skillId: "accepted-skill" }),
       listedSkill({ skillId: "declined-skill" }),
+      listedSkill({ skillId: "replaced-skill" }),
     ];
-    const settledBy = (version: string) => ({
-      took: "request" as const,
-      version,
-      by: byBot("Scribe"),
-      reason: "Tightened the steps.",
-    });
     shell.histories.set("accepted-skill", [
-      historyVersion({ version: "a-live", settled: settledBy("a1") }),
+      historyVersion({ version: "a1", decided: "accepted" }),
     ]);
-    // A different change to the same skill was the one accepted.
+    // Another change to the skill was the one taken; this one was settled on something else.
     shell.histories.set("declined-skill", [
-      historyVersion({ version: "d-live", settled: settledBy("d9") }),
+      historyVersion({ version: "d1", decided: "declined" }),
+      historyVersion({ version: "d2", decided: "accepted" }),
+    ]);
+    // This one's wait ended another way, and a sibling's decline is not its own.
+    shell.histories.set("replaced-skill", [
+      historyVersion({ version: "r1" }),
+      historyVersion({ version: "r2", decided: "declined" }),
     ]);
     const harness = mountCards(
       shell,
@@ -246,6 +257,10 @@ describe("the card of a skill an agent changed", () => {
           "declined",
           change({ skillId: "declined-skill", version: "d1", waiting: true }),
         )}
+        {card(
+          "replaced",
+          change({ skillId: "replaced-skill", version: "r1", waiting: true }),
+        )}
       </>,
     );
 
@@ -255,8 +270,10 @@ describe("the card of a skill an agent changed", () => {
     expect(
       within(region("declined")).getByText("Skill · Declined"),
     ).toBeTruthy();
-    expect(within(region("accepted")).getByText("Skill")).toBeTruthy();
-    expect(within(region("accepted")).queryByText(/Declined/)).toBeNull();
+    for (const label of ["accepted", "replaced"]) {
+      expect(within(region(label)).getByText("Skill")).toBeTruthy();
+    }
+    expect(screen.getAllByText(/Declined/)).toHaveLength(1);
   });
 
   it("shows a name changed in the store, not the name it was stamped with", async () => {
@@ -308,6 +325,121 @@ describe("the card of a skill an agent changed", () => {
     expect(
       screen.getByRole("button", { name: "Open kept-skill" }),
     ).toBeTruthy();
+  });
+
+  it("offers no name to open for a new skill that only waits, though a reviewer still gets Review, and opens a built-in with nothing in use", async () => {
+    const shell = new SkillStoreShell();
+    shell.skills = [
+      listedSkill({
+        skillId: "new-skill",
+        inUse: null,
+        shared: null,
+        waiting: [waitingChange({ version: "w1", name: "new-skill" })],
+      }),
+      listedSkill({
+        skillId: "shipped-skill",
+        builtIn: { name: "traycer-review", settled: "app-v0" },
+        inUse: null,
+        shared: "app-v0",
+        waiting: [],
+      }),
+    ];
+    mountCards(
+      shell,
+      <>
+        {card(
+          "new",
+          change({
+            skillId: "new-skill",
+            operation: "create",
+            version: "w1",
+            waiting: true,
+          }),
+        )}
+        {card(
+          "shipped",
+          change({ skillId: "shipped-skill", name: "traycer-review" }),
+        )}
+      </>,
+    );
+
+    await within(region("new")).findByRole("button", { name: "Review" });
+    expect(
+      await screen.findByRole("button", { name: "Open traycer-review" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Open new-skill" })).toBeNull();
+  });
+
+  it("offers nothing to open for an environment that is not one of the person's, though the store answers for it", async () => {
+    const shell = new SkillStoreShell();
+    shell.skills = [
+      listedSkill({ skillId: "team-skill" }),
+      listedSkill({ skillId: "elsewhere-skill" }),
+    ];
+    mountCards(
+      shell,
+      <>
+        {card("team", change({ skillId: "team-skill" }))}
+        {card(
+          "elsewhere",
+          change({
+            skillId: "elsewhere-skill",
+            environmentId: "env-elsewhere",
+            name: "stamped-name",
+          }),
+        )}
+      </>,
+    );
+
+    // The environments are read once the team's card can open, and the
+    // store's answer once the stamped name gives way to the listed one.
+    await screen.findByRole("button", { name: "Open team-skill" });
+    await within(region("elsewhere")).findByText("elsewhere-skill");
+    expect(within(region("elsewhere")).queryByRole("button")).toBeNull();
+  });
+
+  it("shows the stamp alone while the list is read again if the cached list was read before the card was written, and trusts a cached list read after it", async () => {
+    const shell = new SkillStoreShell();
+    shell.skills = [
+      listedSkill({ skillId: "older-skill" }),
+      listedSkill({ skillId: "newer-skill" }),
+    ];
+    releases.push(shell.hold("list"));
+    const harness = prepareHarness(shell);
+    // Neither cached list holds the card's skill, as one read before it was made would not.
+    const cached = skillListSchema.parse({
+      skills: [listedSkill({ skillId: "other-skill" })],
+    });
+    harness.queryClient.setQueryData(
+      skillStoreQueryKeys.list(SIGNED_IN_USER, TEAM_ENVIRONMENT),
+      cached,
+      { updatedAt: WRITTEN_AT - 1_000 },
+    );
+    harness.queryClient.setQueryData(
+      skillStoreQueryKeys.list(SIGNED_IN_USER, PERSONAL_ENVIRONMENT),
+      cached,
+      { updatedAt: WRITTEN_AT + 1_000 },
+    );
+    render(
+      <harness.Wrapper>
+        {card("older", change({ skillId: "older-skill", operation: "create" }))}
+        {card(
+          "newer",
+          change({
+            skillId: "newer-skill",
+            operation: "create",
+            environmentId: PERSONAL_ENVIRONMENT,
+          }),
+        )}
+      </harness.Wrapper>,
+    );
+
+    expect(
+      await screen.findByRole("button", { name: "Open older-skill" }),
+    ).toBeTruthy();
+    const newer = within(region("newer")).getByText("newer-skill");
+    expect(newer.className).toContain("line-through");
+    expect(within(region("newer")).queryByRole("button")).toBeNull();
   });
 
   it("opens the skill on its environment's Skills page when the name is pressed, Personal's as Personal", async () => {

@@ -778,4 +778,60 @@ describe("a skill opened from a chat's skill card onto the Skills page", () => {
     expect(await screen.findByText(CHANGED)).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull();
   });
+
+  it("opens a built-in that follows the app, with nothing waiting, as Traycer's on the Built-in tab", async () => {
+    const shell = shellWith([]);
+    shell.skills = [
+      skillWith([]),
+      listedSkill({
+        skillId: "traycer-review",
+        builtIn: { name: "traycer-review", settled: "app-v0" },
+        shared: "app-v0",
+        inUse: null,
+        waiting: [],
+      }),
+    ];
+    mountSkillsPageWithHandlers(shell, "team", "admin", {
+      "environment.host.list": () => ({ hosts: [reachableHost] }),
+      "environment.builtInSkills.list": () => ({
+        outcome: "listed",
+        release: "app-v1",
+        skills: [
+          { name: "traycer-review", description: "Review instructions." },
+        ],
+      }),
+      "environment.builtInSkills.read": ({ name }) => ({
+        outcome: "read",
+        release: "app-v1",
+        files: [
+          {
+            path: "SKILL.md",
+            content: btoa(
+              `---\nname: ${name}\ndescription: Review instructions.\n---\nShipped instructions.\n`,
+            ),
+          },
+        ],
+      }),
+    });
+    await screen.findByRole("searchbox", { name: "Search skills" });
+
+    act(() =>
+      armSkillReviewOpenIntent({
+        environmentId: ENVIRONMENT_ID,
+        skillId: "traycer-review",
+        version: null,
+      }),
+    );
+
+    const detail = await screen.findByRole("dialog", {
+      name: "traycer-review",
+    });
+    expect(await within(detail).findByText("Follows Traycer")).toBeTruthy();
+    expect(
+      screen
+        .getByRole("tab", { name: "Built-in", hidden: true })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(screen.queryByText(CHANGED)).toBeNull();
+  });
 });
